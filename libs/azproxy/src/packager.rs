@@ -174,7 +174,7 @@ pub fn package_folder(home: &Home, request: &FolderRequest<'_>, limits: &SdtLimi
     // The folder is looked at before the owner's keys are asked for: a folder that has no azproxy.json needs no key.
     let site = sitefile::read(request.folder, PROGRAM_VERSION, limits).map_err(|error| failure(&error))?;
     let kit = if site.meta.web.php_in_browser() { php_kit(home, request.php.runtime)? } else { None };
-    let browser = kit.as_ref().map(|kit| BrowserPhp { kit, public: request.php.public });
+    let browser = kit.as_ref().map(|kit| BrowserPhp { kit, public: request.php.public, settings_table_ok: false });
     let until = match request.valid_days {
         Some(days) if (1..=MAX_VALID_DAYS).contains(&days) => Some(request.now.saturating_add(days * 86_400)),
         Some(_) => return Err(Failure::usage(format!("--valid-days is a number of days from 1 to {MAX_VALID_DAYS}"))),

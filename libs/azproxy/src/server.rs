@@ -907,7 +907,7 @@ fn site_answer(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now:
                 (response, site) = (older, Some(from));
             }
             if let Some(site) = site.as_deref() {
-                crate::webclient::mark(&mut response, site);
+                crate::webclient::mark(&mut response, site, request);
             }
             if private {
                 http::make_personal(&mut response);

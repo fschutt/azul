@@ -9,9 +9,13 @@
 //!
 //! Everything here is readable by every visitor. So only this goes out: the scripts that the pages reach by their includes, the libraries they load
 //! from (WordPress with its themes and plugins, the packages of Composer), and texts such as templates and translations. Data files stay on the
-//! server, and so does a file in which the scan finds a secret: a page that needs one is made there. `wp-config.php` is written new when it holds a
-//! secret, and the packager stops when the value of a secret is in a file that goes out. The admin area of WordPress is not here (only the
-//! functions of `wp-admin/includes`, which its own front pages load).
+//! server, and so does a file in which the scan finds a secret: a page that needs one is made there. `wp-config.php` is always written new, and
+//! the packager stops when the value of a secret is in a file that goes out. The admin area of WordPress is not here (only the functions of
+//! `wp-admin/includes`, which its own front pages load).
+//!
+//! **A CMS stays on the server** ([`Code::settings_table`]). WordPress, Drupal, Joomla and phpBB keep all their settings in one table, the passwords
+//! and keys of plugins among them, and the first query of every page reads that table whole. The relay hides columns and no rows, so whoever lets
+//! the pages of such a site run in the browser gives every visitor these passwords. That holds until the relay can leave rows out.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
@@ -37,6 +41,7 @@ use serde_json::json;
 
 use super::{
     compat::php_string,
+    frameworks::{Platform, DRUPAL, DRUPAL_7, JOOMLA, PHPBB},
     phpscan::{self, Tok, Token},
     secrets::{self, Class, ScanLimits, Values},
     sdtwrite,
@@ -132,14 +137,20 @@ pub struct BrowserPhp<'a> {
     /// What the scan finds and is public by design (`--secret-ok`). `allow` of the site file is another thing: it says that a file may be in the
     /// package, and the package is on the server.
     pub public: &'a [String],
+    /// Whether a CMS goes out as well (see the head of this module). Only the tests say so.
+    pub settings_table_ok: bool,
 }
 
 impl ForBrowser for BrowserPhp<'_> {
     fn add(&self, meta: &SiteMeta, files: &[Walked], limits: &SdtLimits) -> azlin_sdt::Result<Added> {
         let Some(run) = &meta.run else { return Ok(Added::default()) };
         let site = Code::new(meta, run, files, limits);
+        let stays = |why: &str| Added { files: Vec::new(), warnings: vec![format!("the PHP of this site runs on the server: {why}")], prepend: None };
         if let Some(why) = site.not_for_a_browser() {
-            return Ok(Added { files: Vec::new(), warnings: vec![format!("the PHP of this site runs on the server: {why}")], prepend: None });
+            return Ok(stays(why));
+        }
+        if let Some(name) = site.settings_table().filter(|_| !self.settings_table_ok) {
+            return Ok(stays(&format!("every page of {name} reads all its settings from the database, the passwords and keys of its plugins too, and a visitor could read what the PHP in the browser reads")));
         }
         let mut added = Added::default();
         site.pack(self.public, &mut added)?;
@@ -189,10 +200,11 @@ static WORDPRESS_CONSTANTS: [&str; 24] = [
     "MULTISITE", "SUBDOMAIN_INSTALL", "DOMAIN_CURRENT_SITE", "PATH_CURRENT_SITE", "SITE_ID_CURRENT_SITE", "BLOG_ID_CURRENT_SITE", "WP_POST_REVISIONS", "MEDIA_TRASH", "EMPTY_TRASH_DAYS", "WP_MEMORY_LIMIT", "AUTOSAVE_INTERVAL",
     "CONCATENATE_SCRIPTS",
 ];
-/// Settings of PHP that name a place on the server, that the runtime has values of its own for, or that a browser cannot use.
-static SERVER_SETTINGS: [&str; 14] = [
-    "error_log", "log_errors", "display_errors", "open_basedir", "disable_functions", "disable_classes", "upload_tmp_dir", "sys_temp_dir", "session.save_path", "session.save_handler", "sendmail_path", "extension",
-    "zend_extension", "auto_prepend_file",
+/// The settings of PHP that go to a browser. A setting may hold a password (`mysqli.default_pw`, the place of the sessions) or name a place on the
+/// server, so what is not here stays there. A name that ends in `.` or `_` stands for all that begin with it.
+static BROWSER_SETTINGS: [&str; 24] = [
+    "arg_separator.", "assert.", "date.timezone", "default_charset", "default_socket_timeout", "error_reporting", "include_path", "max_execution_time", "max_input_nesting_level", "max_input_time", "max_input_vars", "mbstring.",
+    "memory_limit", "output_buffering", "pcre.", "post_max_size", "precision", "request_order", "serialize_precision", "session.cookie_", "session.name", "short_open_tag", "upload_max_filesize", "variables_order",
 ];
 /// Functions that PHP in the browser does not have, by the extension.
 static NOT_THERE: [(&str, &str); 14] = [
@@ -271,6 +283,19 @@ impl<'a> Code<'a> {
             return Some("a browser reaches the database over the relay, and azproxy.json has none");
         }
         None
+    }
+
+    /// The name of the CMS that this site is, when it is one that keeps its settings in one table and reads that whole.
+    fn settings_table(&self) -> Option<&'static str> {
+        if self.wordpress {
+            return Some("WordPress");
+        }
+        // The marks lie in the served folder, wherever in the package that is.
+        let is = |platform: &Platform| {
+            let first = platform.marks.first()?;
+            self.files.keys().filter_map(|path| path.strip_suffix(*first)).find(|folder| (folder.is_empty() || folder.ends_with('/')) && platform.marks.iter().all(|mark| self.has(&format!("{folder}{mark}"))))
+        };
+        [(&DRUPAL_7, "Drupal"), (&DRUPAL, "Drupal"), (&JOOMLA, "Joomla"), (&PHPBB, "phpBB")].into_iter().find(|(platform, _)| is(platform).is_some()).map(|(_, name)| name)
     }
 
     fn read(&self, path: &str) -> azlin_sdt::Result<Vec<u8>> {
@@ -465,9 +490,11 @@ impl<'a> Code<'a> {
         let mut found = self.scan(&code, public)?;
         let mut items: BTreeMap<String, Item> = BTreeMap::new();
         let mut written: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-        if self.wordpress && found.out.remove(&config).is_some() {
+        if self.wordpress && self.has(&config) {
+            // Always, and not only when the scan finds a secret in it: a short password looks like a word.
+            found.out.remove(&config);
             let (text, left) = config_for_browser(&self.read(&config)?);
-            added.warnings.push(format!("{config} holds a secret: the browser gets one that is written new{}", if left.is_empty() { String::new() } else { format!(", without {}", left.join(", ")) }));
+            added.warnings.push(format!("the browser gets a {config} that is written new{}", if left.is_empty() { String::new() } else { format!(", without {}", left.join(", ")) }));
             written.insert(config.clone(), text.into_bytes());
         }
         for (path, (line, kind)) in &found.out {
@@ -523,6 +550,11 @@ impl<'a> Code<'a> {
             }
         }
         found.values = Values::default();
+        // The scan knows the usual forms of a secret and no others, so the person reads the names of the site's own scripts that go out.
+        let own: Vec<&str> = items.keys().map(String::as_str).filter(|path| azrun::forward::runs_as_code(path) && !path.starts_with(".azl/") && !self.is_library(path)).collect();
+        if !own.is_empty() {
+            added.warnings.push(format!("every visitor can read these {} scripts of the site: {}{}", own.len(), own.iter().take(40).copied().collect::<Vec<_>>().join(", "), if own.len() > 40 { ", ..." } else { "" }));
+        }
         let archive = archive(&items);
         let mut named = archive.clone();
         for (path, bytes) in &apart {
@@ -540,7 +572,7 @@ impl<'a> Code<'a> {
     fn site_json(&self, used: &[String]) -> String {
         let public = &self.meta.web.php.as_ref().map_or(&[][..], |php| &php.env[..]);
         let (secret, plain): (Vec<_>, Vec<_>) = self.run.env.iter().filter(|(name, _)| public.contains(name)).partition(|(_, value)| value.contains("${secret:"));
-        let ini: BTreeMap<String, String> = self.settings().into_iter().filter(|(name, _)| !SERVER_SETTINGS.contains(&name.as_str()) && !name.starts_with("opcache.")).collect();
+        let ini: BTreeMap<String, String> = self.settings().into_iter().filter(|(name, _)| goes_to_a_browser(name)).collect();
         let writable: Vec<&str> = self.run.mounts.iter().filter(|mount| mount.source != MountSource::Tree).map(|mount| mount.guest.as_str()).collect();
         json!({
             "root": self.root,
@@ -602,6 +634,11 @@ ob_start(static function (string $azHtml): string {
 /// What azproxy itself wrote for the server: the router, the check of the health, the backup. Only what the pages reach of it goes out.
 fn is_own(path: &str) -> bool {
     path.rsplit('/').next().is_some_and(|name| name.starts_with("azrun-") || name == "azrun.ini")
+}
+
+/// Whether a browser gets the setting `name` of PHP ([`BROWSER_SETTINGS`]).
+fn goes_to_a_browser(name: &str) -> bool {
+    BROWSER_SETTINGS.iter().any(|known| name == *known || known.ends_with(['.', '_']) && name.starts_with(known))
 }
 
 /// The word after `flag` in a command.
