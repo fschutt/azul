@@ -200,6 +200,7 @@ fn the_arguments_of_a_connection_pin_the_host_and_never_carry_the_script_or_a_pa
         "IdentitiesOnly=yes",
         "PasswordAuthentication=no",
         "KbdInteractiveAuthentication=no",
+        "HostKeyAlias=mail.example.org",
     ] {
         assert!(joined.contains(wanted), "{wanted} missing from {joined}");
     }

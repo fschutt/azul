@@ -273,6 +273,8 @@ fn a_host_key_that_was_confirmed_in_the_store_is_the_only_one_ssh_takes() {
     assert!(has(&args, "StrictHostKeyChecking=yes"), "{args:?}");
     assert!(has(&args, &format!("UserKnownHostsFile=\"{}\"", root.join("known_hosts").display())), "{args:?}");
     assert!(args.iter().any(|a| a.starts_with("GlobalKnownHostsFile=")), "{args:?}");
+    assert!(has(&args, "HostKeyAlias=[Web1.example]:2222"), "{args:?}");
+    assert!(!args_of(&open.ssh("true")).iter().any(|a| a.starts_with("HostKeyAlias=")), "without a pin the user's own config decides");
     assert!(!args.iter().any(|a| a.contains("accept-new")), "{args:?}");
     assert_ne!(pinned.control_path(Path::new("/s")), open.control_path(Path::new("/s")), "a connection from before the pin is not used again");
 

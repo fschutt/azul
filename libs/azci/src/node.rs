@@ -149,12 +149,17 @@ fn path_option(path: &Path) -> String {
     }
 }
 
+/// How the `known_hosts` of the store names the host of `login` at `port`.
+fn pinned_name(login: &str, port: u16) -> String {
+    let host = login.rsplit_once('@').map_or(login, |(_, host)| host);
+    if port == 22 { host.to_string() } else { format!("[{host}]:{port}") }
+}
+
 /// The `known_hosts` of the store at `root` when it has a line for the host of `login` at `port` (a key that a person confirmed, see
 /// `install::trust_host`). A file that is there and cannot be read counts as one: ssh then refuses, instead of taking a new key.
 pub(crate) fn pins_for(root: &Path, login: &str, port: u16) -> Option<PathBuf> {
     let file = root.join("known_hosts");
-    let host = login.rsplit_once('@').map_or(login, |(_, host)| host);
-    let name = if port == 22 { host.to_string() } else { format!("[{host}]:{port}") };
+    let name = pinned_name(login, port);
     match fs::read(&file) {
         Ok(bytes) => String::from_utf8_lossy(&bytes)
             .lines()
@@ -253,6 +258,8 @@ impl Node {
                 "StrictHostKeyChecking=yes".to_string(),
                 format!("UserKnownHostsFile={}", path_option(file)),
                 format!("GlobalKnownHostsFile={}", if cfg!(windows) { "NUL" } else { "/dev/null" }),
+                // the line is found by the name it was written with, whatever HostName or HostKeyAlias of the user's own config make of the host
+                format!("HostKeyAlias={}", pinned_name(&self.login, self.port)),
             ],
             None => vec!["StrictHostKeyChecking=accept-new".to_string()],
         }

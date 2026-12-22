@@ -364,6 +364,8 @@ impl OpenSsh {
             "StrictHostKeyChecking=yes".to_string(),
             format!("UserKnownHostsFile={}", option_value(&target.known_hosts.display().to_string())),
             format!("GlobalKnownHostsFile={no_global_file}"),
+            // the line is found by the name it was written with, whatever HostName or HostKeyAlias of the user's own config make of the host
+            format!("HostKeyAlias={}", known_host_name(&target.host, target.port)),
             "IdentitiesOnly=yes".to_string(),
             "PasswordAuthentication=no".to_string(),
             "KbdInteractiveAuthentication=no".to_string(),
