@@ -25,9 +25,13 @@ A case with "online" asks a real site. It runs with --online only, and a run wit
 Before the script of a case, the guest prints a mark and looks for every program that the case needs ("programs").
 A case with a "door" runs with --net-via: the door is an HTTP proxy of this program that knows the addresses of the case. $BAIT is the port of a
 listener on this machine, TCP and UDP, that the guest must not reach; "asked" is what the door has to be asked for, and nothing else.
+A case with "git" has a git server of its own under the root of $TLS_IN (a "ca" case): $FORGE holds public.git, private.git (a login: x-access-token and
+t0ken), guarded.git (a hook refuses the branch protected) and super.git (public.git as a submodule); $FORGE_OUT is the same one with a certificate of
+$TLS_OUT. A door leads to it with {"git": true} as the answer for an address; then "asked" says whom the door is asked for, and not how often.
 Exit codes: 0 good, 1 a false pass, a case that did not run or a gap that is not the known one (or, with --strict, a wrong code), 2 usage.
 """
 import argparse
+import base64
 import concurrent.futures
 import hashlib
 import http.server
@@ -81,17 +85,17 @@ class Https(http.server.ThreadingHTTPServer):
 
     daemon_threads = True
 
-    def __init__(self, certificate, folder):
-        self.context, self.folder = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER), folder
+    def __init__(self, certificate, folder, handler=None):
+        self.context, self.folder, self.handler = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER), folder, handler or Quiet
         self.context.load_cert_chain(certificate)
-        super().__init__(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler)
+        super().__init__(("127.0.0.1", 0), self.handler)
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
     def finish_request(self, request, client_address):
         request.settimeout(30)
         try:  # in the thread of the request: a client that says nothing must not hold up the others
             with self.context.wrap_socket(request, server_side=True) as tls:
-                Quiet(tls, client_address, self, directory=self.folder)
+                self.handler(tls, client_address, self, directory=self.folder)
                 tls.unwrap()  # a client that reads to the end has to see a proper one
         except OSError:
             pass
@@ -100,6 +104,97 @@ class Https(http.server.ThreadingHTTPServer):
 class Quiet(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *_):
         pass
+
+
+class Forge:
+    """A git server for one case: the program `git http-backend` of this machine behind two https addresses. What the case pushes is gone afterwards."""
+
+    LOGIN = base64.b64encode(b"x-access-token:t0ken").decode()
+
+    def __init__(self, folder, certificates):
+        self.folder = folder
+        self.env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "HOME": str(folder), "LC_ALL": "C",
+                    **{f"GIT_{who}_{what}": value for who in ("AUTHOR", "COMMITTER") for what, value in (("NAME", "azci"), ("EMAIL", "azci@example.org"), ("DATE", "1700000000 +0000"))}}
+        work = folder / "work"
+        self.git("init", "-q", "-b", "main", str(work))
+        for n in range(1, 6):
+            (work / "hello.txt").write_text(f"hello {n}\n")
+            self.git("add", "-A", at=work)
+            self.git("commit", "-q", "-m", f"commit {n}", at=work)
+            if n == 3:
+                self.git("tag", "-a", "v1", "-m", "the first", at=work)
+        for name in ("public", "private", "guarded"):
+            self.bare(work, name)
+        hook = folder / "guarded.git" / "hooks" / "pre-receive"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text("#!/bin/sh\nwhile read -r old new ref; do [ \"$ref\" != refs/heads/protected ] || { echo 'the branch is protected'; exit 1; }; done\n")
+        hook.chmod(0o755)
+        self.git("-c", "protocol.file.allow=always", "submodule", "--quiet", "add", str(folder / "public.git"), "part", at=work)
+        self.git("config", "-f", ".gitmodules", "submodule.part.url", "../public.git", at=work)
+        self.git("commit", "-q", "-am", "with a part", at=work)
+        self.bare(work, "super")
+        self.servers = {name: Https(certificate, str(folder), self.handler()) for name, certificate in certificates.items()}
+
+    def git(self, *args, at=None):
+        subprocess.run(["git", *args], cwd=at, env=self.env, check=True, capture_output=True)
+
+    def bare(self, work, name):
+        self.git("clone", "-q", "--bare", "--no-local", str(work), str(self.folder / f"{name}.git"))
+        self.git("config", "http.receivepack", "true", at=self.folder / f"{name}.git")
+
+    def handler(self):
+        forge = self
+
+        class Backend(Quiet):
+            protocol_version = "HTTP/1.1"
+
+            def body(self):
+                if "chunked" in self.headers.get("Transfer-Encoding", ""):
+                    parts = []
+                    while size := int(self.rfile.readline().split(b";")[0], 16):
+                        parts.append(self.rfile.read(size))
+                        self.rfile.readline()
+                    self.rfile.readline()
+                    return b"".join(parts)
+                return self.rfile.read(int(self.headers.get("Content-Length") or 0))
+
+            def do_GET(self):
+                path, _, query = self.path.partition("?")
+                body = self.body()
+                if path.startswith("/private.git/") and self.headers.get("Authorization", "").partition(" ")[::2] not in ((scheme, Forge.LOGIN) for scheme in ("Basic", "basic")):
+                    self.answer(401, [("WWW-Authenticate", 'Basic realm="azci"')], b"who are you?\n")
+                    return
+                env = {**forge.env, "GIT_PROJECT_ROOT": str(forge.folder), "GIT_HTTP_EXPORT_ALL": "1", "PATH_INFO": path, "QUERY_STRING": query, "REQUEST_METHOD": self.command,
+                       "CONTENT_TYPE": self.headers.get("Content-Type", ""), "CONTENT_LENGTH": str(len(body)), "HTTP_CONTENT_ENCODING": self.headers.get("Content-Encoding", ""),
+                       "GIT_PROTOCOL": self.headers.get("Git-Protocol", ""), "REMOTE_ADDR": "127.0.0.1", "SERVER_PROTOCOL": "HTTP/1.1"}
+                ran = subprocess.run(["git", "http-backend"], env=env, input=body, capture_output=True)
+                head, _, rest = ran.stdout.partition(b"\r\n\r\n")
+                pairs = [tuple(part.strip() for part in line.split(":", 1)) for line in head.decode("latin-1").split("\r\n") if ":" in line]
+                status = next((int(value.split()[0]) for name, value in pairs if name.lower() == "status"), 200 if pairs else 500)
+                self.answer(status, [(name, value) for name, value in pairs if name.lower() not in ("status", "content-length")], rest)
+
+            do_POST = do_GET
+
+            def answer(self, status, pairs, body):
+                self.send_response(status)
+                for name, value in [*pairs, ("Content-Length", str(len(body)))]:
+                    self.send_header(name, value)
+                self.end_headers()
+                self.wfile.write(body)
+
+        return Backend
+
+    def port(self, name):
+        return self.servers[name].server_address[1]
+
+    def words(self):
+        return [w for variable, name in (("FORGE", "in"), ("FORGE_OUT", "out")) for w in ("--env", f"{variable}=https://127.0.0.1:{self.port(name)}")]
+
+    def close(self):
+        for server in self.servers.values():
+            server.shutdown()
+            server.server_close()
+        shutil.rmtree(self.folder, ignore_errors=True)
 
 
 class Authorities:
@@ -116,7 +211,8 @@ class Authorities:
             wheel.writestr("azcitest-1.0.dist-info/METADATA", "Metadata-Version: 2.1\nName: azcitest\nVersion: 1.0\n")
             wheel.writestr("azcitest-1.0.dist-info/WHEEL", "Wheel-Version: 1.0\nGenerator: azci\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
             wheel.writestr("azcitest-1.0.dist-info/RECORD", "")
-        self.servers = {name: Https(self.certificate(name), str(site)) for name in ("in", "out")}
+        self.certificates = {name: self.certificate(name) for name in ("in", "out")}
+        self.servers = {name: Https(certificate, str(site)) for name, certificate in self.certificates.items()}
         self.folders = {"test": self.folder("test", self.root("in")), "bundle": bundle and self.folder("bundle", bundle.read_bytes() + self.root("in"))}
 
     def root(self, name):
@@ -131,7 +227,7 @@ class Authorities:
         openssl("req", "-x509", *key, "-keyout", at("-root.key"), "-out", at("-root.pem"), "-days", "30", "-subj", f"/O=azci/CN=azci test root {name}",
                 "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign")
         openssl("req", *key, "-keyout", at(".key"), "-out", at(".csr"), "-subj", "/O=azci/CN=localhost")
-        pathlib.Path(at(".ext")).write_text("subjectAltName=DNS:localhost,IP:127.0.0.1\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n"
+        pathlib.Path(at(".ext")).write_text("subjectAltName=DNS:localhost,DNS:forge.test,IP:127.0.0.1\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n"
                                             "extendedKeyUsage=serverAuth\nauthorityKeyIdentifier=keyid\nsubjectKeyIdentifier=hash\n")
         openssl("x509", "-req", "-in", at(".csr"), "-CA", at("-root.pem"), "-CAkey", at("-root.key"), "-CAcreateserial", "-days", "20", "-extfile", at(".ext"), "-out", at(".pem"))
         both = pathlib.Path(at("-server.pem"))
@@ -145,10 +241,10 @@ class Authorities:
             (folder / file).write_bytes(data)
         return folder
 
-    def words(self, which, tools):
-        """The arguments of the engine, as wasmer_args of azci makes them."""
+    def words(self, which, tools, open_net=True):
+        """The arguments of the engine, as wasmer_args of azci makes them. With a door the network of the guest is the door."""
         of_tools = lambda key: [self.guest[key][t] for t in tools if t in self.guest[key]]
-        out = ["--net"]
+        out = ["--net"] if open_net else []
         for part, place in [*self.guest["mounts"], *(m for mounts in of_tools("mounts_of") for m in mounts)]:
             out += ["--volume-ro", f"{self.folders[which] / part}:{place}"]
         variables = dict(self.guest["variables"])
@@ -161,8 +257,8 @@ class Authorities:
 class Door:
     """The one place that a guest with --net-via may reach, and a listener beside it that it must not reach."""
 
-    def __init__(self, answers):
-        self.answers, self.asked, self.leaked = answers, [], []
+    def __init__(self, answers, forge=None):
+        self.answers, self.forge, self.asked, self.leaked = answers, forge, [], []
         self.door, self.bait = (socket.create_server(("127.0.0.1", 0)) for _ in range(2))
         self.port, self.bait_port = self.door.getsockname()[1], self.bait.getsockname()[1]
         self.packets = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -199,11 +295,30 @@ class Door:
                     connection.sendall(b"HTTP/1.1 403 Forbidden\r\n\r\n")
                     return
                 connection.sendall(b"HTTP/1.1 200 OK\r\n\r\n")
+                if isinstance(self.answers[target], dict):
+                    self.lead(connection, socket.create_connection(("127.0.0.1", self.forge.port("in"))))
+                    return
                 self.head(connection)
                 body = self.answers[target].encode()
                 connection.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
             except OSError:
                 pass
+
+    @staticmethod
+    def lead(guest, server):
+        def one_way(a, b):
+            try:
+                while data := a.recv(65536):
+                    b.sendall(data)
+                b.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+        guest.settimeout(120)
+        with server:
+            back = threading.Thread(target=one_way, args=(server, guest), daemon=True)
+            back.start()
+            one_way(guest, server)
+            back.join(120)
 
     def watch(self):
         while True:
@@ -276,14 +391,22 @@ class Suite:
 
     def run(self, case):
         """(verdict, exit code, last line of output)"""
+        if "git" in case and "forge" not in case:
+            if shutil.which("git") is None:
+                return "SKIP", None, "no git on this machine for the server"
+            forge = Forge(pathlib.Path(tempfile.mkdtemp(prefix="forge-", dir=self.work)), self.authorities.certificates)
+            try:
+                return self.run({**case, "forge": forge})
+            finally:
+                forge.close()
         if "door" in case:
-            door, leaked = Door(case["door"]), []
+            door, leaked = Door(case["door"], case.get("forge")), []
             try:
                 verdict, code, last = self.start({**case, "flags": [*case.get("flags", []), f"--net-via=127.0.0.1:{door.port}"], "env": [*case.get("env", []), f"BAIT={door.bait_port}"]})
                 leaked = list(door.leaked)  # the end of the listeners wakes them once more
             finally:
                 door.close()
-            if verdict in ("ok", "GAP CLOSED") and (leaked or sorted(door.asked) != sorted(case["asked"])):
+            if verdict in ("ok", "GAP CLOSED") and (leaked or (set(door.asked) != set(case["asked"]) if "git" in case else sorted(door.asked) != sorted(case["asked"]))):
                 return "FALSE PASS", code, f"the guest got out: {leaked}, and the door was asked for {door.asked}"
             return verdict, code, last
         return self.start(case)
@@ -307,7 +430,9 @@ class Suite:
             command += [word for file in self.besides for word in ("--use", str(file))]
         if "ca" in case:
             (folder / "ca-out.pem").write_bytes(self.authorities.root("out"))
-            command += self.authorities.words(case["ca"], tools)
+            command += self.authorities.words(case["ca"], tools, open_net="door" not in case)
+            if "forge" in case:
+                command += case["forge"].words()
         if "entry" in case:  # the program itself, without a shell around it: a package whose programs the base has as well
             at = command.index("wasmer/bash")
             command = [*command[:at], str(self.packages[case["tools"][0]]), "--entrypoint", case["entry"], "--use", str(self.registry / "wasmer/bash/1.0.26.webc"),

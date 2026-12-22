@@ -7049,6 +7049,146 @@
       }
     },
     {
+      "name": "task",
+      "version": "3.55.0",
+      "needs_engine": "7.6.0-p64",
+      "license": {
+        "spdx": "MIT",
+        "files": "the licence files of the tag",
+        "sha256": {
+          "LICENSE": "ae22882adc54d4c2cec2bb1ce5e0b252c7f3344efd55c72144738e8fcc89509b"
+        }
+      },
+      "needed_by": "repositories whose steps are tasks of a Taskfile (21 of 7624 surveyed workflows). task has a shell reader of its own and starts the programs of a job",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/go-task/task",
+        "ref": "v3.55.0",
+        "commit": "19bf8757e1f557c36fe074eb947b44d443af3016"
+      },
+      "go": {
+        "package": "./cmd/task",
+        "flags": [
+          "-ldflags=-s -w -X github.com/go-task/task/v3/internal/version.version=3.55.0"
+        ]
+      },
+      "smoke": {
+        "args": [
+          "--version"
+        ],
+        "expect": "3.55.0"
+      }
+    },
+    {
+      "name": "jaq",
+      "version": "3.2.0",
+      "needs_engine": "7.6.0-p64",
+      "license": {
+        "spdx": "MIT",
+        "files": "the licence files of the tag",
+        "sha256": {
+          "LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      },
+      "needed_by": "steps that filter JSON with jaq (21 of 7624 surveyed workflows)",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/01mf02/jaq",
+        "ref": "v3.2.0",
+        "commit": "0ee33bbcf44aed00c91748071e5031e8a5410339"
+      },
+      "cargo": {
+        "args": [
+          "-p",
+          "jaq",
+          "--bin",
+          "jaq",
+          "--no-default-features"
+        ],
+        "bin": "jaq"
+      },
+      "smoke": {
+        "args": [
+          "-n",
+          "6*7"
+        ],
+        "expect": "42"
+      }
+    },
+    {
+      "name": "gettext",
+      "version": "1.0",
+      "needs_engine": "7.6.0-p64",
+      "license": {
+        "spdx": "GPL-3.0-or-later",
+        "files": "COPYING of the release",
+        "sha256": {
+          "COPYING": "e79e9c8a0c85d735ff98185918ec94ed7d175efc377012787aebcf3b80f0d90b"
+        }
+      },
+      "needed_by": "envsubst in steps that fill a template (9 of 7624 surveyed workflows), and gettext and ngettext of shell scripts. The runtime programs of GNU gettext 1.0 (ftp.gnu.org), built by libs/azci-tools/gnu-wasix/build.sh; msgfmt and the other tools of a translator are not in it",
+      "get": "build",
+      "wasixcc_pin": "azlin9",
+      "source": {
+        "url": "https://ftp.gnu.org/gnu/gettext/gettext-1.0.tar.xz",
+        "sha256": "71132a3fb71e68245b8f2ac4e9e97137d3e5c02f415636eb508ae607bc01add7"
+      },
+      "build": [
+        "bash \"$AZCI_TOOLS_DIR/gnu-wasix/build.sh\" gettext"
+      ],
+      "tree": {
+        "top": "gettext"
+      },
+      "manifest": [
+        "[package]",
+        "name = \"azci/gettext\"",
+        "version = \"1.0.0\"",
+        "description = \"envsubst, gettext and ngettext of GNU gettext 1.0 as WebAssembly (WASIX), built from the release of ftp.gnu.org with wasixcc 0.4.7\"",
+        "",
+        "[fs]",
+        "\"/gettext\" = \"gettext\"",
+        "",
+        "[[module]]",
+        "name = \"envsubst\"",
+        "source = \"gettext/bin/envsubst\"",
+        "",
+        "[[module]]",
+        "name = \"gettext\"",
+        "source = \"gettext/bin/gettext\"",
+        "",
+        "[[module]]",
+        "name = \"ngettext\"",
+        "source = \"gettext/bin/ngettext\"",
+        "",
+        "[[command]]",
+        "name = \"envsubst\"",
+        "module = \"envsubst\"",
+        "runner = \"wasi\"",
+        "",
+        "[[command]]",
+        "name = \"gettext\"",
+        "module = \"gettext\"",
+        "runner = \"wasi\"",
+        "",
+        "[[command]]",
+        "name = \"ngettext\"",
+        "module = \"ngettext\"",
+        "runner = \"wasi\""
+      ],
+      "commands": [
+        "envsubst",
+        "gettext",
+        "ngettext"
+      ],
+      "smoke": {
+        "entrypoint": "envsubst",
+        "args": [
+          "--version"
+        ],
+        "expect": "1.0"
+      }
+    },
+    {
       "name": "wasix-just",
       "version": "1.59.0",
       "needs_engine": "7.6.0-p64",

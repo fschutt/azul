@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# gnu-wasix/build.sh NAME: one of the small programs that every runner of GitHub has (tar gzip sed grep find patch xz rsync zip unzip sqlite3) as WASIX programs,
+# gnu-wasix/build.sh NAME: one of the small programs that every runner of GitHub has (tar gzip sed grep find patch xz rsync zip unzip sqlite3 gettext) as WASIX programs,
 # run in the unpacked release (row kind "tree"). Installs NAME/bin/<command> and the licence into $AZCI_STAGE; the row mounts the tree at /NAME.
 # The packages of the Wasmer registry with these names have an old libc: tar starts no gzip, and every file they write loses its mode.
 # Needs: wasixcc on PATH with its pinned toolchain, a host make.
@@ -49,6 +49,12 @@ zip) make -f unix/Makefile CC=wasixcc AS=true LOCAL_ZIP="-O2 -g0 -DUNIX -DNO_ASM
   for p in zip zipnote zipsplit; do put $p $p; done ;;
 unzip) make -f unix/Makefile CC=wasixcc LOCAL_UNZIP="-DNO_LCHMOD -DLARGE_FILE_SUPPORT -DUNICODE_SUPPORT -DUTF8_MAYBE_NATIVE -DNO_WORKING_ISPRINT -include unistd.h -include utime.h" unzips > make.log 2>&1 || { grep -m 30 -E 'error|undefined|\*\*\*' make.log >&2; fail "make failed"; }
   for p in unzip funzip; do put $p $p; done ;; # zipinfo is unzip under another name
+gettext)
+  # the runtime programs only; the release has its own COPYING at the top
+  cp COPYING gettext-runtime/COPYING; cd gettext-runtime
+  configured --disable-nls --disable-rpath --disable-java --disable-csharp --disable-d --disable-modula2 --disable-c++ --disable-libasprintf --disable-shared --disable-threads --without-included-regex "${KNOWN[@]}"
+  make -C gnulib-lib -j"$J" > make.log 2>&1 && make -C src -j"$J" envsubst gettext ngettext >> make.log 2>&1 || { grep -m 30 -E 'error|undefined|\*\*\*' make.log >&2; fail "make failed"; }
+  for p in envsubst gettext ngettext; do put $p src/$p; done ;;
 sqlite3)
   # the shell of the release, with the locks of files that the libc has: two programs that write to one database wait for each other
   $CC $CFLAGS -DSQLITE_THREADSAFE=1 -DSQLITE_ENABLE_FTS5 -DSQLITE_ENABLE_RTREE -DSQLITE_ENABLE_MATH_FUNCTIONS -DSQLITE_ENABLE_DBSTAT_VTAB -DSQLITE_ENABLE_COLUMN_METADATA \
