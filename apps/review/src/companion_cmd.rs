@@ -26,6 +26,7 @@ use crate::{
     agent_window, board_view,
     companion_pen::{self, BoardInput, PenAt},
     companion_plug::with_companion,
+    companion_thumb::{self, Due},
     model::{Note, NoteState},
     page_view::{Applied, Context, Geometry, Looking},
     symbols_source::DirEntry,
@@ -394,11 +395,57 @@ pub fn publish(app: &RefAny, info: &CallbackInfo) {
     let strip = ui::strip_now(info);
     let canvas = canvas_now(info);
     with_companion(app, |g, s| {
-        let state = pen_state_of(s, strip.as_ref(), canvas.as_ref());
+        let mut state = pen_state_of(s, strip.as_ref(), canvas.as_ref());
+        state.thumb_id = publish_picture(g, s, matches!(state.surface, Surface::Whiteboard(_)));
         if let Some(host) = g.host_mut() {
             host.publish_pen(state);
         }
     });
+}
+
+/// The small picture of the page in view, or of the board (`over_board`), goes to the phones when it is another one; its number (0: there is
+/// none of what is looked at now).
+fn publish_picture(g: &mut crate::companion_plug::Glue, s: &AppState, over_board: bool) -> u32 {
+    let now = g.now();
+    let key = if over_board {
+        s.wb.try_borrow().ok().map(|glue| {
+            companion_thumb::Key::Board { id: board_number(glue.panel.wb.active_board().0), revision: glue.panel.wb.board.content_revision() }
+        })
+    } else {
+        s.file().map(|_| companion_thumb::Key::Page(s.ink.key_with(s.visible_page, (0, 0), s.page_map(s.visible_page).signature())))
+    };
+    let Some(key) = key else {
+        return 0;
+    };
+    let id = match g.thumb.due(&key, now) {
+        Due::Same(id) => return id,
+        Due::Later => {
+            // looked at again until it is due
+            g.touch();
+            return 0;
+        }
+        Due::Draw(id) => id,
+    };
+    let picture = if over_board {
+        s.wb.try_borrow().ok().map(|glue| {
+            let board = &glue.panel.wb.board;
+            let geometry = board_view::Geometry { items: board_view::box_round(board.cutouts().map(|c| c.rect)), window: (1.0, 1.0), zoom: (1.0, 1.0) };
+            companion_thumb::of_board(id, geometry.items_box(), board)
+        })
+    } else {
+        s.file().map(|file| {
+            let page = s.visible_page;
+            let map = s.page_map(page);
+            let size = (ui::PAGE_W, ui::page_h_with(s.most_extra_rows()));
+            companion_thumb::of_page(id, size, &file.page(page).1, &|y| map.to_display(y), s.strokes.iter().filter(|stroke| stroke.page == page))
+        })
+    };
+    let (Some(picture), Some(host)) = (picture, g.host_mut()) else {
+        return 0;
+    };
+    host.publish_thumbnail(picture);
+    g.thumb.sent(key, id, now);
+    id
 }
 
 /// The pen state of the window: the file and the page in view, the view of it, the pen and what a button would act on, and the place to go
