@@ -189,7 +189,7 @@ static JOB: [Key; 5] = [
     key("timeout_seconds", "Default: 60.", Shape::Int(1, 3600, 60)),
 ];
 
-static RUN: [Key; 13] = [
+static RUN: [Key; 14] = [
     key("runtime", "The tool that runs the app, from the tools store.", Shape::Table(&RUNTIME)),
     key("module", "Instead of runtime: a program among the files (files/app.wasm).", Shape::Text("files/app.wasm")),
     key("command", "The program and its words. ${HOST} and ${PORT} are filled in.", Shape::Texts("php")).needed(),
@@ -198,6 +198,7 @@ static RUN: [Key; 13] = [
     key("network", "loopback: the app reaches no other host.", Shape::Word(&["loopback"])),
     key("overlap", "true: the old and the new version run at the same time during a switch. Default: false.", Shape::Flag(false)),
     key("server", "false: a program that listens on no port. Default: true.", Shape::Flag(true)),
+    key("ask_ahead", "false: the proxy asks the database no question ahead for a person who is signed in. Default: true. Asking ahead makes the pages of the admin area fast when the database is far away; some of the answers are not used, which matters where the requests of the database are paid.", Shape::Flag(false)),
     key("secrets", "The names of the secrets. The values are set on the servers: azproxy set --site HOST --secret NAME.", Shape::Texts("APP_KEY")),
     key("env", "Environment variables. A secret is written ${secret:NAME}.", Shape::Map("TZ", "UTC")),
     key("limits", "The limits of the app.", Shape::Table(&RUN_LIMITS)),

@@ -32,10 +32,15 @@ fn page(request: &Request) -> (Key, Key) {
 }
 
 impl Hub {
-    /// Begins to ask ahead for a request to `app`; the app gets the name of it. `None` for a request of nobody, and while the database is away.
+    /// Begins to ask ahead for a request to `app`; the app gets the name of it. `None` for a request of nobody, while the database is away, and when the
+    /// site says no (`ask_ahead` in its `azproxy.json`).
     #[must_use]
     pub fn ask_ahead(&self, app: &str, request: &Request) -> Option<Running> {
         let who = person(request)?;
+        let site = self.sites()?.get(app)?;
+        if site.get().and_then(|live| live.meta.as_ref()?.run.as_ref().map(|run| run.ask_ahead)) == Some(false) {
+            return None;
+        }
         let answers = self.answers_of(app).into_iter().next().filter(|answers| !answers.is_down())?;
         let id = crate::random::hex_token(&mut azul_crypto::rng::OsRng, 10).ok()?;
         let (page, path) = page(request);
