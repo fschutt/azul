@@ -160,6 +160,8 @@ pub(crate) enum Act {
     Networks(crate::ws_networks::NetworksAct),
     /// A button of the Databases section.
     Databases(crate::ws_databases::DatabasesAct),
+    /// A button of the databases on the servers of the owner.
+    OwnDb(crate::ws_owndb::OwnDbAct),
     /// A button of the Monitor, Versions and Health pages, or of the advanced part of the databases.
     Site(crate::ws_site::SiteAct),
     /// Something on the Time page of the runners.
@@ -716,6 +718,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Programs(act) => crate::ws_host_programs::reduce(ws, act, &mut out),
         Act::Networks(act) => crate::ws_host_networks::reduce(ws, act, &mut out),
         Act::Databases(act) => crate::ws_host_databases::reduce(ws, act, &mut out),
+        Act::OwnDb(act) => crate::ws_host_owndb::reduce(ws, act, &mut out),
         Act::Site(act) => crate::ws_host_site::reduce(ws, act, &mut out),
         Act::Password(act) => crate::ws_password::reduce(ws, act, &mut out),
         Act::Access(act) => crate::ws_access::reduce(ws, act, &mut out),
@@ -1140,6 +1143,7 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
         Field::Requests(crate::ws_requests::RequestField::Reason) => Some(Act::Requests(crate::ws_requests::RequestsAct::Refuse)),
         Field::Requests(_) => Some(Act::Requests(crate::ws_requests::RequestsAct::Take)),
         Field::Databases(_) => Some(Act::Databases(crate::ws_databases::DatabasesAct::Enter)),
+        Field::OwnDb => Some(Act::OwnDb(crate::ws_owndb::OwnDbAct::Enter)),
         _ => None,
     };
     match act {
@@ -1315,6 +1319,10 @@ pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCa
     }
     if app.downcast_ref::<Manager>().is_some_and(|m| crate::ws_host_site::due(&m.ws, now())) {
         let _updated = run_timed(app, &mut info.callback_info, Act::Site(crate::ws_site::SiteAct::Look));
+        return TimerCallbackReturn::continue_and_refresh_dom();
+    }
+    if app.downcast_ref::<Manager>().is_some_and(|m| crate::ws_host_owndb::due(&m.ws)) {
+        let _updated = run_timed(app, &mut info.callback_info, Act::OwnDb(crate::ws_owndb::OwnDbAct::Look));
         return TimerCallbackReturn::continue_and_refresh_dom();
     }
     if app.downcast_ref::<Manager>().is_some_and(|m| crate::ws_host_times::due(&m.ws, now())) {

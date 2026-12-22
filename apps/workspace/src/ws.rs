@@ -291,6 +291,8 @@ pub(crate) enum Field {
     Networks(crate::ws_networks::NetworkField),
     /// A text of the databases (the name and the address of the one being added; an address never holds a password).
     Databases(crate::ws_databases::DatabaseField),
+    /// The name of the page, typed before its database is removed.
+    OwnDb,
     /// A text of the advanced part of the databases (a password among them).
     Adv(crate::ws_advdb::AdvField),
     /// A text of the Runners section (the name of a secret or of an agent being put into the list; never the secret itself).
@@ -380,7 +382,7 @@ impl Drafts {
             // the texts of the networks are kept by their screen (`Ws::draft`)
             Field::Networks(_) => "",
             // the texts of the databases are kept by their screen (`Ws::draft`)
-            Field::Databases(_) | Field::Adv(_) => "",
+            Field::Databases(_) | Field::OwnDb | Field::Adv(_) => "",
             // the texts of the Runners section are kept by their screen (`Ws::draft`)
             Field::Runners(_) | Field::Ssh(_) => "",
             // the texts of the pages are kept by their screen (`Ws::draft`)
@@ -434,7 +436,7 @@ impl Drafts {
             // the texts of the networks are kept by their screen (`Ws::keep_draft`)
             Field::Networks(_) => return,
             // the texts of the databases are kept by their screen (`Ws::keep_draft`)
-            Field::Databases(_) | Field::Adv(_) => return,
+            Field::Databases(_) | Field::OwnDb | Field::Adv(_) => return,
             // the texts of the Runners section are kept by their screen (`Ws::keep_draft`)
             Field::Runners(_) | Field::Ssh(_) => return,
             // the texts of the pages are kept by their screen (`Ws::keep_draft`)
@@ -567,6 +569,8 @@ pub(crate) enum Sheet {
     Networks(crate::ws_networks::NetworkSheet),
     /// The form that adds a database, or the question before one is taken out of the list.
     Databases(crate::ws_databases::DatabaseSheet),
+    /// A database on a server of the owner: where, what changes, the steps, its backups, its removal.
+    OwnDb(crate::ws_owndb::OwnDbSheet),
     /// A call to the machines that serve a page: deploy, roll out, roll back, preview, the links.
     Deploy(crate::ws_deploy::DeploySheet),
     /// The `.sdt` file that was opened, and where it goes.
@@ -749,6 +753,8 @@ pub(crate) struct Ws {
     pub(crate) networks_ui: crate::ws_networks::NetworksUi,
     /// What the databases screen holds: the form of the one being added.
     pub(crate) databases_ui: crate::ws_databases::DatabasesUi,
+    /// The databases on the servers of the owner.
+    pub(crate) owndb_ui: crate::ws_owndb::OwnDbUi,
     /// The site that is watched, and the advanced part of the databases.
     pub(crate) site_ui: crate::ws_site::SiteUi,
     /// The server makes a mailbox or a password now. Its answer is shown once, so there is one at a time.
@@ -791,6 +797,7 @@ impl Ws {
             Sheet::Deploy(_) => crate::ws_host_deploy::closed(self),
             Sheet::PageConnect(_) => crate::ws_host_connect::closed(self),
             Sheet::Databases(_) => crate::ws_host_databases::closed(self),
+            Sheet::OwnDb(_) => crate::ws_owndb::closed(&mut self.owndb_ui),
             Sheet::Requests(_) => crate::ws_host_requests::closed(self),
             _ => {}
         }
@@ -944,6 +951,7 @@ impl Ws {
             programs_ui: crate::ws_programs::ProgramsUi::default(),
             networks_ui: crate::ws_networks::NetworksUi::default(),
             databases_ui: crate::ws_databases::DatabasesUi::default(),
+            owndb_ui: crate::ws_owndb::OwnDbUi::default(),
             site_ui: crate::ws_site::SiteUi::default(),
             password_runs: false,
             access_ui: crate::ws_access::AccessUi::default(),

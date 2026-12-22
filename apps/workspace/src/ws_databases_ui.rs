@@ -26,7 +26,7 @@ use crate::{
     ws_groups_ui::{chip, gbutton, tag, GREEN, GREY, YELLOW},
     ws_guide::Step,
     ws_look::{button, code_block, controls, danger, dot, field, frame_page, heading, idle_button, muted, plain, primary, secret_field},
-    ws_overview::CARD,
+    ws_overview::{cards, CARD},
 };
 
 /// Why a button is off for a person who may not change the databases.
@@ -150,19 +150,21 @@ fn row(app: &RefAny, st: &DatabasesUi, database: &Database, index: usize, may: b
         .with_id(format!("workspace-database-row-{index}").as_str())
 }
 
-/// The Databases page: the list, or the guide's row while the list is empty.
-pub(crate) fn page(st: &DatabasesUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, advanced: Option<Dom>) -> Dom {
+/// The Databases page: the list, or the guide's row while there is no database at all. `own`: the ones on servers of the workspace, and whether
+/// there is one.
+pub(crate) fn page(st: &DatabasesUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, own: Option<(Dom, bool)>, advanced: Option<Dom>) -> Dom {
     let may = f.may_manage_servers(model);
     let add = act(DatabasesAct::Sheet(DatabaseSheet::Add));
     let list = &model.databases.list;
-    if list.is_empty() {
+    let (own, has_own) = own.map_or((None, false), |(part, has_one)| (Some(part), has_one));
+    if list.is_empty() && !has_own {
         let start = if may {
             primary(app, "azworkspace-guide-start", "workspace-databases-start", add)
         } else {
             idle_button(app, "azworkspace-guide-start", "workspace-databases-start", add, NOT_ALLOWED)
         };
         let guide = pieces::column(CARD, vec![pieces::block("font-weight: bold;", pieces::text(t(Step::Database.title()))), start]).with_id("workspace-databases-empty");
-        return frame_page("workspace-page-databases", vec![guide]);
+        return frame_page("workspace-page-databases", std::iter::once(cards("workspace-databases-guide", vec![guide])).chain(own).collect());
     }
     let rows: Vec<Dom> = list.iter().enumerate().map(|(index, database)| row(app, st, database, index, may)).collect();
     let mut children = vec![controls(vec![gbutton(app, "azworkspace-databases-add", "workspace-database-add", add, may, NOT_ALLOWED)])];
@@ -171,6 +173,7 @@ pub(crate) fn page(st: &DatabasesUi, model: &Workspace, f: &Facts<'_>, app: &Ref
     if f.backends.databases.is_sample() {
         children.push(muted(&t("azworkspace-backend-sample")).with_id("workspace-databases-sample"));
     }
+    children.extend(own);
     children.extend(advanced);
     frame_page("workspace-page-databases", children)
 }
@@ -255,7 +258,8 @@ fn remove_ask(model: &Workspace, f: &Facts<'_>, app: &RefAny, id: &str) -> Vec<D
 /// Form to bind a database to a Page site host, alias, and access mode.
 fn bind_form(st: &DatabasesUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, id: &str) -> Vec<Dom> {
     let db_name = model.database(id).map(|d| d.name.clone()).unwrap_or_default();
-    let mut rows = vec![muted(&t_args("azworkspace-databases-bind-for", &[("name", Arg::from(db_name.as_str()))]))];
+    // A WordPress on a database with foreign tables, or one that waits for its old posts, is the first thing that goes wrong.
+    let mut rows = vec![muted(&t_args("azworkspace-databases-bind-for", &[("name", Arg::from(db_name.as_str()))])), plain(&t("azworkspace-databases-bind-empty")).with_id("workspace-database-bind-empty")];
     rows.extend(said_words(f.notice));
     let hosts: Vec<String> = model
         .pages

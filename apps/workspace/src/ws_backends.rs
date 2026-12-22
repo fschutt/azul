@@ -45,6 +45,8 @@ pub(crate) struct Backends {
     pub(crate) connect: Arc<dyn ConnectBackend>,
     /// SQL relay of databases: bind, secret rotation, health check, statements, audit log.
     pub(crate) databases: Arc<dyn DatabasesBackend>,
+    /// The databases on the servers of the owner: set up, backups, restore, update, remove.
+    pub(crate) own_databases: Arc<dyn crate::ws_owndb_backend::OwnDbBackend>,
     /// The numbers of a site and the servers of its database.
     pub(crate) site: Arc<dyn crate::ws_site_backend::SiteBackend>,
     /// The updates of the servers, and taking over what is there.
@@ -67,6 +69,7 @@ impl Backends {
             mesh: Arc::new(AzciMesh::of_this_computer(Some(keyring.clone()), Some(timer_keyring))),
             connect: Arc::new(azproxy()),
             databases: Arc::new(AzproxyDatabases::new(azproxy())),
+            own_databases: Arc::new(crate::ws_owndb_backend::AzproxyOwnDb(azproxy())),
             fleet: Arc::new(AzproxyFleet::of_this_computer(owner_keyring.clone(), keyring.clone(), ssh.clone())),
             install: Arc::new(AzproxyInstall::of_this_computer(Some(keyring), Some(owner_keyring.clone()))),
             site: Arc::new(crate::ws_site_backend::AzproxySite(azproxy())),
@@ -78,12 +81,12 @@ impl Backends {
     /// A run whose programs are all missing: every call answers `NotBuilt` (the tests of the words of the screens).
     #[cfg(test)]
     pub(crate) fn unbuilt() -> Backends {
-        Backends { pages: Arc::new(Unbuilt), mesh: Arc::new(Unbuilt), install: Arc::new(Unbuilt), connect: Arc::new(AzproxyConnect::of_this_computer()), databases: Arc::new(Unbuilt), site: Arc::new(crate::ws_site_backend::AzproxySite(AzproxyConnect::of_this_computer())), fleet: Arc::new(FakeFleet::new().without_release()), runs: Arc::new(Unbuilt), times: Arc::new(crate::ws_times::AzciTimes(None)) }
+        Backends { pages: Arc::new(Unbuilt), mesh: Arc::new(Unbuilt), install: Arc::new(Unbuilt), connect: Arc::new(AzproxyConnect::of_this_computer()), databases: Arc::new(Unbuilt), own_databases: Arc::new(crate::ws_owndb_backend::AzproxyOwnDb(AzproxyConnect::of_this_computer())), site: Arc::new(crate::ws_site_backend::AzproxySite(AzproxyConnect::of_this_computer())), fleet: Arc::new(FakeFleet::new().without_release()), runs: Arc::new(Unbuilt), times: Arc::new(crate::ws_times::AzciTimes(None)) }
     }
 
     /// The stand-ins: empty machines at the time `now`, a mesh with a few machines and one request, an install that works.
     pub(crate) fn sample(now: u64) -> Backends {
-        Backends { pages: Arc::new(FakePages::new(now)), mesh: Arc::new(FakeMesh::sample(now)), install: Arc::new(FakeInstall::new()), connect: Arc::new(FakeConnect::new()), databases: Arc::new(FakeDatabases::sample(now)), site: Arc::new(crate::ws_site_backend::SampleSite::new(now, false, None)), fleet: Arc::new(FakeFleet::up_to_date()), runs: Arc::new(FakeRuns::sample(now)), times: Arc::new(crate::ws_times::SampleTimes(now)) }
+        Backends { pages: Arc::new(FakePages::new(now)), mesh: Arc::new(FakeMesh::sample(now)), install: Arc::new(FakeInstall::new()), connect: Arc::new(FakeConnect::new()), databases: Arc::new(FakeDatabases::sample(now)), own_databases: Arc::new(crate::ws_owndb_backend::SampleOwnDb::new(now)), site: Arc::new(crate::ws_site_backend::SampleSite::new(now, false, None)), fleet: Arc::new(FakeFleet::up_to_date()), runs: Arc::new(FakeRuns::sample(now)), times: Arc::new(crate::ws_times::SampleTimes(now)) }
     }
 }
 

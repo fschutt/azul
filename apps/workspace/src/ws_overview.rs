@@ -29,7 +29,7 @@ pub(crate) const CARD: &str = "gap: 8px; padding: 12px; min-width: 150px; flex-g
                     border: 1px solid system:separator; border-radius: 8px; box-sizing: border-box;";
 
 /// A row of cards that wraps.
-fn cards(id: &str, children: Vec<Dom>) -> Dom {
+pub(crate) fn cards(id: &str, children: Vec<Dom>) -> Dom {
     Dom::create_div()
         .with_css("display: flex; flex-direction: row; flex-wrap: wrap; gap: 10px; flex-shrink: 0;")
         .with_children(DomVec::from_vec(children))
