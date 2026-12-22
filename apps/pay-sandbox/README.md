@@ -230,7 +230,10 @@ webhooks itself. One PASS / FAIL line per flow; the exit code is the number of f
    checked to be there and dropped: never kept, shown back or sent.
 4. **No embedding elsewhere.** Every answer carries `Content-Security-Policy: frame-ancestors
    'self' http://127.0.0.1:* http://localhost:* http://[::1]:*`, `X-Frame-Options: SAMEORIGIN`,
-   `Referrer-Policy: no-referrer` and `X-Content-Type-Options: nosniff`.
+   `Referrer-Policy: same-origin` and `X-Content-Type-Options: nosniff`.
+   A website you visit cannot press a button here either: a request that changes something is
+   refused when the browser says another site sent it (`Sec-Fetch-Site`, `Origin`). curl, tests
+   and the app's backend send neither header and go on as before.
 5. **Never in release.** A release build refuses to start the sandbox, unless a local test
    stack opts in explicitly (`--local-test-stack`, `AZ_PAY_SANDBOX_ALLOW_RELEASE=1`, or
    `Config::local_test_stack` for a program that links it): the opt-in lifts this check alone,
