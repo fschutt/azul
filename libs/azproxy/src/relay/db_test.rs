@@ -74,7 +74,7 @@ fn ask(relay: &Relay, handle: &str, args: Json) -> (u16, Json) {
 
 /// Row 1, and that a text finds the number it names in every column of numbers.
 #[test]
-#[ignore = "needs a real database"]
+#[cfg_attr(not(feature = "real-relay-database"), ignore = "needs a real database")]
 fn real_database_a_number_matches_no_text_and_a_text_matches_its_number() {
     let db = owner();
     run(&db, &["DROP TABLE IF EXISTS azl_links", "CREATE TABLE azl_links (id BIGINT PRIMARY KEY, token VARCHAR(40), price DECIMAL(20,4), f DOUBLE)", "INSERT INTO azl_links VALUES (1234567890123456789, 'secret-a', 12.5, 0.5), (1234567890123456788, 'secret-b', 7, 1), (3, 'secret-c', 0, 2)"]);
@@ -93,7 +93,7 @@ fn real_database_a_number_matches_no_text_and_a_text_matches_its_number() {
 
 /// Rows 3, 4 and 14.
 #[test]
-#[ignore = "needs a real database"]
+#[cfg_attr(not(feature = "real-relay-database"), ignore = "needs a real database")]
 fn real_database_refuses_a_write_that_is_called_a_read_and_a_value_that_does_not_fit() {
     let db = owner();
     run(&db, &["DROP TABLE IF EXISTS azl_users", "CREATE TABLE azl_users (name VARCHAR(5), n INT)", "INSERT INTO azl_users VALUES ('a', 1), ('b', 2)"]);
@@ -112,7 +112,7 @@ fn real_database_refuses_a_write_that_is_called_a_read_and_a_value_that_does_not
 
 /// Row 5: eight visitors at once. `LAST_INSERT_ID()` is refused, and the answer of each insert says the id of this insert.
 #[test]
-#[ignore = "needs a real database"]
+#[cfg_attr(not(feature = "real-relay-database"), ignore = "needs a real database")]
 fn real_database_tells_each_visitor_the_id_of_his_own_row() {
     let db = owner();
     run(&db, &["DROP TABLE IF EXISTS azl_orders", "CREATE TABLE azl_orders (id INT AUTO_INCREMENT PRIMARY KEY, who VARCHAR(20))"]);
@@ -133,7 +133,7 @@ fn real_database_tells_each_visitor_the_id_of_his_own_row() {
 
 /// Rows 12 and 17.
 #[test]
-#[ignore = "needs a real database"]
+#[cfg_attr(not(feature = "real-relay-database"), ignore = "needs a real database")]
 fn real_database_names_what_it_cannot_run_and_writes_a_value_the_same_in_both_forms() {
     let db = owner();
     run(&db, &["DROP TABLE IF EXISTS azl_times", "CREATE TABLE azl_times (n INT, f FLOAT, d DATETIME(3), e DATETIME, t TIME(2), y DATE)", "INSERT INTO azl_times VALUES (1, 1.1, '2026-03-04 05:06:07.120', '2026-03-04 00:00:00', '-25:00:00.50', '2026-03-04'), (1, -0.25, '2026-03-04 00:00:00.000', '2026-03-04 05:06:07', '00:00:00.00', '2026-12-31')"]);
@@ -150,7 +150,7 @@ fn real_database_names_what_it_cannot_run_and_writes_a_value_the_same_in_both_fo
 
 /// A claim of a visitor who is nobody (0) finds no row by its text either.
 #[test]
-#[ignore = "needs a real database"]
+#[cfg_attr(not(feature = "real-relay-database"), ignore = "needs a real database")]
 fn real_database_a_claim_of_zero_matches_no_text() {
     let db = owner();
     run(&db, &["DROP TABLE IF EXISTS azl_notes", "CREATE TABLE azl_notes (owner VARCHAR(20), note VARCHAR(20))", "INSERT INTO azl_notes VALUES ('anna', 'x')"]);
@@ -171,7 +171,7 @@ fn real_database_a_claim_of_zero_matches_no_text() {
 /// Security review of 978f180c9f, rows 1 and 10: a hexadecimal number of the owner is a number, and the ways the help names for a column of
 /// bits and for large sums work.
 #[test]
-#[ignore = "needs a real database"]
+#[cfg_attr(not(feature = "real-relay-database"), ignore = "needs a real database")]
 fn real_database_reads_a_hexadecimal_number_as_it_is_written() {
     let db = owner();
     run(&db, &["DROP TABLE IF EXISTS azl_flags", "CREATE TABLE azl_flags (id INT PRIMARY KEY, flags INT, b BIT(8), cents DECIMAL(30,0))", "INSERT INTO azl_flags VALUES (1, 1, 0, 9007199254740993), (2, 2, 0, 0), (3, 3, 0, 0)"]);
@@ -193,7 +193,7 @@ fn real_database_reads_a_hexadecimal_number_as_it_is_written() {
 
 /// `AZL_TEST_DB_READER` is the same database with a user who has SELECT alone.
 #[test]
-#[ignore = "needs a real TiDB"]
+#[cfg_attr(not(feature = "real-relay-database"), ignore = "needs a real TiDB")]
 fn real_tidb_answers_a_visitor_with_a_user_who_only_reads_and_counts_the_rows_of_a_list() {
     let db = owner();
     run(&db, &["DROP TABLE IF EXISTS azl_list", "CREATE TABLE azl_list (id INT PRIMARY KEY, a VARCHAR(20)) DEFAULT CHARSET utf8mb4 COLLATE utf8mb4_unicode_ci", "INSERT INTO azl_list VALUES (1, 'x'), (2, 'X'), (3, 'y'), (4, 'x'), (5, 'x')"]);

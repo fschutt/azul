@@ -1183,7 +1183,8 @@ fn servers_that_failed_at_one_moment_try_again_at_different_ones() {
             State::load(&site_of(&proxy)).next
         })
         .collect();
-    assert!(nexts.len() == 3 && nexts.iter().all(|next| *next > NOW + 3600), "{nexts:?}");
+    // Each has a place of its own in the quarter hour after the wait, by its key. The keys are new in each run, so two of three may meet.
+    assert!(nexts.len() >= 2 && nexts.iter().all(|next| (NOW + 3600..NOW + 3600 + 900).contains(next)), "{nexts:?}");
 }
 
 #[test]

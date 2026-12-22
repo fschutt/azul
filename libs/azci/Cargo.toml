@@ -34,6 +34,8 @@ mesh = ["dep:azlin-storage", "dep:security-framework", "dep:iroh", "dep:iroh-mdn
 real-network-tests = []
 # For tests: the test that starts the cache Worker code with node runs instead of being ignored. Off by default.
 real-node-tests = []
+# For tests: the tests that write an entry of their own into the login keychain of this Mac run instead of being ignored. Off by default.
+real-keychain = []
 # Wasmer inside this program (src/engine_embedded.rs): the engine of the tool store as a library, started as a process of its own
 # (`AZCI_ENGINE=embedded`). Off unless asked for. Wasmer ends a guest by unwinding, so it needs `panic = "unwind"`: build it with
 # `cargo build --profile azci-embedded`; the release profile aborts and the build says so. Cranelift is the only compiler in it.
