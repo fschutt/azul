@@ -94,6 +94,12 @@ impl ServiceLimits {
     }
 }
 
+/// How long so many bytes may travel on a slow line, 32 KB a second (seconds): what a record gets on top of its usual time.
+#[must_use]
+pub fn travel_secs(bytes: usize) -> u64 {
+    bytes as u64 / 32_000
+}
+
 #[cfg(test)]
 #[path = "limits_test.rs"]
 mod limits_test;

@@ -277,6 +277,9 @@ impl Service {
         if !self.keys.iter().any(|k| k["key_id"] == json!(key_id)) {
             return reply(409, json!({ "error": "unknown_key" }));
         }
+        if self.messages.iter().any(|m| m["id"] == json!(id) && m["sender"] != json!(caller)) {
+            return reply(409, json!({ "error": "id_taken" }));
+        }
         self.seq += 1;
         self.messages.push(json!({
             "seq": self.seq, "id": id, "sender": caller, "key_id": key_id, "body": message, "sig": sig,
@@ -805,4 +808,249 @@ fn a_service_from_before_suite_3_closes_the_room_with_a_notice_that_says_it_is_t
     assert_eq!(ada.room.state, Membership::Closed, "asking again would not change it");
     assert_eq!(refused.problem.expect("a notice").keys(), vec!["azmeet-service-too-old"]);
     assert!(s.rows.is_empty());
+}
+
+/// The part of the one request for all rooms (`crate::watch`) that answers `d`: the service gives the same as to the room's own.
+fn watched(d: &Device, service: &Service) -> Value {
+    let seen = d.room.seen();
+    let rev = seen.members_rev.map(|rev| format!("&members_rev={rev}")).unwrap_or_default();
+    let (status, body) = service.sync(&format!("for={}&after={}&keys_after={}{rev}", d.me.device(), seen.after, seen.keys_after));
+    assert_eq!(status, 200);
+    serde_json::from_str(&body).unwrap()
+}
+
+#[test]
+fn a_room_reads_from_the_one_request_what_it_reads_alone() {
+    let (id, invite) = room();
+    let mut service = Service::new(&id, &invite);
+    let (mut ada, mut ben) = ada_and_ben(&mut service, &id, &invite);
+    ada.room.send(&ada.me, "first", service.now);
+    settle(&mut ada, &mut service);
+    assert!(ben.room.is_watchable());
+
+    // Ben writes at the same moment: his own request is on its way when the answer comes.
+    let before = ben.room.seen();
+    ben.room.send(&ben.me, "mine", service.now);
+    let call = ben.room.next_call(&ben.me, service.now, WATCHED).unwrap();
+    let changes = ben.room.on_watched(&ben.me, 200, Some(watched(&ben, &service)), service.now);
+    assert_eq!(changes.arrived.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["first"]);
+    assert_ne!(ben.room.seen(), before);
+    let (status, body) = service.handle(&ben.me, &call);
+    ben.room.on_answer(&ben.me, &call.what, Some(status), &body, service.now);
+    settle(&mut ben, &mut service);
+    let texts = |d: &Device| d.room.messages().iter().map(|m| m.text.clone()).collect::<Vec<_>>();
+    assert_eq!(texts(&ben), ["first", "mine"]);
+
+    // The same news a second time (an older request that was replaced is answered too) change nothing.
+    let answer = watched(&ada, &service);
+    assert_eq!(ada.room.on_watched(&ada.me, 200, Some(answer.clone()), service.now).arrived.len(), 1);
+    assert!(ada.room.on_watched(&ada.me, 200, Some(answer), service.now).arrived.is_empty());
+    assert_eq!(texts(&ada), ["first", "mine"]);
+
+    // No entry is no news. An entry that cannot be read makes the room ask for itself. A room that has ended is closed.
+    assert_eq!(ben.room.on_watched(&ben.me, 200, None, service.now), Changes::default());
+    assert_eq!(ben.room.next_call(&ben.me, service.now, WATCHED).map(|c| c.what), None);
+    ben.room.on_watched(&ben.me, 200, Some(json!({ "room": 5 })), service.now);
+    assert_eq!(ben.room.next_call(&ben.me, service.now, WATCHED).unwrap().what, CallKind::Sync);
+    ben.room.on_watched(&ben.me, 404, None, service.now);
+    assert_eq!(ben.room.state, Membership::Closed);
+    assert!(!ben.room.is_watchable());
+}
+
+#[test]
+fn a_record_without_a_key_is_given_up_after_three_quiet_answers() {
+    let (id, invite) = room();
+    let mut service = Service::new(&id, &invite);
+    let mut ada = device(1, "Ada", &id, Some(invite.clone()));
+    ada.room.join();
+    settle(&mut ada, &mut service);
+    ada.room.send(&ada.me, "before Ben came", service.now);
+    settle(&mut ada, &mut service);
+    let mut ben = device(2, "Ben", &id, Some(invite));
+    ben.room.join();
+    let call = ben.room.next_call(&ben.me, service.now, WATCHED).unwrap();
+    let (status, body) = service.handle(&ben.me, &call);
+    ben.room.on_answer(&ben.me, &call.what, Some(status), &body, service.now);
+    ben.room.on_watched(&ben.me, 200, Some(watched(&ben, &service)), service.now);
+    assert!(ben.room.reads_again(), "the record waits for its key");
+    // Ben's app has nothing of it on its disk, so the service must keep it.
+    ben.room.mark_stored();
+    assert_eq!(ben.room.stored(), service.messages[0]["seq"].as_u64().unwrap() - 1);
+    let shown: Vec<bool> = (0..3).map(|_| ben.room.on_watched(&ben.me, 200, None, service.now).shown).collect();
+    assert_eq!(shown.iter().filter(|s| **s).count(), 1, "{shown:?}");
+    assert!(!ben.room.reads_again());
+    assert_eq!(ben.room.before_join(), 1);
+    ben.room.mark_stored();
+    assert_eq!(ben.room.stored(), ben.room.seen().after);
+}
+
+/// Hands what `from` wrote over a connection to `to`, and the word that it arrived back.
+fn hand_over(from: &mut Device, to: &mut Device) {
+    for record in from.room.peer_records(&from.me) {
+        let id = record.id.clone();
+        to.room.take_record(&to.me, record);
+        assert!(to.room.holds(&id, from.me.device()));
+        from.room.confirm(&from.me, to.me.device(), &[id]);
+    }
+}
+
+fn linked(devices: &[&Device]) -> BTreeSet<String> {
+    devices.iter().map(|d| d.me.device().to_string()).collect()
+}
+
+#[test]
+fn a_message_every_member_confirms_never_reaches_the_service() {
+    let (id, invite) = room();
+    let mut service = Service::new(&id, &invite);
+    let (mut ada, mut ben) = ada_and_ben(&mut service, &id, &invite);
+    ada.room.send(&ada.me, "a key first", service.now);
+    settle(&mut ada, &mut service);
+    settle(&mut ben, &mut service);
+    ada.room.set_linked(linked(&[&ben]));
+    let sent = ada.room.send(&ada.me, "just us", service.now).unwrap();
+    assert!(ada.room.is_sending(&sent), "nobody has it yet");
+    hand_over(&mut ada, &mut ben);
+    assert!(!ada.room.is_sending(&sent));
+    settle(&mut ada, &mut service);
+    assert_eq!(service.messages.len(), 1, "only the first one");
+    assert_eq!(ben.room.messages().last().unwrap().text, "just us");
+}
+
+#[test]
+fn a_connection_that_dies_in_the_middle_loses_nothing() {
+    let (id, invite) = room();
+    let mut service = Service::new(&id, &invite);
+    let (mut ada, mut ben) = ada_and_ben(&mut service, &id, &invite);
+    ada.room.send(&ada.me, "a key first", service.now);
+    settle(&mut ada, &mut service);
+    settle(&mut ben, &mut service);
+    ada.room.set_linked(linked(&[&ben]));
+    ada.room.peer_records(&ada.me);
+    // The record goes out, the connection looks alive (a phone that fell asleep), and no word comes back.
+    let sent = ada.room.send(&ada.me, "are you there", service.now).unwrap();
+    assert_eq!(ada.room.peer_records(&ada.me).len(), 1);
+    let start = service.now;
+    assert_eq!(ada.room.next_call(&ada.me, start, WATCHED).map(|c| c.what), None);
+    assert_eq!(ada.room.next_call(&ada.me, start + crate::delivery::CONFIRM_MS - 1, WATCHED).map(|c| c.what), None);
+    assert!(ada.room.is_sending(&sent), "a crash now keeps it as unsent");
+    service.now = start + crate::delivery::CONFIRM_MS;
+    let call = ada.room.next_call(&ada.me, service.now, WATCHED).unwrap();
+    assert!(matches!(call.what, CallKind::PostMessage(_)));
+    let (status, body) = service.handle(&ada.me, &call);
+    ada.room.on_answer(&ada.me, &call.what, Some(status), &body, service.now);
+    assert!(!ada.room.is_sending(&sent));
+    settle(&mut ben, &mut service);
+    assert_eq!(ben.room.messages().iter().filter(|m| m.text == "are you there").count(), 1);
+}
+
+#[test]
+fn a_member_who_is_away_gets_it_from_the_service_and_nobody_gets_it_twice() {
+    let (id, invite) = room();
+    let mut service = Service::new(&id, &invite);
+    let (mut ada, mut ben) = ada_and_ben(&mut service, &id, &invite);
+    let mut cleo = device(3, "Cleo", &id, Some(invite));
+    cleo.room.join();
+    settle(&mut cleo, &mut service);
+    settle(&mut ada, &mut service);
+    ada.room.send(&ada.me, "a key first", service.now);
+    for d in [&mut ada, &mut ben, &mut cleo] {
+        settle(d, &mut service);
+    }
+    // Cleo is offline: the service gets the message at once, Ben has it over the connection.
+    ada.room.set_linked(linked(&[&ben]));
+    ada.room.send(&ada.me, "for all three", service.now);
+    hand_over(&mut ada, &mut ben);
+    let call = ada.room.next_call(&ada.me, service.now, WATCHED).unwrap();
+    assert!(matches!(call.what, CallKind::PostMessage(_)), "without a wait");
+    let (status, body) = service.handle(&ada.me, &call);
+    ada.room.on_answer(&ada.me, &call.what, Some(status), &body, service.now);
+    // Ada goes, Cleo comes: the two were never online together.
+    settle(&mut cleo, &mut service);
+    settle(&mut ben, &mut service);
+    for d in [&ben, &cleo] {
+        assert_eq!(d.room.messages().iter().filter(|m| m.text == "for all three").count(), 1);
+    }
+    // Cleo answers while nobody else is there.
+    cleo.room.set_linked(BTreeSet::new());
+    cleo.room.send(&cleo.me, "I am late", service.now);
+    settle(&mut cleo, &mut service);
+    settle(&mut ada, &mut service);
+    assert_eq!(ada.room.messages().last().unwrap().text, "I am late");
+}
+
+#[test]
+fn a_record_the_service_must_keep_does_not_wait_behind_one_that_waits_for_its_word() {
+    let (id, invite) = room();
+    let mut service = Service::new(&id, &invite);
+    let (mut ada, mut ben) = ada_and_ben(&mut service, &id, &invite);
+    ada.room.send(&ada.me, "a key first", service.now);
+    settle(&mut ada, &mut service);
+    settle(&mut ben, &mut service);
+    ada.room.set_linked(linked(&[&ben]));
+    let first = ada.room.send(&ada.me, "first", service.now).unwrap();
+    let second = ada.room.send(&ada.me, "second", service.now).unwrap();
+    ada.room.peer_records(&ada.me);
+    ada.room.next_call(&ada.me, service.now, WATCHED);
+    // The second is confirmed, the first is not: it alone goes to the service.
+    ada.room.confirm(&ada.me, ben.me.device(), &[second.id.clone()]);
+    assert!(!ada.room.is_sending(&second) && ada.room.is_sending(&first));
+    let call = ada.room.next_call(&ada.me, service.now + crate::delivery::CONFIRM_MS, WATCHED).unwrap();
+    assert_eq!(call.what, CallKind::PostMessage(first.id.clone()));
+}
+
+/// Ada, Ben and Cleo with a key for the three, and a message of Ada's whose id Cleo puts on a text of its own.
+fn a_copied_id() -> (Service, Device, Device, Device, RoomMessage) {
+    let (id, invite) = room();
+    let mut service = Service::new(&id, &invite);
+    let (mut ada, mut ben) = ada_and_ben(&mut service, &id, &invite);
+    let mut cleo = device(3, "Cleo", &id, Some(invite));
+    cleo.room.join();
+    settle(&mut cleo, &mut service);
+    settle(&mut ada, &mut service);
+    ada.room.send(&ada.me, "a key first", service.now);
+    for d in [&mut ada, &mut ben, &mut cleo] {
+        settle(d, &mut service);
+    }
+    cleo.room.peer_records(&cleo.me);
+    let real = ada.room.send(&ada.me, "the real one", service.now).unwrap();
+    assert!(cleo.room.requeue(&real.id, Entry::message("a copy", None, service.now)));
+    (service, ada, ben, cleo, real)
+}
+
+#[test]
+fn a_member_who_copies_the_id_of_a_message_does_not_hide_it() {
+    let (mut service, mut ada, mut ben, mut cleo, real) = a_copied_id();
+    for record in cleo.room.peer_records(&cleo.me) {
+        assert!(ben.room.take_record(&ben.me, record).1);
+    }
+    assert!(!ben.room.holds(&real.id, ada.me.device()), "Ben does not say that he has Ada's");
+    settle(&mut ada, &mut service);
+    settle(&mut ben, &mut service);
+    assert!(ben.room.holds(&real.id, ada.me.device()));
+    let texts: Vec<&str> = ben.room.messages().iter().map(|m| m.text.as_str()).collect();
+    assert!(texts.contains(&"a copy") && texts.contains(&"the real one"), "{texts:?}");
+    let count = ben.room.messages().len();
+    for record in ada.room.peer_records(&ada.me) {
+        assert!(!ben.room.take_record(&ben.me, record).1, "listed once");
+    }
+    assert_eq!(ben.room.messages().len(), count);
+}
+
+#[test]
+fn a_message_whose_id_is_taken_at_the_service_stays_unsent_and_does_not_hold_up_the_next() {
+    let (mut service, mut ada, mut ben, mut cleo, real) = a_copied_id();
+    settle(&mut cleo, &mut service);
+    ada.room.set_linked(BTreeSet::new());
+    let next = ada.room.send(&ada.me, "the next one", service.now).unwrap();
+    settle(&mut ada, &mut service);
+    assert!(ada.room.is_sending(&real), "the service has somebody else's");
+    assert!(!ada.room.is_sending(&next));
+    // The members get it directly, and say so.
+    let record = ada.room.peer_records(&ada.me).into_iter().find(|r| r.id == real.id).unwrap();
+    for d in [&mut ben, &mut cleo] {
+        d.room.take_record(&d.me, record.clone());
+        assert!(d.room.holds(&real.id, ada.me.device()));
+        ada.room.confirm(&ada.me, d.me.device(), &[real.id.clone()]);
+    }
+    assert!(!ada.room.is_sending(&real));
 }
