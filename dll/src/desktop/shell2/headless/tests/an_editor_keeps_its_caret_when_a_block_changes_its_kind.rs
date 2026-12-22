@@ -93,6 +93,22 @@ fn under_the_ribbon(data: &RefAny, below: Vec<Dom>) -> Dom {
     body
 }
 
+/// The editor under a hint that is there as long as it has no text, as an app writes a placeholder.
+extern "C" fn page_with_a_hint(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
+    let state = data.downcast_ref::<NotesEditor>().map(|app| app.editor.clone()).expect("the app's state");
+    let mut body = Dom::create_body().with_css("margin: 0px;");
+    if state.doc.plain_text().as_str().trim().is_empty() {
+        body.add_child(Dom::create_div().with_css("height: 20px;").with_child(
+            Dom::create_text_do_not_use_without_block_level_wrapper("Write something"),
+        ));
+    }
+    body.with_child(
+        RichTextEditor::create(state)
+            .with_on_change(data.clone(), keep_editor_state as RichTextEditorOnChangeCallbackType)
+            .content_dom(),
+    )
+}
+
 struct Editor {
     window: HeadlessWindow,
     app: Arc<RefCell<RefAny>>,
@@ -397,4 +413,12 @@ fn a_line_put_in_leaves_the_caret_below_it_on_any_page() {
         let texts: Vec<&str> = heard.iter().map(|(_, text)| text.as_str()).collect();
         assert_eq!(texts, ["One", "", "X", "Two"], "{heard:?}");
     }
+}
+
+/// The hint in front of the editor goes with the first letter: the editor keeps the keyboard.
+#[test]
+fn an_editor_keeps_the_keyboard_when_something_in_front_of_it_goes() {
+    let empty = vec![RichBlock::paragraph("")];
+    let heard = Editor::open_in(page_with_a_hint, empty, 0, 0, 0).typed("a").typed("b").typed("c").heard();
+    assert_eq!(heard, [(RichBlockKind::Paragraph, "abc".to_string())]);
 }

@@ -1102,6 +1102,12 @@ fn host_dom(editor: &RichTextEditor, data: Option<&RefAny>, range: Option<PageRa
     if data.is_some() {
         host = host.with_contenteditable(true);
     }
+    // The one host is the same node wherever it stands: a hint in front of it that goes with the first
+    // letter took its place, and the focus and the caret went with the hint. (A page's host is known by
+    // its place: its id says where the page begins, which typing moves.)
+    if range.is_none() && !ctx.host_id.is_empty() {
+        host = host.with_key(ctx.host_id);
+    }
     for (index, block) in ctx.doc.blocks().iter().enumerate() {
         // The blocks before the stop, and the block the stop cuts.
         let cut_here = index == stop_block && stop_byte > 0;
