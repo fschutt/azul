@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_phone_login",
-    "description": "The login screen on the phone's layout (Pixel 8, 412 x 915, flora): the art and the name of the app at the top, Create Account and Sign in at the bottom. The art is a figure of the calendar of the Tres Riches Heures, picked by the date: April at the first start, November on a device that knows its account. Create Account signs in and the workspace opens. A refusal says its reason. Light and dark mode.",
+    "description": "The login screen on the phone's layout (Pixel 8, 412 x 915, flora): a picture at the top, the name of the app, Create Account and Sign in at the bottom. The picture is the calendar miniature of the month from the Tres Riches Heures: April at the first start, November on a device that knows its account. Create Account signs in and the workspace opens. A refusal says its reason. Light and dark mode.",
     "only_on": [
       "linux",
       "windows",
@@ -83,10 +83,6 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-login-caption"
-      },
-      {
-        "op": "assert_exists",
         "selector": "#workspace-login-form"
       },
       {
@@ -112,14 +108,6 @@
       {
         "op": "find_node_by_text",
         "text": "Azlin Workspace"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "April · Limbourg brothers"
       },
       {
         "op": "assert_response",
@@ -243,10 +231,6 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-login-caption"
-      },
-      {
-        "op": "assert_exists",
         "selector": "#workspace-login-form"
       },
       {
@@ -272,14 +256,6 @@
       {
         "op": "find_node_by_text",
         "text": "Azlin Workspace"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "November · Limbourg brothers"
       },
       {
         "op": "assert_response",
@@ -347,10 +323,6 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-login-caption"
-      },
-      {
-        "op": "assert_exists",
         "selector": "#workspace-login-form"
       },
       {
@@ -376,14 +348,6 @@
       {
         "op": "find_node_by_text",
         "text": "Azlin Workspace"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "November · Limbourg brothers"
       },
       {
         "op": "assert_response",
@@ -472,10 +436,6 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-login-caption"
-      },
-      {
-        "op": "assert_exists",
         "selector": "#workspace-login-form"
       },
       {
@@ -501,14 +461,6 @@
       {
         "op": "find_node_by_text",
         "text": "Azlin Workspace"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "April · Limbourg brothers"
       },
       {
         "op": "assert_response",
@@ -576,10 +528,6 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-login-caption"
-      },
-      {
-        "op": "assert_exists",
         "selector": "#workspace-login-form"
       },
       {
@@ -605,14 +553,6 @@
       {
         "op": "find_node_by_text",
         "text": "Azlin Workspace"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "November · Limbourg brothers"
       },
       {
         "op": "assert_response",

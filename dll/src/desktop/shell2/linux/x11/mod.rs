@@ -3130,6 +3130,9 @@ impl X11Window {
                 size.dpi as f32 / 96.0
             );
         }
+        let scale = size.get_hidpi_factor().inner.get();
+        crate::desktop::shell2::common::opening::fit_new_window(&mut options, crate::desktop::display::get_monitors().as_ref(), |_| scale);
+        size.dimensions = options.window_state.size.dimensions;
         let position = options.window_state.position;
         // Place window on the monitor specified by `window_state.monitor_id` (default 0).
         let monitor_id = options.window_state.monitor_id.into_option().unwrap_or(0);
@@ -3952,13 +3955,8 @@ impl X11Window {
 
         // Calculate window position
         let (x, y) = match position {
-            WindowPosition::Initialized(pos) => {
-                // Explicit position requested - use it relative to monitor
-                (
-                    (target_monitor.position.x + pos.x as isize) as i32,
-                    (target_monitor.position.y + pos.y as isize) as i32,
-                )
-            }
+            // a place on the whole desktop, as the window's state reports it
+            WindowPosition::Initialized(pos) => (pos.x, pos.y),
             WindowPosition::Uninitialized => {
                 // Center on target monitor using physical sizes (monitor geometry is in physical pixels).
                 let phys = size.get_physical_size();

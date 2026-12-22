@@ -62,6 +62,7 @@ use objc2_foundation::{
 use rust_fontconfig::FcFontCache;
 
 use super::common::debug_server::LogCategory;
+use super::common::zoom::{Frame, Zoom};
 
 /// Number of `windowDidResize:` notifications observed across macOS windows.
 pub(super) static WINDOW_DID_RESIZE_SEEN: core::sync::atomic::AtomicUsize =
@@ -339,6 +340,23 @@ extern "C" fn open_scene_valves_on_main(_context: *mut std::ffi::c_void) {
             window.request_redraw();
         }
     }
+}
+
+/// `rect` as the arithmetic of [`Zoom`] takes it.
+fn frame_of(rect: NSRect) -> Frame {
+    Frame { x: rect.origin.x, y: rect.origin.y, width: rect.size.width, height: rect.size.height }
+}
+
+/// `frame` as AppKit takes it.
+fn ns_rect_of(frame: Frame) -> NSRect {
+    NSRect::new(NSPoint::new(frame.x, frame.y), NSSize::new(frame.width, frame.height))
+}
+
+/// The usable part of the screen `window` is on: without the menu bar and the Dock. A window that is
+/// not on a screen yet counts for the main one.
+fn usable_frame(window: &NSWindow, mtm: MainThreadMarker) -> Option<Frame> {
+    let screen = window.screen().or_else(|| NSScreen::mainScreen(mtm))?;
+    Some(frame_of(screen.visibleFrame()))
 }
 
 fn primary_screen_height() -> Option<f64> {
@@ -4391,6 +4409,20 @@ define_class!(
             }
         }
 
+        /// The green button, a double click on the title bar or the menu's "Zoom": the engine sets the
+        /// frame itself, so that whoever asks, one frame is kept to go back to.
+        #[unsafe(method(windowShouldZoom:toFrame:))]
+        fn window_should_zoom(&self, _window: &NSWindow, _new_frame: NSRect) -> bool {
+            let ours = self.ivars().window_ptr.get();
+            if let Some(window_ptr) = ours {
+                let macos_window = unsafe { &mut *(window_ptr as *mut MacOSWindow) };
+                macos_window.zoom_with(Zoom::toggle);
+                macos_window.check_maximized_state();
+            }
+            // AppKit zooms only a window the engine does not hold yet
+            ours.is_none()
+        }
+
         /// Called when the window is resized
         #[unsafe(method(windowDidResize:))]
         fn window_did_resize(&self, _notification: &NSNotification) {
@@ -5235,6 +5267,8 @@ pub struct MacOSWindow {
     cpu_backend: crate::desktop::shell2::headless::CpuBackend,
     /// Window is open flag
     is_open: bool,
+    /// The frame the window goes back to when it stops filling its screen.
+    zoom: Zoom,
     /// The parent this window was attached to with `addChildWindow` (its
     /// registry key), so `close_window` can detach it again. 0 = none.
     child_of: u64,
@@ -6256,6 +6290,9 @@ impl MacOSWindow {
             screen_frame.size.height
         );
 
+        // AppKit counts in points: one unit of a position is one logical px.
+        super::common::opening::fit_new_window(&mut options, crate::desktop::display::get_monitors().as_ref(), |_| 1.0);
+
         // Determine window size from options
         let window_size = options.window_state.size.dimensions;
         let width = window_size.width as f64;
@@ -6529,6 +6566,45 @@ impl MacOSWindow {
             }
         }
 
+        // The decorations come before the place and the size: a changed style mask keeps the size of the
+        // content, not of the window, so a window that filled the screen would end a title bar short of it.
+        log_trace!(
+            LogCategory::Window,
+            "[MacOSWindow::new] Applying window decorations: {:?}",
+            options.window_state.flags.decorations
+        );
+        {
+            let mut style_mask = window.styleMask();
+            match options.window_state.flags.decorations {
+                WindowDecorations::Normal => {
+                    // Keep default decorations.
+                }
+                WindowDecorations::NoTitle | WindowDecorations::NoTitleAutoInject => {
+                    // Extended frame: controls visible but no title
+                    style_mask.insert(NSWindowStyleMask::FullSizeContentView);
+                    window.setStyleMask(style_mask);
+                    unsafe {
+                        window.setTitlebarAppearsTransparent(true);
+                        window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
+                    }
+                }
+                WindowDecorations::NoControls => {
+                    // Title bar but no controls
+                    style_mask.remove(NSWindowStyleMask::Closable);
+                    style_mask.remove(NSWindowStyleMask::Miniaturizable);
+                    window.setStyleMask(style_mask);
+                }
+                WindowDecorations::None => {
+                    // Keep `Resizable` on borderless windows so AppKit preserves native edge-drag resizing.
+                    style_mask.remove(NSWindowStyleMask::Titled);
+                    style_mask.remove(NSWindowStyleMask::Closable);
+                    style_mask.remove(NSWindowStyleMask::Miniaturizable);
+                    window.setStyleMask(style_mask);
+                }
+            }
+        }
+        window.setContentSize(content_rect.size);
+
         // DO NOT show the window yet - we will show it after the first frame
         // is ready to prevent white flash
         log_trace!(
@@ -6575,57 +6651,29 @@ impl MacOSWindow {
             LogCategory::Window,
             "[MacOSWindow::new] Applying window frame state..."
         );
+        let mut zoom = Zoom::default();
         unsafe {
             match options.window_state.flags.frame {
                 WindowFrame::Fullscreen => {
                     window.toggleFullScreen(None);
                 }
                 WindowFrame::Maximized => {
-                    window.performZoom(None);
+                    if let Some(usable) = usable_frame(&window, mtm) {
+                        zoom = Zoom::filled_at_start(frame_of(window.frame()), usable);
+                        window.setFrame_display(ns_rect_of(usable), false);
+                        // the first layout is made for the size the window has, not for the one it goes back to
+                        if let Some(view) = window.contentView() {
+                            let size = view.bounds().size;
+                            options.window_state.size.dimensions =
+                                azul_core::geom::LogicalSize::new(size.width as f32, size.height as f32);
+                        }
+                    }
                 }
                 WindowFrame::Minimized => {
                     window.miniaturize(None);
                 }
                 WindowFrame::Normal => {
                     // Window is already in normal state
-                }
-            }
-        }
-
-        // Apply initial window decorations from options
-        // This must be done before window is visible to avoid flicker
-        log_trace!(
-            LogCategory::Window,
-            "[MacOSWindow::new] Applying window decorations: {:?}",
-            options.window_state.flags.decorations
-        );
-        {
-            let mut style_mask = window.styleMask();
-            match options.window_state.flags.decorations {
-                WindowDecorations::Normal => {
-                    // Keep default decorations.
-                }
-                WindowDecorations::NoTitle | WindowDecorations::NoTitleAutoInject => {
-                    // Extended frame: controls visible but no title
-                    style_mask.insert(NSWindowStyleMask::FullSizeContentView);
-                    window.setStyleMask(style_mask);
-                    unsafe {
-                        window.setTitlebarAppearsTransparent(true);
-                        window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
-                    }
-                }
-                WindowDecorations::NoControls => {
-                    // Title bar but no controls
-                    style_mask.remove(NSWindowStyleMask::Closable);
-                    style_mask.remove(NSWindowStyleMask::Miniaturizable);
-                    window.setStyleMask(style_mask);
-                }
-                WindowDecorations::None => {
-                    // Keep `Resizable` on borderless windows so AppKit preserves native edge-drag resizing.
-                    style_mask.remove(NSWindowStyleMask::Titled);
-                    style_mask.remove(NSWindowStyleMask::Closable);
-                    style_mask.remove(NSWindowStyleMask::Miniaturizable);
-                    window.setStyleMask(style_mask);
                 }
             }
         }
@@ -7009,6 +7057,7 @@ impl MacOSWindow {
             #[cfg(feature = "cpurender")]
             cpu_backend: crate::desktop::shell2::headless::CpuBackend::for_config(&config),
             is_open: true,
+            zoom,
             child_of: if is_popup_child || is_dialog_child {
                 options.parent_window_id
             } else {
@@ -7545,8 +7594,9 @@ impl MacOSWindow {
             }
         }
 
-        // Position (if explicitly set — overrides center())
-        if let WindowPosition::Initialized(pos) = self.common.current_window_state().position {
+        // Position (if explicitly set — overrides center()); a window that fills its screen is where it belongs
+        let fills = self.common.current_window_state().flags.frame == WindowFrame::Maximized;
+        if let (WindowPosition::Initialized(pos), false) = (self.common.current_window_state().position, fills) {
             unsafe {
                 // Flip Y against the primary screen height (Cocoa's global bottom-left origin).
                 if let Some(primary_height) = primary_screen_height() {
@@ -7727,21 +7777,17 @@ impl MacOSWindow {
                         WindowFrame::Minimized => {
                             self.window.miniaturize(None);
                         }
-                        WindowFrame::Maximized => {
-                            // Only call `performZoom` when not already zoomed since it toggles state.
-                            if !self.window.isZoomed() {
-                                self.window.performZoom(None);
-                            }
+                        // it goes back to the frame it had before the full screen
+                        WindowFrame::Maximized if previous.flags.frame == WindowFrame::Fullscreen => {
+                            self.window.toggleFullScreen(None);
                         }
+                        WindowFrame::Maximized => self.zoom_with(Zoom::fill),
                         WindowFrame::Normal => {
                             // Restore from whatever state we were in.
                             if previous.flags.frame == WindowFrame::Minimized {
                                 self.window.deminiaturize(None);
                             } else if previous.flags.frame == WindowFrame::Maximized {
-                                // zoom is a toggle – calling it when zoomed restores.
-                                if self.window.isZoomed() {
-                                    self.window.performZoom(None);
-                                }
+                                self.zoom_with(|zoom, now, usable| if now.fills(&usable) { zoom.go_back(usable) } else { now });
                             } else if previous.flags.frame == WindowFrame::Fullscreen {
                                 self.window.toggleFullScreen(None);
                             }
@@ -8744,6 +8790,20 @@ impl MacOSWindow {
         }
     }
 
+    /// Sets the frame that `next` answers for the window's frame now and the usable part of its screen.
+    fn zoom_with(&mut self, next: impl FnOnce(&mut Zoom, Frame, Frame) -> Frame) {
+        let Some(usable) = usable_frame(&self.window, self.mtm) else {
+            return;
+        };
+        let now = frame_of(self.window.frame());
+        let frame = next(&mut self.zoom, now, usable);
+        if frame != now {
+            let window = self.window.clone();
+            // AppKit answers with `windowDidResize:` while this runs
+            window.setFrame_display_animate(ns_rect_of(frame), true, true);
+        }
+    }
+
     /// Updates window frame state by comparing window bounds against the screen's visible frame.
     fn check_maximized_state(&mut self) {
         // Skip check if in fullscreen mode
@@ -8751,25 +8811,11 @@ impl MacOSWindow {
             return;
         }
 
-        let window_frame = self.window.frame();
-
-        // Get the visible frame of the screen (excludes menu bar and dock)
-        let screen_frame = unsafe {
-            if let Some(screen) = self.window.screen() {
-                screen.visibleFrame()
-            } else {
-                // No screen available, can't determine maximized state
-                return;
-            }
+        // The visible frame of the screen excludes the menu bar and the Dock.
+        let Some(screen) = self.window.screen() else {
+            return;
         };
-
-        // Consider window maximized if it matches the screen's visible frame
-        // Allow small tolerance for rounding errors
-        let tolerance = 5.0;
-        let is_maximized = (window_frame.origin.x - screen_frame.origin.x).abs() < tolerance
-            && (window_frame.origin.y - screen_frame.origin.y).abs() < tolerance
-            && (window_frame.size.width - screen_frame.size.width).abs() < tolerance
-            && (window_frame.size.height - screen_frame.size.height).abs() < tolerance;
+        let is_maximized = frame_of(self.window.frame()).fills(&frame_of(screen.visibleFrame()));
 
         let new_frame = if is_maximized {
             WindowFrame::Maximized
@@ -11071,12 +11117,12 @@ fn position_window_on_monitor(
             })
         }
         WindowPosition::Uninitialized => {
-            // No explicit position - center on target monitor
-            let center_x =
-                screen_frame.origin.x + (screen_frame.size.width - window_frame.size.width) / 2.0;
-            let center_y =
-                screen_frame.origin.y + (screen_frame.size.height - window_frame.size.height) / 2.0;
-            (center_x, center_y)
+            // No explicit position: the middle of what the menu bar and the Dock leave of the monitor
+            let usable = target_screen.visibleFrame();
+            (
+                usable.origin.x + (usable.size.width - window_frame.size.width) / 2.0,
+                usable.origin.y + (usable.size.height - window_frame.size.height) / 2.0,
+            )
         }
         WindowPosition::RelativeToParentWindow(offset) => {
             // Convert parent content top-left + offset to AppKit bottom-left coordinates using primary screen height.
@@ -11086,7 +11132,7 @@ fn position_window_on_monitor(
             ) {
                 (Some((cx, cy)), Some(primary_height)) => {
                     let top_left_y = cy + f64::from(offset.y);
-                    // Use content height because the borderless style mask is applied after positioning.
+                    // The content's height: a parent's offset is the top of the content.
                     let content_height = unsafe { window.contentRectForFrameRect(window_frame) }
                         .size
                         .height;

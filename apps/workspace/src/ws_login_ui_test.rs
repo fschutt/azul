@@ -1,4 +1,4 @@
-//! The login screen as it is drawn: the art beside the form on a desktop and above it on a phone, the two buttons.
+//! The login screen as it is drawn: the form beside the picture on a desktop and under it on a phone, the two buttons.
 
 use std::path::PathBuf;
 
@@ -7,8 +7,8 @@ use azworkspace_core::{account::create_now, admin_model::Workspace, key_store::M
 use super::*;
 use crate::{has_id, ws::Services};
 
-/// The day of the tests: the lord in the blue robe of April.
-static DAY: (u32, u32) = (4, 14);
+/// The month of the tests: April, the couple with the rings.
+const MONTH: u32 = 4;
 
 fn app() -> RefAny {
     RefAny::new(())
@@ -17,9 +17,9 @@ fn app() -> RefAny {
 /// A window on the login screen, as a real start shows it.
 fn window(phone: bool) -> Ws {
     let mut ws = Ws::with(PathBuf::from("/azworkspace-test-nothing-is-written-here"), Workspace::default(), Limits::default(), Services::sample(), None);
-    ws.login = LoginUi { required: true, day: DAY, ..LoginUi::default() };
+    ws.login = LoginUi { required: true, month: MONTH, ..LoginUi::default() };
     ws.phone = phone;
-    ws.login_art = ws_login_art::decode(ws_login_art::of(DAY.0, DAY.1));
+    ws.login_art = ws_login_art::decode(ws_login_art::of(MONTH));
     ws
 }
 
@@ -45,21 +45,21 @@ fn texts(dom: &Dom, out: &mut Vec<String>) {
 }
 
 #[test]
-fn a_desktop_shows_the_art_and_the_name_on_the_left_and_the_form_on_the_right() {
+fn a_desktop_shows_the_name_and_the_form_on_the_left_and_the_picture_on_the_right() {
     let _english = crate::l10n::in_english();
     let dom = screen(&window(false), &app());
-    for id in [ID, "workspace-login-panel", "workspace-login-name", "workspace-login-art", "workspace-login-caption", "workspace-login-form", "workspace-login-create", "workspace-login-log-in"] {
+    for id in [ID, "workspace-login-panel", "workspace-login-name", "workspace-login-art", "workspace-login-form", "workspace-login-create", "workspace-login-log-in"] {
         assert!(has_id(&dom, id), "{id}");
     }
     assert!(!has_id(&dom, "workspace-login-band"));
     assert!(!has_id(&dom, "workspace-login-account"), "no account file: no account label");
     let mut order = Vec::new();
     ids_in_order(&dom, &["workspace-login-panel", "workspace-login-form"], &mut order);
-    assert_eq!(order, ["workspace-login-panel", "workspace-login-form"], "the art comes first: it is the left side");
+    assert_eq!(order, ["workspace-login-form", "workspace-login-panel"], "the form comes first: it is the left side");
 }
 
 #[test]
-fn a_phone_shows_the_art_and_the_name_at_the_top_and_the_form_at_the_bottom() {
+fn a_phone_shows_the_picture_at_the_top_and_the_form_at_the_bottom() {
     let _english = crate::l10n::in_english();
     let dom = screen(&window(true), &app());
     for id in ["workspace-login-band", "workspace-login-name", "workspace-login-art", "workspace-login-form", "workspace-login-create", "workspace-login-log-in"] {
@@ -68,44 +68,38 @@ fn a_phone_shows_the_art_and_the_name_at_the_top_and_the_form_at_the_bottom() {
     assert!(!has_id(&dom, "workspace-login-panel"));
     let mut order = Vec::new();
     ids_in_order(&dom, &["workspace-login-band", "workspace-login-form"], &mut order);
-    assert_eq!(order, ["workspace-login-band", "workspace-login-form"], "the art comes first: it is the top");
+    assert_eq!(order, ["workspace-login-band", "workspace-login-form"], "the picture comes first: it is the top");
 }
 
 #[test]
-fn the_screen_says_the_name_the_caption_of_the_month_and_the_two_buttons_and_nothing_else() {
+fn the_screen_says_the_name_and_the_two_buttons_and_nothing_else() {
     let _english = crate::l10n::in_english();
     for phone in [false, true] {
         let mut said = Vec::new();
         texts(&screen(&window(phone), &app()), &mut said);
-        let may_say = ["April · Limbourg brothers", "Azlin Workspace", "Create Account", "Sign in"];
+        let may_say = ["Azlin Workspace", "Create Account", "Sign in"];
         for text in &said {
             assert!(text.trim().is_empty() || may_say.contains(&text.as_str()), "phone: {phone}: {text:?} is said");
         }
-        for must in ["April · Limbourg brothers", "Azlin Workspace"] {
-            assert!(said.iter().any(|text| text == must), "phone: {phone}: {must:?} is not said: {said:?}");
-        }
+        assert!(said.iter().any(|text| text == "Azlin Workspace"), "phone: {phone}: {said:?}");
     }
 }
 
 #[test]
-fn the_month_picks_the_figure_and_its_caption() {
+fn the_month_picks_the_picture_and_its_spoken_name() {
     let _english = crate::l10n::in_english();
-    let mut ws = window(false);
-    ws.login.day = (11, 19);
-    let mut said = Vec::new();
-    texts(&screen(&ws, &app()), &mut said);
-    assert!(said.iter().any(|t| t == "November · Limbourg brothers"), "{said:?}");
-    assert!(!said.iter().any(|t| t.starts_with("April")), "{said:?}");
+    assert_eq!(spoken(ws_login_art::of(4)), "April: a painting from the Très Riches Heures");
+    assert_eq!(spoken(ws_login_art::of(11)), "November: a painting from the Très Riches Heures");
 }
 
 #[test]
-fn without_the_picture_the_side_of_the_art_is_the_ground_with_the_name() {
+fn without_the_picture_the_form_has_the_window_alone() {
     let _english = crate::l10n::in_english();
     let mut ws = window(false);
     ws.login_art = None;
     let dom = screen(&ws, &app());
-    assert!(has_id(&dom, "workspace-login-panel") && has_id(&dom, "workspace-login-name"));
-    assert!(!has_id(&dom, "workspace-login-art"));
+    assert!(has_id(&dom, "workspace-login-name") && has_id(&dom, "workspace-login-form"));
+    assert!(!has_id(&dom, "workspace-login-art") && !has_id(&dom, "workspace-login-panel"));
 }
 
 #[test]

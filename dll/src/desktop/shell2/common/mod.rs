@@ -73,6 +73,8 @@ pub mod layout;
 pub mod log_gate;
 /// Top-level window owned by another window (stays above, minimizes, and closes with its owner).
 pub mod owned_window;
+/// Where a new window opens: on a screen that is there, no larger than its usable part.
+pub mod opening;
 /// Ending the process from a thread that is not the UI thread: the worker
 /// asks, the run loop exits with everything else stopped.
 pub mod process_exit;
@@ -96,6 +98,8 @@ pub mod webview;
 /// The X11 backend on a non-Linux host (`x11-macos`): library names per host,
 /// the macOS windowing request, and the "X11 drives this process" flag.
 pub mod x11_host;
+/// A window that fills the usable part of its screen and goes back to the frame it had (macOS sets both itself).
+pub mod zoom;
 
 // Re-exports for convenience
 /// Re-exported from `azul_core::window` so shells and the headless runner share breakpoints.

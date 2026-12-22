@@ -64,8 +64,8 @@ pub(crate) struct LoginUi {
     pub(crate) step: Step,
     /// How "Sign in" reaches the key here.
     pub(crate) route: Route,
-    /// The month and the day the screen was opened on, by the local date: they pick the figure of the art.
-    pub(crate) day: (u32, u32),
+    /// The month the screen was opened in, by the local date: it picks the picture.
+    pub(crate) month: u32,
     /// Unix timestamp when the current session expires (only tracked for real runs with a login).
     pub(crate) session_expires_at: Option<u64>,
     /// The account file is of a newer version: it is not written over, so nobody signs in with this program.
@@ -75,7 +75,7 @@ pub(crate) struct LoginUi {
 impl Default for LoginUi {
     /// Signed in already: what a sample run and a test start with.
     fn default() -> LoginUi {
-        LoginUi { required: false, file: None, step: Step::Idle, route: Route::Keyring, day: (1, 1), session_expires_at: None, newer: None }
+        LoginUi { required: false, file: None, step: Step::Idle, route: Route::Keyring, month: 1, session_expires_at: None, newer: None }
     }
 }
 
@@ -100,7 +100,7 @@ impl LoginUi {
                 (None, Step::Refused(words), None)
             }
         };
-        LoginUi { required: true, file, step, route: Route::of(phone, false), day: crate::ws_login_art::today(), session_expires_at, newer }
+        LoginUi { required: true, file, step, route: Route::of(phone, false), month: crate::ws_login_art::this_month(), session_expires_at, newer }
     }
 
     /// Expires a live or remembered session when `now >= session_expires_at`: removes

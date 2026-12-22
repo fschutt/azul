@@ -2,8 +2,8 @@
 //!
 //! The app keeps the kit's `RefAny` in its own state and asks it for:
 //! - the window ([`window_options`]: `NoTitle`, a compact minimum size,
-//!   maximized on the first start and then where and as big as the user left
-//!   it - [`crate::window_place`] - or `--size`) and the app config ([`app_config`]: the app theme and mode the
+//!   in the middle of the screen on the first start and then where and as big as
+//!   the user left it - [`crate::window_place`] - or `--size`) and the app config ([`app_config`]: the app theme and mode the
 //!   user chose in any Azlin app - `~/.azlin/config.json`, over the app's
 //!   `settings.json` - unless the app pins its theme ([`pin_theme`]), a
 //!   `--theme` / `--mode` switch winning for one run);
@@ -131,9 +131,6 @@ pub struct Kit {
     /// The update kit, from `update::app::start` on (`None`: the app has none): the periodic
     /// check [`on_window_created`] arms and the banner's offer.
     pub updates: Option<crate::update::app::AppUpdates>,
-    /// The app opens at its own size on its first start, not maximized ([`keep_default_size`]:
-    /// a calculator, a clock, a wizard).
-    pub keeps_default_size: bool,
     /// The typefaces the app ships, each as (what, its license): the About's Fonts row
     /// ([`add_font_credit`]); none, no row.
     pub font_credits: Vec<(String, String)>,
@@ -413,23 +410,12 @@ pub fn create_kit_in(
         pinned_theme: None,
         config_path,
         updates: None,
-        keeps_default_size: false,
         font_credits: Vec::new(),
         spelling: None,
         background: azul::app::ServiceSupport::NotNeeded,
         window_size: (0.0, 0.0),
         trust,
     })
-}
-
-/// The app opens at its own default size on its first start instead of maximized - for a
-/// small tool or a wizard, whose window is laid out for that size. It still opens where and as
-/// big as the user left it afterwards. Call it after [`create_kit`], before [`window_options`].
-pub fn keep_default_size(kit_ref: &RefAny) {
-    let mut kit = kit_ref.clone();
-    if let Some(mut k) = kit.downcast_mut::<Kit>() {
-        k.keeps_default_size = true;
-    };
 }
 
 /// Credits a typeface the app ships (`what`, its `license`): the About says it in a Fonts row,
@@ -555,9 +541,9 @@ pub fn remove_kit_icons(config: &mut AppConfig) {
 }
 
 /// The main window: the app's title, `NoTitle` (the app draws the title row), a minimum size,
-/// the create callback, and where it opens ([`window_place`]): maximized on the first start
-/// (over the default size, what un-maximizing returns to), then where and as big as the user
-/// left it; a `--size` or `--shot` run at its size.
+/// the create callback, and where it opens ([`window_place`]): at the default size in the middle of
+/// the screen on the first start, then where and as big as the user left it; a `--size` or `--shot`
+/// run at its size. The engine makes no window larger than the usable part of its screen.
 #[must_use]
 pub fn window_options(
     kit: &RefAny,
@@ -575,11 +561,8 @@ pub fn window_options(
             } else {
                 window_place::load(&k.window_place_path())
             };
-            let mut startup =
+            let startup =
                 window_place::startup(saved, scripted, k.args.size.unwrap_or(default_size));
-            if saved.is_none() && k.keeps_default_size {
-                startup.maximized = false;
-            }
             k.window_size = startup.size;
             (k.spec.name.to_string(), startup)
         }

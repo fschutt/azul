@@ -506,25 +506,28 @@ pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
     ws.login = crate::ws_login::LoginUi::default();
 }
 
-/// The day of the pictures of a first start: 14 April, the lord in the blue robe.
-static LOGIN_DAY_FIRST: (u32, u32) = (4, 14);
-/// The day of the pictures of a device that comes back: 19 November, the swineherd.
-static LOGIN_DAY_BACK: (u32, u32) = (11, 19);
+/// The month of the pictures of a first start: April, the couple with the rings.
+const LOGIN_MONTH_FIRST: u32 = 4;
+/// The month of the pictures of a device that comes back: November, the swineherd.
+const LOGIN_MONTH_BACK: u32 = 11;
 
 /// The login screen of a first start (`login`), of a device that knows its account (`login-returning`, the key made in
-/// the sample keyring), and of a device whose key belongs to another account (`login-refused`). The date is fixed, so
-/// that the figure of the art is the same in every run: April at a first start, November on a device that comes back.
+/// the sample keyring), and of a device whose key belongs to another account (`login-refused`). The month is fixed, so
+/// that the picture is the same in every run: April at a first start, November on a device that comes back.
+/// `login-month-7` is a first start in July.
 fn login_scene(ws: &mut Ws, name: &str) {
     use crate::ws_login::{LoginAct, LoginUi, Step};
     reset(ws, admin_model::sample());
-    if name != "login" {
+    let month = name.strip_prefix("login-month-").and_then(|month| month.parse().ok());
+    let first = name == "login" || month.is_some();
+    if !first {
         press(ws, Act::Login(LoginAct::Create));
         ws.notice = None;
     }
     let file = ws.login.file.clone();
     let step = if name == "login-refused" { Step::Refused(Words::new("azworkspace-login-other-key")) } else { Step::Idle };
-    let day = if name == "login" { LOGIN_DAY_FIRST } else { LOGIN_DAY_BACK };
-    ws.login = LoginUi { required: true, file, step, route: azworkspace_core::account::Route::of(azul_appkit::form::touch_platform(), false), day, session_expires_at: None, newer: None };
+    let month = month.unwrap_or(if first { LOGIN_MONTH_FIRST } else { LOGIN_MONTH_BACK });
+    ws.login = LoginUi { required: true, file, step, route: azworkspace_core::account::Route::of(azul_appkit::form::touch_platform(), false), month, session_expires_at: None, newer: None };
     ws.login_art_tried = false;
 }
 
@@ -534,7 +537,7 @@ fn login_signed_in_scene(ws: &mut Ws) {
     use crate::ws_login::LoginAct;
     reset(ws, admin_model::sample());
     ws.login.required = true;
-    ws.login.day = LOGIN_DAY_FIRST;
+    ws.login.month = LOGIN_MONTH_FIRST;
     press(ws, Act::Login(LoginAct::Create));
 }
 
@@ -1340,6 +1343,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             ws.workspace.onboarding.stopped = true;
         }
         "login" | "login-returning" | "login-refused" => login_scene(ws, name),
+        month if month.starts_with("login-month-") => login_scene(ws, month),
         "login-signed-in" => login_signed_in_scene(ws),
         "dashboard-start" | "dashboard" | "dashboard-drawer" => dashboard_scene(ws, name),
         "databases-empty" | "databases-add" | "databases-one" | "databases" | "databases-two" => databases_scene(ws, name),

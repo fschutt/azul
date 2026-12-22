@@ -560,11 +560,15 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         let phone = guard.ws.form.resolved() == FormFactor::Phone;
         guard.ws.set_phone(phone);
         guard.ws.width = info.get_window_width();
-        // the art of the login screen is decoded once, when the screen is first shown
-        if (guard.ws.login.shown() || guard.ws.is_stranger()) && !guard.ws.login_art_tried {
-            guard.ws.login_art_tried = true;
-            let (month, day) = guard.ws.login.day;
-            guard.ws.login_art = ws_login_art::decode(ws_login_art::of(month, day));
+        // the picture of the login screen is decoded once, when the screen is first shown, and given back behind it (7 MB)
+        if guard.ws.login.shown() || guard.ws.is_stranger() {
+            if !guard.ws.login_art_tried {
+                guard.ws.login_art_tried = true;
+                guard.ws.login_art = ws_login_art::decode(ws_login_art::of(guard.ws.login.month));
+            }
+        } else if guard.ws.login_art_tried {
+            guard.ws.login_art_tried = false;
+            guard.ws.login_art = None;
         }
     }
     let Some(guard) = data.downcast_ref::<Manager>() else {
