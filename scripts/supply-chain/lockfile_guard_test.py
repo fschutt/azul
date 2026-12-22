@@ -471,6 +471,22 @@ class TrackedLocks(unittest.TestCase):
             self.git(root, "add", "Cargo.lock", "examples/runtime/Cargo.lock", "x/Cargo.toml")
             self.assertEqual(sc.tracked_locks(root), [Path("Cargo.lock"), Path("examples/runtime/Cargo.lock")])
 
+    def test_the_locks_of_the_storage_server_are_left_to_its_own_gates(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            self.git(root, "init", "-q")
+            for rel in ("Cargo.lock", "iso/Cargo.lock", "iso/fuzz/Cargo.lock", "apps/azctl/Cargo.lock", "apps/azctl2/Cargo.lock"):
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text("version = 4\n", encoding="utf-8")
+            self.git(root, "add", ".")
+            self.assertEqual(sc.tracked_locks(root), [Path("Cargo.lock"), Path("apps/azctl2/Cargo.lock")])
+
+    def test_what_leaves_these_locks_out_runs_the_gates_that_judge_them(self):
+        for rel in (".github/actions/supply-chain-preflight/action.yml", "scripts/supply-chain/run_all.sh"):
+            self.assertIn("iso/scripts/supply-chain/run_all.sh", (ROOT / rel).read_text(encoding="utf-8"), rel)
+        self.assertIn("(cd iso && cargo vet --locked)", (ROOT / ".github/workflows/supply-chain.yml").read_text(encoding="utf-8"))
+        self.assertIn("(cd iso && cargo deny", (ROOT / ".github/workflows/rust.yml").read_text(encoding="utf-8"))
+
     def test_without_git_the_root_lock_is_the_only_one(self):
         with tempfile.TemporaryDirectory() as d:
             self.assertEqual(sc.tracked_locks(Path(d)), [Path("Cargo.lock")])

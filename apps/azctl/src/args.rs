@@ -59,18 +59,21 @@ pub fn usage() -> String {
     text.push_str(
         "\nAZCTL:\n    --env <ENV>              dev, trial, live or another environment of \
          azctl's\n                             configuration, for this run (else the setting, \
-         else dev)\n    --cli <ARGS>...          One azctl command without a window (the first \
-         switch only)\n",
+         else dev)\n    <COMMAND> <ARGS>...      One azctl command without a window, as in \
+         `AzCtl disks` (the first argument only; `--cli` before it is still accepted)\n",
     );
     text
 }
 
-/// The azctl arguments of `AzCtl --cli <args>` (`argv` with the program name), `None` for a
-/// window. Only the first argument counts: a window's switches never turn into a command.
+/// The azctl arguments of `AzCtl <command> <args>` (`argv` with the program name), `None` for a
+/// window. Only the first argument counts: a first argument that is a word (`AzCtl disks`) is
+/// the command, and `--cli` before it is still accepted (`AzCtl --cli disks`). A window's
+/// switches start with a dash and never turn into a command.
 #[must_use]
 pub fn cli_args(argv: &[String]) -> Option<Vec<String>> {
     match argv.get(1) {
         Some(first) if first == CLI_SWITCH => Some(argv[2..].to_vec()),
+        Some(first) if !first.is_empty() && !first.starts_with('-') => Some(argv[1..].to_vec()),
         _ => None,
     }
 }

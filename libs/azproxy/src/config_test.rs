@@ -9,7 +9,7 @@ fn the_defaults_round_trip() {
 
 #[test]
 fn a_changed_config_round_trips() {
-    let config = Config { root: PathBuf::from("/srv/proxy"), bind: "::1".to_string(), port: 9000, poll_seconds: 600, proxy_from: Trusted::default(), https: None, exposure: Exposure::ThisComputer };
+    let config = Config { root: PathBuf::from("/srv/proxy"), bind: "::1".to_string(), port: 9000, poll_seconds: 600, proxy_from: Trusted::default(), https: None, exposure: Exposure::ThisComputer, runtime: None };
     assert_eq!(Config::parse(&config.to_text()).unwrap(), config);
 }
 

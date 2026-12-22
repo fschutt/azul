@@ -49,7 +49,7 @@ fn drain(r: &mut Replica, others: &mut [&mut Replica], log: &mut Vec<Entry>) -> 
 }
 
 #[test]
-#[ignore = "prints numbers"]
+#[cfg_attr(not(feature = "tests-by-hand"), ignore = "prints numbers")]
 fn measure() {
     let mut rng = Rng(1);
     let blocks = pages(&mut rng);

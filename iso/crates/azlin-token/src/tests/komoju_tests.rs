@@ -107,6 +107,7 @@ fn adapter() -> Komoju {
 fn konbini() -> SessionRequest<'static> {
     SessionRequest {
         provider_ref: REF,
+        key: None,
         method: "konbini",
         provider_type: "konbini",
         convert: false,

@@ -87,16 +87,16 @@ corrupt_blob, truncate_blob, raw_key, raw_entry, features), `pair`, `unpair`, `w
 ## AzDrive's E2E scenarios
 
 The same scenarios also run inside AzDrive itself, through azul's E2E runner: AzDrive registers
-`drive_*` commands (azul `examples/azul-drive/e2e/COMMANDS.md`) that make remotes and devices,
+`drive_*` commands (azul `apps/drive/e2e/COMMANDS.md`) that make remotes and devices,
 pair folders through AzDrive's own pairing, run passes through its own sync jobs, crash or pause
 a pass at the engine's named points, inject the faults above, tamper with a remote and run the
 checks above by the same names and fields. One JSON file per scenario or catalogue entry lives
-in azul `examples/azul-drive/e2e/sync/`, named after it:
+in azul `apps/drive/e2e/sync/`, named after it:
 
 ```sh
 # in the azul checkout, after building libazul with the debug server and AzDrive
-examples/azul-drive/scripts/e2e_sync.sh                     # every scenario
-examples/azul-drive/scripts/e2e_sync.sh examples/azul-drive/e2e/sync/res-crash-after-commit.json
+apps/drive/scripts/e2e_sync.sh                     # every scenario
+apps/drive/scripts/e2e_sync.sh apps/drive/e2e/sync/res-crash-after-commit.json
 ```
 
 A step `{ do = "write", device = "a", path = "x", text = "y" }` is `{ "op": "drive_write",

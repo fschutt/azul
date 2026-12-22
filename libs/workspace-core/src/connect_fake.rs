@@ -32,6 +32,8 @@ struct State {
     /// The machines were told to renew nothing any more.
     stopped: bool,
     calls: Vec<String>,
+    /// The orders at the test service of the authority.
+    trials: Vec<String>,
 }
 
 /// The stand-in. Every clone shares one state, so a test keeps a clone and reads what a job did.
@@ -105,6 +107,12 @@ impl FakeConnect {
         self.state().calls.clone()
     }
 
+    /// The orders at the test service of the authority, in order: `HOST http`, `HOST dns token`.
+    #[must_use]
+    pub fn trials(&self) -> Vec<String> {
+        self.state().trials.clone()
+    }
+
     /// The hosts that were registered.
     #[must_use]
     pub fn registered(&self) -> Vec<String> {
@@ -115,6 +123,15 @@ impl FakeConnect {
     #[must_use]
     pub fn certified(&self) -> Vec<(String, Proof)> {
         self.state().certified.clone()
+    }
+}
+
+impl State {
+    fn fails(&self, proof: Proof, token: Option<&Secret>) -> bool {
+        match proof {
+            Proof::Http => self.fail_http,
+            Proof::Dns => self.fail_dns || token.is_none(),
+        }
     }
 }
 
@@ -168,11 +185,7 @@ impl ConnectBackend for FakeConnect {
         if state.at_limit {
             return Err(Words::new(CERTIFICATE_LATER).arg("host", host).arg("why", "the weekly limit of the authority is reached"));
         }
-        let failed = match proof {
-            Proof::Http => state.fail_http,
-            Proof::Dns => state.fail_dns || token.is_none(),
-        };
-        if failed {
+        if state.fails(proof, token) {
             return Err(Words::new("azworkspace-connect-cert-failed").arg("host", host).arg("why", "a server did not answer"));
         }
         // a server that holds a file orders nothing on its own, and says that all is well
@@ -184,6 +197,25 @@ impl ConnectBackend for FakeConnect {
         state.certified.retain(|(have, _)| have != host);
         if state.certified.len() < MAX_CALLS {
             state.certified.push((host.to_string(), proof));
+        }
+        Ok(())
+    }
+
+    fn trial(&self, _serve: &Serve, host: &str, proof: Proof, token: Option<&Secret>, _replace: bool) -> Result<(), Words> {
+        let mut state = self.state();
+        if state.no_owner_key {
+            return Err(Words::new(NO_OWNER_KEY));
+        }
+        let way = match (proof, token.is_some()) {
+            (Proof::Http, _) => "http",
+            (Proof::Dns, true) => "dns token",
+            (Proof::Dns, false) => "dns",
+        };
+        if state.trials.len() < MAX_CALLS {
+            state.trials.push(format!("{host} {way}"));
+        }
+        if state.fails(proof, token) {
+            return Err(Words::new("azworkspace-connect-cert-failed").arg("host", host).arg("why", "a server did not answer"));
         }
         Ok(())
     }

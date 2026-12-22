@@ -258,7 +258,7 @@ fn main() {
         .with_named_icon(AzString::from("cloud"))
         .with_tooltip(AzString::from(tooltip))
         .with_menu(Menu::create(items));
-    let mut app = App::create(data, AppConfig::create());
+    let mut app = App::create(data, azlin_app_identity::with_shared_trust(AppConfig::create()));
     if !app.is_tray_available() {
         eprintln!("azul-bridge-tray: this desktop shows no tray items; the bridge serves on without one");
     }

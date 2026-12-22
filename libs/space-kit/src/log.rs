@@ -133,14 +133,17 @@ impl Space {
                 .done
                 .iter()
                 // The entries that only finish a key change or a removal are no news.
-                .filter(|done| !matches!(done.what, ChainOp::Sealed { .. } | ChainOp::Seen))
+                .filter(|done| {
+                    use ChainOp::{Arrived, Seen, Sealed, Taken};
+                    !matches!(done.what, Sealed { .. } | Seen | Arrived { .. } | Taken)
+                })
                 .map(|done| {
                     let text = match &done.what {
                         ChainOp::Create { .. } => String::from("made the space"),
                         ChainOp::Grant { member, role } => format!("gave {} the role {role}", name(member)?),
                         ChainOp::Revoke { member } => format!("removed {}", name(member)?),
                         ChainOp::Rekey { epoch, .. } => format!("changed the key (key {epoch})"),
-                        ChainOp::Sealed { .. } | ChainOp::Seen => String::new(),
+                        ChainOp::Sealed { .. } | ChainOp::Seen | ChainOp::Arrived { .. } | ChainOp::Taken => String::new(),
                     };
                     last = done.at.min(now).max(last);
                     Ok((last, done.at, self.svc.name_of(people, &done.by)?, text))

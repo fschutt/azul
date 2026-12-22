@@ -391,6 +391,7 @@ fn files_old_items_are_all_behind_the_more_button_once_each() {
         vec![
             MoreAction::NewList,
             MoreAction::Import,
+            MoreAction::ImportOther,
             MoreAction::Export,
             MoreAction::Settings,
             MoreAction::Shortcuts,

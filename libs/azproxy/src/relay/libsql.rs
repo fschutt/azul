@@ -144,7 +144,7 @@ fn parse_pipeline_response(body: &[u8], row_cap: usize) -> Result<QueryResult, R
         Some(Json::Number(n)) => n.as_u64(),
         _ => None,
     };
-    Ok(QueryResult { columns, rows, affected, last_insert_id, truncated })
+    Ok(QueryResult { columns, rows, affected, last_insert_id, truncated, found: None })
 }
 
 /// The statements of which the server said that they change nothing. The approved ones only, so the list bounds it.

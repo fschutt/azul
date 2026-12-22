@@ -384,7 +384,7 @@ async fn a_shard_goes_to_another_server_and_back_over_the_cluster_s_mutual_tls()
     tokio::spawn(serve(listener, Some(server_cfg), handler));
     let (cert, key) = tls::node_identity(&caller_id, "n2").unwrap();
     let client_cfg = tls::client_config(cert, key, pins.clone()).unwrap();
-    let box_secret = azlin_proto::keys::BoxKey(caller_seed.box_secret());
+    let box_secret = caller_seed.box_key();
     let control = crate::s3d::control::Control::new(
         2,
         None,

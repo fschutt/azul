@@ -19,7 +19,7 @@ fn app() -> RefAny {
 
 fn window() -> Ws {
     let mut ws = Ws::with(PathBuf::from("/azworkspace-test-nothing-is-written-here"), sample_with_runners(), Limits::default(), Services::sample(), None);
-    ws.services.secrets = SecretServices { stores: Arc::new(FakeStores::sample()), check: Arc::new(FakeCheck::allow()) };
+    ws.services.secrets = SecretServices { stores: Arc::new(FakeStores::sample()), check: Arc::new(FakeCheck::allow()), keeper: None };
     press(&mut ws, Act::Secrets(SecretsAct::Reload));
     ws
 }
@@ -186,9 +186,11 @@ fn a_scope_that_names_something_has_a_field_for_it_and_a_runner_scope_lists_the_
         assert!(said.contains(&format!("at most {} characters", caps.target_chars)), "{scope:?}: {said}");
     }
     ws.secrets_ui.scope = ScopeKind::Runner;
-    ws.drafts.secrets.set(SecretField::Target, "Build runner 2");
+    // the name AzCI goes by on the server, not the name of the server: a job on it is matched with this one
+    assert_eq!(ws.workspace.runner_targets()[1], ("Build runner 2".to_string(), "build-runner-2".to_string()));
+    ws.drafts.secrets.set(SecretField::Target, "build-runner-2");
     let (_title, dom) = sheet(&ws, &app(), &SecretSheet::New);
-    assert_ids(&dom, &["workspace-kept-target", "workspace-kept-runner-0", "workspace-kept-runner-1", "workspace-kept-runner-2"], &["workspace-kept-runner-3"]);
+    assert_ids(&dom, &["workspace-kept-target", "workspace-kept-runner-local", "workspace-kept-runner-0", "workspace-kept-runner-1", "workspace-kept-runner-2"], &["workspace-kept-runner-3"]);
     let said = said_on(&dom);
     for runner in ["Build runner 1", "Build runner 2", "Test runner"] {
         assert!(said.contains(runner), "{runner}: {said}");

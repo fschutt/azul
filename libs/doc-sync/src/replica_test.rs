@@ -81,7 +81,7 @@ fn run(seed: u64, people: u8, steps: u64, chaos: bool) -> [u64; 3] {
 /// The shortest run of a seed that fails, with everything that happened:
 /// `DOCSYNC_SEED=5 cargo test -- --ignored shortest`
 #[test]
-#[ignore = "for a seed that failed"]
+#[cfg_attr(not(feature = "tests-by-hand"), ignore = "for a seed that failed")]
 fn shortest() {
     let seed: u64 = std::env::var("DOCSYNC_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
     let people = 3 + (seed % 3) as u8;
@@ -127,7 +127,7 @@ fn everybody_ends_with_the_same_document_and_nothing_is_lost() {
 
 /// `DOCSYNC_WORLDS=4000 DOCSYNC_STEPS=300 DOCSYNC_SEED=1 cargo test --release -- --ignored long`
 #[test]
-#[ignore = "takes hours"]
+#[cfg_attr(not(feature = "tests-by-hand"), ignore = "takes hours")]
 fn long_run() {
     let var = |name: &str, or: u64| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(or);
     worlds(var("DOCSYNC_WORLDS", 4_000), var("DOCSYNC_STEPS", 300), var("DOCSYNC_SEED", 1_000_000));

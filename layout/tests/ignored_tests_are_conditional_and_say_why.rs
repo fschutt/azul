@@ -29,6 +29,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// A part of the tree with a rule of its own for the same thing: `iso/scripts/ignored-tests.tsv` holds one row for every ignored
+/// test of `iso` (what it needs, who runs it), and the gate `g10_every_ignored_test_has_a_row` of azctl compares both ways.
+const OWN_RULE: &str = "iso/";
+
 /// The directories that hold no sources of ours.
 const SKIPPED_DIRS: &[&str] = &["target", ".git", "node_modules", "third_party"];
 
@@ -255,6 +259,7 @@ fn ignored_tests_found() -> Vec<(String, usize, String)> {
     let root = workspace_root();
     let mut files = Vec::new();
     rust_files(&root, &root, &mut files);
+    files.retain(|file| !file.starts_with(OWN_RULE));
     files.sort();
     assert!(
         files.len() > 1000,

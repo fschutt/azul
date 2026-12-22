@@ -53,6 +53,12 @@ pub(crate) fn lines(record: &PaidRecord, drive: &str) -> Vec<(&'static str, Stri
     if record.months > 0 {
         rows.push(("azdrive-receipt-months", record.months.to_string()));
     }
+    if let Some(code) = &record.withdrawal_code {
+        rows.push((
+            "azdrive-receipt-withdraw",
+            t_args("azdrive-receipt-withdraw-says", &[("code", Arg::from(code.as_str()))]),
+        ));
+    }
     let Some(receipt) = &record.receipt else {
         let day = azul_storage::time::iso8601(u64::try_from(record.at).unwrap_or(0));
         rows.push(("azdrive-receipt-date", day.chars().take(10).collect()));

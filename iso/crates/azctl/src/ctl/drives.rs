@@ -532,9 +532,10 @@ pub(crate) async fn ban_with(
         })
         .collect();
     let (in_the_ban, later) = block_batches(&blocks, BAN_TX_BLOCKS);
+    let keys = ctl.signer().await?;
     tban::ban_drive(
         &ctl.client,
-        &master,
+        keys.signer(),
         drive,
         &f.bucket,
         &reason,
@@ -612,8 +613,17 @@ pub async fn unban(ctl: &Ctl, drive: &str, yes: bool, dry_run: bool) -> anyhow::
     }
     let question = format!("lift the ban of drive {drive}?");
     anyhow::ensure!(config::confirm(&question, yes)?, "cancelled");
-    let master = ctl.token_master()?;
-    tban::unban_drive(&ctl.client, &master, drive, &f.bucket, &operator(), now()).await?;
+    let keys = ctl.signer().await?;
+    let by = operator();
+    tban::unban_drive(
+        &ctl.client,
+        keys.signer(),
+        drive,
+        &f.bucket,
+        &by,
+        now(),
+    )
+    .await?;
     ctl.log_done("ctl", "drives-unban", Some(drive)).await;
     a.finish(json!({"unbanned": true, "bucket_restored": restored}));
     Ok(a)

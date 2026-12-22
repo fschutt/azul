@@ -184,6 +184,8 @@ azcontacts-exporting = { $count ->
  }
 azcontacts-imported-group = Imported
 azcontacts-exported = Exported to { $path }
+azcontacts-both-kept = { $name } was changed on another device too. Both versions are kept: see Duplicates.
+azcontacts-both-kept-some = A contact was changed on another device too. Both versions are kept: see Duplicates.
 azcontacts-not-written = { $count ->
     [one] 1 file could not be written - see the log
    *[other] { $count } files could not be written - see the log
@@ -282,3 +284,12 @@ azcontacts-bar-sort-word = Sort by first or last.
 azcontacts-bar-unknown = Unknown command
 azcontacts-bar-needs-contact = Select a contact first.
 azcontacts-shortcut-bar = Search the contacts, or type / for a command
+
+## Address books on a server (server_book.rs)
+
+azcontacts-category-accounts = Accounts
+azcontacts-this-device = This device
+azcontacts-address-book = Address book
+azcontacts-server-read-only = This address book is read only.
+azcontacts-server-unreadable = This contact cannot be changed here.
+azcontacts-server-both-kept = The contact was changed on the server too. Both versions were kept.

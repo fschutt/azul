@@ -84,6 +84,9 @@ pub struct Shown {
 /// The word of azproxy for a site whose server answers with the pair it made for itself.
 pub const OWN_PAIR: &str = "self-signed";
 
+/// What stands in the name of every issuer of the test service of Let's Encrypt.
+const TEST_ISSUER: &str = "(STAGING)";
+
 impl CertKind {
     /// The kind, from what a visitor is shown (`None`: no certificate came) and from what the server says of the site: the word
     /// of its state, and whether it renews it. What is shown decides; the server only says who put it there.
@@ -94,6 +97,8 @@ impl CertKind {
             Some(shown) if shown.trusted && renews => CertKind::Kept { by: shown.issuer.clone() },
             Some(shown) if shown.trusted => CertKind::ByHand { by: shown.issuer.clone() },
             Some(_) if state == OWN_PAIR => CertKind::StandIn,
+            // what a trial left behind: the server ordered it itself, and the next order puts the real one in its place
+            Some(shown) if renews && shown.issuer.contains(TEST_ISSUER) => CertKind::StandIn,
             Some(shown) if shown.own => CertKind::SelfSigned,
             Some(shown) => CertKind::Untrusted { by: shown.issuer.clone() },
         }
@@ -530,6 +535,15 @@ pub fn cert_args(host: &str, serve: &Serve, proof: Proof, replace: bool) -> Vec<
     args
 }
 
+/// The same steps at the test service of the authority: [`cert_args`] with `--staging`. What fails there would have failed at the real
+/// one, which gives a host five certificates in a week and few tries in an hour.
+#[must_use]
+pub fn trial_args(host: &str, serve: &Serve, proof: Proof, replace: bool) -> Vec<String> {
+    let mut args = cert_args(host, serve, proof, replace);
+    args.push("--staging".to_string());
+    args
+}
+
 /// The keychain entry of the Cloudflare token of one zone: `azworkspace.cloudflare.zone-token.example.org`. A token that
 /// sees one zone is kept for that zone, beside the account-wide token of the move-DNS flow (`azworkspace.cloudflare.token`).
 #[must_use]
@@ -684,6 +698,14 @@ pub trait ConnectBackend: Send + Sync {
     /// The words of what failed.
     fn certificate(&self, serve: &Serve, host: &str, proof: Proof, token: Option<&Secret>, replace: bool) -> Result<(), Words>;
 
+    /// The way to the certificate, tried at the test service of the authority: the same steps, and a certificate that no browser trusts.
+    /// The real one takes its place with the next [`ConnectBackend::certificate`].
+    ///
+    /// # Errors
+    ///
+    /// As [`ConnectBackend::certificate`].
+    fn trial(&self, serve: &Serve, host: &str, proof: Proof, token: Option<&Secret>, replace: bool) -> Result<(), Words>;
+
     /// What every machine of `serve` shows a visitor of `host` now, by the name of the machine.
     ///
     /// # Errors
@@ -767,7 +789,9 @@ pub struct Yes {
 }
 
 /// Step 5 through the backend. A certificate that a person put on a machine stops it before anything is changed, until the person
-/// says to replace it. Then the HTTP proof when port 80 was reached; when it fails, or port 80 was not reached, the DNS proof with
+/// says to replace it. Every order is tried at the test service of the authority first ([`ConnectBackend::trial`]), so that a mistake
+/// costs none of the few real tries; not where visitors see a good certificate now, because they would see the one of the test for a
+/// minute. Then the HTTP proof when port 80 was reached; when it fails, or port 80 was not reached, the DNS proof with
 /// `token`, and only when the person said that the machines may keep it (`yes.keep_token`). At the end every machine is looked at as a visitor sees it: the step is done only when each
 /// one shows a certificate that browsers trust and that it renews. Returns the proof that worked and what each machine shows.
 ///
@@ -783,7 +807,17 @@ pub fn certify(backend: &dyn ConnectBackend, serve: &Serve, host: &str, port_80_
     if in_the_way && !yes.replace {
         return Err(unfinished(&before).unwrap_or_else(|| refused(Words::new("azworkspace-connect-cert-failed").arg("host", host).arg("why", "?"))));
     }
-    let order = |proof: Proof, token: Option<&Secret>| backend.certificate(serve, host, proof, token, in_the_way);
+    let good_now = before.iter().any(|(_, kind)| matches!(kind, CertKind::Kept { .. } | CertKind::ByHand { .. }));
+    let order = |proof: Proof, token: Option<&Secret>| {
+        if !good_now {
+            match backend.trial(serve, host, proof, token, in_the_way) {
+                // a test service that is not there or is full says nothing about the way
+                Err(words) if words.key != CERTIFICATE_LATER => return Err(words),
+                _ => {}
+            }
+        }
+        backend.certificate(serve, host, proof, token, in_the_way)
+    };
     let http = if proof_for(port_80_reached) == Proof::Http { Some(order(Proof::Http, None)) } else { None };
     let proof = match http {
         Some(Ok(())) => Proof::Http,

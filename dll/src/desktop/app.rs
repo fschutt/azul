@@ -336,6 +336,8 @@ impl App {
         // The windows of this app are screens: they draw a variable face at the steps of its optical
         // sizes, not at every size (`AZ_OPTICAL_SIZE_STEPS=0` turns that off).
         let settings = AppSettings::from_lookup(&env).for_screens(&env);
+        #[cfg(feature = "web-package")]
+        let settings = crate::web_package::settings_for_packing(settings);
         // Per-App startup timeline (disabled unless AZ_STARTUP is enabled); starts from env read timing.
         let startup = Arc::new(
             StartupTimeline::for_process(settings.shell.startup_timeline, began, entered_wall)
@@ -379,7 +381,10 @@ impl App {
 
         // Install built-in stderr logger (errors by default, AZ_LOG=off to silence) before window/font work; no-op if host set one.
         #[cfg(feature = "logging")]
-        crate::desktop::logging::init_default_logger(settings.shell.no_color);
+        crate::desktop::logging::init_default_logger(
+            settings.shell.no_color,
+            settings.shell.rust_log.as_ref(),
+        );
         lap("e2e_services_logger", &mut told);
         startup.mark("app_create:e2e_services_logger");
         // What was measured before the logger was there is said now.
@@ -659,6 +664,23 @@ impl App {
         // Embedded web-e2e executor when AZ_BACKEND is an http(s) URL and AZ_E2E is set; exits with harness status.
         #[cfg(feature = "web-e2e-runner")]
         crate::e2e_web_runner::maybe_run_and_exit(&settings.shell);
+        // `AZ_BACKEND=target/App.sdt`: the program writes itself as a web app and ends, with no window and no service started.
+        #[cfg(feature = "web-package")]
+        if crate::web_package::run_if_asked(settings.shell.backend.as_deref(), &settings.package, || {
+            crate::web_package::frames::Stage {
+                app_data: self.ptr.data.clone(),
+                undo_manager: self.ptr.undo_manager.clone(),
+                app_shared: self.ptr.app_shared.clone(),
+                config: self.ptr.config.clone(),
+                fc_cache: (*self.ptr.fc_cache).clone(),
+                font_registry: self.ptr.font_registry.clone(),
+                font_manager: self.ptr.font_manager.clone(),
+                window: root_window.clone(),
+                app_icon: self.ptr.app_icon.clone(),
+            }
+        }) {
+            return;
+        }
         let data = self.ptr.data.clone();
         let config = self.ptr.config.clone();
         let fc_cache = (*self.ptr.fc_cache).clone();

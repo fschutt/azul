@@ -511,6 +511,7 @@ fn a_prune_leaves_other_servers_alone_unless_it_is_told() {
     assert!(!there(&one, set, NOW) && latest(&one, set).exists());
     assert_eq!(stored(&one, set), 5, "a server removes its own");
 
+    azul_storage::testing::arrive_as_named(&one.bucket);
     let all = owner.run(&[&prune[..], &["--all-servers"]].concat(), b"");
     assert_eq!(all.code, 0, "{}", all.stderr);
     assert!(all.stderr.contains("2 of them say no server"), "{}", all.stderr);
@@ -678,6 +679,7 @@ fn damaged_copies_never_count_for_the_keep_rules() {
     assert_eq!(stored(&w, "sqlite-app"), 4);
     // The rules of the owner count them by themselves, too.
     let prune = ["backup", "prune", "sqlite-app", "--keep-last", "2", "--all-servers"];
+    azul_storage::testing::arrive_as_named(&w.bucket);
     assert_eq!(w.run(&prune, b"").code, 0);
     assert!(good.exists());
 }

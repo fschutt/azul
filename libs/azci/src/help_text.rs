@@ -588,6 +588,24 @@ pub static COMMANDS: &[Cmd] = &[
         notes: &[],
     },
     Cmd {
+        name: "stats",
+        group: Group::Files,
+        tops: &[("azci stats", "what the jobs cost, and which got slower")],
+        sentence: "Shows what the jobs of the last days cost: runs, failures, time, waiting, processor time, memory and cache, and the jobs that got slower.",
+        usages: &["azci stats", "azci stats --days 90 --by week", "azci stats --repo OWNER/NAME --job TEXT --machine NAME", "azci stats --json", "azci stats --csv"],
+        examples: &[("the last 30 days, the job that ran longest first", "azci stats"), ("the time of each repository by the week", "azci stats --days 90 --by week")],
+        flags: &[
+            ("--days", "N", "how many days, with today: 1 to 1826 (30)"),
+            ("--repo", "REPOSITORY", "only this repository, as OWNER/NAME"),
+            ("--job", "TEXT", "only jobs with TEXT in their name"),
+            ("--machine", "NAME", "only this machine"),
+            ("--by", "WHAT", "the rows: job, repo, machine or week (job)"),
+            JSON,
+            ("--csv", "", "every job as a line of CSV"),
+        ],
+        notes: &["A machine keeps sums for each day, repository and job, and the machines of a network that serve hand them to each other every five minutes. Slower: the mean of the runs that passed in the last 7 days is over the mean of the 28 days before by more than a tenth and by more than three times what chance makes."],
+    },
+    Cmd {
         name: "metrics",
         group: Group::Files,
         tops: &[("azci metrics CODE", "the numbered records of a job on this machine")],
@@ -1116,7 +1134,6 @@ pub static COMMANDS: &[Cmd] = &[
             ("azci secret store", "the stores; * marks the active one"),
             ("azci secret store use NAME", "make a store the active one"),
             ("azci secret store delete NAME", "forget a store and its token; its secrets stay"),
-            ("azci secret to-password-manager", "copy the secrets into a new AzPasswordManager vault"),
         ],
         sentence: "Stores the secrets that jobs get as environment variables.",
         usages: &[
@@ -1135,7 +1152,6 @@ pub static COMMANDS: &[Cmd] = &[
             "azci secret set --store libsql URL TOKEN --name N",
             "azci secret set --store vault ADDR TOKEN --name N",
             "azci secret set --store azlin KEYRING-ID FILE --name N",
-            "azci secret to-password-manager",
         ],
         examples: &[("a secret of this repository, its value from stdin", "azci secret set GH_TOKEN --repo me/ci"), ("the names", "azci secret ls"), ("hand a secret to a job", "azci run --secret GH_TOKEN -- 'gh run list'")],
         flags: &[
@@ -1149,7 +1165,6 @@ pub static COMMANDS: &[Cmd] = &[
         notes: &[
             "The scope of a secret is --repo, --env or --runner; with none of them it belongs to the organization. The narrowest scope wins: runner,",
             "environment, repository, organization. A job on this machine is the runner local; a job on a node is the runner with the name of the node.",
-            "to-password-manager reads the master password of the new vault from stdin.",
         ],
     },
     Cmd {

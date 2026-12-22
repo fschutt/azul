@@ -100,6 +100,34 @@ fn the_arguments_name_the_machines_and_never_the_token() {
     assert!(cert_args(HOST, &network(), Proof::Http, true).contains(&"--renew".to_string()), "without it a server that holds a file orders nothing");
     let dns = cert_args(HOST, &network(), Proof::Dns, false);
     assert_eq!(dns[dns.len() - 4..].to_vec(), vec!["--dns-01", "cloudflare", "--token", "-"]);
+    assert_eq!(trial_args(HOST, &network(), Proof::Http, false), ["cert", HOST, "--acme", "--network", "main", "--accept-terms", "--staging"]);
+}
+
+/// The authority gives a host five certificates in a week and few tries in an hour: the way is tried at its test service first.
+#[test]
+fn every_order_is_tried_at_the_test_service_first() {
+    let token = Secret::new("zone-token-0000");
+    let yes = Yes { keep_token: true, ..Yes::default() };
+    let fake = FakeConnect::new();
+    certify(&fake, &network(), HOST, true, None, Yes::default()).expect("a certificate");
+    assert_eq!(fake.trials(), [format!("{HOST} http")]);
+    // visitors see a good certificate now: the one of the test never takes its place
+    certify(&fake, &network(), HOST, true, None, Yes::default()).expect("once more");
+    assert_eq!(fake.trials().len(), 1);
+    // a way that fails in the trial costs no real try
+    let fake = FakeConnect::new();
+    fake.fail_http_proof();
+    certify(&fake, &network(), HOST, true, Some(&token), yes).expect("over DNS");
+    assert_eq!(fake.trials(), [format!("{HOST} http"), format!("{HOST} dns token")]);
+    assert_eq!(fake.calls(), [format!("certificate {HOST} dns token")]);
+}
+
+/// The app ended between the trial and the real order: the certificate of the test is nobody's file, and the next "Connect" asks nothing.
+#[test]
+fn what_a_trial_left_behind_is_replaced_without_a_question() {
+    let shown = Shown { issuer: "(STAGING) Let's Encrypt".to_string(), own: false, trusted: false };
+    assert_eq!(CertKind::of(Some(&shown), "serving", true), CertKind::StandIn);
+    assert_eq!(CertKind::of(Some(&shown), "serving", false), CertKind::Untrusted { by: shown.issuer.clone() }, "a file that a person put there");
 }
 
 /// One machine that shows a certificate of Let's Encrypt and renews it.
@@ -122,7 +150,7 @@ fn a_failed_http_proof_falls_back_to_the_dns_proof() {
     let token = Secret::new("zone-token-0000");
     let yes = Yes { keep_token: true, ..Yes::default() };
     assert_eq!(certify(&fake, &network(), HOST, true, Some(&token), yes), Ok((Proof::Dns, kept())));
-    assert_eq!(fake.calls(), ["certificate www.example.org http", "certificate www.example.org dns token"]);
+    assert_eq!(fake.calls(), ["certificate www.example.org dns token"], "the HTTP proof failed at the test service already");
     assert!(fake.calls().iter().all(|line| !line.contains("zone-token-0000")));
     assert_eq!(fake.certified(), [(HOST.to_string(), Proof::Dns)]);
 }

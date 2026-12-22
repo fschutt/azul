@@ -2,7 +2,7 @@
 //! the people log.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
@@ -23,7 +23,8 @@ use zeroize::Zeroizing;
 use crate::{
     keys::{id16, SecretKeys, StoredKeys},
     people::{InviteState, People, PeopleOp, INVITE_SECS},
-    space::{KeyNote, Space},
+    space::{Ended, KeyNote, Space},
+    uploads,
     util::{b64, conflict, corrupt, denied, hex, invalid, missing, now, of_the_drive, random, read, seal, unb64, unhex, unseal, Result},
 };
 
@@ -671,10 +672,12 @@ impl Service {
     pub fn remove_member(&self, name: &str, at_once: bool) -> Result<Vec<String>> {
         match self.inner.member_named(name) {
             Ok(id) => {
-                if !at_once {
-                    self.before_leaving(&id, |_, member| *member == id)?;
-                }
-                self.inner.append(&PeopleOp::RemoveMember { member: hex(id.as_bytes()) }, None)?;
+                let left = if at_once { Vec::new() } else { self.before_leaving(&id, |_, member| *member == id)? };
+                let entry = self.inner.append(&PeopleOp::RemoveMember { member: hex(id.as_bytes()) }, None)?;
+                let noted = note_late(&left, id, entry);
+                let waiting = self.settle()?;
+                take_in_late(&left);
+                return noted.map(|()| waiting);
             }
             Err(DriveError::NotFound { .. }) if self.inner.was_member(name)? => {}
             Err(e) => return Err(e),
@@ -704,29 +707,32 @@ impl Service {
             people.devices.get(&id).ok_or_else(|| missing("the device"))?.member
         };
         let own = id == self.inner.device_id();
-        let (mut spaces, mut links) = (Vec::new(), Vec::new());
+        let (mut left, mut links) = (Vec::new(), Vec::new());
         if !at_once {
-            spaces = self.before_leaving(&member, |leaves, _| *leaves == id)?;
-            for space in spaces.iter().filter(|_| !own) {
-                links.push(crate::links::links_made_on(space, &id)?);
+            left = self.before_leaving(&member, |leaves, _| *leaves == id)?;
+            for left in left.iter().filter(|_| !own) {
+                let made = if left.space.role().is_ok() { crate::links::links_made_on(&left.space, &id)? } else { Vec::new() };
+                links.push(made);
             }
         }
-        self.inner.append(&PeopleOp::RemoveDevice { device: device.to_string() }, None)?;
+        let entry = self.inner.append(&PeopleOp::RemoveDevice { device: device.to_string() }, None)?;
         if own {
             // It has just taken itself out. What is left to do is for those who stay.
             return Ok(Vec::new());
         }
-        let mut first = Ok(());
-        for (space, links) in spaces.iter().zip(&links) {
-            first = first.and(crate::links::take_over_links(space, links));
+        let mut first = note_late(&left, member, entry);
+        for (left, links) in left.iter().zip(&links) {
+            first = first.and(crate::links::take_over_links(&left.space, links));
         }
-        self.settle().and_then(|waiting| first.map(|()| waiting))
+        let waiting = self.settle()?;
+        take_in_late(&left);
+        first.map(|()| waiting)
     }
 
     /// What has to happen while a member, or the device of it that `leaves` names, is still here: nobody
     /// else may be left without the key of a space, and the uploads that wait are taken in. Answers the
-    /// spaces this member has a role in. A damaged space keeps nobody in the account.
-    fn before_leaving(&self, member: &MemberId, leaves: impl Fn(&DeviceId, &MemberId) -> bool) -> Result<Vec<Space>> {
+    /// spaces, and what lay in each before that. A damaged space keeps nobody in the account.
+    fn before_leaving(&self, member: &MemberId, leaves: impl Fn(&DeviceId, &MemberId) -> bool) -> Result<Vec<Left>> {
         let (mut all, mut closed, mut stuck) = (Vec::new(), Vec::new(), Vec::new());
         for id in self.space_ids()? {
             match Space::open_any(self, id).and_then(|space| Ok((space.opens(&leaves)?, space))) {
@@ -740,12 +746,15 @@ impl Service {
                 Err(_) => {}
             }
         }
-        if closed.is_empty() {
-            for space in &all {
-                if !space.take_in_uploads()? && space.takes_from(member)? {
-                    stuck.push(space.name().to_string());
-                }
+        let mut left = Vec::new();
+        for space in all.into_iter().filter(|_| closed.is_empty()) {
+            let sends = space.takes_from(member)?;
+            // Listed before the uploads are taken in: what is not in this list has landed since.
+            let had = sends.then(|| uploads::boxes(&space)).transpose()?;
+            if !space.take_in_uploads()? && sends {
+                stuck.push(space.name().to_string());
             }
+            left.push(Left { space, had });
         }
         let refuse = |mut names: Vec<String>, why: &str| {
             names.sort();
@@ -765,7 +774,7 @@ impl Service {
                  it by opening the space. They are",
             );
         }
-        Ok(all.into_iter().filter(|space| space.role().is_ok()).collect())
+        Ok(left)
     }
 
     /// Goes over every space after somebody went: a key that is known outside is replaced, and the chain of
@@ -991,6 +1000,33 @@ impl Service {
     }
 }
 
+/// A space that somebody leaves, and the uploads that lay there before those that wait were taken in. `None`
+/// where the one who leaves sends nothing.
+struct Left {
+    space: Space,
+    had: Option<BTreeSet<String>>,
+}
+
+/// Right after the entry `entry` took `member`, or a device of it, out: notes the uploads that landed since
+/// they were listed. All spaces are listed first, so that the moment is short for the last one, too.
+fn note_late(left: &[Left], member: MemberId, entry: u64) -> Result<()> {
+    let listed = left.iter().map(|left| left.had.as_ref().map(|had| uploads::late_boxes(&left.space, had)));
+    let listed: Vec<Option<Result<Vec<String>>>> = listed.collect();
+    let mut first = Ok(());
+    for (left, late) in left.iter().zip(listed) {
+        let ended = Ended::Account { member, entry };
+        first = first.and(late.map_or(Ok(()), |late| late.and_then(|late| uploads::note(&left.space, &late, &ended))));
+    }
+    first
+}
+
+/// Takes in what was noted, where this device can. Where it cannot the next one that writes there does.
+fn take_in_late(left: &[Left]) {
+    for left in left.iter().filter(|left| left.had.is_some()) {
+        let _ = left.space.take_in_uploads();
+    }
+}
+
 /// The folder of the packages of the join codes.
 const INVITES: &str = "people/i/";
 
@@ -1104,7 +1140,7 @@ impl Inner {
         for id in old {
             match self.append(&PeopleOp::Withdraw { invite: hex(id.as_bytes()) }, None) {
                 // Another device did it, or somebody joined in time.
-                Ok(()) | Err(DriveError::Conflict { .. }) => {}
+                Ok(_) | Err(DriveError::Conflict { .. }) => {}
                 Err(e) => return Err(e),
             }
         }
@@ -1126,10 +1162,12 @@ impl Inner {
         Ok(())
     }
 
-    pub(crate) fn append(&self, what: &PeopleOp, second: Option<&SecretKeys>) -> Result<()> {
+    /// Appends `what` to the people log and answers its number.
+    pub(crate) fn append(&self, what: &PeopleOp, second: Option<&SecretKeys>) -> Result<u64> {
         let mut people = self.people()?;
         people.append(self.host.drive.as_ref(), what, &self.me.keys, second)?;
-        self.remember(&people)
+        self.remember(&people)?;
+        Ok(people.next - 1)
     }
 
     fn invite(

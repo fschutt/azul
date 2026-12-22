@@ -40,3 +40,41 @@ fn a_busy_primary_does_not_push_the_old_positions_out() {
     let behind = history.lag_ms(5_000, &at(2_500)).unwrap();
     assert!((2_500..=3_500).contains(&behind), "at most a second too much: {behind}");
 }
+
+/// A server that answers some questions, and says an error to all others.
+struct Answers(&'static [(&'static str, &'static [&'static str])]);
+
+impl SqlBackend for Answers {
+    fn kind(&self) -> BackendKind {
+        BackendKind::MySql
+    }
+
+    fn check(&self) -> Result<(), RelayError> {
+        Ok(())
+    }
+
+    fn prepare(&self, _: &str) -> Result<(), RelayError> {
+        Ok(())
+    }
+
+    fn execute(&self, sql: &str, _: &[BindValue], _: usize) -> Result<QueryResult, RelayError> {
+        let found = self.0.iter().find(|(question, _)| *question == sql).ok_or_else(|| RelayError::Backend("MySQL error 1235: not supported".to_string()))?;
+        Ok(QueryResult { columns: Vec::new(), rows: vec![found.1.iter().map(|cell| BindValue::Text((*cell).to_string())).collect()], affected: 0, found: None, last_insert_id: None, truncated: false })
+    }
+}
+
+/// It knows neither GTIDs nor the status of a replica, and says an error to the question.
+#[test]
+fn a_tidb_is_looked_at_without_the_questions_that_it_does_not_know() {
+    static CLOSED: &str = "SELECT @@global.tidb_restricted_read_only, @@global.tidb_super_read_only";
+    static NAME: (&str, &[&str]) = ("SELECT VERSION()", &["8.0.11-TiDB-v8.5.8"]);
+    for (answers, writable) in [(&[NAME, (CLOSED, &["0", "0"])][..], true), (&[NAME, (CLOSED, &["1", "0"])], false), (&[NAME, (CLOSED, &["1", "1"])], false), (&[NAME], true)] {
+        let server = Answers(Box::leak(answers.to_vec().into_boxed_slice()));
+        for (kind, member) in [(Kind::Single, false), (Kind::MultiPrimary, true)] {
+            let look = look(&server, kind).unwrap();
+            assert_eq!((look.flavor, look.writable, look.member, look.position), (Flavor::TiDb, writable, member, None));
+        }
+        assert_eq!(applied(&server, Flavor::TiDb).unwrap(), Applied::NoSource);
+    }
+    assert!(look(&Answers(&[("SELECT VERSION()", &["8.4.6"])]), Kind::Single).is_err(), "a MySQL answers");
+}

@@ -16,6 +16,7 @@
 pub mod app;
 pub mod appdesc;
 pub mod appdesc_write;
+pub mod asks;
 pub mod browser_check;
 pub mod builds;
 pub mod convert;
@@ -25,6 +26,7 @@ pub mod filelock;
 pub mod folder;
 pub mod hashed;
 pub mod json;
+pub mod jsontree;
 pub mod keys;
 pub mod limits;
 pub mod manifest;
@@ -34,6 +36,7 @@ pub mod pack;
 pub mod pack_checks;
 pub mod pack_walk;
 pub mod package;
+pub mod pageroutes;
 pub mod partfile;
 pub mod path;
 pub mod pattern;
@@ -43,8 +46,13 @@ mod rd;
 pub mod reader;
 pub mod sdtfile;
 pub mod sig;
+pub mod sitefile;
+pub mod sitefill;
+pub mod sitekeys;
 pub mod sitemeta;
 pub mod sitemeta_run;
+pub mod sitemeta_web;
+pub mod siteschema;
 pub mod source;
 pub mod statements;
 pub mod suite;
@@ -70,6 +78,10 @@ pub use reader::{Container, OpenOptions, Verified};
 pub use source::{Content, DiskFile, FileSource, ReadAt};
 pub use suite::Suite;
 pub use writer::{write, Build, Input, Keys, Recipient, Written};
+
+#[cfg(test)]
+#[path = "docs_test.rs"]
+mod docs;
 
 #[cfg(test)]
 #[path = "fixtures_test.rs"]

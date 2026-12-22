@@ -8,6 +8,12 @@
 
 use std::path::{Path, PathBuf};
 
+/// Whether a name in the folder of a job is one of azci's own: the home and the temporary files of the job, the values of an action, the files
+/// that a step writes for the next one. They are outside of the workspace on GitHub, so no artifact, cache or page takes them.
+pub fn is_ours(name: &str) -> bool {
+    name == ".azci-job" || name.starts_with(".azci-github-")
+}
+
 /// The most parts of the path of an output (a longer path is refused with one line).
 pub const MOST_PARTS: usize = 64;
 

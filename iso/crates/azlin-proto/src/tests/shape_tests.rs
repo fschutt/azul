@@ -199,16 +199,17 @@ fn every_cfg_dev_site_is_accounted() {
     ];
     const NEEDLE: &str = r#"feature = "dev""#;
     let allows = [
-        Allow::exactly("iso/crates/azinit/src/s3d/mod.rs", NEEDLE, 5, "BUILD, the release-override variable, the generation overlap floor, the presigned-URL skew, the dev release behaviour hook"),
+        Allow::exactly("iso/crates/azinit/src/s3d/mod.rs", NEEDLE, 2, "BUILD, the dev release behaviour hook"),
         Allow::exactly("iso/crates/azinit/src/s3d/meta/db.rs", NEEDLE, 1, "all_chunks, the simulation's read of every live chunk"),
-        Allow::exactly("iso/crates/azctl/src/ctx.rs", NEEDLE, 2, "helpers only a dev build calls (dead_code allowance)"),
-        Allow::exactly("iso/crates/azctl/src/lib.rs", NEEDLE, 19, "the dev-only command modules (dev, proxy, lb, sim) and their dispatch"),
-        Allow::exactly("iso/crates/azctl/src/ctl/dev.rs", NEEDLE, 1, "`azctl dev` refuses a release build"),
+        Allow::exactly("iso/crates/azctl/src/ctx.rs", NEEDLE, 1, "a helper only a dev build calls (dead_code allowance)"),
+        Allow::exactly("iso/crates/azctl/src/lib.rs", NEEDLE, 4, "the node role: a dev build runs any node, what ships the local cluster's only; the build's name; the cluster's servers bind the loopback alone"),
+        Allow::exactly("iso/crates/azctl/src/ctl/dev.rs", NEEDLE, 1, "the shipped cluster trusts no key"),
+        Allow::exactly("iso/crates/azctl/src/ctl/devsim.rs", NEEDLE, 1, "servers in VMs need a dev build's image (`vms_ok`)"),
         Allow::exactly("iso/crates/azctl/src/ctl/mod.rs", NEEDLE, 2, "the Sim subcommand and its arm"),
+        Allow::exactly("iso/crates/azctl/src/ctl/approvers.rs", NEEDLE, 3, "a release build lists no stand-in for a phone, and signs a list with the release key"),
         Allow::exactly("iso/crates/azctl/src/ctl/release.rs", NEEDLE, 1, "a release build neither trusts nor makes the dev release keys"),
-        Allow::exactly("iso/crates/azctl/src/ctl/relkey.rs", NEEDLE, 2, "the dev key is made and signs only in a dev build"),
+        Allow::exactly("iso/crates/azctl/src/ctl/relkey.rs", NEEDLE, 3, "the dev key and the run key are made and sign only in a dev build"),
         Allow::exactly("iso/crates/azctl/src/ctl/setup.rs", NEEDLE, 1, "the setup page says whether this is a dev build"),
-        Allow::exactly("iso/crates/azctl/src/ctl/testing/acme_mock.rs", NEEDLE, 9, "the ACME mock is compiled for dev builds and tests"),
         Allow::exactly("iso/crates/azctl/src/ctl/testing/mod.rs", NEEDLE, 2, "the simulation harness modules"),
     ];
     Gate {

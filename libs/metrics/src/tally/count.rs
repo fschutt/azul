@@ -55,9 +55,6 @@ pub const MOST_MEMORY: Id = GREATEST + 1;
 pub const RUNS: Id = 100;
 pub const PASSED: Id = 101;
 pub const FAILED: Id = 102;
-/// Runs whose machine went away.
-pub const LOST: Id = 103;
-pub const CANCELLED: Id = 104;
 pub const WAIT_MS: Id = 105;
 pub const RUN_MS: Id = 106;
 pub const CPU_MS: Id = 107;
@@ -65,6 +62,9 @@ pub const CACHE_HITS: Id = 108;
 pub const CACHE_ASKS: Id = 109;
 /// Runs that said how much processor time they used: the others are not in [`CPU_MS`].
 pub const CPU_KNOWN: Id = 110;
+/// The run times of the runs that passed in tenths of a second, and the squares of these: the mean, and how far single runs are from it.
+pub const PASSED_TENTHS: Id = 111;
+pub const PASSED_SQUARES: Id = 112;
 
 pub const PEAK_MEMORY: Id = GREATEST + 100;
 

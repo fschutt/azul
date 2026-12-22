@@ -71,6 +71,12 @@ APIKEY.txt
 # The programs of the AzCI tool store (libs/azci-tools/<crate>) have a workspace and a lock of their own; the lock is tracked so that
 # the tool is built --locked and read by lockfile_guard.py.
 !/libs/azci-tools/*/Cargo.lock
+# The storage server's workspace (iso/), its fuzz crate and its two Workers have locks of their own; every one is built --locked.
+!/iso/Cargo.lock
+!/iso/fuzz/Cargo.lock
+!/iso/azworker/*/Cargo.lock
+# AzCtl links azctl, so it has a workspace and a lock of its own as well.
+!/apps/azctl/Cargo.lock
 commits.txt
 out-italic.txt
 scripts/gemini_perf_prompt*.md

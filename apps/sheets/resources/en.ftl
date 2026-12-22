@@ -50,6 +50,7 @@ azsheets-export-failed = Could not export: { $why }
 azsheets-engine-not-running = The spreadsheet engine is not running.
 azsheets-engine-stopped = The spreadsheet engine stopped.
 azsheets-saved = Saved "{ $title }"
+azsheets-changed-elsewhere = "{ $title }" was changed on another device. Your version is now a workbook of its own.
 azsheets-found-in = Found in { $cell }
 azsheets-not-found = "{ $text }" was not found.
 azsheets-cells-replaced = { $count ->

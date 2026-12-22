@@ -136,9 +136,9 @@ const BAN_CHANGED: &str = "the drive's ban changed meanwhile";
 /// that says banned while its bucket, keys or links still work - and a long-lived key made
 /// meanwhile is revoked too (the transaction is planned again).
 #[allow(clippy::too_many_arguments)]
-pub async fn ban_drive<H: HttpPost, C: Clock>(
+pub async fn ban_drive<'a, H: HttpPost, C: Clock>(
     db: &Client<H>,
-    master: &MasterKey,
+    signer: impl Into<rowsig::Signer<'a>>,
     drive: &str,
     bucket: &str,
     reason: &str,
@@ -147,6 +147,8 @@ pub async fn ban_drive<H: HttpPost, C: Clock>(
     now: UnixSecs<C>,
     also: &[Stmt],
 ) -> Result<(), HranaError> {
+    let signer = signer.into();
+    let master = signer.master;
     add_ban_columns(db).await?;
     // the clock the caller names stamps every row of the ban: the Worker's for the dev route, the
     // control database's for `azctl drives ban` (EDGE2-1)
@@ -187,7 +189,7 @@ pub async fn ban_drive<H: HttpPost, C: Clock>(
         .await?;
         // the row the nodes act on, signed: no writes and no presigned links from now on
         let ban = |b: &mut Bucket, _: &mut Holds| b.ban_until = Some(until);
-        match rowsig::update_bucket_with(db, master, bucket, &with, ban).await? {
+        match rowsig::update_bucket_with(db, signer, bucket, &with, ban).await? {
             rowsig::BucketWrite::Written { .. } => return Ok(()),
             rowsig::BucketWrite::Refused(why) if why == CUT_CHANGED => continue,
             rowsig::BucketWrite::Refused(why) => return Err(HranaError::Protocol(why)),
@@ -204,14 +206,16 @@ pub async fn ban_drive<H: HttpPost, C: Clock>(
 /// transaction (ARCH27 K3-1): a failure leaves the ban whole, so a run again lifts it, never a
 /// drive whose ban is cleared while its bucket stays marked deleted and is purged 30 days later.
 /// The ban lifted is the one read: a ban written meanwhile stays (the unban is planned again).
-pub async fn unban_drive<H: HttpPost>(
+pub async fn unban_drive<'a, H: HttpPost>(
     db: &Client<H>,
-    master: &MasterKey,
+    signer: impl Into<rowsig::Signer<'a>>,
     drive: &str,
     bucket: &str,
     by: &str,
     now: i64,
 ) -> Result<(), HranaError> {
+    let signer = signer.into();
+    let master = signer.master;
     for _ in 0..rowsig::CAS_TRIES {
         let found = db
             .query(
@@ -249,7 +253,7 @@ pub async fn unban_drive<H: HttpPost>(
                 b.deleted_at = None;
             }
         };
-        match rowsig::update_bucket_with(db, master, bucket, &with, lift).await? {
+        match rowsig::update_bucket_with(db, signer, bucket, &with, lift).await? {
             rowsig::BucketWrite::Written { .. } => return Ok(()),
             rowsig::BucketWrite::Refused(why) if why == CUT_CHANGED || why == BAN_CHANGED => {
                 continue
@@ -334,7 +338,7 @@ async fn lock_ban<H: HttpPost>(
     // the cancelled drives' rule (D48): the leader purges it 30 days after this
     let mark = |b: &mut Bucket, _: &mut Holds| b.deleted_at = Some(ban.until);
     // a ban lifted meanwhile: nothing written, nothing to do
-    drives::change_bucket_with(svc, &bucket, &with, mark).await?;
+    drives::change_bucket_with(svc, &bucket, UnixSecs::new(now), &with, mark).await?;
     Ok(())
 }
 
@@ -359,10 +363,10 @@ pub async fn dev_ban<H: HttpPost>(
         .unwrap_or(0)
         .clamp(0, MAX_GRACE_HOURS * 3600);
     let until = now + grace;
-    let master = svc.current_master().await?;
+    let keys = svc.signer(UnixSecs::new(now)).await?;
     ban_drive(
         &svc.dbs.accounts,
-        &master,
+        keys.signer(),
         id,
         &drive.bucket,
         &reason,
@@ -389,10 +393,17 @@ pub async fn dev_unban<H: HttpPost>(
         return Err(Response::error(404, "not_found", "no such route"));
     }
     let drive = drives::load_drive(svc, id).await?;
-    let master = svc.current_master().await?;
-    unban_drive(&svc.dbs.accounts, &master, id, &drive.bucket, "dev", now)
-        .await
-        .map_err(db_err)?;
+    let keys = svc.signer(UnixSecs::new(now)).await?;
+    unban_drive(
+        &svc.dbs.accounts,
+        keys.signer(),
+        id,
+        &drive.bucket,
+        "dev",
+        now,
+    )
+    .await
+    .map_err(db_err)?;
     Ok(Response::json(200, json!({ "unbanned": true })))
 }
 

@@ -1,9 +1,12 @@
+# The operator's window over azctl. A workspace of its own (azul's root Cargo.toml says why): build it in this folder.
+[workspace]
+
 [package]
 name = "AzCtl"
 version = "0.1.0"
-edition.workspace = true
-license.workspace = true
-publish.workspace = true
+edition = "2021"
+license = "MIT"
+publish = false
 # azctl's own floor (iso/Cargo.toml): the linked library is built with this toolchain
 rust-version = "1.100"
 description = """
@@ -23,21 +26,22 @@ description = """
 [features]
 # What is shipped has no `dev`: a dev build trusts the local dev release key and the run key as
 # release keys (azctl's ctl/release.rs), so `cargo build -r -p AzCtl` must never include it (K10-1).
+# The local test cluster is part of what is shipped (azctl's feature `local`: `dev up` and the servers
+# it starts as `AzCtl --cli`); it trusts and makes no key.
 default = []
-# The local test environment's commands (`dev up` and the servers it starts as `AzCtl --cli`:
-# the load balancer, the fault proxy, the mock CA, the payment sandbox), named on every build that
-# runs the local stack: `cargo build -p AzCtl --features dev` (docs/BUILDING.md).
+# The test suites, the VMs of the local environment and the dev release key, on top:
+# `cargo build -p AzCtl --features dev` (docs/BUILDING.md).
 dev = ["azctl/dev"]
 # A release that loads libazul.dylib at run time instead of linking it in (build.rs): quick to
 # relink while working on AzCtl, never what is signed and shipped.
 dynamic-dev = []
 
 [dependencies]
-azul.workspace = true
-azul-appkit.workspace = true
+azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"] }
+azul-appkit = { package = "azlin-appkit", path = "../../libs/appkit", features = ["azul"] }
 # azctl itself, as a library (iso/ is its own workspace; cargo resolves azctl's `workspace = true`
 # entries against iso/Cargo.toml, and this workspace's Cargo.lock records its whole tree).
-azctl = { path = "../../iso/crates/azctl", default-features = false, features = ["host"] }
+azctl = { path = "../../iso/crates/azctl", default-features = false, features = ["local"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
@@ -48,3 +52,11 @@ path = "src/lib.rs"
 [[bin]]
 name = "AzCtl"
 path = "src/main.rs"
+
+# Debug builds: dependencies are optimised, the app stays fast to rebuild, and the generated azul bindings (thin
+# extern "C" wrappers, one very large crate) skip optimisation because it only costs compile time there.
+[profile.dev.package."*"]
+opt-level = 1
+
+[profile.dev.package.azul-dll]
+opt-level = 0

@@ -45,6 +45,7 @@ use crate::{
         run::Around,
         serve::Found,
     },
+    numbers,
     peers::{
         hub::Hub,
         pass::{self, Ran},
@@ -117,7 +118,7 @@ pub fn missing_runner(root: &Path) -> Option<String> {
 /// The host whose folder holds the version (`sites/HOST/versions/N`): the name the runner knows the app by, and the one its secrets and its
 /// relay go by. The hosts in `sdt.toml` are the words of the publisher, so they never choose whose secrets an app gets. A version that lies
 /// in no such folder (a proxy of one site, a trial) goes by its first host.
-fn host_of(site: &Site) -> Option<String> {
+pub(crate) fn host_of(site: &Site) -> Option<String> {
     let versions = site.dir().parent()?;
     let folder = versions.parent()?;
     let in_sites = versions.file_name().is_some_and(|name| name == "versions") && folder.parent().and_then(Path::file_name).is_some_and(|name| name == "sites");
@@ -171,6 +172,11 @@ fn wanted(shared: &Shared, now: u64) -> Vec<(Arc<Site>, AppMode)> {
     list
 }
 
+/// The versions of the site with a program that visitors can be shown now ([`wanted`]).
+pub(crate) fn shown(shared: &Shared, now: u64) -> Vec<Arc<Site>> {
+    wanted(shared, now).into_iter().map(|(site, _)| site).collect()
+}
+
 /// External DB credentials/URLs are never auto-generated; they must be set: `azproxy set --site HOST --secret NAME --network NAME`.
 pub(crate) fn is_external_db_secret(name: &str) -> bool {
     matches!(name, "DB_URL" | "DB_TOKEN" | "DB_PASSWORD" | "MYSQL_PASSWORD" | "DATABASE_URL") || name.starts_with("DB_")
@@ -179,7 +185,7 @@ pub(crate) fn is_external_db_secret(name: &str) -> bool {
 /// The value of each secret that the app names, from the files of the proxy (`ROOT/secrets/HOST/NAME`, mode 0600, in folders of mode 0700
 /// that the runner cannot enter). A non-DB secret that has no file yet, or whose file is empty, is made from the random source of the system and
 /// kept, so a site that names `WP_SECRET` has one from its first start. `root` is the folder of the proxy ([`Store::proxy_root`]).
-fn secrets_of(root: &Path, host: &str, names: &[String], relay: Option<&RelayLink>, hub: Option<&Hub>) -> Result<Vec<(String, String)>, String> {
+pub(crate) fn secrets_of(root: &Path, host: &str, names: &[String], relay: Option<&RelayLink>, hub: Option<&Hub>) -> Result<Vec<(String, String)>, String> {
     let folder = root.join("secrets").join(host);
     perm::make_private_dir(&root.join("secrets")).map_err(|failure| failure.message)?;
     perm::make_private_dir(&folder).map_err(|failure| failure.message)?;
@@ -304,7 +310,7 @@ fn known(link: &Link, host: &str) -> Result<Has, String> {
 /// of the proxy, `sites`, the folder of the site and its `versions` (mode 0710 in the group of the runner: it enters, it does not list).
 /// That is the way to the files that the runner reads; the folders of the other sites and the secrets stay closed (mode 0700). A folder
 /// that is as wanted is left alone, and the folder of the version itself is opened where its tree is laid out ([`bridge::materialize`]).
-fn open_the_way(root: &Path, version_dir: &Path, group: u32) -> Result<(), String> {
+pub(crate) fn open_the_way(root: &Path, version_dir: &Path, group: u32) -> Result<(), String> {
     let mut way: Vec<PathBuf> = Vec::new();
     let mut at = version_dir.parent();
     while let Some(folder) = at {
@@ -355,7 +361,7 @@ pub fn runner_group(store: &Store) -> Option<u32> {
 
 /// The way to its database for the app of the site. While a site has a database and its relay has no door yet, the app waits: started
 /// without it, it would run on whatever it finds (a new and empty file of SQLite) until somebody starts it again.
-fn relay_for(store: &Store, shared: &Shared) -> Result<Option<RelayLink>, String> {
+pub(crate) fn relay_for(store: &Store, shared: &Shared) -> Result<Option<RelayLink>, String> {
     let Some(relay) = shared.relay() else {
         return if crate::relay::store::fs_missing(&store.relay_dir().join("config.toml")) { Ok(None) } else { Err("app: waits for the database of the site".to_string()) };
     };
@@ -641,7 +647,8 @@ impl App for OwnApp {
     fn ask(&self, site: &Arc<Site>, request: &raw::Request, secure: bool, most: usize) -> Answer {
         let own = host_of(site);
         let Some(host) = self.shared.app_name().or_else(|| own.clone()) else { return Answer::default() };
-        let added: Vec<(String, String)> = site.always().to_vec();
+        let mut added: Vec<(String, String)> = site.always().to_vec();
+        added.extend(crate::webclient::head_lines(site).into_iter().map(|(name, value)| (name.to_string(), value)));
         // The version is named, also when it is the live one: the runner may still have the one before, and its page would be kept as one of
         // this version. The app of another site has numbers of its own.
         let version = (own.as_deref() == Some(host.as_str())).then_some(site.version);
@@ -724,13 +731,13 @@ fn for_one_visitor(head: &[u8], cookies: &[String]) -> Vec<u8> {
 
 /// A request that goes to an app.
 pub struct Claim {
-    shared: Arc<Shared>,
+    pub(crate) shared: Arc<Shared>,
     /// The socket of the runner of this proxy.
     socket: PathBuf,
-    request: raw::Request,
+    pub(crate) request: raw::Request,
     /// The request as the gate of the sign-in reads it, and the headers it looks at.
-    probe: http::Request,
-    extras: http::Extras,
+    pub(crate) probe: http::Request,
+    pub(crate) extras: http::Extras,
     /// The version this visitor is given (the live one, the new one of a share, the one of a preview link), the `Set-Cookie` lines that go
     /// with it, and whether the answer is private to the visitor.
     site: Arc<Site>,
@@ -821,7 +828,7 @@ pub fn claims(head: &[u8], mode: &Mode, sites: &Sites, server_name: Option<&str>
 /// the proxy gives itself ([`Site::gives`]). A path of `preview_only` goes to the app for a visitor who holds a preview
 /// link that is still on (`preview`); everybody else gets the 403.
 fn for_the_app(live: &Site, probe: &http::Request, file_method: bool, preview: impl FnOnce() -> bool) -> bool {
-    if live.meta.is_none() {
+    if live.meta.is_none() || crate::webclient::is_own(&probe.path) {
         return false;
     }
     match live.route(&probe.path, probe.query.as_deref()) {
@@ -895,6 +902,7 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
             if secure && claim.shared.get().is_some_and(|live| crate::certs::vouched(live.dir())) {
                 http::add_hsts(&mut response);
             }
+            numbers::of_app(claim, address, response.status, None, 0, started.elapsed(), numbers::Made::Before);
             let _ = http::write_response(wire, &response, None);
             return true;
         }
@@ -916,8 +924,11 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
         match kept::serve::first(kept, &own, &id, &ask, wait_of(&site), kept.times(now)) {
             Found::Copy { copy, made } => {
                 count(site.version, 200, if made { Way::App { asked } } else { Way::Cache }, Fault::None);
+                let took = started.elapsed();
                 let mut out = Vec::new();
                 let body = copy.answer(&ask, &DateLine::at(now), false, hsts, &mut out);
+                let status = if body.is_some() || !copy.is_known(&ask) { 200 } else { 304 };
+                numbers::of_app(claim, address, status, Some(&copy.parts.content_type), body.map_or(0, |body| body.len() as u64), took, if made { numbers::Made::Server } else { numbers::Made::Before });
                 if between || !cookies.is_empty() {
                     out = for_one_visitor(&out, &cookies);
                 }
@@ -928,6 +939,8 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
             Found::Bytes(answer) if !between => {
                 let status = std::str::from_utf8(answer.get(9..12).unwrap_or(b"502")).ok().and_then(|text| text.parse().ok()).unwrap_or(502);
                 count(site.version, status, Way::App { asked }, if status >= 500 { Fault::Version } else { Fault::None });
+                let bytes = if ask.head_only { 0 } else { kept::copy::body_of(&answer).map_or(0, |(_, body)| body.len() as u64) };
+                numbers::of_app(claim, address, status, numbers::look::kind_of(&answer), bytes, started.elapsed(), numbers::Made::Server);
                 let answer = if ask.head_only { kept::copy::body_of(&answer).map_or(&answer[..], |(head, _)| head) } else { &answer[..] };
                 let line = format!("Strict-Transport-Security: max-age={}\r\n", http::HSTS_SECONDS);
                 let _ = wire.write_all(&with_line(answer, if hsts { &line } else { "" })).and_then(|()| wire.flush());
@@ -937,6 +950,7 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
         }
     }
     let mut added: Vec<(String, String)> = site.always().to_vec();
+    added.extend(crate::webclient::head_lines(&site).into_iter().map(|(name, value)| (name.to_string(), value)));
     added.extend(cookies.into_iter().map(|cookie| ("Set-Cookie".to_string(), cookie)));
     if kept::changes(&claim.request.method) && kept.rules(&site.root).is_some() {
         added.push(("Set-Cookie".to_string(), format!("{FRESH_COOKIE}=1; Max-Age={FRESH_SECONDS}; Path=/; HttpOnly; SameSite=Lax{}", if secure { "; Secure" } else { "" })));
@@ -963,11 +977,12 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
     };
     let cell = RefCell::new(&mut *wire);
     let mut reader = BufReader::new(Cursor::new(rest).chain(WireReader { wire: &cell, seconds: read_seconds }));
-    let mut writer = WireWriter { wire: &cell };
+    let mut writer = numbers::look::Look::new(WireWriter { wire: &cell }, started);
     let Ran { relayed, same } = run_app(claim.hub.as_ref(), &claim.socket, &site, &claim.request, private, &mut reader, &mut writer, &passed);
     // What the proxy refused by itself (a body that is too large, an app that starts) is no answer of the app.
     let way = if relayed.refused { Way::File } else { Way::App { asked } };
     count(relayed.version.unwrap_or(site.version), relayed.status, way, if same { fault_of(&relayed) } else { Fault::None });
+    numbers::of_app(claim, address, relayed.status, writer.kind(), relayed.bytes, writer.made_in(), if relayed.refused { numbers::Made::Before } else { numbers::Made::Server });
     if kept::changes(&claim.request.method) && relayed.status < 400 && !relayed.refused {
         kept.changed();
     }

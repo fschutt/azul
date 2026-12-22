@@ -717,6 +717,7 @@ pub(crate) fn begin_new_room(
         room.created = true;
         room.straight_in = straight_in;
         room.join_secret = None;
+        room.entry = None;
         let minting = Minting { invite, kind, times };
         let job = HttpJob::create_room(room, &minting);
         room.minting = Some(minting);
@@ -776,6 +777,7 @@ pub(crate) fn begin_join(data: &mut RefAny, info: &mut CallbackInfo, text: &str,
         room.straight_in = straight_in;
         room.minting = None;
         room.join_secret = link.secret.clone().or(kept);
+        room.keep_entry(&link);
         s.open_room = None;
         s.notice = Text::key("azmeet-looking-up");
         HttpJob::look_up(room, &link.key)
@@ -950,16 +952,26 @@ pub(crate) fn enter_room(
 /// (on, unless "Join with the microphone off" / "... the camera off"). Not where they are a test
 /// tone or a test pattern (a headless run, `--test-tone`, `--test-pattern`): those keep the state
 /// their switches gave them, so a script knows what it gets.
-pub(crate) fn apply_join_defaults(s: &mut MeetState) {
+///
+/// `meeting`: the room it is about, for the words of the link that opened it (empty: a direct call, which has none).
+pub(crate) fn apply_join_defaults(s: &mut MeetState, meeting: &str) {
+    // a link switches off and never on: any page can hold one, and the settings are the person's
+    let entry = s.room.as_ref().map(|room| room.entry_for(meeting)).unwrap_or_default();
+    if entry.sound == Some(false) {
+        s.deafened_by_link = !s.deafened;
+        s.deafened = true;
+    } else if std::mem::take(&mut s.deafened_by_link) {
+        s.deafened = false;
+    }
     if !devices_allowed() {
         return;
     }
     if !setting_on("AZMEET_TEST_TONE") {
-        s.mic_on = !s.join_muted;
+        s.mic_on = !s.join_muted && entry.microphone != Some(false);
         sync_mic(s);
     }
     if !setting_on("AZMEET_TEST_PATTERN") {
-        s.cam_on = !s.join_camera_off;
+        s.cam_on = !s.join_camera_off && entry.camera != Some(false);
     }
 }
 
@@ -1032,6 +1044,7 @@ pub(crate) extern "C" fn on_waiting_back(mut data: RefAny, _info: CallbackInfo) 
     room.session = room.session.wrapping_add(1);
     room.stage = Stage::Start;
     room.waiting = None;
+    room.entry = None;
     room.close_waiting();
     room.created = false;
     room.copied = false;
@@ -1113,6 +1126,10 @@ pub(crate) fn open_link(data: &mut RefAny, info: &mut CallbackInfo, text: &str) 
                 let here = s.chats.contains_key(&id);
                 if here {
                     open_room_view(&mut s, &id, true);
+                    // its "Join call" enters as the link says
+                    if let (Some(room), Some(link)) = (s.room.as_mut(), rooms::read_room_link(text)) {
+                        room.keep_entry(&link);
+                    }
                 }
                 here
             })
@@ -1236,11 +1253,12 @@ pub(crate) fn open_local_meeting(s: &mut MeetState, notice: Text) -> Update {
     room.created = true;
     room.copied = false;
     room.minting = None;
+    let meeting = found.room.clone();
     room.waiting = Some(found);
     room.close_waiting();
     room.preview = true;
     s.notice = notice;
-    apply_join_defaults(s);
+    apply_join_defaults(s, &meeting);
     Update::RefreshDom
 }
 

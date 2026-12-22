@@ -339,6 +339,7 @@ pub const STAMPS: &[Stamp] = &[
     s("checkouts", "approved_at", Stamper::Worker, &[], None),
     s("refund_requests", "day", Stamper::Calendar, &[], None),
     s("provider_objects", "day", Stamper::Calendar, &[], None),
+    s("withdrawals", "at", Stamper::Worker, &[], None),
     s("token_issues", "day", Stamper::Calendar, &[], None),
     s("idempotent_answers", "day", Stamper::Calendar, &[], None),
     s("drive_pool", "day", Stamper::Calendar, &[], None),
@@ -514,6 +515,35 @@ pub const STAMPS: &[Stamp] = &[
     s("entitlement_marks", "at", Stamper::Db, &[], None),
     s("credit_spends", "at", Stamper::Db, &[], None),
     s("mirror_outbox", "since", Stamper::Db, &[], None),
+    // version 7: the closings
+    s("drive_closings", "asked_at", Stamper::Calendar, &[], None),
+    s("drive_closings", "erase_at", Stamper::Calendar, &[], None),
+    s("drive_closings", "erased_at", Stamper::Calendar, &[], None),
+    s("drive_closings", "changed_at", Stamper::Calendar, &[], None),
+    // version 6: credits
+    s("credit_accounts", "auto_day", Stamper::Calendar, &[], None),
+    s(
+        "credit_accounts",
+        "counted_day",
+        Stamper::Calendar,
+        &[],
+        None,
+    ),
+    s("credit_checks", "day", Stamper::Calendar, &[], None),
+    s("credit_holds", "expires_at", Stamper::Worker, &[], None),
+    s("credit_journal", "day", Stamper::Calendar, &[], None),
+    s("credit_methods", "day", Stamper::Calendar, &[], None),
+    s("credit_refunds", "asked_day", Stamper::Calendar, &[], None),
+    s(
+        "credit_refunds",
+        "checked_day",
+        Stamper::Calendar,
+        &[],
+        None,
+    ),
+    s("credit_refunds", "busy_until", Stamper::Worker, &[], None),
+    s("credit_storage", "day", Stamper::Calendar, &[], None),
+    s("credit_topups", "day", Stamper::Calendar, &[], None),
 ];
 
 /// Whether a column's name is that of a point in time (`at`, `created_at`, `until`,

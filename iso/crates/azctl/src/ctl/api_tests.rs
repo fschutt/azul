@@ -48,20 +48,21 @@ fn secrets_init_hands_a_new_recovery_key_back_as_data_and_never_writes_it_out() 
         .recovery
         .as_ref()
         .expect("a new identity comes with its recovery key");
-    assert!(
-        key.expose().starts_with("AGE-SECRET-KEY-"),
-        "not an age identity"
-    );
+    assert!(key.expose().starts_with("s3:"), "not a strong identity");
     let said = format!("{}{}", out.text(), err.text());
     assert!(
-        !said.contains("AGE-SECRET-KEY"),
+        !said.contains(key.expose()),
         "the private key went to the run's output: {said}"
     );
     assert!(
-        !format!("{done:?}").contains("AGE-SECRET-KEY"),
+        !format!("{done:?}").contains(key.expose()),
         "Debug shows the private key"
     );
-    assert!(done.public_key.starts_with("age1"), "{}", done.public_key);
+    assert!(
+        azlin_proto::keys::check_strong(&done.public_key).is_ok(),
+        "{}",
+        done.public_key
+    );
     assert!(Path::new(&done.repo).join(".age-recipients").exists());
 }
 
@@ -74,7 +75,8 @@ fn a_second_secrets_init_finds_the_identity_and_has_no_new_key_to_keep() {
     let again = secrets_init(io, Some("trial"), true).expect("secrets init again");
     assert!(again.recovery.is_none(), "the identity was there already");
     assert_eq!(again.public_key, first.public_key);
-    assert!(!format!("{}{}", out.text(), err.text()).contains("AGE-SECRET-KEY"));
+    let key = first.recovery.as_ref().unwrap().expose();
+    assert!(!format!("{}{}", out.text(), err.text()).contains(key));
 }
 
 /// ARCH28 AR3-2 N-1, through the call the GUI's go-live window makes: a keychain that cannot say
@@ -177,6 +179,11 @@ fn without_qemu_vm_mode_says_why_in_plain_words() {
     cfg.paths.qemu_arm = Some(std::path::PathBuf::from("/nonexistent/qemu-system-aarch64"));
     cfg.paths.qemu_x86 = Some(std::path::PathBuf::from("/nonexistent/qemu-system-x86_64"));
     let why = vms_unavailable(&cfg).expect("no QEMU");
+    if !cfg!(feature = "dev") {
+        // what ships runs no VMs, with QEMU or without: it does not send anybody to install it
+        assert_eq!(why, crate::ctl::devsim::VMS_NEED_DEV);
+        return;
+    }
     assert!(why.contains("QEMU is not installed"), "{why}");
     assert!(why.contains("brew install qemu"), "{why}");
     assert!(why.contains("processes"), "process mode still works: {why}");

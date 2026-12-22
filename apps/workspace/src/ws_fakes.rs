@@ -424,6 +424,8 @@ pub(crate) struct SampleSsh {
     upgrade: Arc<crate::ws_upgrade_fakes::UpgradeServer>,
     /// The host keys of the servers the sample run ordered.
     host_keys: SampleHostKeys,
+    /// What signs in at the mailboxes that are there.
+    keys: crate::ws_password_fakes::SampleKeys,
 }
 
 /// The host keys of the servers a sample run ordered: the one the order's cloud-config gave the
@@ -527,6 +529,10 @@ impl SshTransport for SampleSsh {
                 Some(line) => said(format!("{} {line}\n", azworkspace_core::vm::cloud_init::NEW_HOST_KEY_MARK)),
                 None => Err(Words::new("azworkspace-ssh-host-rotate-failed")),
             };
+        }
+        if script.contains("AZ-JMAP=") {
+            // the questions and changes of the accounts
+            return self.keys.answer(script).map_or_else(|| Err(Words::new("azworkspace-ssh-unreachable").arg("host", &target.host)), said);
         }
         if script.contains("AZ-TEST-SENT=") {
             // the test mail of a new mailbox: the server took it and the mailbox holds it

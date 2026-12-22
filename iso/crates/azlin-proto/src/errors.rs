@@ -1,7 +1,7 @@
 //! Azlin's stable error codes (`x-azlin-error`) and how they map to S3 errors, and the request
 //! IDs.
 
-/// The codes are the shared contract's (azul's `examples/azlin-contract`): the nodes, the token
+/// The codes are the shared contract's (azul's `libs/contract`): the nodes, the token
 /// server and the apps read and write one enum.
 pub use azlin_contract::AzlinError;
 

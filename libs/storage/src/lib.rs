@@ -92,6 +92,8 @@ pub mod names;
 /// OAuth 2.0 for the consumer clouds (Google Drive, Dropbox, OneDrive): the token endpoint and
 /// the transport that keeps a signed-in drive's access token fresh.
 pub mod oauth;
+/// Another storage operator as the network of this device sees it: its hosts and its price keys.
+pub mod operator;
 pub mod ops;
 /// The system's "downloaded from elsewhere" mark on a file (Gatekeeper's attribute, Windows'
 /// Zone.Identifier stream): the sync marks other people's files, AzDrive's Open and Download the
@@ -100,6 +102,8 @@ pub mod quarantine;
 /// The restore protocol: is what a drive serves a restore, a rollback or the ordinary course, and
 /// what a device does with its memory of the drive after a restore. Pure.
 pub mod restore;
+/// The certificate authorities of Azlin's own hosts.
+pub mod roots;
 pub mod s3;
 /// A secret text that cannot be printed or serialized.
 pub mod secret;
@@ -126,6 +130,9 @@ pub mod trust;
 pub mod ui_thread;
 /// The verbs of a drive (put, get, list, remove, head): the one library `azdrive` and the Sync SDK share.
 pub mod verbs;
+/// A hint that something in a folder changed (FSEvents, inotify, a poll elsewhere): the sync's
+/// passes and the apps whose files another device may change listen to it.
+pub mod watcher;
 /// What std does not tell on Windows - a file's identity and change time, the free space and the file
 /// system of a disk, a rename written through -; its model is built and tested on every host.
 pub(crate) mod win;

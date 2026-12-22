@@ -321,6 +321,7 @@ fn mysql_restores_into_one_database_and_ignores_the_statements_of_the_others() {
         [
             "mysql --host=db --user=root --batch --skip-column-names --execute=SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = 'shop'",
             "mysql --host=db --user=root --execute=CREATE DATABASE `shop`",
+            "mysql --host=db --user=root --batch --skip-column-names --execute=SHOW COLLATION",
             "mysql --host=db --user=root --batch --binary-mode --comments shop",
         ]
     );

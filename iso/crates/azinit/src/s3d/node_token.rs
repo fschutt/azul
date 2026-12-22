@@ -358,7 +358,7 @@ pub async fn token_loop(node: Arc<Node>) {
     let mut memory = Memory::default();
     loop {
         let now = crate::util::now();
-        let box_secret = BoxKey(node.cfg.seed.box_secret());
+        let box_secret = node.cfg.seed.box_key();
         one_look(
             node.control.client(),
             node.node_id as i64,
@@ -768,7 +768,7 @@ mod tests {
     #[test]
     fn a_row_opens_with_this_nodes_key_alone() {
         let seed = Seed::generate();
-        let mine = BoxKey(seed.box_secret());
+        let mine = seed.box_key();
         let (_, box_pub) = seed.public_keys();
         let sealed = seal_to_b64(&box_pub, b"eyJnew").unwrap();
         assert_eq!(unseal(&sealed, &mine).unwrap(), "eyJnew");

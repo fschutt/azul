@@ -106,9 +106,12 @@ mod chrome;
 mod e2e_ops;
 mod editor_ui;
 mod ids;
+mod import_other;
 mod nav;
+mod outside;
 mod print_ui;
 mod ringing;
+mod server_events;
 mod share;
 mod timegrid;
 mod ui_dialogs;
@@ -153,6 +156,7 @@ use azul::{
     window::WindowDecorations,
 };
 use azul_appkit::args::LanguagePref;
+use azul_appkit::shared_folder::SharedFolder;
 use azul_pim::write_queue::{CloseHold, MainClose, WriteQueue};
 use chrono::{Datelike, NaiveDate, NaiveTime, Timelike};
 
@@ -279,6 +283,8 @@ pub(crate) struct CalState {
     pub(crate) tasks: Vec<Task>,
     /// The folder of the task store the sidebar's tasks section reads and writes (`tasks::tasks_root`).
     pub(crate) tasks_root: PathBuf,
+    /// The import window (azlin-importer).
+    pub(crate) importer: azul_importer::ui::Host,
     pub(crate) today: NaiveDate,
     // ---- what the window shows ----
     pub(crate) view: ViewKind,
@@ -290,6 +296,8 @@ pub(crate) struct CalState {
     pub(crate) nav_month: (i32, u32),
     /// The selected occurrence: the event's id and the day.
     pub(crate) selected: Option<(String, NaiveDate)>,
+    /// The calendars on a server (`server_events.rs`).
+    pub(crate) from_server: server_events::ServerEvents,
     // ---- the frame (azul's sidebar family) ----
     /// Desktop or phone: `AZCAL_FORM`, else asked of the window.
     pub(crate) form: azul::widgets::FormFactor,
@@ -310,9 +318,8 @@ pub(crate) struct CalState {
     /// The pen of the location is a field now, and what it holds.
     pub(crate) goto_editing: bool,
     pub(crate) goto_text: String,
-    /// The event the last delete took (or the series before an occurrence was skipped): Undo puts
-    /// it back.
-    pub(crate) undo: Option<Event>,
+    /// The event the last delete took, or the day its series skips now: Undo puts it back.
+    pub(crate) undo: Option<Undo>,
     /// The notice the undo belongs to: another notice offers none ([`CalState::undo_offered`]).
     pub(crate) undo_says: azul_appkit::l10n::Text,
     /// The language of the words (`--language`, else Options', else the system's).
@@ -370,9 +377,16 @@ pub(crate) struct CalState {
     /// The form as the editor window opened with it: closing the window asks "save
     /// changes?" once the form differs from it (`EditorForm::changed_since`).
     pub(crate) editor_opened: Option<EditorForm>,
+    /// The event as it was then: what another device changes in it meanwhile is kept by Save.
+    pub(crate) editor_event: Option<Event>,
     /// The editor window shows that question (its close guard is asking).
     pub(crate) editor_asking: bool,
     // ---- durable writes (`store.rs`): queued here, written on a file thread ----
+    /// The files of both folders as this device last read or wrote them: a save merges with what
+    /// another device changed since, and a look finds it (`outside.rs`).
+    pub(crate) data: SharedFolder,
+    pub(crate) todo: SharedFolder,
+    pub(crate) todo_book: outside::TodoBook,
     /// Writes into the calendar's data folder (events, calendars, settings, exports).
     pub(crate) data_writes: WriteQueue,
     /// Writes into the task store's folder (the To-Do bar's tasks).
@@ -523,6 +537,9 @@ impl CalState {
     /// for the file thread (`store.rs`; `AZCAL_SAVED` says when it landed). Returns where the
     /// file goes.
     pub(crate) fn store_event(&mut self, event: Event) -> Result<PathBuf, String> {
+        if let Some(done) = server_events::store(self, &event) {
+            return done;
+        }
         let key = event::object_key(&event.id);
         self.data_writes
             .put(key.clone(), event::to_json(&event).into_bytes());
@@ -569,9 +586,15 @@ impl CalState {
     /// Queues the removal of the event `id`'s file (what a waiting write of it would have said
     /// on landing is not said).
     pub(crate) fn remove_event_file(&mut self, id: &str) {
+        if server_events::remove(self, id) {
+            return;
+        }
         let key = event::object_key(id);
         self.on_landing.retain(|(k, _)| *k != key);
         self.ringer.dirty = true;
+        for copy in self.data.known.held_copies(&key) {
+            self.data_writes.delete(copy);
+        }
         self.data_writes.delete(key);
     }
 
@@ -610,8 +633,17 @@ impl CalState {
     pub(crate) fn pending_links(&self) -> usize {
         self.events
             .iter()
-            .filter(|e| e.meeting.as_ref().is_some_and(|m| m.pending))
+            .filter(|e| self.link_to_register(e).is_some())
             .count()
+    }
+
+    /// The link of `event` that this app still has to register. One in a server's calendar may be somebody else's: only a
+    /// link this person's devices made counts, and only for the meeting server that is set here.
+    pub(crate) fn link_to_register<'a>(&self, event: &'a Event) -> Option<&'a event::Meeting> {
+        let ours = |m: &&event::Meeting| {
+            !self.from_server.has_calendar(&event.calendar) || (m.server == self.server && self.from_server.made_link(&m.link))
+        };
+        event.meeting.as_ref().filter(|m| m.pending).filter(ours)
     }
 }
 
@@ -779,6 +811,11 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
             on_window_key,
         )
         .with_callback(
+            EventFilter::Window(WindowEventFilter::WindowFocusReceived),
+            app.clone(),
+            on_window_focus,
+        )
+        .with_callback(
             EventFilter::Window(WindowEventFilter::CloseRequested),
             app.clone(),
             on_main_close_requested,
@@ -802,6 +839,11 @@ extern "C" fn on_main_close_requested(mut data: RefAny, mut info: CallbackInfo) 
     // What was changed a moment ago rings too.
     if s.ringer.dirty {
         ringing::look(s, &mut info);
+    }
+    if s.from_server.page.holds_close() {
+        info.prevent_window_close();
+        azlin_dav_ui::pump::<CalState>(&app, &mut s.from_server.page, &mut info);
+        return Update::DoNothing;
     }
     let failures = s.write_failures();
     let waiting = !s.writes_idle();
@@ -969,6 +1011,15 @@ extern "C" fn on_window_key(mut data: RefAny, mut info: CallbackInfo) -> Update 
     Update::DoNothing
 }
 
+/// What Undo puts back.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Undo {
+    /// A deleted event.
+    Deleted(Event),
+    /// A day a repeating event (as it was before) skips.
+    Skipped(Event, NaiveDate),
+}
+
 /// The window is up: pending meeting links start being sent (now and every
 /// `AZCAL_SYNC_SECONDS`), reminders are looked for, and `--screen editor` opens the editor.
 extern "C" fn on_app_mounted(mut data: RefAny, mut info: CallbackInfo) -> Update {
@@ -1098,6 +1149,9 @@ struct SyncReply {
     server: String,
 }
 
+/// The most links that are registered at the same time; the next ones follow with the timer.
+const LINKS_AT_ONCE: usize = 4;
+
 /// Sends every pending link that is not on its way already and was not refused: one thread
 /// each. The event's times go along in UTC, so the server keeps the room for the meeting.
 pub(crate) fn sync_links(s: &mut CalState, info: &mut CallbackInfo, app: &RefAny) {
@@ -1106,7 +1160,7 @@ pub(crate) fn sync_links(s: &mut CalState, info: &mut CallbackInfo, app: &RefAny
         .iter()
         .filter(|e| !s.syncing.contains(&e.id) && !s.sync_refused.contains_key(&e.id))
         .filter_map(|e| {
-            let m = e.meeting.as_ref().filter(|m| m.pending)?;
+            let m = s.link_to_register(e)?;
             let room_id = meeting::room_id_of(m)?;
             let (starts, ends) = meeting::utc_window(&chrono::Local, e.date, e.start, e.end);
             Some(SyncJob {
@@ -1116,6 +1170,7 @@ pub(crate) fn sync_links(s: &mut CalState, info: &mut CallbackInfo, app: &RefAny
                 room_id,
             })
         })
+        .take(LINKS_AT_ONCE.saturating_sub(s.syncing.len()))
         .collect();
     for job in jobs {
         eprintln!(
@@ -1296,14 +1351,20 @@ extern "C" fn on_registered(mut data: RefAny, _info: CallbackInfo, result: RefAn
     Update::RefreshDom
 }
 
+/// The user is back at the window: what another device or program changed meanwhile is read.
+extern "C" fn on_window_focus(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let app = data.clone();
+    if let Some(mut s) = data.downcast_mut::<CalState>() {
+        writes::look(&mut s, &mut info, &app);
+    }
+    Update::DoNothing
+}
+
 /// The timer that sends pending links again.
 extern "C" fn on_sync_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
     let app = data.clone();
     if let Some(mut s) = data.downcast_mut::<CalState>() {
         sync_links(&mut s, &mut info.callback_info, &app);
-        // Writes that did not land go again, at the links' pace (not every write tick).
-        s.data_writes.retry();
-        s.task_writes.retry();
     }
     TimerCallbackReturn::continue_unchanged()
 }
@@ -1332,6 +1393,7 @@ fn start_syncing(data: &mut RefAny, info: &mut CallbackInfo) {
                 SystemTimeDiff::from_millis(REMINDER_TICK_MS),
             )),
         );
+        azlin_dav_ui::start::<CalState>(&app, &mut s.from_server.page, info);
         // Every durable write: the main window starts the file threads (`writes.rs`).
         let get_time = info.get_system_time_fn();
         info.add_timer(
@@ -1617,11 +1679,11 @@ pub fn start() {
             Err(e) => eprintln!("[azcalendar] --sample: {e}"),
         }
     }
-    let (events, skipped) = event::load(&drive);
-    for file in &skipped {
-        eprintln!("[azcalendar] left out {}: {}", file.key, file.reason);
-    }
-    let calendars = calendars::load(&drive);
+    let mut data = SharedFolder::new(store::TAG_DATA, &data_dir, "", store::DATA_RULES);
+    let data_changes = data.read_now().unwrap_or_else(|e| {
+        eprintln!("[azcalendar] {} could not be read: {e}", data_dir.display());
+        Vec::new()
+    });
     let now = chrono::Local::now().naive_local();
     match tasks::migrate_old_folder(&data_dir, &tasks_root, now) {
         Ok(0) => {}
@@ -1631,8 +1693,15 @@ pub fn start() {
         ),
         Err(e) => eprintln!("[azcalendar] the old To-Do bar's tasks could not be moved: {e}"),
     }
-    let todo = tasks::load(&tasks_root);
+    let mut todo = SharedFolder::new(store::TAG_TASKS, &tasks_root, azul_pim::task::TASKS_DIR, store::TASK_RULES);
+    let task_changes = todo.read_now().unwrap_or_else(|e| {
+        eprintln!("[azcalendar] the tasks in {} could not be read: {e}", tasks_root.display());
+        Vec::new()
+    });
     let saved = settings::read(&drive);
+    if let Some(text) = &saved {
+        data.saw(settings::FILE_NAME, text.clone().into_bytes());
+    }
     let text = saved.as_deref().unwrap_or_default();
     let server = meeting::server_setting(
         args.worker.as_deref(),
@@ -1676,21 +1745,23 @@ pub fn start() {
         .and_then(|v| v.trim().parse::<u64>().ok())
         .filter(|&n| n > 0)
         .unwrap_or(SYNC_SECONDS);
-    eprintln!(
-        "[azcalendar] {} event(s), {} calendar(s) in {}; meeting server: {server}; {hour_px} px \
-         an hour",
-        events.len(),
-        calendars.len(),
-        data_dir.display(),
+    let azlin_root = azul_appkit::data::data_root(
+        named_dir.as_deref(),
+        std::env::var(azul_appkit::data::DATA_VAR).ok().as_deref(),
+        user_data_dir(),
     );
-    let state = CalState {
+    let mut state = CalState {
+        from_server: server_events::ServerEvents::new(user_data_dir(), &azlin_root, &data_dir),
         data_dir,
+        data,
+        todo,
+        todo_book: outside::TodoBook::default(),
         server_text: server.clone(),
         server,
-        events,
-        calendars,
+        events: Vec::new(),
+        calendars: vec![Calendar::default_calendar()],
         hidden,
-        tasks: todo.tasks,
+        tasks: Vec::new(),
         tasks_root,
         today,
         view,
@@ -1705,6 +1776,7 @@ pub fn start() {
         show_preview,
         preview_size: 0.0,
         sheet: None,
+        importer: azul_importer::ui::Host::default(),
         goto_editing: false,
         goto_text: String::new(),
         undo: None,
@@ -1737,6 +1809,7 @@ pub fn start() {
         editors_opened: 0,
         editor_at_start,
         editor_opened: None,
+        editor_event: None,
         editor_asking: false,
         data_writes: WriteQueue::new(),
         task_writes: WriteQueue::new(),
@@ -1766,6 +1839,15 @@ pub fn start() {
         reminder: None,
         reminders_waiting: VecDeque::new(),
     };
+    outside::take_data(&mut state, &data_changes);
+    outside::take_tasks(&mut state, task_changes);
+    eprintln!(
+        "[azcalendar] {} event(s), {} calendar(s) in {}; meeting server: {}; {hour_px} px an hour",
+        state.events.len(),
+        state.calendars.len(),
+        state.data_dir.display(),
+        state.server,
+    );
     state.announce_view();
     // Every Az app starts in flora; `--theme` wins.
     let mut config = AppConfig::create().with_theme("flora");

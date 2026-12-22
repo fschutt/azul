@@ -41,7 +41,7 @@ terminal = [
   "$ azci run -- 'make test'",
   "h86-vbn3-664",
   "$ azci wait h86-vbn3-664",
-  "job h86-vbn3-664: passed, 12 s",
+  "job h86-vbn3-664: passed, 12.0 s",
 ]
 
 [[page.feature]]
@@ -52,7 +52,7 @@ terminal = [
   "[1/3] passed after 0.1 s: echo one",
   "[2/3] passed after 0.1 s: echo two",
   "[3/3] passed after 0.1 s: echo three",
-  "3 steps, 3 passed, 0 failed",
+  "3 steps, 3 passed, 0 failed, at most 8 at a time",
 ]
 
 [[page.feature]]
@@ -60,11 +60,11 @@ name = "Your CI files"
 text = "azci runs the workflow files that a push or a pull request starts, on your own machines. A job that already passed with the same files is not run again, so the second run takes seconds."
 terminal = [
   "$ azci run ci:push",
-  "run 3k8-syc9-3mq: 4 jobs for ci:push",
-  "4 passed in 20 s",
+  "run 3k8-syc9-3mq: 4 jobs for ci:push, 8 at a time",
+  "4 passed, 0 unchanged, 0 failed, 0 skipped, 0 blocked in 20 s",
   "$ azci run ci:push",
-  "run 2us-gxe4-5k6: 4 jobs for ci:push",
-  "1 passed, 3 unchanged in 4 s",
+  "run 2us-gxe4-5k6: 4 jobs for ci:push, 8 at a time",
+  "1 passed, 3 unchanged, 0 failed, 0 skipped, 0 blocked in 4 s",
 ]
 
 [[page.feature]]
@@ -74,7 +74,7 @@ terminal = [
   "$ azci node add user@example-node",
   "job p39-cfmb-ge8: passed, 0.1 s",
   "$ azci node ls",
-  "example-node      user@example-node",
+  "example-node      user@example-node:22  azci 0.1.0",
 ]
 
 [[page.feature]]
@@ -84,15 +84,15 @@ terminal = [
   "$ azci run -- 'cargo test -p azul-layout'",
   "84a-he6g-uqu",
   "$ azci wait 84a-he6g-uqu",
-  "job 84a-he6g-uqu: failed, 31 s",
+  "job 84a-he6g-uqu: failed (exit 101), 31.0 s",
 ]
 
 # The block that says how Azlin CI and AzDrive belong together. A picture of it goes in its `image` key (a
 # `src`, an `alt`, a `width` and a `height`): the block stands in two columns once it has one.
 [[page.feature]]
 name = "Integrated with AzDrive"
-text = "The logs and files of every run are kept in your AzDrive, encrypted, and your team opens them there."
-image = { src = "/heroes/ci-runs.webp", alt = "The Actions page of a repository on a desktop and on a phone: the workflow runs, the jobs of the latest run and the log of a job.", width = 600, height = 380 }
+text = "AzWorkspace lists your runs with their jobs, steps and logs. The logs and files of every run are kept in your AzDrive, encrypted, and your team opens them there."
+image = { src = "/heroes/ci-runs.webp", alt = "The Runs page of AzWorkspace on a desktop and on a phone: the runs, the jobs of a run, the steps of a job and its log.", width = 600, height = 380 }
 
 # The content of this page is written elsewhere. Until it lands, it shows the title.
 [[page]]
@@ -121,11 +121,11 @@ href = "/pages/proxy/docs"
 
 [[page.feature]]
 name = "Start your site"
-text = "In AzDrive, right-click and choose New folder from template. Pick a blank site, a starter site or a documentation site, and the new folder holds a working site."
+text = "In AzDrive, right-click and choose New folder from template. Pick a static site or one for Vite, Astro, SvelteKit or Next.js, and the new folder holds the files to start from."
 
 [[page.feature]]
 name = "Put it online"
-text = "Right-click your folder in AzDrive and choose Package as page. Run one command, and it sets up your server and starts your site. Then visitors open it at your own address."
+text = "Right-click your folder in AzDrive and choose Package as page. One command sets up your server, and a second one puts your site on it. Then visitors open it at your own address."
 
 [page.feature.image_pair]
 mobile = { src = "/pages/img/workspace-pages-mobile.webp", alt = "AzWorkspace on a phone: the pages of a company, each with how it is served and its live version.", width = 412, height = 915 }

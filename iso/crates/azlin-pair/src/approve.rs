@@ -4,7 +4,7 @@
 //! [`Desk::serve`] answers the paired phones that dial in, [`Desk::wait`] returns their answer or
 //! a timeout. The phone app, when it opens, calls [`fetch`] for each computer it is paired
 //! with, shows [`render`]'s plain words, and answers with [`Asked::approve`] (its approval key
-//! signs the statement the nodes check) or [`Asked::refuse`] (a signed refusal, so the computer
+//! signs the statement that servers check) or [`Asked::refuse`] (a signed refusal, so the computer
 //! can tell it was the phone that said no).
 //!
 //! The computer takes an answer only from a device the request names as eligible, for the
@@ -19,16 +19,23 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tokio::time::{timeout_at, Instant};
 
-use crate::device::{DeviceKey, Method, Tier};
+use crate::approval::{self, ApproverSet};
+use crate::bytes::{b64, b64_decode, hex, rfc3339, sha256};
+use crate::device::{DeviceKey, Method, Prompt, Tier};
 use crate::pair::{PairedComputer, PairedPhone};
+use crate::secret::random;
 use crate::transport::{expect_alpn, id_hex, recv_by, Channel, Dialer, EndpointId, Listener};
-use crate::wire::{decode, encode, ApproveFrame, Direction, Sealed, Sealer, VERSION};
+use crate::wire::{decode, encode, ApproveFrame, Direction, Sealed, Sealer, NONCE_LEN, VERSION};
 use crate::{deadline_in, PairError, ALPN_APPROVE, CONNECT_SECS, SKEW_SECS};
 
 /// An image to put live (an `azlin-activate-v1` statement).
 pub const KIND_ACTIVATE: &str = "activate";
 /// A change of the approver list (an `azlin-approvers-v1` document).
 pub const KIND_APPROVERS: &str = "approvers";
+/// A change of the release key this computer signs with (an `azlin-key-change-v1` statement).
+pub const KIND_KEY: &str = "release-key";
+/// The first line of a key change's statement.
+pub const KEY_FORMAT: &str = "azlin-key-change-v1";
 /// The first line of a signed refusal.
 pub const REFUSE_FORMAT: &str = "azlin-refuse-v1";
 /// The image fields of an activation, in the statement's order: what the computer fills in
@@ -46,7 +53,7 @@ pub const IMAGE_KEYS: [&str; 8] = [
 ];
 /// How long an approval connection may stay quiet: long enough for the owner to read the
 /// request and look at the phone.
-const IDLE_SECS: i64 = crate::APPROVAL_TTL_SECS.to_i64() + 60;
+const IDLE_SECS: i64 = crate::APPROVAL_TTL_SECS + 60;
 /// How long one exchange may take once the connection is up.
 const STEP_SECS: u64 = 30;
 /// How many problems the desk remembers for its status.
@@ -64,6 +71,8 @@ pub enum Ask {
     /// The next approver list (its document) on top of the current one (`previous`); an
     /// approver of the current list signs it.
     Approvers { doc: String, previous: String },
+    /// The release key with this id becomes the one this computer signs with.
+    Key { key_id: String },
 }
 
 impl Ask {
@@ -85,7 +94,7 @@ impl Ask {
                     get("arch")
                 )
             }
-            Ask::Approvers { doc, .. } => match azlin_proto::approval::ApproverSet::parse(doc) {
+            Ask::Approvers { doc, .. } => match approval::ApproverSet::parse(doc) {
                 Ok(s) => format!(
                     "approver list {}: {}",
                     s.seq,
@@ -97,6 +106,7 @@ impl Ask {
                 ),
                 Err(_) => "a change of the approver list".into(),
             },
+            Ask::Key { key_id } => format!("sign releases with key {key_id}"),
         }
     }
 
@@ -104,6 +114,7 @@ impl Ask {
         match self {
             Ask::Activate { .. } => KIND_ACTIVATE,
             Ask::Approvers { .. } => KIND_APPROVERS,
+            Ask::Key { .. } => KIND_KEY,
         }
     }
 
@@ -125,12 +136,9 @@ impl Ask {
                 Ok(())
             }
             Ask::Approvers { doc, previous } => {
-                use azlin_proto::approval::ApproverSet;
                 let next = ApproverSet::parse(doc).map_err(PairError::Invalid)?;
                 let prev = ApproverSet::parse(previous).map_err(PairError::Invalid)?;
-                if next.seq != prev.seq + 1
-                    || next.prev_sha256.as_deref() != Some(prev.sha256().as_str())
-                {
+                if !next.follows(&prev) {
                     return Err(PairError::Invalid(format!(
                         "list {} is not the one after list {}",
                         next.seq, prev.seq
@@ -138,7 +146,42 @@ impl Ask {
                 }
                 Ok(())
             }
+            Ask::Key { key_id } => {
+                if key_id.len() != 32 || !key_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Err(PairError::Invalid("not the id of a release key".into()));
+                }
+                Ok(())
+            }
         }
+    }
+}
+
+/// The statement a phone signs for a change of the release key: every line, in this order.
+fn key_text(
+    key_id: &str,
+    nonce: &str,
+    created: i64,
+    expires: i64,
+    requester: &str,
+    approver: &str,
+) -> String {
+    format!(
+        "{KEY_FORMAT}\nkey={key_id}\nnonce={nonce}\ncreated={created}\nexpires={expires}\nrequester={requester}\napprover={approver}\n"
+    )
+}
+
+/// Whether a phone's check of its owner is enough for the request `text`: a biometric at the strong
+/// tier; a stand-in ([`Tier::Test`]) only for an image that a test key signed.
+fn gate_ok(kind: &str, text: &str, method: Method, tier: Tier) -> bool {
+    let test_image = kind == KIND_ACTIVATE
+        && text
+            .lines()
+            .find_map(|l| l.strip_prefix("image_sig_key_id="))
+            .is_some_and(crate::approval::is_test_key_id);
+    match tier {
+        Tier::Strong => method.is_biometric(),
+        Tier::Test => test_image,
+        _ => false,
     }
 }
 
@@ -226,7 +269,7 @@ impl NonceBook {
             return false;
         }
         self.seen
-            .insert(nonce.to_string(), expires + SKEW_SECS.to_i64());
+            .insert(nonce.to_string(), expires.saturating_add(SKEW_SECS));
         true
     }
 
@@ -365,9 +408,9 @@ impl Desk {
         let p = Pending {
             summary: ask.summary(),
             ask,
-            nonce: azlin_proto::hex(&azlin_proto::random_vec(32)),
+            nonce: hex(&random::<NONCE_LEN>()?),
             created: now,
-            expires: now + ttl,
+            expires: now.saturating_add(ttl),
             deadline: deadline_in(ttl),
             eligible,
         };
@@ -466,7 +509,7 @@ impl Desk {
                     v,
                     device_id,
                     nonce,
-                } if v == VERSION && nonce.len() == 32 => (device_id, nonce),
+                } if v == VERSION && nonce.len() == NONCE_LEN => (device_id, nonce),
                 _ => {
                     return Err(PairError::Protocol(
                         "an approval connection starts with hello".into(),
@@ -486,9 +529,9 @@ impl Desk {
                 found: id_hex(&ch.peer()),
             });
         }
-        let mac_nonce = azlin_proto::random_vec(32);
+        let computer_nonce = random::<NONCE_LEN>()?.to_vec();
         ch.send(&encode(&ApproveFrame::HelloAck {
-            nonce: mac_nonce.clone(),
+            nonce: computer_nonce.clone(),
         })?)
         .await?;
         let mut s = Sealed::new(
@@ -496,15 +539,15 @@ impl Desk {
             Sealer::new(
                 &phone.pair_key,
                 &phone_nonce,
-                &mac_nonce,
-                Direction::MacToPhone,
-            ),
+                &computer_nonce,
+                Direction::ComputerToPhone,
+            )?,
             Sealer::new(
                 &phone.pair_key,
                 &phone_nonce,
-                &mac_nonce,
-                Direction::PhoneToMac,
-            ),
+                &computer_nonce,
+                Direction::PhoneToComputer,
+            )?,
         );
         {
             let mut st = self.lock();
@@ -577,9 +620,15 @@ impl Desk {
                     ("approver", device_id.to_string()),
                     ("approver_set", approver_set.to_string()),
                 ]);
-                (azlin_proto::approval::request_text(&fields), None)
+                (approval::request_text(&fields), None)
             }
             Ask::Approvers { doc, previous } => (doc.clone(), Some(previous.clone())),
+            Ask::Key { key_id } => (
+                key_text(
+                    key_id, &p.nonce, p.created, p.expires, &self.me.0, device_id,
+                ),
+                None,
+            ),
         };
         Request {
             id: p.nonce.clone(),
@@ -654,7 +703,6 @@ fn verify_answer(
     text: &str,
     now: i64,
 ) -> Result<Verdict, PairError> {
-    use azlin_proto::approval;
     let rec = &phone.record;
     let key = &rec.info.approval_public;
     let mismatch = |why: &str| PairError::Mismatch(why.to_string());
@@ -669,19 +717,23 @@ fn verify_answer(
             let method = Method::parse(a.get("method"))
                 .filter(|m| m.is_biometric())
                 .ok_or_else(|| mismatch("an image goes live only with a biometric"))?;
-            if a.get("tier") != Tier::Strong.as_str() {
-                return Err(mismatch("an image goes live only at the strong tier"));
+            let tier = [Tier::Strong, Tier::Test]
+                .into_iter()
+                .find(|t| t.as_str() == a.get("tier"))
+                .ok_or_else(|| mismatch("an image goes live only at the strong tier"))?;
+            if !gate_ok(&sent.kind, &sent.text, method, tier) {
+                return Err(mismatch("a stand-in approves images of a test key only"));
             }
             let approved_at: i64 = a
                 .get("approved_at")
                 .parse()
                 .map_err(|_| mismatch("approved_at is not a time"))?;
-            if approved_at < sent.created - SKEW_SECS.to_i64()
-                || approved_at > sent.expires + SKEW_SECS.to_i64()
+            if approved_at < sent.created.saturating_sub(SKEW_SECS)
+                || approved_at > sent.expires.saturating_add(SKEW_SECS)
             {
                 return Err(mismatch("approved outside the request's life"));
             }
-            if !approval::p256_verify(key, &a.signed, &a.sig) {
+            if !approval::verify(key, &a.signed, &a.sig) {
                 return Err(PairError::BadSignature);
             }
             Ok(Verdict::Approved {
@@ -703,9 +755,13 @@ fn verify_answer(
             if id != rec.device_id {
                 return Err(mismatch("signed in another device's name"));
             }
-            let der = azlin_proto::b64_decode(sig)
-                .ok_or_else(|| mismatch("the signature is not base64"))?;
-            if !approval::p256_verify(key, &approval::approvers_message(doc), &der) {
+            if !gate_ok(&sent.kind, &sent.text, rec.info.method, rec.info.tier) {
+                return Err(mismatch(
+                    "the approver list changes only with a biometric at the strong tier",
+                ));
+            }
+            let der = b64_decode(sig).ok_or_else(|| mismatch("the signature is not base64"))?;
+            if !approval::verify(key, &approval::approvers_message(doc), &der) {
                 return Err(PairError::BadSignature);
             }
             Ok(Verdict::Approved {
@@ -716,21 +772,36 @@ fn verify_answer(
                 approved_at: now,
             })
         }
+        ("approve", Ask::Key { .. }) => {
+            let der = text
+                .strip_prefix(sent.text.as_str())
+                .and_then(|rest| rest.strip_prefix("sig="))
+                .and_then(|rest| rest.strip_suffix('\n'))
+                .and_then(b64_decode)
+                .ok_or_else(|| mismatch("the statement is not the one asked for"))?;
+            if !gate_ok(&sent.kind, &sent.text, rec.info.method, rec.info.tier) {
+                return Err(mismatch(
+                    "a release key changes only with a biometric at the strong tier",
+                ));
+            }
+            if !approval::verify(key, sent.text.as_bytes(), &der) {
+                return Err(PairError::BadSignature);
+            }
+            Ok(Verdict::Approved {
+                device_id: rec.device_id.clone(),
+                name: rec.info.name.clone(),
+                text: text.to_string(),
+                method: rec.info.method,
+                approved_at: now,
+            })
+        }
         ("refuse", _) => {
-            let at = text
-                .rfind("sig=")
-                .filter(|i| *i == 0 || text.as_bytes().get(i - 1) == Some(&b'\n'))
+            let (signed, sig) = approval::split_signature(text)
                 .ok_or_else(|| mismatch("a refusal ends with its sig= line"))?;
-            let (signed, sig_line) = text.split_at(at);
-            let sig = sig_line
-                .strip_prefix("sig=")
-                .and_then(|s| s.strip_suffix('\n'))
-                .and_then(azlin_proto::b64_decode)
-                .ok_or_else(|| mismatch("the refusal's signature"))?;
             let head = format!(
                 "{REFUSE_FORMAT}\nrequest={}\ndigest={}\napprover={}\nrefused_at=",
                 sent.id,
-                azlin_proto::hex(&azlin_proto::sha256(sent.text.as_bytes())),
+                hex(&sha256(sent.text.as_bytes())),
                 rec.device_id
             );
             let tail_ok = signed
@@ -742,7 +813,7 @@ fn verify_answer(
                     "the refusal is not of this request by this device",
                 ));
             }
-            if !approval::p256_verify(key, signed.as_bytes(), &sig) {
+            if !approval::verify(key, signed.as_bytes(), &sig) {
                 return Err(PairError::BadSignature);
             }
             Ok(Verdict::Refused {
@@ -760,7 +831,7 @@ pub fn refusal_text(req: &Request, device_id: &str, now: i64) -> String {
     format!(
         "{REFUSE_FORMAT}\nrequest={}\ndigest={}\napprover={device_id}\nrefused_at={now}\n",
         req.id,
-        azlin_proto::hex(&azlin_proto::sha256(req.text.as_bytes()))
+        hex(&sha256(req.text.as_bytes()))
     )
 }
 
@@ -823,7 +894,7 @@ async fn greet(dialer: &dyn Dialer, computer: &PairedComputer) -> Result<Sealed,
     let peer = computer
         .peer()
         .ok_or_else(|| PairError::Invalid("the computer's endpoint id does not read".into()))?;
-    let connect_by = Instant::now() + CONNECT_SECS.to_duration();
+    let connect_by = Instant::now() + Duration::from_secs(CONNECT_SECS);
     let mut ch = timeout_at(connect_by, dialer.dial(&peer, ALPN_APPROVE))
         .await
         .map_err(|_| PairError::Unreachable("no answer from the computer".into()))??;
@@ -834,7 +905,7 @@ async fn greet(dialer: &dyn Dialer, computer: &PairedComputer) -> Result<Sealed,
             found: id_hex(&ch.peer()),
         });
     }
-    let phone_nonce = azlin_proto::random_vec(32);
+    let phone_nonce = random::<NONCE_LEN>()?.to_vec();
     ch.send(&encode(&ApproveFrame::Hello {
         v: VERSION,
         device_id: computer.my_device_id.clone(),
@@ -842,8 +913,8 @@ async fn greet(dialer: &dyn Dialer, computer: &PairedComputer) -> Result<Sealed,
     })?)
     .await?;
     let step = Instant::now() + Duration::from_secs(STEP_SECS);
-    let mac_nonce = match decode::<ApproveFrame>(&recv_by(ch.as_mut(), step).await?)? {
-        ApproveFrame::HelloAck { nonce } if nonce.len() == 32 => nonce,
+    let computer_nonce = match decode::<ApproveFrame>(&recv_by(ch.as_mut(), step).await?)? {
+        ApproveFrame::HelloAck { nonce } if nonce.len() == NONCE_LEN => nonce,
         _ => {
             return Err(PairError::Protocol(
                 "the computer did not greet back".into(),
@@ -855,15 +926,15 @@ async fn greet(dialer: &dyn Dialer, computer: &PairedComputer) -> Result<Sealed,
         Sealer::new(
             &computer.pair_key,
             &phone_nonce,
-            &mac_nonce,
-            Direction::PhoneToMac,
-        ),
+            &computer_nonce,
+            Direction::PhoneToComputer,
+        )?,
         Sealer::new(
             &computer.pair_key,
             &phone_nonce,
-            &mac_nonce,
-            Direction::MacToPhone,
-        ),
+            &computer_nonce,
+            Direction::ComputerToPhone,
+        )?,
     ))
 }
 
@@ -901,26 +972,28 @@ impl Asked {
     pub async fn approve(mut self, key: &dyn DeviceKey, now: i64) -> Result<Outcome, PairError> {
         self.check(now)?;
         let (method, tier) = key.gate();
-        if !method.is_biometric() || tier != Tier::Strong {
+        if !gate_ok(&self.request.kind, &self.request.text, method, tier) {
             return Err(PairError::Key(
                 "an approval needs a biometric at the strong tier".into(),
             ));
         }
         let text = match self.request.kind.as_str() {
             KIND_ACTIVATE => {
-                let signed = azlin_proto::approval::complete(
-                    &self.request.text,
-                    method.as_str(),
-                    tier.as_str(),
-                    now,
-                );
-                let der = key.sign(signed.as_bytes(), &self.shown.title).await?;
-                azlin_proto::approval::activation_file(&signed, &der)
+                let signed =
+                    approval::complete(&self.request.text, method.as_str(), tier.as_str(), now);
+                let der = key.sign(signed.as_bytes(), &self.shown.prompt()).await?;
+                approval::activation_file(&signed, &der)
             }
             KIND_APPROVERS => {
-                let msg = azlin_proto::approval::approvers_message(&self.request.text);
-                let der = key.sign(&msg, &self.shown.title).await?;
-                azlin_proto::approval::approver_sig_line(&self.computer.my_device_id, &der)
+                let msg = approval::approvers_message(&self.request.text);
+                let der = key.sign(&msg, &self.shown.prompt()).await?;
+                approval::approver_sig_line(&self.computer.my_device_id, &der)
+            }
+            KIND_KEY => {
+                let der = key
+                    .sign(self.request.text.as_bytes(), &self.shown.prompt())
+                    .await?;
+                format!("{}sig={}\n", self.request.text, b64(&der))
             }
             other => {
                 return Err(PairError::Invalid(format!(
@@ -934,8 +1007,12 @@ impl Asked {
     /// Refuses, signed, so the computer can show that the phone said no.
     pub async fn refuse(mut self, key: &dyn DeviceKey, now: i64) -> Result<Outcome, PairError> {
         let unsigned = refusal_text(&self.request, &self.computer.my_device_id, now);
-        let der = key.sign(unsigned.as_bytes(), "Refuse the request").await?;
-        let text = format!("{unsigned}sig={}\n", azlin_proto::b64(&der));
+        let prompt = Prompt {
+            title: "Refuse the request".into(),
+            text: self.shown.title.clone(),
+        };
+        let der = key.sign(unsigned.as_bytes(), &prompt).await?;
+        let text = format!("{unsigned}sig={}\n", b64(&der));
         self.answer("refuse", text).await
     }
 
@@ -944,13 +1021,12 @@ impl Asked {
     /// and names this phone; an activation has exactly the requester's lines, an approver list
     /// is the one after a list this phone is in.
     fn check(&self, now: i64) -> Result<(), PairError> {
-        use azlin_proto::approval::{ApproverSet, ACTIVATE_FORMAT, KEYS, PHONE_KEYS};
         let r = &self.request;
         let mismatch = |why: &str| PairError::Mismatch(why.to_string());
-        if now > r.expires + SKEW_SECS.to_i64() {
+        if now > r.expires.saturating_add(SKEW_SECS) {
             return Err(PairError::Expired);
         }
-        if r.created > now + SKEW_SECS.to_i64() {
+        if r.created > now.saturating_add(SKEW_SECS) {
             return Err(PairError::Invalid(
                 "a request from the future: the clocks differ".into(),
             ));
@@ -961,15 +1037,13 @@ impl Asked {
         match r.kind.as_str() {
             KIND_ACTIVATE => {
                 let mut lines = r.text.lines();
-                if lines.next() != Some(ACTIVATE_FORMAT) || !r.text.ends_with('\n') {
+                if lines.next() != Some(approval::ACTIVATE_FORMAT) || !r.text.ends_with('\n') {
                     return Err(mismatch("not an activation statement"));
                 }
                 let fields: Vec<(&str, &str)> = lines
                     .map(|l| l.split_once('=').unwrap_or((l, "")))
                     .collect();
-                let want = KEYS
-                    .get(..KEYS.len().saturating_sub(PHONE_KEYS.len()))
-                    .unwrap_or_default();
+                let want = approval::request_keys();
                 if fields.len() != want.len() || fields.iter().zip(want).any(|((k, _), w)| k != w) {
                     return Err(mismatch("the statement's lines are not the requester's"));
                 }
@@ -996,10 +1070,11 @@ impl Asked {
                 let next = ApproverSet::parse(&r.text).map_err(PairError::Mismatch)?;
                 let prev = ApproverSet::parse(r.previous.as_deref().unwrap_or(""))
                     .map_err(PairError::Mismatch)?;
-                if next.seq != prev.seq + 1
-                    || next.prev_sha256.as_deref() != Some(prev.sha256().as_str())
-                {
+                if !next.follows(&prev) {
                     return Err(mismatch("the list is not the one after the current list"));
+                }
+                if !keys_are_their_ids(&next) {
+                    return Err(mismatch("the list names a key by the id of another"));
                 }
                 if !prev
                     .approvers
@@ -1007,6 +1082,18 @@ impl Asked {
                     .any(|a| a.device_id == self.computer.my_device_id)
                 {
                     return Err(PairError::NotEligible);
+                }
+                Ok(())
+            }
+            KIND_KEY => {
+                let key_id = r
+                    .text
+                    .lines()
+                    .find_map(|l| l.strip_prefix("key="))
+                    .unwrap_or_default();
+                let me = &self.computer.my_device_id;
+                if r.text != key_text(key_id, &r.id, r.created, r.expires, &r.requester, me) {
+                    return Err(mismatch("the statement differs from its request"));
                 }
                 Ok(())
             }
@@ -1040,9 +1127,43 @@ impl Asked {
     }
 }
 
+/// What a request is about, as facts: a screen says them in the language of its reader.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Subject {
+    /// An image goes live.
+    Image {
+        slug: String,
+        version: String,
+        arch: String,
+        /// The lowest version that may be installed afterwards; empty: none is named.
+        floor: String,
+        manifest_sha256: String,
+        /// The release key that signed the image.
+        key_id: String,
+        /// Until when it may be installed, seconds since 1970.
+        not_after: Option<i64>,
+    },
+    /// The list of the phones that may approve changes.
+    Approvers {
+        seq: u64,
+        added: Vec<(String, String)>,
+        removed: Vec<(String, String)>,
+        /// The names of all who may approve afterwards.
+        after: Vec<String>,
+    },
+    /// The computer signs releases with another key.
+    ReleaseKey { key_id: String },
+    /// Something this version does not know. It can only be refused.
+    Unknown { kind: String },
+}
+
 /// A request in plain words, for the phone's screen.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Shown {
+    /// The same as facts.
+    pub subject: Subject,
+    /// The computer that asks, by its name.
+    pub computer: String,
     pub title: String,
     /// What a person reads first.
     pub lines: Vec<String>,
@@ -1054,13 +1175,48 @@ pub struct Shown {
     pub approvable: bool,
 }
 
-/// `req` in plain words at `now`.
+impl Shown {
+    /// What the system shows beside its question for the finger or the face: the lines a person reads
+    /// first.
+    #[must_use]
+    pub fn prompt(&self) -> Prompt {
+        Prompt {
+            title: self.title.clone(),
+            text: self.lines.join("\n"),
+        }
+    }
+}
+
+/// `text` with a mark in the place of every character that a person would not see and that could change
+/// how the rest reads.
+fn seen(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if crate::bytes::hides(c) {
+                char::REPLACEMENT_CHARACTER
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+/// Whether every phone of `list` is named by the id of its own key ([`crate::device::device_id`]). A list that puts
+/// another key under a known id would look unchanged to a person, so a phone signs none.
+fn keys_are_their_ids(list: &ApproverSet) -> bool {
+    list.approvers
+        .iter()
+        .all(|a| a.device_id == crate::device::device_id(&a.public_key))
+}
+
+/// `req` in plain words at `now`. Everything in it was written by somebody else, so characters that hide or
+/// reorder text are shown as a mark ([`seen`]).
 pub fn render(req: &Request, now: i64) -> Shown {
-    let all: Vec<String> = req.text.lines().map(str::to_string).collect();
-    let expires_in = (req.expires - now).max(0);
-    let mac = &req.requester_name;
+    let all: Vec<String> = req.text.lines().map(seen).collect();
+    let expires_in = req.expires.saturating_sub(now).max(0);
+    let computer = seen(&req.requester_name);
     let left = format!("{}:{:02}", expires_in / 60, expires_in % 60);
-    let asked = azlin_proto::time::rfc3339(req.created);
+    let asked = rfc3339(req.created);
     match req.kind.as_str() {
         KIND_ACTIVATE => {
             let get = |k: &str| {
@@ -1090,12 +1246,22 @@ pub fn render(req: &Request, now: i64) -> Shown {
                 "Installable until {}",
                 get("not_after")
                     .parse::<i64>()
-                    .map(azlin_proto::time::rfc3339)
+                    .map(rfc3339)
                     .unwrap_or_default()
             ));
             lines.push(format!("Asked at {asked}, expires in {left}"));
             Shown {
-                title: format!("AzCtl on \"{mac}\" asks you to put an image live"),
+                subject: Subject::Image {
+                    slug: get("image_slug"),
+                    version: get("version"),
+                    arch: get("arch"),
+                    floor: get("floor"),
+                    manifest_sha256: get("manifest_sha256"),
+                    key_id: get("image_sig_key_id"),
+                    not_after: get("not_after").parse().ok(),
+                },
+                title: format!("AzCtl on \"{computer}\" asks you to put an image live"),
+                computer,
                 lines,
                 all,
                 expires_in,
@@ -1103,51 +1269,92 @@ pub fn render(req: &Request, now: i64) -> Shown {
             }
         }
         KIND_APPROVERS => {
-            use azlin_proto::approval::ApproverSet;
-            let next = ApproverSet::parse(&req.text);
-            let prev = req.previous.as_deref().map(ApproverSet::parse);
+            let lists = ApproverSet::parse(&req.text).ok().zip(
+                req.previous
+                    .as_deref()
+                    .and_then(|p| ApproverSet::parse(p).ok()),
+            );
+            let named = |a: &approval::Approver| (seen(&a.name), seen(&a.device_id));
+            let without = |list: &ApproverSet, other: &ApproverSet| -> Vec<(String, String)> {
+                let gone = list
+                    .approvers
+                    .iter()
+                    .filter(|a| other.approver(&a.device_id).is_none());
+                gone.map(named).collect()
+            };
             let mut lines = Vec::new();
-            match (&next, &prev) {
-                (Ok(n), Some(Ok(p))) => {
-                    lines.push(format!("List {} replaces list {}", n.seq, p.seq));
-                    for a in n
-                        .approvers
+            let subject = if let Some((next, prev)) = &lists {
+                let (added, removed) = (without(next, prev), without(prev, next));
+                let after: Vec<String> = next.approvers.iter().map(|a| seen(&a.name)).collect();
+                lines.push(format!("List {} replaces list {}", next.seq, prev.seq));
+                lines.extend(added.iter().map(|(name, id)| format!("Adds {name} ({id})")));
+                lines.extend(
+                    removed
                         .iter()
-                        .filter(|a| !p.approvers.iter().any(|b| b.device_id == a.device_id))
-                    {
-                        lines.push(format!("Adds {} ({})", a.name, a.device_id));
+                        .map(|(name, id)| format!("Removes {name} ({id})")),
+                );
+                for (now, before) in next
+                    .approvers
+                    .iter()
+                    .filter_map(|a| Some((a, prev.approver(&a.device_id)?)))
+                {
+                    if now.name != before.name {
+                        let (name, id) = named(before);
+                        lines.push(format!("{name} ({id}) is called {} now", seen(&now.name)));
                     }
-                    for a in p
-                        .approvers
-                        .iter()
-                        .filter(|a| !n.approvers.iter().any(|b| b.device_id == a.device_id))
-                    {
-                        lines.push(format!("Removes {} ({})", a.name, a.device_id));
-                    }
-                    lines.push(format!(
-                        "May approve afterwards: {}",
-                        n.approvers
-                            .iter()
-                            .map(|a| a.name.as_str())
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ));
                 }
-                _ => lines.extend(all.iter().cloned()),
-            }
+                lines.push(format!("May approve afterwards: {}", after.join(", ")));
+                Subject::Approvers {
+                    seq: next.seq,
+                    added,
+                    removed,
+                    after,
+                }
+            } else {
+                lines.extend(all.iter().cloned());
+                Subject::Unknown {
+                    kind: seen(&req.kind),
+                }
+            };
             lines.push(format!("Asked at {asked}, expires in {left}"));
             Shown {
-                title: format!("AzCtl on \"{mac}\" asks you to change who may approve images"),
+                subject,
+                title: format!("AzCtl on \"{computer}\" asks you to change who may approve images"),
+                computer,
                 lines,
                 all,
                 expires_in,
-                approvable: next.is_ok() && matches!(prev, Some(Ok(_))),
+                approvable: lists.is_some_and(|(next, _)| keys_are_their_ids(&next)),
+            }
+        }
+        KIND_KEY => {
+            let id = all
+                .iter()
+                .find_map(|l| l.strip_prefix("key="))
+                .unwrap_or("")
+                .to_string();
+            Shown {
+                subject: Subject::ReleaseKey { key_id: id.clone() },
+                title: format!(
+                    "AzCtl on \"{computer}\" asks you to change the key that signs releases"
+                ),
+                computer,
+                lines: vec![
+                    format!("New key {id}"),
+                    format!("Asked at {asked}, expires in {left}"),
+                ],
+                all: all.clone(),
+                expires_in,
+                approvable: true,
             }
         }
         other => Shown {
+            subject: Subject::Unknown { kind: seen(other) },
             title: format!(
-                "\"{mac}\" asks you to approve something this app does not know ({other})"
+                "\"{computer}\" asks you to approve something this app does not know ({})",
+                seen(other)
             ),
+            computer,
             lines: all.clone(),
             all,
             expires_in,
@@ -1155,3 +1362,7 @@ pub fn render(req: &Request, now: i64) -> Shown {
         },
     }
 }
+
+#[cfg(test)]
+#[path = "approve_test.rs"]
+mod approve_test;

@@ -17,7 +17,7 @@ pub(crate) fn fixture(what: &str, files: &[(&str, &str)]) -> TempDir {
 
 #[test]
 fn the_walk_lists_files_sorted_and_leaves_out_git_and_its_own_folder() {
-    let dir = fixture("pkg-walk", &[("index.php", "<?php echo 1;"), ("css/a.css", "a{}"), (".git/config", "[core]"), ("lib/.git/HEAD", "x"), (".azproxy/sdt.toml", "x"), ("sub/.azproxy/kept", "x")]);
+    let dir = fixture("pkg-walk", &[("index.php", "<?php echo 1;"), ("css/a.css", "a{}"), (".git/config", "[core]"), ("lib/.git/HEAD", "x"), (".azproxy/azproxy.json", "x"), ("sub/.azproxy/kept", "x")]);
     let tree = walk(dir.path(), WalkLimits::default()).unwrap();
     let paths: Vec<&str> = tree.files.iter().map(|file| file.path.as_str()).collect();
     assert_eq!(paths, ["css/a.css", "index.php", "sub/.azproxy/kept"]);

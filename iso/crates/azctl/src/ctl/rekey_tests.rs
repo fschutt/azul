@@ -62,15 +62,18 @@ fn a_rekeyed_block_seals_everything_again_to_a_key_the_fenced_node_does_not_have
             )
             .await
             .unwrap();
-        let (akid, secret) = ctl
-            .key_create(
+        // a backup host's: its folder is re-signed with it
+        let rights = azlin_proto::creds::KeyRights::new(Perms::Wo, Some("backups/web1")).unwrap();
+        let made = ctl
+            .key_create_for(
                 &bucket,
                 &block,
-                Perms::Rw,
+                &rights,
                 azlin_proto::units::Secs::hours(24),
             )
             .await
             .unwrap();
+        let (akid, secret) = (made.id, made.secret.expose_owned());
         let tls = seal_to_b64(&block.box_pubkey, b"the TLS key").unwrap();
         ctl.client
             .execute_many(&[rowsig::tls_cert_upsert(
@@ -107,7 +110,7 @@ fn a_rekeyed_block_seals_everything_again_to_a_key_the_fenced_node_does_not_have
             "signed anew"
         );
         // the node that stays opens the new key; the fenced one has no row
-        let node_box = BoxKey(stays.seed.box_secret());
+        let node_box = stays.seed.box_key();
         let keys_rows = ctl
             .client
             .query(
@@ -118,7 +121,7 @@ fn a_rekeyed_block_seals_everything_again_to_a_key_the_fenced_node_does_not_have
             .unwrap();
         assert_eq!(keys_rows.len(), 1);
         let k = opens(&node_box, &keys_rows.first().unwrap().str("sealed_key")).unwrap();
-        assert_eq!(k, new.0.to_bytes().to_vec());
+        assert_eq!(k, new.secret().to_vec());
         // the long-lived key, the TLS key, the remote secret, the block secrets: new key only
         let ak = ctl
             .client
@@ -133,6 +136,7 @@ fn a_rekeyed_block_seals_everything_again_to_a_key_the_fenced_node_does_not_have
         assert_eq!(opens(&new, &sealed), Some(secret.as_bytes().to_vec()));
         assert_eq!(opens(&old, &sealed), None);
         let perms = ak.str("perms");
+        assert_eq!(perms, "wo:backups/web1/");
         let fields = AccessKeyFields {
             id: &akid,
             bucket: "bk1",
@@ -362,7 +366,7 @@ fn k2_11_a_block_key_is_sealed_only_to_a_node_still_there_with_its_key() {
             }
         };
         assert_eq!(count().await, 1, "node_add sealed it");
-        let sealed = seal_to_b64(&node.box_pubkey, &key.0.to_bytes()).unwrap();
+        let sealed = seal_to_b64(&node.box_pubkey, &key.secret()).unwrap();
         // another key than the node's: nothing
         let other = BoxKey::generate().public_b64();
         let wrong = azlin_proto::stmts::block_key_sealed(block.id, node.id, &other, &sealed);
@@ -517,7 +521,7 @@ fn c18_a_rekey_between_a_polls_statements_leaves_the_node_every_secret() {
             node.node_id as i64,
             Some(client),
             None,
-            BoxKey(node.seed.box_secret()),
+            node.seed.box_key(),
             Duration::from_secs(3600),
             86_400,
         );

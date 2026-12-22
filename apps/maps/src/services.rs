@@ -25,17 +25,17 @@ pub struct Services {
 }
 
 impl Services {
-    /// The services of a session whose data folder is `data_root`.
+    /// The services of a session whose data folder is `data_root`. `roots`: what they trust (they are made before the app
+    /// is, `azul_appkit::ui::roots_of_config`).
     #[must_use]
-    pub fn new(data_root: &Path, transit_url: Option<&str>, offline: bool) -> Self {
+    pub fn new(data_root: &Path, transit_url: Option<&str>, offline: bool, roots: &[String]) -> Self {
         let cache = Arc::new(ResponseCache::new(
             Some(data_root.join("maps").join("cache")),
             MEMORY_ANSWERS,
             CACHE_BYTES,
         ));
         let transit = transit_url.map(|url| {
-            let server = Transitous::new(url, &crate::route::user_agent(), Arc::clone(&cache))
-                .trusting(&azul_appkit::ui::trusted_roots_pem());
+            let server = Transitous::new(url, &crate::route::user_agent(), Arc::clone(&cache)).trusting(roots);
             server.fetcher().set_offline(offline);
             Arc::new(server)
         });

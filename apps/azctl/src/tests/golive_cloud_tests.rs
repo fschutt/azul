@@ -22,7 +22,7 @@ fn worker(w: Worker, deployed: bool, stored_unsent: bool) -> WorkerState {
 
 #[test]
 fn the_cloud_services_are_done_when_both_run_with_every_secret_sent() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(status(None).state, StepState::Unknown);
     let local = WorkersDoc {
         local: true,
@@ -48,7 +48,7 @@ fn the_cloud_services_are_done_when_both_run_with_every_secret_sent() {
 
 #[test]
 fn the_build_says_whether_the_deployed_one_is_this_computers() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut w = WorkerState::default();
     let none = build_words(&w);
     w.local_build = Some("abc".into());
@@ -67,7 +67,7 @@ fn the_build_says_whether_the_deployed_one_is_this_computers() {
 
 #[test]
 fn a_workers_address_is_a_dns_name_or_blank_for_its_default() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(domain_input(""), Ok(String::new()));
     assert_eq!(domain_input("Token.Example.org."), Ok("token.example.org".to_string()));
     assert!(domain_input("https://token.example.org").is_err());

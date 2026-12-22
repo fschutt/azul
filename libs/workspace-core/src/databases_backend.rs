@@ -197,6 +197,9 @@ pub struct DbHealth {
     pub latency_ms: Option<u64>,
     #[serde(default)]
     pub message: Option<String>,
+    /// What the server says about a database that works: which part of the relay does not run with it, and why.
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 /// Approval state of a SQL relay statement.

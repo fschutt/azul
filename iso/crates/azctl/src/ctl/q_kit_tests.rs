@@ -128,11 +128,13 @@ fn every_registered_statement_prepares_on_every_schema_from_its_version() {
     let report = q_registry::check_current::<Mem>(STATEMENTS).unwrap_or_else(|p| panic!("{p:#?}"));
     assert_eq!(
         report.lacks,
-        vec![(2, vec![]), (3, vec![]), (4, vec![]), (5, vec![])]
+        (2..=8).map(|v| (v, vec![])).collect::<Vec<_>>()
     );
     assert_eq!(
         report.to_string(),
-        "schema 2: every registered statement prepares\nschema 3: every registered statement prepares\nschema 4: every registered statement prepares\nschema 5: every registered statement prepares\n"
+        (2..=8)
+            .map(|v| format!("schema {v}: every registered statement prepares\n"))
+            .collect::<String>()
     );
 }
 
@@ -157,7 +159,10 @@ fn the_report_lists_what_an_older_schema_lacks() {
             (2, vec!["drives::entitlement", "events::receipt"]),
             (3, vec![]),
             (4, vec![]),
-            (5, vec![])
+            (5, vec![]),
+            (6, vec![]),
+            (7, vec![]),
+            (8, vec![]),
         ]
     );
     let text = report.to_string();

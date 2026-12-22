@@ -71,6 +71,12 @@ pub enum Code {
     Maintenance,
     /// No connection (DNS, TLS, refused) - the client's own.
     Network,
+    /// An Azlin host answered with the certificate of another authority: a network that opens TLS - the client's own.
+    /// Nothing was sent, and no setting goes round it (`azul_storage::trust::words_of_failure`).
+    NotAzlinsCertificate,
+    /// The address of the drive is plain http - the client's own: refused before anything is sent
+    /// (`azul_storage::trust::HTTPS_ONLY`).
+    HttpsOnly,
     QuotaExceeded,
     ReadOnlyUnpaid,
     CredentialsRevoked,
@@ -158,10 +164,12 @@ pub enum Code {
 
 impl Code {
     /// Every code, in the table's order.
-    pub const ALL: [Code; 39] = [
+    pub const ALL: [Code; 41] = [
         Code::Unavailable,
         Code::Maintenance,
         Code::Network,
+        Code::NotAzlinsCertificate,
+        Code::HttpsOnly,
         Code::QuotaExceeded,
         Code::ReadOnlyUnpaid,
         Code::CredentialsRevoked,
@@ -207,6 +215,8 @@ impl Code {
             Code::Unavailable => "unavailable",
             Code::Maintenance => "maintenance",
             Code::Network => "network",
+            Code::NotAzlinsCertificate => "not_azlins_certificate",
+            Code::HttpsOnly => "https_only",
             Code::QuotaExceeded => "quota_exceeded",
             Code::ReadOnlyUnpaid => "read_only_unpaid",
             Code::CredentialsRevoked => "credentials_revoked",
@@ -388,6 +398,28 @@ pub const ROWS: &[Row] = &[
         behaviour: Behaviour::WaitUntilOnline,
         en: "Offline - changes will upload when you're back online.",
         de: "Offline - Änderungen werden hochgeladen, sobald wieder eine Verbindung besteht.",
+    },
+    Row {
+        code: Code::NotAzlinsCertificate,
+        class: Class::Retry,
+        behaviour: Behaviour::WaitUntilOnline,
+        en: "Nothing was sent, because another certificate than Azlin's arrived. Either this \
+             network opens encrypted connections: ask your administrator to exempt *.azlin.io \
+             from TLS inspection. Or this version of the app is too old: update it.",
+        de: "Es wurde nichts gesendet, weil ein anderes Zertifikat als das von Azlin ankam. \
+             Entweder öffnet dieses Netzwerk verschlüsselte Verbindungen: Bitten Sie Ihre \
+             Administration, *.azlin.io von der TLS-Prüfung auszunehmen. Oder diese Version der \
+             App ist zu alt: Aktualisieren Sie sie.",
+    },
+    Row {
+        code: Code::HttpsOnly,
+        class: Class::Fatal,
+        behaviour: Behaviour::StopUploads,
+        en: "Nothing was sent, because the address of this drive starts with http:// and the \
+             connection would not be encrypted. Correct the address, or add the drive again.",
+        de: "Es wurde nichts gesendet, weil die Adresse dieses Laufwerks mit http:// beginnt und \
+             die Verbindung nicht verschlüsselt wäre. Korrigieren Sie die Adresse, oder fügen \
+             Sie das Laufwerk neu hinzu.",
     },
     Row {
         code: Code::QuotaExceeded,
@@ -768,7 +800,7 @@ impl UserError {
     pub fn from_drive_error(e: &DriveError) -> Option<UserError> {
         Some(match e {
             DriveError::Service(service) => UserError::from_service(service),
-            DriveError::Transport(why) => UserError::new(Code::Network, why.clone()),
+            DriveError::Transport(why) => UserError::new(no_connection(why), why.clone()),
             DriveError::Denied { message } => UserError::new(Code::SignIn, message.clone()),
             DriveError::Locked { .. } => UserError::new(Code::Locked, e.to_string()),
             DriveError::KeyRefused { .. } => UserError::new(Code::KeyRefused, e.to_string()),
@@ -805,7 +837,7 @@ impl UserError {
     #[must_use]
     pub fn from_token_error(e: &TokenError) -> Option<UserError> {
         Some(match e {
-            TokenError::Connect(why) => UserError::new(Code::Network, why.clone()),
+            TokenError::Connect(why) => UserError::new(no_connection(why), why.clone()),
             TokenError::SignIn(why) => UserError::new(Code::CredentialsRevoked, why.clone()),
             // As crate::answer reads the code; a code that is "something went wrong" by its
             // row, or one this build does not know, by the status.
@@ -905,6 +937,17 @@ impl UserError {
             .as_deref()
             .map(str::trim)
             .filter(|id| !id.is_empty())
+    }
+}
+
+/// The code of a transport's words for a request without an answer.
+fn no_connection(why: &str) -> Code {
+    if azul_storage::trust::is_not_azlins_certificate(why) {
+        Code::NotAzlinsCertificate
+    } else if why.contains(azul_storage::trust::HTTPS_ONLY) {
+        Code::HttpsOnly
+    } else {
+        Code::Network
     }
 }
 

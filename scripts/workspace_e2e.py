@@ -6,24 +6,24 @@ fake manifests on a local server, in a sandbox home folder.
     0. a sandbox: HOME, AZLIN_CONFIG (rollout group 60, no update source) and XDG_DATA_HOME
        under a temporary folder, a fake package manager (brew on macOS, apt
        elsewhere) first on the PATH; a local HTTP server with a manifest per app and channel and
-       the artifacts: AzWriter is the real AzWriter program, AzClock is bytes;
+       the artifacts: AzWriter is the real AzWriter program, AzTasks is bytes;
     0b. a first run through the package manager (the default when one is found): its page
-       offers it (recommended), AzWriter and AzClock ticked, the Ready page shows its command,
+       offers it (recommended), AzWriter and AzTasks ticked, the Ready page shows its command,
        Install runs the fake package manager for them (pkexec on Linux) and shows its output;
        it installs nothing, so the next start is a first run again;
     1. the wizard, Azlin's own way picked on the package manager's page (Copy puts `...
-       azlin-writer azlin-clock` on the clipboard); the destination (~/.azlin/apps, the space lines); the
-       apps (the groups cleared, AzWriter and AzClock ticked: the total is 15 + 7 MB);
+       azlin-writer azlin-tasks` on the clipboard); the destination (~/.azlin/apps, the space lines); the
+       apps (the groups cleared, AzWriter and AzTasks ticked: the total is 15 + 8 MB);
        the channel (stable, auto-update); no update source yet: the Updates page says so, the
        Ready page holds Install with a sentence; the local server's address typed into the
-       source's field (Enter) goes into the config and the summary; Install: AzWriter and AzClock 0.1.0 are
+       source's field (Enter) goes into the config and the summary; Install: AzWriter and AzTasks 0.1.0 are
        fetched and put in place (`current/`, `current.json`, the .desktop file on Linux, the
        ~/.azlin/bin link and the .zshrc line on macOS); Finish shows the installed apps;
-    2. the table: AzWriter 0.1.1 is published (no rollout) and AzClock 0.2.0 half rolled out
+    2. the table: AzWriter 0.1.1 is published (no rollout) and AzTasks 0.2.0 half rolled out
        (group 60 is not in it yet): Check for updates stages AzWriter 0.1.1 and shows nothing
-       for AzClock; Update puts 0.1.1 in place and keeps 0.1.0; Revert goes back and skips
-       0.1.1; the settings move AzClock to beta, where 0.3.0 is offered at once; Uninstall
-       removes AzClock after its question; AzWriter 0.1.2 with a wrong checksum is refused;
+       for AzTasks; Update puts 0.1.1 in place and keeps 0.1.0; Revert goes back and skips
+       0.1.1; the settings move AzTasks to beta, where 0.3.0 is offered at once; Uninstall
+       removes AzTasks after its question; AzWriter 0.1.2 with a wrong checksum is refused;
     3. a root key in the config: the unsigned AzWriter 0.1.3 is refused;
     4. without it (the config still spells `allow_unsigned`), 0.1.3 is staged; the installed AzWriter starts with the banner ("A new version
        of AzWriter is available (0.1.3)"); Update now writes the request, starts the manager
@@ -225,12 +225,12 @@ def set_source(app, box, rel, out):
     app.log("the update source typed on the Updates page is kept in the config")
 
 
-def tick_writer_and_clock(app):
-    """Every group cleared, then AzWriter and AzClock ticked."""
+def tick_writer_and_tasks(app):
+    """Every group cleared, then AzWriter and AzTasks ticked."""
     for group in ("Office", "Mail, calendar and contacts", "Pictures, music and video", "Tools"):
         app.click(text=group)
     app.click(text="AzWriter")
-    app.click(text="AzClock")
+    app.click(text="AzTasks")
 
 
 def through_package_manager(app, box, out):
@@ -245,7 +245,7 @@ def through_package_manager(app, box, out):
         raise Failure("the wizard does not start through the package manager")
     app.screenshot(os.path.join(out, "0a-through-manager.png"))
     next_to(app, "components")
-    tick_writer_and_clock(app)
+    tick_writer_and_tasks(app)
     next_to(app, "ready")
     app.until("the command on the Ready page", lambda: app.shows("azlin-writer"))
     app.screenshot(os.path.join(out, "0b-ready-through-manager.png"))
@@ -255,7 +255,7 @@ def through_package_manager(app, box, out):
         raise Failure("the package manager's run reported %r" % app.last("AZWORKSPACE_DONE"))
     with open(box.pm_log) as f:
         called = f.read()
-    if "install" not in called or "azlin-writer" not in called or "azlin-clock" not in called:
+    if "install" not in called or "azlin-writer" not in called or "azlin-tasks" not in called:
         raise Failure("the package manager was not run for the ticked apps: %r" % called)
     app.log("the wizard ran %s for the ticked apps: %s" % (box.pm, called.strip()))
     next_to(app, "finish")
@@ -277,8 +277,8 @@ def walk_wizard(app, box, rel, out):
     app.screenshot(os.path.join(out, "3-destination.png"))
     next_to(app, "components")
 
-    tick_writer_and_clock(app)
-    want = (15 + 7) * MB
+    tick_writer_and_tasks(app)
+    want = (15 + 8) * MB
     app.until("the total", lambda: app.last("AZWORKSPACE_TOTAL") == str(want))
     app.screenshot(os.path.join(out, "4-components.png"))
 
@@ -288,7 +288,7 @@ def walk_wizard(app, box, rel, out):
     app.until("the package manager's page again", lambda: step(app) == "package-manager")
     app.click(selector="#workspace-pm-copy")
     copied = app.last("AZWORKSPACE_COPIED") or ""
-    if "azlin-writer" not in copied or "azlin-clock" not in copied or "azlin-mail" in copied:
+    if "azlin-writer" not in copied or "azlin-tasks" not in copied or "azlin-mail" in copied:
         raise Failure("the copied command is not the ticked apps': %r" % copied)
     app.log("copied: %s" % copied)
     next_to(app, "destination")
@@ -315,7 +315,7 @@ def walk_wizard(app, box, rel, out):
 
 
 def check_installed_files(box, writer_bytes):
-    for key, version in (("azwriter", "0.1.0"), ("azclock", "0.1.0")):
+    for key, version in (("azwriter", "0.1.0"), ("aztasks", "0.1.0")):
         reg = box.registration(key)
         if reg.get("version") != version or not reg.get("managed"):
             raise Failure("%s's registration: %s" % (key, reg))
@@ -352,15 +352,15 @@ def table(app, box, rel, writer_bytes, out):
     wait_row(app, "azwriter", "0.1.0 - up-to-date")
     app.screenshot(os.path.join(out, "8-table.png"))
 
-    # AzWriter 0.1.1 for everyone; AzClock 0.2.0 has reached half the computers, not group 60.
+    # AzWriter 0.1.1 for everyone; AzTasks 0.2.0 has reached half the computers, not group 60.
     rel.publish("azwriter", "stable", "0.1.1", writer_bytes)
     now = int(time.time())
-    rel.publish("azclock", "stable", "0.2.0", b"clock 0.2.0", slow={"50": now - DAY, "100": now + 3 * DAY})
+    rel.publish("aztasks", "stable", "0.2.0", b"tasks 0.2.0", slow={"50": now - DAY, "100": now + 3 * DAY})
     result = check(app)
     if result != "available=1 failed=0":
         raise Failure("the check found %r" % result)
     wait_row(app, "azwriter", "0.1.0 0.1.1 staged")
-    wait_row(app, "azclock", "0.1.0 - up-to-date")
+    wait_row(app, "aztasks", "0.1.0 - up-to-date")
     if read_json(os.path.join(box.app_dir("azwriter"), "staged.json"))["release"]["version"] != "0.1.1":
         raise Failure("AzWriter 0.1.1 is not staged")
     app.screenshot(os.path.join(out, "9-update-available.png"))
@@ -380,25 +380,25 @@ def table(app, box, rel, writer_bytes, out):
         raise Failure("a previous version is left after the revert")
     app.screenshot(os.path.join(out, "10-reverted.png"))
 
-    # AzClock to beta: the beta's 0.3.0 at once, whatever the rollout.
-    rel.publish("azclock", "beta", "0.3.0", b"clock 0.3.0", slow={"50": now + DAY, "100": now + 3 * DAY})
+    # AzTasks to beta: the beta's 0.3.0 at once, whatever the rollout.
+    rel.publish("aztasks", "beta", "0.3.0", b"tasks 0.3.0", slow={"50": now + DAY, "100": now + 3 * DAY})
     app.click(selector="#workspace-nav-updates-1")
     app.until("the settings", lambda: app.last("AZWORKSPACE_TAB") == "updates 1")
-    app.click_within("#workspace-channel-azclock", "Beta")
-    app.until("the channel", lambda: app.last("AZWORKSPACE_SETTING") == "channel azclock beta")
+    app.click_within("#workspace-channel-aztasks", "Beta")
+    app.until("the channel", lambda: app.last("AZWORKSPACE_SETTING") == "channel aztasks beta")
     app.screenshot(os.path.join(out, "11-settings.png"))
     app.click(selector="#workspace-nav-updates-0")
     app.until("the apps", lambda: app.last("AZWORKSPACE_TAB") == "updates 0")
     check(app)
-    wait_row(app, "azclock", "0.1.0 0.3.0 staged")
+    wait_row(app, "aztasks", "0.1.0 0.3.0 staged")
 
-    app.click(selector="#workspace-uninstall-azclock")
-    app.until("the question", lambda: app.last("AZWORKSPACE_ASK_UNINSTALL") == "azclock")
+    app.click(selector="#workspace-uninstall-aztasks")
+    app.until("the question", lambda: app.last("AZWORKSPACE_ASK_UNINSTALL") == "aztasks")
     app.until("the question's window", lambda: app.popup())
     app.click_exact("Uninstall", window=app.popup())
-    app.until("the uninstall", lambda: app.last("AZWORKSPACE_UNINSTALLED") == "azclock")
-    if os.path.exists(box.app_dir("azclock")):
-        raise Failure("AzClock's folder is left")
+    app.until("the uninstall", lambda: app.last("AZWORKSPACE_UNINSTALLED") == "aztasks")
+    if os.path.exists(box.app_dir("aztasks")):
+        raise Failure("AzTasks's folder is left")
 
     # A release whose bytes are not the ones its manifest pins is refused.
     rel.publish("azwriter", "stable", "0.1.2", writer_bytes, digest="sha256:" + "0" * 64)
@@ -519,7 +519,7 @@ def body(args, logs, out):
         "allow_unsigned": True,
     }))
     rel.publish("azwriter", "stable", "0.1.0", writer_bytes)
-    rel.publish("azclock", "stable", "0.1.0", b"clock 0.1.0")
+    rel.publish("aztasks", "stable", "0.1.0", b"tasks 0.1.0")
     try:
         # The first start installs through the (fake) package manager; it installs nothing, so
         # the next start is a first run again.

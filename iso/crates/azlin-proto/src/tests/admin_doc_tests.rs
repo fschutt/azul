@@ -294,6 +294,7 @@ fn full_status() -> NodeAdminStatus {
         release: "2026.10.31".into(),
         dev_build: true,
         node_toml: Some("/boot/azlin/node.toml".into()),
+        strong_box_pubkey: "s3:AAM=".into(),
         ready: true,
         reason: "serving".into(),
         draining: false,

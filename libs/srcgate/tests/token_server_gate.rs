@@ -25,6 +25,11 @@
 //! keeps another site from growing: a new file that names the identifier `account_url` fails, and a
 //! file that stops naming it has to leave the list - the counts only go down.
 //!
+//! A third rule, **`operator-trust`**, came with the storage operators beside Azlin: the hosts an operator's drive
+//! tokens and signed requests may go to are made from the operator's signed card and nowhere else, so every use of
+//! `OperatorTrust::new` is a counted line. (That a token of one operator is refused for another is held by the kit's
+//! tests, `tests/operators.rs`: they look at what the servers receive.)
+//!
 //! What it finds is the identifier in shipped code - a field, a pattern, a variable, a
 //! parameter. Comments, strings and test items are not read. AzMail's account has no entry: its
 //! `Endpoints::token_url_for` takes the account's address as `named` and asks the same anchors function
@@ -44,6 +49,22 @@ const ROOTS: &[Root] = &[
 const READ: &str = "account-url";
 /// The rule that counts the choices of the token server.
 const CHOICE: &str = "token-server-choice";
+
+/// The rule that counts who makes an [`OperatorTrust`]: the hosts and the token server of a storage operator.
+const OPERATOR: &str = "operator-trust";
+
+/// Every use of the constructor of `OperatorTrust` (`OperatorTrust::new`, by any path or as a function value).
+fn operator_trusts(t: &[Located]) -> Vec<usize> {
+    t.windows(4)
+        .filter(|w| {
+            w[0].tok.is_ident("OperatorTrust")
+                && w[1].tok.is_punct(':')
+                && w[2].tok.is_punct(':')
+                && w[3].tok.is_ident("new")
+        })
+        .map(|w| w[0].line)
+        .collect()
+}
 
 /// Every use of `token_server_choice`, `token_server_for` and `azlin_target_choice` that is no definition (`fn ..`): a
 /// call under any path, an import under another name, a function value.
@@ -67,9 +88,19 @@ const ALLOWED: &[Allow] = &[
     Allow::exactly(
         "libs/storage/src/config.rs",
         READ,
-        1,
+        5,
         "DriveAuth::Azlin's field: `DriveEntry::azlin()` hands out the drive's id and no address any more \
-         (X-DELTA-STRUCT3-11; it was 3: the field, and the pattern and the value of that accessor)",
+         (X-DELTA-STRUCT3-11; it was 3: the field, and the pattern and the value of that accessor). And \
+         `DriveEntry::operator()` / `set_operator()` (2 each): the ID of a storage operator, never an address - \
+         `operator()` answers nothing for a text without the prefix `operator:`",
+    ),
+    // ---- Who may say which hosts are an operator's ----
+    Allow::exactly(
+        "libs/appkit-config/src/operators.rs",
+        OPERATOR,
+        2,
+        "the card after its signature was checked (`CardBody::checked`), and the one host of a link, to fetch the \
+         card from (`OperatorLink::trust`): no other place makes a destination for an operator's drive tokens",
     ),
     Allow::exactly(
         "libs/cloud-kit/src/bundle.rs",
@@ -108,6 +139,20 @@ const ALLOWED: &[Allow] = &[
 
 fn rules() -> Vec<Rule> {
     vec![
+        Rule::new(
+            OPERATOR,
+            operator_trusts,
+            &[
+                "let hosts = OperatorTrust::new(id, name, url, &[], false, Vec::new());",
+                "let hosts = azul_storage::operator::OperatorTrust::new(id, name, url, &[], true, Vec::new());",
+                "let make = OperatorTrust::new;",
+            ],
+            &[
+                "let id = operator.map(OperatorTrust::id);",
+                "impl OperatorTrust { pub fn new(id: &str) -> OperatorTrust { todo!() } }",
+                "fn of(operator: &OperatorTrust) {}",
+            ],
+        ),
         Rule::new(
             READ,
             |t| idents(t, "account_url"),

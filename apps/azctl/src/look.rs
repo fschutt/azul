@@ -153,7 +153,7 @@ pub const PILL: &str = themed!(
 pub const PILL_ALERT: &str = themed!(
     "flex-shrink: 0; margin-left: 4px; padding: 0px 6px; border-radius: 8px; font-size: 10px; \
      font-weight: 700; line-height: 15px;",
-    "color: #FFFFFF; background: #B3261E;",
+    "color: #FFFFFF; background: system:danger;",
     "color: #FFFFFF; background: #C0392B;",
     "color: #FBFAF6; background: #A33A2E;",
     "color: #FBFAF6; background: #B24A3D;",
@@ -411,7 +411,7 @@ pub const TONE_WARN: &str = themed!(
 /// Bad news.
 pub const TONE_BAD: &str = themed!(
     "",
-    "color: #FFFFFF; background: #B3261E;",
+    "color: #FFFFFF; background: system:danger;",
     "color: #FFFFFF; background: #C0392B;",
     "color: #FBFAF6; background: #A33A2E;",
     "color: #FBFAF6; background: #B24A3D;",

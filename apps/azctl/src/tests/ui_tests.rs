@@ -4,7 +4,6 @@ use super::*;
 use crate::model::{self, ActionDoc, Body, Document, Parsed};
 
 fn plan_of(json: &str) -> ActionDoc {
-    crate::l10n::in_english();
     match model::parse(json, Some(0)) {
         Parsed::Doc(Document {
             body: Body::Action(a),
@@ -16,6 +15,7 @@ fn plan_of(json: &str) -> ActionDoc {
 
 #[test]
 fn a_paid_plan_says_it_costs_money_and_its_red_confirm_tells_a_screen_reader_why() {
+    let _words = crate::l10n::in_english();
     let order = plan_of(include_str!("../../fixtures/block-order-plan.json"));
     assert_eq!(
         confirm_text(&order, false),
@@ -36,6 +36,7 @@ fn a_paid_plan_says_it_costs_money_and_its_red_confirm_tells_a_screen_reader_why
 
 #[test]
 fn a_destructive_plan_cannot_be_undone_and_a_harmless_one_keeps_a_plain_confirm() {
+    let _words = crate::l10n::in_english();
     let provision = plan_of(include_str!("../../fixtures/node-provision-plan.json"));
     assert_eq!(
         confirm_warning(&provision, false).as_deref(),
@@ -59,7 +60,7 @@ fn a_destructive_plan_cannot_be_undone_and_a_harmless_one_keeps_a_plain_confirm(
 /// The confirm names where the action runs, never the command line it would be in a terminal.
 #[test]
 fn the_confirm_names_the_environment_and_no_command_line() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let detail = confirm_detail("trial");
     assert_eq!(detail, "Runs on the trial environment.");
     assert!(!detail.contains("azctl") && !detail.contains("--yes"), "{detail}");
@@ -122,7 +123,7 @@ fn a_buttons_tooltip_where_it_has_one_takes_no_arguments() {
 /// A button's tooltip is its label's `-tip` message; a name, or a key without a tip, has none.
 #[test]
 fn a_buttons_tooltip_is_its_labels_tip_message() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(
         button_tip("azctl-trouble-rebuild").as_deref(),
         Some("Makes the local environment anew for this version and starts it; its test data and test drives go.")
@@ -170,7 +171,7 @@ fn action_labels() -> Vec<String> {
 /// never by the command a terminal would run.
 #[test]
 fn an_action_is_named_in_words_never_by_its_command() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(action_words("disk evacuate"), "Move data off a disk");
     assert_eq!(action_words("disk compact --abort"), "Stop cleaning up a disk");
     assert_eq!(confirm_title("map apply"), "Publish the cluster map: check the plan");

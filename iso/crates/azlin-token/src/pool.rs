@@ -30,6 +30,7 @@ use azlin_proto::control::Bucket;
 use azlin_proto::hrana::{ColumnError, HttpPost, Rows, Stmt, Tx, TxError};
 use azlin_proto::master::MasterKey;
 use azlin_proto::rowsig::{BucketWrite, FamilyRow};
+use azlin_proto::units::UnixSecs;
 use azlin_proto::{args, claim, rowsig, Secret};
 use serde_json::json;
 
@@ -544,7 +545,9 @@ async fn retire_one<H: HttpPost>(
             "update drives set deleted_at = ? where id = ?",
             args![at, id],
         ));
-        let written = drives::change_bucket_with(svc, bucket, &tx, |b, _| b.deleted_at = Some(at));
+        let written = drives::change_bucket_with(svc, bucket, UnixSecs::new(at), &tx, |b, _| {
+            b.deleted_at = Some(at)
+        });
         match written.await? {
             BucketWrite::Written { .. } => return Ok(()),
             // no bucket row to mark (it is the slot and the drive that make a pool drive): the rest

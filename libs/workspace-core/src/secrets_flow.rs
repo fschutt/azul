@@ -20,6 +20,8 @@ use zeroize::Zeroizing;
 
 use crate::{
     admin_model::{Action, Workspace},
+    cli_line::Line,
+    installs::Program,
     limits::Limits,
     runners::{Runners, RunnersCtx},
     secret_stores::{
@@ -28,6 +30,9 @@ use crate::{
     secret_stores_fake::valid_target,
     words::{Outcome, Words},
 };
+
+/// The name AzCI gives this computer as a runner.
+pub const LOCAL_RUNNER: &str = "local";
 
 /// Overwrites a typed text with zeros and empties it: a token or a value that is no longer needed.
 pub fn wipe(text: &mut String) {
@@ -91,7 +96,32 @@ pub fn scope_words(scope: &Scope) -> Words {
     .arg("target", &scope.target)
 }
 
+/// The line that hands the secret to a job: `azci run --secret GH_TOKEN --repo me/ci -- 'COMMAND'`. AzCI takes it from the active
+/// store, so a secret of another store is named with its store. A secret of a runner goes to the jobs on that runner.
+#[must_use]
+pub fn job_line(store: &str, active: bool, info: &SecretInfo) -> String {
+    let line = Line::new("azci").word("run").flag("--secret", &info.name);
+    let line = match info.scope.kind {
+        ScopeKind::Org => line,
+        ScopeKind::Repo => line.flag("--repo", &info.scope.target),
+        ScopeKind::Env => line.flag("--env", &info.scope.target),
+        ScopeKind::Runner if info.scope.target == LOCAL_RUNNER => line,
+        ScopeKind::Runner => line.flag("--node", &info.scope.target),
+    };
+    let line = if active { line } else { line.flag("--store", store) };
+    line.word("--").word("'COMMAND'").finish()
+}
+
 // ---- who may ----
+
+/// Why a machine does not get a secret.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unseen {
+    /// The runner of this name may see others, but not this one.
+    NotTicked(String),
+    /// The workspace has no runner that AzCI calls so.
+    NoRunner,
+}
 
 impl Workspace {
     /// Whether the person who acts may change stores and secrets, and see a value: the same
@@ -107,6 +137,30 @@ impl Workspace {
         } else {
             Err(Words::new("azworkspace-kept-not-allowed"))
         }
+    }
+
+    /// The runners a secret can be kept for: the name of the server, and the name its AzCI goes by, which is what a job on it is
+    /// matched with.
+    #[must_use]
+    pub fn runner_targets(&self) -> Vec<(String, String)> {
+        self.runner_servers().into_iter().map(|server| (server.name.clone(), self.program_name(&server.id, Program::Azci))).collect()
+    }
+
+    /// Why a job on the machine that AzCI calls `runner` does not get the secret `name`; `None`: it does. This computer is asked for no
+    /// tick. A machine that is no runner here has no list, so it gets nothing of what the workspace decides about: no secret that is in
+    /// its list of names, and none at all once there are runners (a runner that goes by another name in the network is such a machine).
+    #[must_use]
+    pub fn runner_refused(&self, runner: &str, name: &str) -> Option<Unseen> {
+        if runner == LOCAL_RUNNER {
+            return None;
+        }
+        let runners = self.runner_servers();
+        let listed = self.runners.secrets.iter().find(|s| same_name(&s.name, name));
+        let Some(server) = runners.iter().find(|server| self.program_name(&server.id, Program::Azci) == runner) else {
+            return (listed.is_some() || !runners.is_empty()).then_some(Unseen::NoRunner);
+        };
+        let seen = listed.is_some_and(|s| self.runners.setting(&server.id).secrets.contains(&s.id));
+        (!seen).then(|| Unseen::NotTicked(server.name.clone()))
     }
 
     /// The names of the runners that may see the secret with this name, in the order of the

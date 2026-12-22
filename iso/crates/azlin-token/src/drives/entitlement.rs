@@ -277,7 +277,9 @@ pub(crate) async fn hold_unverified<H: HttpPost>(
     svc: &Service<H>,
     id: &str,
     trust: DriveTrust,
+    now: UnixSecs<WorkerClock>,
 ) -> Response {
+    let now = now.get();
     let failure = unverified(id, trust);
     let Some(bucket) = azlin_proto::control::drive_bucket(id) else {
         return failure;
@@ -299,7 +301,7 @@ pub(crate) async fn hold_unverified<H: HttpPost>(
                     holds: &mut azlin_proto::control::Holds| {
             holds.hold(ReadOnlyWhy::Unpaid)
         };
-        if let Err(e) = super::change_bucket(svc, &bucket, hold).await {
+        if let Err(e) = super::change_bucket(svc, &bucket, UnixSecs::new(now), hold).await {
             crate::log_err(&format!(
                 "drive {id}: the unpaid hold did not go on its bucket: {}",
                 crate::error_code(&e)
@@ -430,7 +432,7 @@ pub(crate) async fn sweep_in<H: HttpPost>(
                 // select by the table, as for a row a writer deleted
                 let unreadable = row_err(e);
                 let failure = match r.text("id") {
-                    Ok(id) => hold_unverified(svc, &id, DriveTrust::Forged).await,
+                    Ok(id) => hold_unverified(svc, &id, DriveTrust::Forged, now).await,
                     Err(_) => unreadable,
                 };
                 out.note("a drive's record does not read", Err(failure));
@@ -441,7 +443,7 @@ pub(crate) async fn sweep_in<H: HttpPost>(
             DriveTrust::Signed => {}
             DriveTrust::Unsigned if !required => unsigned += 1,
             trust => {
-                let failure = hold_unverified(svc, &row.fields.id, trust).await;
+                let failure = hold_unverified(svc, &row.fields.id, trust, now).await;
                 out.note("a drive's record does not verify", Err(failure));
             }
         }

@@ -440,6 +440,7 @@ fn opened(
     if synced {
         crate::sync_jobs::request_pass(info, app, s, &drive_id);
     }
+    crate::suspend::go_on(info, app, s);
 }
 
 /// Drive `drive_id` did not open now: its open folder waits for nothing (`failed`: the content

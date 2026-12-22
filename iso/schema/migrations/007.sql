@@ -1,0 +1,5 @@
+-- 007: the seals of the money rows, schema version 7: nothing for this step to run beyond the schema files' additive apply.
+--   - the new columns (checkouts.mac, vouchers.mac, issuer_keys.mac) come from `MIGRATIONS` and from the additive apply over the schema files;
+--   - the three new tables (issued_months and drive_closings in accounts, spent_tokens in biz) come from accounts.sql and biz.sql (create ... if not exists).
+-- A row from before has no seal. While MONEY_SEAL_REQUIRED is off, it counts and the log names it; on, nothing is given for it.
+-- A reader of the previous release never selects the columns or the tables: a database of version 7 runs it as it ran.

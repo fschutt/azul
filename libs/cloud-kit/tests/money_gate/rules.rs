@@ -1473,6 +1473,31 @@ pub const ALLOWED_PAIRS: &[Allow] = &[
          the kit reads each with its currency into Cents (token/money.rs, token/checkout.rs)",
     ),
     Allow::exactly(
+        "libs/contract/src/ladder.rs",
+        BARE_AMOUNT,
+        3,
+        "LadderPrice: the price ladder's signed text, read to make the bytes the operator signed, and the \
+         closure of PriceLadder::charge that multiplies one of them: what the payment options are held to",
+    ),
+    Allow::exactly(
+        "libs/contract/src/ladder.rs",
+        BARE_CURRENCY,
+        1,
+        "PriceLadder.currency: as above, the text that was signed and no other spelling of it",
+    ),
+    Allow::exactly(
+        "libs/contract/src/credits.rs",
+        BARE_AMOUNT,
+        7,
+        "the wire: the credits' amounts in millionths, beside the account's fixed currency",
+    ),
+    Allow::exactly(
+        "libs/contract/src/credits.rs",
+        BARE_CURRENCY,
+        4,
+        "the wire: the one currency of the account, as the token server writes it",
+    ),
+    Allow::exactly(
         "libs/contract/src/ids.rs",
         BARE_AMOUNT,
         1,

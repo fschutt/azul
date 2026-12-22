@@ -36,10 +36,21 @@ pub mod archive;
 pub mod ban;
 pub mod blind;
 pub mod cash;
+mod claim_key;
+pub mod close;
+pub mod credits;
+mod credits_auto;
+mod credits_book;
+mod credits_money;
+mod credits_page;
+mod credits_refund;
+mod credits_tick;
+pub mod credits_topup;
 pub mod drives;
 pub mod idempotent;
 pub mod latch;
 pub mod limits;
+pub mod money_seal;
 pub mod payments;
 pub mod policy;
 pub mod pool;
@@ -50,6 +61,8 @@ pub mod shares;
 pub mod tax;
 pub mod tiers;
 pub mod upkeep;
+pub mod withdrawal;
+mod withdrawal_page;
 
 pub use tiers::PriceConfig;
 
@@ -59,6 +72,7 @@ use std::sync::Mutex;
 use azlin_proto::args;
 use azlin_proto::hrana::{Client, HttpPost};
 use azlin_proto::master::{self, MasterKey};
+use azlin_proto::units::{UnixSecs, WorkerClock};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -503,6 +517,10 @@ pub fn retention_at(
             args![now - kept::UNPAID_CHECKOUTS_SECS.to_i64()],
         ),
         Stmt::new(
+            format!("delete from withdrawals where checkout_id in (select id from checkouts where {UNPAID})"),
+            args![now - kept::UNPAID_CHECKOUTS_SECS.to_i64()],
+        ),
+        Stmt::new(
             format!("delete from checkouts where {UNPAID}"),
             args![now - kept::UNPAID_CHECKOUTS_SECS.to_i64()],
         ),
@@ -537,9 +555,9 @@ pub fn retention_at(
     out
 }
 
-/// A checkout that moved no money and is older than the argument: pending, expired or declined,
-/// never approved, no payment event but failed attempts (a sale, kept 10 years, always has one).
-const UNPAID: &str = "status in ('pending', 'expired', 'declined') and approved_at is null and created_at < ? and not exists (select 1 from payment_events pe where pe.checkout_id = checkouts.id and pe.kind != 'declined')";
+/// A checkout that moved no money and is older than the argument: pending, expired, declined or withdrawn before it was
+/// paid, never approved, no payment event but failed attempts (a sale, kept 10 years, always has one).
+const UNPAID: &str = "status in ('pending', 'expired', 'declined', 'reversed') and approved_at is null and created_at < ? and not exists (select 1 from payment_events pe where pe.checkout_id = checkouts.id and pe.kind != 'declined')";
 
 /// The checkouts whose last money moved before the argument (their creation, without any) and
 /// whose recurring plan does not run any more: no reversal can reach them now.
@@ -612,6 +630,11 @@ pub struct Config {
     /// drive's bucket as unpaid.
     #[serde(default)]
     pub drive_mac_required: bool,
+    /// Nothing is given for a row about money that does not carry this server's seal ([`money_seal`]), held here for the
+    /// reason `drive_mac_required` is: the Worker var `MONEY_SEAL_REQUIRED`, read as strictly, or this field of `token.json`.
+    /// Off, such a row counts and the log names it.
+    #[serde(default)]
+    pub money_seal_required: bool,
     /// Blind-RSA issuer keys per tier: PEM private keys (one per tier and year, D37).
     #[serde(default, serialize_with = "azlin_proto::secret::exposed")]
     pub issuer_keys: BTreeMap<String, azlin_proto::Secret<String>>,
@@ -635,6 +658,15 @@ pub struct Config {
     /// `token.json`: `--cash-key` / `--cash-mail-to`, the Worker's `CASH_KEY` / `CASH_MAIL_TO`.
     #[serde(default, skip_serializing)]
     pub cash: Option<cash::CashConfig>,
+    /// The credits' prices, the machines of Azlin that settle holds, and the refund's fee: the JSON
+    /// of `azlin_credits::server::Config` (the Worker's `CREDITS`). Without it, or without the key
+    /// below, this server has no credits.
+    #[serde(default, skip_serializing)]
+    pub credits: Option<String>,
+    /// The key the hold tickets are signed with, `<suite>:<hex>` (the Worker's
+    /// `CREDITS_TICKET_KEY`).
+    #[serde(default, skip_serializing)]
+    pub credits_ticket_key: Option<azlin_proto::Secret<String>>,
 }
 
 /// No issuer year set: the clock's ([`Config::issuer_year`]).
@@ -780,7 +812,7 @@ impl Config {
     ///
     /// # Errors
     /// A setting the server cannot start with: `TOKEN_MASTER` missing or not a master list, `ISSUER_KEYS` that is not the JSON
-    /// of `azctl token keys`, `DRIVE_MAC_REQUIRED` absent or none of `0`, `false`, `1`, `true`.
+    /// of `azctl token keys`, `DRIVE_MAC_REQUIRED` or `MONEY_SEAL_REQUIRED` absent or none of `0`, `false`, `1`, `true`.
     pub fn from_settings(get: &dyn Fn(&str) -> Option<String>) -> Result<Config, String> {
         let masters_text = get("TOKEN_MASTER").ok_or("TOKEN_MASTER missing")?;
         // every generation it was given; it mints with the newest one master_generations lists (§4.9)
@@ -823,6 +855,10 @@ impl Config {
                 DRIVE_MAC_REQUIRED_VAR,
                 get(DRIVE_MAC_REQUIRED_VAR).as_deref(),
             )?,
+            money_seal_required: money_switch(
+                money_seal::MONEY_SEAL_REQUIRED_VAR,
+                get(money_seal::MONEY_SEAL_REQUIRED_VAR).as_deref(),
+            )?,
             issuer_keys,
             base_url: get("BASE_URL").unwrap_or_default(),
             state_dir: None,
@@ -838,6 +874,10 @@ impl Config {
                     log_err(&format!("CASH_MAIL_TO: {e}; cash payments are off"));
                     None
                 }),
+            credits: get("CREDITS").filter(|t| !t.trim().is_empty()),
+            credits_ticket_key: get("CREDITS_TICKET_KEY")
+                .filter(|t| !t.trim().is_empty())
+                .map(Into::into),
         })
     }
 
@@ -965,12 +1005,15 @@ impl Config {
                     dev,
                     long_lived,
                     drive_mac_required: false,
+                    money_seal_required: false,
                     issuer_keys: BTreeMap::new(),
                     base_url: String::new(),
                     state_dir: None,
                     year: default_year(),
                     webhook_secret: None,
                     cash: None,
+                    credits: None,
+                    credits_ticket_key: None,
                 };
                 fresh.adopt_flags(dir, masters, newest, dev, long_lived);
                 between(&p);
@@ -1536,6 +1579,8 @@ pub struct Service<H: HttpPost> {
     /// (a member's removal: `drives::remove_member`, EDGE2-3); none: the request's own second, and
     /// no second row.
     pub clock: Option<Box<dyn Fn() -> i64 + Send + Sync>>,
+    /// The credits' settings, read from [`Config`] at the first request that needs them.
+    pub(crate) credits: std::sync::OnceLock<Option<credits::Settings>>,
 }
 
 /// What only the scheduler holds: the hosts' periodic loops (the native server's 5-second loop,
@@ -1567,8 +1612,16 @@ impl<H: HttpPost> Service<H> {
         let cfg = cfg.dev_scoped();
         let mut st = State::default();
         for (tier, pem) in &cfg.issuer_keys {
-            if let Ok(i) = blind::Issuer::from_pem(pem.expose()) {
-                st.issuer_keys.insert(tier.clone(), i);
+            match blind::Issuer::from_pem(pem.expose()) {
+                Ok(i) if cfg.dev || i.bits() >= blind::ISSUER_BITS => {
+                    st.issuer_keys.insert(tier.clone(), i);
+                }
+                Ok(i) => log_err(&format!(
+                    "the issuer key {tier} has {} bits, not {}: it signs nothing (`azctl token keys` makes a new one)",
+                    i.bits(),
+                    blind::ISSUER_BITS
+                )),
+                Err(_) => {}
             }
         }
         Service {
@@ -1584,6 +1637,7 @@ impl<H: HttpPost> Service<H> {
             provider_http: None,
             limiter: None,
             clock: None,
+            credits: std::sync::OnceLock::new(),
         }
     }
 
@@ -1901,6 +1955,19 @@ impl<H: HttpPost> Service<H> {
         Ok(Some(counting_masters(&self.config().masters(), &rows, now)))
     }
 
+    /// Who signs a row this server changes, and whose signature the row must carry before
+    /// ([`azlin_proto::rowsig::Signer`]).
+    pub async fn signer(
+        &self,
+        now: UnixSecs<WorkerClock>,
+    ) -> Result<azlin_proto::rowsig::SignerKeys, Response> {
+        let now = now.get();
+        Ok(azlin_proto::rowsig::SignerKeys {
+            master: self.current_master().await?,
+            counts: self.signers(now).await?,
+        })
+    }
+
     /// The masters whose MACs count at `now` (the token server's own rows: families, recovery
     /// keys, claim tickets, bans; RCONTROL17 RC3): [`Service::signers`], and every held master
     /// before generations (MACs came with AZLINSEC17 F25, signatures with fix 5; both adopt).
@@ -1922,6 +1989,14 @@ impl<H: HttpPost> Service<H> {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .drive_mac_required
+    }
+
+    /// [`Config::money_seal_required`].
+    pub fn money_seal_required(&self) -> bool {
+        self.cfg
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .money_seal_required
     }
 
     /// The master to mint with now: [`pick_master`] over `master_generations` (§4.9). A database
@@ -2045,6 +2120,10 @@ impl<H: HttpPost> Service<H> {
         if let Err(e) = ban::lock_bans(self, now).await {
             fail(format!("bans: {}", error_code(&e)));
         }
+        // the drives their owners close (close.rs): the only way a drive that can be paid for is erased
+        if let Err(e) = close::tick(self, UnixSecs::new(now)).await {
+            fail(format!("closings: {}", error_code(&e)));
+        }
         // unpaid drives past their grace: read-only on the server whatever their devices do (M22)
         if let Err(e) = drives::read_only_lapsed(self, now).await {
             fail(format!("read-only: {}", error_code(&e)));
@@ -2067,7 +2146,18 @@ impl<H: HttpPost> Service<H> {
             fail(page.what);
             noted.extend(page.noted);
         }
+        // before the look: what an earlier token master proved is proven by the one in use
+        if let Err(e) = claim_key::prove_again(self, azlin_proto::units::UnixSecs::new(now)).await {
+            fail(format!("the waiting orders: {}", error_code(&e)));
+        }
+        if let Some(what) = claim_key::problem(self, azlin_proto::units::UnixSecs::new(now)).await {
+            fail(what);
+        }
         payments::purge_handoffs(self, now).await;
+        // withdrawn plans that still run at their provider, and names kept long enough
+        for what in withdrawal::finish(self, UnixSecs::new(now)).await {
+            fail(what);
+        }
         blind::purge_issues(self, now).await;
         pool::ensure_pools(self, now).await;
         // its own events (node id 0, e.g. a pending recovery lockdown) after 30 days: no node's
@@ -2136,6 +2226,10 @@ impl<H: HttpPost> Service<H> {
         // pending provider checkouts read back hourly: a lost webhook only delays a drive
         for p in providers::routes::reconcile(self, now).await {
             problems.push(Problem::new(EVENT_TICK, p));
+        }
+        // the credits, behind everything the drives need: they may wait for a payment provider
+        for what in credits_tick::run(self, azlin_proto::units::UnixSecs::new(now)).await {
+            problems.push(Problem::new(EVENT_TICK, what));
         }
         self.record_noted(&problems, &noted, azlin_proto::units::UnixSecs::new(now))
             .await;
@@ -2249,17 +2343,28 @@ impl<H: HttpPost> Service<H> {
                 .limited(scope, class, req.client_ip.as_deref(), now)
                 .await
             {
-                return limits::refused(scope);
+                let r = limits::refused(scope);
+                return if scope.starts_with("credits") {
+                    credits::worded(r)
+                } else {
+                    r
+                };
             }
         }
         let r: ApiResult = match (req.method.as_str(), segs.as_slice()) {
             ("GET", ["v1", "tiers"]) => tiers::answer(self, &req, now).await,
+            ("GET", ["v1", "operator"]) => {
+                tiers::operator_card(self, azlin_proto::units::UnixSecs::new(now)).await
+            }
             ("GET", ["health"]) | ("GET", ["v1", "health"]) => {
                 Ok(Response::text(200, "ok\n", "text/plain"))
             }
             ("POST", ["v1", "drives"]) => drives::create_dev(self, &req, now).await,
             ("POST", ["v1", "recovery", "challenge"]) => recovery::challenge(self, now),
             ("POST", ["v1", "recovery", "lookup"]) => recovery::lookup(self, &req, now).await,
+            (_, ["v1", "credits", ..]) => {
+                Ok(credits::handle(self, &req, azlin_proto::units::UnixSecs::new(now)).await)
+            }
             ("POST", ["v1", "checkout"]) => payments::create_checkout(self, &req, now).await,
             // before `checkout/{id}`: the offers of the provider adapters
             ("GET", ["v1", "checkout", "options"]) => {
@@ -2280,6 +2385,15 @@ impl<H: HttpPost> Service<H> {
                 providers::routes::action(self, id, &req, azlin_proto::units::UnixSecs::new(now))
                     .await
             }
+            // withdrawing from an order: the app's two calls, and the page for a person without the app
+            ("POST", ["v1", "checkout", id, "withdrawal"]) => {
+                withdrawal::view_route(self, id, &req, UnixSecs::new(now)).await
+            }
+            ("POST", ["v1", "checkout", id, "withdraw"]) => {
+                withdrawal::withdraw_route(self, id, &req, UnixSecs::new(now)).await
+            }
+            ("GET", ["withdraw"]) => Ok(withdrawal_page::start(&req)),
+            ("POST", ["withdraw"]) => withdrawal_page::answer(self, &req, UnixSecs::new(now)).await,
             ("GET", ["v1", "pay", id]) => Ok(payments::pay_page(self.config().dev, id)),
             ("GET", ["return", page]) => Ok(providers::routes::return_page(page)),
             // the pay site's pages (pay.azlin.io, this server's second origin)
@@ -2308,11 +2422,23 @@ impl<H: HttpPost> Service<H> {
                 drives::remove_member(self, id, member, &req, now).await
             }
             ("POST", ["v1", "drives", id, "keys"]) => drives::create_key(self, id, &req, now).await,
+            ("GET", ["v1", "drives", id, "keys"]) => {
+                drives::list_keys(self, id, &req, azlin_proto::units::UnixSecs::new(now)).await
+            }
             ("DELETE", ["v1", "drives", id, "keys", key]) => {
                 drives::revoke_key(self, id, key, &req, now).await
             }
             ("POST", ["v1", "drives", id, "lockdown"]) => {
                 drives::lockdown(self, id, &req, now).await
+            }
+            ("POST", ["v1", "drives", id, "close"]) => {
+                close::close(self, id, &req, UnixSecs::new(now)).await
+            }
+            ("POST", ["v1", "drives", id, "close", "cancel"]) => {
+                close::cancel(self, id, &req, UnixSecs::new(now)).await
+            }
+            ("GET", ["v1", "closings", receipt]) => {
+                close::look(self, receipt, UnixSecs::new(now)).await
             }
             ("POST", ["v1", "drives", id, "lockdown", "cancel"]) => {
                 drives::lockdown_cancel(self, id, &req, now).await
@@ -2333,7 +2459,7 @@ impl<H: HttpPost> Service<H> {
                 drives::restore_status(self, id, rid, &req, now).await
             }
             ("POST", ["v1", "drives", id, "read_only"]) => {
-                drives::set_read_only(self, id, &req, now).await
+                drives::set_read_only(self, id, &req, UnixSecs::new(now)).await
             }
             ("POST", ["v1", "drives", id, "ban"]) => ban::dev_ban(self, id, &req, now).await,
             ("POST", ["v1", "drives", id, "unban"]) => ban::dev_unban(self, id, &req, now).await,
@@ -2620,8 +2746,62 @@ pub(crate) mod guards_sqlite_tests;
 pub(crate) mod races_sqlite_tests;
 
 #[cfg(test)]
+#[path = "tests/key_rights_tests.rs"]
+mod key_rights_tests;
+
+#[cfg(test)]
 #[path = "tests/repeats_sqlite_tests.rs"]
 mod repeats_sqlite_tests;
+
+#[cfg(test)]
+#[path = "tests/claim_key_tests.rs"]
+mod claim_key_tests;
+
+#[cfg(test)]
+#[path = "tests/money_seal_tests.rs"]
+mod money_seal_tests;
+
+#[cfg(test)]
+#[path = "tests/app_purchase_tests.rs"]
+mod app_purchase_tests;
+
+#[cfg(test)]
+#[path = "tests/credits_world.rs"]
+pub(crate) mod credits_world;
+
+#[cfg(test)]
+#[path = "tests/credits_list_tests.rs"]
+mod credits_list_tests;
+
+#[cfg(test)]
+#[path = "tests/credits_races_tests.rs"]
+mod credits_races_tests;
+
+#[cfg(test)]
+#[path = "tests/credits_cuts_tests.rs"]
+mod credits_cuts_tests;
+
+#[cfg(test)]
+#[path = "tests/credits_refund_tests.rs"]
+mod credits_refund_tests;
+
+#[cfg(test)]
+#[path = "tests/credits_check_tests.rs"]
+mod credits_check_tests;
+
+#[cfg(test)]
+#[path = "tests/credits_azci_tests.rs"]
+mod credits_azci_tests;
+
+// azci's own credits client, from the sibling azul checkout, compiled as it is there: it names four
+// modules of its crate's root, which `credits_azci_tests` stands in for.
+#[cfg(test)]
+use credits_azci_tests::{agent, clock, follow, https};
+#[cfg(test)]
+#[allow(unexpected_cfgs, dead_code)]
+#[rustfmt::skip] // azul's file, in azul's style
+#[path = "../../../../libs/azci/src/credits.rs"]
+mod azci_credits;
 
 #[cfg(test)]
 #[path = "tests/cuts.rs"]
@@ -3213,12 +3393,15 @@ mod tests {
             dev,
             long_lived: false,
             drive_mac_required: false,
+            money_seal_required: false,
             issuer_keys: BTreeMap::new(),
             base_url: "http://127.0.0.1:8081".into(),
             state_dir: None,
             year: 2026,
             webhook_secret: None,
             cash: None,
+            credits: None,
+            credits_ticket_key: None,
         };
         Service::new(Client::new(NoDb, "http://127.0.0.1:1", None), cfg)
     }
@@ -3372,12 +3555,15 @@ mod tests {
             dev: true,
             long_lived: false,
             drive_mac_required: false,
+            money_seal_required: false,
             issuer_keys: BTreeMap::new(),
             base_url: "https://token-trial.azlin.io".into(),
             state_dir: None,
             year: 2026,
             webhook_secret: None,
             cash: None,
+            credits: None,
+            credits_ticket_key: None,
         };
         let scoped = trial.clone().dev_scoped();
         assert!(!scoped.dev, "DEV=1 on a public hostname");
@@ -3397,12 +3583,15 @@ mod tests {
             dev: false,
             long_lived: false,
             drive_mac_required: false,
+            money_seal_required: false,
             issuer_keys: BTreeMap::from([("100GB/2026".to_string(), "pem".into())]),
             base_url: "https://token.azlin.io".into(),
             state_dir: None,
             year: 0,
             webhook_secret: None,
             cash: None,
+            credits: None,
+            credits_ticket_key: None,
         };
         let (before, after) = (jan_2027 - 10, jan_2027 + 10);
         assert_eq!(worker.issuer_year(before), 2026);
@@ -3432,12 +3621,15 @@ mod tests {
             dev: true,
             long_lived: false,
             drive_mac_required: false,
+            money_seal_required: false,
             issuer_keys: BTreeMap::new(),
             base_url: String::new(),
             state_dir: None,
             year: 2026,
             webhook_secret: Some("whsec_x".into()),
             cash: None,
+            credits: None,
+            credits_ticket_key: None,
         };
         let saved = serde_json::to_string(&cfg).expect("json");
         assert!(

@@ -25,6 +25,12 @@ use super::target::{Target, TargetKind, Targets};
 /// at build time, comma-separated base64.
 pub const RELEASE_PUBKEYS: Option<&str> = option_env!("AZLIN_RELEASE_PUBKEY");
 
+/// The approver lists this azctl was built with (`AZLIN_APPROVERS_ANCHOR`), as the images of its
+/// release: where it starts to read the chain of the lists of an environment.
+pub fn approver_anchors() -> Vec<azlin_proto::approval::Anchor> {
+    azlin_proto::approval::Anchor::compiled(option_env!("AZLIN_APPROVERS_ANCHOR"))
+}
+
 /// The keys this azctl verifies images and permissions with: the compiled-in ones and, in a dev
 /// build only, the sealed dev key's public half and this environment's run key (ctl/relkey.rs).
 pub fn trusted_pubkeys() -> Vec<String> {
@@ -39,27 +45,21 @@ pub fn trusted_pubkeys() -> Vec<String> {
             reason = "ARCH30-3 B fails closed: a run key that cannot be looked at is left out of the trusted keys (dev builds only), and an image it signed is refused"
         )]
         if state.join(super::relkey::RUN_KEY).exists() {
-            dev.extend(
-                super::relkey::run_key(&state)
-                    .ok()
-                    .map(|k| azlin_proto::b64(k.verifying_key().as_bytes())),
-            );
+            dev.extend(super::relkey::run_key(&state).ok().map(|k| k.public()));
         }
     }
     trusted_keys_from(RELEASE_PUBKEYS, dev, dev_build)
 }
 
-/// The release keys of `compiled` (`AZLIN_RELEASE_PUBKEY`, comma-separated), and in a dev build
-/// the local `dev` keys: only there may a key from the state directory sign what azctl verifies.
+/// The release keys of `compiled` (`AZLIN_RELEASE_PUBKEY`, comma-separated; production keys only,
+/// a test key among them counts nowhere), and in a dev build the local `dev` keys: only there may a
+/// key from the state directory sign what azctl verifies.
 pub fn trusted_keys_from(compiled: Option<&str>, dev: Vec<String>, dev_build: bool) -> Vec<String> {
-    let mut v: Vec<String> = compiled
-        .map(|s| {
-            s.split(',')
-                .map(|k| k.trim().to_string())
-                .filter(|k| !k.is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
+    let compiled = compiled
+        .unwrap_or("")
+        .split(',')
+        .map(|k| k.trim().to_string());
+    let mut v = azlin_proto::relkey::release_only(compiled.collect());
     if dev_build {
         v.extend(dev);
     }
@@ -323,6 +323,7 @@ pub async fn publish_test_image(
         inputs: super::build::manifest_inputs(),
         channel: Channel::Dev,
         approvers_min: 0,
+        trust: None,
         floor: None,
         min_from: None,
         drivers: profile.drivers(),
@@ -337,12 +338,13 @@ pub async fn publish_test_image(
     let key = if bad_signature {
         let mut seed = [0u8; 32];
         azlin_proto::random_bytes(&mut seed);
-        ed25519_dalek::SigningKey::from_bytes(&seed)
+        azlin_proto::relkey::ReleaseKey::from_seed(azlin_proto::relkey::Purpose::Test, &seed)
+            .map_err(anyhow::Error::msg)?
     } else {
         super::relkey::run_key(&super::dev::state_dir())?
     };
     let sig = azlin_proto::image::sign_image(&key, &bytes);
-    let kid = release::key_id(&azlin_proto::b64(key.verifying_key().as_bytes()));
+    let kid = key.key_id();
     super::profiles::register(ctl, std::slice::from_ref(&profile.slug), false).await?;
     for (seq, chunk) in kernel.chunks(release::BLOB_CHUNK).enumerate() {
         ctl.client
@@ -1396,14 +1398,23 @@ mod tests {
     /// would verify and publish a release signed by any process that wrote that file.
     #[test]
     fn only_a_dev_build_trusts_the_local_dev_key() {
-        let dev = vec!["devkey".to_string()];
+        use azlin_proto::relkey::{fixture, Purpose};
+        let key = |n: u8| fixture(Purpose::Release, n).1;
+        let dev = vec![fixture(Purpose::Test, 9).1];
+        let two = format!("{}, {}", key(1), key(2));
         assert_eq!(
-            trusted_keys_from(Some("k1, k2"), dev.clone(), false),
-            ["k1", "k2"]
+            trusted_keys_from(Some(&two), dev.clone(), false),
+            [key(1), key(2)]
+        );
+        // a test key that was compiled in by mistake counts nowhere
+        let slipped = format!("{two},{}", dev[0]);
+        assert_eq!(
+            trusted_keys_from(Some(&slipped), dev.clone(), false),
+            [key(1), key(2)]
         );
         assert_eq!(
-            trusted_keys_from(Some("k1"), dev.clone(), true),
-            ["k1", "devkey"]
+            trusted_keys_from(Some(&key(1)), dev.clone(), true),
+            [key(1), dev[0].clone()]
         );
         assert!(trusted_keys_from(None, dev, false).is_empty());
     }
@@ -1415,14 +1426,9 @@ mod tests {
     fn k10_trusted_pubkeys_take_the_state_folder_s_keys_exactly_in_a_dev_build() {
         use super::super::relkey::{DEV_PUB, RUN_KEY};
         let dir = tempfile::tempdir().unwrap();
-        let key = |b: u8| ed25519_dalek::SigningKey::from_bytes(&[b; 32]);
-        let public = |b: u8| azlin_proto::b64(key(b).verifying_key().as_bytes());
+        let public = |b: u8| azlin_proto::relkey::fixture(azlin_proto::relkey::Purpose::Test, b).1;
         std::fs::write(dir.path().join(DEV_PUB), public(1)).unwrap();
-        std::fs::write(
-            dir.path().join(RUN_KEY),
-            azlin_proto::b64(&key(2).to_bytes()),
-        )
-        .unwrap();
+        std::fs::write(dir.path().join(RUN_KEY), azlin_proto::b64(&[2u8; 32])).unwrap();
         let io = crate::Io::new(std::io::sink(), std::io::sink())
             .with_var("AZLIN_DEV_STATE", dir.path().display().to_string());
         let (_run, _entered) = crate::ctx::begin(io);

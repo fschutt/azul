@@ -391,7 +391,7 @@ fn popover_content(s: &DriveState, app: &RefAny) -> Dom {
         panel.add_child(line(&crate::health::line(device), look::POPOVER_SMALL));
     }
     let mut buttons = Dom::create_div().with_css(look::POPOVER_ACTIONS);
-    if s.queue.running().is_some() || s.queue.waiting() > 0 || failed > 0 {
+    if !s.queue.is_idle() || failed > 0 {
         buttons.add_child(act(app, "azdrive-pie-show-transfers", Action::ShowTransfers, false));
     }
     if drive.is_some() {

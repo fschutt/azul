@@ -16,6 +16,14 @@ use crate::races_sqlite_tests::{master, one};
 use crate::sqlite_db::{sqlite_service, Sqlite};
 use crate::tests::{post, ready};
 
+/// The signer of a database before generations: its rows carry no signature yet.
+fn unsigned(master: &azlin_proto::master::MasterKey) -> rowsig::Signer<'_> {
+    rowsig::Signer {
+        master,
+        counts: None,
+    }
+}
+
 /// Node 1 of block 1, at version 5.
 fn node_one(db: &Sqlite) {
     db.exec("insert into blocks(id, name, endpoint, box_pubkey, k, m, backend, created_at) values(1, 'b1', 'http://127.0.0.1:9000', 'bk', 2, 1, 'local', 1)");
@@ -36,7 +44,15 @@ fn rf23_update_node_with_writes_the_node_with_its_transaction_or_nothing() {
     let m = master();
     // alone: signed at max(now, version + 1)
     let set = |n: &mut azlin_proto::control::Node| n.desired_release = Some("v2".into());
-    let w = ready(rowsig::update_node_with(&svc.db, &m, 1, T, &Tx::new(), set)).expect("written");
+    let w = ready(rowsig::update_node_with(
+        &svc.db,
+        unsigned(&m),
+        1,
+        T,
+        &Tx::new(),
+        set,
+    ))
+    .expect("written");
     let NodeWrite::Written(n) = w else {
         panic!("written, not {w:?}")
     };
@@ -72,7 +88,7 @@ fn rf23_update_node_with_writes_the_node_with_its_transaction_or_nothing() {
     let clear = |n: &mut azlin_proto::control::Node| n.desired_release = None;
     let refused = ready(rowsig::update_node_with(
         &svc.db,
-        &m,
+        unsigned(&m),
         1,
         T + 10,
         &with,
@@ -104,7 +120,7 @@ fn rf23_update_node_with_writes_the_node_with_its_transaction_or_nothing() {
     );
     let done = ready(rowsig::update_node_with(
         &svc.db,
-        &m,
+        unsigned(&m),
         1,
         T + 10,
         &with,
@@ -117,7 +133,7 @@ fn rf23_update_node_with_writes_the_node_with_its_transaction_or_nothing() {
     // no such node
     let none = ready(rowsig::update_node_with(
         &svc.db,
-        &m,
+        unsigned(&m),
         99,
         T,
         &Tx::new(),
@@ -140,7 +156,7 @@ fn rf23_update_node_with_reads_again_when_another_writer_came_between() {
     let set = |n: &mut azlin_proto::control::Node| n.desired_release = Some("v3".into());
     let w = ready(rowsig::update_node_with(
         &svc.db,
-        &master(),
+        unsigned(&master()),
         1,
         1,
         &Tx::new(),

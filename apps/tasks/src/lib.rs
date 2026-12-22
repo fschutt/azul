@@ -43,6 +43,7 @@ pub mod chrome;
 pub mod detail;
 pub mod e2e_ops;
 pub mod ids;
+mod import_other;
 pub mod jobs;
 pub mod l10n;
 #[cfg(test)]
@@ -64,6 +65,7 @@ pub mod state;
 pub mod store;
 mod ui_bar;
 pub mod ui_frame;
+pub mod ui_kept;
 pub mod ui_location;
 pub mod ui_more;
 pub mod ui_preview;
@@ -94,7 +96,6 @@ use azul_storage::{Drive, LocalDrive};
 use crate::{
     args::{Args, Screen},
     chrome::Command,
-    model::Reminder,
     state::{Page, Tasks},
     views::{Smart, View},
 };
@@ -170,10 +171,26 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
             detail::on_file_dropped,
         )
         .with_callback(
+            EventFilter::Window(WindowEventFilter::WindowFocusReceived),
+            app.clone(),
+            on_window_focus,
+        )
+        .with_callback(
             EventFilter::Window(WindowEventFilter::CloseRequested),
             app,
             on_close_requested,
         )
+}
+
+/// The user is back at the window: what another device or program changed meanwhile is read.
+extern "C" fn on_window_focus(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let app = data.clone();
+    if let Some(mut s) = data.downcast_mut::<Tasks>() {
+        if s.loaded {
+            jobs::look(&mut info, &app, &mut s);
+        }
+    }
+    Update::DoNothing
 }
 
 /// The window is asked to close (its close button, Cmd+Q): what was typed into the detail pane
@@ -187,8 +204,9 @@ extern "C" fn on_close_requested(mut data: RefAny, mut info: CallbackInfo) -> Up
     };
     let s = &mut *guard;
     s.commit_drafts();
+    s.end_undo();
     let failures = s.queue.failures().len();
-    match s.close_hold.request(!s.queue.is_idle(), failures) {
+    match s.close_hold.request(s.is_busy(), failures) {
         store::MainClose::Close => Update::DoNothing,
         store::MainClose::Wait => {
             println!("AZTASKS_CLOSE_WAITS {}", s.queue.pending() + s.queue.in_flight());
@@ -427,10 +445,7 @@ extern "C" fn on_notification(mut data: RefAny, mut info: CallbackInfo) -> Updat
                 }
             }
             "action" if action == "snooze" => {
-                s.tasks[i].reminder = Some(Reminder::At(state::now() + chrono::Duration::minutes(10)));
-                s.tasks[i].reminded = None;
-                s.banners.retain(|b| *b != id);
-                s.save_task(i);
+                s.snooze(&id, state::now());
             }
             "failed" => {
                 s.os_notifications.1 = reason.clone();
@@ -440,8 +455,8 @@ extern "C" fn on_notification(mut data: RefAny, mut info: CallbackInfo) -> Updat
     })
 }
 
-/// Every few seconds: the reminders due, a new day (the views move on), and the write
-/// queue (a safety net; every change pumps it already).
+/// Every few seconds: the reminders due, a new day (the views move on), what another device changed in
+/// the folder, and the write queue (a safety net; every change pumps it already).
 extern "C" fn on_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
     let app = data.clone();
     let Some(mut guard) = data.downcast_mut::<Tasks>() else {
@@ -457,6 +472,8 @@ extern "C" fn on_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCal
         s.clock = now;
         refresh = true;
     }
+    s.keep_typed_notes();
+    jobs::tick(&mut info.callback_info, &app, s);
     jobs::pump(&mut info.callback_info, &app, s);
     if refresh {
         TimerCallbackReturn::continue_and_refresh_dom()
@@ -479,7 +496,7 @@ extern "C" fn startup(mut data: RefAny, mut info: CallbackInfo) -> Update {
         if s.language != azul_appkit::args::LanguagePref::System {
             info.set_locale(s.language.tag());
         }
-        jobs::spawn(info, app, s, jobs::Job::Load);
+        jobs::look(info, app, s);
         let get_time = info.get_system_time_fn();
         info.add_timer(
             TimerId::unique(),

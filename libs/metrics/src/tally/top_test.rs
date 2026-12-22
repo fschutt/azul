@@ -65,7 +65,13 @@ fn a_counter_goes_on_from_its_list() {
     assert_eq!(next.list(3), list);
     next.note("/a", 1, &[]);
     next.note("/b", 1, &[1]);
-    assert_eq!((next.list(3).seen, next.list(3).items.len(), next.list(3).items[0].count), (7, 1, 6));
+    let of = |list: &TopList| (list.seen, list.items.len(), list.items[0].count);
+    assert_eq!(of(&next.list(3)), (7, 1, 5), "what one visitor did since is in the sum and not at the name");
+    next.note("/a", 2, &[7, 8]);
+    assert_eq!(of(&next.list(3)), (9, 1, 5));
+    next.note("/a", 1, &[9]);
+    assert_eq!(of(&next.list(3)), (10, 1, 9), "with the third one all of it is shown");
+    assert_eq!(of(&next.list(3)), (10, 1, 9));
 }
 
 #[test]

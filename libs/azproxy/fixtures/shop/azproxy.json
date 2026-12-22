@@ -1,0 +1,37 @@
+{
+  "format": 3,
+  "site": { "name": "Shop", "hosts": ["shop.example.org"], "kind": "php", "php": { "runs": "browser" } },
+  "package": { "root": "app" },
+  "server_functions": [
+    {
+      "name": "checkout.begin",
+      "code": "Shop\\Checkout::begin",
+      "who": ["anon"],
+      "input": { "cart": "str(32)" },
+      "output": { "redirect": "url(https://pay.example.org:8443/*)", "order_id": "int" },
+      "reach": ["https://pay.example.org:8443"],
+      "limits": { "rate": "60/min", "time": "10s", "memory": "128MB" }
+    },
+    {
+      "name": "checkout.paid",
+      "code": "Shop\\Checkout::paid",
+      "hook": ["Pay-Signature"],
+      "limits": { "rate": "600/min", "time": "10s", "memory": "128MB" }
+    }
+  ],
+  "run": {
+    "runtime": { "tool": "php", "version": "8.3.2102", "sha256": "sha256-f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407" },
+    "command": ["php", "-S", "127.0.0.1:${PORT}", "-t", "/app"],
+    "secrets": ["PAY_KEY", "PAY_HOOK_KEY", "DB_PASSWORD"],
+    "env": {
+      "PAY_KEY": "${secret:PAY_KEY}",
+      "PAY_HOOK_KEY": "${secret:PAY_HOOK_KEY}",
+      "PAY_URL": "https://pay.example.org:8443",
+      "DB_HOST": "",
+      "DB_NAME": "",
+      "DB_USER": "",
+      "DB_PASSWORD": "${secret:DB_PASSWORD}"
+    },
+    "mounts": [{ "guest": "/app", "from": "tree" }]
+  }
+}

@@ -50,20 +50,21 @@ impl Head<'_> {
 
 /// A request under `/_azl/` of a site that is served here.
 pub struct Claim {
-    shared: Arc<Shared>,
-    request: azrun::http::Request,
-    path: String,
-    host: String,
+    pub(crate) shared: Arc<Shared>,
+    pub(crate) request: azrun::http::Request,
+    pub(crate) path: String,
+    pub(crate) host: String,
     keep: bool,
     now: u64,
 }
 
-/// Whether `path` lies in the folder of the proxy, in any spelling that an app or a disk reads so (`//_azl/x`, `/x/../_azl/x`). The files that
-/// a browser loads to run the site ([`crate::kept::fixed::is_runtime`]) lie there too, and are files of the site.
+/// Whether `path` lies in the folder of the proxy, in any spelling that an app or a disk reads so (`//_azl/x`, `/x/../_azl/x`). What a browser
+/// loads to run the site, and the few paths of the service worker, lie there too ([`crate::webclient::is_own`]): in the one spelling that they are
+/// asked for. In any other one they are nobody's: an app would run the script that lies there for the browser, past the rules that close it.
 #[must_use]
 pub fn is_own(path: &str) -> bool {
     let folder = crate::edge::as_folder(path);
-    folder.starts_with(FOLDER) && !crate::kept::fixed::is_runtime(folder.trim_matches('/'))
+    folder.starts_with(FOLDER) && !crate::webclient::is_own(path)
 }
 
 /// The claim of this module on a request: a path under `/_azl/`, however it is written, on a site of this proxy (over TLS the one of the
@@ -124,7 +125,7 @@ pub(crate) fn serve(claim: &Claim, rest: &mut Vec<u8>, wire: &mut Wire, address:
     let head = Head { method: &claim.request.method, path: &claim.path, host: &claim.host, headers: &claim.request.headers, secure, address };
     let mut body = Body { rest, wire, until: Instant::now() + Duration::from_secs(read_seconds) };
     let found = answer(&claim.shared, &head, &mut body, &|token| visitor_of(&claim.shared, token, address, claim.now));
-    let keep = claim.keep && more && (!has_body(&claim.request.headers) || (claim.path == SQL_PATH && found.status == 200));
+    let keep = claim.keep && more && (!has_body(&claim.request.headers) || ((claim.path == SQL_PATH || claim.path.starts_with(crate::functions::route::PATH)) && found.status == 200));
     // As on the answers of the app: no promise of HTTPS on a certificate that is its own issuer.
     let promise = secure && claim.shared.get().is_some_and(|live| crate::certs::vouched(live.dir()));
     write_answer(wire, &found, claim.request.method == "HEAD", promise, keep).is_ok() && keep
@@ -133,18 +134,18 @@ pub(crate) fn serve(claim: &Claim, rest: &mut Vec<u8>, wire: &mut Wire, address:
 /// Who asks: the sign-in of the site says it. A token that does not hold, and nobody's request to a site that is closed or asks for a sign-in
 /// here, is a 401 and never a visitor without a name. `www.example.org` beside `example.org` is the same site with settings for each host: as
 /// for the pages, what is closed at one of them is closed at all of them.
-fn visitor_of(shared: &Shared, token: Option<&str>, address: Option<IpAddr>, now: u64) -> Result<VisitorClaims, (u16, String, String)> {
+pub(crate) fn visitor_of(shared: &Shared, token: Option<&str>, address: Option<IpAddr>, now: u64) -> Result<VisitorClaims, (u16, String, String)> {
     let own = shared.visitor.claims(token, address, now).ok();
     let open = token.is_some() || shared.beside().iter().all(|other| other.visitor.claims(None, address, now).is_ok());
     own.filter(|_| open).ok_or_else(|| (401, "AZ_TOKEN".to_string(), if token.is_some() { "the token has ended: ask for a new one" } else { "this site asks for a sign-in" }.to_string()))
 }
 
-fn refusal(status: u16, code: &str, message: &str) -> RelayHttpResponse {
+pub(crate) fn refusal(status: u16, code: &str, message: &str) -> RelayHttpResponse {
     RelayHttpResponse::json(status, &serde_json::json!({ "error": code, "message": message }), None)
 }
 
 /// Whether a page of the site itself sent the request.
-fn same_origin(head: &Head<'_>) -> bool {
+pub(crate) fn same_origin(head: &Head<'_>) -> bool {
     let scheme = if head.secure { "https" } else { "http" };
     let origin = head.header("Origin").is_some_and(|origin| {
         origin.strip_prefix(scheme).and_then(|rest| rest.strip_prefix("://")).is_some_and(|rest| rest.eq_ignore_ascii_case(head.header("Host").unwrap_or(head.host)))
@@ -156,7 +157,13 @@ fn same_origin(head: &Head<'_>) -> bool {
 /// The answer to a request on one of the paths. `body` gives the bytes of the request after its head; `claims` verifies the token of the
 /// `Authorization` header (`None`: no token was sent) and refuses with a code and a sentence.
 pub fn answer(shared: &Shared, head: &Head<'_>, body: &mut dyn Read, claims: &dyn Fn(Option<&str>) -> Result<VisitorClaims, (u16, String, String)>) -> RelayHttpResponse {
+    if head.path.starts_with(crate::functions::route::PATH) {
+        return crate::functions::route::answer(shared, head, body, claims);
+    }
     if head.path != SQL_PATH {
+        if let Some(found) = crate::line::client::answer(head) {
+            return found;
+        }
         return if client::asked(head.path) == Asked::Other { refusal(404, "AZ_NOT_FOUND", "not found") } else { script(head) };
     }
     let relay = shared.relay();

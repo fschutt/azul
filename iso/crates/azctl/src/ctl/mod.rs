@@ -23,7 +23,9 @@ pub mod archive;
 pub mod audit;
 pub mod authority;
 pub mod backup;
+pub mod backup_host;
 pub mod bookkeeping;
+pub mod box_keys;
 pub mod build;
 pub mod canary;
 pub mod cash;
@@ -74,8 +76,10 @@ pub mod offsite;
 pub mod ops;
 // one destructive run at a time, and the proof that it is still the one (the lease of a long command)
 pub mod operation;
+pub mod operator_card;
 pub mod out;
 pub mod overflow;
+pub mod pay_preflight;
 pub mod payments;
 pub mod paysetup;
 pub mod prices;
@@ -84,9 +88,11 @@ pub mod profiles;
 // the local environment's processes by pid: system calls, no kill, ps or sysctl
 pub mod procs;
 pub mod providers;
+pub mod qr;
 pub mod rebalance;
 pub mod release;
 pub mod relkey;
+pub mod relvault;
 pub mod schema;
 pub mod secrets;
 pub mod servers;
@@ -110,6 +116,7 @@ pub mod verify;
 pub mod vm;
 pub mod voucher;
 // the cloud services deployed through Cloudflare's API (go-live); the local stack's are `devworkers`
+pub mod withdrawals;
 pub mod workers;
 
 #[cfg(test)]
@@ -428,9 +435,15 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: PaymentsCmd,
     },
+    /// Whether this environment may take money: Stripe's key and its rights, the webhook address and its events, the
+    /// publishable key, the tax setting; then the steps only the holder of the account can do.
+    Golive {
+        #[command(subcommand)]
+        cmd: GoliveCmd,
+    },
     /// Price ladders: the active one and every signed version, drafts, the plan, apply (signed
     /// with the operator's key, for new customers), a change for existing customers with its
-    /// notice, the competitor table, the ladder function, the pricing explorer.
+    /// notice, the competitor table, the ladder function.
     Prices {
         #[command(subcommand)]
         cmd: PricesCmd,
@@ -558,6 +571,12 @@ pub enum Cmd {
     Approvers {
         #[command(subcommand)]
         cmd: Option<ApproversCmd>,
+    },
+    /// The card customers add this storage service with in AzDrive, azdrive and the Sync SDK: a signed text
+    /// with the name, the address of the token server, the storage hosts and the key of the prices.
+    OperatorCard {
+        #[command(subcommand)]
+        cmd: Option<OperatorCardCmd>,
     },
     /// Releases to nodes: `rollout start <version>` (canary first, one node per block), halt, resume, status.
     Rollout {
@@ -749,7 +768,7 @@ pub enum SilenceCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum SecretsCmd {
-    /// Your age identity (in the keychain; a new one's private key printed once, to keep) and
+    /// Your identity (in the keychain; a new one's private key printed once, to keep) and
     /// the repo layout; `--local` without a remote.
     Init {
         #[arg(long)]
@@ -779,7 +798,9 @@ pub enum SecretsCmd {
         dry_run: bool,
     },
     /// A new value for what ctl mints itself: `token-master` (a new generation, §4.9), `node-admin
-    /// <node>|--all` (through the node, §7.2); provider keys rotate at the provider.
+    /// <node>|--all` (through the node, §7.2), `box-keys` (the keys the control database's secrets
+    /// are sealed to, changed once to P-384 with ML-KEM-1024), `identity` (this computer's key to
+    /// the secrets repo, changed once the same way); provider keys rotate at the provider.
     Rotate {
         name: String,
         /// `node-admin`: the node.
@@ -803,7 +824,7 @@ pub enum SecretsCmd {
         dry_run: bool,
     },
     /// A key that opens the secrets repo and the servers' daily exports of the control database:
-    /// its `age1...` public key joins the repo's recipients, every file is encrypted again, and
+    /// its public key joins the repo's recipients, every file is encrypted again, and
     /// the servers are told (node_config backup_recipients).
     AddRecipient {
         pubkey: String,
@@ -1129,10 +1150,29 @@ pub enum ReleaseCmd {
         /// Where the permission is written.
         #[arg(long)]
         out: std::path::PathBuf,
-        /// With the sealed dev key (phase A); else the Keychain's release key (phase B).
+        /// With the sealed dev key; else the Keychain's release key.
         #[arg(long)]
         dev: bool,
         /// The dev key's passphrase from one line of stdin (what the GUI does).
+        #[arg(long)]
+        passphrase_stdin: bool,
+    },
+    /// On the offline machine: sign an image's `manifest.json` (then `azctl image sign --signature`
+    /// on the owner's machine), or a downgrade permission, with the key of a sealed export. What is
+    /// signed is printed before the passphrase is asked for. Needs no network and no settings.
+    OfflineSign {
+        /// The manifest, as `azctl image sign --dry-run` checked it on the owner's machine.
+        #[arg(required_unless_present = "downgrade", conflicts_with = "downgrade")]
+        manifest: Option<std::path::PathBuf>,
+        /// Sign a downgrade permission for this version instead.
+        #[arg(long)]
+        downgrade: Option<String>,
+        /// The key's sealed export (`release key new --offline-export`).
+        #[arg(long)]
+        key: std::path::PathBuf,
+        /// Where the signature goes; a file that is there is never written over.
+        #[arg(long)]
+        out: std::path::PathBuf,
         #[arg(long)]
         passphrase_stdin: bool,
     },
@@ -1146,9 +1186,10 @@ pub enum ReleaseCmd {
 #[derive(Subcommand, Debug)]
 pub enum ReleaseKeyCmd {
     /// A new release key: the seed split 2 of 3 (share A comes with the phone's pairing), share B
-    /// sealed under its own passphrase into a file, share C printed. `--dev` makes the sealed dev
-    /// key (phase A); the production key needs the Keychain (phase B). `--offline-export <file>`
-    /// makes the next key whole on the offline machine.
+    /// sealed under its own passphrase into a file, share C printed. The key goes into the macOS
+    /// Keychain behind a fingerprint; `--dev` makes the sealed dev key of a dev build instead.
+    /// `--offline-export <file>` makes a whole key on the offline machine (the next key, or the
+    /// offline signer's).
     New {
         #[arg(long)]
         dev: bool,
@@ -1170,8 +1211,20 @@ pub enum ReleaseKeyCmd {
     Import {
         #[arg(long)]
         dev: bool,
-        #[arg(long = "share", required = true)]
+        #[arg(
+            long = "share",
+            required_unless_present = "export",
+            conflicts_with = "export"
+        )]
         shares: Vec<std::path::PathBuf>,
+        /// The rotation: the next key's sealed export becomes the key of this computer.
+        #[arg(long, requires = "share_b")]
+        export: Option<std::path::PathBuf>,
+        /// With `--export`: where the shares B and C of the key go, as for `release key new`.
+        #[arg(long, requires = "export")]
+        share_b: Option<std::path::PathBuf>,
+        #[arg(long, requires = "export")]
+        share_c: Option<std::path::PathBuf>,
         #[arg(long)]
         passphrase_stdin: bool,
         #[arg(long)]
@@ -1179,6 +1232,12 @@ pub enum ReleaseKeyCmd {
     },
     /// The dev key, the compiled-in current and next keys, the Keychain.
     Status,
+    /// Remove the release key from this computer's Keychain: only its shares or its export bring it
+    /// back.
+    Forget {
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -1195,7 +1254,7 @@ pub struct CosignArgs {
     /// Do not sign with this computer's release key (the offline next key and a phone sign).
     #[arg(long)]
     no_release: bool,
-    /// With the sealed dev key (phase A); else the Keychain's release key (phase B).
+    /// With the sealed dev key; else the Keychain's release key.
     #[arg(long)]
     dev: bool,
     /// The dev key's passphrase from one line of stdin.
@@ -1276,6 +1335,10 @@ pub enum ImageCmd {
         version: String,
         #[arg(long)]
         dev: bool,
+        /// The signature the offline signer made of this manifest (`release offline-sign`), instead
+        /// of the key in the Keychain.
+        #[arg(long)]
+        signature: Option<std::path::PathBuf>,
         #[arg(long)]
         passphrase_stdin: bool,
         #[arg(long)]
@@ -1739,17 +1802,6 @@ pub enum PricesCmd {
         #[command(subcommand)]
         cmd: CompetitorsCmd,
     },
-    /// Write the pricing explorer (one HTML page, no network) with this environment's competitor
-    /// table, ladders and running costs.
-    Report {
-        #[arg(long)]
-        out: Option<std::path::PathBuf>,
-        #[arg(long)]
-        params: Option<std::path::PathBuf>,
-        /// Without the database: the seed table and the seed drafts.
-        #[arg(long)]
-        offline: bool,
-    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -1817,6 +1869,12 @@ pub enum CompetitorsCmd {
 }
 
 #[derive(Subcommand, Debug)]
+pub enum GoliveCmd {
+    /// The payments: every line is right, or says what mends it. Asks Stripe with the stored key and changes nothing.
+    Payments,
+}
+
+#[derive(Subcommand, Debug)]
 pub enum PaymentsCmd {
     /// The reversals of the last days (open ones first) with their checkout; `--all` every kind.
     List {
@@ -1828,6 +1886,19 @@ pub enum PaymentsCmd {
         kind: Option<String>,
         #[arg(long, default_value = "90", value_parser = days_arg)]
         days: azlin_proto::units::Days,
+    },
+    /// The orders their buyers withdrew from, with what goes back and until when; `--all` the finished ones too.
+    Withdrawals {
+        #[arg(long)]
+        all: bool,
+    },
+    /// Refunds what is due of a withdrawn order at its provider.
+    WithdrawalRefund {
+        /// The order (`payments withdrawals`).
+        checkout: String,
+        /// Show the plan; ask nothing of the provider.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// One event, its checkout, the checkout's other events, its mandate's reversals.
     Show { id: i64 },
@@ -2015,6 +2086,14 @@ pub enum ArchiveCmd {
     /// Drop the live copy of a locked drive after a verified export: its files stay only on the
     /// offline disk - a move, not a deletion. The block's leader purges it through Raft.
     ReleaseLive {
+        drive: String,
+        /// Show the plan; change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// The offline copy of a drive that its owner closed is erased by hand (`archive list` names the disk and the folder):
+    /// say so, and the closing is at its end. Its owner sees it by the receipt of the closing.
+    Erased {
         drive: String,
         /// Show the plan; change nothing.
         #[arg(long)]
@@ -2784,6 +2863,31 @@ pub enum MapCmd {
 }
 
 #[derive(Subcommand, Debug)]
+pub enum OperatorCardCmd {
+    /// The published card: its name, its number, the fingerprint to tell customers, its link
+    Show {
+        /// Write the card into this file
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+    },
+    /// Signs a card and publishes it at the token server. A later one replaces it: customers keep their drives
+    Publish {
+        /// The name customers see
+        #[arg(long)]
+        name: String,
+        /// The address of the token server, https://token.example.com (dev: the local one)
+        #[arg(long)]
+        token_server: Option<String>,
+        /// A host of the storage, or .example.com for every name below it; more than once for several
+        #[arg(long = "host")]
+        hosts: Vec<String>,
+        /// How customers reach you
+        #[arg(long, default_value = "")]
+        contact: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
 pub enum MapKeyCmd {
     /// A first map key in this keychain and its root row in map_keys.
     Init,
@@ -3328,10 +3432,20 @@ pub enum KeyCmd {
     Create {
         #[arg(long)]
         bucket: String,
+        /// `rw`, `ro`, or `wo`: adds new objects and does nothing else, for a server that makes
+        /// backups.
         #[arg(long, default_value = "rw")]
         perms: String,
+        /// The folder the key is held to, such as `backups/web1/`. Default: the whole bucket, for
+        /// `wo` the folder `backups/`.
+        #[arg(long)]
+        prefix: Option<String>,
         #[arg(long, default_value = "365d")]
         expires: String,
+        /// Writes `drive.json` and `credentials.json` into this folder for `azdrive login` and
+        /// prints no secret. A file that is there is never replaced.
+        #[arg(long, value_name = "DIR")]
+        backup_host: Option<std::path::PathBuf>,
     },
     Revoke {
         id: String,
@@ -3484,7 +3598,7 @@ pub enum DevCmd {
     },
     /// Starts AzDrive of the azul checkout on the local environment (with its own data folder).
     OpenAzdrive {
-        /// The azul checkout (else $AZUL_DIR, else ../azul next to this repository).
+        /// The azul checkout (else $AZUL_DIR, else the one this azctl belongs to).
         #[arg(long)]
         azul: Option<String>,
         #[arg(long)]
@@ -3553,8 +3667,8 @@ pub enum TestCmd {
         /// Keep the environment running afterwards.
         #[arg(long)]
         keep: bool,
-        /// Only these suites (azdrive, metadata, multipart, token, shares, isolation, aws, rclone,
-        /// images).
+        /// Only these suites (azdrive, metadata, multipart, token, shares, isolation, burglar, aws,
+        /// rclone, images).
         #[arg(long)]
         only: Vec<String>,
     },
@@ -3632,7 +3746,7 @@ pub enum TestCmd {
     },
     /// The azul apps' own end-to-end suites (token, azcloud, azmail) against the running cluster.
     Gui {
-        /// The azul checkout (else $AZUL_DIR, else ../azul next to this repository).
+        /// The azul checkout (else $AZUL_DIR, else the one this azctl belongs to).
         #[arg(long)]
         azul: Option<String>,
         /// Only these suites (token, azcloud, azmail).
@@ -3967,14 +4081,14 @@ async fn tell_the_servers_the_recipients(cfg: &CtlConfig, env: &str) -> anyhow::
     let not_told = |e: anyhow::Error| {
         let mut p = out::Progress::new();
         p.did("the repo's recipients are changed and committed");
-        p.next(format!("azctl node-config backup_recipients {row}"));
+        p.next(format!("azctl node-config backup_recipients '{row}'"));
         let why = format!("the servers were not told ({e:#}); their exports stay encrypted to the old recipients until the row is written");
         p.fail(out::err(out::FAILED, why))
     };
     let ctl = match ctl_for(cfg, env).await {
         Ok(ctl) => ctl,
         Err(e) if out::kind_of(&e) == out::NOT_CONFIGURED => {
-            say!("no control database is set up for {env} yet, so no server reads the recipients: once there is one, `azctl secrets add-recipient` again - or `azctl node-config backup_recipients {row}` - writes the row");
+            say!("no control database is set up for {env} yet, so no server reads the recipients: once there is one, `azctl secrets add-recipient` again - or `azctl node-config backup_recipients '{row}'` - writes the row");
             return Ok(());
         }
         Err(e) => return Err(not_told(e)),
@@ -4154,6 +4268,58 @@ fn node_admin_text(a: &Action) -> String {
 /// (`backup restore --into-env`) are the callers that remain.
 async fn live_guard(cfg: &CtlConfig, env: &str, yes: bool) -> anyhow::Result<()> {
     command_spec::guard_live(cfg, env, yes).await
+}
+
+/// The rights `key create` was asked for.
+fn key_rights(perms: &str, prefix: Option<&str>) -> anyhow::Result<azlin_proto::creds::KeyRights> {
+    let perms = azlin_proto::creds::Perms::parse(perms)
+        .ok_or_else(|| out::err(out::USAGE, "perms rw|ro|wo"))?;
+    azlin_proto::creds::KeyRights::new(perms, prefix).map_err(|why| out::err(out::USAGE, why))
+}
+
+/// Writes the files of the key just made for a backup host; a key whose files cannot be written is
+/// revoked, for nobody has its secret.
+async fn key_to_host(
+    ctl: &Ctl,
+    bucket: &azlin_proto::control::Bucket,
+    block: &azlin_proto::control::Block,
+    rights: &azlin_proto::creds::KeyRights,
+    key: control::NewKey,
+    place: &backup_host::Place,
+) -> anyhow::Result<out::Action> {
+    let files = place.write(&backup_host::HostKey {
+        endpoint: &block.endpoint,
+        bucket: &bucket.name,
+        rights,
+        access_key_id: &key.id,
+        secret_access_key: key.secret.expose(),
+        expires_at: key.expires_at,
+    });
+    let [link, credentials] = match files {
+        Ok(files) => files,
+        Err(e) => {
+            ctl.key_revoke(&key.id)
+                .await
+                .map_err(|r| anyhow::anyhow!("{e:#}; the key {} was not revoked: {r:#}", key.id))?;
+            return Err(e.context("the key was revoked again"));
+        }
+    };
+    Ok(done(
+        "key create",
+        format!(
+            "{} and {} written, key {} until {}",
+            link.display(),
+            credentials.display(),
+            key.id,
+            azlin_proto::time::rfc3339(key.expires_at.get())
+        ),
+        json!({
+            "access_key_id": key.id,
+            "rights": rights.text(),
+            "expires_at": azlin_proto::time::rfc3339(key.expires_at.get()),
+            "files": [link, credentials],
+        }),
+    ))
 }
 
 /// Access to a customer's bucket that `ctl` hands out itself (`creds`, `key create`, M13): asked
@@ -5186,8 +5352,11 @@ async fn run(
                 KeyCmd::Create {
                     bucket,
                     perms,
+                    prefix,
                     expires,
+                    backup_host: folder,
                 } => {
+                    let rights = key_rights(&perms, prefix.as_deref())?;
                     let bu = ctl
                         .buckets(None)
                         .await?
@@ -5200,10 +5369,10 @@ async fn run(
                         .into_iter()
                         .find(|b| b.id == bu.block_id)
                         .ok_or_else(|| anyhow::anyhow!("block gone"))?;
-                    let p = azlin_proto::creds::Perms::parse(&perms)
-                        .ok_or_else(|| out::err(out::USAGE, "perms rw|ro"))?;
                     let secs = azlin_proto::time::parse_duration_secs(&expires)
                         .ok_or_else(|| out::err(out::USAGE, "bad duration"))?;
+                    // a folder that cannot take the files is told before there is a key
+                    let place = folder.as_deref().map(backup_host::Place::new).transpose()?;
                     // M13: a key of up to a year on a customer's bucket: asked in live, in the
                     // audit trail before it exists
                     audited_grant(
@@ -5211,17 +5380,23 @@ async fn run(
                         &e,
                         yes,
                         "key-create",
-                        &format!("{bucket} {perms} {expires}"),
+                        &format!("{bucket} {} {expires}", rights.text()),
                     )
                     .await?;
-                    let (akid, secret) = ctl.key_create(&bu, &b, p, secs).await?;
-                    // the one document that carries a secret: shown once, as the text does
-                    out::emit(
-                        &json!({"access_key_id": akid, "secret_access_key": secret}),
-                        |_| {
-                            format!("access_key_id={akid}\nsecret_access_key={secret}\n(shown once; nodes accept it after their next poll)\n")
-                        },
-                    )?;
+                    let new = ctl.key_create_for(&bu, &b, &rights, secs).await?;
+                    if let Some(place) = place {
+                        let a = key_to_host(&ctl, &bu, &b, &rights, new, &place).await?;
+                        out::emit(&a, |a| format!("{}\n", a.summary))?;
+                    } else {
+                        let (akid, secret) = (new.id, new.secret.expose());
+                        // the one document that carries a secret: shown once, as the text does
+                        out::emit(
+                            &json!({"access_key_id": akid, "secret_access_key": secret}),
+                            |_| {
+                                format!("access_key_id={akid}\nsecret_access_key={secret}\n(shown once; nodes accept it after their next poll)\n")
+                            },
+                        )?;
+                    }
                 }
                 KeyCmd::Revoke { id } => {
                     live_guard(&cfg, &e, yes).await?;
@@ -5254,6 +5429,7 @@ async fn run(
             };
             let master = ctl.token_master()?;
             let p = azlin_proto::creds::Perms::parse(&perms)
+                .filter(|p| !p.only_adds())
                 .ok_or_else(|| out::err(out::USAGE, "perms rw|ro"))?;
             // M13: 12 hours on a customer's bucket: asked in live, in the audit trail first
             audited_grant(&ctl, &e, yes, "creds", &format!("{bucket} {drive} {perms}")).await?;
@@ -6122,6 +6298,34 @@ async fn run(
                         out::emit(&a, |a| action_text(a, node_admin_text))?;
                         return Ok(finding(dry_run || node_admin::all_done(&a, "rotated")));
                     }
+                    if name == "box-keys" {
+                        let a = box_keys::rotate(&cfg, &e, yes, dry_run).await?;
+                        out::emit(&a, |a| action_text(a, out::done_line))?;
+                        return Ok(0);
+                    }
+                    if name == "identity" {
+                        let (mut a, recovery) = secrets::rotate_identity(&cfg, yes, dry_run)?;
+                        // the answer to the person who ran it, as `secrets init` gives it
+                        if let Some(k) = &recovery {
+                            a.result["recovery_key"] = json!(k.expose());
+                        }
+                        out::emit(&a, |a| {
+                            if a.dry_run {
+                                a.text()
+                            } else {
+                                secrets_init_text(a, recovery.as_ref())
+                            }
+                        })?;
+                        if recovery.is_some() {
+                            if let Err(e) = secrets::recovery_handed_over() {
+                                errln!("warning: {e:#}");
+                            }
+                        }
+                        if !dry_run {
+                            tell_the_servers_the_recipients(&cfg, &e).await?;
+                        }
+                        return Ok(0);
+                    }
                     // under the lease its row names, taken by the admission before this arm ran
                     // (a plan holds none)
                     let a = secrets::rotate_admitted(&cfg, &e, &name, yes, dry_run, admitted.op())
@@ -6585,6 +6789,41 @@ async fn run(
                     );
                     out::emit(&a, |a| format!("{}\n", a.summary))?;
                 }
+                ReleaseCmd::OfflineSign {
+                    manifest,
+                    downgrade,
+                    key,
+                    out: file,
+                    passphrase_stdin,
+                } => {
+                    let bytes = match &manifest {
+                        Some(p) => {
+                            std::fs::read(p).map_err(|e| anyhow::anyhow!("{}: {e}", p.display()))?
+                        }
+                        None => Vec::new(),
+                    };
+                    let ask = match &downgrade {
+                        Some(version) => relkey::OfflineAsk::Downgrade(version),
+                        None => relkey::OfflineAsk::Manifest(&bytes),
+                    };
+                    anyhow::ensure!(
+                        !look::entry(&file)?,
+                        "{} exists: a signature is never written over",
+                        file.display()
+                    );
+                    for line in relkey::offline_words(&ask)? {
+                        errln!("{line}");
+                    }
+                    let (kid, line) =
+                        relkey::offline_sign(&ask, &key, passphrase_of(passphrase_stdin))?;
+                    std::fs::write(&file, &line)?;
+                    let a = done(
+                        "release offline-sign",
+                        format!("signed with key {kid}, in {}", file.display()),
+                        json!({ "key_id": kid, "file": file }),
+                    );
+                    out::emit(&a, |a| format!("{}\n", a.summary))?;
+                }
                 ReleaseCmd::Key { cmd } => {
                     let state = dev::state_dir();
                     match cmd {
@@ -6613,6 +6852,9 @@ async fn run(
                         ReleaseKeyCmd::Import {
                             dev,
                             shares,
+                            export,
+                            share_b,
+                            share_c,
                             passphrase_stdin,
                             dry_run,
                         } => {
@@ -6621,10 +6863,25 @@ async fn run(
                                 relkey::ImportOpts {
                                     dev,
                                     shares,
+                                    export,
+                                    share_b,
+                                    share_c,
                                     pass: passphrase_of(passphrase_stdin),
                                     dry_run,
                                 },
-                            )?;
+                            )
+                            .await?;
+                            out::emit(&a, |a| action_text(a, out::done_line))?;
+                        }
+                        ReleaseKeyCmd::Forget { dry_run } => {
+                            let plan = relkey::key_forget(true)?;
+                            if !dry_run && !yes {
+                                return Err(out::err(
+                                    out::NEEDS_CONFIRMATION,
+                                    format!("{}: add --yes", plan.summary),
+                                ));
+                            }
+                            let a = relkey::key_forget(dry_run)?;
                             out::emit(&a, |a| action_text(a, out::done_line))?;
                         }
                         ReleaseKeyCmd::Status => {
@@ -6727,6 +6984,7 @@ async fn run(
                             image_slug,
                             version,
                             dev,
+                            signature,
                             passphrase_stdin,
                             dry_run,
                         } => {
@@ -6736,6 +6994,7 @@ async fn run(
                                 &version,
                                 dev,
                                 passphrase_of(passphrase_stdin),
+                                signature.as_deref(),
                                 dry_run,
                             )
                             .await?;
@@ -6886,6 +7145,66 @@ async fn run(
                 out::emit(&a, |a| format!("{}\n", a.summary))?;
             }
         },
+        Cmd::OperatorCard { cmd } => {
+            let e = env_of(&cfg, &env)?;
+            let ctl = ctl_for(&cfg, &e).await?;
+            let text = |doc: &operator_card::CardDoc| {
+                format!(
+                    "{} (card number {})\ntoken server: {}\nfingerprint: {}\nlink: {}\n",
+                    doc.name, doc.serial, doc.token_server, doc.fingerprint, doc.link
+                )
+            };
+            match cmd.unwrap_or(OperatorCardCmd::Show { out: None }) {
+                OperatorCardCmd::Show { out: file } => {
+                    let doc = operator_card::stored(&ctl, &e).await?.ok_or_else(|| {
+                        out::err(
+                            out::NOT_CONFIGURED,
+                            "no operator card is published: `azctl operator-card publish --name <name> --token-server <address>`",
+                        )
+                    })?;
+                    if let Some(file) = file {
+                        std::fs::write(&file, &doc.text)
+                            .map_err(|e| anyhow::anyhow!("{}: {e}", file.display()))?;
+                    }
+                    out::emit(&doc, text)?;
+                }
+                OperatorCardCmd::Publish {
+                    name,
+                    token_server,
+                    hosts,
+                    contact,
+                } => {
+                    let dev = if env::Env::of(&e).is_dev() {
+                        dev::load_dev().ok().map(|d| d.token_url)
+                    } else {
+                        None
+                    };
+                    let token_server = token_server.or(dev).ok_or_else(|| {
+                        out::err(
+                            out::REFUSED,
+                            "which token server? --token-server https://token.example.com",
+                        )
+                    })?;
+                    let words = operator_card::Words {
+                        name,
+                        token_server,
+                        hosts,
+                        contact,
+                    };
+                    if !config::confirm(
+                        &format!(
+                            "publish the card of {:?} for {}?",
+                            words.name, words.token_server
+                        ),
+                        yes,
+                    )? {
+                        anyhow::bail!("cancelled");
+                    }
+                    let (doc, _new_key) = operator_card::publish(&ctl, &e, &words).await?;
+                    out::emit(&doc, text)?;
+                }
+            }
+        }
         Cmd::Approvers { cmd } => {
             let e = env_of(&cfg, &env)?;
             match cmd.unwrap_or(ApproversCmd::List) {
@@ -6901,6 +7220,10 @@ async fn run(
                     passphrase_stdin,
                 } => {
                     let text = std::fs::read_to_string(&doc)?;
+                    // what is signed, before the passphrase is asked for
+                    for line in approvers::list_words(&text).map_err(|e| out::err(out::USAGE, e))? {
+                        errln!("{line}");
+                    }
                     let line = approvers::sign_next(&text, &key, passphrase_of(passphrase_stdin))?;
                     if let Some(f) = &file {
                         std::fs::write(f, &line)?;
@@ -8486,21 +8809,6 @@ async fn run(
                     out::emit(&d, prices::compute_text)?;
                     return Ok(0);
                 }
-                PricesCmd::Report {
-                    out: path,
-                    params,
-                    offline,
-                } => {
-                    let ctl = if offline {
-                        None
-                    } else {
-                        Some(ctl_for(&cfg, &e).await?)
-                    };
-                    let d = prices::report(ctl.as_ref(), &e, params.as_deref(), path.as_deref())
-                        .await?;
-                    out::emit(&d, |d| format!("wrote {} ({} bytes)\n", d.path, d.bytes))?;
-                    return Ok(0);
-                }
                 _ => {}
             }
             let ctl = ctl_for(&cfg, &e).await?;
@@ -8698,9 +9006,17 @@ async fn run(
                         out::emit(&a, done)?;
                     }
                 },
-                PricesCmd::Compute { .. } | PricesCmd::Report { .. } => {}
+                PricesCmd::Compute { .. } => {}
             }
         }
+        Cmd::Golive { cmd } => match cmd {
+            GoliveCmd::Payments => {
+                let e = env_of(&cfg, &env)?;
+                let http = acme::LiveHttp(http::client(std::time::Duration::from_secs(30))?);
+                let d = pay_preflight::doc(&cfg, &e, &http).await?;
+                out::emit(&d, pay_preflight::text)?;
+            }
+        },
         Cmd::Payments { cmd } => {
             let e = env_of(&cfg, &env)?;
             let ctl = ctl_for(&cfg, &e).await?;
@@ -8708,6 +9024,19 @@ async fn run(
                 PaymentsCmd::List { all, kind, days } => {
                     let d = payments::list_doc(&ctl, all, kind.as_deref(), days).await?;
                     out::emit(&d, payments::list_text)?;
+                }
+                PaymentsCmd::Withdrawals { all } => {
+                    let d = withdrawals::doc(&ctl, all).await?;
+                    out::emit(&d, withdrawals::text)?;
+                }
+                // a `money` row of the command table: it asks and writes the audit row first
+                PaymentsCmd::WithdrawalRefund { checkout, dry_run } => {
+                    let a = withdrawals::refund(&cfg, &ctl, &e, &checkout, yes, dry_run).await?;
+                    out::emit(&a, |a| {
+                        action_text(a, |a| {
+                            format!("{}: asked; the provider's webhook books it\n", a.summary)
+                        })
+                    })?;
                 }
                 PaymentsCmd::Show { id } => {
                     let d = payments::show_doc(&ctl, id).await?;
@@ -8906,6 +9235,11 @@ async fn run(
                     live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let ops = ops_for(&cfg, &e).await?;
                     archive::release_live(&ops, &drive, yes, dry_run).await?
+                }
+                ArchiveCmd::Erased { drive, dry_run } => {
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
+                    let ctl = ctl_for(&cfg, &e).await?;
+                    archive::erased(&ctl, &drive, yes, dry_run).await?
                 }
                 ArchiveCmd::Import {
                     drive,
@@ -9518,7 +9852,7 @@ async fn test_e2e(
     only: Vec<String>,
 ) -> anyhow::Result<i32> {
     // a misspelled `--only` ran nothing and exited 0 (TESTREVIEW27 an_only_that_matches_nothing_fails)
-    const SUITES: [&str; 10] = [
+    const SUITES: [&str; 11] = [
         "azdrive",
         "metadata",
         "multipart",
@@ -9526,6 +9860,7 @@ async fn test_e2e(
         "shares",
         "archive",
         "isolation",
+        "burglar",
         "aws",
         "rclone",
         "images",
@@ -9602,6 +9937,12 @@ async fn test_e2e(
         match &t.token_url {
             Some(u) => suites.push(testing::isolation::suite(&t, u, &dev::dev_ctl(&d)).await),
             None => suites.push(no_token("isolation")),
+        }
+    }
+    if want("burglar") {
+        match &t.token_url {
+            Some(u) => suites.push(testing::burglar::suite(&t, u).await),
+            None => suites.push(no_token("burglar")),
         }
     }
     if want("aws") {

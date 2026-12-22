@@ -53,6 +53,45 @@ pub struct RoomLink {
     /// 52 characters of the id alphabet, or 26 of a link made before; `None` for a code, or a
     /// link without its fragment (a knock).
     pub secret: Option<String>,
+    /// How the person enters, when the app that opened the link says so.
+    pub entry: LinkEntry,
+}
+
+/// How a person enters the meeting of a link, as the words after its `?` say: another app of theirs opened it (AzChat, a voice channel
+/// or a call). They switch a device off for this meeting; `on`, and a word that is not there, leave it as the settings have it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LinkEntry {
+    /// `as=`: the word the people of the other app know this person by. It is announced as this device's name on the meeting's list
+    /// of devices; to anybody else it says nothing.
+    pub alias: String,
+    /// `mic=`, `cam=`, `sound=`: `on` or `off`.
+    pub microphone: Option<bool>,
+    pub camera: Option<bool>,
+    pub sound: Option<bool>,
+}
+
+/// The length of an `as=` that is taken: a word of hex digits, as AzChat makes it. Readable text would be a name in the clear.
+const ALIAS_LEN: usize = 24;
+
+/// The words after the `?` of a link.
+fn link_entry(link: &str) -> LinkEntry {
+    let mut entry = LinkEntry::default();
+    let words = link.split_once('?').map_or("", |(_, words)| words);
+    for (key, value) in words.split('&').filter_map(|word| word.split_once('=')) {
+        let on = match value {
+            "on" => Some(true),
+            "off" => Some(false),
+            _ => None,
+        };
+        match key {
+            "as" if value.len() == ALIAS_LEN && value.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')) => entry.alias = value.to_string(),
+            "mic" => entry.microphone = on,
+            "cam" => entry.camera = on,
+            "sound" => entry.sound = on,
+            _ => {}
+        }
+    }
+    entry
 }
 
 /// The invite secret of a link's fragment: `#<secret>` or `#k=<secret>`, in any case.
@@ -79,7 +118,7 @@ pub fn read_room_link(input: &str) -> Option<RoomLink> {
         RoomKey::Id(_) => fragment_secret(fragment),
         RoomKey::Code(_) => None,
     };
-    Some(RoomLink { key, secret })
+    Some(RoomLink { key, secret, entry: link_entry(s) })
 }
 
 /// The room a link names, without its fragment.
@@ -525,6 +564,15 @@ mod tests {
         let link = read_room_link(&format!("azlin://meet/{ID}#{SECRET}")).unwrap();
         assert_eq!(link.key, RoomKey::Id(ID.to_string()));
         assert_eq!(link.secret.as_deref(), Some(SECRET));
+        let how = read_room_link(&format!("azlin://meet/{ID}?as=0123456789abcdef01234567&mic=off&cam=on&sound=loud&x=y#{SECRET}")).unwrap();
+        assert_eq!((how.key.as_str(), how.secret.as_deref()), (ID, Some(SECRET)));
+        let entry = LinkEntry { alias: String::from("0123456789abcdef01234567"), microphone: Some(false), camera: Some(true), sound: None };
+        assert_eq!(how.entry, entry);
+        assert_eq!(link.entry, LinkEntry::default());
+        for odd in ["a%20b", "FelixExample", "0123456789ABCDEF01234567", "0123456789abcdef0123456g", ""] {
+            let odd = read_room_link(&format!("azlin://meet/{ID}?as={odd}#{SECRET}")).unwrap();
+            assert_eq!(odd.entry.alias, "", "no text anybody can read is announced");
+        }
         let web = read_room_link(&format!(
             "https://meet.example.com/rooms/{ID}#k={}",
             SECRET.to_uppercase()

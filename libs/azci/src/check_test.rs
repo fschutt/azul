@@ -176,7 +176,7 @@ fn a_windows_job_is_missing() {
 #[test]
 fn a_container_and_a_made_up_runner_are_not_ok() {
     let report = with_root(
-        "jobs:\n  c:\n    runs-on: ubuntu-22.04\n    container: debian:12\n    steps: []\n  d:\n    runs-on: ${{ github.event.inputs.r }}\n    steps: []\n  r:\n    uses: ./.github/workflows/x.yml\n",
+        "jobs:\n  c:\n    runs-on: ubuntu-22.04\n    container: mssql/server\n    steps: []\n  d:\n    runs-on: ${{ github.event.inputs.r }}\n    steps: []\n  r:\n    uses: ./.github/workflows/x.yml\n",
         None,
     );
     assert_eq!(report.jobs["c"], Verdict::Missing);
@@ -924,7 +924,7 @@ fn a_guest_started_inside_bash_c_or_by_a_script_wrapper_is_found() {
     assert!(report.findings.iter().any(|f| f.what == "bash"), "{:?}", report.findings);
     let report = of("      - run: docker run --device /dev/kvm img\n");
     let plain = report.findings.iter().find(|f| f.what == "docker" && !f.kvm).expect("docker is still a program that is missing");
-    assert!(plain.note.contains("unsupported"), "{plain:?}");
+    assert!(plain.note.starts_with("--device asks for the kernel of the machine") && plain.reason == Some(Reason::Kernel), "{plain:?}");
     assert!(report.findings.iter().any(|f| f.kvm && f.what == "docker"), "{:?}", report.findings);
 }
 

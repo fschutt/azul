@@ -1,6 +1,3 @@
-use std::sync::Mutex;
-
-use azul_storage::Precondition;
 use zeroize::Zeroizing;
 
 use super::*;
@@ -335,35 +332,9 @@ fn the_audit_keeps_the_links_that_ended_and_those_of_somebody_who_is_gone() {
     }
 }
 
-type Then = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
-
-/// A folder where something happens right before the next change of the record of a link: after everything
-/// was looked at, and before it is written.
-struct Meanwhile {
-    below: ServiceFolder,
-    then: Then,
-}
-
-impl azul_storage::DriveDelegate for Meanwhile {
-    fn below(&self) -> &dyn Drive {
-        &self.below
-    }
-    fn put_if(&self, key: &str, bytes: &[u8], condition: &Precondition) -> Result<Option<String>> {
-        if key.starts_with("links/") && matches!(condition, Precondition::Matches(_)) {
-            let then = self.then.lock().unwrap().take();
-            if let Some(then) = then {
-                then();
-            }
-        }
-        self.below().put_if(key, bytes, condition)
-    }
-}
-
-azul_storage::delegate_drive!(Meanwhile);
-
-fn meanwhile(root: &Path) -> (Arc<Meanwhile>, Then) {
-    let then = Then::default();
-    (Arc::new(Meanwhile { below: ServiceFolder::new(root), then: Arc::clone(&then) }), then)
+/// The change of the record of a link.
+fn of_a_link(key: &str, condition: &Precondition) -> bool {
+    key.starts_with("links/") && matches!(condition, Precondition::Matches(_))
 }
 
 /// A file that is sent at the very moment a link ends is in the space, or its sender hears that it is not.
@@ -378,7 +349,7 @@ fn a_file_that_lands_while_a_link_is_revoked_is_in_the_space() {
         let visit = || SharedLink::open(Computer::new(dir.path(), "x").desk(), &link.url, &anyone()).unwrap();
         let (open, after) = (visit(), visit());
 
-        let (drive, then) = meanwhile(dir.path());
+        let (drive, then) = meanwhile(dir.path(), of_a_link);
         let revoking = Service::connect(Host { drive, ..pc.host() }, "owner").unwrap().space("books", false).unwrap();
         let answer = Arc::new(Mutex::new(None));
         let said = Arc::clone(&answer);
@@ -405,7 +376,7 @@ fn a_file_that_lands_while_a_link_is_revoked_is_in_the_space() {
 fn a_file_that_lands_while_a_download_uses_the_link_up_is_in_the_space() {
     let lab = Lab::new();
     let link = lab.link("out/", LinkSettings { one_time: true, write: true, ..LinkSettings::default() });
-    let (drive, then) = meanwhile(lab.dir.path());
+    let (drive, then) = meanwhile(lab.dir.path(), of_a_link);
     let first = SharedLink::open(LinkDesk::new(drive), &link.url, &anyone()).unwrap();
     let second = lab.open(&link, &anyone()).unwrap();
     *then.lock().unwrap() = Some(Box::new(move || crate::links::links_test::leave_past_the_desk(&second, b"letter")));

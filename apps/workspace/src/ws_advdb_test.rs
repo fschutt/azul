@@ -189,6 +189,12 @@ impl SiteBackend for Odd {
     fn day(&self, network: &str, host: &str) -> Result<azworkspace_core::site_day::SiteDay, Words> {
         self.inner.day(network, host)
     }
+    fn numbers(&self, network: &str, host: &str, days: u32) -> Result<azworkspace_core::site_numbers::tally::View, Words> {
+        self.inner.numbers(network, host, days)
+    }
+    fn changes(&self, network: &str, host: Option<&str>) -> Result<crate::ws_changes::Seen, Words> {
+        self.inner.changes(network, host)
+    }
     fn relay(&self, network: &str, host: &str, words: &[&str], input: Option<&Secret>) -> Result<Vec<Said>, Words> {
         use std::sync::atomic::Ordering::SeqCst;
         if self.silent_after && self.changed.load(SeqCst) {
@@ -301,6 +307,12 @@ fn a_site_without_a_database_is_an_answer() {
             false
         }
         fn day(&self, _: &str, _: &str) -> Result<azworkspace_core::site_day::SiteDay, Words> {
+            unreachable!()
+        }
+        fn numbers(&self, _: &str, _: &str, _: u32) -> Result<azworkspace_core::site_numbers::tally::View, Words> {
+            unreachable!()
+        }
+        fn changes(&self, _: &str, _: Option<&str>) -> Result<crate::ws_changes::Seen, Words> {
             unreachable!()
         }
         fn relay(&self, _: &str, _: &str, words: &[&str], _: Option<&Secret>) -> Result<Vec<Said>, Words> {

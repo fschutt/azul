@@ -172,7 +172,7 @@ class Job:
             d.mkdir(parents=True, exist_ok=True)
         self.manifest = demo_apps.load()
         # the apps of the release and the QA-only ones (m["qa_app"]: built only as QA builds, see demo_apps.load)
-        self.apps = {a["package"]: a for a in list(self.manifest["app"]) + list(self.manifest.get("qa_app", []))}
+        self.apps = {a["package"]: a for a in list(self.manifest["app"]) + list(self.manifest.get("qa_app", [])) + list(self.manifest.get("cut_app", []))}
 
     def result(self, app, column, target, status, reason="", artifact=None, seconds=0, gate=None, first_error="", variant="",
                initializers=None, page_aligned_libs=None):

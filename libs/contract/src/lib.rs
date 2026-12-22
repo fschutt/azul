@@ -12,7 +12,8 @@
 //! - [`AzlinError`]: the codes a node sends in `x-azlin-error` and the token server in its
 //!   `{"error": ...}` body; [`RATE_LIMITED`]: the token server's rate limit, which spends
 //!   nothing.
-//! - Buying a drive: [`TiersAnswer`] and its [`TierOffer`]s, [`CheckoutAnswer`] with its
+//! - Buying a drive: [`TiersAnswer`] and its [`TierOffer`]s, the operator's own signature over the prices
+//!   ([`SignedLadderWire`], [`PriceLadder`]), [`CheckoutAnswer`] with its
 //!   [`CheckoutStatusWire`], [`AbandonAnswer`] and [`CheckoutRefusal`].
 //! - [`VatId`]: the VAT number of a business that buys, checked by the form of its country.
 //! - [`RefreshRefusal`]: how the token server refuses a refresh, and whether the token was spent.
@@ -22,6 +23,7 @@
 //! - [`ReadOnlyWhy`]: why a drive takes no writes, each reason with its node code; what each
 //!   state of a drive takes ([`DriveAccess::permits`]); the service's own object metadata
 //!   ([`MOVED_HEADER`]); the cluster map's epoch in [`MAP_HEADER`].
+//! - Withdrawing from an order in its first days ([`WithdrawalView`], [`WithdrawalRequest`]).
 //! - A locked drive ([`ArchiveWire`]): unpaid past its read-only time, its files in one offline
 //!   copy ([`unpaid_promise`]); its owner gets it back with a signed [`ArchiveProof`] of an [`ArchiveChallenge`]
 //!   (its [`archive_statement`])
@@ -54,6 +56,7 @@ mod error;
 mod hello;
 mod ids;
 mod idempotency;
+mod ladder;
 mod period;
 mod read_only;
 mod refresh;
@@ -61,6 +64,7 @@ mod renewal;
 mod sca;
 mod time;
 mod vat;
+mod withdrawal;
 
 pub mod credits;
 pub mod dbtokens;
@@ -97,6 +101,9 @@ pub use idempotency::{
     IdempotencyKey, IdempotentScope, ALREADY_ANSWERED, IDEMPOTENCY_HEADER,
     IDEMPOTENCY_KEY_REUSED, IDEMPOTENCY_REQUIRED,
 };
+pub use ladder::{
+    LadderPrice, LadderRate, LadderTier, PriceLadder, SignedLadderWire, MAX_LADDER_BODY,
+};
 pub use period::{IssueAnswer, IssueRefusal, IssueSchedule, INSTALMENT_SECS};
 pub use read_only::{
     is_index_key, is_service_metadata, map_epoch, BucketOp, CredentialKind, DriveAccess,
@@ -119,6 +126,11 @@ pub use sca::{
 };
 pub use time::{Deadline, DeadlineKind, Rfc3339};
 pub use vat::{NotAVatId, VatId, BUSINESS_VAT_ID_FIELD};
+pub use withdrawal::{
+    withdrawal_in_time, withdrawal_last_day, withdrawal_name, DaysUsed, WithdrawalReceipt,
+    WithdrawalRefusal, WithdrawalRequest, WithdrawalView, WITHDRAWAL_CODE_PREFIX, WITHDRAWAL_DAYS,
+    WITHDRAWAL_GRACE_DAYS, WITHDRAWAL_NAME_MAX, WITHDRAWAL_REFUND_DAYS,
+};
 
 /// The version of this contract. It goes up when a request or an answer changes in a way an
 /// app built for the previous version cannot read.

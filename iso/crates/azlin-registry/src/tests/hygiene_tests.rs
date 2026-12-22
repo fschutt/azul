@@ -211,7 +211,7 @@ fn s9a_26_the_crates_declare_every_file_and_forbid_what_they_forbid() {
     }
     // the sibling crate in the azul checkout (the CI has it beside this repository)
     let regbase = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../../azul/examples/azlin-regbase/src");
+        .join("../../../libs/regbase/src");
     match fs::read_dir(&regbase) {
         Ok(entries) => {
             let sources: Vec<PathBuf> = entries

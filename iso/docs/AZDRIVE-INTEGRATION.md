@@ -105,7 +105,7 @@ the lossy case.
 
 ## 3. Integrating AzDrive: the `azcloud-api` crate
 
-The integration code lives next to the GUI, in `azul/examples/azcloud-api/` (with `azcloud-kit`; not in this
+The integration code lives next to the GUI, in `azul/apps/drive-cli/` (with `azcloud-kit`; not in this
 repo), so AzDrive, AzMeet and a CLI share one crate; it exists there, with the `azcloud` CLI
 (`src/bin/azcloud.rs`), and its state is tracked in the azul repo. The plan it was built from: It links `azlin-client` (path or git dependency on
 `fschutt/azul-apps`, `iso/crates/azlin-client`, features `iroh`) and adds what a GUI needs on top:
@@ -116,7 +116,7 @@ repo), so AzDrive, AzMeet and a CLI share one crate; it exists there, with the `
 | `Drive` | one `Bucket` with **transport preference**: try iroh to the first ready node (its `sign_pubkey` is the iroh id; `iroh_addrs` from the refresh when the token server passes them through, else discovery), fall back to HTTPS on connect error or timeout; remember the choice per session; re-try iroh every few minutes | `Transport::Iroh` / `Transport::http()`, `Bucket::send` failover; the preference loop is new |
 | `Sync` | the §13 sync: metadata repo CAS (`put_if`), content-addressed blobs (BLAKE3 key = hash), parallel multipart/ranges, a local index; conflict = CAS loss → re-read, merge, retry | `put_if`, `put`, `get_parallel`; the index and merge are new |
 | `Share` | public links (`presign_get`, the token server's link routes), lockdown and restore (two POSTs with the drive token) | `S3Client::presign_get`; the routes exist on the token server |
-| `azcloud` CLI (`examples/azcloud-api/src/bin/azcloud.rs`) | `azcloud signup`, `azcloud up <file>`, `azcloud down <key> <file>`, `azcloud ls`, `azcloud sync <dir>`, `azcloud transport` (shows iroh or https and why) | new; it is the e2e test when run against `azctl dev up --processes` (or `--vms`) with `AZLIN_TOKEN_URL` |
+| `azcloud` CLI (`apps/drive-cli/src`) | `azcloud signup`, `azcloud up <file>`, `azcloud down <key> <file>`, `azcloud ls`, `azcloud sync <dir>`, `azcloud transport` (shows iroh or https and why) | new; it is the e2e test when run against `azctl dev up --processes` (or `--vms`) with `AZLIN_TOKEN_URL` |
 
 The e2e test for the crate is the CLI itself, scripted: signup, upload a 1 MiB and a 50 MiB file, download
 both and compare hashes, `sync` a directory twice (second run uploads nothing), kill one node
@@ -140,14 +140,25 @@ The image binaries are built with the `iroh` feature from now on (`azctl build -
 A paid drive is handed to the app that paid for it, and to nothing else. The token server never keeps
 the drive token in plaintext, and nothing it stores names the drive next to the checkout (D37).
 
-1. **The claim key.** For every checkout the app makes a fresh X25519 key pair and keeps the secret
-   until the drive is saved (with the checkout id, in the keyring or the app's own state: the user may
-   close the app and come back). `POST /v1/checkout` carries the public half:
-   `{"tier", "method", "months", "claim_key": "<standard padded base64 of 32 bytes>"}`. Without it, or
-   with a malformed or low-order key, the answer is `400 {"error": "claim_key_required", "message"}`.
+1. **The claim key.** For every checkout the app makes a fresh key pair and keeps the secret until the
+   drive is saved (with the checkout id, in the keyring or the app's own state: the user may close the
+   app and come back). `POST /v1/checkout` carries the public half, in exactly one of two fields:
+   - `claim_kem`: a suite 3 key (P-384 and ML-KEM-1024). The standard padded base64 of the suite number
+     (2 bytes, big endian) and the 1,665-byte public bundle. Every app built now sends it.
+   - `claim_key`: an X25519 key (claim contract v1), the standard padded base64 of its 32 bytes. The
+     AzDrive published on 9 December 2026 sends it; it goes once no published app does.
+
+   The server checks the key in full before anybody pays: the suite, the length, both public keys.
+   None, both, or one that is no key: `400 {"error": "claim_key_required", "message"}`. The names are
+   `azlin_contract::{CLAIM_KEM_FIELD, CLAIM_KEY_FIELD}`, used by both sides.
 2. **The seal.** On approval the server builds the signup response (exactly the old `signup` field:
    `drive`, `credentials`, `failover`, `nodes`, `quota_bytes`, `read_only`, `period_until`,
-   `drive_token`, `tier`, `map`) and seals its JSON bytes to the claim key:
+   `drive_token`, `tier`, `map`) and seals its JSON bytes to the claim key. To a suite 3 key:
+   ```text
+   sealed  = standard padded base64(azul_crypto::seal::seal_to(key, context, the signup JSON))
+   context = "azlin-claim-v2", a zero byte, the checkout id (azlin_contract::claim_context)
+   ```
+   To an X25519 key, as claim contract v1 has it:
    ```text
    eph     = a fresh X25519 secret
    shared  = X25519(eph, claim_pk)
@@ -156,13 +167,14 @@ the drive token in plaintext, and nothing it stores names the drive next to the 
    ct      = ChaCha20Poly1305(key, nonce, plaintext = the signup JSON, aad = the checkout id)
    sealed  = standard padded base64(eph_pk[32] || nonce[12] || ct)
    ```
-   It stores only `signup_handoff(checkout_id, sealed, day)`; the day is retention only.
+   It stores only `signup_handoff(checkout_id, sealed, day)`; the day is retention only. The orders of
+   the app and the server's answers are `libs/contract/fixtures/purchase.json` in azul; the tests of
+   both sides read it, and `azlin-token`'s `app_purchase_tests` buys a drive with the app's client.
 3. **The poll.** `GET /v1/checkout/{id}` answers `pending`, `declined`, `reversed`, or `approved`
    with `"sealed_signup": "<sealed>"`. The plaintext `signup` field is gone. The row is not deleted
    on read: polling again (after a crash, or days later with the app closed meanwhile) returns the
-   same sealed text until it is purged 30 days after its day. `azlin_proto::claim::open(secret,
-   checkout_id, sealed)` opens it (Rust); any X25519 + HKDF-SHA256 + ChaCha20Poly1305 implementation
-   does too (the crates are x25519-dalek 2.0.1, hkdf 0.12.4, sha2 0.10.9, chacha20poly1305 0.10.1).
+   same sealed text until it is purged 30 days after its day. The app's `azcloud_kit::ClaimKey::open`
+   opens both forms.
 
 4. **The period tokens (AZLINSEC17 F24, 2026-10-10).** The sealed signup of a paid checkout also
    carries
@@ -277,6 +289,20 @@ What the app must know besides the format:
   lockdown), `404 no_such_member` for one the drive does not have (or that is gone already).
   `GET /v1/drives/{id}` lists only members with a live family (`state`: `active` | `idle`,
   `devices`: its live families), and the device limit counts the same families.
+- **Long-lived keys: `POST`, `GET` and `DELETE /v1/drives/{id}/keys`.** For programs that do not refresh
+  credentials (rclone, a server that makes backups). `POST` with `{"perms", "prefix", "expires_days"}`
+  answers the id, the secret (once), the right, the folder and the end; at most 20 at once and 366
+  days. `perms` is `rw`, `ro` or `wo`. `prefix` holds the key to one folder; without it a key has the
+  whole drive, and a `wo` key the folder `backups/`. `GET` lists the keys that work, without secrets;
+  `DELETE .../keys/{key}` ends one, at the nodes' next poll.
+  A `wo` key only adds: PutObject, the calls of its own multipart uploads (start, part, list parts,
+  finish, give up), and nothing else. It does not read, list, copy or delete, and a write over an object
+  that is there is `412`, decided by the node in the write itself. The same object sent again (its
+  answer was lost) gets the first answer. It never writes under `.azlin/` or `data/`, nor a name with
+  `..`, a backslash or a control character.
+  A node from before folders and `wo` refuses such a key (`InvalidAccessKeyId`): the row is signed
+  under a domain it does not know. Update the nodes first, then azctl, then the token server: an azctl from
+  before them that signs the keys again (`block rekey`, `node replace`) signs under the old domain.
 - **A grant whose answer was lost is asked again with the same key.** The lockdown (by a token or
   by the recovery key), `POST .../claim`, `POST .../members`, `DELETE .../members/{member}`, `POST .../restore` and the recovery
   key changes (`POST .../recovery`, `POST` and `DELETE .../recovery_keys`) take

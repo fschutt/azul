@@ -109,6 +109,20 @@ pub fn guards_triggers(plan: &RestorePlan) -> Option<ProcSpec> {
     Some(spec)
 }
 
+/// How to ask a mysql server for the names of its collations, one on each line before a tab.
+pub fn collations(plan: &RestorePlan) -> Option<ProcSpec> {
+    let Count::Sql { ask, flag, .. } = &plan.count else {
+        return None;
+    };
+    if !matches!(plan.engine.as_str(), "mysql" | "mariadb") {
+        return None;
+    }
+    let mut spec = ask.clone();
+    spec.args.retain(|a| !a.starts_with("--database="));
+    spec.args.push(format!("{flag}SHOW COLLATION"));
+    Some(spec)
+}
+
 /// How to ask a restored database what is in it.
 #[derive(Clone, Debug)]
 pub enum Count {

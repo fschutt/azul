@@ -44,7 +44,8 @@
 //! - `trust`: which certificate authorities every TLS connection of the apps
 //!   trusts ([`TrustSection`]): `pinned_roots` (only these) and
 //!   `distrusted_roots` (taken out of the set), PEM files or PEM text.
-//!   Machine-local like the endpoints.
+//!   Machine-local like the endpoints. Not for Azlin's own hosts (`*.azlin.io`): their roots
+//!   are compiled in (`azul_storage::roots`), and this file changes nothing about them.
 //! - Any other key is kept as it was: the file is the place for the next
 //!   shared preference, and an older app must not drop a newer one's key
 //!   (inside `endpoints` too).
@@ -109,6 +110,21 @@ pub fn config_path(var: Option<&str>, home: Option<&Path>) -> Option<PathBuf> {
             .filter(|h| !h.as_os_str().is_empty())
             .map(|h| h.join(CONFIG_DIR).join(CONFIG_FILE)),
     }
+}
+
+/// What the shared config at [`config_path`] says about certificates: the word every connection of every Azlin app
+/// follows. No file: the public roots.
+///
+/// # Errors
+///
+/// The file is no config, or a root it names cannot be read: nothing is trusted then, rather than more than the
+/// person asked for.
+pub fn shared_trust(var: Option<&str>, home: Option<&Path>) -> Result<TrustPems, String> {
+    let Some(path) = config_path(var, home) else {
+        return Ok(TrustPems::default());
+    };
+    let (shared, _problem) = AzlinConfig::read(&path).into_loaded();
+    shared.trust.pems(path.parent(), home)
 }
 
 /// The shared config.
@@ -1484,8 +1500,9 @@ const PINNED_ROOTS_KEY: &str = "pinned_roots";
 const DISTRUSTED_ROOTS_KEY: &str = "distrusted_roots";
 
 /// The `trust` section: which certificate authorities every TLS connection of the Azlin apps
-/// trusts - azul's (the token server, S3, the relays, a sync) and each app's own (AzMail's IMAP
-/// and SMTP, the Bridge's). Each entry is a PEM file's path (`~/` for the home folder, else
+/// trusts - azul's (S3 servers, a sync with one) and each app's own (AzMail's IMAP and SMTP) -
+/// except to Azlin's own hosts, whose roots are compiled in (`azul_storage::roots`): whoever
+/// writes this file would read the drive tokens otherwise. Each entry is a PEM file's path (`~/` for the home folder, else
 /// relative to the config's folder) or PEM text itself.
 ///
 /// ```json
@@ -1501,7 +1518,8 @@ const DISTRUSTED_ROOTS_KEY: &str = "distrusted_roots";
 /// endpoints: the paths are this computer's.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TrustSection {
-    /// `pinned_roots`: PEM files or PEM text; empty: the public roots.
+    /// `pinned_roots`: PEM files or PEM text; empty: the public roots. A connection to a storage operator takes only
+    /// the public ones of them (`azul_storage::trust::public_among`).
     pub pinned_roots: Vec<String>,
     /// `distrusted_roots`: PEM files or PEM text taken out of the set.
     pub distrusted_roots: Vec<String>,

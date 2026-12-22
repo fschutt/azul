@@ -1,7 +1,7 @@
 //! The templates of `azproxy template list` and `azproxy template init NAME [DIR]`, and of the New from template of AzDrive: one static table
 //! that both programs read (design section 5).
 //!
-//! A template is a name, a kind, a line that says what it is, the files it writes (an `sdt.toml` with comments, and the sample files of
+//! A template is a name, a kind, a line that says what it is, the files it writes (an `azproxy.json`, and the sample files of
 //! the kinds that need one), and the `Next:` lines that name the commands of the person's own tools. The files are our own text. They hold
 //! no framework code and no part of WordPress, of its plugins or of any starter repository, and nothing here makes a network call: the
 //! `Next:` lines of the WordPress template name the two downloads and their checksums, and the person's computer does the downloading.
@@ -21,22 +21,21 @@ pub struct TemplateFile {
 #[derive(Debug)]
 pub struct Template {
     pub name: &'static str,
-    /// `static`, `wasix` or `client-run`: the `kind` of the `sdt.toml` it writes.
+    /// `static`, `php` or `app`: the `kind` of the `azproxy.json` it writes.
     pub kind: &'static str,
     /// What it is, in one line.
     pub about: &'static str,
     pub files: &'static [TemplateFile],
     /// The lines printed after the files are written; each starts with `Next:`.
     pub next: &'static [&'static str],
-    /// Whether the site is run by the app runner of a proxy (kind `wasix`).
+    /// Whether the site is run by the app runner of a proxy (kind `php` or `wasix`).
     pub needs_runner: bool,
 }
 
 /// The sentence that `template list` adds for a template that needs the app runner.
 pub static NEEDS_RUNNER_TEXT: &str = "needs a proxy that has the app runner (azproxy install --runner)";
 
-const DEPLOY_NEXT: &str = "Next: write the host of your site in @DIR@/sdt.toml, then: azproxy package @DIR@ @DIR@.sdt";
-const BUILD_NEXT: &str = "Next: build the site with its own tool (the commands are at the top of @DIR@/sdt.toml), then: azproxy package @DIR@ @DIR@.sdt";
+const DEPLOY_NEXT: &str = "Next: write the host of your site in @DIR@/azproxy.json, then: azproxy package @DIR@ @DIR@.sdt";
 
 /// Every template, in the order `template list` prints them.
 pub static TEMPLATES: [Template; 12] = [
@@ -45,76 +44,76 @@ pub static TEMPLATES: [Template; 12] = [
         kind: "static",
         about: "a folder of pages that are served as they are",
         files: &[
-            TemplateFile { path: "sdt.toml", text: include_str!("../templates/static/sdt.toml") },
+            TemplateFile { path: "azproxy.json", text: include_str!("../templates/static/azproxy.json") },
             TemplateFile { path: "index.html", text: include_str!("../templates/static/index.html") },
             TemplateFile { path: "404.html", text: include_str!("../templates/static/404.html") },
             TemplateFile { path: "assets/site.css", text: include_str!("../templates/static/assets/site.css") },
         ],
-        next: &["Next: write the host of your site in @DIR@/sdt.toml and edit @DIR@/index.html, then: azproxy package @DIR@ @DIR@.sdt"],
+        next: &["Next: write the host of your site in @DIR@/azproxy.json and edit @DIR@/index.html, then: azproxy package @DIR@ @DIR@.sdt"],
         needs_runner: false,
     },
     Template {
         name: "spa",
         kind: "static",
         about: "a single-page app built by Vite, React or Vue (the build folder dist)",
-        files: &[TemplateFile { path: "sdt.toml", text: include_str!("../templates/spa/sdt.toml") }],
-        next: &[BUILD_NEXT],
+        files: &[TemplateFile { path: "azproxy.json", text: include_str!("../templates/spa/azproxy.json") }],
+        next: &["Next: make the site in @DIR@ with its own tool, for example: npm create vite@latest . && npm install && npm run build", DEPLOY_NEXT],
         needs_runner: false,
     },
     Template {
         name: "astro",
         kind: "static",
         about: "an Astro site (the build folder dist)",
-        files: &[TemplateFile { path: "sdt.toml", text: include_str!("../templates/astro/sdt.toml") }],
-        next: &[BUILD_NEXT],
+        files: &[TemplateFile { path: "azproxy.json", text: include_str!("../templates/astro/azproxy.json") }],
+        next: &["Next: make the site in @DIR@ with its own tool, for example: npm create astro@latest . && npm install && npm run build", DEPLOY_NEXT],
         needs_runner: false,
     },
     Template {
         name: "svelte",
         kind: "static",
         about: "a SvelteKit site with adapter-static (the build folder build)",
-        files: &[TemplateFile { path: "sdt.toml", text: include_str!("../templates/svelte/sdt.toml") }],
-        next: &[BUILD_NEXT],
+        files: &[TemplateFile { path: "azproxy.json", text: include_str!("../templates/svelte/azproxy.json") }],
+        next: &["Next: make the site in @DIR@ with its own tool, for example: npx sv create . && npm install && npm run build (with adapter-static)", DEPLOY_NEXT],
         needs_runner: false,
     },
     Template {
         name: "next",
         kind: "static",
         about: "a Next.js static export, output \"export\" (the build folder out)",
-        files: &[TemplateFile { path: "sdt.toml", text: include_str!("../templates/next/sdt.toml") }],
-        next: &[BUILD_NEXT],
+        files: &[TemplateFile { path: "azproxy.json", text: include_str!("../templates/next/azproxy.json") }],
+        next: &["Next: make the site in @DIR@ with its own tool, for example: npx create-next-app@latest . && npm run build (next.config needs output: \"export\")", DEPLOY_NEXT],
         needs_runner: false,
     },
     Template {
         name: "remix",
         kind: "static",
         about: "a Remix static or single-page export (the build folder build/client)",
-        files: &[TemplateFile { path: "sdt.toml", text: include_str!("../templates/remix/sdt.toml") }],
-        next: &[BUILD_NEXT],
+        files: &[TemplateFile { path: "azproxy.json", text: include_str!("../templates/remix/azproxy.json") }],
+        next: &["Next: make the site in @DIR@ with its own tool, for example: npx create-remix@latest . && npm run build", DEPLOY_NEXT],
         needs_runner: false,
     },
     Template {
         name: "gatsby",
         kind: "static",
         about: "a Gatsby site (the build folder public)",
-        files: &[TemplateFile { path: "sdt.toml", text: include_str!("../templates/gatsby/sdt.toml") }],
-        next: &[BUILD_NEXT],
+        files: &[TemplateFile { path: "azproxy.json", text: include_str!("../templates/gatsby/azproxy.json") }],
+        next: &["Next: make the site in @DIR@ with its own tool, for example: npm init gatsby && npm run build", DEPLOY_NEXT],
         needs_runner: false,
     },
     Template {
         name: "angular",
         kind: "static",
         about: "an Angular app (the build folder dist/APP/browser)",
-        files: &[TemplateFile { path: "sdt.toml", text: include_str!("../templates/angular/sdt.toml") }],
-        next: &[BUILD_NEXT],
+        files: &[TemplateFile { path: "azproxy.json", text: include_str!("../templates/angular/azproxy.json") }],
+        next: &["Next: make the site in @DIR@ with its own tool, for example: npx @angular/cli new APP && ng build (write the name of your app in place of APP, also in @DIR@/azproxy.json)", DEPLOY_NEXT],
         needs_runner: false,
     },
     Template {
         name: "az-app",
-        kind: "client-run",
+        kind: "app",
         about: "an Azul app that runs in the visitor's browser: a shell page and a wasm runtime",
         files: &[
-            TemplateFile { path: "sdt.toml", text: include_str!("../templates/az-app/sdt.toml") },
+            TemplateFile { path: "azproxy.json", text: include_str!("../templates/az-app/azproxy.json") },
             TemplateFile { path: "index.html", text: include_str!("../templates/az-app/index.html") },
         ],
         next: &["Next: build the app into @DIR@ (the build writes the runtime next to index.html), then: azproxy package @DIR@ @DIR@.sdt"],
@@ -122,10 +121,10 @@ pub static TEMPLATES: [Template; 12] = [
     },
     Template {
         name: "php",
-        kind: "wasix",
+        kind: "php",
         about: "a PHP app started by the app runner",
         files: &[
-            TemplateFile { path: "sdt.toml", text: include_str!("../templates/php/sdt.toml") },
+            TemplateFile { path: "azproxy.json", text: include_str!("../templates/php/azproxy.json") },
             TemplateFile { path: "app/index.php", text: include_str!("../templates/php/app/index.php") },
         ],
         next: &[DEPLOY_NEXT],
@@ -133,10 +132,10 @@ pub static TEMPLATES: [Template; 12] = [
     },
     Template {
         name: "wordpress",
-        kind: "wasix",
+        kind: "php",
         about: "a WordPress site with a SQLite database, or your MySQL database behind the proxy (azproxy relay bind)",
         files: &[
-            TemplateFile { path: "sdt.toml", text: include_str!("../templates/wordpress/sdt.toml") },
+            TemplateFile { path: "azproxy.json", text: include_str!("../templates/wordpress/azproxy.json") },
             TemplateFile { path: "app/azrun.ini", text: include_str!("../templates/wordpress/app/azrun.ini") },
             TemplateFile { path: "app/azrun-router.php", text: include_str!("../templates/wordpress/app/azrun-router.php") },
             TemplateFile { path: "app/wp-config.php", text: include_str!("../templates/wordpress/app/wp-config.php") },
@@ -148,7 +147,7 @@ pub static TEMPLATES: [Template; 12] = [
             TemplateFile { path: "app/azrun-admin.php", text: include_str!("../templates/wordpress/app/azrun-admin.php") },
         ],
         next: &[
-            "Next: write the host of your site in @DIR@/sdt.toml",
+            "Next: write the host of your site in @DIR@/azproxy.json",
             "Next: download https://downloads.wordpress.org/release/wordpress-7.2.zip and check that its sha256 is 1c2cc8b25bf47aedc0bf5efcdd3188280cadab326ef40f2f90f84940517889a7, then unpack the folder wordpress/ of the zip into @DIR@/app without replacing the files that are there",
             "Next: download https://downloads.wordpress.org/plugin/sqlite-database-integration.3.2.1.zip and check that its sha256 is 931fb6767b8296e69eb6e681725f4b194cc7faabb9b0976150553d14277bf798, then unpack it into @DIR@/app/wp-content/plugins and copy its db.copy to @DIR@/app/wp-content/db.php",
             "Next: azproxy package @DIR@ @DIR@.sdt",
@@ -157,13 +156,13 @@ pub static TEMPLATES: [Template; 12] = [
     },
     Template {
         name: "laravel",
-        kind: "wasix",
+        kind: "php",
         about: "a Laravel app with a SQLite database, started by the app runner",
         files: &[
-            TemplateFile { path: "sdt.toml", text: include_str!("../templates/laravel/sdt.toml") },
+            TemplateFile { path: "azproxy.json", text: include_str!("../templates/laravel/azproxy.json") },
             TemplateFile { path: ".env.example", text: include_str!("../templates/laravel/.env.example") },
         ],
-        next: &["Next: put your Laravel app into @DIR@ (the files sdt.toml and .env.example stay), run composer install --no-dev --optimize-autoloader and php artisan config:clear there, then: azproxy package @DIR@ @DIR@.sdt"],
+        next: &["Next: put your Laravel app into @DIR@ (the files azproxy.json and .env.example stay), run composer install --no-dev --optimize-autoloader and php artisan config:clear there, then: azproxy package @DIR@ @DIR@.sdt"],
         needs_runner: true,
     },
 ];

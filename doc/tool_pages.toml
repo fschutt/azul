@@ -39,7 +39,8 @@ Download the file of your system. Azlin Control is one file and needs no other i
 
 ```bash
 tar -xzf AzCtl-linux-x86_64.tar.gz
-./AzCtl
+sudo install AzCtl /usr/local/bin/azctl
+azctl
 ```
 
 The first start opens a checklist of the steps for a new environment. To check a file, compare it with `SHA256SUMS` from the same release.
@@ -114,7 +115,7 @@ azci node ls
 ```
 """
 fits = """
-Azlin CI is the command line of [WASM CI](/ci). That page shows how a run spreads over your machines and where your secrets stay.
+Azlin CI is the command line of [WASM CI](/ci). That page shows how a run spreads over your machines.
 """
 
 [[tool.feature]]

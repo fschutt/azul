@@ -69,13 +69,13 @@ fn the_options_of_a_run() {
 
 #[test]
 fn a_job_that_names_no_secret_gets_none() {
-    assert_eq!(for_job(&Wanted::default(), "local"), Ok(Values::new()));
+    assert_eq!(for_here(&Wanted::default()), Ok(Values::new()));
     // and no tool gets one by itself: that takes --store
     let wanted = Wanted {
         read_by_tools: vec![("GH_TOKEN".to_string(), "gh".to_string())],
         ..Wanted::default()
     };
-    assert_eq!(for_job(&wanted, "local"), Ok(Values::new()));
+    assert_eq!(for_here(&wanted), Ok(Values::new()));
 }
 
 #[test]
@@ -85,7 +85,7 @@ fn a_value_typed_as_a_name_is_not_repeated() {
         names: vec![value.to_string()],
         ..Wanted::default()
     };
-    let refused = for_job(&wanted, "local").unwrap_err();
+    let refused = for_here(&wanted).unwrap_err();
     assert!(!refused.contains(value), "{refused}");
 }
 
@@ -98,14 +98,14 @@ fn a_secret_across_the_cut_of_a_long_line_is_blanked_whole() {
     // the piece of 1 MiB ends inside the secret: it holds 3 bytes of it
     let mut text = vec![b'a'; (1 << 20) - 3];
     text.extend_from_slice(b"hunter2xyz\nnext\n");
-    relay(std::io::Cursor::new(text.clone()), fs::File::create(&path).unwrap(), hidden.clone(), None, None).join().unwrap();
+    relay(std::io::Cursor::new(text.clone()), fs::File::create(&path).unwrap(), Blanks::new(hidden.clone(), None), None, None).join().unwrap();
     let mut want = vec![b'a'; (1 << 20) - 3];
     want.extend_from_slice(b"***\nnext\n");
     assert_eq!(fs::read(&path).unwrap(), want);
     // a long line that ends on the first bytes of a secret keeps them, and the end of the input writes them
     let mut text = vec![b'b'; (1 << 20) - 3];
     text.extend_from_slice(b"hun");
-    relay(std::io::Cursor::new(text.clone()), fs::File::create(&path).unwrap(), hidden.clone(), None, None).join().unwrap();
+    relay(std::io::Cursor::new(text.clone()), fs::File::create(&path).unwrap(), Blanks::new(hidden.clone(), None), None, None).join().unwrap();
     assert_eq!(fs::read(&path).unwrap(), text);
     // a secret that spans two cuts is blanked whole
     let long = "x".repeat(1 << 21);
@@ -113,7 +113,7 @@ fn a_secret_across_the_cut_of_a_long_line_is_blanked_whole() {
     let mut text = vec![b'c'; (1 << 20) - 5];
     text.extend_from_slice(long.as_bytes());
     text.extend_from_slice(b"\n");
-    relay(std::io::Cursor::new(text), fs::File::create(&path).unwrap(), hidden, None, None).join().unwrap();
+    relay(std::io::Cursor::new(text), fs::File::create(&path).unwrap(), Blanks::new(hidden, None), None, None).join().unwrap();
     let mut want = vec![b'c'; (1 << 20) - 5];
     want.extend_from_slice(b"***\n");
     assert_eq!(fs::read(&path).unwrap(), want);
@@ -131,12 +131,12 @@ fn a_relay_with_a_cap_stops_at_the_cap_and_says_so_and_reads_the_rest() {
     let path = place.join("trace");
     let lines: String = (0..100).map(|n| format!("line {n:03}\n")).collect();
     let input = std::io::Cursor::new(lines.clone().into_bytes());
-    relay(input, fs::File::create(&path).unwrap(), Vec::new(), Some((50, "cut\n")), None).join().unwrap();
+    relay(input, fs::File::create(&path).unwrap(), Blanks::new(Vec::new(), None), Some((50, "cut\n")), None).join().unwrap();
     let text = fs::read_to_string(&path).unwrap();
     // a line is 9 bytes: five fit in 50, the sixth ends it
     assert_eq!(text, format!("{}cut\n", &lines[..45]));
     let input = std::io::Cursor::new(lines.clone().into_bytes());
-    relay(input, fs::File::create(&path).unwrap(), Vec::new(), None, None).join().unwrap();
+    relay(input, fs::File::create(&path).unwrap(), Blanks::new(Vec::new(), None), None, None).join().unwrap();
     assert_eq!(fs::read_to_string(&path).unwrap(), lines);
     let _ = fs::remove_file(&path);
 }
@@ -151,11 +151,11 @@ fn a_relay_sees_the_host_panic_of_its_run_past_the_cap_and_not_the_one_of_the_gu
     let lines: String = (0..20).map(|n| format!("line {n:03}\n")).collect();
     let text = format!("{lines}thread 'main' panicked at src/lib.rs:3:5:\n{}\n", line(tag, "lib/wasix/src/a.rs:1:2", "boom"));
     let watch = Watch::with_tag(tag.to_string());
-    relay(std::io::Cursor::new(text.into_bytes()), fs::File::create(&path).unwrap(), Vec::new(), Some((50, "cut\n")), Some(watch.clone())).join().unwrap();
+    relay(std::io::Cursor::new(text.into_bytes()), fs::File::create(&path).unwrap(), Blanks::new(Vec::new(), None), Some((50, "cut\n")), Some(watch.clone())).join().unwrap();
     assert_eq!(watch.found().as_deref(), Some("the engine panicked (host): panicked at lib/wasix/src/a.rs:1:2: boom"));
     let guest = Watch::with_tag(tag.to_string());
     let text = format!("thread 'main' panicked at src/lib.rs:3:5:\nsays {}\n", line(tag, "x:1:1", "y"));
-    relay(std::io::Cursor::new(text.into_bytes()), fs::File::create(&path).unwrap(), Vec::new(), None, Some(guest.clone())).join().unwrap();
+    relay(std::io::Cursor::new(text.into_bytes()), fs::File::create(&path).unwrap(), Blanks::new(Vec::new(), None), None, Some(guest.clone())).join().unwrap();
     assert_eq!(guest.found(), None);
     let _ = fs::remove_file(&path);
 }
@@ -177,4 +177,181 @@ fn an_agent_gets_the_secrets_of_a_run_only_when_a_person_types_yes() {
     assert!(asked[0].contains("DEPLOY_TOKEN") && !asked[0].contains("hunter2"), "{asked:?}");
     assert!(person_is_here(true, &wanted, &mut |_| Some(false)).is_err());
     assert_eq!(person_is_here(true, &wanted, &mut |_| Some(true)), Ok(()));
+}
+
+#[test]
+fn a_value_that_a_step_blanks_is_blanked_from_that_line_on_and_in_both_outputs() {
+    let root = crate::action_bed::scratch("blanks");
+    let blanks = Blanks::new(vec!["known-secret".to_string()], Some(root.join(BLANKED_FILE)));
+    let (out, err) = (root.join("out"), root.join("err"));
+    let text = "known-secret\n  ::add-mask::made-now\nuses made-now here\n::add-mask::two%0Alines\ntwo and lines\nabout ::add-mask::no command\n";
+    relay(std::io::Cursor::new(text), fs::File::create(&out).unwrap(), blanks.clone(), None, None).join().unwrap();
+    relay(std::io::Cursor::new("curl made-now\n"), fs::File::create(&err).unwrap(), blanks, None, None).join().unwrap();
+    assert_eq!(fs::read_to_string(&out).unwrap(), "***\n::add-mask::***\nuses *** here\n::add-mask::***\n*** and ***\nabout ::add-mask::no command\n");
+    assert_eq!(fs::read_to_string(&err).unwrap(), "curl ***\n");
+    assert_eq!(take_blanked(&root), ["made-now", "two\nlines"]);
+    assert!(take_blanked(&root).is_empty() && !root.join(BLANKED_FILE).exists());
+    // a job that is no step of a workflow prints what it prints
+    relay(std::io::Cursor::new("::add-mask::abc\nabc\n"), fs::File::create(&out).unwrap(), Blanks::new(Vec::new(), None), None, None).join().unwrap();
+    assert_eq!(fs::read_to_string(&out).unwrap(), "::add-mask::abc\nabc\n");
+}
+
+#[test]
+fn a_value_that_is_only_blanked_does_not_go_into_the_guest() {
+    let mut values = Values::from([("KEY".to_string(), Zeroizing::new("given".to_string()))]);
+    add_blank(&mut values, "of-another-step");
+    add_blank(&mut values, "of-a-third");
+    let values = unpack(&pack(&values)).unwrap();
+    assert!(hidden(&values).iter().any(|text| text == "of-another-step") && hidden(&values).len() == 3);
+    let guest = for_the_guest(values);
+    assert_eq!(guest.keys().collect::<Vec<_>>(), ["KEY"]);
+    assert!(!exports(&guest).contains("of-a"));
+}
+
+// ---- which machine may see a secret ----
+
+/// Whether every way of azci takes the values of a job from [`Source`]: the functions below it are named in no other file.
+#[test]
+fn no_way_to_a_job_goes_past_the_list() {
+    let mut left = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+    while let Some(file) = left.pop() {
+        if file.is_dir() {
+            left.extend(fs::read_dir(&file).unwrap().map(|entry| entry.unwrap().path()));
+            continue;
+        }
+        let name = file.file_name().unwrap().to_string_lossy().into_owned();
+        if !name.ends_with(".rs") || name.ends_with("_test.rs") || name == "secrets.rs" {
+            continue;
+        }
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(!text.contains("for_job_in("), "{name} reads the keyring for a job by itself");
+        assert!(name == "keeper.rs" || !(text.contains("for_job_with(") || text.contains("keeper::ask(")), "{name} takes the secrets of a job by a way of its own");
+    }
+}
+
+#[cfg(unix)]
+mod the_list {
+    use std::{cell::Cell, os::unix::fs::PermissionsExt, sync::Arc};
+
+    use azlin_secrets::{MemoryKeyring, LOCAL_STORE};
+
+    use super::*;
+    use crate::{keeper, scratch::Scratch};
+
+    const VALUE: &str = "the-value-nobody-reads";
+
+    /// `<home>/ci` is the node folder, and `<home>/workspace.json` the file of AzWorkspace.
+    struct World {
+        home: Scratch,
+        keyring: Arc<MemoryKeyring>,
+        opened: Cell<usize>,
+    }
+
+    impl World {
+        fn new(name: &str) -> World {
+            let place = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/azci-tests");
+            let home = Scratch::new(place.join(format!("list-{name}-{}-{}", std::process::id(), crate::clock::now_ns())));
+            crate::private::make_folder(&home).unwrap();
+            let world = World { home, keyring: Arc::new(MemoryKeyring::default()), opened: Cell::new(0) };
+            crate::private::make_folder(&world.root()).unwrap();
+            let store = Secrets::open(&world.root(), Box::new(world.keyring.clone())).unwrap();
+            store.put(LOCAL_STORE, &Scope::Org, "GH_TOKEN", VALUE).unwrap();
+            world
+        }
+
+        fn root(&self) -> PathBuf {
+            self.home.join("ci")
+        }
+
+        /// An AzWorkspace whose list has `GH_TOKEN` for the machine `good` and for no other. It writes down who was asked for.
+        fn with_azworkspace(self) -> World {
+            fs::write(self.home.join(keeper::WORKSPACE_FILES[0]), "{}").unwrap();
+            let program = self.home.canonicalize().unwrap().join("AzWorkspace");
+            let script = "#!/bin/sh\nq=$(cat)\necho \"$q\" >> \"$(dirname \"$0\")/asked\"\necho 'a line of the library' >&2\ncase \"$q\" in\n*'\"runner\":\"good\"'*|*'\"runner\":\"local\"'*) printf 'GH_TOKEN\\0from the list\\0';;\n*) echo 'AzWorkspace: this machine may not see the secret GH_TOKEN' >&2; exit 1;;\nesac\n";
+            fs::write(&program, script).unwrap();
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+            keeper::note(&self.root(), &program).unwrap();
+            self
+        }
+
+        fn ask<T>(&self, has_keyring: bool, ask: impl FnOnce(&Source) -> T) -> T {
+            let root = self.root();
+            let keyring = || -> Box<dyn Keyring> {
+                self.opened.set(self.opened.get() + 1);
+                Box::new(self.keyring.clone())
+            };
+            ask(&Source { root: &root, has_keyring, keyring: &keyring })
+        }
+    }
+
+    fn token() -> Wanted {
+        Wanted { names: vec!["GH_TOKEN".to_string()], ..Wanted::default() }
+    }
+
+    fn is_named(why: &str) -> bool {
+        why.contains("GH_TOKEN") && !why.contains(VALUE) && !why.contains("from the list")
+    }
+
+    /// The check who asks answers for an agent only at a terminal: it has a test of its own.
+    fn an_agent_runs_this() -> bool {
+        crate::agent::strict_caller().is_agent()
+    }
+
+    #[test]
+    fn with_a_window_and_without_a_machine_gets_only_what_the_list_has_for_it() {
+        for has_keyring in [true, false] {
+            let world = World::new("both").with_azworkspace();
+            let why = world.ask(has_keyring, |s| s.for_machine(&token(), "bad")).unwrap_err();
+            assert!(is_named(&why) && why.starts_with(keeper::SAYS), "window {has_keyring}: {why}");
+            let got = world.ask(has_keyring, |s| s.for_machine(&token(), "good")).unwrap();
+            assert_eq!(got["GH_TOKEN"].as_str(), "from the list", "window {has_keyring}");
+            assert_eq!(world.opened.get(), 0, "azci opened its own keyring for another machine, window {has_keyring}");
+        }
+    }
+
+    #[test]
+    fn without_a_list_the_window_reads_its_own_keyring_and_the_other_build_has_nobody_to_ask() {
+        if an_agent_runs_this() {
+            return;
+        }
+        let world = World::new("none");
+        assert_eq!(world.ask(true, |s| s.for_machine(&token(), "box")).unwrap()["GH_TOKEN"].as_str(), VALUE);
+        assert!(world.ask(false, |s| s.for_machine(&token(), "box")).unwrap_err().contains("AzWorkspace"));
+    }
+
+    #[test]
+    fn a_list_that_nobody_can_read_out_gives_no_machine_a_secret() {
+        for name in keeper::WORKSPACE_FILES {
+            let world = World::new("silent");
+            fs::write(world.home.join(name), "{ damaged").unwrap();
+            assert!(world.ask(true, |s| s.for_machine(&token(), "good")).unwrap_err().contains("AzWorkspace"), "{name}: nothing is noted");
+            assert_eq!(world.opened.get(), 0, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_run_over_machines_has_the_secrets_of_each_and_the_reason_of_the_one_without() {
+        if an_agent_runs_this() {
+            return;
+        }
+        for has_keyring in [true, false] {
+            let world = World::new("run").with_azworkspace();
+            let machines = ["bad".to_string(), "good".to_string(), HERE.to_string()];
+            let got = world.ask(has_keyring, |s| s.for_run(&token(), &machines)).unwrap();
+            let own = if has_keyring { VALUE } else { "from the list" };
+            assert_eq!(got[0].as_ref().unwrap()["GH_TOKEN"].as_str(), own, "this machine");
+            assert!(got[1].as_ref().is_err_and(|why| is_named(why)), "window {has_keyring}: {:?}", got[1]);
+            assert_eq!(got[2].as_ref().unwrap()["GH_TOKEN"].as_str(), "from the list");
+            assert!(got[3].is_err(), "another machine under the name of this one");
+            assert_eq!(world.opened.get(), usize::from(has_keyring), "the own keyring is for the jobs on this machine");
+        }
+    }
+
+    #[test]
+    fn a_machine_under_the_name_of_this_one_gets_nothing() {
+        let world = World::new("local").with_azworkspace();
+        assert!(world.ask(true, |s| s.for_machine(&token(), HERE)).is_err());
+        assert!(world.ask(false, |s| s.for_machine(&token(), HERE)).is_err());
+        assert!(!world.home.join("asked").exists() && world.opened.get() == 0);
+    }
 }

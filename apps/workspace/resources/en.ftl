@@ -86,11 +86,14 @@ azworkspace-app-aznotes = Notes in notebooks, with tags
 azworkspace-app-azpdf = Read and search PDF files
 azworkspace-app-azreader = Read e-books
 azworkspace-app-azreview = Review code with a pen
+azworkspace-app-azcompanion = Your phone as a touchpad for AzReview
+azworkspace-app-azbuilder = Design Azul interfaces
 azworkspace-app-azmail = Mail from your accounts, kept as files
 azworkspace-app-azcalendar = Calendars and meetings
 azworkspace-app-azcontacts = Address book
 azworkspace-app-aztasks = To-dos and reminders
 azworkspace-app-azmeet = Video meetings
+azworkspace-app-azchat = Chat with your team
 azworkspace-app-aznews = News from the feeds you follow
 azworkspace-app-azphoto = Edit photos
 azworkspace-app-azpaint = Paint and draw
@@ -120,6 +123,7 @@ azworkspace-app-available = { $installed } → { $available }
 azworkspace-app-staged = { $installed } → { $available }, ready
 azworkspace-app-skipped = { $installed }, { $available } skipped
 azworkspace-app-failed = { $installed }, check failed
+azworkspace-app-retired = { $installed }, no longer updated
 azworkspace-check = Check for updates
 azworkspace-update-all = { $count ->
     [0] Update all
@@ -151,6 +155,7 @@ azworkspace-uninstall-text = Removes the app and its previous version from this 
 azworkspace-owner-elsewhere = Not installed by Azlin Workspace
 azworkspace-owner-readonly = Installed for every user of this computer
 azworkspace-update-through = Update through { $manager }
+azworkspace-uninstall-through = Uninstall it through { $manager }
 azworkspace-copied-command = Copied: { $command }
 azworkspace-updated = { $app } is now { $version }.
 azworkspace-update-failed = { $app } was not updated: { $reason }
@@ -730,6 +735,48 @@ azworkspace-password-title = A password for the mailbox
 azworkspace-password-for = The password of { $address }:
 azworkspace-password-once = It is shown once. Give it to the person now.
 azworkspace-password-copy = Copy the password
+azworkspace-password-new-ask = A new password for { $address }? Every sign-in with the old one ends.
+azworkspace-password-new-all = End app passwords, API keys and passkeys too
+azworkspace-password-new-go = Make a new password
+azworkspace-password-made-log = { $address } has a new password.
+azworkspace-password-no-mailbox = The server has no mailbox { $address }.
+azworkspace-password-ended-sessions = Sign-ins with the old password: ended
+azworkspace-password-ended-apps = { $count ->
+    [one] One app password: ended
+   *[other] { $count } app passwords: ended
+}
+azworkspace-password-ended-keys = { $count ->
+    [one] One API key: ended
+   *[other] { $count } API keys: ended
+}
+azworkspace-password-ended-passkeys = { $count ->
+    [one] One passkey: ended
+   *[other] { $count } passkeys: ended
+}
+azworkspace-password-ended-programs = { $count ->
+    [one] One signed-in program: ended
+   *[other] { $count } signed-in programs: ended
+}
+azworkspace-password-ended-notices = { $count ->
+    [one] Notices of new mail to one device: ended
+   *[other] { $count } devices with notices of new mail: ended
+}
+azworkspace-password-kept = { $count ->
+    [one] One app password, API key or passkey still signs in
+   *[other] { $count } app passwords, API keys and passkeys still sign in
+}
+azworkspace-password-not-stored = The copy of the mail of { $address } to the drive still has the old password. Make a new password again.
+azworkspace-password-notices-open = Notices of new mail to { $address } may still go to old devices. Make a new password again.
+azworkspace-password-programs-open = Programs signed in as { $address } may still be open. Make a new password again.
+azworkspace-password-keys-open = The old password, app passwords or keys of { $address } may still sign in. Make a new password again.
+azworkspace-password-rules-on = { $count ->
+    [one] A rule of { $address } is still on. It can send mail elsewhere.
+   *[other] { $count } rules of { $address } are still on. They can send mail elsewhere.
+}
+azworkspace-password-rules-unknown = The rules of { $address } could not be read. They can send mail elsewhere.
+azworkspace-password-unsure = The mail server did not answer. The old password of { $address } may be gone already. Make a new password again.
+azworkspace-password-not-a-mailbox = { $address } is a group on the server, not a mailbox.
+azworkspace-password-wait = Another password is being made. Try again when it is shown.
 azworkspace-activity-none = No recent activity
 azworkspace-role-mail = Mail
 azworkspace-role-pages = Web pages
@@ -949,6 +996,14 @@ azworkspace-monitor-no-dashboard = This dashboard is not there.
 azworkspace-monitor-no-panel = This panel is not there.
 azworkspace-monitor-shipped = A dashboard that comes with the app cannot be changed. Duplicate it first.
 azworkspace-monitor-title-empty = Enter a title
+azworkspace-monitor-limit-rules = You can keep { $max } rules of your own.
+azworkspace-monitor-no-rule = This rule is not there, or it comes with the app.
+azworkspace-monitor-rule-counter = This number only grows. A rule can ask how much it rises.
+azworkspace-monitor-rule-filter = The filter names a label that no metric can have.
+azworkspace-monitor-rule-long = Minutes are not kept long enough for this rule. Choose at most { $hours } hours.
+azworkspace-monitor-rule-state = Choose “look at it” or “broken”.
+azworkspace-monitor-rule-value = This metric never has this value.
+azworkspace-monitor-rule-window = Say in how many minutes it rises.
 
 ## The Graphs and Alerts tabs
 azworkspace-view-graphs = Graphs
@@ -1332,6 +1387,7 @@ azworkspace-busy-versions = Reading the versions
 
 ## Mailboxes, fixes and the certificate
 azworkspace-busy-mailbox = Making the mailbox on the server
+azworkspace-busy-password = Making a new password on the server
 azworkspace-busy-fix = Fixing it on the server
 azworkspace-fix-not-here = This fix is not made from here.
 azworkspace-fix-needs-key = The server needs its key and its code first. Add them on the Servers page.
@@ -1799,7 +1855,7 @@ azworkspace-groups-handover-to = { $group }: { $person } takes over.
 azworkspace-limit-runners = A workspace holds at most { $max } runners.
 azworkspace-runners-not-allowed = Only admins and owners of the workspace may change the runners.
 azworkspace-runners-not-a-runner = This server is not a runner.
-azworkspace-runners-looks-like-value = This looks like a secret, not a name. Type a name such as "Pages deploy key".
+azworkspace-runners-looks-like-value = This looks like a secret, not a name. Type a name such as "PAGES_DEPLOY_KEY".
 azworkspace-runners-secret-name-empty = Enter a secret name.
 azworkspace-runners-secret-exists = A secret named { $name } is already in the list.
 azworkspace-runners-limit-secrets = At most { $max } secrets allowed.
@@ -1842,9 +1898,11 @@ azworkspace-runners-job-secret = This runner may not see the secret { $name }.
 ## The Runners section (the runners, the secret names, the agents, and the compute choice)
 azworkspace-section-runners = Runners
 azworkspace-view-runners = Runners
+azworkspace-view-runs = Runs
 azworkspace-view-secrets = Secrets
 azworkspace-view-agents = Agents
 azworkspace-view-compute = Compute
+azworkspace-view-times = Time
 azworkspace-server-role = What is it for?
 azworkspace-runners-add = Add a runner
 azworkspace-runners-empty = No runner yet
@@ -1881,7 +1939,7 @@ azworkspace-secrets-sheet-new = New secret name
 azworkspace-secrets-sheet-rename = Rename the secret
 azworkspace-secrets-sheet-remove = Remove the secret name
 azworkspace-secrets-name = Name
-azworkspace-secrets-name-placeholder = Pages deploy key
+azworkspace-secrets-name-placeholder = PAGES_DEPLOY_KEY
 azworkspace-secrets-name-note = Type the name only.
 azworkspace-secrets-add-go = Add the name
 azworkspace-secrets-rename-go = Rename
@@ -2370,6 +2428,180 @@ azworkspace-section-pages = Pages
 azworkspace-view-pages = Pages
 azworkspace-view-pages-vms = Web servers
 azworkspace-view-links = Share links
+azworkspace-view-requests = Requests
+# The requests: people send a page to the admin
+azworkspace-busy-requests = Looking for requests ...
+azworkspace-busy-requests-read = Checking the page ...
+azworkspace-busy-requests-approve = Putting the page on the servers ...
+azworkspace-busy-requests-refuse = Sending the answer ...
+azworkspace-requests-place = Shared drive
+azworkspace-requests-folder = Folder of the shared drive
+azworkspace-requests-folder-placeholder = /home/ada/Team
+azworkspace-requests-name = Your name
+azworkspace-requests-name-placeholder = Ada Admin
+azworkspace-requests-take = Take requests
+azworkspace-requests-me = { $name }, code { $code }
+azworkspace-requests-look = Check now
+azworkspace-requests-stop = Stop taking requests
+azworkspace-requests-title = { $count ->
+    [one] 1 request
+   *[other] { $count } requests
+}
+azworkspace-requests-none = No requests
+azworkspace-requests-head = { $host }, version { $version }
+azworkspace-requests-from = From { $name }, { $date }
+azworkspace-requests-new-sender = New sender
+azworkspace-requests-taken-name = Another key has this name
+azworkspace-requests-removed = From a removed person
+azworkspace-requests-lost-device = From a lost device
+azworkspace-requests-review = Review
+azworkspace-requests-open = Open
+azworkspace-requests-replaced = Replaced by a newer one
+azworkspace-requests-expired = Expired
+azworkspace-requests-withdrawn = Withdrawn
+azworkspace-requests-answered = Answered
+azworkspace-requests-unreadable = { $count ->
+    [one] 1 request cannot be read.
+   *[other] { $count } requests cannot be read.
+}
+azworkspace-requests-more = There are more requests than the list holds.
+azworkspace-requests-waiting = Approved, not on every server
+azworkspace-requests-following = Later versions go live by themselves
+azworkspace-requests-ask-again = Ask again
+azworkspace-requests-did-ask-again = { $host }: later versions ask again.
+azworkspace-requests-put = Put on the servers
+azworkspace-requests-sheet = What this page asks for
+azworkspace-requests-checking = The page is being checked.
+azworkspace-requests-not-checked = The page did not pass the check.
+azworkspace-requests-files = { $count ->
+    [one] 1 file, { $size }
+   *[other] { $count } files, { $size }
+}
+azworkspace-requests-first = First version
+azworkspace-requests-compared-with = Compared with version { $version } of { $date }: { $added } files new, { $changed } changed, { $removed } removed
+azworkspace-requests-older = Not newer than the live version
+azworkspace-requests-nothing-new = Asks for nothing new
+azworkspace-requests-ends = Valid until { $date }
+azworkspace-requests-other-owner = { $host } has a page of { $name } now.
+azworkspace-requests-unknown-live = { $host } has a live page, version { $version }, that this computer does not know. Approve replaces it.
+azworkspace-requests-unasked = Which page is at these addresses now is not known.
+azworkspace-requests-takes-over = The page gets the stored files and secrets that the servers keep for this address.
+azworkspace-requests-hidden = The first version stays hidden until you give it a share of the visitors.
+azworkspace-requests-new = New
+azworkspace-requests-absent = Not asked for: { $list }
+azworkspace-requests-dropped = No longer asked for
+azworkspace-requests-opened = No longer closed
+azworkspace-requests-packages = Changed packages
+azworkspace-requests-package-gone = { $name } removed
+azworkspace-requests-goes-to = Goes to: { $networks }
+azworkspace-requests-no-network = No server serves this page yet.
+azworkspace-requests-compared = I compared the code with { $name }
+azworkspace-requests-later = Later versions that ask for nothing new go live too
+azworkspace-requests-despite = Approve this version all the same
+azworkspace-requests-approve = Approve
+azworkspace-requests-refuse-open = Refuse ...
+azworkspace-requests-refuse = Refuse
+azworkspace-requests-reason = Reason
+azworkspace-requests-reason-placeholder = The price list is out of date
+azworkspace-requests-back = Back
+azworkspace-requests-followed = { $host }: version { $version } asked for nothing new and is live.
+azworkspace-requests-did-approve = { $host }: version { $version } is approved and on the servers.
+azworkspace-requests-did-no-server = { $host }: version { $version } is approved. No server serves it yet.
+azworkspace-requests-did-missed = { $host }: version { $version } is approved. Not reached: { $missed }
+azworkspace-requests-did-refuse = { $host }: version { $version } is refused.
+azworkspace-requests-did-unsaid = { $host }: version { $version } is answered. The drive did not take the answer yet; it is sent at the next look.
+azworkspace-requests-no-server = No server serves { $host } yet.
+azworkspace-requests-old-server = A server has an older azproxy without approvals. Update it, then choose Put on the servers.
+azworkspace-requests-err-off = No folder is set.
+azworkspace-requests-err-folder = The folder { $folder } is not there.
+azworkspace-requests-err-name = Enter your name
+azworkspace-requests-err-reason = Enter a reason
+azworkspace-requests-err-compare = Compare the code with the sender first.
+azworkspace-requests-err-out = The sender was removed or lost the device. Choose Approve this version all the same first.
+azworkspace-requests-err-out-place = The sender of { $host } was removed or lost the device. The version stays off the servers.
+azworkspace-requests-err-more = Open the whole list first.
+azworkspace-requests-lost = Version { $version } is approved, but its copy cannot be read. Nothing is marked as new.
+azworkspace-requests-err-changed = The request changed. Open it again.
+azworkspace-requests-err-elsewhere = This computer does not take the requests any more. Choose Take requests to take them here.
+azworkspace-requests-err-other-admin = Another key took these requests. Stop taking requests and start again.
+azworkspace-requests-err-key = The control key is not available: { $why }
+azworkspace-requests-err-drive = The shared drive did not answer: { $why }
+azworkspace-requests-err-gone = The page is not on the drive any more.
+azworkspace-requests-err-other-file = The page on the drive is not the one that was sent.
+azworkspace-requests-err-too-large = The page is too large: { $why }
+azworkspace-requests-err-package = The page did not pass the check: { $why }
+azworkspace-requests-err-statements = The database statements do not hold together: { $why }
+azworkspace-requests-err-ledger = The list of approvals is damaged: { $why }
+azworkspace-requests-err-other = It did not work: { $why }
+azworkspace-asks-hosts = Addresses
+azworkspace-asks-app = App runner
+azworkspace-asks-secrets = Secrets
+azworkspace-asks-storage = Storage
+azworkspace-asks-databases = Database
+azworkspace-asks-statements = Database statements
+azworkspace-asks-outgoing = Outgoing hosts
+azworkspace-asks-php-browser = The PHP of the page runs in the browser, and visitors can read its code
+azworkspace-asks-function = Server function { $name } for { $who }: { $code } ({ $rest })
+azworkspace-asks-function-in = gets { $list }
+azworkspace-asks-function-set = the server sets { $list }
+azworkspace-asks-function-out = answers { $list }
+azworkspace-asks-function-most = up to { $list }
+azworkspace-asks-who-anyone = everyone
+azworkspace-asks-who-user = signed-in visitors
+azworkspace-asks-mail-self = the visitor
+azworkspace-asks-out-server = The server function { $name } reaches { $host }
+azworkspace-asks-out-line = Through the server to { $host } ({ $kind }), for { $who }
+azworkspace-asks-out-mail = Sends mail to { $to }, up to { $visitor } for a visitor and { $site } for the page
+azworkspace-asks-exposed = Open to others
+azworkspace-asks-closed = Closed
+azworkspace-asks-closed-deny = Nobody reaches { $path }
+azworkspace-asks-closed-preview = Only a preview link reaches { $path }
+azworkspace-asks-closed-limit = Limit for { $path }: { $visitor } for an address, { $site } for the page
+azworkspace-asks-any-host = any host
+azworkspace-asks-program = { $name } { $version }, { $digest }
+azworkspace-asks-database-dialect = Texts are read as { $name }
+azworkspace-asks-value-fixed = Value { $slot } is always { $value }
+azworkspace-asks-value-set = Value { $slot } is { $claim } of the visitor
+azworkspace-asks-value-check = Value { $slot } must be { $claim } of the visitor
+azworkspace-asks-value-free = The visitor chooses: { $slots }
+azworkspace-asks-command = Command: { $command }
+azworkspace-asks-memory = Memory: { $mb } MB
+azworkspace-asks-body = Uploads of up to { $mb } MB
+azworkspace-asks-request-seconds = Answers take up to { $count } seconds
+azworkspace-asks-cache = Cache of up to { $mb } MB
+azworkspace-asks-port = Port { $port } of the server
+azworkspace-asks-job = Job { $name }, { $when }, up to { $count } seconds: { $command }
+azworkspace-asks-browser-app = An app in the browser of the visitor
+azworkspace-asks-storage-server = { $name } at { $path }, up to { $mb } MB
+azworkspace-asks-storage-browser = In the browser of the visitor, { $mb ->
+    [0] no limit
+   *[other] up to { $mb } MB
+}
+azworkspace-asks-database-write = { $name }: writes
+azworkspace-asks-database-text = { $name }: SQL text of the app
+azworkspace-asks-database-handles = { $name }: listed statements only
+azworkspace-asks-concurrency = Requests at once: { $count }
+azworkspace-asks-database-rows = { $name }: up to { $count } rows an answer
+azworkspace-asks-database-rate = { $name }: up to { $count } statements in 10 seconds
+azworkspace-asks-database-running = { $name }: up to { $count } statements at once
+azworkspace-asks-database-connections = { $name }: up to { $count } connections a visitor
+azworkspace-asks-database-session = { $name }: sessions of up to { $count } seconds
+azworkspace-asks-database-cache = { $name }: cache of up to { $count } MB
+azworkspace-asks-out-load = Loads from and sends to { $host }
+azworkspace-asks-out-script = Runs scripts from { $host }
+azworkspace-asks-out-form = Sends forms to { $host }
+azworkspace-asks-out-redirect = Sends visitors to { $host }
+azworkspace-asks-secret-file = { $path } looks like a secret file
+azworkspace-asks-stored-files = Everyone may read the stored files { $name } at { $path }
+azworkspace-asks-read-by = Pages of { $host } may read its answers
+azworkspace-asks-writes = Writes
+azworkspace-asks-reads = Reads
+azworkspace-asks-tables = Tables: { $tables }
+azworkspace-asks-columns = Columns: { $columns }
+azworkspace-asks-all-columns = Columns: all
+azworkspace-asks-no-texts = The text of the statements was not sent.
+azworkspace-asks-show-all = Show all
+azworkspace-asks-more = { $count } more
 azworkspace-pages-add = Add a page
 azworkspace-pages-empty = No page yet
 azworkspace-pages-none-open = Choose a page
@@ -3169,6 +3401,7 @@ azworkspace-kept-name-rule = Letters, digits and underscores, not starting with 
 azworkspace-kept-scope = Applies to
 azworkspace-kept-target = Name
 azworkspace-kept-target-ph = Name
+azworkspace-kept-runner-here = This computer
 azworkspace-kept-target-hint-org = The whole organization needs no name.
 azworkspace-kept-target-hint-repo = The repository: a name or owner/name, at most { $max } characters.
 azworkspace-kept-target-hint-env = The environment: one word, for example production, at most { $max } characters.
@@ -3810,13 +4043,13 @@ azworkspace-databases-remove-ask = Remove { $name }? The database stays at its p
 azworkspace-databases-name = Name
 azworkspace-databases-name-ph = Blog
 azworkspace-databases-address = Address
-azworkspace-databases-address-ph = postgres://db.example.com/blog
+azworkspace-databases-address-ph = mysql://user@db.example.com:3306/blog
 azworkspace-databases-not-allowed = Only admins and owners of the workspace may change the databases.
 azworkspace-databases-name-empty = Enter a name for the database.
 azworkspace-databases-name-long = A name has at most { $max } characters.
 azworkspace-databases-exists = A database called { $name } is there already.
 azworkspace-databases-address-empty = Enter the address of the database.
-azworkspace-databases-address-invalid = Enter an address like postgres://db.example.com/blog (postgres, mysql or libsql).
+azworkspace-databases-address-invalid = Enter an address like mysql://user@db.example.com:3306/blog.
 azworkspace-databases-address-secret = Enter the address without a password or a token.
 azworkspace-databases-limit = There can be at most { $max } databases.
 
@@ -3928,9 +4161,12 @@ azworkspace-databases-stmt-pending = Pending
 azworkspace-databases-unbind = Unbind
 
 # One site: Monitor, Versions, Health
+azworkspace-view-site-visitors = Visitors
+azworkspace-view-site-load = Load
 azworkspace-view-site-monitor = Monitor
 azworkspace-view-site-versions = Versions
 azworkspace-view-site-health = Health
+azworkspace-view-site-changes = Changes
 azworkspace-busy-site = Asking the servers…
 azworkspace-site-failed = That did not work: { $why }
 azworkspace-site-none = No page is served by your own servers yet.
@@ -3972,6 +4208,99 @@ azworkspace-site-kept = Kept in memory
 azworkspace-site-not-kept = When asked for
 azworkspace-site-keep = Keep in memory
 azworkspace-site-release = Release
+azworkspace-numbers-today = Today (UTC)
+azworkspace-numbers-days = { $days } days
+azworkspace-numbers-year = 1 year
+azworkspace-numbers-apart = Each server
+azworkspace-numbers-export = Export CSV
+azworkspace-numbers-export-pages = Export pages
+azworkspace-numbers-missing-hours =
+    { $count ->
+    [one] In one hour a server did not count.
+   *[other] In { $count } hours a server did not count.
+}
+azworkspace-numbers-missing-days =
+    { $count ->
+    [one] On one day a server did not count.
+   *[other] On { $count } days a server did not count.
+}
+azworkspace-numbers-no-answer = No answer from { $servers }. The newest numbers are missing.
+azworkspace-numbers-visitors-today = Visitors today (UTC)
+azworkspace-numbers-visitors-a-day = Visitors per day (UTC)
+azworkspace-numbers-sum-of-days = Sum of the days: { $count }
+azworkspace-numbers-pages = Pages opened
+azworkspace-numbers-robots = Robot requests
+azworkspace-numbers-robots-count = { $count } robots
+azworkspace-numbers-sign-ins = Sign-ins
+azworkspace-numbers-top-pages = Top pages
+azworkspace-numbers-top-sites = Came from
+azworkspace-numbers-others = Others: { $count }
+azworkspace-numbers-requests = Requests
+azworkspace-numbers-from-memory = From memory
+azworkspace-numbers-rendered = Rendered
+azworkspace-numbers-in-browser = In the browser
+azworkspace-numbers-made = Where answers are made
+azworkspace-numbers-speed-most = 95 of 100 answers
+azworkspace-numbers-sockets = Most open sockets
+azworkspace-numbers-sql = Database, 95 of 100
+azworkspace-numbers-functions = Server functions, 95 of 100
+azworkspace-changes-site = This site
+azworkspace-changes-all = Whole network
+azworkspace-changes-more = Show older
+azworkspace-changes-none = No changes yet
+azworkspace-changes-broken = The log of { $server } was changed by somebody else.
+azworkspace-changes-no-answer = No answer from { $servers }. Its changes are missing here.
+azworkspace-changes-who-control = Control key { $name }
+azworkspace-changes-who-publisher = Publisher { $name }
+azworkspace-changes-who-login = { $name }
+azworkspace-changes-who-itself = Server
+azworkspace-changes-version = Version { $name } is live
+azworkspace-changes-waiting = Version { $name } uploaded, not live yet
+azworkspace-changes-share = Version { $name }: { $more } of the visitors
+azworkspace-changes-went-back = Version { $name } failed more often: back to the version before
+azworkspace-changes-mode-auto = New versions go live at once
+azworkspace-changes-mode-staged = New versions wait for a release
+azworkspace-changes-preview = Preview links: { $name }
+azworkspace-changes-access = Sign-in of the site: { $name }
+azworkspace-changes-access-open = Everybody may visit the site
+azworkspace-changes-access-team = Only the team may visit the site
+azworkspace-changes-runs-on = The app runs on { $name }
+azworkspace-changes-browsers = Copies in the browsers: { $name }
+azworkspace-changes-approval = Version { $name } approved
+azworkspace-changes-no-approval = No approval needed any more
+azworkspace-changes-pinned = Kept in memory
+azworkspace-changes-unpinned = Released from memory
+azworkspace-changes-removed = Site removed
+azworkspace-changes-settings = Server settings: { $more }
+azworkspace-changes-owner-key = New { $name }
+azworkspace-changes-link = Control link set
+azworkspace-changes-no-link = Control link removed
+azworkspace-changes-network = Network { $name }: { $more }
+azworkspace-changes-database = Database { $name }: { $more }
+azworkspace-changes-no-database = Database disconnected
+azworkspace-changes-database-settings = Database settings: { $more }
+azworkspace-changes-database-servers = Primary database server: { $name }
+azworkspace-changes-statements = Approved statements: { $name }
+azworkspace-changes-statement-on = Statement { $name } approved
+azworkspace-changes-statement-off = Statement { $name } blocked
+azworkspace-changes-secret = Secret { $name } written
+azworkspace-changes-other = { $text }
+azworkspace-busy-times = Adding up the jobs…
+azworkspace-times-failed = The times of the jobs could not be read: { $why }
+azworkspace-times-none = No jobs in this time
+azworkspace-times-time = Job time
+azworkspace-times-cpu = Processor: { $time }
+azworkspace-times-runs = Runs
+azworkspace-times-failed-runs = { $count } failed
+azworkspace-times-runs-each = { $count } runs, { $time } each
+azworkspace-times-wait = Waiting, 95 of 100
+azworkspace-times-cache = From the cache
+azworkspace-times-by-day = Job time per day (UTC)
+azworkspace-times-by-week = Job time per week
+azworkspace-times-most = Longest job time
+azworkspace-times-slower = Slower this week
+azworkspace-times-slower-was = { $before } before, { $now } now, on { $machine }
+azworkspace-times-machines = Machines
 
 # Databases: Advanced
 azworkspace-advdb-open = Advanced
@@ -4060,9 +4389,6 @@ azworkspace-ask-go = Go on
 azworkspace-ask-server-title = Remove the server
 azworkspace-ask-server = Takes { $name } out of the list, with its key link and its pages, networks and mail assignments. The server itself keeps running.
 azworkspace-ask-server-go = Remove
-azworkspace-ask-password-title = New password
-azworkspace-ask-password = Every mail program of { $address } needs the new password.
-azworkspace-ask-password-go = Set a new password
 azworkspace-ask-mode-title = Change how it is served
 azworkspace-ask-mode = { $page } loses its address, its servers or its share link.
 azworkspace-ask-mode-go = Change
@@ -4178,7 +4504,7 @@ azworkspace-file-version = Version
 azworkspace-file-publisher = Publisher
 azworkspace-file-size = Size
 azworkspace-file-needs-runner = Needs the app runner
-azworkspace-file-runner-missing = Needs the app runner, which a server of this network does not have
+azworkspace-file-runner-missing = Needs the app runner, which no server of this network has
 azworkspace-file-needs-database = Needs a database
 azworkspace-file-no-servers = No servers yet. Add one first.
 azworkspace-file-push = Push
@@ -4236,6 +4562,8 @@ azworkspace-access-place-previews = Preview links
 azworkspace-access-place-shell = Server login
 azworkspace-access-place-mesh = Runners
 azworkspace-access-place-drive = Drive
+azworkspace-access-place-pages = Pages that go live by themselves
+azworkspace-access-pages-after = A later version went live before the server heard of it: { $names }. Look at it.
 azworkspace-access-cause-removed = Person removed
 azworkspace-access-cause-changed = Groups or rules changed
 azworkspace-access-cause-device = Device lost: { $device }
@@ -4342,7 +4670,7 @@ azworkspace-access-save = Save
 azworkspace-access-holds = Holds
 azworkspace-access-change = Change
 azworkspace-access-lost = { $device } lost
-azworkspace-access-lost-go = End access of this device
+azworkspace-access-lost-go = End its access
 azworkspace-access-lost-rest = The other devices keep their access.
 azworkspace-access-places = Places
 azworkspace-access-places-all = Everyone
@@ -4397,3 +4725,25 @@ azworkspace-access-allow = Allow again
 azworkspace-access-regained = The person is in the group again.
 azworkspace-access-strangers-title = Not in the group
 azworkspace-access-strangers-group = only for { $group }
+
+## Runs of AzCI (runs.rs, ws_runs.rs)
+
+azworkspace-runs-state-waiting = Waiting
+azworkspace-runs-state-running = Running
+azworkspace-runs-state-passed = Passed
+azworkspace-runs-state-unchanged = Unchanged
+azworkspace-runs-state-failed = Failed
+azworkspace-runs-state-cancelled = Stopped
+azworkspace-runs-state-skipped = Left out
+azworkspace-runs-state-blocked = Cannot run here
+azworkspace-runs-state-lost = No answer
+# $state: the state of the run; $time: how long it took, as a clock; $code: the code of the run
+azworkspace-runs-line = { $state } · { $time } · { $code }
+azworkspace-runs-stop = Stop
+azworkspace-runs-stopped = Run { $code } was stopped.
+azworkspace-runs-back = All runs
+azworkspace-runs-looking = Reading the runs…
+azworkspace-runs-empty = No runs yet
+azworkspace-runs-log-empty = No output
+azworkspace-runs-failed = The runs cannot be read: { $why }
+azworkspace-runs-stop-failed = The run was not stopped: { $why }

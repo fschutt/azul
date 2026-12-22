@@ -136,10 +136,14 @@ pub(crate) enum Act {
     Buy(crate::ws_buy::BuyAct),
     /// A button of the Stores tab of the Runners section: the stores and the secrets kept in them.
     Secrets(crate::ws_secrets::SecretsAct),
+    /// A button of the Runs tab of the Runners section.
+    Runs(crate::ws_runs::RunsAct),
     /// The SSH keys: the steps of a company, the audit, the removal of an old key.
     Ssh(crate::ws_sshkeys::SshAct),
     /// A button of the people sections.
     People(crate::ws_groups::PeopleAct),
+    /// A button of the question before a mailbox gets a new password.
+    Password(crate::ws_password::PasswordAct),
     /// A button about who still gets in where.
     Access(crate::ws_access::AccessAct),
     /// A button of the Runners section.
@@ -158,6 +162,8 @@ pub(crate) enum Act {
     Databases(crate::ws_databases::DatabasesAct),
     /// A button of the Monitor, Versions and Health pages, or of the advanced part of the databases.
     Site(crate::ws_site::SiteAct),
+    /// Something on the Time page of the runners.
+    Times(crate::ws_times::TimesAct),
     /// A button of the calls to the machines that serve a page.
     Deploy(crate::ws_deploy::DeployAct),
     /// A button of the mesh of the runners.
@@ -170,6 +176,8 @@ pub(crate) enum Act {
     Login(crate::ws_login::LoginAct),
     /// A button of "Connect" of a page.
     PageConnect(crate::ws_connect::ConnectAct),
+    /// A button of the requests of the people who send a page.
+    Requests(crate::ws_requests::RequestsAct),
     // ---- the first setup ----
     Next,
     Back,
@@ -236,7 +244,7 @@ pub(crate) enum Effect {
 }
 
 /// Seconds since 1970.
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     azul_appkit::update::unix_now()
 }
 
@@ -368,10 +376,18 @@ fn next_page(ws: &mut Ws, out: &mut Vec<Effect>) {
 
 /// Starts the job that makes the mailbox of `local@domain` on the server that holds the mail of the
 /// domain. Without a server that is ready, the notice says so and the person stays without a mailbox.
-fn make_mailbox(ws: &mut Ws, domain: &str, local: &str, out: &mut Vec<Effect>) {
-    let job = ws_jobs::mail_server_of(ws, domain).and_then(|server| ws_jobs::mailbox_job(ws, &server, domain, local));
+pub(crate) fn make_mailbox(ws: &mut Ws, domain: &str, local: &str, again: Option<bool>, out: &mut Vec<Effect>) {
+    if ws.password_runs {
+        // its answer is a password that is shown once: a second one would take its place
+        ws.notice = Some(Words::new("azworkspace-password-wait"));
+        return;
+    }
+    let job = ws_jobs::mail_server_of(ws, domain).and_then(|server| ws_jobs::mailbox_job(ws, &server, domain, local, again));
     match job {
-        Some(job) => work(ws, "azworkspace-busy-mailbox", job, out),
+        Some(job) => {
+            ws.password_runs = true;
+            work(ws, if again.is_some() { "azworkspace-busy-password" } else { "azworkspace-busy-mailbox" }, job, out);
+        }
         None => ws.notice = Some(Words::new("azworkspace-mailbox-needs-server")),
     }
 }
@@ -416,7 +432,7 @@ fn first_address(ws: &mut Ws, out: &mut Vec<Effect>) {
     }
     ws.workspace.onboarding.first_address.clone_from(&local);
     out.push(Effect::Save);
-    make_mailbox(ws, &domain, &local, out);
+    make_mailbox(ws, &domain, &local, None, out);
 }
 
 /// What the user chose on page 4 is kept with the domain: the company that looks after it, or that
@@ -607,10 +623,13 @@ fn fix(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
 /// opened starts over.
 fn show_view(ws: &mut Ws, index: usize) {
     ws.tab = index.min(ws.views().len().saturating_sub(1));
+    // A file belongs to the page it was made of.
+    ws.monitor.export = None;
     match ws.view() {
         crate::ws_nav::View::Versions => ws.versions_at = 0,
         crate::ws_nav::View::Sync => ws.sync.at = 0,
         crate::ws_nav::View::Order => crate::ws_vm_picker::opened(ws),
+        crate::ws_nav::View::Runs => crate::ws_runs::opened(ws),
         _ => {}
     }
 }
@@ -620,7 +639,7 @@ fn show_view(ws: &mut Ws, index: usize) {
 pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
     let mut out = Vec::new();
     // the timer of the monitor is no act of the user: it leaves what was last said where it is
-    let by_timer = matches!(act, Act::Monitor(crate::ws_monitor::MonitorAct::Tick) | Act::Deploy(crate::ws_deploy::DeployAct::Look) | Act::Site(crate::ws_site::SiteAct::Look) | Act::Mesh(crate::ws_mesh::MeshAct::Look) | Act::PageConnect(crate::ws_connect::ConnectAct::Poll));
+    let by_timer = matches!(act, Act::Monitor(crate::ws_monitor::MonitorAct::Tick) | Act::Deploy(crate::ws_deploy::DeployAct::Look) | Act::Site(crate::ws_site::SiteAct::Look) | Act::Times(crate::ws_times::TimesAct::Look) | Act::Mesh(crate::ws_mesh::MeshAct::Look) | Act::Runs(crate::ws_runs::RunsAct::Look) | Act::PageConnect(crate::ws_connect::ConnectAct::Poll) | Act::Requests(crate::ws_requests::RequestsAct::LookAgain));
     if !by_timer && !matches!(&act, Act::Buy(buy) if buy.by_timer()) {
         ws.notice = None;
     }
@@ -690,6 +709,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Move(act) => crate::ws_move_dns::reduce(ws, act, &mut out),
         Act::Buy(act) => crate::ws_buy::reduce(ws, act, &mut out),
         Act::Secrets(act) => crate::ws_secrets::reduce(ws, act, &mut out),
+        Act::Runs(act) => crate::ws_runs::reduce(ws, act, &mut out),
         Act::Ssh(act) => crate::ws_sshkeys::reduce(ws, act, &mut out),
         Act::PickServerRole(role) => ws.drafts.server_role = Some(role),
         Act::Monitor(act) => crate::ws_monitor::reduce(ws, act, &mut out),
@@ -697,13 +717,16 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Networks(act) => crate::ws_host_networks::reduce(ws, act, &mut out),
         Act::Databases(act) => crate::ws_host_databases::reduce(ws, act, &mut out),
         Act::Site(act) => crate::ws_host_site::reduce(ws, act, &mut out),
+        Act::Password(act) => crate::ws_password::reduce(ws, act, &mut out),
         Act::Access(act) => crate::ws_access::reduce(ws, act, &mut out),
+        Act::Times(act) => crate::ws_host_times::reduce(ws, act, &mut out),
         Act::Deploy(act) => crate::ws_host_deploy::reduce(ws, act, &mut out),
         Act::Mesh(act) => crate::ws_host_mesh::reduce(ws, act, &mut out),
         Act::File(act) => crate::ws_host_openfile::reduce(ws, act, &mut out),
         Act::Fleet(act) => crate::ws_host_fleet::reduce(ws, act, &mut out),
         Act::Login(act) => crate::ws_host_login::reduce(ws, act, &mut out),
         Act::PageConnect(act) => crate::ws_host_connect::reduce(ws, act, &mut out),
+        Act::Requests(act) => crate::ws_host_requests::reduce(ws, act, &mut out),
         Act::AddDomain => {
             let typed = ws.drafts.domain.trim().to_string();
             match ws.workspace.add_domain(&typed, &ws.limits) {
@@ -1000,7 +1023,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
                     let local = local.trim().to_ascii_lowercase();
                     ws.notice = added.notes.into_iter().next();
                     out.push(Effect::Save);
-                    make_mailbox(ws, &domain, &local, &mut out);
+                    make_mailbox(ws, &domain, &local, None, &mut out);
                 }
                 Err(words) => ws.notice = Some(words),
             }
@@ -1008,7 +1031,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::MakeMailbox(address) => {
             let person = ws.workspace.people.iter().find(|p| p.address() == address).map(|p| (p.domain.clone(), p.local_part.clone()));
             if let Some((domain, local)) = person {
-                make_mailbox(ws, &domain, &local, &mut out);
+                make_mailbox(ws, &domain, &local, None, &mut out);
             }
         }
         Act::ServerFix(id, fix) => server_fix(ws, &id, fix, &mut out),
@@ -1114,6 +1137,8 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
         Field::PageConnect(crate::ws_connect::ConnectField::OwnerKey) => Some(Act::PageConnect(crate::ws_connect::ConnectAct::ImportKey)),
         Field::PageConnect(_) => Some(Act::PageConnect(crate::ws_connect::ConnectAct::Enter)),
         Field::Adv(_) => None,
+        Field::Requests(crate::ws_requests::RequestField::Reason) => Some(Act::Requests(crate::ws_requests::RequestsAct::Refuse)),
+        Field::Requests(_) => Some(Act::Requests(crate::ws_requests::RequestsAct::Take)),
         Field::Databases(_) => Some(Act::Databases(crate::ws_databases::DatabasesAct::Enter)),
         _ => None,
     };
@@ -1292,9 +1317,13 @@ pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCa
         let _updated = run_timed(app, &mut info.callback_info, Act::Site(crate::ws_site::SiteAct::Look));
         return TimerCallbackReturn::continue_and_refresh_dom();
     }
+    if app.downcast_ref::<Manager>().is_some_and(|m| crate::ws_host_times::due(&m.ws, now())) {
+        let _updated = run_timed(app, &mut info.callback_info, Act::Times(crate::ws_times::TimesAct::Look));
+        return TimerCallbackReturn::continue_and_refresh_dom();
+    }
     // the monitor looks at its sources once a step on a worker, whatever page is open
     let redraw = crate::ws_monitor::tick(app, &mut info.callback_info);
-    let (due, health, waiting, versions, releases, sync, mail, vm, mover, buy, secrets, deploy, mesh, connect, fleet, file) = match app.downcast_ref::<Manager>() {
+    let (due, health, waiting, versions, releases, sync, mail, vm, mover, buy, secrets, runs, deploy, mesh, connect, fleet, file) = match app.downcast_ref::<Manager>() {
         Some(m) => (
             look_due(&m.ws, now()),
             health_due(&m.ws, now()),
@@ -1307,6 +1336,7 @@ pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCa
             crate::ws_move_dns::due(&m.ws, now()),
             crate::ws_buy::due(&m.ws, now()),
             crate::ws_secrets::due(&m.ws, now()),
+            crate::ws_runs::due(&m.ws, now()),
             crate::ws_host_deploy::due(&m.ws, now()),
             crate::ws_host_mesh::due(&m.ws, now()),
             crate::ws_host_connect::due(&m.ws, now()),
@@ -1359,6 +1389,10 @@ pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCa
         let _updated = run_timed(app, &mut info.callback_info, Act::Secrets(act));
         return TimerCallbackReturn::continue_and_refresh_dom();
     }
+    if let Some(act) = runs {
+        let _updated = run_timed(app, &mut info.callback_info, Act::Runs(act));
+        return TimerCallbackReturn::continue_and_refresh_dom();
+    }
     if let Some(act) = file {
         let _updated = run_timed(app, &mut info.callback_info, Act::File(act));
         return TimerCallbackReturn::continue_unchanged();
@@ -1381,6 +1415,10 @@ pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCa
     }
     if app.downcast_ref::<Manager>().is_some_and(|m| crate::ws_access::due(&m.ws, now())) {
         let _updated = run_timed(app, &mut info.callback_info, Act::Access(crate::ws_access::AccessAct::Tick));
+        return TimerCallbackReturn::continue_and_refresh_dom();
+    }
+    if let Some(act) = app.downcast_ref::<Manager>().and_then(|m| crate::ws_host_requests::due(&m.ws, now())) {
+        let _updated = run_timed(app, &mut info.callback_info, Act::Requests(act));
         return TimerCallbackReturn::continue_and_refresh_dom();
     }
     if redraw {

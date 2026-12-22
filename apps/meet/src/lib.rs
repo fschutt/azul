@@ -516,6 +516,9 @@ struct RoomSession {
     /// The invite secret of the link being looked up (its `#` fragment); `None` for a code, which
     /// knocks.
     join_secret: Option<String>,
+    /// How the person enters, as the link that was opened said (`rooms::LinkEntry`).
+    /// The room it was opened for stands beside it: in any other meeting the words say nothing.
+    entry: Option<(String, rooms::LinkEntry)>,
     /// The room being made ("New meeting", "Schedule", "New chat room"): what `POST /rooms`
     /// registers.
     minting: Option<Minting>,
@@ -554,6 +557,7 @@ impl RoomSession {
             created: false,
             straight_in: false,
             join_secret: None,
+            entry: None,
             minting: None,
             asked: false,
             reannounce_polls: REANNOUNCE_POLLS,
@@ -644,6 +648,7 @@ impl RoomSession {
         self.straight_in = false;
         self.minting = None;
         self.join_secret = None;
+        self.entry = None;
         self.room_id.clear();
         self.code.clear();
         self.link.clear();
@@ -651,6 +656,19 @@ impl RoomSession {
         self.dialed.clear();
         self.announced_at = None;
         self.busy = false;
+    }
+
+    /// The words of `link` are kept for its room, in the place of an earlier link's. A code names no room yet and says nothing.
+    fn keep_entry(&mut self, link: &rooms::RoomLink) {
+        self.entry = match &link.key {
+            RoomKey::Id(id) => Some((id.clone(), link.entry.clone())),
+            RoomKey::Code(_) => None,
+        };
+    }
+
+    /// How the person enters meeting `room`, as the link that was opened for it said; nothing for any other meeting.
+    fn entry_for(&self, room: &str) -> rooms::LinkEntry {
+        self.entry.as_ref().filter(|(id, _)| id == room && !self.direct).map(|(_, entry)| entry.clone()).unwrap_or_default()
     }
 
     /// The waiting room is left (joined, Back, or the meeting left): who was in its meeting is
@@ -799,6 +817,8 @@ struct MeetState {
     room: Option<RoomSession>,
     /// This participant hears nobody: received audio is dropped.
     deafened: bool,
+    /// The link of a meeting switched the sound off (`rooms::LinkEntry`): the next meeting has it again.
+    deafened_by_link: bool,
     /// The microphone is the test tone (`AZMEET_TEST_TONE=1`, and every headless run).
     tone_mic: bool,
     /// What this side saw of the peers' media, for the call report a proof run asks for.
@@ -1056,6 +1076,7 @@ impl MeetState {
             devices_requested: false,
             room: None,
             deafened: false,
+            deafened_by_link: false,
             tone_mic: false,
             tone: None,
             proof: call_proof::Proof::default(),

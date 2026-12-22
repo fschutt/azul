@@ -17,72 +17,74 @@ Azlin Storage: the operator CLI
 azctl [OPTIONS] <COMMAND>
 
 Commands:
-  init         Interactive first-time setup: Turso, keys, secrets repo; secrets go to the OS keychain
-  config       Show or change ctl's configuration (`config set secrets.repo <url|path>`)
-  schema       Apply `schema/control.sql` to the environment's database
-  db           The control plane's databases (`ctl`, `ops`, `accounts`, `biz`): which token opens which
-  block        Blocks: create, list, rotate secrets
-  node         Nodes: add (seed + node.toml), list
-  bucket       Buckets: create, list, set flags, delete
-  key          Long-lived S3 keys for third-party tools
-  creds        Temporary credentials for a bucket, minted by ctl (tests and curl)
-  dev          The local environment: `dev up --processes`, `dev down`, `dev status`, `dev logs`, `dev keys`, test drives, `dev use-local` for the apps on this computer
-  test         The test suites: e2e, chaos, sim, kernel, gui, release, differential
-  build        Build artifacts (binaries, kernels, images) locally; `build fetch` fills the input cache
-  revoke       Revoke a drive or a member at once (nodes poll revocations)
-  node-config  Set a runtime knob nodes read on each poll (§7.7 rule 8), e.g. `delete_rate_per_10s 2000`; without arguments, list them (a sealed value shows only its size)
-  status       Fleet overview: blocks, nodes, health, repair, capacity, releases (`status b1` for one block)
-  logs         Events from Turso; `--node` adds the live ring; `--since 30d` reads the rollups (`--raw` the archives)
-  report       The daily report; `--discord` posts it to the webhook
-  disks        SMART table for every disk, worst first
-  site         Sites (§7.14): where servers stand, which image they boot, placement preference, draining
-  disk         A node's disks at runtime (§7.14): status, evacuate one to pull it, rebalance, pick up a new one; and the disks of the cluster map: add, state, weight, replace
-  map          The cluster map: show, plan (the dry run), apply (sign and publish), progress, the rule, datacenters, the operator's map key
-  server       Servers of the cluster map: add a new one, its hardware report and check, confirm its disks, drain, remove, list
-  profile      Hardware profiles (iso/kernel/profiles): capture one from a real server, register the checked-in ones in the control database, list them with their servers
-  repair       Repair: `repair <block>` shows a block's progress; `repair now [--disk D|--pg P]`, `pause [--for 4h]`, `resume` and `status` drive the placement-group engine of every server of the map (status: backlog by priority, bytes left, ETA; backfill and home are the rebalancing after a map change)
-  check        "Is everything OK?": every server checks a sample of its chunks where they lie (all 6 shards against their hashes, parity recomputed, the chunk's hash) and reports its placement groups; with each server's configuration check, SMART, the map epochs and the off-site copy, one green, amber or red verdict with its reasons. No data leaves the servers
-  scrub        Scrub a disk now: the light round again, or a deep run (every byte against its hashes)
-  capacity     Fill per block vs the 40 / 50 / 85 % thresholds and the date to order the next block
-  connections  Who is connected: drives, members and devices in Turso, each node's open S3 connections, the load balancer's count
-  net          DNS (Turso, the Cloudflare zone, the system resolver), reverse DNS, and per node a ping, a TCP connect, /health and the admin port; every probe timed
-  speed        Upload and download throughput through each block's endpoint (and with --nodes each node)
-  selftest     A test object end to end: put, head, get and blake3, list, delete, gone; every step timed
-  reports      Content reports (DSA): list the open ones, decide one
-  payments     Chargebacks, SEPA returns and refunds (§18.10): accept a loss, stop a mandate; never a drive
-  prices       Price ladders: the active one and every signed version, drafts, the plan, apply (signed with the operator's key, for new customers), a change for existing customers with its notice, the competitor table, the ladder function, the pricing explorer
-  drives       Abuse (CONTRACT ban v1): ban a drive with a grace period, lift a ban, delete the objects behind a reported share link
-  archive      The cold archive of drives locked unpaid past their read-only time: the review list (every unpaid drive's timeline and the next step), a locked drive's files to an offline disk and back. Nothing here deletes a customer's data
-  finance      Azlin's own VAT (iso/docs/PRICES.md): revenue, the UStVA, the OSS return, the DATEV export, the evidence, the rates, the deadlines, the costs, a projection
-  authority    Requests from police, prosecutors and courts (§18.10): record, see what we hold, respond
-  audit        The operator's actions (`rollout_log`): every one of the window, newest first
-  trace        Find a request id (`<node>-<seq>`) in the node's events and live ring
-  locate       Where data lies: an object's chunks, one chunk or a disk's shards - the disk, server and datacenter of every shard, what the nodes hold, the spread against the rule, the off-site copy. The proof, after a test upload, that the data landed apart and is backed up
-  watch        The watcher, natively: evaluate the alert rules once (or every --interval seconds) and send the due notices through this machine's channels
-  alerts       The watcher's alerts: the open ones with what to do, a test alert, mutes, silences, the rule table. `azctl alert ...` is the same command
-  secrets      The secrets repo (D26): age-encrypted YAML per environment, your identity in the keychain
-  providers    The environment's providers: each a name you pick, a provider type (`providers types`) and that type's fields; secret fields go to the secrets repo. `providers status` lists their servers next to ours
-  lb           The Cloudflare load balancer and DNS (`lb sync` makes Cloudflare match Turso)
-  dns          DNS helpers (`dns rdns` sets reverse DNS for every node IP)
-  vswitch      The opt-in vSwitch between the block's servers: `vswitch set` (node.toml [vswitch] through each node's admin port, then the signed rows that move the cluster port onto it), `vswitch status`
-  firewall     The providers' firewalls in front of the nodes (§7.1): 443 open, 7000 to the block, 9100 and 22 to the operator (`firewall sync --admin-from <cidr>`)
-  cert         The block certificate (D13): `cert issue` (Let's Encrypt, DNS-01 at Cloudflare), `renew` (when two thirds of its life are over), `status`, `import` (certbot's or another's)
-  release      Releases (§16.2): prepare (commit a tag's release decisions), allow-downgrade, the keys
-  image        Release images: import from CI, reproduce, sign, upload, verify, activate, push, media, retire, gc (iso/docs/RELEASES.md)
-  pair         Pair a phone in person (a QR code, then the same six digits on both screens); `pair list`, `pair forget <device id>`. Pairing gives no rights: `approvers add` does
-  approvers    The phones that approve release images: the list in the control database, and changes to it (signed by two of: this computer's release key, the offline next key, a current approver on its phone)
-  rollout      Releases to nodes: `rollout start <version>` (canary first, one node per block), halt, resume, status
-  rollback     Every node (of one block) back to a published release at once (§7.7 rule 2)
-  incident     What happened to one drive: lockdowns, restores, members, revocations, events (§18.6, §18.7)
-  link         Public links: block or unblock one for every node (DSA notice and action, §7.8)
-  overflow     The overflow block on an external S3 (§7.10): `overflow up` creates it, `overflow drill` proves it
-  canary       The storage canary: writes a few objects into its bucket each round and reads back what it and the round before wrote plus a sample of older ones; rounds go into `canary_runs`, which the watcher pages on (`canary-failed`) and watches for silence (`canary-stalled`)
-  offsite      The one-server stage's off-site copy: its state, an object's repair from it, a server's restore from it
-  backup       Our own encrypted export of Turso (the control plane): make it, drill it, restore it
-  verify       Read every object of a bucket end to end and compare with recorded hashes (D49)
-  trial        The trial's exit checklist (§7.13)
-  voucher      Vouchers for cash by post (D57): codes into Turso, a PDF of QR codes to print
-  jwt          Mint an sqld / Turso-style JWT from the environment's signing seed (local sqld only)
+  init           Interactive first-time setup: Turso, keys, secrets repo; secrets go to the OS keychain
+  config         Show or change ctl's configuration (`config set secrets.repo <url|path>`)
+  schema         Apply `schema/control.sql` to the environment's database
+  db             The control plane's databases (`ctl`, `ops`, `accounts`, `biz`): which token opens which
+  block          Blocks: create, list, rotate secrets
+  node           Nodes: add (seed + node.toml), list
+  bucket         Buckets: create, list, set flags, delete
+  key            Long-lived S3 keys for third-party tools
+  creds          Temporary credentials for a bucket, minted by ctl (tests and curl)
+  dev            The local environment: `dev up --processes`, `dev down`, `dev status`, `dev logs`, `dev keys`, test drives, `dev use-local` for the apps on this computer
+  test           The test suites: e2e, chaos, sim, kernel, gui, release, differential
+  build          Build artifacts (binaries, kernels, images) locally; `build fetch` fills the input cache
+  revoke         Revoke a drive or a member at once (nodes poll revocations)
+  node-config    Set a runtime knob nodes read on each poll (§7.7 rule 8), e.g. `delete_rate_per_10s 2000`; without arguments, list them (a sealed value shows only its size)
+  status         Fleet overview: blocks, nodes, health, repair, capacity, releases (`status b1` for one block)
+  logs           Events from Turso; `--node` adds the live ring; `--since 30d` reads the rollups (`--raw` the archives)
+  report         The daily report; `--discord` posts it to the webhook
+  disks          SMART table for every disk, worst first
+  site           Sites (§7.14): where servers stand, which image they boot, placement preference, draining
+  disk           A node's disks at runtime (§7.14): status, evacuate one to pull it, rebalance, pick up a new one; and the disks of the cluster map: add, state, weight, replace
+  map            The cluster map: show, plan (the dry run), apply (sign and publish), progress, the rule, datacenters, the operator's map key
+  server         Servers of the cluster map: add a new one, its hardware report and check, confirm its disks, drain, remove, list
+  profile        Hardware profiles (iso/kernel/profiles): capture one from a real server, register the checked-in ones in the control database, list them with their servers
+  repair         Repair: `repair <block>` shows a block's progress; `repair now [--disk D|--pg P]`, `pause [--for 4h]`, `resume` and `status` drive the placement-group engine of every server of the map (status: backlog by priority, bytes left, ETA; backfill and home are the rebalancing after a map change)
+  check          "Is everything OK?": every server checks a sample of its chunks where they lie (all 6 shards against their hashes, parity recomputed, the chunk's hash) and reports its placement groups; with each server's configuration check, SMART, the map epochs and the off-site copy, one green, amber or red verdict with its reasons. No data leaves the servers
+  scrub          Scrub a disk now: the light round again, or a deep run (every byte against its hashes)
+  capacity       Fill per block vs the 40 / 50 / 85 % thresholds and the date to order the next block
+  connections    Who is connected: drives, members and devices in Turso, each node's open S3 connections, the load balancer's count
+  net            DNS (Turso, the Cloudflare zone, the system resolver), reverse DNS, and per node a ping, a TCP connect, /health and the admin port; every probe timed
+  speed          Upload and download throughput through each block's endpoint (and with --nodes each node)
+  selftest       A test object end to end: put, head, get and blake3, list, delete, gone; every step timed
+  reports        Content reports (DSA): list the open ones, decide one
+  payments       Chargebacks, SEPA returns and refunds (§18.10): accept a loss, stop a mandate; never a drive
+  golive         Whether this environment may take money: Stripe's key and its rights, the webhook address and its events, the publishable key, the tax setting; then the steps only the holder of the account can do
+  prices         Price ladders: the active one and every signed version, drafts, the plan, apply (signed with the operator's key, for new customers), a change for existing customers with its notice, the competitor table, the ladder function
+  drives         Abuse (CONTRACT ban v1): ban a drive with a grace period, lift a ban, delete the objects behind a reported share link
+  archive        The cold archive of drives locked unpaid past their read-only time: the review list (every unpaid drive's timeline and the next step), a locked drive's files to an offline disk and back. Nothing here deletes a customer's data
+  finance        Azlin's own VAT (iso/docs/PRICES.md): revenue, the UStVA, the OSS return, the DATEV export, the evidence, the rates, the deadlines, the costs, a projection
+  authority      Requests from police, prosecutors and courts (§18.10): record, see what we hold, respond
+  audit          The operator's actions (`rollout_log`): every one of the window, newest first
+  trace          Find a request id (`<node>-<seq>`) in the node's events and live ring
+  locate         Where data lies: an object's chunks, one chunk or a disk's shards - the disk, server and datacenter of every shard, what the nodes hold, the spread against the rule, the off-site copy. The proof, after a test upload, that the data landed apart and is backed up
+  watch          The watcher, natively: evaluate the alert rules once (or every --interval seconds) and send the due notices through this machine's channels
+  alerts         The watcher's alerts: the open ones with what to do, a test alert, mutes, silences, the rule table. `azctl alert ...` is the same command
+  secrets        The secrets repo (D26): age-encrypted YAML per environment, your identity in the keychain
+  providers      The environment's providers: each a name you pick, a provider type (`providers types`) and that type's fields; secret fields go to the secrets repo. `providers status` lists their servers next to ours
+  lb             The Cloudflare load balancer and DNS (`lb sync` makes Cloudflare match Turso)
+  dns            DNS helpers (`dns rdns` sets reverse DNS for every node IP)
+  vswitch        The opt-in vSwitch between the block's servers: `vswitch set` (node.toml [vswitch] through each node's admin port, then the signed rows that move the cluster port onto it), `vswitch status`
+  firewall       The providers' firewalls in front of the nodes (§7.1): 443 open, 7000 to the block, 9100 and 22 to the operator (`firewall sync --admin-from <cidr>`)
+  cert           The block certificate (D13): `cert issue` (Let's Encrypt, DNS-01 at Cloudflare), `renew` (when two thirds of its life are over), `status`, `import` (certbot's or another's)
+  release        Releases (§16.2): prepare (commit a tag's release decisions), allow-downgrade, the keys
+  image          Release images: import from CI, reproduce, sign, upload, verify, activate, push, media, retire, gc (iso/docs/RELEASES.md)
+  pair           Pair a phone in person (a QR code, then the same six digits on both screens); `pair list`, `pair forget <device id>`. Pairing gives no rights: `approvers add` does
+  approvers      The phones that approve release images: the list in the control database, and changes to it (signed by two of: this computer's release key, the offline next key, a current approver on its phone)
+  operator-card  The card customers add this storage service with in AzDrive, azdrive and the Sync SDK: a signed text with the name, the address of the token server, the storage hosts and the key of the prices
+  rollout        Releases to nodes: `rollout start <version>` (canary first, one node per block), halt, resume, status
+  rollback       Every node (of one block) back to a published release at once (§7.7 rule 2)
+  incident       What happened to one drive: lockdowns, restores, members, revocations, events (§18.6, §18.7)
+  link           Public links: block or unblock one for every node (DSA notice and action, §7.8)
+  overflow       The overflow block on an external S3 (§7.10): `overflow up` creates it, `overflow drill` proves it
+  canary         The storage canary: writes a few objects into its bucket each round and reads back what it and the round before wrote plus a sample of older ones; rounds go into `canary_runs`, which the watcher pages on (`canary-failed`) and watches for silence (`canary-stalled`)
+  offsite        The one-server stage's off-site copy: its state, an object's repair from it, a server's restore from it
+  backup         Our own encrypted export of Turso (the control plane): make it, drill it, restore it
+  verify         Read every object of a bucket end to end and compare with recorded hashes (D49)
+  trial          The trial's exit checklist (§7.13)
+  voucher        Vouchers for cash by post (D57): codes into Turso, a PDF of QR codes to print
+  jwt            Mint an sqld / Turso-style JWT from the environment's signing seed (local sqld only)
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
@@ -881,10 +883,12 @@ azctl key create [OPTIONS] --bucket <BUCKET>
 Options:
       --bucket <BUCKET>    
       --env <ENV>          Environment: trial | live (dev commands use their own `dev` environment)
-      --perms <PERMS>      [default: rw]
+      --perms <PERMS>      `rw`, `ro`, or `wo`: adds new objects and does nothing else, for a server that makes backups [default: rw]
       --yes                Answer yes to confirmations (scripted tests against a test account only)
-      --expires <EXPIRES>  [default: 365d]
       --json               One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --prefix <PREFIX>    The folder the key is held to, such as `backups/web1/`. Default: the whole bucket, for `wo` the folder `backups/`
+      --expires <EXPIRES>  [default: 365d]
+      --backup-host <DIR>  Writes `drive.json` and `credentials.json` into this folder for `azdrive login` and prints no secret. A file that is there is never replaced
   -h, --help               Print help
 ```
 
@@ -1485,7 +1489,7 @@ Starts AzDrive of the azul checkout on the local environment (with its own data 
 azctl dev open-azdrive [OPTIONS]
 
 Options:
-      --azul <AZUL>  The azul checkout (else $AZUL_DIR, else ../azul next to this repository)
+      --azul <AZUL>  The azul checkout (else $AZUL_DIR, else the one this azctl belongs to)
       --env <ENV>    Environment: trial | live (dev commands use their own `dev` environment)
       --dry-run      
       --yes          Answer yes to confirmations (scripted tests against a test account only)
@@ -1516,7 +1520,6 @@ Commands:
   cli           Every operator command against the dev environment: exit codes and a line of output each
   client        The AzDrive client crate (`crates/azlin-client`) against the running environment (processes or `dev up --vms`)
   kernel        Boot every built kernel target in QEMU to /health, check size, config, DHCP, disks, power button
-  sim           The deterministic simulation (turmoil): replication and the data path under seeded faults
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
@@ -1583,7 +1586,7 @@ Options:
       --json         One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --no-up        Run against an already running environment (no up/down)
       --keep         Keep the environment running afterwards
-      --only <ONLY>  Only these suites (azdrive, metadata, multipart, token, shares, isolation, aws, rclone, images)
+      --only <ONLY>  Only these suites (azdrive, metadata, multipart, token, shares, isolation, burglar, aws, rclone, images)
   -h, --help         Print help
 ```
 
@@ -1662,7 +1665,7 @@ The azul apps' own end-to-end suites (token, azcloud, azmail) against the runnin
 azctl test gui [OPTIONS]
 
 Options:
-      --azul <AZUL>  The azul checkout (else $AZUL_DIR, else ../azul next to this repository)
+      --azul <AZUL>  The azul checkout (else $AZUL_DIR, else the one this azctl belongs to)
       --env <ENV>    Environment: trial | live (dev commands use their own `dev` environment)
       --only <ONLY>  Only these suites (token, azcloud, azmail)
       --yes          Answer yes to confirmations (scripted tests against a test account only)
@@ -1798,46 +1801,6 @@ Options:
       --yes                Answer yes to confirmations (scripted tests against a test account only)
       --json               One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
   -h, --help               Print help
-```
-
-#### `azctl test sim`
-
-The deterministic simulation (turmoil): replication and the data path under seeded faults
-
-```
-azctl test sim [OPTIONS]
-
-Options:
-      --env <ENV>
-          Environment: trial | live (dev commands use their own `dev` environment)
-      --seeds <SEEDS>
-          [default: 20]
-      --start-seed <START_SEED>
-          [default: 1]
-      --yes
-          Answer yes to confirmations (scripted tests against a test account only)
-      --json
-          One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
-      --ops <OPS>
-          Operations per simulated client [default: 60]
-      --clients <CLIENTS>
-          [default: 3]
-      --layout <LAYOUT>
-          [default: 2+1]
-      --verbose
-          
-      --store
-          The v1 store's simulation: placement, receipts, repair and map changes under faults
-      --stage <STAGE>
-          With --store: 0 one server x 12 disks, 1 three datacenters x 1 server, 2 three x 2, 3 three x 3 [default: 0]
-      --hours <HOURS>
-          With --store: simulated hours of faults per seed (healing time comes after) [default: 12]
-      --writes <WRITES>
-          With --store: objects written per seed [default: 400]
-      --faults-per-hour <FAULTS_PER_HOUR>
-          With --store: faults per simulated hour [default: 6]
-  -h, --help
-          Print help
 ```
 
 ### `azctl build`
@@ -3257,6 +3220,8 @@ azctl payments [OPTIONS] <COMMAND>
 
 Commands:
   list               The reversals of the last days (open ones first) with their checkout; `--all` every kind
+  withdrawals        The orders their buyers withdrew from, with what goes back and until when; `--all` the finished ones too
+  withdrawal-refund  Refunds what is due of a withdrawn order at its provider
   show               One event, its checkout, the checkout's other events, its mandate's reversals
   accept             Record that a reversal's loss is accepted (§18.2: a reversal costs at most one period)
   keep               Record that a late payment was served by hand, or is kept on purpose: it no longer counts for the `late-payment` page, which resolves once none is left. No refund is asked. Only a payment that still waits takes it: one a refund booked after it answers is refused, and the refusal names the one that waits
@@ -3291,6 +3256,39 @@ Options:
       --days <DAYS>  [default: 90]
       --json         One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
   -h, --help         Print help
+```
+
+#### `azctl payments withdrawals`
+
+The orders their buyers withdrew from, with what goes back and until when; `--all` the finished ones too
+
+```
+azctl payments withdrawals [OPTIONS]
+
+Options:
+      --all        
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+#### `azctl payments withdrawal-refund`
+
+Refunds what is due of a withdrawn order at its provider
+
+```
+azctl payments withdrawal-refund [OPTIONS] <CHECKOUT>
+
+Arguments:
+  <CHECKOUT>  The order (`payments withdrawals`)
+
+Options:
+      --dry-run    Show the plan; ask nothing of the provider
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
 ```
 
 #### `azctl payments show`
@@ -3586,9 +3584,40 @@ Options:
   -h, --help       Print help
 ```
 
+### `azctl golive`
+
+Whether this environment may take money: Stripe's key and its rights, the webhook address and its events, the publishable key, the tax setting; then the steps only the holder of the account can do
+
+```
+azctl golive [OPTIONS] <COMMAND>
+
+Commands:
+  payments  The payments: every line is right, or says what mends it. Asks Stripe with the stored key and changes nothing
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+#### `azctl golive payments`
+
+The payments: every line is right, or says what mends it. Asks Stripe with the stored key and changes nothing
+
+```
+azctl golive payments [OPTIONS]
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
 ### `azctl prices`
 
-Price ladders: the active one and every signed version, drafts, the plan, apply (signed with the operator's key, for new customers), a change for existing customers with its notice, the competitor table, the ladder function, the pricing explorer
+Price ladders: the active one and every signed version, drafts, the plan, apply (signed with the operator's key, for new customers), a change for existing customers with its notice, the competitor table, the ladder function
 
 ```
 azctl prices [OPTIONS] <COMMAND>
@@ -3602,7 +3631,6 @@ Commands:
   rates        The exchange rates the next signed version freezes its other currencies at: the built-in ECB rates unless stored here. `--ecb` fetches today's from the ECB (only when asked)
   schedule     Move the customers of one version to another's prices from a date, after the notice
   competitors  The signed competitor tables: show, seed, apply a file
-  report       Write the pricing explorer (one HTML page, no network) with this environment's competitor table, ladders and running costs
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
@@ -3621,8 +3649,6 @@ Options:
   --effective D [--announce D] [--tiers ..] [--note ..]`, `prices draft seed|compute|set|delete`,
   `prices competitors seed|apply --file F`: actions (`--dry-run` plans, `--yes` runs; signing asks
   for the operator's key from the keychain, `azctl map key init` makes it).
-- `prices report [--out FILE] [--params FILE] [--offline]`: the pricing explorer
-  (`planning/research/pricing-explorer.html`) with this environment's data.
 
 #### `azctl prices show`
 
@@ -3950,23 +3976,6 @@ Options:
   -h, --help         Print help
 ```
 
-#### `azctl prices report`
-
-Write the pricing explorer (one HTML page, no network) with this environment's competitor table, ladders and running costs
-
-```
-azctl prices report [OPTIONS]
-
-Options:
-      --env <ENV>        Environment: trial | live (dev commands use their own `dev` environment)
-      --out <OUT>        
-      --params <PARAMS>  
-      --yes              Answer yes to confirmations (scripted tests against a test account only)
-      --json             One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
-      --offline          Without the database: the seed table and the seed drafts
-  -h, --help             Print help
-```
-
 ### `azctl drives`
 
 Abuse (CONTRACT ban v1): ban a drive with a grace period, lift a ban, delete the objects behind a reported share link
@@ -4073,6 +4082,7 @@ Commands:
   export        Copy a locked drive's files as the nodes hold them (encrypted by its app, never opened) to a new folder on an offline disk: one file per object, a manifest with each one's BLAKE3, a summary signed by the token master. Its live copy stays until `verify` and `release-live`
   verify        Read an export back: the summary's signature, the manifest, every object's BLAKE3, and while the live copy exists, that it holds nothing the archive lacks. Whole, the index records it (MAC'd): what `release-live` needs
   release-live  Drop the live copy of a locked drive after a verified export: its files stay only on the offline disk - a move, not a deletion. The block's leader purges it through Raft
+  erased        The offline copy of a drive that its owner closed is erased by hand (`archive list` names the disk and the folder): say so, and the closing is at its end. Its owner sees it by the receipt of the closing
   import        Bring a locked drive's files back from its disk once its owner proved it is theirs and paid (restore pending): every object written and read back, then the drive opens
 
 Options:
@@ -4154,6 +4164,24 @@ Drop the live copy of a locked drive after a verified export: its files stay onl
 
 ```
 azctl archive release-live [OPTIONS] <DRIVE>
+
+Arguments:
+  <DRIVE>  
+
+Options:
+      --dry-run    Show the plan; change nothing
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+#### `azctl archive erased`
+
+The offline copy of a drive that its owner closed is erased by hand (`archive list` names the disk and the folder): say so, and the closing is at its end. Its owner sees it by the receipt of the closing
+
+```
+azctl archive erased [OPTIONS] <DRIVE>
 
 Arguments:
   <DRIVE>  
@@ -5253,15 +5281,15 @@ The secrets repo (D26): age-encrypted YAML per environment, your identity in the
 azctl secrets [OPTIONS] <COMMAND>
 
 Commands:
-  init              Your age identity (in the keychain; a new one's private key printed once, to keep) and the repo layout; `--local` without a remote
+  init              Your identity (in the keychain; a new one's private key printed once, to keep) and the repo layout; `--local` without a remote
   edit              Decrypt a file into $EDITOR, re-encrypt on save; plaintext never stays on disk
   get               A value: `trial/cloudflare.token`
   set               
   list              
   push              Install a Worker's secrets from the secrets repo: `push token-server` or `push watcher`
-  rotate            A new value for what ctl mints itself: `token-master` (a new generation, §4.9), `node-admin <node>|--all` (through the node, §7.2); provider keys rotate at the provider
+  rotate            A new value for what ctl mints itself: `token-master` (a new generation, §4.9), `node-admin <node>|--all` (through the node, §7.2), `box-keys` (the keys the control database's secrets are sealed to, changed once to P-384 with ML-KEM-1024), `identity` (this computer's key to the secrets repo, changed once the same way); provider keys rotate at the provider
   anchor            The keychain's token-master generation as the nodes' trust anchor (node.toml `master_keys`, through each node's admin token); they drop their pinned trust (§4.9)
-  add-recipient     A key that opens the secrets repo and the servers' daily exports of the control database: its `age1...` public key joins the repo's recipients, every file is encrypted again, and the servers are told (node_config backup_recipients)
+  add-recipient     A key that opens the secrets repo and the servers' daily exports of the control database: its public key joins the repo's recipients, every file is encrypted again, and the servers are told (node_config backup_recipients)
   remove-recipient  A key that no longer opens them: it leaves the repo's recipients and the servers' row. What it could read stays readable by it (the repo's history, the exports already made)
   status            The presence and age of every secret ctl rotates or renews (never a value)
   issuer-keys       The blind-RSA issuer keys of every tier for a year, added to the token server's set
@@ -5275,7 +5303,7 @@ Options:
 
 #### `azctl secrets init`
 
-Your age identity (in the keychain; a new one's private key printed once, to keep) and the repo layout; `--local` without a remote
+Your identity (in the keychain; a new one's private key printed once, to keep) and the repo layout; `--local` without a remote
 
 ```
 azctl secrets init [OPTIONS]
@@ -5371,7 +5399,7 @@ Options:
 
 #### `azctl secrets rotate`
 
-A new value for what ctl mints itself: `token-master` (a new generation, §4.9), `node-admin <node>|--all` (through the node, §7.2); provider keys rotate at the provider
+A new value for what ctl mints itself: `token-master` (a new generation, §4.9), `node-admin <node>|--all` (through the node, §7.2), `box-keys` (the keys the control database's secrets are sealed to, changed once to P-384 with ML-KEM-1024), `identity` (this computer's key to the secrets repo, changed once the same way); provider keys rotate at the provider
 
 ```
 azctl secrets rotate [OPTIONS] <NAME> [TARGET]
@@ -5410,7 +5438,7 @@ Options:
 
 #### `azctl secrets add-recipient`
 
-A key that opens the secrets repo and the servers' daily exports of the control database: its `age1...` public key joins the repo's recipients, every file is encrypted again, and the servers are told (node_config backup_recipients)
+A key that opens the secrets repo and the servers' daily exports of the control database: its public key joins the repo's recipients, every file is encrypted again, and the servers are told (node_config backup_recipients)
 
 ```
 azctl secrets add-recipient [OPTIONS] <PUBKEY>
@@ -6181,6 +6209,7 @@ azctl release [OPTIONS] <COMMAND>
 Commands:
   prepare          Commit `releases/<tag>/release.toml` (the release decisions every manifest of the tag carries) and tag the commit; CI and the owner's machine then build the tag
   allow-downgrade  Sign a downgrade permission for one older release (`azctl rollback --permission <file>`): init stages a version below a node's floor only with it
+  offline-sign     On the offline machine: sign an image's `manifest.json` (then `azctl image sign --signature` on the owner's machine), or a downgrade permission, with the key of a sealed export. What is signed is printed before the passphrase is asked for. Needs no network and no settings
   key              The release keys: a new one with its 2-of-3 shares, one rebuilt from two shares, their state
 
 Options:
@@ -6223,11 +6252,32 @@ Arguments:
 Options:
       --env <ENV>         Environment: trial | live (dev commands use their own `dev` environment)
       --out <OUT>         Where the permission is written
-      --dev               With the sealed dev key (phase A); else the Keychain's release key (phase B)
+      --dev               With the sealed dev key; else the Keychain's release key
       --yes               Answer yes to confirmations (scripted tests against a test account only)
       --json              One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --passphrase-stdin  The dev key's passphrase from one line of stdin (what the GUI does)
   -h, --help              Print help
+```
+
+#### `azctl release offline-sign`
+
+On the offline machine: sign an image's `manifest.json` (then `azctl image sign --signature` on the owner's machine), or a downgrade permission, with the key of a sealed export. What is signed is printed before the passphrase is asked for. Needs no network and no settings
+
+```
+azctl release offline-sign [OPTIONS] --key <KEY> --out <OUT> [MANIFEST]
+
+Arguments:
+  [MANIFEST]  The manifest, as `azctl image sign --dry-run` checked it on the owner's machine
+
+Options:
+      --downgrade <DOWNGRADE>  Sign a downgrade permission for this version instead
+      --env <ENV>              Environment: trial | live (dev commands use their own `dev` environment)
+      --key <KEY>              The key's sealed export (`release key new --offline-export`)
+      --yes                    Answer yes to confirmations (scripted tests against a test account only)
+      --json                   One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --out <OUT>              Where the signature goes; a file that is there is never written over
+      --passphrase-stdin       
+  -h, --help                   Print help
 ```
 
 #### `azctl release key`
@@ -6238,9 +6288,10 @@ The release keys: a new one with its 2-of-3 shares, one rebuilt from two shares,
 azctl release key [OPTIONS] <COMMAND>
 
 Commands:
-  new     A new release key: the seed split 2 of 3 (share A comes with the phone's pairing), share B sealed under its own passphrase into a file, share C printed. `--dev` makes the sealed dev key (phase A); the production key needs the Keychain (phase B). `--offline-export <file>` makes the next key whole on the offline machine
+  new     A new release key: the seed split 2 of 3 (share A comes with the phone's pairing), share B sealed under its own passphrase into a file, share C printed. The key goes into the macOS Keychain behind a fingerprint; `--dev` makes the sealed dev key of a dev build instead. `--offline-export <file>` makes a whole key on the offline machine (the next key, or the offline signer's)
   import  The release key rebuilt from any two shares (a sealed share file asks for its passphrase), checked against the public key the shares name
   status  The dev key, the compiled-in current and next keys, the Keychain
+  forget  Remove the release key from this computer's Keychain: only its shares or its export bring it back
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
@@ -6253,7 +6304,7 @@ Its subcommands: `release key new [--dev] --share-b <file> [--share-c <file>] [-
 
 ##### `azctl release key new`
 
-A new release key: the seed split 2 of 3 (share A comes with the phone's pairing), share B sealed under its own passphrase into a file, share C printed. `--dev` makes the sealed dev key (phase A); the production key needs the Keychain (phase B). `--offline-export <file>` makes the next key whole on the offline machine
+A new release key: the seed split 2 of 3 (share A comes with the phone's pairing), share B sealed under its own passphrase into a file, share C printed. The key goes into the macOS Keychain behind a fingerprint; `--dev` makes the sealed dev key of a dev build instead. `--offline-export <file>` makes a whole key on the offline machine (the next key, or the offline signer's)
 
 ```
 azctl release key new [OPTIONS]
@@ -6286,17 +6337,20 @@ Options:
 The release key rebuilt from any two shares (a sealed share file asks for its passphrase), checked against the public key the shares name
 
 ```
-azctl release key import [OPTIONS] --share <SHARES>
+azctl release key import [OPTIONS]
 
 Options:
-      --dev               
-      --env <ENV>         Environment: trial | live (dev commands use their own `dev` environment)
-      --share <SHARES>    
-      --yes               Answer yes to confirmations (scripted tests against a test account only)
-      --json              One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
-      --passphrase-stdin  
-      --dry-run           
-  -h, --help              Print help
+      --dev                
+      --env <ENV>          Environment: trial | live (dev commands use their own `dev` environment)
+      --share <SHARES>     
+      --yes                Answer yes to confirmations (scripted tests against a test account only)
+      --export <EXPORT>    The rotation: the next key's sealed export becomes the key of this computer
+      --json               One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --share-b <SHARE_B>  With `--export`: where the shares B and C of the key go, as for `release key new`
+      --share-c <SHARE_C>  
+      --passphrase-stdin   
+      --dry-run            
+  -h, --help               Print help
 ```
 
 ##### `azctl release key status`
@@ -6307,6 +6361,21 @@ The dev key, the compiled-in current and next keys, the Keychain
 azctl release key status [OPTIONS]
 
 Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+##### `azctl release key forget`
+
+Remove the release key from this computer's Keychain: only its shares or its export bring it back
+
+```
+azctl release key forget [OPTIONS]
+
+Options:
+      --dry-run    
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
       --yes        Answer yes to confirmations (scripted tests against a test account only)
       --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
@@ -6406,13 +6475,14 @@ Arguments:
   <VERSION>     
 
 Options:
-      --dev               
-      --env <ENV>         Environment: trial | live (dev commands use their own `dev` environment)
-      --passphrase-stdin  
-      --yes               Answer yes to confirmations (scripted tests against a test account only)
-      --dry-run           
-      --json              One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
-  -h, --help              Print help
+      --dev                    
+      --env <ENV>              Environment: trial | live (dev commands use their own `dev` environment)
+      --signature <SIGNATURE>  The signature the offline signer made of this manifest (`release offline-sign`), instead of the key in the Keychain
+      --yes                    Answer yes to confirmations (scripted tests against a test account only)
+      --json                   One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --passphrase-stdin       
+      --dry-run                
+  -h, --help                   Print help
 ```
 
 #### `azctl image upload`
@@ -6649,7 +6719,7 @@ Arguments:
 Options:
       --env <ENV>         Environment: trial | live (dev commands use their own `dev` environment)
       --no-release        Do not sign with this computer's release key (the offline next key and a phone sign)
-      --dev               With the sealed dev key (phase A); else the Keychain's release key (phase B)
+      --dev               With the sealed dev key; else the Keychain's release key
       --yes               Answer yes to confirmations (scripted tests against a test account only)
       --json              One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --passphrase-stdin  The dev key's passphrase from one line of stdin
@@ -6672,7 +6742,7 @@ Arguments:
 Options:
       --env <ENV>         Environment: trial | live (dev commands use their own `dev` environment)
       --no-release        Do not sign with this computer's release key (the offline next key and a phone sign)
-      --dev               With the sealed dev key (phase A); else the Keychain's release key (phase B)
+      --dev               With the sealed dev key; else the Keychain's release key
       --yes               Answer yes to confirmations (scripted tests against a test account only)
       --json              One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --passphrase-stdin  The dev key's passphrase from one line of stdin
@@ -6696,7 +6766,7 @@ Arguments:
 Options:
       --env <ENV>         Environment: trial | live (dev commands use their own `dev` environment)
       --no-release        Do not sign with this computer's release key (the offline next key and a phone sign)
-      --dev               With the sealed dev key (phase A); else the Keychain's release key (phase B)
+      --dev               With the sealed dev key; else the Keychain's release key
       --yes               Answer yes to confirmations (scripted tests against a test account only)
       --json              One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --passphrase-stdin  The dev key's passphrase from one line of stdin
@@ -6724,6 +6794,57 @@ Options:
       --json              One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --passphrase-stdin  
   -h, --help              Print help
+```
+
+### `azctl operator-card`
+
+The card customers add this storage service with in AzDrive, azdrive and the Sync SDK: a signed text with the name, the address of the token server, the storage hosts and the key of the prices
+
+```
+azctl operator-card [OPTIONS] [COMMAND]
+
+Commands:
+  show     The published card: its name, its number, the fingerprint to tell customers, its link
+  publish  Signs a card and publishes it at the token server. A later one replaces it: customers keep their drives
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+#### `azctl operator-card show`
+
+The published card: its name, its number, the fingerprint to tell customers, its link
+
+```
+azctl operator-card show [OPTIONS]
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --out <OUT>  Write the card into this file
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+#### `azctl operator-card publish`
+
+Signs a card and publishes it at the token server. A later one replaces it: customers keep their drives
+
+```
+azctl operator-card publish [OPTIONS] --name <NAME>
+
+Options:
+      --env <ENV>                    Environment: trial | live (dev commands use their own `dev` environment)
+      --name <NAME>                  The name customers see
+      --token-server <TOKEN_SERVER>  The address of the token server, https://token.example.com (dev: the local one)
+      --yes                          Answer yes to confirmations (scripted tests against a test account only)
+      --host <HOSTS>                 A host of the storage, or .example.com for every name below it; more than once for several
+      --json                         One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --contact <CONTACT>            How customers reach you [default: ""]
+  -h, --help                         Print help
 ```
 
 ### `azctl rollout`

@@ -159,6 +159,8 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     // One health pass before accepting, so the first connections never meet an empty backend set.
     health_pass(&state).await;
     tokio::spawn(health_loop(state.clone()));
+    crate::this_computer_only("dev-lb --listen", &listen)?;
+    crate::this_computer_only("dev-lb --admin", &admin)?;
     tokio::spawn(admin_server(state.clone(), admin.parse()?));
     let listener = TcpListener::bind(&listen).await?;
     log::info!("listening on {listen}, backends {:?}", state.backends());

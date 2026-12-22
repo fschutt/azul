@@ -13,7 +13,7 @@ pub(crate) const EN: &str = include_str!("../resources/en.ftl");
 pub(crate) const DE: &str = include_str!("../resources/de.ftl");
 
 /// AzTasks' resources per language.
-const RESOURCES: [(&str, &str); 2] = [("en", EN), ("de", DE)];
+const RESOURCES: [(&str, &str); 4] = [("en", EN), ("de", DE), ("en", azul_importer::words::EN), ("de", azul_importer::words::DE)];
 
 /// Every resource the engine gets, per language: appkit's, then AzTasks' (the tests read them).
 #[cfg(test)]

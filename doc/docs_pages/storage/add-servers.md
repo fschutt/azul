@@ -22,7 +22,7 @@ After one server, the next step is three servers. The layouts start at three ser
 ## Set up
 
 1. Add the first new server as in [Install the first server](/storage/docs/install): `server add`, boot the ISO, check the report, `server confirm`. Repeat for each new server.
-2. Open Servers > Map in AzCtl. The new servers and disks are drawn dashed. Every datacenter shows its servers and disks as tiles with state, size, share and fill.
+2. Open Servers & disks > Map in AzCtl. The new servers and disks are drawn dashed. Every datacenter shows its servers and disks as tiles with state, size, share and fill.
 3. Pick the placement rule that fits the servers you have. Each rule shows what the map would survive under it. In the terminal:
 
    ```bash

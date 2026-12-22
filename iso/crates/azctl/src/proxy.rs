@@ -76,6 +76,7 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     for (port, target) in &routes {
         add_route(&state, *port, target).await?;
     }
+    crate::this_computer_only("proxy --admin", &admin)?;
     log::info!("fault proxy on admin {admin}, routes {routes:?}");
     admin_server(state, admin.parse()?).await;
     Ok(0)

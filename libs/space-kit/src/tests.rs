@@ -1,19 +1,24 @@
 //! Two and three devices of one account on a folder. Every device has a keyring of its own; the
 //! folder is all they share.
 
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{
+    path::Path,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use azul_storage::{
     keyring::{KeyringStore, MemoryKeyring},
     meta::RestoreSource,
     testing::TempDir,
-    Drive, DriveError, ListRequest,
+    Drive, DriveError, ListRequest, Precondition,
 };
 
 use crate::*;
 
 mod leaving;
 mod links;
+mod moment;
 mod people;
 mod removal;
 mod spaces;
@@ -104,6 +109,38 @@ fn copy_tree(from: &Path, to: &Path) {
             std::fs::copy(entry.path(), target).unwrap();
         }
     }
+}
+
+type Then = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
+
+/// A folder where something happens right before one write: after everything was looked at, and before it is
+/// written. `at` says which one.
+struct Meanwhile {
+    below: ServiceFolder,
+    at: fn(&str, &Precondition) -> bool,
+    then: Then,
+}
+
+impl azul_storage::DriveDelegate for Meanwhile {
+    fn below(&self) -> &dyn Drive {
+        &self.below
+    }
+    fn put_if(&self, key: &str, bytes: &[u8], condition: &Precondition) -> Result<Option<String>> {
+        if (self.at)(key, condition) {
+            let then = self.then.lock().unwrap().take();
+            if let Some(then) = then {
+                then();
+            }
+        }
+        self.below().put_if(key, bytes, condition)
+    }
+}
+
+azul_storage::delegate_drive!(Meanwhile);
+
+fn meanwhile(root: &Path, at: fn(&str, &Precondition) -> bool) -> (Arc<Meanwhile>, Then) {
+    let then = Then::default();
+    (Arc::new(Meanwhile { below: ServiceFolder::new(root), at, then: Arc::clone(&then) }), then)
 }
 
 fn denied<T: std::fmt::Debug>(result: Result<T>) -> String {

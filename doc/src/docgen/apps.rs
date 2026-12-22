@@ -73,15 +73,16 @@ fn entry_of<'a>(map: &'a SiteMap, app: &App) -> Option<&'a GroupApp> {
 
 /// The name of an app on its pages: the title, the headings, the releases and the links. The app of the
 /// suite has the name of its entry in the site map. An app in a group has the name the menu shows for it,
-/// so the menu and the page cannot call it two things. A hidden demo has the name of the demo list without
-/// the `Az`. The package stays the technical name, see [`short_name`].
+/// so the menu and the page cannot call it two things. A hidden demo has the name of its entry in
+/// `[[hidden_app]]`, else that of the demo list without the `Az`. The package stays the technical name, see [`short_name`].
 fn name_of<'a>(map: &'a SiteMap, app: &'a App) -> &'a str {
     if let Some(suite) = suite_of(map, app) {
         return suite.name.as_str();
     }
-    match entry_of(map, app) {
-        Some(entry) => entry.name.as_str(),
-        None => short_name(app.display_name()),
+    match (entry_of(map, app), map.hidden_apps.iter().find(|a| a.package == app.package)) {
+        (Some(entry), _) => entry.name.as_str(),
+        (None, Some(hidden)) => hidden.name.as_str(),
+        (None, None) => short_name(app.display_name()),
     }
 }
 

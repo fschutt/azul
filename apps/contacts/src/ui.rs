@@ -36,7 +36,7 @@ use azul::{
         ButtonOnClickCallbackType, CheckBoxOnToggleCallbackType, ChipOnRemoveCallbackType,
         DatePickerOnChangeCallbackType, DropDownOnChoiceChangeCallbackType,
         NumberInputOnValueChangeCallbackType, SegmentedOnChangeCallbackType, SwitchOnToggleCallbackType,
-        TextAreaOnTextInputCallbackType, TextInputOnTextInputCallbackType,
+        TextAreaOnTextInputCallbackType, TextInputOnTextInputCallbackType, TimerCallbackInfo, TimerCallbackReturn,
     },
     dialog::{FileDialog, FileOpenResult},
     dom::{AccessibilityInfo, AccessibilityRole, ClipboardContent},
@@ -46,6 +46,7 @@ use azul::{
     prelude::*,
     shells::ShellEmptyState,
     str::String as AzString,
+    time::{Duration, SystemTimeDiff},
     vec::{StyledTextRunVec, U8VecRef},
     widgets::{
         Avatar, AvatarSize, ButtonType, CheckBoxState, Chip, ChipState, DatePicker, DatePickerState, DropDown,
@@ -65,7 +66,11 @@ use azul_appkit::{
     shortcuts::Shortcut,
     ui::{self as kit, AppSection},
 };
-use azul_pim::write_queue::MainClose;
+use azul_appkit::shared_folder::{self, Answer, Rules, SharedFolder};
+use azul_pim::{
+    records::{self, Record},
+    write_queue::{CloseHold, MainClose, Write, WriteQueue},
+};
 
 use crate::{
     actions::{self, Action},
@@ -74,7 +79,7 @@ use crate::{
     dupes::{self, MergePlan, Pair, Pick},
     ids,
     nav::{self, Counts, Shown},
-    recent, sample, store,
+    recent, sample, server_book, shared, store,
     store::{ImportRow, ImportStatus},
     ui_frame, ui_sheet::Sheet,
     vcard::{Property, Version},
@@ -118,7 +123,7 @@ pub static SHORTCUTS: [Shortcut; 11] = [
 ];
 
 /// The app's category of the settings page (said by `azcontacts-category-contacts`).
-static APP_CATEGORIES: [&str; 1] = ["Contacts"];
+static APP_CATEGORIES: [&str; 2] = ["Contacts", "Accounts"];
 
 /// The labels the edit form offers: vCard's words, kept in the files as they are; the window
 /// says them by `azcontacts-label-<label>` ([`label_word`]).
@@ -126,10 +131,19 @@ pub static PHONE_LABELS: [&str; 6] = ["mobile", "work", "home", "main", "fax", "
 pub static EMAIL_LABELS: [&str; 3] = ["home", "work", "other"];
 pub static ADDRESS_LABELS: [&str; 3] = ["home", "work", "other"];
 
-const TAG_LOAD: u64 = 1;
-pub(crate) const TAG_WRITE: u64 = 2;
+const TAG_BOOK: u64 = 1;
 const TAG_IMPORT_FILE: u64 = 3;
-const TAG_SAMPLE: u64 = 4;
+
+/// The contact files in the data folder, which another device or the Azlin Bridge writes into too.
+const BOOK_RULES: Rules = Rules {
+    prefixes: &["contacts/"],
+    reads: shared::reads,
+    merged: shared::reads,
+    merge: shared::merge_file,
+    kind: records::kind::<Contact>,
+};
+/// How often the window looks whether something outside changed, and starts waiting writes, ms.
+const TICK_MS: u64 = 1000;
 
 /// How many of the sample's contacts are "recently added" (the last days, three days apart).
 const SAMPLE_RECENT: usize = 6;
@@ -231,6 +245,8 @@ impl Reading {
 /// The app's state.
 pub struct ContactsApp {
     pub kit: RefAny,
+    /// The import window (azlin-importer).
+    pub(crate) importer: azul_importer::ui::Host,
     pub data_root: PathBuf,
     pub sample: bool,
     pub import_files: Vec<PathBuf>,
@@ -246,9 +262,16 @@ pub struct ContactsApp {
     /// The sidebar's two sections: the address books, the groups.
     pub nav_open: [bool; 2],
     pub notice: String,
-    /// The contact files on their way to the drive, and the window's close held while they
-    /// land (a close no longer drops a save that was still being written).
-    pub writes: azul_appkit::files::PendingWrites,
+    /// The writes that wait for the drive, and the batch on its way.
+    pub(crate) queue: WriteQueue,
+    pub(crate) flight: Vec<Write>,
+    /// The contact files as this device last read or wrote them: a save merges with what another
+    /// device changed since.
+    pub(crate) folder: SharedFolder,
+    /// The window's close, held while the writes land.
+    pub(crate) close_hold: CloseHold,
+    /// The sample's files are being written: they are said as one.
+    pub(crate) sample_writes: bool,
     /// Delete was pressed: ask first.
     pub confirm_delete: bool,
     /// Pairs the user said are not duplicates (by UID).
@@ -295,6 +318,8 @@ pub struct ContactsApp {
     pub(crate) merged_away: Vec<(String, String)>,
     /// An action the bar left to run once its own call is over (a PDF renders with the state let go).
     pub(crate) deferred: Option<Action>,
+    /// The address books on a server (`server_book.rs`).
+    pub(crate) server: server_book::ServerBook,
 }
 
 pub(crate) fn now_secs() -> u64 {
@@ -425,6 +450,9 @@ impl ContactsApp {
             None => (PathBuf::from("."), SortBy::First, Version::V4, Vec::new(), false, true),
         };
         let form = form_from_env("AZCONTACTS_FORM");
+        let target = k.downcast_ref::<kit::Kit>().and_then(|kit| server_book::target_of(&kit.settings).map(str::to_string));
+        let server = server_book::ServerBook::new(&data_root, target.as_deref());
+        let folder_root = data_root.clone();
         ContactsApp {
             kit: kit_ref,
             data_root,
@@ -439,7 +467,11 @@ impl ContactsApp {
             reading: Reading::Card,
             nav_open: [true, true],
             notice: String::new(),
-            writes: azul_appkit::files::PendingWrites::default(),
+            queue: WriteQueue::new(),
+            flight: Vec::new(),
+            folder: SharedFolder::new(TAG_BOOK, &folder_root, store::APP_FOLDER, BOOK_RULES),
+            close_hold: CloseHold::default(),
+            sample_writes: false,
             confirm_delete: false,
             ignored,
             export_version: version,
@@ -454,12 +486,14 @@ impl ContactsApp {
             preview_size: 0.0,
             scroll: ListScroll::new(),
             sheet: None,
+            importer: azul_importer::ui::Host::default(),
             ribbon_tab: 1,
             can_share: false,
             pending_open: Vec::new(),
             bar: azul_appkit::command_bar::BarState::default(),
             merged_away: Vec::new(),
             deferred: None,
+            server,
         }
     }
 
@@ -498,7 +532,15 @@ impl ContactsApp {
     }
 
     pub(crate) fn duplicates(&self) -> Vec<Pair> {
-        dupes::find_duplicates(&self.book, dupes::THRESHOLD, &self.ignored)
+        let mut pairs = dupes::find_duplicates(&self.book, dupes::THRESHOLD, &self.ignored);
+        // The first one stays when the two are merged: of a contact of this device and one of a server's address book the
+        // server's, which the person's other devices have too.
+        for pair in &mut pairs {
+            if self.server.has(&self.book[pair.b].uid) && !self.server.has(&self.book[pair.a].uid) {
+                std::mem::swap(&mut pair.a, &mut pair.b);
+            }
+        }
+        pairs
     }
 
     pub(crate) fn select(&mut self, uid: Option<String>) {
@@ -792,6 +834,9 @@ pub(crate) fn edit_view(s: &ContactsApp, app: &RefAny, form: &Form) -> Dom {
             primary("azcontacts-save", ids::EDIT_SAVE, app, on_edit_save),
         ],
     ));
+    if form.original.is_none() {
+        children.extend(server_book::target_row(s, app));
+    }
     let mut photo_row = vec![
         avatar(s, d, AvatarSize::Medium),
         button("azcontacts-change-photo", ids::EDIT_PHOTO, app, on_photo_choose),
@@ -1308,7 +1353,7 @@ pub(crate) fn merge_view(s: &ContactsApp, app: &RefAny, st: &MergeState) -> Dom 
 }
 
 fn settings_sections(s: &ContactsApp, app: &RefAny) -> Vec<AppSection> {
-    vec![AppSection {
+    vec![azlin_dav_ui::section::<ContactsApp>(&s.server.page, app, 1), AppSection {
         category: 0,
         title: "azcontacts-list-and-files".to_string(),
         content: column(
@@ -1393,6 +1438,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         .with_child(ui_frame::window(s, &app, &info))
         .with_callback(EventFilter::Window(WindowEventFilter::VirtualKeyDown), app.clone(), on_key)
         .with_callback(EventFilter::Window(WindowEventFilter::CloseRequested), app.clone(), on_close_requested)
+        .with_callback(EventFilter::Window(WindowEventFilter::WindowFocusReceived), app.clone(), on_window_focus)
         .with_callback(EventFilter::Window(WindowEventFilter::DroppedFile), app, on_dropped_file)
 }
 
@@ -1495,7 +1541,12 @@ extern "C" fn on_close_requested(mut data: RefAny, mut info: CallbackInfo) -> Up
         info.prevent_window_close();
         return Update::RefreshDom;
     }
-    match s.writes.close_requested() {
+    if s.server.page.holds_close() {
+        println!("AZCONTACTS_CLOSE_WAITS");
+        info.prevent_window_close();
+        return Update::DoNothing;
+    }
+    match close_step(&mut s) {
         MainClose::Close => Update::DoNothing,
         MainClose::Wait => {
             println!("AZCONTACTS_CLOSE_WAITS");
@@ -1503,12 +1554,18 @@ extern "C" fn on_close_requested(mut data: RefAny, mut info: CallbackInfo) -> Up
             Update::DoNothing
         }
         MainClose::Tell => {
-            let failed = s.writes.failed();
+            let failed = s.queue.failures().len();
             s.notice = t_args("azcontacts-not-written-close", &[("count", Arg::from(failed))]);
             info.prevent_window_close();
             Update::RefreshDom
         }
     }
+}
+
+/// What a close request does now: writes on their way hold it, failed ones are said once.
+fn close_step(s: &mut ContactsApp) -> MainClose {
+    let failures = s.queue.failures().len();
+    s.close_hold.request(!s.queue.is_idle(), failures)
 }
 
 /// Runs `f` on the app's state; the window is rebuilt afterwards.
@@ -1588,12 +1645,28 @@ pub(crate) fn avatar(s: &ContactsApp, c: &Contact, size: AvatarSize) -> Dom {
     a.dom()
 }
 
-pub(crate) fn write_files(s: &mut ContactsApp, info: &mut CallbackInfo, app: &RefAny, jobs: Vec<FileJob>, tag: u64) {
-    if jobs.is_empty() {
-        return;
+/// Queues `writes` and starts them when nothing else is on its way.
+pub(crate) fn write_files(s: &mut ContactsApp, info: &mut CallbackInfo, app: &RefAny, writes: Vec<Write>) {
+    for write in writes {
+        match write {
+            Write::Put { key, bytes } => s.queue.put(key, bytes),
+            Write::Delete { key } => s.queue.delete(key),
+        }
     }
-    s.writes.started();
-    kit::spawn_file_jobs(info, &s.data_root, jobs, app.clone(), tag, on_files_done);
+    pump(s, info, app);
+}
+
+/// Starts the next batch of writes when no batch and no scan is on its way.
+fn pump(s: &mut ContactsApp, info: &mut CallbackInfo, app: &RefAny) {
+    if let Some(batch) = s.folder.pump(&mut s.queue, info, app, on_folder_done) {
+        s.flight = batch;
+    }
+}
+
+/// The write of a contact's file.
+fn put_contact(c: &Contact) -> Write {
+    let (key, bytes) = store::file_of(c);
+    Write::Put { key, bytes }
 }
 
 /// Puts a contact into the book (replacing the one with its UID) and writes its file; a contact
@@ -1604,12 +1677,15 @@ pub(crate) fn save_contact(s: &mut ContactsApp, info: &mut CallbackInfo, app: &R
     if existing.is_none() {
         mark_added(&mut c, now_secs());
     }
-    let (key, bytes) = store::file_of(&c);
+    let on_server = server_book::store(s, &mut c);
     match existing {
         Some(i) => s.book[i] = c.clone(),
         None => s.book.push(c.clone()),
     }
-    write_files(s, info, app, vec![FileJob::Put { key, bytes }], TAG_WRITE);
+    if !on_server {
+        write_files(s, info, app, vec![put_contact(&c)]);
+    }
+    server_book::go(s, info, app);
     s.select(Some(c.uid));
     s.chose_selected();
 }
@@ -1641,7 +1717,7 @@ pub(crate) fn export_contacts(s: &mut ContactsApp, info: &mut CallbackInfo, app:
             ("path", Arg::from(azul_appkit::data::local_path(&s.data_root, &key).display().to_string())),
         ],
     );
-    write_files(s, info, app, vec![FileJob::Put { key, bytes: text.into_bytes() }], TAG_WRITE);
+    write_files(s, info, app, vec![Write::Put { key, bytes: text.into_bytes() }]);
 }
 
 /// A file arrives (a command-line argument, a drop on the window, File's Import picker or the typed
@@ -1705,15 +1781,9 @@ pub(crate) fn load_sample(s: &mut ContactsApp, info: &mut CallbackInfo, app: &Re
     }
     s.book = sample::sample_book();
     mark_sample_added(&mut s.book, now_secs());
-    let jobs: Vec<FileJob> = s
-        .book
-        .iter()
-        .map(|c| {
-            let (key, bytes) = store::file_of(c);
-            FileJob::Put { key, bytes }
-        })
-        .collect();
-    write_files(s, info, app, jobs, TAG_SAMPLE);
+    s.sample_writes = true;
+    let writes = s.book.iter().map(put_contact).collect();
+    write_files(s, info, app, writes);
     true
 }
 
@@ -1752,6 +1822,32 @@ pub(crate) fn empty_import() -> ImportState {
     }
 }
 
+/// Where the merge screen is: its place, the two contacts and what is chosen for them.
+pub(crate) struct MergePlace {
+    index: usize,
+    pair: Option<(String, String)>,
+    plan: MergePlan,
+}
+
+/// The place of the merge screen, when it is open.
+pub(crate) fn merge_place(s: &ContactsApp) -> Option<MergePlace> {
+    let Reading::Merge(st) = &s.reading else { return None };
+    let uid = |i: usize| s.book.get(i).map(|c| c.uid.clone());
+    Some(MergePlace { index: st.index, pair: st.pairs.get(st.index).and_then(|p| Some((uid(p.a)?, uid(p.b)?))), plan: st.plan })
+}
+
+/// The book is another one: the merge screen stays at its two contacts with what is chosen; when they are no pair any
+/// more, it shows the next one.
+pub(crate) fn merge_goes_on(s: &mut ContactsApp, place: MergePlace) {
+    let pairs = s.duplicates();
+    let is_pair = |p: &Pair| place.pair.as_ref().is_some_and(|(a, b)| s.book[p.a].uid == *a && s.book[p.b].uid == *b);
+    let (index, plan) = match pairs.iter().position(is_pair) {
+        Some(index) => (index, place.plan),
+        None => (place.index.min(pairs.len().saturating_sub(1)), MergePlan::default()),
+    };
+    s.reading = Reading::Merge(MergeState { pairs, index, plan });
+}
+
 pub(crate) fn open_duplicates(s: &mut ContactsApp) {
     let pairs = s.duplicates();
     println!("AZCONTACTS_DUPLICATES {}", pairs.len());
@@ -1774,50 +1870,166 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
     // The files other apps open with AzContacts or share to it (the types it opens are declared in scripts/demo_apps.toml): the request that
     // started the app waits for this handler and arrives when it is set.
     info.set_open_handler(app.clone(), on_open);
-    kit::spawn_file_jobs(
-        &mut info,
-        &s.data_root,
-        vec![FileJob::GetAll {
-            prefix: format!("{}/", store::APP_FOLDER),
-            suffix: store::SUFFIX.to_string(),
-        }],
-        app.clone(),
-        TAG_LOAD,
-        on_files_done,
-    );
+    let timer = Timer::create(app.clone(), on_tick, info.get_system_time_fn())
+        .with_interval(Duration::System(SystemTimeDiff::from_millis(TICK_MS)));
+    info.add_timer(TimerId::unique(), timer);
+    let s = &mut *s;
+    s.folder.look(&s.queue, &mut info, &app, on_folder_done);
     Update::DoNothing
+}
+
+/// Every second: what another device changed, the writes that wait.
+extern "C" fn on_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
+    let app = data.clone();
+    if let Some(mut s) = data.downcast_mut::<ContactsApp>() {
+        let s = &mut *s;
+        let info = &mut info.callback_info;
+        s.folder.tick(&mut s.queue, info, &app, on_folder_done);
+        pump(s, info, &app);
+    }
+    TimerCallbackReturn::continue_unchanged()
+}
+
+/// The user is back at the window: what changed outside meanwhile is read.
+pub(crate) extern "C" fn on_window_focus(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let app = data.clone();
+    if let Some(mut s) = data.downcast_mut::<ContactsApp>() {
+        let s = &mut *s;
+        if s.loaded {
+            s.folder.look(&s.queue, &mut info, &app, on_folder_done);
+        }
+    }
+    Update::DoNothing
+}
+
+/// The answer of a scan or of a batch of writes.
+extern "C" fn on_folder_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo) -> Update {
+    let Some(answer) = shared_folder::take_answer(&mut msg) else {
+        return Update::DoNothing;
+    };
+    with_app_if(&mut app, &mut info, |s, info, handle| {
+        let changed = folder_answered(s, info, handle, answer);
+        pump(s, info, handle);
+        changed
+    })
+}
+
+/// Takes in what another device changed; whether the window shows something else now. Called after every
+/// batch and look, also without a change ([`records::apply`]).
+pub(crate) fn take_changes(s: &mut ContactsApp, changes: &[azul_pim::shared_files::Change]) -> bool {
+    let place = merge_place(s);
+    let news = records::apply(&mut s.book, &mut s.queue, &mut s.folder.known, changes);
+    if !news.changed {
+        return false;
+    }
+    if let Some(name) = news
+        .both
+        .first()
+        .and_then(|key| s.book.iter().find(|c| c.key() == *key))
+        .map(shown_name)
+    {
+        s.notice = t_args("azcontacts-both-kept", &[("name", Arg::from(name))]);
+    }
+    // The merge screen names its pairs by their places in the book.
+    if let Some(place) = place {
+        merge_goes_on(s, place);
+    }
+    if s.loaded && s.selected_index().is_none() {
+        s.confirm_delete = false;
+        let first = s.view().first().map(|&i| s.book[i].uid.clone());
+        s.select(first);
+    }
+    true
+}
+
+fn folder_answered(s: &mut ContactsApp, info: &mut CallbackInfo, app: &RefAny, answer: Answer) -> bool {
+    let taken = s.folder.take(&mut s.queue, answer);
+    let unread = s.folder.known.unread().len();
+    if !taken.of_batch {
+        for key in s.folder.known.unread() {
+            eprintln!("[azcontacts] {key} is not read: no vCard, or not a contact's file name");
+        }
+    }
+    for (key, why) in &taken.errors {
+        eprintln!("[azcontacts] {key}: {why}");
+    }
+    let mut changed = take_changes(s, &taken.changes);
+    if !s.loaded {
+        let problems = unread + taken.errors.len();
+        if problems > 0 {
+            s.notice = t_args("azcontacts-files-not-read", &[("count", Arg::from(problems))]);
+        }
+        if s.sample {
+            load_sample(s, info, app);
+        }
+        s.loaded = true;
+        println!("AZCONTACTS_LOADED {}", s.book.len());
+        after_load(s, info, app);
+        azlin_dav_ui::start::<ContactsApp>(app, &mut s.server.page, info);
+        changed = true;
+    }
+    if !taken.of_batch {
+        return changed;
+    }
+    let batch = std::mem::take(&mut s.flight);
+    let deleted = |key: &str| batch.iter().any(|w| matches!(w, Write::Delete { key: k } if k == key));
+    let sample = std::mem::take(&mut s.sample_writes);
+    for key in &taken.landed {
+        match store::uid_of_key(key) {
+            Some(uid) if deleted(key) => println!("AZCONTACTS_DELETED {uid}"),
+            Some(_) if sample => {}
+            Some(uid) => println!("AZCONTACTS_SAVED {uid}"),
+            None if deleted(key) => {}
+            None => {
+                println!("AZCONTACTS_EXPORTED {key}");
+                s.notice = t_args(
+                    "azcontacts-exported",
+                    &[("path", Arg::from(azul_appkit::data::local_path(&s.data_root, key).display().to_string()))],
+                );
+            }
+        }
+    }
+    if sample {
+        println!("AZCONTACTS_SAMPLE_WRITTEN {}", taken.landed.len());
+    }
+    if taken.copies {
+        s.notice = t("azcontacts-both-kept-some");
+    }
+    for (write, why) in &taken.failed {
+        eprintln!("[azcontacts] {}: {why}", write.key());
+    }
+    if !taken.failed.is_empty() {
+        s.notice = t_args("azcontacts-not-written", &[("count", Arg::from(taken.failed.len()))]);
+    }
+    // Before a held close is let go: it waits for these too.
+    for key in taken.landed.iter().filter(|key| !deleted(key)) {
+        // The merged contact is on disk: the one it took in goes now.
+        while s.merged_away.iter().any(|(kept, _)| kept == key) {
+            if let Some(gone) = take_merged_away(s, key) {
+                s.queue.delete(gone);
+            }
+        }
+    }
+    server_book::go(s, info, app);
+    let failed = s.queue.failures().len();
+    match s.close_hold.landed(!s.queue.is_idle(), failed) {
+        // What went into a server's address book with these files is on its way too: that closes the window.
+        Some(MainClose::Close) if s.server.page.holds_close() => {}
+        Some(MainClose::Close) => {
+            println!("AZCONTACTS_CLOSED_AFTER_WRITES");
+            info.close_window();
+        }
+        Some(_) => s.notice = t_args("azcontacts-not-written-close", &[("count", Arg::from(failed))]),
+        None => {}
+    }
+    true
 }
 
 extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo) -> Update {
     let Some(reply) = kit::take_reply(&mut msg) else {
         return Update::DoNothing;
     };
-    with_app(&mut app, &mut info, |s, info, handle| match reply.tag {
-        TAG_LOAD => {
-            let mut files = Vec::new();
-            for outcome in reply.outcomes {
-                if let FileOutcome::GotAll { files: f, errors, .. } = outcome {
-                    files = f;
-                    for e in errors {
-                        eprintln!("[azcontacts] {e}");
-                    }
-                }
-            }
-            let (book, problems) = store::load(&files);
-            for p in &problems {
-                eprintln!("[azcontacts] {p}");
-            }
-            if !problems.is_empty() {
-                s.notice = t_args("azcontacts-files-not-read", &[("count", Arg::from(problems.len()))]);
-            }
-            s.book = book;
-            if s.sample {
-                load_sample(s, info, handle);
-            }
-            s.loaded = true;
-            println!("AZCONTACTS_LOADED {}", s.book.len());
-            after_load(s, info, handle);
-        }
+    with_app(&mut app, &mut info, |s, _info, _| match reply.tag {
         TAG_IMPORT_FILE => {
             let mut bytes = None;
             let mut problem = None;
@@ -1880,66 +2092,22 @@ extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Callback
                 }
             }
         }
-        TAG_SAMPLE | TAG_WRITE => {
-            let mut failed = 0;
-            let mut replaced = Vec::new();
-            for outcome in &reply.outcomes {
-                if let Some(e) = outcome.error() {
-                    failed += 1;
-                    eprintln!("[azcontacts] {e}");
-                    continue;
-                }
-                match outcome {
-                    FileOutcome::Put { key, .. } if reply.tag == TAG_WRITE => {
-                        // The merged contact is on disk: the one it took in goes now.
-                        replaced.extend(take_merged_away(s, key).map(|key| FileJob::Delete { key }));
-                        if let Some(uid) = key.strip_prefix("contacts/").and_then(|k| k.strip_suffix(".vcf")) {
-                            println!("AZCONTACTS_SAVED {uid}");
-                        } else {
-                            println!("AZCONTACTS_EXPORTED {key}");
-                            s.notice = t_args(
-                                "azcontacts-exported",
-                                &[("path", Arg::from(azul_appkit::data::local_path(&s.data_root, key).display().to_string()))],
-                            );
-                        }
-                    }
-                    FileOutcome::Deleted { key, .. } => {
-                        if let Some(uid) = store::uid_of_key(key) {
-                            println!("AZCONTACTS_DELETED {uid}");
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            if reply.tag == TAG_SAMPLE {
-                println!("AZCONTACTS_SAMPLE_WRITTEN {}", reply.outcomes.len() - failed);
-            }
-            if failed > 0 {
-                s.notice = t_args("azcontacts-not-written", &[("count", Arg::from(failed))]);
-            }
-            // Before the answer is counted: a held close waits for these too.
-            write_files(s, info, handle, replaced, TAG_WRITE);
-            match s.writes.answered(&reply.outcomes) {
-                Some(MainClose::Close) => {
-                    println!("AZCONTACTS_CLOSED_AFTER_WRITES");
-                    info.close_window();
-                }
-                Some(_) => {
-                    let failed = s.writes.failed();
-                    s.notice = t_args("azcontacts-not-written-close", &[("count", Arg::from(failed))]);
-                }
-                None => {}
-            }
-        }
         _ => {}
     })
 }
 
 /// The file of the contact the merged one written as `key` took in (the oldest merge first), taken off
-/// the list of what waits to be deleted.
-fn take_merged_away(s: &mut ContactsApp, key: &str) -> Option<String> {
+/// the list of what waits to be deleted. One in a server's address book has no file: it is deleted there.
+pub(crate) fn take_merged_away(s: &mut ContactsApp, key: &str) -> Option<String> {
     let at = s.merged_away.iter().position(|(kept, _)| kept == key)?;
-    Some(s.merged_away.remove(at).1)
+    let gone = s.merged_away.remove(at).1;
+    let uid = store::uid_of_key(&gone);
+    let on_server = uid.as_ref().is_some_and(|uid| server_book::remove(s, uid));
+    if let (true, Some(uid)) = (on_server, uid) {
+        // a sync may have shown it again meanwhile
+        s.book.retain(|c| c.uid != uid);
+    }
+    (!on_server).then_some(gone)
 }
 
 // ==== The list, the settings ====
@@ -1954,6 +2122,7 @@ pub(crate) fn leave_reading(s: &mut ContactsApp) -> bool {
         }
     }
     s.reading = Reading::Card;
+    s.server.forget_base();
     true
 }
 
@@ -1999,11 +2168,15 @@ pub(crate) fn request_close(s: &mut ContactsApp, info: &mut CallbackInfo) {
         println!("AZCONTACTS_CLOSE_ASKS");
         return;
     }
-    match s.writes.close_requested() {
+    if s.server.page.holds_close() {
+        println!("AZCONTACTS_CLOSE_WAITS");
+        return;
+    }
+    match close_step(s) {
         MainClose::Close => info.close_window(),
         MainClose::Wait => println!("AZCONTACTS_CLOSE_WAITS"),
         MainClose::Tell => {
-            let failed = s.writes.failed();
+            let failed = s.queue.failures().len();
             s.notice = t_args("azcontacts-not-written-close", &[("count", Arg::from(failed))]);
         }
     }
@@ -2051,7 +2224,12 @@ pub(crate) fn delete_selected(s: &mut ContactsApp, info: &mut CallbackInfo, app:
     let view = s.view();
     let pos = view.iter().position(|&x| x == i).unwrap_or(0);
     let removed = s.book.remove(i);
-    write_files(s, info, app, vec![FileJob::Delete { key: store::contact_key(&removed.uid) }], TAG_WRITE);
+    if !server_book::remove(s, &removed.uid) {
+        let key = store::contact_key(&removed.uid);
+        let copies = s.folder.known.held_copies(&key);
+        write_files(s, info, app, copies.into_iter().chain([key]).map(|key| Write::Delete { key }).collect());
+    }
+    server_book::go(s, info, app);
     let view = s.view();
     let next = view.get(pos.min(view.len().saturating_sub(1))).map(|&j| s.book[j].uid.clone());
     s.select(next);
@@ -2339,11 +2517,26 @@ pub fn finished_draft(form: &Form) -> (Contact, Vec<Text>) {
     (c, problems)
 }
 
+/// The form's `contact` with what another device changed in it while the form was open (`original` is
+/// the contact the form was opened with), and the other version when both changed one field.
+#[must_use]
+pub fn with_changes_outside(book: &[Contact], original: Option<&Contact>, contact: Contact) -> (Contact, Option<Contact>) {
+    let now = original.and_then(|o| book.iter().find(|c| c.uid == o.uid));
+    match (original, now) {
+        (Some(original), Some(now)) if now != original => {
+            let (one, conflict) = Contact::merge(Some(original), &contact, now);
+            (one, conflict.then(|| now.as_other()))
+        }
+        _ => (contact, None),
+    }
+}
+
 extern "C" fn on_edit_save(mut data: RefAny, mut info: CallbackInfo) -> Update {
     with_app(&mut data, &mut info, |s, info, handle| {
         let Reading::Edit(form) = &mut s.reading else {
             return;
         };
+        let original = form.original.clone();
         let (contact, problems) = finished_draft(form);
         if !problems.is_empty() {
             let said: Vec<String> = problems.iter().map(t_text).collect();
@@ -2352,6 +2545,11 @@ extern "C" fn on_edit_save(mut data: RefAny, mut info: CallbackInfo) -> Update {
             return;
         }
         s.reading = Reading::Card;
+        let (contact, other) = with_changes_outside(&s.book, original.as_ref(), contact);
+        if let Some(other) = other {
+            s.notice = t_args("azcontacts-both-kept", &[("name", Arg::from(shown_name(&other)))]);
+            save_contact(s, info, handle, other);
+        }
         save_contact(s, info, handle, contact);
     })
 }
@@ -2363,7 +2561,10 @@ extern "C" fn on_edit_cancel(mut data: RefAny, mut info: CallbackInfo) -> Update
 }
 
 extern "C" fn on_edit_discard(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    with_app(&mut data, &mut info, |s, _info, _| s.reading = Reading::Card)
+    with_app(&mut data, &mut info, |s, _info, _| {
+        s.reading = Reading::Card;
+        s.server.forget_base();
+    })
 }
 
 extern "C" fn on_edit_keep(mut data: RefAny, mut info: CallbackInfo) -> Update {
@@ -2549,12 +2750,17 @@ extern "C" fn on_import_run(mut data: RefAny, mut info: CallbackInfo) -> Update 
             return;
         };
         let group = st.group.trim().to_string();
-        let mut jobs = Vec::new();
+        let mut writes = Vec::new();
         let mut first = None;
         let mut count = 0;
+        let mut read_only = false;
         for row in st.rows.into_iter().filter(|r| r.selected) {
             let mut c = row.contact;
             store::ensure_uid(&mut c);
+            if server_book::is_read_only(s, &c.uid) {
+                read_only = true;
+                continue;
+            }
             if !group.is_empty() && !c.groups.contains(&group) {
                 c.groups.push(group.clone());
             }
@@ -2562,6 +2768,14 @@ extern "C" fn on_import_run(mut data: RefAny, mut info: CallbackInfo) -> Update 
             match s.book.iter().position(|x| x.uid == c.uid) {
                 Some(i) => {
                     carry_added(&s.book[i], &mut c);
+                    // a contact of a server's address book has no file here: it is changed there
+                    if s.server.has(&c.uid) {
+                        server_book::store(s, &mut c);
+                        s.book[i] = c.clone();
+                        first.get_or_insert(c.uid.clone());
+                        count += 1;
+                        continue;
+                    }
                     s.book[i] = c.clone();
                 }
                 None => {
@@ -2569,14 +2783,17 @@ extern "C" fn on_import_run(mut data: RefAny, mut info: CallbackInfo) -> Update 
                     s.book.push(c.clone());
                 }
             }
-            let (key, bytes) = store::file_of(&c);
-            jobs.push(FileJob::Put { key, bytes });
+            writes.push(put_contact(&c));
             first.get_or_insert(c.uid.clone());
             count += 1;
         }
         println!("AZCONTACTS_IMPORTED {count}");
         s.notice = t_args("azcontacts-imported", &[("count", Arg::from(count))]);
-        write_files(s, info, handle, jobs, TAG_WRITE);
+        if read_only {
+            s.notice = format!("{} {}", s.notice, t("azcontacts-server-read-only"));
+        }
+        write_files(s, info, handle, writes);
+        server_book::go(s, info, handle);
         if first.is_some() {
             s.select(first);
         }
@@ -2667,18 +2884,23 @@ extern "C" fn on_merge_run(mut data: RefAny, mut info: CallbackInfo) -> Update {
             return;
         };
         let (index, plan) = (st.index, st.plan);
+        if [pair.a, pair.b].iter().any(|&i| server_book::is_read_only(s, &s.book[i].uid)) {
+            s.notice = t("azcontacts-server-read-only");
+            return;
+        }
         let mut merged = dupes::merge(&s.book[pair.a], &s.book[pair.b], &plan);
         // two dates became one: the earlier
         keep_earliest_added(&mut merged);
-        let gone = s.book[pair.b].uid.clone();
         s.book[pair.a] = merged.clone();
-        s.book.remove(pair.b);
-        let (key, bytes) = store::file_of(&merged);
-        // The other file goes once this one is written (`on_files_done`).
-        s.merged_away.push((key.clone(), store::contact_key(&gone)));
-        write_files(s, info, handle, vec![FileJob::Put { key, bytes }], TAG_WRITE);
+        let other = s.book.remove(pair.b);
+        // The other file goes once this one is written (`folder_answered`).
+        s.merged_away.push((merged.key(), store::contact_key(&other.uid)));
         println!("AZCONTACTS_MERGED {}", merged.uid);
         s.notice = t_args("azcontacts-merged", &[("name", Arg::from(shown_name(&merged)))]);
+        if !server_book::store_merged(s, &merged, other) {
+            write_files(s, info, handle, vec![put_contact(&merged)]);
+        }
+        server_book::go(s, info, handle);
         s.selected = Some(merged.uid.clone());
         refresh_pairs(s, index);
     })

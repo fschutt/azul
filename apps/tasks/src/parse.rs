@@ -766,6 +766,11 @@ fn time_at(words: &Words<'_>, i: usize, filler: Option<&str>) -> Option<(usize, 
             }
         }
     }
+    // "9.30 Uhr": the dot is a time's only in front of "Uhr".
+    if next == "uhr" && w.contains('.') {
+        let (h, m) = clock(&w.replace('.', ":"))?;
+        return NaiveTime::from_hms_opt(h, m, 0).map(|t| (2, t));
+    }
     let is_clock_word = clock(w).is_some();
     if is_clock_word {
         // "9 pm", "9 Uhr", "9:30 Uhr".
@@ -889,6 +894,9 @@ mod tests {
         assert_eq!(p.title, "Zahnarzt");
         assert_eq!(p.due, Some(day(2026, 10, 2)));
         assert_eq!(p.time, time(9, 0));
+        let p = at_thursday("Zahnarzt morgen um 9.30 Uhr");
+        assert_eq!(p.title, "Zahnarzt");
+        assert_eq!(p.time, time(9, 30));
         let p = at_thursday("Meeting nächsten Freitag um 14 Uhr");
         assert_eq!(p.title, "Meeting");
         assert_eq!(p.due, Some(day(2026, 10, 2)));

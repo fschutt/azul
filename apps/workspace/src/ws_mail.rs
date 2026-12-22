@@ -88,10 +88,12 @@ fn mailboxes(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
         };
         let id = format!("workspace-person-{}", person.address());
         // a mailbox that is not made is made with one press; one that is made can get a new password
-        let (label, kind) = if person.mailbox == Mailbox::Yes { ("azworkspace-mailbox-new-password", "password") } else { ("azworkspace-mailbox-make", "make") };
-        let make = Act::MakeMailbox(person.address());
-        let press = if person.mailbox == Mailbox::Yes { Act::Ask(Box::new(make)) } else { make };
-        let end = vec![button(app, label, &format!("{id}-{kind}"), press)];
+        let (label, kind, act) = if person.mailbox == Mailbox::Yes {
+            ("azworkspace-mailbox-new-password", "password", Act::Password(crate::ws_password::PasswordAct::Ask(person.address())))
+        } else {
+            ("azworkspace-mailbox-make", "make", Act::MakeMailbox(person.address()))
+        };
+        let end = vec![button(app, label, &format!("{id}-{kind}"), act)];
         children.push(line_row(&id, level, &person.name, &format!("{} - {} - {}", person.address(), t(role_words(person.role)), words), end));
     }
     let has_domain = !ws.workspace.domains.is_empty();

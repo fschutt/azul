@@ -38,6 +38,10 @@
 //!   (`at_once` in [`Service::remove_device`]). The join codes made on it are over. A
 //!   device that joined with such a code before is a device like any other: look at the list
 //!   ([`Service::devices`]) and remove it, too.
+//! - What it had sent when it went is kept, what it sends afterwards is not taken. Whoever removes it signs a list
+//!   of the files that landed in that very moment, each with its hash (`uploads`, "When somebody goes"). In that
+//!   moment, between the entry of the removal and the list, a program that asks nobody could still add a file
+//!   as if it had sent it a moment before.
 //!
 //! What stays open to it: the names of spaces and members, also of those that come later, because the
 //! key for names is one for the life of the account; how many spaces and members there are; and the URLs

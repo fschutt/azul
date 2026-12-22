@@ -24,8 +24,9 @@ pub const MOST_TOTAL_BYTES: u64 = 20 << 30;
 const SHOWN_KEY: usize = 24;
 /// The most files read to work out a `hashFiles`, and the most in one entry.
 const MOST_FILES: usize = 200_000;
-/// Folders a `hashFiles` does not read: what git keeps, build output and installed packages are not part of a checkout.
-static SKIPPED_FOLDERS: [&str; 3] = [".git", "target", "node_modules"];
+/// Folders a `hashFiles` does not read: what git keeps, build output, installed packages and the files azci puts beside a job are not part
+/// of a checkout.
+static SKIPPED_FOLDERS: [&str; 4] = [".git", "target", "node_modules", ".azci-job"];
 
 /// A key as a job line shows it: the first letters, and `...` when there are more.
 pub fn short_key(key: &str) -> String {
@@ -184,7 +185,9 @@ fn copy_into(from: &Path, to: &Path, room: &mut u64) -> Result<(), String> {
     if meta.is_dir() {
         fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
         for entry in fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))?.flatten() {
-            copy_into(&entry.path(), &to.join(entry.file_name()), room)?;
+            if !crate::step_place::is_ours(&entry.file_name().to_string_lossy()) {
+                copy_into(&entry.path(), &to.join(entry.file_name()), room)?;
+            }
         }
         return Ok(());
     }

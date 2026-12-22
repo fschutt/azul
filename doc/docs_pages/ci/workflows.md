@@ -74,10 +74,29 @@ Run every job on one machine:
 azci run ci:push --node box
 ```
 
-Hand a secret to the jobs that read it in their `env:`:
+Hand a secret to the steps that name it:
 
 ```bash
 azci run ci:push --secret DEPLOY_TOKEN
+```
+
+### Actions of the marketplace
+
+A step with `uses: OWNER/REPO@VERSION` runs its action. JavaScript actions and composite actions run in the guest of the step, with the secrets that the step names and with the GitHub API when the step hands over the token of the job. azci fetches an action once, keeps it by its commit, and writes the commit into the run. `azci check` names every action whose version is a branch or a tag: a full commit always means the same code. The caches, the artifacts, the checkout and the setup actions of GitHub are done by azci itself.
+
+### Docker
+
+`docker run` in a step and `container:` of a job run on the tools of the store: `python:3.13` is the Python of the store, `node:24` its Node, `ubuntu`, `debian` and `alpine` are a shell with the usual programs. The command gets the folders of `-v` (below the folder of the job, or named volumes), the variables of `-e` and `--env-file`, the folder of `-w` and the program of `--entrypoint`, and its exit code is the one of `docker run`.
+
+A tag that asks for another version than the store has is told in the result, for example `python:3.11 runs as python 3.13`. Name your own images in `.azci/docker-images.toml`:
+
+```toml
+strict_tags = true          # another version than the tag asks for fails the step
+
+[[image]]
+match = ["acme/ci"]         # ghcr.io/acme/ci
+tools = ["git", "python"]   # tools of the store
+command = ["bash"]
 ```
 
 Deploy the pages of the workflow to your own servers. The folder of `actions/upload-pages-artifact` goes to the network of [azproxy](/pages/proxy/docs) in place of `actions/deploy-pages`:

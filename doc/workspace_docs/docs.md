@@ -6,24 +6,24 @@ AzWorkspace is the desktop app for managing your workspace infrastructure: serve
 
 ![Initial workspace setup flow: sign in, add a server with fingerprint verification, add a domain and DNS records, configure mail, and create the first mailbox](/docs-flow/workspace/setup.svg)
 
-1. Launch AzWorkspace. The initial **Sign in to your workspace** screen offers **Create new account**, **Log in**, and **Log in with a passkey**.
-2. The initial setup flow (**Your own mail, your own address**, roughly 20 minutes) walks through seven chapters: Start, Storage, Your address, Your server, Set up, Connect, and First mail.
+1. Launch AzWorkspace. The first screen offers **Create Account** and **Sign in**.
+2. On the Overview, the card **Mail on your own address** starts the first setup with **Let's start** (roughly 20 minutes). It walks through seven chapters: Start, Storage, Address, Server, Set up, Connect, and First mail.
 3. Select a goal: **Mail on my own address** or **Only look around**.
 4. Step through configuring storage, domain name, server connection, SSH key and host-key fingerprint check, mail server installation, DNS records, and the first mailbox.
 5. Click **Open the overview** to finish, or **Stop for now** to pause and resume from your current step later.
 
-Accounts use a signing key pair whose private half remains in the device keyring for automatic sign-in on future launches. Clicking **Sign out** clears the local credential.
+Accounts use a signing key pair whose private half remains in the device keyring. The device remembers a sign-in for up to `8` hours. Clicking **Sign out** ends it at once and leaves the key in the keyring.
 
 ## The sections
 
-Sidebar navigation lists nine sections in order:
+Sidebar navigation lists ten sections in order:
 
 - Overview: Overview, Graphs, Alerts.
 - Servers: Servers, Versions, Keys, Activity, Get a server, Graphs.
 - Domains: Domains, Names, Graphs.
 - Mail: Mailboxes, Set up, Health, Sync, Sending, Reputation, Graphs.
 - People: People, Groups, Permissions.
-- Runners: Runners, Secrets, Agents, Compute, Stores.
+- Runners: Runners, Runs, Secrets, Agents, Compute, Stores.
 - Pages: Pages, Pages VMs, Share links, Monitor, Versions, Health.
 - Databases: Databases, with a collapsed **Advanced** part.
 - Updates: Apps, Channel.
@@ -49,7 +49,7 @@ Networks group Pages VMs serving identical sites. Click **New network**, **Add a
 **Get a server** provisions new machines:
 
 - Select a server role and provider; each provider notes inbound/outbound mail support.
-- **Order in Azlin** integrates directly with DigitalOcean, Hetzner, Linode, or Vultr APIs: paste an API token, click **Check and keep**, browse **See offers** (with **Hide what is out of stock**, **Europe only**, and **Cheapest first** filters), click **Choose**, then **Confirm the order**. Progress tracks under **Your orders**.
+- **Order in Azlin** integrates directly with DigitalOcean, Hetzner, Linode, or Vultr APIs: paste an API token, click **Check and keep**, browse **See offers** (with **Hide what is out of stock**, **Europe only**, and **Cheapest first** filters), click **Choose**, then **Confirm the order**. Progress tracks under **Orders**.
 - **Order on its page** provides a five-step guided workflow for manual provider checkout: pick a region, **Copy the key**, **Open the order page**, paste the IP and click **Add the server**, or **Watch the stock**.
 - **To compare only** displays pricing across offers without ordering.
 
@@ -83,7 +83,7 @@ Every flow finishes by querying live DNS and updating record states automaticall
 To delegate DNS management to Cloudflare, open **Names** and click **Move the DNS** under **Let Cloudflare look after the DNS**:
 
 1. Supply a Cloudflare API token with Zone Edit, DNS Edit, and Account Settings Read.
-2. Click **Make the zone and read the lines** to import existing records from current nameservers or paste a zone file, then **Add N lines** (imported DNS-only).
+2. Click **Make the zone** to import existing records from current nameservers or paste a zone file, then **Add N lines** (imported DNS-only).
 3. Update nameservers at your registrar and click **I changed the name servers** (disabled while DNSSEC remains active).
 4. AzWorkspace polls every `30` seconds until Cloudflare activates the zone, then verifies all required records.
 
@@ -155,7 +155,7 @@ Opening Advanced views never accesses the keyring; keyring reads happen only whe
 
 ## Runners
 
-Runners are servers or workstations executing CI jobs via `azci`. **Add a runner** registers a host with tags (`Builds`, `Tests`, **Compute on**) and an option (**Computers of your team may hand heavy runs to this runner**) to share capacity; runner definitions are signed and synced to the workspace drive folder.
+Runners are servers or workstations executing CI jobs via `azci`. **Add a runner** registers a host with tags (`Builds`, `Tests`, **Compute on**) and an option (**Take heavy runs from team computers**) to share capacity; runner definitions are signed and synced to the workspace drive folder.
 
 - Agents: **Add an agent** registers coding agents, holding pending grants until you click **Confirm**.
 - Compute: Enables **Confidential compute** (**Turn on**, **Only while the runner is idle**).

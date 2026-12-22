@@ -34,6 +34,9 @@ pub struct CheckoutFacts {
     /// The day it was made (unix seconds).
     pub created_at: i64,
     pub vat_country: Option<String>,
+    /// Its buyer withdrew from it before the cash came: what comes now is booked and sent back.
+    #[serde(default)]
+    pub withdrawn: bool,
 }
 
 /// `payments cash show <code>`: what the code says and whether it can be activated.
@@ -159,7 +162,8 @@ pub fn cash_doc(
             }
             let expires = azlin_proto::time::rfc3339(f.created_at + tcash::EXPIRES_SECS.to_i64());
             let status = status_now(f, now);
-            if let Some(why) = status_problem(&status, &expires) {
+            let sent_back = f.withdrawn && status == "reversed";
+            if let Some(why) = status_problem(&status, &expires).filter(|_| !sent_back) {
                 d.problems.push(why);
             }
             d.expires_at = Some(expires);
@@ -372,7 +376,7 @@ pub fn list_text(d: &CashListDoc) -> String {
     out
 }
 
-const FACTS_SQL: &str = "select id, status, method, tier, months, amount_cents, created_at, vat_country from checkouts where id = ?";
+const FACTS_SQL: &str = "select id, status, method, tier, months, amount_cents, created_at, vat_country, approved_at is null and exists (select 1 from withdrawals w where w.checkout_id = checkouts.id) and not exists (select 1 from payment_events p where p.checkout_id = checkouts.id and p.kind = 'paid') as withdrawn from checkouts where id = ?";
 
 fn facts_of(r: Row<'_>) -> CheckoutFacts {
     CheckoutFacts {
@@ -384,6 +388,7 @@ fn facts_of(r: Row<'_>) -> CheckoutFacts {
         amount_cents: r.i64("amount_cents"),
         created_at: r.i64("created_at"),
         vat_country: r.opt_str("vat_country"),
+        withdrawn: r.opt_i64("withdrawn") == Some(1),
     }
 }
 
@@ -448,9 +453,12 @@ pub async fn activate(
         "post a `paid` event for checkout {id} ({}, provider_ref cash) to {endpoint}, signed with the webhook secret: the provider's path (payment_events, the tax journal, the drive sealed to the customer's claim key)",
         euros(received)
     ));
-    a.steps.push(
-        "the customer's app finds its drive at its next daily poll; nobody tells the customer (CONTRACT cash v1)".into(),
-    );
+    let withdrawn = doc.checkout.as_ref().is_some_and(|c| c.withdrawn);
+    a.steps.push(if withdrawn {
+        "the customer withdrew from this order: the money is booked and no drive is made; `azctl payments withdrawals` says how much goes back until when".into()
+    } else {
+        "the customer's app finds its drive at its next daily poll; nobody tells the customer (CONTRACT cash v1)".into()
+    });
     if received < price {
         a.warnings.push(format!(
             "short by {} (--accept-short): the books get what arrived",
@@ -484,7 +492,7 @@ pub async fn activate(
     let detail = format!("{id} {}", euros(received));
     ctl.log_done("ctl", "payments-cash-activate", Some(&detail))
         .await;
-    if after.as_deref() != Some("approved") {
+    if after.as_deref() != Some("approved") && !withdrawn {
         let now_is = after.clone().unwrap_or_else(|| "gone".into());
         a.warnings.push(format!(
             "the checkout is {now_is} now, not approved: `azctl payments list --all` shows its events"

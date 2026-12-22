@@ -487,7 +487,7 @@ pub(super) fn cmd_mail_drop(settings: &Settings, net: &Net, args: &Args) -> Resu
                 std::fs::read_to_string(&token_file)
                     .with_context(|| format!("the Cloudflare token file {}", token_file.display()))?,
             );
-            Some(Cloudflare::new((net.transports)(), &account_id, &token)?)
+            Some(Cloudflare::new((net.of_others)(), &account_id, &token)?)
         }
         (None, None) => None,
         _ => bail!("--cloudflare-account and --cloudflare-token-file go together"),

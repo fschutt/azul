@@ -5,10 +5,18 @@
 use std::sync::{Mutex, PoisonError};
 
 use azproxy::relay::topology::{command::to_json, config::Topology};
-use azworkspace_core::{site_day::SiteDay, stalwart_plan::Secret, words::Words};
+use azworkspace_core::{
+    site_day::SiteDay,
+    site_numbers::{self, tally::View},
+    stalwart_plan::Secret,
+    words::Words,
+};
 use serde_json::{json, Value};
 
-use crate::ws_connect_real::AzproxyConnect;
+use crate::{
+    ws_changes::{self, Seen},
+    ws_connect_real::AzproxyConnect,
+};
 
 /// What one server of the network said.
 #[derive(Clone, Debug, PartialEq)]
@@ -28,6 +36,10 @@ pub(crate) trait SiteBackend: Send + Sync {
     fn has_topologies(&self) -> bool;
     /// The last 24 hours of `host` on every server of `network`.
     fn day(&self, network: &str, host: &str) -> Result<SiteDay, Words>;
+    /// The numbers of the last `days` days on every server of `network`, put together.
+    fn numbers(&self, network: &str, host: &str, days: u32) -> Result<View, Words>;
+    /// What was changed on the servers of `network`: on this site, or on all of them.
+    fn changes(&self, network: &str, host: Option<&str>) -> Result<Seen, Words>;
     /// `azproxy relay WORDS --site HOST --network NETWORK --json`.
     fn relay(&self, network: &str, host: &str, words: &[&str], input: Option<&Secret>) -> Result<Vec<Said>, Words>;
     /// Makes the replica `name` the primary: the sentences for the person, and the servers that were not told. `admin` is an
@@ -82,6 +94,25 @@ impl SiteBackend for AzproxySite {
         } else {
             Err(Words::new("azworkspace-pages-backend-unreachable"))
         }
+    }
+
+    fn numbers(&self, network: &str, host: &str, days: u32) -> Result<View, Words> {
+        let ran = self.call(&["numbers", "--network", network, "--site", host, "--days", &days.to_string(), "--json"], None)?;
+        let value: Value = serde_json::from_slice(&ran.out).map_err(|_| failed(&ran.why))?;
+        View::of_json(&value).ok_or_else(|| failed(&ran.why))
+    }
+
+    fn changes(&self, network: &str, host: Option<&str>) -> Result<Seen, Words> {
+        let limit = ws_changes::ASKED.to_string();
+        let mut line = vec!["changes", "--network", network, "--limit", &limit, "--json"];
+        if let Some(host) = host {
+            line.extend(["--site", host]);
+        }
+        let ran = self.call(&line, None)?;
+        let value: Value = serde_json::from_slice(&ran.out).map_err(|_| failed(&ran.why))?;
+        let mut logs = value["servers"].as_array().and_then(|logs| logs.iter().take(64).map(azproxy::changes::Log::of_json).collect::<Option<Vec<_>>>()).ok_or_else(|| failed(&ran.why))?;
+        logs.iter_mut().for_each(|log| log.entries.truncate(ws_changes::ASKED));
+        Ok(Seen { logs, missed: value["missed"].as_array().into_iter().flatten().filter_map(Value::as_str).take(64).map(str::to_string).collect() })
     }
 
     fn relay(&self, network: &str, host: &str, words: &[&str], input: Option<&Secret>) -> Result<Vec<Said>, Words> {
@@ -175,6 +206,14 @@ impl SiteBackend for SampleSite {
 
     fn day(&self, _network: &str, host: &str) -> Result<SiteDay, Words> {
         Ok(SiteDay::sample(host, self.now, self.failing))
+    }
+
+    fn numbers(&self, _network: &str, _host: &str, days: u32) -> Result<View, Words> {
+        Ok(site_numbers::sample(days, self.now))
+    }
+
+    fn changes(&self, _network: &str, host: Option<&str>) -> Result<Seen, Words> {
+        Ok(ws_changes::sample(self.now, host))
     }
 
     fn relay(&self, _network: &str, _host: &str, words: &[&str], input: Option<&Secret>) -> Result<Vec<Said>, Words> {

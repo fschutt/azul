@@ -58,7 +58,7 @@ fn the_files_of_the_runner_are_named_for_the_cpu_and_a_missing_one_says_how_to_g
     let empty = dir.path().join("empty");
     std::fs::create_dir_all(&empty).unwrap();
     let no_azrun = find_files(Some(&empty), TRIPLE).unwrap_err();
-    assert!(no_azrun.message.contains(&format!("there is no azrun-{TRIPLE}")) && no_azrun.message.contains("cargo build --release"), "{}", no_azrun.message);
+    assert!(no_azrun.message.contains(&format!("there is no azrun-{TRIPLE}")) && no_azrun.message.contains("cargo zigbuild --release") && no_azrun.message.contains("--features sandbox"), "{}", no_azrun.message);
 
     let full = folder(&dir, &["b", "a"]);
     std::fs::remove_file(full.join(format!("wasmer-{TRIPLE}"))).unwrap();

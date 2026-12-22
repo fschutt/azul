@@ -209,6 +209,7 @@ fn manifest(channel: azlin_proto::image::Channel) -> azlin_proto::image::ImageMa
         inputs: Default::default(),
         channel,
         approvers_min: 0,
+        trust: None,
         floor: None,
         min_from: None,
         drivers: vec![],

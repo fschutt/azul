@@ -1,0 +1,31 @@
+[package]
+name = "azlin-page-approval"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    "Send to admin": a person sends a page (a signed .sdt file) to an admin over a drive that both can open, and the admin
+    approves or refuses it. The signed request, the signed decision, the folder they lie in on the drive, the review that is
+    made from the verified package, and what each side remembers. AzDrive and AzWorkspace share it. No window, no network of
+    its own: the drive is a trait of azlin-storage.
+"""
+publish = false
+
+[lib]
+name = "azlin_page_approval"
+path = "src/lib.rs"
+
+[dependencies]
+azlin-sdt = { path = "../sdt" }
+azlin-storage = { path = "../storage" }
+azlin-crypto = { path = "../crypto", default-features = false, features = ["os-rng"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[features]
+# Keys for the tests of the apps.
+testing = []
+
+[dev-dependencies]
+azlin-storage = { path = "../storage", features = ["testing"] }

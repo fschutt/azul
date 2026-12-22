@@ -49,7 +49,7 @@ pub struct Catalogue {
 ///
 /// `coreutils` is the package of Wasmer that every job has; what it lacks (`chmod`, `stat`, `df`, `install`, ...) comes from the GNU
 /// coreutils of the store.
-static PROVIDES: [(&str, &[&str]); 62] = [
+static PROVIDES: [(&str, &[&str]); 67] = [
     ("azci-bash", &["bash", "sh"]),
     (
         "coreutils",
@@ -131,6 +131,21 @@ static PROVIDES: [(&str, &[&str]); 62] = [
     ("rg", &["rg"]),
     ("fd", &["fd"]),
     ("wabt", &["wat2wasm", "wast2json", "wasm2wat", "wasm-interp", "wasm-validate", "wasm-strip"]),
+    ("cmake", &["cmake", "ctest", "cpack"]),
+    (
+        "autotools",
+        &["autoconf", "autoheader", "autom4te", "autoreconf", "autoscan", "autoupdate", "ifnames", "aclocal", "automake", "libtoolize"],
+    ),
+    (
+        "postgresql",
+        &[
+            "psql", "pg_dump", "pg_dumpall", "pg_restore", "pg_isready", "createdb", "dropdb", "createuser", "dropuser", "vacuumdb",
+            "reindexdb", "clusterdb", "pgbench", "initdb", "postgres",
+        ],
+    ),
+    // `ruby`, `gem` and `go` stand at the tools that answer for them today; these two rows bring the other commands of their packages.
+    ("wasix-ruby", &["bundle", "rake", "irb", "erb"]),
+    ("wasix-go", &["gofmt"]),
 ];
 
 /// What the tool luajit-syntax takes of `luajit`.

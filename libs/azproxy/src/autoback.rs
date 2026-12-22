@@ -191,7 +191,11 @@ pub fn tick(run: &SiteRun, memory: &MemoryStatus, now: u64, log: &mut dyn FnMut(
     run.shared.traffic.sample(now, bytes);
     match look(run, now) {
         Ok(None) => {}
-        Ok(Some(back)) => log(&format!("{}: {}", run.host, back.sentence())),
+        Ok(Some(back)) => {
+            log(&format!("{}: {}", run.host, back.sentence()));
+            let (name, more) = (back.new.version.to_string(), back.sentence());
+            crate::changes::note_or_say(run.store.proxy_root(), now, &crate::changes::Change { who: "azproxy", what: crate::changes::what::WENT_BACK, site: &run.host, name: &name, more: &more });
+        }
         Err(failure) => log(&format!("{}: the new version fails and everyone gets the old one, until the proxy starts again: that could not be written ({})", run.host, failure.message)),
     }
     run.shared.traffic.save(&run.store, now)

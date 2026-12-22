@@ -113,7 +113,7 @@ step "a proxy of this user with two sites, and no certificate: HTTPS answers wit
 for name in "$host" "$shop"; do
   mkdir -p "$base/$name"
   "$azproxy" template init static "$base/$name/site" > /dev/null
-  sed -i "s/site\.example\.org/$name/" "$base/$name/site/sdt.toml"
+  sed -i "s/site\.example\.org/$name/" "$base/$name/site/azproxy.json"
   "$azproxy" deploy "$base/$name/site" --root "$root" --site "$name" > "$base/deploy-$name.log" 2>&1 || { cat "$base/deploy-$name.log"; die "$name was not deployed"; }
 done
 printf 'azproxy-config 1\nroot %s\nbind 127.0.0.1\nport %s\npoll 5\nhttps-bind 127.0.0.1\nhttps-port %s\nredirect-port %s\n' "$root" "$plain" "$https" "$redirect" > "$base/azproxy.conf"

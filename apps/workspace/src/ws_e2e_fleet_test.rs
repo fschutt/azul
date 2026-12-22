@@ -198,7 +198,7 @@ fn sign_out_leaves_no_secret_behind_and_stops_what_follows() {
     type_in(&mut ws, Field::CfToken, "a token");
     type_in(&mut ws, Field::VmToken, "a token");
     ws.connect_ui.token = Some(azworkspace_core::stalwart_plan::Secret::new("t"));
-    ws.sheet = Sheet::Password { address: "a@example.org".to_string(), password: "p".to_string() };
+    ws.sheet = Sheet::Password { address: "a@example.org".to_string(), password: "p".to_string(), ended: None };
     let flow = ws.connect_ui.flow;
     ws.lock();
     assert_eq!((ws.sheet, ws.pending_key.is_none(), ws.connect_ui.token.is_none()), (Sheet::None, true, true));

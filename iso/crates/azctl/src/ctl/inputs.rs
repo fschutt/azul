@@ -787,7 +787,7 @@ pub async fn check(o: CheckOpts) -> anyhow::Result<i32> {
     Ok(if todo { 3 } else { 0 })
 }
 
-/// Rewrites the kernel pin everywhere (build.rs, build.sh, README, iso.yml) after the tarball's maintainer
+/// Rewrites the kernel pin everywhere (build.rs, build.sh, README) after the tarball's maintainer
 /// signature has verified ([`verify_kernel_tarball`]).
 pub async fn bump_kernel(version: Option<String>) -> anyhow::Result<()> {
     let old = pinned_kernel().to_string();
@@ -854,7 +854,6 @@ pub async fn bump_kernel(version: Option<String>) -> anyhow::Result<()> {
         "crates/azctl/src/ctl/build.rs",
         "image/build.sh",
         "README.md",
-        ".github/workflows/iso.yml",
     ] {
         let p = iso.join(rel);
         let p = if super::look::present(&p)? {

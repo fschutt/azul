@@ -46,6 +46,7 @@ mod packing;
 mod paid;
 mod pending;
 mod plan_action;
+mod withdrawal;
 mod period;
 /// The orders this client sends and the answers it reads, as the contract's fixture has them: the token
 /// server is tested against the same one.
@@ -97,6 +98,8 @@ mod sync_named;
 mod sync_relook;
 /// The verbs of the cloud client: a pass, an estimate that changes nothing, the status, the errors.
 mod ops;
+/// Storage operators beside Azlin: whose a drive token is, the cards, the signed prices.
+mod operators;
 mod sync_ondemand;
 /// The per-file problem list: codes, what stays listed, escaped names.
 mod sync_problems;

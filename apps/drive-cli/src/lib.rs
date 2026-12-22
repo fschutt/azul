@@ -69,6 +69,8 @@ mod tools_hook_tests;
 #[cfg(test)]
 mod tools_snippet_tests;
 #[cfg(test)]
+mod tools_host_key_tests;
+#[cfg(test)]
 mod tools_login_tests;
 #[cfg(test)]
 mod tools_perm_tests;

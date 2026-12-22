@@ -385,6 +385,7 @@ fn the_tier_list_reads_and_writes_its_fixture() {
         }],
         legal: Legal {
             withdrawal_consent: Some(String::from("I agree that the service starts at once.")),
+            withdrawal_consent_by_language: std::collections::BTreeMap::new(),
             sepa_prenotification: None,
             small_amount_invoice: true,
         },
@@ -401,7 +402,9 @@ fn the_tier_list_reads_and_writes_its_fixture() {
             version: 3,
             currency: eur(),
             active_from: Some(Rfc3339::parse("2026-09-01T00:00:00Z").expect("time")),
+            signed: None,
         }),
+        signed_changes: Vec::new(),
     };
     golden("tiers_answer.json", &answer);
 }

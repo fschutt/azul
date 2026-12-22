@@ -10,7 +10,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::keys::{ed, KeyError};
+#[cfg(feature = "approvals")]
+use crate::keys::KeyError;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SumEntry {
@@ -43,10 +44,9 @@ pub fn parse_sums(text: &str) -> Vec<SumEntry> {
         .collect()
 }
 
-/// The first 8 hex characters of SHA-256 of the public key: names the key in signatures.
-pub fn key_id(pubkey_b64: &str) -> String {
-    crate::hex(&crate::sha256(pubkey_b64.as_bytes()))[..8].to_string()
-}
+/// The id that signatures name a release key by ([`crate::relkey::key_id`]).
+#[cfg(feature = "approvals")]
+pub use crate::relkey::key_id;
 
 /// A release version as numbers: `v1`, `v1.2`, `v1.2.3`, `1.2.3`. Anything else (a test label like
 /// `v-chaos-12`, a pre-release suffix) is not ordered and never counts as a downgrade.
@@ -82,14 +82,18 @@ pub fn downgrade_message(version: &str) -> Vec<u8> {
 
 /// A downgrade permission for `version`, signed with a release key:
 /// `azlin-downgrade-v1 <key id> <version> <base64 signature>\n`.
-pub fn sign_downgrade(signing_key: &ed25519_dalek::SigningKey, version: &str) -> String {
-    let pubkey = crate::b64(signing_key.verifying_key().as_bytes());
-    let sig = ed::sign_b64(signing_key, &downgrade_message(version));
-    format!("azlin-downgrade-v1 {} {version} {sig}\n", key_id(&pubkey))
+#[cfg(feature = "approvals")]
+pub fn sign_downgrade(signing_key: &crate::relkey::ReleaseKey, version: &str) -> String {
+    let sig = signing_key.sign(&downgrade_message(version));
+    format!(
+        "azlin-downgrade-v1 {} {version} {sig}\n",
+        signing_key.key_id()
+    )
 }
 
 /// Verifies a downgrade permission for `version` against the trusted release keys. Returns the
 /// key id used.
+#[cfg(feature = "approvals")]
 pub fn verify_downgrade(
     trusted_pubkeys: &[String],
     version: &str,
@@ -105,11 +109,7 @@ pub fn verify_downgrade(
     if named != version {
         return Err(KeyError::Signature);
     }
-    let key = trusted_pubkeys
-        .iter()
-        .find(|k| key_id(k) == kid)
-        .ok_or(KeyError::Signature)?;
-    ed::verify_b64(key, &downgrade_message(version), sig_b64)?;
+    crate::relkey::verify_by_id(trusted_pubkeys, kid, &downgrade_message(version), sig_b64)?;
     Ok(kid.to_string())
 }
 
@@ -132,6 +132,7 @@ pub enum HandoverFloor {
 /// `permission` is a downgrade permission a trusted release key signed for exactly this version.
 /// An unreadable floor refuses everything except such a permission, which is also how an
 /// operator gets a node with a broken floor file moving again.
+#[cfg(feature = "approvals")]
 pub fn handover_allowed(
     version: &str,
     running: &str,
@@ -479,15 +480,16 @@ mod tests {
         assert!(err.contains("over"), "{err}");
     }
 
-    fn release_key() -> (ed25519_dalek::SigningKey, Vec<String>) {
-        let k = ed25519_dalek::SigningKey::from_bytes(&[3; 32]);
-        let public = crate::b64(k.verifying_key().as_bytes());
+    #[cfg(feature = "approvals")]
+    fn release_key() -> (crate::relkey::ReleaseKey, Vec<String>) {
+        let (k, public) = crate::relkey::fixture(crate::relkey::Purpose::Release, 3);
         (k, vec![public])
     }
 
     /// Every release ever published stays validly signed, so the version check is what keeps an
     /// old kernel out: `init` refuses a signed release below what runs, or below the floor it
     /// keeps, unless a release key signed a permission for that very version.
+    #[cfg(feature = "approvals")]
     #[test]
     fn init_refuses_an_older_signed_release_unless_a_release_key_allowed_that_version() {
         let (k, keys) = release_key();
@@ -520,7 +522,7 @@ mod tests {
             handover_allowed("v1.8.0", "v2.0.0", &open, Some(&p), &keys).is_err(),
             "a permission names one version"
         );
-        let other = ed25519_dalek::SigningKey::from_bytes(&[4; 32]);
+        let (other, _) = crate::relkey::fixture(crate::relkey::Purpose::Release, 4);
         let foreign = sign_downgrade(&other, "v1.9.0");
         assert!(
             handover_allowed("v1.9.0", "v2.0.0", &open, Some(&foreign), &keys).is_err(),
@@ -533,6 +535,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "approvals")]
     #[test]
     fn init_installs_nothing_while_its_floor_does_not_read_and_nothing_it_cannot_order() {
         let (_, keys) = release_key();

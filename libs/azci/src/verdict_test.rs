@@ -73,7 +73,7 @@ const MANY: &str = "jobs:
   context:
     runs-on: ubuntu-22.04
     steps:
-      - run: echo summary >> $GITHUB_STEP_SUMMARY
+      - run: echo $GITHUB_RUN_NUMBER
   network:
     runs-on: ubuntu-22.04
     steps:
@@ -186,7 +186,7 @@ fn an_action_a_secret_and_a_context_are_named_as_written() {
     assert_eq!((secret.step, secret.what.as_str()), (Some(1), "echo ${{ secrets.DEPLOY_TOKEN }}"));
     assert!(secret.why.contains("DEPLOY_TOKEN") && secret.fix.contains("azci secret"), "{secret:?}");
     let context = &job(&verdicts, "context").blockers[0];
-    assert!(context.what.contains("GITHUB_STEP_SUMMARY") && context.why.contains("GITHUB_STEP_SUMMARY"), "{context:?}");
+    assert!(context.what.contains("GITHUB_RUN_NUMBER") && context.why.contains("GITHUB_RUN_NUMBER"), "{context:?}");
     let mac = &job(&verdicts, "mac").blockers.iter().find(|b| b.what.contains("codesign")).unwrap().clone();
     assert!(mac.why.contains("reason: os-sdk") || mac.why.contains("Mac"), "{mac:?}");
 }

@@ -159,7 +159,7 @@ impl<'a> TokenServer<'a> {
             "randomizer": token.randomizer,
         });
         let value =
-            self.call_or_null(Method::Post, &path, Some(token_of(drive_token)?), Some(&body))?;
+            self.call_or_null(Method::Post, &path, Some(self.token_of(drive_token)?), Some(&body))?;
         Ok(value["period_until"]
             .as_str()
             .and_then(azul_storage::time::parse_iso8601))
@@ -196,7 +196,7 @@ impl<'a> TokenServer<'a> {
                 body["usage_proof"] = json!(usage);
             }
         }
-        let reply = self.exchange(Method::Post, &path, Some(token_of(drive_token)?), Some(&body))?;
+        let reply = self.exchange(Method::Post, &path, Some(self.token_of(drive_token)?), Some(&body))?;
         if !reply.is_success() {
             return match serde_json::from_slice::<RedeemRefusal>(&reply.body) {
                 Ok(RedeemRefusal::Unknown) | Err(_) => Err(refusal(&reply, true)),

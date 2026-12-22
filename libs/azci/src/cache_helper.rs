@@ -216,14 +216,14 @@ fn peer_is_this_user(stream: &std::os::unix::net::UnixStream) -> bool {
     let fd = stream.as_raw_fd();
     // SAFETY: the calls read the credentials of the connection into values of the right size; geteuid reads the user id of this process.
     unsafe {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         {
             let mut cred: libc::ucred = std::mem::zeroed();
             let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
             let done = libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_PEERCRED, (&mut cred as *mut libc::ucred).cast(), &mut len);
             done == 0 && cred.uid == libc::geteuid()
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
         {
             let (mut uid, mut gid): (libc::uid_t, libc::gid_t) = (0, 0);
             libc::getpeereid(fd, &mut uid, &mut gid) == 0 && uid == libc::geteuid()

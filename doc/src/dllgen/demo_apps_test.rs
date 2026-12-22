@@ -32,6 +32,7 @@ fn made(package: &str, platforms: &[Platform]) -> App {
         known_failing: BTreeMap::new(),
         mobile_lib: None,
         qa_only: false,
+        cut: false,
         status: None,
     }
 }
@@ -123,12 +124,8 @@ AzWidgets\tios-device\tAzWidgets-ios-device.app.zip\tAzWidgets-ios-device.app.zi
 AzWidgets\tios-sim\tAzWidgets-ios-sim.app.zip\tAzWidgets-ios-sim.app.zip
 ";
 
-/// What `python3 scripts/demo_apps.py assets AzCompanion` prints (desktop and phone, as every app that has both: the owner, 2026-12-08).
+/// What `python3 scripts/demo_apps.py assets AzCompanion` prints: an app for phones only.
 const GOLDEN_AZCOMPANION: &str = "\
-AzCompanion\tlinux\tAzCompanion-linux\tAzCompanion-linux.tar.gz
-AzCompanion\tmacos-arm64\tAzCompanion-macos\tAzCompanion-macos.tar.gz
-AzCompanion\tmacos-intel\tAzCompanion-macos-intel\tAzCompanion-macos-intel.tar.gz
-AzCompanion\twindows\tAzCompanion-windows.exe\tAzCompanion-windows.exe.tar.gz
 AzCompanion\tandroid-arm64\tAzCompanion-android-arm64.apk\tAzCompanion-android-arm64.apk
 AzCompanion\tandroid-x86_64\tAzCompanion-android-x86_64.apk\tAzCompanion-android-x86_64.apk
 AzCompanion\tios-device\tAzCompanion-ios-device.app.zip\tAzCompanion-ios-device.app.zip
@@ -368,7 +365,7 @@ fn a_phone_app_builds_both_files_of_each_phone_platform() {
     );
     assert_eq!(columns_of(&made("AzAll", &PLATFORMS)), COLUMNS.to_vec());
     // and in the real manifest the files of an app are what its platforms say: one for a desktop
-    // platform, two for a phone platform
+    // platform, two for a phone platform, and none for an app that is cut from the release
     for app in &manifest().apps {
         let platforms: BTreeSet<Platform> = app.platforms.iter().copied().collect();
         let want: usize = platforms
@@ -378,7 +375,7 @@ fn a_phone_app_builds_both_files_of_each_phone_platform() {
                 _ => 1,
             })
             .sum();
-        assert_eq!(columns_of(app).len(), want, "{}", app.package);
+        assert_eq!(columns_of(app).len(), if app.cut { 0 } else { want }, "{}", app.package);
     }
 }
 

@@ -16,7 +16,7 @@ default = ["gui", "metrics-db"]
 # The window, and with it the system keyring. A headless build (--no-default-features) has
 # the command line only, without azul: it runs jobs and gets their secrets from the machine
 # that sends them.
-gui = ["dep:azul", "dep:azlin-fonts-calmet", "dep:azlin-start-mode", "dep:azlin-password-core", "dep:azlin-storage", "dep:azlin-storage-azul"]
+gui = ["dep:azul", "dep:azlin-fonts-calmet", "dep:azlin-start-mode", "dep:azlin-storage", "dep:azlin-storage-azul"]
 # The database of a run's measurements (`--metrics-to`, `report`): an SQLite file. Without it the
 # command line still runs and measures; it cannot keep the numbers of a run in a file.
 metrics-db = ["dep:aegis"]
@@ -34,6 +34,8 @@ mesh = ["dep:azlin-storage", "dep:security-framework", "dep:iroh", "dep:iroh-mdn
 real-network-tests = []
 # For tests: the test that starts the cache Worker code with node runs instead of being ignored. Off by default.
 real-node-tests = []
+# For tests: the tests that write an entry of their own into the login keychain of this Mac run instead of being ignored. Off by default.
+real-keychain = []
 # Wasmer inside this program (src/engine_embedded.rs): the engine of the tool store as a library, started as a process of its own
 # (`AZCI_ENGINE=embedded`). Off unless asked for. Wasmer ends a guest by unwinding, so it needs `panic = "unwind"`: build it with
 # `cargo build --profile azci-embedded`; the release profile aborts and the build says so. Cranelift is the only compiler in it.
@@ -52,6 +54,8 @@ azlin-agent-kit = { path = "../../libs/agent-kit" }
 # The prepaid credits: the amounts and limits of the ledger, and the wire of the token server (azci credits).
 azlin-credits = { path = "../../libs/credits" }
 azlin-contract = { path = "../../libs/contract" }
+# The sums of the jobs (`azci stats`): the format, the folder and the comparison, the same for AzWorkspace. serde only.
+azlin-metrics = { path = "../../libs/metrics" }
 # The records of the tool store.
 serde_json = "1"
 # A job code is written to JSON as its text (the version of serde_json's own).
@@ -83,8 +87,6 @@ tar = { version = "0.4", default-features = false }
 serde_yaml = "0.9"
 # The made-up networks `plan --network fake:<file>` reads, and the cost model of the planner.
 toml = "1.2"
-# `secret to-password-manager` writes a vault of AzPasswordManager.
-azlin-password-core = { path = "../../libs/password-core", optional = true }
 # The gate every call into the system keyring stands behind, and the keyring of azul behind it.
 # Both are the ones the other apps use. The window's build has the system keyring; the mesh keeps its keys through the gate in every
 # build (`azul_storage::key_file`), and a node without a keyring keeps them in files of this user.

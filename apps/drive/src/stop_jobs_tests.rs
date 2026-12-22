@@ -25,14 +25,16 @@ fn job(source: &str, target: &str) -> TransferJob {
         kind: TransferKind::Copy,
         source_id: source.to_string(),
         target_id: target.to_string(),
-        source: Arc::clone(&bucket),
-        target: bucket,
+        source: Some(Arc::clone(&bucket)),
+        target: Some(bucket),
         items: Vec::new(),
         target_prefix: String::new(),
         plan: None,
         cancel: Arc::new(AtomicBool::new(false)),
         auto: None,
         action: 0,
+        paused: false,
+        before: crate::suspend::Before::default(),
     }
 }
 

@@ -132,6 +132,29 @@ fn x_delta_ops_cmd_20_a_folder_with_a_generic_name_in_it_is_no_state_folder() {
     }
 }
 
+/// The start itself, not `make` alone: `dev up` wrote `up.json` first, one of the files that prove a
+/// state folder, so the refusal never came and `dev down --wipe` deleted the folder.
+#[tokio::test]
+async fn a_start_in_a_folder_of_other_things_changes_nothing_in_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("project");
+    std::fs::create_dir_all(project.join("nodes")).unwrap();
+    std::fs::write(project.join("notes.txt"), b"mine").unwrap();
+    let io = crate::Io::new(std::io::sink(), std::io::sink())
+        .with_var("AZLIN_DEV_STATE", project.display().to_string());
+    let (_run, _entered) = crate::ctx::begin(io);
+    let choice = crate::ctl::devsim::UpRequest::default().choice().unwrap();
+    let opts = crate::ctl::devsim::up_opts(&choice, true, None);
+    let e = crate::ctl::dev::up(opts).await.expect_err("refused");
+    assert_eq!(out::kind_of(&e), out::REFUSED, "{e:#}");
+    let mut left: Vec<String> = std::fs::read_dir(&project)
+        .unwrap()
+        .map(|f| f.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["nodes", "notes.txt"], "nothing came, nothing went");
+}
+
 /// `dev up` made the folder with its marker first and checked it was a state folder second, so
 /// the check proved its own stamp. `make` (the first thing `dev up` does) stamps only what is
 /// empty, absent or already the stack's: a folder of other things is refused untouched, and a
@@ -270,4 +293,30 @@ fn x_arch30_3_the_state_marker_is_not_written_through_a_link() {
         .unwrap()
         .file_type()
         .is_symlink());
+}
+
+/// The Setup page writes the environment's keys before anybody starts it: that makes the folder the
+/// stack's, so the start that follows takes it; into a folder of other things nothing is written.
+#[test]
+fn keys_written_before_the_first_start_make_the_folder_the_stack_s() {
+    let tmp = tempfile::tempdir().unwrap();
+    let run = |dir: &std::path::Path| {
+        let io = crate::Io::new(std::io::sink(), std::io::sink())
+            .with_var("AZLIN_DEV_STATE", dir.display().to_string());
+        let (_run, _entered) = crate::ctx::begin(io);
+        crate::ctl::api::secrets_env("dev");
+    };
+    let new = tmp.path().join("state");
+    run(&new);
+    assert!(new.join("jwt-seed").exists() && new.join(MARKER).exists());
+    StateDir(new).make().expect("the start takes it");
+    let project = tmp.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("notes.txt"), b"mine").unwrap();
+    run(&project);
+    assert_eq!(
+        std::fs::read_dir(&project).unwrap().count(),
+        1,
+        "nothing came"
+    );
 }

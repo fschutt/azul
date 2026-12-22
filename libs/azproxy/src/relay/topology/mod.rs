@@ -92,7 +92,7 @@ pub fn admin_connector(relay_dir: &Path, user: &str, password: Zeroizing<String>
 /// A sentence that names the server.
 pub fn check(relay_dir: &Path, secrets_dir: &Path, host: &str) -> Result<Option<()>, String> {
     let Some(topology) = Topology::load(relay_dir)? else { return Ok(None) };
-    let connect = connector(relay_dir, secrets_dir, host, 1, probe::TIMEOUT, SessionRules { read_only: true, row_limit: HARD_ROW_CAP });
+    let connect = connector(relay_dir, secrets_dir, host, 1, probe::TIMEOUT, SessionRules { read_only: true, visitors: false, row_limit: HARD_ROW_CAP });
     router::Router::still(topology, None, connect).and_then(|router| router.check()).map(Some).map_err(|error| error.to_string())
 }
 
@@ -136,7 +136,7 @@ pub fn app_database(relay_dir: &Path, secrets_dir: &Path, host: &str, wait: Dura
         config::Kind::Single | config::Kind::Replicas => with(config::Role::Primary),
         config::Kind::Sharded => Some(with(config::Role::Router).ok_or_else(|| RelayError::BadConfig("an app that sends its own SQL needs a server with the role router".to_string()))?),
         config::Kind::MultiPrimary => {
-            let connect = connector(relay_dir, secrets_dir, host, 1, probe::TIMEOUT, SessionRules { read_only: false, row_limit: HARD_ROW_CAP });
+            let connect = connector(relay_dir, secrets_dir, host, 1, probe::TIMEOUT, SessionRules { read_only: false, visitors: false, row_limit: HARD_ROW_CAP });
             let ready = |node: &&Node| connect(node, router::Use::Probe).and_then(|server| probe::look(&*server, topology.kind)).is_ok_and(|look| look.member && look.writable);
             Some(topology.nodes.iter().find(ready).ok_or_else(|| RelayError::Io("no server of the cluster is ready".to_string()))?)
         }

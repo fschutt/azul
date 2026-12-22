@@ -39,7 +39,7 @@ Messages when a connection fails say which case it is: key not accepted, connect
 Install steps of the mail server, in order: Sign in to the server, Look at the server, Fetch the mail server and check it, Set it up as a service, Set up your domain and the mail ports, Open the mail ports, Check that it works.
 
 ## Limits
-An SSH client is required on this computer. Install OpenSSH Client where the app says it is missing.
+Workspace connects with the OpenSSH of this computer, or with its own SSH client where there is none.
 A server that offers no key exchange that resists quantum computers is refused. You can allow a weaker one for that server on purpose and say why; the allowance is shown on the server.
 When the code of a server changed, no action goes on until you know why.
 

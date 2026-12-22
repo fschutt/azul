@@ -2715,8 +2715,10 @@ pub fn start() {
             .and_then(|k| k.settings.get(azul_routing::source::SETTINGS_KEY).map(str::to_string));
         found
     };
+    // Which certificates count: the clients below are made before the app is, so they take it from its config.
+    let roots = kit::roots_of_config(&config);
     let routing = routing_template.map(|t| {
-        route::routing_source_keeping(&t, &data_root.join("maps").join("routing"), keep_days.as_deref())
+        route::routing_source_keeping(&t, &data_root.join("maps").join("routing"), keep_days.as_deref(), &roots)
     });
     // Without routing tiles a route is asked of the routing server (FOSSGIS's
     // public Valhalla unless `--routing-online` / AZMAPS_ROUTING_ONLINE names
@@ -2724,7 +2726,7 @@ pub fn start() {
     // The online services and the one cache of their answers (`maps/cache/`): the routing
     // server's routes, Transitous' journeys and places answer again offline.
     let transit_url = args::transit_server(args.transit.as_deref(), std::env::var(args::TRANSIT_VAR).ok().as_deref());
-    let services = crate::services::Services::new(&data_root, transit_url.as_deref(), args.offline);
+    let services = crate::services::Services::new(&data_root, transit_url.as_deref(), args.offline, &roots);
     if let Some(server) = &services.transit {
         println!("AZMAPS_TRANSIT {}", server.base);
     }
@@ -2735,7 +2737,7 @@ pub fn start() {
         args.routing_online.as_deref(),
         std::env::var(args::ROUTING_ONLINE_VAR).ok().as_deref(),
     )
-    .map(|url| route::online_source_cached(&url, Arc::clone(&services.cache), args.offline));
+    .map(|url| route::online_source_cached(&url, Arc::clone(&services.cache), args.offline, &roots));
     let transit_provider = services
         .transit
         .clone()

@@ -905,9 +905,10 @@ mod autotest_generated {
 
         let dom = t.dom();
         let tip = &dom.children.as_ref()[1];
-        assert!(
-            inline_properties(tip).is_empty(),
-            "an empty override must produce an unstyled tip, not the default table"
+        assert_eq!(
+            inline_properties(tip),
+            vec![CssProperty::const_display(LayoutDisplay::None)],
+            "an empty override leaves only what keeps the tip out of the layout"
         );
         assert_eq!(text_of(tip), Some("naked"));
     }
@@ -926,8 +927,8 @@ mod autotest_generated {
         let dom = t.dom();
         assert_eq!(
             inline_properties(&dom.children.as_ref()[1]).len(),
-            10_000,
-            "every declaration must survive the DOM build"
+            10_001,
+            "every declaration must survive the DOM build, and the tip stays out of the layout"
         );
     }
 

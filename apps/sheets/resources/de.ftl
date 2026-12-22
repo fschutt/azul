@@ -50,6 +50,7 @@ azsheets-export-failed = Der Export ist fehlgeschlagen: { $why }
 azsheets-engine-not-running = Die Tabellen-Engine läuft nicht.
 azsheets-engine-stopped = Die Tabellen-Engine wurde beendet.
 azsheets-saved = „{ $title }“ gespeichert
+azsheets-changed-elsewhere = „{ $title }“ wurde auf einem anderen Gerät geändert. Ihre Fassung ist jetzt eine eigene Arbeitsmappe.
 azsheets-found-in = Gefunden in { $cell }
 azsheets-not-found = „{ $text }“ wurde nicht gefunden.
 azsheets-cells-replaced = { $count ->

@@ -1,5 +1,5 @@
 //! Release images (`azlin-image-v1`): the manifest the build writes next to an image's kernel, ISO
-//! and disk image, its Ed25519 signature, and what a node checks before it installs one.
+//! and disk image, its signature by a release key ([`crate::relkey`]), and what a node checks before it installs one.
 //!
 //! The manifest is produced by the build and signed as stored: CI and the owner's machine produce
 //! the same bytes from the same tag (it holds no build time), and nothing re-serialises it before a
@@ -16,11 +16,12 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::keys::{ed, KeyError};
+#[cfg(feature = "approvals")]
+use crate::keys::KeyError;
 use crate::profile::{missing_drivers, parse_image_slug, Arch, CpuLevel, PciFunction};
-use crate::release::{
-    handover_allowed, is_downgrade, key_id, version_key, HandoverFloor, BLOB_CHUNK,
-};
+#[cfg(feature = "approvals")]
+use crate::release::handover_allowed;
+use crate::release::{is_downgrade, version_key, HandoverFloor, BLOB_CHUNK};
 
 /// The manifest's format and its signature's domain.
 pub const FORMAT: &str = "azlin-image-v1";
@@ -111,6 +112,10 @@ pub struct ImageManifest {
     pub channel: Channel,
     /// The lowest approver-list `seq` a node running this image accepts (KEYVAULT25 5.5).
     pub approvers_min: u64,
+    /// The release keys and approver lists the image was built with. A release image says it
+    /// (`azctl image sign` asks for it); a dev image has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust: Option<Trust>,
     /// The lowest version that may ever run again on a node that ran this image: a downgrade
     /// permission cannot go below it. None on a dev image without a release file.
     pub floor: Option<String>,
@@ -124,6 +129,18 @@ pub struct ImageManifest {
     pub profiles: Vec<CoveredProfile>,
     /// The kernel, the ISO and the disk image.
     pub artifacts: Vec<Artifact>,
+}
+
+/// What a program trusts when it judges a release: its two release keys and the approver lists it was
+/// built with. A signed image says it about itself, so azctl knows before anything is stored or goes
+/// live whether the servers that run the image can follow (`Trust::follows` in the module approval).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Trust {
+    /// The current release key and the next, as `AZLIN_RELEASE_PUBKEY` lists them.
+    pub release_keys: Vec<String>,
+    /// The approver lists of `AZLIN_APPROVERS_ANCHOR`, `<number>:<SHA-256>:<SHA-256 of list 1>`.
+    pub approver_lists: Vec<String>,
 }
 
 /// `iso/releases/<tag>/release.toml`: the release decisions committed with the tag, which the
@@ -195,6 +212,16 @@ impl ImageManifest {
                 m.image_slug, m.arch, m.cpu_baseline
             ));
         }
+        // a version that has no order is above and below nothing, so a check against it says nothing
+        let floors = [("floor", &m.floor), ("min_from", &m.min_from)];
+        for (name, v) in floors
+            .into_iter()
+            .filter_map(|(n, v)| Some((n, v.as_ref()?)))
+        {
+            if m.channel == Channel::Release && version_key(v).is_none() {
+                return Err(format!("manifest: {name} {v:?} is not an ordered version"));
+            }
+        }
         for a in &m.artifacts {
             let want = a.size.div_ceil(BLOB_CHUNK as u64);
             if a.chunk_size != BLOB_CHUNK as u64 || a.chunks.len() as u64 != want {
@@ -225,16 +252,17 @@ pub fn image_message(manifest: &[u8]) -> Vec<u8> {
 }
 
 /// `azlin-image-v1 <key id> <base64 signature>\n` over [`image_message`].
-pub fn sign_image(key: &ed25519_dalek::SigningKey, manifest: &[u8]) -> String {
-    let pubkey = crate::b64(key.verifying_key().as_bytes());
+#[cfg(feature = "approvals")]
+pub fn sign_image(key: &crate::relkey::ReleaseKey, manifest: &[u8]) -> String {
     format!(
         "{FORMAT} {} {}\n",
-        key_id(&pubkey),
-        ed::sign_b64(key, &image_message(manifest))
+        key.key_id(),
+        key.sign(&image_message(manifest))
     )
 }
 
 /// Verifies an image signature against the trusted release keys; the key id used.
+#[cfg(feature = "approvals")]
 pub fn verify_image(trusted: &[String], manifest: &[u8], sig: &str) -> Result<String, KeyError> {
     let mut parts = sig.split_whitespace();
     if parts.next() != Some(FORMAT) {
@@ -245,11 +273,7 @@ pub fn verify_image(trusted: &[String], manifest: &[u8], sig: &str) -> Result<St
     if parts.next().is_some() {
         return Err(KeyError::Encoding);
     }
-    let key = trusted
-        .iter()
-        .find(|k| key_id(k) == kid)
-        .ok_or(KeyError::Signature)?;
-    ed::verify_b64(key, &image_message(manifest), sig_b64)?;
+    crate::relkey::verify_by_id(trusted, kid, &image_message(manifest), sig_b64)?;
     Ok(kid.to_string())
 }
 
@@ -285,9 +309,10 @@ pub struct Checked {
 
 /// Checks 1 to 6 of a node before it installs an image (the kernel's bytes come later, through
 /// [`check_chunk`] and [`check_kernel`]): 1 a release key's signature over the exact bytes, and on
-/// a release build the release channel; 2 the node's arch; 3 a version the floors allow and a
+/// a release build the release channel, and a release image never by a test key, in any build; 2 the node's arch; 3 a version the floors allow and a
 /// running version not below `min_from`; 4 a CPU baseline the node's CPU runs; 5 every driver bound
 /// to the node's disk and NIC controllers built in; 6 a kernel of at most [`KERNEL_CAP`].
+#[cfg(feature = "approvals")]
 pub fn check_manifest(
     manifest: &[u8],
     sig: &str,
@@ -306,6 +331,12 @@ pub fn check_manifest(
             m.image_slug,
             m.version,
             m.channel.as_str()
+        ));
+    }
+    if m.channel == Channel::Release && crate::relkey::is_test_id(&key_id) {
+        return Err(format!(
+            "check 1: {} {} is a release image signed with a test key ({key_id})",
+            m.image_slug, m.version
         ));
     }
     let Some(arch) = view.arch else {
@@ -505,9 +536,10 @@ pub fn next_signed_floor(held: Option<&str>, m: &ImageManifest) -> Option<String
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "approvals"))]
 mod tests {
     use super::*;
+    use crate::relkey::{key_id, Purpose, ReleaseKey};
 
     fn manifest(version: &str, channel: Channel) -> ImageManifest {
         let kernel: Vec<u8> = (0..(BLOB_CHUNK * 2 + 10))
@@ -524,6 +556,7 @@ mod tests {
             inputs: [("kernel".to_string(), "7.2.12 bb18".to_string())].into(),
             channel,
             approvers_min: 1,
+            trust: None,
             floor: Some("v1.1.0".into()),
             min_from: Some("v1.0.0".into()),
             drivers: vec!["mpt3sas".into(), "tg3".into(), "virtio-pci".into()],
@@ -536,10 +569,58 @@ mod tests {
         }
     }
 
-    fn key(n: u8) -> (ed25519_dalek::SigningKey, String) {
-        let k = ed25519_dalek::SigningKey::from_bytes(&[n; 32]);
-        let public = crate::b64(k.verifying_key().as_bytes());
-        (k, public)
+    fn key(n: u8) -> (ReleaseKey, String) {
+        crate::relkey::fixture(Purpose::Release, n)
+    }
+
+    /// A key of the suites and the local environment signs dev images, on a dev build only. It
+    /// never signs a release image, in no build, whoever trusts it.
+    #[test]
+    fn a_test_key_never_signs_a_release_image() {
+        let (k, pk) = crate::relkey::fixture(Purpose::Test, 3);
+        let trusted = std::slice::from_ref(&pk);
+        let floor = HandoverFloor::Open;
+        let mut dev_view = view(&floor);
+        dev_view.release_build = false;
+        let release = manifest("v1.2.0", Channel::Release).to_bytes();
+        let sig = sign_image(&k, &release);
+        for v in [&dev_view, &view(&floor)] {
+            let why = check_manifest(&release, &sig, trusted, v).unwrap_err();
+            assert!(why.contains("signed with a test key"), "{why}");
+        }
+        let dev = manifest("v1.2.0", Channel::Dev).to_bytes();
+        let sig = sign_image(&k, &dev);
+        assert!(check_manifest(&dev, &sig, trusted, &dev_view).is_ok());
+        assert!(check_manifest(&dev, &sig, trusted, &view(&floor)).is_err());
+        // what a release build trusts of a list that names the key: nothing
+        assert!(crate::relkey::release_only(vec![pk]).is_empty());
+    }
+
+    /// The rotation: the image that carries the next pair is signed with the current key, the
+    /// image after it with the next one, and then the old key signs nothing any more.
+    #[test]
+    fn a_rotation_leaves_no_node_behind_and_ends_the_old_key() {
+        let ((old, old_pk), (next, next_pk), (new, new_pk)) = (key(1), key(2), key(3));
+        let floor = HandoverFloor::Open;
+        let image = |v: &str, k: &ReleaseKey| {
+            let bytes = manifest(v, Channel::Release).to_bytes();
+            let sig = sign_image(k, &bytes);
+            (bytes, sig)
+        };
+        let before = [old_pk, next_pk.clone()];
+        let after = [next_pk, new_pk];
+        let takes = |trusted: &[String], (bytes, sig): (Vec<u8>, String)| {
+            check_manifest(&bytes, &sig, trusted, &view(&floor)).is_ok()
+        };
+        assert!(
+            takes(&before, image("v1.2.0", &old)),
+            "the image that carries the new pair"
+        );
+        assert!(takes(&after, image("v1.3.0", &next)));
+        assert!(!takes(&after, image("v1.3.0", &old)), "the old key is over");
+        // a node that skipped the image with the new pair still takes the next key's image
+        assert!(takes(&before, image("v1.3.0", &next)));
+        assert!(!takes(&before, image("v1.3.0", &new)));
     }
 
     fn view<'a>(floor: &'a HandoverFloor) -> NodeView<'a> {
@@ -577,6 +658,19 @@ mod tests {
                 .as_bytes()
         )
         .is_err());
+    }
+
+    #[test]
+    fn a_release_manifest_names_ordered_versions_only() {
+        for (floor, min_from) in [("latest", "v1.0.0"), ("v1.0.0", "v1.0.0\nmanifest  ab")] {
+            let mut m = manifest("v1.2.0", Channel::Release);
+            m.floor = Some(floor.into());
+            m.min_from = Some(min_from.into());
+            assert!(
+                ImageManifest::parse(&m.to_bytes()).is_err(),
+                "{floor:?} {min_from:?}"
+            );
+        }
     }
 
     #[test]

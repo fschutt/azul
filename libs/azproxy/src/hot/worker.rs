@@ -18,6 +18,7 @@ use crate::{
     h2::{self, hpack, pipe::Pipe},
     http,
     kept::serve::{Batch, Seat},
+    numbers,
     server::{response_seconds, Lane, Line, Wire},
     tls::{self, Came},
 };
@@ -119,11 +120,13 @@ pub(super) struct Worker {
     out: Vec<u8>,
     now: u64,
     serial: u64,
+    /// Which of the workers it is: each adds to counters of its own ([`crate::numbers::lane`]).
+    number: usize,
 }
 
 impl Worker {
-    pub fn new(poll: Poll, desk: Arc<Desk<Line>>, lane: Arc<Lane>) -> Worker {
-        Worker { poll, desk, lane, held: Vec::new(), free: Vec::new(), again: Vec::new(), seat: Seat::default(), batch: Batch::default(), buffer: vec![0; READ_BYTES], out: Vec::with_capacity(READ_BYTES * 2), now: 0, serial: 0 }
+    pub fn new(poll: Poll, desk: Arc<Desk<Line>>, lane: Arc<Lane>, number: usize) -> Worker {
+        Worker { number, poll, desk, lane, held: Vec::new(), free: Vec::new(), again: Vec::new(), seat: Seat::default(), batch: Batch::default(), buffer: vec![0; READ_BYTES], out: Vec::with_capacity(READ_BYTES * 2), now: 0, serial: 0 }
     }
 
     pub fn run(mut self, stop: &AtomicBool) {
@@ -408,6 +411,7 @@ impl Worker {
             if let Some(given) = self.seat.give_in_blocks(self.lane.sites(), head, line.server_name.as_deref(), hsts, self.now, &mut self.out) {
                 two.talk.answer(asked.stream, &self.out, given.body);
                 self.batch.count(&given, began.elapsed());
+                numbers::of_memory(self.number, &given, line.address(), began.elapsed());
                 return;
             }
         }
@@ -492,6 +496,7 @@ impl Worker {
             let done = first.send(&mut conn.line.wire)?;
             let sent = first.sent;
             self.batch.count(&given, began.elapsed());
+            numbers::of_memory(self.number, &given, conn.line.address(), began.elapsed());
             conn.moved = began;
             if done {
                 self.answered(conn, keep)?;

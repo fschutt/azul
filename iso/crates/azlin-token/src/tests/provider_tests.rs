@@ -169,6 +169,7 @@ fn session_request(
 ) -> SessionRequest<'static> {
     SessionRequest {
         provider_ref: REF,
+        key: None,
         method,
         provider_type: method,
         convert: false,

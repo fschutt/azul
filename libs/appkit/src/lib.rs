@@ -219,6 +219,9 @@ pub mod pages_view;
 pub mod phone;
 /// Writes that never replace what another device wrote, and exports that never replace each other.
 pub mod safe_write;
+/// The scans and merging saves of an app's files in a folder other devices write into.
+#[cfg(feature = "azul")]
+pub mod shared_folder;
 #[cfg(feature = "azul")]
 pub mod scrub;
 #[cfg(feature = "look")]

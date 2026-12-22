@@ -8,6 +8,7 @@
 //! the user's data folder today, an `S3Drive` later), and blocks: the app
 //! calls these from an azul `Thread`, never from a callback.
 
+use azul_appkit::safe_write::{Landed, Mark, Seen, Was};
 use azul_storage::{Drive, DriveError};
 use serde::{Deserialize, Serialize};
 
@@ -105,16 +106,61 @@ pub fn now_secs() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// Writes the workbook and its sidecar.
-pub fn save(drive: &dyn Drive, id: &str, xlsx: &[u8], sidecar: &Sidecar) -> Result<(), DriveError> {
-    let json = json_of(sidecar)?;
-    drive.put(&xlsx_key(id), xlsx)?;
-    drive.put(&sidecar_key(id), &json)
+/// Writes the workbook and its sidecar, and gives the id they are under: `id`, or a new one when another device changed one of the two files
+/// since the window saw them (`seen`). Then both workbooks are there. The person is told so, and "Don't Save" leaves theirs
+/// ([`Sidecar::apart`]). `number`: [`Seen::number`] from when the workbook was sent.
+///
+/// A try that failed goes on under the same new id ([`home`]).
+pub fn save(drive: &dyn Drive, seen: &Seen, id: &str, xlsx: &[u8], sidecar: &mut Sidecar, number: u64) -> Result<String, DriveError> {
+    if write_both(drive, seen, id, xlsx, sidecar, number)? {
+        return Ok(id.to_string());
+    }
+    let own = seen.part(&xlsx_key(id), &new_id(), number);
+    sidecar.apart = sidecar.origin.is_some();
+    if write_both(drive, seen, &own, xlsx, sidecar, number)? {
+        return Ok(own);
+    }
+    Err(DriveError::Conflict { key: xlsx_key(&own) })
 }
 
-/// Writes the sidecar alone.
-pub fn save_sidecar(drive: &dyn Drive, id: &str, sidecar: &Sidecar) -> Result<(), DriveError> {
-    drive.put(&sidecar_key(id), &json_of(sidecar)?)
+/// Writes both files of workbook `id` when they are what the window knows. `false`: another device changed one of them, and it was left as it
+/// is. The sidecar counts like the workbook: it alone has the title, the charts and the rules' functions, and it can arrive first.
+fn write_both(drive: &dyn Drive, seen: &Seen, id: &str, xlsx: &[u8], sidecar: &Sidecar, number: u64) -> Result<bool, DriveError> {
+    if !seen.is_current(drive, &sidecar_key(id))? {
+        return Ok(false);
+    }
+    let workbook = seen.write(drive, &xlsx_key(id), xlsx, number)?;
+    Ok(matches!(workbook, Landed::Written(_)) && matches!(save_sidecar(drive, seen, id, sidecar, number)?, Landed::Written(_)))
+}
+
+/// Writes the sidecar alone, when it is still the one the window knows.
+pub fn save_sidecar(drive: &dyn Drive, seen: &Seen, id: &str, sidecar: &Sidecar, number: u64) -> Result<Landed, DriveError> {
+    seen.write(drive, &sidecar_key(id), &json_of(sidecar)?, number)
+}
+
+/// The id the write `number` of workbook `id` goes to: another one when [`save`] found out, after it was sent, that `id` is another device's.
+#[must_use]
+pub fn home(seen: &Seen, id: &str, number: u64) -> String {
+    let mut id = id.to_string();
+    // every step leads to an id that was made later
+    while let Some(own) = seen.parted(&xlsx_key(&id), number) {
+        id = own;
+    }
+    id
+}
+
+/// The sidecar of `id` as this window left it: the one in the data folder, or `last`, what the window wrote, when another device wrote there
+/// since. What another device says about the file its workbook came from is no word about the file of this one.
+#[must_use]
+pub fn known_sidecar(drive: &dyn Drive, seen: &Seen, id: &str, last: Option<&Sidecar>) -> Option<Sidecar> {
+    own_sidecar(drive, seen, id).or_else(|| last.cloned())
+}
+
+/// The sidecar in the data folder, when it is the one the window knows.
+fn own_sidecar(drive: &dyn Drive, seen: &Seen, id: &str) -> Option<Sidecar> {
+    let key = sidecar_key(id);
+    let bytes = drive.get(&key).ok().filter(|bytes| seen.known(&key) == Was::Known(Mark::of(bytes)))?;
+    serde_json::from_slice(&bytes).ok()
 }
 
 fn json_of(sidecar: &Sidecar) -> Result<Vec<u8>, DriveError> {
@@ -128,12 +174,11 @@ pub fn mark_of(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3))
 }
 
-/// The mark the file `sidecar` came from had the last time the app saw it: the one of the last write (in the data folder), else the one
-/// of the open workbook, which is from the day it was opened.
+/// The mark the file `sidecar` came from had the last time the app saw it: the one of the last write (`before`), else the one of the open
+/// workbook, which is from the day it was opened.
 #[must_use]
-pub fn origin_seen(drive: &dyn Drive, id: &str, sidecar: &Sidecar) -> Option<u64> {
-    let written = drive.get(&sidecar_key(id)).ok().and_then(|bytes| serde_json::from_slice::<Sidecar>(&bytes).ok());
-    written.filter(|before| before.origin == sidecar.origin).and_then(|before| before.origin_seen).or(sidecar.origin_seen)
+pub fn origin_seen(before: Option<&Sidecar>, sidecar: &Sidecar) -> Option<u64> {
+    before.filter(|before| before.origin == sidecar.origin).and_then(|before| before.origin_seen).or(sidecar.origin_seen)
 }
 
 /// Whether the data folder has a version of `id` that the person saved and its file did not take ([`Sidecar::apart`]). A workbook there that
@@ -154,30 +199,35 @@ pub fn stands_apart(drive: &dyn Drive, id: &str) -> bool {
     }
 }
 
-/// Whether the file workbook `id` came from has the version in the data folder (a write that comes late leaves it alone then).
+/// Whether the file a workbook came from has the newest version, as its last write left it (a write that comes late leaves it alone then).
 #[must_use]
-pub fn origin_is_newest(drive: &dyn Drive, id: &str) -> bool {
-    read_sidecar(drive, id).is_ok_and(|sidecar| sidecar.origin.is_some() && !sidecar.ahead && !sidecar.apart)
+pub fn origin_is_newest(before: &Sidecar) -> bool {
+    before.origin.is_some() && !before.ahead && !before.apart
 }
 
-/// The file workbook `id` came from was written with an older version than the one in the data folder, and has the mark `seen` now.
-pub fn origin_written(drive: &dyn Drive, id: &str, seen: Option<u64>) -> Result<(), DriveError> {
-    let mut sidecar = read_sidecar(drive, id)?;
-    sidecar.origin_seen = seen;
-    save_sidecar(drive, id, &sidecar)
+/// The file workbook `id` came from was written with an older version than the one in the data folder, and has the mark `mark` now.
+/// `number`: the one of the version in the data folder, whose sidecar this is.
+pub fn origin_written(drive: &dyn Drive, seen: &Seen, id: &str, mark: Option<u64>, number: u64) -> Result<(), DriveError> {
+    let Some(mut sidecar) = own_sidecar(drive, seen, id) else {
+        return Ok(());
+    };
+    sidecar.origin_seen = mark;
+    save_sidecar(drive, seen, id, &sidecar, number).map(|_| ())
 }
 
 /// "Don't Save" for a workbook that has a file of its own: what was written by itself into the data folder goes, the workbook there is that
 /// file again. Nothing happens when the data folder is not ahead of the file, when it has a version the person saved ([`Sidecar::apart`]),
-/// or when the file cannot be read.
-pub fn back_to_origin(drive: &dyn Drive, id: &str) -> Result<(), DriveError> {
-    let mut sidecar = read_sidecar(drive, id)?;
+/// when the file cannot be read, or when another device changed the workbook since: its version is not this window's to take back.
+pub fn back_to_origin(drive: &dyn Drive, seen: &Seen, id: &str, number: u64) -> Result<(), DriveError> {
+    let Some(mut sidecar) = own_sidecar(drive, seen, id) else {
+        return Ok(());
+    };
     let Some(bytes) = sidecar.origin.as_ref().filter(|_| sidecar.ahead && !sidecar.apart).and_then(|path| std::fs::read(path).ok()) else {
         return Ok(());
     };
     sidecar.ahead = false;
     sidecar.origin_seen = Some(mark_of(&bytes));
-    save(drive, id, &bytes, &sidecar)
+    write_both(drive, seen, id, &bytes, &sidecar, number).map(|_| ())
 }
 
 /// The sidecar of `id`, or one titled by the id when it is missing or does
@@ -190,10 +240,34 @@ fn read_sidecar(drive: &dyn Drive, id: &str) -> Result<Sidecar, DriveError> {
     }
 }
 
+/// The marks of the two files of a workbook, from the read whose content the window shows ([`shown`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Marks {
+    xlsx: Option<Mark>,
+    sidecar: Option<Mark>,
+}
+
 /// Reads the workbook and its sidecar.
-pub fn load(drive: &dyn Drive, id: &str) -> Result<(Vec<u8>, Sidecar), DriveError> {
+pub fn load(drive: &dyn Drive, id: &str) -> Result<(Vec<u8>, Sidecar, Marks), DriveError> {
     let bytes = drive.get(&xlsx_key(id))?;
-    Ok((bytes, read_sidecar(drive, id)?))
+    let (sidecar, mark) = match drive.get(&sidecar_key(id)) {
+        Ok(json) => (serde_json::from_slice(&json).unwrap_or_else(|_| Sidecar::titled(id)), Some(Mark::of(&json))),
+        Err(DriveError::NotFound { .. }) => (Sidecar::titled(id), None),
+        Err(e) => return Err(e),
+    };
+    let marks = Marks { xlsx: Some(Mark::of(&bytes)), sidecar: mark };
+    Ok((bytes, sidecar, marks))
+}
+
+/// The window shows workbook `id` as it was read with `marks`: from now on it may write over exactly that. Said when it is shown, not when it
+/// is read: a read that is not shown (the workbook was open already, the person cancelled) leaves what the window knows.
+pub fn shown(seen: &Seen, id: &str, marks: Marks) {
+    if let Some(mark) = marks.xlsx {
+        seen.saw_mark(&xlsx_key(id), mark);
+    }
+    if let Some(mark) = marks.sidecar {
+        seen.saw_mark(&sidecar_key(id), mark);
+    }
 }
 
 /// Every workbook under `sheets/`, newest first (by the sidecar's
@@ -314,8 +388,8 @@ mod tests {
     fn a_saved_workbook_loads_back_with_its_sidecar() {
         let t = TempDrive::new();
         let sidecar = Sidecar::titled("Trip");
-        save(&t.drive, "w1", b"xlsx bytes", &sidecar).unwrap();
-        let (bytes, back) = load(&t.drive, "w1").unwrap();
+        assert_eq!(save(&t.drive, &Seen::default(), "w1", b"xlsx bytes", &mut sidecar.clone(), 1).unwrap(), "w1");
+        let (bytes, back, _) = load(&t.drive, "w1").unwrap();
         assert_eq!(bytes, b"xlsx bytes");
         assert_eq!(back, sidecar);
         assert!(t.root.join("sheets").join("w1.xlsx").is_file());
@@ -323,10 +397,66 @@ mod tests {
     }
 
     #[test]
+    fn a_workbook_that_another_device_changed_is_not_written_over() {
+        let t = TempDrive::new();
+        let (seen, sidecar) = (Seen::default(), Sidecar::titled("Trip"));
+        let put = |id: &str, bytes: &[u8]| {
+            let number = seen.number();
+            save(&t.drive, &seen, &home(&seen, id, number), bytes, &mut sidecar.clone(), number).unwrap()
+        };
+        assert_eq!(put("w1", b"one"), "w1");
+        assert_eq!(put("w1", b"two"), "w1", "its own write is known");
+        t.drive.put(&xlsx_key("w1"), b"theirs").unwrap();
+        let own = put("w1", b"three");
+        assert_ne!(own, "w1");
+        assert_eq!(load(&t.drive, "w1").unwrap().0, b"theirs");
+        let (bytes, stored, _) = load(&t.drive, &own).unwrap();
+        assert_eq!((bytes.as_slice(), &stored), (b"three".as_slice(), &sidecar));
+        assert_eq!(put("w1", b"four"), own, "a save that was sent before the window knew makes no third workbook");
+        assert_eq!(put(&own, b"five"), own, "from here on it is its own workbook");
+        // changed again, now under the new id: a write sent under the first id finds the last one
+        t.drive.put(&xlsx_key(&own), b"theirs too").unwrap();
+        let third = put(&own, b"six");
+        assert!(third != own && third != "w1");
+        assert_eq!(put("w1", b"seven"), third);
+        assert_eq!(load(&t.drive, &own).unwrap().0, b"theirs too");
+        // the window that shows the other one may change it
+        let before = seen.number();
+        let (bytes, _, marks) = load(&t.drive, "w1").unwrap();
+        assert_eq!(bytes, b"theirs");
+        shown(&seen, "w1", marks);
+        assert_eq!(put("w1", b"eight"), "w1");
+        assert_eq!(home(&seen, "w1", before), third, "what was sent before is of the text the window had then");
+    }
+
+    #[test]
+    fn a_read_that_is_not_shown_gives_no_leave_to_write_over_it() {
+        let t = TempDrive::new();
+        let (seen, mut sidecar) = (Seen::default(), Sidecar::titled("Trip"));
+        save(&t.drive, &seen, "w1", b"one", &mut sidecar, seen.number()).unwrap();
+        t.drive.put(&xlsx_key("w1"), b"theirs").unwrap();
+        let _ = load(&t.drive, "w1").unwrap();
+        assert_ne!(save(&t.drive, &seen, "w1", b"two", &mut sidecar, seen.number()).unwrap(), "w1");
+        assert_eq!(load(&t.drive, "w1").unwrap().0, b"theirs");
+    }
+
+    #[test]
+    fn the_charts_of_another_device_that_arrived_before_its_workbook_stay() {
+        let t = TempDrive::new();
+        let (seen, mut sidecar) = (Seen::default(), Sidecar::titled("Trip"));
+        save(&t.drive, &seen, "w1", b"one", &mut sidecar, seen.number()).unwrap();
+        let theirs = Sidecar::titled("Their title");
+        t.drive.put(&sidecar_key("w1"), &json_of(&theirs).unwrap()).unwrap();
+        assert_ne!(save(&t.drive, &seen, "w1", b"two", &mut sidecar, seen.number()).unwrap(), "w1");
+        let (bytes, stored, _) = load(&t.drive, "w1").unwrap();
+        assert_eq!((bytes.as_slice(), stored), (b"one".as_slice(), theirs));
+    }
+
+    #[test]
     fn a_workbook_without_a_sidecar_is_titled_by_its_id() {
         let t = TempDrive::new();
         t.drive.put(&xlsx_key("bare"), b"x").unwrap();
-        let (_, sidecar) = load(&t.drive, "bare").unwrap();
+        let (_, sidecar, _) = load(&t.drive, "bare").unwrap();
         assert_eq!(sidecar.title, "bare");
         assert!(matches!(
             load(&t.drive, "missing"),
@@ -341,7 +471,7 @@ mod tests {
         for (id, modified) in [("old", 100), ("new", 300), ("mid", 200)] {
             let mut sidecar = Sidecar::titled(id);
             sidecar.modified = modified;
-            save(&t.drive, id, b"x", &sidecar).unwrap();
+            save(&t.drive, &Seen::default(), id, b"x", &mut sidecar, 1).unwrap();
         }
         t.drive.put("sheets/notes.txt", b"not a workbook").unwrap();
         let ids: Vec<String> = list(&t.drive)

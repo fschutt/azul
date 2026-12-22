@@ -114,6 +114,7 @@ pub(crate) fn payer() -> Payer {
 fn request(payer: Option<&Payer>) -> SessionRequest<'_> {
     SessionRequest {
         provider_ref: REF,
+        key: None,
         method: "pix",
         provider_type: "PQ",
         convert: false,

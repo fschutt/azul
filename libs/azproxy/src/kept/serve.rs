@@ -39,7 +39,10 @@ pub struct Given<'a> {
     /// For the counters of the site: the version, and whether it was a page of the app or a file.
     pub shared: &'a Arc<Shared>,
     pub version: u64,
-    pub kind: Kind,
+    pub copy: &'a Arc<Copy>,
+    /// 200, or 304 when the visitor has it already.
+    pub status: u16,
+    pub ask: Ask<'a>,
 }
 
 /// The language of an answer.
@@ -54,17 +57,17 @@ impl Seat {
     /// handshake over TLS, and the request has to be for it; `hsts` says whether somebody vouches for its certificate. `may_keep` says
     /// whether the connection may carry another request.
     #[allow(clippy::too_many_arguments)]
-    pub fn give<'s>(&'s mut self, sites: &Sites, head: &[u8], server_name: Option<&str>, secure: bool, hsts: bool, now: u64, may_keep: bool, out: &mut Vec<u8>) -> Option<Given<'s>> {
+    pub fn give<'s>(&'s mut self, sites: &Sites, head: &'s [u8], server_name: Option<&str>, secure: bool, hsts: bool, now: u64, may_keep: bool, out: &mut Vec<u8>) -> Option<Given<'s>> {
         self.look(sites, head, server_name, secure, hsts, now, How::One { may_keep }, out)
     }
 
     /// [`Seat::give`] for a request of HTTP/2, whose head was written as one of HTTP/1.1: `out` gets the block of the headers.
-    pub fn give_in_blocks<'s>(&'s mut self, sites: &Sites, head: &[u8], server_name: Option<&str>, hsts: bool, now: u64, out: &mut Vec<u8>) -> Option<Given<'s>> {
+    pub fn give_in_blocks<'s>(&'s mut self, sites: &Sites, head: &'s [u8], server_name: Option<&str>, hsts: bool, now: u64, out: &mut Vec<u8>) -> Option<Given<'s>> {
         self.look(sites, head, server_name, true, hsts, now, How::Two, out)
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn look<'s>(&'s mut self, sites: &Sites, head: &[u8], server_name: Option<&str>, secure: bool, hsts: bool, now: u64, how: How, out: &mut Vec<u8>) -> Option<Given<'s>> {
+    fn look<'s>(&'s mut self, sites: &Sites, head: &'s [u8], server_name: Option<&str>, secure: bool, hsts: bool, now: u64, how: How, out: &mut Vec<u8>) -> Option<Given<'s>> {
         let ask = Ask::read(head)?;
         if secure && !server_name.is_some_and(|name| name.eq_ignore_ascii_case(ask.host)) {
             return None;
@@ -103,7 +106,8 @@ impl Seat {
             }
             How::Two => (copy.answer_in_blocks(&ask, date, hsts, out), true),
         };
-        Some(Given { body, keep, shared, version: view.version, kind: copy.kind })
+        let status = if body.is_some() || !copy.is_known(&ask) { 200 } else { 304 };
+        Some(Given { body, keep, shared, version: view.version, copy, status, ask })
     }
 }
 
@@ -115,7 +119,7 @@ pub struct Batch {
 
 impl Batch {
     pub fn count(&mut self, given: &Given<'_>, took: Duration) {
-        let page = given.kind == Kind::Page;
+        let page = given.copy.kind == Kind::Page;
         if let Some((_, _, many)) = self.sites.iter_mut().find(|(shared, version, _)| Arc::ptr_eq(shared, given.shared) && *version == given.version) {
             return many.count(page, took);
         }

@@ -25,6 +25,8 @@ use crate::{
     networks::{NetworkKind, NetworkSync},
     page_file::{PageFile, PushPlan, PushStep},
     pages::{Page, PageMode, PageVersion},
+    pages_approve::ApprovePlan,
+    pages_standing::{AskAgainPlan, StandingRead},
     pages_net::{version_label, version_number, DeployPlan, DeploySource, MemoryPlan, ModePlan, PinPlan, Preview, PreviewPlan, ProxyReport, Rollout, RolloutPlan, SitePlan},
     secret_stores::Zeroizing,
     words::Words,
@@ -275,6 +277,33 @@ pub trait PagesBackend: Send + Sync {
     ///
     /// [`PagesError::Unreachable`] when no machine took it.
     fn push_file(&self, _plan: &PushPlan, _on: &(dyn Fn(&str, PushStep) + Sync)) -> Result<Delivery, PagesError> {
+        Err(PagesError::NotBuilt("azproxy"))
+    }
+
+    /// Lets an approved build on its sites, and no other, then puts it on the machines ([`ApprovePlan`]).
+    ///
+    /// # Errors
+    ///
+    /// [`PagesError::NotBuilt`] when the backend has no approvals; [`PagesError::Unreachable`] when no machine took it.
+    fn approve(&self, _plan: &ApprovePlan) -> Result<Delivery, PagesError> {
+        Err(PagesError::NotBuilt("azproxy"))
+    }
+
+    /// Whose next version goes live without anybody, on the machines of the network.
+    ///
+    /// # Errors
+    ///
+    /// [`PagesError::NotBuilt`] when the backend has no approvals; [`PagesError::Unreachable`] when no machine answered.
+    fn standing(&self, _network: &str) -> Result<StandingRead, PagesError> {
+        Err(PagesError::NotBuilt("azproxy"))
+    }
+
+    /// Ends that for one publisher on one site: what is live stays, and each later version needs an approval.
+    ///
+    /// # Errors
+    ///
+    /// As [`PagesBackend::approve`].
+    fn ask_again(&self, _plan: &AskAgainPlan) -> Result<Delivery, PagesError> {
         Err(PagesError::NotBuilt("azproxy"))
     }
 

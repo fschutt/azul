@@ -65,6 +65,24 @@ fn a_version_above_this_builds_is_refused_and_the_caps_hold() {
 }
 
 #[test]
+fn a_link_says_the_folder_and_the_right_of_its_key() {
+    let link = parse(&base()).unwrap();
+    assert!(link.prefix.is_empty() && !link.only_adds());
+    let mut value = base();
+    value["rights"] = json!("wo");
+    for prefix in ["", "backups/", "backups/web1/", "backups/web1", "Büro/a b/"] {
+        value["prefix"] = json!(prefix);
+        let link = parse(&value).unwrap();
+        assert!(link.only_adds() && link.prefix == prefix, "{prefix}");
+    }
+    let long = "x".repeat(300);
+    for prefix in ["/", "/etc/", "a//b/", "../", "a/../b/", "./", "a=b/", "a\\b/", "a\nb/", long.as_str()] {
+        value["prefix"] = json!(prefix);
+        assert_eq!(parse(&value).err().as_deref(), Some("link-bad:prefix"), "{prefix:?}");
+    }
+}
+
+#[test]
 fn credentials_come_from_the_file_when_there_is_one_and_never_show_in_debug() {
     let dir = TestDir::new("link");
     let path = dir.join("creds.json");

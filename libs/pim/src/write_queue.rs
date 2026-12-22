@@ -57,6 +57,23 @@ impl WriteQueue {
         self.pending.push(write);
     }
 
+    /// Takes back the write of `key` that waits or failed; `false` when there is none.
+    pub fn forget(&mut self, key: &str) -> bool {
+        let before = self.pending.len() + self.failed.len();
+        self.pending.retain(|w| w.key() != key);
+        self.failed.retain(|(w, _)| w.key() != key);
+        self.pending.len() + self.failed.len() != before
+    }
+
+    /// The write of `key` that waits or failed.
+    #[must_use]
+    pub fn waiting(&self, key: &str) -> Option<&Write> {
+        self.pending
+            .iter()
+            .chain(self.failed.iter().map(|(w, _)| w))
+            .find(|w| w.key() == key)
+    }
+
     /// The next batch: everything waiting, unless a batch is still in flight.
     pub fn take(&mut self) -> Option<Vec<Write>> {
         if self.in_flight > 0 || self.pending.is_empty() {

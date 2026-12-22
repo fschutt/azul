@@ -7,13 +7,16 @@ The Overview is the start page of Azlin Workspace. It lists what is left to set 
 A new workspace shows the list "Set up" on the Overview. Each entry is one thing a workspace begins with, in the order it is done:
 
 1. Set up your first key
-2. Set up your first server
+2. Set up your first runner
 3. Set up your first domain
 4. Set up your first mailbox
 5. Set up your first team
 6. Set up your first page
+7. Set up your first database
 
-Press Start on an entry. The app opens the page where that thing is made, for example Servers for the first server. An entry leaves the list once the workspace has the thing.
+A runner is a server you own. A mail server counts as the first one.
+
+Press Start on an entry. The app opens the page where that thing is made, for example Runners for the first runner. An entry leaves the list once the workspace has the thing.
 
 <!-- scene: dashboard-start -->
 
@@ -23,8 +26,8 @@ The guides for the entries: [Add a server](/apps/workspace/docs/add-a-server), [
 With a server, a domain and mailboxes in place, the Overview is the dashboard of the workspace:
 
 - One line at the top says how the whole stands, for example "Everything is fine."
-- The list "Set up" keeps the entries that are left and is gone when all six are done.
-- Each section has a card with its name, one status or number, and Open.
+- The list "Set up" keeps the entries that are left and is gone when all seven are done.
+- Servers, Domains, Mail, Updates, People and Pages each have a card with one status or number, and Open.
 - "Action items" lists what needs a look, each line with the button that fixes it.
 - Press "Check now" to check the setup again.
 

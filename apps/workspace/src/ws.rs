@@ -299,6 +299,8 @@ pub(crate) enum Field {
     Ssh(crate::ws_sshagent::SshField),
     /// A text of "Connect" of a page (the host name, the Cloudflare token: in memory only, the source).
     PageConnect(crate::ws_connect::ConnectField),
+    /// A text of the requests (the folder, the name of the admin, the reason of a refusal).
+    Requests(crate::ws_requests::RequestField),
 }
 
 /// The drafts, one per field.
@@ -373,6 +375,8 @@ impl Drafts {
             Field::Deploy(_) => "",
             // the texts of "Connect" are kept by its screen (`Ws::draft`)
             Field::PageConnect(_) => "",
+            // the texts of the requests are kept by their screen (`Ws::draft`)
+            Field::Requests(_) => "",
             // the texts of the networks are kept by their screen (`Ws::draft`)
             Field::Networks(_) => "",
             // the texts of the databases are kept by their screen (`Ws::draft`)
@@ -425,6 +429,8 @@ impl Drafts {
             Field::Deploy(_) => return,
             // the texts of "Connect" are kept by its screen (`Ws::keep_draft`)
             Field::PageConnect(_) => return,
+            // the texts of the requests are kept by their screen (`Ws::keep_draft`)
+            Field::Requests(_) => return,
             // the texts of the networks are kept by their screen (`Ws::keep_draft`)
             Field::Networks(_) => return,
             // the texts of the databases are kept by their screen (`Ws::keep_draft`)
@@ -529,8 +535,10 @@ pub(crate) enum Sheet {
     Check { domain: String },
     /// The question before something that cannot be taken back.
     Question(Box<crate::ws_actions::Act>),
-    /// A mailbox password shown once.
-    Password { address: String, password: String },
+    /// The question before a mailbox gets a new password.
+    NewPassword(crate::ws_password::Ask),
+    /// A mailbox password shown once, with what ended when it replaced another one.
+    Password { address: String, password: String, ended: Option<Box<azworkspace_core::access::mail::Ended>> },
     /// A person or a group, or a form about one (the people sections).
     Groups(crate::ws_groups::GroupSheet),
     /// A runner, a secret name or an agent, or a question about one (the Runners section).
@@ -569,6 +577,8 @@ pub(crate) enum Sheet {
     Mesh(crate::ws_mesh::MeshSheet),
     /// "Connect" of a page: the host name, the way the records are written, the servers, the progress.
     PageConnect(crate::ws_connect::ConnectSheet),
+    /// "What this page asks for": the request that is open.
+    Requests(crate::ws_requests::RequestSheet),
 }
 
 /// The test mail sent to a mailbox that was just made: whom it went to, and what it found once that
@@ -721,6 +731,8 @@ pub(crate) struct Ws {
     pub(crate) buy: crate::ws_buy::BuyUi,
     /// What the Stores tab holds: the stores and secrets that were read, the value on the screen.
     pub(crate) secrets_ui: crate::ws_secrets::SecretsUi,
+    /// What the Runs tab holds: the runs that were read, and the one that is open.
+    pub(crate) runs_ui: crate::ws_runs::RunsUi,
     /// The saved workspace could not be read: nothing was deleted, and nothing is saved over it.
     pub(crate) unreadable: Option<Words>,
     /// A save runs on a worker, and the workspace changed since it started.
@@ -739,8 +751,12 @@ pub(crate) struct Ws {
     pub(crate) databases_ui: crate::ws_databases::DatabasesUi,
     /// The site that is watched, and the advanced part of the databases.
     pub(crate) site_ui: crate::ws_site::SiteUi,
+    /// The server makes a mailbox or a password now. Its answer is shown once, so there is one at a time.
+    pub(crate) password_runs: bool,
     /// What the places say about who gets in, and the forms about it.
     pub(crate) access_ui: crate::ws_access::AccessUi,
+    /// What the jobs of the runners cost.
+    pub(crate) times_ui: crate::ws_times::TimesUi,
     /// What the window holds of the calls to the machines that serve the pages.
     pub(crate) deploy_ui: crate::ws_deploy::DeployUi,
     /// The machines of the mesh and the requests to join.
@@ -753,6 +769,8 @@ pub(crate) struct Ws {
     pub(crate) ssh_ui: crate::ws_sshkeys::SshUi,
     /// "Connect" of a page while its sheets are open (the token in memory only).
     pub(crate) connect_ui: crate::ws_connect::ConnectUi,
+    /// The requests of the people who send a page.
+    pub(crate) requests_ui: crate::ws_requests::RequestsUi,
     /// The notifications of the system that an answer asked for; the window posts them and empties the list.
     pub(crate) outbox: Vec<crate::ws_notify::Outgoing>,
     /// The login screen: before the workspace in a real run, signed in from the start in a sample run.
@@ -773,6 +791,7 @@ impl Ws {
             Sheet::Deploy(_) => crate::ws_host_deploy::closed(self),
             Sheet::PageConnect(_) => crate::ws_host_connect::closed(self),
             Sheet::Databases(_) => crate::ws_host_databases::closed(self),
+            Sheet::Requests(_) => crate::ws_host_requests::closed(self),
             _ => {}
         }
         self.drafts.server_role = None;
@@ -915,6 +934,7 @@ impl Ws {
             mover: crate::ws_move_dns::MoveUi::default(),
             buy: crate::ws_buy::BuyUi::default(),
             secrets_ui: crate::ws_secrets::SecretsUi::default(),
+            runs_ui: crate::ws_runs::RunsUi::default(),
             unreadable,
             saving: false,
             watch: crate::ws_suspend::Watch::default(),
@@ -925,13 +945,16 @@ impl Ws {
             networks_ui: crate::ws_networks::NetworksUi::default(),
             databases_ui: crate::ws_databases::DatabasesUi::default(),
             site_ui: crate::ws_site::SiteUi::default(),
+            password_runs: false,
             access_ui: crate::ws_access::AccessUi::default(),
+            times_ui: crate::ws_times::TimesUi::default(),
             deploy_ui: crate::ws_deploy::DeployUi::default(),
             mesh_ui: crate::ws_mesh::MeshUi::default(),
             fleet_ui: crate::ws_fleet::FleetUi::default(),
             file_ui: crate::ws_openfile::FileUi::default(),
             ssh_ui: crate::ws_sshkeys::SshUi::default(),
             connect_ui: crate::ws_connect::ConnectUi::default(),
+            requests_ui: crate::ws_requests::RequestsUi::default(),
             outbox: Vec::new(),
             login: crate::ws_login::LoginUi::default(),
             login_art: None,
@@ -957,6 +980,7 @@ impl Ws {
     pub(crate) fn open_section(&mut self, section: Section) {
         self.section = section;
         self.tab = 0;
+        self.monitor.export = None;
         // a preview link is held until its sheet is gone, by whatever way
         crate::ws_host_deploy::closed(self);
         crate::ws_host_connect::closed(self);

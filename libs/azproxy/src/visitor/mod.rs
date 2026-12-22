@@ -468,7 +468,7 @@ impl Visitor {
         }
         let site = self.site();
         let Some(bearer) = bearer else {
-            let closed = site.is_some_and(|site| site.settings().mode != Mode::Anonymous && covers(&site.require, STATEMENTS, &Pages::default()));
+            let closed = site.is_some_and(|site| site.settings().mode != Mode::Anonymous && STATEMENTS.iter().any(|address| covers(&site.require, address, &Pages::default())));
             return if closed { Err(Refused) } else { Ok(VisitorClaims { address, ..VisitorClaims::anonymous() }) };
         };
         let site = site.ok_or(Refused)?;
@@ -747,8 +747,9 @@ fn odd(request: &http::Request) -> bool {
 /// The names of a file that stands for its folder, beside the ones that the site names.
 static INDEX_FILES: [&str; 3] = ["index.html", "index.htm", "index.php"];
 
-/// The address at which the relay answers statements. The gate of the pages is not asked there, so [`Visitor::claims`] is.
-const STATEMENTS: &str = "/_azl/sql";
+/// The addresses at which the relay answers statements. The gate of the pages is not asked there, so [`Visitor::claims`] is: who has to sign in
+/// at one of them has to at both, for they lead to the same data.
+static STATEMENTS: [&str; 2] = ["/_azl/sql", "/_azl/line"];
 
 /// The most beginnings of a path that are looked at. No page lies so deep: a path with more is behind the gate.
 const MOST_BEGINNINGS: usize = 32;

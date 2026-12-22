@@ -42,7 +42,7 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 329] = [
+pub(crate) static SCENES: [&str; 348] = [
     "overview",
     "servers",
     "server-detail",
@@ -114,6 +114,8 @@ pub(crate) static SCENES: [&str; 329] = [
     "sheet-lines",
     "sheet-zone",
     "sheet-check",
+    "sheet-new-password",
+    "sheet-password-ended",
     "sheet-password",
     "onboarding-1",
     "onboarding-2",
@@ -170,9 +172,12 @@ pub(crate) static SCENES: [&str; 329] = [
     "runners-empty",
     "runners-limited",
     "runner-detail",
+    "runs",
     "secrets",
     "agents",
     "compute",
+    "times",
+    "times-quarter",
     "sheet-secret-new",
     "sheet-secret-refused",
     "sheet-secret-remove",
@@ -214,6 +219,12 @@ pub(crate) static SCENES: [&str; 329] = [
     "sheet-page-connect-served",
     "sheet-page-connect-no-owner-key",
     "sheet-page-connect-ask-token",
+    "requests-off",
+    "requests",
+    "sheet-request-first",
+    "sheet-request-update",
+    "sheet-request-refuse",
+    "sheet-request-failed",
     "mail-sending",
     "mail-sending-open",
     "mail-sending-shut",
@@ -343,6 +354,14 @@ pub(crate) static SCENES: [&str; 329] = [
     "databases-one",
     "databases",
     "databases-two",
+    "site-visitors",
+    "site-visitors-today",
+    "site-visitors-apart",
+    "site-load",
+    "site-load-file",
+    "site-changes",
+    "site-changes-all",
+    "site-changes-file",
     "site-monitor",
     "site-versions",
     "site-versions-back",
@@ -385,6 +404,7 @@ fn sheet_name(sheet: &Sheet) -> &'static str {
         Sheet::Connect { .. } => "connect",
         Sheet::Text { .. } => "text",
         Sheet::Check { .. } => "check",
+        Sheet::NewPassword(_) => "new-password",
         Sheet::Password { .. } => "password",
         Sheet::Question(_) => "question",
         Sheet::File(sheet) => crate::ws_openfile::name(sheet),
@@ -406,6 +426,7 @@ fn sheet_name(sheet: &Sheet) -> &'static str {
         Sheet::Deploy(sheet) => crate::ws_deploy::name(sheet),
         Sheet::Mesh(sheet) => crate::ws_mesh::name(sheet),
         Sheet::PageConnect(sheet) => crate::ws_connect::name(sheet),
+        Sheet::Requests(_) => "page-request",
     }
 }
 
@@ -463,6 +484,7 @@ pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
     ws.mover = crate::ws_move_dns::MoveUi::default();
     ws.buy = crate::ws_buy::BuyUi::default();
     ws.secrets_ui = crate::ws_secrets::SecretsUi::default();
+    ws.runs_ui = crate::ws_runs::RunsUi::default();
     ws.programs_ui = crate::ws_programs::ProgramsUi::default();
     ws.networks_ui = crate::ws_networks::NetworksUi::default();
     ws.databases_ui = crate::ws_databases::DatabasesUi::default();
@@ -470,6 +492,7 @@ pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
     ws.deploy_ui = crate::ws_deploy::DeployUi::default();
     ws.mesh_ui = crate::ws_mesh::MeshUi::default();
     ws.connect_ui = crate::ws_connect::ConnectUi::default();
+    ws.requests_ui = crate::ws_requests::RequestsUi::default();
     ws.outbox.clear();
     ws.onboarding_open = false;
     ws.unreadable = None;
@@ -1255,10 +1278,21 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             look(ws, CASE_NO_TEMPLATE, 2, 12);
             ws.sheet = Sheet::Check { domain: CASE_NO_TEMPLATE.to_string() };
         }
+        "sheet-new-password" | "sheet-password-ended" => {
+            reset(ws, admin_model::sample());
+            ws.open_section(Section::Mail);
+            for server in &mut ws.workspace.servers {
+                server.key = Some(made_key());
+            }
+            press(ws, Act::Password(crate::ws_password::PasswordAct::Ask("ben@example.org".to_string())));
+            if name == "sheet-password-ended" {
+                press(ws, Act::Password(crate::ws_password::PasswordAct::Go));
+            }
+        }
         "sheet-password" => {
             reset(ws, admin_model::sample());
             ws.open_section(Section::Mail);
-            ws.sheet = Sheet::Password { address: "ben@example.org".to_string(), password: "valve-ocean-31-quiet".to_string() };
+            ws.sheet = Sheet::Password { address: "ben@example.org".to_string(), password: "valve-ocean-31-quiet".to_string(), ended: None };
             let found = azworkspace_core::test_mail::TestMail { address: "ben@example.org".to_string(), sent: true, arrived: true, waited_seconds: 2 };
             ws.mail_test = Some(crate::ws::MailTest { address: "ben@example.org".to_string(), check: Some(azworkspace_core::test_mail::check_of(&found)) });
         }
@@ -1312,6 +1346,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         }
         other if crate::ws_e2e_groups::is_scene(other) => crate::ws_e2e_groups::scene(ws, other)?,
         other if crate::ws_e2e_runners::is_scene(other) => crate::ws_e2e_runners::scene(ws, other)?,
+        other if crate::ws_e2e_requests::is_scene(other) => crate::ws_e2e_requests::scene(ws, other)?,
         other if crate::ws_e2e_pages::is_scene(other) => crate::ws_e2e_pages::scene(ws, other)?,
         other if crate::ws_e2e_mail::is_scene(other) => crate::ws_e2e_mail::scene(ws, other)?,
         other if crate::ws_e2e_vm::is_scene(other) => crate::ws_e2e_vm::scene(ws, other)?,
@@ -1437,6 +1472,7 @@ pub(crate) fn state_json(ws: &Ws) -> String {
     crate::ws_e2e_vm::add_state(&mut state, ws);
     crate::ws_drive::add_state(&mut state, ws);
     crate::ws_publish::add_state(&mut state, ws);
+    crate::ws_host_requests::add_state(&mut state, ws);
     state["guests_up"] = serde_json::json!(ws.workspace.groups.guest_membership_goes_up);
     let guide: Vec<&str> = crate::ws_guide::left(&crate::ws_guide::Has::of(&ws.workspace, ws.pending_key.is_some())).iter().map(|step| step.name()).collect();
     state["guide"] = serde_json::json!(guide.join(" "));
@@ -1445,6 +1481,7 @@ pub(crate) fn state_json(ws: &Ws) -> String {
     crate::ws_e2e_move_dns::add_state(&mut state, ws);
     crate::ws_e2e_buy::add_state(&mut state, ws);
     crate::ws_secrets::add_state(&mut state, ws);
+    crate::ws_runs::add_state(&mut state, ws);
     crate::ws_monitor_scenes::add_state(&mut state, ws);
     state.to_string()
 }

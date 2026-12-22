@@ -8,10 +8,10 @@
 
 use azul::{callbacks::{CallbackInfo, RefAny, Update}, prelude::*};
 use azul_appkit::{
-    files::FileJob,
     l10n::{t, t_args, Arg},
     pieces::{block, column, flex_row, text},
 };
+use azul_pim::write_queue::Write;
 
 use crate::{
     book,
@@ -161,7 +161,7 @@ pub(crate) fn run(data: &mut RefAny, info: &mut CallbackInfo, list_wanted: bool)
             "azcontacts-exported",
             &[("path", Arg::from(azul_appkit::data::local_path(&s.data_root, &key).display().to_string()))],
         );
-        ui::write_files(s, info, app, vec![FileJob::Put { key, bytes }], ui::TAG_WRITE);
+        ui::write_files(s, info, app, vec![Write::Put { key, bytes }]);
     })
 }
 

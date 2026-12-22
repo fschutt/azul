@@ -50,6 +50,7 @@ use crate::{
     key::check_key,
     ops::list_all,
     transfer::CHUNK,
+    verbs::retention,
     BatchDelete, ByteRange, Drive, DriveError, ObjectInfo,
 };
 
@@ -111,6 +112,28 @@ impl MigrationState {
 #[must_use]
 pub fn is_plaintext_key(key: &str) -> bool {
     !key.starts_with(".azlin/") && ObjectId::from_bucket_key(key).is_none()
+}
+
+/// Whether `object` is a backup that a server made with `azdrive`, or the record beside one. It is
+/// sealed already, to a key that is not the drive's, and `azdrive restore` reads it at its place in
+/// the bucket: moved into the encryption, nobody would find it there. The name alone is not enough
+/// (a file of the user may have it): a backup starts with the stream's magic. A record names a
+/// server by a hash and nothing else.
+///
+/// # Errors
+///
+/// The bucket's, when the first bytes do not read.
+fn is_server_backup(bucket: &dyn Drive, object: &ObjectInfo) -> Result<bool, DriveError> {
+    if retention::parse_record(&object.key).is_some() {
+        return Ok(true);
+    }
+    let magic = retention::MAGIC;
+    let sealed_name = object.key.rsplit_once('.').is_some_and(|(_, end)| end == retention::EXTENSION);
+    if !sealed_name || object.size < magic.len() as u64 {
+        return Ok(false);
+    }
+    let first = bucket.get_range(&object.key, ByteRange::new(0, Some(magic.len() as u64 - 1)))?;
+    Ok(first == magic)
 }
 
 /// An object read in ranged GETs of [`CHUNK`] bytes: one chunk in memory.
@@ -372,6 +395,9 @@ pub fn migrate<D: Drive>(
     for object in &plaintext {
         if stop() {
             return Ok(false);
+        }
+        if is_server_backup(bucket, object)? {
+            continue;
         }
         match move_one(encrypted, object)? {
             Outcome::Moved(bytes) => {

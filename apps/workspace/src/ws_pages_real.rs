@@ -14,6 +14,8 @@ use std::{collections::BTreeSet, path::Path};
 use azworkspace_core::{
     networks::{NetworkKind, NetworkSync},
     page_file::{PageFile, PushPlan, PushStep},
+    pages_approve::ApprovePlan,
+    pages_standing::{AskAgainPlan, StandingRead, StandingSite},
     pages_backend::{Delivery, PagesBackend, PagesError, PreviewLink, ProxySite, SiteReport},
     pages_net::{DeployPlan, DeploySource, MemoryPlan, ModePlan, PinPlan, PreviewPlan, RolloutPlan, SitePlan},
     secret_stores::Zeroizing,
@@ -21,7 +23,7 @@ use azworkspace_core::{
 };
 use serde_json::Value;
 
-use crate::ws_connect_real::{AzproxyConnect, Ran};
+use crate::ws_connect_real::{AzproxyConnect, Ran, LATER};
 
 /// The exit status azproxy gives when no server could be asked (sysexits' "try again later").
 const TRY_LATER: i32 = 75;
@@ -129,6 +131,33 @@ pub(crate) fn sites_of_listing(json: &[u8]) -> Result<Vec<SiteReport>, PagesErro
     Ok(hosts.into_iter().map(|host| SiteReport { proxies: proxies.iter().map(|proxy| proxy_site(proxy, &host)).collect(), host }).collect())
 }
 
+/// Who stands on the sites of `azproxy site list --network NAME --json`, and the machines that did not answer.
+pub(crate) fn standing_of_listing(json: &[u8]) -> Result<StandingRead, PagesError> {
+    let value: Value = serde_json::from_slice(json).map_err(|error| PagesError::Failed(format!("the site list: {error}")))?;
+    let proxies = value.get("proxies").and_then(Value::as_array).ok_or_else(|| PagesError::Failed("the site list names no proxies".to_string()))?;
+    let mut read = StandingRead::default();
+    for proxy in proxies.iter().take(MAX_PROXIES) {
+        let name = proxy.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
+        if proxy.get("reachable").and_then(Value::as_bool) != Some(true) {
+            read.silent.push(name);
+            continue;
+        }
+        let sites = proxy.get("sites").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+        for site in sites.iter().take(MAX_SITES) {
+            match azproxy::sitelist::SiteInfo::from_json(site) {
+                Some(info) => read.sites.push(StandingSite { proxy: name.clone(), follows: info.follows.is_some(), host: info.host, live: info.live.map(|live| (live.version, live.root)), approval: info.approval, publisher: info.publisher }),
+                // a row that cannot be read is no proof that nobody stands there
+                None => read.silent.push(name.clone()),
+            }
+        }
+    }
+    read.silent.dedup();
+    if read.sites.is_empty() && !read.silent.is_empty() && read.silent.len() >= proxies.len() {
+        return Err(PagesError::Unreachable);
+    }
+    Ok(read)
+}
+
 /// What one machine of the listing holds of `host`.
 fn proxy_site(proxy: &Value, host: &str) -> ProxySite {
     let name = proxy.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
@@ -160,6 +189,45 @@ pub(crate) fn link_of(out: &[u8], version: u64) -> Option<Zeroizing<String>> {
     let head = format!("version {version}: ");
     let found = text.lines().find_map(|line| line.strip_prefix(head.as_str())).map(|link| Zeroizing::new(link.trim().to_string()));
     found.filter(|link| link.starts_with("https://") && link.contains("?azp-preview="))
+}
+
+/// Sends the approvals of `plan` to `members` and then its file. `run` runs one call of azproxy. A server that missed an approval would take
+/// any version from then on, so the page does not go there.
+fn approve_with(plan: &ApprovePlan, members: &[String], run: &mut dyn FnMut(&[String]) -> Result<Ran, PagesError>) -> Result<Delivery, PagesError> {
+    let mut parts = Vec::with_capacity(plan.hosts.len() * 2);
+    for args in plan.approve_args() {
+        let ran = run(&args)?;
+        // a server of an older azproxy does not know the record
+        if String::from_utf8_lossy(&ran.out).contains("record-unsupported") {
+            return Err(PagesError::Refused(Words::new("azworkspace-requests-old-server")));
+        }
+        parts.push(delivery_of(&ran, members)?);
+    }
+    let approved = Delivery::merged(&parts);
+    if approved.complete() {
+        for args in plan.deploy_args() {
+            parts.push(delivery_of(&run(&args)?, members)?);
+        }
+        return Ok(Delivery::merged(&parts));
+    }
+    let mut last = PagesError::Unreachable;
+    for proxy in &approved.done {
+        for args in plan.deploy_args_to(proxy) {
+            match delivery_of(&run(&args)?, std::slice::from_ref(proxy)) {
+                Ok(delivery) => parts.push(delivery),
+                Err(error) => {
+                    parts.push(Delivery { done: Vec::new(), missed: vec![proxy.clone()] });
+                    last = error;
+                }
+            }
+        }
+    }
+    let all = Delivery::merged(&parts);
+    if all.done.is_empty() {
+        Err(last)
+    } else {
+        Ok(all)
+    }
 }
 
 impl PagesBackend for AzproxyPages {
@@ -220,7 +288,8 @@ impl PagesBackend for AzproxyPages {
         let keychain = || self.keychain();
         let call = |args: Vec<String>| -> Result<(), PagesError> {
             let ran = self.azproxy.run(keychain()?, &args, None);
-            if ran.status == 0 {
+            // a server that was off when the list went out is named below; the network is changed all the same
+            if ran.status == 0 || ran.status == LATER {
                 Ok(())
             } else {
                 Err(PagesError::Failed(ran.why))
@@ -243,7 +312,10 @@ impl PagesBackend for AzproxyPages {
         if known.is_empty() && !unknown.is_empty() {
             return Err(PagesError::Unreachable);
         }
-        Ok(Delivery { done: known, missed: unknown })
+        let late = azproxy::proxylist::undelivered(&home, &sync.name);
+        let (mut missed, done): (Vec<String>, Vec<String>) = known.into_iter().partition(|name| late.contains(name));
+        missed.extend(unknown);
+        Ok(Delivery { done, missed })
     }
 
     fn read_networks(&self) -> Result<Vec<NetworkSync>, PagesError> {
@@ -272,6 +344,28 @@ impl PagesBackend for AzproxyPages {
             DeploySource::Sdt(_) => self.keychain()?,
         };
         self.for_network(&plan.site.network, &plan.args(source), keychain).map(|(delivery, _)| delivery)
+    }
+
+    fn approve(&self, plan: &ApprovePlan) -> Result<Delivery, PagesError> {
+        approve_with(plan, &self.members(&plan.network)?, &mut |args| Ok(self.azproxy.run(self.keychain()?, args, None)))
+    }
+
+    fn standing(&self, network: &str) -> Result<StandingRead, PagesError> {
+        let ran = self.azproxy.run(self.keychain()?, &SitePlan::list_json_args(network), None);
+        match standing_of_listing(&ran.out) {
+            Ok(read) => Ok(read),
+            Err(_) if ran.status == TRY_LATER => Err(PagesError::Unreachable),
+            Err(_) if ran.status != 0 => Err(PagesError::Failed(ran.why)),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn ask_again(&self, plan: &AskAgainPlan) -> Result<Delivery, PagesError> {
+        let ran = self.azproxy.run(self.keychain()?, &plan.args(), None);
+        if String::from_utf8_lossy(&ran.out).contains("record-unsupported") {
+            return Err(PagesError::Refused(Words::new("azworkspace-requests-old-server")));
+        }
+        delivery_of(&ran, &self.members(&plan.network)?)
     }
 
     fn set_mode(&self, plan: &ModePlan) -> Result<Delivery, PagesError> {

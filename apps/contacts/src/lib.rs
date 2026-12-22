@@ -22,13 +22,14 @@
 //! - `ui`: the state, the start, the screens that replace the list (the edit form, the import
 //!   preview, the merge screen), the settings page, the keys and the files.
 
-pub use azcontacts_core::{book, contact, csv, dupes, sample, store, vcard};
+pub use azcontacts_core::{book, contact, csv, dupes, sample, shared, store, vcard};
 
 mod actions;
 mod arrive;
 mod commands;
 mod e2e_ops;
 pub mod ids;
+mod import_other;
 pub mod l10n;
 #[cfg(test)]
 mod l10n_tests;
@@ -36,6 +37,7 @@ mod nav;
 pub mod photo;
 mod print;
 mod recent;
+mod server_book;
 mod share;
 mod snapshot;
 mod ui_bar;

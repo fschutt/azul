@@ -2,7 +2,7 @@
 
 The input of the pre-deploy truth check. One line each: page | section | what code is missing. Not shown on the site.
 
-- /pages/proxy/docs | Send a page for approval | AzDrive "Send to admin" share and the "What this page asks for" review screen; approve signing the page record.
+- /pages/proxy/docs | Send a page for approval | Built: "Send to admin" in AzDrive, Requests and "What this page asks for" in AzWorkspace, the signed approval in `azproxy`. Not run yet: the whole way with two people (`apps/workspace/scripts/page_approval_e2e.py`); the servers need this `azproxy`.
 - /pages/proxy/docs | A database for a page | SQL relay core, libSQL/MySQL wire backends, set/check binds, secret columns, Disable deny list, Unix socket mount, and handle-only `statements.toml` separation exist in `azproxy`/`sdt`/`azrun`; unmodified WordPress `wpdb` still needs a MySQL wire frontend or `db.php` drop-in, and `.sdt` zip embedding of `statements.toml` needs `libs/sdt/src/pack.rs`.
 - /pages/proxy/docs | A database for a page (Limits) | server-side relay limits (`stmts_per_10s`, `conns_per_token`, `handles_cap`, `session_life_s`, `who_may_write`, `row_cap`) are wired in `azproxy::relay`; per-site UI editing of all limits in AzWorkspace is not built yet.
 - /pages/proxy/docs | A database for a page (Bursts, Cache) | `sqlgate` burst queue and result cache are wired into the server-side `azproxy` SQL relay; client-side PHP-wasm runtime caching awaits a PHP-wasm runtime.
@@ -16,3 +16,8 @@ The input of the pre-deploy truth check. One line each: page | section | what co
 - /workspace/docs | Databases (Servers, Make primary, The primary is gone) | switched off for real servers (`SiteBackend::has_topologies`), so the screen shows one database and the SQL defaults: the running relay of a site does not read from a topology yet: its service has to open the backend with `relay::topology::open` and the app's door with `topology::app_database`. The router, the switch, the commands and the screen are built and tested.
 - /workspace/docs | Databases | the Sign-in and Migration screens; Set binding and Edit limits of one statement; Mark as private.
 - /workspace/docs | The sections | the Advanced entry under Pages.
+- /pages/proxy/docs | Package a page (`pages`, `prerender`) | the keys are read, checked and signed; the proxy does not render pages on a deploy yet and does not keep them by these rules (lane V).
+- /pages/proxy/docs | Package a page (`site.php.runs`: browser) | the PHP runtime for the browser and the service worker; until then every page runs on the server.
+- /pages/proxy/docs | Package a page (`server_functions`) | functions run, and `POST /_azl/fn/NAME` and the kind `call` of the line answer; that the PHP of a page in the browser calls them (`\Azl\call` of the browser runtime).
+- /pages/proxy/docs | Package a page (`line`) | the keys are read, checked and signed; nothing on the server acts on them yet. The WebSocket of the pages is there for the database (`azproxy line on`), and its code for TCP, UDP and mail waits to be joined with these keys (`impl Default for Outside`, libs/azproxy/src/line/mod.rs).
+- /pages/proxy/docs | Package a page (`site.title`, `site.icon`, `site.languages`) | the keys are read, checked and signed; AzWorkspace and the packer of apps do not show or use them yet (lane SDT).

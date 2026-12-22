@@ -14,16 +14,15 @@ use crate::PairError;
 pub type EndpointId = [u8; 32];
 
 /// An endpoint id in lowercase hex (what records and QR codes hold).
+#[must_use]
 pub fn id_hex(id: &EndpointId) -> String {
-    azlin_proto::hex(id)
+    crate::bytes::hex(id)
 }
 
 /// An endpoint id from 64 hex digits.
+#[must_use]
 pub fn id_from_hex(s: &str) -> Option<EndpointId> {
-    if s.len() != 64 {
-        return None;
-    }
-    azlin_proto::hex_decode(s)?.as_slice().try_into().ok()
+    crate::bytes::hex_decode(s)?.as_slice().try_into().ok()
 }
 
 /// Where a peer may be found: its id, the direct addresses last seen, a relay.
@@ -35,6 +34,7 @@ pub struct PeerAddr {
 }
 
 impl PeerAddr {
+    #[must_use]
     pub fn of(id: EndpointId) -> PeerAddr {
         PeerAddr {
             id,
@@ -98,7 +98,7 @@ pub(crate) fn expect_alpn(ch: &dyn Channel, alpn: &[u8]) -> Result<(), PairError
 
 /// An in-memory network for the tests: endpoints by id, each serving a set of protocols, and a
 /// record of every frame that crossed it (what a relay would see).
-// a test network whose queues hold what one test sends (ARCH27 RF9's bound is for the product)
+/// Its queues have no bound: they hold what one test sends.
 #[allow(clippy::disallowed_methods)]
 pub mod memory {
     use std::collections::HashMap;

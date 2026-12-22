@@ -25,7 +25,7 @@ azci wait $CODE
 ```
 
 ```
-job h86-vbn3-664: passed, 12 s
+job h86-vbn3-664: passed, 12.0 s
 ```
 
 Show the log until the job ends, and exit with its exit code:
@@ -72,7 +72,7 @@ Run every new commit as it arrives:
 azci run ci:push --on-push
 ```
 
-The first run installs a service of your user (a systemd unit, a launchd agent or a scheduled task) and says in one line how to remove it. It asks the remote with `git ls-remote` every 60 seconds. A new commit of a branch runs `ci:push`, a new commit of a pull request runs `ci:pr`, and a run of the same ref that is still going is stopped. The commits that exist when the service starts are left alone. Remove it with:
+The first run installs a service of your user (a systemd unit, a launchd agent or a scheduled task) and says in one line how to remove it. It asks the remote with `git ls-remote` every 60 seconds. A new commit of a branch runs `ci:push`, and a run of the same ref that is still going is stopped. For the pull requests, start a second service with `azci run ci:pr --on-push`. The commits that exist when the service starts are left alone. Remove it with:
 
 ```bash
 azci uninstall --watcher
@@ -157,6 +157,8 @@ azci watch CODE --hook ./on-end.sh
 
 - The log of a job on another machine comes to this machine while the job runs, once a second and compressed.
 - azci keeps 4 GiB of the disk free, at most a tenth of it (`azci set disk-keep-free SIZE`). Below that the files of finished jobs go, and a new job waits for a machine with room.
+- The log of a single command stays 10 minutes when it passed and 7 days when it failed. `azci set logs-passed-minutes N` and `azci set logs-failed-days N` change that. A log that you read stays longer. The logs of a workflow run stay 14 days (`azci set runs-days N`).
+- Finished jobs hold at most 8 GiB together. The oldest go first. `[jobs] max_mb` in `ci.toml` changes the size.
 - The watcher service runs at most 2 runs at once. A commit that finds both places taken runs at a later look.
 - A look asks `gh` for the author of at most 10 new pull request heads.
 - A job runs offline. Put what it needs into the files git tracks, or into tools, see [Tools](/ci/docs/tools).

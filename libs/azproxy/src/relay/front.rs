@@ -3,7 +3,7 @@
 //! the database.
 //!
 //! **One connection of the app has one connection to the database**, from its sign-in to its end. The packets of both sides pass through
-//! unchanged: what the app sets (`SET NAMES`, `sql_mode`), a transaction, `SELECT FOUND_ROWS()`, `LAST_INSERT_ID()`, prepared
+//! unchanged (for a server that only speaks like MySQL a few statements are said in its words, [`dialect`]): what the app sets (`SET NAMES`, `sql_mode`), a transaction, `SELECT FOUND_ROWS()`, `LAST_INSERT_ID()`, prepared
 //! statements, dates and numbers are what they are without a relay. After the app is gone the connection is reset
 //! (`COM_RESET_CONNECTION`) and rests for the next one, so a page does not pay for a TLS handshake with a database that is far away.
 //!
@@ -36,9 +36,10 @@ use zeroize::Zeroizing;
 
 use super::{
     backend::{BindValue, RelayError},
+    dialect::{self, Reading, Server, Translator},
     mysql::{lenenc, native_scramble, read_nul_text, Dialer, Login, MySqlConn, SERVER_MORE_RESULTS_EXISTS},
 };
-use crate::sqlgate::allowlist::Kind;
+use crate::sqlgate::{allowlist::Kind, tokens::Token};
 
 /// The name with which the app signs in.
 pub static APP_USER: &str = "azl";
@@ -307,18 +308,35 @@ impl Target {
     /// some servers, the character set.
     fn renew(&self, login: Login, conn: &mut MySqlConn) -> Result<(), RelayError> {
         let collation = collation(login.charset).ok_or_else(|| RelayError::BadConfig("a character set that is not known here".to_string()))?;
+        let collation = dialect::collation(conn.server(), collation).unwrap_or(collation);
         conn.reset_session()?;
         conn.select_database(self.database())?;
         conn.com_query(&format!("SET NAMES utf8mb4 COLLATE {collation}"), 1)?;
         self.keep_read_only(conn)
     }
 
-    /// A session of the app is read only by its default, which a reset takes away.
+    /// A session of the app is read only by its default, which a reset takes away. Where the server does not keep that, the user of the
+    /// database has to be one who may only read; asked each time, for rights change.
     fn keep_read_only(&self, conn: &mut MySqlConn) -> Result<(), RelayError> {
-        if self.read_only {
-            conn.com_query("SET SESSION TRANSACTION READ ONLY", 1)?;
+        if self.read_only { conn.only_read() } else { Ok(()) }
+    }
+
+    /// Why no statement of a visitor may run with the user of this database; `None` when nothing is against it, and when nobody knows now.
+    pub fn against_visitors(self: &Arc<Target>) -> Option<String> {
+        if Server::of(self.version.lock().unwrap_or_else(PoisonError::into_inner).as_deref()?).keeps_read_only() {
+            return None;
         }
-        Ok(())
+        let login = Login { flags: 0, charset: UTF8MB4, deprecate_eof: false };
+        let mut used = self.take(login).ok()?;
+        let mut conn = used.conn.take()?;
+        match conn.has_reading_rights() {
+            Err(RelayError::BadConfig(why)) => Some(why),
+            Err(_) => None,
+            Ok(()) => {
+                self.rest(login, conn);
+                None
+            }
+        }
     }
 
     /// Keeps a connection that the app has left for the next one, as new. One that cannot be made so is closed.
@@ -773,6 +791,7 @@ fn commands(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&UnixStream>
     let mut first = true;
     // The writes this app prepared: one that runs again changes its tables again, and names only its number.
     let mut prepared: Vec<String> = Vec::new();
+    let mut words = Translator::new(conn.server());
     loop {
         let mut held = Held { shared, bytes: 0 };
         let found = read_with(input, MAX_COMMAND, &mut |bytes| {
@@ -809,7 +828,7 @@ fn commands(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&UnixStream>
         let command = message.first().copied().unwrap_or(0);
         let refusal = match command {
             COM_QUIT => return Ok(true),
-            COM_QUERY | COM_STMT_PREPARE => refused(&message[1..], target).map(|what| error_packet(1142, "42000", &format!("{what} is not run for an app of this site"))),
+            COM_QUERY | COM_STMT_PREPARE => refused(&message[1..], target, conn.server()).or_else(|| resets(&message[1..], target, &mut words, conn)).map(|what| error_packet(1142, "42000", &format!("{what} is not run for an app of this site"))),
             COM_INIT_DB if message[1..] != *target.database().as_bytes() => Some(error_packet(1044, "42000", "Access denied: this site has one database, and it has another name")),
             COM_INIT_DB | COM_STATISTICS | COM_PING | COM_STMT_EXECUTE | COM_STMT_SEND_LONG_DATA | COM_STMT_CLOSE | COM_STMT_RESET | COM_STMT_FETCH | COM_RESET_CONNECTION => None,
             _ => Some(error_packet(1047, "08S01", "Unknown command: the relay of this site does not pass it on")),
@@ -832,6 +851,16 @@ fn commands(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&UnixStream>
             let again = prepared.iter().filter(|_| command == COM_STMT_EXECUTE);
             writes.iter().chain(again).for_each(|text| (target.wrote)(text));
         };
+        // What the statement does was looked at in the words of the app; the server gets it in its own.
+        let said = match command {
+            COM_QUERY | COM_STMT_PREPARE => words.translate(&message[1..], command == COM_QUERY, &mut || reading(conn)),
+            COM_STMT_EXECUTE | COM_RESET_CONNECTION => {
+                words.forget();
+                None
+            }
+            _ => None,
+        };
+        let message = said.map_or(message, |text| [&[command][..], text.as_bytes()].concat());
         wrote();
         let started = Instant::now();
         let time = target.dialer.timeout().max(ANSWER_LEAST);
@@ -866,6 +895,12 @@ fn commands(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&UnixStream>
             return Ok(false);
         }
     }
+}
+
+/// How the session reads a text; `None` when it does not say.
+fn reading(conn: &mut MySqlConn) -> Option<Reading> {
+    let said = dialect::lines(&conn.com_query(dialect::READING, 1).ok()?.rows).ok()?;
+    Some(Reading::of(said.first()?, said.get(1)?))
 }
 
 /// How an answer that did not pass ended.
@@ -976,9 +1011,9 @@ fn ok_status(packet: &[u8]) -> u16 {
 
 /// What a statement of the app would do outside its own database: files of the database server, accounts and rights, the server itself.
 /// `None` for everything else. Strings, names in quotes and comments are skipped; a comment that the server runs (`/*! ... */`) is read.
-fn refused(sql: &[u8], target: &Target) -> Option<&'static str> {
+fn refused(sql: &[u8], target: &Target, server: Server) -> Option<&'static str> {
     static FIRST: [(&str, &str); 8] = [("GRANT", "GRANT"), ("REVOKE", "REVOKE"), ("SHUTDOWN", "SHUTDOWN"), ("INSTALL", "INSTALL"), ("UNINSTALL", "UNINSTALL"), ("RESET", "RESET"), ("PURGE", "PURGE"), ("CHANGE", "CHANGE")];
-    let mut words = Words { sql, at: 0 };
+    let mut words = Words { sql, at: 0, server };
     let first = words.next()?;
     if is(first, "USE") && !names_only(&sql[words.at..], target.database()) {
         return Some("USE of another database");
@@ -1000,14 +1035,44 @@ fn refused(sql: &[u8], target: &Target) -> Option<&'static str> {
         if is(word, "LOAD_FILE") {
             return Some("LOAD_FILE");
         }
-        // The database lets a session take its own default away. The wall is a user who may only read; this is the sign in front of it.
-        if target.read_only && ((is(before, "READ") && is(word, "WRITE")) || is(word, "TRANSACTION_READ_ONLY") || is(word, "TX_READ_ONLY")) {
-            return Some("a write to a database that is read only here");
-        }
         if accounts && place <= 3 && ["USER", "ROLE", "GLOBAL", "PASSWORD"].iter().any(|kind| is(word, kind)) && is_account_place(before) {
             return Some("a change of accounts or of the server");
         }
         before = word;
+    }
+    None
+}
+
+/// What a statement would change of the session that has to stay: `READ ONLY`, for a site that is set to it, and at TiDB that one text is one
+/// statement. A server lets every session change both. The wall is a user who may only read; this is the sign in front of it.
+///
+/// The names count in every spelling, so the text is read as the session reads it. A text that could name one and that nobody can read for
+/// sure is refused: one that is no UTF-8, one whose session does not say how it reads, and one with a comment that only some versions of a
+/// server run. A text that is made while it runs (`PREPARE ... FROM`, `EXECUTE IMMEDIATE`) can name anything.
+fn resets(sql: &[u8], target: &Target, words: &mut Translator, conn: &mut MySqlConn) -> Option<&'static str> {
+    static OPENS: &str = "a write to a database that is read only here";
+    static SEVERAL: &str = "a change of the mode of texts";
+    let tidb = conn.server() == Server::TiDb && dialect::has(sql, "MULTI_STATEMENT");
+    let names = ["READ_ONLY", "WRITE", "PREPARE", "EXECUTE"].iter().any(|word| dialect::has(sql, word)) || (!sql.is_ascii() && dialect::has(sql, "SET"));
+    let opens = target.read_only && names;
+    if !opens && !tidb {
+        return None;
+    }
+    let unsure = Some(if opens { OPENS } else { SEVERAL });
+    if dialect::has(sql, "/*!") || dialect::has(sql, "/*M!") {
+        return unsure;
+    }
+    let Some(placed) = std::str::from_utf8(sql).ok().and_then(|text| words.placed(text, &mut || reading(conn))) else { return unsure };
+    let mut before = None;
+    for (token, _) in &placed {
+        let named = |name: &str| matches!(token, Token::Word { text, .. } if dialect::names(text, name));
+        if opens && (named("TRANSACTION_READ_ONLY") || named("TX_READ_ONLY") || token.is(&["PREPARE", "EXECUTE"]) || (before == Some("READ") && token.is(&["WRITE"]))) {
+            return Some(OPENS);
+        }
+        if tidb && named("TIDB_MULTI_STATEMENT_MODE") {
+            return Some(SEVERAL);
+        }
+        before = token.word();
     }
     None
 }
@@ -1033,6 +1098,7 @@ fn is(word: &[u8], other: &str) -> bool {
 struct Words<'a> {
     sql: &'a [u8],
     at: usize,
+    server: Server,
 }
 
 /// The length of a number with a point or an exponent at the start of `text`; 0 when there is none (`1abc` is a name).
@@ -1082,6 +1148,13 @@ impl<'a> Iterator for Words<'a> {
                     self.at += if rest[2] == b'!' { 3 } else { 4 };
                     while self.sql.get(self.at).is_some_and(u8::is_ascii_digit) {
                         self.at += 1;
+                    }
+                }
+                // TiDB runs these too; `[...]` names what the version has to be able to.
+                b'/' if self.server == Server::TiDb && rest.starts_with(b"/*T!") => {
+                    self.at += 4;
+                    if self.sql.get(self.at) == Some(&b'[') {
+                        self.at += self.sql[self.at..].iter().position(|byte| *byte == b']').map_or(1, |end| end + 1);
                     }
                 }
                 b'/' if rest.starts_with(b"/*") => self.at += rest.windows(2).skip(2).position(|pair| pair == b"*/").map_or(rest.len(), |end| end + 4),

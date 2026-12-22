@@ -278,7 +278,7 @@ to = "/apps/passwords/docs"
 # things): no group uses it now.
 #
 # `slug` on an app is its address under /apps when the package name does not give the one it should have
-# (`AzPasswordManager` is the app Passwords at /apps/passwords). The old address forwards: see `[[redirect]]`.
+# (`AzWriter` is /apps/docs by its front page card). An app that is in no group has its slug in `[[hidden_app]]`.
 
 [[app_group]]
 title = "Workspace"
@@ -332,18 +332,9 @@ name = "Tasks"
 package = "AzContacts"
 name = "Contacts"
 
-[[app_group.app]]
-package = "AzPasswordManager"
-name = "Passwords"
-slug = "passwords"
-
 [[app_group]]
 title = "Development"
 tile = "horns"
-
-[[app_group.app]]
-package = "AzCode"
-name = "Code"
 
 [[app_group.app]]
 package = "AzReview"
@@ -358,7 +349,14 @@ package = "AzBuilder"
 name = "Builder"
 
 # Hidden demos (in no group): the Reader (its mobile layout does not work yet), the Terminal, Maps, News, Player and
-# ERP. Their pages are written with `noindex` and no link points to them. Add an entry here to show one again.
+# ERP, and the two apps that are cut from the release, Code and Passwords (`cut = true` in scripts/demo_apps.toml: no
+# downloads either). Their pages are written with `noindex` and no link points to them. Add an entry here to show one again.
+#
+# `[[hidden_app]]` gives the pages of a hidden demo a name and an address other than the package name without the `Az`.
+[[hidden_app]]
+package = "AzPasswordManager"
+name = "Passwords"
+slug = "passwords"
 
 # ---------------------------------------------------------------------------------------------
 # The apps with a card on the front page. `name` is the name on the card, `package` the app in

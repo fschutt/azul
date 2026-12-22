@@ -6,10 +6,6 @@ schema = 1
 
 [app]
 slug = "forge"
-package = "azlin-forge-ui"   # from code: scripts/site_screens.toml
+package = "azlin-forge-ui"   # from code: libs/forge-ui/Cargo.toml
 dir = "libs/forge-ui"   # from code
-ships = false   # the preview window of the Actions page that AzCode shows (scripts/site_screens.toml, the block "forge"): no package, no store listing, its pictures serve /ci
-
-[store.pictures]
-# the two pictures of /ci (hero scenes), not a store slot
-site = ["hero-desktop:actions", "hero-mobile:actions"]
+ships = false   # the preview window of the forge views (AzDrive's repository page): no package, no store listing, no picture of the site

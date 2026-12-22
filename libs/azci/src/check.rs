@@ -18,6 +18,9 @@ use std::{
 use serde_json::{json, Value};
 
 use crate::{
+    docker_image, docker_run,
+    action_check::{self, Seen},
+    action_live::Actions,
     apt::{self, PackageUse},
     apt_index, apt_library,
     catalogue::{Catalogue, State},
@@ -257,6 +260,7 @@ pub fn program_check(catalogue: &Catalogue, program: &str) -> (Verdict, String) 
     let checker = Checker {
         catalogue,
         root: None,
+        actions: None,
         findings: Vec::new(),
         diagnostics: Vec::new(),
         scripts: BTreeMap::new(),
@@ -271,6 +275,7 @@ pub fn program_check(catalogue: &Catalogue, program: &str) -> (Verdict, String) 
         functions: BTreeSet::new(),
         artifacts: false,
         demands: Vec::new(),
+        images: Ok(docker_image::Table::default()),
         scope: Scope::default(),
     };
     checker.program_verdict(program)
@@ -329,7 +334,7 @@ enum Rule {
 
 /// Actions by name. One for a name and the names below it: `actions/cache` is also
 /// `actions/cache/restore`.
-static ACTIONS: [(&str, Rule); 26] = [
+static ACTIONS: [(&str, Rule); 25] = [
     ("actions/checkout", Rule::Builtin("the checkout is copied into the job")),
     ("actions/cache", Rule::Builtin("a directory cache")),
     ("Swatinem/rust-cache", Rule::Builtin("a directory cache")),
@@ -357,7 +362,6 @@ static ACTIONS: [(&str, Rule); 26] = [
         "browser-actions/setup-chrome",
         Rule::Native("a browser cannot run in WASM; run these on a node with Chrome (@native)"),
     ),
-    ("actions/github-script", Rule::Missing("needs the GitHub client library; use curl and the REST API")),
     ("actions/setup-ruby", Rule::Tools(&["ruby"])),
 ];
 
@@ -391,7 +395,7 @@ static NATIVE: [(&str, &str); 25] = [
 ];
 
 /// Programs that cannot come as a tool of WASM, and why.
-static UNAVAILABLE: [(&str, &str); 19] = [
+static UNAVAILABLE: [(&str, &str); 17] = [
     ("apt-get", "no apt in WASM; add the library as a tool, e.g. libssl"),
     ("apt", "no apt in WASM; add the library as a tool, e.g. libssl"),
     ("apt-cache", "no apt in WASM; add the library as a tool, e.g. libssl"),
@@ -401,8 +405,6 @@ static UNAVAILABLE: [(&str, &str); 19] = [
     ("apk", "no package manager in WASM; add the library as a tool"),
     ("pacman", "no package manager in WASM; add the library as a tool"),
     ("snap", "no package manager in WASM; add the library as a tool"),
-    ("docker", "unsupported: docker"),
-    ("podman", "unsupported: docker"),
     ("systemctl", "a system service needs a real host"),
     ("service", "a system service needs a real host"),
     ("choco", "Windows only"),
@@ -435,6 +437,8 @@ struct Site {
 struct Checker<'a> {
     catalogue: &'a Catalogue,
     root: Option<&'a Path>,
+    /// Where the actions of the marketplace come from; `None` when they are not looked at.
+    actions: Option<&'a dyn Actions>,
     findings: Vec<Finding>,
     diagnostics: Vec<String>,
     /// Scripts read once: their commands, or `None` when there is no such file.
@@ -460,6 +464,8 @@ struct Checker<'a> {
     artifacts: bool,
     /// What the steps need besides programs (`ready.rs`).
     demands: Vec<Demand>,
+    /// The images that the tools of the store stand in for.
+    images: Result<docker_image::Table, String>,
     /// The platform, the cell and the inputs of the local action the step being read is in.
     scope: Scope,
 }
@@ -496,7 +502,7 @@ static GRAPHICS_WORDS: [&str; 6] = ["browser", "chrome", "chromium", "firefox", 
 /// Notes of a missing finding that say it needs another system.
 static OS_SDK_NOTES: [&str; 3] = ["windows only", "a windows toolchain", "no windows node"];
 /// Notes of a missing finding that say it needs a kernel of its own.
-static KERNEL_NOTES: [&str; 2] = ["real host", "unsupported: docker"];
+static KERNEL_NOTES: [&str; 3] = ["real host", "unsupported: docker", "asks for the kernel of the machine"];
 /// Programs of a browser or a display.
 static BROWSERS: [&str; 7] = ["google-chrome", "chromium", "chrome", "chromedriver", "firefox", "geckodriver", "xvfb-run"];
 
@@ -949,10 +955,7 @@ impl Checker<'_> {
 
     /// The `$GITHUB_*` variables of a script that a node does not set.
     fn variable_demands(&mut self, site: &Site, text: &str) {
-        for name in ready::github_variables(text) {
-            if self.scope.says(&name) {
-                continue;
-            }
+        for name in self.scope.missing_variables(text) {
             self.push_demand(Demand { job: site.job.clone(), step: site.step, kind: Ask::Context, what: format!("${name}") });
         }
     }
@@ -1017,6 +1020,10 @@ impl Checker<'_> {
                     let verdict = if found.want == kvm::Want::Kvm { Verdict::Native } else { Verdict::Missing };
                     self.add(site, Need::Program, &found.program, verdict, found.note);
                 }
+                if docker_run::is_docker(command) {
+                    self.docker(site, command, depth, seen);
+                    return;
+                }
                 if is_gem_install(command) {
                     explained = true;
                     self.add(site, Need::Program, name, Verdict::Native, GEM_INSTALL_NOTE.to_string());
@@ -1048,6 +1055,34 @@ impl Checker<'_> {
                         let file = file.clone();
                         self.script(site, &file, depth, seen);
                     }
+                }
+            }
+        }
+    }
+
+    /// The tools of the store that stand in for an image.
+    fn image_tools(&mut self, site: &Site, tools: &[String]) {
+        for tool in tools {
+            let program = Catalogue::programs_of(tool).first().copied().unwrap_or(tool.as_str()).to_string();
+            self.program(site, &program);
+        }
+    }
+
+    /// `docker run IMAGE COMMAND`: the tools that stand in for the image, and what the command needs besides.
+    fn docker(&mut self, site: &Site, command: &Command, depth: usize, seen: &mut Vec<String>) {
+        let asked = self.images.clone().and_then(|table| docker_run::needs(&table, command));
+        match asked {
+            Err(why) => self.add(site, Need::Program, "docker", Verdict::Missing, why),
+            Ok(needs) => {
+                if let Some(name) = &needs.open {
+                    self.add(site, Need::Program, "docker", Verdict::Unsure, format!("the image {name} is made up when the script runs"));
+                }
+                if let Some(note) = needs.note {
+                    self.tell(format!("{}: {note}", site.job));
+                }
+                self.image_tools(site, &needs.tools);
+                for inner in needs.commands {
+                    self.command(site, &inner, depth, seen);
                 }
             }
         }
@@ -1091,7 +1126,60 @@ impl Checker<'_> {
         }
     }
 
-    fn action(&mut self, site: &Site, workflow: &Workflow, action: &str, with: &BTreeMap<String, String>) {
+    /// An action of the marketplace: its files are read at the commit that its version names.
+    fn marketplace(&mut self, site: &Site, workflow: &Workflow, action: &str, version: &str, with: &BTreeMap<String, String>) -> (Verdict, String) {
+        let Some(from) = self.actions else { return (Verdict::Missing, "an action from the marketplace: no known replacement".to_string()) };
+        let seen = match action_check::look(from, action, version) {
+            Ok(seen) => seen,
+            Err(why) => return (Verdict::Unsure, why),
+        };
+        let (Seen::Script { title, .. } | Seen::Steps { title, .. } | Seen::Docker { title }) = &seen;
+        if !crate::action_fetch::is_commit(version) {
+            self.tell(format!("{title}: the name {version} can move to other code; the commit in its place cannot"));
+        }
+        let title = title.clone();
+        match seen {
+            Seen::Docker { .. } => (Verdict::Missing, format!("{title}: unsupported: docker")),
+            Seen::Script { programs, before_the_job, .. } => {
+                if before_the_job && !self.open_actions.is_empty() {
+                    return (Verdict::Missing, format!("{title}: it has a program that runs before the job, and it is used inside another action"));
+                }
+                let (verdict, note) = self.tool("node");
+                self.add(site, Need::Program, "node", verdict, note.clone());
+                for program in programs {
+                    // a program that the store does not have may be one that the action can do without
+                    let (found, note) = self.program_verdict(&program);
+                    if found <= Verdict::Patched {
+                        self.add(site, Need::Program, &program, found, note);
+                    }
+                }
+                (verdict, format!("{title}: a JavaScript action, run on node ({note})"))
+            }
+            Seen::Steps { steps, inputs, .. } => {
+                let name = format!("{action}@{version}");
+                if self.open_actions.contains(&name) || self.open_actions.len() >= crate::action_live::DEEPEST {
+                    return (Verdict::Missing, format!("{title}: actions use actions more than {} deep, or in a ring", crate::action_live::DEEPEST));
+                }
+                let walks = self.action_walks.entry(site.job.clone()).or_insert(0);
+                *walks += 1;
+                if *walks > MOST_ACTION_WALKS {
+                    return (Verdict::Unsure, "the job opened more actions than are read".to_string());
+                }
+                let bound = inputs.into_iter().filter_map(|(name, default)| Some((name.clone(), with.get(&name).cloned().or(default)?))).collect();
+                let inner = Site { job: site.job.clone(), cell: site.cell.clone(), step: site.step, via: Some(name.clone()) };
+                self.scope.push(bound);
+                self.open_actions.push(name);
+                for step in steps.iter().filter(|step| step.condition != Tri::False) {
+                    self.what(&inner, workflow, &step.what, step.condition, false);
+                }
+                self.open_actions.pop();
+                self.scope.pop();
+                (Verdict::Ok, format!("{title}: a composite action"))
+            }
+        }
+    }
+
+    fn action(&mut self, site: &Site, workflow: &Workflow, action: &str, version: &str, with: &BTreeMap<String, String>) {
         if !action.starts_with("./") {
             self.note_class(site, action.to_string(), step_class::judge_action(action));
         }
@@ -1145,8 +1233,8 @@ impl Checker<'_> {
                 ActionKind::JavaScript => {
                     self.note_class(site, action.to_string(), Judgement::unknown("a JavaScript action of the repository: its code is not read"));
                     let (verdict, note) = self.tool("node");
-                    let note = format!("a JavaScript action needs the node tool ({note})");
-                    self.add(site, Need::Action, action, verdict.max(Verdict::Unsure), note);
+                    self.add(site, Need::Program, "node", verdict, note.clone());
+                    self.add(site, Need::Action, action, verdict, format!("a JavaScript action of the repository, run on node ({note})"));
                 }
                 ActionKind::Docker => {
                     self.note_class(site, action.to_string(), Judgement::unknown("a Docker action of the repository: not read"));
@@ -1179,7 +1267,7 @@ impl Checker<'_> {
             }
             Some(Rule::Native(note)) => (Verdict::Native, note.to_string()),
             Some(Rule::Missing(note)) => (Verdict::Missing, note.to_string()),
-            None => (Verdict::Missing, "an action from the marketplace: no known replacement".to_string()),
+            None => self.marketplace(site, workflow, action, version, with),
         };
         self.add(site, Need::Action, action, verdict, note);
     }
@@ -1198,7 +1286,7 @@ impl Checker<'_> {
                 }
                 self.functions.clear();
             }
-            What::Uses { action, with, .. } => {
+            What::Uses { action, version, with } => {
                 let with = self.scope.fill_all(with);
                 for demand in ready::action_demands(&site.job, site.step, action, &with) {
                     self.push_demand(demand);
@@ -1206,7 +1294,7 @@ impl Checker<'_> {
                 for text in with.values() {
                     self.text_demands(site, text);
                 }
-                self.action(site, workflow, action, &with);
+                self.action(site, workflow, action, version, &with);
             }
             What::Nothing => {}
         }
@@ -1239,17 +1327,27 @@ impl Checker<'_> {
             ),
             Os::Unknown => {}
         }
-        if job.container || job.services {
-            self.add(
-                &site,
-                Need::Runner,
-                "container or services",
-                Verdict::Missing,
-                "unsupported: docker".to_string(),
-            );
+        if let Some(image) = &job.image {
+            match self.images.clone().and_then(|table| docker_run::of_job(&table, &image.name, &image.flags)) {
+                _ if image.name.contains("${{") => self.add(&site, Need::Runner, "container", Verdict::Missing, format!("the image {} is not known before the run", image.name)),
+                Ok((tools, note)) => {
+                    if let Some(note) = note {
+                        self.tell(format!("{}: {note}", site.job));
+                    }
+                    self.image_tools(&site, &tools);
+                }
+                Err(why) => self.add(&site, Need::Runner, "container", Verdict::Missing, why),
+            }
+        }
+        if job.services {
+            self.add(&site, Need::Runner, "services", Verdict::Missing, "unsupported: docker".to_string());
         }
         self.artifacts = job.steps.iter().any(|s| matches!(&s.what, What::Uses { action, .. } if action.contains("download-artifact")));
         self.scope = Scope::of_in(workflow, job);
+        for text in job.image.iter().flat_map(|image| &image.flags) {
+            let text = self.scope.fill(text);
+            self.text_demands(&site, &text);
+        }
         for text in job.env_open.values() {
             let text = self.scope.fill(text);
             self.text_demands(&site, &text);
@@ -1284,11 +1382,24 @@ impl Checker<'_> {
 }
 
 /// Checks every job of `workflow` against `catalogue`. `root` is the checkout, where the
-/// scripts are.
+/// scripts are. An action of the marketplace has no replacement then.
 pub fn check(workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path>) -> Report {
+    check_with(workflow, catalogue, root, None)
+}
+
+/// [`check`], with the actions of the marketplace that this machine keeps, and fetches when it does not have them.
+pub fn check_here(workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path>) -> Report {
+    let source = crate::action_fetch::GitHub::public();
+    let shelf = crate::job::Store::default_root().ok().map(|store| action_check::shelf(crate::action_js::shelf_root(&store), &source));
+    check_with(workflow, catalogue, root, shelf.as_ref().map(|shelf| shelf as &dyn Actions))
+}
+
+/// [`check`], with the place that the actions of the marketplace come from: they are fetched and read.
+pub fn check_with(workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path>, actions: Option<&dyn Actions>) -> Report {
     let mut checker = Checker {
         catalogue,
         root,
+        actions,
         findings: Vec::new(),
         diagnostics: capped(&workflow.diagnostics),
         scripts: BTreeMap::new(),
@@ -1303,6 +1414,7 @@ pub fn check(workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path>) ->
         functions: BTreeSet::new(),
         artifacts: false,
         demands: Vec::new(),
+        images: root.map_or_else(|| Ok(docker_image::Table::built_in()), docker_image::Table::of),
         scope: Scope::default(),
     };
     // a job whose `if:` is false for the run does not run: its steps are not read
@@ -1763,6 +1875,15 @@ pub fn tools_of_cell(report: &Report, catalogue: &Catalogue, cell: &str) -> BTre
     out
 }
 
+/// Why an action is not run here, when the table refuses it: it installs a program for another machine, or needs one of its own.
+pub fn refusal_of_action(action: &str) -> Option<&'static str> {
+    let rule = ACTIONS.iter().find(|(name, _)| action == *name || action.strip_prefix(*name).is_some_and(|rest| rest.starts_with('/')));
+    match rule {
+        Some((_, Rule::Missing(why) | Rule::Native(why))) => Some(why),
+        _ => None,
+    }
+}
+
 /// The tools of the store that stand in for an action that sets a program up (`actions/setup-python`); none for the other actions.
 pub fn action_tools(action: &str) -> &'static [&'static str] {
     match ACTIONS.iter().find(|(name, _)| action == *name) {
@@ -2006,7 +2127,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
     let mut library: Option<apt_library::Library> = None;
     for file in &files {
         let (workflow, root) = read_for(file, event.as_ref(), at.as_ref(), options.called)?;
-        let report = check(&workflow, &catalogue, root.as_deref());
+        let report = check_here(&workflow, &catalogue, root.as_deref());
         code = code.max(report.exit_code());
         let mut document = report.json();
         let summary = report.apt(&table);

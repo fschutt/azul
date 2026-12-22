@@ -19,6 +19,7 @@ use azul::{
     widgets::{AlertKind, ButtonType, DropDown, InfoBar, SidebarState, ToDoBar, ToDoBarEvent, ToDoBarEventKind, ToDoTask},
 };
 use azul_appkit::{
+    args::{ModePref, Theme},
     form::after_choice,
     l10n::{label, t, t_args, Arg},
     ribbon::RibbonCommand,
@@ -64,6 +65,8 @@ pub enum Command {
     ToggleTodoBar,
     ToggleNavigation,
     Import,
+    /// The import window: the export of another service.
+    ImportOther,
     Export,
     Settings,
     Shortcuts,
@@ -77,7 +80,7 @@ pub enum Command {
 }
 
 /// The command table, in its order (the shortcuts page lists the ones that have keys).
-pub static COMMANDS: [Command; 48] = [
+pub static COMMANDS: [Command; 49] = [
     Command::NewTask,
     Command::NewList,
     Command::ListSettings,
@@ -116,6 +119,7 @@ pub static COMMANDS: [Command; 48] = [
     Command::ToggleTodoBar,
     Command::ToggleNavigation,
     Command::Import,
+    Command::ImportOther,
     Command::Export,
     Command::Settings,
     Command::Shortcuts,
@@ -168,6 +172,7 @@ impl Command {
             Command::ToggleTodoBar => "aztasks-cmd-todo-bar",
             Command::ToggleNavigation => "aztasks-cmd-navigation",
             Command::Import => "aztasks-import-tasks",
+            Command::ImportOther => azul_importer::ui::COMMAND,
             Command::Export => "aztasks-export-tasks",
             Command::Settings => "aztasks-cmd-settings",
             Command::Shortcuts => "aztasks-cmd-shortcuts",
@@ -217,6 +222,7 @@ impl Command {
             Command::ToggleTodoBar => "view_sidebar",
             Command::ToggleNavigation => "menu_open",
             Command::Import => "file_upload",
+            Command::ImportOther => azul_importer::ui::COMMAND_ICON,
             Command::Export => "file_download",
             Command::Settings => "settings",
             Command::Shortcuts => "keyboard",
@@ -282,6 +288,7 @@ impl Command {
             | Command::ClearCompleted => "aztasks-category-task",
             Command::Show(_) | Command::Search => "aztasks-category-go",
             Command::Import
+            | Command::ImportOther
             | Command::Export
             | Command::Settings
             | Command::Shortcuts
@@ -409,9 +416,9 @@ pub fn run(info: &mut CallbackInfo, app: &RefAny, s: &mut Tasks, command: Comman
             let id = s.new_list(&name, "");
             s.show(View::List(id.clone()));
             s.editing_list = Some(id.clone());
-            s.drafts.list = id;
-            s.drafts.list_name = name;
-            s.drafts.list_group.clear();
+            if let Some(i) = s.list_index(&id) {
+                s.open_list_drafts(i);
+            }
             s.sidebar = after_choice(s.sidebar, phone);
         }
         Command::ListSettings => {
@@ -420,9 +427,7 @@ pub fn run(info: &mut CallbackInfo, app: &RefAny, s: &mut Tasks, command: Comman
                 s.selection.clear();
                 s.editing_list = Some(id.clone());
                 if let Some(i) = s.list_index(&id) {
-                    s.drafts.list = id;
-                    s.drafts.list_name = s.lists[i].name.clone();
-                    s.drafts.list_group = s.lists[i].group.clone();
+                    s.open_list_drafts(i);
                 }
             }
         }
@@ -464,14 +469,16 @@ pub fn run(info: &mut CallbackInfo, app: &RefAny, s: &mut Tasks, command: Comman
         }
         Command::Layout(layout) => set_layout(s, layout),
         Command::Import => import_pick(app),
+        Command::ImportOther => crate::import_other::open(info, app, s),
         Command::Export => export_list(info, app, s),
         Command::Settings => s.page = Some(Page::Settings),
         Command::Shortcuts => s.page = Some(Page::Shortcuts),
         Command::About => s.page = Some(Page::About),
         Command::Close => {
             s.commit_drafts();
+            s.end_undo();
             let failures = s.queue.failures().len();
-            match s.close_hold.request(!s.queue.is_idle(), failures) {
+            match s.close_hold.request(s.is_busy(), failures) {
                 store::MainClose::Close => info.close_window(),
                 // the last write's answer closes the window (`jobs.rs`)
                 store::MainClose::Wait => jobs::pump(info, app, s),
@@ -497,12 +504,34 @@ pub fn run(info: &mut CallbackInfo, app: &RefAny, s: &mut Tasks, command: Comman
             s.settings.sort = mode;
             s.save_settings();
         }
-        Command::ThemeFlat => info.set_theme("flat"),
-        Command::ThemeFlora => info.set_theme("flora"),
-        Command::ModeLight => info.set_mode(OptionDarkLightMode::Some(DarkLightMode::Light)),
-        Command::ModeDark => info.set_mode(OptionDarkLightMode::Some(DarkLightMode::Dark)),
-        Command::ModeSystem => info.set_mode(OptionDarkLightMode::None),
+        Command::ThemeFlat => keep_theme(info, s, Theme::Flat),
+        Command::ThemeFlora => keep_theme(info, s, Theme::Flora),
+        Command::ModeLight => {
+            info.set_mode(OptionDarkLightMode::Some(DarkLightMode::Light));
+            keep_mode(s, ModePref::Light);
+        }
+        Command::ModeDark => {
+            info.set_mode(OptionDarkLightMode::Some(DarkLightMode::Dark));
+            keep_mode(s, ModePref::Dark);
+        }
+        Command::ModeSystem => {
+            info.set_mode(OptionDarkLightMode::None);
+            keep_mode(s, ModePref::System);
+        }
     }
+}
+
+/// The theme now and for the next start, as the settings page does it.
+fn keep_theme(info: &mut CallbackInfo, s: &mut Tasks, theme: Theme) {
+    info.set_theme(theme.name());
+    s.appearance.theme = theme;
+    s.save_appearance();
+}
+
+/// The mode for the next start.
+fn keep_mode(s: &mut Tasks, mode: ModePref) {
+    s.appearance.mode = mode;
+    s.save_appearance();
 }
 
 /// What a ribbon button or a menu row carries.

@@ -43,6 +43,17 @@ pub struct Limits {
     pub log_line_bytes: usize,
     /// The files a quota check counts in one folder; past this the check stops and says so.
     pub quota_walk_entries: usize,
+    /// The sandboxes of the server functions of all sites together, and the ones of one site that serve a call at the same moment.
+    pub sandboxes: usize,
+    pub sandboxes_per_site: usize,
+    /// The sandboxes that stand by for one site at most. One is always there for a site with server functions.
+    pub sandboxes_ahead: usize,
+    /// The calls of server functions that are open at the same moment, of all sites. They are counted apart from `connections`, so that calls
+    /// that wait take no place from the pages.
+    pub function_connections: usize,
+    /// The calls of one site that wait for a sandbox, and how long they do.
+    pub function_queue: usize,
+    pub function_queue_seconds: u64,
 }
 
 impl Default for Limits {
@@ -68,6 +79,12 @@ impl Default for Limits {
             log_ring_lines: 1000,
             log_line_bytes: 8 * 1024,
             quota_walk_entries: 2_000_000,
+            sandboxes: 24,
+            sandboxes_per_site: 4,
+            sandboxes_ahead: 3,
+            function_connections: 256,
+            function_queue: 64,
+            function_queue_seconds: 5,
         }
     }
 }
@@ -100,7 +117,13 @@ impl Limits {
             "failed-starts" => self.failed_starts = check(1, 100)? as usize,
             "memory-grace-seconds" => self.memory_grace_seconds = check(1, 600)?,
             "kill-after-seconds" => self.kill_after_seconds = check(1, 600)?,
-            _ => return Err(format!("{name} is no setting of azrun (the settings are instances, instances-per-site, port-first, port-last, idle-minutes, connections, head-bytes, read-seconds, memory-body-bytes, failed-starts, memory-grace-seconds, kill-after-seconds)")),
+            "sandboxes" => self.sandboxes = check(1, 1024)? as usize,
+            "sandboxes-per-site" => self.sandboxes_per_site = check(1, 256)? as usize,
+            "sandboxes-ahead" => self.sandboxes_ahead = check(1, 64)? as usize,
+            "function-connections" => self.function_connections = check(1, 4096)? as usize,
+            "function-queue" => self.function_queue = check(0, 4096)? as usize,
+            "function-queue-seconds" => self.function_queue_seconds = check(1, 120)?,
+            _ => return Err(format!("{name} is no setting of azrun (the settings are instances, instances-per-site, port-first, port-last, idle-minutes, connections, head-bytes, read-seconds, memory-body-bytes, failed-starts, memory-grace-seconds, kill-after-seconds, sandboxes, sandboxes-per-site, sandboxes-ahead, function-connections, function-queue, function-queue-seconds)")),
         }
         if self.port_first > self.port_last {
             return Err(format!("port-first {} is above port-last {}", self.port_first, self.port_last));

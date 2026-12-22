@@ -912,6 +912,50 @@ fn same_revocation(a: &Revocation, b: &Revocation) -> bool {
 /// writers that loop over [`read_bucket`] themselves stop after as many tries too.
 pub const CAS_TRIES: usize = 5;
 
+/// Who signs a changed row: the generation that signs now, and the generations one of which must have
+/// signed the row as it stands. A row is read, changed and signed whole, so without the second a
+/// writer of the database would only have to wait: the quota, the block or the server's key he
+/// wrote would be signed with the next change of ours.
+#[derive(Clone, Copy)]
+pub struct Signer<'a> {
+    pub master: &'a MasterKey,
+    /// None: a database before generations, whose rows carry no signature yet.
+    pub counts: Option<&'a [MasterKey]>,
+}
+
+/// A generation that takes only rows it signed itself.
+impl<'a> From<&'a MasterKey> for Signer<'a> {
+    fn from(master: &'a MasterKey) -> Signer<'a> {
+        Signer {
+            master,
+            counts: Some(std::slice::from_ref(master)),
+        }
+    }
+}
+
+/// [`Signer`] as a server or an operator's computer holds it, read once for a change.
+#[derive(Clone)]
+pub struct SignerKeys {
+    pub master: MasterKey,
+    pub counts: Option<Vec<MasterKey>>,
+}
+
+impl SignerKeys {
+    pub fn signer(&self) -> Signer<'_> {
+        Signer {
+            master: &self.master,
+            counts: self.counts.as_deref(),
+        }
+    }
+}
+
+/// The error of a row that would be signed again and carries no signature that counts.
+fn not_ours(what: &str) -> HranaError {
+    HranaError::Protocol(format!(
+        "{what}: its row carries no signature of a token master that counts (a writer of the database changed it?); nothing written"
+    ))
+}
+
 /// The error of a compare-and-set that lost [`CAS_TRIES`] times in a row.
 pub fn conflict(what: &str) -> HranaError {
     HranaError::Protocol(format!(
@@ -980,13 +1024,13 @@ pub fn share_grant_insert(master: &MasterKey, g: &crate::control::ShareGrant) ->
 
 /// Changes a `share_grants` row and signs it at the next version (compare-and-swap, as
 /// [`update_bucket`]); the row after the change, none when there is no such grant.
-pub async fn update_share_grant<H: HttpPost>(
+pub async fn update_share_grant<'a, H: HttpPost>(
     db: &Client<H>,
-    master: &MasterKey,
+    by: impl Into<Signer<'a>>,
     id: &str,
     change: impl Fn(&mut crate::control::ShareGrant),
 ) -> Result<Option<crate::control::ShareGrant>, HranaError> {
-    match update_share_grant_with(db, master, id, &Tx::new(), change).await? {
+    match update_share_grant_with(db, by, id, &Tx::new(), change).await? {
         ShareWrite::Written(g) => Ok(Some(g)),
         ShareWrite::NoShare => Ok(None),
         // the empty transaction has no check of its own
@@ -1010,14 +1054,15 @@ pub enum ShareWrite {
 /// every check holds - never a write decided on a read from before (check-then-act). A row a
 /// writer changed meanwhile is read and changed again, up to [`CAS_TRIES`] times; a check of
 /// `with` that does not hold is [`ShareWrite::Refused`].
-pub async fn update_share_grant_with<H: HttpPost>(
+pub async fn update_share_grant_with<'a, H: HttpPost>(
     db: &Client<H>,
-    master: &MasterKey,
+    by: impl Into<Signer<'a>>,
     id: &str,
     with: &Tx,
     change: impl Fn(&mut crate::control::ShareGrant),
 ) -> Result<ShareWrite, HranaError> {
     let sql = "update share_grants set perms = ?, cap_bytes = ?, accepted_at = ?, revoked_at = ?, version = ?, sig = ? where id = ? and version = ?";
+    let by = by.into();
     let mine = format!("share grant {id}: changed by another writer");
     for _ in 0..CAS_TRIES {
         let rows = db
@@ -1027,9 +1072,16 @@ pub async fn update_share_grant_with<H: HttpPost>(
             return Ok(ShareWrite::NoShare);
         };
         let (mut g, version) = (crate::control::rows::row_share_grant(r), r.i64("version"));
+        let sig = r.opt_str("sig");
+        if by
+            .counts
+            .is_some_and(|m| !signed_by_any(m, &share_grant_msg(&g, version), sig.as_deref()))
+        {
+            return Err(not_ours(&format!("share grant {id}")));
+        }
         change(&mut g);
         let next = version + 1;
-        let sig = master.sign_row(&share_grant_msg(&g, next));
+        let sig = by.master.sign_row(&share_grant_msg(&g, next));
         let values = args![
             g.perms.clone(),
             g.cap_bytes,
@@ -1059,6 +1111,7 @@ pub struct BucketRow {
     pub bucket: Bucket,
     pub version: i64,
     pub holds: Holds,
+    sig: RowSig,
     has_ban: bool,
     has_reason: bool,
     has_holds: bool,
@@ -1079,11 +1132,17 @@ impl BucketRow {
         BucketRow {
             version: r.i64("version"),
             holds,
+            sig: crate::control::rows::row_sig(*r),
             has_ban: has("ban_until"),
             has_reason: has("read_only_reason"),
             has_holds: has("read_only_holds"),
             bucket,
         }
+    }
+
+    /// Whether one of `masters` signed the row as it was read.
+    pub fn signed_by(&self, masters: &[MasterKey]) -> bool {
+        bucket_signed(masters, &self.bucket, &self.sig)
     }
 
     /// The row changed by `change`, signed at the next version, as the update that applies only
@@ -1114,7 +1173,9 @@ impl BucketRow {
             let why = "buckets has no read_only_reason column yet: `azctl schema apply`";
             return Err(HranaError::Protocol(why.to_string()));
         }
-        let next = self.version + 1;
+        let closing = crate::control::ReadOnlyWhy::Closing;
+        let lifted = self.holds.has(closing) && !holds.has(closing);
+        let next = self.version + if lifted { HOLD_LIFTED_STEP } else { 1 };
         let sig = master.sign_row(&bucket_msg(&b, next));
         let mut sets = String::from("block_id = ?, quota_bytes = ?, read_only = ?, canary = ?, retention_days = ?, lockdown_until = ?, deleted_at = ?");
         let mut values = args![
@@ -1170,19 +1231,23 @@ pub async fn read_bucket<H: HttpPost>(
 /// concurrent writer's change is neither lost nor left with a signature over other values. The
 /// change sets or lifts its own read-only hold (K1-1), and the row says what the holds add up to.
 /// `false` when there is no such bucket.
-pub async fn update_bucket<H: HttpPost>(
+pub async fn update_bucket<'a, H: HttpPost>(
     db: &Client<H>,
-    master: &MasterKey,
+    by: impl Into<Signer<'a>>,
     name: &str,
     change: impl Fn(&mut Bucket, &mut Holds),
 ) -> Result<bool, HranaError> {
-    match update_bucket_with(db, master, name, &Tx::new(), change).await? {
+    match update_bucket_with(db, by, name, &Tx::new(), change).await? {
         BucketWrite::Written { .. } => Ok(true),
         BucketWrite::NoBucket => Ok(false),
         // the empty transaction has no check of its own
         BucketWrite::Refused(why) => Err(HranaError::Protocol(why)),
     }
 }
+
+/// How far the version of a bucket goes up when a closing is called off. A row from while the closing ran, put back into
+/// the database, stays older than the newest a server saw, however often it is changed and signed after that.
+pub const HOLD_LIFTED_STEP: i64 = 1_000_000;
 
 /// What [`update_bucket_with`] did.
 #[derive(Debug)]
@@ -1204,19 +1269,23 @@ pub enum BucketWrite {
 /// check holds - never a write decided on a read from before (check-then-act, K2/K3). A row a
 /// writer changed meanwhile is read and changed again, up to [`CAS_TRIES`] times; a check of
 /// `with` that does not hold is [`BucketWrite::Refused`].
-pub async fn update_bucket_with<H: HttpPost>(
+pub async fn update_bucket_with<'a, H: HttpPost>(
     db: &Client<H>,
-    master: &MasterKey,
+    by: impl Into<Signer<'a>>,
     name: &str,
     with: &Tx,
     change: impl Fn(&mut Bucket, &mut Holds),
 ) -> Result<BucketWrite, HranaError> {
+    let by = by.into();
     let mine = format!("bucket {name}: changed by another writer");
     for _ in 0..CAS_TRIES {
         let Some(row) = read_bucket(db, name).await? else {
             return Ok(BucketWrite::NoBucket);
         };
-        let (bucket, stmt) = row.change(master, &change)?;
+        if by.counts.is_some_and(|m| !row.signed_by(m)) {
+            return Err(not_ours(&format!("bucket {name}")));
+        }
+        let (bucket, stmt) = row.change(by.master, &change)?;
         let mut tx = with.clone();
         tx.cas(stmt, mine.clone());
         match db.commit(&tx).await {
@@ -1232,13 +1301,14 @@ pub async fn update_bucket_with<H: HttpPost>(
 /// Changes a `nodes` row and signs it at the next version (`max(now, version + 1)`: a row that
 /// replaces a deleted one with the same id is still newer), compare-and-swap. `false` when there
 /// is no such node.
-pub async fn update_node<H: HttpPost>(
+pub async fn update_node<'a, H: HttpPost>(
     db: &Client<H>,
-    master: &MasterKey,
+    by: impl Into<Signer<'a>>,
     id: i64,
     now: i64,
     change: impl Fn(&mut Node),
 ) -> Result<bool, HranaError> {
+    let by = by.into();
     for _ in 0..CAS_TRIES {
         let rows = db
             .query("select * from nodes where id = ?", args![id])
@@ -1247,9 +1317,15 @@ pub async fn update_node<H: HttpPost>(
             return Ok(false);
         };
         let (mut n, version) = (row_node(r), r.i64("version"));
+        if by
+            .counts
+            .is_some_and(|m| !node_signed(m, &n, &crate::control::rows::row_sig(r)))
+        {
+            return Err(not_ours(&format!("node {}", n.name)));
+        }
         change(&mut n);
         let next = now.max(version + 1);
-        let update = node_update(master, &n, id, version, next);
+        let update = node_update(by.master, &n, id, version, next);
         if db.execute(&update.sql, update.args).await? == 1 {
             return Ok(true);
         }
@@ -1304,14 +1380,15 @@ pub enum NodeWrite {
 /// a node replace held when the row is written (a check on `leases`). A row a concurrent writer
 /// changed meanwhile is read and changed again, up to [`CAS_TRIES`] times; a check of `with` that
 /// does not hold is [`NodeWrite::Refused`] and nothing of the transaction is written.
-pub async fn update_node_with<H: HttpPost>(
+pub async fn update_node_with<'a, H: HttpPost>(
     db: &Client<H>,
-    master: &MasterKey,
+    by: impl Into<Signer<'a>>,
     id: i64,
     now: i64,
     with: &Tx,
     change: impl Fn(&mut Node),
 ) -> Result<NodeWrite, HranaError> {
+    let by = by.into();
     let mine = format!("node {id}: changed by another writer");
     for _ in 0..CAS_TRIES {
         let rows = db
@@ -1321,10 +1398,16 @@ pub async fn update_node_with<H: HttpPost>(
             return Ok(NodeWrite::NoNode);
         };
         let (mut n, version) = (row_node(r), r.i64("version"));
+        if by
+            .counts
+            .is_some_and(|m| !node_signed(m, &n, &crate::control::rows::row_sig(r)))
+        {
+            return Err(not_ours(&format!("node {}", n.name)));
+        }
         change(&mut n);
         let next = now.max(version + 1);
         let mut tx = with.clone();
-        tx.cas(node_update(master, &n, id, version, next), mine.clone());
+        tx.cas(node_update(by.master, &n, id, version, next), mine.clone());
         match db.commit(&tx).await {
             Ok(_) => return Ok(NodeWrite::Written(n)),
             Err(TxError::Refused(why)) if why == mine => continue,
@@ -1335,20 +1418,17 @@ pub async fn update_node_with<H: HttpPost>(
     Err(conflict(&format!("node {id}")))
 }
 
-/// Signs a `blocks` row as it stands (blocks never change after `block create`).
+/// Signs the `blocks` row of `b` (blocks never change after `block create`): the signature is over
+/// what the caller wrote, not over what the row says now, so a row somebody changed in between is
+/// left without one that holds.
 pub async fn sign_block<H: HttpPost>(
     db: &Client<H>,
     master: &MasterKey,
-    id: i64,
+    b: &Block,
 ) -> Result<(), HranaError> {
-    let rows = db
-        .query("select * from blocks where id = ?", args![id])
-        .await?;
-    if let Some(r) = rows.first() {
-        let sig = master.sign_row(&block_msg(&row_block(r)));
-        let sql = "update blocks set sig = ? where id = ?";
-        db.execute(sql, args![sig, id]).await?;
-    }
+    let sig = master.sign_row(&block_msg(b));
+    let sql = "update blocks set sig = ? where id = ?";
+    db.execute(sql, args![sig, b.id]).await?;
     Ok(())
 }
 
@@ -1606,6 +1686,12 @@ pub fn block_signed(masters: &[MasterKey], b: &Block, sig: &RowSig) -> bool {
 /// sealed to, nor any client sent to, a node row a Turso writer added or changed).
 pub fn node_signed(masters: &[MasterKey], n: &Node, sig: &RowSig) -> bool {
     signed_by_any(masters, &node_msg(n, sig.version), sig.sig.as_deref())
+}
+
+/// A `buckets` row signed by one of `masters` at its version: what the token server reads before it does something that
+/// cannot be taken back.
+pub fn bucket_signed(masters: &[MasterKey], b: &Bucket, sig: &RowSig) -> bool {
+    signed_by_any(masters, &bucket_msg(b, sig.version), sig.sig.as_deref())
 }
 
 /// [`node_signed`] with the generations' public keys alone: what checks a row without the
@@ -2141,6 +2227,9 @@ pub struct Remaced {
     pub bans: usize,
     /// Claim tickets of paid drives whose MAC verified, MAC'd again.
     pub claims: usize,
+    /// Orders, vouchers, issuer keys and closings whose seal verified, sealed again (azctl adds them:
+    /// azlin-token's `money_seal::reseal`).
+    pub money: usize,
     /// Rows without a MAC that got their first one (`adopt`: the rows from before the MACs).
     pub adopted: usize,
     /// Drive rows (WO-1) whose MAC verified, MAC'd again by the newest master.

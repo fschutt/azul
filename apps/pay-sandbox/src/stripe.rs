@@ -949,6 +949,19 @@ impl FakeStripe {
                 }
                 (200, json!({"id": id, "object": "test_helpers.test_clock", "frozen_time": to, "status": "ready"}))
             }
+            // Whether a key may read a list: one row at most is asked for, and there is none to show.
+            (
+                "GET",
+                ["payment_intents" | "refunds" | "disputes" | "invoices" | "subscriptions" | "customers" | "events"]
+                | ["checkout", "sessions"],
+            ) if req.query == Some("limit=1") => (200, json!({"object": "list", "data": [], "has_more": false})),
+            // The one endpoint of this stand-in: where it sends its webhooks, all of them.
+            ("GET", ["webhook_endpoints"]) => {
+                let url = cx.cfg.webhook_url.replace("{provider}", Kind::Stripe.id());
+                let endpoint = json!({"id": "we_sandbox", "object": "webhook_endpoint", "url": url, "status": "enabled",
+                    "enabled_events": ["*"], "livemode": false});
+                (200, json!({"object": "list", "data": [endpoint], "has_more": false}))
+            }
             _ => error(404, "invalid_request_error", Some("resource_missing"), "Unrecognized request URL."),
         }
     }

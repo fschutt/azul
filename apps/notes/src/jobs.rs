@@ -262,10 +262,12 @@ pub fn window_text_is_newer(id: &str, touched: &BTreeSet<String>, saving: &BTree
 // ==== Saving ====
 
 /// Starts the save of note `id` when it is dirty and no save of it is on
-/// the way (that one's answer saves again when the note changed since).
+/// the way (that one's answer saves again when the note changed since), and
+/// no notebook moves: the move would copy the old file over the new one
+/// (its answer saves again too).
 /// Returns whether a save started.
 pub fn save_note(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, id: &str, version: bool) -> bool {
-    if state.saving.contains(id) {
+    if state.moving > 0 || state.saving.contains(id) {
         return false;
     }
     let now = azul_storage::time::now_unix();
@@ -552,6 +554,13 @@ extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackIn
     apply(&mut info, &handle, state, outcome)
 }
 
+/// Puts the text of the file `key`, one of two of a page, into the page's history.
+fn keep_version(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, key: &str, time: u64, text: String) {
+    if let Some((_, id)) = model::parse_note_key(key) {
+        spawn(info, app, state, Job::KeepVersion { id, time, text });
+    }
+}
+
 /// A note read from a file, dated by it.
 fn note_of(file: &store::FileText) -> Option<Note> {
     let mut note = Note::from_file(&file.key, &file.text, file.modified)?;
@@ -567,10 +576,14 @@ fn apply(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, outcome: O
             markers,
             errors,
         } => {
+            let (files, others) = store::one_file_per_page(files);
             for file in &files {
                 if let Some(note) = note_of(file) {
                     state.library.upsert(note);
                 }
+            }
+            for other in others {
+                keep_version(info, app, state, &other.key, other.modified, other.text);
             }
             state.library.notebooks.extend(markers);
             for path in state.library.notebook_paths() {
@@ -615,6 +628,20 @@ fn apply(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, outcome: O
                     continue;
                 }
                 let open = state.open.as_deref() == Some(note.id.as_str());
+                // A second file of the page (moved on one device, edited on another): the newer one is the
+                // page, the other's text a version of it.
+                let second = state
+                    .library
+                    .get(&note.id)
+                    .filter(|mine| !mine.dirty && mine.key() != note.key() && !removed.contains(&mine.key()))
+                    .map(|mine| (mine.file_modified, mine.key(), mine.saved.clone()));
+                if let Some((modified, key, text)) = second {
+                    if (note.file_modified, note.key()) < (modified, key.clone()) {
+                        keep_version(info, app, state, &file.key, file.modified, file.text.clone());
+                        continue;
+                    }
+                    keep_version(info, app, state, &key, modified, text);
+                }
                 match state.library.get(&note.id) {
                     Some(mine) if mine.dirty => {
                         state.notice = azul_appkit::l10n::t_args(
@@ -748,6 +775,10 @@ fn apply(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, outcome: O
         }
         Outcome::Moved { result } => {
             state.moving = state.moving.saturating_sub(1);
+            // What was edited while the files moved is saved now.
+            if state.moving == 0 && state.library.notes.iter().any(|n| n.dirty) {
+                save_all(info, app, state, state.closing);
+            }
             if state.closing && nothing_on_the_way(state.saving.len(), state.moving) {
                 info.close_window();
             }

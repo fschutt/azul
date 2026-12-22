@@ -18894,8 +18894,9 @@ impl LayoutWindow {
             node: NodeHierarchyItemId::from_crate_internal(Some(pending.text_node_id)),
         };
         let seed_target = self.text_target_at_node(seed_node);
-        // The caret goes to the end of the text: Trailing on the last cluster.
-        let last_cluster = seed_target.as_ref().and_then(super::text_block::TextTarget::last_cluster_caret);
+        // The caret goes to the end of the text: on its last line when that has no character, or
+        // Trailing on the last cluster.
+        let last_cluster = seed_target.as_ref().and_then(super::text_block::TextTarget::last_caret);
         // No layout for this node YET (the node is not in the layout tree at
         // all) is not the same as "the node has no clusters": seeding cluster
         // (0,0) there produces a caret at the start of a text nobody has
@@ -19400,7 +19401,7 @@ impl LayoutWindow {
 
     /// The runs of `block`'s content that hold no character: the lines an Enter made, and the line
     /// behind the last break of an app's text. The layout has nothing of them.
-    fn blank_runs(&self, block: TextBlock) -> BTreeSet<u32> {
+    pub(crate) fn blank_runs(&self, block: TextBlock) -> BTreeSet<u32> {
         let content = self.block_content(block);
         content
             .items()
@@ -20617,10 +20618,10 @@ impl LayoutWindow {
         let Some(text_target) = self.keyboard_text_target(seat_id, target) else {
             return false;
         };
-        let (Some(first), Some(last)) = (
-            text_target.first_cluster_caret(),
-            text_target.last_cluster_caret(),
-        ) else {
+        if text_target.first_cluster_caret().is_none() {
+            return false;
+        }
+        let (Some(first), Some(last)) = (text_target.first_caret(), text_target.last_caret()) else {
             return false;
         };
         self.text_edit_manager.set_seat_selection(
@@ -20679,8 +20680,10 @@ impl LayoutWindow {
         // SHAPED layout's own terms (a trailing cursor on the last cluster),
         // which is what the step resolver can walk from; the byte-past-the-end
         // form the edit path uses is not a cluster it knows.
-        let end = dense
-            .and_then(crate::text3::dense::DenseText::last_cluster_cursor)
+        let blank = self.blank_runs(block);
+        let end = layout
+            .blank_edge(true, &blank)
+            .or_else(|| dense.and_then(crate::text3::dense::DenseText::last_cluster_cursor))
             .or_else(|| layout.get_last_cluster_cursor())
             .unwrap_or_else(|| Self::end_of_content_cursor(content.items()));
         let mut caret = self
@@ -20694,7 +20697,6 @@ impl LayoutWindow {
                 anchor: None,
             });
         let verify = self.dense_text_verify();
-        let blank = self.blank_runs(block);
         let step = |c: &TextCursor| {
             Self::resolve_step_with(verify, dense, layout, &blank, c, op.direction, op.step)
         };

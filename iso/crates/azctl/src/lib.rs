@@ -91,25 +91,25 @@ pub mod localstack;
 
 #[cfg(feature = "host")]
 mod ctl;
-#[cfg(feature = "dev")]
+#[cfg(feature = "local")]
 mod lb;
 // the local stack's stand-in for Turso (`azctl local-db`); its tests run in every test build
-#[cfg(any(test, feature = "dev"))]
-#[cfg_attr(not(feature = "dev"), allow(dead_code))]
+#[cfg(any(test, feature = "local"))]
+#[cfg_attr(not(feature = "local"), allow(dead_code))]
 mod localdb;
 // the off-site WebDAV stand-in, and the mock host that runs the stack's test stand-ins on its
 // threads (`azctl mock-host`)
-#[cfg(any(test, feature = "dev"))]
-#[cfg_attr(not(feature = "dev"), allow(dead_code))]
+#[cfg(any(test, feature = "local"))]
+#[cfg_attr(not(feature = "local"), allow(dead_code))]
 mod davmock;
-#[cfg(any(test, feature = "dev"))]
-#[cfg_attr(not(feature = "dev"), allow(dead_code))]
+#[cfg(any(test, feature = "local"))]
+#[cfg_attr(not(feature = "local"), allow(dead_code))]
 mod mocks;
 // the tests read its arguments too (devenv_tests)
-#[cfg(any(test, feature = "dev"))]
-#[cfg_attr(not(feature = "dev"), allow(dead_code))]
+#[cfg(any(test, feature = "local"))]
+#[cfg_attr(not(feature = "local"), allow(dead_code))]
 mod pay_sandbox;
-#[cfg(feature = "dev")]
+#[cfg(feature = "local")]
 mod proxy;
 #[cfg(feature = "host")]
 mod proxy_doc;
@@ -199,30 +199,35 @@ fn dispatch(args: Vec<String>) -> i32 {
         Some("ctl") => ctx::block_on(ctl::main(tail(&args))),
         #[cfg(feature = "host")]
         Some("token") => ctx::block_on(token_native::main(tail(&args))),
-        #[cfg(feature = "dev")]
+        #[cfg(feature = "local")]
         Some("dev-lb") => ctx::block_on(lb::main(tail(&args))),
-        #[cfg(feature = "dev")]
+        #[cfg(feature = "local")]
         Some("proxy") => ctx::block_on(proxy::main(tail(&args))),
         // the local stack's ACME CA (`azctl dev up` starts it)
-        #[cfg(feature = "dev")]
+        #[cfg(feature = "local")]
         Some("acme-mock") => ctx::block_on(ctl::testing::acme_mock::main(tail(&args))),
         // the local stack's payment sandbox (`azctl dev up` starts it)
-        #[cfg(feature = "dev")]
+        #[cfg(feature = "local")]
         Some("pay-sandbox") => pay_sandbox::main(tail(&args)),
         // the local stack's databases without sqld (`azctl dev up` starts it)
-        #[cfg(feature = "dev")]
+        #[cfg(feature = "local")]
         Some("local-db") => ctx::block_on(localdb::main(tail(&args))),
         // the stack's test stand-ins on threads of one process: the off-site WebDAV stand-in,
         // the watcher's test webhook and its tick (`dev up` and the stack start it)
-        #[cfg(feature = "dev")]
+        #[cfg(feature = "local")]
         Some("mock-host") => ctx::block_on(mocks::host_main(tail(&args))),
         // a process-mode node of the local environment: azinit's S3 server, linked here, so no
         // second binary is needed (`dev up --processes` starts it as `azctl s3d`)
-        #[cfg(feature = "dev")]
+        #[cfg(feature = "local")]
         Some("s3d") => {
             // as the image's s3d: a guarded request may unwind, any other panic aborts (M05)
             azinit::util::panics::install();
-            ctx::block_on(azinit::s3d::main(tail(&args)))
+            // a dev build runs any node (the suites'); what ships runs the local cluster's only
+            #[cfg(feature = "dev")]
+            let run = azinit::s3d::main(tail(&args));
+            #[cfg(not(feature = "dev"))]
+            let run = azinit::s3d::main_local(tail(&args));
+            ctx::block_on(run)
         }
         Some("version") | Some("--version") | Some("-V") => {
             outln!("azctl {}{}", azlin_proto::version(), flavour());
@@ -236,7 +241,7 @@ fn dispatch(args: Vec<String>) -> i32 {
                 "azctl {}{}\nusage: azctl <ctl|token{}> ...",
                 azlin_proto::version(),
                 flavour(),
-                if cfg!(feature = "dev") {
+                if cfg!(feature = "local") {
                     "|dev-lb|proxy|acme-mock|pay-sandbox|local-db|mock-host|s3d"
                 } else {
                     ""
@@ -245,6 +250,29 @@ fn dispatch(args: Vec<String>) -> i32 {
             2
         }
     }
+}
+
+/// Whether `addr` (`<ip>:<port>`) is an address of this computer alone.
+#[cfg(any(test, feature = "local"))]
+fn is_loopback(addr: &str) -> bool {
+    addr.parse::<std::net::SocketAddr>()
+        .is_ok_and(|a| a.ip().is_loopback())
+}
+
+/// The servers of the test cluster (its load balancer, databases, CA and stand-ins) check nobody, so
+/// what is shipped serves them to this computer alone. A dev build's suites also serve virtual
+/// machines.
+///
+/// # Errors
+/// An address beyond this computer, in a build without `dev`.
+#[cfg(any(test, feature = "local"))]
+#[cfg_attr(not(feature = "local"), allow(dead_code))]
+pub(crate) fn this_computer_only(what: &str, addr: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        cfg!(feature = "dev") || is_loopback(addr),
+        "{what}: {addr} is not an address of this computer alone (127.0.0.1:<port>)"
+    );
+    Ok(())
 }
 
 /// The arguments after the role.
@@ -263,6 +291,55 @@ fn flavour() -> &'static str {
 #[cfg(all(test, feature = "host"))]
 mod tests {
     use clap::CommandFactory;
+
+    #[test]
+    fn the_test_cluster_s_servers_are_for_this_computer_alone() {
+        for good in ["127.0.0.1:9000", "127.8.0.1:1", "[::1]:9000"] {
+            assert!(super::is_loopback(good), "{good}");
+            assert!(super::this_computer_only("x", good).is_ok());
+        }
+        for bad in [
+            "0.0.0.0:9000",
+            "[::]:9000",
+            "192.0.2.1:9000",
+            "localhost:9000",
+            ":9000",
+            "",
+        ] {
+            assert!(!super::is_loopback(bad), "{bad}");
+            let refused = super::this_computer_only("x", bad).is_err();
+            assert_eq!(refused, !cfg!(feature = "dev"), "{bad}");
+        }
+    }
+
+    /// Every one of those servers asks before it binds an address it was given: as many questions as
+    /// there are such binds in the file, so a new one without its question fails here.
+    #[test]
+    fn every_server_of_the_test_cluster_asks_before_it_binds() {
+        for (file, text) in [
+            ("lb.rs", include_str!("lb.rs")),
+            ("proxy.rs", include_str!("proxy.rs")),
+            ("localdb.rs", include_str!("localdb.rs")),
+            ("davmock.rs", include_str!("davmock.rs")),
+            ("mocks.rs", include_str!("mocks.rs")),
+            (
+                "ctl/testing/acme_mock.rs",
+                include_str!("ctl/testing/acme_mock.rs"),
+            ),
+        ] {
+            let code = text.split("\nmod tests {").next().unwrap_or("");
+            let binds = code
+                .lines()
+                .filter(|l| l.contains("TcpListener::bind(") && !l.contains("bind((\"127.0.0.1\""))
+                .count();
+            let asked = code.matches("crate::this_computer_only(").count();
+            assert!(
+                binds > 0,
+                "{file}: this test looks for `TcpListener::bind(`"
+            );
+            assert_eq!(asked, binds, "{file}");
+        }
+    }
 
     /// A server role is dispatched before the ctl commands, so a role named like a command would
     /// hide that command whenever it comes first (`azctl lb sync`).

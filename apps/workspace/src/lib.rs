@@ -52,10 +52,15 @@ mod ws_connect_real;
 #[cfg(test)]
 #[path = "ws_connect_signer_test.rs"]
 mod ws_connect_signer_test;
+#[cfg(test)]
+#[path = "jobs_finished_test.rs"]
+mod jobs_finished_test;
 mod ws_databases_real;
 mod ws_install_real;
 mod ws_mesh_real;
 mod ws_pages_real;
+mod ws_password;
+mod ws_password_fakes;
 mod ws_connect_ui;
 mod ws_deploy;
 mod ws_deploy_ui;
@@ -74,6 +79,7 @@ mod ws_e2e_mail;
 mod ws_e2e_net;
 mod ws_e2e_site;
 mod ws_e2e_move_dns;
+mod ws_e2e_requests;
 mod ws_e2e_runners;
 mod ws_e2e_upgrade;
 mod ws_e2e_vm;
@@ -84,6 +90,7 @@ mod ws_fleet_ui;
 mod ws_frame;
 mod ws_group_sheets;
 mod ws_access;
+mod ws_access_pages;
 mod ws_access_real;
 mod ws_access_ui;
 mod ws_groups;
@@ -102,6 +109,7 @@ mod ws_host_networks;
 mod ws_host_openfile;
 mod ws_host_pages;
 mod ws_host_programs;
+mod ws_host_requests;
 mod ws_host_runners;
 mod ws_jobs;
 mod ws_keyssh;
@@ -136,6 +144,13 @@ mod ws_site_backend;
 mod ws_site_ui;
 mod ws_databases_ui;
 mod ws_networks;
+mod ws_changes;
+mod ws_changes_ui;
+mod ws_numbers;
+mod ws_host_times;
+mod ws_times;
+mod ws_times_ui;
+mod ws_numbers_ui;
 mod ws_networks_ui;
 mod ws_notify;
 mod ws_onboard;
@@ -154,10 +169,17 @@ mod ws_question;
 mod ws_programs_ui;
 mod ws_publish;
 mod ws_publish_ui;
+mod ws_requests;
+mod ws_requests_sql;
+mod ws_requests_ui;
+mod ws_requests_work;
 mod ws_runner_sheets;
 mod ws_runners;
 mod ws_runners_ui;
 mod ws_secret_sheets;
+mod ws_runs;
+mod ws_runs_real;
+mod ws_runs_ui;
 mod ws_secrets;
 mod ws_secrets_ui;
 mod ws_servers;
@@ -257,6 +279,7 @@ pub(crate) fn start_place(name: Option<&str>, applying: bool) -> (ws_nav::Sectio
     match name {
         Some("apps" | "updates") => updates(View::Apps),
         Some("settings") => updates(View::Channel),
+        Some("requests") => (Section::Pages, Section::Pages.views().iter().position(|view| *view == ws_nav::View::Requests).unwrap_or(0)),
         _ if applying => updates(View::Apps),
         _ => (Section::Overview, 0),
     }
@@ -307,9 +330,9 @@ pub(crate) fn can_install(m: &Manager) -> bool {
     !m.ws.phone && !azul_appkit::form::touch_platform()
 }
 
-/// Whether an app of the catalog (not the runtime) is installed.
+/// Whether an app that is offered is installed. The runtime is no app, and a retired one is no reason to hide the way to the others.
 pub(crate) fn any_app(m: &Manager) -> bool {
-    m.apps.iter().any(|a| !a.entry.is_runtime())
+    m.apps.iter().any(|a| !a.entry.is_runtime() && !a.entry.is_retired())
 }
 
 /// Everything the window shows.
@@ -524,12 +547,16 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         return Dom::create_body();
     };
     let m = &*guard;
+    let away = ws_suspend::MOST_AWAY.as_secs();
     if shows(m) == Shows::Login {
-        return ws_frame::login_window(m, &app, &info).with_callback(EventFilter::Window(WindowEventFilter::VirtualKeyDown), app, on_key);
+        // here too: a sign-in that was on its way when the screen was locked ends when it is unlocked
+        let root = ws_frame::login_window(m, &app, &info).with_callback(EventFilter::Window(WindowEventFilter::VirtualKeyDown), app.clone(), on_key);
+        return azul_appkit::suspend::after(root, away, app, on_away);
     }
-    ws_frame::window(m, &app, &info)
+    let root = ws_frame::window(m, &app, &info)
         .with_callback(EventFilter::Window(WindowEventFilter::VirtualKeyDown), app.clone(), on_key)
-        .with_callback(EventFilter::Window(WindowEventFilter::DroppedFile), app, ws_host_openfile::on_dropped)
+        .with_callback(EventFilter::Window(WindowEventFilter::DroppedFile), app.clone(), ws_host_openfile::on_dropped);
+    azul_appkit::suspend::after(root, away, app, on_away)
 }
 
 // ==== Callbacks ====
@@ -550,7 +577,7 @@ pub(crate) extern "C" fn on_progress(
     let m = &mut *guard;
     match progress {
         Progress::Started { key } => {
-            if m.wizard.step == model::Step::Installing && !m.wizard.progress.finished {
+            if wizard::installs(&m.wizard) {
                 wizard::started(&mut m.wizard, &key);
             } else {
                 apps::started(m, &key);
@@ -599,28 +626,44 @@ pub(crate) extern "C" fn on_progress(
             m.ws.updates_ready = apps::updatable_count(m);
         }
         Progress::RanManager { command, result } => wizard::ran_manager(&mut m.wizard, &command, &result),
-        Progress::Finished { kind } => {
-            match kind {
-                JobKind::Requests => {
-                    m.polling = false;
-                    return Update::DoNothing;
-                }
-                JobKind::Background => return Update::DoNothing,
-                JobKind::Work => {}
-            }
-            m.busy = false;
-            if m.wizard.step == model::Step::Installing && !m.wizard.progress.finished {
-                wizard::finished(&mut m.wizard);
-                // the Overview's card goes and Updates lists the new apps
-                m.busy = true;
-                m.load_apps(&mut info, &data_ref);
-            }
-            if m.checking {
-                apps::check_finished(m);
-            }
-        }
+        Progress::Finished { kind } => match job_finished(m, kind) {
+            After::Nothing => return Update::DoNothing,
+            After::Redraw => {}
+            After::Load => m.load_apps(&mut info, &data_ref),
+        },
     }
     Update::RefreshDom
+}
+
+/// What the window does after a job ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum After {
+    Nothing,
+    Redraw,
+    /// The installed apps are read again: the Overview's card goes and Updates lists the new apps. That job runs beside the
+    /// others, so no button waits for it.
+    Load,
+}
+
+/// A job of this kind ended. Work gives the buttons back that waited for it; the others held none.
+fn job_finished(m: &mut Manager, kind: JobKind) -> After {
+    match kind {
+        JobKind::Requests => {
+            m.polling = false;
+            return After::Nothing;
+        }
+        JobKind::Background => return After::Nothing,
+        JobKind::Work => {}
+    }
+    m.busy = false;
+    let installed = wizard::installs(&m.wizard);
+    if installed {
+        wizard::finished(&mut m.wizard);
+    }
+    if m.checking {
+        apps::check_finished(m);
+    }
+    if installed { After::Load } else { After::Redraw }
 }
 
 /// Every few seconds: the apps' "Update now" requests; with auto-update on for any app, every
@@ -712,6 +755,20 @@ extern "C" fn on_modal_close(mut data: RefAny, _info: CallbackInfo, _state: Moda
     Update::RefreshDom
 }
 
+/// The app was suspended for more than [`ws_suspend::MOST_AWAY`]: the screen is locked or dark, the computer sleeps, a phone shows
+/// another app. Whoever was signed in signs in again. It runs behind the lock screen when it can and once more when the app is
+/// back; [`ws_suspend`] looks at the clocks besides, for a system that tells of nothing.
+extern "C" fn on_away(mut data: RefAny, _info: CallbackInfo) -> Update {
+    let Some(mut m) = data.downcast_mut::<Manager>() else {
+        return Update::DoNothing;
+    };
+    if m.ws.suspended() {
+        Update::RefreshDom
+    } else {
+        Update::DoNothing
+    }
+}
+
 /// F1 opens the About box; Escape closes it (or the exit question), else asks to exit the
 /// wizard - an installer's Cancel.
 extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
@@ -788,6 +845,10 @@ fn azul_android_init() {
 
 pub fn start() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    // `AzWorkspace ci-secrets`: the azci of this computer asks for the secrets of a job, without a window.
+    if argv.first().is_some_and(|a| a == azci::keeper::VERB) {
+        std::process::exit(ws_secrets::answer_azci());
+    }
     // `AzWorkspace agent`: the key agent of the login item, without a window (`ws_sshagent::headless`).
     let agent_mode = argv.first().is_some_and(|a| a == "agent");
     let argv: Vec<String> = if agent_mode { argv.into_iter().skip(1).collect() } else { argv };

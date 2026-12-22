@@ -18,17 +18,21 @@ use crate::{
     ws_publish::PublishAct,
     ws_nav::Section,
     ws_runners::{RunnerSheet, RunnersAct},
+    ws_times::TimesAct,
 };
 
 /// The scenes this file makes.
-const SCENES: [&str; 21] = [
+const SCENES: [&str; 24] = [
     "runners",
     "runners-empty",
     "runners-limited",
     "runner-detail",
+    "runs",
     "secrets",
     "agents",
     "compute",
+    "times",
+    "times-quarter",
     "sheet-secret-new",
     "sheet-secret-refused",
     "sheet-secret-remove",
@@ -84,6 +88,18 @@ fn open(ws: &mut Ws, sheet: RunnerSheet) {
     press(ws, Act::Runners(RunnersAct::Sheet(sheet)));
 }
 
+/// Does what the button of the Time page does, with its job run at once: a picture shows the answer and not the waiting.
+fn times(ws: &mut Ws, act: TimesAct) {
+    for effect in crate::ws_actions::reduce(ws, Act::Times(act)) {
+        if let crate::ws_actions::Effect::Job(job) = effect {
+            if let crate::ws_jobs::WsJob::Times(job) = *job {
+                let _next = crate::ws_host_times::apply(ws, crate::ws_times::run(*job));
+            }
+        }
+    }
+    ws.running = 0;
+}
+
 /// Puts the window into the scene `name`.
 pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
     match name {
@@ -108,43 +124,53 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             ws.runners_ui.runner = Some(first.clone());
             ws.sheet = Sheet::Runners(RunnerSheet::Runner { id: first });
         }
-        "secrets" => start(ws, 1),
-        "agents" => start(ws, 2),
-        "compute" => start(ws, 3),
-        "sheet-secret-new" => {
+        "times" | "times-quarter" => {
+            start(ws, 6);
+            ws.services.backends.times = std::sync::Arc::new(crate::ws_times::SampleTimes(azul_appkit::update::unix_now()));
+            ws.times_ui = crate::ws_times::TimesUi::default();
+            times(ws, if name == "times" { TimesAct::Look } else { TimesAct::Range(90) });
+        }
+        "runs" => {
             start(ws, 1);
+            crate::ws_runs::look_now(ws);
+        }
+        "secrets" => start(ws, 2),
+        "agents" => start(ws, 3),
+        "compute" => start(ws, 4),
+        "sheet-secret-new" => {
+            start(ws, 2);
             open(ws, RunnerSheet::Secret { rename: None });
             ws.runners_ui.drafts.secret = "Release signing key".to_string();
         }
         "sheet-secret-refused" => {
-            start(ws, 1);
+            start(ws, 2);
             open(ws, RunnerSheet::Secret { rename: None });
             // a made-up token: the model refuses it and the draft is cleared at once
             ws.runners_ui.drafts.secret = "ghp_ExampleOnlyNotARealToken0123456789".to_string();
             press(ws, Act::Runners(RunnersAct::SaveSecret));
         }
         "sheet-secret-remove" => {
-            start(ws, 1);
+            start(ws, 2);
             let id = secret(ws, "Package registry token");
             open(ws, RunnerSheet::RemoveSecret { id });
         }
         "sheet-agent-new" => {
-            start(ws, 2);
+            start(ws, 3);
             open(ws, RunnerSheet::Agent);
             ws.runners_ui.drafts.agent = "Changelog agent".to_string();
         }
         "sheet-agent-remove" => {
-            start(ws, 2);
+            start(ws, 3);
             let id = agent(ws, "Release agent");
             open(ws, RunnerSheet::RemoveAgent { id });
         }
         "sheet-compute-on" => {
-            start(ws, 3);
+            start(ws, 4);
             let id = runner(ws, "Build runner 1");
             open(ws, RunnerSheet::Compute { runner: id });
         }
         "sheet-compute-understood" => {
-            start(ws, 3);
+            start(ws, 4);
             let id = runner(ws, "Build runner 1");
             open(ws, RunnerSheet::Compute { runner: id });
             press(ws, Act::Runners(RunnersAct::Understood(true)));

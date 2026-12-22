@@ -276,6 +276,14 @@ pub const PRESENCE_CONFIRM: AzString = AzString::from_const_str("__azdrive_prese
 pub const VOUCHER: AzString = AzString::from_const_str("__azdrive_voucher");
 pub const VOUCHER_CODE: AzString = AzString::from_const_str("__azdrive_voucher_code");
 pub const VOUCHER_REDEEM: AzString = AzString::from_const_str("__azdrive_voucher_redeem");
+/// "Backup servers..." of a drive: the dialog, its fields, its button, the line of the saved files.
+pub const HOSTS: AzString = AzString::from_const_str("__azdrive_hosts");
+pub const HOSTS_NAME: AzString = AzString::from_const_str("__azdrive_hosts_name");
+pub const HOSTS_KEY_ID: AzString = AzString::from_const_str("__azdrive_hosts_key_id");
+pub const HOSTS_SECRET: AzString = AzString::from_const_str("__azdrive_hosts_secret");
+pub const HOSTS_TERM: AzString = AzString::from_const_str("__azdrive_hosts_term");
+pub const HOSTS_ADD: AzString = AzString::from_const_str("__azdrive_hosts_add");
+pub const HOSTS_SAVED: AzString = AzString::from_const_str("__azdrive_hosts_saved");
 /// Add drive > Buy storage's "I have a voucher", its code and Redeem.
 pub const ADD_VOUCHER: AzString = AzString::from_const_str("__azdrive_add_voucher");
 pub const ADD_VOUCHER_CODE: AzString = AzString::from_const_str("__azdrive_add_voucher_code");

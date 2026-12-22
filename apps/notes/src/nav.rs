@@ -511,6 +511,8 @@ pub(crate) enum MoreAction {
     NewNotebook,
     /// A Markdown or text file becomes a page (the file picker; `arrive.rs`).
     OpenFile,
+    /// The export of another service (`import_other.rs`).
+    ImportOther,
     ExportPdf,
     ExportMarkdown,
     ExportText,
@@ -537,10 +539,11 @@ pub(crate) enum MoreRow {
 
 /// The rows, in the order File had them: New and Open, Export, History, the palette and the keys,
 /// Options, About and Close.
-pub(crate) static MORE: [MoreRow; 15] = [
+pub(crate) static MORE: [MoreRow; 16] = [
     MoreRow::Item { label: "aznotes-new-page", icon: "note_add", action: MoreAction::NewPage },
     MoreRow::Item { label: "aznotes-new-notebook", icon: "create_new_folder", action: MoreAction::NewNotebook },
     MoreRow::Item { label: "aznotes-open-file", icon: "file_open", action: MoreAction::OpenFile },
+    MoreRow::Item { label: azul_importer::ui::COMMAND, icon: azul_importer::ui::COMMAND_ICON, action: MoreAction::ImportOther },
     MoreRow::Separator,
     MoreRow::Item { label: "aznotes-export-pdf", icon: "picture_as_pdf", action: MoreAction::ExportPdf },
     MoreRow::Item { label: "aznotes-export-markdown", icon: "file_download", action: MoreAction::ExportMarkdown },

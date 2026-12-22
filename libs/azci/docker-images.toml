@@ -1,0 +1,138 @@
+# The images of Docker that azci stands in for with tools of its store. The first row that fits decides.
+#
+# match    names without a registry (`docker.io/library/python` is `python`), `*` stands for any text
+# tools    the tools of the store that a job gets for the image; none for an image that is a shell and the usual programs
+# version  what those tools are: a tag that asks for another major version is told in the log
+# first    the program that the image puts in front of a command that begins with a flag
+# always   that program stands in front of every command
+# command  what the image runs when no command is given
+# folder   where it runs when no folder is named, `/` without it
+# env      variables of the image
+# alias    programs of the image that have another name in the store
+# refused  why the image is not run
+#
+# A repository adds rows in `.azci/docker-images.toml`; its `tools` name tools of the store and nothing else.
+
+[[image]]
+match = ["hello-world"]
+command = ["echo", "Hello from Docker!"]
+
+[[image]]
+match = ["ubuntu", "debian", "alpine", "busybox", "fedora", "centos", "rockylinux", "rockylinux/rockylinux", "almalinux", "amazonlinux", "archlinux", "opensuse/*", "buildpack-deps", "ubi*", "ubi*/*", "devcontainers/base"]
+command = ["bash"]
+
+[[image]]
+match = ["bash"]
+first = "bash"
+command = ["bash"]
+
+[[image]]
+match = ["alpine/git"]
+tools = ["git"]
+version = "2"
+first = "git"
+always = true
+folder = "/git"
+command = ["--help"]
+
+[[image]]
+match = ["curlimages/curl", "alpine/curl"]
+tools = ["curl"]
+first = "curl"
+always = true
+command = ["--help"]
+
+[[image]]
+match = ["python", "cimg/python", "bitnami/python"]
+tools = ["python"]
+version = "3.13"
+command = ["python3"]
+
+[[image]]
+match = ["node", "cimg/node", "bitnami/node"]
+tools = ["node"]
+version = "24"
+first = "node"
+command = ["node"]
+
+[[image]]
+match = ["rust", "cimg/rust"]
+tools = ["cargo", "rustc"]
+version = "1.98"
+command = ["bash"]
+
+[[image]]
+match = ["php", "cimg/php"]
+tools = ["wasix-php"]
+version = "8.3"
+folder = "/var/www/html"
+first = "php"
+command = ["php", "-a"]
+
+[[image]]
+match = ["ruby", "cimg/ruby"]
+tools = ["ruby"]
+version = "4.0"
+command = ["ruby", "--version"]
+
+[[image]]
+match = ["perl"]
+tools = ["perl"]
+version = "5"
+command = ["perl", "-v"]
+
+[[image]]
+match = ["redis", "valkey/valkey", "bitnami/redis"]
+tools = ["wasix-valkey"]
+version = "9"
+first = "valkey-server"
+command = ["valkey-server"]
+alias = { "redis-cli" = "valkey-cli", "redis-server" = "valkey-server" }
+
+[[image]]
+match = ["postgres", "postgis/postgis", "pgvector/pgvector", "bitnami/postgresql", "timescale/timescaledb*"]
+refused = "the store has no PostgreSQL server yet (its processes share memory across a fork)"
+
+[[image]]
+match = ["mysql", "mariadb", "percona", "bitnami/mysql", "bitnami/mariadb"]
+refused = "the store has no MariaDB server yet"
+
+[[image]]
+match = ["memcached", "bitnami/memcached", "nginx", "httpd", "mongo", "rabbitmq", "swift", "gcc", "localstack/localstack", "semgrep/semgrep", "elasticsearch", "elasticsearch/elasticsearch", "composer"]
+refused = "the store has no build of it yet"
+
+[[image]]
+match = ["golang", "cimg/go"]
+refused = "the store has no Go that tells a failing test yet"
+
+[[image]]
+match = ["eclipse-temurin", "openjdk", "amazoncorretto", "maven", "gradle", "sbtscala/*"]
+refused = "the store has no Java yet"
+
+[[image]]
+match = ["dotnet/*"]
+refused = "the store has no .NET yet"
+
+[[image]]
+match = ["playwright", "playwright/*", "cypress/*", "selenium/*", "browserless/*"]
+refused = "a browser does not run in a guest"
+
+[[image]]
+match = ["mssql/server", "azure-sql-edge"]
+refused = "it exists only as a program for Linux machines, without its source"
+
+[[image]]
+match = ["nvidia/cuda", "rocm/*", "pytorch/*", "tensorflow/*"]
+refused = "it needs a graphics card"
+
+[[image]]
+match = ["docker", "moby/buildkit", "tonistiigi/*", "multiarch/qemu-user-static", "kindest/node", "rancher/k3s", "kaniko-project/*"]
+refused = "it runs containers itself, which needs the kernel of a machine"
+
+[[image]]
+match = ["pypa/manylinux*", "pypa/musllinux*", "cross-rs/*", "flathub-infra/*"]
+refused = "it makes programs for Linux machines and runs them, which a guest cannot"
+
+[[image]]
+match = ["windows/*", "windows", "nanoserver"]
+refused = "an image of Windows needs a Windows machine"

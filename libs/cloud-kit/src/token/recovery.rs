@@ -181,7 +181,7 @@ impl<'a> TokenServer<'a> {
     ) -> Result<(), TokenError> {
         let path = format!("/v1/drives/{}/recovery", check_id(drive_id)?);
         let body = json!({ "recovery_pubkey": public_key_base64.trim() });
-        self.grant(Method::Post, &path, Some(token_of(drive_token)?), Some(&body), key)
+        self.grant(Method::Post, &path, Some(self.token_of(drive_token)?), Some(&body), key)
             .map(|_| ())
     }
 
@@ -215,7 +215,10 @@ impl<'a> TokenServer<'a> {
             pending_until: value["pending_until"]
                 .as_str()
                 .and_then(azul_storage::time::parse_iso8601),
-            drive_token: value["drive_token"].as_str().unwrap_or_default().to_string(),
+            drive_token: match value["drive_token"].as_str().map(str::trim) {
+                Some(token) if !token.is_empty() => self.kept_token(token)?,
+                _ => String::new(),
+            },
         })
     }
 
@@ -272,7 +275,7 @@ impl<'a> TokenServer<'a> {
         drive_token: &str,
     ) -> Result<Vec<RecoveryKeyInfo>, TokenError> {
         let path = format!("/v1/drives/{}/recovery_keys", check_id(drive_id)?);
-        let value = self.call(Method::Get, &path, Some(token_of(drive_token)?), None)?;
+        let value = self.call(Method::Get, &path, Some(self.token_of(drive_token)?), None)?;
         Ok(value["keys"]
             .as_array()
             .map(|keys| keys.iter().map(RecoveryKeyInfo::from_value).collect())
@@ -318,7 +321,7 @@ impl<'a> TokenServer<'a> {
         signed: &Presigned,
     ) -> Result<RecoveryKeyInfo, TokenError> {
         let id = check_id(drive_id)?;
-        let token = token_of(drive_token)?;
+        let token = self.token_of(drive_token)?;
         let body = json!({
             "recovery_pubkey": public_key_base64.trim(),
             "label": label.trim(),
@@ -348,7 +351,7 @@ impl<'a> TokenServer<'a> {
     ) -> Result<(), TokenError> {
         let id = check_id(drive_id)?;
         let removed = check_id(key_id)?;
-        let token = token_of(drive_token)?;
+        let token = self.token_of(drive_token)?;
         let nonce = lockdown_nonce()?;
         let signature = sign(recovery_remove_message(id, removed, &nonce).as_bytes())
             .map_err(|e| TokenError::Config(format!("The removal is not signed: {e}")))?;
@@ -427,7 +430,7 @@ impl<'a> TokenServer<'a> {
             "nonce": signed.nonce,
             "signature": signed.signature,
         });
-        self.grant(Method::Post, &path, Some(token_of(drive_token)?), Some(&body), key)
+        self.grant(Method::Post, &path, Some(self.token_of(drive_token)?), Some(&body), key)
             .map(|_| ())
     }
 }

@@ -156,6 +156,36 @@ fn sign_out_closes_the_gate_forgets_the_sign_in_and_the_next_start_shows_the_log
     assert!(Ws::open(dir.path().to_path_buf(), services).login.shown(), "the next start shows the login");
 }
 
+/// The system says that the app was away for more than five seconds (`crate::on_away`): the window asks for the sign-in, a save that
+/// runs is finished and the change after it is saved too, and what a server does goes on: nobody is asked twice.
+#[test]
+fn a_long_suspension_signs_out_once_and_loses_no_save() {
+    let dir = TempDir::new("login-suspended");
+    let (services, gate, _person, _timer) = counted();
+    let mut ws = Ws::open(dir.path().to_path_buf(), services);
+    assert!(!ws.suspended(), "nobody is signed in: there is nothing to do");
+    press(&mut ws, Act::Login(LoginAct::Create));
+    ws.workspace.name = "one".to_string();
+    let running = ws.take_save().expect("a save");
+    ws.workspace.name = "two".to_string();
+    assert!(ws.take_save().is_none(), "the first one runs");
+    ws.vm.sending = true;
+
+    assert!(ws.suspended());
+    assert!(ws.login.shown() && !gate.is_open(), "the window asks for the sign-in");
+    let file = account::load_file(dir.path()).expect("read");
+    assert!(account::remembered_now(dir.path(), file.as_ref(), azul_appkit::update::unix_now()).is_none(), "the next start asks too");
+    assert!(ws.vm.sending, "an order on its way is still known: none is sent twice");
+    assert!(!ws.suspended(), "the app is back, and the same absence is told once more: its work is done");
+
+    let saved = crate::ws_jobs::run(running, &Limits::default());
+    let next = crate::ws_jobs::apply(&mut ws, saved);
+    assert!(next.save, "the change since then is saved behind the login screen");
+    let saved = crate::ws_jobs::run(ws.take_save().expect("the second save"), &Limits::default());
+    crate::ws_jobs::apply(&mut ws, saved);
+    assert_eq!(azworkspace_core::admin_model::load(dir.path(), &Limits::default()).expect("read").workspace.name, "two");
+}
+
 /// A manager of a real start on `dir`, on the section `section` (or the install, opened from the Overview).
 fn manager(dir: &TempDir, section: crate::ws_nav::Section) -> crate::Manager {
     let mut m = crate::Manager::for_test(dir.path().join("config.json"), azul_appkit::azlin_config::AzlinConfig::parse("{}").0.updates);

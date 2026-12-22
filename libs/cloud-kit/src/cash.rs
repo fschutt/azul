@@ -69,7 +69,7 @@ const ACTIVATION_BYTES: usize = ID_BYTES + 4 + 3 + ACTIVATION_MAC_LEN;
 
 /// The 16 bytes behind `ck_<26 base32>` (the token server's ids), written as the server writes
 /// them (lower case); `None` for an id of another form.
-fn id_bytes(checkout_id: &str) -> Option<[u8; ID_BYTES]> {
+pub(crate) fn id_bytes(checkout_id: &str) -> Option<[u8; ID_BYTES]> {
     let text = checkout_id.trim().strip_prefix("ck_")?;
     let bytes: [u8; ID_BYTES] = base32::decode(text)?.try_into().ok()?;
     (base32::encode(&bytes).to_ascii_lowercase() == text).then_some(bytes)
@@ -122,7 +122,7 @@ fn code_bytes(text: &str, prefix: &str, what: &'static str) -> Result<Vec<u8>, C
 }
 
 /// `bytes` as a code: `prefix` and their base32 in blocks of four.
-fn code_text(prefix: &str, bytes: &[u8]) -> String {
+pub(crate) fn code_text(prefix: &str, bytes: &[u8]) -> String {
     format!("{prefix}{}", base32::grouped(&base32::encode(bytes)))
 }
 

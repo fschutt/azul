@@ -50,7 +50,7 @@ fn the_card_is_on_the_runners_tab_and_not_on_the_others() {
     m.ws = window("/home/anna/AzDrive/team");
     let runners = crate::ws_host_runners::page(&m, &app());
     assert!(has_id(&runners, "workspace-publish"), "the Runners tab has the card");
-    m.ws.tab = 1;
+    m.ws.tab = 2;
     let secrets = crate::ws_host_runners::page(&m, &app());
     assert!(!has_id(&secrets, "workspace-publish"), "the Secrets tab has not");
 }

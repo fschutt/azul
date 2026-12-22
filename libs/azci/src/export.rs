@@ -32,6 +32,8 @@ pub(crate) const DEEPEST_ACTION: usize = 3;
 pub enum Unknown {
     Run,
     Skip,
+    /// The step is not run and the job does not count, with the name that is not known.
+    Block,
 }
 
 /// A file of an export: the name below the folder, and what is in it.

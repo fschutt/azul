@@ -51,11 +51,13 @@ pub struct Config {
     pub https: Option<Https>,
     /// Who may reach the plain listener. It is never in the file: only `azproxy serve --file` sets more than this computer.
     pub exposure: Exposure,
+    /// The folder in memory that the service manager made for the program (`RuntimeDirectory=`). It is never in the file.
+    pub runtime: Option<PathBuf>,
 }
 
 impl Default for Config {
     fn default() -> Config {
-        Config { root: PathBuf::from(DEFAULT_ROOT), bind: DEFAULT_BIND.to_string(), port: DEFAULT_PORT, poll_seconds: 60, proxy_from: Trusted::default(), https: None, exposure: Exposure::ThisComputer }
+        Config { root: PathBuf::from(DEFAULT_ROOT), bind: DEFAULT_BIND.to_string(), port: DEFAULT_PORT, poll_seconds: 60, proxy_from: Trusted::default(), https: None, exposure: Exposure::ThisComputer, runtime: None }
     }
 }
 
@@ -196,7 +198,7 @@ impl Config {
         }
         let port: u16 = port.parse().ok().filter(|port| *port != 0).ok_or_else(|| bad("port (1 to 65535)"))?;
         let poll_seconds: u64 = poll.parse().ok().filter(|poll| (5..=86_400).contains(poll)).ok_or_else(|| bad("poll (5 to 86400 seconds)"))?;
-        Ok(Config { root: PathBuf::from(root), bind: bind.to_string(), port, poll_seconds, proxy_from, https, exposure: Exposure::ThisComputer })
+        Ok(Config { root: PathBuf::from(root), bind: bind.to_string(), port, poll_seconds, proxy_from, https, exposure: Exposure::ThisComputer, runtime: None })
     }
 }
 

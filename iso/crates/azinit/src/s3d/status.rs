@@ -341,6 +341,7 @@ pub async fn admin_status(node: &Node) -> NodeAdminStatus {
         release: node.release.clone(),
         dev_build: super::dev_build(),
         node_toml: super::NODE_TOML_PATH.get().cloned(),
+        strong_box_pubkey: node.control.strong_public(),
         ready,
         reason,
         draining: node.draining.load(Ordering::Relaxed),
@@ -3104,7 +3105,7 @@ impl Beats {
 }
 
 pub async fn heartbeat_loop(node: Arc<Node>) {
-    let interval = Duration::from_secs(super::Intervals::AS_BUILT.heartbeat);
+    let interval = Duration::from_secs(super::Intervals::as_built().heartbeat);
     let mut last_disk = 0i64;
     let mut last_stats = 0i64;
     let mut last_quota = 0i64;

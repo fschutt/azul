@@ -75,8 +75,14 @@ pub fn of(method: &str, segs: &[&str]) -> Option<(&'static str, Class)> {
         ["v1", "checkout", _, "pay" | "surface" | "cancel" | "abandon" | "action"] => {
             ("pay", Strict)
         }
+        ["v1", "credits", "devices" | "topup" | "refund"] => ("credits-pay", Strict),
+        // a code is 128 random bits; guessing one is slow all the same
+        ["v1", "credits", "redeem"] => ("credits-redeem", Strict),
+        ["v1", "credits", "limit" | "auto"] => ("credits", Grant),
+        ["v1", "checkout", _, "withdrawal" | "withdraw"] | ["withdraw", ..] => ("withdraw", Strict),
         ["v1", "drives", _, "claim"] => ("claim", Strict),
         ["v1", "drives", _, "lockdown", ..] => ("lockdown", Strict),
+        ["v1", "drives", _, "close", ..] => ("close", Strict),
         ["v1", "drives", _, "archive", "challenge" | "proof"] => ("archive", Strict),
         ["v1", "drives", _, "credentials"] => ("credentials", Grant),
         ["v1", "drives", _, "shares", _, "credentials"] => ("credentials", Grant),

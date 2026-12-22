@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="960" height="260" viewBox="0 0 960 260" role="img" aria-labelledby="t d">
 <title id="t">How a page goes online</title>
-<desc id="d">A folder with sdt.toml is packaged into a signed .sdt file. deploy sends it over ssh to the proxies, or a proxy follows a public link. Each proxy checks the signature and serves the site over HTTPS.</desc>
+<desc id="d">A folder with azproxy.json is packaged into a signed .sdt file. deploy sends it over ssh to the proxies, or a proxy follows a public link. Each proxy checks the signature and serves the site over HTTPS.</desc>
 <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#74716A"/></marker></defs>
 <line x1="160" y1="75.0" x2="208" y2="75.0" stroke="#74716A" stroke-width="1.5" marker-end="url(#arrow)"/>
 <line x1="390" y1="75.0" x2="438" y2="75.0" stroke="#74716A" stroke-width="1.5" marker-end="url(#arrow)"/>
@@ -13,7 +13,7 @@
 <line x1="810" y1="135.0" x2="848" y2="135.0" stroke="#74716A" stroke-width="1.5" marker-end="url(#arrow)"/>
 <rect x="10" y="40" width="150" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
 <text x="85.0" y="71.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">Folder</text>
-<text x="85.0" y="89.0" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" fill="#66645C">sdt.toml + files</text>
+<text x="85.0" y="89.0" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" fill="#66645C">azproxy.json + files</text>
 <rect x="210" y="40" width="180" height="70" rx="8" fill="#F2F1ED" stroke="#9C9890"/>
 <text x="300.0" y="62.0" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" fill="#262521">azproxy package</text>
 <text x="300.0" y="80.0" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" fill="#66645C">site.sdt</text>

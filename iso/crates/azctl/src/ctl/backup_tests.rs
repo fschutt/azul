@@ -183,15 +183,15 @@ fn an_export_that_inflates_past_its_cap_is_refused() {
     let bytes = encode(&export()).unwrap();
     assert!(decode_capped(&bytes, CAP).is_ok());
     // the node's seal: over its cap refused, at it sealed
-    let recipient = azlin_proto::age::parse_recipient(
+    let recipient = Recipients::parse(std::iter::once(
         "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p",
-    )
+    ))
     .unwrap();
     let json = serde_json::to_vec(&export()).unwrap().len() as u64;
     let refused =
-        azinit::s3d::turso_export::seal_capped(&export(), &[recipient], json - 1).unwrap_err();
+        azinit::s3d::turso_export::seal_capped(&export(), &recipient, json - 1).unwrap_err();
     assert!(refused.contains("more than"), "{refused}");
-    assert!(azinit::s3d::turso_export::seal_capped(&export(), &[recipient], json).is_ok());
+    assert!(azinit::s3d::turso_export::seal_capped(&export(), &recipient, json).is_ok());
 }
 
 /// The export lists tables by name, so a child (`drive_claims`) comes before the table its
@@ -1589,17 +1589,36 @@ fn x_delta_node2_10_a_database_schema_apply_made_takes_the_typed_restore_without
 
 // ---- the recipients of the server's export (REVIEW28 B4-8) ---------------------------------------
 
-use azinit::s3d::turso_export::{recipients_of, set_digest, Source, RECIPIENTS_KEY};
+use azinit::s3d::turso_export::{recipients_of, Source, RECIPIENTS_KEY};
+use azlin_proto::sealed_file::Recipients;
 
 fn lines_of(ids: &[&age::x25519::Identity]) -> Vec<String> {
     ids.iter().map(|i| i.to_public().to_string()).collect()
 }
 
-fn keys_of(ids: &[&age::x25519::Identity]) -> Vec<[u8; 32]> {
-    lines_of(ids)
-        .iter()
-        .map(|l| azlin_proto::age::parse_recipient(l).unwrap())
-        .collect()
+fn keys_of(ids: &[&age::x25519::Identity]) -> Recipients {
+    Recipients::parse(lines_of(ids).iter().map(String::as_str)).unwrap()
+}
+
+/// The export a server makes once the operator's identity has its strong form: sealed to it, opened
+/// by it and by nobody else; and a server that still has only node.toml's older list goes on with
+/// that one, which the age identity kept beside it opens.
+#[test]
+fn a_servers_export_is_sealed_to_the_strong_identity_once_the_row_names_it() {
+    use super::super::secrets::{decrypt_with, Identity};
+    let older = age::x25519::Identity::generate();
+    let mine = Identity::generate();
+    let row = format!("{} {}", older.to_public(), mine.public());
+    let (to, source) = recipients_of(&lines_of(&[&older]), Some(&row)).unwrap();
+    assert_eq!(source, Source::Row);
+    let file = azinit::s3d::turso_export::seal(&export(), &to).unwrap();
+    assert!(azlin_proto::sealed_file::is_sealed_file(&file));
+    assert_eq!(
+        decode(&decrypt_with(&mine, &file).unwrap()).unwrap(),
+        export()
+    );
+    assert!(decrypt_with(&older, &file).is_err());
+    assert!(decrypt_with(&Identity::generate(), &file).is_err());
 }
 
 /// B4-8: the export is encrypted to node_config's recipients when the row is there. node.toml's
@@ -1658,7 +1677,7 @@ async fn b4_8_the_servers_export_is_encrypted_to_the_node_config_recipients() {
     assert_eq!(by_a, by_b);
     assert!(by_a.tables.iter().any(|t| t.name == "t"));
     // the success event names the set it was encrypted to, comparable with the repo's
-    let set = set_digest(&keys_of(&[&a, &b]));
+    let set = keys_of(&[&a, &b]).digest();
     assert!(
         next.to.contains("2 recipient(s)") && next.to.contains(&set),
         "{}",
@@ -1725,12 +1744,12 @@ fn b4_8_a_recipient_set_has_a_short_name_that_ignores_order_and_repeats() {
         age::x25519::Identity::generate(),
         age::x25519::Identity::generate(),
     );
-    let ab = set_digest(&keys_of(&[&a, &b]));
+    let ab = keys_of(&[&a, &b]).digest();
     assert_eq!(ab.len(), 8);
     assert!(ab.chars().all(|c| c.is_ascii_hexdigit()), "{ab}");
-    assert_eq!(set_digest(&keys_of(&[&b, &a])), ab);
-    assert_eq!(set_digest(&keys_of(&[&a, &b, &a])), ab);
-    assert_ne!(set_digest(&keys_of(&[&a])), ab);
+    assert_eq!(keys_of(&[&b, &a]).digest(), ab);
+    assert_eq!(keys_of(&[&a, &b, &a]).digest(), ab);
+    assert_ne!(keys_of(&[&a]).digest(), ab);
 }
 
 // ---- the export a server made, opened here (REVIEW28 B4-8) ---------------------------------------

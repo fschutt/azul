@@ -392,7 +392,7 @@ pub(crate) fn current() -> Arc<Run> {
 
 /// The run this thread works for, if any (a thread started by hand carries it over with
 /// [`enter`]).
-#[cfg_attr(not(feature = "dev"), allow(dead_code))]
+#[cfg_attr(not(feature = "local"), allow(dead_code))]
 pub(crate) fn current_run() -> Option<Arc<Run>> {
     CURRENT.try_with(|c| c.borrow().clone()).ok().flatten()
 }

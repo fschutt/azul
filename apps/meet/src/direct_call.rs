@@ -281,7 +281,7 @@ fn start_call(s: &mut MeetState, handle: u64, person: RosterPeer, words: String)
         }
         // The microphone starts as the settings say. The camera waits for its switch: a direct call has no waiting room to see
         // the picture in first.
-        apply_join_defaults(s);
+        apply_join_defaults(s, "");
         if devices_allowed() && !setting_on("AZMEET_TEST_PATTERN") {
             s.cam_on = false;
         }

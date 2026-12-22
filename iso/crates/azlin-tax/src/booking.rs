@@ -229,9 +229,13 @@ pub fn book_reversal_after(
     }
 }
 
-/// The receipt's line: `Azlin Storage 1TB, 12 months`.
+/// The receipt's line: `Azlin Storage 1TB, 12 months`; `Azlin credits` for a top-up (azlin-token's
+/// tier `credits`).
 #[must_use]
 pub fn service_text(tier: &str, months: i64) -> String {
+    if tier == "credits" {
+        return "Azlin credits".to_string();
+    }
     match months {
         n if n <= 0 => format!("Azlin Storage {tier}"),
         1 => format!("Azlin Storage {tier}, 1 month"),

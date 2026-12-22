@@ -21,7 +21,11 @@ path = "src/main.rs"
 [features]
 default = ["host"]
 host = ["dep:clap", "azlin-token", "dep:azul-pay-methods", "dep:azlin-tax", "azinit/host", "dep:qrcode", "dep:argon2", "dep:crypto_secretbox", "dep:tempfile", "dep:age", "dep:gix", "dep:zip", "dep:flate2", "dep:libc", "dep:security-framework", "dep:windows-sys", "dep:zstd", "dep:rustix", "dep:azlin-pair"]
-dev = ["host", "azinit/dev", "dep:turmoil", "azlin-proto/strict-docs"]
+# The local test cluster (`azctl dev up --processes`): its load balancer, databases, CA and payment sandbox, and the
+# node role `s3d` for loopback addresses only. AzCtl ships with it. It trusts and makes no key: a build with this
+# feature alone is a release build (`release::trusted_pubkeys`, `relkey::signer_with` ask for `dev`).
+local = ["host", "azinit/local"]
+dev = ["local", "azinit/dev", "dep:turmoil", "azlin-proto/strict-docs"]
 # The direct ELSTER submission (ctl/eric.rs). It needs the crate eric-sdk 0.7.2 (Apache-2.0, the
 # eric-rs repository), not in the lockfile yet: after its review add
 # `eric-sdk = { version = "0.7.2", optional = true }` and make this `["host", "dep:eric-sdk"]`.
@@ -31,9 +35,11 @@ eric = ["host"]
 azlin-proto = { workspace = true, features = ["approvals", "shares"] }
 # pairing a phone and asking it for approvals (ctl/approvers.rs): the protocol the phone app
 # shares, over iroh (1.3.0, already in Cargo.lock through azinit and azlin-client)
-azlin-pair = { path = "../azlin-pair", features = ["iroh"], optional = true }
+azlin-pair = { path = "../azlin-pair", features = ["tls-aws-lc-rs"], optional = true }
 azinit = { workspace = true }
 azlin-token = { workspace = true, optional = true }
+# the signature of the operator's card (ctl/operator_card.rs), suite 3 as the apps read it
+azul-crypto = { workspace = true, features = ["os-rng"] }
 # the payment methods registry: `test purchase` pays every local method the token server offers
 azul-pay-methods = { workspace = true, optional = true }
 azlin-tax = { workspace = true, optional = true }
@@ -100,7 +106,8 @@ rustix = { version = "=1.1.5", features = ["process"], optional = true }
 
 # the Keychain through the Security framework, not the `security` program (ctl/keychain.rs)
 [target.'cfg(target_os = "macos")'.dependencies]
-security-framework = { version = "=3.7.0", optional = true }
+# OSX_10_15: the data-protection Keychain, where the release key lives (ctl/relvault.rs)
+security-framework = { version = "=3.7.0", features = ["OSX_10_15"], optional = true }
 
 # the passphrase prompt turns the console's echo off itself (ctl/relkey.rs); a process's state and
 # its end (ctl/procs.rs)
@@ -112,4 +119,4 @@ tempfile = { workspace = true }
 # the pins the tests regenerate with UPDATE_PINS=1 (ARCH27 RF12)
 azlin-proto = { workspace = true, features = ["pins"] }
 # the tests' phone (azlin-pair's SoftwareKey, M21): compiled into tests only
-azlin-pair = { path = "../azlin-pair", features = ["iroh", "software-key"] }
+azlin-pair = { path = "../azlin-pair", features = ["software-key"] }

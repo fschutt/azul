@@ -705,6 +705,10 @@ pub struct NodeAdminStatus {
     /// The node.toml s3d read at start; None where nothing recorded it (K9-3).
     #[serde(default)]
     pub node_toml: Option<String>,
+    /// The public half of its strong box key (`keys::Seed::strong_public`): what `azctl secrets
+    /// rotate box-keys` writes into the node's row. A node of an older release names none.
+    #[serde(default)]
+    pub strong_box_pubkey: String,
     /// Whether it serves clients (`/health`), and why not.
     pub ready: bool,
     pub reason: String,

@@ -4,7 +4,7 @@
 
 WASM CI runs your builds and tests on the machines you already own: a server, a desktop, a laptop. The program is Azlin CI, `azci`. You put `azci run` in front of a command, get a short job code back, and use the code to wait for the result or read the output. Jobs run in WASM, offline, in a copy of the files git tracks. Cloud runners take only the overflow.
 
-`azci` is one file. With no arguments it opens a window. With arguments it is a command line. `azci mcp` serves it to a coding agent.
+`azci` is one file. Started from the desktop it opens a window. In a terminal it is a command line. `azci mcp` serves it to a coding agent.
 
 ![Job lifecycle from git checkout through scheduling to execution, log streaming, and artifact retrieval](/docs-flow/ci/run.svg)
 
@@ -127,7 +127,7 @@ Options of `azci run`:
 
 ## Variables
 
-- `AZCI_HOME`: where the jobs and the files of the node are kept. The default is `~/.azlin/ci`.
+- `AZCI_HOME`: where the jobs and the files of the node are kept. By default the jobs are in the data folder of your user, for example `~/.local/share/azci`, and the files of the node are in `~/.azlin/ci`.
 - `AZCI_TOOLS=S`: take every tool from the store S.
 - `AZCI_MASTER_URL`: another master for the tool store.
 - `AZCI_WASMER`: the wasmer program to use.
@@ -140,6 +140,6 @@ Options of `azci run`:
 ## Works with
 
 - [AzDrive](/apps/drive): tool stores can live on your Drive, and files of jobs come out through `azci get`. See [Drive integration](/ci/docs/drive-integration).
-- [AzWorkspace](/apps/workspace): reads the JSON of `azci mesh --json`.
+- [AzWorkspace](/apps/workspace): lists your machines, answers requests to join, and installs azci on a server.
 - [Azlin CI download page](/ci/ctl): the `azci` program as a file.
 - Coding agents such as Claude Code: [Agents](/ci/docs/agents).

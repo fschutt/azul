@@ -12,7 +12,7 @@ use crate::{
 };
 
 /// The model the sample installs.
-pub const INSTALLED: &str = "kev-0.6b";
+pub const INSTALLED: &str = "qwen3-1.7b";
 /// The model the sample leaves half way.
 pub const PARTIAL: &str = "qwen3-0.6b";
 

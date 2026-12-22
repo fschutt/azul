@@ -51,6 +51,7 @@ Settings of the proxy (default, then range):
 - `renew-days`: days before expiry at which a new certificate is looked for. 0 is the time the authority suggests, or a third of the lifetime; 0 to 90.
 - `sites`: hosts one proxy serves. 16; 1 to 256.
 - `memory-mb`: MiB held in memory for the pages of all sites together. Each site has the same share, `memory-mb / sites`. 2,048; 16 to 65,536.
+- `surge-headroom-mb`: MiB kept free for a page that suddenly becomes popular. The pages that are kept in memory share the rest. 256; 0 to 65,536.
 - `link-private`: 1 follows a link whose host is on this computer or on a private network. 0; 0 to 1.
 - `record-days`: days a signed record is valid after it was issued. 30; 1 to 366.
 
@@ -62,7 +63,7 @@ Caps of the `.sdt` file:
 - `entry-bytes`: the size of one file unpacked. 128 MiB.
 - `unpacked-bytes`: the size of all files unpacked together. 2 GiB; at most 1 TiB.
 - `ratio`: unpacked to packed, for one file and for all; a file under 1 MiB is exempt. 100; at most 10,000.
-- `meta-bytes`: the size of `sdt.toml`. 16 MiB; at most 64 MiB.
+- `meta-bytes`: the size of the text that is signed, with one line for each file. 16 MiB; at most 64 MiB.
 
 Caps of the visitors on a page:
 

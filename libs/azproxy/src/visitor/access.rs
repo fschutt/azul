@@ -774,7 +774,8 @@ pub enum From<'a> {
 /// does not have (`access-no-site`), an older file (`access-older`); an IO failure (74).
 pub fn accept(proxy: &Store, text: &str, from: From<'_>, now: u64) -> Result<Taken, Failure> {
     let refuse = |code: &'static str, words: String| Failure::new(exit::REFUSED, code, words);
-    let access = open(&owner_of(proxy)?, text, now).map_err(|refusal| refuse(refusal.code, refusal.text))?;
+    let owner = owner_of(proxy)?;
+    let access = open(&owner, text, now).map_err(|refusal| refuse(refusal.code, refusal.text))?;
     if !access.servers.contains(&control::proxy_fingerprint(proxy)?) {
         return Err(refuse("access-not-here", format!("the access settings of {} are for other servers", access.site)));
     }
@@ -803,6 +804,8 @@ pub fn accept(proxy: &Store, text: &str, from: From<'_>, now: u64) -> Result<Tak
     // The mark first: from here on the site is not open, also when the next step does not get to its end.
     mark(&site, Word::Starting, access.serial, access.settings.mode.word(), now)?;
     perm::write_file(&path, text.as_bytes(), 0o600, true)?;
+    let change = crate::changes::Change { who: &crate::changes::owner(&owner), what: crate::changes::what::ACCESS, site: &access.site, name: access.settings.mode.word(), more: &format!("number {}", access.serial) };
+    crate::changes::note_or_say(proxy.proxy_root(), now, &change);
     Ok(Taken { site: access.site, serial: access.serial, new: true })
 }
 

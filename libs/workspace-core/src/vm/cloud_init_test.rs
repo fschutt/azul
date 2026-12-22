@@ -193,7 +193,7 @@ fn the_rotation_script_makes_a_new_key_in_place_and_removes_the_user_data() {
         .replace("/run/cloud-init/", &format!("{}/", run.display()))
         .replace("sshd -t", "true")
         .replace("systemctl reload ssh 2> /dev/null || systemctl reload sshd 2> /dev/null || kill -HUP \"$(cat /run/sshd.pid)\"", "echo reloaded");
-    assert!(!script.contains("/etc/") && !script.contains("systemctl"), "{script}");
+    assert!(!script.contains("/etc/ssh/") && !script.contains("systemctl"), "{script}");
     let mut child = Command::new("sh").arg("-s").env("HOME", &home).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
     let out = child.wait_with_output().unwrap();

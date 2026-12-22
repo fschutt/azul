@@ -858,6 +858,8 @@ dependencies = [
 name = "azlin-app-identity"
 version = "0.1.0"
 dependencies = [
+ "azlin-appkit-config",
+ "azlin-storage",
  "azul-dll",
 ]
 
@@ -878,6 +880,7 @@ dependencies = [
 name = "azlin-appkit"
 version = "0.1.0"
 dependencies = [
+ "azlin-app-identity",
  "azlin-app-release",
  "azlin-appkit-config",
  "azlin-contract",
@@ -906,11 +909,14 @@ dependencies = [
 name = "azlin-appkit-config"
 version = "0.1.0"
 dependencies = [
+ "azlin-crypto",
  "azlin-storage",
  "azul-core",
  "azul-css",
+ "base64 0.22.1",
  "serde",
  "serde_json",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -925,7 +931,7 @@ dependencies = [
  "azlin-crypto",
  "azlin-fonts-calmet",
  "azlin-mesh-requests",
- "azlin-password-core",
+ "azlin-metrics",
  "azlin-pay-sandbox",
  "azlin-readcode",
  "azlin-secrets",
@@ -965,6 +971,7 @@ dependencies = [
  "azlin-drive-cli",
  "azlin-idtoken",
  "azlin-keyfind",
+ "azlin-metrics",
  "azlin-sdt",
  "azlin-storage",
  "azlin-storage-azul",
@@ -974,6 +981,7 @@ dependencies = [
  "azlin-workspace-core",
  "azul-dll",
  "mimalloc",
+ "mio",
  "rustix 1.1.6",
  "rustls",
  "rustls-rustcrypto-azul",
@@ -986,15 +994,27 @@ dependencies = [
 name = "azlin-azrun"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "async-trait",
  "azlin-sdt",
  "libc",
  "serde_json",
+ "tokio",
+ "virtual-fs",
+ "virtual-mio",
+ "virtual-net",
+ "wasmer",
+ "wasmer-package",
+ "wasmer-types",
+ "wasmer-wasix",
+ "webc",
 ]
 
 [[package]]
 name = "azlin-bridge"
 version = "0.1.0"
 dependencies = [
+ "azlin-app-identity",
  "azlin-appkit",
  "azlin-calendar-core",
  "azlin-cloud-kit",
@@ -1048,10 +1068,14 @@ dependencies = [
  "azlin-appkit",
  "azlin-calendar-core",
  "azlin-crypto",
+ "azlin-dav-core",
+ "azlin-dav-ui",
+ "azlin-importer",
  "azlin-pim",
  "azlin-storage",
  "azul-dll",
  "chrono",
+ "chrono-tz",
  "ctor",
  "serde",
  "serde_json",
@@ -1218,10 +1242,14 @@ dependencies = [
  "azlin-app-identity",
  "azlin-appkit",
  "azlin-contacts-core",
+ "azlin-dav-core",
+ "azlin-dav-ui",
+ "azlin-importer",
  "azlin-pim",
  "azlin-storage",
  "azul-dll",
  "ctor",
+ "serde_json",
 ]
 
 [[package]]
@@ -1339,6 +1367,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-dav-ui"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit",
+ "azlin-dav-core",
+ "azlin-storage",
+ "azlin-storage-azul",
+ "azul-dll",
+ "chrono",
+ "serde_json",
+]
+
+[[package]]
 name = "azlin-deliver"
 version = "0.2.0"
 dependencies = [
@@ -1369,6 +1410,8 @@ dependencies = [
  "azlin-cloud-kit",
  "azlin-forge",
  "azlin-forge-ui",
+ "azlin-importer",
+ "azlin-page-approval",
  "azlin-pay",
  "azlin-sdt",
  "azlin-search",
@@ -1383,6 +1426,7 @@ dependencies = [
  "gix",
  "serde",
  "serde_json",
+ "zeroize",
 ]
 
 [[package]]
@@ -1392,6 +1436,7 @@ dependencies = [
  "anyhow",
  "azlin-appkit-config",
  "azlin-cloud-kit",
+ "azlin-crypto",
  "azlin-deliver",
  "azlin-drop",
  "azlin-metrics",
@@ -1838,6 +1883,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-app-identity",
  "azlin-appkit",
+ "azlin-importer",
  "azlin-pim",
  "azlin-storage",
  "azul-dll",
@@ -1858,6 +1904,17 @@ dependencies = [
  "roxmltree 0.21.2",
  "sha1 0.10.7",
  "zip 9.8.2",
+]
+
+[[package]]
+name = "azlin-page-approval"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-sdt",
+ "azlin-storage",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1956,6 +2013,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-app-identity",
  "azlin-appkit",
+ "azlin-importer",
  "azlin-storage",
  "azul-dll",
  "serde",
@@ -2363,6 +2421,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-app-identity",
  "azlin-appkit",
+ "azlin-importer",
  "azlin-pim",
  "azlin-storage",
  "azul-dll",
@@ -2485,6 +2544,8 @@ dependencies = [
  "azlin-deliver",
  "azlin-mail-core",
  "azlin-mesh-requests",
+ "azlin-page-approval",
+ "azlin-sdt",
  "azlin-start-mode",
  "azlin-storage",
  "azlin-storage-azul",
@@ -2608,6 +2669,7 @@ dependencies = [
  "aegis",
  "android-activity",
  "android_logger",
+ "azlin-sdt",
  "azlin-storage-sdk",
  "azlin-tls-server",
  "azul-core",

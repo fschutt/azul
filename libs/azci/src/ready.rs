@@ -22,17 +22,13 @@ use serde_json::{json, Value};
 
 use crate::{
     expr::{self, Context, Tri, Value as Expr},
-    inventory,
+    github, inventory,
     shell::{program_base, Command, Kind},
     workflow::{self, Job, LocalAction, What, Workflow},
 };
 
-/// The variables a step finds on a node of AzCI (`github.rs`). Another `GITHUB_*` or `RUNNER_*` is context.
-static PROVIDED: [&str; 5] = ["GITHUB_REPOSITORY", "GITHUB_SHA", "GITHUB_REF", "GITHUB_ENV", "GITHUB_OUTPUT"];
-/// A variable that starts with one of these is set by GitHub alone, unless it is in `PROVIDED`.
+/// A variable that starts with one of these is set by GitHub alone, unless a step finds it here ([`provided`]).
 static GITHUB_PREFIXES: [&str; 2] = ["GITHUB_", "RUNNER_"];
-/// The parts of the `github` context that a node knows, as `${{ github.<name> }}`.
-static PROVIDED_GITHUB: [&str; 3] = ["repository", "sha", "ref"];
 /// The names that start a `${{ }}` reference a node does not know, and what the reference asks of the run: `classify` answers
 /// for these. `env`, `matrix`, `runner`, `steps` and `job` are the job's own, and `needs` is the output of another job.
 static REFERENCE_MARKERS: [(&str, &str); 4] = [("secrets", "secret"), ("inputs", "context"), ("vars", "context"), ("github", "context")];
@@ -130,11 +126,16 @@ impl Scope {
         self.inputs.len()
     }
 
-    /// Whether the run says this variable to its jobs: the event and the ref, when they are known.
-    pub fn says(&self, variable: &str) -> bool {
+    /// Whether this variable is about the event or the ref of the run, and the run does not know it: a script would read an empty text.
+    fn lacks(&self, variable: &str) -> bool {
         static OF_THE_RUN: [&str; 5] = ["GITHUB_EVENT_NAME", "GITHUB_REF_NAME", "GITHUB_REF_TYPE", "GITHUB_BASE_REF", "GITHUB_HEAD_REF"];
         let name = variable.trim_start_matches("GITHUB_").to_ascii_lowercase();
-        OF_THE_RUN.contains(&variable) && self.run.as_ref().is_some_and(|run| !run.get(&format!("github.{name}")).is_unknown())
+        OF_THE_RUN.contains(&variable) && self.run.as_ref().is_some_and(|run| run.get(&format!("github.{name}")).is_unknown())
+    }
+
+    /// The variables of GitHub in a script that a step of this run does not find.
+    pub fn missing_variables(&self, script: &str) -> Vec<String> {
+        variables_in(script).into_iter().filter(|name| self.lacks(name) || !provided(name)).collect()
     }
 
     fn context(&self) -> Context {
@@ -202,7 +203,10 @@ pub fn classify(reference: &str) -> Option<(Ask, String)> {
         },
         ("github", _) => {
             let second = parts.next().unwrap_or("").to_ascii_lowercase();
-            let known = PROVIDED_GITHUB.contains(&second.as_str()) && parts.next().is_none();
+            if second == "token" {
+                return Some((Ask::Secret, crate::action_context::TOKEN.to_string()));
+            }
+            let known = github::KNOWN.contains(&second.as_str()) && parts.next().is_none();
             (!known).then(|| (Ask::Context, reference.to_string()))
         }
         (_, Some("secret")) => parts.next().filter(|n| !n.is_empty()).map(|name| (Ask::Secret, name.to_string())),
@@ -235,9 +239,13 @@ pub fn demands_of_text(scope: &Scope, job: &str, step: Option<usize>, text: &str
     out
 }
 
-/// The `$GITHUB_*` and `$RUNNER_*` variables a script reads that a node does not set. A variable with a default
-/// (`${GITHUB_ACTIONS:-}`) is not a need.
-pub fn github_variables(script: &str) -> Vec<String> {
+/// Whether a step finds this variable of GitHub on a node of AzCI (`github.rs`). Another `GITHUB_*` or `RUNNER_*` is context.
+fn provided(name: &str) -> bool {
+    github::KNOWN_VARIABLES.contains(&name) || name.strip_prefix("GITHUB_").is_some_and(|field| github::KNOWN.contains(&field.to_ascii_lowercase().as_str()))
+}
+
+/// The `$GITHUB_*` and `$RUNNER_*` variables a script reads. A variable with a default (`${GITHUB_ACTIONS:-}`) is not a need.
+fn variables_in(script: &str) -> Vec<String> {
     let chars: Vec<char> = script.chars().collect();
     let mut out: Vec<String> = Vec::new();
     let mut at = 0;
@@ -256,7 +264,7 @@ pub fn github_variables(script: &str) -> Vec<String> {
         let plain = !braces || chars.get(end) == Some(&'}');
         at = end.max(at + 1);
         let github = GITHUB_PREFIXES.iter().any(|prefix| name.starts_with(prefix));
-        if github && plain && !PROVIDED.contains(&name.as_str()) && !out.contains(&name) {
+        if github && plain && !out.contains(&name) {
             out.push(name);
         }
     }

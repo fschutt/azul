@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # run.sh <mode>: the measurements of the on-device AI design, on a GitHub runner (scripts/remote.sh run <ref> ubuntu-22.04 'bash libs/localai/bench/run.sh <mode>').
-# Modes: tokenizer | candle-parity | candle-kev | kev-checks | kev-layers | apps-proof | runtime-kev | runtime-qwen-gguf | runtime-qwen-onnx | mail-kev | mail-qwen-0.6b | mail-qwen-1.7b | mail-qwen-4b | meet-<0.6b|1.7b|4b>
+# Modes: tokenizer | kev-file | candle-parity | candle-kev | kev-checks | kev-layers | apps-proof | runtime-kev | runtime-qwen-gguf | runtime-qwen-onnx | mail-kev | mail-qwen-0.6b | mail-qwen-1.7b | mail-qwen-4b | meet-<0.6b|1.7b|4b>
 # Each STEP prints "STEP <name> exit <code>"; read those, not the workflow conclusion. Results are in libs/localai/bench/out.
 set -u
 B="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -124,6 +124,23 @@ candle-parity)
     step "speed $g" bash -c "set -o pipefail; RAYON_NUM_THREADS=4 '$CB' speed '$M/gguf/$g.gguf' '$OUT/qwen_prompt.json' 32 3 | tee '$OUT/candle_speed_$g.jsonl'"
   done
   ls -l "$CB" "$CT/target/release/libazul_localai_candle.so" 2>&1 | tee "$OUT/candle_sizes.txt"
+  ;;
+kev-file)
+  # The Kev GGUF of the catalog and nothing else, from the pinned adapter and base model: models/kevgguf/kev-q4k.gguf. The same steps as
+  # candle-kev below, without its measurements. scripts/publish_model.sh runs it and compares the file with the catalog.
+  set -e
+  REPO="$(cd "$B/../../.." && pwd)"
+  CT="$REPO/libs/localai-candle"
+  (cd "$CT" && CARGO_TARGET_DIR="$CT/target" cargo build --locked --release --bin parity_gen)
+  python3 -m venv "$M/venv"
+  . "$M/venv/bin/activate"
+  python3 -m pip install --quiet --disable-pip-version-check torch --index-url https://download.pytorch.org/whl/cpu
+  python3 -m pip install --quiet --disable-pip-version-check safetensors gguf numpy
+  K=jaredpalmer/kev-0.6b; KREV=dece6dba8d43f0f7ded45e9f5b9df12474d90843
+  for f in adapter_model.safetensors adapter_config.json head.pt; do fetch $K $KREV $f "$M/kevsrc"; done
+  for f in model.safetensors config.json; do fetch Qwen/Qwen3-0.6B-Base da87bfb608c14b7cf20ba1ce41287e8de496c0cd $f "$M/qwen3base"; done
+  python3 "$B/py/kev_convert.py" "$M/kevsrc" "$M/qwen3base" "$M/kevgguf"
+  "$CT/target/release/parity_gen" kev-pack "$M/kevgguf/kev-f16.gguf" "$M/kevgguf/kev-q4k.gguf" q4k
   ;;
 candle-kev)
   # LAI-5: Kev on candle. Converts the published adapter and head to a GGUF file ON THE RUNNER (never uploaded: it stays under models/, which is

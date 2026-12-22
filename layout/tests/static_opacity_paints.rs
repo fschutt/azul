@@ -1,9 +1,9 @@
 //! A statically transparent element paints nothing.
 //!
-//! The Tooltip widget hides its tip with an inline `opacity: 0` and reveals it
-//! on MouseEnter. The tip painted permanently: no `PushOpacity` group was
-//! emitted around it, so the display list drew it fully opaque over the
-//! layout below it (AzWidgets' "I am a tooltip!" under "Hover me").
+//! The Tooltip widget once hid its tip with an inline `opacity: 0`. The tip
+//! painted permanently: no `PushOpacity` group was emitted around it, so the
+//! display list drew it fully opaque over the layout below it (AzWidgets' "I am
+//! a tooltip!" under "Hover me"). Today the tip is not laid out at all.
 
 use azul_core::{
     dom::Dom,
@@ -17,7 +17,7 @@ use azul_layout::{
 };
 use rust_fontconfig::FcFontCache;
 
-fn opacities(dom: Dom) -> Vec<f32> {
+fn display_list(dom: Dom) -> Vec<DisplayListItem> {
     let styled = StyledDom::create_from_dom(dom);
     let mut lw = LayoutWindow::new(FcFontCache::build()).unwrap();
     let mut ws = FullWindowState::default();
@@ -32,6 +32,11 @@ fn opacities(dom: Dom) -> Vec<f32> {
         .unwrap()
         .display_list
         .items
+        .clone()
+}
+
+fn opacities(dom: Dom) -> Vec<f32> {
+    display_list(dom)
         .iter()
         .filter_map(|i| match i {
             DisplayListItem::PushOpacity { opacity, .. } => Some(*opacity),
@@ -68,17 +73,19 @@ fn an_absolutely_positioned_opacity_zero_div_is_wrapped_in_an_opacity_group() {
     assert!(ops.contains(&0.0), "PushOpacity(0) expected, got {ops:?}");
 }
 
-/// The widget case: the tooltip's tip starts hidden.
+/// The widget case: the page draws the button and nothing of its tip, which
+/// has a window of its own.
 #[test]
-fn a_tooltip_tip_is_hidden_until_hovered() {
-    let tip = azul_layout::widgets::tooltip::Tooltip::new(
-        azul_layout::widgets::button::Button::create("Hover me".into()).dom(),
-        "I am a tooltip!".into(),
-    )
-    .dom();
-    let ops = opacities(Dom::create_body().with_child(tip));
-    assert!(
-        ops.contains(&0.0),
-        "the tooltip's tip must be painted inside an opacity-0 group, got {ops:?}"
-    );
+fn a_tooltip_tip_is_no_part_of_the_page() {
+    let button = || azul_layout::widgets::button::Button::create("Hover me".into()).dom();
+    let texts = |dom: Dom| {
+        display_list(Dom::create_body().with_child(dom))
+            .iter()
+            .filter(|i| matches!(i, DisplayListItem::Text { .. }))
+            .count()
+    };
+    let alone = texts(button());
+    assert!(alone > 0, "the button has a label");
+    let with_tip = azul_layout::widgets::tooltip::Tooltip::new(button(), "I am a tooltip!".into());
+    assert_eq!(texts(with_tip.dom()), alone);
 }

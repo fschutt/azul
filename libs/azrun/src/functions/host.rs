@@ -1,0 +1,399 @@
+//! The sandboxes of the engine, seen from the runner.
+//!
+//! `azrun sandbox-host` is one process for each runtime (PHP is one). It loads the engine and the compiled program once and then splits off a
+//! process for each sandbox ([`super::inside`]), so that a sandbox costs its own memory only. The runner speaks with it over its standard
+//! input and output, one JSON object in each line:
+//!
+//! | Runner | Host |
+//! |---|---|
+//! | | `{"ready":true}` once the program is compiled and loaded |
+//! | `{"start":ID,"tree":...,"guest":...,"words":[...],"doors":[...],"memory_bytes":N}` | `{"started":ID,"pid":N}` |
+//! | `{"kill":ID}` | `{"ended":ID,"how":"..."}`, also when a sandbox ends by itself |
+//!
+//! A new sandbox opens three connections to the socket of the runner and says its ID on each, which only the two of them know: the standard
+//! input and output of the program (`i`), its error output (`e`), and the way of the runner to the sandbox itself (`c`), which opens hosts
+//! and sets the memory for the one call.
+
+use std::{
+    collections::{BTreeMap, HashMap},
+    fs,
+    io::{BufRead, BufReader, Read, Write},
+    os::unix::{
+        fs::{DirBuilderExt, PermissionsExt},
+        net::{UnixListener, UnixStream},
+    },
+    path::{Path, PathBuf},
+    process::{ChildStdin, Command, Stdio},
+    sync::{
+        mpsc::{channel, Receiver, Sender},
+        Arc, Condvar, Mutex, MutexGuard, PoisonError,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use azlin_sdt::rng::{OsRng, Rng};
+use serde_json::{json, Value};
+
+use super::{
+    php_words,
+    pool::{Cell, Start},
+    set::{Function, FunctionSet, DATABASE_PORT},
+};
+use crate::{
+    child, engine,
+    logs::{redact, Logs},
+    sys,
+};
+
+/// The first word of the command line that starts a host.
+pub const HOST_COMMAND_WORD: &str = "sandbox-host";
+/// The digits of an ID.
+const ID_DIGITS: usize = 32;
+/// The first time a program is compiled, which takes seconds; after that it is loaded.
+const COMPILE_WAIT: Duration = Duration::from_secs(300);
+/// How long a new sandbox may take to open its connections.
+const ARRIVE_WAIT: Duration = Duration::from_secs(10);
+/// How long a sandbox may take to open what a call needs.
+const GRANT_WAIT: Duration = Duration::from_secs(2);
+/// The bytes of a line of the error output.
+const LINE_BYTES: u64 = 8 * 1024;
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// How the process of a sandbox stands.
+#[derive(Default)]
+struct Process {
+    pid: Option<u32>,
+    ended: Option<String>,
+}
+
+type Processes = Mutex<HashMap<String, Arc<Mutex<Process>>>>;
+type Arrivals = Mutex<HashMap<String, Sender<(u8, UnixStream)>>>;
+
+/// A host that runs.
+struct Host {
+    commands: Mutex<ChildStdin>,
+    processes: Processes,
+    /// `None` until it is ready or has ended.
+    state: Mutex<Option<Result<(), String>>>,
+    changed: Condvar,
+}
+
+impl Host {
+    fn send(&self, command: &Value) -> Result<(), String> {
+        let mut line = command.to_string();
+        line.push('\n');
+        locked(&self.commands).write_all(line.as_bytes()).map_err(|error| format!("the engine of the sandboxes is gone: {error}"))
+    }
+
+    fn set(&self, state: Result<(), String>) {
+        *locked(&self.state) = Some(state);
+        self.changed.notify_all();
+    }
+
+    fn gone(&self) -> bool {
+        matches!(&*locked(&self.state), Some(Err(_)))
+    }
+
+    fn wait_ready(&self) -> Result<(), String> {
+        let until = Instant::now() + COMPILE_WAIT;
+        let mut state = locked(&self.state);
+        loop {
+            if let Some(found) = &*state {
+                return found.clone();
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(format!("the engine of the sandboxes was not ready in {} seconds", COMPILE_WAIT.as_secs()));
+            }
+            state = self.changed.wait_timeout(state, left).unwrap_or_else(PoisonError::into_inner).0;
+        }
+    }
+
+    /// Reads what the host says until it ends.
+    fn listen(&self, from: impl Read) {
+        for line in BufReader::new(from).lines() {
+            let Ok(line) = line else { break };
+            let Ok(value) = serde_json::from_str::<Value>(&line) else { continue };
+            let process = |key: &str| value.get(key).and_then(Value::as_str).and_then(|id| locked(&self.processes).get(id).map(Arc::clone));
+            if value.get("ready").is_some() {
+                self.set(Ok(()));
+            } else if let Some(process) = process("started") {
+                locked(&process).pid = value.get("pid").and_then(Value::as_u64).and_then(|pid| u32::try_from(pid).ok());
+            } else if let Some(process) = process("ended") {
+                locked(&process).ended = Some(value.get("how").and_then(Value::as_str).unwrap_or("it ended").to_string());
+            }
+        }
+    }
+}
+
+/// Starts sandboxes under the engine.
+pub struct Sandboxes {
+    /// This program, which is started again as the host.
+    program: PathBuf,
+    tools: PathBuf,
+    cache: PathBuf,
+    socket: PathBuf,
+    arrivals: Arc<Arrivals>,
+    hosts: Mutex<BTreeMap<String, Arc<Host>>>,
+}
+
+impl Sandboxes {
+    /// Makes the folder and the socket for the sandboxes of a runner. `program` is azrun itself, `tools` and `cache` are the folders of
+    /// [`engine::Engine::Wasmer`].
+    ///
+    /// # Errors
+    ///
+    /// A sentence for a folder, a file or a socket that cannot be made.
+    pub fn new(home: &Path, program: PathBuf, tools: PathBuf, cache: PathBuf) -> Result<Sandboxes, String> {
+        let dir = home.join("sandbox");
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+        let socket = dir.join("s.sock");
+        if socket.exists() {
+            fs::remove_file(&socket).map_err(|error| format!("{}: {error}", socket.display()))?;
+        }
+        let listener = UnixListener::bind(&socket).map_err(|error| format!("{}: {error}", socket.display()))?;
+        fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).map_err(|error| format!("{}: {error}", socket.display()))?;
+        let arrivals = Arc::new(Arrivals::default());
+        let table = Arc::clone(&arrivals);
+        thread::Builder::new().name("azrun-sandbox-door".to_string()).spawn(move || arrive(&listener, &table)).map_err(|error| format!("cannot start a thread: {error}"))?;
+        Ok(Sandboxes { program, tools, cache: cache.join("sandbox"), socket, arrivals, hosts: Mutex::new(BTreeMap::new()) })
+    }
+
+    fn host_of(&self, set: &FunctionSet) -> Result<Arc<Host>, String> {
+        let key = format!("{} {}", set.runtime, set.program);
+        let mut hosts = locked(&self.hosts);
+        if let Some(host) = hosts.get(&key).filter(|host| !host.gone()) {
+            return Ok(Arc::clone(host));
+        }
+        let package = engine::package_file(&self.tools, &set.runtime);
+        if !package.is_file() {
+            return Err(format!("the runtime {} is not in the tools folder ({} is missing): the proxy fetches it at adopt time", set.runtime, package.display()));
+        }
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(&self.cache).map_err(|error| format!("{}: {error}", self.cache.display()))?;
+        let mut command = Command::new(&self.program);
+        command.arg(HOST_COMMAND_WORD).arg("--package").arg(&package).arg("--program").arg(&set.program).arg("--cache").arg(&self.cache).arg("--socket").arg(&self.socket);
+        command.env_clear().env("PATH", "/usr/bin:/bin").env("HOME", &self.cache).env("LANG", "C.UTF-8").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
+        sys::own_group(&mut command);
+        let host = start_host(command)?;
+        hosts.insert(key, Arc::clone(&host));
+        Ok(host)
+    }
+}
+
+/// Starts the process of a host. The thread that starts it stays: it reads what the host says, and the system would end the host with it.
+fn start_host(mut command: Command) -> Result<Arc<Host>, String> {
+    let (tell, told) = channel::<Result<Arc<Host>, String>>();
+    thread::Builder::new()
+        .name("azrun-sandbox-host".to_string())
+        .spawn(move || {
+            let mut child = match command.spawn() {
+                Ok(child) => child,
+                Err(error) => {
+                    let _ = tell.send(Err(format!("the engine of the sandboxes cannot be started: {error}")));
+                    return;
+                }
+            };
+            let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else { return };
+            let host = Arc::new(Host { commands: Mutex::new(stdin), processes: Mutex::new(HashMap::new()), state: Mutex::new(None), changed: Condvar::new() });
+            let _ = tell.send(Ok(Arc::clone(&host)));
+            host.listen(stdout);
+            sys::signal_group(child.id(), true);
+            let how = child::describe(child.wait().ok());
+            host.set(Err(format!("the engine of the sandboxes ended ({how})")));
+            for process in locked(&host.processes).values() {
+                locked(process).ended.get_or_insert_with(|| "its engine ended".to_string());
+            }
+        })
+        .map_err(|error| format!("cannot start a thread: {error}"))?;
+    told.recv().map_err(|_| "the engine of the sandboxes cannot be started".to_string())?
+}
+
+/// Takes the connections of new sandboxes and gives each to the start that waits for it.
+fn arrive(listener: &UnixListener, table: &Arc<Arrivals>) {
+    for stream in listener.incoming() {
+        let Ok(mut stream) = stream else {
+            thread::sleep(Duration::from_millis(20));
+            continue;
+        };
+        let table = Arc::clone(table);
+        let _ = thread::Builder::new().name("azrun-sandbox-arrival".to_string()).spawn(move || {
+            let mut head = [0u8; ID_DIGITS + 1];
+            if stream.set_read_timeout(Some(ARRIVE_WAIT)).is_err() || stream.read_exact(&mut head).is_err() || stream.set_read_timeout(None).is_err() {
+                return;
+            }
+            let Ok(id) = std::str::from_utf8(&head[..ID_DIGITS]) else { return };
+            let to = locked(&table).get(id).cloned();
+            if let Some(to) = to {
+                let _ = to.send((head[ID_DIGITS], stream));
+            }
+        });
+    }
+}
+
+/// An entry of the table of arrivals; it goes when the start is over.
+struct Awaited<'a> {
+    table: &'a Arrivals,
+    id: &'a str,
+}
+
+impl Drop for Awaited<'_> {
+    fn drop(&mut self) {
+        locked(self.table).remove(self.id);
+    }
+}
+
+fn collect(arrivals: &Receiver<(u8, UnixStream)>, process: &Mutex<Process>) -> Result<[UnixStream; 3], String> {
+    let until = Instant::now() + ARRIVE_WAIT;
+    let mut found: [Option<UnixStream>; 3] = [None, None, None];
+    while found.iter().any(Option::is_none) {
+        if let Some(how) = &locked(process).ended {
+            return Err(format!("the sandbox ended before it began: {how}"));
+        }
+        if Instant::now() >= until {
+            return Err("the sandbox did not begin in time".to_string());
+        }
+        if let Ok((kind, stream)) = arrivals.recv_timeout(Duration::from_millis(50)) {
+            if let Some(at) = b"iec".iter().position(|letter| *letter == kind) {
+                found[at] = Some(stream);
+            }
+        }
+    }
+    match found {
+        [Some(io), Some(err), Some(control)] => Ok([io, err, control]),
+        _ => Err("the sandbox did not begin".to_string()),
+    }
+}
+
+impl Start for Sandboxes {
+    fn start(&self, set: &Arc<FunctionSet>, logs: &Arc<Logs>) -> Result<Box<dyn Cell>, String> {
+        let host = self.host_of(set)?;
+        host.wait_ready()?;
+        let mut random = [0u8; ID_DIGITS / 2];
+        OsRng.fill(&mut random).map_err(|error| format!("no random bytes: {error}"))?;
+        let id = azlin_sdt::text::hex(&random);
+        let (to, arrivals) = channel();
+        locked(&self.arrivals).insert(id.clone(), to);
+        let _awaited = Awaited { table: &self.arrivals, id: &id };
+        let process = Arc::new(Mutex::new(Process::default()));
+        locked(&host.processes).insert(id.clone(), Arc::clone(&process));
+        let mut doors = Vec::new();
+        if let Some(relay) = &set.relay {
+            doors.push(json!({ "host": "127.0.0.1", "port": DATABASE_PORT, "socket": relay.socket.display().to_string() }));
+        }
+        let words = if set.command.is_empty() { php_words() } else { set.command.clone() };
+        host.send(&json!({
+            "start": id, "tree": set.tree.display().to_string(), "guest": set.guest, "words": words, "doors": doors, "memory_bytes": set.most_memory(),
+            "reach_socket": set.reach_socket.as_ref().map(|path| path.display().to_string()), "site": set.site, "version": set.version,
+        }))?;
+        // From here on the process is ended when this value goes, whatever fails.
+        let owned = Owned { id: id.clone(), host: Arc::clone(&host), process: Arc::clone(&process), over: false };
+        let [io, err, control] = collect(&arrivals, &process)?;
+        let (logs, secrets) = (Arc::clone(logs), set.secret_values());
+        thread::Builder::new().name("azrun-sandbox-err".to_string()).spawn(move || pump(err, &logs, &secrets)).map_err(|error| format!("cannot start a thread: {error}"))?;
+        Ok(Box::new(Sandbox { owned, io, control, settled_kib: 0 }))
+    }
+}
+
+/// The error output of a program, line by line into the log of the site.
+fn pump(stream: UnixStream, logs: &Logs, secrets: &[String]) {
+    let mut reader = BufReader::new(stream);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match (&mut reader).take(LINE_BYTES).read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+        let text = String::from_utf8_lossy(&line);
+        let text = text.trim_end();
+        if !text.is_empty() {
+            logs.line("function-err", &redact(text, secrets));
+        }
+    }
+}
+
+/// The process of a sandbox; it is ended when this is dropped.
+struct Owned {
+    id: String,
+    host: Arc<Host>,
+    process: Arc<Mutex<Process>>,
+    over: bool,
+}
+
+impl Owned {
+    fn end(&mut self) {
+        if !self.over {
+            self.over = true;
+            // The host ends it: it is the parent, so the number cannot be the one of another process.
+            let _ = self.host.send(&json!({ "kill": self.id }));
+            locked(&self.host.processes).remove(&self.id);
+        }
+    }
+
+    /// The memory that belongs to this process alone and is no copy of a file.
+    fn anonymous_kib(&self) -> Option<u64> {
+        let pid = locked(&self.process).pid?;
+        let text = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+        text.lines().find_map(|line| line.strip_prefix("RssAnon:"))?.split_whitespace().next()?.parse().ok()
+    }
+}
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+struct Sandbox {
+    owned: Owned,
+    io: UnixStream,
+    control: UnixStream,
+    settled_kib: u64,
+}
+
+impl Cell for Sandbox {
+    fn stream(&self) -> &UnixStream {
+        &self.io
+    }
+
+    fn grant(&mut self, function: &Function) -> Result<(), String> {
+        let reach: Vec<Value> = function.reach.iter().map(|(host, port)| json!([host, port])).collect();
+        let line = format!("{}\n", json!({ "function": function.name, "reach": reach, "memory_bytes": function.memory_bytes }));
+        let mut way = &self.control;
+        let mut answer = [0u8; 3];
+        way.set_read_timeout(Some(GRANT_WAIT))
+            .and_then(|()| way.set_write_timeout(Some(GRANT_WAIT)))
+            .and_then(|()| way.write_all(line.as_bytes()))
+            .and_then(|()| way.read_exact(&mut answer))
+            .map_err(|error| format!("the sandbox does not answer: {error}"))?;
+        if &answer == b"ok\n" { Ok(()) } else { Err("the sandbox refused its limits".to_string()) }
+    }
+
+    fn ended(&mut self) -> Option<String> {
+        locked(&self.owned.process).ended.clone()
+    }
+
+    fn kill(&mut self) {
+        self.owned.end();
+    }
+
+    fn grown_kib(&self) -> Option<u64> {
+        self.owned.anonymous_kib().map(|now| now.saturating_sub(self.settled_kib))
+    }
+
+    fn settled(&mut self) {
+        self.settled_kib = self.owned.anonymous_kib().unwrap_or(0);
+    }
+
+    fn name(&self) -> String {
+        locked(&self.owned.process).pid.map_or_else(|| self.owned.id.clone(), |pid| pid.to_string())
+    }
+}
+
+#[cfg(test)]
+#[path = "host_test.rs"]
+mod tests;

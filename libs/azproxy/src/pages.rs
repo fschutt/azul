@@ -23,7 +23,7 @@ use crate::{home::Home, limits::Limits, packager};
 pub use crate::packager::{Built, FolderRequest as PackRequest};
 
 /// Packs a folder, signed with the owner key of this computer, and writes the build in the list of the builds of each of its hosts,
-/// so that [`rollout`] names it by its number. The hosts, the name and the kind of the site are in the `sdt.toml` of the folder. A
+/// so that [`rollout`] names it by its number. The hosts, the name and the kind of the site are in the `azproxy.json` of the folder. A
 /// secret that is not named is refused, with the path.
 ///
 /// # Errors
@@ -65,7 +65,7 @@ pub struct LocalRequest<'a> {
 pub fn pack_local(home: &Home, request: &LocalRequest<'_>, rng: &mut dyn Rng) -> Result<sdt::Packaged, Failure> {
     let owner = home.owner_keys(true)?;
     let generator = format!("azproxy {}", env!("CARGO_PKG_VERSION"));
-    let asked = sdt::Request { folder: request.folder, out: request.out, version: Some(request.now), allow: &request.allow, now: request.now, until: None, generator: &generator, program_version: env!("CARGO_PKG_VERSION") };
+    let asked = sdt::Request { folder: request.folder, out: request.out, version: Some(request.now), allow: &request.allow, now: request.now, until: None, generator: &generator, program_version: env!("CARGO_PKG_VERSION"), browser: None };
     let mut ledger = FixedLedger { site_id: LOCAL_SITE_ID, highest: None };
     sdt::pack(&asked, &mut ledger, &owner.keys, &Limits::default().sdt, rng).map_err(|error| packager::failure(&error))
 }
