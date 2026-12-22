@@ -633,6 +633,14 @@ struct Posted {
 /// language. The window shows it in its own (`ui::person_name`).
 pub const GUEST: &str = "Guest";
 
+/// The id a record of `sender` is listed under when another member's record has the id `id` already.
+#[must_use]
+pub fn other_id(id: &str, sender: &str) -> String {
+    let mut own = crypto::sha256_hex(format!("azmeet/v1/listed\n{sender}\n{id}").as_bytes());
+    own.truncate(32);
+    own
+}
+
 /// `raw` on one line: without control characters, line breaks, marks that turn the direction of a text and letters without a width, its
 /// spaces single.
 pub(crate) fn one_line(raw: &str) -> String {
@@ -1260,7 +1268,9 @@ impl ChatRoom {
             }
             // One that cannot be sealed is not handed out; the Worker still gets it.
             if let Some(record) = self.record_of(me, &out) {
-                self.refused.remove(&out.id);
+                if !self.delivery.is_told() {
+                    self.refused.remove(&out.id);
+                }
                 self.hold(out.entry.ts, record.clone());
                 // Kept while the outbox holds it: the service gets this same record.
                 self.sealed.insert(out.id.clone(), record.clone());
@@ -1317,9 +1327,7 @@ impl ChatRoom {
     fn listed_id(&self, id: &str, sender: &str) -> String {
         match self.seen.get(id) {
             Some(other) if !other.is_empty() && other != sender => {
-                let mut own = crypto::sha256_hex(format!("azmeet/v1/listed\n{sender}\n{id}").as_bytes());
-                own.truncate(32);
-                own
+                other_id(id, sender)
             }
             _ => id.to_string(),
         }
@@ -1382,6 +1390,9 @@ impl ChatRoom {
     /// Member `device` has these records (its [`ChatGot`], or its list when it connected). True when one of them has arrived everywhere.
     pub fn confirm(&mut self, me: &Identity, device: &str, ids: &[String]) -> bool {
         self.delivery.got(device, ids);
+        for id in ids.iter().filter(|_| device != me.device() && self.members.contains_key(device)) {
+            self.refused.remove(id);
+        }
         self.settle_delivered(me, None).0
     }
 
@@ -2058,12 +2069,15 @@ impl ChatRoom {
         changes.shown = true;
     }
 
-    /// The service does not take message `id`: it leaves the outbox and the list. No device has it yet unless the peers got it.
+    /// The service does not take message `id`: it leaves the outbox and the list. It is not sent until a device has it: one that is
+    /// connected gets it, or says that it got it ([`ChatRoom::confirm`]).
     fn refuse(&mut self, id: &str) {
         self.outbox.retain(|o| o.id != id);
-        if self.peer_out.iter().any(|o| o.id == id) {
+        let nobody_said_so = self.delivery.is_told() && !self.delivery.somebody_has(id);
+        if nobody_said_so || self.peer_out.iter().any(|o| o.id == id) {
             self.refused.insert(id.to_string());
         }
+        self.delivery.forget(id);
         self.release_sealed(id);
         self.messages.retain(|m| m.id != id);
     }
@@ -2073,6 +2087,9 @@ impl ChatRoom {
         self.state = Membership::Closed;
         // what no peer got either stays "not sent"
         self.refused.extend(self.peer_out.iter().map(|o| o.id.clone()));
+        if self.delivery.is_told() {
+            self.refused.extend(self.outbox.iter().filter(|o| !self.delivery.somebody_has(&o.id)).map(|o| o.id.clone()));
+        }
         self.outbox.clear();
         self.peer_out.clear();
         self.sealed.clear();

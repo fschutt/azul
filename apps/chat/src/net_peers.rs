@@ -6,7 +6,12 @@
 //! find each other in the same read open one connection, not two. Over a connection only this conversation's chat travels: each record
 //! this device writes goes to every device connected for the conversation, a record that was new to a device is passed on to the others,
 //! and two devices that meet tell each other which records they hold (`ChatHave`) and send what the other lacks. Messages arrive in
-//! tens of milliseconds, and a conversation whose members are all connected is read from the service only as a safety net.
+//! tens of milliseconds, and a conversation whose members are all connected needs nothing from the service.
+//!
+//! A device that comes online dials everybody who is listed (the lower node id at once, the higher one after a moment), because the
+//! others do not ask the service who is new. Over the connection it says who it is ([`Hello`]): the same announcement, signed by the
+//! member's device, that is on the rendezvous. A device answers a record it has on its disk with [`ChatGot`]: what every member has said
+//! so for never goes to the service (`azul_room_core::delivery`).
 //!
 //! [`Links`] is the plain bookkeeping (no room, no window). `Net` (net.rs) joins it to the conversations' rooms: it signs the
 //! announcements, checks who announced, opens the records. `peer_link.rs` runs the iroh endpoint and hands its events here.
@@ -17,10 +22,12 @@ use azul_chat_core::limits::MAX_PEER_CONNECTIONS;
 use azul_room_core::{
     chatroom::{Changes, ChatHave, ChatRecord, Membership},
     crypto::Identity,
+    delivery::ChatGot,
     routing,
+    watch::Need,
 };
 
-use super::{Job, Net, What};
+use super::{Job, Net, What, HTTP_TIMEOUT_SECS};
 
 /// The protocol name of AzChat's connections (AzMeet's calls use their own: the two never meet).
 pub(crate) const ALPN: &str = "azchat/1";
@@ -40,8 +47,15 @@ pub(crate) const REDIAL_MS: u64 = 15_000;
 pub(crate) const PENDING_MS: u64 = 30_000;
 /// The most connections that wait for an announcement at one time.
 const MAX_PENDING: usize = 16;
-/// How long it is remembered when a device was last listed (ms).
-const SEEN_FOR_MS: u64 = 600_000;
+/// How long a listed device with a lower node id has to dial before this one does (ms).
+const LET_DIAL_MS: u64 = 3_000;
+/// How long a connection that waits may say who it is before the service is asked (ms).
+const HELLO_MS: u64 = 2_000;
+/// How long a member may be without a connection before that counts (ms): a dial takes a moment, and so does a change of the network.
+const UNLINKED_MS: u64 = 20_000;
+/// The kind and the version byte of a [`Hello`].
+const KIND_HELLO: u8 = 0x48;
+const HELLO_VERSION: u8 = 1;
 /// The most devices one answer of the service lists that are looked at.
 const MAX_LISTED: usize = 200;
 
@@ -104,6 +118,33 @@ pub(crate) struct Listed {
     pub sig: Option<String>,
     /// The device keeps only the chat (never a call's media).
     pub chat_only: bool,
+    /// It asked the service for something in the last minutes: it is online, whether it can be reached or not.
+    pub recent: bool,
+}
+
+/// What a device says over a new connection, for each conversation the two may share: its announcement as it is on the rendezvous. The
+/// signature binds the endpoint, which the connection itself proves, to a member's device, so the other side needs no service to check it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Hello {
+    pub room: String,
+    pub ticket: String,
+    pub device: String,
+    pub sig: String,
+}
+
+impl Hello {
+    pub(crate) fn encode(&self) -> Vec<u8> {
+        let mut bytes = vec![KIND_HELLO, HELLO_VERSION];
+        bytes.extend(serde_json::to_vec(self).unwrap_or_default());
+        bytes
+    }
+
+    pub(crate) fn decode(bytes: &[u8]) -> Option<Hello> {
+        match bytes {
+            [KIND_HELLO, HELLO_VERSION, json @ ..] => serde_json::from_slice(json).ok(),
+            _ => None,
+        }
+    }
 }
 
 /// A listed device whose announcement a member of the conversation signed.
@@ -133,6 +174,8 @@ pub(crate) fn parse_peers(body: &str) -> Vec<Listed> {
                         device: text(p, "device"),
                         sig: text(p, "sig"),
                         chat_only: p.get("chat_only").and_then(|v| v.as_bool()).unwrap_or(false),
+                        // A service from before says nothing about it: its list is two minutes old at the most.
+                        recent: p.get("recent").and_then(|v| v.as_bool()).unwrap_or(true),
                     })
                 })
                 .collect()
@@ -140,29 +183,40 @@ pub(crate) fn parse_peers(body: &str) -> Vec<Listed> {
         .unwrap_or_default()
 }
 
-/// Whether the device `me` dials `other`: the lower node id dials, the higher one waits.
+/// A device that was dialed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Dialed {
+    pub ticket: String,
+    pub at: u64,
+    /// How often in a row it did not answer.
+    pub tries: u32,
+}
+
+/// Whether the device `me` dials `other` at once: the lower node id does, the higher one waits a moment.
 pub(crate) fn dials(me: &str, other: &str) -> bool {
     !me.is_empty() && me < other
 }
 
-/// The devices to dial now: those `me` dials that are not connected, and that were never dialed, moved to a new ticket since, or have
-/// not answered for [`REDIAL_MS`].
+/// The devices to dial now: those that are not connected, and that were never dialed, moved to a new ticket since, or have not answered
+/// for [`REDIAL_MS`] (twice as long after every try). `listed_at`: since when a device is listed and not connected.
 pub(crate) fn plan_dials(
     me: &str,
     peers: &[Verified],
     connected: &BTreeSet<String>,
-    dialed: &BTreeMap<String, (String, u64)>,
+    dialed: &BTreeMap<String, Dialed>,
+    listed_at: &BTreeMap<String, u64>,
     now: u64,
 ) -> Vec<Verified> {
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     let mut plan = Vec::new();
     for p in peers {
-        if !seen.insert(p.node_id.as_str()) || !dials(me, &p.node_id) || connected.contains(&p.node_id) {
+        let mine = dials(me, &p.node_id) || listed_at.get(&p.node_id).is_some_and(|at| now.saturating_sub(*at) >= LET_DIAL_MS);
+        if me.is_empty() || p.node_id == me || !mine || !seen.insert(p.node_id.as_str()) || connected.contains(&p.node_id) {
             continue;
         }
         let due = match dialed.get(&p.node_id) {
             None => true,
-            Some((ticket, at)) => *ticket != p.ticket || now.saturating_sub(*at) >= REDIAL_MS,
+            Some(d) => d.ticket != p.ticket || now.saturating_sub(d.at) >= REDIAL_MS << d.tries.min(6),
         };
         if due {
             plan.push(p.clone());
@@ -181,6 +235,8 @@ pub(crate) struct Conn {
     pub room: String,
     /// The member's device key.
     pub device: String,
+    /// The device was told who this one is.
+    pub hello_sent: bool,
     /// The device was told which records of the conversation this one holds.
     pub have_sent: bool,
     /// It was told a second time: the first list came before it knew this device for the conversation.
@@ -204,7 +260,16 @@ struct RoomLink {
     retry_at: u64,
     /// A request of the rendezvous is on its way.
     busy: bool,
-    dialed: BTreeMap<String, (String, u64)>,
+    dialed: BTreeMap<String, Dialed>,
+    /// Who was on the rendezvous when it was last read, and when that was.
+    here: Vec<Verified>,
+    here_at: u64,
+    /// The devices (their keys) of that list that were online.
+    recent: BTreeSet<String>,
+    /// Since when a device of the list is there without a connection, by its node id.
+    listed_at: BTreeMap<String, u64>,
+    /// Since when a member is without a connection.
+    unlinked_at: Option<u64>,
 }
 
 /// A device that connected before its announcement was read.
@@ -213,6 +278,8 @@ struct Pending {
     handle: u64,
     node_id: String,
     since: u64,
+    /// The service was asked who it is.
+    asked: bool,
 }
 
 /// What a new connection is.
@@ -250,6 +317,10 @@ pub(crate) struct Incoming {
     pub took: usize,
     /// What goes out in answer or is passed on.
     pub out: Vec<Out>,
+    /// The word to the author that the record is here: it goes out once the record is on the disk.
+    pub got: Vec<Out>,
+    /// The conversation of that record.
+    pub held: Option<String>,
     /// A person writes just now: the conversation and their device.
     pub typing: Option<(String, String)>,
 }
@@ -264,13 +335,13 @@ pub(crate) struct Links {
     conns: Vec<Conn>,
     /// The devices that announced themselves: node id to the device key by conversation.
     known: BTreeMap<String, BTreeMap<String, String>>,
-    /// When a device was last listed on a rendezvous, by its device key.
-    seen: BTreeMap<String, u64>,
     pending: Vec<Pending>,
     /// Announcements to take off a rendezvous: (conversation, its room id, time to sign).
     leaving: Vec<(String, String, u64)>,
     dials: Vec<Dial>,
     hangups: Vec<u64>,
+    /// This device's signature of its announcement by room, with the ticket it is for.
+    sigs: BTreeMap<String, (String, String)>,
     /// A connection was refused for the limit and the person has not been told.
     capped: bool,
 }
@@ -351,6 +422,8 @@ impl Links {
     pub(crate) fn listed(&mut self, room: &str, verified: &[Verified], now: u64) {
         if let Some(link) = self.rooms.get_mut(room) {
             link.busy = false;
+            link.here = verified.iter().filter(|p| p.node_id != self.node).cloned().collect();
+            link.here_at = now;
         }
         let conns = &self.conns;
         self.known.retain(|node, rooms| {
@@ -359,10 +432,8 @@ impl Links {
             }
             !rooms.is_empty()
         });
-        self.seen.retain(|_, at| now.saturating_sub(*at) < SEEN_FOR_MS);
         for p in verified.iter().filter(|p| p.node_id != self.node) {
             self.known.entry(p.node_id.clone()).or_default().insert(room.to_string(), p.device.clone());
-            self.seen.insert(p.device.clone(), now);
         }
         let waiting: Vec<Pending> = self.pending.iter().filter(|p| self.known.contains_key(&p.node_id)).cloned().collect();
         self.pending.retain(|p| !self.known.contains_key(&p.node_id));
@@ -378,19 +449,114 @@ impl Links {
                 self.take(*handle, &p.node_id);
             }
         }
+        self.dial_listed(room, verified, now);
+    }
+
+    /// Dials those of `verified` this device dials that are not connected.
+    fn dial_listed(&mut self, room: &str, verified: &[Verified], now: u64) {
         let connected: BTreeSet<String> = self.conns.iter().map(|c| c.node_id.clone()).collect();
         let mut free = MAX_PEER_CONNECTIONS.saturating_sub(self.count());
         let Some(link) = self.rooms.get_mut(room) else { return };
-        let plan = plan_dials(&self.node, verified, &connected, &link.dialed, now);
+        link.listed_at.retain(|node, _| !connected.contains(node) && verified.iter().any(|p| p.node_id == *node));
+        for p in verified.iter().filter(|p| !connected.contains(&p.node_id)) {
+            link.listed_at.entry(p.node_id.clone()).or_insert(now);
+        }
+        let plan = plan_dials(&self.node, verified, &connected, &link.dialed, &link.listed_at, now);
         for p in plan {
             if free == 0 {
                 self.capped = true;
                 break;
             }
             free -= 1;
-            link.dialed.insert(p.node_id.clone(), (p.ticket.clone(), now));
+            let tries = link.dialed.get(&p.node_id).filter(|d| d.ticket == p.ticket).map_or(0, |d| d.tries + 1);
+            link.dialed.insert(p.node_id.clone(), Dialed { ticket: p.ticket.clone(), at: now, tries });
             self.dials.push(Dial { node_id: p.node_id, ticket: p.ticket });
         }
+    }
+
+    /// The conversation is kept up to date by the one request for all (net_watch.rs): its rendezvous is known from there.
+    pub(super) fn enter(&mut self, room: &str) {
+        self.rooms.entry(room.to_string()).or_default();
+    }
+
+    /// The devices of the last lists are looked at again: a dial that found nobody is tried once more without a request.
+    pub(super) fn look_again(&mut self, now: u64) {
+        let rooms: Vec<(String, Vec<Verified>)> = self.rooms.iter().map(|(room, link)| (room.clone(), link.here.clone())).collect();
+        for (room, here) in rooms {
+            self.dial_listed(&room, &here, now);
+        }
+    }
+
+    /// The devices of `room` that were online when the service listed them.
+    pub(super) fn set_recent(&mut self, room: &str, devices: BTreeSet<String>) {
+        if let Some(link) = self.rooms.get_mut(room) {
+            link.recent = devices;
+        }
+    }
+
+    /// How conversation `room` stands (`others`: its other members): is somebody without a connection, for a while already, and is that
+    /// one online? The second answer: somebody lost the connection just now, or came.
+    pub(super) fn need(&mut self, room: &str, others: &[&str], now: u64) -> (Need, bool) {
+        let linked = self.devices_of(room);
+        let away: Vec<String> = others.iter().filter(|d| !linked.contains(*d)).map(|d| d.to_string()).collect();
+        let Some(link) = self.rooms.get_mut(room) else { return (Need::Quiet, false) };
+        if away.is_empty() {
+            return (Need::None, link.unlinked_at.take().is_some());
+        }
+        let new = link.unlinked_at.is_none();
+        let since = *link.unlinked_at.get_or_insert(now);
+        if now.saturating_sub(since) < UNLINKED_MS {
+            return (Need::None, new);
+        }
+        (if away.iter().any(|d| link.recent.contains(d)) { Need::Live } else { Need::Quiet }, new)
+    }
+
+    /// Whether somebody is connected and has not said who it is: then the service knows it (asked once for each).
+    pub(super) fn wants_word(&mut self, now: u64) -> bool {
+        let mut wants = false;
+        for p in self.pending.iter_mut().filter(|p| !p.asked && now.saturating_sub(p.since) >= HELLO_MS) {
+            p.asked = true;
+            wants = true;
+        }
+        wants
+    }
+
+    /// The node behind connection `handle`.
+    fn node_of(&self, handle: u64) -> Option<String> {
+        let waiting = self.pending.iter().find(|p| p.handle == handle).map(|p| p.node_id.clone());
+        waiting.or_else(|| self.conns.iter().find(|c| c.handle == handle).map(|c| c.node_id.clone()))
+    }
+
+    /// A device said over its connection which member of `room` it is, and that is true.
+    fn introduce(&mut self, room: &str, handle: u64, who: Verified) {
+        self.enter(room);
+        self.known.entry(who.node_id.clone()).or_default().insert(room.to_string(), who.device.clone());
+        if let Some(link) = self.rooms.get_mut(room) {
+            if !link.here.iter().any(|p| p.node_id == who.node_id) {
+                link.here.push(who.clone());
+            }
+        }
+        self.pending.retain(|p| p.handle != handle);
+        if !self.take(handle, &who.node_id) {
+            self.hangups.push(handle);
+        }
+    }
+
+    /// This device's signature that lists its endpoint in room `room_id`, made once per ticket.
+    pub(super) fn own_sig(&mut self, me: &Identity, room_id: &str) -> String {
+        if let Some((ticket, sig)) = self.sigs.get(room_id) {
+            if *ticket == self.ticket {
+                return sig.clone();
+            }
+        }
+        let sig = me.sign_peer(room_id, &self.node, &self.ticket);
+        self.sigs.insert(room_id.to_string(), (self.ticket.clone(), sig.clone()));
+        sig
+    }
+
+    /// This device's ticket (empty until the endpoint is ready).
+    pub(super) fn ticket(&self) -> &str {
+        &self.ticket
     }
 
     /// The rendezvous could not be read: the next read comes at its time.
@@ -411,7 +577,7 @@ impl Links {
         }
         for (room, device) in rooms {
             if !self.conns.iter().any(|c| c.handle == handle && c.room == room) {
-                self.conns.push(Conn { handle, node_id: node_id.to_string(), room, device, have_sent: false, have_again: false });
+                self.conns.push(Conn { handle, node_id: node_id.to_string(), room, device, hello_sent: false, have_sent: false, have_again: false });
             }
         }
         true
@@ -426,7 +592,7 @@ impl Links {
             return Arrived::Refused;
         }
         if !self.pending.iter().any(|p| p.handle == handle) {
-            self.pending.push(Pending { handle, node_id: node_id.to_string(), since: now });
+            self.pending.push(Pending { handle, node_id: node_id.to_string(), since: now, asked: false });
         }
         Arrived::Waiting
     }
@@ -501,9 +667,11 @@ impl Links {
         self.conns.iter().filter(|c| c.room == room).map(|c| c.device.as_str()).collect()
     }
 
-    /// The devices that are connected, or were listed less than `span` ms ago.
+    /// The devices that are connected, or were online on a list that was read less than `span` ms ago.
     pub(super) fn present(&self, now: u64, span: u64) -> BTreeSet<String> {
-        let listed = self.seen.iter().filter(|(_, at)| now.saturating_sub(**at) < span).map(|(device, _)| device.clone());
+        let listed = self.rooms.values().filter(|link| now.saturating_sub(link.here_at) < span).flat_map(|link| {
+            link.here.iter().filter(|p| link.recent.contains(&p.device)).map(|p| p.device.clone())
+        });
         self.conns.iter().map(|c| c.device.clone()).chain(listed).collect()
     }
 
@@ -549,7 +717,7 @@ fn announce_job(server: &str, key: &str, room: &str, node: &str, ticket: &str, m
     .into_bytes();
     let path = format!("/rooms/{room}/peers");
     let headers = Vec::from(me.request_headers("POST", &path, ts, &body));
-    Job { room: key.to_string(), what: What::Announce, method: "POST", url: format!("{server}{path}"), body, headers }
+    Job { room: key.to_string(), what: What::Announce, method: "POST", url: format!("{server}{path}"), body, headers, timeout_secs: HTTP_TIMEOUT_SECS }
 }
 
 /// `GET /rooms/<room>/peers`: who else is on the rendezvous.
@@ -561,6 +729,7 @@ fn poll_job(server: &str, key: &str, room: &str, node: &str) -> Job {
         url: format!("{server}/rooms/{room}/peers?except={node}"),
         body: Vec::new(),
         headers: Vec::new(),
+        timeout_secs: HTTP_TIMEOUT_SECS,
     }
 }
 
@@ -574,6 +743,7 @@ fn unannounce_job(server: &str, key: &str, room: &str, node: &str, me: &Identity
         url: format!("{server}{path}"),
         body: Vec::new(),
         headers: Vec::from(me.request_headers("DELETE", &path, ts, b"")),
+        timeout_secs: HTTP_TIMEOUT_SECS,
     }
 }
 
@@ -624,13 +794,16 @@ impl Net {
         self.slots.get(room).is_some_and(|slot| everyone_linked(&slot.chat, &self.links.devices_of(room), me))
     }
 
+    /// The announcements to take off a rendezvous.
+    pub(super) fn leaving_jobs(&mut self, me: &Identity) -> Vec<Job> {
+        let leaving = std::mem::take(&mut self.links.leaving);
+        leaving.iter().map(|(key, room, ts)| unannounce_job(&self.server, key, room, self.links.node(), me, *ts)).collect()
+    }
+
     /// The requests of the rendezvous to send now: the announcements to take off, then for each conversation its announcement or its
     /// read, when due. Only a member's device announces (the others would not accept the signature).
     pub(crate) fn peer_jobs(&mut self, me: &Identity, now: u64, open: Option<&str>) -> Vec<Job> {
-        let mut jobs = Vec::new();
-        for (key, room, ts) in std::mem::take(&mut self.links.leaving) {
-            jobs.push(unannounce_job(&self.server, &key, &room, self.links.node(), me, ts));
-        }
+        let mut jobs = self.leaving_jobs(me);
         if !self.links.announcing() {
             return jobs;
         }
@@ -668,9 +841,12 @@ impl Net {
                     self.links.unread(room);
                     return;
                 }
-                let verified = verified_peers(&slot.chat, parse_peers(body), self.links.node());
+                let listed = parse_peers(body);
+                let recent = listed.iter().filter(|p| p.recent).filter_map(|p| p.device.clone()).collect();
+                let verified = verified_peers(&slot.chat, listed, self.links.node());
                 self.links.only_members(room, &slot.chat.members().map(|m| m.device.as_str()).collect());
                 self.links.listed(room, &verified, now);
+                self.links.set_recent(room, recent);
             }
             _ => {}
         }
@@ -694,6 +870,15 @@ impl Net {
             let handles: Vec<u64> = self.links.conns.iter().filter(|c| c.room == *key).map(|c| c.handle).collect();
             if handles.is_empty() {
                 continue;
+            }
+            // Who this device is, before anything else: the other side may not know it yet.
+            if self.links.announcing() && self.links.conns.iter().any(|c| c.room == *key && !c.hello_sent) {
+                let room = slot.chat.room.clone();
+                let hello = Hello { sig: self.links.own_sig(me, &room), room, ticket: self.links.ticket.clone(), device: me.device().to_string() }.encode();
+                for c in self.links.conns.iter_mut().filter(|c| c.room == *key && !c.hello_sent) {
+                    out.push(Out { handle: c.handle, bytes: hello.clone() });
+                    c.hello_sent = true;
+                }
             }
             let have = slot.chat.have().encode();
             for c in self.links.conns.iter_mut().filter(|c| c.room == *key && !c.have_sent) {
@@ -727,8 +912,9 @@ impl Net {
     }
 
     /// A message from the device behind connection `handle`: a record of a conversation it carries (taken in; passed on to the other
-    /// devices of the conversation when it was new here), the list of records the device holds (it gets the ones it lacks), or the word
-    /// that its person writes. A record of a conversation the connection does not carry, or anything else, is not taken.
+    /// devices of the conversation when it was new here), the list of records the device holds (it gets the ones it lacks), the word that
+    /// records arrived there, that its person writes, or who it is. A record of a conversation the connection does not carry, or anything
+    /// else, is not taken.
     pub(crate) fn peer_message(&mut self, me: &Identity, handle: u64, bytes: &[u8]) -> Incoming {
         let mut incoming = Incoming::default();
         if let Some(room) = super::here::read_typing(bytes) {
@@ -738,6 +924,13 @@ impl Net {
             let Some(key) = self.carried(handle, &record.room) else { return incoming };
             let Some(slot) = self.slots.get_mut(&key) else { return incoming };
             let (changes, new) = slot.chat.take_record(me, record.clone());
+            // Its author hears that it is here, over any connection to them: this one may only have passed it on.
+            if slot.chat.holds(&record.id, &record.sender) {
+                let bytes = ChatGot { room: record.room.clone(), ids: vec![record.id.clone()] }.encode();
+                let authors = self.links.conns.iter().filter(|c| c.room == key && c.device == record.sender);
+                incoming.got = authors.map(|c| Out { handle: c.handle, bytes: bytes.clone() }).collect();
+                incoming.held = Some(key.clone());
+            }
             if new {
                 incoming.took = 1;
                 let bytes = record.encode();
@@ -747,8 +940,18 @@ impl Net {
             if changes != Changes::default() {
                 incoming.changed = Some((key, changes));
             }
+        } else if let Some(got) = ChatGot::decode(bytes) {
+            let Some(key) = self.carried(handle, &got.room) else { return incoming };
+            let device = self.links.conns.iter().find(|c| c.handle == handle && c.room == key).map(|c| c.device.clone()).unwrap_or_default();
+            let Some(slot) = self.slots.get_mut(&key) else { return incoming };
+            if slot.chat.confirm(me, &device, &got.ids) {
+                incoming.changed = Some((key, Changes { shown: true, ..Changes::default() }));
+            }
+        } else if let Some(hello) = Hello::decode(bytes) {
+            self.meet(handle, &hello);
         } else if let Some(have) = ChatHave::decode(bytes) {
             let Some(key) = self.carried(handle, &have.room) else { return incoming };
+            // The list says what the device has in memory. That a record is on its disk only its `ChatGot` says.
             let Some(slot) = self.slots.get(&key) else { return incoming };
             incoming.out.extend(slot.chat.missing_for(&have).into_iter().map(|r| Out { handle, bytes: r.encode() }));
             // The device holds what this one lacks. The list this one sent may have come before the device knew it for the conversation,
@@ -765,6 +968,23 @@ impl Net {
     }
 }
 
+impl Net {
+    /// The device behind `handle` says which member of a conversation it is. One the conversation does not know may have joined a moment
+    /// ago: the service is asked.
+    fn meet(&mut self, handle: u64, hello: &Hello) {
+        let Some(node) = self.links.node_of(handle) else { return };
+        let Some((key, slot)) = self.slots.iter().find(|(_, slot)| slot.chat.room == hello.room) else { return };
+        match slot.chat.verify_peer(&node, &hello.ticket, Some(&hello.device), Some(&hello.sig)) {
+            Some(member) => {
+                let who = Verified { node_id: node, ticket: hello.ticket.clone(), device: member.device.clone() };
+                let key = key.clone();
+                self.links.introduce(&key, handle, who);
+            }
+            None => self.watches.ask_for_strangers(),
+        }
+    }
+}
+
 /// Whether the conversation has other members and every one of them is among the `linked` devices.
 pub(super) fn everyone_linked(chat: &azul_room_core::chatroom::ChatRoom, linked: &BTreeSet<&str>, me: &str) -> bool {
     let mut others = chat.members().filter(|m| m.device != me).peekable();
@@ -773,7 +993,7 @@ pub(super) fn everyone_linked(chat: &azul_room_core::chatroom::ChatRoom, linked:
 
 /// The devices of `listed` whose announcement a member of the conversation signed (CRYPTO.md section 10): only those that keep the
 /// chat, never this device itself.
-fn verified_peers(chat: &azul_room_core::chatroom::ChatRoom, listed: Vec<Listed>, me: &str) -> Vec<Verified> {
+pub(super) fn verified_peers(chat: &azul_room_core::chatroom::ChatRoom, listed: Vec<Listed>, me: &str) -> Vec<Verified> {
     listed
         .into_iter()
         .filter(|p| p.chat_only && p.node_id != me)
