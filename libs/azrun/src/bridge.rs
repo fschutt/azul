@@ -428,8 +428,8 @@ pub struct Relayed {
 }
 
 fn drop_from_request(name: &str) -> bool {
-    // PHP has one name for `X-Forwarded-For` and `X_Forwarded_For`.
-    let lower = name.to_ascii_lowercase().replace('_', "-");
+    // PHP has one name for `X-Forwarded-For`, `X_Forwarded_For` and `X-Forwarded.For`.
+    let lower = name.to_ascii_lowercase().replace(|sign: char| !sign.is_ascii_alphanumeric(), "-");
     ["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade", "content-length", "expect", "host", "cookie", "accept-encoding", "forwarded", "x-real-ip", "via", "range", "x-request-id"]
         .contains(&lower.as_str())
         || lower.starts_with("x-forwarded-")

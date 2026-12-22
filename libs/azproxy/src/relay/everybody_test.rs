@@ -334,3 +334,122 @@ fn a_question_of_the_app_under_its_own_name_that_is_lost_is_missed() {
     assert_eq!(app.query("SELECT option_value FROM settings", 1)[0][0], 0xFF);
     assert!(bed.answers.missed() > 0, "the page of an app that is no WordPress counts as whole");
 }
+
+fn text_of(packets: &Packets) -> String {
+    String::from_utf8_lossy(&packets.concat()).into_owned()
+}
+
+#[test]
+fn the_connections_that_rest_and_the_ones_in_use_stay_under_the_limit_of_the_owner() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let bed = bed();
+    let open = || bed.db.open.load(SeqCst);
+    let mut apps: Vec<App> = (0..4).map(|_| bed.app(EVERYBODY)).collect();
+    for (at, app) in apps.iter_mut().enumerate() {
+        app.query("SET NAMES utf8mb4", 1);
+        app.query(&format!("SELECT a FROM wp_x WHERE id = {at}"), 5);
+    }
+    let first = open();
+    apps.iter_mut().for_each(|app| app.send(COM_QUIT, b""));
+    drop(apps);
+    thread::sleep(Duration::from_millis(400));
+    let rest = open();
+    let mut people: Vec<App> = (0..4).map(|_| bed.app(APP_USER)).collect();
+    people.iter_mut().for_each(|app| drop(app.query("SELECT a FROM wp_x WHERE id = 9", 5)));
+    assert!(open() <= 4, "pool_max is 4; open: {first} in use, {rest} at rest, {} with four of the app in use", open());
+}
+
+#[test]
+fn a_connection_that_ended_while_it_rested_is_no_error_for_the_page() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let bed = bed();
+    let mut app = bed.app(EVERYBODY);
+    app.query("SET NAMES utf8mb4", 1);
+    let said = app.query("SELECT a FROM wp_x WHERE id = 1", 5);
+    let id: usize = String::from_utf8_lossy(&said[3][4..]).parse().unwrap();
+    app.send(COM_QUIT, b"");
+    drop(app);
+    thread::sleep(Duration::from_millis(300));
+    bed.db.gone.store(id, SeqCst);
+    let mut next = bed.app(EVERYBODY);
+    next.query("SET NAMES utf8mb4", 1);
+    let said = next.query("SELECT a FROM wp_x WHERE id = 2", 1);
+    assert_ne!(said[0][0], 0xFF, "{}", text_of(&said));
+}
+
+fn open_as_ann(bed: &Bed, id: &str) -> crate::answers::ahead::Running {
+    crate::answers::ahead::Ahead::begin(&bed.answers, id.to_string(), key_of([&b"ann"[..]].into_iter()), key_of([&b"/page"[..]].into_iter()), key_of([&b"/"[..]].into_iter())).unwrap()
+}
+
+#[test]
+fn a_view_is_new_after_the_write_of_the_request() {
+    const VIEW: &str = "SELECT total FROM wp_order_view WHERE id = 1";
+    let mut all = Vec::new();
+    for version in ["11.4.2-MariaDB-test", "8.0.11-TiDB-v8.5.4"] {
+        let bed = bed_as(version);
+        bed.answers.set_behind(Some(Behind { views: HashSet::from(["wp_order_view".to_string()]), more: HashSet::new() }));
+        for id in ["a1", "b2"] {
+            bed.says("SELECT total", "value-before");
+            let running = open_as_ann(&bed, id);
+            let mut app = bed.app(&format!("azl.{id}"));
+            app.query("SET NAMES utf8mb4", 1);
+            app.query(VIEW, 5);
+            bed.says("SELECT total", "value-after");
+            app.query("UPDATE wp_orders SET total = 2 WHERE id = 1", 1);
+            all.push((version, id, text_of(&app.query(VIEW, 5)).contains("value-after")));
+            app.send(COM_QUIT, b"");
+            thread::sleep(Duration::from_millis(150));
+            drop(running);
+        }
+    }
+    assert!(all.iter().all(|(_, _, is_new)| *is_new), "{all:?}");
+}
+
+#[test]
+fn a_page_that_waits_for_another_request_sees_it_done() {
+    const JOB: &str = "SELECT option_value FROM wp_options WHERE option_name = 'job'";
+    let mut all = Vec::new();
+    for version in ["11.4.2-MariaDB-test", "8.0.11-TiDB-v8.5.4"] {
+        let bed = bed_as(version);
+        for id in ["a1", "b2"] {
+            bed.says(JOB, "job-running");
+            let running = open_as_ann(&bed, id);
+            let mut app = bed.app(&format!("azl.{id}"));
+            app.query("SET NAMES utf8mb4", 1);
+            app.query(JOB, 5);
+            bed.says(JOB, "job-done");
+            bed.app(APP_USER).query("UPDATE wp_options SET option_value = 'job-done' WHERE option_name = 'job'", 1);
+            let mut polls = 0;
+            while polls < 60 && !text_of(&app.query(JOB, 5)).contains("job-done") {
+                polls += 1;
+                thread::sleep(Duration::from_millis(100));
+            }
+            all.push((version, id, polls));
+            app.send(COM_QUIT, b"");
+            thread::sleep(Duration::from_millis(150));
+            drop(running);
+        }
+    }
+    assert!(all.iter().all(|(_, _, polls)| *polls < 60), "polls until it was seen, 60 is never: {all:?}");
+}
+
+#[test]
+fn a_visitor_gets_a_connection_while_a_person_opens_a_page() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let bed = bed();
+    let slow: Vec<String> = (0..6).map(|n| format!("SELECT SLOW FROM wp_x WHERE id = {n}")).collect();
+    let running = open_as_ann(&bed, "a1");
+    let mut app = bed.app("azl.a1");
+    app.query("SET NAMES utf8mb4", 1);
+    slow.iter().for_each(|text| drop(app.query(text, 5)));
+    app.send(COM_QUIT, b"");
+    thread::sleep(Duration::from_millis(150));
+    drop(running);
+    bed.db.slow.store(4_000, SeqCst);
+    let _running = open_as_ann(&bed, "b2");
+    let mut own = bed.app("azl.b2");
+    own.query("SET NAMES utf8mb4", 1);
+    own.query("SELECT a FROM wp_y", 5);
+    let (_visitor, said) = App::login(&bed.front, APP_USER, PASSWORD, Some("wp"), "mysql_native_password");
+    assert_eq!(said[0], 0, "{}", String::from_utf8_lossy(&said));
+}

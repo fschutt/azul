@@ -164,6 +164,38 @@ fn a_page_whose_answers_nobody_uses_is_left_alone_and_the_lists_have_a_cap() {
         see(&answers, &format!("person {person}"), "/list", &texts.iter().map(|text| (text.as_str(), "t")).collect::<Vec<_>>());
     }
     let inner = answers.ahead.lock();
-    assert!(inner.persons.len() <= MOST_PERSONS && inner.bytes <= MOST_BYTES, "{} {}", inner.persons.len(), inner.bytes);
-    assert_eq!(inner.bytes, inner.persons.values().flat_map(|person| person.pages.values()).map(|page| page.bytes).sum::<usize>());
+    let bytes: usize = inner.persons.values().map(Person::bytes).sum();
+    assert!(inner.persons.len() <= MOST_PERSONS && bytes <= MOST_BYTES, "{} {bytes}", inner.persons.len());
+}
+
+#[test]
+fn what_nobody_uses_is_not_asked_again_and_again() {
+    let answers = Arc::new(Answers::new(1 << 20));
+    let run = |number: usize, page: &str, name: &str| {
+        let (running, visit) = begin(&answers, &format!("{page} {number}"), "ann", page);
+        let asked = ask_all(&visit).len();
+        for at in 0..10 {
+            let text = format!("{name} {at}");
+            if visit.take(&key(&text)).is_none() {
+                visit.saw(plain(&text, "t"));
+            }
+        }
+        drop(running);
+        asked
+    };
+    let same: Vec<usize> = (0..14).map(|n| run(n, "/ajax", if n % 2 == 0 { "a" } else { "b" })).collect();
+    let other: Vec<usize> = (0..14).map(|n| run(n, &format!("/list?x={n}"), &format!("q{n}"))).collect();
+    let (asked, used) = answers.ahead.counts();
+    assert!(same.iter().sum::<usize>() <= 20 && other.iter().sum::<usize>() <= 20, "one page: {same:?}; one path with another query each time: {other:?}; asked {asked}, used {used}");
+}
+
+#[test]
+fn a_request_waits_once_for_a_database_that_is_silent() {
+    let answers = Arc::new(Answers::new(1 << 20));
+    see(&answers, "ann", "/list", &[("a", "a"), ("b", "b"), ("c", "c"), ("d", "d")]);
+    let (_running, visit) = begin(&answers, "second", "ann", "/list");
+    while visit.next().is_some() {}
+    let started = Instant::now();
+    ["a", "b", "c", "d"].iter().for_each(|text| assert!(visit.take(&key(text)).is_none()));
+    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
 }

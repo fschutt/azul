@@ -20,6 +20,16 @@ pub(in crate::relay) struct Db {
     pub(in crate::relay) gone: Arc<AtomicUsize>,
     /// Rows for a text that begins like this, before every other answer.
     pub(in crate::relay) says: Says,
+    pub(in crate::relay) open: Arc<AtomicUsize>,
+    pub(in crate::relay) slow: Arc<AtomicU64>,
+}
+
+struct Opened(Arc<AtomicUsize>);
+
+impl Drop for Opened {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 pub(in crate::relay) type Says = Arc<Mutex<Vec<(&'static str, Vec<Vec<&'static str>>)>>>;
@@ -125,10 +135,15 @@ pub(in crate::relay) fn db_as(version: &'static str) -> Db {
     let closes = Arc::clone(&gone);
     let says = Says::default();
     let kept = Arc::clone(&says);
+    let (open, slow) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicU64::new(0)));
+    let (opens, slows) = (Arc::clone(&open), Arc::clone(&slow));
     thread::spawn(move || {
         for (id, sock) in listener.incoming().flatten().enumerate() {
             let (tell, closes, says) = (tell.clone(), Arc::clone(&closes), Arc::clone(&says));
+            let (opens, slows) = (Arc::clone(&opens), Arc::clone(&slows));
             thread::spawn(move || {
+                opens.fetch_add(1, Ordering::SeqCst);
+                let _opened = Opened(opens);
                 let mut sock = sock;
                 let _ = tell.send(format!("{id}:new"));
                 sock.write_all(&frame(0, &greeting(version, id as u32, b"12345678901234567890")))?;
@@ -139,6 +154,9 @@ pub(in crate::relay) fn db_as(version: &'static str) -> Db {
                         break;
                     }
                     let _ = tell.send(format!("{id}:{:02x} {}", message[0], String::from_utf8_lossy(&message[1..message.len().min(400)])));
+                    if message.windows(4).any(|word| word == b"SLOW") {
+                        thread::sleep(Duration::from_millis(slows.load(Ordering::SeqCst)));
+                    }
                     if !answer(&mut sock, id, last, &message, &says)? {
                         break;
                     }
@@ -147,7 +165,7 @@ pub(in crate::relay) fn db_as(version: &'static str) -> Db {
             });
         }
     });
-    Db { port, seen, gone, says: kept }
+    Db { port, seen, gone, says: kept, open, slow }
 }
 
 struct Rig {

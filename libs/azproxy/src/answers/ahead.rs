@@ -2,9 +2,10 @@
 //!
 //! Such a person gets no kept answer ([`super`]): each question of a page goes to the database, one after the other, and with a way of 200 ms a page of
 //! the admin area takes ten seconds. So the proxy remembers which questions a page asked, and when the same person opens it again, it asks all of them
-//! at once ([`crate::relay::everybody`]). An answer is given to that one request, which began before it was asked, and is thrown away with it: it is
-//! what the database would have said to the request itself. What the request writes takes the answers of those tables away, for itself too. They are
-//! asked again after the write where a server gives every connection what another one has written ([`Visit::wrote`]).
+//! at once as soon as the app is at its database ([`crate::relay::everybody`]). An answer is given to that one request, once, and soon after it was
+//! asked: it is what the database would have said to the request itself, and who asks a second time to see a change asks the database. What the request
+//! writes takes the answers of those tables away, for itself too. They are asked again after the write where a server gives every connection what
+//! another one has written ([`Visit::wrote`]).
 //!
 //! The list of questions holds personal values. It is in memory alone, for a person and a page, with a cap of size and age, and no log names a text.
 //! Only what [`super::judge`] calls a plain read is on it, and never a statement whose rows are counted for the next one.
@@ -12,8 +13,8 @@
 use std::{
     collections::{BTreeSet, HashMap, HashSet, VecDeque},
     sync::{
-        atomic::{AtomicU64, Ordering},
-        Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+        Arc, Condvar, Mutex, MutexGuard, PoisonError,
     },
     time::{Duration, Instant},
 };
@@ -28,13 +29,18 @@ const MOST_ASKS: usize = 200;
 /// The longest question, and the bytes of all lists of a site.
 const MOST_TEXT: usize = 8 * 1024;
 const MOST_BYTES: usize = 8 * 1024 * 1024;
-/// How long a list is good for, and how long a page is not asked for ahead when its answers were not used.
+const MOST_OF_ONE: usize = 2 * 1024 * 1024;
+/// The bytes of all answers of a site that wait to be used.
+const MOST_HELD: usize = 64 * 1024 * 1024;
+/// How long a list is good for, and how long a path is not asked for ahead when its answers were not used.
 const AGE: Duration = Duration::from_secs(4 * 3600);
 const POOR_FOR: Duration = Duration::from_secs(600);
 /// The most requests at a time that something is asked ahead for.
 const MOST_RUNNING: usize = 64;
-/// The longest wait for an answer that is on its way: then the app asks itself.
+/// The longest wait of a request for an answer that is on its way: then the app asks itself, this question and all others.
 const MOST_WAIT: Duration = Duration::from_secs(3);
+/// How long an answer is good for after it was asked. A page that runs longer asks the rest itself.
+pub const GOOD_FOR: Duration = Duration::from_secs(10);
 /// How often one question is asked ahead for one request that writes.
 const MOST_TIMES: u8 = 4;
 
@@ -60,31 +66,68 @@ struct Page {
     path: Key,
     asks: Vec<Asked>,
     bytes: usize,
-    /// How often in a row most of what was asked ahead was not used.
+}
+
+/// How the pages of one path use what is asked ahead.
+struct Use {
+    at: Instant,
+    /// How often in a row most of it was not used.
     poor: u32,
+    /// Nothing is asked ahead before this.
+    rests: Option<Instant>,
 }
 
 struct Person {
     last: Instant,
+    requests: u32,
     pages: HashMap<Key, Page>,
+    paths: HashMap<Key, Use>,
+}
+
+impl Person {
+    fn bytes(&self) -> usize {
+        self.pages.values().map(|page| page.bytes).sum()
+    }
+
+    /// Makes room for the newest page.
+    fn tidy(&mut self) {
+        while self.pages.len() > MOST_PAGES || self.bytes() > MOST_OF_ONE {
+            let Some(oldest) = self.pages.iter().min_by_key(|(_, page)| page.at).map(|(key, _)| *key) else { break };
+            self.pages.remove(&oldest);
+        }
+        while self.paths.len() > MOST_PAGES {
+            let Some(oldest) = self.paths.iter().min_by_key(|(_, one)| one.at).map(|(key, _)| *key) else { break };
+            self.paths.remove(&oldest);
+        }
+    }
 }
 
 #[derive(Default)]
 struct Inner {
     persons: HashMap<Key, Person>,
     running: HashMap<String, Arc<Visit>>,
-    bytes: usize,
 }
-
-type Asker = Box<dyn Fn(&Arc<Visit>) + Send + Sync>;
 
 /// The lists of a site, and the requests that run.
 #[derive(Default)]
 pub struct Ahead {
     inner: Mutex<Inner>,
-    asker: OnceLock<Asker>,
+    /// The bytes of the answers that wait.
+    held: Arc<AtomicUsize>,
     asked: AtomicU64,
     used: AtomicU64,
+}
+
+/// Rows that wait to be used; they count until they are dropped.
+struct Rows {
+    rows: Arc<[u8]>,
+    held: Arc<AtomicUsize>,
+}
+
+impl Drop for Rows {
+    fn drop(&mut self) {
+        self.held.fetch_sub(self.rows.len(), Ordering::Relaxed);
+    }
 }
 
 /// An answer, and the number of the asking it belongs to.
@@ -93,9 +136,9 @@ struct Slot {
     plain: Arc<Plain>,
     /// Its place in the list.
     at: usize,
+    since: Instant,
     /// None while it is on its way.
-    rows: Option<Arc<[u8]>>,
-    is_used: bool,
+    rows: Option<Rows>,
 }
 
 #[derive(Default)]
@@ -111,6 +154,7 @@ struct State {
     /// What the app asked, in its order: the list for the next time. True when a table of it was written since.
     seen: Vec<(Asked, bool)>,
     known: HashMap<Key, usize>,
+    has_begun: bool,
     over: bool,
     /// How many were given to be asked, how many of them were not, and how many the app took.
     asked: u32,
@@ -138,6 +182,7 @@ pub struct Visit {
     who: Key,
     page: Key,
     path: Key,
+    held: Arc<AtomicUsize>,
     state: Mutex<State>,
     turned: Condvar,
 }
@@ -145,6 +190,19 @@ pub struct Visit {
 impl Visit {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether this is the first connection of the request: now its questions are asked. Not before, for it may have waited for its turn or for a long
+    /// upload, and what was asked at its start is old by then.
+    #[must_use]
+    pub fn begins(&self) -> bool {
+        !std::mem::replace(&mut self.lock().has_begun, true)
+    }
+
+    /// The request ended, or its database is silent: what is still asked for it is of no use.
+    #[must_use]
+    pub fn is_over(&self) -> bool {
+        self.lock().over
     }
 
     /// How many questions wait to be asked.
@@ -158,6 +216,9 @@ impl Visit {
     #[must_use]
     pub fn next(&self) -> Option<(u32, Arc<Plain>)> {
         let mut state = self.lock();
+        if state.over {
+            return None;
+        }
         let next = state.queue.iter().position(|at| state.list.get(*at).is_some_and(|(one, _)| !state.is_written(&one.plain)))?;
         let at = state.queue.remove(next)?;
         let (one, times) = state.list.get_mut(at)?;
@@ -165,12 +226,17 @@ impl Visit {
         let plain = Arc::clone(&one.plain);
         state.asked += 1;
         let ticket = state.asked;
-        state.slots.insert(plain.key, Slot { ticket, plain: Arc::clone(&plain), at, rows: None, is_used: false });
+        state.slots.insert(plain.key, Slot { ticket, plain: Arc::clone(&plain), at, since: Instant::now(), rows: None });
         Some((ticket, plain))
     }
 
     /// The answer to a question that [`Visit::next`] gave, `None` when there is none.
     pub fn came(&self, ticket: u32, key: &Key, rows: Option<Arc<[u8]>>) {
+        let rows = rows.and_then(|rows| {
+            let all = self.held.fetch_add(rows.len(), Ordering::Relaxed) + rows.len();
+            let rows = Rows { rows, held: Arc::clone(&self.held) };
+            (all <= MOST_HELD).then_some(rows)
+        });
         let mut state = self.lock();
         // One that was written meanwhile is not there any more, or is asked again under another number.
         if state.slots.get(key).is_some_and(|slot| slot.ticket == ticket) {
@@ -195,32 +261,28 @@ impl Visit {
         self.turned.notify_all();
     }
 
-    /// The answer for the app, when it was asked ahead. One that is on its way is waited for.
+    /// The answer for the app, when it was asked ahead: once, and as long as it is good. One that is on its way is waited for.
     #[must_use]
     pub fn take(&self, key: &Key) -> Option<Arc<[u8]>> {
         let mut state = self.lock();
         let until = Instant::now() + MOST_WAIT;
-        loop {
-            match state.slots.get_mut(key) {
-                Some(Slot { plain, rows: Some(rows), is_used, .. }) => {
-                    let (plain, rows) = (Arc::clone(plain), Arc::clone(rows));
-                    let is_first = !std::mem::replace(is_used, true);
-                    state.used += u32::from(is_first);
-                    state.note(plain);
-                    return Some(rows);
-                }
-                Some(_) => {
-                    let left = until.checked_duration_since(Instant::now()).filter(|left| !left.is_zero())?;
-                    state = self.turned.wait_timeout(state, left).unwrap_or_else(PoisonError::into_inner).0;
-                }
-                None => {
-                    // The app asks it itself.
-                    let State { queue, list, .. } = &mut *state;
-                    queue.retain(|at| list.get(*at).is_some_and(|(one, _)| one.plain.key != *key));
-                    return None;
-                }
-            }
+        while state.slots.get(key).is_some_and(|slot| slot.rows.is_none()) {
+            let Some(left) = until.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()) else {
+                // The database is silent: nothing more is waited for, and nothing more is asked ahead.
+                state.over = true;
+                state.queue.clear();
+                state.slots.retain(|_, slot| slot.rows.is_some());
+                return None;
+            };
+            state = self.turned.wait_timeout(state, left).unwrap_or_else(PoisonError::into_inner).0;
         }
+        // The app asks what is not here itself.
+        let State { queue, list, .. } = &mut *state;
+        queue.retain(|at| list.get(*at).is_some_and(|(one, _)| one.plain.key != *key));
+        let slot = state.slots.remove(key).filter(|slot| slot.since.elapsed() < GOOD_FOR)?;
+        state.used += 1;
+        state.note(slot.plain);
+        slot.rows.map(|rows| Arc::clone(&rows.rows))
     }
 
     /// The app asked this of the database itself.
@@ -288,11 +350,6 @@ impl Ahead {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Who asks the questions of a request, on connections of his own.
-    pub fn set_asker(&self, asker: Asker) {
-        let _ = self.asker.set(asker);
-    }
-
     /// The request with the name `id`, while it runs.
     #[must_use]
     pub fn find(&self, id: &str) -> Option<Arc<Visit>> {
@@ -309,8 +366,11 @@ impl Ahead {
     /// than one page of this person asks.
     fn list(person: &Person, page: &Key, path: &Key) -> Vec<Asked> {
         let good = |page: &&Page| page.at.elapsed() < AGE;
+        if person.paths.get(path).and_then(|one| one.rests).is_some_and(|until| Instant::now() < until) {
+            return Vec::new();
+        }
         if let Some(own) = person.pages.get(page).filter(good) {
-            return if own.poor >= 2 && own.at.elapsed() < POOR_FOR { Vec::new() } else { own.asks.clone() };
+            return own.asks.clone();
         }
         if let Some(like) = person.pages.values().filter(good).filter(|page| page.path == *path).max_by_key(|page| page.at) {
             return like.asks.clone();
@@ -321,7 +381,8 @@ impl Ahead {
         newest.map(|page| page.asks.iter().filter(|one| count.get(&one.plain.key).is_some_and(|count| *count > 1)).cloned().collect()).unwrap_or_default()
     }
 
-    /// A request of the person `who` for `page` begins, whose path alone is `path`: what it asked the last time is asked now. `None` when too many run.
+    /// A request of the person `who` for `page` begins, whose path alone is `path`: what it asked the last time is asked ahead when the app comes to its
+    /// database ([`Visit::begins`]). `None` when too many run.
     #[must_use]
     pub fn begin(answers: &Arc<super::Answers>, id: String, who: Key, page: Key, path: Key) -> Option<Running> {
         let ahead = &answers.ahead;
@@ -330,13 +391,10 @@ impl Ahead {
             return None;
         }
         let list: Vec<(Asked, u8)> = inner.persons.get(&who).map(|person| Ahead::list(person, &page, &path)).unwrap_or_default().into_iter().map(|one| (one, 0)).collect();
-        let has_work = !list.is_empty();
-        let visit = Arc::new(Visit { who, page, path, state: Mutex::new(State { queue: (0..list.len()).collect(), list, ..State::default() }), turned: Condvar::new() });
-        inner.running.insert(id.clone(), Arc::clone(&visit));
+        let state = State { queue: (0..list.len()).collect(), list, ..State::default() };
+        let visit = Arc::new(Visit { who, page, path, held: Arc::clone(&ahead.held), state: Mutex::new(state), turned: Condvar::new() });
+        inner.running.insert(id.clone(), visit);
         drop(inner);
-        if let Some(asker) = ahead.asker.get().filter(|_| has_work) {
-            asker(&visit);
-        }
         Some(Running { answers: Arc::clone(answers), id })
     }
 
@@ -354,33 +412,26 @@ impl Ahead {
         self.asked.fetch_add(u64::from(asked), Ordering::Relaxed);
         self.used.fetch_add(u64::from(used), Ordering::Relaxed);
         let now = Instant::now();
-        let is_poor = asked >= 8 && used * 2 < asked;
-        let person = inner.persons.entry(visit.who).or_insert_with(|| Person { last: now, pages: HashMap::new() });
-        person.last = now;
-        let before = person.pages.get(&visit.page).map_or(0, |page| page.poor);
-        let poor = if is_poor { before.saturating_add(1) } else { 0 };
-        let mut grown = 0;
-        let mut freed = 0;
-        if seen.is_empty() {
-            // It never got to its database: the list of before may be good the next time.
-            if let Some(page) = person.pages.get_mut(&visit.page) {
-                page.poor = poor;
-            }
-        } else {
+        let person = inner.persons.entry(visit.who).or_insert_with(|| Person { last: now, requests: 0, pages: HashMap::new(), paths: HashMap::new() });
+        (person.last, person.requests) = (now, person.requests.saturating_add(1));
+        if asked > 0 {
+            let one = person.paths.entry(visit.path).or_insert(Use { at: now, poor: 0, rests: None });
+            one.at = now;
+            one.poor = if used * 2 < asked { one.poor + 1 } else { 0 };
+            // After the rest one more try is enough to see that it is as before.
+            one.rests = (one.poor >= 2).then(|| now + POOR_FOR);
+        }
+        // Without a question it never got to its database: the list of before may be good the next time.
+        if !seen.is_empty() {
             let bytes = seen.iter().map(|one| one.plain.question.text.len() + 200).sum();
-            grown = bytes;
-            freed = person.pages.insert(visit.page, Page { at: now, path: visit.path, asks: seen, bytes, poor }).map_or(0, |old| old.bytes);
+            person.pages.insert(visit.page, Page { at: now, path: visit.path, asks: seen, bytes });
         }
-        if person.pages.len() > MOST_PAGES {
-            if let Some(oldest) = person.pages.iter().min_by_key(|(_, page)| page.at).map(|(key, _)| *key) {
-                freed += person.pages.remove(&oldest).map_or(0, |page| page.bytes);
-            }
-        }
-        inner.bytes = (inner.bytes + grown).saturating_sub(freed);
-        while inner.persons.len() > MOST_PERSONS || (inner.bytes > MOST_BYTES && inner.persons.len() > 1) || inner.persons.values().any(|person| person.last.elapsed() > AGE) {
-            let Some(oldest) = inner.persons.iter().min_by_key(|(_, person)| person.last).map(|(key, _)| *key) else { break };
-            let gone = inner.persons.remove(&oldest).map_or(0, |person| person.pages.values().map(|page| page.bytes).sum());
-            inner.bytes = inner.bytes.saturating_sub(gone);
+        person.tidy();
+        // Who came once or twice goes first: a cookie that somebody makes up takes no room from the ones who work here.
+        while inner.persons.len() > MOST_PERSONS || inner.persons.values().map(Person::bytes).sum::<usize>() > MOST_BYTES || inner.persons.values().any(|person| person.last.elapsed() > AGE) {
+            let next = |person: &Person| (person.last.elapsed() <= AGE, person.requests.min(3), person.last);
+            let Some(oldest) = inner.persons.iter().min_by_key(|(_, person)| next(person)).map(|(key, _)| *key) else { break };
+            inner.persons.remove(&oldest);
         }
     }
 }

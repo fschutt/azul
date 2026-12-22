@@ -23,11 +23,11 @@ use std::{
 use super::{
     backend::RelayError,
     dialect::{self, Translator},
-    front::{commands, end_of_rows, error_packet, frame, next_command, ok_packet, pass_answer, reading, refused, Command, Held, InUse, Passed, Shared, Target, COM_INIT_DB, COM_PING, COM_QUERY, COM_QUIT, SERVER_STATUS_CURSOR_EXISTS, WHOLE_PACKET},
+    front::{commands, end_of_rows, error_packet, frame, next_command, ok_packet, pass_answer, reading, refused, Command, Held, InUse, Passed, Shared, Taken, Target, COM_INIT_DB, COM_PING, COM_QUERY, COM_QUIT, SERVER_STATUS_CURSOR_EXISTS, WHOLE_PACKET},
     mysql::{Login, SERVER_MORE_RESULTS_EXISTS},
 };
 use crate::{
-    answers::{ahead::{Plain, Visit}, judge::{self, Does}, key_of, Answers, Behind, Key, Question, Said, MOST_ANSWER},
+    answers::{ahead::{Plain, Visit, GOOD_FOR}, judge::{self, Does}, key_of, Answers, Behind, Key, Question, Said, MOST_ANSWER},
     sqlgate::{allowlist::Kind, resultcache::{tables_of, Tables}, tokens::{tokens, verb}},
 };
 
@@ -93,23 +93,41 @@ struct Line {
     said: Vec<String>,
     /// Only questions were asked on it: it can rest as it is.
     is_plain: bool,
+    /// The database answered on it since it was taken.
+    is_sure: bool,
     rests: Duration,
 }
 
 impl Line {
     fn new(login: Login, rests: Duration) -> Line {
-        Line { login, used: None, words: Translator::default(), said: Vec::new(), is_plain: true, rests }
+        Line { login, used: None, words: Translator::default(), said: Vec::new(), is_plain: true, is_sure: false, rests }
     }
 
-    fn start(&mut self, (used, said): (InUse, usize), sets: &[String]) {
+    fn start(&mut self, Taken { used, said, is_sure }: Taken, sets: &[String]) {
         self.words = Translator::new(used.conn.as_ref().map(super::mysql::MySqlConn::server).unwrap_or_default());
-        (self.used, self.said) = (Some(used), sets[..said.min(sets.len())].to_vec());
+        (self.used, self.said, self.is_sure) = (Some(used), sets[..said.min(sets.len())].to_vec(), is_sure);
+    }
+
+    /// A new connection in the place of one that the database closed while it rested.
+    fn renew(&mut self, target: &Arc<Target>, sets: &[String]) -> Result<(), RelayError> {
+        if let Some(used) = self.used.as_mut() {
+            used.conn = None;
+            used.conn = Some(target.dial(self.login)?);
+        }
+        self.said.clear();
+        self.is_sure = true;
+        self.ready(target, sets)
+    }
+
+    /// Asks whether the connection still answers when nobody knows, and gets a new one when it does not.
+    fn make_sure(&mut self, target: &Arc<Target>, sets: &[String]) -> Result<(), RelayError> {
+        self.is_sure = self.is_sure || self.used.as_mut().and_then(|used| used.conn.as_mut()).is_some_and(|conn| conn.ping().is_ok());
+        if self.is_sure { Ok(()) } else { self.renew(target, sets) }
     }
 
     /// Takes a connection when there is none, and says what is missing of `sets`.
     fn ready(&mut self, target: &Arc<Target>, sets: &[String]) -> Result<(), RelayError> {
-        let is_fresh = self.used.is_none();
-        if is_fresh {
+        if self.used.is_none() {
             let found = target.take_as(self.login, sets)?;
             self.start(found, sets);
         }
@@ -118,7 +136,7 @@ impl Line {
             let text = self.words.translate(set.as_bytes(), true, &mut || reading(conn)).unwrap_or_else(|| set.clone());
             match conn.com_query(&text, 1) {
                 // It rested, and the database closed it meanwhile.
-                Err(RelayError::Io(_)) if is_fresh && self.said.is_empty() => {
+                Err(RelayError::Io(_)) if !self.is_sure && self.said.is_empty() => {
                     *conn = target.dial(self.login)?;
                     conn.com_query(&text, 1)?;
                 }
@@ -126,6 +144,7 @@ impl Line {
                     other?;
                 }
             }
+            self.is_sure = true;
             self.said.push(set.clone());
         }
         Ok(())
@@ -142,6 +161,7 @@ impl Line {
         let mut copying = Copying { out, copy: Some(Vec::new()) };
         let passed = conn.write_packet(0, &message).map_err(Passed::from).and_then(|_| pass_answer(conn, COM_QUERY, time, &mut copying, wait));
         target.took(started.elapsed());
+        self.is_sure |= passed.is_ok();
         passed.map(|()| copying.copy)
     }
 
@@ -206,6 +226,9 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
         }
         target.wrote(text);
     };
+    if let Some(visit) = visit.filter(|visit| answers.may_keep(&[]) && visit.begins()) {
+        ask_ahead(target, visit);
+    }
     let mut before = Before::There;
     let begun = loop {
         let mut held = Held::of(shared);
@@ -282,7 +305,8 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
             Does::Reads { tables, counts } => {
                 // A question about the server and the settings alone has one answer for all.
                 let ahead = visit.filter(|_| !tables.is_empty());
-                if let Some(rows) = ahead.filter(|_| !counts).and_then(|visit| visit.take(&key)) {
+                // Of a view nobody knows which writes change it.
+                if let Some(rows) = ahead.filter(|_| !counts && answers.may_keep(tables)).and_then(|visit| visit.take(&key)) {
                     count_it();
                     out.write_all(&rows)?;
                     out.flush()?;
@@ -329,6 +353,12 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
             say(out, &error_packet(1142, "42000", &format!("{what} is not run for an app of this site")))?;
             continue;
         }
+        // A question is asked once more when the connection was closed while it rested, and nothing else is, for it may have been done.
+        if !matches!(does, Does::Reads { .. }) {
+            if let Err(why) = line.make_sure(target, &sets) {
+                return fail(out, Some(why));
+            }
+        }
         // The database counts the rows of the last statement that it saw: the one before has to be asked there too.
         if let (Does::FoundRows, Before::Given(None, counted)) = (&does, &before) {
             match line.ask(target, counted, &mut io::sink(), &mut |conn| target.wait_for(conn, input)) {
@@ -337,13 +367,22 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
                 Err(Passed::Cut) => return fail(out, None),
             }
         }
+        // It may leave something at its connection (`LAST_INSERT_ID(5)`), so that one does not rest as it is.
+        line.is_plain &= !matches!(does, Does::Passes);
         let writes = matches!(does, Does::Passes) && Kind::guess(&text) == Kind::Write;
         if writes {
-            line.is_plain = false;
             writes_now(&text, false);
         }
         let (tick, started) = (answers.written.now(), Instant::now());
-        let copy = match line.ask(target, &text, out, &mut |conn| target.wait_for(conn, input)) {
+        let was_sure = line.is_sure;
+        let mut asked = line.ask(target, &text, out, &mut |conn| target.wait_for(conn, input));
+        if !was_sure && matches!(asked, Err(Passed::Nothing(RelayError::Io(_)))) {
+            if let Err(why) = line.renew(target, &sets) {
+                return fail(out, Some(why));
+            }
+            asked = line.ask(target, &text, out, &mut |conn| target.wait_for(conn, input));
+        }
+        let copy = match asked {
             Ok(copy) => copy,
             Err(passed) => {
                 // The answer is lost, and the write may be done.
@@ -373,7 +412,7 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
             (Does::Reads { tables, counts }, Some(copy)) => {
                 let question = Question { flags: login.flags, charset: login.charset, sets: sets.clone(), text, counts };
                 if let Some(visit) = visit.filter(|_| !tables.is_empty()) {
-                    if !counts {
+                    if !counts && answers.may_keep(&tables) {
                         visit.saw(Plain { key, question, tables });
                     }
                     before = Before::There;
@@ -396,7 +435,7 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
     if let Some(visit) = visit {
         visit.writes(&Tables::Unknown);
     }
-    if let Err(why) = line.ready(target, &sets) {
+    if let Err(why) = line.ready(target, &sets).and_then(|()| line.make_sure(target, &sets)) {
         shared.failed.fetch_add(1, Relaxed);
         target.has_failed();
         answers.miss();
@@ -416,12 +455,6 @@ pub(super) fn attend(target: &Arc<Target>) {
     let Some(answers) = target.answers().cloned() else { return };
     let weak = Arc::downgrade(target);
     let mut look_at = Instant::now();
-    let asker = Arc::downgrade(target);
-    answers.ahead.set_asker(Box::new(move |visit| {
-        if let Some(target) = asker.upgrade() {
-            ask_ahead(&target, visit);
-        }
-    }));
     let started = thread::Builder::new().name("azl-answers".to_string()).spawn(move || loop {
         answers.wait(Duration::from_millis(500));
         let Some(target) = weak.upgrade() else { return };
@@ -450,12 +483,15 @@ fn ask_ahead(target: &Arc<Target>, visit: &Arc<Visit>) {
         let started = thread::Builder::new().name("azl-ahead".to_string()).spawn(move || {
             let mut line: Option<Line> = None;
             while let Some((ticket, plain)) = visit.next() {
-                match ahead(&target, &plain.question, &mut line) {
+                match ahead(&target, &visit, &plain.question, &mut line) {
                     Some(rows) => visit.came(ticket, &plain.key, rows),
                     None => {
                         visit.leave(ticket, &plain.key);
                         return;
                     }
+                }
+                if target.is_wanted() {
+                    break;
                 }
             }
             if let Some(line) = line {
@@ -469,7 +505,7 @@ fn ask_ahead(target: &Arc<Target>, visit: &Arc<Visit>) {
 }
 
 /// The answer to one question that is asked ahead: `None` when there is no connection for it or it broke, `Some(None)` when it is one that is not given.
-fn ahead(target: &Arc<Target>, question: &Question, line: &mut Option<Line>) -> Option<Option<Arc<[u8]>>> {
+fn ahead(target: &Arc<Target>, visit: &Visit, question: &Question, line: &mut Option<Line>) -> Option<Option<Arc<[u8]>>> {
     let login = Login { flags: question.flags, charset: question.charset, deprecate_eof: false };
     // Settings are only added: with other ones it is another connection.
     if line.as_ref().is_some_and(|line| line.login != login || !question.sets.starts_with(&line.said)) {
@@ -483,7 +519,7 @@ fn ahead(target: &Arc<Target>, question: &Question, line: &mut Option<Line>) -> 
             *line = Some(own);
         }
         let own = line.as_mut()?;
-        let asked = own.ready(target, &question.sets).map_err(Passed::from).and_then(|()| own.ask(target, &question.text, &mut io::sink(), &mut patient(Instant::now() + PATIENCE)));
+        let asked = own.ready(target, &question.sets).map_err(Passed::from).and_then(|()| own.ask(target, &question.text, &mut io::sink(), &mut patient(Instant::now() + GOOD_FOR, || visit.is_over())));
         match asked {
             Ok(copy) => return Some(copy.filter(|copy| is_whole(copy)).map(Arc::from)),
             // It rested, and the database closed it meanwhile.
@@ -497,11 +533,11 @@ fn ahead(target: &Arc<Target>, question: &Question, line: &mut Option<Line>) -> 
     None
 }
 
-/// Waits for an answer in the background until `until`.
-fn patient(until: Instant) -> impl FnMut(&mut super::mysql::MySqlConn) -> Result<(), RelayError> {
+/// Waits for an answer in the background until `until`, or until nobody wants it any more.
+fn patient(until: Instant, is_over: impl Fn() -> bool) -> impl FnMut(&mut super::mysql::MySqlConn) -> Result<(), RelayError> {
     move |conn| {
-        while !conn.ready(Duration::from_secs(1))? {
-            if Instant::now() >= until {
+        while !conn.ready(Duration::from_millis(500))? {
+            if Instant::now() >= until || is_over() {
                 return Err(RelayError::Timeout("the database did not answer in time".to_string()));
             }
         }
@@ -570,7 +606,7 @@ fn again(target: &Arc<Target>, question: &Question, kept: &mut Option<(Line, Vec
         *kept = Some((line, question.sets.clone()));
     }
     let Some((line, _)) = kept.as_mut() else { return Ok(None) };
-    let mut wait = patient(Instant::now() + PATIENCE);
+    let mut wait = patient(Instant::now() + PATIENCE, || false);
     let mut ask = |text: &str| match line.ask(target, text, &mut io::sink(), &mut wait) {
         Ok(copy) => Ok(copy.filter(|copy| is_whole(copy)).map(Arc::<[u8]>::from)),
         Err(Passed::Nothing(why)) => Err(why),

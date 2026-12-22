@@ -151,6 +151,14 @@ struct Pool {
     in_use: usize,
     /// The ones beside `in_use` that ask ahead ([`Target::take_spare`]).
     ahead: usize,
+    /// How many of the app wait for a place.
+    waits: usize,
+}
+
+impl Pool {
+    fn open(&self) -> usize {
+        self.in_use + self.ahead + self.resting.len()
+    }
 }
 
 /// The database behind the door.
@@ -191,6 +199,14 @@ impl Drop for InUse {
         drop(pool);
         self.target.free.notify_one();
     }
+}
+
+/// A connection from the pool, how many of the settings that were asked for are said to it, and whether it is known to answer: one that rested may have
+/// been closed by the database meanwhile.
+pub(super) struct Taken {
+    pub(super) used: InUse,
+    pub(super) said: usize,
+    pub(super) is_sure: bool,
 }
 
 /// The name of a collation that a login names by its number, for the ones that drivers use. A connection with another one does not rest.
@@ -277,7 +293,7 @@ impl Target {
         self.answers.as_ref()
     }
 
-    /// How many connections there are at most.
+    /// How many connections the app has at most.
     pub(super) fn most(&self) -> usize {
         self.most
     }
@@ -331,30 +347,58 @@ impl Target {
     /// A database connection for one connection of the app: one that rested with the same login, or a new one. When all are in use it
     /// waits for one.
     pub(super) fn take(self: &Arc<Target>, login: Login) -> Result<InUse, RelayError> {
-        self.take_as(login, &[]).map(|(used, _)| used)
+        self.take_as(login, &[]).map(|taken| taken.used)
     }
 
-    /// As [`Target::take`], one that was left with these settings first. Returns how many of them are said already.
-    pub(super) fn take_as(self: &Arc<Target>, login: Login, sets: &[String]) -> Result<(InUse, usize), RelayError> {
+    /// As [`Target::take`], one that was left with these settings first.
+    pub(super) fn take_as(self: &Arc<Target>, login: Login, sets: &[String]) -> Result<Taken, RelayError> {
         let until = Instant::now() + self.wait;
         let mut pool = self.pool.lock().unwrap_or_else(PoisonError::into_inner);
         while pool.in_use >= self.most {
             let Some(left) = until.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()) else {
                 return Err(RelayError::Busy { retry_after_s: 1 });
             };
+            pool.waits += 1;
             pool = self.free.wait_timeout(pool, left).unwrap_or_else(PoisonError::into_inner).0;
+            pool.waits -= 1;
         }
         pool.in_use += 1;
         drop(pool);
         let mut used = InUse { target: Arc::clone(self), conn: None, is_ahead: false };
         while let Some(mut one) = self.wake(login, sets) {
-            if one.since.elapsed() < REST_UNASKED || one.conn.ping().is_ok() {
+            let is_asked = one.since.elapsed() >= REST_UNASKED;
+            if !is_asked || one.conn.ping().is_ok() {
                 used.conn = Some(one.conn);
-                return Ok((used, one.sets.len()));
+                return Ok(Taken { used, said: one.sets.len(), is_sure: is_asked });
             }
         }
-        used.conn = Some(self.dial(login)?);
-        Ok((used, 0))
+        used.conn = Some(self.make(login)?);
+        Ok(Taken { used, said: 0, is_sure: true })
+    }
+
+    /// A connection for a place that was just taken, when none that rests fits. With the ones that rest there are never more than [`Target::room`]: the
+    /// oldest of them is made new for this login, or ends.
+    fn make(&self, login: Login) -> Result<MySqlConn, RelayError> {
+        let mut pool = self.pool.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_full = pool.open() > self.room() && !pool.resting.is_empty();
+        let oldest = is_full.then(|| pool.resting.remove(0));
+        drop(pool);
+        if let Some(mut one) = oldest.filter(|one| one.login == login) {
+            if self.renew(login, &mut one.conn).is_ok() {
+                return Ok(one.conn);
+            }
+        }
+        self.dial(login)
+    }
+
+    /// How many connections there are at most, with the ones that rest.
+    fn room(&self) -> usize {
+        if self.is_tidb() { self.most + AHEAD_AT_TIDB } else { self.most }
+    }
+
+    /// Whether the app waits for a place that asking ahead holds.
+    pub(super) fn is_wanted(&self) -> bool {
+        !self.is_tidb() && self.pool.lock().unwrap_or_else(PoisonError::into_inner).waits > 0
     }
 
     /// A connection that rests with exactly these settings, else one without any.
@@ -366,9 +410,9 @@ impl Target {
     }
 
     /// How many connections ask ahead at the same time. TiDB takes hundreds from everybody, so there they are beside the ones of the app. The places
-    /// at a MySQL server are few, and hosters count them: there they are of the app's, and one stays free.
+    /// at a MySQL server are few, and hosters count them: there they are of the app's, which has the other half for itself.
     pub(super) fn most_ahead(&self) -> usize {
-        if self.is_tidb() { AHEAD_AT_TIDB } else { self.most.saturating_sub(1) }
+        if self.is_tidb() { AHEAD_AT_TIDB } else { self.most / 2 }
     }
 
     /// Whether the server calls itself TiDB; not before the first connection. There every connection sees what another one has written as soon as that
@@ -378,7 +422,7 @@ impl Target {
     }
 
     /// A connection for questions that are asked ahead; none is waited for. It may have ended while it rested.
-    pub(super) fn take_spare(self: &Arc<Target>, login: Login, sets: &[String]) -> Option<(InUse, usize)> {
+    pub(super) fn take_spare(self: &Arc<Target>, login: Login, sets: &[String]) -> Option<Taken> {
         let (is_ahead, most) = (self.is_tidb(), self.most_ahead());
         let mut pool = self.pool.lock().unwrap_or_else(PoisonError::into_inner);
         let count = if is_ahead { &mut pool.ahead } else { &mut pool.in_use };
@@ -388,17 +432,12 @@ impl Target {
         *count += 1;
         drop(pool);
         let mut used = InUse { target: Arc::clone(self), conn: None, is_ahead };
-        let said = match self.wake(login, sets) {
-            Some(one) => {
-                used.conn = Some(one.conn);
-                one.sets.len()
-            }
-            None => {
-                used.conn = Some(self.dial(login).ok()?);
-                0
-            }
-        };
-        Some((used, said))
+        if let Some(one) = self.wake(login, sets) {
+            used.conn = Some(one.conn);
+            return Some(Taken { used, said: one.sets.len(), is_sure: false });
+        }
+        used.conn = Some(self.make(login).ok()?);
+        Some(Taken { used, said: 0, is_sure: true })
     }
 
     /// Puts a connection back to what it is after a login: the session is reset, which leaves the database that was chosen last and, at
@@ -445,9 +484,9 @@ impl Target {
 
     /// Keeps a connection on which only questions were asked and `sets` were said, as it is.
     pub(super) fn rest_as(&self, login: Login, sets: Vec<String>, conn: MySqlConn, most: Duration) {
-        let room = if self.is_tidb() { self.most + AHEAD_AT_TIDB } else { self.most };
         let mut pool = self.pool.lock().unwrap_or_else(PoisonError::into_inner);
-        if pool.resting.len() < room {
+        // The place that it had is still counted.
+        if pool.open() <= self.room() {
             pool.resting.push(Resting { login, sets, conn, since: Instant::now(), most });
         }
     }
