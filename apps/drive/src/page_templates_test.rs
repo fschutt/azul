@@ -21,15 +21,15 @@ fn the_rows_are_the_templates_of_the_shared_table_that_need_no_app_runner_in_its
 }
 
 #[test]
-fn the_first_template_is_a_static_site_with_a_front_page_and_the_sdt_toml_that_names_its_host() {
+fn the_first_template_is_a_static_site_with_a_front_page_and_the_azproxy_json_that_names_its_host() {
     let chosen = template(0).unwrap();
     assert_eq!(chosen.offer.name_key, "azdrive-template-static");
     let made = files(&chosen, "My page").unwrap();
     let paths: Vec<&str> = made.iter().map(|(path, _)| path.as_str()).collect();
-    assert!(paths.contains(&"sdt.toml") && paths.contains(&"index.html"), "{paths:?}");
-    let toml = &made.iter().find(|(path, _)| path == "sdt.toml").unwrap().1;
-    assert!(toml.contains("name = \"My page\"") && toml.contains("hosts = [\"my-page.example.org\"]"), "{toml}");
-    assert!(!toml.contains('@'), "every placeholder is filled in: {toml}");
+    assert!(paths.contains(&"azproxy.json") && paths.contains(&"index.html"), "{paths:?}");
+    let text = &made.iter().find(|(path, _)| path == "azproxy.json").unwrap().1;
+    assert!(text.contains("\"name\": \"My page\"") && text.contains("\"hosts\": [\"my-page.example.org\"]"), "{text}");
+    assert!(!text.contains('@'), "every placeholder is filled in: {text}");
     assert!(made.iter().all(|(_, text)| !text.is_empty() && text.ends_with('\n')));
 }
 
