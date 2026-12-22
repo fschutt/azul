@@ -97,7 +97,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT The monitor of one site: requests, errors, speed and memory of the last 24 hours, with the surge of the evening"
+        "text": "SHOT The monitor of one site: requests, errors, speed and memory of the last 24 hours, with one surge"
       },
       {
         "op": "take_screenshot"
