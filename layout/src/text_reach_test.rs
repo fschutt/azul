@@ -400,3 +400,49 @@ fn a_typed_letter_does_not_write_the_page_and_a_text_of_the_app_does() {
     assert!(lw.set_node_text(DomId::ROOT_ID, NodeId::new(line.index() + 1), &"of the app".into()), "premise: another text");
     assert!(lw.dom_written_since_its_pass(DomId::ROOT_ID), "a text of the app");
 }
+
+/// Pages where the text inside an item is only a part of what gives it its width: beside a neighbour in a row inside it,
+/// or with a basis in a unit of the window. The window holds every letter that asks for no layout against one.
+#[test]
+fn a_no_is_right_where_the_text_is_not_all_there_is() {
+    for (name, css) in [
+        (
+            "a row that wraps and grows",
+            ".outer { display: flex; flex-direction: row; } \
+             .form { display: flex; flex-direction: row; flex-wrap: wrap; flex-grow: 1; } \
+             .edit { flex-grow: 1; flex-shrink: 1; flex-basis: 100px; min-width: 0px; white-space: nowrap; } \
+             .beside { width: 200px; } .side { width: 300px; }",
+        ),
+        (
+            "a row that grows",
+            ".outer { display: flex; flex-direction: row; } .form { display: flex; flex-direction: row; flex-grow: 1; } \
+             .edit { flex-grow: 1; flex-shrink: 1; flex-basis: 100px; min-width: 0px; white-space: nowrap; } \
+             .beside { width: 200px; } .side { width: 300px; }",
+        ),
+        (
+            "a row with a width",
+            ".outer { display: flex; flex-direction: row; } .form { display: flex; flex-direction: row; width: 500px; } \
+             .edit { flex-grow: 1; white-space: nowrap; } .beside { width: 300px; } .side { width: 700px; }",
+        ),
+        (
+            "a basis of the window",
+            ".form { display: flex; flex-direction: row; flex-wrap: wrap; } \
+             .edit { flex-basis: 20vw; min-width: 0px; white-space: nowrap; } .beside { width: 300px; }",
+        ),
+    ] {
+        let host = boxed("edit", vec![boxed("line", vec![text("some words")]), boxed("next", vec![text("below")])])
+            .with_contenteditable(true);
+        let form = boxed("form", vec![host, boxed("beside", vec![text("beside")])]);
+        let mut dom = Dom::create_body().with_child(boxed("outer", vec![form, boxed("side", vec![text("at the side")])]));
+        let css = format!("* {{ margin: 0; padding: 0; }} body {{ font-size: 14px; width: 800px; }} {css}");
+        let (css, _) = azul_css::parser2::new_from_str(&css);
+        let mut lw = page("");
+        let _ = lw.layout_results.remove(&DomId::ROOT_ID);
+        lw.layout_cache.reset_incremental();
+        lay_out(&mut lw, StyledDom::create(&mut dom, css));
+        for letter in 0..90 {
+            let _ = types(&mut lw, ["w", "a", " "][letter % 3]);
+        }
+        assert!(rect(&lw, "form").size.width > 0.0, "{name}");
+    }
+}
