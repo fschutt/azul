@@ -27,8 +27,8 @@ use crate::frame::{
 };
 use crate::limits::{
     cut_bytes, Capped, BUTTONS_PER_SECOND, CONFIRM_TIMEOUT_MS, HELLO_TIMEOUT_MS, MAX_GESTURE_PAN, MAX_GESTURE_ZOOM, MAX_NAME_BYTES,
-    MAX_NOTICE_BYTES, MAX_PAIRED_PHONES, MAX_PATH_BYTES, MIN_GESTURE_ZOOM, MIN_PROTOCOL_VERSION, PAIRING_MAX_WRONG_PROOFS,
-    PAIRING_WINDOW_MS, PEER_TIMEOUT_MS, PEN_STATE_MAX_HZ, PING_INTERVAL_MS, PROTOCOL_VERSION,
+    MAX_NOTICE_BYTES, MAX_PAIRED_PHONES, MAX_PATH_BYTES, MAX_STRANGER_FRAMES, MIN_GESTURE_ZOOM, MIN_PROTOCOL_VERSION, PAIRING_MAX_WRONG_PROOFS,
+    PAIRING_WINDOW_MS, PEER_TIMEOUT_MS, PEN_STATE_MAX_HZ, PING_INTERVAL_MS, PROTOCOL_VERSION, STRANGER_BEATS, STRANGER_BEAT_MS,
 };
 use crate::link::{Delivery, Link, LinkEvent, Millis, PeerHandle};
 use crate::pace::Pacer;
@@ -134,6 +134,10 @@ struct Peer {
     name: String,
     role: Role,
     phase: Phase_,
+    /// When it connected, and what it has sent since, for one that is not paired: heartbeats, and everything else.
+    since: Millis,
+    beats: u64,
+    frames: u32,
     last_rx: Millis,
     /// The host has said hello to it.
     greeted: bool,
@@ -558,6 +562,9 @@ impl<L: Link> CompanionHost<L> {
             name: String::new(),
             role: Role::Phone,
             phase: if paired { Phase_::AwaitHello { since: now } } else { Phase_::Pairing },
+            since: now,
+            beats: 0,
+            frames: 0,
             last_rx: now,
             greeted: false,
             garbage: 0,
@@ -594,7 +601,12 @@ impl<L: Link> CompanionHost<L> {
             return;
         };
         self.peers[index].last_rx = now;
-        let frame = match decode(bytes) {
+        let frame = decode(bytes);
+        if self.peers[index].phase == Phase_::Pairing && self.is_too_much(now, index, matches!(frame, Ok(Frame::Ping { .. } | Frame::Pong { .. }))) {
+            self.drop_peer(now, handle, "it is not paired and sent too much", false);
+            return;
+        }
+        let frame = match frame {
             Ok(frame) => frame,
             Err(error) => {
                 let name = self.display_name(index);
@@ -630,6 +642,18 @@ impl<L: Link> CompanionHost<L> {
                 }
                 // before the hello (or before pairing) nothing a peer asks is taken
             }
+        }
+    }
+
+    /// Whether one that is not paired has sent more than a pairing takes (the same measure as for a computer that has not joined a session).
+    fn is_too_much(&mut self, now: Millis, index: usize, is_beat: bool) -> bool {
+        let peer = &mut self.peers[index];
+        if is_beat {
+            peer.beats += 1;
+            peer.beats > STRANGER_BEATS + now.saturating_sub(peer.since) / STRANGER_BEAT_MS
+        } else {
+            peer.frames += 1;
+            peer.frames > MAX_STRANGER_FRAMES
         }
     }
 

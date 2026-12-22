@@ -24,13 +24,16 @@ use iroh::{
 use iroh_tickets::endpoint::EndpointTicket;
 use tokio::{
     runtime::Runtime,
-    sync::{mpsc, Notify},
+    sync::{mpsc, Notify, OwnedSemaphorePermit, Semaphore},
+    task::JoinSet,
+    time::Instant,
 };
 
 use azul_core::tls::TrustRoots;
 
 use super::{
     discovery::{self, Held, LocalDiscovery, LocalDiscoveryState, Wanted},
+    limits::{self, Limits, Once, Pace, Room, Taken, OVERHEAD},
     nearby::{advertised_text, Nearby, NearbyPeer, MAX_ADVERTISED_BYTES, MAX_NEARBY_PEERS},
     platform::{require_context, OsPlatform, Platform},
     types::{IrohConfig, IrohEvent, IrohEventKind, IrohPeerStats, IrohRelayMode},
@@ -48,6 +51,16 @@ const CLOSED_BY_APP: u32 = 0;
 const PROTOCOL_VIOLATION: u32 = 1;
 /// The close code of a connection from a peer not in the allowed list.
 const NOT_ALLOWED: u32 = 2;
+/// The close code of a connection for which there is no seat ([`Limits::seats`]).
+const TOO_MANY: u32 = 3;
+/// Errors about connections from others that wait for the app; past them no more are told.
+const MAX_STRANGER_NEWS: usize = 64;
+/// Tracks of one peer that are remembered; one more takes the place of the one that has been quiet longest.
+const MAX_TRACKS: usize = 256;
+/// The largest message that still goes out after [`Engine::disconnect`], when it is the last one: a word of why, bytes.
+const LAST_WORD_BYTES: usize = 4 * 1024;
+/// How long that one has to arrive.
+const LAST_WORD_TIME: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 5_000 } else { 300 });
 /// How long a request waits for the connection to its peer (inside the request's own time).
 const REQUEST_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -136,13 +149,24 @@ pub(super) struct Engine {
     _held: Option<Held>,
 }
 
-#[derive(Default)]
 struct State {
-    max_frame: usize,
-    events: Mutex<VecDeque<IrohEvent>>,
-    frames: Mutex<BTreeMap<(u64, u32), IrohEvent>>,
+    limits: Limits,
+    events: Mutex<VecDeque<Waiting>>,
+    /// The newest frame of each track that the app has not taken, with its room.
+    frames: Mutex<BTreeMap<(u64, u32), (IrohEvent, Vec<Taken>)>>,
     frame_cursor: Mutex<(u64, u32)>,
     peers: Mutex<BTreeMap<u64, Arc<Peer>>>,
+    /// [`Engine::close`] was called. (Set and read under the lock of the peers.)
+    closed: Once,
+    /// The places of the handshakes that are going on, and of the connections from others.
+    greeting: Arc<Semaphore>,
+    seats: Arc<Semaphore>,
+    /// The places of the errors about them that wait for the app.
+    news: Arc<Semaphore>,
+    /// The room of all peers together: for messages and for frames until the app takes them, and for messages until they are sent.
+    pool_messages: Arc<Semaphore>,
+    pool_frames: Arc<Semaphore>,
+    pool_outbox: Arc<Semaphore>,
     next_peer: AtomicU64,
     frame_sequences: Mutex<BTreeMap<u32, u64>>,
     message_sequence: AtomicU64,
@@ -154,12 +178,37 @@ struct State {
     allowed: Mutex<Option<std::collections::BTreeSet<EndpointId>>>,
 }
 
+/// An event that waits for the app, and what it holds until the app takes it.
+struct Waiting {
+    event: IrohEvent,
+    _held: HeldBack,
+}
+
+/// The room of a message, the seat of its peer (free when the last of the peer's events is taken: somebody who comes, sends and goes, again and
+/// again, leaves no pile either), the place of an error.
+#[derive(Default)]
+struct HeldBack {
+    _room: Option<Taken>,
+    _seat: Option<Arc<OwnedSemaphorePermit>>,
+    _news: Option<OwnedSemaphorePermit>,
+}
+
 struct Peer {
     id: u64,
     conn: Connection,
     tracks: Mutex<BTreeMap<u32, Arc<Slot>>>,
-    messages: mpsc::UnboundedSender<(u64, Vec<u8>)>,
-    newest: Mutex<BTreeMap<u32, u64>>,
+    messages: mpsc::UnboundedSender<Letter>,
+    /// The application is done with it: nothing more of the peer reaches the app, and nothing more goes to it but a last word. (Set and read under
+    /// the lock of the events, and under the one of a slot.)
+    ended: Once,
+    /// Its place among the connections from others (none: this side connected).
+    seat: Option<Arc<OwnedSemaphorePermit>>,
+    /// Its room for messages and frames the app has not taken, and for messages that are not sent.
+    room_messages: Room,
+    room_frames: Room,
+    room_outbox: Room,
+    /// The newest frame of each track: its number, and when it came (a count).
+    newest: Mutex<BTreeMap<u32, (u64, u64)>>,
     frames_sent: AtomicU64,
     frames_received: AtomicU64,
     frames_skipped: AtomicU64,
@@ -169,6 +218,13 @@ struct Peer {
     messages_queued: AtomicU64,
     /// Their payload bytes.
     message_bytes_queued: AtomicU64,
+}
+
+/// A message on its way out.
+struct Letter {
+    sequence: u64,
+    data: Vec<u8>,
+    _room: Taken,
 }
 
 #[derive(Default)]
@@ -262,9 +318,11 @@ impl Engine {
                 "IrohConfig.relay_only needs a relay: relay_mode Default or Custom".to_string(),
             );
         }
+        let limits = Limits::of(config.max_frame_bytes as usize);
         let mut builder = Endpoint::builder(presets::Minimal)
             .alpns(vec![alpn.clone()])
             .relay_mode(relay_mode)
+            .transport_config(limits::transport(&limits))
             .ca_tls_config(ca_tls_config(&config.trust_roots)?);
         let allowed = match config.allowed_peers.as_ref() {
             Some(peers) => Some(endpoint_ids(peers.as_ref().iter().map(azul_css::AzString::as_str))?),
@@ -306,12 +364,7 @@ impl Engine {
                 start_local_discovery(config, &endpoint, discovery, &ignored, &nearby);
             Ok::<_, String>((endpoint, local, held, nearby))
         })?;
-        let state = Arc::new(State {
-            max_frame: config.max_frame_bytes as usize,
-            next_peer: AtomicU64::new(1),
-            allowed: Mutex::new(allowed),
-            ..State::default()
-        });
+        let state = Arc::new(State::new(limits, allowed));
         runtime.spawn(accept_connections(endpoint.clone(), state.clone()));
         runtime.spawn(announce_ready(endpoint.clone(), state.clone()));
         Ok(Engine {
@@ -415,7 +468,7 @@ impl Engine {
         let state = self.state.clone();
         runtime.spawn(async move {
             match endpoint.connect(addr, &alpn).await {
-                Ok(conn) => adopt(&state, conn),
+                Ok(conn) => adopt(&state, conn, None),
                 Err(e) => state.push(IrohEvent::new(
                     IrohEventKind::Error,
                     0,
@@ -481,7 +534,7 @@ impl Engine {
             let peers = lock(&self.state.peers);
             match peer {
                 Some(id) => peers.get(&id).cloned().into_iter().collect(),
-                None => peers.values().cloned().collect(),
+                None => peers.values().filter(|peer| peer.is_open()).cloned().collect(),
             }
         };
         let Ok(runtime) = runtime() else {
@@ -510,18 +563,22 @@ impl Engine {
         true
     }
 
+    /// `false`: it was not taken. There is no such peer, or it has not read so much that there is no room for more.
     pub(super) fn send_message(&self, peer: u64, data: &[u8]) -> bool {
         if u32::try_from(data.len()).is_err() {
             return false;
         }
-        let Some(peer) = lock(&self.state.peers).get(&peer).cloned() else {
+        let Some(peer) = lock(&self.state.peers).get(&peer).filter(|peer| peer.is_open()).cloned() else {
+            return false;
+        };
+        let Some(room) = peer.room_outbox.try_take(data.len() + OVERHEAD) else {
             return false;
         };
         let sequence = self.state.message_sequence.fetch_add(1, Ordering::Relaxed) + 1;
         // Counted before it is queued, so the sending task never lowers a count it was not
         // raised for.
         peer.message_queued(data.len());
-        if peer.messages.send((sequence, data.to_vec())).is_ok() {
+        if peer.messages.send(Letter { sequence, data: data.to_vec(), _room: room }).is_ok() {
             true
         } else {
             peer.message_left(data.len());
@@ -539,19 +596,38 @@ impl Engine {
         self.state.priorities.set_messages(priority);
     }
 
+    /// The peer is out, at once: what waits of it is not told, what waits for it is not sent. The connection itself stands a moment longer when the
+    /// last thing that was said to it is a word (of why), so that the word arrives.
     pub(super) fn disconnect(&self, peer: u64) -> bool {
-        let Some(peer) = lock(&self.state.peers).get(&peer).cloned() else {
+        let Some(peer) = lock(&self.state.peers).remove(&peer) else {
             return false;
         };
-        peer.conn.close(
-            VarInt::from_u32(CLOSED_BY_APP),
-            b"disconnected by the application",
-        );
+        {
+            let mut events = lock(&self.state.events);
+            peer.ended.set();
+            events.retain(|waiting| waiting.event.kind != IrohEventKind::Message || waiting.event.peer != peer.id);
+        }
+        lock(&self.state.frames).retain(|(of, _), _| *of != peer.id);
+        for slot in lock(&peer.tracks).values() {
+            lock(&slot.pending).take();
+        }
+        // the sending task closes the connection, and this one does when the word does not arrive
+        let conn = peer.conn.clone();
+        match runtime() {
+            Ok(runtime) => {
+                runtime.spawn(async move {
+                    let _ = tokio::time::timeout(LAST_WORD_TIME, conn.closed()).await;
+                    close_by_app(&conn);
+                });
+            }
+            Err(_) => close_by_app(&conn),
+        }
         true
     }
 
     pub(super) fn peer_count(&self) -> usize {
-        lock(&self.state.peers).len()
+        // (one that has gone stays in the list until what it had sent is read)
+        lock(&self.state.peers).values().filter(|peer| peer.is_open()).count()
     }
 
     pub(super) fn peer_endpoint_id(&self, peer: u64) -> Option<String> {
@@ -587,8 +663,10 @@ impl Engine {
     }
 
     pub(super) fn recv(&self) -> Option<IrohEvent> {
-        if let Some(event) = lock(&self.state.events).pop_front() {
-            return Some(event);
+        let next = lock(&self.state.events).pop_front();
+        if let Some(waiting) = next {
+            // (its room is free now, and the sender's stream is read on)
+            return Some(waiting.event);
         }
         // what changed on the local network since the app last asked
         if let Some(event) = self.nearby.take_event() {
@@ -602,12 +680,20 @@ impl Engine {
             .or_else(|| frames.iter().next())
             .map(|(key, _)| *key)?;
         *cursor = key;
-        frames.remove(&key)
+        frames.remove(&key).map(|(event, _room)| event)
     }
 
     pub(super) fn close(&self) {
         if self.endpoint.is_closed() {
             return;
+        }
+        // nobody makes room any more: the readers end, also those of a connection that comes in this moment (`adopt` looks)
+        {
+            let peers = lock(&self.state.peers);
+            self.state.closed.set();
+            for peer in peers.values() {
+                peer.ended.set();
+            }
         }
         let endpoint = self.endpoint.clone();
         if let Ok(runtime) = runtime() {
@@ -623,6 +709,30 @@ impl Drop for Engine {
 }
 
 impl State {
+    fn new(limits: Limits, allowed: Option<std::collections::BTreeSet<EndpointId>>) -> Self {
+        let places = |count: usize| Arc::new(Semaphore::new(count));
+        State {
+            limits,
+            events: Mutex::default(),
+            frames: Mutex::default(),
+            frame_cursor: Mutex::default(),
+            peers: Mutex::default(),
+            closed: Once::default(),
+            greeting: places(limits::MAX_GREETING),
+            seats: places(limits.seats),
+            news: places(MAX_STRANGER_NEWS),
+            pool_messages: places(limits.came.pool),
+            pool_frames: places(limits.came.pool),
+            pool_outbox: places(limits.goes.pool),
+            next_peer: AtomicU64::new(1),
+            frame_sequences: Mutex::default(),
+            message_sequence: AtomicU64::new(0),
+            priorities: Arc::default(),
+            requests: Mutex::default(),
+            allowed: Mutex::new(allowed),
+        }
+    }
+
     /// Whether an incoming connection from `peer` is accepted.
     fn accepts(&self, peer: &EndpointId) -> bool {
         lock(&self.allowed)
@@ -631,30 +741,79 @@ impl State {
     }
 
     fn push(&self, event: IrohEvent) {
-        lock(&self.events).push_back(event);
-        // The app's timer takes it out, and the loop of an app that is not on the screen sleeps until something wakes it. The phone
-        // is not kept awake for it: the word that a peer is still there comes three times a minute.
-        #[cfg(target_os = "android")]
-        crate::desktop::shell2::android::wake_event_loop();
+        self.push_held(event, HeldBack::default());
     }
 
-    fn offer_frame(&self, peer: &Peer, track: u32, sequence: u64, data: Vec<u8>) {
+    fn push_held(&self, event: IrohEvent, held: HeldBack) {
+        lock(&self.events).push_back(Waiting { event, _held: held });
+        wake_app();
+    }
+
+    /// An error about a connection that somebody else made: whoever knocks a thousand times is told of a few times.
+    fn push_about_stranger(&self, text: String) {
+        if let Ok(place) = self.news.clone().try_acquire_owned() {
+            self.push_held(IrohEvent::new(IrohEventKind::Error, 0, text), HeldBack { _news: Some(place), ..HeldBack::default() });
+        }
+    }
+
+    /// `peer` is there, or gone.
+    fn push_about(&self, peer: &Peer, kind: IrohEventKind, text: String) {
+        self.push_held(IrohEvent::new(kind, peer.id, text), HeldBack { _seat: peer.seat.clone(), ..HeldBack::default() });
+    }
+
+    /// A message of `peer` arrived: it waits for the app, with its room. `false`: the application is done with the peer.
+    fn push_message(&self, peer: &Peer, sequence: u64, data: Vec<u8>, room: Taken) -> bool {
+        {
+            let mut events = lock(&self.events);
+            if peer.ended.is_set() {
+                return false;
+            }
+            events.push_back(Waiting {
+                event: IrohEvent::payload(IrohEventKind::Message, peer.id, 0, sequence, data),
+                _held: HeldBack { _room: Some(room), _seat: peer.seat.clone(), _news: None },
+            });
+        }
+        wake_app();
+        true
+    }
+
+    fn offer_frame(&self, peer: &Peer, track: u32, sequence: u64, data: Vec<u8>, room: Vec<Taken>) {
+        let count = peer.frames_received.fetch_add(1, Ordering::Relaxed);
+        // (held from the look at the newest on: an older frame of another reader does not come between)
+        let mut frames = lock(&self.frames);
         {
             let mut newest = lock(&peer.newest);
-            if newest.get(&track).is_some_and(|seen| *seen >= sequence) {
+            if newest.get(&track).is_some_and(|(seen, _)| *seen >= sequence) {
                 return;
             }
-            newest.insert(track, sequence);
+            if newest.len() >= MAX_TRACKS && !newest.contains_key(&track) {
+                let quietest = newest.iter().min_by_key(|(_, (_, at))| *at).map(|(track, _)| *track);
+                if let Some(quietest) = quietest {
+                    newest.remove(&quietest);
+                    frames.remove(&(peer.id, quietest));
+                }
+            }
+            newest.insert(track, (sequence, count));
         }
-        let mut frames = lock(&self.frames);
         if lock(&self.peers).contains_key(&peer.id) {
             let event = IrohEvent::payload(IrohEventKind::Frame, peer.id, track, sequence, data);
-            frames.insert((peer.id, track), event);
+            frames.insert((peer.id, track), (event, room));
         }
     }
 }
 
+/// The app's timer takes an event out, and the loop of an app that is not on the screen sleeps until something wakes it. The phone
+/// is not kept awake for it: the word that a peer is still there comes three times a minute.
+fn wake_app() {
+    #[cfg(target_os = "android")]
+    crate::desktop::shell2::android::wake_event_loop();
+}
+
 impl Peer {
+    fn is_open(&self) -> bool {
+        self.conn.close_reason().is_none()
+    }
+
     fn queue(self: &Arc<Self>, runtime: &Runtime, track: u32, frame: Outbound) {
         let slot = lock(&self.tracks)
             .entry(track)
@@ -664,7 +823,15 @@ impl Peer {
                 slot
             })
             .clone();
-        if lock(&slot.pending).replace(frame).is_some() {
+        let replaced = {
+            let mut pending = lock(&slot.pending);
+            if self.ended.is_set() {
+                // (`disconnect` came between the look at the list and this)
+                return;
+            }
+            pending.replace(frame).is_some()
+        };
+        if replaced {
             self.frames_skipped.fetch_add(1, Ordering::Relaxed);
         }
         slot.wake.notify_one();
@@ -685,14 +852,24 @@ impl Peer {
     }
 }
 
-fn adopt(state: &Arc<State>, conn: Connection) {
+/// A connection becomes a peer. `seat`: its place among the connections from others (none for one this side made).
+fn adopt(state: &Arc<State>, conn: Connection, seat: Option<OwnedSemaphorePermit>) {
     let id = state.next_peer.fetch_add(1, Ordering::Relaxed);
     let (messages, outbox) = mpsc::unbounded_channel();
+    let from_others = state.limits.seats - state.seats.available_permits();
+    if seat.is_none() || from_others <= state.limits.wide || lock(&state.allowed).is_some() {
+        limits::widen(&conn, &state.limits);
+    }
     let peer = Arc::new(Peer {
         id,
         conn: conn.clone(),
         tracks: Mutex::default(),
         messages,
+        ended: Once::default(),
+        seat: seat.map(Arc::new),
+        room_messages: Room::new(state.limits.came, &state.pool_messages),
+        room_frames: Room::new(state.limits.came, &state.pool_frames),
+        room_outbox: Room::new(state.limits.goes, &state.pool_outbox),
         newest: Mutex::default(),
         frames_sent: AtomicU64::new(0),
         frames_received: AtomicU64::new(0),
@@ -701,24 +878,25 @@ fn adopt(state: &Arc<State>, conn: Connection) {
         messages_queued: AtomicU64::new(0),
         message_bytes_queued: AtomicU64::new(0),
     });
-    lock(&state.peers).insert(id, peer.clone());
-    state.push(IrohEvent::new(
-        IrohEventKind::PeerConnected,
-        id,
-        conn.remote_id().to_string(),
-    ));
+    {
+        let mut peers = lock(&state.peers);
+        if state.closed.is_set() {
+            peer.ended.set();
+        }
+        peers.insert(id, peer.clone());
+    }
+    state.push_about(&peer, IrohEventKind::PeerConnected, conn.remote_id().to_string());
     tokio::spawn(send_messages(peer.clone(), outbox));
-    tokio::spawn(receive_streams(state.clone(), peer));
+    let reading = tokio::spawn(receive_streams(state.clone(), peer.clone()));
     let state = state.clone();
     tokio::spawn(async move {
         let reason = conn.closed().await;
+        // What had arrived when the other side closed is the app's: it is read out as the app makes room for it, and the word that the peer is
+        // gone comes after the last message. (After `disconnect` and `close` the readers end at once.)
+        let _ = reading.await;
         lock(&state.peers).remove(&id);
         lock(&state.frames).retain(|(peer, _), _| *peer != id);
-        state.push(IrohEvent::new(
-            IrohEventKind::PeerDisconnected,
-            id,
-            reason.to_string(),
-        ));
+        state.push_about(&peer, IrohEventKind::PeerDisconnected, reason.to_string());
     });
 }
 
@@ -744,6 +922,7 @@ async fn request_connection(
             )
         })?
         .map_err(|e| format!("could not connect: {e}"))?;
+    limits::widen(&conn, &state.limits);
     lock(&state.requests).insert(id, conn.clone());
     Ok(conn)
 }
@@ -794,12 +973,12 @@ async fn exchange(
 ) -> Result<Vec<u8>, String> {
     let id = addr.id;
     let conn = request_connection(endpoint, alpn, state, addr.clone()).await?;
-    match request_on(&conn, data, half_close, state.max_frame).await {
+    match request_on(&conn, data, half_close, state.limits.max_frame).await {
         Ok(answer) => Ok(answer),
         Err((true, _)) => {
             lock(&state.requests).remove(&id);
             let conn = request_connection(endpoint, alpn, state, addr).await?;
-            request_on(&conn, data, half_close, state.max_frame)
+            request_on(&conn, data, half_close, state.limits.max_frame)
                 .await
                 .map_err(|(_, why)| why)
         }
@@ -808,28 +987,49 @@ async fn exchange(
 }
 
 async fn accept_connections(endpoint: Endpoint, state: Arc<State>) {
+    let mut pace = Pace::new(Instant::now());
     while let Some(incoming) = endpoint.accept().await {
+        // Nobody knows who that is yet, and the address may be somebody else's. One that is ignored knocks again after a moment.
+        let Ok(place) = state.greeting.clone().try_acquire_owned() else {
+            incoming.ignore();
+            continue;
+        };
+        if limits::MAX_GREETING - state.greeting.available_permits() > limits::EASY_GREETING && !incoming.remote_addr_validated() {
+            let _ = incoming.retry();
+            continue;
+        }
+        if !pace.may(Instant::now()) {
+            incoming.ignore();
+            continue;
+        }
         let state = state.clone();
         tokio::spawn(async move {
-            match incoming.await {
-                Ok(conn) if !state.accepts(&conn.remote_id()) => {
-                    // Close before reading any stream so unlisted peers learn only the refusal.
-                    let peer = conn.remote_id();
-                    conn.close(VarInt::from_u32(NOT_ALLOWED), b"not an allowed peer");
-                    state.push(IrohEvent::new(
-                        IrohEventKind::Error,
-                        0,
-                        format!("refused a connection from {peer}: not an allowed peer"),
-                    ));
-                }
-                Ok(conn) => adopt(&state, conn),
-                Err(e) => state.push(IrohEvent::new(
-                    IrohEventKind::Error,
-                    0,
-                    format!("could not accept a connection: {e}"),
-                )),
+            let greeted = tokio::time::timeout(limits::GREETING_TIME, async { incoming.await }).await;
+            drop(place);
+            match greeted {
+                Ok(Ok(conn)) => take_in(&state, conn),
+                Ok(Err(e)) => state.push_about_stranger(format!("could not accept a connection: {e}")),
+                Err(_) => state.push_about_stranger("could not accept a connection: it took too long".to_string()),
             }
         });
+    }
+}
+
+/// A connection from somebody else, whose key is known now.
+fn take_in(state: &Arc<State>, conn: Connection) {
+    let peer = conn.remote_id();
+    if !state.accepts(&peer) {
+        // Close before reading any stream so unlisted peers learn only the refusal.
+        conn.close(VarInt::from_u32(NOT_ALLOWED), b"not an allowed peer");
+        state.push_about_stranger(format!("refused a connection from {peer}: not an allowed peer"));
+        return;
+    }
+    match state.seats.clone().try_acquire_owned() {
+        Ok(seat) => adopt(state, conn, Some(seat)),
+        Err(_) => {
+            conn.close(VarInt::from_u32(TOO_MANY), b"too many connections");
+            state.push_about_stranger(format!("refused a connection from {peer}: there are {} already", state.limits.seats));
+        }
     }
 }
 
@@ -842,8 +1042,12 @@ async fn announce_ready(endpoint: Endpoint, state: Arc<State>) {
             state.push(IrohEvent::new(IrohEventKind::Ready, 0, ticket));
             return;
         }
-        if addr.updated().await.is_err() {
-            return;
+        tokio::select! {
+            changed = addr.updated() => if changed.is_err() {
+                return;
+            },
+            // (the watcher does not end with the endpoint)
+            () = endpoint.closed() => return,
         }
     }
 }
@@ -852,70 +1056,173 @@ async fn send_frames(peer: Arc<Peer>, track: u32, slot: Arc<Slot>) {
     loop {
         tokio::select! {
             _ = slot.wake.notified() => {}
+            () = peer.ended.wait() => return,
             _ = peer.conn.closed() => return,
         }
         let Some(frame) = lock(&slot.pending).take() else {
             continue;
         };
-        let Ok(mut stream) = peer.conn.open_uni().await else {
-            return;
+        let sent = tokio::select! {
+            sent = send_frame(&peer, track, &frame) => sent,
+            // (the stream is given up with the half of the frame that has left)
+            () = peer.ended.wait() => return,
         };
-        let _ = stream.set_priority(peer.priorities.frame(track));
-        let mut header = [0u8; 13];
-        header[0] = FRAME_STREAM;
-        header[1..5].copy_from_slice(&track.to_le_bytes());
-        header[5..].copy_from_slice(&frame.sequence.to_le_bytes());
-        if stream.write_all(&header).await.is_err() || stream.write_all(&frame.data).await.is_err()
-        {
-            continue;
-        }
-        if stream.finish().is_ok() {
-            peer.frames_sent.fetch_add(1, Ordering::Relaxed);
+        match sent {
+            Ok(()) => {
+                peer.frames_sent.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(true) => return,
+            Err(false) => {}
         }
     }
 }
 
-async fn send_messages(peer: Arc<Peer>, mut outbox: mpsc::UnboundedReceiver<(u64, Vec<u8>)>) {
+/// One frame on a stream of its own. `Err(true)`: no stream can be opened, the connection is gone.
+async fn send_frame(peer: &Peer, track: u32, frame: &Outbound) -> Result<(), bool> {
+    let mut stream = GivenUp(peer.conn.open_uni().await.map_err(|_| true)?, false);
+    let _ = stream.0.set_priority(peer.priorities.frame(track));
+    let mut header = [0u8; 13];
+    header[0] = FRAME_STREAM;
+    header[1..5].copy_from_slice(&track.to_le_bytes());
+    header[5..].copy_from_slice(&frame.sequence.to_le_bytes());
+    stream.0.write_all(&header).await.map_err(|_| false)?;
+    stream.0.write_all(&frame.data).await.map_err(|_| false)?;
+    stream.1 = true;
+    stream.0.finish().map_err(|_| false)
+}
+
+/// A stream that is reset when it is dropped before it was whole. (One that is only dropped is finished, and the half would be taken for all.)
+struct GivenUp(SendStream, bool);
+
+impl Drop for GivenUp {
+    fn drop(&mut self) {
+        if !self.1 {
+            let _ = self.0.reset(VarInt::from_u32(CLOSED_BY_APP));
+        }
+    }
+}
+
+fn close_by_app(conn: &Connection) {
+    conn.close(VarInt::from_u32(CLOSED_BY_APP), b"disconnected by the application");
+}
+
+async fn send_messages(peer: Arc<Peer>, mut outbox: mpsc::UnboundedReceiver<Letter>) {
     let conn = &peer.conn;
     let mut stream: Option<SendStream> = None;
-    loop {
-        let (sequence, data) = tokio::select! {
-            next = outbox.recv() => match next {
-                Some(message) => message,
-                None => break,
-            },
+    // whether the last thing that was sent is a word
+    let mut said = false;
+    let last = loop {
+        let letter = tokio::select! {
+            biased;
+            () = peer.ended.wait() => break last_word(&peer, &mut outbox),
             _ = conn.closed() => return,
+            next = outbox.recv() => match next {
+                Some(letter) => letter,
+                None => break None,
+            },
         };
-        if stream.is_none() {
-            let Ok(mut opened) = conn.open_uni().await else {
-                return;
-            };
-            if opened.write_all(&[MESSAGE_STREAM]).await.is_err() {
-                return;
+        let is_word = letter.data.len() <= LAST_WORD_BYTES;
+        let (sent, last) = {
+            let mut sending = std::pin::pin!(send_message(&peer, &mut stream, &letter));
+            tokio::select! {
+                biased;
+                () = peer.ended.wait() => match last_word(&peer, &mut outbox) {
+                    // this one is the last word
+                    None if is_word => (sending.await, Some(None)),
+                    word => (None, Some(word)),
+                },
+                sent = &mut sending => (sent, None),
             }
-            stream = Some(opened);
-        }
-        let Some(open) = stream.as_mut() else {
-            return;
         };
-        // Per message, so `set_message_priority` applies to the open stream too.
-        let _ = open.set_priority(peer.priorities.message());
-        let mut header = [0u8; 12];
-        header[..8].copy_from_slice(&sequence.to_le_bytes());
-        header[8..].copy_from_slice(&(data.len() as u32).to_le_bytes());
-        if open.write_all(&header).await.is_err() || open.write_all(&data).await.is_err() {
-            return;
+        peer.message_left(letter.data.len());
+        said = is_word && sent.is_some();
+        match last {
+            Some(word) => break word,
+            None if sent.is_none() => return,
+            None => {}
         }
-        peer.message_left(data.len());
+    };
+    if peer.ended.is_set() {
+        if last.is_some() || !said {
+            // (what still waits in the transport is not sent any more, and the half of a message is none)
+            give_up(&mut stream);
+        }
+        if let Some(word) = &last {
+            let _ = send_message(&peer, &mut stream, word).await;
+            peer.message_left(word.data.len());
+        }
     }
     if let Some(mut open) = stream {
         let _ = open.finish();
+        if peer.ended.is_set() {
+            // (until the peer has all of it; `disconnect` does not wait for ever)
+            let _ = open.stopped().await;
+        }
+    }
+    if peer.ended.is_set() {
+        close_by_app(conn);
     }
 }
 
+/// The last message that waits, when it is a word; the others are not sent.
+fn last_word(peer: &Peer, outbox: &mut mpsc::UnboundedReceiver<Letter>) -> Option<Letter> {
+    let mut last: Option<Letter> = None;
+    while let Ok(letter) = outbox.try_recv() {
+        if let Some(before) = last.replace(letter) {
+            peer.message_left(before.data.len());
+        }
+    }
+    if let Some(large) = last.take_if(|letter| letter.data.len() > LAST_WORD_BYTES) {
+        peer.message_left(large.data.len());
+    }
+    last
+}
+
+fn give_up(stream: &mut Option<SendStream>) {
+    if let Some(mut open) = stream.take() {
+        let _ = open.reset(VarInt::from_u32(CLOSED_BY_APP));
+    }
+}
+
+/// Writes one message to the peer's message stream, which is opened for the first one. `None`: the connection is gone.
+async fn send_message(peer: &Peer, stream: &mut Option<SendStream>, letter: &Letter) -> Option<()> {
+    let is_new = stream.is_none();
+    if is_new {
+        // (kept from the first moment on: one that is dropped is finished, not given up)
+        *stream = Some(peer.conn.open_uni().await.ok()?);
+    }
+    let open = stream.as_mut()?;
+    if is_new {
+        open.write_all(&[MESSAGE_STREAM]).await.ok()?;
+    }
+    // Per message, so `set_message_priority` applies to the open stream too.
+    let _ = open.set_priority(peer.priorities.message());
+    let mut header = [0u8; 12];
+    header[..8].copy_from_slice(&letter.sequence.to_le_bytes());
+    header[8..].copy_from_slice(&(letter.data.len() as u32).to_le_bytes());
+    open.write_all(&header).await.ok()?;
+    open.write_all(&letter.data).await.ok()
+}
+
+/// Reads the peer's streams until the connection has ended and everything that had arrived is read, or the application is done with the peer.
 async fn receive_streams(state: Arc<State>, peer: Arc<Peer>) {
-    while let Ok(stream) = peer.conn.accept_uni().await {
-        tokio::spawn(receive_stream(state.clone(), peer.clone(), stream));
+    let mut readers = JoinSet::new();
+    loop {
+        tokio::select! {
+            () = peer.ended.wait() => break,
+            stream = peer.conn.accept_uni() => match stream {
+                Ok(stream) => {
+                    readers.spawn(receive_stream(state.clone(), peer.clone(), stream));
+                }
+                Err(_) => break,
+            },
+            Some(_) = readers.join_next(), if !readers.is_empty() => {}
+        }
+    }
+    tokio::select! {
+        // (a reader that is dropped tells the peer to stop)
+        () = peer.ended.wait() => {}
+        () = async { while readers.join_next().await.is_some() {} } => {}
     }
 }
 
@@ -924,6 +1231,7 @@ async fn receive_stream(state: Arc<State>, peer: Arc<Peer>, mut stream: RecvStre
     if stream.read_exact(&mut kind).await.is_err() {
         return;
     }
+    let max_frame = state.limits.max_frame;
     match kind[0] {
         FRAME_STREAM => {
             let mut header = [0u8; 12];
@@ -933,16 +1241,9 @@ async fn receive_stream(state: Arc<State>, peer: Arc<Peer>, mut stream: RecvStre
             let track = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
             let mut sequence = [0u8; 8];
             sequence.copy_from_slice(&header[4..]);
-            let data = match stream.read_to_end(state.max_frame).await {
-                Ok(data) => data,
-                Err(ReadToEndError::TooLong) => {
-                    let _ = stream.stop(VarInt::from_u32(PROTOCOL_VIOLATION));
-                    return;
-                }
-                Err(ReadToEndError::Read(_)) => return,
-            };
-            peer.frames_received.fetch_add(1, Ordering::Relaxed);
-            state.offer_frame(&peer, track, u64::from_le_bytes(sequence), data);
+            if let Some((data, room)) = read_frame(&peer, &mut stream, max_frame).await {
+                state.offer_frame(&peer, track, u64::from_le_bytes(sequence), data, room);
+            }
         }
         MESSAGE_STREAM => loop {
             let mut header = [0u8; 12];
@@ -953,26 +1254,72 @@ async fn receive_stream(state: Arc<State>, peer: Arc<Peer>, mut stream: RecvStre
             sequence.copy_from_slice(&header[..8]);
             let length =
                 u32::from_le_bytes([header[8], header[9], header[10], header[11]]) as usize;
-            if length > state.max_frame {
+            if length > max_frame {
                 let _ = stream.stop(VarInt::from_u32(PROTOCOL_VIOLATION));
                 return;
             }
-            let mut data = vec![0u8; length];
-            if stream.read_exact(&mut data).await.is_err() {
+            // (before the memory is taken, on whatever number of streams; it is given back when the app has the message)
+            let Some(room) = peer.room_messages.take(length + OVERHEAD).await else {
+                return;
+            };
+            let Some(data) = read_message(&peer, &mut stream, length).await else {
+                return;
+            };
+            if !state.push_message(&peer, u64::from_le_bytes(sequence), data, room) {
                 return;
             }
-            state.push(IrohEvent::payload(
-                IrohEventKind::Message,
-                peer.id,
-                0,
-                u64::from_le_bytes(sequence),
-                data,
-            ));
         },
         _ => {
             let _ = stream.stop(VarInt::from_u32(PROTOCOL_VIOLATION));
         }
     }
+}
+
+/// The `length` bytes of a message. One that has taken of the room of all, and does not come while that room is short, ends the connection: others
+/// wait for it. `None`: it broke off.
+async fn read_message(peer: &Peer, stream: &mut RecvStream, length: usize) -> Option<Vec<u8>> {
+    let mut data = vec![0u8; length];
+    let (mut got, began) = (0, Instant::now());
+    while got < length {
+        match tokio::time::timeout(limits::LOOK_AGAIN, stream.read(&mut data[got..])).await {
+            Ok(Ok(Some(read))) => got += read,
+            Ok(_) => return None,
+            Err(_) => {}
+        }
+        let size = length + OVERHEAD;
+        if !peer.room_messages.is_own(size) && limits::is_stuck(began, Instant::now(), got) && peer.room_messages.is_short(size) {
+            peer.conn.close(VarInt::from_u32(PROTOCOL_VIOLATION), b"a message does not come");
+            return None;
+        }
+    }
+    Some(data)
+}
+
+/// Reads a frame to its end, with room for each piece of it. `None`: it broke off, is too large, or there is no room for it (a frame may be lost:
+/// the next one is newer).
+async fn read_frame(peer: &Peer, stream: &mut RecvStream, max_frame: usize) -> Option<(Vec<u8>, Vec<Taken>)> {
+    let mut data: Vec<u8> = Vec::new();
+    let mut rooms = vec![peer.room_frames.try_take(OVERHEAD)?];
+    while let Some(piece) = stream.read_chunk(64 * 1024).await.ok()? {
+        let size = data.len() + piece.len();
+        if size > max_frame {
+            let _ = stream.stop(VarInt::from_u32(PROTOCOL_VIOLATION));
+            return None;
+        }
+        if size > data.capacity() {
+            // (it grows by halves: what is counted is what the memory is)
+            let capacity = size.max(data.capacity() / 2 * 3).min(max_frame);
+            let Some(room) = peer.room_frames.try_take(capacity - data.capacity()) else {
+                let _ = stream.stop(VarInt::from_u32(CLOSED_BY_APP));
+                peer.frames_skipped.fetch_add(1, Ordering::Relaxed);
+                return None;
+            };
+            rooms.push(room);
+            data.reserve_exact(capacity - data.len());
+        }
+        data.extend_from_slice(&piece);
+    }
+    Some((data, rooms))
 }
 
 #[cfg(test)]
@@ -1468,3 +1815,7 @@ mod tests {
 #[cfg(test)]
 #[path = "engine_test.rs"]
 mod local_discovery_tests;
+
+#[cfg(test)]
+#[path = "flood_test.rs"]
+mod flood_test;

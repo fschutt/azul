@@ -12,6 +12,8 @@ mod discovery;
 #[cfg(az_iroh_engine)]
 mod engine;
 #[cfg(az_iroh_engine)]
+mod limits;
+#[cfg(az_iroh_engine)]
 mod multicast_lock;
 #[cfg(az_iroh_engine)]
 mod nearby;

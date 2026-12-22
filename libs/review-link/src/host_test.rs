@@ -163,6 +163,34 @@ fn thumb(id: u32) -> Thumbnail {
 
 // ---- who may talk
 
+/// While a pairing is open anybody may connect. Whoever sends more than a pairing takes is cut off; a phone whose person takes his time is not.
+#[test]
+fn a_phone_that_is_not_paired_may_be_slow_and_may_not_flood() {
+    let flood: [fn(u32) -> Frame; 2] = [|nonce| Frame::Ping { nonce }, |_| Frame::PairRequest { proof: [0; 32], phone_name: "x".into() }];
+    for frame in flood {
+        let mut w = World::new();
+        let _offer = w.host.begin_pairing(w.now).expect("an offer");
+        w.dial();
+        for nonce in 0..100 {
+            if !w.disconnected {
+                w.send(&frame(nonce));
+            }
+        }
+        assert!(w.disconnected, "{:?}", frame(1));
+        assert!(w.take_frames().len() < 60, "and it was not answered all the time");
+    }
+    let mut w = World::new();
+    let _offer = w.host.begin_pairing(w.now).expect("an offer");
+    w.auto_pong = true;
+    w.dial();
+    w.hello();
+    for nonce in 0..55 {
+        w.send(&Frame::Ping { nonce });
+        w.step(crate::limits::PING_INTERVAL_MS);
+    }
+    assert!(!w.disconnected, "two minutes of heartbeats");
+}
+
 #[test]
 fn the_host_tells_its_ticket_when_the_endpoint_knows_its_address() {
     let net = MockNet::new();
