@@ -1,7 +1,7 @@
 [
   {
     "name": "azmail_phone_a_long_mailbox_names_the_row_at_the_top_edge_exactly_at_text_scale_2",
-    "description": "AzMail's phone layout at 360 x 640 with a long sample mailbox (the test hooks: AZMAIL_SAMPLE_MESSAGES=2000 synthetic messages, one date group, message k at slot k under the strip) at the system text size 2.0, which the file sets itself (`set_system_accessibility`). The rows and the strip are drawn in rem, so a message row is 88 px and the strip 40 px; the list reads the scale from a rendered row. The list is scrolled by the mouse wheel to the row that is the 101st, 480th, 1st, 1900th and 101st message, each time half a row (44 px) into its row, and after each scroll it stands at exactly that offset, the Preview shows exactly that message and the selected row is 88 px tall. The 480th is past the edge of the 200-row window the app renders: the window slides under the view and the list does not jump. The same as list_scroll.json at the text size where a wrong scale would show first.",
+    "description": "AzMail's phone layout at 360 x 640 with a long sample mailbox (the test hooks: AZMAIL_SAMPLE_MESSAGES=2000 synthetic messages, one date group, message k at slot k under the strip) at the system text size 2.0, which the file sets itself (`set_system_accessibility`). The rows and the strip are drawn in rem, so a message row is 88 px and the strip 40 px; the list reads the scale from a rendered row. The list is scrolled by the mouse wheel to the row that is the 101st, 480th, 1st, 1900th and 101st message, each time half a row (44 px) into its row, and after each scroll it stands at exactly that offset, the Preview shows exactly that message and the selected row is 88 px tall. The 480th is past the edge of the 200-row window the app renders: the window slides under the view and the list does not jump. The same as list_scroll.json at the text size where a wrong scale would show first. One wheel step of the engine moves a view at most 10,000 px, so a long way takes several.",
     "steps": [
       {
         "op": "set_mode",
@@ -154,7 +154,40 @@
         "x": 200,
         "y": 382,
         "delta_x": 0,
-        "delta_y": -33352
+        "delta_y": -9600
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wheel",
+        "x": 200,
+        "y": 382,
+        "delta_x": 0,
+        "delta_y": -9600
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wheel",
+        "x": 200,
+        "y": 382,
+        "delta_x": 0,
+        "delta_y": -9600
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wheel",
+        "x": 200,
+        "y": 382,
+        "delta_x": 0,
+        "delta_y": -4552
       },
       {
         "op": "wait",
@@ -256,7 +289,51 @@
         "x": 200,
         "y": 384,
         "delta_x": 0,
-        "delta_y": 42152
+        "delta_y": 9600
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wheel",
+        "x": 200,
+        "y": 384,
+        "delta_x": 0,
+        "delta_y": 9600
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wheel",
+        "x": 200,
+        "y": 384,
+        "delta_x": 0,
+        "delta_y": 9600
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wheel",
+        "x": 200,
+        "y": 384,
+        "delta_x": 0,
+        "delta_y": 9600
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wheel",
+        "x": 200,
+        "y": 384,
+        "delta_x": 0,
+        "delta_y": 3752
       },
       {
         "op": "wait",
@@ -358,7 +435,194 @@
         "x": 200,
         "y": 386,
         "delta_x": 0,
-        "delta_y": -167112
+        "delta_y": -9600
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wheel",
+        "x": 200,
+        "y": 386,
+        "delta_x": 0,
+        "delta_y": -9600
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wheel",
+        "x": 200,
+        "y": 386,
+        "delta_x": 0,
+        "delta_y": -9600
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wheel",
+        "x": 200,
+        "y": 386,
+        "delta_x": 0,
+        "delta_y": -9600
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wheel",
+        "x": 200,
+        "y": 386,
+        "delta_x": 0,
+        "delta_y": -9600
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wheel",
+        "x": 200,
+        "y": 386,
+        "delta_x": 0,
+        "delta_y": -9600
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wheel",
+        "x": 200,
+        "y": 386,
+        "delta_x": 0,
+        "delta_y": -9600
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wheel",
+        "x": 200,
+        "y": 386,
+        "delta_x": 0,
+        "delta_y": -9600
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wheel",
+        "x": 200,
+        "y": 386,
+        "delta_x": 0,
+        "delta_y": -9600
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wheel",
+        "x": 200,
+        "y": 386,
+        "delta_x": 0,
+        "delta_y": -9600
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wheel",
+        "x": 200,
+        "y": 386,
+        "delta_x": 0,
+        "delta_y": -9600
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wheel",
+        "x": 200,
+        "y": 386,
+        "delta_x": 0,
+        "delta_y": -9600
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wheel",
+        "x": 200,
+        "y": 386,
+        "delta_x": 0,
+        "delta_y": -9600
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wheel",
+        "x": 200,
+        "y": 386,
+        "delta_x": 0,
+        "delta_y": -9600
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wheel",
+        "x": 200,
+        "y": 386,
+        "delta_x": 0,
+        "delta_y": -9600
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wheel",
+        "x": 200,
+        "y": 386,
+        "delta_x": 0,
+        "delta_y": -9600
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wheel",
+        "x": 200,
+        "y": 386,
+        "delta_x": 0,
+        "delta_y": -9600
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wheel",
+        "x": 200,
+        "y": 386,
+        "delta_x": 0,
+        "delta_y": -3912
       },
       {
         "op": "wait",
@@ -460,7 +724,183 @@
         "x": 200,
         "y": 388,
         "delta_x": 0,
-        "delta_y": 158312
+        "delta_y": 9600
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wheel",
+        "x": 200,
+        "y": 388,
+        "delta_x": 0,
+        "delta_y": 9600
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wheel",
+        "x": 200,
+        "y": 388,
+        "delta_x": 0,
+        "delta_y": 9600
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wheel",
+        "x": 200,
+        "y": 388,
+        "delta_x": 0,
+        "delta_y": 9600
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wheel",
+        "x": 200,
+        "y": 388,
+        "delta_x": 0,
+        "delta_y": 9600
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wheel",
+        "x": 200,
+        "y": 388,
+        "delta_x": 0,
+        "delta_y": 9600
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wheel",
+        "x": 200,
+        "y": 388,
+        "delta_x": 0,
+        "delta_y": 9600
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wheel",
+        "x": 200,
+        "y": 388,
+        "delta_x": 0,
+        "delta_y": 9600
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wheel",
+        "x": 200,
+        "y": 388,
+        "delta_x": 0,
+        "delta_y": 9600
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wheel",
+        "x": 200,
+        "y": 388,
+        "delta_x": 0,
+        "delta_y": 9600
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wheel",
+        "x": 200,
+        "y": 388,
+        "delta_x": 0,
+        "delta_y": 9600
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wheel",
+        "x": 200,
+        "y": 388,
+        "delta_x": 0,
+        "delta_y": 9600
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wheel",
+        "x": 200,
+        "y": 388,
+        "delta_x": 0,
+        "delta_y": 9600
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wheel",
+        "x": 200,
+        "y": 388,
+        "delta_x": 0,
+        "delta_y": 9600
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wheel",
+        "x": 200,
+        "y": 388,
+        "delta_x": 0,
+        "delta_y": 9600
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wheel",
+        "x": 200,
+        "y": 388,
+        "delta_x": 0,
+        "delta_y": 9600
+      },
+      {
+        "op": "wait",
+        "ms": 50
+      },
+      {
+        "op": "wheel",
+        "x": 200,
+        "y": 388,
+        "delta_x": 0,
+        "delta_y": 4712
       },
       {
         "op": "wait",
