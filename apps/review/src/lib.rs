@@ -370,6 +370,8 @@ pub struct AppState {
     /// The files (their keys) that have nothing to tell any more once an archive with what is here now is on the disk: the finished
     /// clips' own, and the archive the disk had refused.
     pub taken_in: Vec<String>,
+    /// The open file is being left: the key its archive went to, and how many samples of the clip that records are in it.
+    pub left_in: Option<(String, usize)>,
     pub level_samples: usize,
     /// The level of the last packet of voice, 0 to 1 (the recording's meter).
     pub level: f32,
@@ -514,6 +516,7 @@ impl AppState {
             clip_by_key: false,
             clip_part: None,
             taken_in: Vec::new(),
+            left_in: None,
             level_samples: 0,
             level: 0.0,
             visible_page: 0,
@@ -1021,11 +1024,7 @@ impl AppState {
         self.notes.clear();
         // the clips are in the archive of the file they were recorded on
         self.clips.clear();
-        self.recording = None;
-        // (their files go when that archive is on the disk; one that never gets there is taken back when the file opens again)
-        self.clip_by_key = false;
-        self.clip_part = None;
-        self.taken_in.clear();
+        self.clip_left();
         self.level_samples = 0;
         self.history.clear();
         self.redo_stack.clear();

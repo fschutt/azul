@@ -4,10 +4,11 @@
 //! the samples behind it (16 bit, as the archive keeps them).
 //!
 //! The file goes when an archive that holds the whole clip is on the disk. One that is still there when its file is opened again is the
-//! clip of a run that ended badly: it is taken back, unless the archive has it.
+//! clip of a run that ended badly: it is taken back, unless the archive has it. While a clip is being written its file is locked, so that
+//! another window on the same data does not take it for one that was left.
 //!
-//! The writing is a thread's own; the window hands it packets and never waits. Everything read back is held to a cap, and a file that is
-//! no clip is left alone.
+//! The writing is a thread's own; the window hands it packets and never waits. A file is written to a cap and no further (the clip goes on
+//! in memory, and in the archive), and a file that is no clip, or longer than any of ours, is left alone.
 
 use std::{
     io::{BufWriter, Write as _},
@@ -28,7 +29,7 @@ pub const SUFFIX: &str = ".part";
 const MAX_WAITING: usize = 512;
 /// How much sound is written between two calls that make the system put it on the disk, samples (about two seconds).
 const SYNC_EVERY: usize = 96_000;
-/// The most samples taken back from a file: three hours at 48 kHz.
+/// The most samples of a file: three hours at 48 kHz.
 pub const MAX_SAMPLES: usize = 48_000 * 60 * 180;
 /// The longest first line, bytes.
 const MAX_HEAD: usize = 16 * 1024;
@@ -44,16 +45,19 @@ struct Head {
     rate: u32,
 }
 
-/// The folder (as a key with a `/` at its end) of the clips of `file` of the folder `root`.
+/// The folder (as a key with a `/` at its end) of the clips of `file` of the folder `root`, by whatever way that folder was opened.
 #[must_use]
 pub fn folder_of(root: &Path, file: &str) -> String {
-    format!("{}/", app_key(ABOUT.app_folder, &format!("clips/{}", root_hash(&format!("{}\n{file}", root.display())))))
+    let folder = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    format!("{}/", app_key(ABOUT.app_folder, &format!("clips/{}", root_hash(&format!("{}\n{file}", folder.display())))))
 }
 
 /// The file of the clip that is being recorded.
 pub struct ClipPart {
     key: String,
     to_disk: Option<SyncSender<Vec<f32>>>,
+    /// How many samples it was given.
+    given: usize,
 }
 
 impl ClipPart {
@@ -75,7 +79,7 @@ impl ClipPart {
                 eprintln!("[AzReview] the voice clip is only in memory: {why}");
             }
         });
-        started.ok().map(|_running| Self { key, to_disk: Some(to_disk) })
+        started.ok().map(|_running| Self { key, to_disk: Some(to_disk), given: 0 })
     }
 
     /// The key of the file in the data folder.
@@ -84,11 +88,23 @@ impl ClipPart {
         &self.key
     }
 
+    /// Whether everything that was said so far is in the file or on its way there. When it is not (the disk is full, is too slow, or the
+    /// clip is longer than a file may be) the archive has to hold the clip while it is spoken.
+    #[must_use]
+    pub fn is_whole(&self) -> bool {
+        self.to_disk.is_some()
+    }
+
     /// The samples of a packet go to the file.
     pub fn push(&mut self, samples: &[f32]) {
         let Some(to_disk) = &self.to_disk else {
             return;
         };
+        self.given += samples.len();
+        if self.given > MAX_SAMPLES {
+            self.to_disk = None;
+            return;
+        }
         if let Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) = to_disk.try_send(samples.to_vec()) {
             // a gap would shift what comes after it: what is on the disk stays, the rest is in memory as before
             self.to_disk = None;
@@ -100,7 +116,10 @@ fn write_packets(path: &Path, head: &[u8], packets: &std::sync::mpsc::Receiver<V
     if let Some(dir) = path.parent() {
         azul_storage::durable::create_private_dirs(dir)?;
     }
-    let mut out = BufWriter::new(open_new(path)?);
+    let file = open_new(path)?;
+    // (a disk that knows no locks: two windows on one data folder are told apart by nothing then)
+    let _locked = file.try_lock();
+    let mut out = BufWriter::new(file);
     out.write_all(head)?;
     let mut since = 0;
     while let Ok(packet) = packets.recv() {
@@ -135,15 +154,23 @@ fn to_i16(sample: f32) -> i16 {
     (sample.clamp(-1.0, 1.0) * 32_767.0).round() as i16
 }
 
-/// The clip in the bytes of a file, when they are the clip of `file` of `root`; `None` for anything else.
+/// Whether the file at `path` is being written now, by this window or another one.
 #[must_use]
-pub fn read(bytes: &[u8], root: &Path, file: &str) -> Option<VoiceClip> {
+pub fn in_use(path: &Path) -> bool {
+    std::fs::File::open(path).is_ok_and(|file| matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
+}
+
+/// The clip in the bytes of a file, when they are a clip of `file` (which folder it is of is in the name of the place it lies in); `None`
+/// for anything else, and for one that is longer than any that is written here.
+#[must_use]
+pub fn read(bytes: &[u8], file: &str) -> Option<VoiceClip> {
     let end = bytes.iter().take(MAX_HEAD).position(|b| *b == b'\n')?;
     let head: Head = serde_json::from_slice(&bytes[..end]).ok()?;
-    if head.format != MAGIC || head.file != file || Path::new(&head.root) != root || head.rate == 0 || head.rate > 384_000 {
+    let sound = &bytes[end + 1..];
+    if head.format != MAGIC || head.file != file || head.rate == 0 || head.rate > 384_000 || sound.len() / 2 > MAX_SAMPLES {
         return None;
     }
-    let samples = bytes[end + 1..].chunks_exact(2).take(MAX_SAMPLES).map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32_767.0).collect();
+    let samples = sound.chunks_exact(2).map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32_767.0).collect();
     Some(VoiceClip { samples, sample_rate: head.rate, stroke_ids: Vec::new() })
 }
 
@@ -153,24 +180,40 @@ pub fn holds(clip: &VoiceClip, part: &VoiceClip) -> bool {
     clip.sample_rate == part.sample_rate && clip.samples.len() >= part.samples.len() && clip.samples.iter().zip(&part.samples).all(|(a, b)| (a - b).abs() <= SAME)
 }
 
-/// What the files of an open file's folder come to: the clips an earlier run did not get into the archive (`clips` are the ones it has),
-/// and the files that have nothing more to tell. `ours` are the files of this run, which are left alone.
+/// A clip that an earlier run did not get into the archive.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Back {
+    /// Its file.
+    pub key: String,
+    pub clip: VoiceClip,
+    /// The clip of the archive that is the beginning of it: this one takes its place.
+    pub instead_of: Option<usize>,
+}
+
+/// What the files of an open file's folder come to, `clips` being the ones its archive has: the clips that are not (or not wholly) in it, and
+/// the files that have nothing more to tell. `busy` says of a file that it is being written or is this run's own: it is left alone.
 #[must_use]
-#[allow(clippy::type_complexity)]
-pub fn left_over(files: Vec<(String, Vec<u8>)>, root: &Path, file: &str, clips: &[VoiceClip], ours: &[String]) -> (Vec<(String, VoiceClip)>, Vec<String>) {
-    let (mut back, mut done) = (Vec::new(), Vec::new());
+pub fn left_over(files: Vec<(String, Vec<u8>)>, file: &str, clips: &[VoiceClip], busy: &dyn Fn(&str) -> bool) -> (Vec<Back>, Vec<String>) {
+    let (mut back, mut done): (Vec<Back>, Vec<String>) = (Vec::new(), Vec::new());
     for (key, bytes) in files {
-        if ours.contains(&key) {
+        if busy(&key) {
             continue;
         }
-        let Some(part) = read(&bytes, root, file) else {
-            continue; // no clip of ours: it stays
+        let Some(part) = read(&bytes, file) else {
+            eprintln!("[AzReview] {key} is no voice clip of this file: it stays where it is");
+            continue;
         };
         if part.samples.is_empty() || clips.iter().any(|clip| holds(clip, &part)) {
             done.push(key);
-        } else {
-            back.push((key, part));
+            continue;
         }
+        let instead_of = clips
+            .iter()
+            .enumerate()
+            .filter(|(i, clip)| !clip.samples.is_empty() && holds(&part, clip) && back.iter().all(|b| b.instead_of != Some(*i)))
+            .max_by_key(|(_, clip)| clip.samples.len())
+            .map(|(i, _)| i);
+        back.push(Back { key, clip: part, instead_of });
     }
     (back, done)
 }

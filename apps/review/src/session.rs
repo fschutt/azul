@@ -354,9 +354,16 @@ const ZIP_LEVEL: u8 = 1;
 /// tree on a Thread (`crate::save_session`).
 #[must_use]
 pub fn archive(s: &AppState) -> (String, Vec<u8>) {
+    archive_with(s, true)
+}
+
+/// [`archive`]; `spoken`: with the clip that is being recorded. Without it where that one is on the disk in a file of its own
+/// (`clip_part`): it is long, and it is another one at every stroke.
+#[must_use]
+pub fn archive_with(s: &AppState, spoken: bool) -> (String, Vec<u8>) {
     let mut zip = Zip::create();
 
-    let clips: Vec<&VoiceClip> = s.clips.iter().chain(s.recording.iter()).collect();
+    let clips: Vec<&VoiceClip> = s.clips.iter().chain(s.recording.iter().filter(|_| spoken)).collect();
     for (i, c) in clips.iter().enumerate() {
         zip.add_file(wav_name(i), bytes(&wav(&c.samples, c.sample_rate)));
     }

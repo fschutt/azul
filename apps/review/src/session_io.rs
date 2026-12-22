@@ -152,6 +152,13 @@ impl Shelf {
         self.waiting.iter().rev().chain(self.writing.iter()).chain(self.stuck.iter()).find(|w| w.key == key).map(|w| w.bytes.as_slice())
     }
 
+    /// The newest archive for `key` that is not on the disk yet holds the file `held` too.
+    fn holds_too(&mut self, key: &str, held: &str) {
+        if let Some(write) = self.waiting.iter_mut().rev().chain(self.writing.iter_mut()).find(|w| w.key == key) {
+            write.holds.push(held.to_string());
+        }
+    }
+
     /// The files that have nothing more to tell when the write under way worked.
     #[must_use]
     pub fn held_by_write(&self) -> Vec<String> {
@@ -262,7 +269,9 @@ impl Found {
 pub type Read = Result<Option<Vec<u8>>, String>;
 
 /// [`pick`] where the disk may refuse an archive that is there: what cannot be read is not written over. The file goes on under its own
-/// key, and when that one is refused under a second one (`second`: what stands there from an earlier time), which is read back too.
+/// key, and when that one is refused under a second one (`second`: what stands there from an earlier time), which is read back too. The
+/// second one also serves where the plain name is refused and the file has no other: whose archive that is cannot be said, and marks under
+/// the own key would hide it for ever.
 #[must_use]
 pub fn pick_read(root: &Path, file: &str, plain: Read, own: Read, second: Read) -> Found {
     let own_key = keys_of(root, file).1;
@@ -273,11 +282,11 @@ pub fn pick_read(root: &Path, file: &str, plain: Read, own: Read, second: Read) 
             Err(why) => Err((why, bytes)),
         }),
         // not even that one: a third, so that nothing that is there is written over
-        Err(_) if own.is_err() => return Found::at(second_key(&other)),
+        Err(_) if own.is_err() || (plain.is_err() && matches!(own, Ok(None))) => return Found::at(second_key(&other)),
         Err(_) => None,
     };
     let mut found = match (plain, own) {
-        (_, Err(_)) => {
+        (_, Err(_)) | (Err(_), Ok(None)) => {
             let mut found = Found::at(other);
             match second {
                 Some(Ok(loaded)) => found.loaded = Some(loaded),
@@ -288,11 +297,15 @@ pub fn pick_read(root: &Path, file: &str, plain: Read, own: Read, second: Read) 
         }
         (Ok(plain), Ok(own)) => pick(root, file, plain, own),
         (Err(_), Ok(Some(own))) => pick(root, file, None, Some(own)),
-        (Err(_), Ok(None)) => Found::at(own_key),
     };
-    if let Some(Ok(loaded)) = second {
-        let loaded = without_known(loaded, found.loaded.as_ref());
-        found.meanwhile = Some((other, loaded));
+    match second {
+        Some(Ok(loaded)) => {
+            let loaded = without_known(loaded, found.loaded.as_ref());
+            found.meanwhile = Some((other, loaded));
+        }
+        // it stays where it is, and is told of where nothing worse is
+        Some(Err(damaged)) if found.damaged.is_none() => found.damaged = Some(damaged),
+        _ => {}
     }
     found
 }
@@ -338,9 +351,11 @@ impl AppState {
         !(self.strokes.is_empty() && self.slashes.is_empty() && self.notes.is_empty() && self.clips.is_empty() && self.recording.is_none())
     }
 
-    /// The archive of the open file as it is now, and where it goes.
-    fn open_write(&self) -> Write {
-        let (name, bytes) = session::archive(self);
+    /// The archive of the open file as it is now, and where it goes. The clip that records is in it when the file is `left`, or when the
+    /// disk does not have all of it.
+    fn open_write(&self, left: bool) -> Write {
+        let on_disk = self.clip_part.as_ref().is_some_and(clip_part::ClipPart::is_whole);
+        let (name, bytes) = session::archive_with(self, left || !on_disk);
         let key = self.shelf.open_key.clone().unwrap_or_else(|| app_key(ABOUT.app_folder, &name));
         Write { key, bytes, holds: self.taken_in.clone() }
     }
@@ -370,16 +385,30 @@ impl AppState {
             }
             self.take_in(found.meanwhile, found.loaded);
         }
-        let mut write = self.open_write();
-        // the clip that records ends with the file: all of it is in this archive
-        write.holds.extend(self.clip_part.as_ref().map(|part| part.key().to_string()));
+        let write = self.open_write(true);
+        self.left_in = Some((write.key.clone(), self.recording.as_ref().map_or(0, |clip| clip.samples.len())));
         now.extend(self.shelf.put(write));
         now
     }
 
+    /// Another file is open now: the clip that recorded has ended with the one that was left. All of it is in that one's archive when that was
+    /// built with it (it was, in the same call), and its own file goes with that archive's write.
+    pub(crate) fn clip_left(&mut self) {
+        let left = self.left_in.take();
+        if let (Some(part), Some((key, samples))) = (self.clip_part.take(), left) {
+            if self.recording.as_ref().is_some_and(|clip| clip.samples.len() == samples) {
+                self.shelf.holds_too(&key, part.key());
+            }
+        }
+        self.recording = None;
+        self.clip_by_key = false;
+        self.taken_in.clear();
+    }
+
     /// The archives of the open `file` and the clips beside them (`spoken`, [`clip_part`]) came from the disk: they are the file's marks from
-    /// now on. `None`: an answer for a file that was left, or a second one.
-    fn archives_came(&mut self, file: &str, plain: Read, own: Read, second: Read, spoken: Vec<(String, Vec<u8>)>) -> Option<Came> {
+    /// now on. `in_memory`: one of them is not on the disk yet, so nothing that it holds may go. `None`: an answer for a file that was left,
+    /// or a second one.
+    fn archives_came(&mut self, file: &str, plain: Read, own: Read, second: Read, spoken: Vec<(String, Vec<u8>)>, in_memory: bool) -> Option<Came> {
         let found = pick_read(&self.root, file, plain, own, second);
         if !self.shelf.was_read(file, &found.key) {
             return None;
@@ -398,16 +427,26 @@ impl AppState {
         }
         // the clips of a run that ended while they were spoken
         let ours: Vec<String> = self.taken_in.iter().cloned().chain(self.clip_part.iter().map(|part| part.key().to_string())).collect();
-        let (back, gone) = clip_part::left_over(spoken, &self.root, file, &self.clips, &ours);
-        came.gone = gone;
+        let data_root = self.data_root.clone();
+        let busy = |key: &str| ours.iter().any(|ours| ours == key) || clip_part::in_use(&data_root.join(key));
+        let (back, gone) = clip_part::left_over(spoken, file, &self.clips, &busy);
+        if in_memory {
+            self.taken_in.extend(gone);
+        } else {
+            came.gone = gone;
+        }
         if !back.is_empty() {
             println!("AZREVIEW_CLIPS_BACK {}", back.len());
             came.save = true;
             came.changed = true;
         }
-        for (key, clip) in back {
-            self.clips.push(clip);
-            self.taken_in.push(key);
+        for back in back {
+            match back.instead_of.and_then(|i| self.clips.get_mut(i)) {
+                // the archive has the beginning of it, with the strokes it goes with
+                Some(clip) => clip.samples = back.clip.samples,
+                None => self.clips.push(back.clip),
+            }
+            self.taken_in.push(back.key);
         }
         Some(came)
     }
@@ -469,7 +508,7 @@ pub(crate) fn save_session(data: &RefAny, info: &mut CallbackInfo) {
             return;
         }
         let began = std::time::Instant::now();
-        let write = s.open_write();
+        let write = s.open_write(false);
         if s.perf.is_on() {
             let us = u32::try_from(began.elapsed().as_micros()).unwrap_or(u32::MAX);
             s.perf.archived(us);
@@ -540,11 +579,8 @@ extern "C" fn on_saved(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo)
                 }
             }
         }
-        let mut gone = if told { Vec::new() } else { s.shelf.held_by_write() };
+        let gone = if told { Vec::new() } else { s.shelf.held_by_write() };
         s.taken_in.retain(|key| !gone.contains(key));
-        // (another file could not be opened: its clip still records)
-        let records = s.clip_part.as_ref().map(|part| part.key().to_string());
-        gone.retain(|key| Some(key) != records.as_ref());
         (s.data_root.clone(), s.shelf.wrote(!told), gone)
     };
     spawn_deletes(&app, &mut info, &root, gone);
@@ -624,14 +660,20 @@ extern "C" fn on_loaded(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo
         let (plain_key, own_key) = keys_of(&s.root, &file);
         let (mut plain, mut own, mut second, mut ours): (Read, Read, Read, bool) = (Ok(None), Ok(None), Ok(None), false);
         let mut spoken = Vec::new();
+        let mut in_memory = false;
         let mut changed = false;
         for outcome in reply.outcomes {
-            if let FileOutcome::GotAll { files, .. } = outcome {
+            if let FileOutcome::GotAll { files, errors, .. } = outcome {
                 spoken = files;
+                for why in errors {
+                    println!("AZREVIEW_CLIP_ERROR {why}");
+                }
             } else if let FileOutcome::Got { key, result } = outcome {
                 ours |= key == plain_key;
                 // an archive the disk would not take yet is newer than the one it has
-                let read = s.shelf.newest(&key).map_or(result, |bytes| Ok(Some(bytes.to_vec())));
+                let newer = s.shelf.newest(&key).map(<[u8]>::to_vec);
+                in_memory |= newer.is_some();
+                let read = newer.map_or(result, |bytes| Ok(Some(bytes)));
                 if let Err(why) = &read {
                     println!("AZREVIEW_LOAD_ERROR {why}");
                     s.problem = Some(t_args("azreview-load-failed", &[("why", Arg::from(why))]));
@@ -650,7 +692,7 @@ extern "C" fn on_loaded(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo
         if !ours {
             return Update::DoNothing;
         }
-        let Some(came) = s.archives_came(&file, plain, own, second, spoken) else {
+        let Some(came) = s.archives_came(&file, plain, own, second, spoken, in_memory) else {
             return Update::DoNothing;
         };
         (s.data_root.clone(), came.writes, came.gone, came.save, changed || came.changed)
