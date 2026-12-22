@@ -498,15 +498,17 @@ fn add(parsed: &Parsed, env: &Env, host: &str, out: &mut dyn Write) -> Result<i3
     let engine = parsed.value("engine").map_or(Some(BackendKind::MySql), |word| BackendKind::from_word(word).filter(|_| ENGINES.contains(&word))).ok_or_else(|| Failure::usage(format!("relay add: --engine is one of {}", ENGINES.join(", "))))?;
     let key = crate::package::site_key(&crate::cli::home_of(env)?, host, &mut azul_crypto::rng::OsRng)?;
     let (entry, left_out) = store::add_to_folder(folder, sql, name, engine, &key).map_err(refused)?;
+    let shown = crate::sqlgate::settings::shown(&entry.template);
     if parsed.has("json") {
         let rows: Vec<Value> = left_out.iter().map(|one| json!({ "name": one.name, "handle": one.handle, "why": one.why })).collect();
-        say(out, &format!("{}\n", json!({ "ok": true, "name": name, "handle": entry.handle, "kind": entry.kind.word(), "params": entry.call_arity(), "refused": rows })))?;
+        say(out, &format!("{}\n", json!({ "ok": true, "name": name, "handle": entry.handle, "kind": entry.kind.word(), "params": entry.call_arity(), "shows": shown, "refused": rows })))?;
         return Ok(exit::OK);
     }
     for one in &left_out {
         say(out, &format!("{} ({}) stays as it is written and cannot run: it {}\n", one.name, one.handle, one.why))?;
     }
     say(out, &format!("{name}: handle {}, a {} with {} values\n", entry.handle, entry.kind.word(), entry.call_arity()))?;
+    say(out, &format!("Every visitor can run it and read what it gives: {shown}\n"))?;
     say(out, &format!("Next: azproxy relay push-statements --site {host} --folder {} --network NAME, then package and deploy the site\n", folder.display()))?;
     Ok(exit::OK)
 }

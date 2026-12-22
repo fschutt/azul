@@ -16,6 +16,7 @@ pub mod burst;
 pub mod classify;
 pub mod normalize;
 pub mod resultcache;
+pub mod settings;
 pub mod tokens;
 
 #[cfg(test)]
