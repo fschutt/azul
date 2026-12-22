@@ -1,9 +1,4 @@
-# Handles the layout as well as text layout, font decoding and 
-# image layout / image decoding. 
-# 
-# Intermediary crate for if you need font and image loading,
-# these cannot be in the core or css crates, because that would make 
-# those crate unnecessarily heavy
+# Layout, text layout, fonts and images: the parts that would make azul-core and azul-css too heavy.
 
 [package]
 readme = "../README.md"
@@ -17,13 +12,7 @@ keywords = ["gui", "user-interface", "svg", "graphics", "css" ]
 categories = ["gui"]
 repository = "https://github.com/maps4print/azul"
 edition = "2021"
-# These two integration tests `include_bytes!` fonts from the *workspace* asset tree —
-# `examples/assets/fonts/KoHo-Light.ttf` and `doc/fonts/SourceSerifPro-Regular.ttf` — which
-# live outside the crate root and so cannot be packaged alongside them. Cargo ships
-# `tests/` but not those fonts, leaving `cargo test` on the published crate unable to
-# compile. They are repo-only tests; keep them out of the package. (Contrast
-# `src/text3/mock_fonts.rs`, which is a `pub mod` and so had its fonts vendored into
-# `layout/assets/` instead.) The `publish_safety` CI job enforces this.
+# The tests include fonts from outside this folder, which a package cannot hold, so they stay out of it.
 exclude = [
     "tests",
     "benches",
@@ -33,52 +22,23 @@ exclude = [
     "src/e2e/scroll_frames_whole_pixel_tests.rs",
     "src/e2e/select_all_ops_tests.rs",
     "src/e2e/selection_drag_tests.rs",
-    # The two ~5 KiB mock fonts (azul-mock-mono/wide) under assets/fonts/test/ are NOT
-    # excluded: they're include_bytes!'d into the library (src/text3/mock_fonts.rs) and
-    # also serve as the #[cfg(test)] positive-control face, so they must ship.
+    # assets/fonts/test/ must stay in: src/text3/mock_fonts.rs includes the two mock fonts.
 ]
 resolver = "2"
 autoexamples = true
-# ONE integration-test binary instead of 118.
-#
-# Cargo compiles AND LINKS every auto-discovered `tests/*.rs` as its own binary,
-# each statically pulling in all of azul-layout plus its dependency graph.
-# Measured on this tree: 129 test binaries, 11.2 GB, averaging 89 MB each under
-# `[profile.release]` (`debug = 1`, `strip = false` — both deliberate, so samply
-# can resolve symbols), and larger still on the dev profile, where `debug = 2`
-# applies and no `[profile.dev]` override exists. It was the single largest
-# build cost in the repo, paid on every developer machine and every CI run of
-# `cargo test -p azul-layout --lib --tests`, and it filled this machine's disk
-# twice. Every test file is now a `#[path] mod` of `tests/all.rs`; that file
-# carries the registration list and the full rationale.
-#
-# The price of the switch: an UNREGISTERED `tests/*.rs` is silently never
-# compiled — it does not fail, it does not warn, it simply never runs.
-# `tests/integration_test_registry_is_exhaustive.rs` is the interlock that makes
-# that impossible to do by accident. Do not delete it.
+# One test binary instead of 118 (each links all of azul-layout). A file of tests/ runs only when tests/all.rs names it;
+# tests/integration_test_registry_is_exhaustive.rs fails when one is missing there.
 autotests = false
 
 [dependencies]
-# `codegen` only with this crate's `codegen` feature (below); layout's `GetHash`
-# imports use the ungated `azul_css::hash`.
+# `azul_css::codegen` comes with this crate's `codegen` feature.
 azul-css                = { version = "0.0.24", path = "../css", default-features = false, features = ["parser"] }
-# The parts of azul-core that need the CSS parser (above) or the system font
-# cache are on in every feature set, std or not: layout's loaders and callback
-# infos use them.
+# In every feature set: the loaders and callback infos use azul-core's CSS parser and font cache.
 azul-core              = { version = "0.0.24", path = "../core", default-features = false, features = ["css_parser", "system_fonts"] }
-# `pattern` form validation (11b-i-b). MINIMAL on purpose: only the string API,
-# no dependencies of its own. NOT optional-on-std, though -- regex-lite's own
-# lib.rs is `#[cfg(not(feature = "std"))] compile_error!("'std' is currently a
-# required feature")`, so it cannot be built without std at all. It is therefore
-# an optional dep enabled by `text_layout` (which implies std), matching the
-# `form` module's own gate.
+# For the `pattern` of a form field; switched on by `text_layout`, because it needs std.
 regex-lite              = { version = "0.1.9", default-features = false, features = ["string"], optional = true }
 image                   = { version = "0.25", default-features = false, optional = true }
-# The JPEG decoder behind `image`'s `jpeg`. Its x86 and NEON SIMD paths are ON: `image` depends on
-# zune-jpeg with the crate's default features and cargo unifies them with the `default-features = false`
-# here (cargo tree on Linux, macOS and Windows: `zune-jpeg | neon, std, x86`). They did not build before
-# 0.5.8 (SIMD calls outside `unsafe` blocks, https://github.com/image-rs/image/issues/2705), so this asks
-# for 0.5.8 or newer; image_formats_test.rs pins the manifest and the lock to it.
+# 0.5.8 or newer: older ones do not build with their SIMD paths, which `image` turns on. image_formats_test.rs holds it there.
 zune-jpeg               = { version = "0.5.8", default-features = false, features = ["std"], optional = true }
 rust-fontconfig = { version = "5.4", default-features = false, optional = true }
 libc                    = { version = "0.2", default-features = false, optional = true }
@@ -98,8 +58,7 @@ gl-context-loader       = { version = "0.1.8", default-features = false, optiona
 # text3 features
 unicode-bidi            = { version = "0.3.18", default-features = false, optional = true, features = ["hardcoded-data"]}
 thiserror = { version = "2.0.17", default-features = false }
-# The patterns embedded in the binary are chosen by the features of azul-layout: `text_layout_hyphenation`
-# embeds English (US) only (91 KB), `text_layout_hyphenation_all` all 82 languages (2.9 MB).
+# English by default, all languages with `text_layout_hyphenation_all`.
 hyphenation             = { version = "0.8.4", default-features = false, features = ["embed_en-us"], optional = true }
 unicode-segmentation    = { version = "1.12.0", default-features = false, optional = true }
 unicode-normalization   = { version = "0.1.24",  default-features = false, optional = true }
@@ -108,13 +67,9 @@ lru = { version = "0.19", default-features = false }
 taffy = { version = "0.10", default-features = false, features = ["std", "flexbox", "grid", "alloc", "taffy_tree", "block_layout", "calc", "content_size", "detailed_layout_info"] }
 base64 = "0.22.1"
 strfmt = { version = "0.2", optional = true }
-# tfd is desktop-only — its 0.1.0 release uses an outdated JNI API that
-# doesn't cross-compile for Android, and there is no native modal dialog
-# equivalent on iOS. Declared per-target below; the `extra` feature does
-# nothing on mobile.
+# tfd (native dialogs) stands below, per target: it does not build for Android, and iOS has no such dialogs.
 
-# ICU4X dependencies for internationalization
-# compiled_data is enabled by default to include all locale data
+# ICU4X. The locale data is compiled in.
 icu = { version = "2.1", optional = true }
 writeable = { version = "0.6", default-features = false, optional = true }
 
@@ -132,45 +87,24 @@ zip = { version = "9.8", default-features = false, features = ["deflate"], optio
 # Material Icons font (embedded TTF, Apache 2.0 licensed)
 material-icons = { version = "0.3", optional = true }
 
-# HTTP client for downloading language packs
-# HTTP client — uses pure-Rust TLS (no ring/aws-lc-rs C code).
-# Declared ONLY for non-wasm targets: rustls does not build on
-# wasm32-unknown-unknown (no UnixTime::now), and a browser cannot open raw
-# sockets anyway. The `http` feature stays ON there — `dep:` activation of a
-# target-filtered optional dep is a no-op on wasm, and src/http.rs routes the
-# whole public API to its loud error stubs.
+# Not for wasm: rustls does not build there and a browser opens no sockets; src/http.rs answers with errors then.
 
-
-# JSON parsing.
-# `float_roundtrip` is REQUIRED for correctness, not a nicety: the default
-# best-effort float parser loses precision on extreme magnitudes and rejects
-# valid literals near f64::MAX outright ("number out of range"), so
-# `json_parse(json_stringify(x)) != x`. See core/Cargo.toml.
+# `float_roundtrip`: without it the parser loses precision and refuses numbers near f64::MAX.
 serde_json = { version = "1.0", default-features = false, features = ["std", "float_roundtrip", "preserve_order"], optional = true }
-# Crash-report MAIL transport (EHLO SMTP client) — our own crate, published
-# on crates.io (owner fschutt), consumed from the registry like any
-# other dependency, so it is publish-safe for azul-layout. 0.2 (the version
-# AzMail uses - one copy in the tree): `MIME-Version: 1.0`, dot-stuffing,
-# CRLF line ends, and STARTTLS only when the build can speak TLS.
-# `tls-rustcrypto` is the pure-Rust rustls provider the `http` feature (which
-# crash-mail implies through telemetry) already brings: STARTTLS for real.
+# The SMTP client of crash reports by mail. `tls-rustcrypto` makes STARTTLS real.
 micromail = { version = "0.2.1", optional = true, default-features = false, features = ["tls-rustcrypto"] }
 # Digest verification of update downloads (already in the tree transitively).
 sha2 = { version = "0.10", optional = true }
 # Minisign SIGNATURE verification for update artifacts (pure Rust, zero deps).
 minisign-verify = { version = "0.2", optional = true }
 
-# SPMC channel — ONLY used by the e2e-server HTTP transport (feature
-# `e2e-server-http`). The core op-dispatch does not need it.
+# The queue of the debug server.
 spmc = { version = "0.3", optional = true }
 
 # Platform-specific user directories (home, config, cache, etc.)
 dirs = { version = "6.0", default-features = false, optional = true }
 
-# CommonMark reader of the shared rich-text editor (`widgets::rich_text::markdown`,
-# feature `rich_text_markdown`): the Markdown AzNotes and AzWriter store. The same
-# version and features the two apps already locked (supply-chain/config.toml
-# exemption, build-script-policy "audited").
+# The Markdown reader of the shared rich-text editor (`rich_text_markdown`).
 pulldown-cmark = { version = "0.9", default-features = false, optional = true }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
@@ -194,62 +128,36 @@ objc2-foundation = { version = "0.3.0", default-features = true, optional = true
     "NSValue",
 ] }
 
-# CoreText / CoreGraphics for native font rendering comparison tests
-# NB: keep these three on the SAME core-foundation generation — core-text 20.1
-# and core-graphics 0.23 are built against core-foundation 0.9, so pinning
-# core-foundation to 0.9 keeps CTFont/TCFType consistent (0.10 splits the trait
-# and CTLine::set_attribute then rejects the 0.9-declared CTFont).
+# For the comparison with CoreText. All three on core-foundation 0.9: with 0.10 CTLine::set_attribute refuses the CTFont.
 core-foundation = { version = "0.9", optional = true }
 core-graphics = { version = "0.23", optional = true }
 core-text = { version = "20.1", optional = true }
 
-# Allocator-specific purge hooks. Enabled by consumer crates that link
-# against the matching global allocator. Both features are mutually
-# exclusive — enabling both produces a build error.
+# The purge hooks of the allocators. Turn on the one that the program links; both together do not build.
 libmimalloc-sys = { version = "0.1", default-features = false, features = ["extended"], optional = true }
 tikv-jemalloc-sys = { version = "0.6", default-features = false, optional = true }
 
 [features]
 # WIP gate for the dormant-test port (see [[test]] text3_suite).
 text3-suite-wip = []
-# Default: Full layout engine with text, fonts, SVG, images (the ten formats the dll's `all_img_formats`
-# turns on: without them `image_decoding` decodes nothing), accessibility
-# Uses multithreaded font loading for faster startup on desktop
-# `probe` is DEFAULT-ON (USER ruling 2026-08-29): spans are one relaxed
-# atomic when not recording, and every real build (build-dll, telemetry)
-# wants them anyway - the only observability piece that stays opt-in is the
-# HTTP debug server (`e2e-server-http`), which opens a listening socket.
+# `probe` is on: a span that does not record is one relaxed atomic. The debug server's socket (`e2e-server-http`) is not.
 default = ["std", "text_layout", "text_layout_hyphenation", "font_loading_multithreaded", "font_async_registry", "svg", "image_decoding", "png", "jpeg", "gif", "tiff", "bmp", "ico", "tga", "hdr", "webp", "pnm", "cpurender", "a11y", "widgets", "extra", "icons", "probe", "materials"]
 
-# Fine-grained timing + RSS instrumentation. Enables `probe::Probe::span`
-# guards across the layout pipeline. Off by default — consumer crates
-# (servo-shot, profiling harnesses) opt in. Zero cost when off.
+# Time and memory of the layout's phases (`probe::Probe::span`).
 probe = ["dep:libc"]
 
-# WEB-LIFT (2026-06-02): set when azul-layout is compiled for the remill/web backend
-# (azul-dll's web-transpiler). Skips code paths whose lifted form traps — currently the
-# NAME-table string decode (encoding_rs jump-tables → MISSING_BLOCK); font_name is optional
-# metadata, not used for layout/metrics/shaping. Off for native (full behaviour kept).
-# Also enables rust-fontconfig's single-thread-unsafe-locks (no-atomic UnsafeCell StLock):
-# std's queue RwLock `lock_contended` spins forever in single-threaded lifted wasm. `?` = only
-# when rust-fontconfig (font_loading) is on; native builds keep the thread-safe RwLock. Feature
-# unification applies it to azul-core's rust-fontconfig too.
+# For the web lifter: leaves out code whose lifted form traps (the names of fonts), and lets rust-fontconfig use locks without
+# atomics, because std's lock spins for ever on one thread. Cargo unifies this for azul-core too.
 web_lift = ["rust-fontconfig?/single-thread-unsafe-locks", "azul-core/web_lift"]
 
-# Wire `hint_purge_allocator()` to the matching allocator's pressure-relief
-# call. Without these flags the default macOS path only drains the system
-# zone — which is a no-op when a third-party global allocator (mimalloc,
-# jemalloc) is installed.
+# Without the matching feature `hint_purge_allocator()` empties only the system's allocator on macOS.
 allocator_mimalloc = ["dep:libmimalloc-sys"]
 allocator_jemalloc = ["dep:tikv-jemalloc-sys"]
 
 # Standard library support
 std = ["azul-core/std", "regex-lite?/std"]
 
-# Test hooks (ARCH28 RF38): the request mock store (`request::mock`) is armed by the environment
-# (`AZ_BACKEND=headless`, `AZ_E2E`, `AZ_E2E_TEST`) only in a build with this feature - azul-core's
-# `run_mode::test_hooks()` is the one place that reads those variables. A shipped build never
-# arms the store by itself: every request performs its real OS call.
+# The mocked requests (`request::mock`) can be armed from the environment only in a build with this feature.
 test-hooks = ["std", "azul-core/test-hooks"]
 
 # String formatting utilities (strfmt crate)
@@ -258,19 +166,13 @@ strfmt = ["dep:strfmt", "std"]
 # Widget support (button, text_input, checkbox, etc.)
 widgets = ["text_layout", "strfmt", "rich_text_markdown"]
 
-# The rich-text editor's Markdown READER (`RichTextDoc::from_markdown`); the
-# writers (Markdown, HTML, plain text) need no dependency.
+# Reads Markdown; the writers (Markdown, HTML, plain text) need no crate.
 rich_text_markdown = ["dep:pulldown-cmark", "std"]
 
-# Extra APIs (native dialogs, file operations). The dialogs are resumable
-# (`FileDialog::open_file(.., data, on_result)`), so they need the callback
-# machinery of `text_layout`. `libc` for `file::disk_space` (statfs /
-# statvfs) on unix; it is already in the tree through `probe`.
+# Native file dialogs and file operations. The dialogs resume in a callback, so they need `text_layout`.
 extra = ["dep:tfd", "dep:dirs", "text_layout", "dep:libc", "dep:serde_json"]
 
-# Basic text shaping (unicode support, allsorts font parsing)
-# Requires font_loading for font discovery (FcFontCache)
-# Does NOT include hyphenation (saves ~25 dependencies)
+# Shaping. Without hyphenation (about 25 crates less).
 text_layout = [
     "std",
     "font_loading",
@@ -279,40 +181,28 @@ text_layout = [
     "dep:tinyvec",
     "dep:unicode-segmentation",
     "dep:unicode-bidi",
-    # `text3::ui_fonts` unpacks the bundled EB Garamond (already in the graph
-    # through allsorts, which decodes WOFF2 with it).
+    # `text3::ui_fonts` unpacks the bundled EB Garamond with it.
     "dep:brotli-decompressor",
-    # `form` is the only consumer of regex-lite, and it is gated on this
-    # feature. text_layout implies std, which regex-lite requires.
+    # For the `pattern` of a form field. It needs std, which text_layout has.
     "dep:regex-lite"
 ]
 
-# Automatic hyphenation (adds ~25 deps: bincode, fst, hyphenation_commons, pocket-resources).
-# Embeds the English (US) patterns only (91 KB): `hyphens: auto` hyphenates English, and text in a
-# language without an embedded dictionary is not hyphenated (no error, no break). The patterns of
-# the other languages come with `text_layout_hyphenation_all`.
+# `hyphens: auto` for English (91 KB). Text of another language is not hyphenated without `text_layout_hyphenation_all`.
 text_layout_hyphenation = ["text_layout", "dep:hyphenation"]
 
-# Automatic hyphenation in all 82 languages of the `hyphenation` crate (2.9 MB of patterns in the
-# binary, 530 KB of them Hungarian). Cargo unifies features, so one crate turning this on
-# embeds all 82 in the whole build.
+# All 82 languages (2.9 MB). Cargo unifies features: one crate that turns this on embeds them in the whole build.
 text_layout_hyphenation_all = ["text_layout_hyphenation", "hyphenation/embed_all"]
 
 # PDF text operations (requires text_layout)
 pdf = ["text_layout"]
 
-# System font discovery (rust-fontconfig minimal, no parsing)
-# NOTE: includes rust-fontconfig/async-registry because FontManager's `registry`
-# field + lib.rs re-export use `rust_fontconfig::registry::FcFontRegistry`
-# unconditionally (that module is gated behind async-registry upstream).
+# `async-registry` is needed here too: FontManager's `registry` field has the type that this feature of rust-fontconfig brings.
 font_loading = ["dep:rust-fontconfig", "rust-fontconfig/std", "rust-fontconfig/parsing", "rust-fontconfig/mmapio", "rust-fontconfig/async-registry"]
 
 # Multithreading for font cache building (faster on desktop, not available on WASM)
 font_loading_multithreaded = ["font_loading", "rust-fontconfig/multithreading"]
 
-# Async font registry: background scout + builder threads discover and parse fonts
-# while the app initializes. At layout time, request_fonts() blocks only until the
-# needed families are ready. Not available on WASM.
+# Fonts are found and read in threads while the app starts; a layout waits only for the families it needs. Not on wasm.
 font_async_registry = ["font_loading", "rust-fontconfig/async-registry", "rust-fontconfig/cache"]
 
 # Font introspection (adds allsorts via rust-fontconfig/parsing)
@@ -333,9 +223,7 @@ hdr = ["image_decoding", "image/hdr"]
 webp = ["image_decoding", "image/webp"]
 pnm = ["image_decoding", "image/pnm"]
 
-# Formats that no default turns on: a user asks for them (the decoders read files nobody vetted, and exr
-# brings its own crates: exr, half, lebe, bit_field, flume, zune-inflate). `decode_raw_image_from_any_bytes`
-# sniffs the format, so the feature is all it takes. QOI, farbfeld, DirectDraw Surface, OpenEXR.
+# In no default: these decoders read files that nobody vetted, and exr brings six crates.
 qoi = ["image_decoding", "image/qoi"]
 ff = ["image_decoding", "image/ff"]
 dds = ["image_decoding", "image/dds"]
@@ -344,10 +232,7 @@ exr = ["image_decoding", "image/exr"]
 # XML parsing support (for SVG and font configs)
 xml = ["dep:roxmltree", "dep:xmlwriter", "dep:xmlparser"]
 
-# Markup / component libraries -> source code in every binding language
-# (`azul_core::codegen` lowers, `azul_css::codegen` prints). Forwards to both
-# crates' `codegen` features; `e2e-server` turns it on for AzBuilder's code
-# export (src/e2e/export.rs).
+# Source code of an interface in every binding language, for AzBuilder's export (src/e2e/export.rs).
 codegen = ["azul-core/codegen", "azul-css/codegen"]
 
 # SVG rendering support (lyon for tessellation, agg-rust for CPU render)
@@ -359,10 +244,7 @@ svg = [
     "dep:gl-context-loader"
 ]
 
-# CPU-based rendering (agg-rust, requires allsorts for text)
-# cpurender's svg.rs parses SVG through `crate::xml` — the feature must
-# declare that, or enabling cpurender alone fails to compile (found when
-# scoping the glyph rasterizer's azul-layout features).
+# The software renderer. svg.rs reads SVG through `crate::xml`, so `xml` is needed.
 cpurender = ["dep:agg-rust", "dep:png", "dep:allsorts", "dep:gl-context-loader", "xml"]
 
 # Accessibility support (accesskit)
@@ -371,24 +253,16 @@ a11y = ["dep:accesskit"]
 # macOS CoreText rendering comparison tests
 coretext_tests = ["dep:core-foundation", "dep:core-graphics", "dep:core-text", "cpurender"]
 
-# The web-platform-tests runner (tests/wpt/main.rs, `--test wpt`): reftests and
-# editing cases from tests/wpt/, gated by their known-failure lists. A feature so
-# that `cargo test --tests` does not run it on the dev profile; the `wpt_reference`
-# CI job and scripts/REFCI_2026_09_30.md name it explicitly.
+# The runner of the web-platform tests (`--test wpt`). A feature, so that `cargo test --tests` does not run it.
 wpt_tests = ["std", "cpurender", "text_layout", "font_loading"]
 
 # ICU4X internationalization support (number/date/list formatting, pluralization)
 icu = ["dep:icu", "dep:writeable", "std"]
 
-# macOS Foundation ICU backend — uses NSNumberFormatter / NSDateFormatter /
-# NSListFormatter instead of bundling ICU4X data blobs (~3.3 MB savings).
-# On non-macOS platforms this feature is a no-op.
+# NSNumberFormatter and its family instead of ICU4X's data (3.3 MB less). Does nothing on other systems.
 icu_macos = ["objc2", "objc2-foundation"]
 
-# Windows NLS ICU backend — uses GetNumberFormatEx / GetDateFormatEx /
-# GetTimeFormatEx / CompareStringEx from kernel32.dll (dynamically loaded).
-# No new crate dependencies; no ICU data blobs bundled (~3.3 MB savings).
-# On non-Windows platforms this feature is a no-op.
+# The functions of kernel32.dll instead of ICU4X's data (3.3 MB less). Does nothing on other systems.
 icu_windows = []
 
 # Add chrono support for Date.now() style APIs (optional with ICU)
@@ -400,135 +274,61 @@ fluent = ["dep:fluent", "dep:fluent-syntax", "dep:unic-langid", "zip", "strfmt",
 # HTTP client support for downloading resources
 http = ["dep:ureq", "azul-core/url", "azul-core/tls-roots", "dep:rustls", "dep:rustls-rustcrypto", "dep:webpki-roots", "std"]
 
-# A cookie jar in the HTTP client: ureq's `cookies` keeps the cookies a server sets and sends them back
-# to it, for the requests of one agent: the agent behind an `HttpClient` and its clones (a request without
-# a client opens an agent of its own). Off by default: an app that needs a session keeps its own Cookie
-# header, and a jar in the engine is a decision about who may see which cookie.
+# One jar per `HttpClient`. Off: which cookie goes to whom is the app's decision.
 http-cookies = ["http", "ureq/cookies"]
 
-# Throwaway certificate authorities and a loopback TLS server for the tests of what a TLS
-# connection trusts (azul-core's `tls_testing`, re-exported); never part of an app.
+# Test only: throwaway certificate authorities and a TLS server on loopback.
 tls-testing = ["http", "azul-core/tls-testing"]
 
 # ZIP file manipulation (standalone, for C API)
 zip = ["dep:zip", "std"]
 
-# ZIP entries that 7-Zip wrote with Deflate64 (method 9) are read too: one small pure-Rust crate. Off by
-# default: such archives are rare, and an entry of another method is refused as before.
+# Deflate64 (method 9), which 7-Zip writes. Off: such archives are rare.
 zip-deflate64 = ["zip", "zip/deflate64"]
 
-# The faster pure-Rust deflate and inflate of the png crate (zlib-rs) for the PNGs that the engine
-# encodes and decodes. Cargo unifies the feature across the build: flate2 in the same build graph
-# (zip, fonts) moves onto zlib-rs too. Off by default until the gain is measured.
+# zlib-rs for PNG. Off until the gain is measured; Cargo would move flate2 of the whole build onto it.
 png-zlib-rs = ["dep:png", "png/zlib-rs"]
 
 # JSON parsing support
 json = ["dep:serde_json", "std", "azul-core/serde-json"]
 
-# Opt-in telemetry client: consent tiers, an in-process metric registry, an
-# OTLP/HTTP JSON encoder, a disk-backed ping queue and an uploader.
-#
-# JSON encode/decode rides `serde_json` (the same optional dependency the
-# `json` feature uses; USER ruling 2026-08-18 — no hand-rolled JSON), pulled
-# in only when this feature is on. It does need `http` for the uploader's
-# POST.
-#
-# Deliberately NOT in `default`: shipping an app that *can* phone home should
-# be a decision the developer makes explicitly. Even with the feature on,
-# collection stays off at runtime until a consent tier is configured — the
-# tier is a runtime atomic (AZ_TELEMETRY + the layered config files), never a
-# compile-time switch, so a consent toggle can flip it inside a running
-# process.
-# telemetry implies probe: the RSS/span instruments read through the probe,
-# and a metrics build that silently reports 0 RSS violates "a zero is not a
-# measurement".
+# The telemetry client. In no default: whether an app can send is its developer's decision, and nothing is collected until a
+# consent tier is set. `probe` is needed: without it the report would say 0 bytes of memory.
 telemetry = ["std", "http", "dep:serde_json", "probe"]
 
-# Crash reports by EMAIL — the backup for deployments with no collector:
-# telemetry tier `crashes` (metrics off), no Grafana/Loki, just a support
-# mailbox that receives the crash dump as an attachment plus the user's
-# message. Manual send from the app's next-launch dialog, never automatic.
+# Crash reports by mail, for an app without a collector. A person sends them from the next start, never the app by itself.
 crash-mail = ["telemetry", "dep:micromail"]
 
-# Version checks + update policy (Phase 4). Notify-first: managed installs
-# (dpkg, /usr, snap, flatpak, WindowsApps) are CLAMPED to notify-only at
-# runtime — the system package manager owns those updates.
+# Version checks. An installation that a package manager owns (dpkg, snap, flatpak, WindowsApps) is only told.
 updater = ["std", "http", "dep:serde_json", "dep:sha2", "dep:minisign-verify"]
 
-# A build that is delivered by a store that updates it (the App Store, Google Play; for a desktop
-# build the Mac App Store or the Microsoft Store): no code that downloads or installs a program is
-# compiled in, because the stores forbid an app to fetch code of its own (App Store Review
-# Guideline 2.5.2, Google Play's Device and Network Abuse policy). Always so on iOS and Android, by
-# target: there is nothing to switch on there. This feature is for a desktop store build and for the
-# test run of the store paths on a computer without a phone
-# (`cargo test -p azul-layout --lib --features updater,store_app -- updater::store_tests`).
+# For a desktop store build: no code that downloads or installs a program is compiled in, because the stores forbid it.
+# iOS and Android have none in any case.
 store_app = []
 
-# Sign-in sessions (OAuth 2.0 for native apps): PKCE's S256 challenge needs SHA-256 (sha2,
-# already in the tree through the updater and rustls-rustcrypto). See src/auth_session.rs.
+# Sign-in in the browser (OAuth 2.0 for native apps); PKCE needs SHA-256.
 auth_session = ["std", "dep:sha2"]
 
 # Icon provider support (material icons, icon packs from fonts or ZIP files)
 icons = ["std", "zip", "dep:material-icons", "dep:brotli-decompressor"]
 
-# 2.5D MATERIALS: `builtin(leather)`, `builtin(bluejeans)`, `builtin(aluminium)`
-# in CSS - a 128 x 128 micro tile of each CC0 PBR set (albedo, normal,
-# roughness; ~27 KB for the three, brotli) and a CPU shader that lights it for
-# the rect it fills (bevel, fresnel, the window's light and god rays). See
-# `texture::materials` and assets/textures/README.md. On by default: the
-# flora tab strips are cut from leather and aluminium. The decompressor is the
-# one `text_layout` / `icons` already pull in.
+# `builtin(leather)`, `builtin(bluejeans)`, `builtin(aluminium)`: see `texture::materials` and assets/textures/README.md.
+# In the default, because the Flora look is made of them.
 materials = ["std", "dep:brotli-decompressor"]
 
-# ─── E2E / debug-server op-dispatch (ported verbatim from the DLL) ───
-# The ~12k-line `src/e2e/full.rs` op-dispatch (process_debug_event, the
-# DebugEvent enum, the E2e* JSON types + scenario runner). Deliberately NOT in
-# `default` so the lean published crate is byte-for-byte unaffected. The core
-# path is host-agnostic (no networking, no OS coupling — those go through
-# `e2e::hooks`), so a headless library caller can run E2E JSON scenarios with
-# just this feature.
+# The scenario runner and the operations of the debug server, without a socket. In no default: the published crate stays small.
 e2e-server = ["std", "json", "cpurender", "zip", "widgets", "text_layout", "font_loading", "a11y", "xml", "codegen", "dep:spmc"]
 
-# Builds the `e2e_json` scenario target. It is separate from `e2e-server` so a
-# step that runs the module's unit tests enables those without building the
-# corpus target, which another step runs alone. Cargo skips a target whose
-# required features are off.
+# The scenario target `e2e_json`; apart from `e2e-server`, so that the unit tests do not build it.
 e2e-json = ["e2e-server"]
 
-# Request transport for the debug server: the spmc channel, the debug timer and
-# `handle_event_request`. Opt-in ON TOP of `e2e-server`; the core op-dispatch and
-# the headless runner compile WITHOUT it. This is what keeps the request
-# plumbing off the library API path. The socket itself is the DLL's
-# (`debug_server::platform`), because the debugger UI it serves is built by the
-# DLL's build script.
+# The queue between the debug server's socket (in the dll) and the operations.
 e2e-server-http = ["e2e-server"]
 
-
-# Opt-in gates for intentionally-disabled test files (kept in the tree, off by
-# default — their `#![cfg(feature = "DISABLED_*")]` never matches normal builds).
-# Declared here so the cfg is expected (silences unexpected_cfgs); enable with
-# --features <name> to compile/run the corresponding test.
-# `DISABLED_event_tests` and `DISABLED_selection_tests` are GONE (2026-08-20).
-# Both gated integration files that were straight duplicates of unit tests
-# already living next to the code they test, and which run (and pass) in
-# `cargo test --lib`:
-#   tests/selection.rs           -> layout/src/text3/selection.rs `mod tests`
-#                                   (all 5 asserts, verbatim; 7 tests there)
-#   tests/event_determination.rs -> layout/src/event_determination.rs
-#                                   `mod tests` / `mod autotest_generated`
-#                                   (window-resize + provider dedup, and far
-#                                   more besides). The tests/ copies could not
-#                                   even compile: they called the PRIVATE
-#                                   `detect_window_state_events` and glob-
-#                                   imported types that live in
-#                                   `azul_core::events`, not in this module.
-# The files were deleted rather than revived; there was nothing in them the
-# library tests do not already assert.
+# Turns on one test file that nothing runs: `--features DISABLED_hint_vs_freetype`.
 DISABLED_hint_vs_freetype = []
 
-# Live telemetry demo (see examples/telemetry-grafana/ for the Grafana stack).
-# `required-features` keeps `cargo test --all-targets` on a default build from
-# trying to compile it; add `probe` for the RSS + per-phase panels.
+# See examples/telemetry-grafana/. Add `probe` for the memory and phase panels.
 [[example]]
 name = "verify_update_manifest"
 path = "examples/verify_update_manifest.rs"
@@ -539,21 +339,17 @@ name = "telemetry_grafana"
 path = "examples/telemetry_grafana.rs"
 required-features = ["telemetry"]
 
-# THE integration-test target: the 116 former `tests/*.rs` binaries, folded into
-# one link. Registration list and rationale live in tests/all.rs.
+# The registration list is tests/all.rs.
 [[test]]
 name = "all"
 path = "tests/all.rs"
 
-# Own process on purpose: it moves the process's app light, which every window
-# of a shared binary that draws a material would adopt at its next frame.
+# A process of its own: it moves the app light, which every window of the shared binary would take over.
 [[test]]
 name = "a_new_app_light_relights_the_materials_of_a_window"
 path = "tests/a_new_app_light_relights_the_materials_of_a_window.rs"
 
-# Its own binary since it forced AZ_TEXT_HINTING=0 (the macOS glyph mode) through the
-# environment before the first glyph rendered; the window of each test now gets that
-# mode as a setting (`TextSettings::hinting`).
+# A process of its own: it sets the glyph mode of macOS.
 [[test]]
 name = "textinput_lcd_seam"
 path = "tests/textinput_lcd_seam.rs"
@@ -590,31 +386,16 @@ path = "tests/svg_render.rs"
 name = "svg_xml_dom"
 path = "tests/svg_xml_dom.rs"
 
-# NOT folded into `all`: CI selects this one BY NAME, on its own feature set —
-# `cargo test -p azul-layout --test icu_parity --no-default-features --features
-# icu|icu_macos|icu_windows` (.github/workflows/rust.yml, job `icu_parity`).
-# `--test <name>` only resolves against a real target, and the ~116 modules in
-# `all` do not compile with `--no-default-features`, so this must stay
-# separately selectable.
+# Not in `all`: CI runs it by name with `--no-default-features`, with which `all` does not compile.
 [[test]]
 name = "icu_parity"
 path = "tests/icu_parity.rs"
 
-# NOT folded into `all`: the coretext regression suite invokes it by name
-# (`cargo test -p azul-layout --features coretext_tests --test
-# coretext_autoregression --release -- --nocapture`). The file is
-# `#![cfg(all(target_os = "macos", feature = "coretext_tests"))]`, so off macOS
-# it links an empty ~6 MB harness — far cheaper than breaking the script.
+# Not in `all`: it is run by name, with `--features coretext_tests`, on macOS.
 [[test]]
 name = "coretext_autoregression"
 path = "tests/coretext_autoregression.rs"
-# ADDED 2026-08-20. The file is `#![cfg(all(target_os = "macos", feature =
-# "coretext_tests"))]`, so on every ubuntu `cargo test -p azul-layout --tests`
-# it compiled to an EMPTY harness and printed a green `running 0 tests`.
-# `required-features` makes cargo SKIP the target instead; the driver script
-# passes `--features coretext_tests`, so it is unaffected. (The `target_os`
-# half cannot be expressed here — on a Mac WITHOUT the feature the target is
-# skipped too, and with it, it builds and runs.)
+# Without this cargo builds an empty harness on Linux and prints a green "running 0 tests".
 required-features = ["coretext_tests"]
 
 [[test]]
@@ -625,17 +406,6 @@ required-features = ["cpurender", "text_layout", "font_loading", "a11y", "widget
 [[test]]
 name = "text3_suite"
 path = "tests/text3/mod.rs"
-# The formerly-dormant text3 tests (SHAPED_TEXT_REFACTOR_PLAN task
-# T0), ported 2026-08-10 from the dead FontProviderTrait generation to
-# the LoadedFonts pipeline via the compat wrappers in tests/text3/mod.rs
-# (incl. the only shape-outside + dictionary-hyphenation pins in the
-# repo). Twelve of them pinned a hard-coded coordinate of the old
-# generation and were ignored from 2026-08-20; 2026-12-03 each was
-# judged against CSS: the stale copies of a test that a live file
-# already holds were removed, and the others got the expectation the
-# engine now has by the standard (half-leading, `text-align: start`
-# following `direction`, the leading space of a wrapped line removed,
-# one caret stop per letter).
 required-features = ["text_layout"]
 
 [[test]]
@@ -643,31 +413,20 @@ name = "e2e_json"
 path = "tests/e2e_json.rs"
 required-features = ["e2e-json"]
 
-# Renderer and hit test derive a VirtualView's child placement independently,
-# in different modules; nothing else ties them together. Source-level, so it
-# needs no features.
+# Renderer and hit test place the child of a VirtualView in two modules; this test holds them together.
 [[test]]
 name = "virtualview_hit_matches_render"
 path = "tests/virtualview_hit_matches_render.rs"
 
-# Dev-only: JSON fixture deserialization for the e2e_json harness. Dev-deps are
-# never shipped and never affect the published dependency graph, so this does
-# NOT rely on the optional `json` crate feature.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-# `gzip` and `brotli`: the request names both in `Accept-Encoding` and a body that arrives compressed is
-# decoded before the caller sees it; the size cap (`HttpRequestConfig::max_response_size`) counts the
-# DECODED bytes, so a decompression bomb is refused at the cap. flate2 (pure-Rust miniz_oxide) and
-# brotli-decompressor are in Cargo.lock already.
+# `gzip` and `brotli`: a body is decoded before the caller sees it, and `max_response_size` counts the DECODED bytes.
 ureq = { version = "3.5", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip", "brotli", "socks-proxy"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "logging"], optional = true }
 # `ureq` is the key exchange memory and the TLS connector of the agents (src/http_tls.rs).
 rustls-rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.5", features = ["ureq"], optional = true }
 webpki-roots = { version = "1.0", optional = true }
 
-# `socks-proxy` above: a `socks5://` proxy (corporate networks, Tor) carries the requests. On Windows
-# ureq also reads the proxy that Internet Options names (HKCU ... Internet Settings, ProxyEnable and
-# ProxyServer): without it only ALL_PROXY, HTTPS_PROXY and HTTP_PROXY of the environment count, which
-# a Windows user behind a proxy has not set. One crate more on Windows only (winreg).
+# `socks-proxy` carries requests over a `socks5://` proxy. On Windows ureq then also reads the proxy of Internet Options.
 [target.'cfg(windows)'.dependencies]
 ureq = { version = "3.5", default-features = false, features = ["win-system-proxy"], optional = true }
 
@@ -676,19 +435,14 @@ ureq = { version = "3.5", default-features = false, features = ["win-system-prox
 minisign = "0.9"
 # The throwaway authorities and the TLS test server (azul-core's tls_testing), TESTS ONLY.
 azul-core = { version = "0.0.24", path = "../core", default-features = false, features = ["tls-testing"] }
-# Compressed HTTP bodies for the tests of the client's decoding (gzip, brotli, a decompression
-# bomb), TESTS ONLY. Both are in Cargo.lock already (zip, allsorts, the dll's web backend).
+# Compressed bodies for the tests of the HTTP client.
 flate2 = "1"
 brotli = "8"
-# The REAL accesskit consumer, TESTS ONLY: the a11y contract test feeds every
-# TreeUpdate the manager parks through the same crate whose invariant
-# `panic!`s abort a `panic = "abort"` release build.
+# The real consumer: its `panic!` would end a release build, so a test feeds it every update.
 accesskit = "0.25"
 accesskit_consumer = "0.39"
 serde_json = { version = "1.0", default-features = false, features = ["std"] }
-# Calmet UI's bytes, TESTS ONLY (the shaping, small-caps, line-clamp and fallback tests are
-# measured on it): an app's typeface, registered the way an app registers it, never part of
-# the library. The bytes alone - no `azul` feature, no libazul.
+# Test only: an app's typeface, registered the way an app does it.
 azlin-fonts-calmet = { path = "../libs/fonts-calmet" }
 
 [[bench]]
@@ -699,10 +453,7 @@ harness = false
 name = "xml_equivalence"
 path = "tests/xml_equivalence.rs"
 
-# Web-platform-tests reference comparisons (reftests + editing), a runner of its
-# own (`harness = false`: one compact summary, exit 1 only on a regression or an
-# unexpected pass). `required-features` keeps it out of plain `cargo test --tests`.
-# cargo test --release -p azul-layout --features wpt_tests --test wpt [-- reftest|editing] [filter]
+# `harness = false`: one short summary, exit 1 on a regression or an unexpected pass.
 [[test]]
 name = "wpt"
 path = "tests/wpt/main.rs"

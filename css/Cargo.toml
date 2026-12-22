@@ -25,51 +25,31 @@ azul-simplecss = { version = "0.2.3", default-features = false, optional = true 
 [features]
 default = ["std", "parser"]
 
-# The standard library. Without it the crate is `no_std` + `alloc`: the CSS
-# data model, the property values and the cascade stay; what reads the
-# process environment (`AZ_RICING`, the desktop's variables) goes, and
-# `AZ_THEME` / `AZ_MODE` read as unset.
+# Without it the crate is `no_std` with `alloc`, and no variable of the environment is read.
 std = []
 
-# CSS parser support (azul-simplecss). azul-simplecss has no `no_std` mode
-# (it links std), so the parser needs `std`.
+# The CSS parser. azul-simplecss links std.
 parser = ["dep:azul-simplecss", "std"]
 
-# CSS -> source code generation (`azul_css::codegen`): one language-neutral IR
-# lowered from the parsed model + one printer per binding language (Rust, C,
-# C++, Python, C#, Java, ...), and the legacy `FormatAsRustCode` impls. Off by
-# default; enabled by azul-core's own `codegen` feature (the DOM half,
-# `azul_core::codegen`), azul-layout's `codegen` feature and the dll's debug
-# server. Its golden tests: `cargo test -p azul-css --features codegen`.
+# Source code of a stylesheet in every binding language. Switched on by azul-core's and azul-layout's `codegen`.
 codegen = []
 
-# Opt-in: integration tests that perform live system/theme IO
-# (tests/test_system_style.rs). Off by default so CI doesn't probe the host.
+# Tests that read the theme of the machine they run on.
 io = []
 
-# `tests/test_system_style.rs` is entirely `#[cfg(feature = "io")]` inside, so
-# WITHOUT this entry cargo happily built it on a default `cargo test -p azul-css`
-# and produced an EMPTY binary that printed a green `running 0 tests`. With
-# `required-features`, cargo SKIPS the target instead of faking a pass, and the
-# zero-test guard (scripts/zero_test_guard.sh) no longer has to allowlist it.
-# CI runs it explicitly with `--features io`; see the workflow's
-# "System-style IO test" step.
+# Without `required-features` cargo builds an empty test and prints a green "running 0 tests".
 [[test]]
 name = "test_system_style"
 path = "tests/test_system_style.rs"
 required-features = ["io"]
 
-# Golden + structural tests of the CSS code generators (every binding
-# language). Needs the parser to build the input stylesheets from CSS text.
-# `AZ_BLESS=1` rewrites the golden files instead of comparing.
+# `AZ_BLESS=1` writes the expected files new instead of comparing.
 [[test]]
 name = "codegen_goldens"
 path = "tests/codegen_goldens.rs"
 required-features = ["codegen", "parser"]
 
-# Structural tests of the code generators: every property covered, every C-ABI
-# name the IR produces exists in the generated azul.h (skipped without it),
-# every language's output balanced / ASCII / free of `new` constructors.
+# Every property is covered, and every C name exists in the generated azul.h.
 [[test]]
 name = "codegen_structure"
 path = "tests/codegen_structure.rs"

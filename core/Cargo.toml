@@ -18,25 +18,15 @@ resolver = "2"
 autoexamples = false
 
 [dependencies]
-# `azul_css::codegen` (the IR and the per-language printers) only with this
-# crate's own `codegen` feature below; `GetHash` comes from the ungated
-# `azul_css::hash` everywhere. Its parser comes with `css_parser`, its std
-# with `std`.
+# `azul_css::codegen` comes with the feature `codegen` below, its parser with `css_parser`.
 azul-css                = { version = "0.0.24", path = "../css", default-features = false }
 libm                   = { version = "0.2.2",   default-features = false                   }
 gl-context-loader       = { version = "0.1.9", default-features = false }
 # The system font cache the callbacks hand out (feature `system_fonts`).
 rust-fontconfig = { version = "5.4", default-features = false, features = ["std"], optional = true }
 serde                   = { version = "1.0", features = ["derive"], optional = true }
-# `float_roundtrip`: without it serde_json parses floats "best effort" (a plain
-# f64 multiply by a POW10 table entry), which is NOT exact: `Json::parse` then
-# returns a value a few ULP off for extreme magnitudes and hard-errors with
-# "number out of range" on literals near f64::MAX that are perfectly
-# representable. `Json::to_json_string` emits Rust's shortest round-trip
-# Display, so the write side is already exact — this makes the read side match.
-# `preserve_order`: an object's keys keep the order of the document (`Json::keys()`, `to_object()`,
-# `to_json_string()`, `to_string_pretty()`); without it serde_json's map is a BTreeMap and they come back
-# sorted alphabetically. indexmap is in the tree already.
+# `float_roundtrip`: without it numbers are read a little wrong, or refused near f64::MAX.
+# `preserve_order`: the keys of an object keep the order of the document.
 serde_json              = { version = "1.0", features = ["float_roundtrip", "preserve_order"], optional = true }
 url                     = { version = "2.5", default-features = false, optional = true }
 
@@ -44,32 +34,20 @@ url                     = { version = "2.5", default-features = false, optional 
 # Default: std + CSS parser
 default = ["std", "serde-json"]
 
-# Standard library support: the environment, threads, time, the CSS parser
-# and the system font cache. Without it the crate is `no_std` + `alloc`.
+# Without it the crate is `no_std` with `alloc`.
 std = ["css_parser", "system_fonts", "azul-css/std"]
 
-# CSS parser support: CSS text (`Dom::with_css`, `<style>`), the XML / HTML
-# loaders and the builtin elements, which render through them. azul-css's
-# parser links std (its tokenizer azul-simplecss has no no_std mode).
+# CSS text, the XML and HTML loaders and the builtin elements. The parser links std.
 css_parser = ["azul-css/parser"]
 
-# The system font cache (rust-fontconfig's `FcFontCache`) in the callback
-# infos and the font resource updates. rust-fontconfig links std even with
-# its default features off.
+# The system's fonts in callbacks. rust-fontconfig links std.
 system_fonts = ["dep:rust-fontconfig"]
 
-# Test hooks (ARCH28 RF38; decision of 2026-11-04: a shipped build reads no test switch). With this
-# feature `azul_core::run_mode::test_hooks()` reads the environment (`AZ_BACKEND=headless` as a
-# stand-in switch, `AZ_E2E_TEST`, `AZ_E2E`, `AZ_KEYRING`, `AZ_KEYRING_FILE`,
-# `AZ_AUTH_SESSION_REDIRECT`) once and the stand-ins of a test run answer: `Url::open` opens
-# nothing, and the dll's sign-in, biometric prompt, sensors, speech and keyring follow. Without it
-# the hooks are `TestHooks::NONE` and no variable is read. The unit tests of the crates that need
-# it and the E2E builds turn it on (`--features build-dll,test-hooks` of azul-dll); `dist` never.
+# The stand-ins of a test run (keyring, sign-in, `Url::open` and others) read their variables only in a build with this feature:
+# `--features build-dll,test-hooks` of the dll. Never in `dist`.
 test-hooks = ["std"]
 
-# Web-lift diagnostic/shim hooks (the native→wasm remill pipeline). Enables
-# `#[cfg(feature = "web_lift")]` code in azul-core. Pure additive; native
-# builds never enable it. Mirrors azul-layout's web_lift feature.
+# For the web lifter only; the twin of azul-layout's feature.
 web_lift = []
 
 # Font parsing/introspection (adds allsorts via rust-fontconfig, heavier)
@@ -78,47 +56,31 @@ font_parsing = ["system_fonts", "rust-fontconfig/parsing"]
 # Serde support for ComponentDataModel and related types
 serde-json = ["dep:serde", "dep:serde_json"]
 
-# URL parsing (`Url::parse` / `Url::join` via the `url` crate). The POD `Url`
-# type + accessors are always available; this only adds the parser. Requires std.
+# Adds the parser (`Url::parse`, `Url::join`). The type `Url` is always there.
 url = ["dep:url", "std"]
 
-# Markup / a DOM / component libraries -> source code in every binding language
-# (`azul_core::codegen`): the DOM half of the code generator, the twin of
-# azul-css's `codegen` feature (the CSS half, whose IR and printers it uses).
-# Off by default; enabled by azul-layout's `codegen` feature (AzBuilder's code
-# export, the debug server). Its tests: `cargo test -p azul-core --features codegen`.
+# Source code of a DOM in every binding language; azul-css has the half for CSS.
 codegen = ["azul-css/codegen"]
 
-# `TrustRoots::certificates`: the trusted roots as certificates, for a TLS client to build its
-# root store from. Turned on by azul-layout's `http`, the dll's `iroh` and the apps' own clients.
+# `TrustRoots::certificates`, from which a TLS client builds its root store.
 tls-roots = ["dep:rustls-pki-types", "dep:webpki-root-certs", "dep:webpki"]
 
-# Throwaway certificate authorities and a loopback TLS server (`tls_testing`) for the tests of
-# what a TLS client trusts; never part of an app. Its tests: `cargo test -p azul-core
-# --features tls-testing`.
+# Test only: throwaway certificate authorities and a TLS server on loopback.
 tls-testing = ["tls-roots", "std", "dep:rustls", "dep:rustls-rustcrypto"]
 
-# The trusted roots as certificates (`TrustRoots::certificates`, feature `tls-roots`), the form
-# every TLS client of azul and its apps builds its root store from: PEM parsing, Mozilla's roots
-# as whole certificates (ureq's, iroh's and reqwest's stores take certificates, not trust
-# anchors) and a certificate's public key, which a distrusted root is matched by. All three are
-# in Cargo.lock already (through rustls, ureq and rustls-platform-verifier); no build script.
-# Not on wasm: a browser's `fetch` trusts the browser's roots.
+# For `tls-roots`. Not on wasm: a browser trusts its own roots.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 rustls-pki-types = { version = "1.15", default-features = false, features = ["alloc"], optional = true }
 webpki-root-certs = { version = "1.0.9", optional = true }
 webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["alloc"], optional = true }
-# The test server of `tls-testing` (rustls with the pure-Rust provider azul's HTTP client uses)
-# and the throwaway certificates' signatures. Tests only; in Cargo.lock already.
+# The test server of `tls-testing`.
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "logging"], optional = true }
 rustls-rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.2", optional = true }
 
 [dev-dependencies]
 proptest = "1.11.0"
 
-# The code generator's tests need the `codegen` feature. With
-# `required-features`, a plain `cargo test -p azul-core` SKIPS them instead of
-# failing to build them.
+# Without `required-features` a plain `cargo test` would fail to build this.
 [[test]]
 name = "dom_fragment_codegen"
 path = "tests/dom_fragment_codegen.rs"
@@ -144,10 +106,7 @@ name = "codegen_project"
 path = "tests/codegen_project.rs"
 required-features = ["codegen"]
 
-# The twin of `run_mode_release.rs` that proves a build WITH `test-hooks` serves the test hooks
-# that were installed once (the dll builds them from the environment it read at the start). Without the feature the file would compile to an empty harness (the zero-test guard calls
-# that a failure), so a plain `cargo test -p azul-core` skips it; the `test_lib` job runs it with
-# `--features test-hooks`.
+# The twin of run_mode_release.rs, for a build WITH `test-hooks`. Without the feature it would be an empty test.
 [[test]]
 name = "run_mode_hooks"
 path = "tests/run_mode_hooks.rs"

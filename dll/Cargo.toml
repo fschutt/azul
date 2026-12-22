@@ -23,18 +23,10 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 # Core crates - only needed for build-dll and link-static, NOT for link-dynamic
 azul-core = { path = "../core", version = "0.0.24", default-features = false, optional = true }
 azul-css = { path = "../css", version = "0.0.24", default-features = false, optional = true }
-# The dll uses azul_layout::widgets (43 sites) and azul_layout::desktop
-# (dialogs), so those features must be DECLARED here. They used to arrive
-# by accident: webrender took azul-layout with default features and cargo
-# feature unification handed the full default set to every crate in the
-# graph. Scoping webrender (2026-08-05) exposed the under-declaration -
-# the dll stopped compiling until this line named what it actually uses.
+# Every feature the dll uses stands here: it does not get them through another crate.
 azul-layout = { path = "../layout", version = "0.0.24", default-features = false, features = ["font_loading", "text_layout", "svg", "xml", "cpurender", "widgets", "extra", "icons", "image_decoding", "updater", "auth_session"], optional = true }
-# The Sync SDK (api.json's `storage` module): its repr(C) types and handles, over the storage engine.
-# It comes with azul-core (`engine`, `_internal_deps`, `web`), so the generated C API has the same
-# classes on every target: without the feature `storage` every method answers `Unsupported`; the
-# feature turns on the engine (`azlin-storage-sdk/engine`). Not in `link-dynamic`, which has no
-# azul-core either. A path dependency while the DLL is not published (SDK plan, question 4).
+# The Sync SDK (api.json's `storage`). Its types are in every build with azul-core, so the C API is the same everywhere;
+# without the feature `storage` each method answers `Unsupported`.
 azlin-storage-sdk = { path = "../libs/storage-sdk", default-features = false, features = ["std"], optional = true }
 # A panic of its decoders is an error of that file and not the end of the program: `App::run` says when the panic hooks are set.
 azlin-contain = { path = "../libs/contain", optional = true }
@@ -48,53 +40,25 @@ log = { version = "0.4.17", default-features = false, optional = true }
 fern = { version = "0.7.1", default-features = false, optional = true }
 backtrace = { version = "0.3.66", optional = true }
 
-# Python bindings.
-# `extension-module` is REQUIRED: the `python-extension` feature builds the
-# `dll` crate into a CPython extension module (`PyInit_azul`), so pyo3 must NOT
-# link libpython (the manylinux/cibuildwheel build images have no shared
-# libpython). The `auto-initialize` feature is deliberately OMITTED: it is only
-# for *embedding* a Python interpreter inside a Rust binary and pulls in a
-# shared-libpython link requirement that fails the static manylinux wheel build
-# ("auto-initialize feature is enabled, but your python installation only
-# supports embedding the Python interpreter statically"). Nothing in this crate
-# embeds an interpreter, so it is unused.
-#
-# `multiple-pymethods` is off. The generated binding has one #[pymethods] block per class (3,185
-# blocks for 3,185 classes). The feature adds a registration through `inventory` for each block. It
-# cost 10 percent of the CPU time of the azul-dll crate in the pyext build. A class that gets a
-# second block fails the build with "conflicting implementations". Switch the feature on then.
+# `extension-module`: a Python extension must not link libpython. No `auto-initialize`: it wants a shared libpython, which the
+# manylinux images lack. No `multiple-pymethods`: each class has one block, and the feature costs 10 % of the build.
 pyo3 = { version = "0.27.1", default-features = false, features = ["abi3-py310", "extension-module", "macros"], optional = true }
 pyo3-log = { version = "0.13.2", default-features = false, optional = true }
 
-# PHP bindings (Zend engine extension via ext-php-rs)
-# Used by feature `php-extension`. Provides closure-to-fnpointer
-# support that standard php-ffi rejects, lifting the host-invoker
-# blocker for the PHP example.
-# `runtime` lets the build script of ext-php-rs load libclang itself. The bindgen
-# 0.69 build dependency of turso-sdk-kit-azul switches clang-sys to its runtime
-# mode for the whole build, and in that mode the bindgen of ext-php-rs reads
-# libclang only when its own `runtime` feature is on.
+# PHP bindings (feature `php-extension`). `runtime` is needed: turso's bindgen sets clang-sys to its runtime mode for the whole
+# build, and without it the bindgen here finds no libclang.
 ext-php-rs = { version = "0.15", default-features = false, features = ["runtime"], optional = true }
 
-# Desktop windowing dependencies
-# tfd (tinyfiledialogs) is for modal panic dialogs on the desktop;
-# it has no equivalent on Android/iOS (no native modal API from a Rust
-# crate) and its 0.1.0 release uses an older `jni` API that doesn't
-# cross-compile for android targets. Declared per-target below.
+# tfd (native dialogs) stands below, per target: it does not build for Android, and iOS has no such dialogs.
 rust-fontconfig = { version = "5.4", default-features = false, features = ["std", "parsing", "async-registry", "cache"], optional = true }
 gl-context-loader = { version ="0.1.8", default-features = false, optional = true }
 webrender = { path = "../webrender/core", default-features = false, optional = true }
 once_cell = { version = "1.17.1", optional = true }
 serde = { version = "1.0", features = ["derive"], optional = true }
 serde_json = { version = "1.0", optional = true }
-# Postcard: compact no_std-friendly binary serialization. Used by
-# the web backend's hydration payload (M8.7) — server serializes
-# the HeadlessApp into one postcard envelope, embeds as base64 in
-# the HTML head, wasm client deserializes at AzStartup_init.
+# The state of a page that the web backend sends to its client.
 postcard = { version = "1.0", features = ["use-std"], optional = true }
-# The OS's random source for a sign-in's PKCE verifier and state (`AuthPkce::create`,
-# desktop/extra/auth_session). getrandom 0.2.17 is in Cargo.lock already (this crate's wasm
-# section, azlin-storage, the rustls crypto stack); no build script.
+# Random bytes for a sign-in (`AuthPkce::create`).
 getrandom = "0.2"
 
 # Accessibility
@@ -103,16 +67,10 @@ accesskit = { version = "0.25", default-features = false, optional = true }
 # PNG encoding for screenshots
 png = { version = "0.18", default-features = false, optional = true }
 
-# MP4 demux for the video decoder (extracts the H.264 elementary stream that
-# gpu-video needs; gpu-video itself does NOT demux). Pure Rust, behind
-# `video-native`. See dll/src/desktop/extra/video_codec/demux.rs.
+# Takes the H.264 stream out of an MP4; gpu-video does not (video_codec/demux.rs).
 mp4 = { version = "0.14", default-features = false, optional = true }
 
-# Audio FILE decoding for AudioFileDecoder / AudioPlayer (audio/decode.rs):
-# MP3, AAC, ALAC, FLAC, Vorbis, PCM / ADPCM in WAV, AIFF, MP4 / M4A, Ogg, MKV /
-# WebM and CAF, with ID3v1 / ID3v2 / APE tags and cover art. Pure Rust
-# (MPL-2.0), behind `audio-decode`. No `opt-simd` (it would pull rustfft).
-# Opus in those containers is decoded by azul's own AudioDecoder.
+# Decodes audio files (audio/decode.rs). No `opt-simd`: it brings rustfft. Opus is decoded by azul itself.
 symphonia = { version = "0.6.1", default-features = false, optional = true, features = [
     "mp3",
     "aac",
@@ -143,187 +101,80 @@ cfg-if = { version = "1.0", optional = true }
 # Brotli decompression for embedded compressed assets (web backend api.json)
 brotli-decompressor = { version = "5", default-features = false, features = ["std"], optional = true }
 
-# Brotli COMPRESSION for the web server's wire encoding (mini.wasm + shards
-# served with `Content-Encoding: br`; WEB_WASM_DIET_PLAN §2.2). Only pulled in
-# by the `web` feature. NB: there is also a `brotli` build-dependency (the
-# in-process remill/LLVM wrapper) — that one is unrelated and stays separate.
+# Compresses what the web server sends. The build dependency `brotli` below is another use.
 brotli = { version = "8", optional = true }
 
-# Mach-O / ELF / PE parsing for the web-transpiler SymbolTable. Wraps
-# every platform under one `goblin::Object::parse` call, so the
-# SymbolTable's macOS / Linux backends share most of their code.
-# (Default features include elf32/elf64/mach32/mach64/pe32/pe64; some
-# of goblin's internal macros reference elf32 even when only elf64 is
-# wanted, so defaults are the path of least friction.)
+# Reads the symbols of Mach-O, ELF and PE files for the web transpiler. Its macros need the default features.
 goblin = { version = "0.10", optional = true }
 
-# Web-transpiler x86/Windows lift deps. Declared platform-agnostically
-# (both are pure-Rust and build on every host) so the `web-transpiler`
-# feature can reference `dep:pdb`/`dep:iced-x86` on ALL targets without a
-# manifest error — a target-only optional dep cannot be named by a
-# cross-platform feature. The CODE that uses them is `cfg(target_os =
-# "windows")`-gated, so non-Windows builds compile them but never call in.
-#   pdb     — PE images carry no symbol table; read the module's .pdb
-#             (publics = mangled `_ZN…` link names classify_for_name keys on;
-#             procs give exact sizes).
-#   iced-x86 — x86 instruction LENGTH decoder; the byte scanners are rebuilt
-#             on it because x86 is variable-length (compendium B8).
+# For the web transpiler on Windows: function names from the .pdb, lengths of x86 instructions. Declared for every target:
+# both are Rust only, and the code that uses them is for Windows.
 pdb = { version = "0.8", optional = true }
 iced-x86 = { version = "1.21", optional = true, default-features = false, features = ["std", "decoder", "instr_info"] }
 
-# Custom allocators — use these to aggressively return freed pages to the OS.
-# Thanks to the C API boundary, the azul library can use a different allocator
-# than the binary linking against it, so enabling these only affects azul's
-# internal allocations.
+# Allocators that give freed pages back. They serve only the library's own memory, not the program's.
 mimalloc = { version = "0.1", default-features = false, optional = true }
 tikv-jemallocator = { version = "0.6", default-features = false, optional = true }
 
-# MVT/PBF decode + proj4rs Web-Mercator math for `MapWidget`'s tile pipeline.
-# Inlined into `dll/src/desktop/extra/map/mvt.rs` (was the local-path `td`
-# crate); proj4rs is the crates.io release. Opt-in via `feature = "map-tiles"`
-# so default mobile builds stay light.
-# NB: NO `wasm` feature — azul uses only the base Reader/feature/error API and
-# does its own JSON translation. The `wasm` feature adds a wasm-bindgen JS
-# interop module azul never touches, dragging js-sys + wasm-bindgen (+ their 6
-# __wbindgen_* exports and ~1.2 MB of js_sys code, audit §2.10e) into every
-# NATIVE build. Dropping it removes that dead weight on all platforms.
+# Map tiles (feature `map-tiles`, extra/map/mvt.rs). Without mvt-reader's feature `wasm`, which brings js-sys and wasm-bindgen
+# into native builds.
 mvt-reader = { version = "2.1.0", optional = true }
 geo-types = { version = "0.7", optional = true }
 proj4rs = { version = "0.3", optional = true }
-# `geojson` re-export so callers can name `geojson::Feature` in the
-# `decode_mvt_tile` return type without going through `td`'s private
-# graph. Same gate as `td`.
+# The type `geojson::Feature` of `decode_mvt_tile`.
 geojson = { version = "1", optional = true }
-# PDF for AzulDoc (P5), gated by `pdf`. printpdf shares OUR azul-layout (via
-# the root [patch.crates-io] → local azul-*), so the
-# dll links exactly one azul-layout. The `html` feature pulls in printpdf's
-# html/bridge module — `display_list_to_printpdf_ops_with_margins` walks OUR
-# display lists into PDF ops INCLUDING TEXT (SetFont/ShowText via
-# azul_layout::text3::glyphs::get_glyph_runs_pdf) — which dom_to_bytes uses;
-# without it PDFs contained rectangles only (the textless azul-writer bug).
+# PDF. `html` is needed: its bridge writes the text of a display list; without it a PDF holds rectangles only.
 printpdf = { version = "0.13.4", default-features = false, features = ["html", "images", "png", "jpeg"], optional = true }
 
-# Typed multi-flavor clipboard payloads: codecs (RTF/CF_HTML/uri-list/DIB/…)
-# and read/write policy. Deliberately OS-FREE — pure Rust, no system library —
-# so it belongs in the shared table, not behind a per-OS cfg. The TRANSPORTS
-# are what vary: `shell2/<platform>/clipboard.rs` exchanges `ClipboardPayload`
-# with it through `shell2/common/clipboard.rs`.
-#
-# This was previously excluded from iOS/Android, which is what made
-# `common/clipboard.rs` fail to build there — the module is unconditional and
-# the crate it imports was not. iOS now has a real `UIPasteboard` transport;
-# Android still has none, but the codecs cost it nothing.
-#
-# Feature set per the crate's INTEGRATION.md §3: styled text both ways, file
-# lists (incl. the GNOME/KDE cut conventions), DIB images, and link/shortcut
-# files. No `image` feature: azul has its own PNG encoder for the pixels→PNG
-# delegation if ever needed.
+# Clipboard formats, without system code; the transports are `shell2/<platform>/clipboard.rs`. For every target, because
+# `shell2/common/clipboard.rs` is. No `image`: azul has its own PNG encoder.
 rich-clipboard = { version = "0.1", features = ["rich-text", "file-list", "dib", "shortcut"], optional = true }
-# The vocabulary crate underneath it. Already in the graph via rich-clipboard
-# (so it costs nothing extra to compile); named directly because the transports
-# need two things the facade does not re-export: `WindowsFormat`, to map a
-# predefined CF_* number to the name `Flavor::from_windows_name` reads back,
-# and `Budget`, to bound a Wayland pipe read that declares no length.
+# `WindowsFormat` and `Budget`, which rich-clipboard does not export.
 rclip-core = { version = "0.1", optional = true }
 
-# The Db engine is declared for every target EXCEPT 32-bit Linux. turso pulls
-# turso_sync_engine 0.7.2, whose sparse_io.rs hands `pos as i64` to
-# libc::lseek/fallocate; `off_t` is i32 on i686/armv7 glibc, so that crate does
-# not compile there (Cross-Build i686 + armv7 on master 34144083957 and PR 469
-# 34152799415; upstream main unchanged on 2026-09-07). `db-sqlite` stays a
-# plain feature, so the api.json surface is identical everywhere; build.rs
-# turns it into `cfg(az_db_engine)` = feature AND this target set, and on
-# 32-bit Linux `Db::open` returns an invalid handle like a build without the
-# feature. Remove the target clause when the fork (fschutt/turso) publishes a
-# sync engine with `pos as libc::off_t`.
+# Not on 32-bit Linux: turso_sync_engine does not compile there (`off_t` is 32 bits). build.rs makes this `cfg(az_db_engine)`,
+# and `Db::open` answers with an invalid handle there.
 [target.'cfg(not(all(target_os = "linux", target_pointer_width = "32")))'.dependencies]
-# SQLite engine for the `Db` API (P4.3), gated by `db-sqlite`. `turso` is a
-# pure-Rust SQLite (no `cc`, no system libsqlite, no bindgen) so it
-# cross-compiles to every target with no C toolchain. Default features OFF:
-# they would add mimalloc (a C allocator via `cc`) and FTS. io_uring is OFF:
-# upstream turso_sdk_kit 0.7 forces it on and `turso` cannot opt out, so this
-# is `turso-azul` — the fork published from fschutt/turso (v0.7.2 + one commit
-# making both IO backends opt-in; 0.7.4 also leaves out every unmangled C symbol: the C API of
-# its two sdk kits is opt-in (feature `c-abi`, off) and the extension macros of turso_core
-# generate none (feature `export-symbols` of turso-macros-azul, off). With them libazul.a would define
-# `turso_*`, `Median_step` and the like, and an app that depends on turso itself could not link),
-# consumed by `package =` rename like
-# gilrs-azul / gpu-video-azul so it survives `cargo publish`. It brings
-# turso-sdk-kit-azul, turso-sync-sdk-kit-azul, turso-core-azul, turso-ext-azul, turso-macros-azul,
-# turso-parser-azul and turso-sync-engine-azul with it. See the workspace Cargo.toml note.
+# SQLite in Rust, without C. Default features off: they bring mimalloc and full-text search. The fork `turso-azul` makes io_uring
+# and the C symbols of turso optional; with those symbols an app that uses turso itself could not link libazul.a.
 turso = { package = "turso-azul", version = "0.7.4", optional = true, default-features = false }
-# turso pulls aegis (AEAD), whose build.rs compiles C AES via `cc` and fails to
-# cross-compile to 32-bit (i686/armv7) — and a global cc-disable breaks zstd-sys.
-# aegis's `pure-rust` feature (softaes) skips the C build entirely; pull it in
-# directly so feature-unification enables it wherever turso is used.
+# turso uses it; `pure-rust` skips its C build, which fails on 32-bit targets.
 aegis = { version = "0.9", features = ["pure-rust"], optional = true }
 
-# The iroh transport (azul.iroh), gated by `iroh`. Declared for the architectures its crypto
-# provider (ring, via `tls-ring` — aws-lc-rs would need cmake and nasm) ships assembly or portable
-# code for AND the cross-compile checks have a C toolchain for; build.rs turns the same target set
-# into `cfg(az_iroh_engine)`. Elsewhere the feature stays on, the engine is out, and
-# `IrohEndpoint::bind` reports an Error event exactly as it does without the feature.
+# iroh, for the targets that its crypto (ring) builds on. build.rs makes this `cfg(az_iroh_engine)`; elsewhere
+# `IrohEndpoint::bind` reports an error.
 [target.'cfg(all(any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64", target_arch = "arm"), not(target_family = "wasm")))'.dependencies]
 iroh = { version = "1.2", default-features = false, features = ["tls-ring"], optional = true }
 iroh-tickets = { version = "1.0", optional = true }
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "sync", "macros", "time", "net"], optional = true }
-# The stream type of an iroh address lookup (`BoxStream`) and its combinators, for the local-network
-# lookups (extra/iroh/discovery.rs). Already in Cargo.lock through iroh itself.
+# The stream type of an iroh address lookup.
 n0-future = { version = "0.3", optional = true }
 
-# Local-network discovery of the iroh engine (mDNS, ON by default: `IrohConfig::local_discovery`).
-# iroh 1.2 does not carry it ("mDNS address lookup is no longer built into iroh"): it is this crate,
-# on swarm-discovery's raw multicast sockets, pure Rust, no C toolchain. NOT on iOS: Apple allows
-# multicast there only to an app with the restricted `com.apple.developer.networking.multicast`
-# entitlement (TN3179), which a personal (free) team cannot have; iOS asks the system's Bonjour
-# instead (extra/iroh/bonjour.rs). build.rs turns this same target set into `cfg(az_iroh_mdns)`.
-# Cargo.lock holds swarm-discovery 0.6.5 or newer ON PURPOSE: 0.6.0 to 0.6.4 announce with a TTL of 0
-# and no PTR record, which Apple's Bonjour and Android's NsdManager do not see.
+# Finds peers in the local network (mDNS); build.rs makes this `cfg(az_iroh_mdns)`. Not on iOS, which allows multicast only with
+# an entitlement: Bonjour does it there. swarm-discovery must be 0.6.5 or newer: older ones are not seen by Bonjour and Android.
 [target.'cfg(all(any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64", target_arch = "arm"), not(target_family = "wasm"), not(target_os = "ios")))'.dependencies]
 iroh-mdns-address-lookup = { version = "0.6.1", optional = true }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tfd = { version = "0.1.0", default-features = false, optional = true }
-# Gamepad input (P6 feature 6) — desktop backend (Win/Linux/macOS). Mobile
-# uses GCController / InputDevice instead, so gilrs is desktop-only.
+# Gamepads on desktops; phones have their own API for it.
 gilrs = { package = "gilrs-azul", version = "0.11.3", optional = true }
 
-
-# `libc` is declared for every unix, not only linux: the sqlite free-space
-# probe (`extra/sqlite/mod.rs`, `statvfs`) is gated on
-# `all(unix, feature = "libc")`, and with the crate in a linux-only table the
-# FEATURE was still on for macOS while the CRATE was not — "unresolved module
-# or unlinked crate `libc`" in every macOS dll build (C FFI Compile, azuldbg
-# swap-in, FFI Safety Tests, Build E2E DLL).
+# For every unix, not only Linux: `extra/sqlite` uses it wherever the feature `libc` is on.
 [target.'cfg(unix)'.dependencies]
 libc = { version = "0.2", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11-clipboard = { version = "0.9.3", optional = true }
 accesskit_unix = { version = "0.24", optional = true }
-# GeoClue2 D-Bus client for the Linux geolocation backend. Pure-Rust (no system
-# lib, cross-compiles) and already in the linux graph via accesskit_unix;
-# non-optional so geolocation/linux.rs always compiles on linux.
+# Talks to GeoClue2 over D-Bus. Always there on Linux, because geolocation/linux.rs always compiles.
 zbus = "5"
-# Runtime loader for the Linux ALSA audio backend (audio/alsa.rs dlopen's
-# libasound). Non-optional on linux so the AudioSink backend always compiles.
+# Opens libasound at run time (audio/alsa.rs).
 libloading = "0.8"
-# The Linux camera backend (camera/v4l2.rs) dlopen's libv4l2 at runtime via the
-# `libloading` dep above — NO static link, so it cross-compiles to every target
-# and only fails (gracefully) at runtime if libv4l2 is absent.
+# The camera (camera/v4l2.rs) opens libv4l2 at run time, through `libloading`.
 
-# Hardware video decode (Vulkan Video, H.264/H.265) for the native VideoDecoder
-# (video_codec/decode_vulkan.rs). x86_64 Linux + Windows only: gpu-video can't
-# build on Apple (no MoltenVK video) or Android (MediaCodec), and its `vk-mem`
-# (C++/VMA) dep needs a C++ toolchain that the ARM/RISC-V cross-compile checks
-# lack — so restrict to x86_64 desktop (other arches keep the stub decoder).
-# MUSL is excluded for the same reason and not by architecture: the
-# x86_64-unknown-linux-musl check has no musl C++ toolchain either (only the
-# `cross` images used by the BUILD matrix carry one), and hardware video decode
-# is not part of what the Alpine package ships.
-# Behind `video-native`; `default-features = false` drops the heavy wgpu dep — we
-# use the raw Vulkan BytesDecoder path (decode -> NV12 -> CPU RGBA convert), which
-# also gives the "headless VK decode, copy back to CPU" CPU-mode fallback.
+# Video decoding by the GPU (video_codec/decode_vulkan.rs), x86-64 Linux (glibc) and Windows only: its `vk-mem` is C++, and the
+# other cross builds have no C++ compiler. Without default features, which bring wgpu.
 [target.'cfg(all(target_arch = "x86_64", any(all(target_os = "linux", target_env = "gnu"), target_os = "windows")))'.dependencies]
 gpu-video = { package = "gpu-video-azul", version = "0.4.0", default-features = false, optional = true }
 
@@ -331,21 +182,16 @@ gpu-video = { package = "gpu-video-azul", version = "0.4.0", default-features = 
 objc = { version = "0.2", optional = true }
 objc-foundation = { version = "0.1", optional = true }
 objc_id = { version = "0.1", optional = true }
-# Runtime loader for VideoToolbox/CoreMedia (video_codec/videotoolbox.rs is
-# cfg'd for macos+ios but the optional dep was previously macos-only).
+# Opens VideoToolbox and CoreMedia (video_codec/videotoolbox.rs).
 libloading = { version = "0.8.6", optional = true }
-# objc2 stack for the biometric backend (P4.1) — shared with macOS via
-# `extra/biometric/apple.rs`. New objc2-native backends (design decision
-# #2) use these rather than the objc 0.2 above.
+# Touch ID and Face ID (`extra/biometric/apple.rs`), shared with macOS.
 objc2 = { version = "0.6.0", optional = true }
 block2 = { version = "0.6.0", optional = true }
 objc2-foundation = { version = "0.3.0", default-features = true, optional = true, features = [
     "std",
     "NSString",
     "NSError",
-    # 8e-i-a: the altimeter delivers to an NSOperationQueue, the pedometer
-    # counts from an NSDate, and both hand back their value as an NSNumber
-    # (which lives under the NSValue feature).
+    # The queue, the date and the number that the altimeter and the pedometer use.
     "NSOperation",
     "NSDate",
     "NSValue",
@@ -356,12 +202,9 @@ objc2-local-authentication = { version = "0.3.2", default-features = true, optio
     "LABiometryType",
     "block2",
 ] }
-# Keychain (generic-password) for the keyring backend (P4.2). Already in
-# the lock as a transitive dep; declared direct + optional here.
+# The keychain, for the keyring.
 security-framework = { version = "3", optional = true }
-# Motion sensors (P6 feature 5) — CMMotionManager pull API, shared with
-# macOS via `extra/sensors/apple.rs`. CMLogItem gates the data accessors
-# (acceleration/rotationRate/magneticField) + provides the sample timestamp.
+# Motion sensors, shared with macOS (`extra/sensors/apple.rs`).
 objc2-core-motion = { version = "0.3.2", default-features = true, optional = true, features = [
     "std",
     "CMMotionManager",
@@ -369,24 +212,16 @@ objc2-core-motion = { version = "0.3.2", default-features = true, optional = tru
     "CMGyro",
     "CMMagnetometer",
     "CMLogItem",
-    # 8e-i-a. CMDeviceMotion is a DIFFERENT object from the raw three above:
-    # it carries the OS's fused gravity / user-acceleration / attitude, which
-    # an app cannot reproduce from the raw channels (the drift correction is
-    # the whole point). CMAttitude gates the quaternion accessor.
+    # Gravity, movement and attitude, already fused by the system.
     "CMDeviceMotion",
     "CMAttitude",
-    # Barometer and step counter. iOS-only on purpose: the classes are also
-    # present on macOS (checked at runtime with objc_getClass, not assumed),
-    # but a Mac has neither sensor and relying on a class the docs mark
-    # iOS-only would make an older macOS fail to LAUNCH rather than degrade.
-    # Both are push-only, hence block2.
+    # Barometer and steps: iOS only. A Mac has neither, and an older one would not start with these classes linked.
     "CMAltimeter",
     "CMAltitude",
     "CMPedometer",
     "block2",
 ] }
-# Camera capture (AVFoundation) for the iOS camera backend — shares
-# camera/avfoundation.rs with macOS (same AVFoundation API). Minimal features.
+# The camera, shared with macOS (camera/avfoundation.rs).
 objc2-av-foundation = { version = "0.3.0", default-features = false, optional = true, features = [
     "std",
     "dispatch2",
@@ -399,11 +234,9 @@ objc2-av-foundation = { version = "0.3.0", default-features = false, optional = 
     "AVCaptureVideoDataOutput",
     "AVCaptureAudioDataOutput",
     "AVMediaFormat",
-    # AVCaptureSession presets (640x480 / 960x540 / 1280x720): the camera
-    # backend captures at the size the widget asked for, not at 1080p.
+    # The camera records in the size that the widget asks for.
     "AVCaptureSessionPreset",
-    # requestAccessForMediaType:completionHandler: (TCC prompt) takes an
-    # ObjC completion block — gated behind objc2-av-foundation's block2 flag.
+    # The question for permission takes a completion block.
     "block2",
 ] }
 objc2-core-media = { version = "0.3.0", default-features = false, optional = true, features = [
@@ -430,9 +263,7 @@ dispatch2 = { version = "0.3.0", default-features = false, features = ["std", "o
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
 azlin-contain = { path = "../libs/contain" }
 
-# AVAudioEngine audio backend (AudioSink + mic) for BOTH iOS and macOS. Pure-Rust
-# objc2 bindings (no build-time bindgen/SDK), so apple targets CROSS-COMPILE —
-# unlike cpal's coreaudio-sys. macOS uses this instead of cpal.
+# Sound on iOS and macOS. Not cpal: its coreaudio-sys needs the SDK at build time, so nobody could cross-compile.
 [target.'cfg(any(target_os = "ios", target_os = "macos"))'.dependencies]
 objc2-avf-audio = { version = "0.3.0", default-features = false, optional = true, features = [
     "std",
@@ -450,35 +281,23 @@ objc2-avf-audio = { version = "0.3.0", default-features = false, optional = true
 ] }
 
 [target.'cfg(target_os = "android")'.dependencies]
-# NativeActivity bootstrap, event polling, soft-keyboard control, and
-# the input-event enum. `native-activity` feature gives us the C shim
-# that calls `android_main` so no Java is needed for Phase 1-4.
+# `native-activity` brings the C part that calls `android_main`.
 android-activity = { version = "0.6", default-features = false, features = ["native-activity"], optional = true }
 # `ANativeWindow_lock` / `unlockAndPost` and other NDK primitives.
 ndk = { version = "0.9", default-features = false, optional = true }
-# Raw NDK Camera2 FFI (ACameraManager / AImageReader) for the Android camera
-# backend (camera/android.rs); the safe `ndk` crate doesn't wrap camera.
-# Already transitive via `ndk`.
+# The camera of the NDK (camera/android.rs), which the crate `ndk` does not wrap.
 ndk-sys = { version = "0.6", optional = true }
-# Runtime loader for AAudio (audio/aaudio.rs dlopen's libaaudio.so) — AAudio is
-# API 26+, so dlopen instead of -laaudio keeps the app loadable on API 24/25.
-# Non-optional so the Android AudioSink/mic backend always compiles.
+# Opens libaaudio at run time: it is there from API 26 on, and the app starts on API 24 too.
 libloading = "0.8"
 # Optional bridge to logcat for `log` macros — feature-gated.
 android_logger = { version = "0.14", optional = true }
-# Soft-keyboard / IME bridge (Phase 5) — speaks to the Java
-# `NativeInputConnection` shim via JNI.
+# The keyboard bridge talks to Java's `NativeInputConnection`.
 jni = { version = "0.21", optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-# Runtime loader for the Vulkan loader (vulkan-1.dll) — the hardware-decode
-# capability probe (video_codec/provision.rs) dlopen's it to check for
-# VK_KHR_video_decode_h264, same as the Linux path. No link-time dependency.
+# Opens vulkan-1.dll at run time, to ask whether it decodes H.264 (video_codec/provision.rs).
 libloading = "0.8"
-# Windows mic + AudioSink via cpal (WASAPI = pure-Rust `windows` crate, no
-# build-time bindgen). macOS/iOS use AVFoundation (objc2-avf-audio) instead so the
-# apple builds CROSS-COMPILE — cpal's coreaudio-sys needs libclang + the CoreAudio
-# SDK headers at build time.
+# Sound on Windows (WASAPI). Apple systems have their own above.
 cpal = "0.15"
 winapi = { version = "0.3.9", optional = true, default-features = false, features = [
     "windowsx",
@@ -493,26 +312,21 @@ winapi = { version = "0.3.9", optional = true, default-features = false, feature
     "commdlg",
     "winerror",
     "wincred",
-    # DPAPI (CryptProtectData with the Hello signature as entropy) for the protected items of
-    # the Windows keyring (extra/keyring/windows.rs): features of winapi already here, no new crate.
+    # DPAPI, for the protected items of the keyring (extra/keyring/windows.rs).
     "dpapi",
     "wincrypt",
     "minwindef",
-    # CreateFileW / CloseHandle on a HID interface path, for hid.dll's
-    # HidD_GetSerialNumberString and HidD_GetFeature (extra/hid/windows.rs,
-    # 8f-i-a-i-a / 8f-i-a-i-b-i).
+    # Opens a HID device (extra/hid/windows.rs).
     "fileapi",
     "handleapi",
 ] }
 # Motion sensors (Windows.Devices.Sensors, WinRT) — accel/gyro/mag.
 windows = { version = "0.62", optional = true, features = [
     "Devices_Sensors",
-    # Proximity sensor discovery (extra/sensors/windows.rs, 8e-i-a-ii):
-    # `ProximitySensor` has no GetDefault(), only a device selector.
+    # The proximity sensor is found by a device selector.
     "Devices_Enumeration",
     "Foundation",
-    # KeyCredentialManager (the Windows Hello key behind a protected keyring item) and the
-    # UserConsentVerifier of the biometric gate.
+    # Windows Hello: the key of a protected keyring item, and the question of the biometric gate.
     "Security_Credentials",
     "Security_Credentials_UI",
     "Win32_Foundation",
@@ -522,30 +336,20 @@ windows = { version = "0.62", optional = true, features = [
     "Win32_System_Ole",
     # Precision-touchpad pinch/pan (windows/direct_manipulation.rs, 7c-i-a).
     "Win32_Graphics_DirectManipulation",
-    # Surface Pen haptics (extra/haptics/windows.rs, 9g-i-c). Devices_Input is
-    # what carries PenDevice; Devices_Haptics the controller it hands back.
+    # The Surface Pen's haptics (extra/haptics/windows.rs).
     "Devices_Haptics",
     "Devices_Input",
-    # Surface Dial (windows/radial_controller.rs, 9c-i-c). UI_Input carries
-    # RadialController; the Win32 Radial feature carries the HWND interop that
-    # makes it reachable from a desktop app at all.
+    # The Surface Dial (windows/radial_controller.rs); the Win32 part gives it a window.
     "UI_Input",
     "Win32_UI_Input_Radial",
     "Foundation_Collections",
-    # System Media Transport Controls (extra/media_keys/windows.rs,
-    # 9h-i-a-i-c). `Media` carries SMTC itself; `Storage_Streams` carries the
-    # `RandomAccessStreamReference` its thumbnail wants, which is the one
-    # platform that can take album art as a URI rather than as decoded pixels.
+    # The system's media keys (extra/media_keys/windows.rs); `Storage_Streams` is the album picture.
     "Media",
     "Storage_Streams",
-    # Native notifications as WinRT toasts (desktop/notifications/windows.rs):
-    # ToastNotificationManager / ToastNotification and the XmlDocument their
-    # content is loaded from. The AUMID they need is registered under HKCU
-    # through a dlopen'd advapi32, so no registry feature is needed.
+    # Notifications (desktop/notifications/windows.rs).
     "UI_Notifications",
     "Data_Xml_Dom",
-    # The toast activator (INotificationActivationCallback): a click on an
-    # Action Center entry after the app exited reaches it through COM.
+    # Reaches the app when a notification is clicked after it has ended.
     "Win32_UI_Notifications",
     "Win32_System_SystemServices",
     "Win32_System_Com_StructuredStorage",
@@ -558,33 +362,22 @@ windows = { version = "0.62", optional = true, features = [
     "Win32_Graphics_Direct3D11",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
-    # The network state for background transfers (extra/sensors/network/windows.rs): the internet
-    # connection profile, its cost (metered, data limit, roaming, Data Saver) and
-    # NetworkStatusChanged. A feature of the windows crate already here, no new crate.
+    # The network's state and cost (extra/sensors/network/windows.rs).
     "Networking_Connectivity",
-    # Speech (extra/speech/windows.rs): SAPI's ISpVoice says, WinRT's SpeechRecognizer (with the
-    # Language it is made for) hears. Features of the windows crate already here, no new crate.
+    # Speech (extra/speech/windows.rs).
     "Win32_Media_Speech",
     "Media_SpeechRecognition",
     "Globalization",
-    # Passkeys (extra/passkey/windows.rs): the webauthn.h structures only. The functions are
-    # looked up in a System32 webauthn.dll at the call, so a Windows without it still starts.
+    # Passkeys (extra/passkey/windows.rs): the structures only; the functions are looked up when they are called.
     "Win32_Networking_WindowsWebServices",
 ] }
-# Direct windows-core dep so the `#[implement(IDropTarget)]` macro's
-# `::windows_core::` paths (windows/dnd.rs) resolve to 0.62, not the 0.54
-# that cpal pulls in transitively (two windows-core versions otherwise clash).
+# `#[implement(IDropTarget)]` needs windows-core 0.62 here; cpal brings 0.54.
 windows-core = { version = "0.62", optional = true }
 # WinRT IAsyncOperation lives in windows-future (0.62 split); pollster blocks on it.
 windows-future = { version = "0.3", optional = true }
 pollster = { version = "1", optional = true }
 clipboard-win = { version = "5.4", optional = true }
-# Camera capture (Media Foundation) for the Windows camera backend
-# (camera/windows.rs) - nokhwa owns the COM/MF ABI + gives a pull API, so we
-# don't hand-roll COM. OPTIONAL + behind `camera-native`: nokhwa's decoding pulls
-# mozjpeg-sys (C/bindgen), which breaks `cargo check --target *-windows-gnu`. With
-# the feature OFF (default) camera/windows.rs is a pure-Rust stub so Windows
-# cross-compiles; flip `camera-native` on for a real build with a C toolchain.
+# The camera on Windows (camera/windows.rs), behind `camera-native`: nokhwa brings C code that a cross build cannot compile.
 nokhwa = { version = "0.10", features = ["input-native"], optional = true }
 accesskit_windows = { version = "0.35", optional = true }
 
@@ -593,11 +386,7 @@ cgl = { version = "0.3.2", optional = true }
 dispatch2 = { version = "0.3.0", default-features = false, features = ["std", "objc2"], optional = true }
 objc2 = { version = "0.6.0", optional = true }
 objc = { version = "0.2", optional = true }
-# NOTE: `objc-foundation` / `objc_id` are deliberately NOT here. The clipboard
-# was the last macOS user of the objc 0.2 Foundation wrappers; it moved to
-# objc2-app-kit (design decision #2 — new backends are objc2-native), so on
-# macOS they are dead weight. They stay in the iOS section, which still has
-# real users (`shell2/ios/mod.rs`).
+# No `objc-foundation` or `objc_id` here: nothing on macOS uses them (`objc` above is used).
 block2 = { version = "0.6.0", optional = true }
 libloading = { version = "0.8.6", optional = true }
 accesskit_macos = { version = "0.27", optional = true }
@@ -613,11 +402,9 @@ objc2-foundation = { version = "0.3.0", default-features = true, optional = true
     "NSThread",
     "NSString",
     "NSError",
-    # NSData: the pasteboard's byte carrier. `-length` is also the read-side
-    # SizeHint::Exact — asked BEFORE the bytes are copied into a Vec.
+    # `length` is read before the bytes are copied.
     "NSData",
-    # NSArray::iter() is gated on this: the clipboard walks -pasteboardItems
-    # and each item's -types.
+    # The clipboard walks the pasteboard's items.
     "NSEnumerator",
 ] }
 objc2-app-kit = { version = "0.3.0", default-features = true, optional = true, features = [
@@ -635,18 +422,14 @@ objc2-app-kit = { version = "0.3.0", default-features = true, optional = true, f
     "NSOpenGLView",
     "NSDragging",
     "NSPasteboard",
-    # The payload-level clipboard transport walks -pasteboardItems (the
-    # pasteboard-level API only reaches the FIRST item offering a type, so a
-    # three-file copy would read back as one file).
+    # All items of the pasteboard: a copy of three files is three items.
     "NSPasteboardItem",
-    # The eyedropper: NSColorSampler is the system loupe (no screen-recording
-    # permission); NSColor/NSColorSpace read the picked colour's sRGB parts.
+    # The system's colour picker, which needs no permission to record the screen.
     "NSColorSampler",
     "NSColor",
     "NSColorSpace",
     "block2",
-    # Transparent windows on the CPU path: the frame is drawn with the Copy
-    # operation (NSCompositingOperation lives in NSGraphics).
+    # Transparent windows of the software renderer.
     "NSGraphics",
 ] }
 # Biometric auth (P4.1) — LAContext / evaluatePolicy / biometryType.
@@ -666,15 +449,11 @@ objc2-core-motion = { version = "0.3.2", default-features = true, optional = tru
     "CMGyro",
     "CMMagnetometer",
     "CMLogItem",
-    # 8e-i-a. The fused kinds; see the iOS block for why the altimeter and
-    # the pedometer are NOT here.
+    # The fused motion sensors; the altimeter and the pedometer are iOS only, see above.
     "CMDeviceMotion",
     "CMAttitude",
 ] }
-# Camera capture (AVFoundation) for the macОS camera backend
-# (camera/avfoundation.rs). objc2 framework crates gate each class behind a
-# feature, so default-features = false + only the capture-path classes keeps
-# the build minimal (not the whole AVFoundation API).
+# The camera (camera/avfoundation.rs), with only the classes it uses.
 objc2-av-foundation = { version = "0.3.0", default-features = false, optional = true, features = [
     "std",
     "dispatch2",
@@ -687,11 +466,9 @@ objc2-av-foundation = { version = "0.3.0", default-features = false, optional = 
     "AVCaptureVideoDataOutput",
     "AVCaptureAudioDataOutput",
     "AVMediaFormat",
-    # AVCaptureSession presets (640x480 / 960x540 / 1280x720): the camera
-    # backend captures at the size the widget asked for, not at 1080p.
+    # The camera records in the size that the widget asks for.
     "AVCaptureSessionPreset",
-    # requestAccessForMediaType:completionHandler: (TCC prompt) takes an
-    # ObjC completion block — gated behind objc2-av-foundation's block2 flag.
+    # The question for permission takes a completion block.
     "block2",
 ] }
 objc2-core-media = { version = "0.3.0", default-features = false, optional = true, features = [
@@ -712,8 +489,7 @@ objc2-core-video = { version = "0.3.0", default-features = false, optional = tru
     "CVReturn",
 ] }
 
-# The tests of what the iroh relays and a database's backup sync trust: throwaway roots and a
-# loopback TLS server (azul-layout's `tls-testing`), TESTS ONLY.
+# Test only: throwaway certificate authorities and a TLS server on loopback.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 azul-layout = { path = "../layout", version = "0.0.24", default-features = false, features = ["tls-testing"] }
 # The throwaway certificates and the TLS client of the test of the web server (`tests/web_server.rs`).
@@ -723,43 +499,21 @@ rustls-rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.5" }
 
 [build-dependencies]
 brotli = "8"
-# M8.9: in-process remill + LLVM + LLD wrapper. Compiles
-# dll/src/web/cpp/azul_remill.cpp + statically links the remill /
-# LLVM / LLD libs from third_party/remill-install/ + cxx-common so
-# libazul.dylib can lift native code → wasm32 without invoking
-# external `remill-lift-17` / `opt` / `llc` / `wasm-ld` subprocesses.
-# Gated by the `web-transpiler-static` feature; the build script
-# no-ops when that's off.
+# Builds the lifter into the library (feature `web-transpiler-static`); build.rs does nothing without it.
 cc = { version = "1.0", optional = true }
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
-# A transitive getrandom 0.2 (via uuid / fluent / rand etc.) `compile_error!`s on
-# wasm32-unknown-unknown unless its `js` backend is enabled. Pull it in here with
-# `js` so feature-unification turns it on and azul-dll cross-checks for the web
-# target. (Runtime uses the JS Crypto API in the browser.)
+# Some dependency uses getrandom 0.2, which does not compile for wasm32 without `js`.
 getrandom = { version = "0.2", features = ["js"] }
 
-# =============================================================================
 # Features
-# =============================================================================
 
 [features]
-# Sentinel: never enabled. memtest gates its (otherwise-duplicate) C-ABI fns on
-# this so they are not #[no_mangle] (avoids symbol clash with dll_api_internal in
-# `cargo test`). See doc CodegenConfig::memtest.
+# Never enabled. The memory test's copies of the C functions stand behind it, or the symbols would clash.
 __memtest_no_export = []
 
-# Default: Build with static linking (for Rust applications)
-# Use --features "dist" when building the shared library that ships, "build-dll" for the one
-# developers and the E2E builds use (dist + the debug server + the E2E scripting engine + the
-# web-e2e executor).
-#
-# NO DOOR IS A DEFAULT (X-DELTA-AZDRIVE-KEYS-10): cargo features add up, so a `--features dist`
-# that forgot `--no-default-features` would carry every default along. `debug-server` (an HTTP
-# port and a debugger inside the customer's process) and `web-e2e-runner` (the binary becomes
-# the test runner) used to be defaults, and the libazul that shipped carried both.
-# `dll/tests/run_mode_gate.rs` pins that the closure of `default` holds none of the doors, and that
-# no shipping recipe builds `build-dll`.
+# Static linking, for Rust programs. No door is a default: features add up, and a `--features dist` without
+# `--no-default-features` would ship it. tests/run_mode_gate.rs holds that.
 default = [
     "std",
     "link-static",
@@ -768,49 +522,27 @@ default = [
     "all_img_formats",
 ]
 
-# Embedded web-e2e executor: bundles scripts/e2e-web (brotli, build.rs) into
-# the binary so `AZ_BACKEND=<http url> AZ_E2E=<dir|file>` makes ANY azul app
-# act as the test runner against a web server (spawns node/bun/deno on the
-# extracted bundle; desktop-parity cargo-test output). In `build-dll` (the developers' and the
-# E2E builds), never in a default and never in `dist`.
+# Makes every app a runner of browser tests (scripts/e2e-web). In `build-dll`, never in a default or in `dist`.
 web-e2e-runner = ["dep:brotli-decompressor"]
 
-# -----------------------------------------------------------------------------
-# Codegen Block Features (granular — each gates a generated include!() file)
-# -----------------------------------------------------------------------------
+# Each of these switches one generated file on
 
-# Internal C-ABI bindings: types + function bodies via transmute
-# Uses: target/codegen/dll_api_internal.rs
-# Requires the full azul stack (azul-core, azul-css, azul-layout)
+# The C functions with their bodies (dll_api_internal.rs). Needs the engine.
 cabi_internal = []
 
-# Export C-ABI symbols with #[no_mangle] (for dlsym / C/C++/Python FFI)
-# Implies cabi_internal. Also includes trait functions (_delete, _deepCopy, etc.)
-# Needed by: build-dll (shared library), link-static + web (remill dlsym)
+# Exports them as symbols, with the trait functions (`_delete`, `_deepCopy`).
 cabi_export = ["cabi_internal"]
 
-# External C-ABI declarations: extern "C" { ... } for dynamic linking
-# Uses: target/codegen/dll_api_external.rs
-# Does NOT require azul-core or other internal crates
+# Declares them as `extern "C"` (dll_api_external.rs). Needs no engine crate.
 cabi_external = []
 
-# Public Rust API re-exports (azul::dom::Dom, azul::app::App, etc.)
-# Uses: target/codegen/reexports.rs
+# `azul::dom::Dom`, `azul::app::App` and so on (reexports.rs).
 rust_api = []
 
-# -----------------------------------------------------------------------------
-# Build Modes
-# -----------------------------------------------------------------------------
+# Build modes
 
-# THE SHIPPED libazul (`--features dist`): the full desktop DLL with windowing, OpenGL, fonts,
-# every subsystem below - and none of the doors that must be shut in a release (REVIEW K15,
-# X-AR5b-22, ARCH28 RF38):
-#   * no `debug-server`: an HTTP port and a debugger inside a customer's process;
-#   * no `e2e-scripting`: `AZ_E2E=script.json` would drive the UI from an environment variable;
-#   * no `test-hooks`: the keyring, sign-in and `Url::open` stand-ins of a test run.
-# `dll/tests/run_mode_gate.rs` pins that the closure of this list holds none of the three.
-# This compiles all the platform-specific code in src/desktop/ and exports C-ABI symbols with
-# #[no_mangle] for use from C/C++/Python.
+# THE libazul THAT SHIPS: everything, and none of the doors: no `debug-server` (a port and a debugger in a customer's process), no
+# `e2e-scripting` (a variable that drives the window), no `test-hooks`. tests/run_mode_gate.rs holds that.
 dist = [
     "cabi_export",
     "rust_api",
@@ -819,9 +551,7 @@ dist = [
     "font_async_registry",
     # `hyphens: auto` in every language, not English only.
     "hyphenation-all",
-    # Full functional surface for a complete libazul dylib - P4-P8 demos
-    # consume these through api.json. New feature-gated subsystems
-    # (db-sqlite, biometric, ...) MUST be added HERE as they land: `build-dll` includes this list.
+    # The whole API. A new subsystem behind a feature is added HERE; `build-dll` includes this list.
     "a11y",
     "icons",
     "svg",
@@ -833,31 +563,21 @@ dist = [
     "db-sqlite",
     "pdf",
     "zip",
-    # Real MP4/H.264 demux + Vulkan Video decode (video_codec/*). Pulls `mp4` +
-    # (linux/windows) `gpu-video`, so libazul.so gives the C video player real
-    # frames instead of the stub. No-op decoder on platforms without a backend.
+    # Real video decoding instead of the stub.
     "video-native",
     # Audio files (MP3 / AAC / FLAC / ...) for AudioFileDecoder and AudioPlayer.
     "audio-decode",
-    # OTLP telemetry compiled into the shipped dylib so any app (and the
-    # link-dynamic demos) can opt in at RUNTIME via AZ_TELEMETRY=... without a
-    # special build. Consent stays dual-keyed: linking this in sends NOTHING
-    # until the user/env turns a tier on (default Off).
+    # Compiled in so that an app can switch it on at run time. It sends nothing until a consent tier is set.
     "telemetry",
-    # Crash-report mail transport (micromail, our crate on crates.io): the
-    # reporter dialog's Send when a deployment has no OTLP endpoint; armed by
-    # `AppConfig.report_problem`. Pulls rustls for STARTTLS.
+    # Sends a crash report by mail when the person presses Send.
     "crash-mail",
-    # Probe spans feed the app_phase_seconds{phase} + RSS-checkpoint panels.
-    # Lazily gated at RUNTIME by AZ_PROFILE (probe.rs) - compiled in but not
-    # recording, the spans are a branch and nothing else.
+    # Times and memory of the phases. Not recording costs one branch.
     "azul-layout/probe",
     # Peer-to-peer QUIC behind the azul.iroh module (IrohEndpoint).
     "iroh",
     # The Sync SDK behind the azul.storage module: the storage engine (a space, a synced folder).
     "storage",
-    # The X11 backend in the macOS dylib, so `AZ_BACKEND=x11` works out of
-    # the box against XQuartz. No dependency, a no-op off macOS - see below.
+    # `AZ_BACKEND=x11` on a Mac, with XQuartz. Nothing on other systems.
     "x11-macos",
     # builtin(leather) / builtin(aluminium): the flora tab strips' surfaces.
     "materials",
@@ -865,76 +585,40 @@ dist = [
     "web-package",
 ]
 
-# The libazul of developers, tests and the E2E builds: `dist` plus the debug server, the E2E
-# scripting engine and the web-e2e executor. NEVER ship it - `dist` is what ships. `test-hooks`
-# is not in it either: the E2E builds ask for it by name (`--features build-dll,test-hooks`).
-#
-# `e2e-scripting` is here so a script handed over via `AZ_E2E=script.json` runs against an app
-# built the normal way (without it an app silently ignored AZ_E2E - exactly what "the app did
-# nothing" looked like, 2026-09-01); `debug-server` is the HTTP port and the debugger. Both used
-# to be named in the list above (three times) in a build the comments call lean.
+# The libazul of developers and tests: `dist` with the debug server and the scenario runner. NEVER ship it. `test-hooks` is not in it:
+# the builds that need it name it.
 build-dll = ["dist", "debug-server", "e2e-scripting", "web-e2e-runner"]
 
-# SQLite-backed `Db` API (P4.3). Pulls the bundled-SQLite `rusqlite`
-# engine; the public surface (SQL strings + DbValue/DbRows) hides it. Kept
-# OUT of `link-static` (the mobile gate) so the gate doesn't cross-compile
-# SQLite's C amalgamation for every target — verified instead via the host
-# check + a targeted per-target check (see MOBILE_SESSION_LOG P4.3b).
+# SQL database (`Db`). Not in `link-static`, the build that phones are checked with.
 db-sqlite = ["dep:turso", "dep:aegis"]
-# PDF export (P5 AzulDoc). Pulls printpdf's core PDF API (no azul-layout
-# integration features). Out of `link-static` (the mobile gate), like
-# db-sqlite; the export API is always present (stub when off), so it flows
-# through codegen with no feature-gating.
+# PDF export. The API is always there; without the feature it is a stub.
 pdf = ["dep:printpdf", "serde_json"]
-# The iroh engine behind `IrohEndpoint`, with local-network discovery (mDNS; the system's Bonjour on
-# iOS). The handle is always present; without the feature `bind` reports an `Error` event instead of
-# binding.
+# iroh with local discovery. The handle is always there; without the feature `bind` reports an error.
 iroh = ["dep:iroh", "dep:iroh-tickets", "dep:iroh-mdns-address-lookup", "dep:n0-future", "dep:tokio", "azul-core/tls-roots"]
-# The storage engine behind the `storage` module (the Sync SDK: `SyncClient`, `StorageSpace`,
-# `SyncFolder`). The classes are always present; without the feature each method answers
-# `Unsupported` ("built without the storage module"). Not in `link-static`, the mobile gate:
-# the engine is not built for phones yet.
+# The storage engine. The classes are always there; without the feature they answer `Unsupported`. Not in `link-static`: the engine
+# is not built for phones yet.
 storage = ["dep:azlin-storage-sdk", "azlin-storage-sdk/engine", "dep:azlin-contain"]
-# The iroh endpoint asks the router for a port: UPnP, NAT-PMP and PCP (iroh's `portmapper`, whose default
-# is on once the feature is). Off by default: it changes the user's router, it starts with an SSDP
-# multicast, relays and hole punching already cover the internet, and on iOS it is more multicast.
+# Asks the router to open a port. Off: it changes the router of the person.
 iroh-portmapper = ["iroh", "iroh?/portmapper"]
-# Full-text indexes in the SQL of the `Db` API (turso's `fts`, which brings tantivy). Off by default:
-# `azlin-search-index` is the engine's full-text search, and the Db API promises SQL, not a search engine.
+# Full-text search in SQL. Off: `azlin-search-index` is the engine's search.
 db-fts = ["db-sqlite", "turso?/fts"]
 
-# -----------------------------------------------------------------------------
-# Link Modes (for consumers of the library)
-# -----------------------------------------------------------------------------
+# Link modes
 
-# Static linking: C-ABI function bodies + #[no_mangle] exports
-# Uses: target/codegen/dll_api_internal.rs (with #[no_mangle] via cabi_export)
-# Requires the full azul stack to be compiled in
-# NOTE: link-static now exports C-ABI symbols (same as build-dll) so that
-# remill can discover function names via dlsym when AZ_BACKEND=web is used.
-# Trait impls also route through C-ABI functions (not raw transmute) so that
-# the call graph is visible to the x86→WASM lifter.
+# Static linking. The C symbols are exported here too: the web lifter finds functions by them.
 link-static = [
     "cabi_export",
     "rust_api",
     "_internal_deps",
 ]
 
-# Dynamic linking: Include extern "C" declarations
-# Uses: target/codegen/dll_api_external.rs
-# Requires libazul.dylib/so/dll to be available at runtime
-# Set AZ_LINK_PATH environment variable to the directory containing libazul
-# NOTE: Does NOT require azul-core or other internal crates
+# Dynamic linking: AZ_LINK_PATH names the folder with libazul. Needs no engine crate.
 link-dynamic = [
     "cabi_external",
     "rust_api",
 ]
-# The engine and the whole Rust / C API WITHOUT the desktop module: for servers and command-line
-# tools that lay out, measure, shape and render (text, SVG, the DOM to a picture) without a
-# window - no window shells, GPU renderer, clipboard, dialogs or device crates, nothing to install
-# on a Linux server. The API's window, app and device handles are the stubs they are on wasm
-# (`crate::unified`: invalid handles that do nothing). Additive: with `link-static` (whose
-# `_internal_deps` bring `desktop`) the same build has the desktop module again.
+# The engine without windows, for servers and command-line tools: layout, text, SVG, pictures. The window handles of the API are
+# stubs, as on wasm.
 engine = [
     "cabi_internal",
     "rust_api",
@@ -956,13 +640,10 @@ engine = [
     "serde-json",
     "libm",
 ]
-# The desktop module (`src/desktop`: the window shells, the GPU renderer, clipboard, dialogs,
-# devices): part of `_internal_deps` (build-dll, link-static). See `az_desktop` in build.rs.
+# The windows (src/desktop); see `az_desktop` in build.rs.
 desktop = []
 
-# Nightly only: `?` directly on the FFI Option* / Result* types, and inside a
-# callback returning `Update` (a missing value or an error means "do nothing").
-# Stable Rust gets the same through `Update::with` / `Update::with_result`.
+# Nightly Rust: `?` on the Option and Result types of the API. Stable Rust has `Update::with`.
 try-trait = []
 
 # Shared dependencies for build-dll and link-static (not user-facing)
@@ -973,11 +654,7 @@ _internal_deps = [
     "azul-css",
     "azul-layout",
     "dep:azlin-storage-sdk",
-    # AZ_PROFILE=cpu per-phase timings — per-span overhead is tiny
-    # (Instant::now + thread-local Vec push on Drop). Always-on in the
-    # DLL so live apps can opt into profiling at run time, no rebuild.
-    # [g62 reverted] probe-disable did NOT fix the new_tree corruption (timeline unchanged) → the
-    # probe Span sret was NOT it. Re-enabled to keep desktop profiling.
+    # Always in: `AZ_PROFILE=cpu` works without a new build, and a span costs next to nothing.
     "azul-layout?/probe",
     "cpurender",
     "tfd",
@@ -1003,22 +680,14 @@ _internal_deps = [
     "dep:rclip-core",
     # Windows needs libm
     "libm",
-    # ICU backends: each platform picks the best one via cfg conditions.
-    # macOS  → icu_macos  (Foundation, no data blobs)
-    # Windows → icu_windows (Win32 NLS, no data blobs)
-    # Linux  → icu        (ICU4X, data blobs — no system alternative)
+    # The system's own functions on macOS and Windows; ICU4X, with its data, on Linux.
     "icu",
     "icu_macos",
     "icu_windows",
     # Fluent localization support
     "fluent",
-    # The HTTP client (ureq, rustls 0.23 with the pure-Rust provider rustls-rustcrypto-azul: no
-    # ring, no C) is part of this shared gate, named here: map tiles, `http_get`, the telemetry
-    # upload and an app's own requests need HTTPS on a phone as much as on a desktop. wasm32 stays
-    # free of it (azul-layout declares ureq and rustls for non-wasm targets only). The
-    # `azul-layout` dependency above names `updater` as well, because the C API names its types on
-    # every target; on iOS and Android, and with azul-layout's `store_app`, what downloads or
-    # installs a program is compiled out of it (a store forbids an app to fetch code of its own).
+    # HTTPS for every target but wasm32, phones included. `updater` is named above for its types; on iOS and Android the part that
+    # downloads or installs a program is not compiled in.
     "http",
     # ZIP file manipulation
     "zip",
@@ -1036,14 +705,11 @@ _internal_deps = [
     "objc_id",
     "block2",
     "libloading",
-    # Android NDK + NativeActivity glue (no-op on non-Android targets via
-    # target.'cfg' gate above).
+    # Does nothing on other systems.
     "android-activity",
     "ndk",
     "ndk-sys",
-    # JNI for Rust → Java calls (file picker, soft keyboard, permission
-    # prompts). The receiving direction (Java → Rust) is via raw `extern
-    # "system"` symbols and doesn't need this dep.
+    # Rust calls Java (file picker, keyboard, permissions). Java calls Rust without it.
     "jni",
     "objc2-core-foundation",
     "objc2-foundation",
@@ -1063,81 +729,33 @@ _internal_deps = [
     "pollster",
 ]
 
-# -----------------------------------------------------------------------------
-# Core Features
-# -----------------------------------------------------------------------------
+# Core
 
-# NOTE: std feature only affects azul-core/layout when they are enabled via build-dll or link-static
-# For link-dynamic, std has no effect since those crates aren't included
+# No effect with `link-dynamic`, which has no engine crates.
 std = ["azul-core?/std", "azul-layout?/std"]
 
-# The 2.5D materials (`builtin(leather)`, `builtin(bluejeans)`,
-# `builtin(aluminium)`; azul-layout's `materials`): ~27 KB of micro tiles and
-# a CPU shader. Part of `build-dll`: the flora tab strips are cut from
-# leather and aluminium. Without it the names are transparent and
-# `CallbackInfo::set_material_light` only records the light.
+# Leather, aluminium and denim. In `dist`, because the Flora look is made of them; without it the names are transparent.
 materials = ["azul-layout?/materials"]
 logging = ["log"]
 
-# OTLP telemetry + crash capture (see layout/src/telemetry). NOT default:
-# the shipped dll stays lean and phones nowhere. Enabling this also arms the
-# AZ_CRASH_DUMP crash-reporter takeover in `App::run`.
+# Telemetry and crash capture. Not a default. It also arms `AZ_CRASH_DUMP` in `App::run`.
 telemetry = ["azul-layout?/telemetry"]
-# Crash reports by EMAIL (micromail SMTP — our crate, on crates.io): the
-# reporter dialog's Send when a deployment has no OTLP endpoint. Implies
-# telemetry (the dump format + queue live there). `AppConfig.report_problem`
-# arms the contact at startup.
+# Crash reports by mail, for an app without a collector; `AppConfig.report_problem` names the address.
 crash-mail = ["telemetry", "azul-layout?/crash-mail"]
 
-# Debug server / inspector / E2E runner. NOT in `dist`, so the shipped
-# `azul.{so,dll,dylib}` is LEAN: no embedded HTTP server (AZ_DEBUG=<port> is a
-# no-op), no E2E runner, no DOM-inspector/scaffold-generator machinery, and the
-# ~8k lines of `common/debug_server` request handling are NOT compiled in (a few
-# MB + an attacker-reachable port off the customer build). `build-dll` (the
-# developers' libazul) and the static-link `default` have it; the swap-in
-# `azuldbg.*` is `--features build-dll`.
-# Pulls `json`: the debug server's app-state ops (get/set/assert_app_state and
-# the undo/redo mini-git) deserialize/serialize the app RefAny through
-# `azul_layout::json`, so the server cannot compile without it.
-#
-# The implementation itself lives in `azul-layout` behind `e2e-server-http`
-# (which implies `e2e-server`); `common/debug_server` only re-exports it and
-# adds the TCP listener + `register_debug_timer`. It used to be a second, drifted
-# copy of the same 12k lines.
-# `azul-css?/codegen`: `POST /debug/compile?lang=` (common/debug_server/platform.rs)
-# runs `azul_css::codegen::backend_for`. `azul-layout/codegen` (the DOM half,
-# `azul_core::codegen`: AzBuilder's code export) comes with `e2e-server`; it is
-# named here so the gate is visible.
+# The debug server, the inspector and the scenario runner: a port and a few MB. In `build-dll` only, never in `dist`. The code is
+# azul-layout's (`e2e-server-http`); here is the socket. `json` is needed for the operations on the app's state.
 debug-server = ["json", "azul-layout/e2e-server-http", "azul-layout/codegen", "spmc", "azul-css?/codegen"]
-# E2E SCRIPTING WITHOUT THE HTTP SERVER.
-#
-# `debug-server` above pulls `e2e-server-http`, which opens a listening
-# socket and carries the HTML debugger. Neither is wanted in a shipped
-# binary: an accidentally-open port is a security problem, and the debugger's
-# bundled JS is 2-4 MB of DLL. But the EXECUTION ENGINE is wanted — a script
-# handed over via `AZ_E2E=script.json`, or by an app calling into it, needs no
-# server at all.
-#
-# So this enables `e2e-server` (the op dispatch, despite the name) WITHOUT
-# `-http` and without `spmc`, which exists only for the HTTP transport.
+# Runs scenarios (`AZ_E2E=script.json`) without the debug server's port and debugger.
 e2e-scripting = ["json", "azul-layout/e2e-server", "azul-layout/codegen", "azul-css?/codegen"]
 
-# Memory allocator features — set the global allocator inside the azul DLL.
-# Since azul exposes a C API, the allocator only affects azul's internal
-# allocations. The host application keeps its own allocator.
-# These are mutually exclusive; enabling both is a compile error.
+# The library's allocator. The program keeps its own. Both together do not compile.
 allocator_mimalloc = ["dep:mimalloc"]
 allocator_jemalloc = ["dep:tikv-jemallocator"]
-# Test builds only: a system allocator that counts libazul's live bytes and
-# exports `AzDebug_liveBytes` / `AzDebug_liveAllocations`, so the generated
-# conformance programs (scripts/conformance.sh) can check that every case
-# frees everything it allocates. Not combinable with the two above.
+# Test only: an allocator that counts, for scripts/conformance.sh. Not together with the two above.
 alloc-stats = []
 
-# Web backend: serve the app as HTML over HTTP (AZ_BACKEND=web://ip:port)
-# The server is std::net::TcpListener; HTTPS (`tls_cert`, `tls_key`) is the TLS server of azproxy.
-# Phase 1+: will add remill-rs, wasm-encoder as optional deps.
-# Can be combined with link-static (Rust app) or used standalone (C binary).
+# Serves the app over HTTP (`AZ_BACKEND=web://ip:port`), with azproxy's TLS server for HTTPS.
 web = [
     "azul-core",
     "azul-css",
@@ -1154,87 +772,32 @@ web = [
     "libc",
 ]
 
-# `AZ_BACKEND=target/App.sdt ./App`: the program renders each of its routes to a page and writes them as the
-# folder of a site; `azproxy package` signs it as one file. No server, no lifter, no port.
+# Writes the app's pages as a site (`AZ_BACKEND=target/App.sdt`); `azproxy package` signs them as one file.
 web-package = ["_internal_deps", "dep:azlin-sdt"]
 
-# x86-64 → WASM transpiler backend for the web feature.
-# OFF by default: `default_transpiler()` returns `StubTranspiler`, the
-# pure-Rust fallback that errors on lift and lets callbacks run server-side.
-# ON: pulls in the remill-rs git submodule (third_party/remill-rs) and routes
-# `default_transpiler()` through `RemillTranspiler`, which lifts x86-64 →
-# LLVM IR → WASM. This is intentionally an opt-in feature so the default
-# `web` build stays dependency-free and the transpile step's position in
-# the web.md flow (build-time, first-request, lazy-per-callback) stays a
-# caller decision rather than a hard-wired pipeline stage.
-# dep:pdb / dep:iced-x86 are declared in the platform-agnostic [dependencies]
-# (both are pure-Rust and build on every host), so this feature can reference
-# them on ALL targets — a feature can't reference a target-only optional dep,
-# which previously broke `cargo metadata` / CI on non-Windows. Their *use* in
-# the source stays `#[cfg(windows)]`-gated, so mac/linux codegen is unchanged.
+# Lifts the machine code of callbacks to WASM. Off: without it callbacks run on the server.
 web-transpiler = ["web", "dep:goblin", "dep:pdb", "dep:iced-x86", "azul-layout?/web_lift"]
 
-# Statically link remill + LLVM + LLD into libazul.dylib so the
-# transpiler doesn't need external CLI tools. ~120 MB of static
-# libs get pulled in. Requires:
-#   - third_party/remill-install/install/{include,lib}/ populated
-#     (run `bash scripts/build_remill.sh` to bootstrap).
-#   - third_party/cxx-common/vcpkg_macos-13_llvm-17-liftingbits-llvm_xcode-15.0_arm64/
-#     installed/arm64-osx-rel/{include,lib}/ populated (vcpkg-based
-#     LLVM 17 + LLD ship with remill's cxx-common bundle).
-# build.rs invokes `cc` to compile dll/src/web/cpp/azul_remill.cpp
-# + emits the static-lib link line for cargo.
+# The lifter inside the library instead of external programs: about 120 MB of static libraries, made by
+# `scripts/build_remill.sh`.
 web-transpiler-static = ["web-transpiler", "dep:cc"]
 
-# The Cactus speech engine, the vendor's prebuilt static library (`libcactus.a`, 2 to 3 MB), linked into
-# the program: the built-in recognizer then has its engine without a shared library to find at run time,
-# and it runs where no library can be opened (iOS). The engine is binary only, the LICENSE of its release
-# names no copyright holder and the licence of the weights' training data is not stated (see
-# dll/src/desktop/extra/speech/builtin/mod.rs), so this feature is OFF EVERYWHERE: in no other feature's
-# list (not default, not build-dll, not link-static, not dist), in no workflow and in no recipe, and a
-# public artifact (a release, the website, the demos, a crate) never carries it. The srcgate test
-# `speech_engine_gate` fails when anything but this line, build.rs, the speech module and the two speech
-# scripts (the fetch script, in comments; scripts/check_speech.sh, which only tests and compiles, never in a
-# release profile, and which no workflow runs) names it.
-# A build of one's own turns it on:
-#   scripts/fetch_whistle.sh --static target/speech-engine   # puts static/libcactus.a there (sha256 pinned)
-#   cargo build -p azul-dll --features speech-engine-static
-# build.rs links the archive (AZUL_CACTUS_LIB_DIR names another folder) and the C++ runtime it needs.
+# The Cactus speech engine, a prebuilt library. OFF EVERYWHERE and never in a public build: its licence names no copyright holder,
+# and that of the training data is unknown. The srcgate test `speech_engine_gate` holds that.
 speech-engine-static = []
 
-# Tests of the real world. A test of the engine that needs what a CI runner does not have is `#[cfg_attr(not(feature = "..."),
-# ignore = "...")]`: it is in the tree whole, and a person with the thing switches the feature on. Both are OFF EVERYWHERE (in no
-# other feature's list, in no workflow's test line):
-#   real-network-tests: a network that carries multicast (iroh's mDNS, the system Bonjour of a Mac) and the internet (the
-#                       16.9 MB speech model): `cargo test -p azul-dll --lib --features iroh,real-network-tests`
-#   real-machine-tests: the machine's hardware (a GPU's render node and libEGL: `egl_init_and_query`; a root disk behind a PCI
-#                       storage controller, which a CI runner has on one run in two: the two tests of `provision`'s kernel check
-#                       on the real /lib/modules): `cargo test -p azul-dll --lib --features real-machine-tests`
+# Tests that need more than a CI runner has. Off everywhere; a person switches them on:
+# real-network-tests: multicast and the internet. real-machine-tests: a GPU and a root disk on PCI.
 real-network-tests = []
 real-machine-tests = []
 
-# -----------------------------------------------------------------------------
-# Windowing backends
-# -----------------------------------------------------------------------------
+# Windowing
 
-# The X11 backend in the macOS build, to reproduce X11 bugs on a Mac. Part of
-# build-dll, so every macOS dylib has it; a link-static app opts in with
-# `--features x11-macos`. `AZ_BACKEND=x11` (or `AZ_WINDOW=x11`) runs the Linux
-# X11 backend - the same `X11Window`, the same window loop - against XQuartz
-# instead of opening AppKit windows; without the variable nothing changes at
-# run time.
-#
-# No dependency of its own: the X libraries are dlopen'ed from /opt/X11/lib
-# at run time (shell2/common/x11_host.rs), and build.rs turns this feature
-# into the `az_x11` cfg the backend is gated on. It deliberately does NOT
-# bring x11-clipboard to macOS - see shell2/linux/x11/clipboard_xquartz.rs.
-# A no-op on every other target (Linux always has the X11 backend).
-# How-to: "Reproducing X11 bugs on macOS" in doc/guide/en/debugging.md.
+# Runs the Linux X11 backend on a Mac, against XQuartz (`AZ_BACKEND=x11`), to reproduce its bugs. The X libraries are opened at run
+# time.
 x11-macos = []
 
-# -----------------------------------------------------------------------------
 # Accessibility
-# -----------------------------------------------------------------------------
 
 a11y = [
     "accesskit",
@@ -1244,9 +807,7 @@ a11y = [
     "accesskit_unix",
 ]
 
-# -----------------------------------------------------------------------------
-# Image Formats
-# -----------------------------------------------------------------------------
+# Image formats
 
 all_img_formats = ["ico", "tga", "hdr", "jpeg", "webp", "pnm", "gif", "png", "tiff", "bmp"]
 gif = ["azul-layout", "azul-layout/gif"]
@@ -1269,198 +830,98 @@ http-cookies = ["azul-layout", "azul-layout/http-cookies"]
 zip-deflate64 = ["azul-layout", "azul-layout/zip-deflate64"]
 png-zlib-rs = ["azul-layout", "azul-layout/png-zlib-rs"]
 
-# -----------------------------------------------------------------------------
-# Layout Features
-# -----------------------------------------------------------------------------
+# Layout
 
 svg = ["azul-layout", "azul-layout/svg"]
 xml = ["azul-layout", "azul-layout/xml"]
 cpurender = ["azul-layout", "azul-layout/cpurender"]
-# Real Windows camera backend (nokhwa / Media Foundation). OFF by default so
-# Windows cross-compiles with no C toolchain (camera/windows.rs is a pure-Rust
-# stub); turn ON for an actual Windows build with mingw/MSVC. No effect on
-# non-Windows targets (nokhwa is windows-only).
+# The real camera on Windows. Off, so that Windows cross-compiles without a C compiler.
 camera-native = ["dep:nokhwa"]
-# Real video decode backend. The MP4->H.264 Annex-B demuxer (pure Rust, `mp4`
-# crate) is unit-testable anywhere; the gpu-video (Vulkan Video) decoder rides on
-# top on Linux/Windows (`dep:gpu-video` is a target-specific optional dep, so it's
-# a no-op on Apple/Android — those use VideoToolbox/MediaCodec or the stub). OFF
-# by default so the stub (video_codec/mod.rs) keeps cross-compile builds lean.
+# Real video decoding, in `dist` and in no default, so that cross builds stay small. Apple and Android have their own decoders.
 video-native = ["dep:mp4", "dep:gpu-video"]
-# Audio file decoding (Symphonia): AudioFileDecoder and AudioPlayer decode MP3,
-# AAC, ALAC, FLAC, Vorbis, WAV, AIFF in their containers. Without it both
-# handles open closed and say why.
+# MP3, AAC, ALAC, FLAC, Vorbis, WAV, AIFF. Without it `AudioFileDecoder` opens closed and says why.
 audio-decode = ["dep:symphonia"]
 font_loading = ["azul-layout", "azul-layout/font_loading"]
 font_loading_multithreaded = ["font_loading", "azul-layout/font_loading_multithreaded"]
 font_async_registry = ["font_loading", "azul-layout/font_async_registry"]
 text_layout = ["azul-layout", "azul-layout/text_layout"]
 
-# ICU4X internationalization support, with the clock: `IcuDate::now()`, `IcuTime::now()`,
-# `IcuDateTime::now()` and the timestamp functions (api.json's docs of format_date, format_time and
-# format_datetime tell the user to call them) need azul-layout's `icu_chrono`, so every build that has
-# `icu` has it: chrono is in the shipped closures already, on the mobile ones it is a few small crates.
+# ICU4X. `icu_chrono` is needed for `IcuDate::now()` and its family.
 icu = ["azul-layout", "azul-layout/icu", "azul-layout/icu_chrono"]
 icu_chrono = ["icu", "azul-layout/icu_chrono"]
 
-# macOS Foundation ICU backend (replaces ICU4X data blobs on macOS, ~3.3 MB savings).
-# On non-macOS platforms this feature is a no-op.
+# macOS's own functions instead of ICU4X's data (3.3 MB less). Nothing on other systems.
 icu_macos = ["azul-layout", "azul-layout/icu_macos"]
 
-# Windows NLS ICU backend (replaces ICU4X data blobs on Windows, ~3.3 MB savings).
-# On non-Windows platforms this feature is a no-op.
+# Windows' own functions instead of ICU4X's data (3.3 MB less). Nothing on other systems.
 icu_windows = ["azul-layout", "azul-layout/icu_windows"]
 
-# Hyphenation for every language the `hyphenation` crate has patterns for (82; +2.8 MB in the library,
-# about 4 %): `hyphens: auto` on a German, French or Spanish text finds its dictionary. Without it only
-# English (US) is embedded, and a text in another language is not hyphenated. In `dist`.
+# `hyphens: auto` in 82 languages (2.8 MB more). Without it English only.
 hyphenation-all = ["azul-layout", "azul-layout/text_layout_hyphenation_all"]
 
 # Project Fluent localization support (FTL files, language packs)
 fluent = ["azul-layout", "azul-layout/fluent"]
 
-# Icon provider support (material icons, icon packs). The dll owns the
-# `include!` of the codegen-generated material_icons.ttf.br (moved out of
-# azul-layout to break the azul-doc→azul-layout build cycle), so enabling
-# icons must also pull the brotli decompressor here.
+# The icon font is compiled in here, not in azul-layout: azul-doc, which makes it, depends on azul-layout.
 icons = ["azul-layout", "azul-layout/icons", "dep:brotli-decompressor"]
 
-# HTTP client support for downloading resources.
-#
-# `azul-layout?/http` — NOT the bare `azul-layout` its siblings above use — so
-# that asking for `http` cannot, by itself, drag the whole engine into a
-# `link-dynamic` build. `map-tiles` implies `http` (the tile worker calls
-# `azul_layout::http::http_get`), and a demo has to enable `map-tiles` to get a
-# tile worker at all; with the bare form that turned AzMaps' dependency-only
-# link-dynamic build into a full azul-layout + ureq + rustls compile, undoing
-# the "demos link the prebuilt libazul, no engine rebuild" arrangement.
-# Nothing is lost: the only `#[cfg(feature = "http")]` in dll/src re-exports
-# `azul_layout::http` from `desktop::`, and that module is `cabi_internal`-gated
-# — every build that can reach it already enables `azul-layout` via
-# `_internal_deps`, so the forward still fires there.
+# `?` on purpose: with the bare form `map-tiles`, which needs `http`, would build the whole engine into a `link-dynamic` app.
 http = ["azul-layout?/http"]
 
-# ZIP archives. The `Zip` handle (extra/zip) is always compiled so it
-# codegen-exposes unconditionally; this pulls the compressor behind it.
-# Without it, entries still accumulate but `to_bytes`/`to_file` are empty.
+# The handle is always there; without the feature `to_bytes` and `to_file` give nothing.
 zip = ["azul-layout", "azul-layout/zip"]
 
 # JSON parsing and manipulation
 json = ["azul-layout", "azul-layout/json"]
 
-# MVT (Mapbox Vector Tile) decode + Web-Mercator projection math for
-# `MapWidget`. Off by default — pulls in `td`, `mvt-reader`, `proj4rs`,
-# `geo-types`, `geojson` which would inflate the mobile cargo-check.
-# Desktop builds that actually fetch and decode tiles enable this via
-# `--features map-tiles`.
+# Decodes map tiles for `MapWidget`. In `dist` and in no default.
 map-tiles = ["dep:mvt-reader", "dep:geo-types", "dep:proj4rs", "dep:geojson", "serde_json", "http"]
 
-# JSON serialization for RefAny (enables RefAny::new_serde<T>)
-# Requires T: serde::Serialize + serde::de::DeserializeOwned
+# `RefAny::new_serde`: the app's state as JSON.
 serde-json = ["serde", "serde_json", "azul-core?/serde-json"]
 
-# -----------------------------------------------------------------------------
-# Logging Backends
-# -----------------------------------------------------------------------------
+# Logging
 
 fern_logger = ["logging", "fern"]
 pyo3_logger = ["pyo3-log", "logging"]
 
-# -----------------------------------------------------------------------------
-# Predefined Configurations
-# -----------------------------------------------------------------------------
+# Whole configurations
 
-# Python extension module (ships as a SEPARATE artifact — azul.so — from the
-# python-free C libazul.so). `Py*` symbols are left UNDEFINED for the interpreter
-# to resolve at import (standard pyo3/manylinux). Do NOT bake Py* stubs into this
-# cdylib: pyo3 is statically linked in, so a locally-defined Py* is dso_local and
-# self-mis-binds, SIGSEGV-ing pyclass teardown (see src/lib.rs, removed 2026-07-07).
-# `dist`, not `build-dll`: a wheel ships, so it carries no debug server and no E2E scripting (the
-# E2E builds add `,debug-server` by name).
+# The Python extension. Leave its `Py*` symbols undefined for the interpreter: defined here, they bind to themselves and crash.
+# `dist`, not `build-dll`: a wheel ships.
 python-extension = ["dist", "pyo3", "pyo3_logger", "link-static"]
 
-# PHP extension module (Zend engine native extension via ext-php-rs).
-# Unlike the standard php-ffi path, this loads through the Zend engine
-# and supports closure callbacks (the host-invoker pattern that all
-# other managed-FFI hosts use).
-# Build with:
-#   cargo build --release --features php-extension
-# Then load:
-#   php -d extension=/path/to/libazul.so hello-world.php
-# `dist`, not `build-dll`, for the same reason (the E2E build adds `,debug-server` by name).
+# The PHP extension, loaded with `php -d extension=/path/to/libazul.so`. `dist`, not `build-dll`: it ships.
 php-extension = ["dist", "ext-php-rs", "link-static", "once_cell"]
 
-# -----------------------------------------------------------------------------
-# E2E Test Harness (AZ_E2E_TEST env-var-driven scenario runner)
-# -----------------------------------------------------------------------------
-# Enables the `common::e2e_test` module. At runtime, setting AZ_E2E_TEST=<json>
-# replaces the normal window loop with a scripted resize/tick scenario that
-# probes RSS after each batch of iterations. Used to reproduce the calc.c
-# resize leak deterministically.
+# `AZ_E2E_TEST=<json>` runs a scripted resize in place of the window and measures the memory.
 e2e-test = ["serde_json", "azul-layout?/probe"]
 
-# -----------------------------------------------------------------------------
-# Test hooks (decision of 2026-11-04: a shipped build reads no test switch)
-# -----------------------------------------------------------------------------
-# The keyring's test switches - AZ_KEYRING (`memory`, `file`, `system`), AZ_KEYRING_FILE (a
-# plaintext JSON file that keeps a test stack's secrets), AZ_BACKEND=headless and AZ_E2E_TEST
-# (a headless or E2E run never reaches the system keyring) - work ONLY in a build with this
-# feature, which the unit tests of the keyring and the E2E builds turn on explicitly:
-#   cargo build --release -p azul-dll --features build-dll,test-hooks
-# A release or distribution build (`dist`, `prod-release`) never reads them: a
-# variable in a shell profile, a launcher or a wrapper cannot send a user's drive keys to process
-# memory (lost at exit) or to a plaintext file. Not part of `build-dll`; never ship it.
-#
-# The same feature gates every other stand-in of a headless or E2E run (RF38 phase 2): the sign-in
-# that answers from AZ_AUTH_SESSION_REDIRECT, `Url::open` that opens nothing, the biometric prompt
-# that says "unavailable", the fixed battery / network readings, the speech that says nothing and
-# the armed request mocks. azul-core's `run_mode::test_hooks()` is the one place that reads those
-# variables, and it reads them only with this feature (the `?` keeps a dependency that is off off).
+# The test switches of the keyring and the sign-in (AZ_KEYRING and others) work ONLY with this feature. A release never reads them:
+# a variable in a profile must not send a person's keys to a plain file. Not in `build-dll`: the test builds name it.
 test-hooks = ["azul-core?/test-hooks", "azul-layout?/test-hooks"]
 
-# -----------------------------------------------------------------------------
-# Integration tests that need a non-default feature
-# -----------------------------------------------------------------------------
-#
-# WHY THESE ENTRIES EXIST (2026-08-20). azul-dll's `default` is
-# std + link-static + logging + a11y + all_img_formats — no `build-dll`, no
-# `e2e-test`. The file below is ENTIRELY inside a cfg that those defaults do
-# not satisfy, so the ubuntu `cd dll && cargo test` job compiled it into an
-# EMPTY test harness and printed a green `running 0 tests`. With
-# `required-features`, cargo SKIPS the target instead of faking a pass — and
-# the job that DOES name it (`ffi_safety_tests`) now fails loudly if the
-# feature is ever renamed, rather than silently testing nothing. (The HTML ->
-# code tests moved to azul-core: `--features codegen --test export_page_codegen`.)
-#
-# The `target_os` half of leak_regression's `#![cfg]` (macOS, or linux-gnu)
-# cannot be expressed as a required-feature; ffi_safety_tests runs it on macOS
-# only, which is where it is meaningful.
+# Tests that need a feature that is no default. Without `required-features` cargo builds an empty test and prints a green "running 0 tests".
 
 [[test]]
 name = "leak_regression"
 path = "tests/leak_regression.rs"
 required-features = ["build-dll", "e2e-test"]
 
-# Runs on the process's main thread (its run loop and dispatch queue are the
-# ones under test), so it brings its own `main`.
+# Needs the process's main thread, so it has its own `main`.
 [[test]]
 name = "a_vsync_tick_reaches_a_main_loop_whose_timer_overruns"
 path = "tests/a_vsync_tick_reaches_a_main_loop_whose_timer_overruns.rs"
 harness = false
 required-features = ["build-dll"]
 
-# The web-lift settings (`web::lift_settings`): the same cases as the unit-test module
-# `src/web/lift_settings_test.rs`, which this file includes, so they run without the lib's test
-# build (that one does not compile with `web` today: the tests of `web/loader_js.rs` name
-# pointer-lock items `web/eventloop.rs` does not have yet). Only with the `web` feature.
-# HTTPS, keep-alive and the limits of the web server: a real server on a loopback port and a real TLS client.
+# HTTPS, keep-alive and the limits of the web server, over a real connection.
 [[test]]
 name = "web_server"
 path = "tests/web_server.rs"
 required-features = ["web"]
 
-# A program that packs itself: the pages of its routes, light and dark, the widths, the files, the list of the
-# controls that need its code.
+# A program that packs itself.
 [[test]]
 name = "web_package"
 path = "tests/web_package.rs"
@@ -1471,9 +932,7 @@ name = "web_lift_settings"
 path = "tests/web_lift_settings.rs"
 required-features = ["web"]
 
-# -----------------------------------------------------------------------------
 # Examples
-# -----------------------------------------------------------------------------
 
 [[example]]
 name = "transpile_fn"
@@ -1500,9 +959,7 @@ name = "video_codec_provision"
 path = "examples/video_codec_provision.rs"
 required-features = ["link-static"]
 
-# -----------------------------------------------------------------------------
-# Package Metadata
-# -----------------------------------------------------------------------------
+# Packages
 
 [package.metadata.deb]
 maintainer = "Felix Schütt <felix.schuett@maps4print.com>"
