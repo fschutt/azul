@@ -254,7 +254,7 @@ impl Entry {
         if let Some(l) = &mut self.link {
             *l = cut(l, MAX_LINK_BYTES).to_string();
         }
-        self.title = cut(self.title.trim(), MAX_TITLE_BYTES).trim_end().to_string();
+        self.title = cut(&crate::chatroom::one_line(&self.title), MAX_TITLE_BYTES).trim_end().to_string();
         let has_target = self.to.as_ref().is_some_and(|t| !t.is_empty());
         let keep = match self.kind {
             Kind::Msg => !self.text.is_empty() || !self.files.is_empty(),
