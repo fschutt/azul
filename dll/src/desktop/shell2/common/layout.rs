@@ -2128,6 +2128,7 @@ pub(super) fn incremental_relayout(
     let _probe = azul_layout::probe::Probe::span("shell_incremental_relayout");
 
     let system_callbacks = ExternalSystemCallbacks::rust_internal();
+    layout_window.keep_the_fingerprints_of_an_unwritten_dom();
 
     // Move `StyledDom` out of `layout_results` to avoid cloning it across `layout_and_generate_display_list`.
     if let Some(layout_result) = layout_window
