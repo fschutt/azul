@@ -1,7 +1,7 @@
 use super::{
     super::{
-        remove_failed_entry, retry_outbox_with, sent_store_root,
-        tests::{Fake, ACCOUNT, OCT_1},
+        retry_outbox_with, sent_store_root,
+        tests::{remove_at, Fake, ACCOUNT, OCT_1},
         Delivery, RecipientStatus,
     },
     *,
@@ -87,7 +87,7 @@ fn a_refused_bcc_recipient_stays_in_the_outbox_alone() {
     assert_eq!((entries[0].subject.as_str(), entries[0].state), ("...", OutboxState::Failed));
     assert_eq!(sent(&dir).len(), 1);
     // The person deletes the row: nothing is left behind.
-    remove_failed_entry(&dir.folder(), ACCOUNT, &entries[0].id, OCT_1 + 5).unwrap();
+    remove_at(&dir, &entries[0].id, OCT_1 + 5).unwrap();
     assert!(outbox_files(&dir).is_empty(), "{:?}", outbox_files(&dir));
 }
 

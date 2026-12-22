@@ -4747,7 +4747,7 @@ mod tests {
     }
 
     /// [`remove`] at the clock `now`.
-    fn remove_at(dir: &TempDir, id: &str, now: i64) -> std::io::Result<()> {
+    pub(super) fn remove_at(dir: &TempDir, id: &str, now: i64) -> std::io::Result<()> {
         let started = std::time::Instant::now();
         loop {
             match remove_failed_entry(&dir.folder(), ACCOUNT, id, now) {
