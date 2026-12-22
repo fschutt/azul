@@ -34,6 +34,9 @@ pub struct MailboxStatus {
     pub backlog_done: bool,
     /// How many old messages the scan found in all (0 until it is done).
     pub backlog_total: u64,
+    /// When the storage last confirmed a message of this mailbox (seconds since 1970).
+    #[serde(default)]
+    pub last_verified_at: Option<u64>,
     /// The code of the last problem of this mailbox in the last pass.
     pub last_error: Option<String>,
 }

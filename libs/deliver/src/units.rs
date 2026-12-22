@@ -57,7 +57,7 @@ ProcSubset=pid
 RemoveIPC=true
 ReadWritePaths=/var/lib/azlin/spool /var/lib/azlin/state
 ReadOnlyPaths=/etc/azlin
-InaccessiblePaths=/etc/azlin/drive.json /etc/azlin/drive.credentials.json /var/lib/azlin/sync
+InaccessiblePaths=-/etc/azlin/drive.json -/etc/azlin/drive.credentials.json -/var/lib/azlin/sync
 
 [Install]
 WantedBy=multi-user.target

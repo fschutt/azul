@@ -32,7 +32,7 @@ use super::{
 use crate::{ops::list_all, Drive, DriveError};
 
 /// The hybrid drop key's file in the bucket.
-pub const HYBRID_DROP_KEY_FILE: &str = ".azlin/keys/_drop-hybrid.key";
+pub const HYBRID_DROP_KEY_FILE: &str = azlin_drop::handover::DROP_KEY_OBJECT;
 /// The hybrid drop key before the last key change, and so on: [`previous_file`].
 pub const PREVIOUS_HYBRID_DROP_KEY_FILE: &str = ".azlin/keys/_drop-hybrid-previous.key";
 /// How many hybrid drop keys from before key changes a drive keeps.
@@ -381,6 +381,8 @@ fn dropped_of(opened: &[u8]) -> Result<Dropped, DropError> {
         },
         raw: Zeroizing::new(message.to_vec()),
         keywords: meta.keywords,
+        mailbox: meta.mailbox,
+        place: meta.place,
     })
 }
 

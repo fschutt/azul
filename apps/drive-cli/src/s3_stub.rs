@@ -1,5 +1,5 @@
 //! A bucket on a loopback port: the part of S3's HTTP that a small upload and its read-back use
-//! (PUT, HEAD, ranged GET, DELETE; path style). Tests only.
+//! (PUT, HEAD, ranged GET, DELETE, an upload in parts; path style). Tests only.
 
 use std::{
     collections::BTreeMap,
@@ -20,6 +20,22 @@ pub struct State {
     pub log: Vec<String>,
     /// Every PUT answers 503.
     pub down: bool,
+    /// The key may only write objects under `.azlin/drop/`: everything else is refused. As on S3, that right
+    /// alone writes over an object that is there; only the condition of the request (`If-None-Match`) keeps it.
+    pub add_only: bool,
+    /// The ETag of an answer is no MD5 (a bucket with SSE-KMS).
+    pub other_etag: bool,
+    /// The unfinished uploads: the parts by number.
+    pub uploads: BTreeMap<String, BTreeMap<usize, Vec<u8>>>,
+    made: usize,
+}
+
+const DENIED: &[u8] = b"<Error><Code>AccessDenied</Code></Error>";
+
+fn etag(bytes: &[u8], other: bool) -> String {
+    let md5 = azul_storage::s3::object_etag(bytes);
+    let tag = if other { md5.chars().rev().collect() } else { md5 };
+    format!("ETag: \"{tag}\"\r\n")
 }
 
 pub type Shared = Arc<Mutex<State>>;
@@ -83,7 +99,9 @@ fn reply(
         200 => "OK",
         204 => "No Content",
         206 => "Partial Content",
+        403 => "Forbidden",
         404 => "Not Found",
+        412 => "Precondition Failed",
         503 => "Service Unavailable",
         _ => "Error",
     };
@@ -100,14 +118,15 @@ fn handle(state: &Shared, mut stream: TcpStream, bucket: &str) {
         return;
     };
     let path = target.split('?').next().unwrap_or("");
-    let Some(key) = path.strip_prefix(&format!("/{bucket}/")) else {
+    // the bucket itself (a listing) is asked for without the last slash
+    let Some(key) = (if path == format!("/{bucket}") { Some("") } else { path.strip_prefix(&format!("/{bucket}/")) }) else {
         return reply(
             &mut stream,
             404,
             "",
             b"<Error><Code>NoSuchBucket</Code></Error>",
             false,
-            41,
+            40,
         );
     };
     let auth = headers
@@ -124,16 +143,63 @@ fn handle(state: &Shared, mut stream: TcpStream, bucket: &str) {
     let mut s = state.lock().unwrap();
     s.last_key = access_key;
     s.log.push(format!("{method} {key}"));
+    let query = target.split_once('?').map_or("", |(_, q)| q);
+    let part = |name: &str| {
+        query
+            .split('&')
+            .find_map(|p| p.strip_prefix(name)?.strip_prefix('='))
+            .map(str::to_string)
+    };
+    let fresh = headers.iter().any(|(k, v)| k == "if-none-match" && v == "*");
+    if s.add_only && !key.starts_with(".azlin/drop/") {
+        return reply(&mut stream, 403, "", DENIED, method == "HEAD", DENIED.len());
+    }
+    let other = s.other_etag;
+    if s.objects.contains_key(key) && fresh && matches!(method.as_str(), "PUT" | "POST") {
+        return reply(&mut stream, 412, "", b"", false, 0);
+    }
+    if method == "POST" && query.starts_with("uploads") {
+        s.made += 1;
+        let id = format!("up-{}", s.made);
+        s.uploads.insert(id.clone(), BTreeMap::new());
+        let body = format!("<InitiateMultipartUploadResult><UploadId>{id}</UploadId></InitiateMultipartUploadResult>");
+        return reply(&mut stream, 200, "", body.as_bytes(), false, body.len());
+    }
+    if let Some(id) = part("uploadId") {
+        match (method.as_str(), part("partNumber").and_then(|n| n.parse().ok())) {
+            ("PUT", Some(number)) => {
+                let head = etag(&body, other);
+                s.uploads.entry(id).or_default().insert(number, body);
+                return reply(&mut stream, 200, &head, b"", false, 0);
+            }
+            ("POST", None) => {
+                let parts = s.uploads.remove(&id).unwrap_or_default();
+                let named: Vec<(usize, String)> = parts.iter().map(|(n, b)| (*n, azul_storage::s3::object_etag(b))).collect();
+                let whole = azul_storage::s3::multipart_etag(&named).unwrap_or_default();
+                s.objects.insert(key.to_string(), parts.into_values().flatten().collect());
+                let body = format!("<CompleteMultipartUploadResult><ETag>\"{whole}\"</ETag></CompleteMultipartUploadResult>");
+                return reply(&mut stream, 200, "", body.as_bytes(), false, body.len());
+            }
+            _ => {
+                s.uploads.remove(&id);
+                return reply(&mut stream, 204, "", b"", false, 0);
+            }
+        }
+    }
+    if s.add_only && method != "PUT" {
+        return reply(&mut stream, 403, "", DENIED, method == "HEAD", DENIED.len());
+    }
     match method.as_str() {
         "PUT" => {
             if s.down {
                 return reply(&mut stream, 503, "", b"", false, 0);
             }
+            let head = etag(&body, other);
             s.objects.insert(key.to_string(), body);
             reply(
                 &mut stream,
                 200,
-                "ETag: \"d41d8cd98f00b204e9800998ecf8427e\"\r\n",
+                &head,
                 b"",
                 false,
                 0,
@@ -143,7 +209,7 @@ fn handle(state: &Shared, mut stream: TcpStream, bucket: &str) {
             Some(bytes) => reply(
                 &mut stream,
                 200,
-                "ETag: \"d41d8cd98f00b204e9800998ecf8427e\"\r\n",
+                &etag(bytes, other),
                 b"",
                 true,
                 bytes.len(),

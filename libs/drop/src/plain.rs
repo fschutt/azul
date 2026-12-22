@@ -7,6 +7,11 @@
 //! This is the plain text of the AZD1 drops of the Email Worker, with the keywords added: a device
 //! files the message by `received` and its own hash, so the same message sealed twice lands on one
 //! name.
+//!
+//! Two more fields are there when the mail server's own copy sealed the message: `mailbox`, the address
+//! whose mailbox held it (a drive takes the mail of many), and `place`, the folder when it is neither the
+//! Inbox nor the Junk folder (`Sent`, `Projects/2026`). Both are inside the seal. A reader that does not
+//! know them files the message by `folder`.
 
 use serde::{Deserialize, Serialize};
 
@@ -18,6 +23,10 @@ pub const MAX_META_LINE: usize = 1024;
 pub const MAX_KEYWORDS: usize = 32;
 /// The longest keyword (a longer one is dropped).
 pub const MAX_KEYWORD_CHARS: usize = 64;
+/// The longest mailbox address that is written.
+pub const MAX_MAILBOX_BYTES: usize = 254;
+/// The longest folder path that is written.
+pub const MAX_PLACE_BYTES: usize = 400;
 
 /// The folder a message was in when it was read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +46,17 @@ pub struct DropMeta {
     /// The flags at that moment (`$seen`, `$flagged`, ...).
     #[serde(default)]
     pub keywords: Vec<String>,
+    /// The address of the mailbox the message was in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mailbox: Option<String>,
+    /// The folder it was in, when that is neither of the two of `folder`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
+}
+
+fn capped(text: &str, max: usize) -> Option<String> {
+    (!text.is_empty() && text.len() <= max && !text.chars().any(char::is_control))
+        .then(|| text.to_string())
 }
 
 impl DropMeta {
@@ -56,17 +76,43 @@ impl DropMeta {
             received,
             folder,
             keywords,
+            mailbox: None,
+            place: None,
         }
+    }
+
+    /// The same line with the mailbox the message was in and, for a folder other than the two, the
+    /// folder's path. A text that is empty, too long or has a control character is left out.
+    #[must_use]
+    pub fn of(mut self, mailbox: &str, place: Option<&str>) -> DropMeta {
+        self.mailbox = capped(mailbox, MAX_MAILBOX_BYTES);
+        self.place = place.and_then(|p| capped(p, MAX_PLACE_BYTES));
+        self
     }
 }
 
-/// The plain text of a drop: the line and the message.
+/// The plain text of a drop: the line and the message. The line is never longer than a reader takes
+/// ([`MAX_META_LINE`]): the last keywords are left out until it fits, then the folder's path.
 ///
 /// # Errors
 ///
 /// [`DropError::BadPlain`] if the line cannot be written.
 pub fn encode(meta: &DropMeta, message: &[u8]) -> Result<Vec<u8>, DropError> {
-    let line = serde_json::to_string(meta).map_err(|_| DropError::BadPlain("line"))?;
+    let text = |meta: &DropMeta| serde_json::to_string(meta).map_err(|_| DropError::BadPlain("line"));
+    let mut line = text(meta)?;
+    if line.len() > MAX_META_LINE {
+        let mut less = meta.clone();
+        while line.len() > MAX_META_LINE && less.keywords.pop().is_some() {
+            line = text(&less)?;
+        }
+        if line.len() > MAX_META_LINE {
+            less.place = None;
+            line = text(&less)?;
+        }
+        if line.len() > MAX_META_LINE {
+            return Err(DropError::BadPlain("line"));
+        }
+    }
     let mut out = Vec::with_capacity(line.len() + 1 + message.len());
     out.extend_from_slice(line.as_bytes());
     out.push(b'\n');

@@ -25,6 +25,8 @@ azlin-appkit = { path = "../appkit" }
 # The drive every durable write goes through (LocalDrive, S3Drive) and SigV4's helpers (azlin.rs
 # names, store.rs); without the `azul` feature: no libazul.
 azlin-storage = { path = "../storage" }
+# The line of a message on its way back to the user's own mail server (mail_restore.rs).
+azlin-drop = { path = "../drop" }
 # The Azlin token server's API and its address checks (azlin.rs).
 azlin-cloud-kit = { path = "../cloud-kit" }
 # UTC dates for the files, local dates for the list (message.rs).
@@ -73,8 +75,6 @@ encryption = ["azlin-storage/encryption"]
 azlin-storage = { path = "../storage", features = ["testing"] }
 # Keyrings whose locks are in the test's folder (SharedKeyring::with_lock_root).
 azlin-cloud-kit = { path = "../cloud-kit", features = ["testing"] }
-# The drops of the drive's own mail server, sealed the way azlin-deliver seals them (mail_drive.rs' tests).
-azlin-drop = { path = "../drop" }
 # The settings file of the mail server as the Workspace app writes it (server_settings_test.rs): the drift test reads its bytes.
 azlin-workspace-core = { path = "../workspace-core" }
 # Throwaway roots and a loopback TLS server speaking SMTP (tls.rs' tests): azul-core's

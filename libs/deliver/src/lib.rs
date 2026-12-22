@@ -32,6 +32,8 @@ pub mod http;
 pub mod jmap;
 pub mod journal;
 pub mod dropfile;
+pub mod place;
+pub mod restore;
 pub mod rules;
 pub mod spool;
 pub mod status;

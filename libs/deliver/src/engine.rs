@@ -24,9 +24,9 @@ use azlin_drop::{
 
 use crate::{
     disk,
+    dropfile::{self, Dropped},
     jmap::{self, EmailInfo, Folders, Jmap, JmapConnect, JmapError, When},
     journal::{Event, Item, Journal, Step, DEFAULT_ROTATE_BYTES},
-    dropfile,
     rules::{self, mailbox_id, Backlog, Loaded, MailboxRule, Rules},
     spool::Spool,
     status::{self, MailboxStatus, Status},
@@ -45,6 +45,10 @@ pub const MAX_CHANGE_PAGES: usize = 100;
 pub const MAX_QUERY_PAGES: usize = 4000;
 /// Tries of a download that answers wrongly before the message is given up (`failed`).
 pub const MAX_ATTEMPTS: u32 = 5;
+/// How often one message is sealed again in one run because its object name was taken.
+pub const MAX_RESEALS: u32 = 3;
+/// After this many seconds a message whose download failed for good is tried again (and at each start).
+pub const RETRY_FAILED_SECONDS: u64 = 24 * 3600;
 /// An ack the journal does not know is removed after this many seconds.
 pub const FOREIGN_ACK_SECONDS: u64 = 7 * 24 * 3600;
 /// A temp file of the spool is removed after this many seconds.
@@ -132,6 +136,8 @@ impl From<JmapError> for Stop {
 struct Cx {
     drop: DropPublic,
     max_message: usize,
+    /// Which storage the copies go to.
+    store: String,
     base: String,
 }
 
@@ -158,6 +164,30 @@ impl Gate {
     }
 }
 
+/// The file whose lock says that a program works on the journal of a state folder.
+pub static LOCK_FILE: &str = "lock";
+
+/// The one program that works on the journal of `state`: `run` and `restore` hold it, so what one writes
+/// is never missed by the other. The lock ends with the file (also when the program is killed).
+///
+/// # Errors
+///
+/// `state-unusable`, or `busy` when another program has it.
+pub fn lock_state(state: &Path) -> Result<fs::File, String> {
+    fs::create_dir_all(state).map_err(|_| "state-unusable".to_string())?;
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(state.join(LOCK_FILE))
+        .map_err(|_| "state-unusable".to_string())?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(fs::TryLockError::WouldBlock) => Err("busy".to_string()),
+        Err(fs::TryLockError::Error(_)) => Err("state-unusable".to_string()),
+    }
+}
+
 fn read_capped(path: &Path, max: usize) -> Result<Option<Vec<u8>>, String> {
     let file = match fs::File::open(path) {
         Ok(file) => file,
@@ -172,6 +202,16 @@ fn read_capped(path: &Path, max: usize) -> Result<Option<Vec<u8>>, String> {
         return Err("too-large".to_string());
     }
     Ok(Some(bytes))
+}
+
+fn load_rules(paths: &Paths) -> Result<Loaded, String> {
+    let bytes = match read_capped(&paths.rules, rules::MAX_FILE_BYTES) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return Err("rules-missing".to_string()),
+        Err(e) if e == "too-large" => return Err("rules-too-big".to_string()),
+        Err(_) => return Err("rules-bad:unreadable".to_string()),
+    };
+    Rules::parse(&bytes)
 }
 
 pub(crate) fn read_password(path: &str) -> Result<String, &'static str> {
@@ -220,6 +260,10 @@ pub struct Engine {
     pid: u32,
     rotate_bytes: u64,
     attempts: HashMap<(String, String), u32>,
+    /// How often a message was sealed again because its object name was taken, in this run.
+    resealed: HashMap<(String, String), u32>,
+    /// When the messages whose download failed are tried again.
+    retry_failed_at: u64,
     reconciled: bool,
     notice_budget: usize,
     /// Seconds between two passes of `run`, as the last pass read them from the rule file.
@@ -253,6 +297,8 @@ impl Engine {
             pid: std::process::id(),
             rotate_bytes: DEFAULT_ROTATE_BYTES,
             attempts: HashMap::new(),
+            resealed: HashMap::new(),
+            retry_failed_at: 0,
             reconciled: false,
             notice_budget: MAX_NOTICE_PER_PASS,
             poll: rules::DEFAULT_POLL_SECONDS,
@@ -297,16 +343,19 @@ impl Engine {
     }
 
     fn load_rules(&self) -> Result<Loaded, String> {
-        let bytes = match read_capped(&self.paths.rules, rules::MAX_FILE_BYTES) {
-            Ok(Some(bytes)) => bytes,
-            Ok(None) => return Err("rules-missing".to_string()),
-            Err(e) if e == "too-large" => return Err("rules-too-big".to_string()),
-            Err(_) => return Err("rules-bad:unreadable".to_string()),
-        };
-        Rules::parse(&bytes)
+        load_rules(&self.paths)
     }
 
-    fn load_drop(&self) -> Result<DropPublic, String> {
+    /// The rule file of these paths, without an engine.
+    ///
+    /// # Errors
+    ///
+    /// The code of the file when it is missing or refused.
+    pub fn rules_at(paths: &Paths) -> Result<Rules, String> {
+        load_rules(paths).map(|loaded| loaded.rules)
+    }
+
+    fn load_drop(&self) -> Result<Dropped, String> {
         let bytes = match read_capped(&self.paths.drop_file, dropfile::MAX_FILE_BYTES) {
             Ok(Some(bytes)) => bytes,
             Ok(None) => return Err("drop-file-missing".to_string()),
@@ -356,17 +405,19 @@ impl Engine {
         let rules = loaded.rules;
         self.poll = rules.poll_seconds;
         status.notes = loaded.notes;
-        status.drop_suite = Some(drop.suite());
-        status.drop_key_id = Some(drop.key_id_hex());
+        status.drop_suite = Some(drop.key.suite());
+        status.drop_key_id = Some(drop.key.key_id_hex());
         status.spool_cap_bytes = rules.spool_max_bytes;
         if self.spool.ensure().is_err() {
             report.errors.push("spool-unusable".to_string());
             return self.finish_waiting(status, report, "spool-unusable".to_string());
         }
         self.spool.sweep_temp(now, TEMP_SWEEP_SECONDS);
-        if !self.reconciled {
-            self.reconcile(&rules, &mut report);
-            self.reconciled = true;
+        self.reconcile(&rules, !self.reconciled, &mut report);
+        self.reconciled = true;
+        if now >= self.retry_failed_at {
+            self.retry_failed_at = now.saturating_add(RETRY_FAILED_SECONDS);
+            self.try_failed_again(&rules, &mut report);
         }
         self.collect_acks(&mut report, &mut status);
         let usage = self.spool.usage();
@@ -378,8 +429,9 @@ impl Engine {
             low: false,
         };
         let cx = Cx {
-            drop,
+            drop: drop.key,
             max_message: usize::try_from(rules.max_message_bytes).unwrap_or(usize::MAX),
+            store: drop.store,
             base: rules.jmap.clone(),
         };
         for rule in &rules.mailboxes {
@@ -472,9 +524,10 @@ impl Engine {
         } else {
             0
         };
-        counts.kept += (fresh + old).saturating_sub(waiting);
+        counts.kept += counts.verified.saturating_sub(waiting);
         counts.verified = waiting;
         let state = self.journal.mailbox(id);
+        let last_verified_at = self.journal.last_verified(id);
         let (oldest_verified, oldest_unverified) = self.journal.oldest(id);
         let next_delete_at = if waiting > 0 {
             oldest_verified.map(|at| at.saturating_add(rule.delay_seconds))
@@ -494,24 +547,38 @@ impl Engine {
             oldest_unverified_age: oldest_unverified.map(|at| now.saturating_sub(at)),
             backlog_done: state.bdone,
             backlog_total: state.bpos.values().sum(),
+            last_verified_at,
             last_error,
         }
     }
 
-    /// At the first pass of a run: a message the journal says is sealed whose file is not in the
-    /// spool (someone removed it) is sealed again under a new name.
-    fn reconcile(&mut self, rules: &Rules, report: &mut PassReport) {
+    /// A sealed message is sealed again under a new name when its object name is taken in the storage (the
+    /// sync side's note says so) and, at the first pass of a run (`first`), when its file is not in the
+    /// spool any more (someone removed it).
+    fn reconcile(&mut self, rules: &Rules, first: bool, report: &mut PassReport) {
         let spool = self.spool.clone();
         for rule in &rules.mailboxes {
             let id = mailbox_id(&rule.address);
             let lost = self
                 .journal
                 .items_where(&id, &[Step::Sealed], usize::MAX, |item| {
-                    item.object
-                        .as_ref()
-                        .is_some_and(|name| !spool.has_sealed(name))
+                    item.object.as_ref().is_some_and(|name| {
+                        (first && !spool.has_sealed(name))
+                            || spool.note_code(name).as_deref() == Some(handover::OBJECT_TAKEN)
+                    })
                 });
             for (email, item) in lost {
+                let taken = item.object.as_ref().is_some_and(|name| spool.has_sealed(name));
+                if taken {
+                    // a name of 128 random bits is taken once in a lifetime: a storage that says so of every
+                    // name is not filled with copies of one message
+                    let times = self.resealed.entry((id.clone(), email.clone())).or_insert(0);
+                    if *times >= MAX_RESEALS {
+                        report.errors.push(format!("{}:{id}", handover::OBJECT_TAKEN));
+                        continue;
+                    }
+                    *times += 1;
+                }
                 let Ok(name) = handover::new_name(&mut *self.entropy) else {
                     report.errors.push("entropy-failed".to_string());
                     return;
@@ -529,6 +596,21 @@ impl Engine {
                     )
                     .is_err()
                 {
+                    report.errors.push("journal-write".to_string());
+                    return;
+                }
+            }
+        }
+    }
+
+    /// A message whose bytes the server did not give is no lost message: it is tried again.
+    fn try_failed_again(&mut self, rules: &Rules, report: &mut PassReport) {
+        for rule in &rules.mailboxes {
+            let id = mailbox_id(&rule.address);
+            let failed = self.journal.items_where(&id, &[Step::Failed], usize::MAX, |_| true);
+            for (email, _) in failed {
+                let now = self.clock.now();
+                if self.log(&Event::new(now, &id, Step::Seen).email(&email)).is_err() {
                     report.errors.push("journal-write".to_string());
                     return;
                 }
@@ -616,7 +698,8 @@ impl Engine {
             .map_err(|code| Stop::Mailbox(format!("{code}:{id}")))?;
         let mut jmap = self.connect.connect(&cx.base, &rule.login, &password)?;
         self.note_account(id, &jmap.account())?;
-        let folders = jmap.folders()?;
+        self.note_store(id, &cx.store)?;
+        let mut folders = jmap.folders()?;
         if folders.inbox.is_none() && folders.junk.is_none() {
             return Err(Stop::Mailbox(format!("jmap-protocol:no-folders:{id}")));
         }
@@ -625,12 +708,12 @@ impl Engine {
             let now = self.clock.now();
             self.log(&Event::new(now, id, Step::Baseline).value(&state))?;
         }
-        self.notice_new(jmap.as_mut(), id, &folders, report)?;
+        self.notice_new(jmap.as_mut(), id, &mut folders, report)?;
         if rule.backlog != Backlog::Undecided {
             self.notice_backlog(jmap.as_mut(), id, &folders, report)?;
         }
         self.seal_pending(jmap.as_mut(), cx, rule, id, &folders, gate, report)?;
-        self.delete_verified(jmap.as_mut(), rule, id, report)
+        self.delete_verified(jmap.as_mut(), rule, id, &folders, report)
     }
 
     /// Writes the account the ids of this mailbox belong to. When it is another one than before, the
@@ -640,7 +723,32 @@ impl Engine {
             return Ok(());
         }
         let now = self.clock.now();
-        self.log(&Event::new(now, id, Step::Account).value(account))
+        self.log(&Event::new(now, id, Step::Account).value(account))?;
+        // the failed tries of a message of the old account are not those of a new one with the same id
+        self.attempts.retain(|(mailbox, _), _| mailbox != id);
+        self.resealed.retain(|(mailbox, _), _| mailbox != id);
+        Ok(())
+    }
+
+    /// Writes the storage the copies of this mailbox go to. When it is another one than before, the journal
+    /// forgets the messages: the new storage has none of them, so everything on the server is old mail, which is
+    /// copied and kept. What was sealed for the storage before is taken out of the spool.
+    fn note_store(&mut self, id: &str, store: &str) -> Result<(), Stop> {
+        let known = self.journal.mailbox(id).drive;
+        if known.as_deref() == Some(store) {
+            return Ok(());
+        }
+        if known.is_some() {
+            for (_, item) in self.journal.items_at(id, &[Step::Sealing, Step::Sealed, Step::Verified], usize::MAX) {
+                if let Some(name) = &item.object {
+                    self.spool.remove_all(name);
+                }
+            }
+            self.attempts.retain(|(mailbox, _), _| mailbox != id);
+            self.resealed.retain(|(mailbox, _), _| mailbox != id);
+        }
+        let now = self.clock.now();
+        self.log(&Event::new(now, id, Step::Drive).value(store))
     }
 
     /// Mail that arrived after the first look: `Email/changes` from the cursor.
@@ -648,7 +756,7 @@ impl Engine {
         &mut self,
         jmap: &mut dyn Jmap,
         id: &str,
-        folders: &Folders,
+        folders: &mut Folders,
         report: &mut PassReport,
     ) -> Result<(), Stop> {
         for _ in 0..MAX_CHANGE_PAGES {
@@ -658,7 +766,9 @@ impl Engine {
             };
             match jmap.changes(&cursor, jmap::PAGE) {
                 Ok(changes) => {
-                    self.notice_created(jmap, id, folders, &changes.created, report)?;
+                    self.notice_ids(jmap, id, folders, &changes.created, false, report)?;
+                    // a draft that was sent, a message taken back out of the trash
+                    self.notice_ids(jmap, id, folders, &changes.updated, true, report)?;
                     if changes.new_state != cursor {
                         let now = self.clock.now();
                         self.log(&Event::new(now, id, Step::Cursor).value(&changes.new_state))?;
@@ -676,6 +786,9 @@ impl Engine {
                         before: None,
                     };
                     self.notice_window(jmap, id, folders, window, false, usize::MAX, report)?;
+                    // and mail that was moved in meanwhile with a date from before: nobody can say since when it is
+                    // there, so it is old mail
+                    self.notice_window(jmap, id, folders, When::default(), true, usize::MAX, report)?;
                     let now = self.clock.now();
                     self.log(&Event::new(now, id, Step::Cursor).value(&fresh))?;
                     return Ok(());
@@ -686,23 +799,23 @@ impl Engine {
         Ok(())
     }
 
-    /// New messages out of a list of created ids (any folder: only the two read are kept).
-    fn notice_created(
+    /// The messages of `ids` the journal does not know (drafts and the trash are left out).
+    ///
+    /// Only what arrives is ever deleted by the rule. A message that came into sight later than it arrived
+    /// (`late`), or that has a date from before the first look (one that was moved in, or put back from the
+    /// storage), stays.
+    fn notice_ids(
         &mut self,
         jmap: &mut dyn Jmap,
         id: &str,
-        folders: &Folders,
-        created: &[String],
+        folders: &mut Folders,
+        ids: &[String],
+        late: bool,
         report: &mut PassReport,
     ) -> Result<(), Stop> {
-        let wanted = |info: &EmailInfo| {
-            folders
-                .inbox
-                .iter()
-                .chain(folders.junk.iter())
-                .any(|f| info.mailbox_ids.contains(f))
-        };
-        for chunk in created.chunks(jmap::PAGE) {
+        let first_look = self.journal.mailbox(id).baseline_at.unwrap_or(0);
+        let mut again = true;
+        for chunk in ids.chunks(jmap::PAGE) {
             let fresh: Vec<String> = chunk
                 .iter()
                 .filter(|e| self.journal.item(id, e).is_none())
@@ -712,11 +825,24 @@ impl Engine {
                 continue;
             }
             for info in jmap.get(&fresh)? {
-                if self.journal.item(id, &info.id).is_some() || !wanted(&info) {
+                let wanted = |folders: &Folders| folders.ids().any(|f| info.mailbox_ids.contains(f));
+                if again && !wanted(folders) {
+                    // it may be in a folder that was made after the folders were listed
+                    again = false;
+                    *folders = jmap.folders()?;
+                }
+                if self.journal.item(id, &info.id).is_some() || !wanted(folders) {
                     continue;
                 }
                 let now = self.clock.now();
-                self.log(&Event::new(now, id, Step::Seen).email(&info.id))?;
+                let mut ev = Event::new(now, id, Step::Seen).email(&info.id);
+                if late && info.received_at <= first_look {
+                    ev = ev.old();
+                }
+                if late || info.received_at < first_look || !folders.is_incoming(&info.mailbox_ids) {
+                    ev = ev.stays();
+                }
+                self.log(&ev)?;
                 report.noticed += 1;
             }
         }
@@ -724,7 +850,7 @@ impl Engine {
     }
 
     /// Lists the folders in a time window and notices the ids the journal does not know. Returns
-    /// the number of ids found per folder, and whether the whole window was looked at.
+    /// the number of ids found per folder, and whether the whole window was looked at and held nothing new.
     #[allow(clippy::too_many_arguments)]
     fn notice_window(
         &mut self,
@@ -739,7 +865,8 @@ impl Engine {
         let mut totals = Vec::new();
         let mut complete = true;
         let mut noticed = 0usize;
-        for folder in folders.inbox.iter().chain(folders.junk.iter()) {
+        for folder in folders.ids() {
+            let incoming = folders.is_incoming(std::slice::from_ref(folder));
             let mut position = 0usize;
             let mut total = 0u64;
             let mut finished = false;
@@ -760,6 +887,9 @@ impl Engine {
                     if old {
                         ev = ev.old();
                     }
+                    if !incoming {
+                        ev = ev.stays();
+                    }
                     self.log(&ev)?;
                     noticed += 1;
                     report.noticed += 1;
@@ -775,7 +905,9 @@ impl Engine {
             }
             totals.push((folder.clone(), total));
         }
-        Ok((totals, complete))
+        // The pages are counted from the newest message on: when one is deleted while they are read, the next page
+        // begins too late. So the end is reached only by a look that finds nothing new.
+        Ok((totals, complete && noticed == 0))
     }
 
     /// Mail that was on the server before the first look, when the user chose to copy it.
@@ -790,14 +922,10 @@ impl Engine {
         if state.bdone {
             return Ok(());
         }
-        // The second of the first look belongs to both: a message that arrived in it before the state was read
-        // is in no later change. One that is in both is known by then and is not noticed twice.
-        let window = When {
-            after: None,
-            before: Some(state.baseline_at.unwrap_or(0).saturating_add(1)),
-        };
+        // Everything that is there and that no change has named is old mail, whatever its date says: one that
+        // arrived in the second of the first look, one with a date in the future.
         let (totals, complete) =
-            self.notice_window(jmap, id, folders, window, true, self.notice_budget, report)?;
+            self.notice_window(jmap, id, folders, When::default(), true, self.notice_budget, report)?;
         if complete {
             let now = self.clock.now();
             for (folder, total) in totals {
@@ -874,7 +1002,7 @@ impl Engine {
                     self.skip(id, &email, "gone", report)?;
                     continue;
                 };
-                self.seal_one(jmap, cx, id, folders, &email, &item, info, gate, report)?;
+                self.seal_one(jmap, cx, rule, id, folders, &email, &item, info, gate, report)?;
             }
         }
         Ok(())
@@ -885,6 +1013,7 @@ impl Engine {
         &mut self,
         jmap: &mut dyn Jmap,
         cx: &Cx,
+        rule: &MailboxRule,
         id: &str,
         folders: &Folders,
         email: &str,
@@ -913,12 +1042,15 @@ impl Engine {
                 .map_err(|_| Stop::Pass("entropy-failed".to_string()))?,
         };
         let now = self.clock.now();
-        self.log(
-            &Event::new(now, id, Step::Sealing)
-                .email(email)
-                .hash(&hash8(&hash))
-                .object(&name),
-        )?;
+        let mut ev = Event::new(now, id, Step::Sealing)
+            .email(email)
+            .hash(&hash8(&hash))
+            .object(&name);
+        if jmap.max_upload().is_some_and(|max| info.size > max) {
+            // Stalwart takes in by SMTP what it would not take back from us: such a message is copied and stays
+            ev = ev.stays();
+        }
+        self.log(&ev)?;
         let in_junk = folders
             .junk
             .as_ref()
@@ -928,6 +1060,11 @@ impl Engine {
             if in_junk { Folder::Spam } else { Folder::Inbox },
             &info.keywords,
         );
+        // an incoming message says its folder by itself
+        let place = (!folders.is_incoming(&info.mailbox_ids))
+            .then(|| folders.place_of(&info.mailbox_ids))
+            .flatten();
+        let meta = meta.of(&rule.address, place);
         let plain = plain::encode(&meta, &bytes)
             .map_err(|e| Stop::Mailbox(format!("{}:{id}", e.code())))?;
         drop(bytes);
@@ -979,6 +1116,7 @@ impl Engine {
         jmap: &mut dyn Jmap,
         rule: &MailboxRule,
         id: &str,
+        folders: &Folders,
         report: &mut PassReport,
     ) -> Result<(), Stop> {
         if !rule.delete_after_sync || self.held(id) {
@@ -991,6 +1129,7 @@ impl Engine {
             .journal
             .items_where(id, &[Step::Verified], MAX_DELETE_PER_PASS, |item| {
                 (!item.backlog || with_old)
+                    && !item.stays
                     && item
                         .verified_at
                         .is_some_and(|at| at.saturating_add(delay) <= now)
@@ -1000,8 +1139,30 @@ impl Engine {
             if self.held(id) {
                 break;
             }
-            let ids: Vec<String> = chunk.iter().map(|(email, _)| email.clone()).collect();
-            let out = jmap.destroy(&ids)?;
+            // Where the message is now decides, not where it arrived. The state is read first: a move between this
+            // look and the deletion makes the server refuse, and the next pass looks again.
+            let state = jmap.email_state()?;
+            let all: Vec<String> = chunk.iter().map(|(email, _)| email.clone()).collect();
+            let infos = jmap.get(&all)?;
+            let mut ids = Vec::new();
+            for email in all {
+                let at = self.clock.now();
+                match infos.iter().find(|info| info.id == email) {
+                    None => {
+                        // the person deleted it
+                        self.log(&Event::new(at, id, Step::Deleted).email(&email))?;
+                    }
+                    Some(info) if folders.is_only_incoming(&info.mailbox_ids) => ids.push(email),
+                    Some(_) => self.log(&Event::new(at, id, Step::Verified).email(&email).stays())?,
+                }
+            }
+            if ids.is_empty() {
+                continue;
+            }
+            let out = match jmap.destroy(&ids, &state) {
+                Err(JmapError::StateMismatch) => return Ok(()),
+                other => other?,
+            };
             for email in out.gone.iter().filter(|e| ids.contains(e)) {
                 let at = self.clock.now();
                 self.log(&Event::new(at, id, Step::Deleted).email(email))?;

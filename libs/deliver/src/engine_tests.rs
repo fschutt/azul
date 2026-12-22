@@ -703,6 +703,8 @@ fn a_long_backlog_is_noticed_over_several_passes() {
     assert!(!h.status().mailboxes[0].backlog_done);
     let second = h.pass();
     assert_eq!((second.noticed, second.sealed), (5, 5), "{second:?}");
+    assert!(!h.status().mailboxes[0].backlog_done, "the end is a look that finds nothing new");
+    assert_eq!(h.pass().noticed, 0);
     assert!(h.status().mailboxes[0].backlog_done);
     assert_eq!(h.status().mailboxes[0].backlog_total, 15);
     assert_eq!(h.pass().noticed, 0, "a finished scan is not done again");
@@ -718,8 +720,8 @@ fn when_stalwart_forgets_the_state_the_new_mail_is_found_by_listing() {
     let b = h.deliver(b"Subject: b\r\n\r\ny\r\n");
     h.stand.forget_changes(ADDRESS);
     let report = h.pass();
-    assert_eq!((report.noticed, report.sealed), (2, 2), "{report:?}");
-    assert!(h.step_of(&a).is_some() && h.step_of(&b).is_some());
+    assert_eq!((report.noticed, report.sealed), (4, 2), "the two old ones are known now, and wait for the person's choice: {report:?}");
+    assert_eq!((h.step_of(&a), h.step_of(&b)), (Some(Step::Sealed), Some(Step::Sealed)));
     h.clock.advance(60);
     let c = h.deliver(b"Subject: c\r\n\r\ny\r\n");
     let report = h.pass();
@@ -951,6 +953,52 @@ impl PassReport {
     }
 }
 
+#[test]
+fn every_folder_but_the_drafts_is_copied_with_its_path_and_only_incoming_mail_is_deleted() {
+    let mut h = harness_with(0, Backlog::Copy, true, 0);
+    h.stand.add_folder(ADDRESS, "f-sent", "Sent Items", Some("sent"), None);
+    h.stand.add_folder(ADDRESS, "f-work", "Work", None, None);
+    h.stand.add_folder(ADDRESS, "f-2026", "2026", None, Some("f-work"));
+    let old = h.stand.deliver(ADDRESS, Where::In("f-2026"), b"Subject: filed\r\n\r\nold\r\n", T0 - 500);
+    h.pass();
+    h.clock.advance(60);
+    let sent = h.stand.deliver(ADDRESS, Where::In("f-sent"), b"Subject: sent\r\n\r\nmine\r\n", h.clock.now());
+    let new = h.deliver(b"Subject: new\r\n\r\nin\r\n");
+    h.stand.deliver(ADDRESS, Where::Other, b"Subject: draft\r\n\r\nno\r\n", h.clock.now());
+    h.pass();
+    let mut places: Vec<(Option<String>, Option<String>)> = h
+        .sealed_names()
+        .iter()
+        .map(|name| h.open(name).0)
+        .map(|meta| (meta.mailbox, meta.place))
+        .collect();
+    places.sort();
+    let anna = Some(ADDRESS.to_string());
+    assert_eq!(
+        places,
+        vec![
+            (anna.clone(), None),
+            (anna.clone(), Some("Sent".to_string())),
+            (anna, Some("Work/2026".to_string())),
+        ]
+    );
+    h.azdrive();
+    h.clock.advance(60);
+    h.pass();
+    h.pass();
+    assert!(!h.stand.has(ADDRESS, &new), "the rule deletes incoming mail");
+    assert!(h.stand.has(ADDRESS, &sent) && h.stand.has(ADDRESS, &old), "a folder keeps its mail");
+    let status = h.status();
+    let mailbox = &status.mailboxes[0];
+    assert_eq!((mailbox.counts.kept, mailbox.counts.deleted, mailbox.counts.verified), (2, 1, 0));
+    assert!(mailbox.last_verified_at.is_some());
+    // a restart reads the same out of the journal
+    h.restart();
+    h.clock.advance(DAY);
+    h.pass();
+    assert!(h.stand.has(ADDRESS, &sent) && h.stand.has(ADDRESS, &old));
+}
+
 /// The ids of a mailbox that was made again start anew. The journal of the old one said `verified` for
 /// the first id, and after the delay the new message with that id was deleted and never copied.
 #[test]
@@ -982,6 +1030,37 @@ fn a_mailbox_that_was_made_again_starts_anew_and_loses_nothing() {
     assert!(h.stand.has(ADDRESS, &again));
 }
 
+#[test]
+fn a_second_program_on_the_same_journal_is_refused() {
+    let h = harness();
+    let held = crate::engine::lock_state(&h.paths.state).unwrap();
+    assert_eq!(crate::engine::lock_state(&h.paths.state).err().as_deref(), Some("busy"));
+    drop(held);
+    assert!(crate::engine::lock_state(&h.paths.state).is_ok());
+}
+
+/// The storage has something else under the name: the sync side says so, the message gets a new name.
+#[test]
+fn a_message_whose_object_name_is_taken_is_sealed_again() {
+    let mut h = harness();
+    h.pass();
+    h.clock.advance(60);
+    let email = h.deliver(b"Subject: x\r\n\r\nx\r\n");
+    h.pass();
+    let before = h.sealed_names();
+    assert_eq!(before.len(), 1);
+    let note = azlin_drop::ErrNote { code: azlin_drop::handover::OBJECT_TAKEN.to_string(), at: 1, tries: 1 };
+    fs::write(h.paths.spool.join(format!("{}.err", before[0])), note.to_json()).unwrap();
+    h.pass();
+    let after = h.sealed_names();
+    assert_eq!(after.len(), 1);
+    assert_ne!(after, before);
+    assert_eq!(h.open(&after[0]).1, b"Subject: x\r\n\r\nx\r\n");
+    h.azdrive();
+    h.pass();
+    assert_eq!(h.step_of(&email), Some(Step::Verified));
+}
+
 /// A message that arrives in the very second of the first look, before the state is read.
 #[test]
 fn mail_of_the_second_of_the_first_look_is_copied() {
@@ -992,4 +1071,546 @@ fn mail_of_the_second_of_the_first_look_is_copied() {
     h.pass();
     assert_eq!(h.sealed_names().len(), 1);
     assert_eq!(h.step_of(&email), Some(Step::Sealed));
+}
+
+/// Four failed downloads of the old mailbox's message are not counted for the new one's with the same id.
+#[test]
+fn a_mailbox_that_was_made_again_has_all_its_tries() {
+    let mut h = harness_with(0, Backlog::Copy, true, DAY);
+    h.pass();
+    h.clock.advance(60);
+    h.deliver(b"Subject: one\r\n\r\nold\r\n");
+    h.stand.with(|s| s.faults.broken_downloads = true);
+    for _ in 1..crate::engine::MAX_ATTEMPTS {
+        h.pass();
+    }
+    h.stand.remove_account(ADDRESS);
+    h.stand.add_account(ADDRESS, "pw");
+    let again = h.deliver(b"Subject: two\r\n\r\nnew\r\n");
+    h.pass();
+    assert_eq!(h.step_of(&again), Some(Step::Seen), "one failed try is not the last");
+    h.stand.with(|s| s.faults.broken_downloads = false);
+    h.pass();
+    assert_eq!(h.step_of(&again), Some(Step::Sealed));
+}
+
+/// A storage that calls every name taken gets a few copies of a message, not one more in every pass.
+#[test]
+fn a_storage_that_calls_every_name_taken_is_not_filled() {
+    let mut h = harness();
+    h.pass();
+    h.clock.advance(60);
+    let email = h.deliver(b"Subject: x\r\n\r\nx\r\n");
+    h.pass();
+    let mut names = std::collections::BTreeSet::new();
+    let mut last = Vec::new();
+    for _ in 0..20 {
+        let now = h.sealed_names();
+        assert_eq!(now.len(), 1);
+        names.insert(now[0].clone());
+        let note = azlin_drop::ErrNote { code: azlin_drop::handover::OBJECT_TAKEN.to_string(), at: 1, tries: 1 };
+        fs::write(h.paths.spool.join(format!("{}.err", now[0])), note.to_json()).unwrap();
+        last = h.pass().errors;
+    }
+    assert_eq!(names.len(), 1 + crate::engine::MAX_RESEALS as usize);
+    assert!(last.iter().any(|e| e.starts_with("object-taken:")), "and it is said: {last:?}");
+    assert_eq!(h.step_of(&email), Some(Step::Sealed), "the message stays on the server");
+}
+
+/// Stalwart takes a message in that it would not take back from us: it is copied, and it is never deleted.
+#[test]
+fn a_message_the_server_would_not_take_back_is_copied_and_stays() {
+    let mut h = harness_with(0, Backlog::Copy, true, DAY);
+    h.stand.with(|s| s.faults.max_upload = Some(40));
+    h.pass();
+    h.clock.advance(60);
+    let small = h.deliver(b"Subject: a\r\n\r\nx\r\n");
+    let big = h.deliver(format!("Subject: b\r\n\r\n{}\r\n", "y".repeat(100)).as_bytes());
+    h.pass();
+    h.azdrive();
+    h.pass();
+    assert_eq!((h.step_of(&small), h.step_of(&big)), (Some(Step::Verified), Some(Step::Verified)));
+    h.clock.advance(3 * DAY);
+    h.pass();
+    assert_eq!((h.step_of(&small), h.step_of(&big)), (Some(Step::Deleted), Some(Step::Verified)));
+}
+
+/// The sync side is another user. What it could leave in the folder in place of its notes does not stop this side.
+#[cfg(unix)]
+#[test]
+fn a_pipe_or_a_link_in_place_of_a_note_is_not_waited_for() {
+    let mut h = harness();
+    h.pass();
+    h.clock.advance(60);
+    h.deliver(b"Subject: x\r\n\r\nx\r\n");
+    h.pass();
+    let name = h.sealed_names().remove(0);
+    let spool = crate::spool::Spool::new(&h.paths.spool);
+    let made = std::process::Command::new("mkfifo").args([h.paths.spool.join(format!("{name}.err")), h.paths.spool.join(format!("{name}.ack"))]).status().unwrap();
+    assert!(made.success());
+    assert_eq!(spool.note_code(&name), None);
+    assert!(spool.read_ack(&name).is_err());
+    fs::remove_file(h.paths.spool.join(format!("{name}.err"))).unwrap();
+    std::os::unix::fs::symlink("/etc/hostname", h.paths.spool.join(format!("{name}.err"))).unwrap();
+    assert_eq!(spool.note_code(&name), None);
+    h.pass();
+}
+
+// ---- what the review for loss of mail found: each of these was red before ----
+
+use crate::jmap::{Changes, Destroyed, EmailInfo, Folders, Jmap, JmapConnect, JmapError, NewEmail, QueryPage, When};
+
+/// Something that happens on the server between two calls of the program.
+type Hook = Box<dyn Fn(&Stand, &str)>;
+
+struct Between {
+    inner: Box<dyn Jmap>,
+    stand: Stand,
+    hook: std::rc::Rc<Hook>,
+}
+
+struct BetweenConnect {
+    stand: Stand,
+    hook: std::rc::Rc<Hook>,
+}
+
+impl JmapConnect for BetweenConnect {
+    fn connect(&self, base: &str, login: &str, password: &str) -> Result<Box<dyn Jmap>, JmapError> {
+        let inner = FakeConnect { stand: self.stand.clone() }.connect(base, login, password)?;
+        Ok(Box::new(Between { inner, stand: self.stand.clone(), hook: self.hook.clone() }))
+    }
+}
+
+impl Jmap for Between {
+    fn account(&self) -> String {
+        self.inner.account()
+    }
+    fn max_upload(&self) -> Option<u64> {
+        self.inner.max_upload()
+    }
+    fn folders(&mut self) -> Result<Folders, JmapError> {
+        let out = self.inner.folders();
+        (self.hook)(&self.stand, "folders");
+        out
+    }
+    fn email_state(&mut self) -> Result<String, JmapError> {
+        self.inner.email_state()
+    }
+    fn changes(&mut self, since: &str, max: usize) -> Result<Changes, JmapError> {
+        self.inner.changes(since, max)
+    }
+    fn query(&mut self, folder: &str, when: When, position: usize, limit: usize) -> Result<QueryPage, JmapError> {
+        let out = self.inner.query(folder, when, position, limit);
+        (self.hook)(&self.stand, "query");
+        out
+    }
+    fn get(&mut self, ids: &[String]) -> Result<Vec<EmailInfo>, JmapError> {
+        self.inner.get(ids)
+    }
+    fn download(&mut self, blob_id: &str, max: usize) -> Result<Vec<u8>, JmapError> {
+        self.inner.download(blob_id, max)
+    }
+    fn destroy(&mut self, ids: &[String], seen: &str) -> Result<Destroyed, JmapError> {
+        (self.hook)(&self.stand, "destroy");
+        self.inner.destroy(ids, seen)
+    }
+    fn folder_for(&mut self, place: &str) -> Result<String, JmapError> {
+        self.inner.folder_for(place)
+    }
+    fn import(&mut self, email: &NewEmail) -> Result<String, JmapError> {
+        let out = self.inner.import(email);
+        (self.hook)(&self.stand, "import");
+        if self.stand.with(|s| s.faults.refuse_destroy) {
+            return Err(JmapError::Down("the answer is lost".to_string()));
+        }
+        out
+    }
+}
+
+fn hooked(h: &mut Harness, hook: Hook) {
+    h.engine = Engine::new(
+        h.paths.clone(),
+        Box::new(h.clock.clone()),
+        Box::new(BetweenConnect { stand: h.stand.clone(), hook: std::rc::Rc::new(hook) }),
+        Box::new(Seeded::new(b"hooked")),
+    )
+    .unwrap();
+    h.engine.set_free(Box::new(|_| Some(u64::MAX)));
+}
+
+fn move_to(h: &Harness, email: &str, folder: &str) {
+    h.stand.move_to(ADDRESS, email, folder);
+}
+
+#[test]
+fn a_message_filed_in_a_folder_of_its_own_after_the_copy_is_not_deleted_from_there() {
+    let mut h = harness_with(0, Backlog::Copy, true, DAY);
+    h.stand.add_folder(ADDRESS, "f-work", "Work", None, None);
+    h.pass();
+    h.clock.advance(60);
+    let email = h.deliver(b"Subject: contract\r\n\r\nx\r\n");
+    h.pass();
+    h.azdrive();
+    h.pass();
+    move_to(&h, &email, "f-work");
+    h.clock.advance(DAY);
+    h.pass();
+    assert!(h.stand.has(ADDRESS, &email), "deleted out of the folder Work");
+}
+
+#[test]
+fn a_draft_that_is_sent_later_is_copied() {
+    let mut h = harness_with(0, Backlog::Copy, true, DAY);
+    h.stand.add_folder(ADDRESS, "f-sent", "Sent Items", Some("sent"), None);
+    h.pass();
+    h.clock.advance(60);
+    let email = h.stand.deliver(ADDRESS, Where::Other, b"Subject: offer\r\n\r\nx\r\n", h.clock.now());
+    h.pass();
+    move_to(&h, &email, "f-sent");
+    for _ in 0..3 {
+        h.clock.advance(60);
+        h.pass();
+    }
+    assert!(h.step_of(&email).is_some(), "never noticed; status: {:?}", h.status().last_error);
+}
+
+#[test]
+fn a_cut_line_of_the_journal_does_not_turn_old_mail_into_new_mail() {
+    let mut h = harness_with(3, Backlog::Copy, true, 0);
+    h.engine.set_notice_budget(1);
+    h.pass();
+    // the power goes in the middle of a line: what is left has no end
+    let path = h.paths.state.join("journal.jsonl");
+    let mut text = fs::read_to_string(&path).unwrap();
+    text.push_str("{\"t\":1765300000,\"m\":\"ab");
+    fs::write(&path, text).unwrap();
+    for _ in 0..4 {
+        h.restart();
+        h.pass();
+        h.azdrive();
+        h.pass();
+        h.clock.advance(60);
+    }
+    assert_eq!(h.stand.count(ADDRESS), 3, "old mail is copied and kept");
+}
+
+#[test]
+fn the_first_scan_misses_nothing_when_the_user_deletes_meanwhile() {
+    let mut h = harness_with(1200, Backlog::Copy, false, 0);
+    let done = std::cell::Cell::new(false);
+    hooked(&mut h, Box::new(move |stand, call| {
+        if call == "query" && !done.replace(true) {
+            stand.with(|s| {
+                let account = s.accounts.get_mut(ADDRESS).unwrap();
+                account.mails.sort_by(|a, b| b.received.cmp(&a.received));
+                account.mails.drain(..20);
+            });
+        }
+    }));
+    for _ in 0..20 {
+        h.pass();
+    }
+    let known = h.stand.with(|s| s.accounts[ADDRESS].mails.iter().map(|m| m.id.clone()).collect::<Vec<_>>());
+    let missed = known.iter().filter(|id| h.step_of(id).is_none()).count();
+    assert_eq!(missed, 0, "of {}; backlog_done: {}", known.len(), h.status().mailboxes[0].backlog_done);
+}
+
+#[test]
+fn a_server_that_cannot_give_the_bytes_for_five_passes_loses_no_copy() {
+    let mut h = harness_with(0, Backlog::Copy, true, DAY);
+    h.pass();
+    h.clock.advance(60);
+    let email = h.deliver(b"Subject: x\r\n\r\nx\r\n");
+    h.stand.with(|s| s.faults.broken_downloads = true);
+    for _ in 0..5 {
+        h.pass();
+        h.clock.advance(20);
+    }
+    h.stand.with(|s| s.faults.broken_downloads = false);
+    h.clock.advance(DAY);
+    h.pass();
+    h.restart();
+    h.pass();
+    assert_eq!(h.step_of(&email), Some(Step::Sealed));
+}
+
+fn another_drive(h: &Harness) -> DropSecret {
+    let (secret, public) = DropSecret::generate(&mut Seeded::new(b"drop key of another drive")).unwrap();
+    fs::write(&h.paths.drop_file, json!({ "version": 1, "drive": "d_2", "drop": DropPublicRecord::of(&public) }).to_string()).unwrap();
+    secret
+}
+
+#[test]
+fn mail_that_only_another_drive_has_is_not_deleted() {
+    let mut h = harness_with(1, Backlog::Copy, true, DAY);
+    h.pass();
+    h.clock.advance(60);
+    let email = h.deliver(b"Subject: x\r\n\r\nx\r\n");
+    h.pass();
+    h.azdrive();
+    h.pass();
+    another_drive(&h);
+    h.restart();
+    h.clock.advance(DAY);
+    h.pass();
+    let new_drive_got = h.sealed_names().len();
+    assert!(h.stand.has(ADDRESS, &email), "deleted; the new drive was sent {new_drive_got} messages");
+}
+
+#[test]
+fn what_goes_to_the_new_drive_opens_with_its_key() {
+    let mut h = harness_with(0, Backlog::Copy, true, 0);
+    h.pass();
+    h.clock.advance(60);
+    let email = h.deliver(b"Subject: x\r\n\r\nx\r\n");
+    h.pass();
+    let secret = another_drive(&h);
+    h.restart();
+    h.pass();
+    let name = h.sealed_names().remove(0);
+    let bytes = fs::read(h.paths.spool.join(format!("{name}.azx"))).unwrap();
+    let opens = azlin_drop::open(&secret, &[5], format!("drop:{name}").as_bytes(), &bytes).is_ok();
+    h.azdrive();
+    h.pass();
+    assert!(opens || h.stand.has(ADDRESS, &email), "uploaded to a drive that cannot open it, then deleted from the server");
+}
+
+#[test]
+fn a_message_brought_back_is_not_deleted_when_the_answer_was_lost() {
+    let mut h = harness_with(0, Backlog::Copy, true, 0);
+    h.pass();
+    h.clock.advance(60);
+    let raw = b"Subject: precious\r\n\r\nx\r\n";
+    let meta = DropMeta::new(T0 - 9000, Folder::Inbox, &[]).of(ADDRESS, None);
+    let frames = azlin_drop::frame::frame(&meta, raw).unwrap();
+    let restore = |h: &Harness| {
+        let connect = BetweenConnect { stand: h.stand.clone(), hook: std::rc::Rc::new(Box::new(|_: &Stand, _: &str| {}) as Hook) };
+        crate::restore::run(&h.paths, ADDRESS, &h.clock, &connect, &mut &frames[..])
+    };
+    h.stand.with(|s| s.faults.refuse_destroy = true); // here: the answer of the import is lost
+    assert!(restore(&h).is_err());
+    h.stand.with(|s| s.faults.refuse_destroy = false);
+    h.restart();
+    h.pass();
+    let again = restore(&h).unwrap();
+    assert_eq!(again.present, 1);
+    h.restart();
+    h.azdrive();
+    h.pass();
+    h.clock.advance(60);
+    h.pass();
+    assert_eq!(h.stand.count(ADDRESS), 1, "what came back is not deleted by the rule");
+}
+
+#[test]
+fn moved_in_mail_with_old_dates_is_found_when_the_server_forgot_the_changes() {
+    let mut h = harness_with(0, Backlog::Copy, false, 0);
+    h.stand.add_folder(ADDRESS, "f-work", "Work", None, None);
+    h.pass();
+    h.clock.advance(60);
+    let email = h.stand.deliver(ADDRESS, Where::In("f-work"), b"Subject: of last year\r\n\r\nx\r\n", T0 - 300 * DAY);
+    h.stand.forget_changes(ADDRESS);
+    for _ in 0..3 {
+        h.pass();
+        h.clock.advance(60);
+    }
+    assert!(h.step_of(&email).is_some(), "neither old nor new");
+}
+
+#[test]
+fn a_message_with_a_date_ahead_of_the_first_look_is_copied() {
+    let mut h = harness_with(0, Backlog::Copy, false, 0);
+    let email = h.stand.deliver(ADDRESS, Where::Inbox, b"Subject: from a wrong clock\r\n\r\nx\r\n", T0 + 3600);
+    for _ in 0..3 {
+        h.pass();
+        h.clock.advance(3 * DAY);
+    }
+    assert!(h.step_of(&email).is_some(), "neither old nor new");
+}
+
+#[test]
+fn mail_of_a_folder_made_during_the_pass_is_copied() {
+    let mut h = harness_with(0, Backlog::Copy, false, 0);
+    h.pass();
+    let done = std::cell::Cell::new(false);
+    let now = h.clock.now();
+    hooked(&mut h, Box::new(move |stand, call| {
+        if call == "folders" && !done.replace(true) {
+            stand.add_folder(ADDRESS, "f-new", "Projects", None, None);
+            stand.deliver(ADDRESS, Where::In("f-new"), b"Subject: filed\r\n\r\nx\r\n", now);
+        }
+    }));
+    for _ in 0..3 {
+        h.pass();
+        h.clock.advance(60);
+    }
+    assert_eq!(h.sealed_names().len(), 1);
+}
+
+/// Thrown away, in two folders at once, or moved in the very moment of the deletion: the person has decided.
+#[test]
+fn only_a_message_that_is_in_the_inbox_or_the_junk_folder_and_nowhere_else_is_deleted() {
+    let mut h = harness_with(0, Backlog::Copy, true, DAY);
+    h.stand.add_folder(ADDRESS, "f-work", "Work", None, None);
+    h.pass();
+    h.clock.advance(60);
+    let raw = |n: u8| format!("Subject: {n}\r\n\r\nx\r\n").into_bytes();
+    let (stays, trash, both, late) = (h.deliver(&raw(1)), h.deliver(&raw(2)), h.deliver(&raw(3)), h.deliver(&raw(4)));
+    h.pass();
+    h.azdrive();
+    h.pass();
+    move_to(&h, &trash, "mb-other");
+    move_to(&h, &both, "mb-inbox");
+    h.stand.with(|s| s.accounts.get_mut(ADDRESS).unwrap().mails.iter_mut().find(|m| m.id == both).unwrap().folders.push("f-work".to_string()));
+    h.clock.advance(DAY);
+    let moved = late.clone();
+    let done = std::cell::Cell::new(false);
+    hooked(&mut h, Box::new(move |stand, call| {
+        if call == "destroy" && !done.replace(true) {
+            stand.move_to(ADDRESS, &moved, "f-work");
+        }
+    }));
+    h.pass();
+    assert_eq!(h.stand.count(ADDRESS), 4, "the server refused: something moved since the look");
+    h.pass();
+    assert!(!h.stand.has(ADDRESS, &stays), "the one that stayed in the Inbox goes");
+    assert!(h.stand.has(ADDRESS, &trash) && h.stand.has(ADDRESS, &both) && h.stand.has(ADDRESS, &late));
+    h.clock.advance(30 * DAY);
+    h.pass();
+    assert_eq!(h.stand.count(ADDRESS), 3);
+}
+
+/// Mail that a person moves in from another provider has old dates. It is copied, and the rule does not delete it.
+#[test]
+fn mail_that_is_moved_in_with_old_dates_is_copied_and_stays() {
+    let mut h = harness_with(0, Backlog::Copy, true, 0);
+    h.pass();
+    h.clock.advance(60);
+    let email = h.stand.deliver(ADDRESS, Where::Inbox, b"Subject: of last year\r\n\r\nx\r\n", T0 - 300 * DAY);
+    h.pass();
+    h.azdrive();
+    for _ in 0..3 {
+        h.pass();
+        h.clock.advance(DAY);
+    }
+    assert_eq!(h.step_of(&email), Some(Step::Verified));
+    assert!(h.stand.has(ADDRESS, &email));
+}
+
+/// The storage before confirmed them; the new one gets every message that is on the server, and keeps the rule for
+/// what arrives from now on.
+#[test]
+fn another_storage_gets_everything_that_is_on_the_server() {
+    let mut h = harness_with(2, Backlog::Copy, true, 0);
+    h.pass();
+    h.pass();
+    h.clock.advance(60);
+    let email = h.deliver(b"Subject: x\r\n\r\nx\r\n");
+    h.pass();
+    another_drive(&h);
+    h.pass();
+    h.pass();
+    assert_eq!(h.sealed_names().len(), 3, "sealed again for the new one, and the files for the one before are gone");
+    h.azdrive();
+    h.pass();
+    h.clock.advance(DAY);
+    h.pass();
+    assert!(h.stand.has(ADDRESS, &email) && h.stand.count(ADDRESS) == 3, "all of it is old mail for the new storage");
+    let fresh = h.deliver(b"Subject: later\r\n\r\nx\r\n");
+    h.pass();
+    h.azdrive();
+    h.pass();
+    h.pass();
+    assert!(!h.stand.has(ADDRESS, &fresh));
+}
+
+/// Stalwart takes 1000 uploads in an hour. The rest is not "failed": the run ends, and the next one goes on.
+#[test]
+fn an_upload_quota_ends_the_run_and_loses_no_message() {
+    let h = harness_with(0, Backlog::Copy, true, 0);
+    let mut frames = Vec::new();
+    for n in 0..5u64 {
+        let meta = DropMeta::new(T0 - 9000 + n, Folder::Inbox, &[]).of(ADDRESS, None);
+        frames.extend(azlin_drop::frame::frame(&meta, format!("Subject: {n}\r\n\r\nx\r\n").as_bytes()).unwrap());
+    }
+    let restore = || crate::restore::run(&h.paths, ADDRESS, &h.clock, &FakeConnect { stand: h.stand.clone() }, &mut &frames[..]);
+    h.stand.with(|s| s.faults.uploads_left = Some(3));
+    assert_eq!(restore().unwrap_err(), format!("jmap-quota:{}", h.id()));
+    h.stand.with(|s| s.faults.uploads_left = None);
+    let done = restore().unwrap();
+    assert_eq!((done.restored, done.present, done.failed), (2, 3, 0));
+}
+
+// ---- the second look ----
+
+#[test]
+fn half_a_line_of_a_failed_write_does_not_swallow_a_new_message() {
+    use std::io::Write;
+    let mut h = harness_with(0, Backlog::Copy, false, 0);
+    h.pass();
+    h.pass();
+    assert!(h.status().mailboxes[0].backlog_done);
+    let mut file = fs::OpenOptions::new().append(true).open(h.paths.state.join("journal.jsonl")).unwrap();
+    file.write_all(b"{\"t\":1765300000,\"m\":\"ab").unwrap();
+    drop(file);
+    h.clock.advance(60);
+    let email = h.deliver(b"Subject: while the disk is nearly full\r\n\r\nx\r\n");
+    h.engine.set_free(Box::new(|_| Some(0)));
+    h.pass();
+    assert_eq!(h.step_of(&email), Some(Step::Seen));
+    h.restart();
+    for _ in 0..3 {
+        h.clock.advance(60);
+        h.pass();
+    }
+    assert!(h.step_of(&email).is_some(), "never copied; status: {:?}", h.status().last_error);
+}
+
+/// The storage changes while the ack of the one before lies in the spool, and the rule does not wait.
+#[test]
+fn an_ack_of_the_storage_before_deletes_nothing() {
+    for restart in [false, true] {
+        let mut h = harness_with(0, Backlog::Copy, true, 0);
+        h.pass();
+        h.clock.advance(60);
+        let email = h.deliver(b"Subject: x\r\n\r\nx\r\n");
+        h.pass();
+        h.azdrive();
+        another_drive(&h);
+        if restart {
+            h.restart();
+        }
+        for _ in 0..4 {
+            h.pass();
+            h.clock.advance(60);
+        }
+        assert!(h.stand.has(ADDRESS, &email), "restart: {restart}");
+        assert_eq!(h.sealed_names().len(), 1, "restart: {restart}");
+    }
+}
+
+/// The mark of a message the person filed, and the storage, outlive a rotation of the journal and a restart.
+#[test]
+fn a_filed_message_stays_after_a_rotation_and_a_restart_also_when_it_comes_back_to_the_inbox() {
+    let mut h = harness_with(0, Backlog::Copy, true, DAY);
+    h.stand.add_folder(ADDRESS, "f-work", "Work", None, None);
+    h.pass();
+    h.clock.advance(60);
+    let email = h.deliver(b"Subject: x\r\n\r\nx\r\n");
+    h.pass();
+    h.azdrive();
+    h.pass();
+    move_to(&h, &email, "f-work");
+    h.clock.advance(DAY);
+    h.pass();
+    move_to(&h, &email, "mb-inbox");
+    h.engine.set_rotate_bytes(10);
+    h.pass();
+    h.restart();
+    for _ in 0..3 {
+        h.clock.advance(DAY);
+        h.pass();
+    }
+    assert!(h.stand.has(ADDRESS, &email));
+    assert!(h.sealed_names().is_empty(), "and it is not copied again");
 }

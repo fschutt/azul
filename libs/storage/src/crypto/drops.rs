@@ -207,6 +207,11 @@ pub struct Dropped {
     /// The flags the mail server kept (`$seen`, `$flagged`, `$answered`, ...): only drops of the mail
     /// server's own delivery ([`super::hybrid_drop`]) have any; the Worker's AZD1 drops have none.
     pub keywords: Vec<String>,
+    /// The address of the mailbox it was in, for a drop of the mail server's own delivery.
+    pub mailbox: Option<String>,
+    /// The path of the folder it was in when that is neither the Inbox nor the Junk folder (`Sent`,
+    /// `Projects/2026`), as the sender wrote it: not checked here.
+    pub place: Option<String>,
 }
 
 impl fmt::Debug for Dropped {
@@ -357,6 +362,8 @@ pub fn open_drop(
         folder: header.folder,
         raw: Zeroizing::new(plain[newline + 1..].to_vec()),
         keywords: Vec::new(),
+        mailbox: None,
+        place: None,
     })
 }
 

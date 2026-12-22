@@ -109,7 +109,8 @@ fn each_side_sees_only_its_own_files() {
         "/etc/azlin/drive.credentials.json",
         "/var/lib/azlin/sync",
     ] {
-        assert!(deliver_hidden.iter().any(|p| p == path), "{path}");
+        // "-": a path that is not there is no reason not to start
+        assert!(deliver_hidden.contains(&format!("-{path}")), "{path}");
     }
     let sync_hidden = words(SYNC, "InaccessiblePaths");
     for path in [
@@ -117,7 +118,7 @@ fn each_side_sees_only_its_own_files() {
         "/etc/azlin/rules.json",
         "/var/lib/azlin/state",
     ] {
-        assert!(sync_hidden.iter().any(|p| p == path), "{path}");
+        assert!(sync_hidden.contains(&format!("-{path}")), "{path}");
     }
     // Only the spool is written by both: a side never writes the state of the other.
     assert!(!deliver_write.contains(&"/var/lib/azlin/sync".to_string()));

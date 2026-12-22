@@ -53,7 +53,7 @@ ProcSubset=pid
 RemoveIPC=true
 ReadWritePaths=/var/lib/azlin/spool /var/lib/azlin/sync
 ReadOnlyPaths=/etc/azlin
-InaccessiblePaths=/etc/azlin/mailboxes /etc/azlin/rules.json /var/lib/azlin/state -/var/lib/stalwart-mail -/opt/stalwart-mail
+InaccessiblePaths=-/etc/azlin/mailboxes -/etc/azlin/rules.json -/var/lib/azlin/state -/var/lib/stalwart-mail -/opt/stalwart-mail
 
 [Install]
 WantedBy=multi-user.target

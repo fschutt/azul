@@ -2,7 +2,10 @@
 
 use crate::{
     error::DropError,
-    plain::{decode, encode, DropMeta, Folder, MAX_KEYWORDS, MAX_META_LINE},
+    plain::{
+        decode, encode, DropMeta, Folder, MAX_KEYWORDS, MAX_KEYWORD_CHARS, MAX_META_LINE,
+        MAX_PLACE_BYTES,
+    },
 };
 
 #[test]
@@ -81,4 +84,49 @@ fn a_line_without_keywords_is_a_line_with_none() {
     let (meta, rest) = decode(b"{\"v\":1,\"received\":5,\"folder\":\"Inbox\"}\nm").unwrap();
     assert!(meta.keywords.is_empty());
     assert_eq!(rest, b"m");
+}
+
+#[test]
+fn the_mailbox_and_the_folder_come_back_and_an_older_line_is_read() {
+    let meta = DropMeta::new(7, Folder::Inbox, &["$seen".to_string()]).of("anna@example.org", Some("Projects/2026"));
+    let plain = encode(&meta, b"Subject: x\r\n\r\nhi").unwrap();
+    let (read, message) = decode(&plain).unwrap();
+    assert_eq!(read, meta);
+    assert_eq!(message, b"Subject: x\r\n\r\nhi");
+    let old = b"{\"v\":1,\"received\":9,\"folder\":\"Spam\"}\nbody";
+    let (read, message) = decode(old).unwrap();
+    assert_eq!((read.mailbox, read.place, read.folder), (None, None, Folder::Spam));
+    assert_eq!(message, b"body");
+}
+
+/// A line without the new fields is byte for byte the line of before: an AzMail in the field reads it.
+#[test]
+fn a_line_without_the_new_fields_is_the_line_of_before() {
+    let plain = encode(&DropMeta::new(5, Folder::Inbox, &[]), b"m").unwrap();
+    assert_eq!(plain, b"{\"v\":1,\"received\":5,\"folder\":\"Inbox\",\"keywords\":[]}\nm");
+}
+
+/// Thirty-two long keywords made a line no reader took, so the message stayed in the bucket for good.
+#[test]
+fn a_line_is_never_longer_than_a_reader_takes() {
+    let many: Vec<String> = (0..MAX_KEYWORDS).map(|i| format!("{i:02}{}", "k".repeat(MAX_KEYWORD_CHARS - 2))).collect();
+    let place = "\"".repeat(MAX_PLACE_BYTES);
+    let meta = DropMeta::new(5, Folder::Inbox, &many).of(&format!("{}@example.org", "a".repeat(200)), Some(&place));
+    let plain = encode(&meta, b"message").unwrap();
+    let (read, message) = decode(&plain).unwrap();
+    assert_eq!(message, b"message");
+    assert_eq!(read.mailbox, meta.mailbox);
+    assert!(read.keywords.len() < MAX_KEYWORDS);
+    let few = DropMeta::new(5, Folder::Inbox, &many).of("a@example.org", Some("Projects"));
+    let (read, _) = decode(&encode(&few, b"").unwrap()).map(|(m, b)| (m, b.to_vec())).unwrap();
+    assert_eq!(read.place.as_deref(), Some("Projects"));
+    assert!(!read.keywords.is_empty());
+}
+
+#[test]
+fn a_text_that_cannot_stand_in_the_line_is_left_out() {
+    let meta = DropMeta::new(5, Folder::Inbox, &[]).of("a\nb@example.org", Some(""));
+    assert_eq!((meta.mailbox, meta.place), (None, None));
+    let long = "x".repeat(MAX_PLACE_BYTES + 1);
+    assert_eq!(DropMeta::new(5, Folder::Inbox, &[]).of("a@example.org", Some(&long)).place, None);
 }

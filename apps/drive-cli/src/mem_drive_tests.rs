@@ -6,7 +6,10 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use azul_storage::{ByteRange, Credentials, Drive, DriveError, ListPage, ListRequest, ObjectInfo};
+use azul_storage::{
+    s3::object_etag, ByteRange, Credentials, Drive, DriveError, ListPage, ListRequest, ObjectInfo,
+    Precondition,
+};
 
 use crate::{
     link::DriveLink,
@@ -22,6 +25,56 @@ pub struct Faults {
     pub corrupt_reads: bool,
     /// `head` says the object is one byte shorter than it is.
     pub short_head: bool,
+    /// The key may only add objects under `.azlin/drop/`: nothing is read, listed or deleted.
+    pub add_only: bool,
+    /// The key sees `.azlin/drop/` and nothing else.
+    pub narrow: bool,
+    /// The answer of a put names no MD5.
+    pub other_etag: bool,
+    /// The next put is done and its answer is lost.
+    pub lose_answer: bool,
+    /// With `add_only`: the key may do one thing more, by mistake.
+    pub also: Option<Also>,
+}
+
+/// One right too many.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Also {
+    /// Reads every object and lists nothing: one that is not there is "refused", as S3 answers.
+    ReadsUnlisted,
+    WritesEverywhere,
+    /// Deletes what begins with this.
+    Deletes(&'static str),
+    /// Lists what begins with this.
+    Lists(&'static str),
+}
+
+fn refused() -> DriveError {
+    DriveError::service(azul_storage::ServiceError {
+        status: 403,
+        code: "AccessDenied".to_string(),
+        ..azul_storage::ServiceError::default()
+    })
+}
+
+impl Inner {
+    fn may_read(&self, key: &str) -> Result<(), DriveError> {
+        if self.faults.also == Some(Also::ReadsUnlisted) && self.objects.contains_key(key) {
+            return Ok(());
+        }
+        if self.faults.add_only || (self.faults.narrow && !key.starts_with(".azlin/drop/")) {
+            return Err(refused());
+        }
+        Ok(())
+    }
+
+    /// Whether the key is one with few rights, and `also` does not give it this one.
+    fn refuses(&self, also: impl Fn(Also) -> bool) -> Result<(), DriveError> {
+        if (self.faults.add_only || self.faults.narrow) && !self.faults.also.is_some_and(also) {
+            return Err(refused());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Default)]
@@ -46,7 +99,8 @@ impl MemDrive {
 }
 
 impl Drive for MemDrive {
-    fn list(&self, _request: &ListRequest) -> Result<ListPage, DriveError> {
+    fn list(&self, request: &ListRequest) -> Result<ListPage, DriveError> {
+        self.with(|s| s.refuses(|also| matches!(also, Also::Lists(prefix) if request.prefix.starts_with(prefix))))?;
         Ok(ListPage {
             folders: Vec::new(),
             objects: Vec::new(),
@@ -67,6 +121,7 @@ impl Drive for MemDrive {
 
     fn get_range(&self, key: &str, range: ByteRange) -> Result<Vec<u8>, DriveError> {
         self.with(|s| {
+            s.may_read(key)?;
             s.range_reads += 1;
             let corrupt = s.faults.corrupt_reads;
             let bytes = s.objects.get(key).ok_or_else(|| DriveError::NotFound {
@@ -103,8 +158,33 @@ impl Drive for MemDrive {
         })
     }
 
+    fn put_if(
+        &self,
+        key: &str,
+        bytes: &[u8],
+        _condition: &Precondition,
+    ) -> Result<Option<String>, DriveError> {
+        if self.with(|s| s.objects.contains_key(key)) {
+            return Err(DriveError::Conflict {
+                key: key.to_string(),
+            });
+        }
+        self.put(key, bytes)?;
+        self.with(|s| {
+            if std::mem::take(&mut s.faults.lose_answer) {
+                return Err(DriveError::Transport("the answer was lost".to_string()));
+            }
+            Ok(Some(if s.faults.other_etag {
+                "kms-0001".to_string()
+            } else {
+                object_etag(bytes)
+            }))
+        })
+    }
+
     fn delete(&self, key: &str) -> Result<(), DriveError> {
         self.with(|s| {
+            s.refuses(|also| matches!(also, Also::Deletes(prefix) if key.starts_with(prefix)))?;
             s.objects.remove(key);
             Ok(())
         })
@@ -112,6 +192,7 @@ impl Drive for MemDrive {
 
     fn head(&self, key: &str) -> Result<ObjectInfo, DriveError> {
         self.with(|s| {
+            s.may_read(key)?;
             let short = s.faults.short_head;
             let bytes = s.objects.get(key).ok_or_else(|| DriveError::NotFound {
                 key: key.to_string(),
@@ -131,6 +212,14 @@ struct MemHandle(MemDrive);
 impl Handle for MemHandle {
     fn drive(&self) -> &dyn Drive {
         &self.0
+    }
+
+    fn may_add(&self, _key: &str) -> Result<bool, DriveError> {
+        self.0.with(|s| s.faults.put.clone().map_or(Ok(!s.faults.other_etag), Err))
+    }
+
+    fn may_begin(&self, key: &str) -> Result<(), DriveError> {
+        self.0.with(|s| if key.starts_with(".azlin/drop/") { Ok(()) } else { s.refuses(|also| also == Also::WritesEverywhere) })
     }
 }
 

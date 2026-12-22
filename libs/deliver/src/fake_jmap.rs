@@ -15,7 +15,11 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Value};
 
 use crate::{
-    jmap::{Changes, Destroyed, EmailInfo, Folders, Jmap, JmapConnect, JmapError, QueryPage, When},
+    jmap::{
+        Changes, Destroyed, EmailInfo, Folders, Jmap, JmapConnect, JmapError, NewEmail, QueryPage,
+        When,
+    },
+    place,
     time::{format_utc, parse_utc},
 };
 
@@ -38,11 +42,16 @@ pub struct Account {
     pub password: String,
     pub inbox: String,
     pub junk: String,
+    /// The drafts: never read.
     pub other: String,
+    /// The other folders: the id, the name, the role, the folder it is in.
+    pub folders: Vec<(String, String, Option<String>, Option<String>)>,
     pub mails: Vec<Mail>,
     pub state: u64,
     /// `(state after, id)` for every message that was created.
     pub log: Vec<(u64, String)>,
+    /// `(state after, id)` for every message that was moved.
+    pub moves: Vec<(u64, String)>,
     /// A state older than this cannot be asked about (`cannotCalculateChanges`).
     pub oldest_valid: u64,
     next: u64,
@@ -59,6 +68,10 @@ pub struct Faults {
     pub broken_downloads: bool,
     /// `Email/set` refuses every destroy.
     pub refuse_destroy: bool,
+    /// The most bytes of one upload.
+    pub max_upload: Option<u64>,
+    /// How many uploads the server still takes in this hour (Stalwart: 1000, and 50 MB); `None`: no end.
+    pub uploads_left: Option<u32>,
     pub downloads: u64,
     pub destroy_calls: u64,
     pub destroyed: Vec<String>,
@@ -70,6 +83,7 @@ pub struct Server {
     pub accounts: BTreeMap<String, Account>,
     pub faults: Faults,
     made: u32,
+    uploads: Vec<Vec<u8>>,
 }
 
 /// A handle that tests and the stand-in's threads share.
@@ -82,6 +96,8 @@ pub enum Where {
     Inbox,
     Junk,
     Other,
+    /// A folder of [`Account::folders`], by its id.
+    In(&'static str),
 }
 
 impl Stand {
@@ -127,6 +143,7 @@ impl Stand {
                 Where::Inbox => account.inbox.clone(),
                 Where::Junk => account.junk.clone(),
                 Where::Other => account.other.clone(),
+                Where::In(id) => id.to_string(),
             };
             account.mails.push(Mail {
                 id: id.clone(),
@@ -139,6 +156,29 @@ impl Stand {
             account.log.push((account.state, id.clone()));
             id
         })
+    }
+
+    /// A person moves a message into the folder with this id.
+    pub fn move_to(&self, login: &str, email: &str, folder: &str) {
+        self.with(|s| {
+            let account = s.accounts.get_mut(login).unwrap();
+            account.state += 1;
+            account.moves.push((account.state, email.to_string()));
+            account.mails.iter_mut().find(|m| m.id == email).unwrap().folders = vec![folder.to_string()];
+        });
+    }
+
+    /// Makes a folder in the account.
+    pub fn add_folder(&self, login: &str, id: &str, name: &str, role: Option<&str>, parent: Option<&str>) {
+        self.with(|s| {
+            let account = s.accounts.get_mut(login).unwrap();
+            account.folders.push((
+                id.to_string(),
+                name.to_string(),
+                role.map(str::to_string),
+                parent.map(str::to_string),
+            ));
+        });
     }
 
     /// The mailbox is deleted.
@@ -183,10 +223,52 @@ fn parse_state(text: &str) -> Result<u64, JmapError> {
 
 impl Account {
     fn folders(&self) -> Folders {
+        let others = self
+            .folders
+            .iter()
+            .filter_map(|(id, name, role, parent)| {
+                let mut steps = vec![(role.as_deref().unwrap_or(""), name.as_str())];
+                if let Some((_, name, role, _)) = parent
+                    .as_ref()
+                    .and_then(|p| self.folders.iter().find(|(id, ..)| id == p))
+                {
+                    steps.insert(0, (role.as_deref().unwrap_or(""), name.as_str()));
+                }
+                place::path_of(&steps).map(|path| (id.clone(), path))
+            })
+            .collect();
         Folders {
             inbox: Some(self.inbox.clone()),
             junk: Some(self.junk.clone()),
+            others,
         }
+    }
+
+    fn make_folder(&mut self, name: &str, role: Option<&str>, parent: Option<&str>) -> String {
+        let id = format!("made-{}", self.folders.len() + 1);
+        self.folders.push((
+            id.clone(),
+            name.to_string(),
+            role.map(str::to_string),
+            parent.map(str::to_string),
+        ));
+        id
+    }
+
+    fn import(&mut self, bytes: &[u8], folder: &str, received: u64, keywords: &[String]) -> String {
+        self.next += 1;
+        self.state += 1;
+        let id = format!("m{:04}", self.next);
+        self.mails.push(Mail {
+            id: id.clone(),
+            blob_id: format!("b{:04}", self.next),
+            bytes: bytes.to_vec(),
+            received,
+            keywords: keywords.to_vec(),
+            folders: vec![folder.to_string()],
+        });
+        self.log.push((self.state, id.clone()));
+        id
     }
 
     fn changes(&self, since: &str, max: usize) -> Result<Changes, JmapError> {
@@ -205,6 +287,7 @@ impl Account {
         Ok(Changes {
             new_state: format!("s{new_state}"),
             created: taken.iter().map(|(_, id)| id.clone()).collect(),
+            updated: self.moves.iter().filter(|(s, _)| *s > since).map(|(_, id)| id.clone()).collect(),
             has_more,
         })
     }
@@ -282,10 +365,48 @@ impl FakeJmap {
 }
 
 impl Jmap for FakeJmap {
+    fn max_upload(&self) -> Option<u64> {
+        self.stand.with(|s| s.faults.max_upload)
+    }
+
     fn account(&self) -> String {
         self.stand
             .with(|s| s.accounts.get(&self.login).map(|a| a.id.clone()))
             .unwrap_or_default()
+    }
+
+    fn folder_for(&mut self, place: &str) -> Result<String, JmapError> {
+        self.on(|a, _| {
+            let folders = a.folders();
+            match place {
+                "Inbox" => return Ok(a.inbox.clone()),
+                "Spam" => return Ok(a.junk.clone()),
+                _ => {}
+            }
+            if let Some((id, _)) = folders.others.iter().find(|(_, p)| p == place) {
+                return Ok(id.clone());
+            }
+            let mut parent: Option<String> = None;
+            for (role, name) in place::steps_of(place).ok_or_else(|| JmapError::Protocol("place".to_string()))? {
+                let found = a
+                    .folders
+                    .iter()
+                    .find(|(_, n, r, p)| role.map_or(*n == name && *p == parent, |role| r.as_deref() == Some(role)))
+                    .map(|(id, ..)| id.clone());
+                parent = Some(found.unwrap_or_else(|| a.make_folder(&name, role, parent.as_deref())));
+            }
+            parent.ok_or_else(|| JmapError::Protocol("place".to_string()))
+        })
+    }
+
+    fn import(&mut self, email: &NewEmail) -> Result<String, JmapError> {
+        self.on(|a, faults| {
+            if faults.uploads_left == Some(0) {
+                return Err(JmapError::Quota);
+            }
+            faults.uploads_left = faults.uploads_left.map(|n| n - 1);
+            Ok(a.import(email.bytes, email.folder, email.received_at, email.keywords))
+        })
     }
 
     fn folders(&mut self) -> Result<Folders, JmapError> {
@@ -336,9 +457,12 @@ impl Jmap for FakeJmap {
         })
     }
 
-    fn destroy(&mut self, ids: &[String]) -> Result<Destroyed, JmapError> {
+    fn destroy(&mut self, ids: &[String], seen: &str) -> Result<Destroyed, JmapError> {
         self.on(|a, faults| {
             faults.destroy_calls += 1;
+            if seen != format!("s{}", a.state) {
+                return Err(JmapError::StateMismatch);
+            }
             let (out, gone) = a.destroy(ids, faults.refuse_destroy);
             faults.destroyed.extend(gone);
             Ok(out)
@@ -426,6 +550,7 @@ fn read_request(stream: &mut TcpStream) -> Option<Request> {
 fn reply(stream: &mut TcpStream, status: u16, extra: &str, body: &[u8]) {
     let text = match status {
         200 => "OK",
+        201 => "Created",
         302 => "Found",
         401 => "Unauthorized",
         _ => "Error",
@@ -438,7 +563,13 @@ fn reply(stream: &mut TcpStream, status: u16, extra: &str, body: &[u8]) {
     let _ = stream.write_all(body);
 }
 
-fn method_call(account: &mut Account, faults: &mut Faults, name: &str, args: &Value) -> Value {
+fn method_call(
+    account: &mut Account,
+    faults: &mut Faults,
+    uploads: &[Vec<u8>],
+    name: &str,
+    args: &Value,
+) -> Value {
     let text = |key: &str| {
         args.get(key)
             .and_then(Value::as_str)
@@ -457,11 +588,39 @@ fn method_call(account: &mut Account, faults: &mut Faults, name: &str, args: &Va
             .unwrap_or_default()
     };
     let answer = match name {
-        "Mailbox/get" => json!({ "list": [
-            { "id": account.inbox, "role": "inbox" },
-            { "id": account.junk, "role": "junk" },
-            { "id": account.other, "role": "drafts" },
-        ] }),
+        "Mailbox/get" => {
+            let mut list = vec![
+                json!({ "id": account.inbox, "role": "inbox", "name": "Inbox", "parentId": null }),
+                json!({ "id": account.junk, "role": "junk", "name": "Junk Mail", "parentId": null }),
+                json!({ "id": account.other, "role": "drafts", "name": "Drafts", "parentId": null }),
+            ];
+            for (id, name, role, parent) in &account.folders {
+                list.push(json!({ "id": id, "name": name, "role": role, "parentId": parent }));
+            }
+            json!({ "list": list })
+        }
+        "Mailbox/set" => {
+            let new = args.get("create").and_then(|c| c.get("r1")).cloned().unwrap_or(Value::Null);
+            let part = |key: &str| new.get(key).and_then(Value::as_str).map(str::to_string);
+            let id = account.make_folder(&part("name").unwrap_or_default(), part("role").as_deref(), part("parentId").as_deref());
+            json!({ "created": { "r1": { "id": id } } })
+        }
+        "Email/import" => {
+            let new = args.get("emails").and_then(|c| c.get("r1")).cloned().unwrap_or(Value::Null);
+            let keys = |key: &str| -> Vec<String> {
+                new.get(key).and_then(Value::as_object).map(|m| m.keys().cloned().collect()).unwrap_or_default()
+            };
+            let blob = new.get("blobId").and_then(Value::as_str).unwrap_or("");
+            let bytes = blob.strip_prefix("up").and_then(|n| n.parse::<usize>().ok()).and_then(|n| uploads.get(n).cloned());
+            let received = new.get("receivedAt").and_then(Value::as_str).and_then(parse_utc).unwrap_or(0);
+            match (bytes, keys("mailboxIds").first()) {
+                (Some(bytes), Some(folder)) => {
+                    let id = account.import(&bytes, folder, received, &keys("keywords"));
+                    json!({ "created": { "r1": { "id": id } } })
+                }
+                _ => json!({ "notCreated": { "r1": { "type": "invalidProperties" } } }),
+            }
+        }
         "Email/get" => {
             let wanted = ids(args.get("ids"));
             let list: Vec<Value> = account
@@ -482,7 +641,7 @@ fn method_call(account: &mut Account, faults: &mut Faults, name: &str, args: &Va
                 .map_or(50, |n| usize::try_from(n).unwrap_or(50)),
         ) {
             Ok(c) => {
-                json!({ "oldState": text("sinceState"), "newState": c.new_state, "hasMoreChanges": c.has_more, "created": c.created, "updated": [], "destroyed": [] })
+                json!({ "oldState": text("sinceState"), "newState": c.new_state, "hasMoreChanges": c.has_more, "created": c.created, "updated": c.updated, "destroyed": [] })
             }
             Err(_) => return json!(["error", { "type": "cannotCalculateChanges" }, "c1"]),
         },
@@ -515,6 +674,9 @@ fn method_call(account: &mut Account, faults: &mut Faults, name: &str, args: &Va
         }
         "Email/set" => {
             faults.destroy_calls += 1;
+            if text("ifInState") != format!("s{}", account.state) {
+                return json!(["error", { "type": "stateMismatch" }, "c1"]);
+            }
             let wanted = ids(args.get("destroy"));
             let (out, gone) = account.destroy(&wanted, faults.refuse_destroy);
             faults.destroyed.extend(gone);
@@ -570,10 +732,11 @@ fn handle(stand: &Stand, mut stream: TcpStream) {
     } else if method == "GET" && path == "/jmap/session" {
         let account = stand.with(|s| s.accounts.get(&login).map(|a| a.id.clone()).unwrap_or_default());
         let session = json!({
-            "capabilities": { "urn:ietf:params:jmap:core": { "maxObjectsInGet": 50 } },
+            "capabilities": { "urn:ietf:params:jmap:core": { "maxObjectsInGet": 50, "maxSizeUpload": 50_000_000 } },
             "primaryAccounts": { "urn:ietf:params:jmap:mail": account },
             "apiUrl": "http://stalwart.example/jmap/api",
             "downloadUrl": "http://stalwart.example/jmap/download/{accountId}/{blobId}/{name}?accept={type}",
+            "uploadUrl": "http://stalwart.example/jmap/upload/{accountId}/",
         });
         reply(
             &mut stream,
@@ -596,9 +759,10 @@ fn handle(stand: &Stand, mut stream: TcpStream) {
         let args = call.get(1).cloned().unwrap_or(Value::Null);
         let answer = stand.with(|s| {
             let faults = &mut s.faults;
+            let uploads = &s.uploads;
             s.accounts
                 .get_mut(&login)
-                .map(|a| method_call(a, faults, &name, &args))
+                .map(|a| method_call(a, faults, uploads, &name, &args))
         });
         let answer = answer.unwrap_or(Value::Null);
         reply(
@@ -608,6 +772,24 @@ fn handle(stand: &Stand, mut stream: TcpStream) {
             json!({ "methodResponses": [answer], "sessionState": "x" })
                 .to_string()
                 .as_bytes(),
+        );
+    } else if method == "POST" && path.starts_with("/jmap/upload/") {
+        let blob = stand.with(|s| {
+            if s.faults.uploads_left == Some(0) {
+                return None;
+            }
+            s.faults.uploads_left = s.faults.uploads_left.map(|n| n - 1);
+            s.uploads.push(body.clone());
+            Some(format!("up{}", s.uploads.len() - 1))
+        });
+        let Some(blob) = blob else {
+            return reply(&mut stream, 429, "", b"");
+        };
+        reply(
+            &mut stream,
+            201,
+            "Content-Type: application/json\r\n",
+            json!({ "blobId": blob, "size": body.len() }).to_string().as_bytes(),
         );
     } else if method == "GET" && path.starts_with("/jmap/download/a") {
         let blob = path

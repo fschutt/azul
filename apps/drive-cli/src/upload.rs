@@ -2,6 +2,16 @@
 //! the file to `.azlin/drop/<name>`, reads the object back, compares every byte with its own
 //! file and only then writes the ack. A pass that cannot reach the storage stops at the first
 //! file; a file that is wrong in itself gets a note and a later try.
+//!
+//! The key of this server needs one right: to add objects under `.azlin/drop/`. With such a key nothing
+//! can be read back. Then the storage's own answers have to prove the bytes: each request is signed over
+//! the hash of its body, and the ETag of the answer must be the MD5 of what was sent. A bucket whose ETag
+//! says something else (S3 with SSE-KMS) proves nothing: the check of the key says so (`etag-unproven`)
+//! before the first copy, and a file that is there without a proof stays `readback-denied`.
+//!
+//! An object is only ever added, never written over. When the name is taken (an answer that was lost, or
+//! somebody else), the object is compared; when it cannot be read or is another one, the file gets the
+//! note `object-taken`, and the deliver side seals the message again under a new name.
 
 use std::{
     collections::HashMap,
@@ -11,12 +21,14 @@ use std::{
 };
 
 use azlin_drop::{
-    handover::{ack_file, err_file, name_of_sealed, object_key, to_hex, Ack, ErrNote},
+    handover::{ack_file, err_file, name_of_sealed, object_key, to_hex, Ack, ErrNote, DROP_KEY_OBJECT, MAX_RECORD_BYTES, NAME_LEN},
     seal::MAX_SEALED,
     suite::Sha256Stream,
 };
 use azul_storage::{
-    ctl::Quiet, AzlinError, ByteRange, Credentials, Drive, DriveError, S3Config, S3Drive,
+    s3::{multipart_etag, object_etag},
+    AzlinError, ByteRange, Credentials, Drive, DriveError, ListRequest, Precondition, S3Config,
+    S3Drive,
 };
 
 use crate::{
@@ -38,6 +50,14 @@ pub const READ_BACK_CHUNK: u64 = 8 * 1024 * 1024;
 pub const MAX_BACKOFF_SECONDS: u64 = 3600;
 /// A temp file of the spool is removed after this many seconds.
 pub const TEMP_SWEEP_SECONDS: u64 = 24 * 3600;
+/// The most bytes that go up in one request; a bigger file goes up in parts of this size.
+pub const ADD_PART: usize = 8 * 1024 * 1024;
+/// The note of a file whose object name is taken by something else.
+pub use azlin_drop::handover::OBJECT_TAKEN;
+/// The code of a storage that takes an object and gives no proof of its bytes.
+pub static UNPROVEN: &str = "readback-denied";
+/// What the check of a key uploads as a part, and gives up again.
+const PROBE: &[u8] = b"azlin";
 /// The start of the name of a file that is being written.
 pub static TEMP_PREFIX: &str = ".tmp-";
 
@@ -71,6 +91,38 @@ impl Paths {
 pub trait Handle {
     fn drive(&self) -> &dyn Drive;
 
+    /// Adds the object, and never writes over one. Whether the answers of the storage prove that it has
+    /// exactly these bytes.
+    ///
+    /// # Errors
+    ///
+    /// [`DriveError::Conflict`] when there is an object of this name; otherwise the drive's.
+    fn add(&self, key: &str, bytes: &[u8]) -> Result<bool, DriveError> {
+        self.drive()
+            .put_if(key, bytes, &Precondition::Absent)
+            .map(|etag| etag.is_some_and(|e| e.eq_ignore_ascii_case(&object_etag(bytes))))
+    }
+
+    /// Whether the key may add the object `key`, asked without leaving anything there. `Ok(true)` when the
+    /// answers of the storage also prove which bytes it got.
+    ///
+    /// # Errors
+    ///
+    /// The drive's.
+    fn may_add(&self, key: &str) -> Result<bool, DriveError> {
+        Err(DriveError::Unsupported(key.to_string()))
+    }
+
+    /// Whether the key may begin to write the object `key`. What was begun is given up again, as far as the
+    /// key may do that.
+    ///
+    /// # Errors
+    ///
+    /// The drive's.
+    fn may_begin(&self, key: &str) -> Result<(), DriveError> {
+        Err(DriveError::Unsupported(key.to_string()))
+    }
+
     /// Aborts unfinished uploads that will not be resumed; how many.
     fn abort_stale(&self) -> usize {
         0
@@ -95,6 +147,47 @@ struct S3Handle(S3Drive);
 impl Handle for S3Handle {
     fn drive(&self) -> &dyn Drive {
         &self.0
+    }
+
+    fn add(&self, key: &str, bytes: &[u8]) -> Result<bool, DriveError> {
+        let same = |etag: Option<String>, wanted: Option<String>| {
+            etag.is_some() && etag.map(|e| e.to_ascii_lowercase()) == wanted
+        };
+        if bytes.len() <= ADD_PART {
+            let etag = self.0.put_if(key, bytes, &Precondition::Absent)?;
+            return Ok(same(etag, Some(object_etag(bytes))));
+        }
+        let upload = self.0.start_multipart(key)?;
+        let sent = (|| -> Result<bool, DriveError> {
+            let mut parts = Vec::new();
+            let mut proved = true;
+            for (at, part) in bytes.chunks(ADD_PART).enumerate() {
+                let etag = self.0.upload_part(key, &upload, at + 1, part.to_vec())?;
+                proved &= etag.trim_matches('"').eq_ignore_ascii_case(&object_etag(part));
+                parts.push((at + 1, etag));
+            }
+            let whole = self
+                .0
+                .complete_multipart(key, &upload, &parts, Some(&Precondition::Absent))?;
+            Ok(proved && same(whole, multipart_etag(&parts)))
+        })();
+        if sent.is_err() {
+            let _ = self.0.abort_multipart(key, &upload);
+        }
+        sent
+    }
+
+    fn may_add(&self, key: &str) -> Result<bool, DriveError> {
+        let upload = self.0.start_multipart(key)?;
+        let sent = self.0.upload_part(key, &upload, 1, PROBE.to_vec());
+        self.0.abort_multipart(key, &upload)?;
+        Ok(sent?.trim_matches('"').eq_ignore_ascii_case(&object_etag(PROBE)))
+    }
+
+    fn may_begin(&self, key: &str) -> Result<(), DriveError> {
+        let upload = self.0.start_multipart(key)?;
+        let _ = self.0.abort_multipart(key, &upload);
+        Ok(())
     }
 
     fn abort_stale(&self) -> usize {
@@ -191,6 +284,8 @@ pub fn classify(e: &DriveError) -> Failure {
             _ => match service.status {
                 401 | 403 => (Kind::Denied, "storage-denied"),
                 404 => (Kind::Denied, "link-bad:bucket"),
+                // a storage that does not know `If-None-Match`
+                501 => (Kind::Denied, "storage-unsupported"),
                 507 => (Kind::Full, "storage-full"),
                 408 | 429 | 500..=599 => (Kind::Down, "storage-down"),
                 _ => (Kind::File, "upload-failed"),
@@ -233,6 +328,8 @@ pub struct Uploader {
     unreachable_since: Option<u64>,
     uploaded: u64,
     acked: u64,
+    /// The storage proved a file in this run.
+    proved: bool,
     /// Seconds between two passes, as the last pass left it.
     pub poll: u64,
 }
@@ -281,6 +378,7 @@ impl Uploader {
             unreachable_since: None,
             uploaded: 0,
             acked: 0,
+            proved: false,
             poll: POLL_SECONDS,
         }
     }
@@ -385,12 +483,13 @@ impl Uploader {
             if self.tries.get(&name).is_some_and(|(_, next)| *next > now) {
                 continue;
             }
-            match self.send_one(handle.drive(), &name) {
+            match self.send_one(handle.as_ref(), &name) {
                 Ok(()) => {
                     report.uploaded += 1;
                     report.acked += 1;
                     self.uploaded += 1;
                     self.acked += 1;
+                    self.proved = true;
                     self.unreachable_since = None;
                     self.tries.remove(&name);
                     let _ = fs::remove_file(self.paths.spool.join(err_file(&name)));
@@ -478,8 +577,8 @@ impl Uploader {
         }
     }
 
-    /// Uploads the file, reads it back, writes the ack.
-    fn send_one(&self, drive: &dyn Drive, name: &str) -> Result<(), Failure> {
+    /// Uploads the file, makes sure that the storage has its bytes, writes the ack.
+    fn send_one(&self, handle: &dyn Handle, name: &str) -> Result<(), Failure> {
         let path = self.paths.spool.join(format!("{name}.azx"));
         let len = fs::metadata(&path)
             .map_err(|_| Failure::file("spool-read"))?
@@ -491,10 +590,13 @@ impl Uploader {
             return Err(Failure::file("file-too-large"));
         }
         let key = object_key(name).map_err(|_| Failure::file("name-bad"))?;
-        drive
-            .put_file(&key, &path, &Quiet)
-            .map_err(|e| classify(&e))?;
-        let hash = read_back(drive, &key, &path, len)?;
+        // the object this file had no proof for is there: it is this file's own, not somebody else's
+        let unproven = read_capped(&self.paths.spool.join(err_file(name)), MAX_RECORD_BYTES)
+            .ok()
+            .flatten()
+            .and_then(|bytes| ErrNote::parse(&bytes).ok())
+            .is_some_and(|note| note.code == UNPROVEN);
+        let hash = place(handle, &key, &path, len, unproven && !self.proved)?;
         let ack = Ack {
             object: key,
             size: len,
@@ -514,6 +616,104 @@ impl Uploader {
 
 /// The most entries of the spool that are looked at in one listing.
 pub const MAX_ENTRIES: usize = 200_000;
+
+/// Adds the file as the object `key` and makes sure that the storage has its bytes: by reading them back,
+/// or, when this key may not read, by the storage's own answers. The hash of the bytes, as 64 digits.
+/// `unproven`: this file was added before, nothing proved it, and this storage has proved no other since. It is not
+/// sealed again under another name: that one would be as unproven, and the bucket would fill. The files behind it
+/// go on.
+fn place(handle: &dyn Handle, key: &str, path: &Path, len: u64, unproven: bool) -> Result<String, Failure> {
+    let bytes = fs::read(path).map_err(|_| Failure::file("spool-read"))?;
+    if bytes.len() as u64 != len {
+        return Err(Failure::file("spool-read"));
+    }
+    let mut taken = false;
+    let proved = match handle.add(key, &bytes) {
+        Ok(proved) => proved,
+        Err(DriveError::Conflict { .. }) => {
+            taken = true;
+            false
+        }
+        Err(e) => return Err(classify(&e)),
+    };
+    match read_back(handle.drive(), key, path, len) {
+        Ok(hash) => Ok(hash),
+        Err(e) if e.kind == Kind::Denied && e.code == "storage-denied" => {
+            if proved {
+                Ok(azlin_drop::handover::sha256_hex(&bytes))
+            } else if taken {
+                Err(Failure::file(if unproven { UNPROVEN } else { OBJECT_TAKEN }))
+            } else {
+                Err(Failure {
+                    kind: Kind::Denied,
+                    code: UNPROVEN.to_string(),
+                })
+            }
+        }
+        Err(e) if taken && e.kind == Kind::File && e.code.starts_with("readback-") => {
+            Err(Failure::file(OBJECT_TAKEN))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// What the key of this server may do beyond adding mail copies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    /// It adds under `.azlin/drop/` and was refused everywhere else.
+    Drop,
+    /// It can read, list, write or delete something more than this server needs.
+    Wide,
+}
+
+/// Asks the storage whether this key does anything but add under `.azlin/drop/`. Only a refusal of every
+/// question says that it does not.
+///
+/// - Read: the file every drive with a drop key has. S3 answers "refused" for an object that is not there to a
+///   key that may read and not list, so an object that never exists alone proves nothing.
+/// - Write: an upload is begun outside the folder and given up.
+/// - Delete: a name that no object ever has. Where that is allowed, nothing is lost by it.
+/// - List: the drive, its mail and its own folder.
+///
+/// It cannot know what the key may do in another bucket of the same account.
+///
+/// # Errors
+///
+/// The storage did not answer, or refused for another reason than the rights of the key.
+pub fn reach(handle: &dyn Handle) -> Result<Reach, Failure> {
+    let never = "0".repeat(NAME_LEN);
+    let mail = format!("mail/Inbox/{never}.eml");
+    let keys = format!(".azlin/keys/{never}");
+    let dropped = object_key(&never).unwrap_or_default();
+    let drive = handle.drive();
+    let list = |prefix: &str| drive.list(&ListRequest::recursive(prefix)).map(drop);
+    let questions: [&dyn Fn() -> Result<(), DriveError>; 9] = [
+        &|| drive.head(DROP_KEY_OBJECT).map(drop),
+        &|| drive.head(&mail).map(drop),
+        &|| list(""),
+        &|| list("mail/"),
+        &|| list(".azlin/"),
+        &|| handle.may_begin(&mail),
+        &|| handle.may_begin(&keys),
+        &|| drive.delete(&mail),
+        &|| drive.delete(&dropped),
+    ];
+    for ask in questions {
+        match ask() {
+            Err(e) => {
+                let failure = classify(&e);
+                match (failure.kind, failure.code.as_str()) {
+                    (Kind::Denied, "storage-denied") => {}
+                    // "not found" and "not possible" are answers to a key that is let in
+                    (Kind::File | Kind::Full, _) => return Ok(Reach::Wide),
+                    _ => return Err(failure),
+                }
+            }
+            Ok(()) => return Ok(Reach::Wide),
+        }
+    }
+    Ok(Reach::Drop)
+}
 
 /// Reads the object back in pieces and compares every piece with the file; the hash of what was
 /// read, as 64 hexadecimal digits.

@@ -118,8 +118,8 @@ pub fn check(paths: &Paths, online: Option<&dyn JmapConnect>, free: Option<u64>)
         Err(_) => drift.push("drop-file-bad:unreadable".to_string()),
         Ok(Some(bytes)) => match dropfile::load_drop(&bytes) {
             Ok(drop) => {
-                info.push(format!("DROP_SUITE={}", drop.suite()));
-                info.push(format!("DROP_KEY_ID={}", drop.key_id_hex()));
+                info.push(format!("DROP_SUITE={}", drop.key.suite()));
+                info.push(format!("DROP_KEY_ID={}", drop.key.key_id_hex()));
             }
             Err(code) => drift.push(code),
         },

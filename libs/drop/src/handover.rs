@@ -16,6 +16,8 @@ use crate::{
 
 /// The folder of the drops in the drive.
 pub static DROP_PREFIX: &str = ".azlin/drop/";
+/// The drive's sealed key that opens the drops: every drive with a drop key has this object.
+pub const DROP_KEY_OBJECT: &str = ".azlin/keys/_drop-hybrid.key";
 /// Digits of a name: 128 random bits.
 pub const NAME_LEN: usize = 32;
 /// The extension of a sealed file in the spool.
@@ -161,6 +163,10 @@ pub struct ErrNote {
     pub at: u64,
     pub tries: u32,
 }
+
+/// The code of a note that says: there is another object of this name, or one that cannot be compared. The
+/// deliver side seals the message again under a new name then.
+pub static OBJECT_TAKEN: &str = "object-taken";
 
 impl ErrNote {
     /// The JSON text.

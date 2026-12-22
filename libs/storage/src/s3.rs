@@ -426,7 +426,6 @@ pub enum Verify {
 /// ETag is no MD5 (a service may name parts otherwise): then it says nothing of the whole.
 #[must_use]
 pub fn multipart_etag(parts: &[(usize, String)]) -> Option<String> {
-    use md5::{Digest, Md5};
     if parts.is_empty() {
         return None;
     }
@@ -440,9 +439,15 @@ pub fn multipart_etag(parts: &[(usize, String)]) -> Option<String> {
             md5s.push(u8::from_str_radix(&hex[i..i + 2], 16).ok()?);
         }
     }
-    let digest = Md5::digest(&md5s);
-    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-    Some(format!("{hex}-{}", parts.len()))
+    Some(format!("{}-{}", object_etag(&md5s), parts.len()))
+}
+
+/// The ETag S3 names an object of one PutObject by: the MD5 of its bytes, 32 hexadecimal digits. A bucket
+/// that encrypts with a key service answers something else, which then says nothing of the bytes.
+#[must_use]
+pub fn object_etag(bytes: &[u8]) -> String {
+    use md5::{Digest, Md5};
+    Md5::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Signs a HEAD of a key for an endpoint: `probe(endpoint, key)`.

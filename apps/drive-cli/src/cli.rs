@@ -53,6 +53,8 @@ pub struct Flags {
     pub state: Option<PathBuf>,
     pub online: bool,
     pub json: bool,
+    /// `check` only: the file of a key that is tried in place of the one the link names.
+    pub key: Option<PathBuf>,
 }
 
 impl Flags {
@@ -77,7 +79,7 @@ pub enum Command {
     PrintUnit,
 }
 
-const USAGE: &str = "usage: azdrive sync run|once|check|status|print-unit [--link F] [--spool D] [--state D] [--online] [--json]";
+const USAGE: &str = "usage: azdrive sync run|once|check|status|print-unit [--link F] [--spool D] [--state D] [--online] [--json] [--key F]";
 
 /// Reads the arguments (without the program name).
 ///
@@ -102,6 +104,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             "--state" => flags.state = Some(PathBuf::from(value("--state")?)),
             "--online" => flags.online = true,
             "--json" => flags.json = true,
+            "--key" if name == "check" => flags.key = Some(PathBuf::from(value("--key")?)),
             other => return Err(format!("unknown argument {other}")),
         }
     }
@@ -177,6 +180,7 @@ pub fn execute(command: &Command, parts: Parts) -> Output {
         Command::Check(flags) => {
             let report = check(
                 &flags.paths(),
+                flags.key.as_deref(),
                 parts.clock.now(),
                 flags.online.then_some(parts.opener.as_ref()),
             );

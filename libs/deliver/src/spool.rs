@@ -8,7 +8,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use azlin_drop::handover::{ack_file, err_file, name_of_sealed, sealed_file, MAX_RECORD_BYTES};
+use azlin_drop::handover::{
+    ack_file, err_file, name_of_sealed, sealed_file, ErrNote, MAX_RECORD_BYTES,
+};
 
 /// The most entries of the folder that are looked at in one listing.
 pub const MAX_ENTRIES: usize = 200_000;
@@ -36,6 +38,24 @@ pub struct Spool {
 
 fn text(e: &std::io::Error) -> String {
     e.to_string()
+}
+
+/// Opens a file of the folder to read it. The other side writes there too: what is no plain file (a pipe that
+/// nobody writes to, a link that leads elsewhere) is refused at once and never waited for.
+fn open_file(path: &Path) -> std::io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    if file.metadata()?.is_file() {
+        Ok(file)
+    } else {
+        Err(std::io::Error::other("no plain file"))
+    }
 }
 
 impl Spool {
@@ -88,6 +108,7 @@ impl Spool {
                 use std::os::unix::fs::OpenOptionsExt;
                 // The sync side (another user in the group `azlin`) reads it; nobody else.
                 options.mode(0o640);
+                options.custom_flags(libc::O_NOFOLLOW);
             }
             let mut file = options.open(&temp)?;
             file.write_all(bytes)?;
@@ -118,7 +139,7 @@ impl Spool {
     ///
     /// The reason it cannot be read, or that it is bigger than `max`.
     pub fn read_sealed(&self, name: &str, max: u64) -> Result<Vec<u8>, String> {
-        let file = File::open(self.dir.join(sealed_file(name))).map_err(|e| text(&e))?;
+        let file = open_file(&self.dir.join(sealed_file(name))).map_err(|e| text(&e))?;
         let mut bytes = Vec::new();
         file.take(max.saturating_add(1))
             .read_to_end(&mut bytes)
@@ -135,7 +156,7 @@ impl Spool {
     ///
     /// The reason it cannot be read.
     pub fn read_ack(&self, name: &str) -> Result<Option<Vec<u8>>, String> {
-        let file = match File::open(self.dir.join(ack_file(name))) {
+        let file = match open_file(&self.dir.join(ack_file(name))) {
             Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(text(&e)),
@@ -166,6 +187,17 @@ impl Spool {
     /// The reason it cannot be written.
     pub fn write_note(&self, name: &str, json: &str) -> Result<(), String> {
         fs::write(self.dir.join(err_file(name)), json).map_err(|e| text(&e))
+    }
+
+    /// The code of the note next to `name`, when there is one.
+    #[must_use]
+    pub fn note_code(&self, name: &str) -> Option<String> {
+        let file = open_file(&self.dir.join(err_file(name))).ok()?;
+        let mut bytes = Vec::new();
+        file.take(MAX_RECORD_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        ErrNote::parse(&bytes).ok().map(|note| note.code)
     }
 
     /// The names that have an ack, oldest listing order not promised.

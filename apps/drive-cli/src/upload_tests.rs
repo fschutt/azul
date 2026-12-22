@@ -7,7 +7,7 @@ use azul_storage::{AzlinError, DriveError, ServiceError};
 use serde_json::json;
 
 use crate::{
-    mem_drive_tests::MemOpener,
+    mem_drive_tests::{Also, MemOpener},
     status,
     testdir::TestDir,
     time::FixedClock,
@@ -188,6 +188,7 @@ fn a_read_back_that_differs_is_no_ack_and_is_tried_again_later() {
     h.clock.advance(11);
     let report = h.pass();
     assert_eq!(report.acked, 1, "{report:?}");
+    assert_eq!(h.opener.drive.with(|s| s.puts), 1, "what is there is compared, not written over");
     assert!(h.note(&name).is_none(), "the note goes with the success");
     assert_eq!(h.ack(&name).unwrap().sha256, sha256_hex(&bytes));
 }
@@ -438,4 +439,179 @@ fn temp_files_of_a_crash_are_swept_when_a_day_old_and_a_pass_looks_at_most_so_ma
     assert!(!temp.exists(), "a day old");
     // the limit is a constant: the compiler checks it
     const { assert!(MAX_FILES_PER_PASS >= 100) };
+}
+
+/// A key that can only add: nothing is read, and the ETag of the answer proves the bytes.
+#[test]
+fn a_key_that_can_only_add_is_enough() {
+    let mut h = harness();
+    h.opener.drive.with(|s| s.faults.add_only = true);
+    let bytes = payload(5000);
+    let name = h.sealed(70, &bytes);
+    let report = h.pass();
+    assert_eq!((report.acked, report.errors.len()), (1, 0), "{report:?}");
+    assert_eq!(h.opener.drive.with(|s| s.range_reads), 0);
+    assert_eq!(h.ack(&name).unwrap().sha256, sha256_hex(&bytes));
+}
+
+/// A storage that names objects by something else proves nothing: no ack, so nothing is deleted from the
+/// mail server.
+#[test]
+fn an_answer_that_proves_nothing_is_no_ack_when_the_key_cannot_read() {
+    let mut h = harness();
+    h.opener.drive.with(|s| {
+        s.faults.add_only = true;
+        s.faults.other_etag = true;
+    });
+    let name = h.sealed(71, &payload(300));
+    let report = h.pass();
+    assert_eq!(report.errors, vec!["readback-denied".to_string()]);
+    assert!(h.ack(&name).is_none());
+    // with the right to read it is compared
+    h.opener.drive.with(|s| s.faults.add_only = false);
+    let report = h.pass();
+    assert_eq!(report.acked, 1, "{report:?}");
+}
+
+/// The upload went through and its answer was lost. With a key that reads, the object is compared. With one
+/// that only adds it cannot be: the deliver side is told to seal the message again under a new name.
+#[test]
+fn a_lost_answer_ends_in_an_ack_or_in_a_new_name() {
+    let mut h = harness();
+    let name = h.sealed(72, &payload(300));
+    h.opener.drive.with(|s| s.faults.lose_answer = true);
+    assert!(h.pass().down);
+    assert_eq!(h.pass().acked, 1);
+    assert!(h.ack(&name).is_some());
+
+    let other = h.sealed(73, &payload(301));
+    h.opener.drive.with(|s| {
+        s.faults.lose_answer = true;
+        s.faults.add_only = true;
+    });
+    assert!(h.pass().down);
+    let report = h.pass();
+    assert_eq!((report.acked, report.failed), (0, 1), "{report:?}");
+    assert_eq!(h.note(&other).unwrap().code, "object-taken");
+}
+
+/// Somebody put another object under the name first: it is not written over and not taken for ours.
+#[test]
+fn an_object_of_somebody_else_is_never_acked_or_written_over() {
+    let mut h = harness();
+    let name = h.sealed(74, &payload(300));
+    let key = object_key(&name).unwrap();
+    let foreign = payload(299);
+    h.opener.drive.with(|s| s.objects.insert(key.clone(), foreign.clone()));
+    let report = h.pass();
+    assert_eq!((report.acked, report.errors), (0, vec!["object-taken".to_string()]));
+    assert_eq!(h.opener.drive.with(|s| s.objects.get(&key).cloned()), Some(foreign));
+}
+
+#[test]
+fn the_check_says_how_far_the_key_reaches() {
+    let h = harness();
+    let online = |h: &Harness| crate::check::check(&h.paths, None, T0, Some(&h.opener));
+    let report = online(&h);
+    assert_eq!(report.info.last().map(String::as_str), Some("KEY_REACH=wide"), "{report:?}");
+    h.opener.drive.with(|s| s.faults.narrow = true);
+    let report = online(&h);
+    assert_eq!(report.info.last().map(String::as_str), Some("KEY_REACH=drop"), "{report:?}");
+    h.opener.drive.with(|s| s.faults.add_only = true);
+    let report = online(&h);
+    assert_eq!((report.info.last().map(String::as_str), report.exit_code()), (Some("KEY_REACH=drop"), 0));
+    // a key that is no key at all: it may neither look nor add
+    h.opener.drive.with(|s| {
+        s.faults.put = Some(DriveError::service(ServiceError { status: 403, code: "InvalidAccessKeyId".to_string(), ..ServiceError::default() }));
+    });
+    let report = online(&h);
+    assert_eq!((report.drift.clone(), report.exit_code()), (vec!["storage-denied".to_string()], 2), "{report:?}");
+}
+
+/// A key that somebody gave one right too many by hand: each of them is found, also where the storage hides
+/// what is not there from a key that may not list.
+#[test]
+fn one_right_too_many_is_found() {
+    let h = harness();
+    h.opener.drive.with(|s| {
+        s.objects.insert(".azlin/keys/_drop-hybrid.key".to_string(), vec![1]);
+        s.faults.add_only = true;
+    });
+    let reach = |h: &Harness| crate::check::check(&h.paths, None, T0, Some(&h.opener)).info.last().cloned().unwrap_or_default();
+    assert_eq!(reach(&h), "KEY_REACH=drop");
+    for also in [Also::ReadsUnlisted, Also::WritesEverywhere, Also::Deletes(""), Also::Deletes(".azlin/drop/"), Also::Deletes("mail/"), Also::Lists(""), Also::Lists("mail/"), Also::Lists(".azlin/")] {
+        h.opener.drive.with(|s| s.faults.also = Some(also));
+        assert_eq!(reach(&h), "KEY_REACH=wide", "{also:?}");
+    }
+}
+
+/// A bucket whose answers prove nothing (S3 with SSE-KMS): the check says so before the first copy, and a file
+/// that went up all the same is not sealed and sent again and again.
+#[test]
+fn a_storage_without_a_proof_is_named_and_does_not_fill_up() {
+    let mut h = harness();
+    h.opener.drive.with(|s| {
+        s.faults.add_only = true;
+        s.faults.other_etag = true;
+    });
+    let report = crate::check::check(&h.paths, None, T0, Some(&h.opener));
+    assert_eq!((report.drift.clone(), report.exit_code()), (vec!["etag-unproven".to_string()], 2), "{report:?}");
+    let name = h.sealed(81, &payload(300));
+    for turn in 1..=4u64 {
+        let report = h.pass();
+        assert_eq!((report.acked, report.errors), (0, vec!["readback-denied".to_string()]));
+        assert_eq!(h.note(&name).unwrap().code, "readback-denied", "never `object-taken`: that would seal it again");
+        h.clock.set(T0 + turn * 4000);
+    }
+    assert_eq!(h.opener.drive.with(|s| s.objects.len()), 1);
+    // a key that may read its own copies back proves them by itself
+    h.opener.drive.with(|s| {
+        s.faults.add_only = false;
+        s.faults.narrow = true;
+    });
+    assert_eq!(crate::check::check(&h.paths, None, T0, Some(&h.opener)).info.last().map(String::as_str), Some("KEY_REACH=drop"));
+    assert_eq!(h.pass().acked, 1);
+}
+
+/// A new key is tried from its own file. The one in use is not looked at.
+#[test]
+fn a_key_is_tried_from_its_own_file() {
+    let h = harness();
+    let file = h.paths.state.with_file_name("new-key");
+    let look = |h: &Harness| crate::check::check(&h.paths, Some(&file), T0, Some(&h.opener));
+    assert_eq!(look(&h).drift, vec!["credentials-missing".to_string()], "not the key of the link");
+    std::fs::write(&file, r#"{"access_key_id":"AZKNEW","secret_access_key":"s"}"#).unwrap();
+    assert_eq!(look(&h).exit_code(), 0);
+    assert_eq!(h.opener.keys.lock().unwrap().last().map(String::as_str), Some("AZKNEW"));
+}
+
+/// The bucket proved nothing for a while and does again. The file from that time gets a new name, and it did not
+/// hold up the ones behind it.
+#[test]
+fn a_file_without_a_proof_stops_no_other_and_is_sealed_again_when_the_storage_proves() {
+    let mut h = harness();
+    h.opener.drive.with(|s| {
+        s.faults.add_only = true;
+        s.faults.other_etag = true;
+    });
+    let first = h.sealed(1, &payload(300));
+    assert_eq!(h.pass().errors, vec!["readback-denied".to_string()]);
+    let second = h.sealed(2, &payload(301));
+    h.opener.drive.with(|s| s.faults.other_etag = false);
+    let report = h.pass();
+    assert_eq!((report.acked, report.errors), (1, vec!["readback-denied".to_string()]));
+    assert!(h.ack(&second).is_some());
+    h.clock.set(T0 + 4000);
+    h.pass();
+    assert_eq!(h.note(&first).unwrap().code, "object-taken");
+}
+
+/// A storage without conditional writes says so; it is not "unreachable".
+#[test]
+fn a_storage_that_does_not_know_the_condition_is_named() {
+    let mut h = harness();
+    h.sealed(1, &payload(300));
+    h.opener.drive.with(|s| s.faults.put = Some(DriveError::service(ServiceError { status: 501, code: "NotImplemented".to_string(), ..ServiceError::default() })));
+    let report = h.pass();
+    assert_eq!((report.errors, report.down), (vec!["storage-unsupported".to_string()], false));
 }

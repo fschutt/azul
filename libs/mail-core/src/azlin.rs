@@ -65,6 +65,10 @@ pub const DELETED: &str = "deleted";
 /// The folder of a message's label markers in its state.
 pub const LABEL_DIR: &str = "label";
 
+/// The folder of a message's mailbox markers in its state: which mailboxes of the user's own mail server
+/// the message was copied from. A drive takes the mail of many; [`crate::mail_restore`] puts one back.
+pub const BOX_DIR: &str = "box";
+
 /// The well-known folders as AzMail writes them, by role (read in any case).
 pub const WELL_KNOWN: [(Role, &str); 6] = [
     (Role::Inbox, "Inbox"),
@@ -163,6 +167,21 @@ pub fn marker_key(id: &str, flag: &str) -> String {
 /// `mail/.state/<id>/label/<label>`, the label percent-encoded.
 pub fn label_marker_key(id: &str, label: &str) -> String {
     format!("{STATE_PREFIX}{id}/{LABEL_DIR}/{}", uri_encode(label, true))
+}
+
+/// `mail/.state/<id>/box/<address>`, the address percent-encoded: the message came from this mailbox.
+pub fn box_marker_key(id: &str, address: &str) -> String {
+    format!("{STATE_PREFIX}{id}/{BOX_DIR}/{}", uri_encode(address, true))
+}
+
+/// The message id and the mailbox of a marker [`box_marker_key`] made; `None` for any other key.
+pub fn parse_box_marker(key: &str) -> Option<(&str, String)> {
+    let (id, what) = key.strip_prefix(STATE_PREFIX)?.split_once('/')?;
+    let address = what.strip_prefix(BOX_DIR)?.strip_prefix('/')?;
+    if id.is_empty() || address.is_empty() || address.contains('/') {
+        return None;
+    }
+    uri_decode(address).map(|address| (id, address))
 }
 
 /// `mail/.state/<id>/`: every marker of a message.

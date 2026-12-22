@@ -56,6 +56,7 @@ fn the_session_is_found_through_a_redirect_and_the_urls_point_at_this_computer()
     assert_eq!(jmap.email_state().unwrap(), "s3");
     // a mailbox that is made again is another account
     assert_eq!(jmap.account(), "a1");
+    assert_eq!(jmap.max_upload(), Some(50_000_000));
     stand.remove_account("anna@example.org");
     stand.add_account("anna@example.org", "pw");
     assert_eq!(open(&stand, &base).account(), "a2");
@@ -183,13 +184,16 @@ fn changes_and_cannot_calculate_changes_over_http() {
 fn destroy_over_http_says_what_is_gone_and_what_is_refused() {
     let (stand, base) = stand_with_mail();
     let mut jmap = open(&stand, &base);
+    let seen = jmap.email_state().unwrap();
+    assert_eq!(jmap.destroy(&["m0001".to_string()], "s0"), Err(JmapError::StateMismatch), "something changed since");
+    assert!(stand.has("anna@example.org", "m0001"));
     let out = jmap
-        .destroy(&["m0001".to_string(), "m7777".to_string()])
+        .destroy(&["m0001".to_string(), "m7777".to_string()], &seen)
         .unwrap();
     assert!(out.gone.contains(&"m0001".to_string()));
     assert!(!stand.has("anna@example.org", "m0001"));
     stand.with(|s| s.faults.refuse_destroy = true);
-    let out = jmap.destroy(&["m0002".to_string()]).unwrap();
+    let out = jmap.destroy(&["m0002".to_string()], &seen).unwrap();
     assert_eq!(
         out.refused,
         vec![("m0002".to_string(), "forbidden".to_string())]

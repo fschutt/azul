@@ -21,11 +21,12 @@ Written 2026-12-09, changed the same day to one program. Everything here is agre
 | the mailbox secrets | `/etc/azlin/mailboxes/<address>.secret` (the `Mailbox` step) | `azlin-deliver`, 0600 |
 | the rule file | `/etc/azlin/rules.json` (the `SyncRule` step) | `azlin-deliver`, 0600 |
 | the drop key file | `/etc/azlin/drop.json` (the `Drive` step): the drive's PUBLIC drop key | `azlin-deliver`, 0600 |
-| the drive link | `/etc/azlin/drive.json` (the `Drive` step): endpoint, bucket and storage credentials | `azlin-sync`, 0600 |
-| the credentials file | `/etc/azlin/drive.credentials.json` (the `Drive` step, when the link names one) | `azlin-sync`, 0600 |
+| the drive link | `/etc/azlin/drive.json` (the `Drive` step): endpoint and bucket, no secret | `azlin-sync`, 0600 |
+| the upload key | `/etc/azlin/drive.credentials.json`: the key, SEALED with `systemd-creds` (never plain) | root, 0600 |
+| the lines that open it | `/etc/systemd/system/azlin-sync.service.d/azlin-key.conf`: `LoadCredentialEncrypted=` for the sync unit | root, 0644 |
 
 The text of each unit is `azdrive deliver print-unit` and `azdrive sync print-unit` (and `azlin_deliver::units::DELIVER`, `azdrive_cli::units::SYNC` in Rust). The `Deliver` check compares the file with that text.
-`azlin-deliver.service` starts only when `/etc/azlin/drop.json` is there, `azlin-sync.service` only when `/etc/azlin/drive.json` is there. The `Drive` step writes both files together, so a server without storage never starts either unit. Without storage the program and the units are installed and nothing runs.
+`azlin-deliver.service` starts only when `/etc/azlin/drop.json` is there, `azlin-sync.service` only when `/etc/azlin/drive.json` is there. The `Drive` step writes both files together, and starts the units only when the server has its upload key, so a server without storage never starts either unit. Without storage the program and the units are installed and nothing runs.
 Every flag below has a default that is the path in this table; tests pass their own.
 
 The sandbox of the two units (the units say it; a test in `azlin-drive-cli` pins the words):
@@ -49,10 +50,11 @@ azdrive deliver status          [--state D] [--json]                            
 azdrive deliver journal         [--state D] [--tail N] [--all]                     the log lines (default the last 50)
 azdrive deliver backlog         [--rules F] [--mailbox ADDRESS]                    what is on the server now (JSON line)
 azdrive deliver hold | release  [--state D] [--mailbox ADDRESS]                    "Stop deleting" and back
+azdrive deliver restore --mailbox ADDRESS [--rules F] [--state D]                  messages from stdin back into the mailbox (section 7.1)
 azdrive deliver print-unit
 
 azdrive sync run | once         [--link F] [--spool D] [--state D]
-azdrive sync check              [--link F] [--online]
+azdrive sync check              [--link F] [--online] [--key F]   with --key the key of that file is tried and not the one in use
 azdrive sync status             [--state D] [--json]
 azdrive sync print-unit
 
@@ -71,10 +73,11 @@ azdrive version
 - `run` never exits because a file is missing or refused. The units start before `rules.json` exists, so waiting is the normal first minute: the status says `waiting` and the code, and the program looks again after the poll time (20 seconds).
 - `once` prints `NOTICED SEALED VERIFIED DELETED SKIPPED` for `deliver` and `UPLOADED ACKED FAILED` for `sync`, and then `AZ-WAITING=<code>` or one `AZ-ERROR=<code>` per problem.
 - `status` prints `STATE=none` before the first pass. The keys of a mailbox are `MBX.<mbx8>.<KEY>`.
+- `sync check --online` prints `KEY_REACH=drop` or `KEY_REACH=wide` (section 3). The app keeps no wide key.
 - `check` ends with one of `AZ-STATE=unchanged` (files valid, and with `--online` everything answers), `AZ-STATE=needed` (the file is not there) or `AZ-STATE=drift` followed by one `AZ-DRIFT=<code>` line per problem. Exit `0` for `unchanged`, `2` otherwise.
 - `check` prints `AZ-MISSING=<code>` for every file that is not there yet, then the verdict. A file that is there and wrong is `drift`, even when another file is missing.
 - A word that is no command of its side (`azdrive deliver version`, `azdrive run`) is a usage error, exit 64.
-- Codes (stable, the app owns the words). Files of the deliver side: `rules-missing`, `rules-too-big`, `rules-bad:<field>`, `drop-file-missing`, `drop-file-bad:<field>`, `drop-suite-unknown:<n>`, `drop-key-bad`, `delete-without-rule`. Files of the sync side: `link-missing`, `link-bad:<field>`, `credentials-missing`, `credentials-expired`. Stalwart: `jmap-down:<mbx>`, `jmap-denied:<mbx>`, `jmap-refused:<mbx>:<type>`, `jmap-protocol:<why>:<mbx>`, `password-missing:<mbx>`, `password-bad:<mbx>`. Storage: `storage-down`, `storage-denied`, `storage-full`, `storage-readonly`, `clock-skew`. Files of the spool: `readback-mismatch`, `readback-size`, `file-too-large`, `file-empty`, `spool-read`, `spool-write`, `ack-bad:<name>`, `ack-mismatch:<name>`, `ack-without-file:<name>`. Limits: `spool-full`, `disk-low`, `message-too-large`, `download-failed:<mbx>`, `download-size:<mbx>`. `<mbx>` is the first 8 hex digits of SHA-256 of the address (the journal and the codes never hold an address).
+- Codes (stable, the app owns the words). Files of the deliver side: `rules-missing`, `rules-too-big`, `rules-bad:<field>`, `drop-file-missing`, `drop-file-bad:<field>`, `drop-suite-unknown:<n>`, `drop-key-bad`, `delete-without-rule`. Files of the sync side: `link-missing`, `link-bad:<field>`, `credentials-missing`, `credentials-expired`. Stalwart: `jmap-down:<mbx>`, `jmap-denied:<mbx>`, `jmap-refused:<mbx>:<type>`, `jmap-protocol:<why>:<mbx>`, `password-missing:<mbx>`, `password-bad:<mbx>`. Storage: `storage-down`, `storage-denied`, `storage-full`, `storage-readonly`, `clock-skew`. Files of the spool: `readback-mismatch`, `readback-size`, `readback-denied`, `etag-unproven`, `object-taken`, `file-too-large`, `file-empty`, `spool-read`, `spool-write`, `ack-bad:<name>`, `ack-mismatch:<name>`, `ack-without-file:<name>`. Limits: `spool-full`, `disk-low`, `message-too-large`, `download-failed:<mbx>`, `download-size:<mbx>`. `<mbx>` is the first 8 hex digits of SHA-256 of the address (the journal and the codes never hold an address).
 
 ## 3. The two files of the drive: `/etc/azlin/drive.json` and `/etc/azlin/drop.json` (the `Drive` step writes both)
 
@@ -96,10 +99,15 @@ The drive is two files, so that each side reads only what it needs. The storage 
 ```json
 { "version": 1,
   "drive": "d_1234",
+  "store": "https://storage.azlin.io/d-1234",
   "drop": { "suite": 5, "key_id": "<32 hex>", "public": "<base64 of the 1600-byte public bundle>" } }
 ```
 
 - `drop` is the drive's PUBLIC drop key (the audit's header, suite 5 today). The server never holds the secret half and never holds the team key. `key_id` is the first 16 bytes of SHA-384 over the suite id (2 bytes, big endian) and the bundle. A file with another `key_id` is refused (`drop-file-bad:drop.key_id`).
+- The app writes `credentials: null` and `credentials_file: "/run/credentials/azlin-sync.service/drive-key"`: systemd opens the sealed key there for the unit, in memory, for the user `azlin-sync`. A new key is a new sealed file and a restart of the unit.
+- The key needs one right: PutObject (and AbortMultipartUpload) under `.azlin/drop/`. The program never writes over an object (`If-None-Match: *`). When the key cannot read, an ack is written only if the ETag of each answer is the MD5 of what was sent. A bucket that answers another ETag (S3 with SSE-KMS) proves nothing: `check --online` says `etag-unproven`, and a file that went up all the same stays `readback-denied`. `object-taken` in a note: there is another object of that name, and the deliver side seals the message again under a new one, at most three times in one run (then `object-taken:<mbx>`).
+- `check --online` prints `KEY_REACH=drop` only when the storage refused everything else it asked: to look at `.azlin/keys/_drop-hybrid.key` and at a mail, to list the drive, `mail/` and `.azlin/`, to begin an upload under `mail/` and `.azlin/keys/`, to delete a name no object has. One answer that is no refusal makes it `wide`. It leaves nothing in the bucket. It cannot see: other buckets of the account, a right to read that names a folder and no list right, and whether a plain PUT writes over an object (the condition is the program's own; on Amazon S3 the policy of the app makes it a rule of the key).
+- A new key is tried before it is in use: sealed into `drive.credentials.json.new`, opened by systemd for the unit `azlin-key-try`, looked at with `check --online --key`. Only then it is moved into place and the units start with it. `/run/azlin-key.lock` (root) is held by whoever changes the key or stops the units.
 - The credential is the drive's own. `credentials` may be `null` when `credentials_file` is set. The file has the shape of `credentials` and may carry its own `expire`. It is read again before every pass, so whoever refreshes the 12 hour credentials rewrites one file (owner `azlin-sync`). `expire` of the file, else `credentials_expire`, makes `status` and `check` say `credentials-expired` before the storage does. `azdrive sync` then waits and goes on when the file is new.
 - `endpoint` is `https://...`, or `http://` on this computer (tests). Anything else is `link-bad:endpoint`: a signed request never goes over plain text.
 - A `version` above what the build reads is refused (`link-bad:version`, `drop-file-bad:version`, `rules-bad:version`). The program does not guess.
@@ -126,7 +134,8 @@ The drive is two files, so that each side reads only what it needs. The storage 
 - `jmap` must be a loopback address (`127.0.0.0/8`, `::1`, `localhost`) over plain HTTP. Anything else is `rules-bad:jmap`.
 - `delete_after_sync`: default `true` when the drive is linked (the app writes it). `delay_seconds`: 0 to 30 days; more is cut to 30 days and `status` says so. The delay counts from the read-back.
 - `backlog`: `undecided` (old mail is neither copied nor deleted), `copy` (old mail is copied, kept on the server), `copy_delete` (copied, then deleted like new mail; needs `delete_after_sync: true`, else `delete-without-rule`). The app asks once and writes the answer. New mail follows `delete_after_sync` at once.
-- Which mail: the Inbox and the Junk folder (JMAP roles `inbox`, `junk`). Moves and flag changes made later are not synced in the first release.
+- Which mail: every folder except the drafts and the trash (JMAP roles `drafts`, `trash`, and what is inside them). `delete_after_sync` acts on mail that arrived in the Inbox or the Junk folder and is in no other folder at the moment of the deletion (`Email/set` with `ifInState`, so a move in between makes Stalwart refuse); the other folders keep theirs. A message that comes into sight later than it arrived (a draft that is sent, one taken out of the trash) is copied and stays. Moves and flag changes made after the copy are not in the copy.
+- `backlog` as the app writes it is `copy` from the start: old mail is copied and stays. `copy_delete` is the user's choice.
 - `password_file` holds one line. A trailing line break is not part of the password. The file is read before every connection.
 - Caps (a value over its cap is cut with `status` saying so, never a crash): file 1 MiB, mailboxes 1000, `poll_seconds` 5 to 3600, `spool_max_bytes` 16 MiB to 1 TiB, `max_message_bytes` up to 64 MiB less 4096 bytes (the sealed file is capped at 64 MiB). A message over `max_message_bytes` stays on the server and is counted as `skipped`.
 
@@ -151,6 +160,8 @@ The deliver side writes, the sync side uploads, the deliver side deletes. Files 
 ## 6. State files (read by the app over SSH, with sudo)
 
 - `/var/lib/azlin/state/journal.jsonl` (the deliver side, 0600): one line per step of a message (and, for a mailbox, `account`, `baseline`, `cursor`, `bpos`, `bdone`): `{"t":unix,"m":"<mbx8>","e":"<jmap id>","h":"<hash8>","s":"seen|sealing|sealed|verified|deleted|skipped|failed","o":"<name>"}`. No subject, no address. Rotates at 32 MiB (the old file is kept as `journal-<unix>.jsonl`, the new one starts with the open items).
+- `drive` holds 16 digits that stand for the storage of the copies (`drive` and `store` of `drop.json`). When it changes, no message is in the new storage: the journal forgets them all, what was sealed for the storage before is taken out of the spool, and everything on the server is old mail (copied, kept). Another key of the same drive changes nothing.
+- A line about a message repeats its marks `b` (old mail) and `k` (stays), so that a line lost with the power does not make old mail into mail that may be deleted. A line that was cut is ended before the next one is written.
 - `account` holds the JMAP account id of the mailbox. When it changes, the mailbox was deleted and made again, and everything the journal knew of it is forgotten: Stalwart gives the messages of the new one the same ids and states as the old one had, so an old `verified` would stand for a new message and delete it before it was copied.
 - `/var/lib/azlin/state/deliver-status.json` and `/var/lib/azlin/sync/sync-status.json`, each rewritten every pass by its own side: counts per mailbox (deliver: `seen sealed verified deleted kept skipped failed`: `verified` waits for its delay, `kept` is verified and stays), `spool_files`, `spool_bytes`, `oldest_unverified_age`, `next_delete_at`, `held`, `jmap` (`ok|denied|down`), `drop_suite`, `drop_key_id`; sync: `unreachable_since` (storage), `credentials_expire`; both: `last_error` (a code). `azdrive deliver status --json` and `azdrive sync status --json` print them. The Health line "storage not reachable for N hours" is `now - unreachable_since`.
 - `hold` (all mailboxes) or `hold.<mbx8>` in the state folder of the deliver side: while the file exists nothing is deleted. `azdrive deliver hold` and `release` make and remove it.
@@ -165,6 +176,15 @@ The program on the server never opens a drop. A device of the drive does (AzMail
 - `file_drops` opens every `AZX` drop in `.azlin/drop/`, files the message as `mail/<Inbox|Spam>/<received>-<hash>.eml`, writes the flags `$seen`, `$flagged` and `$answered` as the state markers `mail/.state/<id>/<flag>`, and deletes the drop. Filing twice gives the same name, so a stop in between loses and duplicates nothing.
 - A drop that does not open stays in the bucket. `wrong-key` is a drop for an older pair, `auth` is a drop that was changed or moved to another name, `truncated` is too short to be one. Drops of the Cloudflare Worker (`AZD1`) are not touched by this opener, and the Worker's opener does not touch these.
 - The context of a drop is `drop:<name>`. A drop copied to another name does not open.
+
+### 7.1 A mailbox back on the server
+
+- The plain text of a drop names the mailbox (`mailbox`) and, for a folder other than the two, the folder (`place`: `Sent`, `Archive`, `Kunden/2026`; a `/` in a name is `%2F`, a leading dot `%2E`). The device files the message in that folder and writes the marker `mail/.state/<id>/box/<address, percent-encoded>`. A device of an earlier version files by `folder` and ignores the rest.
+- `azmail_core::mail_restore` finds the messages of an address by the marker and writes them as frames: `{"len":N,"meta":{...}}`, a line feed, N bytes. `azworkspace_core::mail_back` sends them over SSH.
+- `azdrive deliver restore` reads the frames, looks for each message by its second and its bytes, imports the ones that are not there (JMAP upload and `Email/import`, folders are made), and writes `kept` for each into the journal: the copy program neither copies it again nor deletes it. It holds the lock of the state folder, so the unit is stopped for it (`busy`, exit 75, otherwise). It prints `RESTORED`, `PRESENT`, `FAILED`.
+- A drop is sealed to a public key and signed by nobody. Whoever has the upload key can add a message to the drive for any mailbox and any folder of the mail but the drafts and the trash, and "Bring mail back" puts it on the server like the others. He cannot read, change or take away one that is there. `mailbox` and `place` are what the sender says, no proof.
+- The size: Stalwart takes in by SMTP what it would refuse as an upload (`maxSizeUpload` of the JMAP session, 50,000,000 bytes). A message over it is copied and never deleted from the server, because it could not be put back.
+- The journal keeps the JMAP account id of each mailbox (`account`). When it changes, the mailbox was deleted and made again: everything the journal knew of it is forgotten, because the ids of the new one may be the same.
 
 ## 8. What the loopback tests and the end-to-end prove
 

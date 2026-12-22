@@ -18,9 +18,9 @@ use serde_json::{json, Value};
 use crate::{
     check::check,
     disk,
-    engine::{Engine, PassReport, Paths},
+    engine::{lock_state, Engine, PassReport, Paths},
     jmap::{HttpConnect, JmapConnect},
-    journal,
+    journal, restore,
     rules::{mailbox_id, RULES_VERSION},
     status::{self, Status},
     time::{Clock, SystemClock},
@@ -97,10 +97,12 @@ pub enum Command {
     Backlog(Flags),
     Hold(Flags),
     Release(Flags),
+    /// Puts messages of the storage back into a mailbox; they come on the standard input.
+    Restore(Flags),
     PrintUnit,
 }
 
-const USAGE: &str = "usage: azdrive deliver run|once|check|status|journal|backlog|hold|release|print-unit [--rules F] [--drop F] [--spool D] [--state D] [--online] [--json] [--tail N] [--all] [--mailbox ADDRESS]";
+const USAGE: &str = "usage: azdrive deliver run|once|check|status|journal|backlog|hold|release|restore|print-unit [--rules F] [--drop F] [--spool D] [--state D] [--online] [--json] [--tail N] [--all] [--mailbox ADDRESS]";
 
 /// Reads the arguments (without the program name).
 ///
@@ -147,6 +149,8 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         "backlog" => Ok(Command::Backlog(flags)),
         "hold" => Ok(Command::Hold(flags)),
         "release" => Ok(Command::Release(flags)),
+        "restore" if flags.mailbox.is_none() => Err("restore needs --mailbox ADDRESS".to_string()),
+        "restore" => Ok(Command::Restore(flags)),
         "print-unit" => Ok(Command::PrintUnit),
         other => Err(format!("unknown command {other}. {USAGE}")),
     }
@@ -266,7 +270,42 @@ pub fn execute(command: &Command, parts: Parts) -> Output {
         },
         Command::Hold(flags) => hold_output(flags, true),
         Command::Release(flags) => hold_output(flags, false),
+        Command::Restore(flags) => {
+            restore_output(flags, &parts, &mut std::io::BufReader::new(std::io::stdin()))
+        }
         Command::PrintUnit => out(0, units::DELIVER.to_string()),
+    }
+}
+
+/// `restore`: what [`restore::run`] did with the frames of `input`.
+#[must_use]
+pub fn restore_output(flags: &Flags, parts: &Parts, input: &mut dyn std::io::Read) -> Output {
+    let address = flags.mailbox.as_deref().unwrap_or_default();
+    match restore::run(
+        &flags.paths(),
+        address,
+        parts.clock.as_ref(),
+        parts.connect.as_ref(),
+        input,
+    ) {
+        Ok(done) => {
+            let mut text = format!(
+                "RESTORED={}\nPRESENT={}\nFAILED={}\n",
+                done.restored, done.present, done.failed
+            );
+            for code in &done.errors {
+                text.push_str(&error_line(code));
+            }
+            out(i32::from(done.failed > 0), text)
+        }
+        Err(code) => {
+            let exit = if code.starts_with("jmap-down") || code == "busy" {
+                75
+            } else {
+                2
+            };
+            out(exit, error_line(&code))
+        }
     }
 }
 
@@ -334,6 +373,9 @@ fn status_lines(status: &Status) -> String {
         line(&key("DELAY_SECONDS"), m.delay_seconds.to_string());
         line(&key("BACKLOG_DONE"), yes(m.backlog_done).to_string());
         line(&key("BACKLOG_TOTAL"), m.backlog_total.to_string());
+        if let Some(at) = m.last_verified_at {
+            line(&key("LAST_VERIFIED_AT"), at.to_string());
+        }
         if let Some(at) = m.next_delete_at {
             line(&key("NEXT_DELETE_AT"), at.to_string());
         }
@@ -411,6 +453,14 @@ fn hold_output(flags: &Flags, on: bool) -> Output {
 /// when the engine cannot be made.
 #[must_use]
 pub fn run_forever(flags: &Flags, parts: Parts) -> i32 {
+    // one program at a time writes the journal; the lock is held as long as this runs
+    let _lock = match lock_state(&flags.paths().state) {
+        Ok(lock) => lock,
+        Err(code) => {
+            eprintln!("azdrive deliver: problem {code}");
+            return 1;
+        }
+    };
     let mut engine = match engine_for(flags, parts) {
         Ok(engine) => engine,
         Err(output) => {

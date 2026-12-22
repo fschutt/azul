@@ -11,6 +11,7 @@
 //! | [`secretfile`] | the file of a SECRET drop key (`azdrive keygen`), mode 0600, on the owner's computer only |
 //! | [`stream`] | a big file or a pipe sealed to the public key a chunk at a time (`AZBK`), for backups |
 //! | [`plain`] | what is inside a drop: one JSON line (when, which folder, flags), then the message |
+//! | [`frame`] | a message on its way back from a device to the mail server |
 //! | [`handover`] | the files two programs pass to each other: spool names, the ack, the drive's key record |
 //! | [`entropy`] | the random source as a seam, with a seeded stand-in for tests |
 //!
@@ -24,6 +25,7 @@
 
 pub mod entropy;
 pub mod error;
+pub mod frame;
 pub mod handover;
 pub mod header;
 pub mod keyfile;

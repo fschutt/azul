@@ -43,7 +43,7 @@ fn bad_key(code: &str, path: &Path) -> Failure {
 /// A failure (2 for a file that is not there, 78 for one that is not a public key).
 pub fn load_recipient(path: &Path) -> Result<DropPublic, Failure> {
     let bytes = perm::read_capped(path, dropfile::MAX_FILE_BYTES as u64)?;
-    dropfile::load_drop(&bytes).map_err(|code| bad_key(&code, path))
+    dropfile::load_drop(&bytes).map(|drop| drop.key).map_err(|code| bad_key(&code, path))
 }
 
 /// The secret key in a file written by `keygen`. The file must not be readable by others.

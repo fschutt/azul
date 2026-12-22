@@ -2,12 +2,12 @@
 //! and says whether the server is as the Workspace app wants it. The output is `KEY=value` lines
 //! that end with `AZ-STATE=unchanged|needed|drift`.
 
-use std::{fs, io::Read};
+use std::{fs, io::Read, path::Path};
 
 use azlin_drop::handover::object_key;
 use azul_storage::DriveError;
 
-use crate::upload::{classify, Opener, Paths};
+use crate::upload::{classify, reach, Failure, Kind, Opener, Paths, Reach};
 
 /// What the check found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,9 +64,10 @@ impl CheckReport {
     }
 }
 
-/// Looks at the files, and at the storage when `online` holds an opener.
+/// Looks at the files, and at the storage when `online` holds an opener. With `key` the credentials of that
+/// file are looked at and not those the link names: a new key is tried before it takes the place of the old.
 #[must_use]
-pub fn check(paths: &Paths, now: u64, online: Option<&dyn Opener>) -> CheckReport {
+pub fn check(paths: &Paths, key: Option<&Path>, now: u64, online: Option<&dyn Opener>) -> CheckReport {
     let mut info = Vec::new();
     let mut missing = Vec::new();
     let mut drift = Vec::new();
@@ -82,8 +83,13 @@ pub fn check(paths: &Paths, now: u64, online: Option<&dyn Opener>) -> CheckRepor
                 .take(crate::link::MAX_FILE_BYTES as u64 + 1)
                 .read_to_end(&mut bytes);
             match crate::link::DriveLink::parse(&bytes) {
-                Ok(link) => {
+                Ok(mut link) => {
                     info.push(format!("DRIVE={}", link.drive));
+                    if let Some(key) = key {
+                        link.credentials = None;
+                        link.credentials_expire = None;
+                        link.credentials_file = Some(key.display().to_string());
+                    }
                     match link.credentials(now) {
                         Ok((credentials, expire)) => {
                             if let Some(at) = expire {
@@ -102,12 +108,21 @@ pub fn check(paths: &Paths, now: u64, online: Option<&dyn Opener>) -> CheckRepor
         match opener.open(&link, credentials, &paths.resume_dir()) {
             Err(code) => drift.push(code),
             Ok(handle) => {
-                // A key that is not there: "not found" says the storage answered and let this
-                // server in.
                 let probe = object_key(&"0".repeat(32)).unwrap_or_default();
-                match handle.drive().head(&probe) {
-                    Ok(_) | Err(DriveError::NotFound { .. }) => {}
-                    Err(e) => drift.push(classify(&e).code),
+                // The key has to add. A key that reads its own copies back needs no other proof; the answer
+                // to a look at an object that is not there is "not found" for it.
+                let answer = handle.may_add(&probe).map_err(|e| classify(&e)).and_then(|proves| {
+                    match handle.drive().head(&probe) {
+                        _ if proves => Ok(()),
+                        Ok(_) | Err(DriveError::NotFound { .. }) => Ok(()),
+                        Err(e) if classify(&e).code == "storage-denied" => Err(Failure { kind: Kind::Denied, code: "etag-unproven".to_string() }),
+                        Err(e) => Err(classify(&e)),
+                    }
+                });
+                match answer.and_then(|()| reach(handle.as_ref())) {
+                    Ok(Reach::Drop) => info.push("KEY_REACH=drop".to_string()),
+                    Ok(Reach::Wide) => info.push("KEY_REACH=wide".to_string()),
+                    Err(failure) => drift.push(failure.code),
                 }
             }
         }

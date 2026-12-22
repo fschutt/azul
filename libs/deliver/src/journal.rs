@@ -62,6 +62,8 @@ pub enum Step {
     Bdone,
     /// A mailbox: the account of Stalwart its messages belong to (`v`).
     Account,
+    /// A mailbox: the storage its copies go to (`v`).
+    Drive,
 }
 
 impl Step {
@@ -79,7 +81,7 @@ impl Step {
     pub fn is_message(self) -> bool {
         !matches!(
             self,
-            Step::Baseline | Step::Cursor | Step::Bpos | Step::Bdone | Step::Account
+            Step::Baseline | Step::Cursor | Step::Bpos | Step::Bdone | Step::Account | Step::Drive
         )
     }
 }
@@ -104,6 +106,8 @@ pub struct Event {
     pub n: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub b: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub k: Option<bool>,
 }
 
 impl Event {
@@ -120,6 +124,7 @@ impl Event {
             v: None,
             n: None,
             b: None,
+            k: None,
         }
     }
 
@@ -166,6 +171,15 @@ impl Event {
         self.b = Some(true);
         self
     }
+
+    /// Marks a message that stays on the server whatever the rule says: it is in a folder of its own
+    /// (Sent, a folder the user made), not in the Inbox or the Junk folder, or it is bigger than what the
+    /// server would take back.
+    #[must_use]
+    pub fn stays(mut self) -> Event {
+        self.k = Some(true);
+        self
+    }
 }
 
 /// What the journal knows of one message.
@@ -174,6 +188,8 @@ pub struct Item {
     pub step: Step,
     /// On the server before the first look (the backlog rule applies).
     pub backlog: bool,
+    /// Copied and never deleted from the server ([`Event::stays`]).
+    pub stays: bool,
     pub seen_at: u64,
     pub verified_at: Option<u64>,
     /// The first 8 digits of the hash of the message; empty after its end.
@@ -189,6 +205,8 @@ pub struct Item {
 pub struct MailboxState {
     /// The account of Stalwart the ids below belong to.
     pub account: Option<String>,
+    /// The storage that has the copies of the messages below.
+    pub drive: Option<String>,
     pub baseline_state: Option<String>,
     pub baseline_at: Option<u64>,
     pub cursor: Option<String>,
@@ -235,16 +253,21 @@ impl Index {
     }
 
     fn apply(&mut self, ev: &Event) {
-        if ev.s == Step::Account {
-            let known = self.mailboxes.get(&ev.m).and_then(|s| s.account.as_ref());
-            if known.is_some() && known != ev.v.as_ref() {
+        if matches!(ev.s, Step::Account | Step::Drive) {
+            let state = self.mailboxes.get(&ev.m);
+            let known = state.and_then(|s| if ev.s == Step::Account { s.account.clone() } else { s.drive.clone() });
+            if known.is_some() && known != ev.v {
+                // what was copied to another storage is not copied to this one: all of it is old mail now
+                let account = state.and_then(|s| s.account.clone()).filter(|_| ev.s == Step::Drive);
                 self.forget(&ev.m);
+                self.mailboxes.entry(ev.m.clone()).or_default().account = account;
             }
         }
         if !ev.s.is_message() {
             let state = self.mailboxes.entry(ev.m.clone()).or_default();
             match ev.s {
                 Step::Account => state.account = ev.v.clone(),
+                Step::Drive => state.drive = ev.v.clone(),
                 Step::Baseline => {
                     state.baseline_state = ev.v.clone();
                     state.baseline_at = Some(ev.t);
@@ -264,12 +287,20 @@ impl Index {
         let item = self.items.entry(key.clone()).or_insert_with(|| Item {
             step: Step::Seen,
             backlog: ev.b.unwrap_or(false),
+            stays: ev.k.unwrap_or(false),
             seen_at: ev.t,
             verified_at: None,
             hash: String::new(),
             object: None,
             code: None,
         });
+        // a line may add a mark and never takes one away: with one of them the message stays longer
+        item.backlog |= ev.b.unwrap_or(false);
+        item.stays |= ev.k.unwrap_or(false);
+        if item.step == Step::Failed && ev.s == Step::Seen {
+            item.step = Step::Seen;
+            item.code = None;
+        }
         if item.step.is_end() {
             return;
         }
@@ -290,7 +321,7 @@ impl Index {
             }
             Step::Verified => {
                 item.step = Step::Verified;
-                item.verified_at = Some(ev.t);
+                item.verified_at.get_or_insert(ev.t);
             }
             _ => {
                 item.step = ev.s;
@@ -315,6 +346,8 @@ pub struct Journal {
     floor: u64,
     /// Lines of the file that could not be read.
     pub damaged: u64,
+    /// The last line of the file has no end (the power went while it was written).
+    cut: bool,
 }
 
 fn text(e: &std::io::Error) -> String {
@@ -337,6 +370,7 @@ impl Journal {
             bytes: 0,
             floor: 0,
             damaged: 0,
+            cut: false,
         };
         journal.read_all()?;
         Ok(journal)
@@ -346,6 +380,7 @@ impl Journal {
         self.index = Index::default();
         self.damaged = 0;
         self.bytes = 0;
+        self.cut = false;
         let file = match File::open(&self.path) {
             Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -360,6 +395,7 @@ impl Journal {
                 break;
             }
             self.bytes += n as u64;
+            self.cut = line.last() != Some(&b'\n');
             if line.len() > MAX_LINE_BYTES {
                 self.damaged += 1;
                 continue;
@@ -390,20 +426,35 @@ impl Journal {
         self.file.as_mut().ok_or_else(|| "journal".to_string())
     }
 
-    /// Writes the line, flushes it to disk and then changes the index.
+    /// Writes the line, flushes it to disk and then changes the index. A line about a message repeats the two
+    /// marks that keep it on the server, so that no single lost line makes old mail into new mail.
     ///
     /// # Errors
     ///
     /// The reason the line could not be written; the index is not changed then, and the caller
     /// must not go on to the next step.
     pub fn append(&mut self, ev: &Event) -> Result<(), String> {
-        let mut line = serde_json::to_string(ev).map_err(|e| e.to_string())?;
+        let mut ev = ev.clone();
+        if let Some(item) = self.item(&ev.m, &ev.e).filter(|_| ev.s.is_message()) {
+            let (old, stays) = (item.backlog, item.stays);
+            ev.b = ev.b.or(old.then_some(true));
+            ev.k = ev.k.or(stays.then_some(true));
+        }
+        let mut line = serde_json::to_string(&ev).map_err(|e| e.to_string())?;
         line.push('\n');
+        let (cut, bytes) = (self.cut, self.bytes);
         let file = self.handle()?;
+        let len = file.metadata().map_or(bytes, |m| m.len());
+        if cut || len != bytes {
+            // The rest of a cut line would swallow this one: the power went, or a write failed half way because the
+            // disk was full.
+            line.insert(0, '\n');
+        }
         file.write_all(line.as_bytes()).map_err(|e| text(&e))?;
         file.sync_data().map_err(|e| text(&e))?;
-        self.bytes += line.len() as u64;
-        self.index.apply(ev);
+        self.cut = false;
+        self.bytes = len + line.len() as u64;
+        self.index.apply(&ev);
         Ok(())
     }
 
@@ -489,8 +540,8 @@ impl Journal {
         counts
     }
 
-    /// Of the messages of the mailbox that are `verified`: how many arrived after the first look
-    /// and how many were on the server before it.
+    /// Of the messages of the mailbox that are `verified` and may be deleted by the rule: how many
+    /// arrived after the first look and how many were on the server before it.
     #[must_use]
     pub fn verified_split(&self, mailbox: &str) -> (u64, u64) {
         let mut fresh = 0;
@@ -501,7 +552,7 @@ impl Journal {
             .range((mailbox.to_string(), String::new())..)
             .take_while(|((m, _), _)| m == mailbox)
         {
-            if item.step == Step::Verified {
+            if item.step == Step::Verified && !item.stays {
                 if item.backlog {
                     old += 1;
                 } else {
@@ -525,6 +576,7 @@ impl Journal {
             .take_while(|((m, _), _)| m == mailbox)
         {
             match item.step {
+                Step::Verified if item.stays => {}
                 Step::Verified => {
                     if let Some(at) = item.verified_at {
                         verified = Some(verified.map_or(at, |v| v.min(at)));
@@ -537,6 +589,17 @@ impl Journal {
             }
         }
         (verified, unverified)
+    }
+
+    /// When the drive last confirmed a message of the mailbox.
+    #[must_use]
+    pub fn last_verified(&self, mailbox: &str) -> Option<u64> {
+        self.index
+            .items
+            .range((mailbox.to_string(), String::new())..)
+            .take_while(|((m, _), _)| m == mailbox)
+            .filter_map(|(_, item)| item.verified_at)
+            .max()
     }
 
     /// The last `count` lines of the file, oldest first.
@@ -589,6 +652,9 @@ impl Journal {
             if let Some(v) = &state.account {
                 lines.push(Event::new(now, id, Step::Account).value(v));
             }
+            if let Some(v) = &state.drive {
+                lines.push(Event::new(now, id, Step::Drive).value(v));
+            }
             if let Some(v) = &state.baseline_state {
                 let mut ev =
                     Event::new(state.baseline_at.unwrap_or(now), id, Step::Baseline).value(v);
@@ -614,6 +680,9 @@ impl Journal {
             let mut seen = Event::new(item.seen_at, m, Step::Seen).email(e);
             if item.backlog {
                 seen = seen.old();
+            }
+            if item.stays {
+                seen = seen.stays();
             }
             lines.push(seen);
             if matches!(item.step, Step::Sealing | Step::Sealed | Step::Verified) {

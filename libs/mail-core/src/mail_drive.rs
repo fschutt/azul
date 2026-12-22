@@ -410,10 +410,14 @@ pub fn receive_drops(
 /// The flags the mail server kept (`$seen`, `$flagged`, `$answered`) become the message's state markers
 /// (`mail/.state/<id>/<flag>`), written after the message: a drop that is filed again after a stop writes
 /// the same markers again. A keyword AzMail has no marker for is left out.
+///
+/// The mailbox the message was in becomes a marker too ([`crate::azlin::box_marker_key`]), so one mailbox
+/// can be put back ([`crate::mail_restore`]). A folder other than the Inbox and the Junk folder is kept.
 #[cfg(feature = "encryption")]
 pub fn file_drop(drive: &dyn Drive, dropped: &Dropped) -> Result<(), DriveError> {
     let name = crate::azlin::object_name(&dropped.raw, dropped.received);
-    let key = crate::azlin::message_key(dropped.folder.name(), &name);
+    let folder = filing_folder(dropped);
+    let key = crate::azlin::message_key(&folder, &name);
     match drive.put_if(&key, &dropped.raw, &Precondition::Absent) {
         Ok(_) | Err(DriveError::Conflict { .. }) => {}
         Err(e) => return Err(e),
@@ -421,6 +425,9 @@ pub fn file_drop(drive: &dyn Drive, dropped: &Dropped) -> Result<(), DriveError>
     let Some(id) = crate::azlin::message_id(&key) else {
         return Ok(());
     };
+    if let Some(address) = dropped.mailbox.as_deref().filter(|a| !a.is_empty()) {
+        drive.put(&crate::azlin::box_marker_key(id, address), &[])?;
+    }
     for keyword in &dropped.keywords {
         let flag = if keyword.eq_ignore_ascii_case("$seen") {
             crate::azlin::SEEN
@@ -434,6 +441,33 @@ pub fn file_drop(drive: &dyn Drive, dropped: &Dropped) -> Result<(), DriveError>
         drive.put(&crate::azlin::marker_key(id, flag), &[])?;
     }
     Ok(())
+}
+
+/// The most folders one inside another a drop may name: the mail server's own cap (`azlin_deliver::place`).
+#[cfg(feature = "encryption")]
+const MAX_PLACE_DEPTH: usize = 16;
+
+/// The folder a drop is filed in: the one it names when that is a folder of the drive's mail, else the
+/// Inbox or the Spam folder. The name comes from the mail server, so it is checked: no empty or hidden part, no
+/// `..` (a part that starts with a dot is hidden), nothing over-long. The drafts and the trash are AzMail's own.
+#[cfg(feature = "encryption")]
+fn filing_folder(dropped: &Dropped) -> String {
+    let own = dropped.folder.name().to_string();
+    let Some(place) = dropped.place.as_deref() else {
+        return own;
+    };
+    let first = place.split('/').next().unwrap_or_default();
+    let fine = place.len() <= 400
+        && place.split('/').count() <= MAX_PLACE_DEPTH
+        && !place.contains('\\')
+        && !place.chars().any(char::is_control)
+        && place.split('/').all(|part| !part.is_empty() && !part.starts_with('.') && part.trim() == part)
+        && !["Drafts", "Trash"].iter().any(|taken| first.eq_ignore_ascii_case(taken));
+    if fine {
+        place.to_string()
+    } else {
+        own
+    }
 }
 
 /// The drive's file about its mail server ([`crate::server_settings`], mode B), read from the bucket as it is stored: plain
@@ -719,6 +753,8 @@ mod tests {
             folder: DropFolder::Spam,
             raw: Zeroizing::new(raw.clone()),
             keywords: Vec::new(),
+            mailbox: None,
+            place: None,
         };
         super::file_drop(&drive, &dropped).unwrap();
         super::file_drop(&drive, &dropped).unwrap();
@@ -728,6 +764,52 @@ mod tests {
         assert_eq!(drive.get(&key).unwrap(), raw);
         let listed = drive.list(&ListRequest::recursive("mail/")).unwrap();
         assert_eq!(listed.objects.len(), 1, "one message, filed once");
+    }
+
+    /// The folder a mail server names is taken when it is one of the drive's mail; a name that would leave it,
+    /// hide the message or put it into the drafts or the trash is not. The mailbox becomes a marker.
+    #[cfg(feature = "encryption")]
+    #[test]
+    fn a_drop_is_filed_in_its_folder_with_its_mailbox() {
+        use azul_storage::{
+            crypto::{
+                drops::{DropFolder, Dropped},
+                Zeroizing,
+            },
+            ops::list_all,
+        };
+        let cases = [
+            (Some("Sent"), "Sent"),
+            (Some("Projects/2026"), "Projects/2026"),
+            (Some("a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/q"), "Inbox"),
+            (Some("../keys"), "Inbox"),
+            (Some(".state/x"), "Inbox"),
+            (Some("a//b"), "Inbox"),
+            (Some("/a"), "Inbox"),
+            (Some("Trash/x"), "Inbox"),
+            (Some("drafts"), "Inbox"),
+            (None, "Inbox"),
+        ];
+        for (at, (place, folder)) in cases.into_iter().enumerate() {
+            let tmp = TempDir::new("azmail-mail-drive-places");
+            let drive = LocalDrive::without_manifest(tmp.path());
+            let raw = format!("Subject: {at}\r\n\r\n");
+            let dropped = Dropped {
+                received: 1_791_619_200,
+                folder: DropFolder::Inbox,
+                raw: Zeroizing::new(raw.clone().into_bytes()),
+                keywords: Vec::new(),
+                mailbox: Some(String::from("anna@example.org")),
+                place: place.map(String::from),
+            };
+            super::file_drop(&drive, &dropped).unwrap();
+            let name = crate::azlin::object_name(raw.as_bytes(), 1_791_619_200);
+            assert_eq!(drive.get(&format!("mail/{folder}/{name}")).unwrap(), raw.as_bytes(), "{place:?}");
+            let id = name.strip_suffix(".eml").unwrap();
+            let marker = crate::azlin::box_marker_key(id, "anna@example.org");
+            assert!(drive.get(&marker).is_ok());
+            assert_eq!(list_all(&drive, "").unwrap().len(), 2, "{place:?}");
+        }
     }
 
     /// The bridge's way: the drops in the bucket under an open `AutoEncrypted` drive go into that
