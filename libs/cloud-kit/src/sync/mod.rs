@@ -4418,7 +4418,7 @@ fn run_pass<R: SyncRemote + ?Sized>(
     // Where the base's folders end, as the last attempt renamed them.
     let mut finals_done: BTreeMap<String, String> = BTreeMap::new();
     // The folders the rules take in again that are not here ([`taken_in_again`]).
-    let mut folders_back: BTreeSet<String> = BTreeSet::new();
+    let mut folders_back: BTreeSet<String>;
     let (committed, actions, folder_actions, merged, etag, scan, base_after, restore_epoch) = loop {
         attempt += 1;
         report.problems.truncate(told);

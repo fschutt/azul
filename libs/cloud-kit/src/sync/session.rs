@@ -1800,6 +1800,12 @@ impl SyncSession {
             // collapse-ok: a folder that cannot be removed stays; the files the user chose are gone
             // either way, and the next pass says what it finds.
             let _ = here.remove_empty_folder(folder);
+            let under = folder.trim_end_matches('/');
+            for (key, entry) in index.iter_mut().flat_map(|index| &mut index.folders) {
+                if key == under || key.strip_prefix(under).is_some_and(|rest| rest.starts_with('/')) {
+                    entry.left_out = false;
+                }
+            }
         }
         if let Some(index) = &index {
             index.save(&index_path)?;
