@@ -2096,7 +2096,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
             }
         } else {
             // the machine that sent the job has found out what its steps need
-            tool_names = tool_files.iter().filter(|used| !tool_use::is_base(used)).map(|used| used.name.clone()).collect();
+            tool_names = tool_files.iter().filter(|used| !tool_use::is_base(used) && !crate::guest_ca::is_bundle(used)).map(|used| used.name.clone()).collect();
         }
         options.repository = tool_names.iter().any(|tool| tool == "git").then(|| root.clone());
         options.tools.clone_from(&tool_names);

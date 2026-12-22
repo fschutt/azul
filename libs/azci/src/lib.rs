@@ -74,6 +74,7 @@ mod lanes;
 #[cfg(feature = "lan")]
 mod lan;
 mod bundled;
+mod guest_ca;
 mod dircache;
 mod disk_guard;
 mod ci_ask;

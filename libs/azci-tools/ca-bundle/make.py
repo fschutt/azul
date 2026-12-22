@@ -5,7 +5,8 @@
   make.py --write    writes ca-bundle.pem, and prints the sha384 for the row and which authorities came and went
 
 A new list: set version (the date of the source), ca.url and ca.sha256 of the row (https://curl.se/docs/caextract.html has a dated file and its sha256 for each
-change), run `make.py --write`, put the sha384 into ca.sha384. An authority that the source still holds and that we do not want: one entry in ca.without
+change), run `make.py --write`, put the sha384 into ca.sha384 and into OWN_DIGEST of libs/azci/src/guest_ca.rs (azci carries the file; the version goes
+into OWN_VERSION). The store alone is enough for the azcis that are out: they take the newest file of the signed list. An authority that the source still holds and that we do not want: one entry in ca.without
 (sha256 of the certificate, name, why) and a "revision" of the row, since a signed version never gets other bytes; and a line in dropped.json."""
 import base64
 import binascii

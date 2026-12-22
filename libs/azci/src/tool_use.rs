@@ -15,6 +15,7 @@ use crate::{
     bundled::Bundled,
     catalogue::Catalogue,
     engine::Runtime,
+    guest_ca,
     job::Store,
     mesh::settings,
     node::Node,
@@ -70,7 +71,7 @@ impl Used {
     }
 }
 
-fn folder(store: &Store) -> PathBuf {
+pub(crate) fn folder(store: &Store) -> PathBuf {
     store.root.join("tools")
 }
 
@@ -128,14 +129,19 @@ pub const BASE_REGISTRY: &str = "AZCI_BASE_REGISTRY";
 /// [`fetch`] for the tools a job names, and after them the base the job runs from (what the job names of it is not
 /// fetched twice). A base that the store lacks, or that differs from the pinned file, ends the job with a named blocker,
 /// whether the store is the user's own or the master. `AZCI_BASE_REGISTRY=1` is the one way on: Wasmer asks its registry.
-/// The base is fetched by its exact version: a newer build in the store is for a newer azci.
+/// The base is fetched by its exact version: a newer build in the store is for a newer azci. The certificate authorities come last: the
+/// newest list there is ([`guest_ca::bring`]).
 pub fn fetch_for_job(store: &Store, names: &[String], wanted: &mut Wanted) -> Result<Vec<Used>, String> {
     // the shell of a job is the one of the base: `--tool bash` names what is there
-    let names: Vec<String> = names.iter().filter(|name| *name != "bash").cloned().collect();
+    let names: Vec<String> = names.iter().filter(|name| *name != "bash" && *name != guest_ca::NAME).cloned().collect();
     let mut tools = fetch(store, &names, wanted)?;
     let setup = Setup::from_env()?;
     let brought = base_besides(&names).into_iter().map(|base| bring_base(store, &setup, base)).collect::<Result<Vec<Used>, String>>();
     settle_base(brought, setup.own.is_some(), registry_allowed(), &mut tools)?;
+    let say = &mut |line: String| eprintln!("tools: {line}");
+    replicate::refresh_list(&setup, say);
+    let guard = replicate::guard_by(&setup, tools_list::Rules::of(&settings::load(store)));
+    tools.push(guest_ca::bring(store, &setup, &Bundled, &guard, say)?);
     Ok(tools)
 }
 
@@ -363,9 +369,14 @@ fn say_old_list(setup: &Setup) {
 }
 
 /// The tools of a job that another machine sends, judged by the signed list of this machine before the job starts: the pinned base stands
-/// on its pins, every other file has to be on the list.
+/// on its pins, and so does the list of authorities that this azci carries, unless the signed list has withdrawn it; every other file has
+/// to be on the list.
 pub fn judge_handed(store: &Store, tools: &[Used]) -> Result<(), String> {
-    let handed: Vec<&Used> = tools.iter().filter(|used| !is_base(used)).collect();
+    if tools.iter().any(guest_ca::is_own) {
+        // the kept list answers, no network is asked
+        guest_ca::still_good(&replicate::guard_by(&Setup::from_env()?, tools_list::Rules::of(&settings::load(store))))?;
+    }
+    let handed: Vec<&Used> = tools.iter().filter(|used| !is_base(used) && !guest_ca::is_own(used)).collect();
     if handed.is_empty() {
         return Ok(());
     }
