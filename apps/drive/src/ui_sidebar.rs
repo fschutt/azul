@@ -628,7 +628,7 @@ fn run(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, action: SideAc
         }
         SideAction::UnlockKeys(drive_id) => {
             if let Some(index) = s.slot_index(&drive_id) {
-                crate::unlock(info, s, index);
+                crate::unlock(info, app, s, index);
             }
         }
         SideAction::LockKeys(drive_id) => crate::unlock::lock(s, &drive_id),

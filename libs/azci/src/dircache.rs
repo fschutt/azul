@@ -228,6 +228,10 @@ fn copy_into(from: &Path, to: &Path, room: &mut u64) -> Result<(), String> {
         }
         return Ok(());
     }
+    // a pipe or a device would hold azci for ever
+    if !meta.is_file() {
+        return Err(format!("{} is no file, no folder and no link", from.display()));
+    }
     *room = room.checked_sub(meta.len()).ok_or_else(|| format!("{}: {} bytes are too big for the {room} bytes of room that are left", from.display(), meta.len()))?;
     fs::copy(from, to).map_err(|e| format!("{}: {e}", to.display()))?;
     Ok(())

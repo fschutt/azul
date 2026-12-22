@@ -165,8 +165,10 @@ pub mod nodehome;
 mod nodejs;
 mod nodes;
 mod offload;
+mod compile_room;
 mod own_box;
 mod own_lane;
+mod own_limits;
 mod pack;
 mod landlock;
 pub mod private;
@@ -203,6 +205,7 @@ mod sched_psi;
 #[allow(dead_code)]
 mod sched_tag;
 mod service;
+mod services;
 mod shell;
 mod speculate;
 mod split;

@@ -232,7 +232,7 @@ fn a_preview_link_sets_a_cookie_and_the_cookie_shows_the_version_of_its_grant() 
     let Chosen::Answer(redirect) = choose(&shared, &request(Some("azp-preview=tok2")), &visit(&visitor, false), NOW) else { panic!("the link is answered with a redirect") };
     assert_eq!(redirect.status, 302);
     assert_eq!(redirect.header("Location"), Some("/"));
-    assert_eq!(redirect.header("Set-Cookie"), Some("azp-preview=tok2; Max-Age=600; Path=/; HttpOnly; SameSite=Lax"));
+    assert_eq!(redirect.header("Set-Cookie"), Some("azp-preview=tok2; Max-Age=87000; Path=/; HttpOnly; SameSite=Lax"), "the cookie outlives the grant by a day");
     assert_eq!(redirect.header("Cache-Control"), Some("no-store"));
     let Chosen::Answer(other) = choose(&shared, &request(Some("x=1&azp-preview=tok1&y=2")), &visit(&visitor, true), NOW) else { panic!("redirect") };
     assert_eq!(other.header("Location"), Some("/?x=1&y=2"), "the other parameters stay");
@@ -246,32 +246,40 @@ fn a_preview_link_sets_a_cookie_and_the_cookie_shows_the_version_of_its_grant() 
 }
 
 #[test]
-fn a_token_that_matches_no_grant_or_a_grant_that_is_over_is_ignored() {
+fn a_token_that_matches_no_open_grant_never_gets_the_live_site_but_a_page_that_says_so() {
     let bench = bench();
     let (old, new) = (site(&bench, 1, "old"), site(&bench, 2, "new"));
     let shared = Shared::new(None);
     shared.set_arc(Arc::clone(&old));
     shared.set_picture(previews_picture("a.test", &[("tok2", &new, NOW + 600), ("gone", &new, NOW)]));
     let visitor = extras(None, "visitor");
-    for query in ["azp-preview=wrong", "azp-preview=", "azp-preview=gone", "azp-preview=tok2!", "azp-preview=Tok2"] {
-        let chosen = choose(&shared, &request(Some(query)), &visit(&visitor, false), NOW);
-        let (site, cookies, between, _) = served(chosen);
-        assert_eq!((site.unwrap().version, cookies.len(), between), (1, 0, true), "{query}: the visitor gets the ordinary answer, which tells nothing of the token");
+    // A dead token in the link, and in the cookie: the proxy's page, not the live version. A visitor who carries no token gets the live site.
+    let is_page = |chosen: Chosen| matches!(chosen, Chosen::Answer(response) if response.status == 200 && matches!(&response.body, http::Body::Bytes(b) if String::from_utf8_lossy(b).contains("not available")));
+    for query in ["azp-preview=wrong", "azp-preview=gone", "azp-preview=tok2!", "azp-preview=Tok2"] {
+        assert!(is_page(choose(&shared, &request(Some(query)), &visit(&visitor, false), NOW)), "{query}");
     }
-    for cookie in ["azp-preview=wrong", "azp-preview=gone", "azp-preview=", "azp-preview=tok2tok2"] {
+    for cookie in ["azp-preview=wrong", "azp-preview=gone", "azp-preview=tok2tok2"] {
         let browser = extras(Some(cookie), "browser");
-        assert_eq!(served(choose(&shared, &request(None), &visit(&browser, false), NOW)).0.unwrap().version, 1, "{cookie}");
+        assert!(is_page(choose(&shared, &request(None), &visit(&browser, false), NOW)), "{cookie}");
+        assert!(holds_dead_preview(&shared, Some(cookie), NOW), "the app path refuses a write with {cookie}");
     }
-    // A token of another site is no token: the grant holds a hash that is made with the host.
+    // The live visitor, and a valid cookie, are untouched.
+    assert_eq!(served(choose(&shared, &request(None), &visit(&visitor, false), NOW)).0.unwrap().version, 1, "no token: the live site");
+    assert!(!holds_dead_preview(&shared, None, NOW) && !holds_dead_preview(&shared, Some("azp-preview=tok2"), NOW));
+    // A token of another site is no token: the grant holds a hash made with the host.
     let mut moved = previews_picture("b.test", &[("tok2", &new, NOW + 600)]);
     moved.host = "a.test".to_string();
     shared.set_picture(moved);
-    let browser = extras(Some("azp-preview=tok2"), "browser");
-    assert_eq!(served(choose(&shared, &request(None), &visit(&browser, false), NOW)).0.unwrap().version, 1);
-    // When every grant is over the answers are not private any more.
+    assert!(is_page(choose(&shared, &request(None), &visit(&extras(Some("azp-preview=tok2"), "browser"), false), NOW)));
+    // When the grant is over the cookie still gets the page (it outlives the grant), not the live site.
     shared.set_picture(previews_picture("a.test", &[("tok2", &new, NOW - 1)]));
-    let (_, _, between, _) = served(choose(&shared, &request(None), &visit(&visitor, false), NOW));
-    assert!(!between);
+    assert!(is_page(choose(&shared, &request(None), &visit(&extras(Some("azp-preview=tok2"), "browser"), false), NOW)));
+    assert_eq!(served(choose(&shared, &request(None), &visit(&visitor, false), NOW)).0.unwrap().version, 1, "a visitor with no token still gets the live site");
+    // "Go to the site" clears the cookie and redirects to the live site.
+    let Chosen::Answer(exit) = choose(&shared, &request(Some("azp-exit=1")), &visit(&extras(Some("azp-preview=tok2"), "browser"), true), NOW) else { panic!("the exit is a redirect") };
+    assert_eq!(exit.status, 302);
+    assert_eq!(exit.header("Location"), Some("/"));
+    assert!(exit.header("Set-Cookie").is_some_and(|c| c.starts_with("azp-preview=; Max-Age=0")));
 }
 
 #[test]

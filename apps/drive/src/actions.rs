@@ -4352,6 +4352,7 @@ fn forget_drive_here(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, 
     if s.slots[index].entry.needs_keyring() {
         crate::keyring(
             info,
+            app,
             s,
             KeyringOp::Forget,
             KeyringCall::Delete(config::keyring_key(drive_id)),

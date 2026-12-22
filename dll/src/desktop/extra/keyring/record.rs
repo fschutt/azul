@@ -21,6 +21,15 @@ pub(crate) fn comment_of(protection: KeyringProtection) -> Option<String> {
 /// record of azul, one this version may not be able to read.
 const COMMENT_FAMILY: &str = "azul-keyring:";
 
+/// The comment of an unprotected item called `label`: the name, in the 255 characters a comment may have. `None`
+/// without a name, and for one that would read as a record.
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))] // only keyring/windows.rs and the tests use it
+pub(crate) fn comment_of_label(label: &str) -> Option<String> {
+    let label = label.replace('\0', "");
+    let label = label.trim();
+    (!label.is_empty() && !label.starts_with(COMMENT_FAMILY)).then(|| label.chars().take(120).collect())
+}
+
 /// Parses [`KeyringProtection`] from a Windows credential comment; unknown Azul record formats default to `Biometric` so reads require user verification.
 #[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))] // only keyring/windows.rs and the tests use it
 pub(crate) fn protection_of_comment(comment: Option<&str>) -> KeyringProtection {

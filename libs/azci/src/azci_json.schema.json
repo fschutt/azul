@@ -103,6 +103,17 @@
         "in_job": { "type": "array", "items": { "$ref": "#/$defs/secret" }, "description": "The job gets the value, and the steps that read it have no network." }
       }
     },
+    "native": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "More of the machine for a job that runs as programs of Linux: a box gets 2 processors, 4 GB of memory, 10 GB of disk and 60 minutes. Counts after azci config approve, and never above what the machine gives.",
+      "properties": {
+        "cpus": { "type": "integer", "minimum": 1, "maximum": 1024 },
+        "memory": { "type": "integer", "minimum": 1, "maximum": 4096, "description": "GB" },
+        "disk": { "type": "integer", "minimum": 1, "maximum": 65536, "description": "GB" },
+        "minutes": { "type": "integer", "minimum": 1, "maximum": 1440 }
+      }
+    },
     "hooks": {
       "type": "object",
       "additionalProperties": false,

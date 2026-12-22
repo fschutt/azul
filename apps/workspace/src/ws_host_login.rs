@@ -4,7 +4,10 @@
 
 use std::sync::Arc;
 
-use azworkspace_core::account::{self, AccountFile};
+use azworkspace_core::{
+    account::{self, AccountFile},
+    key_store::KeyStore,
+};
 
 use crate::{
     ws::{Sheet, Ws},
@@ -15,13 +18,31 @@ use crate::{
     ws_login::{self, Answer, Doing, Job, LoginAct, Out, Step},
 };
 
-/// Sends the work with the key to a worker: the keyring's gate opens (it is the person's action).
-fn start(ws: &mut Ws, doing: Doing, file: Option<AccountFile>, any_account: bool, out: &mut Vec<Effect>) {
+/// How long the line about the question of the system is on the screen before the question comes.
+const SAID_BEFORE: std::time::Duration = std::time::Duration::from_millis(900);
+
+/// The work with the key of the account of `file`: the keyring's gate opens (it is the person's action). `asks`: the system may ask the person,
+/// and the screen says so already.
+fn job(ws: &Ws, doing: Doing, file: Option<AccountFile>, asks: bool) -> Job {
     let _opened = ws.services.gate.open(match doing {
         Doing::Create => "create an account",
         Doing::LogIn => "log in",
     });
-    let job = Job { doing, file, store: Arc::new(KeyringKeys::new(ws.services.keyring.clone())), dir: ws.dir.clone(), now: azul_appkit::update::unix_now(), any_account, recover: None };
+    // a new account, and one that comes back with the code, has the first place
+    let entry = file.as_ref().filter(|_| doing == Doing::LogIn).map_or(account::ACCOUNT_KEY_NAME, |file| ws.login.accounts.entry_of(file.key_id())).to_string();
+    ws.services.chosen.set(&entry);
+    let any_account = doing == Doing::LogIn && file.as_ref().is_some_and(|file| !ws.workspace.names(file.key_id())) && ws.login.accounts.all().len() < 2;
+    let keyring = ws.services.keyring.clone();
+    if let Some(file) = &file {
+        crate::ws_accounts::introduce(keyring.as_ref(), &ws.login.accounts, file.key_id());
+    }
+    let quiet: Option<Arc<dyn KeyStore>> = (!asks && ws.services.is_real()).then(|| Arc::new(KeyringKeys::new(ws.services.timer_keyring.clone())) as Arc<dyn KeyStore>);
+    Job { doing, file, store: Arc::new(KeyringKeys::new(keyring.clone())), quiet, keyring: Some(keyring), entry, pause: if asks { SAID_BEFORE } else { std::time::Duration::ZERO }, dir: ws.dir.clone(), now: azul_appkit::update::unix_now(), any_account, recover: None }
+}
+
+/// Sends the work with the key to a worker.
+fn start(ws: &mut Ws, doing: Doing, file: Option<AccountFile>, out: &mut Vec<Effect>) {
+    let job = job(ws, doing, file, false);
     work(ws, "azworkspace-busy-login", WsJob::Login(Box::new(job)), out);
 }
 
@@ -31,22 +52,21 @@ pub(crate) fn prove(ws: &mut Ws, act: Act, out: &mut Vec<Effect>) {
     if ws.proving.is_none() {
         ws.proving = Some(Box::new(act));
         let file = ws.login.file.clone();
-        start(ws, Doing::LogIn, file, false, out);
+        start(ws, Doing::LogIn, file, out);
     }
 }
 
 /// "Enter your recovery code": the keys come back, and the account signs in with its key. For somebody whose key is gone, also when he made another
 /// account since. Whoever has a role here needs no code.
 fn recover(ws: &mut Ws, out: &mut Vec<Effect>) {
-    let waits = matches!(ws.login.step, Step::Working(_)) || (ws.login.signed_in() && !ws.is_stranger());
+    let waits = ws.login.is_busy() || (ws.login.signed_in() && !ws.is_stranger());
     if waits || ws.login.newer.is_some() {
         return;
     }
     let _opened = ws.services.gate.open("recovery code");
     let code = azworkspace_core::secret_stores::Zeroizing::new(std::mem::take(&mut ws.drafts.recovery_code));
     ws.login.step = Step::Working(Doing::LogIn);
-    let store = Arc::new(KeyringKeys::new(ws.services.keyring.clone()));
-    let job = Job { doing: Doing::LogIn, file: None, store, dir: ws.dir.clone(), now: azul_appkit::update::unix_now(), any_account: false, recover: Some((code, ws.services.keyrings())) };
+    let job = Job { recover: Some((code, ws.services.keyrings())), ..job(ws, Doing::LogIn, None, false) };
     work(ws, "azworkspace-busy-login", WsJob::Login(Box::new(job)), out);
 }
 
@@ -54,8 +74,7 @@ fn recover(ws: &mut Ws, out: &mut Vec<Effect>) {
 fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
     match asked {
         Out::Job { doing, file } => {
-            let any_account = file.as_ref().is_some_and(|file| !ws.workspace.names(file.key_id()));
-            start(ws, doing, file, any_account, out);
+            start(ws, doing, file, out);
         }
         // close the keyring gate immediately and forget the signed session marker on disk
         Out::SignOut => {
@@ -78,6 +97,10 @@ pub(crate) fn reduce(ws: &mut Ws, act: LoginAct, out: &mut Vec<Effect>) {
             recover(ws, out);
             return;
         }
+        LoginAct::Choose(_) | LoginAct::Naming | LoginAct::SaveName | LoginAct::Details | LoginAct::AskForget | LoginAct::Forget => {
+            crate::ws_accounts::reduce(ws, act, out);
+            return;
+        }
         LoginAct::Create | LoginAct::LogIn | LoginAct::SignOut => {}
     }
     let pre = Pre::of(ws);
@@ -90,17 +113,28 @@ pub(crate) fn reduce(ws: &mut Ws, act: LoginAct, out: &mut Vec<Effect>) {
 
 /// Puts an answer into the window. Signed in, the window goes on to the first setup or the workspace.
 pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
+    if answer.asks && (ws.proving.is_some() || matches!(ws.login.step, Step::Working(_))) {
+        // the system has to ask: the window says what comes, and the work is done once more with the question
+        if ws.proving.is_some() {
+            ws.notice = Some(crate::ws_accounts::question());
+        } else {
+            ws.login.step = Step::Asking(answer.doing);
+        }
+        let again = job(ws, answer.doing, ws.login.file.clone(), true);
+        return Next { jobs: vec![WsJob::Login(Box::new(again))], ..Next::nothing() };
+    }
     if let Some(act) = ws.proving.take() {
         // the workspace stays open for a look when the key is not there
         if let Err(words) = answer.result {
             ws.notice = Some(words);
             return Next::nothing();
         }
+        ws.notice = None;
         let proof = answer.proof.clone();
         let _nothing = ws_login::apply(&mut ws.login, answer);
         return Next { act: Some(*act), jobs: proven(ws, proof), ..Next::nothing() };
     }
-    if !matches!(ws.login.step, Step::Working(_)) {
+    if !ws.login.is_busy() {
         // somebody signed out while the key was proven: what the work wrote of the sign-in goes again
         if !ws.login.signed_in() {
             let _forgotten = account::forget(&ws.dir);

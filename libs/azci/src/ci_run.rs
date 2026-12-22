@@ -1767,6 +1767,8 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     let table = apt::Table::builtin();
     // the door of a job answers for GitHub and reaches what azci.json opens, when the engine of this machine has a way to it
     let doors = native.is_none() && crate::door_guest::machine_has_one(store, !options.dry);
+    // the engine has a network inside of a job, for its services
+    let loopback = doors && crate::door_guest::machine_has(store, "net-loopback", !options.dry);
     let listing = Listing::new(root);
     // a commit that this clone has from a pull request only is one of somebody else, whatever the run calls it
     let foreign = || native.is_none() && own_lane::head_of(root).is_ok_and(|sha| own_lane::own_commit(root, &sha).is_err());
@@ -1809,7 +1811,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
         let read = read_from(root, file, options, word);
         let (workflow, _) = check::read_for(&read, event.as_ref(), at, true)?;
         let reach = if doors { crate::door_reach::Reach::new(opened.rules.clone()) } else { crate::door_reach::Reach::none() };
-        let mut report = check::check_reaching(&workflow, &catalogue, Some(root), reach.with_pages(listing.has_pages()));
+        let mut report = check::check_reaching(&workflow, &catalogue, Some(root), reach.with_pages(listing.has_pages()).with_services(loopback));
         // a secret that is handed over is no reason to leave the job to GitHub, where the job reads it in a way that works here
         report.demands.retain(|d| {
             let given = d.kind == crate::ready::Ask::Secret && !opened.rules.keys.contains(&d.what) && ((own_door && d.what == crate::action_context::TOKEN) || options.wanted.names.contains(&d.what) || from_stores.iter().any(|(name, ..)| *name == d.what));
@@ -1819,6 +1821,9 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
         uploads |= workflow.jobs.iter().any(ci_pages::uploads);
         let from = entries.len();
         entries.extend(entries_of(file, &workflow, &report, &verdicts, &catalogue, &listing));
+        for (_, job) in entries[from..].iter().zip(&workflow.jobs).filter(|(entry, _)| loopback && entry.fate == Fate::Run) {
+            crate::services::told(&job.services).iter().for_each(|line| eprintln!("AzCI: {}: {}", job.id, plain(line)));
+        }
         if native.is_some() {
             for (entry, job) in entries[from..].iter_mut().zip(&workflow.jobs) {
                 entry.fate = own_lane::fate(&workflow, job, verdicts.jobs.iter().find(|v| v.job == job.key), &listing);

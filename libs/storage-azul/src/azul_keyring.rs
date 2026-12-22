@@ -1,10 +1,8 @@
 //! [`KeyringStore`] over azul's keyring, for the apps.
 //!
 //! azul's `Keyring::get_blocking_in` / `store_blocking_in` / `delete_blocking_in` run the
-//! keyring op on the calling thread and return its answer, in the keyring service of this
-//! keyring's [`KeyringNamespace`]: the entries `CallbackInfo::keyring_*_in` of the same namespace
-//! reads and writes on the UI thread (in a headless or E2E run azul's stand-in, which both
-//! reach). Call it from an azul `Thread`, never from a UI callback: a read may wait for the
+//! keyring op on the calling thread and return its answer (in a headless or E2E run azul's
+//! stand-in's). Call it from an azul `Thread`, never from a UI callback: a read may wait for the
 //! system's unlock prompt.
 //!
 //! A quiet keyring ([`Asking::Never`]: azul's `*_quietly_in` ops) never shows a prompt: where the
@@ -12,14 +10,20 @@
 //! runs after the person's first action reads and writes with it, so a timer never raises a
 //! dialog.
 //!
+//! # The places
+//!
+//! The Azlin programs name an entry; which service of the system's keyring it is in, and what the system calls it,
+//! says [`azul_storage::keyring_places`]. An entry of the time when all of them lay in one service moves to its
+//! place when it is read the first time.
+//!
 //! # The gate
 //!
 //! Every keyring this module makes is behind a [`KeyringGate`]. A closed gate answers
 //! [`KeyringError::Deferred`] and never calls the system, so an app that starts with a closed gate
 //! does no keyring operation until the person's first action opens it. The factories take the
 //! gate as their first argument. [`AzulKeyring`] itself has no public constructor, and nothing
-//! outside this module reaches azul's keyring calls except through [`ui_namespace`], which asks
-//! the gate as well.
+//! outside this module reaches azul's keyring calls: a window's callback uses
+//! [`keyring_call`](crate::keyring_call).
 //!
 //! # The tests' keyring (cargo feature `memory-keyring`)
 //!
@@ -48,64 +52,116 @@
 //! keyring does - the system's quiet ops answer [`KeyringError::Denied`] only where the system
 //! would have had to ask.
 
-use azul::misc::KeyringNamespace as AzulNamespace;
-
 use azul_storage::{
     keyring::{
         Asking, GatedKeyring, KeyringError, KeyringGate, KeyringNamespace, KeyringStore,
-        Protection, ENTRY_LOCK_WAIT,
+        Protection, Remake, ENTRY_LOCK_WAIT,
     },
+    keyring_places::{self, Placed, Services},
     lock::{HeldLock, LockDir},
 };
 
-/// The system keyring through azul, in one namespace. Call only from an azul `Thread`. It has no
-/// public constructor: [`azlin_keyring`] and [`azlin_keyring_of`] make it, behind a gate.
+/// The system keyring through azul, in one namespace: the Azlin programs' ([`KeyringNamespace::azlin_shared`]), whose
+/// entries lie in the services of [`keyring_places`], or the one service a library names. Call only from an azul
+/// `Thread`. It has no public constructor: [`azlin_keyring`] and [`azlin_keyring_of`] make it, behind a gate.
 #[derive(Debug, Clone)]
 pub struct AzulKeyring {
-    /// The keyring service every entry of this keyring lives in.
     namespace: KeyringNamespace,
-    /// Never show the system's prompt ([`AzulKeyring::quiet`]): background work's keyring.
+    system: Placed<System>,
+}
+
+/// The system's keyring by service, as [`Placed`] takes it.
+#[derive(Debug, Clone)]
+struct System {
+    /// Never show the system's prompt: background work's keyring.
     quiet: bool,
-    /// The folder of the locks every process of this user shares, which the entries changed in
-    /// several steps are held under ([`KeyringStore::hold`]); `None`: this process's threads only.
+    /// The folder of the locks every process of this user shares, which the entries changed in several steps are held
+    /// under ([`KeyringStore::hold`]); `None`: this process's threads only.
     locks: Option<LockDir>,
+    /// Why the account key is read, for the system's sheet ("sign in as ...").
+    reason: std::sync::Arc<std::sync::Mutex<String>>,
+    /// What is written now is bound to the person ([`Remake::is_bound`]).
+    binds: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// Whether the person confirms with Touch ID or the password of the computer that `entry` is read, where the system binds an entry to
+/// that: the account key, on a Mac, in a program signed for it. Never a copy that lies beside it for a moment.
+fn is_confirmed(entry: &str) -> bool {
+    cfg!(target_os = "macos") && entry.starts_with("azlin-workspace-account") && !keyring_places::is_copy(entry)
+}
+
+impl System {
+    fn reason(&self) -> String {
+        self.reason.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    fn lock(&self, name: &str) -> Result<HeldLock, KeyringError> {
+        match &self.locks {
+            Some(locks) => locks.lock(name, ENTRY_LOCK_WAIT),
+            None => azul_storage::lock::in_process(name, ENTRY_LOCK_WAIT),
+        }
+        .map_err(|e| KeyringError::Failed(e.to_string()))
+    }
+}
+
+impl Services for System {
+    fn get(&self, service: &str, entry: &str) -> Result<Option<String>, KeyringError> {
+        // only where an entry can be bound: the other keychain of a Mac would ask a second time after a refusal
+        if is_confirmed(entry) && !self.quiet && backing::can_confirm() {
+            return backing::unlock(service, entry, &self.reason());
+        }
+        backing::get(service, self.quiet, entry)
+    }
+
+    fn set(&self, service: &str, entry: &str, secret: &str, label: &str) -> Result<(), KeyringError> {
+        let confirmed = is_confirmed(entry) && !self.quiet && self.binds.load(std::sync::atomic::Ordering::SeqCst) && backing::can_confirm();
+        backing::set(service, self.quiet, entry, secret, label, confirmed)
+    }
+
+    fn holds(&self, service: &str, entry: &str, secret: &str) -> bool {
+        // the person would be asked again only to see that it is there
+        (is_confirmed(entry) && backing::is_confirmed(service, entry)) || matches!(self.get(service, entry), Ok(Some(back)) if back == secret)
+    }
+
+    fn delete(&self, service: &str, entry: &str) -> Result<(), KeyringError> {
+        backing::delete(service, self.quiet, entry)
+    }
+
+    fn get_quietly(&self, service: &str, entry: &str) -> Result<Option<String>, KeyringError> {
+        backing::get(service, true, entry)
+    }
+
+    fn has_other_builds(&self) -> bool {
+        cfg!(target_os = "macos")
+    }
+
+    fn are_apart(&self) -> bool {
+        cfg!(not(target_os = "android"))
+    }
+
+    fn alone(&self, entry: &str) -> Result<HeldLock, KeyringError> {
+        self.lock(&format!("place/{entry}"))
+    }
 }
 
 impl AzulKeyring {
-    /// The keyring of `namespace` (the Azlin apps: [`KeyringNamespace::azlin_shared`]); an op
-    /// may show the system's prompt.
+    /// The keyring of `namespace`. `asking`: whether an op may show the system's prompt; one that may not and would
+    /// have to answers [`KeyringError::Denied`]. `locks`: the folder its entries are held under, so that every app
+    /// and window of the user that reaches the same entries takes turns.
     #[must_use]
-    fn new(namespace: KeyringNamespace) -> Self {
-        AzulKeyring {
-            namespace,
-            quiet: false,
-            locks: None,
-        }
+    fn new(namespace: KeyringNamespace, asking: Asking, locks: Option<LockDir>) -> Self {
+        AzulKeyring { namespace, system: Placed::new(System { quiet: matches!(asking, Asking::Never), locks, reason: std::sync::Arc::default(), binds: std::sync::Arc::default() }) }
     }
 
-    /// The keyring of `namespace` that never shows a prompt: an op the system would have to
-    /// ask the user for answers [`KeyringError::Denied`].
-    #[must_use]
-    fn quiet(namespace: KeyringNamespace) -> Self {
-        AzulKeyring {
-            namespace,
-            quiet: true,
-            locks: None,
-        }
-    }
-
-    /// This keyring with `locks` as the folder its entries are held under: every app and window of
-    /// the user that reaches the same entries takes turns at the same locks.
-    #[must_use]
-    fn with_locks(mut self, locks: LockDir) -> Self {
-        self.locks = Some(locks);
-        self
+    /// Whether the entries are the Azlin programs', each in its place.
+    fn is_placed(&self) -> bool {
+        self.namespace == KeyringNamespace::azlin_shared()
     }
 
     /// Whether this keyring never shows a prompt.
     #[must_use]
     pub fn is_quiet(&self) -> bool {
-        self.quiet
+        self.system.services().quiet
     }
 
     /// The namespace this keyring reads and writes.
@@ -113,6 +169,7 @@ impl AzulKeyring {
     pub fn namespace(&self) -> &KeyringNamespace {
         &self.namespace
     }
+
 }
 
 /// The words a build with the cargo feature `memory-keyring` carries in its binary: the Azlin apps'
@@ -231,18 +288,9 @@ impl AppKeyrings {
         self.background.clone()
     }
 
-    /// The person's action `why` reaches for a credential on the UI thread (azul's `CallbackInfo::keyring_*`):
-    /// the gate opens, and the namespace for the call is given (`op` names it for the count).
-    /// `None` only if the call is not admitted, which an open gate does not do.
-    #[must_use]
-    pub fn ui_namespace_for(&self, why: &'static str, op: &str) -> Option<AzulNamespace> {
-        self.gate.open(why);
-        ui_namespace(&self.gate, op, self.user.inner().namespace())
-    }
 }
 
-/// The one function that makes a keyring: `new` for a keyring that may ask, `quiet` for one that
-/// never does, both behind `gate`.
+/// The one function that makes a keyring, behind `gate`.
 fn keyring_in(
     gate: &KeyringGate,
     namespace: KeyringNamespace,
@@ -251,39 +299,56 @@ fn keyring_in(
     // A binary that builds the Azlin keyring in a build with the feature keeps the marker.
     #[cfg(feature = "memory-keyring")]
     backing::keep_marker();
-    let keyring = match asking {
-        Asking::User => AzulKeyring::new(namespace),
-        Asking::Never => AzulKeyring::quiet(namespace),
-    };
-    GatedKeyring::new(backing::shared_locks(keyring), gate.clone())
-}
-
-/// azul's form of `namespace` for the UI thread's `CallbackInfo::keyring_*_in` - the entries it
-/// reads and writes are this crate's keyring's of the same namespace - or `None` while `gate` is
-/// closed. The UI thread's way to the keyring goes through here, so it is behind the gate as well:
-/// a caller that gets `None` makes no call. `op` names the operation for the count and the
-/// diagnostic (`get`, `store`, `delete`).
-#[must_use]
-pub fn ui_namespace(
-    gate: &KeyringGate,
-    op: &str,
-    namespace: &KeyringNamespace,
-) -> Option<AzulNamespace> {
-    gate.admit(op).ok()?;
-    Some(AzulNamespace::create(namespace.as_str()))
+    let locks = backing::shared_locks(&namespace);
+    GatedKeyring::new(AzulKeyring::new(namespace, asking, locks), gate.clone())
 }
 
 impl KeyringStore for AzulKeyring {
     fn get(&self, key: &str) -> Result<Option<String>, KeyringError> {
-        backing::get(&self.namespace, self.quiet, key)
+        if self.is_placed() { self.system.get(key) } else { self.system.services().get(self.namespace.as_str(), key) }
     }
 
     fn set(&self, key: &str, secret: &str) -> Result<(), KeyringError> {
-        backing::set(&self.namespace, self.quiet, key, secret)
+        if self.is_placed() {
+            return self.system.set(key, secret);
+        }
+        self.system.services().set(self.namespace.as_str(), key, secret, &keyring_places::label_in(self.namespace.as_str(), key))
     }
 
     fn delete(&self, key: &str) -> Result<(), KeyringError> {
-        backing::delete(&self.namespace, self.quiet, key)
+        if self.is_placed() { self.system.delete(key) } else { self.system.services().delete(self.namespace.as_str(), key) }
+    }
+
+    fn called(&self, key: &str, name: &str, reason: &str) {
+        self.system.called(key, name);
+        if !reason.is_empty() {
+            *self.system.services().reason.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = reason.to_string();
+        }
+    }
+
+    fn remake(&self, key: &str, secret: &str, how: Remake) -> Result<(), KeyringError> {
+        if !self.is_placed() {
+            return Ok(());
+        }
+        // one that is bound stays bound
+        let was_bound = is_confirmed(key) && keyring_places::place_of(key).is_some_and(|place| backing::is_confirmed(place.service, key));
+        let binds = &self.system.services().binds;
+        binds.store(how.is_bound || was_bound, std::sync::atomic::Ordering::SeqCst);
+        // a bound entry says nothing without the person: whoever read it a moment ago knows
+        let done = self.system.remake(key, secret, how.is_just_read || was_bound);
+        binds.store(false, std::sync::atomic::Ordering::SeqCst);
+        done
+    }
+
+    fn look(&self, key: &str) -> Result<Option<String>, KeyringError> {
+        if self.is_placed() { self.system.look(key) } else { self.get(key) }
+    }
+
+    fn could_be_bound(&self, key: &str) -> bool {
+        self.is_placed()
+            && is_confirmed(key)
+            && backing::can_confirm()
+            && keyring_places::place_of(key).is_some_and(|place| !backing::is_confirmed(place.service, key))
     }
 
     fn protection(&self) -> Protection {
@@ -291,11 +356,7 @@ impl KeyringStore for AzulKeyring {
     }
 
     fn hold(&self, key: &str) -> Result<HeldLock, KeyringError> {
-        match &self.locks {
-            Some(locks) => locks.lock(key, ENTRY_LOCK_WAIT),
-            None => azul_storage::lock::in_process(key, ENTRY_LOCK_WAIT),
-        }
-        .map_err(|e| KeyringError::Failed(e.to_string()))
+        self.system.services().lock(key)
     }
 }
 
@@ -304,37 +365,28 @@ impl KeyringStore for AzulKeyring {
 /// one at all.
 #[cfg(not(feature = "memory-keyring"))]
 mod backing {
-    use azul::{error::KeyringResult, misc::Keyring};
+    use azul::{
+        error::KeyringResult,
+        misc::{Keyring, KeyringNamespace as AzulNamespace, KeyringNeed, KeyringPrompt, KeyringProtection, KeyringSupport},
+        str::String as AzString,
+    };
 
-    use super::{AzulKeyring, AzulNamespace};
     use azul_storage::{
         keyring::{KeyringError, KeyringNamespace, Protection},
         lock::LockDir,
     };
 
-    /// azul's form of `namespace`. Private: only the ops of this module call azul's keyring, and
-    /// each of them was admitted by the gate before it got here.
-    fn azul_namespace(namespace: &KeyringNamespace) -> AzulNamespace {
-        AzulNamespace::create(namespace.as_str())
-    }
+    // Only the ops of this module call azul's keyring, and each of them was admitted by the gate before it got here.
 
     /// The operating system's keyring. A debug build of azul keeps its keyring in the memory of the process unless `AZ_KEYRING` says
     /// otherwise, and an app and its azul are built alike: nobody moves a key into that one.
     pub(super) const PROTECTION: Protection = if cfg!(debug_assertions) { Protection::Memory } else { Protection::Os };
 
-    /// `keyring` with the folder of the locks every process of this user shares: its entries are
-    /// changed in several steps under them, so two windows or two apps take turns.
-    pub(super) fn shared_locks(keyring: AzulKeyring) -> AzulKeyring {
-        let locks = azul_storage::lock::user_config_dir().map(|config| {
-            LockDir::new(
-                azul_storage::lock::keyring_lock_root(&config)
-                    .join(azul_storage::lock::namespace_folder(keyring.namespace().as_str())),
-            )
-        });
-        match locks {
-            Some(locks) => keyring.with_locks(locks),
-            None => keyring,
-        }
+    /// The folder of the locks every process of this user shares for the entries of `namespace`: they are changed in
+    /// several steps under them, so two windows or two apps take turns.
+    pub(super) fn shared_locks(namespace: &KeyringNamespace) -> Option<LockDir> {
+        azul_storage::lock::user_config_dir()
+            .map(|config| LockDir::new(azul_storage::lock::keyring_lock_root(&config).join(azul_storage::lock::namespace_folder(namespace.as_str()))))
     }
 
     /// What a keyring answer that is no success says.
@@ -356,12 +408,8 @@ mod backing {
         }
     }
 
-    pub(super) fn get(
-        namespace: &KeyringNamespace,
-        quiet: bool,
-        key: &str,
-    ) -> Result<Option<String>, KeyringError> {
-        let service = azul_namespace(namespace);
+    pub(super) fn get(namespace: &str, quiet: bool, key: &str) -> Result<Option<String>, KeyringError> {
+        let service = AzulNamespace::create(namespace);
         let answer = if quiet {
             Keyring::get_quietly_in(service, key)
         } else {
@@ -372,29 +420,50 @@ mod backing {
             // person dismissed. A caller that took that for "no key yet" would make a second key, so the keyring is asked
             // once more, quietly: a locked one says that it would have to ask.
             KeyringResult::NotFound if !quiet => {
-                match Keyring::get_quietly_in(azul_namespace(namespace), key) {
+                match Keyring::get_quietly_in(AzulNamespace::create(namespace), key) {
                     KeyringResult::Retrieved(secret) => Ok(Some(secret.as_str().to_string())),
                     KeyringResult::NotFound => Ok(None),
                     other => Err(error_of(&other)),
                 }
             }
             KeyringResult::Retrieved(secret) => Ok(Some(secret.as_str().to_string())),
-            KeyringResult::NotFound => Ok(None),
+            // `Invalidated`: it was bound to the person and the system deleted it (the password of the computer was taken away, or this is a new
+            // computer). It is not there, and it can be made again.
+            KeyringResult::NotFound | KeyringResult::Invalidated => Ok(None),
             other => Err(error_of(&other)),
         }
     }
 
-    pub(super) fn set(
-        namespace: &KeyringNamespace,
-        quiet: bool,
-        key: &str,
-        secret: &str,
-    ) -> Result<(), KeyringError> {
-        let service = azul_namespace(namespace);
+    /// Reads an entry the person may have to confirm (Touch ID, the password of the computer): `reason` stands in the system's sheet.
+    pub(super) fn unlock(namespace: &str, key: &str, reason: &str) -> Result<Option<String>, KeyringError> {
+        match Keyring::unlock_blocking_in(AzulNamespace::create(namespace), key, KeyringPrompt::create(reason)) {
+            KeyringResult::Retrieved(secret) => Ok(Some(secret.as_str().to_string())),
+            // `Invalidated`: it was bound to the person and the system deleted it (the password of the computer was taken away, or this is a new
+            // computer). It is not there, and it can be made again.
+            KeyringResult::NotFound | KeyringResult::Invalidated => Ok(None),
+            other => Err(error_of(&other)),
+        }
+    }
+
+    /// Whether this program can bind an entry to Touch ID or the password of the computer.
+    pub(super) fn can_confirm() -> bool {
+        Keyring::support(KeyringProtection::UserPresence) == KeyringSupport::Hardware
+    }
+
+    /// Whether the entry is there and bound so. Nobody is asked.
+    pub(super) fn is_confirmed(namespace: &str, key: &str) -> bool {
+        Keyring::needs_prompt_in(AzulNamespace::create(namespace), key) == KeyringNeed::UserPresence
+    }
+
+    /// `label`: what the system calls the entry; `confirmed`: the person confirms each time it is read.
+    pub(super) fn set(namespace: &str, quiet: bool, key: &str, secret: &str, label: &str, confirmed: bool) -> Result<(), KeyringError> {
+        let service = AzulNamespace::create(namespace);
+        let named = KeyringPrompt::create("").with_item_label(AzString::from(label));
         let answer = if quiet {
-            Keyring::store_quietly_in(service, key, secret)
+            Keyring::store_named_quietly_in(service, key, secret, named)
         } else {
-            Keyring::store_blocking_in(service, key, secret)
+            let protection = if confirmed { KeyringProtection::UserPresence } else { KeyringProtection::DeviceUnlocked };
+            Keyring::store_protected_blocking_in(service, key, secret, protection, named)
         };
         match answer {
             KeyringResult::Stored => Ok(()),
@@ -402,12 +471,8 @@ mod backing {
         }
     }
 
-    pub(super) fn delete(
-        namespace: &KeyringNamespace,
-        quiet: bool,
-        key: &str,
-    ) -> Result<(), KeyringError> {
-        let service = azul_namespace(namespace);
+    pub(super) fn delete(namespace: &str, quiet: bool, key: &str) -> Result<(), KeyringError> {
+        let service = AzulNamespace::create(namespace);
         let answer = if quiet {
             Keyring::delete_quietly_in(service, key)
         } else {
@@ -430,8 +495,10 @@ mod backing {
         sync::{Mutex, MutexGuard, PoisonError},
     };
 
-    use super::AzulKeyring;
-    use azul_storage::keyring::{KeyringError, KeyringNamespace, Protection};
+    use azul_storage::{
+        keyring::{KeyringError, KeyringNamespace, Protection},
+        lock::LockDir,
+    };
 
     /// Entries by (namespace, entry name).
     type Entries = BTreeMap<(String, String), String>;
@@ -459,39 +526,38 @@ mod backing {
         ENTRIES.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn at(namespace: &KeyringNamespace, key: &str) -> (String, String) {
-        (namespace.as_str().to_string(), key.to_string())
+    fn at(namespace: &str, key: &str) -> (String, String) {
+        (namespace.to_string(), key.to_string())
     }
 
-    /// `keyring` as it is: the map is this process's, so the locks that hold its entries are too
-    /// (no lock folder in the user's configuration folder).
-    pub(super) fn shared_locks(keyring: AzulKeyring) -> AzulKeyring {
-        keyring
+    /// None: the map is this process's, so the locks that hold its entries are too (no lock folder in the user's
+    /// configuration folder).
+    pub(super) fn shared_locks(_namespace: &KeyringNamespace) -> Option<LockDir> {
+        None
     }
 
-    pub(super) fn get(
-        namespace: &KeyringNamespace,
-        _quiet: bool,
-        key: &str,
-    ) -> Result<Option<String>, KeyringError> {
+    pub(super) fn get(namespace: &str, _quiet: bool, key: &str) -> Result<Option<String>, KeyringError> {
         Ok(entries().get(&at(namespace, key)).cloned())
     }
 
-    pub(super) fn set(
-        namespace: &KeyringNamespace,
-        _quiet: bool,
-        key: &str,
-        secret: &str,
-    ) -> Result<(), KeyringError> {
+    pub(super) fn unlock(namespace: &str, key: &str, _reason: &str) -> Result<Option<String>, KeyringError> {
+        get(namespace, false, key)
+    }
+
+    pub(super) const fn can_confirm() -> bool {
+        false
+    }
+
+    pub(super) const fn is_confirmed(_namespace: &str, _key: &str) -> bool {
+        false
+    }
+
+    pub(super) fn set(namespace: &str, _quiet: bool, key: &str, secret: &str, _label: &str, _confirmed: bool) -> Result<(), KeyringError> {
         entries().insert(at(namespace, key), secret.to_string());
         Ok(())
     }
 
-    pub(super) fn delete(
-        namespace: &KeyringNamespace,
-        _quiet: bool,
-        key: &str,
-    ) -> Result<(), KeyringError> {
+    pub(super) fn delete(namespace: &str, _quiet: bool, key: &str) -> Result<(), KeyringError> {
         entries().remove(&at(namespace, key));
         Ok(())
     }
@@ -506,10 +572,9 @@ mod tests {
         KeyringGate::opened_for("a test of the entries")
     }
 
-    /// A closed gate never calls the system: not a read, not a write, not a delete, and no azul
-    /// namespace is handed to the UI thread.
+    /// A closed gate never calls the system: not a read, not a write, not a delete.
     #[test]
-    fn a_closed_gate_turns_every_operation_away_and_hands_the_ui_thread_no_namespace() {
+    fn a_closed_gate_turns_every_operation_away() {
         let closed = KeyringGate::closed();
         let user = azlin_keyring(&closed, Asking::User);
         let never = azlin_keyring(&closed, Asking::Never);
@@ -519,17 +584,15 @@ mod tests {
             assert_eq!(keyring.set(entry, "x"), Err(KeyringError::Deferred));
             assert_eq!(keyring.delete(entry), Err(KeyringError::Deferred));
         }
-        assert!(ui_namespace(&closed, "get", &KeyringNamespace::azlin_shared()).is_none());
-        assert_eq!(closed.refused(), 7);
+        assert_eq!(closed.refused(), 6);
         assert_eq!(closed.admitted(), 0);
         // the map was not touched: after the gate opens the entry is not there
         assert!(closed.open("a test"));
         assert_eq!(user.get(entry), Ok(None));
-        assert!(ui_namespace(&closed, "get", &KeyringNamespace::azlin_shared()).is_some());
     }
 
     /// The app's two keyrings behind one gate: the background one waits for the person, and the
-    /// person's first operation - on a worker or on the UI thread - opens it for both.
+    /// person's first operation opens it for both.
     #[test]
     fn the_background_keyring_waits_and_the_persons_opens_the_gate_for_both() {
         let entry = "azul-storage/tests/memory-keyring/app-keyrings";
@@ -548,10 +611,6 @@ mod tests {
         let clone = keyrings.clone();
         assert!(clone.gate().is_open(), "the clones share the gate");
 
-        let ui = AppKeyrings::closed("another action");
-        assert!(!ui.gate().is_open());
-        assert!(ui.ui_namespace_for("the UI thread's call", "get").is_some());
-        assert_eq!(ui.gate().opened_by(), Some("the UI thread's call"));
         assert!(AppKeyrings::opened_for("a command").gate().is_open());
     }
 
@@ -593,7 +652,7 @@ mod tests {
             Some("in the background")
         );
         let other = GatedKeyring::new(
-            AzulKeyring::new(KeyringNamespace::named("org.example.memory-keyring-test")),
+            AzulKeyring::new(KeyringNamespace::named("org.example.memory-keyring-test"), Asking::User, None),
             gate(),
         );
         assert_eq!(
@@ -718,7 +777,7 @@ mod tests {
     #[test]
     fn the_entries_of_a_test_build_are_held_in_process_and_no_lock_folder_is_named() {
         let keyring = azlin_keyring(&gate(), Asking::User);
-        assert!(keyring.inner().locks.is_none(), "{keyring:?}");
+        assert!(keyring.inner().system.services().locks.is_none(), "{keyring:?}");
         let held = keyring
             .hold("azul-storage/tests/memory-keyring/held")
             .unwrap();

@@ -411,7 +411,7 @@ pub(super) fn run_test_binary(config: &Config, chain: &ChainStore, args: &[Strin
     }
     // a miss, or a hit that is compiled again to be compared
     let compile_start = Instant::now();
-    let (code, stderr) = match run_real(args, &remap_flags(&prepared), true) {
+    let (code, stderr) = match run_real(args, &remap_flags(&prepared), true, Some(prepared.in_bytes)) {
         Ok(done) => done,
         Err(why) => {
             eprintln!("AzCI: {why}");

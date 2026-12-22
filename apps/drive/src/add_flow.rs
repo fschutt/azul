@@ -775,6 +775,7 @@ pub(crate) fn add_slot(
     match secret {
         Some(secret) if !in_keyring => keyring(
             info,
+            app,
             s,
             KeyringOp::Store {
                 drive_id: id.clone(),

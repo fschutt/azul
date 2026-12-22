@@ -8,7 +8,16 @@
 //!   `kSecUseAuthenticationUISkip` and return `WouldPrompt` for protected items.
 //! - Protected `Store` fails with `NotEnrolled`/`Unavailable` rather than weakening protection.
 //! - Operations run on the dispatcher's worker thread so authentication sheets never block the UI.
-//! - On macOS without `keychain-access-groups` entitlement, protected levels return `Unavailable`.
+//! - macOS has two keychains. A program signed with the entitlement `keychain-access-groups` keeps the items of a
+//!   service in the data protection keychain when the entitlement names a group for that service, `<team>.<service>`
+//!   ([`team_group`]): every program of the team with that group shares them and the system asks nothing, but for an
+//!   item with a protection level, which it asks Touch ID or the password for. What such a program finds only in the
+//!   login keychain moves over. A service without a group stays in the login keychain, where the team's command line
+//!   tools find it: they cannot have the entitlement. So does everything of a program without it (a try-out build):
+//!   macOS asks about each item another program made, by the label the item was made with, and protected levels
+//!   return `Unavailable`.
+//! - A query that names no keychain reaches BOTH on macOS (`SecItemCategorizeQuery` in Apple's SecItem.cpp). One that
+//!   is meant for the login keychain names it ([`in_login_keychain`]).
 
 use std::sync::{Mutex, PoisonError};
 
@@ -21,10 +30,7 @@ use security_framework::os::macos::keychain::SecKeychain;
 use security_framework::{
     access_control::{ProtectionMode, SecAccessControl},
     item::{update_item, ItemClass, ItemSearchOptions, ItemUpdateOptions, Limit, SearchResult},
-    passwords::{
-        delete_generic_password, get_generic_password, set_generic_password,
-        set_generic_password_options, PasswordOptions,
-    },
+    passwords::{delete_generic_password_options, generic_password, set_generic_password_options, PasswordOptions},
 };
 
 use super::{
@@ -68,8 +74,8 @@ pub(super) fn handle(service: &str, req: &KeyringRequest, interaction: Interacti
             key,
             secret,
             protection,
-            prompt: _,
-        } => store(service, key.as_str(), secret.as_str().as_bytes(), *protection, interaction),
+            prompt,
+        } => store(service, key.as_str(), secret.as_str().as_bytes(), prompt.item_label.as_str(), *protection, interaction),
         KeyringRequest::Get { key } => get(service, key.as_str()),
         KeyringRequest::Unlock { key, prompt } => unlock(service, key.as_str(), prompt, interaction),
         KeyringRequest::Delete { key } => delete(service, key.as_str()),
@@ -100,10 +106,76 @@ fn device_state_for(level: Level) -> DeviceState {
     }
 }
 
-/// Whether this build can bind items to a user check: iOS always (the data-protection keychain is the only one);
+/// Whether this build can bind items to a user check: iOS always (the data protection keychain is the only one);
 /// macOS only with the `keychain-access-groups` entitlement, which a signed app has and an unsigned build lacks.
-const fn can_bind_items() -> bool {
-    cfg!(target_os = "ios")
+fn can_bind_items() -> bool {
+    cfg!(target_os = "ios") || !team_groups().is_empty()
+}
+
+/// The keychain access groups in the entitlement `keychain-access-groups` of this program's signature. None without the
+/// entitlement, and none on iOS, where the system fills the group in.
+#[cfg(target_os = "macos")]
+fn team_groups() -> &'static [String] {
+    static GROUPS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    GROUPS.get_or_init(macos::access_groups)
+}
+
+#[cfg(not(target_os = "macos"))]
+const fn team_groups() -> &'static [String] {
+    &[]
+}
+
+/// The group of `service` (or of the records beside it), when this program has one: `<team>.<service>`.
+fn team_group(service: &str) -> Option<&'static str> {
+    logic::group_of(team_groups(), service)
+}
+
+#[cfg(target_os = "macos")]
+mod macos {
+    use std::ffi::c_void;
+
+    use objc2::rc::Retained;
+    use objc2_foundation::{NSArray, NSString};
+
+    // `<Security/SecTask.h>`; the CoreFoundation types are toll-free bridged to the Foundation ones used here.
+    #[link(name = "Security", kind = "framework")]
+    extern "C" {
+        fn SecTaskCreateFromSelf(allocator: *const c_void) -> *mut c_void;
+        fn SecTaskCopyValueForEntitlement(task: *mut c_void, entitlement: *const NSString, error: *mut *mut c_void) -> *mut c_void;
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFRelease(object: *const c_void);
+        fn CFGetTypeID(object: *const c_void) -> usize;
+        fn CFArrayGetTypeID() -> usize;
+    }
+
+    /// What the signature of this process says; an ad hoc signature has no entitlement.
+    pub(super) fn access_groups() -> Vec<String> {
+        groups().unwrap_or_default()
+    }
+
+    fn groups() -> Option<Vec<String>> {
+        let name = NSString::from_str("keychain-access-groups");
+        // SAFETY: a task made for this process and released here. The value is released by its `Retained`, or here when it is no array.
+        let groups = unsafe {
+            let task = SecTaskCreateFromSelf(std::ptr::null());
+            if task.is_null() {
+                return None;
+            }
+            let value = SecTaskCopyValueForEntitlement(task, Retained::as_ptr(&name), std::ptr::null_mut());
+            CFRelease(task);
+            if value.is_null() {
+                return None;
+            }
+            if CFGetTypeID(value) != CFArrayGetTypeID() {
+                CFRelease(value);
+                return None;
+            }
+            Retained::from_raw(value.cast::<NSArray<NSString>>())?
+        };
+        Some(groups.iter().map(|group| group.to_string()).collect())
+    }
 }
 
 /// What this device does for `level`: never a sheet.
@@ -124,18 +196,72 @@ pub(super) fn support(level: KeyringProtection) -> KeyringSupport {
 
 // Items
 
+/// The item `key` of `service` in the keychain of this build.
+fn item(service: &str, key: &str) -> PasswordOptions {
+    let mut item = PasswordOptions::new_generic_password(service, key);
+    if let Some(group) = team_group(service) {
+        item.use_protected_keychain();
+        item.set_access_group(group);
+    }
+    item
+}
+
+/// A search for the item `key` of `service` in the keychain of this build.
+fn search_for(service: &str, key: &str) -> ItemSearchOptions {
+    let mut search = ItemSearchOptions::new();
+    search.class(ItemClass::generic_password()).service(service).account(key);
+    if let Some(group) = team_group(service) {
+        search.ignore_legacy_keychains().access_group(group);
+    }
+    search
+}
+
+/// A search for the item `key` of `service` in the login keychain and nowhere else: a query that names no keychain reaches the
+/// team's as well, and a delete would take the item out of both. `None`: this session has no login keychain.
+#[cfg(target_os = "macos")]
+fn in_login_keychain(service: &str, key: &str) -> Option<ItemSearchOptions> {
+    let login = SecKeychain::default().ok()?;
+    let mut search = ItemSearchOptions::new();
+    search.keychains(&[login]).class(ItemClass::generic_password()).service(service).account(key);
+    Some(search)
+}
+
+/// iOS has one keychain.
+#[cfg(not(target_os = "macos"))]
+const fn in_login_keychain(_service: &str, _key: &str) -> Option<ItemSearchOptions> {
+    None
+}
+
+/// Writes an unprotected item. `label`: its name in the system's list and in its question. The question shows the
+/// label an item was MADE with, so a new item gets it from the start.
+fn write_plain(service: &str, key: &str, secret: &[u8], label: &str) -> Result<(), i32> {
+    let is_new = !label.is_empty() && matches!(item_state(service, key), Ok(ItemState::Absent));
+    let mut options = item(service, key);
+    if is_new {
+        options.set_label(label);
+    }
+    set_generic_password_options(secret, options).map_err(|error| error.code())?;
+    if !is_new && !label.is_empty() {
+        let mut update = ItemUpdateOptions::new();
+        update.set_label(label);
+        // The secret is written: a label that stays the older one is no failure.
+        let _older_label = update_item(&search_for(service, key), &update);
+    }
+    Ok(())
+}
+
 /// The meta record of `key`'s protected item, when there is one (an unprotected item has none).
 fn read_meta(service: &str, key: &str) -> Option<Level> {
-    let bytes = get_generic_password(&meta_service(service), key).ok()?;
+    let bytes = generic_password(item(&meta_service(service), key)).ok()?;
     decode_meta(&bytes).map(|(level, _)| level)
 }
 
 fn write_meta(service: &str, key: &str, level: Level) -> Result<(), i32> {
-    set_generic_password(&meta_service(service), key, &encode_meta(level, None)).map_err(|error| error.code())
+    write_plain(&meta_service(service), key, &encode_meta(level, None), "")
 }
 
 fn delete_item(service: &str, key: &str) -> Result<(), i32> {
-    match delete_generic_password(service, key) {
+    match delete_generic_password_options(item(service, key)) {
         Ok(()) => Ok(()),
         // Already absent: a delete is idempotent.
         Err(error) if error.code() == ERR_SEC_ITEM_NOT_FOUND => Ok(()),
@@ -145,13 +271,8 @@ fn delete_item(service: &str, key: &str) -> Result<(), i32> {
 
 /// Checks item presence by querying attributes only (never triggers an authentication prompt).
 fn item_state(service: &str, key: &str) -> Result<ItemState, i32> {
-    let mut search = ItemSearchOptions::new();
-    search
-        .class(ItemClass::generic_password())
-        .service(service)
-        .account(key)
-        .load_attributes(true)
-        .limit(Limit::Max(1));
+    let mut search = search_for(service, key);
+    search.load_attributes(true).limit(Limit::Max(1));
     match search.search() {
         Ok(found) if !found.is_empty() => Ok(ItemState::Present),
         Ok(_) => Ok(ItemState::Absent),
@@ -186,19 +307,20 @@ fn result_of(outcome: Outcome, stored: KeyringResult) -> KeyringResult {
 
 // Operations
 
-fn store(service: &str, key: &str, secret: &[u8], protection: KeyringProtection, interaction: Interaction) -> KeyringResult {
+fn store(service: &str, key: &str, secret: &[u8], label: &str, protection: KeyringProtection, interaction: Interaction) -> KeyringResult {
     let Some(level) = level_of(protection) else {
         // Replace previously protected items rather than updating in place (updating can prompt);
         // delete the meta record afterwards so it cannot misclassify the plain item.
         if read_meta(service, key).is_some() {
             let _ = delete_item(service, key);
         }
-        return match set_generic_password(service, key, secret) {
+        return match write_plain(service, key, secret, label) {
             Ok(()) => {
                 let _ = delete_item(&meta_service(service), key);
+                forget_in_login_keychain(service, key);
                 KeyringResult::Stored
             }
-            Err(error) => result_of(logic::after_store(error.code(), false, DeviceState::Ready), KeyringResult::Stored),
+            Err(status) => result_of(logic::after_store(status, false, DeviceState::Ready), KeyringResult::Stored),
         };
     };
     // A protected item is made from a user's action only (the dispatcher's `UserCheck`).
@@ -227,15 +349,20 @@ fn store(service: &str, key: &str, secret: &[u8], protection: KeyringProtection,
             return result_of(logic::after_store(error.code(), true, device_state_for(level)), KeyringResult::Stored);
         }
     };
-    let mut options = PasswordOptions::new_generic_password(service, key);
+    // The data protection keychain: the only one on iOS; on macOS `item` names it (`can_bind_items` asked for the entitlement).
+    let mut options = item(service, key);
     options.set_access_control(access);
-    // The data-protection keychain: the only one on iOS; on macOS it needs the keychain-access-groups entitlement
-    // (`can_bind_items` is false there, so this point is not reached).
+    if !label.is_empty() {
+        options.set_label(label);
+    }
     #[cfg(target_os = "ios")]
     options.use_protected_keychain();
     match set_generic_password_options(secret, options) {
         Ok(()) => match write_meta(service, key, level) {
-            Ok(()) => KeyringResult::Stored,
+            Ok(()) => {
+                forget_in_login_keychain(service, key);
+                KeyringResult::Stored
+            }
             Err(status) => {
                 // No meta record = an item an app could not tell from a plain one: not kept.
                 let _ = delete_item(service, key);
@@ -261,20 +388,45 @@ fn get(service: &str, key: &str) -> KeyringResult {
             Err(status) => result_of(logic::after_plain_read(status, true), KeyringResult::Stored),
         };
     }
-    read_unprotected(service, key)
+    match read_unprotected(service, key) {
+        KeyringResult::NotFound => from_login_keychain(service, key),
+        answer => answer,
+    }
+}
+
+/// For a program that keeps its items in the keychain of its team: the item `key` that is still in the login keychain,
+/// where a build without the entitlement had put it. It is written to the team's keychain, read back, and only then
+/// taken out of the login keychain. macOS may ask about it once.
+fn from_login_keychain(service: &str, key: &str) -> KeyringResult {
+    let Some(mut search) = team_group(service).and_then(|_| in_login_keychain(service, key)) else {
+        return KeyringResult::NotFound;
+    };
+    let found = search.load_data(true).limit(Limit::Max(1)).search();
+    let bytes = match found.map(|items| items.into_iter().find_map(|item| if let SearchResult::Data(bytes) = item { Some(bytes) } else { None })) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return KeyringResult::NotFound,
+        Err(error) => return result_of(logic::after_plain_read(error.code(), false), KeyringResult::Stored),
+    };
+    let is_moved = write_plain(service, key, &bytes, "").is_ok() && matches!(generic_password(item(service, key)), Ok(back) if back == bytes);
+    if is_moved {
+        forget_in_login_keychain(service, key);
+    }
+    text_of(bytes)
+}
+
+/// Takes the item `key` out of the login keychain, for a program whose items are in the keychain of its team: it is
+/// there, so one that stays behind does no harm (the team's keychain is read first).
+fn forget_in_login_keychain(service: &str, key: &str) {
+    if let Some(search) = team_group(service).and_then(|_| in_login_keychain(service, key)) {
+        let _ = search.delete();
+    }
 }
 
 /// Reads an item without showing UI via `kSecUseAuthenticationUISkip`, returning `WouldPrompt` if
 /// authentication is required (falls back to `get_generic_password` on `errSecParam`).
 fn read_unprotected(service: &str, key: &str) -> KeyringResult {
-    let mut search = ItemSearchOptions::new();
-    search
-        .class(ItemClass::generic_password())
-        .service(service)
-        .account(key)
-        .load_data(true)
-        .limit(Limit::Max(1))
-        .skip_authenticated_items(true);
+    let mut search = search_for(service, key);
+    search.load_data(true).limit(Limit::Max(1)).skip_authenticated_items(true);
     let status = match search.search() {
         Ok(found) => {
             let data = found.into_iter().find_map(|item| match item {
@@ -288,7 +440,7 @@ fn read_unprotected(service: &str, key: &str) -> KeyringResult {
             }
         }
         Err(error) if error.code() == ERR_SEC_PARAM => {
-            return match get_generic_password(service, key) {
+            return match generic_password(item(service, key)) {
                 Ok(bytes) => text_of(bytes),
                 Err(error) => result_of(logic::after_plain_read(error.code(), false), KeyringResult::Stored),
             };
@@ -312,9 +464,10 @@ fn unlock(service: &str, key: &str, prompt: &KeyringPrompt, interaction: Interac
     if meta.is_none() {
         // No meta record: a plain item, read as it is - unless the keychain says it is bound to a check anyway (an item an
         // older azul made with an access control, before the records existed): the sheet below reads that one.
-        let plain = read_unprotected(service, key);
-        if plain != KeyringResult::WouldPrompt {
-            return plain;
+        match read_unprotected(service, key) {
+            KeyringResult::WouldPrompt => {}
+            KeyringResult::NotFound => return from_login_keychain(service, key),
+            plain => return plain,
         }
     }
     let level = meta.unwrap_or(Level::UserPresence);
@@ -330,13 +483,8 @@ fn unlock(service: &str, key: &str, prompt: &KeyringPrompt, interaction: Interac
             context.setLocalizedCancelTitle(Some(&NSString::from_str(prompt.cancel_label.as_str())));
         }
     }
-    let mut search = ItemSearchOptions::new();
-    search
-        .class(ItemClass::generic_password())
-        .service(service)
-        .account(key)
-        .load_data(true)
-        .limit(Limit::Max(1));
+    let mut search = search_for(service, key);
+    search.load_data(true).limit(Limit::Max(1));
     // The context carries the reason and the cancel title of the sheet. The typed setter wants a `core-foundation`
     // object, a crate this one does not depend on; the raw one takes the retained context as it is.
     #[allow(deprecated)]
@@ -378,6 +526,14 @@ fn unlock(service: &str, key: &str, prompt: &KeyringPrompt, interaction: Interac
 
 /// `keyring_delete`: the item and its meta record; deleting what is not there is a success.
 fn delete(service: &str, key: &str) -> KeyringResult {
+    // the login keychain first: one that could not be removed there would come back at the next read
+    if let Some(search) = team_group(service).and_then(|_| in_login_keychain(service, key)) {
+        if let Err(error) = search.delete() {
+            if error.code() != ERR_SEC_ITEM_NOT_FOUND {
+                return result_of(logic::after_plain_read(error.code(), false), KeyringResult::Deleted);
+            }
+        }
+    }
     let item = delete_item(service, key);
     let meta = delete_item(&meta_service(service), key);
     match (item, meta) {
@@ -414,17 +570,12 @@ pub(super) fn move_entry(key: &str, from: &str, to: &str) -> bool {
 }
 
 fn move_one(key: &str, from: &str, to: &str) -> bool {
-    let mut search = ItemSearchOptions::new();
-    search
-        .class(ItemClass::generic_password())
-        .service(from)
-        .account(key);
     let mut update = ItemUpdateOptions::new();
     update.set_service(to);
-    match update_item(&search, &update) {
+    match update_item(&search_for(from, key), &update) {
         Ok(()) => true,
         Err(e) if e.code() == ERR_SEC_ITEM_NOT_FOUND => true,
-        Err(e) if e.code() == ERR_SEC_DUPLICATE_ITEM => match delete_generic_password(from, key) {
+        Err(e) if e.code() == ERR_SEC_DUPLICATE_ITEM => match delete_generic_password_options(item(from, key)) {
             Ok(()) => true,
             Err(e) => e.code() == ERR_SEC_ITEM_NOT_FOUND,
         },

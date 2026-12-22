@@ -512,6 +512,11 @@ impl Line {
         let (request, shared, core) = (&claim.inner.request, &claim.inner.shared, &self.core);
         // Most sites end here: nobody has switched their line on.
         let Some(site) = self.of_site(&claim.inner.host).filter(|site| !site.off.load(Ordering::SeqCst)) else { return http(404, "AZ_NOT_FOUND", "not found") };
+        // A request whose preview cookie no open grant matches never reaches the live version (it is not loaded yet, or the preview is over): it
+        // gets the proxy's "not available" page, so no write and no read falls through to the live site.
+        if rollout::holds_dead_preview(shared, claim.extras.cookie.as_deref(), now) {
+            return http(409, "AZ_PREVIEW_OVER", "this preview is not ready yet, or it is over");
+        }
         // The version of this visitor, as the pages choose it.
         let probe = http::parse(format!("GET {PATH} HTTP/1.1\r\nHost: {}", claim.inner.host).as_bytes()).ok();
         let version = probe.and_then(|probe| match rollout::choose(shared, &probe, &Visit { address, extras: &claim.extras, secure }, now) {

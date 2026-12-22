@@ -7,7 +7,7 @@
 //! [`request_quietly_blocking`] (unprotected items only; protected ops return `WouldPrompt`).
 //!
 //! Entries are isolated by [`KeyringNamespace`] (defaulting to the app id, or shared namespaces
-//! such as `io.azlin.shared`); legacy `com.azul.keyring` entries migrate on first access, and so do
+//! such as `com.example.notes`); legacy `com.azul.keyring` entries migrate on first access, and so do
 //! the entries an app kept under an id it had before ([`app_identity::earlier_ids`]).
 //!
 //! [`app_identity::earlier_ids`]: crate::desktop::app_identity::earlier_ids
@@ -327,6 +327,20 @@ pub fn request_blocking(namespace: &KeyringNamespace, req: &KeyringRequest) -> K
         req,
         &backend_of_run(),
         Interaction::Dialogs,
+        &process_user(),
+    )
+}
+
+/// [`request_blocking`] from the user's own action: it may show the sheet of a protected item (Touch ID, the password of
+/// the computer).
+#[must_use]
+pub fn request_with_sheet_blocking(namespace: &KeyringNamespace, req: &KeyringRequest) -> KeyringResult {
+    answer_as(
+        &service_of(namespace),
+        earlier_services(namespace),
+        req,
+        &backend_of_run(),
+        Interaction::UserCheck,
         &process_user(),
     )
 }
@@ -951,14 +965,13 @@ impl Default for Keyring {
 }
 
 fn plain_store(key: AzString, secret: AzString) -> KeyringRequest {
+    store_request(key, secret, KeyringProtection::DeviceUnlocked, KeyringPrompt::default())
+}
+
+fn store_request(key: AzString, secret: AzString, protection: KeyringProtection, prompt: KeyringPrompt) -> KeyringRequest {
     let mut secret = secret;
     secret.set_secret(true);
-    KeyringRequest::Store {
-        key,
-        secret,
-        protection: KeyringProtection::DeviceUnlocked,
-        prompt: KeyringPrompt::default(),
-    }
+    KeyringRequest::Store { key, secret, protection, prompt }
 }
 
 impl Keyring {
@@ -1053,6 +1066,49 @@ impl Keyring {
         request_blocking(&namespace, &plain_store(key, secret))
     }
 
+    /// Stores `secret` under `key` in `namespace` behind `protection`, on this thread, which may show the
+    /// system's sheet: call it from the user's action. `prompt` names the item in the system's keyring
+    /// (`item_label`) and is the text of the sheet.
+    ///
+    /// # Arguments
+    ///
+    /// * `namespace` - Namespace parameter (`KeyringNamespace`, passed as `KeyringNamespace`).
+    /// * `key` - Lookup or entry key string (for example `"theme"`).
+    /// * `secret` - Secret string (for example `"Hello"`).
+    /// * `protection` - Protection parameter (`KeyringProtection`, passed as `KeyringProtection`).
+    /// * `prompt` - Prompt parameter (`KeyringPrompt`, passed as `KeyringPrompt`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `KeyringResult` value from `Keyring::store_protected_blocking_in`.
+    #[must_use]
+    pub fn store_protected_blocking_in(
+        namespace: KeyringNamespace,
+        key: AzString,
+        secret: AzString,
+        protection: KeyringProtection,
+        prompt: KeyringPrompt,
+    ) -> KeyringResult {
+        request_with_sheet_blocking(&namespace, &store_request(key, secret, protection, prompt))
+    }
+
+    /// Reads the secret stored under `key` in `namespace`, on this thread, behind the user check its
+    /// protection asks, with the text of `prompt`. An unprotected item is read plainly.
+    ///
+    /// # Arguments
+    ///
+    /// * `namespace` - Namespace parameter (`KeyringNamespace`, passed as `KeyringNamespace`).
+    /// * `key` - Lookup or entry key string (for example `"theme"`).
+    /// * `prompt` - Prompt parameter (`KeyringPrompt`, passed as `KeyringPrompt`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `KeyringResult` value from `Keyring::unlock_blocking_in`.
+    #[must_use]
+    pub fn unlock_blocking_in(namespace: KeyringNamespace, key: AzString, prompt: KeyringPrompt) -> KeyringResult {
+        request_with_sheet_blocking(&namespace, &KeyringRequest::Unlock { key, prompt })
+    }
+
     /// Removes the item stored under `key` in `namespace`, on this thread.
     ///
     /// # Arguments
@@ -1102,6 +1158,24 @@ impl Keyring {
         secret: AzString,
     ) -> KeyringResult {
         request_quietly_blocking(&namespace, &plain_store(key, secret))
+    }
+
+    /// `store_quietly_in` for an item with a name: `prompt` names it in the system's keyring
+    /// (`item_label`). No sheet is shown.
+    ///
+    /// # Arguments
+    ///
+    /// * `namespace` - Namespace parameter (`KeyringNamespace`, passed as `KeyringNamespace`).
+    /// * `key` - Lookup or entry key string (for example `"theme"`).
+    /// * `secret` - Secret string (for example `"Hello"`).
+    /// * `prompt` - Prompt parameter (`KeyringPrompt`, passed as `KeyringPrompt`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `KeyringResult` value from `Keyring::store_named_quietly_in`.
+    #[must_use]
+    pub fn store_named_quietly_in(namespace: KeyringNamespace, key: AzString, secret: AzString, prompt: KeyringPrompt) -> KeyringResult {
+        request_quietly_blocking(&namespace, &store_request(key, secret, KeyringProtection::DeviceUnlocked, prompt))
     }
 
     /// `delete_blocking_in` without ever showing a prompt (`Denied`

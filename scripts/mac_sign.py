@@ -3,7 +3,8 @@
 
     mac_sign.py <app> <Name.app> <out.dmg> --identity "Developer ID Application: Name (TEAMID)" --profile azlin [--dry-run]
 
-<app> is the package, the slug or the folder of the app (for its entitlements). Before the first time, once, in the app Terminal:
+<app> is the package, the slug or the folder of the app (for its entitlements). --provision names Apple's provisioning profile for the app (kind
+"Developer ID", with Keychain Sharing): the app shares its keychain items with our other programs then, and macOS asks about none. Before the first time, once, in the app Terminal:
 
     xcrun notarytool store-credentials azlin --apple-id <Apple ID> --team-id <TEAMID>      (it asks for an app-specific password)
 
@@ -84,7 +85,7 @@ def accepted(command, path):
         raise SignError(f"a stranger's Mac would warn about {pathlib.Path(path).name}: {said.strip()[:300]}")
 
 
-def sign(meta, app, dmg, identity, profile):
+def sign(meta, app, dmg, identity, profile, provision=None):
     app, dmg = pathlib.Path(app), pathlib.Path(dmg)
     if not identity.startswith("Developer ID Application: "):
         raise SignError(f"{identity!r} is no Developer ID Application certificate")
@@ -93,7 +94,7 @@ def sign(meta, app, dmg, identity, profile):
     codesign = shutil.which("codesign")
     if not codesign:
         raise SignError("codesign is not here: this runs on a Mac")
-    app_bundle.codesign_app(codesign, app, libraries(app), meta, identity)
+    app_bundle.codesign_app(codesign, app, libraries(app), meta, identity, provision)
     with tempfile.TemporaryDirectory(prefix="notarize-") as work:
         packed = pathlib.Path(work) / "app.zip"
         run(["ditto", "-c", "-k", "--keepParent", app, packed])
@@ -111,11 +112,11 @@ def sign(meta, app, dmg, identity, profile):
         raise
 
 
-def dry_run(meta, app, dmg, identity, profile):
+def dry_run(meta, app, dmg, identity, profile, provision=None):
     print("codesign --options runtime --timestamp --sign", shlex.quote(identity), "on:")
     for path in [*libraries(app), pathlib.Path(app)]:
         print("  ", path)
-    print("entitlements:", ", ".join(app_bundle.macos_entitlements(meta)) or "none")
+    print("entitlements:", ", ".join(app_bundle.macos_entitlements(meta, provision)) or "none")
     print(f"xcrun notarytool submit --keychain-profile {shlex.quote(profile)} --wait, stapler, spctl: for the app, then for {dmg}")
 
 
@@ -126,10 +127,11 @@ def main(argv):
     ap.add_argument("dmg")
     ap.add_argument("--identity", required=True)
     ap.add_argument("--profile", required=True)
+    ap.add_argument("--provision")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args(argv)
     try:
-        (dry_run if args.dry_run else sign)(app_meta.find(args.app), args.bundle, args.dmg, args.identity, args.profile)
+        (dry_run if args.dry_run else sign)(app_meta.find(args.app), args.bundle, args.dmg, args.identity, args.profile, args.provision)
     except (SignError, mac_dmg.DmgError, app_meta.MetaError, OSError) as e:
         print(f"mac_sign: {e}", file=sys.stderr)
         return 1

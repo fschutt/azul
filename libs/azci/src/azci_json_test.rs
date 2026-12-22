@@ -158,7 +158,7 @@ fn a_line_counts_only_when_it_was_approved_word_for_word() {
 fn the_schema_knows_the_keys_that_the_reader_knows() {
     let schema: Value = serde_json::from_str(SCHEMA).unwrap();
     let keys = |value: &Value| value["properties"].as_object().unwrap().keys().cloned().collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
-    assert_eq!(keys(&schema), ["$schema", "hooks", "images", "network", "pages", "secrets", "version"]);
+    assert_eq!(keys(&schema), ["$schema", "hooks", "images", "native", "network", "pages", "secrets", "version"]);
     assert_eq!(keys(&schema["properties"]["network"]), ["allow", "default", "github", "providers", "redirects"]);
     let network = &schema["properties"]["network"]["properties"];
     assert_eq!(keys(&network["github"]["oneOf"][1]), KINDS.iter().map(|kind| (*kind).to_string()).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>());
@@ -193,4 +193,18 @@ fn the_key_of_the_pages_is_known_also_when_its_line_does_not_count() {
     let gone = Rules::of(Some(&read(r#"{"version": 1, "secrets": {"from": {"KEY": {"vault": "team", "path": "KEY"}}}}"#).unwrap()), &approved);
     assert!(gone.deploy().is_none() && gone.keys.contains("KEY"));
     assert!(Rules::of(None, &BTreeSet::new()).keys.is_empty());
+}
+
+#[test]
+fn more_of_the_machine_is_a_line_that_waits_for_a_yes() {
+    let file = read(r#"{"version": 1, "native": {"cpus": 6, "memory": 7, "disk": 25, "minutes": 240}}"#).unwrap();
+    let line = file.asks.iter().next().unwrap().to_string();
+    assert_eq!(line, "give a native job 6 processors, 7168 MB of memory, 25600 MB of disk and 240 minutes");
+    let limits = |file: &File, approved: &BTreeSet<String>| Rules::of(Some(file), approved).asks.iter().find_map(|ask| if let Ask::Native(limits) = ask { Some(*limits) } else { None });
+    assert_eq!(limits(&file, &BTreeSet::new()), None);
+    let got = limits(&file, &BTreeSet::from([line])).unwrap();
+    assert_eq!((got.cpus, got.memory, got.disk, got.minutes, got.processes), (6, 7168, 25_600, 240, 1536));
+    for wrong in [r#"{"cpus": 0}"#, r#"{"memory": "7 GB"}"#, r#"{"ram": 7}"#, r#"{"minutes": 5000}"#] {
+        assert!(read(&format!(r#"{{"version": 1, "native": {wrong}}}"#)).is_err(), "{wrong}");
+    }
 }

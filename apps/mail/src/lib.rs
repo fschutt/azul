@@ -184,7 +184,7 @@ use args::Screen;
 use azul::{
     error::KeyringResult,
     file::FilePath,
-    option::{OptionKeyringResult, OptionThreadSendMsg},
+    option::OptionThreadSendMsg,
     prelude::*,
     str::String as AzString,
     widgets::ListSelection,
@@ -194,7 +194,7 @@ use azul_appkit::{
     ui as kit,
 };
 use azul_storage::Drive;
-use azul_storage_azul::{azul_keyring::AppKeyrings, azul_transport::AzulTransport};
+use azul_storage_azul::{azul_keyring::AppKeyrings, azul_transport::AzulTransport, keyring_call};
 use listing::{FolderInfo, ListRow, LocalFlags};
 use message::MessageView;
 use store::{DriveFolder, FolderState, IndexEntry, MailStore};
@@ -248,9 +248,9 @@ pub(crate) struct MailApp {
     /// answer).
     pub(crate) keyring: Option<KeyringOp>,
     /// The app's keyrings behind its gate: the start reads nothing, and the person's first action that
-    /// needs a secret opens the gate ([`keyring_call`], the workers' person keyring).
+    /// needs a secret opens the gate ([`ask_keyring`], the workers' person keyring).
     pub(crate) keyrings: AppKeyrings,
-    /// Keyring calls waiting for the one in flight ([`keyring_call`]).
+    /// Keyring calls waiting for the one in flight ([`ask_keyring`]).
     pub(crate) keyring_queue: std::collections::VecDeque<KeyringCall>,
     /// DKIM private keys in memory for this run, by account id: made under Account Settings,
     /// Sending, or read from the keyring at Send / Receive; `None`: the keyring has none.
@@ -1362,9 +1362,10 @@ fn outcome_text(outcome: &str) -> String {
     azul_appkit::l10n::app_word("AzMail", &format!("keyring-{}", outcome.replace(' ', "-")), outcome)
 }
 
-/// The answer to the awaited keyring operation (a window event of the main window).
-pub(crate) extern "C" fn on_keyring_result(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    let OptionKeyringResult::Some(result) = info.get_keyring_result() else {
+/// The answer to the awaited keyring operation. It comes to a window that is open: the engine hands the threads of a
+/// window that closes to one that stays.
+extern "C" fn on_keyring_answer(mut data: RefAny, mut answer: RefAny, mut info: CallbackInfo) -> Update {
+    let Some(result) = answer.downcast_ref::<keyring_call::Answer>().map(|answer| answer.0.clone()) else {
         return Update::DoNothing;
     };
     let outcome = keyring_outcome(&result);
@@ -1385,7 +1386,7 @@ pub(crate) extern "C" fn on_keyring_result(mut data: RefAny, mut info: CallbackI
                 s.secrets
                     .insert(account.clone(), Secret::new(secret.as_str().to_string()));
                 s.notice.clear();
-                start_sync_for(s, &mut info, app, &account);
+                start_sync_for(s, &mut info, app.clone(), &account);
             }
             (Some(KeyringOp::Get { account }), _) => {
                 s.sync = SyncState::Idle;
@@ -1412,7 +1413,7 @@ pub(crate) extern "C" fn on_keyring_result(mut data: RefAny, mut info: CallbackI
             (Some(KeyringOp::GetDkim { account }), KeyringResult::Retrieved(secret)) => {
                 s.dkim_keys
                     .insert(account.clone(), Some(Secret::new(secret.as_str().to_string())));
-                start_sync_for(s, &mut info, app, &account);
+                start_sync_for(s, &mut info, app.clone(), &account);
             }
             (Some(KeyringOp::StoreRelay), KeyringResult::Stored) => {
                 s.notice = t("azmail-keyring-relay-saved");
@@ -1426,7 +1427,7 @@ pub(crate) extern "C" fn on_keyring_result(mut data: RefAny, mut info: CallbackI
             (Some(KeyringOp::GetRelay { account }), KeyringResult::Retrieved(secret)) => {
                 s.relay_keys
                     .insert(account.clone(), Some(Secret::new(secret.as_str().to_string())));
-                start_sync_for(s, &mut info, app, &account);
+                start_sync_for(s, &mut info, app.clone(), &account);
             }
             (Some(KeyringOp::GetRelay { account }), _) => {
                 // Asked once per run: mail waits in the Outbox until a key is typed under Account Settings.
@@ -1436,12 +1437,12 @@ pub(crate) extern "C" fn on_keyring_result(mut data: RefAny, mut info: CallbackI
                     if server { "azmail-keyring-no-server-password" } else { "azmail-keyring-no-relay" },
                     &[("outcome", Arg::from(outcome_text(outcome)))],
                 );
-                start_sync_for(s, &mut info, app, &account);
+                start_sync_for(s, &mut info, app.clone(), &account);
             }
             (Some(KeyringOp::GetMigrate { account }), KeyringResult::Retrieved(secret)) => {
                 s.secrets
                     .insert(account.clone(), Secret::new(secret.as_str().to_string()));
-                ui_migrate::key_arrived(s, &mut info, app);
+                ui_migrate::key_arrived(s, &mut info, app.clone());
             }
             (Some(KeyringOp::GetMigrate { account }), _) => {
                 ui_migrate::key_missing(s, &account, &outcome_text(outcome));
@@ -1459,10 +1460,10 @@ pub(crate) extern "C" fn on_keyring_result(mut data: RefAny, mut info: CallbackI
                     "azmail-keyring-no-dkim",
                     &[("outcome", Arg::from(outcome_text(outcome)))],
                 );
-                start_sync_for(s, &mut info, app, &account);
+                start_sync_for(s, &mut info, app.clone(), &account);
             }
         }
-        keyring_next(s, &mut info);
+        keyring_next(s, &mut info, &app);
         Update::RefreshDom
     })
     .unwrap_or(Update::DoNothing)
@@ -1496,32 +1497,25 @@ pub(crate) fn keys_waiting(s: &MailApp) -> bool {
 }
 
 /// Asks the keyring now, or after the call in flight (azul keeps only the last answer, so
-/// the calls go one at a time; [`on_keyring_result`] starts the next).
-pub(crate) fn keyring_call(s: &mut MailApp, info: &mut CallbackInfo, call: KeyringCall) {
+/// the calls go one at a time; [`on_keyring_answer`] starts the next).
+pub(crate) fn ask_keyring(s: &mut MailApp, info: &mut CallbackInfo, app: &RefAny, call: KeyringCall) {
     s.keyring_queue.push_back(call);
-    keyring_next(s, info);
+    keyring_next(s, info, app);
 }
 
 /// Starts the next queued keyring call when none is in flight.
-fn keyring_next(s: &mut MailApp, info: &mut CallbackInfo) {
+fn keyring_next(s: &mut MailApp, info: &mut CallbackInfo, app: &RefAny) {
     if s.keyring.is_some() {
         return;
     }
     let Some(call) = s.keyring_queue.pop_front() else {
         return;
     };
-    // The namespace the Azlin apps share: the drive token the sync thread's keyring rotates
-    // is the one read here. Every call of the UI thread is the person's: it opens the gate.
-    let Some(shared) = s.keyrings.ui_namespace_for(
-        call.op.why(),
-        if call.secret.is_some() { "store" } else { "get" },
-    ) else {
-        return;
-    };
-    match &call.secret {
-        Some(secret) => info.keyring_store_in(shared, call.key.clone(), secret.expose()),
-        None => info.keyring_get_in(shared, call.key.clone()),
-    }
+    // Every call of the window is the person's: it opens the gate. The drive token the sync thread's keyring
+    // rotates is the one read here.
+    s.keyrings.gate().open(call.op.why());
+    let op = call.secret.map_or(keyring_call::Op::Get, |secret| keyring_call::Op::Store(azul_storage::secret::SecretText::new(secret.expose().to_string())));
+    keyring_call::call(info, app.clone(), s.keyrings.user(), &call.key, op, on_keyring_answer);
     s.keyring = Some(call.op);
 }
 
@@ -1550,15 +1544,16 @@ fn keyring_reading(s: &MailApp, account: &str, wanted: Wanted) -> bool {
 /// Puts `secret` for `account` into the OS keyring (an IMAP account's password or token) and
 /// keeps it in memory for this run. An Azlin account's session goes into the keyring from the
 /// next Send / Receive's thread, under the account's lock (`sessions_to_store`).
-pub(crate) fn remember_secret(s: &mut MailApp, info: &mut CallbackInfo, account: &Account, secret: Secret) {
+pub(crate) fn remember_secret(s: &mut MailApp, info: &mut CallbackInfo, app: &RefAny, account: &Account, secret: Secret) {
     if account.is_azlin() {
         s.sessions_to_store.insert(account.id.clone());
         s.secrets.insert(account.id.clone(), secret);
         return;
     }
-    keyring_call(
+    ask_keyring(
         s,
         info,
+        app,
         KeyringCall {
             op: KeyringOp::Store,
             key: account::secret_keyring_key(account),
@@ -1570,10 +1565,11 @@ pub(crate) fn remember_secret(s: &mut MailApp, info: &mut CallbackInfo, account:
 
 /// Puts a new DKIM private key for `account_id` into the OS keyring and keeps it in memory for
 /// this run.
-pub(crate) fn remember_dkim_key(s: &mut MailApp, info: &mut CallbackInfo, account_id: &str, key: Secret) {
-    keyring_call(
+pub(crate) fn remember_dkim_key(s: &mut MailApp, info: &mut CallbackInfo, app: &RefAny, account_id: &str, key: Secret) {
+    ask_keyring(
         s,
         info,
+        app,
         KeyringCall {
             op: KeyringOp::StoreDkim,
             key: send::dkim_keyring_key(account_id),
@@ -1584,10 +1580,11 @@ pub(crate) fn remember_dkim_key(s: &mut MailApp, info: &mut CallbackInfo, accoun
 }
 
 /// Puts the key of `account_id`'s relay service into the OS keyring and keeps it in memory for this run.
-pub(crate) fn remember_relay_key(s: &mut MailApp, info: &mut CallbackInfo, account_id: &str, key: Secret) {
-    keyring_call(
+pub(crate) fn remember_relay_key(s: &mut MailApp, info: &mut CallbackInfo, app: &RefAny, account_id: &str, key: Secret) {
+    ask_keyring(
         s,
         info,
+        app,
         KeyringCall {
             op: KeyringOp::StoreRelay,
             key: send::relay_keyring_key(account_id),
@@ -1600,7 +1597,7 @@ pub(crate) fn remember_relay_key(s: &mut MailApp, info: &mut CallbackInfo, accou
 // ==== Send / Receive: on an azul Thread, progress back through write-backs ====
 
 /// Starts Send / Receive for the current account: with its secret the sync thread; without one
-/// a keyring read whose answer starts it (`on_keyring_result`).
+/// a keyring read whose answer starts it (`on_keyring_answer`).
 pub(crate) fn start_sync(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny) {
     if let Some(id) = s.current_account().map(|account| account.id.clone()) {
         start_sync_for(s, info, app, &id);
@@ -1630,9 +1627,10 @@ pub(crate) fn start_sync_for(s: &mut MailApp, info: &mut CallbackInfo, app: RefA
         .or_else(|| (!account.is_azlin()).then(test_secret).flatten());
     let Some(secret) = secret else {
         if !keyring_reading(s, &account.id, Wanted::SignIn) {
-            keyring_call(
+            ask_keyring(
                 s,
                 info,
+                &app,
                 KeyringCall {
                     op: KeyringOp::Get {
                         account: account.id.clone(),
@@ -1655,9 +1653,10 @@ pub(crate) fn start_sync_for(s: &mut MailApp, info: &mut CallbackInfo, app: RefA
     let signs_from_keyring = sending.dkim.as_ref().is_some_and(|dkim| dkim.key_file.is_none());
     if signs_from_keyring && !s.dkim_keys.contains_key(&account.id) {
         if !keyring_reading(s, &account.id, Wanted::Dkim) {
-            keyring_call(
+            ask_keyring(
                 s,
                 info,
+                &app,
                 KeyringCall {
                     op: KeyringOp::GetDkim {
                         account: account.id.clone(),
@@ -1675,9 +1674,10 @@ pub(crate) fn start_sync_for(s: &mut MailApp, info: &mut CallbackInfo, app: RefA
     let needs_relay_key = matches!(sending.route, send::SendRoute::Relay { .. }) || sending.azlin_submission;
     if needs_relay_key && !s.relay_keys.contains_key(&account.id) {
         if !keyring_reading(s, &account.id, Wanted::Relay) {
-            keyring_call(
+            ask_keyring(
                 s,
                 info,
+                &app,
                 KeyringCall {
                     op: KeyringOp::GetRelay {
                         account: account.id.clone(),

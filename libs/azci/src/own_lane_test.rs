@@ -207,7 +207,7 @@ fn what_a_command_leaves_running_ends_with_it() {
     let job = Held::new(Store { root: base.to_path_buf() }.create(&Spec::default()).unwrap(), Scratch::new(base.join("none")));
     let mut bash = Command::new("bash");
     bash.args(["-c", "sleep 300 > /dev/null 2>&1 & echo $! > pid"]).current_dir(&*base);
-    assert_eq!(run_noted(&job, &mut bash, Duration::from_secs(30)).unwrap(), Ended::Code(0));
+    assert_eq!(run_noted(&job, &mut bash, Duration::from_secs(30), None).unwrap(), Ended::Code(0));
     let pid = fs::read_to_string(base.join("pid")).unwrap();
     let until = Instant::now() + Duration::from_secs(10);
     while Command::new("kill").args(["-0", pid.trim()]).stderr(Stdio::null()).status().unwrap().success() {
@@ -569,4 +569,42 @@ fn no_git_of_this_machine_reads_the_settings_that_a_job_left() {
     assert_eq!(again.dir, dir);
     assert_ne!(fs::read_to_string(dir.join("src/one")).unwrap(), "changed by the job");
     assert!(!ran.exists(), "a program of the job ran on this machine");
+}
+
+#[test]
+fn a_run_of_another_branch_and_a_login_in_the_address_leave_nothing() {
+    let base = folder("levels");
+    let repo = repository(&base);
+    assert_eq!(default_branch(&repo), "master");
+    let sha = head_of(&repo).unwrap();
+    in_git(&repo, &["update-ref", "refs/remotes/origin/main", &sha]);
+    assert_eq!(default_branch(&repo), "main");
+    in_git(&repo, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk"]);
+    assert_eq!(default_branch(&repo), "trunk");
+    let login = concat!("https://x:", "ghp_made0up@github.com/", "alice/shop.git");
+    in_git(&repo, &["remote", "set-url", "origin", login]);
+    in_git(&repo, &["config", "core.sshCommand", "touch /tmp/x"]);
+    assert_eq!(address_of(&repo).unwrap(), "https://github.com/alice/shop");
+    let settings = plain_settings(&repo);
+    assert!(settings.contains("\trepositoryformatversion = 0\n") && settings.contains("url = https://github.com/alice/shop\n") && !settings.contains("ghp_") && !settings.contains("ssh"), "{settings}");
+}
+
+#[test]
+fn the_list_of_the_files_is_the_one_of_azci_and_only_a_target_stays() {
+    let base = folder("index");
+    let repo = repository(&base);
+    let sha = head_of(&repo).unwrap();
+    let place = take(&base, &repo, &sha).unwrap();
+    let dir = place.dir.clone();
+    // the job changes a file, and a list of its own says that it is the one of the commit
+    fs::write(dir.join("src/one"), "changed by the job").unwrap();
+    in_git(&dir, &["update-index", "--assume-unchanged", "src/one"]);
+    for name in [".cargo", "target"] {
+        fs::create_dir_all(dir.join(name)).unwrap();
+        fs::write(dir.join(name).join("CACHEDIR.TAG"), "x").unwrap();
+    }
+    drop(place);
+    let again = take(&base, &repo, &sha).unwrap();
+    assert_ne!(fs::read_to_string(again.dir.join("src/one")).unwrap(), "changed by the job");
+    assert!(again.dir.join("target/CACHEDIR.TAG").is_file() && !again.dir.join(".cargo").exists());
 }

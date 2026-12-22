@@ -16,7 +16,7 @@ fn required() -> LoginUi {
 }
 
 fn job(doing: Doing, file: Option<AccountFile>, store: Arc<dyn KeyStore>, dir: &TempDir) -> Job {
-    Job { doing, file, store, dir: dir.path().to_path_buf(), now: NOW, any_account: false, recover: None }
+    Job { doing, file, store, quiet: None, keyring: None, entry: ACCOUNT_KEY_NAME.to_string(), pause: std::time::Duration::ZERO, dir: dir.path().to_path_buf(), now: NOW, any_account: false, recover: None }
 }
 
 #[test]

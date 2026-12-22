@@ -115,6 +115,10 @@ A tag that asks for another version than the store has is told in the result, fo
 
 `api.github.com` answers from this machine: the runs and artifacts are those of azci, a release is a folder, a comment and a label are kept in a file, and `POST .../dispatches` starts a run here. The job gets a `GITHUB_TOKEN` that counts for this run only. `gh` works the same way: it reads runs, releases, pull requests, issues, labels and checks, and what it makes is kept here. `git push` to the repository of the job goes into a store of azci on this machine, so the next step, `gh pr create` and the jobs behind it see the branch, and your clone stays as it is. The result of a step says what it wrote and where that is. A call that azci does not know gets status 501 with its name, and nothing is done. `azci run --secret GITHUB_TOKEN` sends the calls of an action to GitHub itself.
 
+## Services
+
+`services:` starts the servers of a job in WASM. `redis` and `valkey/valkey` run as Valkey 9.2, and the run says so when the workflow names another version. A job on a runner reaches a service at `localhost` by its `ports:`, a job with `container:` by its name. The ports are open to this job only, and nothing of them is a port of your machine. A server that a step starts itself listens on `localhost` for the commands of that step, and ends with it.
+
 ## The network of a job
 
 A job starts without a network. It reaches the hosts that [azci.json](/ci/docs/azci-json) names, over https. Without that file the hosts that the workflows and the lock files name are open for the run.

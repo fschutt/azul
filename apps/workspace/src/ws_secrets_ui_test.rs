@@ -161,9 +161,7 @@ fn a_computer_without_a_keyring_shows_the_words_and_no_list_of_secrets() {
     let dom = page(&m, &app());
     assert_ids(&dom, &["workspace-stores-keyring"], &["workspace-kept-add", "workspace-kept-row-0", "workspace-kept-empty"]);
     let said = said_on(&dom);
-    for system in ["macOS", "Windows", "Linux"] {
-        assert!(said.contains(system), "{system}: {said}");
-    }
+    assert!(said.contains("no safe place for tokens and keys"), "{said}");
 }
 
 #[test]

@@ -119,13 +119,6 @@ extern "C" fn layout_options(mut data: RefAny, info: LayoutCallbackInfo) -> Dom 
             app.clone(),
             on_options_close_requested,
         )
-        // The main window's keyring answer arrives here once the main window closed (see the
-        // compose window).
-        .with_callback(
-            EventFilter::Window(WindowEventFilter::KeyringResult),
-            app,
-            crate::on_keyring_result,
-        )
 }
 
 /// Cancel put settings.json back: the View tab's switches and the zoom are read again (the

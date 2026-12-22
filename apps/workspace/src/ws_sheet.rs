@@ -58,6 +58,7 @@ fn content(ws: &Ws, app: &RefAny) -> Option<(&'static str, Dom)> {
         Sheet::PageConnect(sheet) => Some(crate::ws_host_connect::sheet(ws, app, sheet)),
         Sheet::Requests(_) => Some(crate::ws_host_requests::sheet(ws, app)),
         Sheet::Recovery => Some(crate::ws_recovery::sheet(ws, app)),
+        Sheet::ForgetAccount => Some(crate::ws_accounts::sheet(ws, app)),
     }
 }
 

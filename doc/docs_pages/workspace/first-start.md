@@ -8,7 +8,7 @@ Your account is a key kept in the key store of this device: the Mac keychain, th
 
 ## Set up
 1. Open Azlin Workspace. The first screen offers Create Account and Sign in.
-2. Press Create Account. The system may ask you to allow the key. The Overview opens. On a later start press Sign in. The device remembers a sign-in for up to 8 hours.
+2. Press Create Account. The Overview opens. On a later start the first screen names your account and when you used it last; press its button, for example "Sign in with account 2f55". When the system has to ask you for Touch ID, your password or access to the key, the screen says so first. The device remembers a sign-in for up to 8 hours.
 3. Step 1 of 13: on the card "Mail on your own address" of the Overview press Let's start.
 4. Step 2, "What do you want to do?": pick "Mail on my own address", or "Only look around" to open the app with nothing set up.
 5. Step 3, "Mail backup": mail stays on your server. Optionally add an encrypted backup in Azlin Storage, or press Skip storage. Storage can be added later under Settings, Storage.
@@ -30,10 +30,16 @@ Press "Stop for now" on any page to leave. The card "Continue setup" on the Over
 
 Steps 3, 4 and 6 end with a "Quick check": one question with two answers, for example "In ben@shop.example, which part is the web address?". The page goes on whichever answer you press.
 
+Press "Name this account" on the first screen or under Settings to call the account "Anna's work", for example. The name stays on this computer, and the question of the system shows it.
+
 Press Sign out under the account entry when the device is shared. The key stays on the device.
 
+Press "Remove this account" under Settings to take the key away from this computer. Write down the recovery code first: it brings the account back. The workspace, the servers and the mail stay.
+
+If the key of the account is no longer on this computer, press "Use the recovery code" on the first screen. On a Mac, a reset of the keychain deletes every password that all programs saved there, and it brings no account back.
+
 ## Reference
-Buttons of the first screen: Create Account, Sign in.
+Buttons of the first screen: Create Account, Sign in. With an account: "Sign in as" and its name, Name this account, Details, Use the recovery code.
 Chapters: Start, Storage, Address, Server, Set up, Connect, First mail.
 Buttons on every page: Back, Next, Stop for now.
 The answers are kept on this computer in the workspace folder. Keys are kept in the key store of the device.

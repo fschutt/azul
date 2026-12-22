@@ -13,7 +13,7 @@ fn scratch(name: &str) -> Scratch {
 fn the_word_of_a_step_is_beside_its_folder_until_the_engine_starts() {
     let root = scratch("file");
     let work = root.join("job/work");
-    let via = Via { address: "127.0.0.1:4711".to_string(), word: "Bearer abc".to_string() };
+    let via = Via { address: "127.0.0.1:4711".to_string(), word: "Bearer abc".to_string(), loopback: Some(PathBuf::from("/run/user/1/azci-x/job")) };
     note(&work, Some(&via)).unwrap();
     #[cfg(unix)]
     assert_eq!(std::os::unix::fs::PermissionsExt::mode(&fs::metadata(root.join("job/door")).unwrap().permissions()) & 0o077, 0);
@@ -26,10 +26,10 @@ fn the_word_of_a_step_is_beside_its_folder_until_the_engine_starts() {
 
 #[test]
 fn a_guest_is_led_to_the_door_and_told_nothing_of_the_word() {
-    let via = Via { address: "127.0.0.1:4711".to_string(), word: "Bearer abc".to_string() };
+    let via = Via { address: "127.0.0.1:4711".to_string(), word: "Bearer abc".to_string(), loopback: Some(PathBuf::from("/run/user/1/azci-x/job")) };
     let mut args: Vec<String> = ["run", "--net=dns:allow=api.github.com:443", "node", "--", "x"].map(str::to_string).to_vec();
     lead(&mut args, &via);
-    assert_eq!(&args[..4], ["run", "--net-via=127.0.0.1:4711", "--env", "SSL_CERT_FILE=/work/.azci-job/run-ca.pem"]);
+    assert_eq!(&args[..5], ["run", "--net-via=127.0.0.1:4711", "--net-loopback=/run/user/1/azci-x/job", "--env", "SSL_CERT_FILE=/work/.azci-job/run-ca.pem"]);
     assert!(args.ends_with(&["node", "--", "x"].map(str::to_string)) && !args.iter().any(|arg| arg.starts_with("--net=") || arg.contains("abc")));
     assert_eq!(word(&via), ("WASMER_NET_VIA_AUTH", "Bearer abc"));
 }

@@ -2465,7 +2465,7 @@ REWORDINGS: dict[str, list[str]] = {
     ],
     "0.2.0|callbacks|CallbackInfo|function|keyring_store_in": [
         "`keyring_store` in `namespace`: the entries apps share (the",
-        "Azlin apps' `io.azlin.shared`) live in the namespace they all name.",
+        "apps that name `com.example.shared`) live in the namespace they all name.",
     ],
     "0.2.0|dom|Dom|constructor|create_icon_view_with_css": [
         "`create_icon_view` whose icon is styled with `css` (a",

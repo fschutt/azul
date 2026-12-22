@@ -387,9 +387,10 @@ pub(crate) fn start(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny) {
         page.run = Run::Waiting;
     }
     for account in missing {
-        crate::keyring_call(
+        crate::ask_keyring(
             s,
             info,
+            &app,
             KeyringCall {
                 op: KeyringOp::GetMigrate {
                     account: account.id.clone(),

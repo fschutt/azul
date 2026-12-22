@@ -36,7 +36,7 @@ fn services(m: &Manager, app: &RefAny) -> Dom {
     let ws = &m.ws;
     let servers = ws.workspace.servers.len();
     let domains = ws.workspace.domains.len();
-    let rows = vec![
+    let mut rows = vec![
         card(
             "workspace-services-list",
             vec![
@@ -49,6 +49,11 @@ fn services(m: &Manager, app: &RefAny) -> Dom {
         heading(&t("azworkspace-notify-title")),
         card("workspace-services-notify", vec![crate::ws_host_mesh::notify_switch(ws, app)]),
     ];
+    let account = crate::ws_accounts::setting(ws, app);
+    if !account.is_empty() {
+        rows.push(heading(&t("azworkspace-account-title")));
+        rows.push(card("workspace-services-account", account));
+    }
     frame_page("workspace-page-services", rows)
 }
 

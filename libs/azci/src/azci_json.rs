@@ -14,7 +14,7 @@ use std::{
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
 
-use crate::docker_image::{self, Row};
+use crate::{docker_image::{self, Row}, own_limits::Limits};
 
 /// The name of the file, at the top of the repository.
 pub static NAME: &str = "azci.json";
@@ -97,6 +97,8 @@ pub enum Ask {
     From { secret: String, store: String, name: String },
     InJob(String),
     Deploy(Deploy),
+    /// More of the machine for a native job than the little that every one gets.
+    Native(Limits),
 }
 
 impl fmt::Display for Ask {
@@ -120,6 +122,7 @@ impl fmt::Display for Ask {
                 };
                 write!(f, "publish the pages to {}{on}, signed with {}, {how}", to.site, to.secret)
             }
+            Ask::Native(limits) => write!(f, "give a native job {} processors, {} MB of memory, {} MB of disk and {} minutes", limits.cpus, limits.memory, limits.disk, limits.minutes),
         }
     }
 }
@@ -448,8 +451,22 @@ pub fn read(text_of_file: &str) -> Result<File, String> {
     read_value(&value).map_err(|why| format!("{NAME}: {why}"))
 }
 
+/// `"native": {"cpus": 6, "memory": 7, "disk": 25, "minutes": 240}`: the memory and the disk in GB. The number of processes and files grows with them.
+fn native(value: &Value) -> Result<Limits, String> {
+    let map = object(value, "native", &["cpus", "memory", "disk", "minutes"])?;
+    let small = Limits::small();
+    let number = |name: &str, small: u64, most: u64| match map.get(name) {
+        None => Ok(small),
+        Some(value) => value.as_u64().filter(|number| (1..=most).contains(number)).ok_or_else(|| format!("native.{name} is a whole number from 1 to {most}")),
+    };
+    let (cpus, minutes) = (number("cpus", small.cpus, 1024)?, number("minutes", small.minutes, 24 * 60)?);
+    let (memory, disk) = (number("memory", small.memory / 1024, 4096)? * 1024, number("disk", small.disk / 1024, 65_536)? * 1024);
+    let times = |own: u64, little: u64| own.div_ceil(little).max(1);
+    Ok(Limits { cpus, minutes, memory, disk, processes: small.processes * times(cpus, small.cpus), files: small.files * times(disk, small.disk), log: small.log * times(minutes, small.minutes), open: if cpus > small.cpus { 65_536 } else { small.open } })
+}
+
 fn read_value(value: &Value) -> Result<File, String> {
-    let map = object(value, "the file", &["$schema", "version", "network", "pages", "secrets", "images", "hooks"])?;
+    let map = object(value, "the file", &["$schema", "version", "network", "pages", "secrets", "images", "hooks", "native"])?;
     match map.get("version") {
         Some(version) if version.as_u64() == Some(1) => {}
         Some(_) => return Err("this azci reads version 1".to_string()),
@@ -460,6 +477,9 @@ fn read_value(value: &Value) -> Result<File, String> {
         if let Some(value) = map.get(key) {
             read(value, &mut file)?;
         }
+    }
+    if let Some(value) = map.get("native") {
+        file.asks.insert(Ask::Native(native(value)?));
     }
     if let Some(value) = map.get("images") {
         let pairs = value.as_object().filter(|pairs| pairs.len() <= MOST_ROWS).ok_or("images is an object: { \"node:20\": [\"node\"] }")?;

@@ -435,7 +435,7 @@ fn store_item(
     protection: KeyringProtection,
     prompt: &KeyringPrompt,
 ) -> KeyringResult {
-    let _ = prompt; // Library gate prompts on read/unlock; storing a secret never prompts.
+    // Library gate prompts on read/unlock; storing a secret never prompts: of `prompt` only the item's name counts.
     let record = if protection.needs_user() {
         let fingers = LinuxCheck.fingers();
         // Never weaker than asked: the level must be one this device can meet.
@@ -465,17 +465,18 @@ fn store_item(
         None
     };
     let meta = meta_key(key);
+    let label = prompt.item_label.as_str();
     match record {
         Some(record) => {
             // The record first: an item that is there with no record reads as an unprotected one.
-            let wrote = store_raw(lib, sch, service, &meta, &record.text());
+            let wrote = store_raw(lib, sch, service, &meta, &record.text(), "");
             if wrote != KeyringResult::Stored {
                 return wrote;
             }
-            store_raw(lib, sch, service, key, secret)
+            store_raw(lib, sch, service, key, secret, label)
         }
         None => {
-            let stored = store_raw(lib, sch, service, key, secret);
+            let stored = store_raw(lib, sch, service, key, secret, label);
             if stored != KeyringResult::Stored {
                 return stored;
             }
@@ -486,19 +487,22 @@ fn store_item(
     }
 }
 
-/// One `secret_password_storev_sync` of `secret` under `key`.
+/// One `secret_password_storev_sync` of `secret` under `key`, listed as `label` (empty: the service and the key).
 fn store_raw(
     lib: &SecretLib,
     sch: &SecretSchema,
     service: &str,
     key: &str,
     secret: &str,
+    label: &str,
 ) -> KeyringResult {
+    // A label is one line for a person; a NUL in it is left out.
+    let label = if label.is_empty() { format!("{service}:{key}") } else { label.replace('\0', "") };
     // A NUL ends a C string: `answer_with` refuses one first; this is the last line of
     // that, so a secret is never stored as "".
     let (Ok(key_c), Ok(label), Ok(pw)) = (
         CString::new(key),
-        CString::new(format!("{service}:{key}")),
+        CString::new(label),
         CString::new(secret),
     ) else {
         return KeyringResult::Error;

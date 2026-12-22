@@ -57,11 +57,12 @@ pub(super) fn handle(service: &str, req: &KeyringRequest, interaction: Interacti
             key,
             secret,
             protection,
-            ..
+            prompt,
         } => match protection {
             KeyringProtection::DeviceUnlocked => {
                 let was_protected = is_protected(service, key.as_str());
-                match store(service, key.as_str(), secret.as_str().as_bytes(), None) {
+                let label = super::record::comment_of_label(prompt.item_label.as_str());
+                match store(service, key.as_str(), secret.as_str().as_bytes(), label.as_deref()) {
                     Ok(()) => {
                         // An item that was protected before is plain now: its Hello key goes.
                         if was_protected {
@@ -197,7 +198,7 @@ struct Record {
     protection: KeyringProtection,
 }
 
-/// Writes the credential `service:key` with `blob`; `comment`: the record of a protected item.
+/// Writes the credential `service:key` with `blob`; `comment`: the record of a protected item, or the name of a plain one.
 fn store(service: &str, key: &str, blob: &[u8], comment: Option<&str>) -> io::Result<()> {
     // CredWriteW refuses a longer blob with an error nobody can read; say what is wrong (AZ-W16).
     if let Some(why) = super::blob_refusal(blob.len()) {

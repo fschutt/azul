@@ -91,8 +91,10 @@ pub fn unit_text(manager: Manager, unit: &Unit) -> String {
             let env: String = unit.env.iter().map(|(k, v)| format!("Environment={}\n", systemd_word(&format!("{k}={v}")))).collect();
             // the jobs that a listener or a watcher started are processes of their own and go on when it is restarted (an update); it takes them up again
             let kill = if unit.args.iter().any(|arg| arg == "__serve" || arg == "__ci-watch") { "KillMode=process\n" } else { "" };
+            // what its native jobs may take of the machine all together
+            let slice = if unit.args.iter().any(|arg| arg == "--native") { format!("Slice={}\n", crate::own_limits::SLICE) } else { String::new() };
             format!(
-                "[Unit]\nDescription={}\n\n[Service]\nType=simple\n{kill}WorkingDirectory={}\n{env}ExecStart={}\nRestart=on-failure\nRestartSec=30\n\n[Install]\nWantedBy=default.target\n",
+                "[Unit]\nDescription={}\n\n[Service]\nType=simple\n{slice}{kill}WorkingDirectory={}\n{env}ExecStart={}\nRestart=on-failure\nRestartSec=30\n\n[Install]\nWantedBy=default.target\n",
                 unit.about.replace('\n', " "),
                 // the whole line is the path: with quotes it would not begin with a slash
                 unit.folder.display().to_string().replace('%', "%%"),

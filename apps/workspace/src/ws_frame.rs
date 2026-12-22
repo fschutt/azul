@@ -145,7 +145,7 @@ pub(crate) fn user(ws: &Ws) -> User {
     let login = &ws.login;
     match login.signed_in_id().filter(|_| login.required) {
         Some(id) => User {
-            label: account::short_id(id),
+            label: crate::ws_accounts::title(&login.accounts, id),
             settings: t("azworkspace-section-settings"),
             sign_out: t("azworkspace-account-sign-out"),
         },

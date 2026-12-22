@@ -251,11 +251,6 @@ pub(crate) extern "C" fn layout_main(mut data: RefAny, info: LayoutCallbackInfo)
         .with_css(crate::WINDOW_BODY_CSS)
         .with_child(ui_frame::window(s, &app, &info))
         .with_callback(
-            EventFilter::Window(WindowEventFilter::KeyringResult),
-            app.clone(),
-            crate::on_keyring_result,
-        )
-        .with_callback(
             EventFilter::Window(WindowEventFilter::VirtualKeyDown),
             app.clone(),
             on_main_key,

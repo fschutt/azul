@@ -15,8 +15,8 @@
 //! - `keyring-asked-by-hand`: `Keyring::get_blocking`, `store_blocking`, `delete_blocking` (and the
 //!   `_in` forms) and the window calls `info.keyring_get`, `keyring_store`, `keyring_delete` (and
 //!   the `_in` and `_protected` forms) are written in the files of the list only. A file of the
-//!   list asks for the keyring behind a gate (`gate.admit`, `ui_namespace`) or only from a click of
-//!   the person.
+//!   list asks for the keyring behind a gate (`gate.admit`) or only from a click of the person. A window
+//!   of an app with an `AppKeyrings` asks through it on a thread (`keyring_call.rs`).
 //! - `gate-opened-at-construction`: `KeyringGate::opened_for(` makes a gate that is open from the
 //!   start. It is the factory's (`AppKeyrings::opened_for`, for a command line program) and the
 //!   sample run's (it holds no OS keyring). Anywhere else it would undo the rule.
@@ -59,6 +59,12 @@ const BLOCKING: &[&str] = &[
     "Keyring::get_blocking_in",
     "Keyring::store_blocking_in",
     "Keyring::delete_blocking_in",
+    "Keyring::store_protected_blocking_in",
+    "Keyring::unlock_blocking_in",
+    "Keyring::get_quietly_in",
+    "Keyring::store_quietly_in",
+    "Keyring::store_named_quietly_in",
+    "Keyring::delete_quietly_in",
 ];
 
 /// The window's keyring calls (`CallbackInfo`), as method names.
@@ -180,17 +186,6 @@ const ALLOWED: &[Allow] = &[
         ASKED,
         "AzulKeyring: the factory's own keyring over azul's blocking calls; every handle of it stands behind a \
          GatedKeyring (the gate refuses before this code runs)",
-    ),
-    Allow::rule(
-        "apps/drive/src/lib.rs",
-        ASKED,
-        "issue: the window's keyring call, made only after `ui_namespace` handed a namespace (the gate was open \
-         or the call opened it)",
-    ),
-    Allow::rule(
-        "apps/mail/src/lib.rs",
-        ASKED,
-        "keyring_next: the window's keyring call, made only after `AppKeyrings::ui_namespace_for` handed a namespace",
     ),
     Allow::rule(
         "apps/meet/src/device_identity.rs",

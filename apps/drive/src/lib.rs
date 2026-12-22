@@ -457,8 +457,8 @@ use azul::{
     url::Url,
     widgets::{AlertKind, Dialog, IconGridView, ToastKind},
 };
-use azul_storage::{config::{self, DriveEntry, DriveLocation, DrivesFile}, keyring::KeyringNamespace, key, scratch::{self, Scratch}, Credentials, Drive, DriveError, LocalDrive};
-use azul_storage_azul::{azul_keyring::ui_namespace, azul_transport::AzulTransport};
+use azul_storage::{config::{self, DriveEntry, DriveLocation, DrivesFile}, key, scratch::{self, Scratch}, Credentials, Drive, DriveError, LocalDrive};
+use azul_storage_azul::{azul_transport::AzulTransport, keyring_call};
 use azul_appkit::l10n::{Phrase, Text};
 use browse::{Entry, History, Place};
 use l10n::drive_error_text;
@@ -2560,7 +2560,7 @@ pub(crate) fn start_tree_listing(
         if !s.tree.pending.contains(&node) {
             s.tree.pending.push(node);
         }
-        unlock(info, s, index);
+        unlock(info, app, s, index);
         return;
     }
     let Some(drive) = open_slot(s, index) else {
@@ -2637,7 +2637,7 @@ pub(crate) fn count_drive_roots(info: &mut CallbackInfo, app: &RefAny, s: &mut D
 /// them, and the person's action opens the keyring's gate. What the window does by itself - its
 /// start, the sync's timers - gathers instead (`unlocks.gathering`): it reads nothing while the
 /// gate is closed, and the drive waits for the person's Unlock ([`unlock::Unlocks`]).
-pub(crate) fn unlock(info: &mut CallbackInfo, s: &mut DriveState, index: usize) {
+pub(crate) fn unlock(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, index: usize) {
     let drive_id = s.slots[index].entry.id.clone();
     if matches!(&s.keyring_waiting, Some(KeyringOp::Unlock { drive_id: id }) if *id == drive_id)
         || s
@@ -2656,6 +2656,7 @@ pub(crate) fn unlock(info: &mut CallbackInfo, s: &mut DriveState, index: usize) 
     s.info(Phrase::new("azdrive-keyring-reading").arg("name", name.as_str()));
     keyring(
         info,
+        app,
         s,
         KeyringOp::Unlock {
             drive_id: drive_id.clone(),
@@ -2747,7 +2748,7 @@ pub(crate) fn go(
     };
     if s.slots[index].locked() {
         s.loading = true;
-        unlock(info, s, index);
+        unlock(info, app, s, index);
         return;
     }
     start_listing(info, app, s, false);
@@ -3153,28 +3154,16 @@ pub(crate) enum KeyringCall {
     Delete(String),
 }
 
-/// Every keyring call of AzDrive's UI goes to the namespace the Azlin apps share: the drive
-/// sessions there are the ones the jobs' keyring re-reads and rotates. The call is made only when
-/// the keyring's gate admits it; whether it was made.
-fn issue(info: &mut CallbackInfo, gate: &azul_storage::keyring::KeyringGate, call: &KeyringCall) -> bool {
-    let op = match call {
-        KeyringCall::Get(_) => "get",
-        KeyringCall::Store(..) => "store",
+/// Every keyring call of AzDrive's UI goes through the keyring of the person's actions, on a thread: the drive
+/// sessions there are the ones the jobs re-read and rotate. The answer comes to [`on_keyring_answer`].
+fn issue(info: &mut CallbackInfo, app: RefAny, keyrings: &keyrings::Keyrings, call: KeyringCall) {
+    let (entry, op) = match call {
+        KeyringCall::Get(entry) => (entry, keyring_call::Op::Get),
+        KeyringCall::Store(entry, secret) => (entry, keyring_call::Op::Store(azul_storage::secret::SecretText::new(secret))),
         #[cfg(not(feature = "encryption"))]
-        KeyringCall::Delete(_) => "delete",
+        KeyringCall::Delete(entry) => (entry, keyring_call::Op::Delete),
     };
-    let Some(shared) = ui_namespace(gate, op, &KeyringNamespace::azlin_shared()) else {
-        return false;
-    };
-    match call {
-        KeyringCall::Get(key) => info.keyring_get_in(shared, key.as_str()),
-        KeyringCall::Store(key, secret) => {
-            info.keyring_store_in(shared, key.as_str(), secret.as_str())
-        }
-        #[cfg(not(feature = "encryption"))]
-        KeyringCall::Delete(key) => info.keyring_delete_in(shared, key.as_str()),
-    }
-    true
+    keyring_call::call(info, app, keyrings.store(azul_storage::keyring::Asking::User), &entry, op, on_keyring_answer);
 }
 
 impl KeyringOp {
@@ -3195,15 +3184,15 @@ impl KeyringOp {
 /// person's: it opens the keyring's gate.
 pub(crate) fn keyring(
     info: &mut CallbackInfo,
+    app: &RefAny,
     s: &mut DriveState,
     op: KeyringOp,
     call: KeyringCall,
 ) {
     s.open_keyring(op.why());
     if s.keyring_waiting.is_none() {
-        if issue(info, s.keyrings.gate(), &call) {
-            s.keyring_waiting = Some(op);
-        }
+        issue(info, app.clone(), &s.keyrings, call);
+        s.keyring_waiting = Some(op);
     } else {
         s.keyring_queue.push_back((op, call));
     }
@@ -3233,9 +3222,9 @@ fn keyring_text(what: Phrase, result: &KeyringResult, then: &str) -> Text {
 }
 
 /// The keyring answered the request in flight.
-extern "C" fn on_keyring_result(mut data: RefAny, mut info: CallbackInfo) -> Update {
+extern "C" fn on_keyring_answer(mut data: RefAny, mut answer: RefAny, mut info: CallbackInfo) -> Update {
     let app = data.clone();
-    let Some(result) = info.get_keyring_result().into_option() else {
+    let Some(result) = answer.downcast_ref::<keyring_call::Answer>().map(|answer| answer.0.clone()) else {
         return Update::DoNothing;
     };
     let Some(mut guard) = data.downcast_mut::<DriveState>() else {
@@ -3286,9 +3275,8 @@ extern "C" fn on_keyring_result(mut data: RefAny, mut info: CallbackInfo) -> Upd
         },
     }
     if let Some((next, call)) = s.keyring_queue.pop_front() {
-        if issue(&mut info, s.keyrings.gate(), &call) {
-            s.keyring_waiting = Some(next);
-        }
+        issue(&mut info, app.clone(), &s.keyrings, call);
+        s.keyring_waiting = Some(next);
     }
     Update::RefreshDom
 }
@@ -4271,13 +4259,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
                 .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;")
                 .with_child(ShellThemeScope::create(main).dom()),
         )
-        // The keyring's answers arrive as a window event.
-        .with_callback(
-            EventFilter::Window(WindowEventFilter::KeyringResult),
-            app.clone(),
-            on_keyring_result,
-        )
-        // So does Touch ID's (or the password's) before an action that changes keys.
+        // Touch ID's answer (or the password's) before an action that changes keys arrives as a window event.
         .with_callback(
             EventFilter::Window(WindowEventFilter::BiometricResult),
             app.clone(),
