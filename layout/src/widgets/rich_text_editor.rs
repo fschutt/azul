@@ -2300,10 +2300,9 @@ fn selection_in(info: &CallbackInfo, editor: Editor<'_>) -> Vec<(usize, usize, u
 
 /// The same with the places of which no letter is selected: the empty lines in between, and every caret.
 fn touched_in(info: &CallbackInfo, editor: Editor<'_>) -> Vec<(usize, usize, usize)> {
-    let shown = info.get_layout_window().places_of_the_selection();
-    shown
+    let places = info.get_layout_window().places_for_a_command();
+    places
         .iter()
-        .chain(info.get_left_document_selection().iter())
         .filter_map(|s| {
             block_of(info, editor, s.node).map(|b| {
                 let (from, _) = part_bounds(info, editor, s.node, b);

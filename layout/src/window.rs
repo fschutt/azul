@@ -20486,8 +20486,8 @@ impl LayoutWindow {
         if is_first && matches!(op.mode, SelectionMode::Move) && self.move_caret_through_host(op) {
             return true;
         }
-        // Backspace and Delete take what is selected, or one character; Ctrl with them first selects up to the
-        // end of the word or the line.
+        // Backspace and Delete take what is selected, or one character; Ctrl with them first selects from a
+        // caret up to the end of the word or the line.
         if !(deletes && matches!(op.step, SelectionStep::Character)) {
             // How a step goes in each text with a caret, read before the carets are borrowed.
             let blocks = self.text_edit_manager.carets_of(seat_id).map_or_default(MultiCursorState::blocks);
@@ -20519,6 +20519,7 @@ impl LayoutWindow {
                     };
                 }
             }
+            let selected = if deletes { carets.take_ranges() } else { Vec::new() };
             for _ in 0..op.repeat.max(1) {
                 // Only a CHARACTER step collapses an active range to its edge (the Left/Right rule). Word,
                 // visual-line, Home/End and document jumps are movements and must actually be performed.
@@ -20528,6 +20529,8 @@ impl LayoutWindow {
                     })
                 });
             }
+            carets.selections.extend(selected);
+            carets.merge_overlapping();
         }
         if deletes {
             let forward = matches!(op.direction, SelectionDirection::Forward);
@@ -30181,11 +30184,8 @@ impl LayoutWindow {
         //
         // Every caret of that keyboard gets the text, each in its own block. A keyboard with no caret here yet
         // types at the end, in the last block the node holds.
-        let mut blocks: Vec<Option<TextBlock>> = self
-            .text_edit_manager
-            .carets_of(seat_id)
-            .filter(|carets| is_primary_seat || carets.block().is_some_and(|block| self.is_in_node(block, changeset.node)))
-            .map_or_default(|carets| carets.blocks().into_iter().map(Some).collect());
+        let mut blocks: Vec<Option<TextBlock>> =
+            self.blocks_to_edit(seat_id, changeset.node).into_iter().map(Some).collect();
         if blocks.is_empty() {
             let last = (!is_primary_seat).then(|| {
                 self.text_block_of(changeset.node)
@@ -30202,13 +30202,23 @@ impl LayoutWindow {
         landed
     }
 
-    /// Whether the text of `block` is that of the element `node_id`, or the element holds the block.
-    fn is_composed_in(&self, block: TextBlock, dom_id: DomId, node_id: NodeId) -> bool {
-        block.dom() == dom_id && self.node_is_self_or_descendant(dom_id, block.container(), node_id)
+    /// The blocks an edit for `node` goes to: those in it with a caret of the keyboard of seat `seat_id`. The
+    /// first keyboard edits at its caret also when `node` is another one.
+    fn blocks_to_edit(&self, seat_id: u64, node: DomNodeId) -> Vec<TextBlock> {
+        let Some(carets) = self.text_edit_manager.carets_of(seat_id) else {
+            return Vec::new();
+        };
+        let mut blocks = carets.blocks();
+        blocks.retain(|block| self.is_in_node(*block, node));
+        if blocks.is_empty() && seat_id == azul_core::window::PRIMARY_POINTER_SEAT {
+            blocks.extend(carets.block());
+        }
+        blocks
     }
 
-    /// Whether `block` lies in `node`.
-    fn is_in_node(&self, block: TextBlock, node: DomNodeId) -> bool {
+    /// Whether `block` lies in `node`, or its text is that of `node`.
+    #[must_use]
+    pub fn is_in_node(&self, block: TextBlock, node: DomNodeId) -> bool {
         block.dom() == node.dom
             && node.node.into_crate_internal().is_some_and(|node| {
                 self.node_is_self_or_descendant(block.dom(), block.container(), node)
@@ -32385,6 +32395,7 @@ impl LayoutWindow {
                 ));
             }
         }
+        let composed_in = DomNodeId { dom: dom_id, node: NodeHierarchyItemId::from_crate_internal(Some(node_id)) };
         for (seat, shaped) in &self.seat_preedit_shaped {
             if *shaped != (dom_id, node_id) {
                 continue;
@@ -32396,7 +32407,7 @@ impl LayoutWindow {
             else {
                 continue;
             };
-            let Some(caret) = self.text_edit_manager.caret_of(*seat).filter(|c| self.is_composed_in(c.block, dom_id, node_id))
+            let Some(caret) = self.text_edit_manager.caret_of(*seat).filter(|c| self.is_in_node(c.block, composed_in))
             else {
                 continue;
             };
@@ -32522,10 +32533,11 @@ impl LayoutWindow {
             }
             return;
         }
+        let composed_in = DomNodeId { dom: dom_id, node: NodeHierarchyItemId::from_crate_internal(Some(node_id)) };
         if self
             .text_edit_manager
             .caret_of(seat_id)
-            .is_none_or(|c| !self.is_composed_in(c.block, dom_id, node_id))
+            .is_none_or(|c| !self.is_in_node(c.block, composed_in))
         {
             return;
         }
@@ -35646,9 +35658,8 @@ impl LayoutWindow {
             }
             self.text_edit_manager.clear_cross_block_selection();
         }
-        let blocks = self.text_edit_manager.carets_of(seat_id)?.blocks();
         let mut deleted = false;
-        for block in blocks {
+        for block in self.blocks_to_edit(seat_id, target) {
             deleted |= self.delete_in_block(seat_id, target, block, forward).is_some();
         }
         if !deleted {
@@ -38975,6 +38986,78 @@ mod autotest_generated {
         w.extract_text_from_inline_content(&content)
     }
 
+
+    /// Text the app changed under the carets moves them, another person's too; a pass that changes nothing moves
+    /// none.
+    #[test]
+    fn a_generation_that_changes_the_text_shifts_every_caret() {
+        use azul_core::selection::{
+            CursorAffinity, GraphemeClusterId, Selection, SelectionOwner, TextCursor,
+        };
+
+        fn editable(text: &str) -> StyledDom {
+            StyledDom::create_from_dom(Dom::create_div().with_contenteditable(true).with_child(
+                Dom::create_p().with_child(
+                    Dom::create_text_do_not_use_without_block_level_wrapper(text),
+                ),
+            ))
+        }
+        fn at(byte: u32) -> TextCursor {
+            TextCursor {
+                cluster_id: GraphemeClusterId {
+                    source_run: 0,
+                    start_byte_in_run: byte,
+                },
+                affinity: CursorAffinity::Leading,
+            }
+        }
+
+        let mut w = window_for(editable("hello world"));
+        // A bare layout result has no layout tree to resolve a block in: the
+        // resolver's stand-in names the editable directly (its text is what
+        // the generation diff reads).
+        w.text_edit_manager.initialize_editing(
+            at(6),
+            TextBlock::from_resolved(
+                DomId::ROOT_ID,
+                azul_core::selection::TextBlockKey::Element(NodeId::new(0)),
+            ),
+            77,
+        );
+        let bob = SelectionOwner::new(2, 2);
+        let block = w.text_edit_manager.get_editing_block().unwrap();
+        w.text_edit_manager.set_person(bob, &[(block, Selection::Cursor(at(8)))]);
+        // First pass: nothing to compare against yet - snapshot only.
+        w.shift_carets_across_generation();
+        assert_eq!(w.text_edit_manager.get_primary_cursor(), Some(at(6)));
+
+        // The app's next generation carries a remote insert of "XX" at 0.
+        w.layout_results.insert(
+            DomId::ROOT_ID,
+            bare_layout_result(editable("XXhello world")),
+        );
+        w.shift_carets_across_generation();
+        assert_eq!(
+            w.text_edit_manager.get_primary_cursor(),
+            Some(at(8)),
+            "local"
+        );
+        assert_eq!(w.text_edit_manager.people[0].selection, Selection::Cursor(at(10)), "peer");
+
+        // An unchanged generation moves nothing.
+        w.shift_carets_across_generation();
+        assert_eq!(w.text_edit_manager.get_primary_cursor(), Some(at(8)));
+
+        // A delete spanning the local caret collapses it to the change start.
+        // "XXhello world" -> "XXhorld" has two equally small explanations
+        // (drop "ello w" keeping hello's 'o', or drop "ello w" keeping
+        // world's 'o'); the diff takes the longest common PREFIX first, so
+        // the change is bytes 3..9 and the caret lands on 3.
+        w.layout_results
+            .insert(DomId::ROOT_ID, bare_layout_result(editable("XXhorld")));
+        w.shift_carets_across_generation();
+        assert_eq!(w.text_edit_manager.get_primary_cursor(), Some(at(3)));
+    }
 
     #[test]
     fn get_text_before_textinput_descends_through_block_and_inline_wrappers() {

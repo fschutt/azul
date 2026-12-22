@@ -8094,18 +8094,7 @@ where
                 .unwrap_or(dom_id)
         };
 
-        // Find the index of the last (primary) cursor that belongs to this DOM/node,
-        // so preedit underline is only drawn on the actual primary cursor.
-        let primary_idx_for_this_node = self
-            .ctx
-            .cursor_locations
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|(_, loc)| loc.block == block)
-            .map(|(i, _)| i);
-
-        for (i, location) in self.ctx.cursor_locations.iter().enumerate() {
+        for location in &self.ctx.cursor_locations {
             let cursor = &location.cursor;
             // Only the carets in THIS block, and none over selected text.
             if location.block != block || location.ends_a_selection {
@@ -8176,24 +8165,9 @@ where
             };
             builder.push_cursor_rect(rect, caret_color, shown);
 
-            // Preedit underline only on the primary cursor for this node
-            let is_primary = primary_idx_for_this_node == Some(i);
-            // The primary's composition comes from the context; a seat's
-            // travels with its location (9b-ii-a-i-d-ii-c).
-            // (`is_primary` is "the last location on this node", which a
-            // seat's can be when the primary edits elsewhere - only a LOCAL
-            // location carries the primary's composition.)
-            let composing: Option<(u32, f32)> = if is_primary && location.owner.is_local() {
-                self.ctx
-                    .preedit_text
-                    .as_ref()
-                    .filter(|p| !p.is_empty())
-                    .map(|p| (p.len() as u32, p.chars().count() as f32))
-            } else if location.preedit_bytes > 0 {
-                Some((location.preedit_bytes, location.preedit_chars as f32))
-            } else {
-                None
-            };
+            // What is being composed at this caret is underlined.
+            let composing = (location.preedit_bytes > 0)
+                .then_some((location.preedit_bytes, location.preedit_chars as f32));
             {
                 if let Some((preedit_bytes, preedit_chars)) = composing {
                     {

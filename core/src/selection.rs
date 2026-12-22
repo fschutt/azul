@@ -108,25 +108,6 @@ pub enum Selection {
     Range(SelectionRange),
 }
 
-impl_option!(
-    Selection,
-    OptionSelection,
-    [Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord]
-);
-
-impl_vec!(
-    Selection,
-    SelectionVec,
-    SelectionVecDestructor,
-    SelectionVecDestructorType,
-    SelectionVecSlice,
-    OptionSelection
-);
-impl_vec_debug!(Selection, SelectionVec);
-impl_vec_clone!(Selection, SelectionVec, SelectionVecDestructor);
-impl_vec_partialeq!(Selection, SelectionVec);
-impl_vec_partialord!(Selection, SelectionVec);
-
 // Multi-cursor support
 
 /// Process-unique, monotonic `u64` identifier for a cursor or selection in `MultiCursorState` (implements `Copy` for C API compatibility).
@@ -162,19 +143,6 @@ impl_option!(
     OptionSelectionId,
     [Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord]
 );
-
-impl_vec!(
-    SelectionId,
-    SelectionIdVec,
-    SelectionIdVecDestructor,
-    SelectionIdVecDestructorType,
-    SelectionIdVecSlice,
-    OptionSelectionId
-);
-impl_vec_debug!(SelectionId, SelectionIdVec);
-impl_vec_clone!(SelectionId, SelectionIdVec, SelectionIdVecDestructor);
-impl_vec_partialeq!(SelectionId, SelectionIdVec);
-impl_vec_partialord!(SelectionId, SelectionIdVec);
 
 /// Where somebody is in a text: a caret or a selected range in one block, with a name that stays.
 ///
@@ -563,6 +531,13 @@ impl MultiCursorState {
     /// Those in `block` move along when somebody else changed its text.
     pub fn shift_across_diff(&mut self, block: TextBlock, diff: &RunTextDiff) {
         self.selections.iter_mut().filter(|s| s.block == block).for_each(|s| s.shift_across_diff(diff));
+    }
+
+    /// Takes out the ones that select something and leaves the carets.
+    pub fn take_ranges(&mut self) -> Vec<IdentifiedSelection> {
+        let (ranges, carets) = self.selections.drain(..).partition(|s| s.range().is_some());
+        self.selections = carets;
+        ranges
     }
 
     /// Brings the selections into the order of the document and makes one of two that touch: it reaches from

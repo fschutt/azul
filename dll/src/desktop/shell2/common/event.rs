@@ -7720,6 +7720,7 @@ pub trait PlatformWindow {
                                     .text_edit_manager
                                     .caret_of(*seat_id)
                                     .map(|c| c.block)
+                                    .filter(|block| layout_window.is_in_node(*block, *target))
                                     .or_else(|| layout_window.text_block_named_by(*target));
                                 if let Some(block) = block {
                                     layout_window.put_seat(*seat_id, block, selection);

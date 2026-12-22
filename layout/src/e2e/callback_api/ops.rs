@@ -1662,7 +1662,7 @@ pub enum CallbackApiOp {
     SetNowPlaying {
         info: serde_json::Value,
     },
-    /// Replaces the rendered cursors and selections for remote `owner` in the focused editable node (no-op for `SelectionOwner::LOCAL`; set colors via `set_selection_owner_color`).
+    /// Shows where the person `owner` is in the text: a caret for each empty span, a tinted range for each other one, in place of the ones before (nothing for `SelectionOwner::LOCAL`; colors via `set_selection_owner_color`).
     ///
     /// JSON: `{"op": "set_remote_selections", "owner": <integer> or {high, low}, "spans": [{"node": "<selector>" or <node index>, "start_byte": <byte>, "end_byte": <byte>}, ...]}`
     SetRemoteSelections {

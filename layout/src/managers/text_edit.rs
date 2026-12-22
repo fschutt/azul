@@ -364,9 +364,8 @@ pub struct CursorLocation {
     pub owner: SelectionOwner,
     /// The colour of the caret; `None` for the one the page gives it (`caret-color`).
     pub color: Option<ColorU>,
-    /// A seat's composing text spliced in after this caret (9b-ii-a-i-d-ii-c):
-    /// its byte and char counts, for the underline. `0` = none. The primary's
-    /// preedit travels in the display-list context instead.
+    /// The text an input method is composing after this caret: its byte and char counts, for the underline.
+    /// `0` = none.
     pub preedit_bytes: u32,
     pub preedit_chars: u32,
     /// The caret is the moving end of a selected range, not a bare caret.
@@ -1234,14 +1233,19 @@ impl TextEditManager {
         // A selection across blocks is a range wherever the session's own caret was left: it stood inside the
         // highlight.
         let across_blocks = self.cross_block.is_some();
-        let mine = self.multi_cursor.iter().flat_map(|state| &state.selections).map(|s| CursorLocation {
-            block: s.block,
-            cursor: s.cursor(),
-            owner: s.owner,
-            color: s.color.into_option(),
-            preedit_bytes: 0,
-            preedit_chars: 0,
-            ends_a_selection: s.range().is_some() || across_blocks,
+        // What an input method is composing stands at the primary caret alone.
+        let primary = self.multi_cursor.as_ref().and_then(MultiCursorState::get_primary).map(|s| s.id);
+        let mine = self.multi_cursor.iter().flat_map(|state| &state.selections).map(|s| {
+            let text = self.preedit_text.as_deref().filter(|_| primary == Some(s.id)).unwrap_or("");
+            CursorLocation {
+                block: s.block,
+                cursor: s.cursor(),
+                owner: s.owner,
+                color: s.color.into_option(),
+                preedit_bytes: text.len() as u32,
+                preedit_chars: text.chars().count() as u32,
+                ends_a_selection: s.range().is_some() || across_blocks,
+            }
         });
         let others = self.others().map(|s| {
             // What another keyboard's input method is composing stands at its primary caret.
@@ -1387,7 +1391,13 @@ impl crate::managers::NodeIdRemap for TextEditManager {
             .node
             .or_else(|| self.get_editing_block());
 
-        if self.multi_cursor.as_mut().is_some_and(|mc| !mc.remap_node_ids(dom, |old| map.resolve(old))) {
+        let wrote_at = self.multi_cursor.as_ref().and_then(MultiCursorState::get_primary).map(|s| s.id);
+        let is_left = self.multi_cursor.as_mut().is_none_or(|mc| mc.remap_node_ids(dom, |old| map.resolve(old)));
+        if is_left && wrote_at != self.multi_cursor.as_ref().and_then(MultiCursorState::get_primary).map(|s| s.id) {
+            // The paragraph of the primary caret is gone, and with it what was being composed there.
+            self.clear_preedit();
+        }
+        if !is_left {
             self.multi_cursor = None;
             self.preedit_text = None;
             self.preedit_cursor_begin = -1;
@@ -1592,6 +1602,23 @@ mod autotest_generated {
     /// Build a `MultiCursorState` with an arbitrary selection list, bypassing
     /// `add_cursor`/`add_selection` (which sort + merge) so the exact ordering
     /// under test is preserved.
+    /// What another person has selected is shown beside this person's caret, and is not theirs to copy.
+    #[test]
+    fn another_persons_selection_is_painted_and_is_not_this_persons() {
+        let (mine, theirs) = (blk(DOM0, NodeId::new(9)), blk(DOM0, NodeId::new(11)));
+        let selected = range(cursor(0, 3), cursor(0, 7));
+        let mut m = TextEditManager::new();
+        m.multi_cursor = Some(multi_cursor_with(mine, vec![Selection::Cursor(cursor(0, 1))], 4));
+        m.set_person(SelectionOwner::new(0, 3), &[(theirs, Selection::Range(selected))]);
+
+        let map = m.build_text_selections_map();
+        let painted = map.get(&DOM0).expect("a page with a selection");
+        assert!(painted.is_collapsed(), "this person has a caret");
+        let ranges: Vec<_> = painted.remote_ranges[&theirs].iter().map(|(_, range)| *range).collect();
+        assert_eq!(ranges, [selected]);
+        assert!(m.multi_cursor.iter().all(|mc| mc.selections.iter().all(|s| s.range().is_none())));
+    }
+
     fn multi_cursor_with(
         block: TextBlock,
         selections: Vec<Selection>,

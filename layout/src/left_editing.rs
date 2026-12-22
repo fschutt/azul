@@ -204,19 +204,26 @@ impl LayoutWindow {
             });
     }
 
+    /// What a command acts on: every place the person is at, or was when the focus went away. A block that a
+    /// selection over several only reaches, with none of its letters in it, is left out: nothing there shows
+    /// as selected.
+    pub(crate) fn places_for_a_command(&self) -> Vec<DocumentSelectionSpan> {
+        let mut places = self.places_of_the_selection();
+        places.extend(self.left_document_selection());
+        let is_only_reached = |span: &DocumentSelectionSpan| {
+            span.end_byte == 0 && self.text_of_element(span.node).is_some_and(|text| !text.is_empty())
+        };
+        if self.selects_across_blocks() && places.len() > 1 && places.last().is_some_and(is_only_reached) {
+            places.pop();
+        }
+        places
+    }
+
     /// Every place the person is at: the parts of a selection over several blocks, or each selection and each
-    /// caret, a caret as a span of nothing. A block that a selection over several only reaches, with none of
-    /// its letters in it, is left out: nothing there shows as selected.
-    pub(crate) fn places_of_the_selection(&self) -> Vec<DocumentSelectionSpan> {
+    /// caret, a caret as a span of nothing.
+    fn places_of_the_selection(&self) -> Vec<DocumentSelectionSpan> {
         if self.text_edit_manager.get_cross_block_selection().is_some() {
-            let is_only_reached = |span: &DocumentSelectionSpan| {
-                span.end_byte == 0 && self.text_of_element(span.node).is_some_and(|text| !text.is_empty())
-            };
-            let mut spans = self.document_selection_spans();
-            if spans.len() > 1 && spans.last().is_some_and(is_only_reached) {
-                spans.pop();
-            }
-            return spans;
+            return self.document_selection_spans();
         }
         let carets = self.text_edit_manager.multi_cursor.iter().flat_map(|mc| &mc.selections);
         carets

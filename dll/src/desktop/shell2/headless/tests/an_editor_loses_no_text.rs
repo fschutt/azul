@@ -332,6 +332,16 @@ fn a_button_and_escape_with_several_carets() {
     assert_eq!(editor.texts(), ["one", "two", "threex"]);
 }
 
+/// Backspace takes what is selected and nothing beside it, with the key for a whole word held too.
+#[test]
+fn a_word_key_takes_what_is_selected() {
+    for (byte, step) in [(4, VirtualKeyCode::Right), (9, VirtualKeyCode::Left)] {
+        let caret = Editor::open(lines(&["say hello you"]), 0, 0, byte).key_down(VirtualKeyCode::LShift);
+        let selected = (0..5).fold(caret, |editor, _| editor.pressed(step)).key_up(VirtualKeyCode::LShift);
+        assert_eq!(selected.command(VirtualKeyCode::Back).texts(), ["say  you"]);
+    }
+}
+
 /// Another person's caret: shown in the paragraph it is in, also when nobody edits here; it moves along when
 /// this person writes in front of it, takes no letter and changes nothing of this person's.
 #[test]
