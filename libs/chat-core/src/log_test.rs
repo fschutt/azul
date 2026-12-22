@@ -249,3 +249,28 @@ fn what_a_blocked_person_writes_is_not_shown_counted_or_found_and_is_there_again
     log.hide(&BTreeSet::new());
     assert_eq!((log.top_level(10).len(), log.reply_count("m1")), (2, 1));
 }
+
+/// Channels that were taken away counted for ever: after a hundred, nobody saw a new one but the person who made it.
+#[test]
+fn the_limit_of_channels_is_for_the_ones_a_team_has() {
+    use azul_room_core::entry::place;
+    let mut log = Log::new();
+    let mut ts = 0;
+    let mut say = |log: &mut Log, n: usize, on: bool| {
+        ts += 1;
+        let entry = Entry::place(place::TEXT, "channel", "", Some(&format!("azlin://chat/{n}#secret")), on, ts);
+        log.apply(&Record { id: format!("p{ts}"), sender: String::from("ada"), entry });
+    };
+    for n in 0..MAX_TEAM_CHANNELS + 1 {
+        say(&mut log, n, true);
+    }
+    assert_eq!(log.places().channels().len(), MAX_TEAM_CHANNELS);
+    say(&mut log, 0, false);
+    say(&mut log, 1_000, true);
+    assert_eq!(log.places().channels().len(), MAX_TEAM_CHANNELS, "one went, one came");
+    assert_eq!(log.places().gone().count(), 1);
+    for n in 2_000..2_000 + crate::limits::MAX_PLACES {
+        say(&mut log, n, false);
+    }
+    assert!(log.places().gone().count() < crate::limits::MAX_PLACES);
+}

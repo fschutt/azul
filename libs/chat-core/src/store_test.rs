@@ -153,3 +153,18 @@ fn what_has_not_been_sent_is_known_after_a_restart_and_a_cut_file_is_none() {
     std::fs::write(dir.0.join("chat").join("unsent.sealed"), b"cut").unwrap();
     assert!(again.read_unsent().is_empty());
 }
+
+#[test]
+fn a_list_that_does_not_read_is_put_aside_whole() {
+    let dir = TempDir::create();
+    let file = dir.0.join("chat").join("spaces.sealed");
+    Store::open(&dir.0, key(), "dev-a").unwrap().write_index(&Index::default()).unwrap();
+    let kept = std::fs::read(&file).unwrap();
+    let other = Store::open(&dir.0, SealKey::derive(b"another device", "azchat/store/test").unwrap(), "dev-b").unwrap();
+    assert!(other.read_index().is_err());
+    let aside = other.set_index_aside().unwrap();
+    other.write_index(&Index::default()).unwrap();
+    assert_eq!(std::fs::read(&aside).unwrap(), kept);
+    assert_ne!(std::fs::read(&file).unwrap(), kept);
+    assert_ne!(other.set_index_aside().unwrap(), aside, "the next one has a name of its own");
+}
