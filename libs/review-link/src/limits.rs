@@ -141,12 +141,16 @@ pub const DECLINED_MS: u64 = 5 * 60_000;
 /// After this many requests of computers that nobody here pressed Join for, within [`DECLINED_MS`] and without a yes, nobody new may ask. An
 /// asker that gives up counts as much as one that was turned down: whoever is between two computers would try unseen until the digits agree.
 pub const MAX_TRIES: usize = 3;
+/// How often the numbers of a joining may be made for one press of Join: once, and once more for a connection that broke or for two who pressed
+/// it at the same moment. (Whoever comes again and again would have the digits agree one day.)
+pub const TRIES_PER_PRESS: u32 = 2;
 /// After this many "Not now" in a run nobody is offered by himself any more.
 pub const MAX_NOT_NOW: usize = 3;
 /// How long a connection stays open after its last word, so that the word arrives.
 pub const LAST_WORD_MS: u64 = 300;
-/// A person whose claim was turned down may not ask for a screen again for this long.
+/// A person whose claim was turned down may not ask for a screen again for this long; nor one who has asked [`MAX_CLAIMS`] times in it.
 pub const CLAIM_AGAIN_MS: u64 = 60_000;
+pub const MAX_CLAIMS: usize = 3;
 /// How long a dial of a computer nearby may take.
 pub const JOIN_DIAL_MS: u64 = 15_000;
 /// The wait between two dials of an own computer that is nearby: the first, and the longest it doubles to.

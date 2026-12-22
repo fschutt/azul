@@ -171,7 +171,8 @@ fn a_second_program_on_the_same_data_writes_nothing_until_the_first_one_is_off()
     assert!(write(&mut first));
     first.set_enabled(false);
     assert!(write(&mut first));
-    second.stored.set_known(&[]);
+    assert!(!second.set_name(""), "a field that is left as it was");
+    assert!(second.lock.is_none(), "takes nothing");
     second.set_name("Desk");
     assert!(write(&mut second));
     let kept = Stored::parse(&companion_io::look(&path).text.expect("a file")).0;
@@ -181,15 +182,20 @@ fn a_second_program_on_the_same_data_writes_nothing_until_the_first_one_is_off()
 #[test]
 fn a_page_that_comes_while_the_pen_is_down_waits_until_it_is_up() {
     let mut g = window("Mac");
-    let at = |page: u32| Some(("a.rs".to_string(), page));
-    assert_eq!(g.to_show(at(1), false), at(1));
-    assert_eq!(g.to_show(at(2), true), None);
-    assert_eq!(g.to_show(at(3), true), None, "only the newest counts");
-    assert_eq!(g.to_show(None, false), at(3));
-    assert_eq!(g.to_show(None, false), None);
-    assert_eq!(g.to_show(at(4), true), None);
-    play(&mut g, 1, &Act::TakeBack);
-    assert_eq!(g.to_show(None, false), None, "whoever takes the screen back is not sent away afterwards");
+    let to = |page: u32| Some(("a.rs".to_string(), page));
+    let at = |page: u32| ("here.rs".to_string(), page);
+    assert_eq!(g.to_show(1, to(1), at(0), false), to(1));
+    assert_eq!(g.to_show(2, to(2), at(0), true), None);
+    assert_eq!(g.to_show(3, to(3), at(0), true), None, "only the newest counts");
+    assert_eq!(g.to_show(4, None, at(0), false), to(3));
+    assert_eq!(g.to_show(5, None, at(0), false), None);
+    assert_eq!(g.to_show(6, to(4), at(0), true), None);
+    play(&mut g, 7, &Act::TakeBack);
+    assert_eq!(g.to_show(8, None, at(0), false), None, "whoever takes the screen back is not sent away afterwards");
+    assert_eq!(g.to_show(9, to(5), at(0), true), None);
+    assert_eq!(g.to_show(10, None, at(1), false), None, "nor is one who has gone elsewhere himself");
+    assert_eq!(g.to_show(11, to(6), at(0), true), None);
+    assert_eq!(g.to_show(12 + WAITS_MS, None, at(0), false), None, "nor long after the other one has let go");
 }
 
 #[test]

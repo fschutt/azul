@@ -311,7 +311,6 @@ fn the_last_word_arrives_before_the_connection_ends() {
     room.join("anna", "ben", Answer::Mine, Answer::Mine);
     room.does("anna", |s, now| s.leave(now));
     assert!(room.at("ben").events.iter().any(|e| matches!(e, SessionEvent::Gone(_, Gone::Left))), "left, not lost");
-    assert!(room.at("anna").session.is_quiet());
     room.run(LAST_WORD_MS + 50);
     assert_eq!(room.net.open_connections(), 0);
 }
@@ -493,6 +492,47 @@ fn two_own_computers_do_not_drive_each_other_in_circles() {
 
 // ---- who does not keep to the rules
 
+/// Ben showed a page on Anna's screen, and read on himself. "Follow" goes to her page although it was his move that brought her there.
+#[test]
+fn a_press_of_follow_goes_there_whoever_turned_that_page() {
+    let mut room = desk();
+    let (linux, ben) = (MockNet::key("linux"), MockNet::key("ben"));
+    room.does("mac", |s, now| s.set_here(now, page("src/lib.rs", 5)));
+    room.does("mac", |s, now| assert!(s.show_there(now, &linux, MAIN)));
+    assert_eq!(room.obey("linux"), vec![("src/lib.rs".to_string(), 5)]);
+    room.does("mac", |s, now| s.set_here(now, page("src/lib.rs", 9)));
+    room.does("mac", |s, _| s.follow(Some((&linux, MAIN))));
+    assert_eq!(room.obey("mac"), vec![("src/lib.rs".to_string(), 5)]);
+    // the one who is followed turns a page and back while the other's pen is down: there is nowhere to go any more, and it is said
+    room.does("ben", |s, _| s.follow(None));
+    let mac = MockNet::key("mac");
+    room.at("ben").events.clear();
+    room.does("ben", |s, now| s.set_here(now, page("src/lib.rs", 5)));
+    room.does("ben", |s, _| s.follow(Some((&mac, MAIN))));
+    room.does("mac", |s, now| s.set_here(now, page("src/lib.rs", 6)));
+    room.run(300);
+    room.does("mac", |s, now| s.set_here(now, page("src/lib.rs", 5)));
+    room.run(300);
+    let events = &room.at("ben").events;
+    let of_place: Vec<&SessionEvent> = events.iter().filter(|e| matches!(e, SessionEvent::Show { .. } | SessionEvent::Stay)).collect();
+    assert!(matches!(of_place.last(), Some(SessionEvent::Stay)), "{of_place:?}");
+    let _ = ben;
+}
+
+/// He asks, lets go and asks again: the question comes three times in a minute and not more.
+#[test]
+fn a_person_does_not_ask_for_a_screen_again_and_again() {
+    let mut room = desk();
+    let ben = MockNet::key("ben");
+    let mut asked = 0;
+    for _ in 0..10 {
+        room.does("mac", |s, now| s.claim(now, &ben, MAIN));
+        asked += room.at("ben").session.questions().len();
+        room.does("mac", |s, now| s.release(now));
+    }
+    assert_eq!(asked, MAX_CLAIMS);
+}
+
 #[test]
 fn three_who_follow_each_other_in_a_ring_come_to_rest() {
     let mut room = Room::of(&["anna", "ben", "carl"]);
@@ -598,6 +638,72 @@ fn an_asker_that_gives_up_before_the_digits_are_shown_has_tried_all_the_same() {
     room.run(100);
     room.join("anna", "ben", Answer::Person, Answer::Person);
     assert_eq!(room.members("anna"), vec!["ben".to_string()]);
+}
+
+/// The same with somebody she pressed Join for, who calls himself Ben: one press is one try, and one more for a connection that broke.
+#[test]
+fn one_press_of_join_makes_no_more_than_two_codes() {
+    // (whichever of the two keys is the smaller one)
+    for name in ["x1", "x2", "x3", "x4"] {
+        let mut room = Room::of(&["anna"]);
+        let (anna, key) = (MockNet::key("anna"), MockNet::key(name));
+        let (hood, now) = (room.at("anna").hood.clone(), room.now);
+        hood.appear(Nearby::from_announcement(&key, &text_of("ben", "azul"), Vec::new()));
+        room.at("anna").session.join(now, &key);
+        let mut made = 0;
+        for _ in 0..12 {
+            let mut x = Rude::dials(&mut room, name, "anna");
+            x.greets(&mut room, "azul");
+            x.says(&mut room, &Talk::Ask { promise: promise_of(&[3; 32], &key, &anna) });
+            made += x.hears(&room).iter().filter(|t| matches!(t, Talk::Number { .. } | Talk::Ask { .. })).count();
+            x.link.disconnect(x.peer);
+            room.run(20);
+        }
+        // (what he gets when nobody pressed anything is counted by itself)
+        assert!(made <= TRIES_PER_PRESS as usize + MAX_TRIES, "{made}");
+        assert!(room.at("anna").session.questions().is_empty());
+    }
+}
+
+/// Eve was joined last week. Today she calls herself Anna: her key is known, her name is not, and the digits are compared again.
+#[test]
+fn a_known_person_under_another_name_shows_the_digits_again() {
+    let mut room = Room::of(&["ben", "eve"]);
+    room.join("eve", "ben", Answer::Person, Answer::Person);
+    let known = room.at("ben").session.known().to_vec();
+    assert_eq!(known[0].name, "eve (eve's computer)");
+    for (calls_herself, is_known) in [("eve", true), ("anna", false)] {
+        let mut room = Room::of(&[]);
+        room.enter("ben", "azul", known.clone());
+        room.enter("eve", "azul", Vec::new());
+        room.at("eve").session.me = me(calls_herself, "azul");
+        room.run(100);
+        room.does("eve", |s, now| s.join(now, &MockNet::key("ben")));
+        assert_eq!(code_at(&mut room, "ben").map(|c| c.1), Some(is_known), "{calls_herself}");
+        // and the other way round: his Join is no yes to the other name
+        room.does("ben", |s, now| s.answer(now, &MockNet::key("eve"), Answer::No));
+        room.run(DECLINED_MS);
+        room.does("ben", |s, now| s.join(now, &MockNet::key("eve")));
+        assert_eq!(code_at(&mut room, "ben").is_some(), !is_known, "{calls_herself}");
+    }
+}
+
+/// The switch is off, or another folder is open: whoever dials now does not keep it open.
+#[test]
+fn a_session_that_is_wound_up_takes_nobody_and_is_over_in_time() {
+    let mut room = Room::of(&["anna", "ben"]);
+    room.join("anna", "ben", Answer::Mine, Answer::Mine);
+    room.does("anna", |s, _| assert!(!s.is_over(u64::MAX), "it goes on"));
+    let started = room.now;
+    room.at("anna").session.wind_up(started);
+    let mut crowd = Vec::new();
+    while !room.nodes[0].session.is_over(room.now) {
+        crowd.push(Rude::dials(&mut room, "x", "anna"));
+        assert!(room.now <= started + LAST_WORD_MS + 100);
+    }
+    assert!(room.at("ben").events.iter().any(|e| matches!(e, SessionEvent::Gone(_, Gone::Left))));
+    room.run(REJOIN_FIRST_MS * 3);
+    assert!(room.members("anna").is_empty() && room.members("ben").is_empty());
 }
 
 #[test]

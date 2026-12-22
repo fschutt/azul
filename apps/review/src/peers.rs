@@ -81,9 +81,24 @@ pub struct Polled {
     pub save: bool,
     /// The file and the page the window is to go to.
     pub show: Option<(String, u32)>,
+    /// That file was looked for already, and is not here.
+    pub missing: bool,
     /// The pace from now on, when it is another, ms.
     pub rate: Option<u64>,
 }
+
+/// A page that waits until the pen is up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Waiting {
+    file: String,
+    page: u32,
+    since: Millis,
+    /// Where the window was when it came: it is for that place, not for one the person went to himself.
+    at: (String, u32),
+}
+
+/// How long a page may wait after the one who showed it has let go, ms: as long as a stroke takes.
+const WAITS_MS: Millis = 3_000;
 
 /// The names this computer goes by, and what it reviews.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,7 +133,11 @@ pub struct Glue {
     chosen: Option<String>,
     said: Option<(String, Millis)>,
     /// A page that somebody else showed while the pen was down or a clip was recorded: the window goes there when that is over.
-    waiting: Option<(String, u32)>,
+    waiting: Option<Waiting>,
+    /// The file that was not here when somebody showed it last: it is not looked for at every page he turns.
+    missing: Option<String>,
+    /// The user gave the name in this window (and not the file that is read again).
+    named: bool,
     saving: bool,
     save_pending: bool,
     log: Vec<String>,
@@ -147,6 +166,8 @@ impl Glue {
             chosen: None,
             said: None,
             waiting: None,
+            missing: None,
+            named: false,
             saving: false,
             save_pending: false,
             log: Vec::new(),
@@ -277,10 +298,16 @@ impl Glue {
 
     /// The user gives this computer a name. Whether it goes by another one now (the others hear of it at the next start, or at once when nobody is in the session).
     pub fn set_name(&mut self, name: &str) -> bool {
-        self.hold_file();
         let before = self.name().to_string();
         let name = crate::companion_store::clean_name(name);
-        self.stored.name = if name == self.computer { String::new() } else { name };
+        let name = if name == self.computer { String::new() } else { name };
+        if name == self.stored.name {
+            // (a field that is left as it was is nothing to keep)
+            return false;
+        }
+        self.hold_file();
+        self.stored.name = name;
+        self.named = true;
         let changed = self.name() != before;
         if changed && self.room.as_ref().is_some_and(|r| r.members().is_empty() && r.questions().is_empty()) {
             // the next look binds it anew, under the new name; a session that is going is not ended for it
@@ -303,13 +330,20 @@ impl Glue {
     pub fn close(&mut self) {
         let now = self.now();
         if let Some(mut room) = self.room.take() {
-            room.leave(now);
+            room.wind_up(now);
             self.ending.push(room);
         }
         self.project = None;
         self.said = None;
         self.chosen = None;
         self.waiting = None;
+        self.missing = None;
+    }
+
+    /// Whether an endpoint may be bound now: not while the one before it has its last word (two with one key would be one computer to the others).
+    #[must_use]
+    pub fn may_bind(&self) -> bool {
+        self.ending.is_empty()
     }
 
     /// Whether the timer has something to do: others may join, or a session that was left is not closed yet.
@@ -359,7 +393,8 @@ impl Glue {
     /// would write over. The program that gets it reads the file again (another one may have written it since), but for the switch and the name
     /// the user has set in this window.
     fn hold_file(&mut self) {
-        if self.lock.is_some() || !self.loaded {
+        // (nor while a session goes under a key of the moment: what it knows is not what the file knows)
+        if self.lock.is_some() || !self.loaded || self.room.is_some() {
             return;
         }
         let path = self.path.with_extension("lock");
@@ -375,7 +410,9 @@ impl Glue {
         if let Some(text) = companion_io::look(&self.path).text {
             let (mut kept, _problems) = Stored::parse(&text);
             kept.enabled = self.stored.enabled;
-            kept.name = std::mem::take(&mut self.stored.name);
+            if self.named {
+                kept.name = std::mem::take(&mut self.stored.name);
+            }
             self.stored = kept;
         }
     }
@@ -417,7 +454,7 @@ impl Glue {
         let mut out = Polled::default();
         self.ending.retain_mut(|room| {
             let _over = room.poll(now);
-            let open = !room.is_quiet();
+            let open = !room.is_over(now);
             if !open {
                 room.close(now);
             }
@@ -473,6 +510,10 @@ impl Glue {
                 }
                 // (of two pages in one look only the last one is anywhere to go)
                 SessionEvent::Show { screen: ScreenId::MAIN, file, page } => out.show = Some((file, page)),
+                SessionEvent::Stay => {
+                    out.show = None;
+                    self.waiting = None;
+                }
                 SessionEvent::Show { .. } => {}
                 SessionEvent::Diagnostic(text) => self.note(&text),
             }
@@ -483,16 +524,27 @@ impl Glue {
     /// The page somebody else showed here could not be shown.
     fn not_here(&mut self, file: &str) {
         let now = self.now();
+        self.missing = Some(file.to_string());
         self.say(now, t_args("azreview-peers-no-file", &[("file", Arg::from(file_words(file)))]));
     }
 
-    /// The page to go to now: `came` or the one that waits, unless the window is `held` (the pen is down, a clip is recorded): then it waits.
-    fn to_show(&mut self, came: Option<(String, u32)>, held: bool) -> Option<(String, u32)> {
-        self.waiting = came.or(self.waiting.take());
+    /// Whether `file` was looked for a moment ago and is not here.
+    fn is_missing(&self, file: &str) -> bool {
+        self.missing.as_deref() == Some(file)
+    }
+
+    /// The page to go to now: `came` or the one that waits, unless the window (which is at `at`) is `held` (the pen is down, a clip is recorded):
+    /// then it waits. One that waited is for the place the window was at, and for as long as somebody moves this screen.
+    fn to_show(&mut self, now: Millis, came: Option<(String, u32)>, at: (String, u32), held: bool) -> Option<(String, u32)> {
+        if let Some((file, page)) = came {
+            self.waiting = Some(Waiting { file, page, since: now, at: at.clone() });
+        }
+        let moved = self.room.as_ref().is_some_and(|r| r.driver_of(ScreenId::MAIN).is_some() || r.following().is_some());
+        self.waiting = self.waiting.take().filter(|w| w.at == at && (moved || now.saturating_sub(w.since) <= WAITS_MS));
         if held {
             return None;
         }
-        self.waiting.take()
+        self.waiting.take().map(|w| (w.file, w.page))
     }
 
     /// The person at this window goes his own way: a page of somebody else that waits is none any more.
@@ -692,13 +744,15 @@ extern "C" fn on_poll(data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbac
         if stale {
             // the first look, or another folder was opened
             g.close();
-            if let Some(project) = project_of(s) {
+            if let Some(project) = project_of(s).filter(|_| g.may_bind()) {
                 g.bind(project);
             }
         }
         let now = g.now();
         let mut polled = g.poll_at(now, place_of(s));
-        polled.show = g.to_show(polled.show.take(), s.is_drawing() || s.recording.is_some());
+        let at = (s.file().map(|f| f.display.clone()).unwrap_or_default(), u32::try_from(s.visible_page).unwrap_or(u32::MAX));
+        polled.show = g.to_show(now, polled.show.take(), at, s.is_drawing() || s.recording.is_some());
+        polled.missing = polled.show.as_ref().is_some_and(|(file, _)| g.is_missing(file));
         polled.changed |= stale && g.project.is_some();
         // (a first key is kept)
         polled.save |= g.stored.key() != key;
@@ -714,7 +768,7 @@ extern "C" fn on_poll(data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbac
     }
     let shown = polled.show.is_some();
     if let Some((file, page)) = polled.show {
-        if !go_to(&data, &mut info.callback_info, &file, page) {
+        if polled.missing || !go_to(&data, &mut info.callback_info, &file, page) {
             with_peers(&data, |g, _| g.not_here(&file));
         }
     }
