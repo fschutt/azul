@@ -59,7 +59,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::{
-    chain::{AsOf, Chain},
+    chain::{AsOf, Chain, Noted},
     keys::{id16, policy, PublicKeys},
     people::People,
     service::{Inner, Service},
@@ -1326,14 +1326,14 @@ pub(crate) fn take_over_links(space: &Space, links: &[(PublicLinkId, [u8; 32])])
 /// could make a link for any path it knew the key of.
 ///
 /// `at` is where the upload lies: one that was there before the link ended is still taken. So is one that was
-/// `noted` when the right of the maker ended, judged as of then. The end of the link itself is not asked for
+/// `noted` when the right of the maker, and of nobody else, ended: judged as of then. The end of the link itself is not asked for
 /// that one: the links end with their maker, right after it.
 pub(crate) fn upload_target(
     space: &Space,
     ready: &Ready,
     id: &str,
     at: &str,
-    noted: Option<AsOf>,
+    noted: Option<&Noted>,
     name: &str,
 ) -> Result<(Zeroizing<[u8; 32]>, String)> {
     let id = parse_id(id)?;
@@ -1343,7 +1343,9 @@ pub(crate) fn upload_target(
         let acts = |as_of: AsOf| {
             doc.vouched_as_of(people, chain, as_of).is_ok_and(|device| people.is_active(&device, as_of.people))
         };
-        Ok((in_time && acts(chain.now(people))) || noted.is_some_and(acts))
+        // `made.by` is the member whose device signed the link: `vouched_as_of` checks that.
+        let ended = noted.filter(|noted| hex(noted.whose.as_bytes()) == doc.made.by);
+        Ok((in_time && acts(chain.now(people))) || ended.is_some_and(|noted| acts(noted.as_of)))
     })?;
     if !maker_acts || !doc.made.write {
         return Err(denied("this link takes no files"));
@@ -1574,7 +1576,8 @@ impl SharedLink {
         let lives = doc.marks.revoked.is_none() || doc.marks.arrived.contains(&at);
         let taken = self.desk.with_space(&self.made.space, |people, chain| {
             let acts = doc.vouched(people, chain).is_ok_and(|device| people.is_active(&device, people.next));
-            Ok((lives && acts) || chain.note_of(&at).is_some())
+            let noted = chain.note_of(&at).is_some_and(|noted| hex(noted.whose.as_bytes()) == self.made.by);
+            Ok((lives && acts) || noted)
         })?;
         if taken {
             Ok(())

@@ -258,8 +258,8 @@ pub(crate) struct Gate {
 
 /// What ended when files were noted ([`uploads::note`]).
 pub(crate) enum Ended {
-    /// The role that the entry with this number of the chain ended or changed.
-    Role(u64),
+    /// The entry with the number `entry` of the chain ended or changed the role of this member.
+    Role { member: MemberId, entry: u64 },
     /// The entry with the number `entry` of the people log took this member, or a device of it, out.
     Account { member: MemberId, entry: u64 },
 }
@@ -276,7 +276,8 @@ impl Gate {
         let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
         live.checked = None;
         let role = look(&self.svc, &self.id, &mut live)?;
-        Ok(role.is_some_and(|role| role != Role::Viewer) || live.chain.note_of(at).is_some())
+        let noted = live.chain.note_of(at).is_some_and(|noted| noted.whose == self.svc.me.member);
+        Ok(noted || role.is_some_and(|role| role != Role::Viewer))
     }
 
     /// The gate of `space` as it is now.
@@ -1130,7 +1131,7 @@ impl Space {
         if !sent {
             return Ok(Ok(()));
         }
-        Ok(uploads::late_boxes(self, had).and_then(|late| uploads::note(self, &late, &Ended::Role(entry))))
+        Ok(uploads::late_boxes(self, had).and_then(|late| uploads::note(self, &late, &Ended::Role { member: *id, entry })))
     }
 
     /// Takes the role of the member called `name` away. The space gets a new key, so the member
@@ -1172,22 +1173,23 @@ impl Space {
         Ok(live.chain.next - 1)
     }
 
-    /// Notes files that landed when somebody's right to send ended. Nothing for a member that is neither a
-    /// manager here nor an owner: it has just left by itself.
+    /// Notes files that landed when somebody's right to send ended. Nothing where this member may write no such
+    /// note: it has just left by itself, or it is an owner that manages nothing here and ended the role of
+    /// somebody who stays in the account.
     pub(crate) fn sign_arrived(&self, boxes: &BTreeMap<String, String>, ended: &Ended) -> Result<()> {
         let owner = self.svc.is_owner()?;
         let me = self.svc.me.member;
-        self.sign_in(&mut self.lock(), |chain, people| {
-            if !owner && chain.role(&me) != Some(SpaceRole::Manager) {
-                return Ok(None);
-            }
-            let (people, before) = match ended {
-                Ended::Role(entry) => (people.next, Some(*entry)),
+        self.sign_in(&mut self.lock(), |chain, all| {
+            let (whose, people, before) = match ended {
+                Ended::Role { member, entry } => (member, all.next, Some(*entry)),
                 // The role is still there, or another device that looked has ended it meanwhile.
-                Ended::Account { member, entry } if chain.role(member).is_some() => (*entry, Some(chain.next)),
-                Ended::Account { member, entry } => (*entry, chain.end_of(member)),
+                Ended::Account { member, entry } if chain.role(member).is_some() => (member, *entry, Some(chain.next)),
+                Ended::Account { member, entry } => (member, *entry, chain.end_of(member)),
             };
-            Ok(before.map(|before| ChainOp::Arrived { boxes: boxes.clone(), people, before }))
+            let manages = chain.role(&me) == Some(SpaceRole::Manager);
+            Ok(before
+                .filter(|before| manages || (owner && chain.owner_may_note(all, all.next, whose, people, *before)))
+                .map(|before| ChainOp::Arrived { whose: hex(whose.as_bytes()), boxes: boxes.clone(), people, before }))
         })
     }
 

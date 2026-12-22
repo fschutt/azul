@@ -21,13 +21,16 @@
 //! still here after the file is there. So the file is there before the end is, and in that list.
 //!
 //! Somebody who is gone may still write to the folder. So the list is an entry of the signed chain, with the
-//! hash of each box ([`note`]): nobody adds one later or puts another file in its place. Each is judged as
-//! of just before the end: the signature of its sender, its role then. When a manager's device has taken them
-//! in it says so in the chain, and the notes are used up: a box that is put back is refused.
+//! hash of each box ([`note`]) and the member whose end it was: nobody adds one later or puts another file in
+//! its place. What this member sent, or what came through a link it made, is judged as of just before the end:
+//! the signature of its sender, its role then. A file of anybody else that landed in the same moment is judged
+//! as of now, like every other. When a manager's device has taken them in it says so in the chain, and the
+//! notes are used up: a box that is put back is refused.
 //!
-//! In three cases a file of that moment is lost: the program stops between the end and the list; whoever ends it
+//! In four cases a file of that moment is lost: the program stops between the end and the list; whoever ends it
 //! says not to look (`at_once`); a member leaves by itself or takes its own device out, and nobody who stays
-//! was there to list.
+//! was there to list; an owner that does not manage the space ends the role of somebody who stays in the
+//! account, for whom only a manager may write a note.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -44,7 +47,7 @@ use azul_storage::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    chain::{AsOf, NOTED_MAX},
+    chain::{AsOf, Noted, NOTED_MAX},
     keys::{id16, PublicKeys, SecretKeys},
     space::{uploads_keys, waiting, Bucket, Ended, Files, Gate, Ready, Space, Waits},
     util::{b64, conflict, corrupt, create, denied, hex, invalid, now, of_the_drive, random, unb64, unhex, Result},
@@ -180,8 +183,8 @@ fn open(space: &Space, ready: &Ready, name: &str, sealed: &[u8]) -> Result<Opene
 /// Where the file goes and whether it may replace one, when its sender may add it. Never into the record that
 /// a synced folder keeps inside itself.
 ///
-/// `noted` is for a box that was noted when the right of its sender ended: it is judged as of then.
-fn target(space: &Space, ready: &Ready, at: &str, noted: Option<AsOf>, opened: &Opened) -> Result<(String, bool)> {
+/// `noted` is the note of this very box: what the member it names has sent is judged as of then.
+fn target(space: &Space, ready: &Ready, at: &str, noted: Option<&Noted>, opened: &Opened) -> Result<(String, bool)> {
     let (path, replace) = target_of(space, ready, at, noted, opened)?;
     if Protected::in_bookkeeping(&path) {
         return Err(denied("this name belongs to the synchronisation"));
@@ -193,7 +196,7 @@ fn target_of(
     space: &Space,
     ready: &Ready,
     at: &str,
-    noted: Option<AsOf>,
+    noted: Option<&Noted>,
     opened: &Opened,
 ) -> Result<(String, bool)> {
     match &opened.note.from {
@@ -207,7 +210,8 @@ fn target_of(
                     let role = chain.role_as_of(&known.member, as_of.chain);
                     people.is_active(&device, as_of.people) && role.is_some_and(|role| role_caps(role).can_write())
                 };
-                if sends(chain.now(people)) || noted.is_some_and(sends) {
+                let ended = noted.filter(|noted| noted.whose == known.member);
+                if sends(chain.now(people)) || ended.is_some_and(|noted| sends(noted.as_of)) {
                     Ok((opened.note.path.clone(), false))
                 } else {
                     Err(denied("the member of this upload does not write here any more"))
@@ -286,15 +290,31 @@ pub(crate) fn adopt_all(space: &Space, ready: &Ready) -> Result<()> {
     adopt_these(space, ready, waiting_boxes(space)?.into_iter())
 }
 
-/// Takes in what was noted when somebody went. This device may have refused one before it was noted, so it
-/// looks at each again. A manager's device then says that the notes are used up.
+/// Takes in what was noted when somebody went. A manager's device then says that the notes are used up: not
+/// while it could not take one in for a reason of its own (it has no key of that epoch, the name cannot be a
+/// file here). Such a box and the notes stay for another device, or for later.
 fn adopt_noted(space: &Space, ready: &Ready) -> Result<()> {
     let noted = space.with_chain(|chain, _| Ok(chain.noted()))?;
     if noted.is_empty() {
         return Ok(());
     }
-    adopt_these(space, ready, noted.iter().cloned())?;
-    space.sign_taken(&noted)
+    let mut stuck = false;
+    for key in &noted {
+        // Looked at since the logs changed last, and it stays.
+        if space.is_left(key) {
+            stuck = true;
+            continue;
+        }
+        match adopt_one(space, ready, key) {
+            Ok(()) => {}
+            Err(e) if of_the_drive(&e) => return Err(e),
+            Err(e) => {
+                stuck |= !matches!(e, DriveError::Denied { .. });
+                space.leave(key.clone());
+            }
+        }
+    }
+    if stuck { Ok(()) } else { space.sign_taken(&noted) }
 }
 
 /// Every upload that lies in the space.
@@ -366,10 +386,12 @@ fn adopt_one(space: &Space, ready: &Ready, key: &str) -> Result<()> {
         Err(DriveError::NotFound { .. }) => return Ok(()),
         Err(e) => return Err(e),
     };
-    let opened = open(space, ready, name, &sealed)?;
     let noted = space.with_chain(|chain, _| Ok(chain.note_of(key).cloned()))?;
-    let noted = noted.filter(|noted| noted.hash == hex(&blake3_256(&sealed))).map(|noted| noted.as_of);
-    let (path, replace) = target(space, ready, key, noted, &opened)?;
+    if noted.as_ref().is_some_and(|noted| noted.hash != hex(&blake3_256(&sealed))) {
+        return Err(denied("another file is in the place of the one that was noted"));
+    }
+    let opened = open(space, ready, name, &sealed)?;
+    let (path, replace) = target(space, ready, key, noted.as_ref(), &opened)?;
     put(&ready.files, &opened, &path, replace)?;
     match space.bucket.delete(key) {
         Ok(()) | Err(DriveError::NotFound { .. }) => Ok(()),
