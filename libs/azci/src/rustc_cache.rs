@@ -1192,7 +1192,10 @@ pub fn said(log: &str) -> Option<String> {
     }
     let mut reasons: Vec<(&String, &u64)> = t.skip_reasons.iter().collect();
     reasons.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
-    let reasons: Vec<String> = reasons.into_iter().map(|(why, count)| format!("{count} {}", if why == "the compile took" { "too quick for an entry" } else { why })).collect();
+    let reasons: Vec<String> = reasons.into_iter().map(|(why, count)| {
+        let why = if why == "the compile took" { "too quick for an entry" } else if why.ends_with(" ended with") { "with an error" } else { why };
+        format!("{count} {why}")
+    }).collect();
     let mut text = format!("rustc: {all} units, {} from the cache, {} compiled and kept", t.hits, t.misses);
     if t.skips > 0 {
         text.push_str(&format!(", {} compiled and not kept ({})", t.skips, reasons.join(", ")));
