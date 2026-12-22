@@ -1,0 +1,132 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync, writeFileSync, mkdtempSync, copyFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { pathToFileURL } from "node:url";
+
+const LIST = { runs: "browser", host: "/_azl/rt/1/host.js", wasm: "/_azl/rt/1/php.wasm", pak: "/_azl/app/77.pak" };
+const SITE = { root: "/app", docroot: "/app", router: null, env: { WP_HOME: "https://${HOST}", TZ: "UTC" }, secrets: ["WP_SECRET"], ini: { memory_limit: "192M" }, writable: ["/data/uploads"], compile: ["/app/index.php", "/app/gone.php"] };
+const sha = (text) => createHash("sha256").update(text).digest("hex");
+const FILES = { "/style.css": [sha("a style"), 7], "/other.css": [sha("another"), 7] };
+
+/** Loads host.js as a worker of its own, beside the runtime of the tests. */
+async function worker(site = SITE, files = ["index.php", "wp-login.php", "blog/index.php", "wp-includes/a b.php", "style.css"]) {
+  const dir = mkdtempSync(join(tmpdir(), "azl-host-"));
+  writeFileSync(join(dir, "package.json"), '{"type":"module"}');
+  copyFileSync(new URL("php.js", import.meta.url), join(dir, "php.js"));
+  writeFileSync(join(dir, "line.js"), "globalThis.azl = { line: { php: (...words) => ({ opened: words }) } };");
+  const code = readFileSync(new URL("../host.js", import.meta.url), "utf8");
+  writeFileSync(join(dir, "host.js"), code.replace('import("/_azl/line.js")', 'import("./line.js")'));
+  const said = [];
+  const asked = [];
+  let wake = () => {};
+  globalThis.self = globalThis;
+  globalThis.postMessage = (data) => {
+    said.push(data);
+    wake();
+  };
+  const text = JSON.stringify(site);
+  const lines = `0\n${text.length} 1 .azl/site.json\n${files.map((name) => `1 0 ${name}`).join("\n")}\n`;
+  const store = new Map();
+  globalThis.caches = { open: async () => ({ match: async (name) => store.get(name)?.clone(), put: async (name, answer) => void store.set(name, answer) }) };
+  globalThis.fetch = async (path, { headers } = {}) => {
+    asked.push(headers?.["Azl-Version"] ? `${path} of ${headers["Azl-Version"]}` : path);
+    if (path === LIST.pak) return new Response(`AZLPAK1 ${lines.length}\n${lines}x${text}`);
+    if (path === "/_azl/app/77/gone.txt") return new Response("", { status: 404 });
+    return new Response(path === "/style.css" ? "a style" : `bytes of ${path}`);
+  };
+  await import(pathToFileURL(join(dir, "host.js")).href);
+  const { calls, next } = await import(pathToFileURL(join(dir, "php.js")).href);
+  const send = globalThis.onmessage;
+  const answer = async (data) => {
+    const before = said.length;
+    const done = new Promise((resolve) => (wake = resolve));
+    send({ data });
+    if (said.length === before) await done;
+    return said.at(-1);
+  };
+  assert.deepEqual(await answer({ start: LIST, files: FILES, version: "v1", origin: "https://site.test" }), { ready: true });
+  const page = (path, more = {}) => answer({ id: 1, url: `https://site.test${path}`, referrer: "", cookies: "", agent: "A", languages: ["de", "en"], ...more });
+  return { page, calls, next, asked };
+}
+
+test("the site is started with its archive, its settings and strangers for its secrets", async () => {
+  const { calls, page, asked } = await worker();
+  assert.equal(calls.started.mounts[0].at, "/app");
+  assert.deepEqual(calls.started.compile, ["/app/index.php"], "a file that is not there is not compiled");
+  assert.deepEqual(calls.started.open("mysql", "db", 3306), { opened: ["mysql", "db", 3306] });
+  assert.deepEqual([calls.started.ini, calls.started.writable], [{ memory_limit: "192M", auto_prepend_file: "/app/.azl/prelude.php" }, ["/tmp", "/data/uploads"]]);
+  await page("/");
+  const { env } = calls.runs.at(-1);
+  assert.deepEqual([env.WP_HOME, env.TZ, env.WP_SECRET.length], ["https://site.test", "UTC", 64]);
+});
+
+test("a file that the archive only names comes when a page asks for it, a style by its hash and once", async () => {
+  const { calls, asked } = await worker();
+  const text = async (path) => new TextDecoder().decode(await calls.started.file(path));
+  asked.length = 0;
+  assert.equal(await text("/app/wp-includes/a b.php"), "bytes of /_azl/app/77/wp-includes/a%20b.php");
+  assert.equal(await text("/app/style.css"), "a style");
+  assert.equal(await text("/app/style.css"), "a style");
+  assert.deepEqual(asked, ["/_azl/app/77/wp-includes/a%20b.php", "/style.css of v1"]);
+  await assert.rejects(text("/app/other.css"), /not the file of this version/);
+  assert.equal(await text("/app/gone.txt"), "bytes of /gone.txt", "a file that the list does not name");
+});
+
+test("a path finds its script as on the server", async () => {
+  const { page, calls } = await worker();
+  for (const [path, script] of [["/", "/app/index.php"], ["/2026/hello/", "/app/index.php"], ["/blog/", "/app/blog/index.php"], ["/wp-login.php?a=1", "/app/wp-login.php"], ["//blog//", "/app/blog/index.php"]]) {
+    const answer = await page(path);
+    assert.equal(answer.status, 200, path);
+    assert.equal(calls.runs.at(-1).script, script, path);
+    assert.equal(calls.runs.at(-1).url, `https://site.test${path}`, "the address stays as it was asked for");
+  }
+  const count = calls.runs.length;
+  for (const path of ["/blog", "/gone.php", "/a/..%2f..%2fetc", "/%E0%A4%A"]) assert.deepEqual(await page(path), { id: 1, no: true }, path);
+  assert.equal(calls.runs.length, count);
+});
+
+test("a router of the site is asked for what is no file", async () => {
+  const { page, calls, next } = await worker({ ...SITE, router: "/app/azrun-router.php" }, ["index.php", "azrun-router.php"]);
+  await page("/x");
+  assert.equal(calls.runs.at(-1).script, "/app/azrun-router.php");
+  assert.equal(calls.runs.at(-1).server.SCRIPT_NAME, "/index.php");
+  next.answer = { body: new Uint8Array(0) };
+  assert.deepEqual(await page("/style.css"), { id: 1, no: true }, "it says that this is a file");
+});
+
+test("what the visitor sends reaches PHP; a page that begins a session or asks for the server is the server's", async () => {
+  const { page, calls, next } = await worker();
+  await page("/", { cookies: "k=v", referrer: "https://site.test/from" });
+  const headers = Object.fromEntries(calls.runs.at(-1).headers);
+  assert.deepEqual([headers.Cookie, headers.Referer, headers["User-Agent"], headers["Accept-Language"]], ["k=v", "https://site.test/from", "A", "de,en"]);
+  for (const header of [["Set-Cookie", "a=1; path=/"], ["azl-server", "a form needs a token"]]) {
+    next.answer = { headers: [["Content-Type", "text/html; charset=UTF-8"], header] };
+    assert.deepEqual(await page("/"), { id: 1, no: true }, header[0]);
+  }
+});
+
+test("the page script is in every page once", async () => {
+  const { page, next } = await worker();
+  const text = async (body, type = "text/html") => {
+    next.answer = { headers: [["Content-Type", type]], body: new TextEncoder().encode(body) };
+    return new TextDecoder().decode((await page("/")).body);
+  };
+  const tag = '<script src="/_azl/start.js" defer></script>';
+  assert.equal(await text("<head>\u00e4</HEAD ><p>"), `<head>\u00e4${tag}</HEAD ><p>`);
+  assert.equal(await text(`<head>${tag}</head>`), `<head>${tag}</head>`);
+  assert.equal(await text("no head"), "no head");
+  assert.equal(await text("{}</head>", "application/json"), "{}</head>");
+});
+
+test("a run that broke is the server's page, and the next one works", async () => {
+  const { page, next } = await worker();
+  for (const answer of [{ exit: 255 }, { stopped: { code: "crash", message: "x" }, status: 500 }, () => { throw new Error("x"); }]) {
+    next.answer = answer;
+    assert.deepEqual(await page("/"), { id: 1, no: true });
+  }
+  next.answer = null;
+  assert.equal((await page("/")).status, 200);
+});

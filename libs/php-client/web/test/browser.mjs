@@ -1,0 +1,292 @@
+// A small browser for the tests: caches, locks, tabs, a service worker and a server, all in memory. The scripts run as they are, in their own
+// contexts; nothing of them is replaced. What a real browser does with them is proved elsewhere (test/real.mjs); here every branch is reached.
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+export const ORIGIN = "https://site.test";
+export const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
+const code = (name) => readFileSync(new URL(`../${name}`, import.meta.url), "utf8");
+
+class Cache {
+  constructor(browser) {
+    this.browser = browser;
+    this.map = new Map();
+  }
+  at(request) {
+    return new URL(typeof request === "string" ? request : request.url, ORIGIN).href;
+  }
+  async match(request) {
+    return this.map.get(this.at(request))?.clone();
+  }
+  async put(request, response) {
+    const copy = new Response(await response.arrayBuffer(), { status: response.status, headers: response.headers });
+    if (this.browser.full && this.at(request).includes("/_azl/f/")) throw new DOMException("full", "QuotaExceededError");
+    this.browser.puts.push(this.at(request).slice(ORIGIN.length));
+    this.map.set(this.at(request), copy);
+  }
+  async delete(request) {
+    return this.map.delete(this.at(request));
+  }
+  async keys() {
+    return [...this.map.keys()].map((url) => ({ url }));
+  }
+}
+
+export class Browser {
+  constructor(server) {
+    this.server = server;
+    this.stores = new Map();
+    this.puts = [];
+    this.full = false;
+    this.tabs = [];
+    this.worker = null;
+    this.held = new Set();
+    this.count = 0;
+    this.caches = {
+      open: async (name) => {
+        if (!this.stores.has(name)) this.stores.set(name, new Cache(this));
+        return this.stores.get(name);
+      },
+      keys: async () => [...this.stores.keys()],
+      delete: async (name) => this.stores.delete(name),
+    };
+  }
+
+  /** The number of bytes that lie in the caches. */
+  async stored() {
+    let bytes = 0;
+    for (const cache of this.stores.values()) for (const answer of cache.map.values()) bytes += (await answer.clone().arrayBuffer()).byteLength;
+    return bytes;
+  }
+
+  files() {
+    return [...(this.stores.get("azl-files")?.map.keys() || [])].map((url) => url.split("/").pop()).sort();
+  }
+
+  async state() {
+    const found = await this.stores.get("azl-state")?.match("/_azl/state");
+    return found ? found.json() : null;
+  }
+
+  /** The browser asks for sw.js and starts it: past the old worker, as browsers do. */
+  async update() {
+    const answer = await this.server.handle(new Request(`${ORIGIN}/_azl/sw.js`));
+    if (answer.status !== 200) return;
+    const text = await answer.text();
+    if (this.worker?.text === text) return;
+    const worker = { text, handlers: {}, alive: true };
+    const self = {
+      location: new URL(`${ORIGIN}/_azl/sw.js`),
+      addEventListener: (name, handler) => (worker.handlers[name] = handler),
+      skipWaiting: async () => {},
+      registration: { unregister: async () => void (this.worker === worker && (this.worker = null)) },
+      clients: {
+        claim: async () => this.tabs.forEach((tab) => (tab.controlled = true)),
+        matchAll: async () => this.tabs.filter((tab) => tab.open).map((tab) => tab.client),
+      },
+    };
+    worker.context = vm.createContext({ self, caches: this.caches, URL, Request, Response, Headers, MessageChannel, fetch: (request, init) => this.network(request, init), crypto: globalThis.crypto, setTimeout, clearTimeout, decodeURIComponent, console, TextDecoder, Object, Array, Uint8Array, JSON });
+    vm.runInContext(text, worker.context);
+    await this.fire(worker, "install", {});
+    this.worker = worker;
+    await this.fire(worker, "activate", {});
+  }
+
+  /** The worker is stopped by the browser: what it held in memory is gone. */
+  async restartWorker() {
+    const { text } = this.worker;
+    this.worker = null;
+    const server = this.server;
+    this.server = { handle: async () => new Response(text) };
+    await this.update();
+    this.server = server;
+  }
+
+  async fire(worker, name, event) {
+    const waits = [];
+    let answer;
+    worker.handlers[name]?.({ ...event, waitUntil: (work) => waits.push(work), respondWith: (work) => (answer = work) });
+    const result = answer && (await answer);
+    await Promise.all(waits);
+    return result;
+  }
+
+  network(request, init) {
+    return this.server.handle(new Request(typeof request === "string" ? new URL(request, ORIGIN).href : request, init));
+  }
+
+  /** A request of a tab: through the worker when the tab has one. */
+  async request(tab, path, { mode = "no-cors", headers = {}, method = "GET", target, destination = "" } = {}) {
+    const request = new Request(new URL(path, ORIGIN).href, { method, headers });
+    Object.defineProperty(request, "mode", { value: mode });
+    Object.defineProperty(request, "destination", { value: destination });
+    if (this.worker && (mode === "navigate" || tab?.controlled)) {
+      const answer = await this.fire(this.worker, "fetch", { request, clientId: mode === "navigate" ? "" : tab.client.id, resultingClientId: target?.client.id || "" });
+      if (answer) return answer;
+    }
+    return this.server.handle(request);
+  }
+
+  /** Opens an address in a new tab, or in `from`, whose page is left when the answer is there. */
+  async open(path, { from, scripts = true, php = true } = {}) {
+    const tab = this.tab();
+    const answer = await this.request(from, path, { mode: "navigate", target: tab });
+    tab.answer = answer;
+    tab.text = await answer.clone().text();
+    tab.path = path;
+    if (from) this.close(from);
+    tab.open = true;
+    this.tabs.push(tab);
+    tab.controlled = Boolean(this.worker);
+    if (scripts) await tab.run(php);
+    return tab;
+  }
+
+  close(tab) {
+    tab.open = false;
+    this.tabs = this.tabs.filter((other) => other !== tab);
+  }
+
+  tab() {
+    const browser = this;
+    const id = `tab-${++this.count}`;
+    const listeners = new Map();
+    const session = new Map();
+    const tab = { open: false, listeners, reloads: 0, log: [], workers: [] };
+    tab.client = {
+      id,
+      get focused() {
+        return tab === browser.tabs.at(-1);
+      },
+      visibilityState: "visible",
+      postMessage: (data, ports) => listeners.get("message")?.({ data, ports }),
+      get url() {
+        return ORIGIN + tab.path;
+      },
+      navigate: async () => {
+        tab.reloads += 1;
+      },
+    };
+    tab.toWorker = { postMessage: (data, ports = []) => browser.fire(browser.worker, "message", { data, source: tab.client, ports }) };
+    tab.run = async (php) => {
+      const container = {
+        addEventListener: (name, handler) => listeners.set(name, handler),
+        startMessages() {},
+        get controller() {
+          return browser.worker && tab.controlled ? tab.toWorker : null;
+        },
+        register: async () => {
+          await browser.update();
+          tab.controlled = true;
+        },
+        get ready() {
+          return Promise.resolve({ active: browser.worker && tab.toWorker });
+        },
+        getRegistration: async () => (browser.worker ? { active: tab.toWorker } : undefined),
+        getRegistrations: async () => (browser.worker ? [{ active: { scriptURL: `${ORIGIN}/_azl/sw.js` }, unregister: async () => void (browser.worker = null) }] : []),
+      };
+      const document = { readyState: "complete", visibilityState: "visible", cookie: "", addEventListener: (name, handler) => listeners.set(name, handler) };
+      tab.document = document;
+      const version = tab.answer.headers.get("Azl-Version");
+      const context = vm.createContext({
+        navigator: { serviceWorker: container, locks: { request: async (name, options, work) => browser.lock(name, work) }, userAgent: "test", languages: ["en"] },
+        MessageChannel, document, caches: browser.caches, fetch: (path, init) => tab.fetch(path, init), Response, Headers, URL, TextDecoder, crypto: globalThis.crypto, Date: tab.Date || Date, setTimeout, performance: { getEntriesByType: () => [{ serverTiming: version ? [{ name: "azl", description: version }] : [] }] },
+        location: { origin: ORIGIN, href: ORIGIN + tab.path, reload: () => (tab.reloads += 1) },
+        sessionStorage: { getItem: (name) => session.get(name) ?? null, setItem: (name, value) => session.set(name, value) },
+        console: { debug: (...words) => tab.log.push(words.join(" ")) },
+        Worker: class {
+          constructor(url) {
+            tab.workers.push(this);
+            this.url = url;
+            this.version = version;
+          }
+          postMessage(data) {
+            if (data.start) setTimeout(() => php && this.onmessage({ data: { ready: true } }), 0);
+            else setTimeout(async () => this.onmessage({ data: { id: data.id, ...(await browser.server.php(data, this)) } }), 0);
+          }
+          terminate() {}
+        },
+        isSecureContext: true,
+        requestIdleCallback: (work) => (tab.idle = work()),
+      });
+      context.self = context;
+      vm.runInContext(code("start.js"), context);
+      await tab.idle;
+      await new Promise((done) => setTimeout(done, 5));
+    };
+    tab.fetch = (path, init = {}) => browser.request(tab, path, { mode: "cors", headers: init.headers || {} });
+    return tab;
+  }
+
+  async lock(name, work) {
+    if (this.held.has(name)) return work(null);
+    this.held.add(name);
+    try {
+      return await work({ name });
+    } finally {
+      this.held.delete(name);
+    }
+  }
+}
+
+/** A server with the versions of a site. Every request that reaches it is in `log`. */
+export class Server {
+  constructor(kind = "php") {
+    this.kind = kind;
+    this.versions = new Map();
+    this.current = null;
+    this.log = [];
+    this.kill = undefined;
+    this.off = false;
+    this.session = false; //  the visitor sends the cookie of a login
+    this.broken = null; // (path) => true: the answer is cut
+    this.rendered = 0;
+  }
+
+  /** Makes a version: `site` are its files, `framework` the ones below /_azl/rt/ or /az/fw/. */
+  deploy(site, { framework = "engine one", start = [], routes = [], pages = [["/wp-admin/*", "server"]], never = [], headers = [["/*", { "X-Site": "yes" }]], live = true } = {}) {
+    const files = new Map();
+    const engine = Buffer.from(framework);
+    const dir = this.kind === "php" ? `/_azl/rt/${sha(engine).slice(0, 16)}` : "/az/fw";
+    const wasm = this.kind === "php" ? `${dir}/php.wasm` : `${dir}/engine-${sha(engine).slice(0, 16)}.wasm`;
+    files.set(wasm, engine);
+    for (const [path, text] of Object.entries(site)) files.set(path, Buffer.from(text));
+    const list = { azl: 1, kind: this.kind, files: Object.fromEntries([...files].sort().map(([path, bytes]) => [path, [sha(bytes), bytes.length]])), start: [wasm, ...start], pages, routes, headers, never };
+    if (this.kind === "php") list.php = { runs: "browser", host: `${dir}/host.js`, wasm };
+    const text = JSON.stringify(list);
+    const version = sha(text).slice(0, 32);
+    this.versions.set(version, { files, text, site });
+    if (live) this.current = version;
+    return version;
+  }
+
+  /** What the PHP in a tab answers. */
+  async php(request, worker) {
+    if (this.phpAnswer) return this.phpAnswer(request, worker);
+    return { status: 200, headers: [["Content-Type", "text/html"], ["Content-Length", "3"]], body: new TextEncoder().encode(`browser ${new URL(request.url).pathname}`).buffer };
+  }
+
+  async handle(request) {
+    const { pathname } = new URL(request.url);
+    this.log.push(pathname);
+    if (this.away) throw new TypeError("offline");
+    if (this.broken?.(pathname)) return new Response("half", { status: 200 });
+    if (pathname === "/_azl/sw.js") return new Response(code(this.off ? "off.js" : "sw.js"));
+    if (pathname === "/_azl/version") return Response.json({ v: this.current, ...(this.kill && { kill: this.kill }), ...(this.session && { server: true }) });
+    const list = /^\/_azl\/m\/([0-9a-f]{32})\.json$/.exec(pathname);
+    if (list) return this.versions.has(list[1]) ? new Response(this.versions.get(list[1]).text) : new Response("", { status: 404 });
+    const version = this.versions.get(request.headers.get("Azl-Version")) || this.versions.get(this.current);
+    const file = version?.files.get(pathname);
+    if (file && (request.headers.has("Azl-Version") || !pathname.endsWith(".html"))) return new Response(file, { headers: { "Content-Type": pathname.endsWith(".css") ? "text/css" : "application/wasm" } });
+    this.rendered += 1;
+    return new Response(`server ${pathname}`, { headers: { "Content-Type": "text/html", "Azl-Version": this.current } });
+  }
+
+  /** What was asked since the last call. */
+  asked() {
+    const { log } = this;
+    this.log = [];
+    return log;
+  }
+}
