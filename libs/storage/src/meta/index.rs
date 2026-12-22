@@ -47,13 +47,18 @@ use super::{
 };
 use crate::{
     crypto::{DriveKey, ObjectId as DataId},
-    encrypted::{EncryptedDrive, IndexChange, IndexEntry, IndexPage, IndexProvider, NameIndex},
+    encrypted::{
+        EncryptedDrive, IndexChange, IndexEntry, IndexPage, IndexProvider, NameIndex, Upkept,
+    },
     key::folder_of,
-    meta::reclaim::{
-        analyse, ask_retired_delete, manifest_pack_bytes, pack_bytes_of, purge_options, reclaim,
-        reclaim_judged, stamp_agrees, Analysis, Caps, DeleteLicence, Gate, GoEvidence, History,
-        Hold, LiveObjects, NotYet, PurgeConfirmation, ReclaimMode, ReclaimOptions, ReclaimReport,
-        Released, ServerClock, Standing, Switch,
+    meta::{
+        leaving::{self, Leaves},
+        reclaim::{
+            analyse, ask_retired_delete, manifest_pack_bytes, pack_bytes_of, purge_options, reclaim,
+            reclaim_pulled, stamp_agrees, Analysis, Caps, DeleteLicence, Gate, GoEvidence, History,
+            Hold, LiveObjects, NotYet, PurgeConfirmation, ReclaimMode, ReclaimOptions,
+            ReclaimReport, Released, ServerClock, Standing, Switch,
+        },
     },
     Drive, DriveError, ListRequest, DEFAULT_PAGE_SIZE,
 };
@@ -61,6 +66,11 @@ use azul_crypto::hash::sha256_parts;
 
 /// Reads poll the bucket at most this often by default (seconds).
 pub const DEFAULT_POLL_SECS: u64 = 5;
+
+/// How long one change of the index may take, from its call to the manifest it swaps (seconds). A computer
+/// that slept in the middle of an upload wakes up with an object nobody named: after two weeks the drive lets
+/// go of it ([`super::leaving::UNNAMED`]), so a change that is a day late starts again.
+const CHANGE_SECS: u64 = 86_400;
 
 /// The marker entry of a folder.
 fn marker() -> IndexEntry {
@@ -193,9 +203,9 @@ impl<B: Bucket, S: Sealer> MetaRepo<B, S> {
     /// the batch left unnamed in the head - they stay in the history, which still names them.
     pub fn apply_index(&mut self, changes: &[IndexChange]) -> Result<Vec<DataId>, MetaError> {
         for change in changes {
-            if reserved(change_path(change)) {
+            if reserved(change.path()) {
                 return Err(MetaError::Drive(DriveError::InvalidKey {
-                    key: change_path(change).to_string(),
+                    key: change.path().to_string(),
                     reason: "it is the drive's own bookkeeping (.azlin)",
                 }));
             }
@@ -204,9 +214,16 @@ impl<B: Bucket, S: Sealer> MetaRepo<B, S> {
         // reads the restored drive anew.
         self.take_restore();
         let signature = self.signature();
+        let said = self.message("Drive change");
         let local = &mut self.local;
         let mut outcome: Option<(ObjectId, Vec<ObjectId>, Vec<DataId>)> = None;
+        let (began, watch) = (crate::time::now_unix(), crate::time::Stopwatch::start());
         let result = self.store.publish_with(|state, packs| {
+            if crate::time::now_unix().abs_diff(began).max(watch.secs()) > CHANGE_SECS {
+                return Err(MetaError::Drive(DriveError::Transport(String::from(
+                    "the computer stood still in the middle of a change: it is made again",
+                ))));
+            }
             local.refresh(state, packs)?;
             let remote = remote_head(state)?;
             let base = match remote {
@@ -218,7 +235,7 @@ impl<B: Bucket, S: Sealer> MetaRepo<B, S> {
             };
             if let Some(root) = &base {
                 for change in changes {
-                    ensure_for_change(local, root, change_path(change), packs)?;
+                    ensure_for_change(local, root, change.path(), packs)?;
                 }
             }
             // What each path holds as the batch goes.
@@ -228,7 +245,7 @@ impl<B: Bucket, S: Sealer> MetaRepo<B, S> {
             // The objects the batch leaves unnamed in the head.
             let mut held: Vec<DataId> = Vec::new();
             for change in changes {
-                let path = change_path(change);
+                let path = change.path();
                 let current = match staged.get(path) {
                     Some(entry) => entry.clone(),
                     None => match &base {
@@ -236,10 +253,7 @@ impl<B: Bucket, S: Sealer> MetaRepo<B, S> {
                         None => None,
                     },
                 };
-                let expect = match change {
-                    IndexChange::Put { expect, .. } | IndexChange::Remove { expect, .. } => expect,
-                };
-                if !expect.holds(current.as_ref()) {
+                if !change.expect().holds(current.as_ref()) {
                     return Err(MetaError::Conflict {
                         key: path.to_string(),
                     });
@@ -276,6 +290,7 @@ impl<B: Bucket, S: Sealer> MetaRepo<B, S> {
                         }
                         staged.insert(path.clone(), None);
                     }
+                    IndexChange::Keep { .. } => {}
                 }
             }
             if tree_changes.is_empty() && removed_folders.is_empty() {
@@ -299,7 +314,7 @@ impl<B: Bucket, S: Sealer> MetaRepo<B, S> {
                 parents: remote.into_iter().collect(),
                 author: signature.clone(),
                 committer: signature.clone(),
-                message: "Drive change\n".to_string(),
+                message: said.clone(),
             });
             let new_objects = unpublished(&local.objects, &commit, &local.published)?;
             let mut writer = PackWriter::new();
@@ -346,12 +361,6 @@ impl<B: Bucket, S: Sealer> MetaRepo<B, S> {
         };
         self.save();
         Ok(held)
-    }
-}
-
-fn change_path(change: &IndexChange) -> &str {
-    match change {
-        IndexChange::Put { path, .. } | IndexChange::Remove { path, .. } => path,
     }
 }
 
@@ -449,7 +458,9 @@ impl<B: Bucket, S: Sealer> MetaIndex<B, S> {
         let due = asked
             || inner
                 .last_poll
-                .is_none_or(|last| now.saturating_sub(last) >= self.poll_every);
+                // Either way: a clock that was ahead at the last poll and was corrected since would else
+                // leave the copy as it was until the time of then comes again.
+                .is_none_or(|last| now.abs_diff(last) >= self.poll_every);
         if due {
             match inner.repo.pull() {
                 Ok(_) => {}
@@ -623,6 +634,12 @@ impl<B: Bucket, S: Sealer> NameIndex for MetaIndex<B, S> {
             keys,
         });
         Ok(page)
+    }
+
+    fn give_up(&self, objects: &[DataId]) -> Result<(), DriveError> {
+        let inner = self.lock();
+        let store = inner.repo.store();
+        leaving::give_up(store.bucket(), store.sealer(), objects).map_err(to_drive)
     }
 
     fn apply(&self, changes: Vec<IndexChange>) -> Result<Released, DriveError> {
@@ -839,8 +856,10 @@ pub struct IndexProfile {
     /// opens no copy of an index, a test - [`RestoreSource::none`] with its reason. Without a source
     /// a restored drive that serves an older state than this device saw is a rollback, for good.
     pub restore: RestoreSource,
-    /// How the reclaimer of the drives it maintains runs: [`ReclaimOptions::shadow`] (it reports
-    /// what it would delete and deletes nothing) or [`ReclaimOptions::off`] (the kill switch).
+    /// How the reclaimer of the drives it maintains runs: [`ReclaimOptions::delete`] (what is past its
+    /// ninety days leaves the drive), [`ReclaimOptions::shadow`] (it reports what it would delete and
+    /// deletes nothing) or [`ReclaimOptions::off`]. Only a program that runs [`IndexProvider::upkeep`] runs
+    /// the reclaimer at all.
     pub reclaim: ReclaimOptions,
 }
 
@@ -874,7 +893,7 @@ pub struct MetaIndexProvider {
     packing: bool,
     /// Where a restore of the drives it opens is announced (the token server's word).
     restore: RestoreSource,
-    /// How the reclaimer of the drives it maintains runs: shadow by default.
+    /// How the reclaimer of the drives it maintains runs.
     reclaim: ReclaimOptions,
     /// What the reclaimer round at the end of the last [`MetaIndexProvider::maintain`] came to.
     last_reclaim: Mutex<Option<Result<ReclaimReport, String>>>,
@@ -883,10 +902,6 @@ pub struct MetaIndexProvider {
     /// cannot keep the ledger (a refused write, an unreadable object) - without it such a drive
     /// would be read whole at every maintenance round again.
     rounds_at: Mutex<BTreeMap<String, u64>>,
-    /// What the last judged round of each drive came to (the key of a round with no drive id is
-    /// empty): the standing the drives' pack upkeep asks [`ask_retired_delete`] with - the one gate
-    /// stops every deleter, not only the reclaimer's own round (X-DELTA-SYNC2-2).
-    standings: Arc<Mutex<BTreeMap<String, Standing>>>,
 }
 
 impl MetaIndexProvider {
@@ -903,26 +918,7 @@ impl MetaIndexProvider {
             reclaim: profile.reclaim,
             last_reclaim: Mutex::new(None),
             rounds_at: Mutex::new(BTreeMap::new()),
-            standings: Arc::new(Mutex::new(BTreeMap::new())),
         }
-    }
-
-    /// Notes what the round of `drive` came to: its standing, for the pack upkeep and the next
-    /// question of the gate.
-    pub(crate) fn note_standing(&self, drive: Option<&str>, standing: Standing) {
-        self.standings
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(drive.unwrap_or_default().to_string(), standing);
-    }
-
-    /// A round that proved nothing (it stopped before it judged anything): no standing - the
-    /// upkeep then asks with none, and the gate says [`Hold::NotJudged`].
-    pub(crate) fn forget_standing(&self, drive: Option<&str>) {
-        self.standings
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(drive.unwrap_or_default());
     }
 
     /// What the reclaimer round at the end of the last [`MetaIndexProvider::maintain`] came to:
@@ -954,6 +950,60 @@ impl MetaIndexProvider {
             return Ok(ReclaimReport::none(ReclaimMode::Off));
         }
         self.judged_round(None, bucket, drive_key)
+    }
+
+    /// [`MetaIndexProvider::reclaim`] for the drive `drive`, whose copy on this device says which state a
+    /// bucket must not fall behind: without it nothing is deleted ([`Hold::NoFloor`]). What "free the space
+    /// now" runs.
+    ///
+    /// # Errors
+    ///
+    /// The drive's error.
+    pub fn reclaim_drive(
+        &self,
+        drive: &str,
+        bucket: Arc<dyn Drive>,
+        drive_key: &DriveKey,
+    ) -> Result<ReclaimReport, DriveError> {
+        if self.reclaim.mode == ReclaimMode::Off {
+            return Ok(ReclaimReport::none(ReclaimMode::Off));
+        }
+        self.judged_round(Some(drive), bucket, drive_key)
+    }
+
+    /// The repository of `bucket` read whole into memory, for a question about its history; `None` without
+    /// one. A drive over the budget of a run is not read.
+    fn whole(
+        &self,
+        drive: &str,
+        bucket: &Arc<dyn Drive>,
+        drive_key: &DriveKey,
+    ) -> Result<Option<MetaRepo<DriveBucket<Arc<dyn Drive>>, DriveKey>>, DriveError> {
+        let options = RepoOptions {
+            cache_dir: self.drive_cache_dir(drive).map(|dir| dir.join(RECLAIM_COPY)),
+            lazy: true,
+            restore: self.restore.clone(),
+        };
+        let mut repo = match MetaRepo::open_with(
+            DriveBucket::new(Arc::clone(bucket)),
+            drive_key.clone(),
+            &self.device_id(),
+            "Maintenance",
+            &options,
+        ) {
+            Ok(repo) => repo,
+            Err(MetaError::NoRepository) => return Ok(None),
+            Err(e) => return Err(to_drive(e)),
+        };
+        let bytes = pack_bytes_of(&repo);
+        let budget = self.reclaim.caps.pack_bytes;
+        if bytes > budget {
+            return Err(DriveError::Unsupported(
+                NotYet::TooBig { bytes, budget }.to_string(),
+            ));
+        }
+        repo.fetch_all().map_err(to_drive)?;
+        Ok(Some(repo))
     }
 
     /// Erases every old version of every file of the drive `drive` in `bucket` that the user
@@ -1046,7 +1096,7 @@ impl MetaIndexProvider {
         }
         let (ledger, _) =
             Ledger::read(&DriveBucket::new(Arc::clone(bucket)), drive_key).map_err(to_drive)?;
-        if !ledger.due(now) {
+        if !ledger.due_for(now, &self.device_id()) {
             return Ok(None);
         }
         self.rounds_at
@@ -1091,10 +1141,12 @@ impl MetaIndexProvider {
             .as_deref()
             .map_or(0, |dir| super::repo::cached_floor(dir, drive_key));
         let footing = |drive_devices: u32,
+                       older_programs: u32,
                        rederived: Option<bool>,
                        window: Option<bool>,
                        byte_budget_ok: bool| Footing {
             drive_devices,
+            older_programs,
             rederived_live_equal: rederived,
             window_rederived: window,
             // Asked of the bucket when the round is written ([`MetaIndexProvider::record_round`]).
@@ -1143,12 +1195,10 @@ impl MetaIndexProvider {
                 round,
                 now,
                 started,
-                footing(1, None, None, false),
+                footing(1, 0, None, None, false),
             );
             report.evidence = Some(evidence);
             report.held = (mode == ReclaimMode::Delete).then_some(Hold::TooBig);
-            // The standing of a drive too big to judge: its evidence says so, and the gate holds.
-            self.note_standing(drive, Standing { at: now, evidence });
             return Ok(report);
         }
         drop(sized);
@@ -1170,6 +1220,10 @@ impl MetaIndexProvider {
             Err(e) => return Err(to_drive(e)),
         };
         let index = MetaIndex::new(repo).with_poll_every(u64::MAX);
+        // Read whole once, then listed and judged at that one revision, however busy the drive is.
+        index
+            .with_repo(|repo| repo.pull().and_then(|_| repo.fetch_all()))
+            .map_err(to_drive)?;
         // collapse-ok: a head that cannot be listed is a round that was not checked against it, and
         // such a round is not clean (`rederived` is `None`): the failure holds the switch back.
         let listed = listed_objects(&index).ok();
@@ -1177,7 +1231,7 @@ impl MetaIndexProvider {
         let mut judged = false;
         let mut report = index
             .with_repo(|repo| {
-                reclaim_judged(repo, &self.reclaim, &mut |analysis, report| {
+                reclaim_pulled(repo, &self.reclaim, &mut |analysis, report| {
                     judged = true;
                     let rederived = rederive(listed.as_ref(), analysis);
                     report.rederived = rederived;
@@ -1222,16 +1276,14 @@ impl MetaIndexProvider {
                         started,
                         footing(
                             u32::try_from(analysis.devices).unwrap_or(u32::MAX),
+                            u32::try_from(analysis.older_programs).unwrap_or(u32::MAX),
                             rederived,
                             window,
                             true,
                         ),
                     );
                     report.evidence = Some(evidence);
-                    // The round's standing is what the pack upkeep asks the same gate with; the
-                    // run asks it now, with the standing it has just made.
                     let standing = Standing { at: now, evidence };
-                    self.note_standing(drive, standing);
                     // The switch is read when the run asks, after the minutes the analysis took.
                     let gate = gate_of_round(mode, &standing, bucket.as_ref(), now);
                     if let (Err(hold), ReclaimMode::Delete) = (&gate, mode) {
@@ -1242,8 +1294,6 @@ impl MetaIndexProvider {
             })
             .map_err(to_drive)?;
         if !judged {
-            // Nothing was proven: the pack upkeep waits for a round that is.
-            self.forget_standing(drive);
             // The run stopped before there was anything to judge: a tree or a pointer that does not
             // read is a round that was not clean, and counts against the streak; a drive with no
             // commit yet has nothing to record.
@@ -1268,7 +1318,7 @@ impl MetaIndexProvider {
                     round,
                     now,
                     started,
-                    footing(1, None, None, true),
+                    footing(1, 0, None, None, true),
                 );
                 report.evidence = Some(evidence);
                 let standing = Standing { at: now, evidence };
@@ -1358,13 +1408,10 @@ impl MetaIndexProvider {
         }
     }
 
-    /// The index over `repo`, with what the upkeep of the drive may ask of its history: the whole of
-    /// it within the budget of a run when the provider's reclaimer may delete, the head alone when
-    /// it deletes nothing (shadow mode, the first release's).
-    fn index_of<B: Bucket, S: Sealer>(&self, repo: MetaRepo<B, S>) -> MetaIndex<B, S> {
-        MetaIndex::new(repo).with_history_budget(
-            (self.reclaim.mode == ReclaimMode::Delete).then_some(self.reclaim.caps.pack_bytes),
-        )
+    /// The index over `repo`. The pack upkeep of a drive that keeps history deletes nothing, so it asks for
+    /// what the head names and not for the history.
+    fn index_of<B: Bucket, S: Sealer>(repo: MetaRepo<B, S>) -> MetaIndex<B, S> {
+        MetaIndex::new(repo).with_history_budget(None)
     }
 
     /// How this device keeps its copy of the drive `drive`.
@@ -1596,10 +1643,7 @@ pub(crate) fn gate_of_round(
 impl MetaIndexProvider {
     /// Sets the KILL SWITCH of the drive in `bucket` (X-DELTA-AZDRIVE-SYNC-6): while the hold is there, nothing
     /// the drive's history may still name is deleted - not by the reclaimer's run, which looks before every
-    /// batch of its caps, and not by the pack upkeep of any device, which looks before every batch of sixteen
-    /// deletes ([`crate::packing::UPKEEP_DELETE_BATCH`]): a hold set while a call works stops it at its next
-    /// batch. Nothing in the app sets it yet: no command or dialog calls this - the switch is not operable
-    /// until one does (X-DELTA-SYNC10-1). The hold is an
+    /// batch of its caps: a hold set while a run works stops it at its next batch. The hold is an
     /// object of the drive (sealed with its key: who set it and why), so it reaches every device that opens
     /// the drive and survives a restart; a deleter that cannot read it does not delete. Setting it twice is
     /// setting it.
@@ -1643,19 +1687,46 @@ impl IndexProvider for MetaIndexProvider {
         self.reclaim.mode
     }
 
-    /// What the last round this provider judged for `drive` came to: the standing the pack upkeep of
-    /// the drive asks [`ask_retired_delete`] with - the same gate as the reclaimer's own run, with
-    /// the evidence the round recorded. No round, and the upkeep has none to ask with (X-DELTA-SYNC2-2).
-    fn reclaim_standing(&self, drive: &str) -> Option<crate::encrypted::ReclaimStanding> {
-        let standings = Arc::clone(&self.standings);
-        let drive = drive.to_string();
-        Some(Arc::new(move |_now| {
-            standings
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get(&drive)
-                .copied()
+    fn upkeep(
+        &self,
+        drive: &str,
+        bucket: Arc<dyn Drive>,
+        drive_key: &DriveKey,
+        rules: &Maintenance,
+    ) -> Result<Option<Upkept>, DriveError> {
+        let done = self.maintain_drive(drive, bucket, drive_key, rules)?;
+        Ok(done.map(|index| Upkept {
+            index,
+            reclaim: self.last_reclaim(),
         }))
+    }
+
+    fn leaves(
+        &self,
+        drive: &str,
+        bucket: Arc<dyn Drive>,
+        drive_key: &DriveKey,
+    ) -> Result<Leaves, DriveError> {
+        match self.whole(drive, &bucket, drive_key)? {
+            Some(repo) => leaving::leaves(&repo, crate::time::now_unix()).map_err(to_drive),
+            None => Ok(Leaves::default()),
+        }
+    }
+
+    fn keep_leaving(
+        &self,
+        _drive: &str,
+        bucket: Arc<dyn Drive>,
+        drive_key: &DriveKey,
+        keep: bool,
+    ) -> Result<(), DriveError> {
+        leaving::keep(
+            &DriveBucket::new(bucket),
+            drive_key,
+            crate::time::now_unix(),
+            if keep { RETENTION.versions.as_secs() } else { 0 },
+        )
+        .map_err(to_drive)
     }
 
     fn purge_confirmed(
@@ -1693,7 +1764,7 @@ impl IndexProvider for MetaIndexProvider {
             &self.device_name,
             &options,
         )?;
-        Ok(Arc::new(self.index_of(repo)))
+        Ok(Arc::new(MetaIndexProvider::index_of(repo)))
     }
 
     /// This device's copy, sealed before the rotation under `previous`, opens through the
@@ -1716,7 +1787,7 @@ impl IndexProvider for MetaIndexProvider {
             &self.device_name,
             &options,
         )?;
-        Ok(Arc::new(self.index_of(repo)))
+        Ok(Arc::new(MetaIndexProvider::index_of(repo)))
     }
 
     /// The repository re-sealed under `new` ([`reseal`]: crash-safe, run again after a stop
@@ -1731,6 +1802,7 @@ impl IndexProvider for MetaIndexProvider {
     ) -> Result<(), DriveError> {
         let bucket = DriveBucket::new(bucket);
         reseal(&bucket, old, new, &self.device_id(), crate::time::now_unix()).map_err(to_drive)?;
+        leaving::rekey(&bucket, old, new);
         if let Some(dir) = self.drive_cache_dir(drive) {
             match std::fs::remove_dir_all(&dir) {
                 Ok(()) => {}

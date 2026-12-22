@@ -53,6 +53,16 @@ use crate::{
 /// The branch that is the drive's history.
 pub const MAIN: &str = "refs/heads/main";
 
+/// How the message of every commit ends that a program makes which asks the drive's list of what leaves
+/// (`super::leaving`) before it names an old version again. A drive with a commit in its last ninety days
+/// that does not end so is used by an older program, and nothing is deleted from it.
+pub const MARKED: &str = "Azlin-Leaving: 1\n";
+
+/// `message` with the mark of this program's commits ([`MARKED`]).
+pub(super) fn marked(message: &str) -> String {
+    format!("{}\n\n{MARKED}", message.trim_end())
+}
+
 /// The context the cached state is sealed with (it is no bucket object).
 const STATE_CONTEXT: &[u8] = b"azul-storage meta: the cached state of a device";
 
@@ -700,9 +710,21 @@ pub struct MetaRepo<B: Bucket, S: Sealer> {
     /// The newest restore of the drive this copy took ([`RestoreNotice::epoch`]); a copy made
     /// after a restore starts at its epoch ([`baseline`]).
     epoch: u64,
+    /// A test's program from before the list of what leaves: its commits have no mark and it asks nothing.
+    #[cfg(test)]
+    pub(crate) older_program: bool,
 }
 
 impl<B: Bucket, S: Sealer> MetaRepo<B, S> {
+    /// How this program's commits say what they are.
+    pub(super) fn message(&self, message: &str) -> String {
+        #[cfg(test)]
+        if self.older_program {
+            return format!("{}\n", message.trim_end());
+        }
+        marked(message)
+    }
+
     fn with_store(store: MetaStore<B, S>, device_name: &str, options: &RepoOptions) -> Self {
         // A device with a cache folder keeps the journal of its leftovers there; one without has it in memory.
         let store = match options.cache_dir.as_deref() {
@@ -725,6 +747,8 @@ impl<B: Bucket, S: Sealer> MetaRepo<B, S> {
             offline: false,
             restore: options.restore.clone(),
             epoch: 0,
+            #[cfg(test)]
+            older_program: false,
         }
     }
 
@@ -1025,15 +1049,23 @@ impl<B: Bucket, S: Sealer> MetaRepo<B, S> {
         let root = self.root()?;
         let tree = apply(&mut self.local.objects, root.as_ref(), changes)?;
         let signature = self.signature();
+        let said = self.message(message);
+        let said_merge = self.message(&format!("Merge: {message}"));
         let mine = self.local.objects.write_commit(&Commit {
             tree,
             parents: self.head.into_iter().collect(),
             author: signature.clone(),
             committer: signature.clone(),
-            message: message.to_string(),
+            message: said,
         });
 
         let device_name = self.device_name.clone();
+        #[cfg(all(test, feature = "encryption"))]
+        let asks = !self.older_program;
+        #[cfg(all(not(test), feature = "encryption"))]
+        let asks = true;
+        #[cfg(feature = "encryption")]
+        let mut asked = None;
         let local = &mut self.local;
         let mut outcome: Option<(ObjectId, Vec<Resolved>, Vec<ObjectId>)> = None;
         let result = self.store.publish_with(|state, packs| {
@@ -1043,6 +1075,21 @@ impl<B: Bucket, S: Sealer> MetaRepo<B, S> {
             }
             let objects = &mut local.objects;
             let remote = remote_head(state)?;
+            // A version put back must still be there, on this attempt: the manifest was read just now, and
+            // whoever deletes moves it first.
+            #[cfg(feature = "encryption")]
+            if asks {
+                let tree = remote
+                    .map(|remote| objects.commit(&remote).map(|commit| commit.tree))
+                    .transpose()?;
+                super::leaving::refuse_gone(
+                    packs,
+                    objects,
+                    tree.as_ref(),
+                    changes,
+                    &mut asked,
+                )?;
+            }
             let (head, conflicts) = match remote {
                 None => (mine, Vec::new()),
                 Some(remote) if is_ancestor(objects, &remote, &mine)? => (mine, Vec::new()),
@@ -1071,7 +1118,7 @@ impl<B: Bucket, S: Sealer> MetaRepo<B, S> {
                         parents: vec![remote, mine],
                         author: signature.clone(),
                         committer: signature.clone(),
-                        message: format!("Merge: {message}"),
+                        message: said_merge.clone(),
                     });
                     (merge, merged.conflicts)
                 }

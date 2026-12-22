@@ -177,7 +177,7 @@ fn an_older_version_of_a_file_can_be_restored() {
     let history = laptop.history().unwrap();
     assert_eq!(history.len(), 4);
     let first = history.last().unwrap().0;
-    assert_eq!(history[0].1.message, "new");
+    assert_eq!(history[0].1.message, "new\n\nAzlin-Leaving: 1\n");
 
     laptop
         .restore("a.txt", &first, &mut keep_both)

@@ -77,8 +77,7 @@ fn a_409_on_the_manifest_swap_is_tried_again() {
 fn a_409_on_a_pack_is_never_taken_for_a_pack_that_is_there() {
     let bucket = MemoryBucket::new();
     let mut store = MetaStore::create(bucket.clone(), sealer(), "laptop").unwrap();
-    let name = pack_of("c1").name(&sealer());
-    bucket.fail_next_write(&keys::pack(&name), raced(&keys::pack(&name)));
+    bucket.fail_next_create_under(keys::WAL_DIR, raced(keys::WAL_DIR));
     assert_eq!(publish(&mut store, "c1"), 2);
     // The manifest names the pack, and the pack is there whole.
     let phone = MetaStore::open(bucket.clone(), sealer(), "phone").unwrap();

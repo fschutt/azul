@@ -1211,9 +1211,6 @@ impl IndexProvider for Counting {
         self.inner.reclaim_mode(drive)
     }
 
-    fn reclaim_standing(&self, drive: &str) -> Option<crate::encrypted::ReclaimStanding> {
-        self.inner.reclaim_standing(drive)
-    }
 
     fn purge_confirmed(
         &self,

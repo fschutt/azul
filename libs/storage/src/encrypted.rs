@@ -71,9 +71,12 @@ use crate::{
     key::{check_key, check_prefix},
     keyring::KeyringStore,
     limits::named,
-    meta::reclaim::{
-        ask_retired_delete, delete_released, drop_new_object_after, Gate, History, LiveObjects, Switch,
-        PurgeConfirmation, ReclaimMode, ReclaimReport, Released, Standing, DEFAULT_MODE,
+    meta::{
+        reclaim::{
+            delete_released, drop_new_object_after, LiveObjects, PurgeConfirmation, ReclaimMode,
+            ReclaimReport, Released, DEFAULT_MODE,
+        },
+        Leaves, Maintained, Maintenance,
     },
     ops::check_folder,
     packing::{PackOptions, PackState, PackedAt},
@@ -140,6 +143,15 @@ impl IndexEntry {
     pub fn bucket_object(&self) -> Option<ObjectId> {
         self.object.as_ref().map(StoredObject::bucket_object)
     }
+
+    /// The expectation that a path names this very entry.
+    #[must_use]
+    pub fn as_it_is(&self) -> Expect {
+        match (self.object_id(), self.bucket_object()) {
+            (Some(version), Some(object)) => Expect::Stored { version, object },
+            _ => Expect::Present,
+        }
+    }
 }
 
 /// What an index change expects of its path before it applies.
@@ -153,6 +165,14 @@ pub enum Expect {
     Present,
     /// The entry names this object (the version a writer read).
     Object(ObjectId),
+    /// The version `version` (an entry's object id), and its bytes in the object `object` of the bucket. A
+    /// repack moves a small file into another pack and leaves its version as it is, so whoever writes an entry
+    /// again that it read before - a move, a copy, a new wrap of its key - asks for both: the old pack may be
+    /// gone by now.
+    Stored {
+        version: ObjectId,
+        object: ObjectId,
+    },
 }
 
 impl Expect {
@@ -164,9 +184,16 @@ impl Expect {
             Expect::Absent => current.is_none(),
             Expect::Present => current.is_some(),
             Expect::Object(id) => current.and_then(IndexEntry::object_id) == Some(*id),
+            Expect::Stored { version, object } => {
+                current.and_then(IndexEntry::object_id) == Some(*version)
+                    && current.and_then(IndexEntry::bucket_object) == Some(*object)
+            }
         }
     }
 }
+
+/// How often a copy reads its source again when another device changes it meanwhile.
+const COPY_ATTEMPTS: u32 = 8;
 
 /// A small file of a batch: its item, its path, the condition of its put and its bytes.
 type SmallFile<'a, 'b> = (
@@ -194,18 +221,26 @@ pub enum IndexChange {
     },
     /// `path` names nothing from now on (nothing there is fine with [`Expect::Any`]).
     Remove { path: String, expect: Expect },
+    /// Nothing changes at `path`, and `expect` has to hold there for the rest of the batch: what a copy
+    /// asks of the file it is made from. Without it a copy that waited (a computer that slept) would name
+    /// an object the drive let go of long ago.
+    Keep { path: String, expect: Expect },
 }
 
 impl IndexChange {
-    fn path(&self) -> &str {
+    pub(crate) fn path(&self) -> &str {
         match self {
-            IndexChange::Put { path, .. } | IndexChange::Remove { path, .. } => path,
+            IndexChange::Put { path, .. }
+            | IndexChange::Remove { path, .. }
+            | IndexChange::Keep { path, .. } => path,
         }
     }
 
-    fn expect(&self) -> &Expect {
+    pub(crate) fn expect(&self) -> &Expect {
         match self {
-            IndexChange::Put { expect, .. } | IndexChange::Remove { expect, .. } => expect,
+            IndexChange::Put { expect, .. }
+            | IndexChange::Remove { expect, .. }
+            | IndexChange::Keep { expect, .. } => expect,
         }
     }
 }
@@ -253,6 +288,20 @@ pub trait NameIndex: Send + Sync {
         let _ = now;
         Err(DriveError::Unsupported(String::from(
             "this index does not say what its history still names: nothing is deleted on its word",
+        )))
+    }
+
+    /// Hands over data objects that were uploaded and that no change came to name: the drive's rounds
+    /// delete them in two weeks if nothing names them until then ([`crate::meta::leaving`]). Only an index
+    /// that keeps history takes them; without one the pack upkeep deletes them itself.
+    ///
+    /// # Errors
+    ///
+    /// `Unsupported` for an index that keeps no such list; the drive's.
+    fn give_up(&self, objects: &[ObjectId]) -> Result<(), DriveError> {
+        let _ = objects;
+        Err(DriveError::Unsupported(String::from(
+            "this index keeps no list of what leaves the drive",
         )))
     }
 
@@ -340,22 +389,68 @@ pub trait IndexProvider: Send + Sync {
         None
     }
 
-    /// What the drive `drive`'s upkeep does with data objects only its history can still name
-    /// ([`ReclaimMode`]): by default what a release ships with, [`DEFAULT_MODE`] - it reports what
-    /// it would delete and deletes nothing.
+    /// Whether the rounds of the drive `drive` delete what is past its time ([`ReclaimMode`]): by default
+    /// [`DEFAULT_MODE`], they report and delete nothing.
     fn reclaim_mode(&self, drive: &str) -> ReclaimMode {
         let _ = drive;
         DEFAULT_MODE
     }
 
-    /// What the last judged shadow round of the drive `drive` came to ([`ReclaimStanding`]): the
-    /// evidence the upkeep of a drive configured to delete ([`IndexProvider::reclaim_mode`]) asks the
-    /// one gate with ([`crate::meta::reclaim::Standing`]). By default there is none, and such a drive
-    /// deletes nothing (X-DELTA-SYNC2-2: the upkeep deleted in the configured mode with no evidence
-    /// at all).
-    fn reclaim_standing(&self, drive: &str) -> Option<ReclaimStanding> {
-        let _ = drive;
-        None
+    /// One round of upkeep of the index of the drive `drive`, for an idle computer: tidies the index, and
+    /// at most once a day counts the drive's days and deletes what is past its ninety
+    /// ([`crate::meta::leaving`]). `None` when there is no index yet or another device is at it.
+    ///
+    /// # Errors
+    ///
+    /// `Unsupported` for a provider that has nothing to tidy; the drive's.
+    fn upkeep(
+        &self,
+        drive: &str,
+        bucket: Arc<dyn Drive>,
+        drive_key: &DriveKey,
+        rules: &Maintenance,
+    ) -> Result<Option<Upkept>, DriveError> {
+        let _ = (drive, bucket, drive_key, rules);
+        Err(DriveError::Unsupported(String::from(
+            "this drive index has no upkeep",
+        )))
+    }
+
+    /// The old versions and deleted files that leave the drive `drive` next, and when.
+    ///
+    /// # Errors
+    ///
+    /// `Unsupported` for a provider that keeps no such list; the drive's.
+    fn leaves(
+        &self,
+        drive: &str,
+        bucket: Arc<dyn Drive>,
+        drive_key: &DriveKey,
+    ) -> Result<Leaves, DriveError> {
+        let _ = (drive, bucket, drive_key);
+        Err(DriveError::Unsupported(String::from(
+            "this drive index keeps no list of what leaves the drive",
+        )))
+    }
+
+    /// Keeps everything that is on the list of [`IndexProvider::leaves`], and whatever comes on it, for
+    /// ninety more days; with `false` the drive goes on as before. A drive that changes: every device of it
+    /// keeps to it.
+    ///
+    /// # Errors
+    ///
+    /// `Unsupported` for a provider that keeps no such list; the drive's.
+    fn keep_leaving(
+        &self,
+        drive: &str,
+        bucket: Arc<dyn Drive>,
+        drive_key: &DriveKey,
+        keep: bool,
+    ) -> Result<(), DriveError> {
+        let _ = (drive, bucket, drive_key, keep);
+        Err(DriveError::Unsupported(String::from(
+            "this drive index keeps no list of what leaves the drive",
+        )))
     }
 
     /// Erases the old versions of the drive `drive` that the user confirmed (X-DELTA-SYNC6-3): after
@@ -382,12 +477,15 @@ pub trait IndexProvider: Send + Sync {
     }
 }
 
-/// What the shadow rounds of a drive last showed at the time given, as the provider that runs them
-/// holds it ([`Standing`]: the evidence and when it was judged), or none: the input of the one question the
-/// upkeep asks before it deletes data only the history still names
-/// ([`crate::meta::reclaim::ask_retired_delete`]; [`EncryptedDrive::with_reclaim_standing`]). The
-/// gate - not the provider - decides: a standing is evidence, never a verdict.
-pub type ReclaimStanding = Arc<dyn Fn(u64) -> Option<Standing> + Send + Sync>;
+/// What a round of upkeep did ([`IndexProvider::upkeep`]).
+#[derive(Clone, Debug)]
+pub struct Upkept {
+    /// The index itself.
+    pub index: Maintained,
+    /// The round that counts the days and deletes, when one was due: its report, or why it could not read
+    /// the drive.
+    pub reclaim: Option<Result<ReclaimReport, String>>,
+}
 
 /// `error` with the drive it is about: a `KeyRefused` that names no drive (the metadata repository below an
 /// index sees objects, not drives - a key that does not open its manifest is that error, X-TESTEDGE-A-1) is
@@ -439,6 +537,12 @@ impl NameIndex for NamedIndex {
             .map_err(|e| named(e, &self.drive))
     }
 
+    fn give_up(&self, objects: &[ObjectId]) -> Result<(), DriveError> {
+        self.inner
+            .give_up(objects)
+            .map_err(|e| named(e, &self.drive))
+    }
+
     fn list(&self, request: &ListRequest) -> Result<IndexPage, DriveError> {
         self.inner.list(request).map_err(|e| named(e, &self.drive))
     }
@@ -480,6 +584,10 @@ impl NameIndex for ReadOnlyIndex {
 
     fn live_objects(&self, now: u64) -> Result<Option<LiveObjects>, DriveError> {
         self.inner.live_objects(now)
+    }
+
+    fn give_up(&self, _objects: &[ObjectId]) -> Result<(), DriveError> {
+        Err(self.refusal.clone())
     }
 
     fn list(&self, request: &ListRequest) -> Result<IndexPage, DriveError> {
@@ -600,10 +708,6 @@ fn open_noting_the_window(
     };
     let opened = opened.counting_pack_reads_as(drive);
     let opened = opened.with_reclaim(provider.reclaim_mode(drive));
-    let opened = match provider.reclaim_standing(drive) {
-        Some(standing) => opened.with_reclaim_standing(standing),
-        None => opened,
-    };
     let opened = match provider.packing(drive) {
         Some(options) => opened.with_packing(options),
         None => opened,
@@ -1819,6 +1923,7 @@ impl NameIndex for MemoryIndex {
             let next = match change {
                 IndexChange::Put { entry, .. } => Some(entry.clone()),
                 IndexChange::Remove { .. } => None,
+                IndexChange::Keep { .. } => current,
             };
             staged.insert(path.to_string(), next);
         }
@@ -2106,6 +2211,8 @@ pub(crate) struct Staged<'d, D: Drive> {
     drive: &'d EncryptedDrive<D>,
     id: ObjectId,
     path: String,
+    /// The object went up for an earlier change, whose fate nobody knows.
+    of_an_earlier_try: bool,
 }
 
 impl<'d, D: Drive> Staged<'d, D> {
@@ -2115,6 +2222,7 @@ impl<'d, D: Drive> Staged<'d, D> {
             drive,
             id,
             path: path.to_string(),
+            of_an_earlier_try: false,
         }
     }
 
@@ -2132,6 +2240,11 @@ impl<'d, D: Drive> Staged<'d, D> {
             Ok(Some(entry)) if entry.bucket_object() == Some(self.id) => return Settled::Named,
             Ok(_) => {}
             Err(_) => return self.kept(),
+        }
+        // The change of the earlier try may have landed and been replaced since: the object is a version of
+        // the history then. The rounds find out (`NameIndex::give_up`).
+        if self.of_an_earlier_try {
+            return self.kept();
         }
         match drop_new_object_after(&self.drive.inner, &self.id, error) {
             Some(Ok(())) => Settled::Dropped,
@@ -2169,13 +2282,10 @@ pub struct EncryptedDrive<D: Drive> {
     /// nothing and counted in the quota, tried again with the next release and by
     /// [`EncryptedDrive::retry_undeleted`] (AZ-U22).
     undeleted: Mutex<BTreeSet<ObjectId>>,
-    /// What the upkeep does with an object only the drive's history can still name: with an index
-    /// that keeps history, [`ReclaimMode::Shadow`] reports and deletes nothing.
+    /// Whether the drive's rounds delete ([`IndexProvider::reclaim_mode`]): the pack upkeep of a drive
+    /// that keeps history hands them the uploads nobody named ([`NameIndex::give_up`]) when they do, and
+    /// deletes nothing itself.
     pub(crate) reclaim: ReclaimMode,
-    /// What the drive's shadow rounds last showed: the evidence a drive configured for
-    /// [`ReclaimMode::Delete`] asks the one gate with ([`EncryptedDrive::retired_delete_gate`]); a
-    /// drive without one deletes nothing of what only its history names.
-    reclaim_standing: Option<ReclaimStanding>,
     /// The refusal of a drive whose index takes no change at all ([`own_rotation_window`]): every
     /// upload of a data object is refused with it before a byte goes up.
     changes_refused: Option<DriveError>,
@@ -2203,7 +2313,6 @@ impl<D: Drive> EncryptedDrive<D> {
             packs: PackState::new(None),
             undeleted: Mutex::new(BTreeSet::new()),
             reclaim: DEFAULT_MODE,
-            reclaim_standing: None,
             changes_refused: None,
         }
     }
@@ -2226,42 +2335,12 @@ impl<D: Drive> EncryptedDrive<D> {
         }
     }
 
-    /// The upkeep of this drive is configured by `mode` for the objects only its history can still
-    /// name ([`IndexProvider::reclaim_mode`]); a drive whose index keeps no history is not affected.
-    /// [`ReclaimMode::Delete`] is a configuration, not a licence: the upkeep deletes only when the
-    /// one gate ([`ask_retired_delete`]) says so of the drive's standing
-    /// ([`EncryptedDrive::with_reclaim_standing`]).
+    /// Whether the rounds of this drive delete ([`IndexProvider::reclaim_mode`]); a drive whose index
+    /// keeps no history is not affected.
     #[must_use]
     pub fn with_reclaim(mut self, mode: ReclaimMode) -> EncryptedDrive<D> {
         self.reclaim = mode;
         self
-    }
-
-    /// What the drive's shadow rounds last showed, as the upkeep asks it ([`ReclaimStanding`]).
-    #[must_use]
-    pub fn with_reclaim_standing(mut self, standing: ReclaimStanding) -> EncryptedDrive<D> {
-        self.reclaim_standing = Some(standing);
-        self
-    }
-
-    /// The answer of the one gate ([`ask_retired_delete`]) for the upkeep of a drive that keeps
-    /// history, at `now`: its configured mode and the standing its provider holds of the last judged
-    /// shadow round. A licence only for a drive configured to delete whose evidence is there -
-    /// else what holds the delete back (X-DELTA-SYNC2-2).
-    pub(crate) fn retired_delete_gate(&self, now: u64) -> Gate {
-        let standing = self
-            .reclaim_standing
-            .as_ref()
-            .and_then(|standing| standing(now));
-        ask_retired_delete(
-            History::Kept {
-                mode: self.reclaim,
-                standing: standing.as_ref(),
-                // Read now, not remembered: a hold takes effect at this delete (X-DELTA-AZDRIVE-SYNC-6).
-                switch: Switch::read_drive(&self.inner),
-            },
-            now,
-        )
     }
 
     /// Writes with these options (segment size, compression) from now on.
@@ -2521,6 +2600,18 @@ impl<D: Drive> EncryptedDrive<D> {
         summary: ObjectSummary,
         expect: Expect,
     ) -> Result<ObjectInfo, DriveError> {
+        self.bind_again(path, summary, expect, false)
+    }
+
+    /// [`EncryptedDrive::bind`] of an object that may have gone up for an earlier change (`earlier`), whose
+    /// answer was lost.
+    pub(crate) fn bind_again(
+        &self,
+        path: &str,
+        summary: ObjectSummary,
+        expect: Expect,
+        earlier: bool,
+    ) -> Result<ObjectInfo, DriveError> {
         let id = summary.object_id;
         let entry = IndexEntry {
             size: summary.plaintext_size,
@@ -2540,7 +2631,8 @@ impl<D: Drive> EncryptedDrive<D> {
             entry,
             expect,
         };
-        let staged = Staged::new(self, id, path);
+        let mut staged = Staged::new(self, id, path);
+        staged.of_an_earlier_try = earlier;
         match self.index.apply(vec![change]) {
             Ok(released) => {
                 staged.bound();
@@ -2877,13 +2969,10 @@ impl<D: Drive> EncryptedDrive<D> {
         Ok(out)
     }
 
-    /// What a remove or a move of `entry` expects: its object, or (a folder marker) that it is
-    /// there.
+    /// What a change expects that writes `entry` again, here or elsewhere: that the path still names this very
+    /// entry ([`Expect::Stored`]), or (a folder marker) that it is there.
     fn expect_of(entry: &IndexEntry) -> Expect {
-        match entry.object_id() {
-            Some(id) => Expect::Object(id),
-            None => Expect::Present,
-        }
+        entry.as_it_is()
     }
 
     fn taken(key: &str) -> DriveError {
@@ -3215,6 +3304,7 @@ impl<D: Drive> EncryptedDrive<D> {
             }
             live.push((i, entry, expect));
         }
+        let mut repacked = 0;
         loop {
             let mut changes = Vec::with_capacity(live.len() * 2);
             for (i, entry, expect) in &live {
@@ -3240,6 +3330,12 @@ impl<D: Drive> EncryptedDrive<D> {
                     break;
                 }
                 Err(DriveError::Conflict { key }) => {
+                    // A repack moved some of the files into other packs since they were read: they are the
+                    // same versions, read again from the index as the change just found it.
+                    if repacked < COPY_ATTEMPTS && self.read_again(items, &mut live) {
+                        repacked += 1;
+                        continue;
+                    }
                     let at = live
                         .iter()
                         .position(|(i, _, _)| items[*i].from == key || items[*i].to == key);
@@ -3270,6 +3366,23 @@ impl<D: Drive> EncryptedDrive<D> {
             .collect()
     }
 
+    /// Reads the sources of the moves `live` again; whether one of them is the same version in another object
+    /// of the bucket now, and was taken over.
+    fn read_again(&self, items: &[BatchMove<'_>], live: &mut [(usize, IndexEntry, Expect)]) -> bool {
+        let mut moved = false;
+        for (i, entry, expect) in live {
+            let Ok(Some(now)) = self.index.get(items[*i].from) else {
+                continue;
+            };
+            if now.object_id() == entry.object_id() && now.bucket_object() != entry.bucket_object() {
+                *expect = Self::expect_of(&now);
+                *entry = now;
+                moved = true;
+            }
+        }
+        moved
+    }
+
     /// Moves every entry under the folder `from` to the folder `to`, in one index change.
     fn rename_folder(&self, from: &str, to: &str) -> Result<(), DriveError> {
         for folder in [from, to] {
@@ -3282,30 +3395,46 @@ impl<D: Drive> EncryptedDrive<D> {
                 reason: "a folder cannot move into itself",
             });
         }
-        let moving = self.all_entries(from)?;
-        if moving.is_empty() {
-            return Err(DriveError::NotFound {
-                key: from.to_string(),
-            });
+        for attempt in 0..COPY_ATTEMPTS {
+            let moving = self.all_entries(from)?;
+            if moving.is_empty() {
+                if attempt > 0 {
+                    // Somebody else took it away - or this very rename did, and its answer was lost.
+                    break;
+                }
+                return Err(DriveError::NotFound {
+                    key: from.to_string(),
+                });
+            }
+            if !self.all_entries(to)?.is_empty() || self.index.get(&to[..to.len() - 1])?.is_some() {
+                return Err(Self::taken(to));
+            }
+            let mut changes = Vec::with_capacity(moving.len() * 2);
+            for (path, entry) in moving {
+                changes.push(IndexChange::Remove {
+                    path: path.clone(),
+                    expect: Self::expect_of(&entry),
+                });
+                changes.push(IndexChange::Put {
+                    path: format!("{to}{}", &path[from.len()..]),
+                    entry,
+                    expect: Expect::Absent,
+                });
+            }
+            match self.index.apply(changes) {
+                Ok(released) => {
+                    self.release(released);
+                    return Ok(());
+                }
+                // A file of the folder changed, or moved into another pack, since the folder was read: what is
+                // in it now moves.
+                Err(DriveError::Conflict { key }) if key.starts_with(from) => {}
+                Err(e) => return Err(e),
+            }
         }
-        if !self.all_entries(to)?.is_empty() || self.index.get(&to[..to.len() - 1])?.is_some() {
-            return Err(Self::taken(to));
-        }
-        let mut changes = Vec::with_capacity(moving.len() * 2);
-        for (path, entry) in moving {
-            changes.push(IndexChange::Remove {
-                path: path.clone(),
-                expect: Self::expect_of(&entry),
-            });
-            changes.push(IndexChange::Put {
-                path: format!("{to}{}", &path[from.len()..]),
-                entry,
-                expect: Expect::Absent,
-            });
-        }
-        let released = self.index.apply(changes)?;
-        self.release(released);
-        Ok(())
+        Err(DriveError::Conflict {
+            key: from.to_string(),
+        })
     }
 }
 
@@ -3529,7 +3658,8 @@ impl<D: Drive> Drive for EncryptedDrive<D> {
         Ok(info_of(key.to_string(), &entry))
     }
 
-    /// In the index only: `to` names the same object as `from` (replacing what `to` named).
+    /// In the index only: `to` names the same object as `from` (replacing what `to` named), and only while
+    /// `from` still names it.
     fn copy(&self, from: &str, to: &str) -> Result<(), DriveError> {
         if let Some(folder) = [from, to].into_iter().find(|k| k.ends_with('/')) {
             return Err(DriveError::InvalidKey {
@@ -3538,15 +3668,31 @@ impl<D: Drive> Drive for EncryptedDrive<D> {
             });
         }
         check_key(to)?;
-        let mut entry = self.entry(from)?;
-        entry.modified = Some(now_unix());
-        let released = self.index.apply(vec![IndexChange::Put {
-            path: to.to_string(),
-            entry,
-            expect: Expect::Any,
-        }])?;
-        self.release(released);
-        Ok(())
+        for _ in 0..COPY_ATTEMPTS {
+            let mut entry = self.entry(from)?;
+            let keep = IndexChange::Keep {
+                path: from.to_string(),
+                expect: Self::expect_of(&entry),
+            };
+            entry.modified = Some(now_unix());
+            let put = IndexChange::Put {
+                path: to.to_string(),
+                entry,
+                expect: Expect::Any,
+            };
+            match self.index.apply(vec![keep, put]) {
+                Ok(released) => {
+                    self.release(released);
+                    return Ok(());
+                }
+                // Another device changed the file since it was read here: the copy is of what it is now.
+                Err(DriveError::Conflict { key }) if key == from => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Err(DriveError::Conflict {
+            key: from.to_string(),
+        })
     }
 
     /// A marker in the index; the bucket sees nothing.
@@ -3577,24 +3723,40 @@ impl<D: Drive> Drive for EncryptedDrive<D> {
             return self.rename_folder(from, to);
         }
         check_key(to)?;
-        let entry = self.entry(from)?;
-        let changes = vec![
-            IndexChange::Remove {
-                path: from.to_string(),
-                expect: Self::expect_of(&entry),
-            },
-            IndexChange::Put {
-                path: to.to_string(),
-                entry,
-                expect: Expect::Absent,
-            },
-        ];
-        let released = self.index.apply(changes).map_err(|e| match e {
-            DriveError::Conflict { key } if key == to => Self::taken(to),
-            other => other,
-        })?;
-        self.release(released);
-        Ok(())
+        for _ in 0..COPY_ATTEMPTS {
+            let entry = self.entry(from)?;
+            let version = entry.object_id();
+            let changes = vec![
+                IndexChange::Remove {
+                    path: from.to_string(),
+                    expect: Self::expect_of(&entry),
+                },
+                IndexChange::Put {
+                    path: to.to_string(),
+                    entry,
+                    expect: Expect::Absent,
+                },
+            ];
+            match self.index.apply(changes) {
+                Ok(released) => {
+                    self.release(released);
+                    return Ok(());
+                }
+                Err(DriveError::Conflict { key }) if key == to => return Err(Self::taken(to)),
+                // The same version in another pack: it is read again. Another version, or none, is somebody's
+                // edit - or this very rename, whose answer was lost.
+                Err(e @ DriveError::Conflict { .. }) => {
+                    let now = self.index.get(from)?.and_then(|now| now.object_id());
+                    if now.is_none() || now != version {
+                        return Err(e);
+                    }
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(DriveError::Conflict {
+            key: from.to_string(),
+        })
     }
 
     fn delete_folder(&self, prefix: &str) -> Result<(), DriveError> {

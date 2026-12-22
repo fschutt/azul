@@ -67,6 +67,9 @@ pub const DEFAULT_ATTEMPTS: u32 = 16;
 /// The name of the lease for compaction and garbage collection.
 pub const MAINTENANCE: &str = "maintenance";
 
+/// The longest a lease is believed (seconds).
+const LEASE_LONGEST: u64 = 86_400;
+
 /// How long a signed request of a client can still land at the node, in seconds: the node refuses a
 /// request whose signing time (`x-amz-date`) is farther than this from ITS clock, either way - the
 /// front's `MAX_SKEW_SECS` (azul-apps `iso/crates/azinit/src/s3d/s3/mod.rs`, SigV4's 15 minutes),
@@ -143,21 +146,6 @@ pub struct Retired {
     pub at: u64,
 }
 
-/// How far the reclaimer has been ([`super::reclaim`]): every data object that a commit up to this
-/// mark released has been dealt with - deleted, or found to be named again. A cursor, not a
-/// ledger: the reclaimer derives what was released from the commits themselves, so a manifest
-/// that lost the mark (an older client wrote it) only makes the next run start from the
-/// beginning.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReclaimMark {
-    /// The newest commit dealt with: its effective time (seconds since 1970) ...
-    pub time: u64,
-    /// ... and its id (hex); the pair is the mark, in this order.
-    pub commit: String,
-    /// When the mark was set, by the device's clock.
-    pub at: u64,
-}
-
 /// The manifest: the repository's current state, in one small object.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
@@ -177,10 +165,6 @@ pub struct Manifest {
     pub packs: Vec<PackRef>,
     #[serde(default)]
     pub retired: Vec<Retired>,
-    /// How far the reclaimer got ([`ReclaimMark`]). Optional and unknown to older clients, which
-    /// drop it when they write the manifest: `format` stays 1, and nothing depends on it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reclaimed: Option<ReclaimMark>,
     /// The device that wrote this revision.
     pub writer: String,
     /// Seconds since 1970.
@@ -223,6 +207,31 @@ pub struct LogEntry {
     pub created_at: u64,
     #[serde(default)]
     pub message: String,
+}
+
+/// The longest a run of deletes goes on without a look at the drive (seconds): a computer that slept in the
+/// middle of one looks again before it deletes the rest. The drive may have been put back to an older state
+/// meanwhile, which names again what was garbage before.
+const LOOK_EVERY: u64 = 60;
+
+/// When the drive was last looked at, by both of this device's clocks: the one that counts on while a
+/// computer runs, and the one that a night's sleep moves.
+pub(super) struct Looked {
+    watch: crate::time::Stopwatch,
+    clock: u64,
+}
+
+impl Looked {
+    pub(super) fn now(clock: u64) -> Looked {
+        Looked {
+            watch: crate::time::Stopwatch::start(),
+            clock,
+        }
+    }
+
+    pub(super) fn is_old(&self, clock: u64) -> bool {
+        self.watch.secs() > LOOK_EVERY || clock.abs_diff(self.clock) > LOOK_EVERY
+    }
 }
 
 /// The refs and the live packs at `seq`.
@@ -395,7 +404,7 @@ fn corrupt(key: &str, reason: impl Into<String>) -> MetaError {
 }
 
 /// `value` as JSON, sealed by `sealer` with the bucket key `key` as context.
-pub(super) fn seal_json<T: Serialize, S: Sealer + ?Sized>(
+pub(crate) fn seal_json<T: Serialize, S: Sealer + ?Sized>(
     sealer: &S,
     key: &str,
     value: &T,
@@ -578,6 +587,11 @@ impl<B: Bucket, S: Sealer> Packs<'_, B, S> {
         self.sealer
     }
 
+    #[must_use]
+    pub fn bucket(&self) -> &B {
+        self.bucket
+    }
+
     /// The sealed bytes of chunk `chunk` of `pack`: one ranged GET (C6).
     pub fn read_chunk(
         &self,
@@ -754,7 +768,6 @@ impl<B: Bucket, S: Sealer> MetaStore<B, S> {
             log: Vec::new(),
             packs: Vec::new(),
             retired: Vec::new(),
-            reclaimed: None,
             writer: self.device.clone(),
             updated_at: self.now(),
         };
@@ -1068,31 +1081,17 @@ impl<B: Bucket, S: Sealer> MetaStore<B, S> {
 
     // ---- packs ----
 
-    /// Writes the sealed pack and its index (create-only; one of the same name
-    /// is the same objects) and says what the manifest will hold of it. The ordinary name of a
-    /// pack is the keyed hash of its objects, so the same objects meet the same keys: when one of
-    /// them is listed as retired - a sweep took the pack for an orphan, and a garbage collection
-    /// is deleting it, or will - the writer does not take the object for its own, which would let
-    /// the collection delete a pack the manifest names the moment the writer's swap lands: it gives
-    /// the pack another name and uploads it anew (AZ-M9).
+    /// Writes the sealed pack and its index (create-only) and says what the manifest will hold of it. The
+    /// pack has a new name every time, also when the same objects were packed before: a garbage collection
+    /// that is deleting the earlier one, or a delete of it that a proxy held for hours, never meets this one
+    /// (AZ-M9: the name was the keyed hash of the objects, and only a pack that was listed as retired just
+    /// then got another).
     ///
     /// A pack or an index that went up and whose attempt then failed (the index refused after the pack
     /// went up, a lost answer) is written down as a leftover before the error is handed on - the entry
     /// that would name it is not even tried (X-DELTA-SYNC9-2).
     fn put_pack(&mut self, writer: &PackWriter, seq: u64) -> Result<PackRef, MetaError> {
-        let ordinary = writer.name(&self.sealer);
-        let burned = self.synced.as_ref().is_some_and(|synced| {
-            synced
-                .manifest
-                .retired
-                .iter()
-                .any(|r| r.key == keys::pack(&ordinary) || r.key == keys::idx(&ordinary))
-        });
-        let name = if burned {
-            writer.salted_name(&self.sealer, attempt_id().as_bytes())
-        } else {
-            ordinary
-        };
+        let name = writer.salted_name(&self.sealer, attempt_id().as_bytes());
         let sealed = writer.seal_as(&self.sealer, &name)?;
         // Refused before a byte goes up: nothing to write down.
         check_writable(sealed.pack.len(), sealed.idx.len())?;
@@ -1680,7 +1679,11 @@ impl<B: Bucket, S: Sealer> MetaStore<B, S> {
             None => self.bucket.create(&key, &sealed),
             Some((bytes, version)) => {
                 let current: Lease = self.open_sealed(&key, &bytes)?;
-                if current.expires_at > now && current.holder != self.device {
+                // A lease of more than a day is nobody's: the clock of whoever took it was ahead, and a
+                // drive that waited for it would never be tidied again. (The lease only saves double work.)
+                let held = current.expires_at > now
+                    && current.expires_at <= now.saturating_add(LEASE_LONGEST);
+                if held && current.holder != self.device {
                     return Err(MetaError::LeaseHeld {
                         holder: current.holder,
                         expires_at: current.expires_at,
@@ -1928,10 +1931,14 @@ impl<B: Bucket, S: Sealer> MetaStore<B, S> {
                     // No manifest names them any more: deleting them is safe, and
                     // one that stays behind is only space.
                     let mut gone: Vec<String> = Vec::new();
+                    let looked = Looked::now(self.now());
                     for retired in &due {
-                        if self.bucket.remove(&retired.key).is_ok() {
-                            gone.push(retired.key.clone());
+                        // What is left when the look is old, or a delete was refused, stays listed for the
+                        // next round.
+                        if looked.is_old(self.now()) || self.bucket.remove(&retired.key).is_err() {
+                            break;
                         }
+                        gone.push(retired.key.clone());
                     }
                     self.forget_retired(&gone);
                     return Ok(due.len());
@@ -1991,9 +1998,8 @@ impl<B: Bucket, S: Sealer> MetaStore<B, S> {
         }
     }
 
-    /// Under `guard`: swaps the manifest for the same one a revision higher - with the reclaimer's
-    /// `mark` when there is one - but only while it is still the revision `expected`, the one the
-    /// reclaimer read the drive at. That is the fence of a reclaimer: when this returns, nobody
+    /// Under `guard`: swaps the manifest for the same one a revision higher, but only while it is
+    /// still the revision `expected`, the one the reclaimer read the drive at. That is the fence of a reclaimer: when this returns, nobody
     /// published since it read, and whoever publishes from now on meets a manifest that moved.
     /// [`MetaError::Conflict`] when the manifest is not at `expected` (the reads are old: nothing
     /// may be deleted from them); [`MetaError::OutcomeUnknown`] when the swap's landing cannot be
@@ -2002,7 +2008,6 @@ impl<B: Bucket, S: Sealer> MetaStore<B, S> {
         &mut self,
         guard: &LeaseGuard,
         expected: u64,
-        mark: Option<ReclaimMark>,
     ) -> Result<u64, MetaError> {
         self.check_guard(guard)?;
         self.sync()?;
@@ -2017,9 +2022,6 @@ impl<B: Bucket, S: Sealer> MetaStore<B, S> {
         next.revision += 1;
         next.writer = self.device.clone();
         next.updated_at = self.now();
-        if mark.is_some() {
-            next.reclaimed = mark;
-        }
         match self.swap_manifest(&next, known.as_deref()) {
             Ok(version) => {
                 self.seen_revision = next.revision;
@@ -2032,14 +2034,10 @@ impl<B: Bucket, S: Sealer> MetaStore<B, S> {
                 Ok(revision)
             }
             Err(lost) => {
-                // As in a publish: the swap may have landed with its answer lost.
+                // As in a publish: the swap may have landed with its answer lost. It is this very manifest then,
+                // not another one this device wrote meanwhile (an app writes under the same id).
                 let revision = next.revision;
-                let device = self.device.clone();
-                let mine = |manifest: &Manifest| {
-                    manifest.revision == revision
-                        && manifest.writer == device
-                        && manifest.reclaimed == next.reclaimed
-                };
+                let mine = |manifest: &Manifest| *manifest == next;
                 match self.swap_landed(mine, None)? {
                     Some(true) => Ok(revision),
                     Some(false) => Err(match lost {
@@ -2355,7 +2353,6 @@ pub fn reseal<B: Bucket + ?Sized, O: Sealer, N: Sealer>(
             log: Vec::new(),
             packs,
             retired,
-            reclaimed: manifest.reclaimed.clone(),
             writer: device.to_string(),
             updated_at: now,
         };

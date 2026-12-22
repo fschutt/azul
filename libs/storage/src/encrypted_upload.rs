@@ -374,7 +374,7 @@ impl<D: Drive> EncryptedDrive<D> {
         // object named by nothing. The record goes only if it is still this copy's: another
         // process that encrypted the same file meanwhile has a record of its own there.
         let object_id = summary.object_id.to_hex();
-        let named = match self.bind(key, summary, expect) {
+        let named = match self.bind_again(key, summary, expect, up_already) {
             Ok(info) => info,
             // The name changed while the object went up: the index refused, and took the object
             // back out of the bucket. The copy is of no use to anyone now (the user decides again,

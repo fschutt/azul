@@ -81,7 +81,9 @@
 //!   the members' key wraps as files of the repository: every membership change a commit.
 //! - `reclaim` (feature `encryption`): what may take a data object out of the bucket, and on what
 //!   proof ([`Certainty`], the compensation of a change that was refused, [`Released`], the
-//!   reclaimer); [`retention`]: how long a drive keeps what it released ([`RETENTION`]).
+//!   reclaimer); `leaving` (feature `encryption`): the list of what leaves a drive next, how the
+//!   days are counted, and the delete itself; [`retention`]: how long a drive keeps what it released
+//!   ([`RETENTION`]).
 
 // panic = "abort" in every shipped profile, and this module reads bytes other people wrote: no
 // unwrap, expect, panic, todo or unreachable in its shipped code (ARCH28 RF50).
@@ -104,6 +106,8 @@ pub mod certainty;
 pub mod git;
 #[cfg(feature = "encryption")]
 pub mod index;
+#[cfg(feature = "encryption")]
+pub mod leaving;
 pub mod merge;
 pub mod objects;
 pub mod pack;
@@ -130,14 +134,16 @@ pub use bucket::{
 pub use certainty::Certainty;
 #[cfg(feature = "encryption")]
 pub use index::{open_encrypted_drive, IndexProfile, MetaIndex, MetaIndexProvider};
+#[cfg(feature = "encryption")]
+pub use leaving::{Leaves, LeavingFile};
 pub use merge::{Conflict, ConflictKind, Merged, Resolution, Resolved};
 pub use objects::{Commit, Kind, Mode, ObjectId, Objects, Signature, Tree, TreeEntry};
 pub use pack::{PackIndex, PackWriter, SealedPack};
 #[cfg(feature = "encryption")]
 pub use reclaim::{
-    go, gone_objects, Caps, Deleted, Go, GoEvidence, Hold, LiveObjects, NotYet, PurgeConfirmation,
-    ReclaimMode, ReclaimOptions, ReclaimReport, Reclaimable, Released, ServerClock, Standing, Switch,
-    STANDING_FRESH_SECS,
+    go, gone_objects, Caps, Deleted, Go, GoEvidence, Hold, LiveObjects, NotYet, Proof,
+    PurgeConfirmation, ReclaimMode, ReclaimOptions, ReclaimReport, Reclaimable, Released, ServerClock,
+    Standing, Switch, STANDING_FRESH_SECS,
 };
 pub use repo::{CommitOutcome, MetaRepo, RepoOptions, RestoreSource};
 pub use retention::{Retention, RETENTION};
@@ -168,8 +174,11 @@ pub mod keys {
     /// What the reclaimer's shadow rounds recorded ([`super::shadow`]): one sealed object, replaced
     /// by a compare-and-swap.
     pub const SHADOW: &str = ".azlin/meta/shadow";
+    /// The list of what leaves the drive next, and the days it is counted by ([`super::leaving`]): one
+    /// sealed object, replaced by a compare-and-swap.
+    pub const LEAVING: &str = ".azlin/meta/leaving";
     /// The kill switch of the deleting: while an object is here, nothing of what the drive's history may
-    /// still name is deleted, by the reclaimer or by the pack upkeep (X-DELTA-AZDRIVE-SYNC-6); a deleter
+    /// still name is deleted (X-DELTA-AZDRIVE-SYNC-6); a deleter
     /// that cannot tell whether it is here does not delete either ([`super::reclaim::Switch`]).
     pub const RECLAIM_HOLD: &str = ".azlin/meta/reclaim-hold";
 

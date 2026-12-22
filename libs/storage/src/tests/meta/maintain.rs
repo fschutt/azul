@@ -91,6 +91,71 @@ fn a_maintenance_round_sweeps_compacts_checkpoints_and_collects_what_is_due() {
     assert_eq!(laptop.maintain(&rules()).unwrap(), Some(Maintained::default()));
 }
 
+/// The computer sleeps in the middle of the collection. What was garbage then may be named again when it wakes (the
+/// storage put the drive back to an older state), so the rest waits for the next round, which looks first.
+#[test]
+fn a_collection_that_slept_deletes_nothing_more_without_a_look() {
+    let bucket = MemoryBucket::new();
+    let time = Arc::new(AtomicU64::new(1_000));
+    let read = Arc::clone(&time);
+    let mut laptop = MetaStore::create(bucket.clone(), sealer(), "laptop")
+        .unwrap()
+        .with_clock(move || read.load(Ordering::SeqCst));
+    for i in 1..=5 {
+        publish(&mut laptop, &format!("c{i}"));
+    }
+    let of_the_index = |bucket: &MemoryBucket| {
+        bucket
+            .objects()
+            .into_iter()
+            .filter(|(key, _)| key.starts_with(keys::WAL_DIR) || key.starts_with(keys::LOG_DIR))
+            .count()
+    };
+    let old = laptop.state().packs.clone();
+    for pack in &old {
+        let time = Arc::clone(&time);
+        bucket.before_next_remove(&keys::pack(&pack.name), move || {
+            time.fetch_add(3_600, Ordering::SeqCst);
+        });
+    }
+    laptop.maintain(&rules()).unwrap();
+    let left = of_the_index(&bucket);
+    assert!(left > 2 + 8, "it stopped after its sleep: {left} left");
+    for _ in 0..12 {
+        laptop.maintain(&rules()).unwrap();
+    }
+    assert_eq!(of_the_index(&bucket), 2, "the next rounds go on");
+    let phone = MetaStore::open(bucket, sealer(), "phone").unwrap();
+    assert_eq!(phone.state().refs.get(MAIN).map(String::as_str), Some("c5"));
+}
+
+/// The same objects packed again have another name: a delete of the first pack that arrives late does not take the
+/// second one with it.
+#[test]
+fn the_same_objects_packed_again_are_another_pack() {
+    let bucket = MemoryBucket::new();
+    let mut laptop = MetaStore::create(bucket, sealer(), "laptop").unwrap();
+    for value in ["one", "two"] {
+        laptop
+            .publish(|state| {
+                Ok(Some(Publish {
+                    pack: Some(pack_of("the same")),
+                    updates: vec![RefUpdate {
+                        name: MAIN.to_string(),
+                        old: state.refs.get(MAIN).cloned(),
+                        new: Some(value.to_string()),
+                    }],
+                    message: String::new(),
+                }))
+            })
+            .unwrap()
+            .unwrap();
+    }
+    let packs = &laptop.state().packs;
+    assert_eq!(packs.len(), 2);
+    assert_ne!(packs[0].name, packs[1].name);
+}
+
 #[test]
 fn a_maintenance_round_leaves_the_work_to_the_device_that_holds_the_lease() {
     let bucket = MemoryBucket::new();

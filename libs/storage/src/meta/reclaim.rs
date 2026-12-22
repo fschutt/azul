@@ -29,13 +29,14 @@ use super::{
     bucket::Bucket,
     certainty::Certainty,
     hex,
+    leaving::{self, Seen},
     objects::{Mode, ObjectId as GitId, Objects, TreeEntry},
     pointer,
-    repo::MetaRepo,
+    repo::{MetaRepo, MARKED},
     retention::{Retention, RETENTION},
     seal::Sealer,
     shard,
-    wal::{LeaseGuard, ReclaimMark, MAINTENANCE},
+    wal::LeaseGuard,
     MetaError,
 };
 use crate::{crypto::ObjectId, BatchDelete, Drive, DriveError};
@@ -254,15 +255,11 @@ pub(crate) fn delete_released<D: Drive + ?Sized>(
 // is still named by the commits that did - and a user can ask for those states back for
 // [`Retention::versions`]. When the last commit that names an object is older than that, nobody
 // can ask for it any more, and the object only costs quota: it is reclaimable. The reclaimer
-// derives this from the commits themselves; it records nothing a lost write could falsify, and
-// nothing an older client does can make it delete more.
+// derives this from the commits themselves, and it counts the days by the storage's clock and not by
+// the dates the devices wrote into the commits: a run writes down which state of the drive it saw and
+// when ([`leaving::Seen`]), and a commit is old when a state that has it was seen that long ago. A
+// device whose clock is a year behind makes no file look a year old.
 //
-// Two leaks, never deletions (they keep an object, they do not lose one): a commit that arrives after
-// the mark has passed its time - a device that was offline and publishes an old state - is older than
-// the mark and is never read as releasing anything, so what it released stays; and a commit stamped in
-// the future keeps itself and its descendants inside the window until the real time has passed it and
-// the retention (the cap is against the clock of the run, so it never ages). The docs of the retention
-// promise "ninety days"; for these two the objects stay longer.
 
 /// Whether and how the reclaimer runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -275,10 +272,22 @@ pub enum ReclaimMode {
     Delete,
 }
 
-/// The mode a drive's reclaimer starts in. The first release ships it in [`ReclaimMode::Shadow`]
-/// (ARCH28 Q30: the most dangerous code of the client runs a release without a delete); the
-/// next release changes this one line.
+/// The mode of a drive nobody said a mode for: it reports and deletes nothing. AzDrive, whose
+/// maintenance round is the one that runs the reclaimer, says [`ReclaimOptions::delete`].
 pub const DEFAULT_MODE: ReclaimMode = ReclaimMode::Shadow;
+
+/// How the reclaimer knows that a commit is old.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Proof {
+    /// By the storage's clock: a state of the drive that has the commit was seen by a run at least
+    /// that long ago ([`leaving::Seen`]), whatever date the commit carries; and what goes stood on
+    /// the list of what leaves for [`leaving::LIST`] before.
+    Seen,
+    /// By the date the commit carries, and without the list: the tests of the analysis and of the
+    /// deleting itself.
+    #[cfg(test)]
+    Commits,
+}
 
 /// How much one run may do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -290,7 +299,7 @@ pub struct Caps {
     /// The bytes of the objects a run decides on: the first round that deletes takes at most this
     /// much off a drive, whatever the count (the scan ends at the commit that passes it).
     pub candidate_bytes: u64,
-    /// The objects deleted between two fences.
+    /// The objects deleted between two looks at the kill switch, the lease and the manifest.
     pub batch: usize,
     /// The bytes of the repository's packs a run reads, as the manifest says them before anything
     /// is fetched. A run holds every object it reads in memory, so a drive whose index is bigger
@@ -312,7 +321,7 @@ impl Default for Caps {
             commits: 250_000,
             objects: 50_000,
             candidate_bytes: DEFAULT_CANDIDATE_BYTES,
-            batch: 1_000,
+            batch: 100,
             pack_bytes: DEFAULT_PACK_BYTES,
         }
     }
@@ -336,9 +345,8 @@ pub struct ReclaimOptions {
     pub caps: Caps,
     pub retention: Retention,
     pub server_clock: ServerClock,
-    /// Whether the run goes on from the manifest's mark and moves it. A purge ([`purge_options`])
-    /// reads the whole history and leaves the mark where it is.
-    pub use_mark: bool,
+    /// How the run knows what is old ([`Proof::Seen`] in every program).
+    pub proof: Proof,
     /// A purge the user confirmed at this time (seconds since 1970, the confirmation's own record:
     /// [`PurgeConfirmation::at`]): the versions the history keeps are the ones FIRST named by a commit
     /// made after it, and `retention` is not read ([`purge_options`]). `None` for the reclaimer's own run.
@@ -346,10 +354,21 @@ pub struct ReclaimOptions {
 }
 
 impl ReclaimOptions {
-    /// The reclaimer as the first release ships it (ARCH28 Q30): it runs, says what it would
-    /// delete and deletes nothing. There is no `Default`: an app that builds an index provider says
-    /// which it wants ([`ReclaimOptions::shadow`] or [`ReclaimOptions::off`]), and a reader of its
-    /// code sees it (X-DELTA-AZDRIVE-SYNC-3).
+    /// The reclaimer deletes what is past its time, once the drive's own rounds have shown that it may
+    /// ([`go`]); until then, and for whatever holds it back, it reports. What it deletes stood on the
+    /// drive's list of what leaves for a week before ([`leaving`]).
+    #[must_use]
+    pub fn delete() -> ReclaimOptions {
+        ReclaimOptions {
+            mode: ReclaimMode::Delete,
+            ..ReclaimOptions::shadow()
+        }
+    }
+
+    /// The reclaimer runs, says what it would delete and deletes nothing. There is no `Default`: an
+    /// app that builds an index provider says which it wants ([`ReclaimOptions::delete`],
+    /// [`ReclaimOptions::shadow`] or [`ReclaimOptions::off`]), and a reader of its code sees it
+    /// (X-DELTA-AZDRIVE-SYNC-3).
     #[must_use]
     pub fn shadow() -> ReclaimOptions {
         ReclaimOptions {
@@ -357,7 +376,7 @@ impl ReclaimOptions {
             caps: Caps::default(),
             retention: super::retention::RETENTION,
             server_clock: ServerClock::Required,
-            use_mark: true,
+            proof: Proof::Seen,
             purge_after: None,
         }
     }
@@ -374,9 +393,8 @@ impl ReclaimOptions {
 
 // ==== The switch to deleting ====
 //
-// What the first release ships is the reclaimer in shadow mode: it reports what it would delete and
-// deletes nothing. The release after it does not flip a constant: a run that is configured to delete
-// deletes only when [`go`] says so, from what the shadow rounds of THIS drive recorded - rounds
+// A run that is configured to delete
+// deletes only when [`go`] says so, from what the rounds of THIS drive recorded - rounds
 // that ran to their end, whose live set an independent listing of the head agreed with, over days and
 // on several devices (ARCH29 C8, X-DELTA-AZDRIVE-SYNC-6). A drive nobody has watched is not deleted
 // from, whatever the mode says.
@@ -399,8 +417,13 @@ pub struct GoEvidence {
     pub days: u32,
     /// The devices that ran at least one of them.
     pub devices: u32,
-    /// The devices that committed to the drive inside the retention window (at least one).
+    /// The devices that run rounds of this drive (at least one): those that ran one in the last
+    /// [`super::shadow::RUNS_ROUNDS_DAYS`] days, and never more than committed to it inside the window.
     pub drive_devices: u32,
+    /// The devices that committed inside the window with a program that does not know the list of
+    /// what leaves ([`super::repo::MARKED`]): such a program could bring back a version that is on
+    /// its way out.
+    pub older_programs: u32,
     /// What the independent listing of the head said of this round's live set: `Some(true)` it
     /// names nothing the live set lacks, `Some(false)` it does, `None` it was not made (or was made
     /// at another revision than the analysis).
@@ -434,6 +457,8 @@ pub enum Hold {
     Days { have: u32, need: u32 },
     /// Fewer devices showed it than the drive's devices allow ([`GO_DEVICES`] at most).
     Devices { have: u32, need: u32 },
+    /// So many devices still change the drive with a program from before the deleting.
+    OlderProgram { devices: u32 },
     /// The independent listing of the head was not made.
     NotRederived,
     /// The independent listing of the head names an object the live set lacks.
@@ -479,6 +504,10 @@ impl fmt::Display for Hold {
             }
             Hold::Days { have, need } => write!(f, "clean for {have} days, {need} wanted"),
             Hold::Devices { have, need } => write!(f, "shown by {have} devices, {need} wanted"),
+            Hold::OlderProgram { devices } => write!(
+                f,
+                "{devices} devices changed the drive with an older program in the last 90 days"
+            ),
             Hold::NotRederived => {
                 f.write_str("the head was not listed again to check the live set")
             }
@@ -555,6 +584,11 @@ pub fn go(mode: ReclaimMode, e: &GoEvidence) -> Go {
                 Some(true) => {}
                 Some(false) => return Go::Shadow(Hold::ClockDiffers),
                 None => return Go::Shadow(Hold::ClockNotChecked),
+            }
+            if e.older_programs > 0 {
+                return Go::Shadow(Hold::OlderProgram {
+                    devices: e.older_programs,
+                });
             }
             if e.clean_rounds < GO_CLEAN_ROUNDS {
                 return Go::Shadow(Hold::Rounds {
@@ -873,7 +907,7 @@ pub fn purge_options(confirmation: &PurgeConfirmation) -> ReclaimOptions {
             versions: std::time::Duration::ZERO,
         },
         server_clock: ServerClock::Required,
-        use_mark: false,
+        proof: Proof::Seen,
         purge_after: Some(confirmation.at),
     }
 }
@@ -899,7 +933,7 @@ pub(crate) fn stamp_agrees(server: u64, stamp: u64, elapsed_secs: u64) -> bool {
 const AHEAD_SECS: u64 = 86_400;
 
 /// How long a run keeps the maintenance lease between two renewals (seconds).
-const LEASE_SECS: u64 = 900;
+pub(super) const LEASE_SECS: u64 = 900;
 
 /// Why a decision was not made: the reclaimer says "not yet" and deletes nothing.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -910,8 +944,6 @@ pub enum NotYet {
     Unreadable { what: String, reason: String },
     /// The head or a commit of the window names the object.
     Named,
-    /// The history does not show the object released by a commit past its retention.
-    NotReleased,
     /// The drive moved since it was read: the reads are old.
     Moved,
     /// This device's clock and the bucket's disagree (or the bucket does not say).
@@ -926,6 +958,14 @@ pub enum NotYet {
     /// The drive's kill switch was set, or could not be read, before a batch of the delete run
     /// ([`Switch`]): the run stops there and deletes no more.
     Switch(Switch),
+    /// The drive's list of what leaves was written by a newer version of the program.
+    NewerList,
+    /// The drive was restored and this device has not heard of it yet: what it knows is older than
+    /// what the list was made from.
+    Restored,
+    /// A state of the drive that an earlier run saw is not in its history any more: the history was
+    /// replaced, and the days are counted anew.
+    Rewritten,
 }
 
 impl fmt::Display for NotYet {
@@ -939,7 +979,6 @@ impl fmt::Display for NotYet {
                 )
             }
             NotYet::Named => f.write_str("the head or a version inside the window names it"),
-            NotYet::NotReleased => f.write_str("no commit past the retention released it"),
             NotYet::Moved => f.write_str("the drive changed since it was read"),
             NotYet::Clock { device, server } => match server {
                 Some(server) => write!(
@@ -966,12 +1005,21 @@ impl fmt::Display for NotYet {
             ),
             NotYet::Switch(Switch::Held) => fmt::Display::fmt(&Hold::KillSwitch, f),
             NotYet::Switch(_) => fmt::Display::fmt(&Hold::SwitchNotRead, f),
+            NotYet::NewerList => f.write_str(
+                "a newer version of the program keeps the list of what leaves the drive",
+            ),
+            NotYet::Restored => {
+                f.write_str("the drive was restored and this device has not taken that in yet")
+            }
+            NotYet::Rewritten => {
+                f.write_str("the drive's history was replaced: its days are counted anew")
+            }
         }
     }
 }
 
 impl NotYet {
-    fn unreadable(what: impl Into<String>, error: impl fmt::Display) -> NotYet {
+    pub(super) fn unreadable(what: impl Into<String>, error: impl fmt::Display) -> NotYet {
         NotYet::Unreadable {
             what: what.into(),
             reason: error.to_string(),
@@ -1057,7 +1105,7 @@ pub(crate) fn delete_reclaimable<D: Drive + ?Sized>(
 }
 
 /// [`delete_reclaimable`] for the repository's own bucket.
-fn remove_reclaimable<B: Bucket>(
+pub(super) fn remove_reclaimable<B: Bucket>(
     bucket: &B,
     gate: &Gate,
     proof: Reclaimable,
@@ -1076,23 +1124,6 @@ fn remove_reclaimable<B: Bucket>(
 pub(crate) struct Mark {
     pub(crate) time: u64,
     pub(crate) id: GitId,
-}
-
-impl Mark {
-    fn from_wal(mark: &ReclaimMark) -> Option<Mark> {
-        Some(Mark {
-            time: mark.time,
-            id: GitId::from_hex(&mark.commit)?,
-        })
-    }
-
-    fn to_wal(self, at: u64) -> ReclaimMark {
-        ReclaimMark {
-            time: self.time,
-            commit: self.id.to_hex(),
-            at,
-        }
-    }
 }
 
 /// An object an old commit released - it was in the tree of a parent and is not in its own - and
@@ -1141,9 +1172,12 @@ pub(crate) struct Analysis {
     /// Whether everything a restore could still bring back ([`restorable`]) is in `live`
     /// (set by whoever read: it needs the repository's objects at the head).
     pub(crate) window_agrees: Option<bool>,
-    /// Whether the scan went on from the manifest's mark: it then names the candidates of the commits after
-    /// the mark only, and its digest says nothing about the objects the earlier runs dealt with.
+    /// Whether the scan went on from the mark of an earlier run: it then names the candidates of the commits
+    /// after the mark only, and its digest says nothing about the objects the earlier runs dealt with.
     pub(crate) used_mark: bool,
+    /// The devices that committed inside the window with a program from before the deleting
+    /// ([`GoEvidence::older_programs`]).
+    pub(crate) older_programs: usize,
 }
 
 /// One commit of the graph.
@@ -1155,21 +1189,26 @@ struct Node {
     eff: u64,
     /// The committer, as the number the graph gave its name.
     device: usize,
+    /// Whether the program that made it knows the list of what leaves ([`MARKED`]).
+    marked: bool,
 }
 
-/// The commits reachable from `head`, parents before children, with their effective times.
+/// The commits reachable from `head`, parents before children, with their effective times. With
+/// `seen` - the states of the drive earlier runs saw, oldest first - a commit is as old as the first of
+/// them that has it, whatever its own date says, and one that none of them has is as young as `now`.
 fn load_graph(
     objects: &Objects,
     head: &GitId,
     now: u64,
+    seen: Option<&[Seen]>,
 ) -> Result<(HashMap<GitId, Node>, Vec<GitId>), NotYet> {
     let ceiling = now.saturating_add(AHEAD_SECS);
     let mut nodes: HashMap<GitId, Node> = HashMap::new();
     let mut order: Vec<GitId> = Vec::new();
     // The committers, each named by the number it was given when it first appeared.
     let mut devices: HashMap<String, usize> = HashMap::new();
-    // The commits read and waiting for their parents: (tree, parents, own time, committer).
-    let mut pending: HashMap<GitId, (GitId, Vec<GitId>, u64, usize)> = HashMap::new();
+    // The commits read and waiting for their parents: (tree, parents, own time, committer, marked).
+    let mut pending: HashMap<GitId, (GitId, Vec<GitId>, u64, usize, bool)> = HashMap::new();
     let mut stack: Vec<(GitId, bool)> = vec![(*head, false)];
     while let Some((id, expanded)) = stack.pop() {
         if nodes.contains_key(&id) {
@@ -1193,10 +1232,11 @@ fn load_graph(
             }
             let known = devices.len();
             let device = *devices.entry(commit.committer.email).or_insert(known);
-            pending.insert(id, (commit.tree, commit.parents, own, device));
+            let marked = commit.message.ends_with(MARKED);
+            pending.insert(id, (commit.tree, commit.parents, own, device, marked));
             continue;
         }
-        let Some((tree, parents, own, device)) = pending.remove(&id) else {
+        let Some((tree, parents, own, device, marked)) = pending.remove(&id) else {
             continue;
         };
         let mut eff = own;
@@ -1218,11 +1258,50 @@ fn load_graph(
                 parents,
                 eff,
                 device,
+                marked,
             },
         );
         order.push(id);
     }
+    if let Some(seen) = seen {
+        date_by_sight(&mut nodes, seen, now)?;
+    }
     Ok((nodes, order))
+}
+
+/// Dates every commit by the first state of `seen` that has it, and one that no state has by `now`. A
+/// state has the parents of what it has, so a commit is never older than its parents. The date the commit
+/// carries says nothing here, a year behind or a year ahead.
+fn date_by_sight(nodes: &mut HashMap<GitId, Node>, seen: &[Seen], now: u64) -> Result<(), NotYet> {
+    let first = first_seen(seen, |id| nodes.get(id).map(|node| node.parents.clone()))?;
+    for (id, node) in nodes.iter_mut() {
+        node.eff = first.get(id).copied().unwrap_or(now);
+    }
+    Ok(())
+}
+
+/// When each commit was first seen in a state of the drive (`parents_of` answers `None` for a commit the
+/// history has not got).
+fn first_seen(
+    seen: &[Seen],
+    parents_of: impl Fn(&GitId) -> Option<Vec<GitId>>,
+) -> Result<HashMap<GitId, u64>, NotYet> {
+    let mut first: HashMap<GitId, u64> = HashMap::new();
+    for state in seen {
+        let head = state.commit().ok_or(NotYet::Rewritten)?;
+        if parents_of(&head).is_none() {
+            return Err(NotYet::Rewritten);
+        }
+        let mut stack = vec![head];
+        while let Some(id) = stack.pop() {
+            if first.contains_key(&id) {
+                continue;
+            }
+            first.insert(id, state.at);
+            stack.extend(parents_of(&id).unwrap_or_default());
+        }
+    }
+    Ok(first)
 }
 
 /// Reads the data objects the trees name, each tree and each pointer once however many commits
@@ -1407,6 +1486,9 @@ enum Keep<'a> {
     /// The reclaimer's: the versions of the last `retention.versions`, and the state that span began
     /// with.
     Span(&'a Retention),
+    /// The versions since this time (seconds since 1970) by what earlier runs saw of the drive, and
+    /// the state that time began with.
+    Since(u64, Option<&'a [Seen]>),
     /// A purge the user confirmed at this time (seconds since 1970; [`purge_options`]): what the head
     /// names and what a commit made after it FIRST names. Every other object the history released
     /// goes, whatever its age and whichever commit released it.
@@ -1460,6 +1542,35 @@ pub(crate) fn analyse_confirmed(
     )
 }
 
+/// [`analyse`] of a run that counts the days by the storage's clock: what is kept is what a state of the
+/// drive since `start` names, and a commit is before `start` only when one of the states `seen` has it
+/// that was seen before `start` (`None`, in tests: by its own date alone).
+///
+/// # Errors
+///
+/// [`NotYet::Rewritten`] when the history has not got one of the states any more.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn analyse_since(
+    objects: &Objects,
+    head: &GitId,
+    now: u64,
+    start: u64,
+    seen: Option<&[Seen]>,
+    after: Option<&Mark>,
+    caps: &Caps,
+    live_only: bool,
+) -> Result<Analysis, NotYet> {
+    analyse_by(
+        objects,
+        head,
+        now,
+        Keep::Since(start, seen),
+        after,
+        caps,
+        live_only,
+    )
+}
+
 fn analyse_by(
     objects: &Objects,
     head: &GitId,
@@ -1469,8 +1580,13 @@ fn analyse_by(
     caps: &Caps,
     live_only: bool,
 ) -> Result<Analysis, NotYet> {
-    let (nodes, order) = load_graph(objects, head, now)?;
+    let seen = match keep {
+        Keep::Since(_, seen) => seen,
+        Keep::Span(_) | Keep::After(_) => None,
+    };
+    let (nodes, order) = load_graph(objects, head, now, seen)?;
     let window_start = match keep {
+        Keep::Since(start, _) => start,
         // A retention of nothing keeps no state but the head: no commit is inside the window.
         Keep::Span(retention) if retention.versions.is_zero() => u64::MAX,
         Keep::Span(retention) => now.saturating_sub(retention.versions.as_secs()),
@@ -1536,7 +1652,15 @@ fn analyse_by(
             .collect::<HashSet<usize>>()
             .len(),
         window_agrees: None,
-        used_mark: false,
+        used_mark: after.is_some(),
+        older_programs: nodes
+            .values()
+            .filter(|node| {
+                !node.marked && node.eff >= now.saturating_sub(RETENTION.versions.as_secs())
+            })
+            .map(|node| node.device)
+            .collect::<HashSet<usize>>()
+            .len(),
     };
     if live_only {
         return Ok(analysis);
@@ -1654,6 +1778,24 @@ pub fn restorable(
     head: &GitId,
     now: u64,
 ) -> Result<HashMap<ObjectId, u64>, NotYet> {
+    restorable_by(objects, head, now, None)
+}
+
+/// [`restorable`] for a run that knows when the drive was seen ([`leaving::Seen`]): a commit dated after the
+/// first state that has it was made by a computer whose clock was ahead, and its versions are not offered for
+/// longer than the others.
+pub(super) fn restorable_by(
+    objects: &Objects,
+    head: &GitId,
+    now: u64,
+    seen: Option<&[Seen]>,
+) -> Result<HashMap<ObjectId, u64>, NotYet> {
+    let first = match seen {
+        // collapse-ok: a commit that does not read is an error of the walk below, which reads them all.
+        Some(seen) => first_seen(seen, |id| objects.commit(id).ok().map(|c| c.parents))?,
+        None => HashMap::new(),
+    };
+    let mut id = *head;
     let mut walk = Walk::new(objects);
     let mut offered: HashMap<ObjectId, u64> = HashMap::new();
     let mut commit = objects
@@ -1667,10 +1809,15 @@ pub fn restorable(
             .map_err(|e| NotYet::unreadable(format!("commit {}", parent.to_hex()), e))?;
         // What this commit replaced or deleted was a version of a file until it did: offered while
         // the commit is inside the window.
-        if RETENTION.offers(commit.committer.time, now) {
+        let made = match first.get(&id).and_then(|at| i64::try_from(*at).ok()) {
+            Some(at) => commit.committer.time.min(at),
+            None => commit.committer.time,
+        };
+        if RETENTION.offers(made, now) {
             walk.dropped(&before.tree, &commit.tree, &mut offered)?;
         }
         commit = before;
+        id = parent;
     }
     Ok(offered)
 }
@@ -1686,21 +1833,6 @@ impl Analysis {
                 .filter(|(_, candidate)| candidate.at < before)
                 .map(|(id, _)| id),
         )
-    }
-
-    /// The proof that `id` may leave the bucket, if the analysis shows it released by an old
-    /// commit and named by nothing live.
-    pub(crate) fn prove(&self, id: &ObjectId) -> Result<Reclaimable, NotYet> {
-        if self.live.contains_key(id) {
-            return Err(NotYet::Named);
-        }
-        if !self.candidates.contains_key(id) {
-            return Err(NotYet::NotReleased);
-        }
-        Ok(Reclaimable {
-            id: *id,
-            _sealed: (),
-        })
     }
 }
 
@@ -1863,6 +1995,17 @@ pub struct ReclaimReport {
     pub evidence: Option<GoEvidence>,
     /// Why a run configured to delete only reported.
     pub held: Option<Hold>,
+    /// What is on the list of what leaves next ([`leaving`]), and its bytes in the bucket.
+    pub listed: usize,
+    pub listed_bytes: u64,
+    /// When the first of it leaves (seconds since 1970).
+    pub leaves: Option<u64>,
+    /// A link without a note of what it opens (an older program made it) holds back everything the drive had
+    /// since this time (seconds since 1970).
+    pub link_since: Option<u64>,
+    /// Since when the drive's days are counted (seconds since 1970): its first round, a restore, or a list
+    /// that did not read.
+    pub counting_since: Option<u64>,
 }
 
 impl ReclaimReport {
@@ -1895,6 +2038,11 @@ impl ReclaimReport {
             devices: 0,
             evidence: None,
             held: None,
+            listed: 0,
+            listed_bytes: 0,
+            leaves: None,
+            link_since: None,
+            counting_since: None,
         }
     }
 
@@ -1907,7 +2055,7 @@ impl ReclaimReport {
         report
     }
 
-    fn take(&mut self, analysis: &Analysis) {
+    pub(super) fn take(&mut self, analysis: &Analysis) {
         self.window_start = analysis.window_start;
         self.commits = analysis.commits;
         self.window_commits = analysis.window_commits;
@@ -1952,6 +2100,20 @@ impl ReclaimReport {
         }
         if self.capped {
             line.push_str(", stopped at a cap");
+        }
+        if let Some(leaves) = self.leaves {
+            line.push_str(&format!(
+                ", {} objects and {} bytes on the list, the first leave at {leaves}",
+                self.listed, self.listed_bytes
+            ));
+        }
+        if let Some(since) = self.link_since {
+            line.push_str(&format!(
+                ", a link without a note holds back what the drive had since {since}"
+            ));
+        }
+        if let Some(since) = self.counting_since {
+            line.push_str(&format!(", days counted since {since}"));
         }
         if !self.digest.is_empty() {
             line.push_str(&format!(
@@ -1999,14 +2161,11 @@ fn digest_of<'a>(ids: impl Iterator<Item = &'a ObjectId>) -> String {
     hex(&hasher.finalize().bytes)
 }
 
-/// One run of the reclaimer over `repo`'s drive. The copy is read fresh and whole first. Without a
-/// licence in `gate` (the answer of [`ask_retired_delete`]) that is all: the report says what would
-/// go. With one, in a run configured as [`ReclaimMode::Delete`], the run takes the maintenance
-/// lease, checks the bucket's clock against this device's, and for each batch of proven objects (1)
-/// fences - the manifest is swapped, and only while it is still the revision the reads were made at,
-/// so nobody published since -, (2) deletes, and when every delete went through (3) records how far
-/// it got. A delete the bucket refuses stops the mark: the next run finds the object again and tries
-/// again. Nothing is deleted from reads that are old.
+/// One run of the reclaimer over `repo`'s drive. The copy is read fresh and whole first. A run that is
+/// configured as [`ReclaimMode::Shadow`] says what is past its time and that is all. One that is configured
+/// as [`ReclaimMode::Delete`] counts the drive's days, keeps the list of what leaves, and with a licence in
+/// `gate` (the answer of [`ask_retired_delete`]) deletes what stood on the list long enough
+/// ([`leaving::round`] says how). Nothing is deleted from reads that are old.
 ///
 /// # Errors
 ///
@@ -2035,25 +2194,34 @@ pub(crate) fn reclaim_judged<B: Bucket, S: Sealer>(
     options: &ReclaimOptions,
     judge: &mut Judge<'_>,
 ) -> Result<ReclaimReport, MetaError> {
+    if options.mode != ReclaimMode::Off {
+        repo.pull()?;
+        repo.fetch_all()?;
+    }
+    reclaim_pulled(repo, options, judge)
+}
+
+/// [`reclaim_judged`] on the copy as it is: the caller pulled it and read it whole just now, and listed
+/// its head at the same revision.
+pub(crate) fn reclaim_pulled<B: Bucket, S: Sealer>(
+    repo: &mut MetaRepo<B, S>,
+    options: &ReclaimOptions,
+    judge: &mut Judge<'_>,
+) -> Result<ReclaimReport, MetaError> {
     let mut report = ReclaimReport::new(options.mode);
     if options.mode == ReclaimMode::Off {
         report.stopped = Some(NotYet::Off);
         return Ok(report);
     }
-    repo.pull()?;
-    repo.fetch_all()?;
+    if options.mode == ReclaimMode::Delete && options.purge_after.is_none() {
+        return leaving::round(repo, options, judge);
+    }
     let Some(head) = repo.head() else {
         return Ok(report);
     };
     let now = repo.store().now();
     let started = crate::time::Stopwatch::start();
     let revision = repo.store().state().revision;
-    let after = repo
-        .store()
-        .manifest()
-        .and_then(|manifest| manifest.reclaimed.as_ref())
-        .and_then(Mark::from_wal)
-        .filter(|_| options.use_mark);
     // A confirmation dated after this device's clock covers what cannot be told: nothing is erased.
     if let Some(at) = options
         .purge_after
@@ -2069,7 +2237,7 @@ pub(crate) fn reclaim_judged<B: Bucket, S: Sealer>(
             &head,
             now,
             &options.retention,
-            after.as_ref(),
+            None,
             &options.caps,
             false,
         ),
@@ -2083,7 +2251,6 @@ pub(crate) fn reclaim_judged<B: Bucket, S: Sealer>(
     };
     analysis.revision = revision;
     analysis.started = started;
-    analysis.used_mark = after.is_some();
     // What the restore dialog still offers, derived its own way, against the window just analysed.
     // collapse-ok: a derivation that cannot be made is "not checked" (`None`), and a round that was
     // not checked is not clean: the failure only holds the switch back.
@@ -2100,29 +2267,20 @@ pub(crate) fn reclaim_judged<B: Bucket, S: Sealer>(
         Err(Hold::Off) => ReclaimMode::Off,
         _ => ReclaimMode::Shadow,
     };
-    if !deletes {
+    let Some(at) = options.purge_after.filter(|_| deletes) else {
         return Ok(report);
-    }
-    let mut guard = match repo.store_mut().acquire_lease(MAINTENANCE, LEASE_SECS) {
-        Ok(guard) => guard,
-        Err(MetaError::LeaseHeld { .. }) => {
-            report.stopped = Some(NotYet::Lease);
-            return Ok(report);
-        }
-        Err(e) => return Err(e),
     };
-    let done = delete_under(
+    leaving::purge(
         repo,
-        &mut guard,
-        &analysis,
-        after.as_ref(),
         options,
-        &mut report,
+        &analysis,
         &gate,
-    );
-    let released = repo.store_mut().release_lease(guard);
-    done?;
-    released?;
+        &|repo, head| {
+            analyse_confirmed(repo.objects(), head, now, at, &options.caps)
+                .map(|analysis| LiveObjects::from_analysis(&analysis))
+        },
+        &mut report,
+    )?;
     Ok(report)
 }
 
@@ -2144,83 +2302,9 @@ pub(crate) fn manifest_pack_bytes(packs: &[super::wal::PackRef]) -> u64 {
     })
 }
 
-/// The deleting half of [`reclaim`], under the lease.
-fn delete_under<B: Bucket, S: Sealer>(
-    repo: &mut MetaRepo<B, S>,
-    guard: &mut LeaseGuard,
-    analysis: &Analysis,
-    after: Option<&Mark>,
-    options: &ReclaimOptions,
-    report: &mut ReclaimReport,
-    gate: &Gate,
-) -> Result<(), MetaError> {
-    // The analysis took the time it took (a big drive's takes minutes), and the lease this run wrote
-    // just now is compared with the time of day the analysis was made at, carried forward by the
-    // monotonic clock - not with the device's clock of this moment, which a step during the analysis
-    // makes agree with the bucket while the window was cut by the other (X-DELTA-SYNC4-4).
-    let now = analysis.now.saturating_add(analysis.started.secs());
-    if let Err(why) = check_clock(repo, guard, now, options.server_clock) {
-        report.stopped = Some(why);
-        return Ok(());
-    }
-    let ids: Vec<ObjectId> = analysis.candidates.keys().copied().collect();
-    let mut revision = analysis.revision;
-    for batch in ids.chunks(options.caps.batch.max(1)) {
-        // The kill switch is looked at before every batch: a hold set while the run works stops it at the
-        // next one, and a switch that cannot be read stops it too (X-DELTA-AZDRIVE-SYNC-6).
-        match Switch::read_bucket(repo.store().bucket()) {
-            Switch::Clear => {}
-            other => {
-                report.stopped = Some(NotYet::Switch(other));
-                return Ok(());
-            }
-        }
-        repo.store_mut().renew_lease(guard, LEASE_SECS)?;
-        // The fence: the manifest is still the revision the reads were made at.
-        revision = match repo.store_mut().stamp(guard, revision, None) {
-            Ok(revision) => revision,
-            Err(MetaError::Conflict { .. } | MetaError::OutcomeUnknown { .. }) => {
-                report.stopped = Some(NotYet::Moved);
-                return Ok(());
-            }
-            Err(e) => return Err(e),
-        };
-        for id in batch {
-            let proof = match analysis.prove(id) {
-                Ok(proof) => proof,
-                Err(why) => {
-                    report.stopped = Some(why);
-                    return Ok(());
-                }
-            };
-            match remove_reclaimable(repo.store().bucket(), gate, proof) {
-                Ok(_) => {
-                    report.deleted += 1;
-                    report.deleted_bytes += analysis.candidates.get(id).map_or(0, |c| c.bytes);
-                }
-                Err(_) => report.failed += 1,
-            }
-        }
-    }
-    // Every delete went through: the mark moves, so the next run starts after these commits.
-    if report.failed == 0 && options.use_mark {
-        if let Some(cursor) = analysis.cursor.filter(|cursor| after != Some(cursor)) {
-            let mark = cursor.to_wal(repo.store().now());
-            match repo.store_mut().stamp(guard, revision, Some(mark)) {
-                Ok(_) => {}
-                Err(MetaError::Conflict { .. } | MetaError::OutcomeUnknown { .. }) => {
-                    report.stopped = Some(NotYet::Moved);
-                }
-                Err(e) => return Err(e),
-            }
-        }
-    }
-    Ok(())
-}
-
 /// The bucket's clock and this device's agree: the lease this run took was written just now, and
 /// the bucket says when.
-fn check_clock<B: Bucket, S: Sealer>(
+pub(super) fn check_clock<B: Bucket, S: Sealer>(
     repo: &MetaRepo<B, S>,
     guard: &LeaseGuard,
     now: u64,

@@ -84,7 +84,11 @@ impl NameIndex for LandedAndDenied {
 
     fn apply(&self, changes: Vec<IndexChange>) -> Result<Released, DriveError> {
         let key = match changes.first() {
-            Some(IndexChange::Put { path, .. } | IndexChange::Remove { path, .. }) => path.clone(),
+            Some(
+                IndexChange::Put { path, .. }
+                | IndexChange::Remove { path, .. }
+                | IndexChange::Keep { path, .. },
+            ) => path.clone(),
             None => String::new(),
         };
         let done = self.inner.apply(changes)?;

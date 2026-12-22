@@ -2,7 +2,9 @@
 //!
 //! The reclaimer's switch to deleting was gated for the reclaimer's own round only: the pack upkeep
 //! (`collect_retired`, `recover_packs`) deleted in the mode the provider was CONFIGURED with, with none
-//! of the clean rounds, days, devices or footing the switch promises. Now there is one function,
+//! of the clean rounds, days, devices or footing the switch promises. Since a drive's old versions really
+//! leave (`meta/leaving.rs`) the upkeep of a drive that keeps history deletes nothing at all: it has a gate
+//! for an index without history only. There is one function,
 //! `ask_retired_delete` (azlin-storage `meta/reclaim.rs`), and a deleter takes its answer: the two
 //! functions that delete a data object on a proof (`delete_reclaimable`, `remove_reclaimable`) take a
 //! `&Gate` - `Result<DeleteLicence, Hold>`, a licence only that function (and the two documented others:
@@ -17,14 +19,13 @@
 //! - `unasked-delete-call`: a call of `delete_reclaimable(` or `remove_reclaimable(` whose arguments
 //!   do not carry the `gate` its function was given.
 //! - `deleter-without-a-gate`: a function that calls one of them and neither takes a `Gate` nor gets
-//!   one from `ask_retired_delete`, `retired_delete_gate` or `live_objects` (which hands the upkeep its
-//!   gate).
-//! - `proof-deleter-call`: the callers of those two, counted: the reclaimer's delete run and the three
-//!   functions of the pack upkeep.
+//!   one from `ask_retired_delete` or `live_objects` (which hands the upkeep its gate).
+//! - `proof-deleter-call`: the callers of those two, counted: the one delete of `meta/leaving.rs` and the
+//!   three functions of the pack upkeep.
 //! - `licence-made`: `DeleteLicence { .. }` is written in `meta/reclaim.rs` three times and nowhere
 //!   else (`#[cfg(test)]` items are not read: a test makes its own).
-//! - `ask-site`: the calls of `ask_retired_delete(`: the reclaimer's round, the upkeep's gate, the
-//!   upkeep's index without history.
+//! - `ask-site`: the calls of `ask_retired_delete(`: the reclaimer's round, the upkeep of an index without
+//!   history.
 //! - `confirmed-licence`: `DeleteLicence::confirmed(`, the purge a user confirmed.
 //! - `go-call`: the table of the evidence, `go(`, is asked in ONE place - `ask_retired_delete` - and
 //!   nowhere else: a second call is a copy of the rule.
@@ -96,7 +97,7 @@ const GO: &str = "go-call";
 const PROOF_DELETERS: &[&str] = &["delete_reclaimable", "remove_reclaimable"];
 
 /// Where a function gets the gate it hands a proof deleter.
-const GATE_SOURCES: &[&str] = &["ask_retired_delete", "retired_delete_gate", "live_objects"];
+const GATE_SOURCES: &[&str] = &["ask_retired_delete", "live_objects"];
 
 /// The token range `[open, close]` of the body of the function whose `fn` is token `fn_at`; `None`
 /// for a declaration that ends in `;` first.
@@ -513,7 +514,7 @@ fn rules() -> Vec<Rule> {
             &[
                 "let (live, gate, _) = self.live_objects(now)?; delete_reclaimable(&self.inner, &gate, proof)",
                 "let gate = ask_retired_delete(history, now); remove_reclaimable(bucket, &gate, proof)?;",
-                "let gate = self.retired_delete_gate(now); delete_reclaimable(&self.inner, &gate, proof)",
+                "let gate = ask_retired_delete(History::None, now); delete_reclaimable(&self.inner, &gate, proof)",
                 "let none = 1;",
             ],
         ),
@@ -588,10 +589,10 @@ const ALLOWED: &[Allow] = &[
         "the E2E step `drive_tamper` of an encrypted remote (`drop_blob`, `purge`): a stand-in for a server that loses an object, registered only when a scenario or the debug server drives the run (e2e/COMMANDS.md); it deletes the object of the key the scenario names and no flow of the app calls it. The rule that reads a delete of a local bound from a key's maker (X-DELTA-SYNC4-6) shows `drop_blob`, the one that follows a `for` over a set of such keys (X-DELTA-SYNC9-10) shows `purge`: the count was 1 while the rule read one shape",
     ),
     Allow::exactly(
-        "libs/storage/src/meta/reclaim.rs",
+        "libs/storage/src/meta/leaving.rs",
         CALLER,
         1,
-        "delete_under: the reclaimer's own delete run, in the batches of its fence",
+        "Delete::take: the one delete of a drive that keeps history, behind the list, the fence and the links",
     ),
     Allow::exactly(
         "libs/storage/src/packing.rs",
@@ -610,12 +611,6 @@ const ALLOWED: &[Allow] = &[
         ASKED,
         1,
         "gate_of_round: the reclaimer's own round asks it with the standing it has just made and the kill switch read now - the licence it hands the run, and the reason a round that stopped before it judged anything says, both through this one function (X-DELTA-SYNC9-8; there were two calls)",
-    ),
-    Allow::exactly(
-        "libs/storage/src/encrypted.rs",
-        ASKED,
-        1,
-        "EncryptedDrive::retired_delete_gate: the pack upkeep of a drive that keeps history asks with the standing its provider holds",
     ),
     Allow::exactly(
         "libs/storage/src/packing.rs",

@@ -21,12 +21,13 @@
 //!   others when writers overlap, so a sync stays responsive and parallel writers share a pack.
 //! - **Crash safety:** a pack goes into the journal before its upload and leaves it after its
 //!   index commit. The index never names a pack that is not in the bucket yet, so a crash in
-//!   between leaves an object nothing names, which [`EncryptedDrive::recover_packs`] deletes.
+//!   between leaves an object nothing names, which [`EncryptedDrive::recover_packs`] clears up.
 //! - **Never rewritten:** an update goes into a new pack, and the old version's record becomes
 //!   garbage in its own. [`EncryptedDrive::repack`] copies the live files of packs that fell
 //!   below [`PackOptions::repack_below_percent`] into new packs, one index change per new pack,
-//!   and retires the old packs; [`EncryptedDrive::collect_retired`] deletes them after
-//!   [`PackOptions::retired_grace_secs`], unless the index names them again (a restore).
+//!   and retires the old packs. A drive that keeps its history deletes them with the rest of what is
+//!   past its ninety days ([`crate::meta::leaving`]); one that keeps none deletes them after
+//!   [`PackOptions::retired_grace_secs`] ([`EncryptedDrive::collect_retired`]).
 //! - **Reads:** a ranged read cut short asks for the rest; a pack read [`HOT_READS`] times is
 //!   fetched whole once and kept as ciphertext ([`HOT_PACKS`] of them).
 //! - **Shares:** a pack's key opens every file in it, so a shared packed file first moves into an
@@ -80,7 +81,7 @@ use crate::{
     limits::{Declared, Limit, LimitError},
     meta::reclaim::{
         ask_retired_delete, delete_reclaimable, drop_new_object_after, Deleted, Gate, History,
-        LiveObjects, Released,
+        LiveObjects, ReclaimMode, Released,
     },
     time::now_unix,
     BatchPut, ByteRange, Drive, DriveError, ObjectInfo,
@@ -114,13 +115,6 @@ pub const SMALL_PACK: u64 = 1 << 20;
 pub const RETIRED_GRACE_SECS: u64 = crate::meta::retention::RETENTION.versions.as_secs();
 /// A pack in the journal for longer than this is no longer in flight: its writer stopped.
 pub const JOURNAL_STALE_SECS: u64 = 15 * 60;
-/// How many objects the pack upkeep deletes before it looks at the drive's kill switch again
-/// ([`crate::meta::Switch`], X-DELTA-AZDRIVE-SYNC-6): a hold that is set while one call works through thousands
-/// of retired packs - one network delete each - stops it at the next batch, not at the next call. A look costs a
-/// HEAD, so it is made per batch, not per object: the bound of the cost and of the time a hold waits (sixteen
-/// deletes, a few seconds). The reclaimer's own run looks per batch of its caps
-/// ([`crate::meta::Caps::batch`]).
-pub(crate) const UPKEEP_DELETE_BATCH: usize = 16;
 /// Reads of one pack after which it is fetched whole and kept (a sync reading a folder).
 pub const HOT_READS: u32 = 3;
 /// Whole packs kept in memory, as ciphertext: at most 4 MiB each.
@@ -586,47 +580,6 @@ fn seal_pack(drive_key: &DriveKey, members: &[Member]) -> Result<SealedPack, Cry
         wrapped_key: summary.wrapped_key,
         offsets: layout.offsets,
     })
-}
-
-/// The gate of ONE call of the pack upkeep, asked again before every batch of its deletes
-/// ([`UPKEEP_DELETE_BATCH`]): on a drive that keeps history the gate reads the drive's kill switch, and the
-/// answer of the start of the call is not the answer of the thousandth delete (X-DELTA-SYNC9-7). A refusal
-/// stays for the rest of the call - a hold that is released is picked up by the next call - and a drive whose
-/// index keeps no history has no switch to look at (its licence is the one of [`History::None`]).
-struct BatchGate<'d, D: Drive> {
-    drive: &'d EncryptedDrive<D>,
-    now: u64,
-    /// Whether the index keeps history: the only kind of drive whose gate reads a switch.
-    kept: bool,
-    gate: Gate,
-    /// The deletes left before the next look.
-    left: usize,
-}
-
-impl<'d, D: Drive> BatchGate<'d, D> {
-    /// The gate `live_objects` answered at the start of the call, for the first batch.
-    fn new(drive: &'d EncryptedDrive<D>, now: u64, kept: bool, gate: Gate) -> Self {
-        BatchGate {
-            drive,
-            now,
-            kept,
-            gate,
-            left: UPKEEP_DELETE_BATCH,
-        }
-    }
-
-    /// The gate for the next delete: the one in hand within a batch, a new one - the switch read now - at the
-    /// start of every later batch.
-    fn next(&mut self) -> &Gate {
-        if self.kept && self.gate.is_ok() {
-            if self.left == 0 {
-                self.gate = self.drive.retired_delete_gate(self.now);
-                self.left = UPKEEP_DELETE_BATCH;
-            }
-            self.left -= 1;
-        }
-        &self.gate
-    }
 }
 
 /// The mutex's value, also after a thread panicked while holding it.
@@ -1702,21 +1655,16 @@ impl<D: Drive> EncryptedDrive<D> {
             .collect())
     }
 
-    /// What names a bucket object now, and what the upkeep may do about one nothing names. An index
-    /// that keeps history answers from the drive itself, read fresh and whole - the head and every
-    /// state inside the retention window, never a copy that answered because the drive could not
-    /// be reached - and the ONE gate ([`ask_retired_delete`]) decides whether an object nothing
-    /// names is deleted or only reported: a drive configured to delete deletes only while the
-    /// evidence of its shadow rounds is there ([`EncryptedDrive::retired_delete_gate`]). An index
-    /// without history has its head and nothing else: what the head does not name is named by
-    /// nobody, and goes (as it always did) - on the licence the same gate gives it.
-    fn live_objects(&self, now: u64) -> Result<(LiveObjects, Gate, bool), DriveError> {
+    /// What names a bucket object now, and the licence to delete one nothing names. An index without
+    /// history has its head and nothing else: what the head does not name is named by nobody, and goes. An
+    /// index that keeps history gives no licence (`None`): what leaves such a drive leaves with its rounds
+    /// ([`crate::meta::leaving`]), and nothing here deletes any of it.
+    fn live_objects(&self, now: u64) -> Result<(LiveObjects, Option<Gate>), DriveError> {
         match self.index.live_objects(now)? {
-            Some(live) => Ok((live, self.retired_delete_gate(now), true)),
+            Some(live) => Ok((live, None)),
             None => Ok((
                 LiveObjects::of(self.named_objects()?, now),
-                ask_retired_delete(History::None, now),
-                false,
+                Some(ask_retired_delete(History::None, now)),
             )),
         }
     }
@@ -1791,8 +1739,8 @@ impl<D: Drive> EncryptedDrive<D> {
         let old: Vec<ObjectId> = selected.iter().map(|u| u.pack.id).collect();
         let report = self.repack_selected(selected, now)?;
         if !old.is_empty() {
-            let (live, gate, history) = self.live_objects(now)?;
-            if !history {
+            let (live, gate) = self.live_objects(now)?;
+            if let Some(gate) = gate {
                 let mut retired = self.packs.journal.retired()?;
                 let mut deleted = Vec::new();
                 for id in &old {
@@ -1944,40 +1892,39 @@ impl<D: Drive> EncryptedDrive<D> {
         self.packs.journal.retired().unwrap_or_default()
     }
 
-    /// Deletes the retired packs whose grace period ended by `now`; a retired pack the HEAD names
-    /// again (a restore brought an old version back) is no longer retired, and one that only a
-    /// state inside the window names stays on the list until the window has left it (it used to
-    /// be dropped from the list with the first pack that was due, and the reclaimer was the only
-    /// one left that knew it). How many left the bucket. What names a pack is the drive read fresh
-    /// and whole - the head and, for an index that keeps history, every state inside the retention
-    /// window - and not a copy that answered because the drive could not be reached (the head
-    /// alone, from a copy, used to decide it, and a version restored after a month found a
-    /// pointer into a deleted pack). On a drive that keeps history the packs go only in
-    /// [`ReclaimMode::Delete`]; in shadow mode they stay retired.
+    /// Deletes the retired packs whose grace period ended by `now`; a retired pack the head names
+    /// again (a restore brought an old version back) is no longer retired. How many left the bucket.
+    ///
+    /// On a drive that keeps its history nothing is deleted here: a pack is an object of the history like
+    /// every other, and leaves with the drive's rounds ([`crate::meta::leaving`]) when no version of the
+    /// last ninety days is in it. This device only forgets that it retired it.
     pub fn collect_retired(&self, now: u64) -> Result<usize, DriveError> {
         let grace = self.upkeep_options().retired_grace_secs;
         let retired = self.packs.journal.retired()?;
         if !retired.iter().any(|(_, at)| at.saturating_add(grace) <= now) {
             return Ok(0);
         }
-        let (live, gate, kept) = self.live_objects(now)?;
-        let mut gate = BatchGate::new(self, now, kept, gate);
+        let (live, gate) = self.live_objects(now)?;
         let mut keep = Vec::new();
         let mut deleted = Vec::new();
+        let mut forgotten = Vec::new();
         for (id, at) in retired {
             if live.names_in_head(&id) {
                 continue;
             }
-            // Not due, or a state inside the window still names it: it stays retired.
-            if at.saturating_add(grace) > now || live.names(&id) {
+            if at.saturating_add(grace) > now {
                 keep.push((id, at));
                 continue;
             }
+            let Some(gate) = &gate else {
+                forgotten.push(id);
+                continue;
+            };
             let Ok(proof) = live.prove_unnamed(&id) else {
                 keep.push((id, at));
                 continue;
             };
-            match delete_reclaimable(&self.inner, gate.next(), proof) {
+            match delete_reclaimable(&self.inner, gate, proof) {
                 Ok(Deleted::Gone) => {
                     self.forget_pack(&id);
                     deleted.push(id);
@@ -1986,16 +1933,17 @@ impl<D: Drive> EncryptedDrive<D> {
             }
         }
         self.packs.journal.set_retired(keep)?;
-        self.packs.journal.forget(&deleted)?;
+        forgotten.extend(deleted.iter().copied());
+        self.packs.journal.forget(&forgotten)?;
         Ok(deleted.len())
     }
 
     /// Clears up the objects whose writer stopped between the upload and the journal's end (a
-    /// crash, a commit whose answer was lost): one the drive names stays, one it does not name
-    /// leaves the bucket. What names it is the drive read fresh and whole, as for
-    /// [`EncryptedDrive::collect_retired`]; on a drive that keeps history the object goes only in
-    /// [`ReclaimMode::Delete`], in shadow mode its entry stays in the journal. Objects in flight
-    /// for less than [`JOURNAL_STALE_SECS`] at `now` are left alone, their writer may still commit
+    /// crash, a commit whose answer was lost): one the drive names stays, and one it does not name
+    /// leaves the bucket. On a drive that keeps its history the drive's rounds take it over
+    /// ([`NameIndex::give_up`](crate::encrypted::NameIndex::give_up)): they wait two more weeks and look again
+    /// whether something names it; where the rounds delete nothing its entry stays in the journal. Objects in
+    /// flight for less than [`JOURNAL_STALE_SECS`] at `now` are left alone, their writer may still commit
     /// them. How many were cleared up.
     pub fn recover_packs(&self, now: u64) -> Result<usize, DriveError> {
         let stale: Vec<ObjectId> = self
@@ -2011,20 +1959,29 @@ impl<D: Drive> EncryptedDrive<D> {
         if stale.is_empty() {
             return Ok(0);
         }
-        let (live, gate, kept) = self.live_objects(now)?;
-        let mut gate = BatchGate::new(self, now, kept, gate);
-        let mut cleared = 0;
-        for id in &stale {
-            if live.names(id) {
-                self.packs.journal.end(id);
-                cleared += 1;
-                continue;
+        let (live, gate) = self.live_objects(now)?;
+        let (named, unnamed): (Vec<ObjectId>, Vec<ObjectId>) =
+            stale.into_iter().partition(|id| live.names(id));
+        for id in &named {
+            self.packs.journal.end(id);
+        }
+        let mut cleared = named.len();
+        let Some(gate) = gate else {
+            if self.reclaim == ReclaimMode::Delete && !unnamed.is_empty() {
+                self.index.give_up(&unnamed)?;
+                for id in &unnamed {
+                    self.packs.journal.end(id);
+                }
+                cleared += unnamed.len();
             }
+            return Ok(cleared);
+        };
+        for id in &unnamed {
             let Ok(proof) = live.prove_unnamed(id) else {
                 continue;
             };
             if matches!(
-                delete_reclaimable(&self.inner, gate.next(), proof)?,
+                delete_reclaimable(&self.inner, &gate, proof)?,
                 Deleted::Gone
             ) {
                 self.forget_pack(id);

@@ -30,6 +30,12 @@ mod reseal;
 /// The reclaimer of the data objects of a drive that keeps its history (feature `encryption`).
 #[cfg(feature = "encryption")]
 mod reclaim;
+/// What leaves a drive: the list, the days, the steps of the delete (feature `encryption`).
+#[cfg(feature = "encryption")]
+mod leaving;
+/// The same with several devices, in random orders (feature `encryption`).
+#[cfg(feature = "encryption")]
+mod leaving_model;
 /// The drive index under a new drive key (feature `encryption`).
 #[cfg(feature = "encryption")]
 mod rekey;

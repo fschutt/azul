@@ -98,7 +98,7 @@ use crate::{
         keystate::{self, BucketFacts, Done, Op, Permit, Read, Verdict, Way},
         hex_array, to_hex, CryptoError, DriveKey, KeyId,
     },
-    encrypted::{EncryptedDrive, Expect, IndexChange, IndexEntry, IndexProvider, NameIndex, Rewrite},
+    encrypted::{EncryptedDrive, IndexChange, IndexEntry, IndexProvider, NameIndex, Rewrite},
     keyring::KeyringStore,
     meta::{
         policy::{KeyCheck, MemberChange, MemberRecord},
@@ -766,7 +766,7 @@ pub fn rewrap_index_with(
             let wrapped = new
                 .wrap_file_key(&file_key, &bound)
                 .map_err(|e| e.for_key(&path))?;
-            let id = object.id;
+            let expect = entry.as_it_is();
             let mut rewrapped = entry.clone();
             if let Some(o) = rewrapped.object.as_mut() {
                 o.wrapped_key = wrapped;
@@ -774,7 +774,7 @@ pub fn rewrap_index_with(
             changes.push(IndexChange::Put {
                 path,
                 entry: rewrapped,
-                expect: Expect::Object(id),
+                expect,
             });
         }
         if changes.is_empty() {

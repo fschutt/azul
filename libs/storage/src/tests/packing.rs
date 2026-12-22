@@ -1153,7 +1153,7 @@ impl NameIndex for OwnCommitConflicts {
             return self.inner.apply(changes);
         }
         let first = match changes.first() {
-            Some(IndexChange::Put { path, .. } | IndexChange::Remove { path, .. }) => path.clone(),
+            Some(IndexChange::Put { path, .. } | IndexChange::Remove { path, .. } | IndexChange::Keep { path, .. }) => path.clone(),
             None => String::new(),
         };
         self.inner.apply(changes)?;

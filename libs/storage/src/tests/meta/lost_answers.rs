@@ -1603,31 +1603,30 @@ fn x_delta_sync9_6_the_409_arm_writes_the_entry_down_and_the_clear_leaves_what_a
     let unnamed = unnamed_in(&data, &store);
     assert_eq!(
         unnamed.len(),
-        1,
-        "the first attempt's entry stays: {unnamed:?}"
+        3,
+        "the first attempt's entry stays, and its pack with the index: {unnamed:?}"
     );
-    assert!(unnamed[0].starts_with(keys::LOG_DIR));
     assert!(
-        store.leftover_keys().contains(&unnamed[0]),
-        "the 409 arm wrote the entry down: {:?}",
+        unnamed.iter().all(|key| store.leftover_keys().contains(key)),
+        "the 409 arm wrote them down: {:?}",
         store.leftover_keys()
     );
-    let pack_keys: Vec<String> = store
-        .leftover_keys()
-        .into_iter()
-        .filter(|key| key.starts_with(keys::WAL_DIR))
+    let named: Vec<String> = store
+        .state()
+        .packs
+        .iter()
+        .flat_map(|pack| [keys::pack(&pack.name), keys::idx(&pack.name)])
         .collect();
-    assert_eq!(pack_keys.len(), 2, "and the pack with its index");
 
     crate::time::advance_monotonic(2 * DAY);
     publish_main(&mut store, "three").unwrap();
     assert!(
-        !repo_keys(&data).contains(&unnamed[0]),
-        "two days old and named by nothing: the entry is gone"
+        unnamed.iter().all(|key| !repo_keys(&data).contains(key)),
+        "two days old and named by nothing: they are gone"
     );
     assert!(
-        pack_keys.iter().all(|key| repo_keys(&data).contains(key)),
-        "the pack the manifest names is not removed"
+        named.iter().all(|key| repo_keys(&data).contains(key)),
+        "the packs the manifest names are not removed"
     );
 }
 

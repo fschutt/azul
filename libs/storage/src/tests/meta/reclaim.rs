@@ -21,7 +21,7 @@ use crate::{
         },
         shadow::Ledger,
         Caps, Change, DriveBucket, GoEvidence, Hold, IndexProfile, Maintenance, MemoryBucket,
-        MetaError, MetaIndex, MetaIndexProvider, MetaRepo, NotYet, ReclaimMode, ReclaimOptions,
+        MetaError, MetaIndex, MetaIndexProvider, MetaRepo, NotYet, Proof, ReclaimMode, ReclaimOptions,
         ReclaimReport, RepoOptions, Retention, ServerClock, Standing, RETENTION,
     },
     packing::PackOptions,
@@ -125,9 +125,13 @@ impl Lab {
     }
 }
 
+/// A run that takes the dates of the commits for true and deletes without the week on the list: what these
+/// tests ask of the analysis and of the deleting itself. How the days are counted and the list is kept is
+/// in `leaving.rs`.
 fn options(mode: ReclaimMode) -> ReclaimOptions {
     ReclaimOptions {
         mode,
+        proof: Proof::Commits,
         server_clock: ServerClock::Unchecked,
         ..ReclaimOptions::shadow()
     }
@@ -164,10 +168,9 @@ fn az_m2_the_reclaimer_in_shadow_mode_says_what_it_would_delete_and_deletes_noth
         report.line()
     );
     assert_eq!(lab.data_objects().len(), 2, "shadow mode deletes nothing");
-    let repo = lab.maintainer();
     assert!(
-        repo.store().manifest().unwrap().reclaimed.is_none(),
-        "and writes nothing: the manifest has no mark"
+        lab.bucket.head(keys::LEAVING).is_err(),
+        "and writes nothing: there is no list"
     );
 }
 
@@ -195,17 +198,7 @@ fn az_m2_a_version_inside_the_window_stays_and_one_past_it_goes_and_the_drive_st
     assert_eq!((report.deleted, report.failed), (1, 0), "{}", report.line());
     assert_eq!(lab.data_objects().len(), 1);
     assert_eq!(lab.drive.get("a.txt").unwrap(), b"version two");
-    assert!(
-        lab.maintainer()
-            .store()
-            .manifest()
-            .unwrap()
-            .reclaimed
-            .is_some(),
-        "the run recorded how far it got"
-    );
-
-    // The next run starts after what was dealt with.
+    // The next run starts after what was dealt with: the run recorded how far it got.
     let again = run(&mut lab.maintainer(), &options(ReclaimMode::Delete)).unwrap();
     assert_eq!((again.candidates, again.scanned, again.deleted), (0, 0, 0));
 }
@@ -371,12 +364,11 @@ fn az_m2_a_drive_that_moved_between_the_read_and_the_fence_loses_nothing() {
             .unwrap();
     });
     let report = run(&mut repo, &options(ReclaimMode::Delete)).unwrap();
-    assert_eq!(report.stopped, Some(NotYet::Moved), "{}", report.line());
-    assert_eq!(report.deleted, 0);
-    assert_eq!(lab.data_objects().len(), 2);
-    // The next run, from fresh reads, goes through.
-    let again = run(&mut lab.maintainer(), &options(ReclaimMode::Delete)).unwrap();
-    assert_eq!(again.deleted, 1, "{}", again.line());
+    // The run read the drive again, found that the change names nothing of what is going, and went on.
+    assert_eq!(report.stopped, None, "{}", report.line());
+    assert_eq!(report.deleted, 1, "{}", report.line());
+    assert_eq!(lab.data_objects().len(), 1);
+    assert_eq!(lab.drive.get("a.txt").unwrap(), b"version two");
 }
 
 #[test]
@@ -387,8 +379,8 @@ fn az_m2_a_clock_the_storage_does_not_agree_with_deletes_nothing() {
     lab.drive.put("a.txt", b"version two").unwrap();
     lab.at(T0 + 100 * DAY);
     let required = ReclaimOptions {
-        mode: ReclaimMode::Delete,
-        ..ReclaimOptions::shadow()
+        server_clock: ServerClock::Required,
+        ..options(ReclaimMode::Delete)
     };
 
     // The storage does not tell the time: the device's word alone is not believed.
@@ -424,7 +416,7 @@ fn az_m2_a_clock_the_storage_does_not_agree_with_deletes_nothing() {
 }
 
 #[test]
-fn az_u22_a_delete_the_bucket_refuses_stops_the_mark_and_the_next_run_deletes_it() {
+fn az_u22_a_delete_the_bucket_refuses_is_made_by_the_next_run() {
     let lab = Lab::new();
     lab.drive.put("a.txt", b"version one").unwrap();
     let doomed = lab.object_of("a.txt");
@@ -438,13 +430,8 @@ fn az_u22_a_delete_the_bucket_refuses_stops_the_mark_and_the_next_run_deletes_it
     let report = run(&mut lab.maintainer(), &options(ReclaimMode::Delete)).unwrap();
     assert_eq!((report.deleted, report.failed), (0, 1), "{}", report.line());
     assert!(
-        lab.maintainer()
-            .store()
-            .manifest()
-            .unwrap()
-            .reclaimed
-            .is_none(),
-        "the mark did not move past an object that is still there"
+        lab.data_objects().contains(&doomed),
+        "it is still there, and still written down as going"
     );
     let again = run(&mut lab.maintainer(), &options(ReclaimMode::Delete)).unwrap();
     assert_eq!((again.deleted, again.failed), (1, 0), "{}", again.line());
@@ -850,6 +837,7 @@ fn x_delta_azdrive_sync_6_a_run_configured_to_delete_waits_for_the_evidence_of_i
     let provider = MetaIndexProvider::new(IndexProfile {
         reclaim: ReclaimOptions {
             mode: ReclaimMode::Delete,
+            proof: Proof::Commits,
             server_clock: ServerClock::Unchecked,
             ..ReclaimOptions::shadow()
         },
@@ -897,9 +885,8 @@ fn x_delta_azdrive_sync_5_the_clock_check_is_made_against_the_clock_of_the_momen
     lab.bucket
         .set_server_clock(move || server.load(Ordering::SeqCst));
     let options = ReclaimOptions {
-        mode: ReclaimMode::Delete,
         server_clock: ServerClock::Required,
-        ..ReclaimOptions::shadow()
+        ..options(ReclaimMode::Delete)
     };
     let slow = Arc::clone(&lab.clock);
     let report = reclaim_judged(&mut lab.maintainer(), &options, &mut |_, _| {
@@ -1148,9 +1135,8 @@ fn x_delta_azdrive_sync_5_the_upkeep_of_a_shadow_drive_asks_for_the_head_and_del
     assert_eq!(
         drive.collect_retired(now + 1).unwrap(),
         0,
-        "shadow: nothing goes"
+        "a drive with history: nothing goes"
     );
-    assert_eq!(drive.retired_packs().len(), 1, "and it stays retired");
 }
 
 /// X-DELTA-AZDRIVE-SYNC-5 (b). What the upkeep of a drive asks of the history is bounded and
@@ -1254,28 +1240,24 @@ fn x_ar5a_14_re_encrypting_the_packs_of_a_drive_that_keeps_its_history_deletes_n
     );
 }
 
-/// The standing of a drive whose shadow rounds showed everything the switch to deleting asks for,
-/// judged at the very time the upkeep asks: what the provider's own answer
-/// ([`crate::meta::MetaIndexProvider`]: the evidence of its last judged round) is, stood in for. A
-/// drive configured to delete deletes only when the one gate says so of one (X-DELTA-SYNC2-2).
-fn proven() -> crate::encrypted::ReclaimStanding {
-    Arc::new(|now| {
-        Some(Standing {
-            at: now,
-            evidence: GoEvidence {
-                clean_rounds: GO_CLEAN_ROUNDS,
-                days: GO_DAYS,
-                devices: GO_DEVICES,
-                drive_devices: GO_DEVICES,
-                rederived_live_equal: Some(true),
-                window_rederived: Some(true),
-                clock_agrees: Some(true),
-                byte_budget_ok: true,
-                floor_known: true,
-                restore_source: true,
-            },
-        })
-    })
+/// The standing of a drive whose rounds showed everything the switch to deleting asks for, judged at `at`.
+fn proven(at: u64) -> Standing {
+    Standing {
+        at,
+        evidence: GoEvidence {
+            clean_rounds: GO_CLEAN_ROUNDS,
+            days: GO_DAYS,
+            devices: GO_DEVICES,
+            drive_devices: GO_DEVICES,
+            older_programs: 0,
+            rederived_live_equal: Some(true),
+            window_rederived: Some(true),
+            clock_agrees: Some(true),
+            byte_budget_ok: true,
+            floor_known: true,
+            restore_source: true,
+        },
+    }
 }
 
 /// A run of the reclaimer as the machinery's own tests make it - the fences, the batches, the lease,
@@ -1302,7 +1284,6 @@ fn lab_with_a_retired_pack(grace: u64) -> (Lab, String) {
         drive
             .with_packing(options)
             .with_reclaim(ReclaimMode::Delete)
-            .with_reclaim_standing(proven())
     });
     let small: [(&str, &[u8]); 2] = [
         ("p1.txt", b"first small file"),
@@ -1322,99 +1303,60 @@ fn lab_with_a_retired_pack(grace: u64) -> (Lab, String) {
     (lab, pack)
 }
 
+/// The upkeep of a drive that keeps its history deletes no pack, whatever its grace and however old it is: a
+/// pack is an object of the history like every other, and the one deleter - the drive's round, with its gate,
+/// its fence and its list - takes it when no version of the last ninety days is in it.
 #[test]
-fn x_ar5a_14_a_retired_pack_waits_as_long_as_a_version_can_be_restored() {
-    let (lab, pack) = lab_with_a_retired_pack(RETENTION.versions.as_secs());
-    // A month on (the grace used to be thirty days): a version of p1 can still be restored from
-    // the history, so the pack is still there.
-    assert_eq!(lab.drive.collect_retired(T0 + 33 * DAY).unwrap(), 0);
-    assert!(lab.data_objects().contains(&pack));
-    // Three months on nothing can ask for it: it goes.
-    assert_eq!(lab.drive.collect_retired(T0 + 93 * DAY).unwrap(), 1);
-    assert!(!lab.data_objects().contains(&pack));
-}
-
-#[test]
-fn az_m10_a_retired_pack_stays_while_the_history_inside_the_window_names_it() {
-    // The grace is over at once; the drive's history still names the pack. The head alone,
-    // from a copy, used to decide: nothing in the head names it, and it went.
+fn the_upkeep_of_a_drive_with_history_deletes_no_pack_and_the_round_does() {
     let (lab, pack) = lab_with_a_retired_pack(0);
     assert_eq!(lab.drive.collect_retired(T0 + 50 * DAY).unwrap(), 0);
-    assert!(lab.data_objects().contains(&pack));
-    assert_eq!(lab.drive.retired_packs().len(), 1, "and it stays retired");
-    // Past the retention it goes.
-    assert_eq!(lab.drive.collect_retired(T0 + 200 * DAY).unwrap(), 1);
+    assert_eq!(lab.drive.collect_retired(T0 + 200 * DAY).unwrap(), 0);
+    assert!(lab.data_objects().contains(&pack), "still in the bucket");
+    assert!(
+        lab.drive.retired_packs().is_empty(),
+        "this device forgot that it retired it"
+    );
+    lab.at(T0 + 50 * DAY);
+    let early = run(&mut lab.maintainer(), &options(ReclaimMode::Delete)).unwrap();
+    assert_eq!(early.deleted, 0, "a version of p1 can still be restored");
+    lab.at(T0 + 93 * DAY);
+    let report = run(&mut lab.maintainer(), &options(ReclaimMode::Delete)).unwrap();
+    assert_eq!(report.deleted, 1, "{}", report.line());
     assert!(!lab.data_objects().contains(&pack));
 }
 
-/// X-DELTA-AZDRIVE-SYNC-7. Pack A is retired on day 2 and pack B on day 12, the grace is ninety
-/// days. On day 93 A is due and the window (the last ninety days) does not name it; B is not due
-/// and the window does name it. The collection used to leave B out of the list it writes back
-/// (`continue` without `keep.push`) because "the drive names it": the first pack that was due took
-/// the bookkeeping of every pack the window still names with it.
+/// An upload whose change failed with an answer that says nothing of whether it landed stays in the bucket and
+/// in the journal. When it is stale the upkeep hands it to the drive's rounds and deletes nothing itself.
 #[test]
-fn x_delta_azdrive_sync_7_the_first_pack_due_does_not_take_the_list_of_the_later_ones_with_it() {
-    let options = PackOptions {
-        retired_grace_secs: 90 * DAY,
-        ..PackOptions::default()
-    };
-    let lab = Lab::with(|drive| {
-        drive
-            .with_packing(options)
-            .with_reclaim(ReclaimMode::Delete)
-            .with_reclaim_standing(proven())
-    });
-    let put_pair = |a: (&str, &[u8]), b: (&str, &[u8])| {
-        let items = [BatchPut::new(a.0, a.1), BatchPut::new(b.0, b.1)];
-        for result in lab.drive.put_many(&items) {
-            result.unwrap();
-        }
-    };
-    put_pair(
-        ("a1.txt", b"first small file of A"),
-        ("a2.txt", b"second small file of A"),
+fn an_upload_nobody_named_is_handed_to_the_rounds() {
+    let lab = Lab::with(|drive| drive.with_reclaim(ReclaimMode::Delete));
+    lab.drive.create_folder("docs/").unwrap();
+    lab.bucket.fail_next_write(
+        keys::MANIFEST,
+        MetaError::Drive(crate::DriveError::Transport(String::from("reset"))),
     );
-    let pack_a = pack_of(&lab, "a1.txt");
-    lab.at(T0 + DAY);
-    lab.drive.delete("a1.txt").unwrap();
-    lab.drive.delete("a2.txt").unwrap();
-    lab.drive.repack(T0 + 2 * DAY).unwrap();
-
-    lab.at(T0 + 10 * DAY);
-    put_pair(
-        ("b1.txt", b"first small file of B"),
-        ("b2.txt", b"second small file of B"),
-    );
-    let pack_b = pack_of(&lab, "b1.txt");
-    lab.at(T0 + 11 * DAY);
-    lab.drive.delete("b1.txt").unwrap();
-    lab.drive.delete("b2.txt").unwrap();
-    lab.drive.repack(T0 + 12 * DAY).unwrap();
-    assert_eq!(lab.drive.retired_packs().len(), 2, "both packs are retired");
-
-    assert_eq!(
-        lab.drive.collect_retired(T0 + 93 * DAY).unwrap(),
-        1,
-        "A's grace is over and no state inside the window names it"
-    );
-    assert!(!lab.data_objects().contains(&pack_a), "A went");
+    let put = lab.drive.put("a.txt", b"the file");
     assert!(
-        lab.data_objects().contains(&pack_b),
-        "B is not due and the window names it"
+        matches!(put, Err(crate::DriveError::Transport(_))),
+        "{put:?}"
     );
+    let now = crate::time::now_unix();
+    assert_eq!(lab.drive.recover_packs(now).unwrap(), 0, "not stale yet");
+    assert_eq!(lab.drive.recover_packs(now + 3_600).unwrap(), 1);
+    assert_eq!(lab.data_objects().len(), 1, "nothing was deleted");
     assert_eq!(
-        lab.drive
-            .retired_packs()
-            .iter()
-            .map(|(id, _)| id.bucket_key())
-            .collect::<Vec<_>>(),
-        vec![pack_b.clone()],
-        "B is still on the list of the retired packs (it was dropped with the first one due)"
+        lab.drive.recover_packs(now + 7_200).unwrap(),
+        0,
+        "and the journal has forgotten it"
     );
-    // The window has left it by day 200, and then it goes.
-    assert_eq!(lab.drive.collect_retired(T0 + 200 * DAY).unwrap(), 1);
-    assert!(!lab.data_objects().contains(&pack_b));
-    assert!(lab.drive.retired_packs().is_empty());
+    // The rounds see it, wait two weeks, and then it goes.
+    let days = |n: u64| lab.at(T0 + n * DAY);
+    for (day, deleted) in [(1, 0), (10, 0), (14, 0), (15, 1)] {
+        days(day);
+        let report = run(&mut lab.maintainer(), &options(ReclaimMode::Delete)).unwrap();
+        assert_eq!(report.deleted, deleted, "day {day}: {}", report.line());
+    }
+    assert!(lab.data_objects().is_empty());
 }
 
 /// X-DELTA-AZDRIVE-SYNC-7 (the other meaning of "the drive names it", which the fix keeps). A pack
@@ -1460,43 +1402,9 @@ fn x_ar5a_14_a_drive_in_shadow_mode_keeps_what_its_upkeep_would_delete() {
     assert_eq!(
         lab.drive.collect_retired(T0 + 200 * DAY).unwrap(),
         0,
-        "shadow: nothing goes"
+        "nothing goes"
     );
     assert!(lab.data_objects().contains(&pack));
-    assert_eq!(lab.drive.retired_packs().len(), 1, "and it stays retired");
-}
-
-#[test]
-fn az_m10_an_object_whose_change_may_have_landed_is_cleared_up_from_the_drive_not_from_a_copy() {
-    // The change fails with an error that says nothing about whether it landed: the object stays
-    // and is written down.
-    let lab = Lab::with(|drive| {
-        drive
-            .with_reclaim(ReclaimMode::Delete)
-            .with_reclaim_standing(proven())
-    });
-    lab.bucket.fail_next_write(
-        keys::MANIFEST,
-        MetaError::Drive(crate::DriveError::Transport(String::from("reset"))),
-    );
-    let put = lab.drive.put("a.txt", b"the file");
-    assert!(
-        matches!(put, Err(crate::DriveError::Transport(_))),
-        "{put:?}"
-    );
-    assert_eq!(
-        lab.data_objects().len(),
-        1,
-        "the object stays: it may be named"
-    );
-
-    // Not stale yet: left alone, its writer may still commit it.
-    let now = crate::time::now_unix();
-    assert_eq!(lab.drive.recover_packs(now).unwrap(), 0);
-    assert_eq!(lab.data_objects().len(), 1);
-    // Later the drive, read fresh and whole, names nothing of it: garbage that costs quota.
-    assert_eq!(lab.drive.recover_packs(now + 3_600).unwrap(), 1);
-    assert_eq!(lab.data_objects().len(), 0);
 }
 
 #[test]
@@ -1505,7 +1413,6 @@ fn az_m10_an_object_the_drive_names_after_all_is_never_deleted_by_the_upkeep() {
     let lab = Lab::with(|drive| {
         drive
             .with_reclaim(ReclaimMode::Delete)
-            .with_reclaim_standing(proven())
     });
     lab.drive.put("a.txt", b"the file").unwrap();
     let object = lab.drive.entry("a.txt").unwrap().object.unwrap().id;
@@ -1722,120 +1629,6 @@ fn the_reclaimers_first_walk_of_a_long_history_finishes_and_sees_what_was_built(
 
 // ==== X-DELTA-SYNC2-2 (a): the evidence gate stops every deleter, not only the reclaimer's own round ====
 
-/// A drive opened the way an app opens one - `open_encrypted` with a provider configured to delete,
-/// packing small files or not. Returns the provider (its proof is what the drive asks), the drive and
-/// the bucket.
-fn configured_to_delete(
-    name: &str,
-    packing: bool,
-) -> (
-    MetaIndexProvider,
-    EncryptedDrive<Arc<dyn Drive>>,
-    Arc<MemoryBucket>,
-) {
-    use crate::{
-        crypto::{device::setup_new_drive, keys::RecoveryKdf},
-        encrypted::open_encrypted,
-        keyring::MemoryKeyring,
-    };
-    let bucket = Arc::new(MemoryBucket::new());
-    let keyring = MemoryKeyring::new();
-    setup_new_drive(
-        bucket.as_ref(),
-        &keyring,
-        name,
-        RecoveryKdf::with_cost(64, 1, 1).unwrap(),
-    )
-    .unwrap();
-    let provider = MetaIndexProvider::new(IndexProfile {
-        packing,
-        reclaim: ReclaimOptions {
-            mode: ReclaimMode::Delete,
-            ..ReclaimOptions::shadow()
-        },
-        ..IndexProfile::in_memory("Laptop")
-    });
-    let plain: Arc<dyn Drive> = bucket.clone();
-    let drive = open_encrypted(plain, &keyring, name, &provider).unwrap();
-    (provider, drive, bucket)
-}
-
-/// The data objects the bucket holds.
-fn data_objects_of(bucket: &MemoryBucket) -> Vec<String> {
-    bucket
-        .objects()
-        .into_iter()
-        .map(|(key, _)| key)
-        .filter(|key| key.starts_with("data/"))
-        .collect()
-}
-
-/// X-DELTA-SYNC2-2 (a). `go()` gated only the reclaimer's own round: the pack upkeep
-/// (`collect_retired`, `recover_packs`) deleted in the mode the provider was CONFIGURED with, so a
-/// provider switched to deleting made every drive delete its retired packs at the next maintenance
-/// round with none of the rounds, days, devices or footing the gate promises. A drive configured to
-/// delete deletes now only while the provider's proof - the verdict of its last judged round - says
-/// the evidence is there. RED on the old code: the retired pack is deleted by `collect_retired`.
-#[test]
-fn x_delta_sync2_2_a_provider_configured_to_delete_keeps_every_due_pack_without_the_evidence() {
-    let (provider, drive, bucket) = configured_to_delete("d_sync2_2", true);
-    // Two small files in one pack, both deleted: the emptied pack is retired.
-    let items = [
-        BatchPut::new("p1.txt", b"first small file"),
-        BatchPut::new("p2.txt", b"second small file"),
-    ];
-    for result in drive.put_many(&items) {
-        result.unwrap();
-    }
-    drive.delete("p1.txt").unwrap();
-    drive.delete("p2.txt").unwrap();
-    drive.repack(crate::time::now_unix()).unwrap();
-    let retired = drive.retired_packs();
-    assert_eq!(retired.len(), 1, "the emptied pack is retired");
-    let pack = retired[0].0.bucket_key();
-    let far = crate::time::now_unix() + 200 * DAY;
-    assert!(
-        provider
-            .reclaim_standing("d_sync2_2")
-            .expect("the provider offers its standings")(far)
-        .is_none(),
-        "no round has judged the drive: no standing to ask the gate with"
-    );
-    assert_eq!(
-        drive.collect_retired(far).unwrap(),
-        0,
-        "the pack is due and no state names it, but nothing was proven: it stays"
-    );
-    assert_eq!(drive.retired_packs().len(), 1, "and it stays retired");
-    assert!(bucket.head(&pack).is_ok(), "in the bucket");
-}
-
-/// The other deleter of the upkeep: an object whose writer stopped between the upload and the
-/// journal's end, named by nothing, is cleared up from the bucket only with the same proof.
-#[test]
-fn x_delta_sync2_2_a_provider_configured_to_delete_clears_no_object_in_flight_without_the_evidence()
-{
-    let (_provider, drive, bucket) = configured_to_delete("d_sync2_2b", false);
-    // The change that names the file fails with an answer that says nothing of whether it landed:
-    // the object stays in the bucket, written down as in flight, named by nothing.
-    bucket.fail_next_write(
-        keys::MANIFEST,
-        MetaError::Drive(DriveError::Transport(String::from("reset"))),
-    );
-    let put = drive.put("a.txt", b"the file");
-    assert!(matches!(put, Err(DriveError::Transport(_))), "{put:?}");
-    assert_eq!(data_objects_of(&bucket).len(), 1, "the object stays");
-    // Stale, and the drive read whole names nothing of it: garbage - but no round proved the
-    // history that could still name it, so it stays in the bucket and in the journal.
-    let far = crate::time::now_unix() + 3_600;
-    assert_eq!(drive.recover_packs(far).unwrap(), 0, "nothing was proven");
-    assert_eq!(
-        data_objects_of(&bucket).len(),
-        1,
-        "the object is still in the bucket"
-    );
-}
-
 /// X-DELTA-SYNC2-2. THE gate every deleter of data the history may still name asks: a table of its
 /// answers. An index with no history has no window; a shadow run and the kill switch never delete; a
 /// run configured to delete needs a standing - none is "not judged", one older than the rounds'
@@ -1847,7 +1640,7 @@ fn x_delta_sync2_2_the_one_gate_answers_every_deleter_from_the_standing_and_the_
     use crate::meta::reclaim::{ask_retired_delete, History, STANDING_FRESH_SECS};
     let at = T0;
     let standing = |change: &dyn Fn(&mut GoEvidence)| {
-        let mut evidence = (proven())(at).expect("a standing").evidence;
+        let mut evidence = proven(at).evidence;
         change(&mut evidence);
         Standing { at, evidence }
     };
@@ -1914,6 +1707,11 @@ fn x_delta_sync2_2_the_one_gate_answers_every_deleter_from_the_standing_and_the_
             },
         ),
         (
+            "a device with an older program",
+            standing(&|e| e.older_programs = 2),
+            Hold::OlderProgram { devices: 2 },
+        ),
+        (
             "two of three devices",
             standing(&|e| e.devices = GO_DEVICES - 1),
             Hold::Devices {
@@ -1956,134 +1754,19 @@ fn x_delta_sync2_2_the_one_gate_answers_every_deleter_from_the_standing_and_the_
     }
 }
 
-/// X-DELTA-SYNC2-2. The provider keeps the standing of the last round it judged of each drive and
-/// hands it out per drive; a round that proved nothing leaves none. The gate - not the provider -
-/// decides what a standing is worth.
-#[test]
-fn x_delta_sync2_2_the_provider_holds_one_standing_per_drive_and_forgets_it_with_a_round_that_proved_nothing(
-) {
-    let provider = MetaIndexProvider::new(IndexProfile {
-        reclaim: ReclaimOptions {
-            mode: ReclaimMode::Delete,
-            ..ReclaimOptions::shadow()
-        },
-        ..IndexProfile::in_memory("Laptop")
-    });
-    let standing_of = |drive: &str| provider.reclaim_standing(drive).expect("offered")(T0);
-    assert!(standing_of("d_a").is_none(), "no round yet");
-    let said = (proven())(T0).expect("a standing");
-    provider.note_standing(Some("d_a"), said);
-    assert_eq!(standing_of("d_a"), Some(said));
-    assert!(
-        standing_of("d_b").is_none(),
-        "another drive's round is not this one's"
-    );
-    assert!(
-        standing_of("").is_none(),
-        "the round of no drive is no drive's"
-    );
-    provider.forget_standing(Some("d_a"));
-    assert!(
-        standing_of("d_a").is_none(),
-        "a round that proved nothing leaves none"
-    );
-}
-
-/// X-DELTA-SYNC2-2. The boundary the brief names, through the drive's own upkeep and the gate it
-/// asks: with the evidence one clean round short (6 of 7) a drive configured to delete deletes
-/// nothing - its due pack stays retired and in the bucket - and with the 7th it deletes. Nothing but
-/// the count of clean rounds changes between the two.
-#[test]
-fn x_delta_sync2_2_the_pack_upkeep_deletes_with_seven_clean_rounds_and_nothing_with_six() {
-    let options = PackOptions {
-        retired_grace_secs: 0,
-        ..PackOptions::default()
-    };
-    let rounds = Arc::new(AtomicU64::new(u64::from(GO_CLEAN_ROUNDS) - 1));
-    let counted = Arc::clone(&rounds);
-    let lab = Lab::with(|drive| {
-        drive
-            .with_packing(options)
-            .with_reclaim(ReclaimMode::Delete)
-            .with_reclaim_standing(Arc::new(move |now| {
-                let mut standing = (proven())(now)?;
-                standing.evidence.clean_rounds =
-                    u32::try_from(counted.load(Ordering::SeqCst)).unwrap_or(u32::MAX);
-                Some(standing)
-            }))
-    });
-    let items = [
-        BatchPut::new("p1.txt", b"first small file"),
-        BatchPut::new("p2.txt", b"second small file"),
-    ];
-    for result in lab.drive.put_many(&items) {
-        result.unwrap();
-    }
-    let pack = pack_of(&lab, "p1.txt");
-    lab.at(T0 + DAY);
-    lab.drive.delete("p1.txt").unwrap();
-    lab.drive.delete("p2.txt").unwrap();
-    lab.drive.repack(T0 + 2 * DAY).unwrap();
-    let far = T0 + 200 * DAY;
-    assert_eq!(
-        lab.drive.collect_retired(far).unwrap(),
-        0,
-        "six clean rounds are one short: the due pack stays"
-    );
-    assert!(lab.data_objects().contains(&pack));
-    assert_eq!(lab.drive.retired_packs().len(), 1, "and it stays retired");
-    rounds.store(u64::from(GO_CLEAN_ROUNDS), Ordering::SeqCst);
-    assert_eq!(
-        lab.drive.collect_retired(far).unwrap(),
-        1,
-        "the seventh clean round: the same drive, the same pack, and it goes"
-    );
-    assert!(!lab.data_objects().contains(&pack));
-}
-
-/// The other deleter of the upkeep, at the same boundary: an object in flight is cleared up from the
-/// bucket only with the evidence the gate wants.
-#[test]
-fn x_delta_sync2_2_an_object_in_flight_is_cleared_up_with_seven_clean_rounds_and_not_with_six() {
-    let rounds = Arc::new(AtomicU64::new(u64::from(GO_CLEAN_ROUNDS) - 1));
-    let counted = Arc::clone(&rounds);
-    let lab = Lab::with(|drive| {
-        drive
-            .with_packing(PackOptions::default())
-            .with_reclaim(ReclaimMode::Delete)
-            .with_reclaim_standing(Arc::new(move |now| {
-                let mut standing = (proven())(now)?;
-                standing.evidence.clean_rounds =
-                    u32::try_from(counted.load(Ordering::SeqCst)).unwrap_or(u32::MAX);
-                Some(standing)
-            }))
-    });
-    // An object whose writer stopped between the upload and the journal's end: written down as in
-    // flight, named by no state.
-    let id = crate::crypto::ObjectId::generate().unwrap();
-    lab.bucket.put(&id.bucket_key(), b"an orphan").unwrap();
-    lab.drive.note_in_flight(&id);
-    let far = crate::time::now_unix() + 3_600;
-    assert_eq!(
-        lab.drive.recover_packs(far).unwrap(),
-        0,
-        "six clean rounds: it stays"
-    );
-    assert!(lab.data_objects().contains(&id.bucket_key()));
-    rounds.store(u64::from(GO_CLEAN_ROUNDS), Ordering::SeqCst);
-    assert_eq!(lab.drive.recover_packs(far).unwrap(), 1, "seven: it goes");
-    assert!(!lab.data_objects().contains(&id.bucket_key()));
-}
-
 // ==== X-DELTA-SYNC2-2: the evidence that can see the failures that matter ====
 
 /// A provider whose reclaimer window is `versions` days and whose clock policy is `server_clock`,
-/// configured to delete (what a release after the first would ship): the lab's drives on a bucket the
-/// test sets the clock of.
+/// configured to delete, by the dates of the commits: the lab's drives on a bucket the test sets the clock of.
 fn provider_with(versions_days: u64, server_clock: ServerClock) -> MetaIndexProvider {
+    provider_in(ReclaimMode::Delete, versions_days, server_clock)
+}
+
+fn provider_in(mode: ReclaimMode, versions_days: u64, server_clock: ServerClock) -> MetaIndexProvider {
     MetaIndexProvider::new(IndexProfile {
         reclaim: ReclaimOptions {
-            mode: ReclaimMode::Delete,
+            mode,
+            proof: Proof::Commits,
             server_clock,
             retention: Retention {
                 versions: std::time::Duration::from_secs(versions_days * DAY),
@@ -2232,14 +1915,6 @@ fn x_delta_sync2_2_a_round_whose_stamp_the_buckets_clock_does_not_agree_with_doe
     let (ledger, _) = Ledger::read(&DriveBucket::new(Arc::clone(&bucket)), &lab.key).unwrap();
     let round = ledger.rounds.last().expect("written");
     assert!(!round.clean && round.unclean == UNVERIFIED, "{round:?}");
-    // And the standing the upkeep asks the gate with says so: a drive whose clock is off deletes nothing.
-    let standing = provider.reclaim_standing("").expect("offered")(now).expect("a standing");
-    assert_eq!(
-        crate::meta::go(ReclaimMode::Delete, &standing.evidence),
-        crate::meta::Go::Shadow(Hold::NoRestoreSource),
-        "(the first thing lacking in a test's provider)"
-    );
-    assert_eq!(standing.evidence.clock_agrees, Some(false));
 }
 
 /// A bucket that agrees with the device's clock vouches for the round: it is made clean (the second
@@ -2348,8 +2023,8 @@ fn x_delta_sync4_4_a_clock_corrected_between_the_analysis_and_the_delete_stops_t
     lab.bucket.set_server_clock(move || true_time + 5);
     lab.at(true_time + 40 * DAY);
     let required = ReclaimOptions {
-        mode: ReclaimMode::Delete,
-        ..ReclaimOptions::shadow()
+        server_clock: ServerClock::Required,
+        ..options(ReclaimMode::Delete)
     };
     let mut repo = lab.maintainer();
     let report = reclaim_judged(&mut repo, &required, &mut |_, _| {
@@ -2701,7 +2376,7 @@ fn x_delta_azdrive_sync_6_the_one_gate_holds_on_a_kill_switch_that_is_set_and_on
     use crate::meta::Switch;
 
     let at = T0;
-    let full = (proven())(at).expect("a standing");
+    let full = proven(at);
     let ask = |mode: ReclaimMode, switch: Switch| {
         ask_retired_delete(
             History::Kept {
@@ -2772,30 +2447,6 @@ fn x_delta_azdrive_sync_6_the_reclaimers_run_stops_before_a_batch_while_the_kill
     assert_eq!((report.deleted, report.failed), (1, 0), "{}", report.line());
     assert_eq!(lab.data_objects().len(), 1);
     assert_eq!(lab.drive.get("a.txt").unwrap(), b"version two");
-}
-
-/// The pack upkeep - the other deleter of what the history may still name - reads the switch at every delete:
-/// the same drive with the same evidence (a standing in which nothing is lacking) keeps its due pack while the
-/// hold is there and deletes it once it is released. RED on the old code: the pack goes with the hold set.
-#[test]
-fn x_delta_azdrive_sync_6_the_pack_upkeep_keeps_a_due_pack_while_the_kill_switch_is_set() {
-    let (lab, pack) = lab_with_a_retired_pack(0);
-    let far = T0 + 200 * DAY;
-    lab.bucket.put(keys::RECLAIM_HOLD, b"held").unwrap();
-    assert_eq!(
-        lab.drive.collect_retired(far).unwrap(),
-        0,
-        "the pack is due, the evidence is complete, and the kill switch is set: it stays"
-    );
-    assert!(lab.data_objects().contains(&pack));
-    assert_eq!(lab.drive.retired_packs().len(), 1, "and it stays retired");
-    lab.bucket.delete(keys::RECLAIM_HOLD).unwrap();
-    assert_eq!(
-        lab.drive.collect_retired(far).unwrap(),
-        1,
-        "the hold is released: the same drive, the same pack, and it goes"
-    );
-    assert!(!lab.data_objects().contains(&pack));
 }
 
 // ==== X-DELTA-SYNC9-7, -8: the switch is looked at before every batch, and a switch nobody could read stops the deleting ====
@@ -2871,7 +2522,7 @@ fn x_delta_sync9_8_a_switch_that_cannot_be_read_is_unread_by_both_readers_and_no
     );
 
     // The gate a judged round asks, with a standing in which nothing is lacking: clear, held, unread.
-    let standing = (proven())(T0).expect("a standing");
+    let standing = proven(T0);
     let gate = |bucket: &dyn Drive| gate_of_round(ReclaimMode::Delete, &standing, bucket, T0);
     assert!(gate(&lab.bucket).is_ok(), "clear: the evidence decides");
     lab.bucket.put(keys::RECLAIM_HOLD, b"held").unwrap();
@@ -2942,162 +2593,65 @@ impl crate::DriveDelegate for HoldsAfter {
 
 crate::delegate_drive!(HoldsAfter);
 
-/// A drive that packs, deletes by its upkeep and holds the evidence the gate wants, over `HoldsAfter`.
-struct UpkeepLab {
-    drive: EncryptedDrive<HoldsAfter>,
-    bucket: MemoryBucket,
-    clock: Arc<AtomicU64>,
-    after: Arc<std::sync::atomic::AtomicUsize>,
-    deleted: Arc<std::sync::atomic::AtomicUsize>,
-}
-
-impl UpkeepLab {
-    /// The hold is set by the `n`-th delete of a data object from now on.
-    fn hold_after(&self, n: usize) {
-        self.after
-            .store(self.deleted.load(Ordering::SeqCst) + n, Ordering::SeqCst);
+/// X-DELTA-SYNC9-7. A run works through more objects than a batch; the operator sets the hold after the second
+/// delete. The run looks at the switch before every batch, so it stops after exactly one; what it had written
+/// down as going goes with the next run, once the hold is released.
+#[test]
+fn x_delta_sync9_7_a_hold_set_while_a_run_deletes_stops_it_at_the_next_batch() {
+    const BATCH: usize = 16;
+    let lab = Lab::new();
+    let files = BATCH + 4;
+    for i in 0..files {
+        lab.drive
+            .put(&format!("f{i}.txt"), format!("file {i}").as_bytes())
+            .unwrap();
     }
-}
-
-fn upkeep_lab() -> UpkeepLab {
-    let clock = Arc::new(AtomicU64::new(T0));
-    let key = DriveKey::generate().unwrap();
-    let bucket = MemoryBucket::new();
-    let repo = Repo::create_with(
-        bucket.clone(),
-        key.clone(),
-        "laptop",
-        "Laptop",
-        &RepoOptions::default(),
-    )
-    .unwrap()
-    .with_clock(clock_reader(&clock));
-    let index: Arc<dyn NameIndex> = Arc::new(Index::new(repo).with_poll_every(0));
-    let after = Arc::new(std::sync::atomic::AtomicUsize::new(usize::MAX));
-    let deleted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let wrapped = HoldsAfter {
-        inner: bucket.clone(),
-        deleted: Arc::clone(&deleted),
-        after: Arc::clone(&after),
+    lab.at(T0 + DAY);
+    for i in 0..files {
+        lab.drive.delete(&format!("f{i}.txt")).unwrap();
+    }
+    lab.at(T0 + 100 * DAY);
+    let after = Arc::new(std::sync::atomic::AtomicUsize::new(2));
+    let run_it = || {
+        let over: Arc<dyn Drive> = Arc::new(HoldsAfter {
+            inner: lab.bucket.clone(),
+            deleted: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            after: Arc::clone(&after),
+        });
+        let mut repo = MetaRepo::open_with(
+            DriveBucket::new(over),
+            lab.key.clone(),
+            "maintenance",
+            "Maintenance",
+            &RepoOptions::default(),
+        )
+        .unwrap()
+        .with_clock(clock_reader(&lab.clock));
+        let options = ReclaimOptions {
+            caps: Caps {
+                batch: BATCH,
+                ..Caps::default()
+            },
+            ..options(ReclaimMode::Delete)
+        };
+        reclaim(&mut repo, &options, Ok(DeleteLicence::lab())).unwrap()
     };
-    let drive = EncryptedDrive::new(wrapped, key, index)
-        .with_packing(PackOptions {
-            retired_grace_secs: 0,
-            ..PackOptions::default()
-        })
-        .with_reclaim(ReclaimMode::Delete)
-        .with_reclaim_standing(proven());
-    UpkeepLab {
-        drive,
-        bucket,
-        clock,
-        after,
-        deleted,
-    }
-}
-
-/// X-DELTA-SYNC9-7 (the retired packs). A call of the pack upkeep works through more retired packs than a batch
-/// ([`crate::packing::UPKEEP_DELETE_BATCH`]); the operator sets the hold after the second delete. The old code read the
-/// switch once, at the start of the call, and deleted every pack; the gate now asks again before every batch, so the
-/// call stops at the next one - after exactly one batch - and the rest stays retired until the hold is released.
-/// RED on the old code: all of them are deleted.
-#[test]
-fn x_delta_sync9_7_a_hold_set_while_the_pack_upkeep_deletes_stops_it_at_the_next_batch() {
-    use crate::packing::UPKEEP_DELETE_BATCH;
-
-    let lab = upkeep_lab();
-    let packs = UPKEEP_DELETE_BATCH + 4;
-    let mut paths = Vec::new();
-    for i in 0..packs {
-        let first = (
-            format!("f{i}a.txt"),
-            format!("the first small file of pack {i}"),
-        );
-        let second = (
-            format!("f{i}b.txt"),
-            format!("the second small file of pack {i}"),
-        );
-        let items = [
-            BatchPut::new(&first.0, first.1.as_bytes()),
-            BatchPut::new(&second.0, second.1.as_bytes()),
-        ];
-        for result in lab.drive.put_many(&items) {
-            result.unwrap();
-        }
-        paths.push(first.0);
-        paths.push(second.0);
-    }
-    lab.clock.store(T0 + DAY, Ordering::SeqCst);
-    for path in &paths {
-        lab.drive.delete(path).unwrap();
-    }
-    lab.drive.repack(T0 + 2 * DAY).unwrap();
+    let report = run_it();
+    assert_eq!(report.deleted, BATCH, "{}", report.line());
     assert_eq!(
-        lab.drive.retired_packs().len(),
-        packs,
-        "every pack was emptied and retired"
+        report.stopped,
+        Some(NotYet::Switch(crate::meta::Switch::Held)),
+        "{}",
+        report.line()
     );
+    assert_eq!(lab.data_objects().len(), files - BATCH);
 
-    lab.hold_after(2);
-    let far = T0 + 200 * DAY;
-    let deleted = lab.drive.collect_retired(far).unwrap();
-    assert_eq!(
-        deleted, UPKEEP_DELETE_BATCH,
-        "the hold was set after the second delete: the call stops at the next look, one batch on"
-    );
-    assert_eq!(
-        lab.drive.retired_packs().len(),
-        packs - UPKEEP_DELETE_BATCH,
-        "the rest stays retired"
-    );
-    assert!(
-        lab.bucket.head(keys::RECLAIM_HOLD).is_ok(),
-        "the hold is there"
-    );
-
-    // Released: the next call deletes the rest.
-    lab.bucket.delete(keys::RECLAIM_HOLD).unwrap();
-    assert_eq!(
-        lab.drive.collect_retired(far).unwrap(),
-        packs - UPKEEP_DELETE_BATCH
-    );
-    assert!(lab.drive.retired_packs().is_empty());
-}
-
-/// X-DELTA-SYNC9-7 (the objects in flight): the other loop of the upkeep, `recover_packs`, asks the same way.
-#[test]
-fn x_delta_sync9_7_a_hold_set_while_the_upkeep_clears_up_objects_in_flight_stops_it_at_the_next_batch(
-) {
-    use crate::packing::UPKEEP_DELETE_BATCH;
-
-    let lab = upkeep_lab();
-    let objects = UPKEEP_DELETE_BATCH + 4;
-    let mut ids = Vec::new();
-    for _ in 0..objects {
-        let id = crate::crypto::ObjectId::generate().unwrap();
-        lab.bucket.put(&id.bucket_key(), b"an orphan").unwrap();
-        lab.drive.note_in_flight(&id);
-        ids.push(id);
-    }
-    lab.hold_after(2);
-    let far = crate::time::now_unix() + 3_600;
-    assert_eq!(
-        lab.drive.recover_packs(far).unwrap(),
-        UPKEEP_DELETE_BATCH,
-        "stopped at the look after the first batch"
-    );
-    let left = lab
-        .bucket
-        .objects()
-        .into_iter()
-        .filter(|(key, _)| key.starts_with("data/"))
-        .count();
-    assert_eq!(left, objects - UPKEEP_DELETE_BATCH);
-    lab.bucket.delete(keys::RECLAIM_HOLD).unwrap();
-    assert_eq!(
-        lab.drive.recover_packs(far).unwrap(),
-        objects - UPKEEP_DELETE_BATCH
-    );
+    after.store(usize::MAX, Ordering::SeqCst);
+    let held = run_it();
+    assert_eq!(held.deleted, 0, "the hold is there: {}", held.line());
+    Drive::delete(&lab.bucket, keys::RECLAIM_HOLD).unwrap();
+    assert_eq!(run_it().deleted, files - BATCH);
+    assert!(lab.data_objects().is_empty());
 }
 
 // ==== X-DELTA-SYNC2-2: two rounds a day apart agree about what they share ====
@@ -3115,7 +2669,7 @@ fn x_delta_sync2_2_a_round_whose_old_candidates_are_not_the_ones_the_round_befor
     lab.at(now - 120 * DAY);
     // Version one is released 120 days ago: past the 90 days, a candidate of every round.
     lab.drive.put("a.txt", b"version two").unwrap();
-    let provider = provider_with(90, ServerClock::Unchecked);
+    let provider = provider_in(ReclaimMode::Shadow, 90, ServerClock::Unchecked);
     let bucket: Arc<dyn Drive> = Arc::new(lab.bucket.clone());
     let dbucket = DriveBucket::new(Arc::clone(&bucket));
 
@@ -3172,7 +2726,7 @@ fn x_delta_sync9_9_a_version_that_ages_out_between_two_rounds_does_not_make_the_
     lab.drive.put("b.txt", b"b, version two").unwrap();
     lab.at(now - 89 * DAY);
     lab.drive.put("a.txt", b"a, version two").unwrap();
-    let provider = provider_with(90, ServerClock::Unchecked);
+    let provider = provider_in(ReclaimMode::Shadow, 90, ServerClock::Unchecked);
     let bucket: Arc<dyn Drive> = Arc::new(lab.bucket.clone());
     let dbucket = DriveBucket::new(Arc::clone(&bucket));
 
@@ -3223,7 +2777,7 @@ fn x_delta_sync9_9_a_round_before_that_is_no_span_to_compare_with_leaves_the_rou
     lab.drive.put("a.txt", b"version one").unwrap();
     lab.at(now - 120 * DAY);
     lab.drive.put("a.txt", b"version two").unwrap();
-    let provider = provider_with(90, ServerClock::Unchecked);
+    let provider = provider_in(ReclaimMode::Shadow, 90, ServerClock::Unchecked);
     let bucket: Arc<dyn Drive> = Arc::new(lab.bucket.clone());
     let dbucket = DriveBucket::new(Arc::clone(&bucket));
 

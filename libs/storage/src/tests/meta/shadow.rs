@@ -19,6 +19,7 @@ fn enough() -> GoEvidence {
         days: GO_DAYS,
         devices: 3,
         drive_devices: 3,
+        older_programs: 0,
         rederived_live_equal: Some(true),
         window_rederived: Some(true),
         clock_agrees: Some(true),
@@ -225,6 +226,7 @@ fn x_delta_azdrive_sync_6_no_single_missing_line_of_the_evidence_deletes() {
         lacking(|e| e.clean_rounds = 0),
         lacking(|e| e.days = 0),
         lacking(|e| e.devices = 0),
+        lacking(|e| e.older_programs = 1),
     ];
     for e in each {
         assert_ne!(go(ReclaimMode::Delete, &e), Go::Delete, "{e:?}");
@@ -254,6 +256,7 @@ fn round(day: u64, device: &str, clean: bool) -> Round {
 fn footing() -> Footing {
     Footing {
         drive_devices: 3,
+        older_programs: 0,
         rederived_live_equal: Some(true),
         window_rederived: Some(true),
         clock_agrees: Some(true),
@@ -524,4 +527,56 @@ fn x_delta_sync4_7_only_rounds_of_the_current_analysis_count_towards_the_switch(
     let read: Ledger = serde_json::from_str(old_ledger).unwrap();
     assert_eq!(read.rounds[0].rules, 0);
     assert_eq!(read.evidence(T0 + DAY, &footing()).clean_rounds, 0);
+}
+
+/// A computer that is always on ran every round, and the drive waited for the others for good. A device that is
+/// not in the clean streak is due once more on the same day; one that is waits for its day.
+#[test]
+fn a_device_that_showed_nothing_yet_runs_a_round_of_its_own() {
+    let now = T0 + 10 * DAY + 100;
+    let ledger = ledger_of(&[
+        round(8, "a", true),
+        round(9, "a", true),
+        round(10, "a", true),
+    ]);
+    assert!(!ledger.due(now), "a round of today is there");
+    assert!(!ledger.due_for(now, "a"));
+    assert!(ledger.due_for(now, "b"));
+    // B ran one: nobody is due until tomorrow.
+    let ledger = ledger_of(&[
+        round(9, "a", true),
+        round(10, "a", true),
+        round(10, "b", true),
+    ]);
+    assert!(!ledger.due_for(now, "a") && !ledger.due_for(now, "b"));
+    // Its round was not clean: not again before a day has passed.
+    let ledger = ledger_of(&[round(10, "b", false), round(10, "a", true)]);
+    assert!(!ledger.due_for(now, "b"));
+    assert!(ledger.due_for(now + DAY, "b"));
+}
+
+/// The devices a drive waits for are those that run rounds. A mail program or the command line changes the drive
+/// and never runs one, and a computer that has been off for a month is not waited for either.
+#[test]
+fn only_the_devices_that_run_rounds_are_waited_for() {
+    let rounds: Vec<Round> = (0..=14).map(|day| round(day, "a", true)).collect();
+    let e = ledger_of(&rounds).evidence(T0 + 14 * DAY, &footing());
+    assert_eq!(
+        (e.devices, e.drive_devices),
+        (1, 1),
+        "three changed the drive, one runs rounds"
+    );
+    assert_eq!(go(ReclaimMode::Delete, &e), Go::Delete);
+    // Another one ran a round that was not clean: it has to show it too.
+    let mut with_b = vec![round(0, "b", false)];
+    with_b.extend((1..=15).map(|day| round(day, "a", true)));
+    let e = ledger_of(&with_b).evidence(T0 + 15 * DAY, &footing());
+    assert_eq!(
+        go(ReclaimMode::Delete, &e),
+        Go::Shadow(Hold::Devices { have: 1, need: 2 })
+    );
+    // A month later it is not counted on any more.
+    with_b.extend((16..=31).map(|day| round(day, "a", true)));
+    let e = ledger_of(&with_b).evidence(T0 + 31 * DAY, &footing());
+    assert_eq!(go(ReclaimMode::Delete, &e), Go::Delete);
 }

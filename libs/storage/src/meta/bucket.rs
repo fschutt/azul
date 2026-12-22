@@ -207,6 +207,8 @@ struct MemoryState {
     before_remove: BTreeMap<String, Hook>,
     /// The next create, replace or remove of the key fails with this, changing nothing.
     fail_next: BTreeMap<String, MetaError>,
+    /// The next create of a key under this prefix fails.
+    fail_create_under: Option<(String, MetaError)>,
     /// The clock this bucket answers [`Bucket::modified_of`] by, as a server does with its own;
     /// none: it does not say.
     server_clock: Option<Arc<dyn Fn() -> u64 + Send + Sync>>,
@@ -281,6 +283,11 @@ impl MemoryBucket {
         self.lock().fail_next.insert(key.to_string(), error);
     }
 
+    /// Makes the next create of any key under `prefix` fail with `error`, changing nothing.
+    pub fn fail_next_create_under(&self, prefix: &str, error: MetaError) {
+        self.lock().fail_create_under = Some((prefix.to_string(), error));
+    }
+
     /// The bucket tells the time of its writes by `clock` from now on ([`Bucket::modified_of`]): a
     /// server's own clock, which a test can set apart from the device's.
     pub fn set_server_clock(&self, clock: impl Fn() -> u64 + Send + Sync + 'static) {
@@ -334,6 +341,12 @@ impl Bucket for MemoryBucket {
         let mut state = self.lock();
         state.counts.writes += 1;
         if let Some(error) = state.fail_next.remove(key) {
+            return Err(error);
+        }
+        let under = state
+            .fail_create_under
+            .take_if(|(prefix, _)| key.starts_with(prefix.as_str()));
+        if let Some((_, error)) = under {
             return Err(error);
         }
         if state.objects.contains_key(key) {

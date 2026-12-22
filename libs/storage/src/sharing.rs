@@ -35,6 +35,10 @@
 //!   known - re-encrypting the files is the strong revocation.
 //! - A share is a snapshot: files added to a shared folder later are not in it (live folder
 //!   shares need folder keys in the drive index).
+//! - What a share opens stays in the drive while the share is there, also when the file was
+//!   changed or deleted since: beside the manifest lies a NOTE (`.azlin/shares/<id>.azh`) with the
+//!   ids of its objects, sealed with the drive's key, which the drive's rounds read before they
+//!   delete an old version ([`crate::meta::leaving`]). It is written before the manifest.
 
 // panic = "abort" in every shipped profile, and this module reads bytes other people wrote: no
 // unwrap, expect, panic, todo or unreachable in its shipped code (ARCH28 RF50).
@@ -56,13 +60,14 @@ use crate::{
     crypto::{
         azl1,
         share::{
-            manifest_key, share_key_from_text, share_key_text, share_of_manifest_key,
+            manifest_key, note_key, share_key_from_text, share_key_text, share_of_manifest_key,
             ShareEntry, ShareManifest, SHARES_PREFIX,
         },
         CryptoError, KeyId, ShareKey, Zeroizing,
     },
     encrypted::EncryptedDrive,
     key::check_key,
+    meta::leaving::LinkNote,
     ops::list_all,
     share_records::{record_key, records_of},
     sigv4::uri_encode,
@@ -170,6 +175,7 @@ pub fn share_with<D: Drive>(
     }
     let id = key.id();
     let mut entries: Vec<ShareEntry> = Vec::with_capacity(files.len());
+    let mut shared_paths: Vec<String> = Vec::with_capacity(files.len());
     for (path, name) in files {
         if entries.iter().any(|e| e.name == name) {
             return Err(DriveError::InvalidKey {
@@ -198,7 +204,9 @@ pub fn share_with<D: Drive>(
             wrapped_key: shared.wrapped_key,
             url,
         });
+        shared_paths.push(path);
     }
+    note_the_objects(drive, &id, &entries, &shared_paths, expires)?;
     let manifest = ShareManifest {
         created: now,
         expires,
@@ -207,7 +215,13 @@ pub fn share_with<D: Drive>(
     };
     let at = manifest_key(&id);
     let sealed = manifest.seal(&key).map_err(|e| e.for_key(&at))?;
-    drive.inner().put(&at, &sealed)?;
+    if let Err(e) = drive.inner().put(&at, &sealed) {
+        // The share may be there all the same, or come to be there. Its note stays beside it: a share without
+        // one holds back every old version of the drive, and a note without a share is swept after a while.
+        // collapse-ok: a share nobody has the key of is one of the drive's shares, and is revoked like them.
+        let _ = drive.inner().delete(&at);
+        return Err(e);
+    }
     let manifest_url = match (presign, left()) {
         (Some(presigner), Some(secs)) => Some(presigner.presigned_get(&at, secs)?),
         _ => None,
@@ -217,6 +231,47 @@ pub fn share_with<D: Drive>(
         id,
         manifest,
         manifest_url,
+    })
+}
+
+/// Writes the note of the share `id` ([`LinkNote`]) and then looks whether the drive still names what it
+/// shares: from the note on nothing of it is deleted, and what was being deleted before is not named any
+/// more. `Conflict` for a file that changed in between.
+fn note_the_objects<D: Drive>(
+    drive: &EncryptedDrive<D>,
+    id: &KeyId,
+    entries: &[ShareEntry],
+    paths: &[String],
+    expires: Option<u64>,
+) -> Result<(), DriveError> {
+    let at = note_key(id);
+    let note = LinkNote {
+        objects: entries.iter().map(|entry| entry.object.to_hex()).collect(),
+        expires,
+        ..LinkNote::default()
+    };
+    let sealed = note
+        .seal(&drive.drive_key, &at)
+        .map_err(|e| DriveError::Corrupt {
+            key: at.clone(),
+            reason: e.to_string(),
+        })?;
+    drive.inner().put(&at, &sealed)?;
+    let still_named = || -> Result<(), DriveError> {
+        // The drive is asked once; what it answers holds for the others too.
+        if let Some(first) = paths.first() {
+            drive.index().get_fresh(first)?;
+        }
+        for (path, entry) in paths.iter().zip(entries) {
+            if drive.entry(path)?.object_id() != Some(entry.object) {
+                return Err(DriveError::Conflict { key: path.clone() });
+            }
+        }
+        Ok(())
+    };
+    still_named().inspect_err(|_| {
+        // collapse-ok: nothing of the share was written yet; a note that stays holds its objects back for a while.
+        let _ = drive.inner().delete(&at);
     })
 }
 
@@ -319,9 +374,10 @@ pub fn list_shares(bucket: &dyn Drive) -> Result<Vec<KeyId>, DriveError> {
 }
 
 /// Revokes the share `id`: its manifest leaves the bucket (see the module documentation for
-/// what that does and does not take back), and then what the owner kept of it.
+/// what that does and does not take back), and then the note of what it opened and what the owner kept of it.
 pub fn revoke_share(bucket: &dyn Drive, id: &KeyId) -> Result<(), DriveError> {
     close_share(bucket, id)?;
+    gone(bucket.delete(&note_key(id)))?;
     gone(bucket.delete(&record_key(id)))
 }
 

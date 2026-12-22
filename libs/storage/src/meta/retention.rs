@@ -25,8 +25,9 @@ pub struct Retention {
     /// without encrypted drives. Not a span of the client's.
     pub node: Duration,
     /// How long an encrypted drive keeps the versions of its files: an object the drive's history
-    /// no longer names in its head stays in the bucket until its last commit is this old. Neither
-    /// span counts toward the quota (owner's decision of 2026-10-24).
+    /// no longer names in its head stays in the bucket until its last commit is this old, and then leaves
+    /// with the drive's rounds (`super::leaving`). Until then it counts toward the quota: the storage holds
+    /// sealed objects under random names and cannot tell an old version from a file.
     pub versions: Duration,
 }
 

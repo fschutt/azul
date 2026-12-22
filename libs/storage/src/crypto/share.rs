@@ -147,6 +147,19 @@ pub fn share_key_from_text(text: &str) -> Option<ShareKey> {
         .map(|bytes| ShareKey::from_bytes(*bytes))
 }
 
+/// `.azlin/shares/<id hex>.azh`: the note beside a share that says which objects of the drive it opens,
+/// sealed with the drive's key ([`crate::meta::leaving`]).
+#[must_use]
+pub fn note_key(share: &KeyId) -> String {
+    format!("{SHARES_PREFIX}{}.azh", share.to_hex())
+}
+
+/// The share id of a note's bucket key; `None` for any other key.
+#[must_use]
+pub fn share_of_note_key(key: &str) -> Option<KeyId> {
+    KeyId::from_hex(key.strip_prefix(SHARES_PREFIX)?.strip_suffix(".azh")?)
+}
+
 fn manifest_aad(share: &KeyId) -> Vec<u8> {
     let mut aad = MAGIC.to_vec();
     aad.push(VERSION);

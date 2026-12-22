@@ -51,7 +51,15 @@ pub const KEEP_ROUNDS: usize = 64;
 ///
 /// 2 (X-DELTA-SYNC2-2): a round is also clean only when the candidates it names that were released before the
 /// window of the round before it began are the candidates that round named ([`Round::window_start`]).
-pub const ANALYSIS_RULES: u32 = 2;
+///
+/// 3: the days are counted by what the rounds saw of the drive and when, not by the dates of the commits
+/// ([`super::leaving`]). A device whose program is older writes rounds of the older rules, and each of
+/// them ends the streak: such a drive waits until all its devices have the new program.
+pub const ANALYSIS_RULES: u32 = 3;
+
+/// How many days back a device's last round may be for the drive to count on it
+/// ([`GoEvidence::drive_devices`]).
+pub const RUNS_ROUNDS_DAYS: u64 = 30;
 
 /// Attempts at the compare-and-swap of the ledger before the round is left unrecorded.
 const WRITE_ATTEMPTS: u32 = 3;
@@ -116,6 +124,7 @@ pub struct Ledger {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Footing {
     pub drive_devices: u32,
+    pub older_programs: u32,
     pub rederived_live_equal: Option<bool>,
     pub window_rederived: Option<bool>,
     pub clock_agrees: Option<bool>,
@@ -140,6 +149,38 @@ impl Ledger {
             Some(last) if last > now => true,
             Some(last) => now - last >= EVERY_SECS,
         }
+    }
+
+    /// Whether a round of `device` is due at `now`: one is due for every device ([`Ledger::due`]), or the
+    /// drive's clean rounds were all run by others and this device has run none in the last day. A computer
+    /// that is always on would else run every round, and the drive would wait for the other ones for good.
+    #[must_use]
+    pub fn due_for(&self, now: u64, device: &str) -> bool {
+        if self.due(now) {
+            return true;
+        }
+        let in_the_streak = self
+            .rounds
+            .iter()
+            .rev()
+            .take_while(|round| round.clean && round.rules == ANALYSIS_RULES)
+            .any(|round| round.device == device);
+        let lately = self
+            .rounds
+            .iter()
+            .any(|round| round.device == device && round.at.abs_diff(now) < EVERY_SECS);
+        !in_the_streak && !lately
+    }
+
+    /// The devices that ran a round in the [`RUNS_ROUNDS_DAYS`] days before `now`.
+    fn devices_that_run(&self, now: u64) -> u32 {
+        let devices: BTreeSet<&str> = self
+            .rounds
+            .iter()
+            .filter(|round| round.at.saturating_add(RUNS_ROUNDS_DAYS * 86_400) >= now)
+            .map(|round| round.device.as_str())
+            .collect();
+        u32::try_from(devices.len()).unwrap_or(u32::MAX)
     }
 
     /// Adds `round` and forgets the oldest ones beyond [`KEEP_ROUNDS`].
@@ -174,7 +215,10 @@ impl Ledger {
             clean_rounds,
             days,
             devices: u32::try_from(devices.len()).unwrap_or(u32::MAX),
-            drive_devices: footing.drive_devices.max(1),
+            // A device that changes the drive and never runs a round (a mail program, the command line) is
+            // not waited for.
+            drive_devices: footing.drive_devices.min(self.devices_that_run(now)).max(1),
+            older_programs: footing.older_programs,
             rederived_live_equal: footing.rederived_live_equal,
             window_rederived: footing.window_rederived,
             clock_agrees: footing.clock_agrees,
