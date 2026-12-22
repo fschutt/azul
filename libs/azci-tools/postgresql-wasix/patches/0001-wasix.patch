@@ -70,7 +70,7 @@ diff --git a/src/common/exec.c b/src/common/exec.c
 diff --git a/src/backend/utils/misc/stack_depth.c b/src/backend/utils/misc/stack_depth.c
 --- a/src/backend/utils/misc/stack_depth.c
 +++ b/src/backend/utils/misc/stack_depth.c
-@@ -21,6 +21,26 @@
+@@ -21,6 +21,25 @@
  #include "miscadmin.h"
  #include "utils/guc_hooks.h"
  
@@ -88,16 +88,15 @@ diff --git a/src/backend/utils/misc/stack_depth.c b/src/backend/utils/misc/stack
 +static char *
 +stack_position(void)
 +{
-+	uint64_t	left,
-+				size;
++	int64_t		left = __wasi_thread_stack_left();
 +
-+	return __wasi_thread_stack(&left, &size) == 0 ? (char *) (uintptr_t) (left / STACK_SCALE) : NULL;
++	return left > 0 ? (char *) (uintptr_t) (left / STACK_SCALE) : NULL;
 +}
 +#endif
  
  /* GUC variable for maximum stack depth (measured in kilobytes) */
  int			max_stack_depth = 100;
-@@ -43,7 +63,7 @@
+@@ -43,7 +62,7 @@
  pg_stack_base_t
  set_stack_base(void)
  {
@@ -106,7 +105,7 @@ diff --git a/src/backend/utils/misc/stack_depth.c b/src/backend/utils/misc/stack
  	char		stack_base;
  #endif
  	pg_stack_base_t old;
-@@ -56,7 +76,9 @@
+@@ -56,7 +75,9 @@
  	 * variable's address in a long-lived variable.  This is also important
  	 * with address sanitizer, see comment in stack_is_too_deep().
  	 */
@@ -117,7 +116,7 @@ diff --git a/src/backend/utils/misc/stack_depth.c b/src/backend/utils/misc/stack
  	stack_base_ptr = __builtin_frame_address(0);
  #else
  	stack_base_ptr = &stack_base;
-@@ -109,7 +131,7 @@
+@@ -109,7 +130,7 @@
  bool
  stack_is_too_deep(void)
  {
@@ -126,31 +125,33 @@ diff --git a/src/backend/utils/misc/stack_depth.c b/src/backend/utils/misc/stack
  	char		stack_top_loc;
  #endif
  	ssize_t		stack_depth;
-@@ -121,7 +143,9 @@
+@@ -121,7 +142,14 @@
  	 * memory at a later time. That would break our stack-depth check. Luckily
  	 * __builtin_frame_address() works correctly, even under asan.
  	 */
 -#ifndef HAVE__BUILTIN_FRAME_ADDRESS
 +#ifdef __wasi__
++	static uint32 checks = 0;
++
++	/* the question costs a call of the engine: each sixteenth time will do, as there is room for many more calls */
++	if ((++checks & 15) != 0)
++		return false;
 +	stack_address = stack_position();
 +#elif !defined(HAVE__BUILTIN_FRAME_ADDRESS)
  	stack_address = &stack_top_loc;
  #else
  	stack_address = (char *) __builtin_frame_address(0);
-@@ -191,6 +215,12 @@
+@@ -191,6 +219,9 @@
  ssize_t
  get_stack_depth_rlimit(void)
  {
 +#ifdef __wasi__
-+	uint64_t	left,
-+				size;
-+
-+	return __wasi_thread_stack(&left, &size) == 0 ? (ssize_t) (size / STACK_SCALE) : -1;
++	return (ssize_t) (__wasi_thread_stack_size() / STACK_SCALE);
 +#else
  #if defined(HAVE_GETRLIMIT)
  	static ssize_t val = 0;
  
-@@ -214,4 +244,5 @@
+@@ -214,4 +245,5 @@
  	/* On Windows we set the backend stack size in src/backend/Makefile */
  	return WIN32_STACK_RLIMIT;
  #endif
