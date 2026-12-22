@@ -7,7 +7,7 @@ use azul_css::{corety::OptionString, AzString, StringVec, U8Vec};
 
 use crate::{
     StorageAccountInfo, StorageBytes, StorageCancel, StorageDrive, StorageFileEntryVec,
-    StorageFileVersionVec, StorageGetReport, StorageHeldConflictVec, StorageLink, StorageLinkAccess,
+    StorageFileVersionVec, StorageGetReport, StorageHeldConflictVec, StorageHeldFileVec, StorageLink, StorageLinkAccess,
     StorageLinkOptions, StorageLinkVec, StorageListPage, StorageLog, StorageLogLineVec, StorageObjectInfo, StorageObjectInfoVec,
     StoragePutOptions, StorageRemoveReport, StorageRetryPolicy, StorageSharedLink,
     StorageSpace, StorageSpaceMemberVec, StorageSpaceRole, StorageAccountDeviceVec, StorageInvitationVec,
@@ -74,6 +74,9 @@ fn every_method_of_the_c_surface_has_its_type() {
     let _: fn(&StorageSpace) -> Result<StorageSpaceMemberVec, SyncError> = StorageSpace::members;
     let _: fn(&StorageSpace) -> Result<StorageLinkVec, SyncError> = StorageSpace::links;
     let _: fn(&StorageSpace, AzString) -> Result<(), SyncError> = StorageSpace::revoke_link;
+    let _: fn(&StorageSpace) -> Result<StorageHeldFileVec, SyncError> = StorageSpace::held_files;
+    let _: fn(&StorageSpace, AzString) -> Result<StorageObjectInfo, SyncError> = StorageSpace::take_held_file;
+    let _: fn(&StorageSpace, AzString) -> Result<(), SyncError> = StorageSpace::refuse_held_file;
     let _: fn(&StorageSpace, AzString) -> Result<StorageLog, SyncError> = StorageSpace::open_log;
     let _: fn(&StorageSpace, AzString, StorageSpaceRole) -> Result<(), SyncError> = StorageSpace::grant;
     let _: fn(&StorageSpace, AzString) -> Result<(), SyncError> = StorageSpace::revoke;
