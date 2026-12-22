@@ -55,11 +55,10 @@ pub struct PaidRecord {
     /// books none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub receipt: Option<ReceiptWire>,
-    /// The code that withdraws from this order at Azlin's page without the app
-    /// ([`crate::token::OrderKey::withdrawal_code`]). None for an order at another operator, and in a record of an
-    /// older build.
+    /// Where somebody writes who wants money back: Azlin's page ([`azlin_contract::REFUND_PAGE`]), or the contact on the
+    /// card of the operator it was bought from. None when that card names none, and in a record of an older build.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub withdrawal_code: Option<String>,
+    pub refunds: Option<String>,
 }
 
 impl PaidRecord {
@@ -212,13 +211,13 @@ impl PaidList {
         match records.iter_mut().find(|r| r.checkout == record.checkout) {
             Some(kept) => {
                 let first = kept.at.min(record.at);
-                let code = kept.withdrawal_code.take().or_else(|| record.withdrawal_code.clone());
+                let refunds = record.refunds.clone().or_else(|| kept.refunds.take());
                 // The answer that names a receipt is the better one.
                 if record.receipt.is_some() || kept.receipt.is_none() {
                     *kept = record.clone();
                 }
                 kept.at = first;
-                kept.withdrawal_code = code;
+                kept.refunds = refunds;
             }
             None => records.push(record.clone()),
         }

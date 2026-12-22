@@ -38,7 +38,8 @@ use azcloud_kit::{
     DriveStatus, ProofAnswer, SharedKeyring, TokenError, TokenServer,
 };
 use azul::{
-    callbacks::ButtonOnClickCallbackType, file::FilePath, prelude::*, str::String as AzString,
+    callbacks::ButtonOnClickCallbackType, dom::ClipboardContent, file::FilePath, prelude::*,
+    str::String as AzString, vec::StyledTextRunVec,
 };
 use azul_appkit::l10n::{self, label, t_phrase, Arg, Phrase, Text};
 use azul_storage::{beneath, cap::{Cap, Posture}, ctl::Quiet, durable::{self, Expect}, key::System, names::{Policy, Purpose}, transfer, Drive, DriveError, LocalDrive, ObjectInfo};
@@ -590,6 +591,47 @@ pub(crate) fn register_device_key_now(
     let server = TokenServer::new(token_url, &transport).map_err(|e| e.to_string())?;
     azcloud_kit::device_key::ensure_registered(&server, keyring, drive_id)
         .map_err(|e| e.to_string())
+}
+
+/// Options > Drives' "Copy account key" of an Azlin drive: how the operator finds the account of somebody who writes to
+/// him. A job; its answer goes into the clipboard ([`account_key_ready`]).
+pub(crate) fn copy_account_key(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, drive_id: &str) {
+    let fallback = s.token.url.clone();
+    let Some((azlin_id, token_url)) = s
+        .slot_index(drive_id)
+        .and_then(|index| crate::periods::azlin_drive(&s.slots[index].entry, fallback.as_deref()))
+    else {
+        return;
+    };
+    let job = Job::AccountKey { token_url, keyring: s.keyrings.user().clone(), drive_id: azlin_id };
+    spawn(info, app, s, job);
+}
+
+/// [`copy_account_key`]'s work, run in a job: the public half, known to the token server.
+pub(crate) fn account_key_now(token_url: &str, keyring: &SharedKeyring, drive_id: &str) -> Result<String, String> {
+    let transport = AzulTransport::azlin(crate::USER_AGENT);
+    let server = TokenServer::new(token_url, &transport).map_err(|e| e.to_string())?;
+    azcloud_kit::device_key::account_key(&server, keyring, drive_id).map_err(|e| e.to_string())
+}
+
+/// The account key into the clipboard, or why there is none.
+pub(crate) fn account_key_ready(info: &mut CallbackInfo, s: &mut DriveState, result: Result<String, String>) {
+    match result {
+        Ok(key) => {
+            println!("AZDRIVE_ACCOUNT_KEY {key}");
+            info.set_clipboard_content(ClipboardContent {
+                plain_text: key.into(),
+                styled_runs: StyledTextRunVec::create(),
+                html: OptionString::None,
+                files: azul::vec::StringVec::create(),
+                image: azul::option::OptionU8Vec::None,
+                link: OptionString::None,
+                concealed: false,
+            });
+            s.success(Phrase::new("azdrive-account-key-copied"));
+        }
+        Err(why) => s.error(Phrase::new("azdrive-account-key-failed").arg("why", why)),
+    }
 }
 
 /// How the owner proves a locked drive is theirs.

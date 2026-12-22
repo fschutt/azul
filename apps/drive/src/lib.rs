@@ -3952,6 +3952,7 @@ pub(crate) extern "C" fn on_job_done(
             }
             archive::rescue_done(s, &drive_id, report);
         }
+        Outcome::AccountKey(result) => archive::account_key_ready(&mut info, s, result),
         Outcome::DeviceKeyRegistered { drive_id, result } => match result {
             Ok(key_id) => println!("AZDRIVE_DEVICE_KEY {drive_id} {key_id}"),
             Err(why) => eprintln!("[azdrive] this computer's key of {drive_id} is not registered: {why}"),
