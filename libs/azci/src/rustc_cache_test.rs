@@ -17,20 +17,15 @@ const LIB: &str = "--crate-name a --crate-type lib --emit=dep-info,metadata,link
                    -C extra-filename=-abc123 --edition=2021 /w/src/lib.rs";
 
 #[test]
-fn only_a_compiler_started_by_cargo_with_the_switch_on_is_the_wrapper() {
-    let on = Some("1");
-    assert!(is_wrapper_call(&words("/home/u/.rustup/toolchains/stable/bin/rustc --crate-name a"), on));
-    assert!(is_wrapper_call(&words("rustc -vV"), on));
-    assert!(is_wrapper_call(&words("clippy-driver --crate-name a"), on));
-    assert!(is_wrapper_call(&words("C:\\tools\\bin\\rustc.exe -vV"), on));
-    assert!(!is_wrapper_call(&words("rustc -vV"), None));
-    assert!(!is_wrapper_call(&words("rustc -vV"), Some("")));
-    assert!(!is_wrapper_call(&words("rustc -vV"), Some("0")));
-    assert!(!is_wrapper_call(&words("rustc -vV"), Some("off")));
+fn only_a_compiler_started_by_cargo_is_the_wrapper_also_with_the_cache_off() {
+    assert!(is_wrapper_call(&words("/home/u/.rustup/toolchains/stable/bin/rustc --crate-name a")));
+    assert!(is_wrapper_call(&words("rustc -vV")));
+    assert!(is_wrapper_call(&words("clippy-driver --crate-name a")));
+    assert!(is_wrapper_call(&words("C:\\tools\\bin\\rustc.exe -vV")));
     // the commands of AzCI itself are never taken for a compiler
-    assert!(!is_wrapper_call(&words("check .github/workflows/rust.yml"), on));
-    assert!(!is_wrapper_call(&words("cache stats"), on));
-    assert!(!is_wrapper_call(&[], on));
+    assert!(!is_wrapper_call(&words("check .github/workflows/rust.yml")));
+    assert!(!is_wrapper_call(&words("cache stats")));
+    assert!(!is_wrapper_call(&[]));
 }
 
 #[test]
@@ -470,10 +465,6 @@ fn the_cache_is_on_unless_it_is_turned_off_and_a_measurement_alone_leaves_it_off
     // the measurement alone: the compiler runs as it is
     assert!(!cache_enabled(&with(&[("AZCI_RUSTC_MEASURE", "/m/file")])));
     assert!(cache_enabled(&with(&[("AZCI_RUSTC_MEASURE", "/m/file"), ("AZCI_RUSTC_CACHE", "1")])));
-    assert_eq!(switch_of(&with(&[])).as_deref(), Some("1"));
-    assert_eq!(switch_of(&with(&[("AZCI_RUSTC_CACHE", "off")])), None);
-    assert_eq!(switch_of(&with(&[("AZCI_RUSTC_CACHE", "off"), ("AZCI_RUSTC_MEASURE", "/m/file")])).as_deref(), Some("/m/file"));
-    assert_eq!(switch_of(&with(&[("AZCI_RUSTC_MEASURE", "/m/file")])).as_deref(), Some("/m/file"));
 }
 
 #[test]
@@ -1211,4 +1202,58 @@ fn a_call_with_an_argument_outside_utf8_runs_the_compiler_with_the_argument_as_i
     assert_eq!(uncached(&exit_seven), 7, "the exit code of the compiler is the answer");
     assert_eq!(uncached(&[]), 1);
     assert_eq!(uncached(&[std::ffi::OsString::from("/nonexistent-folder/rustc")]), 1);
+}
+
+#[test]
+fn a_primary_package_is_looked_up_and_kept_only_where_a_job_asks_for_it() {
+    let mut bench = Bench::new("primary-kept");
+    bench.config.env.push(("CARGO_PRIMARY_PACKAGE".to_string(), "1".to_string()));
+    let before = bench.compiles();
+    assert_eq!((bench.run(), bench.run()), (0, 0));
+    assert_eq!(bench.compiles() - before, 2, "a person who builds the package compiles it each time");
+    bench.config.env.push((PRIMARY_VARIABLE.to_string(), "1".to_string()));
+    let before = bench.compiles();
+    assert_eq!((bench.run(), bench.run()), (0, 0));
+    let more = bench.compiles() - before;
+    // the first call lists the inputs and compiles, the second lists the inputs and takes the files of the first
+    let events = bench.events();
+    assert!(events.iter().any(|line| line.contains("miss")) && events.last().unwrap().contains("hit"), "{events:?} ({more} calls)");
+    // a changed source is another crate: it is compiled
+    fs::write(&bench.source, "pub fn b() {}\n").unwrap();
+    assert_eq!(bench.run(), 0);
+    assert!(bench.events().last().unwrap().contains("miss"));
+}
+
+#[test]
+fn a_job_says_what_its_cache_did_and_why_a_unit_is_never_kept() {
+    assert_eq!(said(""), None);
+    let line = |event: &str, note: &str| format!("1\t{event}\tx\t5\t{note}\n");
+    let log = [
+        line("hit", "from local saved_ms=40"),
+        line("hit", "from local saved_ms=10"),
+        line("miss", "kept 5 bytes"),
+        line("skip", "not a compile"),
+        line("skip", "crate type bin"),
+        line("skip", "crate type bin"),
+        line("skip", "the compile took 40 ms, under the 100 ms a hit costs: not kept"),
+        line("verify-ok", "run 2 of this entry"),
+        line("error", "the entry holds a"),
+    ]
+    .concat();
+    assert_eq!(
+        said(&log).unwrap(),
+        "rustc: 7 units, 2 from the cache, 1 compiled and kept, 3 compiled and not kept (2 crate type bin, 1 too quick for an entry), 1 from the cache compiled again to compare, 0 differed, 1 entries could not be used"
+    );
+}
+
+#[test]
+fn a_library_that_is_never_kept_gets_the_fixed_names_and_a_program_keeps_its_own() {
+    let bench = Bench::new("neutral");
+    let of = |words_of: &str| neutral(&bench.config, &words(&format!("rustc --crate-name a {words_of} --out-dir /w/target/debug/deps /w/src/lib.rs")));
+    let flags = of("--crate-type lib -l static=x");
+    let root = cwd_text().unwrap();
+    assert!(flags.contains(&format!("{root}=/work")) && flags.contains(&"/w/target/debug=/work/target/debug".to_string()), "{flags:?}");
+    assert_eq!(flags.len() % 2, 0);
+    // file!() of a program and of a test names the file on this machine
+    assert!(of("--crate-type bin").is_empty() && of("--test").is_empty() && of("--crate-type proc-macro").is_empty() && of("--crate-type rlib --crate-type cdylib").is_empty());
 }
