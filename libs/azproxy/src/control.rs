@@ -346,6 +346,10 @@ fn one(store: &Store, owner: &VerifyKeys, proxy: &str, seen: &Seen, now: u64, re
         Body::Rollout { host, new, old, percent } => (set_rollout(store, host, &Rollout { new: *new, old: *old, percent: *percent, issued: record.issued })?, false),
         Body::Preview { host, grants } => (set_grants(store, host, grants, now)?, false),
         Body::Pin { host, pinned } => (set_pin(store, host, *pinned, now)?, false),
+        Body::Client { host, switch } => {
+            crate::webclient::switch::save(&site_of(store, host)?, *switch).map_err(apply_failed)?;
+            (format!("site {host}: the browsers that keep it are told {}", switch.word()), false)
+        }
         Body::Approval { host, build } => (crate::approval::set(store, host, build.as_ref(), &azlin_sdt::Limits::default()).map_err(apply_failed)?, false),
     };
     Ok((record, said, restart))

@@ -183,6 +183,8 @@ impl<'a> Ask<'a> {
                         value.eq_ignore_ascii_case("keep-alive")
                     }
                 }
+                // A tab that asks for a file of its own version ([`crate::webclient`]).
+                11 => !name.eq_ignore_ascii_case("azl-version"),
                 13 if name.eq_ignore_ascii_case("if-none-match") => once(&mut ask.if_none_match),
                 13 => !name.eq_ignore_ascii_case("authorization"),
                 14 => !name.eq_ignore_ascii_case("content-length"),

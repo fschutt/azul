@@ -83,6 +83,8 @@ pub struct Shared {
     /// Goes up when the loop of the site is to look at once.
     nudges: AtomicU64,
     functions: RwLock<Option<Arc<crate::functions::Functions>>>,
+    /// What a browser that keeps the site asks for ([`crate::webclient`]).
+    pub desk: crate::webclient::Desk,
 }
 
 impl Shared {
@@ -106,6 +108,7 @@ impl Shared {
             hub: OnceLock::new(),
             nudges: AtomicU64::new(0),
             functions: RwLock::new(None),
+            desk: crate::webclient::Desk::default(),
         };
         shared.show_kept(0);
         shared
@@ -238,7 +241,7 @@ impl Shared {
     }
 
     /// Every version that is held: the live one, the one before it, the two of a share and the previews.
-    fn held(&self) -> Vec<Arc<Site>> {
+    pub(crate) fn held(&self) -> Vec<Arc<Site>> {
         let picture = self.picture();
         let mut all: Vec<Arc<Site>> = self.get().into_iter().collect();
         all.extend(self.previous.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone());
@@ -247,6 +250,19 @@ impl Shared {
         }
         all.extend(picture.previews.iter().map(|preview| Arc::clone(&preview.site)));
         all.extend(self.kept.next().map(|(next, _)| next));
+        all
+    }
+
+    /// The versions that visitors get today: the live one, the one before it, the two of a share, the previews that are on. The one that waits for
+    /// its hour is not among them.
+    pub(crate) fn open_to_visitors(&self, now: u64) -> Vec<Arc<Site>> {
+        let picture = self.picture();
+        let mut all: Vec<Arc<Site>> = self.get().into_iter().collect();
+        all.extend(self.previous.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone());
+        if let Some(split) = &picture.split {
+            all.extend([Arc::clone(&split.new), Arc::clone(&split.old)]);
+        }
+        all.extend(picture.previews.iter().filter(|preview| preview.until > now).map(|preview| Arc::clone(&preview.site)));
         all
     }
 
@@ -893,11 +909,22 @@ fn from_site(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now: u
 fn site_answer(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now: u64) -> (http::Response, Option<Arc<Site>>) {
     shared.touch(now);
     // Who may see it is asked here, where the file is chosen, about the very request that is answered.
+    if crate::visitor::front::is_behind_sign_in(shared, request) {
+        if let Some(response) = crate::webclient::farewell(shared, request, now) {
+            return (response, None);
+        }
+    }
     let private = match crate::visitor::front::guard(shared, request, request.method.word(), visit.extras, now) {
         crate::visitor::front::Guard::Open => false,
         crate::visitor::front::Guard::Private => true,
         crate::visitor::front::Guard::Refused(response) => return (*response, None),
     };
+    if let Some((mut response, site)) = crate::webclient::answer(shared, request, visit, now) {
+        if private {
+            http::make_personal(&mut response);
+        }
+        return (response, site);
+    }
     // The files of the proxy in a package (the list of statements) are for the proxy. The requests that its own paths take were answered
     // before; one that comes here hid its path or its host.
     if crate::relay::route::is_own(&request.path) {
@@ -912,6 +939,9 @@ fn site_answer(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now:
             let mut site = site;
             if let Some((older, from)) = older_copy(shared, site.as_deref(), request, &response, now) {
                 (response, site) = (older, Some(from));
+            }
+            if let Some(site) = site.as_deref() {
+                crate::webclient::mark(&mut response, site, request);
             }
             if private {
                 http::make_personal(&mut response);

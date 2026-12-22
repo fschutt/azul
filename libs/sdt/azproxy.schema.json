@@ -51,6 +51,11 @@
             "runs": {
               "description": "Where the PHP of a page runs: browser (in the browser of the visitor, once the runtime is loaded) or server. Default: server.",
               "enum": ["browser", "server"]
+            },
+            "env": {
+              "description": "The names of run.env that PHP in the browser gets as well. Every visitor can read them; a value that comes from a secret is another one in each browser.",
+              "type": "array",
+              "items": { "type": "string", "examples": ["WP_HOME"] }
             }
           },
           "additionalProperties": false

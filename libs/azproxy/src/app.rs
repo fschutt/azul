@@ -647,7 +647,8 @@ impl App for OwnApp {
     fn ask(&self, site: &Arc<Site>, request: &raw::Request, secure: bool, most: usize) -> Answer {
         let own = host_of(site);
         let Some(host) = self.shared.app_name().or_else(|| own.clone()) else { return Answer::default() };
-        let added: Vec<(String, String)> = site.always().to_vec();
+        let mut added: Vec<(String, String)> = site.always().to_vec();
+        added.extend(crate::webclient::head_lines(site).into_iter().map(|(name, value)| (name.to_string(), value)));
         // The version is named, also when it is the live one: the runner may still have the one before, and its page would be kept as one of
         // this version. The app of another site has numbers of its own.
         let version = (own.as_deref() == Some(host.as_str())).then_some(site.version);
@@ -827,7 +828,7 @@ pub fn claims(head: &[u8], mode: &Mode, sites: &Sites, server_name: Option<&str>
 /// the proxy gives itself ([`Site::gives`]). A path of `preview_only` goes to the app for a visitor who holds a preview
 /// link that is still on (`preview`); everybody else gets the 403.
 fn for_the_app(live: &Site, probe: &http::Request, file_method: bool, preview: impl FnOnce() -> bool) -> bool {
-    if live.meta.is_none() {
+    if live.meta.is_none() || crate::webclient::is_own(&probe.path) {
         return false;
     }
     match live.route(&probe.path, probe.query.as_deref()) {
@@ -949,6 +950,7 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
         }
     }
     let mut added: Vec<(String, String)> = site.always().to_vec();
+    added.extend(crate::webclient::head_lines(&site).into_iter().map(|(name, value)| (name.to_string(), value)));
     added.extend(cookies.into_iter().map(|cookie| ("Set-Cookie".to_string(), cookie)));
     if kept::changes(&claim.request.method) && kept.rules(&site.root).is_some() {
         added.push(("Set-Cookie".to_string(), format!("{FRESH_COOKIE}=1; Max-Age={FRESH_SECONDS}; Path=/; HttpOnly; SameSite=Lax{}", if secure { "; Secure" } else { "" })));
