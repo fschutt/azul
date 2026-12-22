@@ -5,6 +5,7 @@
 
 Nothing is fetched: the files here are stand-ins. (`speech_engine.py fetch` itself checks what it gets against the pinned hashes.)
 """
+import argparse
 import contextlib
 import hashlib
 import io
@@ -95,6 +96,8 @@ class Places(Base):
                       "names no copyright holder", "without its source", "unchanged"):
             self.assertIn(words, text)
         self.assertNotIn("(c)", text.lower())
+        self.assertNotIn("signature", text)
+        self.assertIn("our signature on the engine", se.notice("macos-arm64"), "codesign writes into the library")
 
 
 class Whole(Base):
@@ -201,10 +204,18 @@ class Downloads(Base):
 
 class Build(Base):
     def test_a_mac_app_without_the_files_is_not_built(self):
-        self.assertIn('"the speech engine did not arrive"', (HERE / "demo_build.py").read_text(encoding="utf-8"))
-        with self.assertRaises(se.SpeechError):
-            se.in_app("macos-arm64", self.root / "nowhere")
-        self.assertTrue(callable(demo_build.desktop))
+        lib = self.root / "libazul.a"
+        lib.write_bytes(b"")
+        said = []
+        job = mock.Mock(apps={a["package"]: a for a in self.manifest["app"]}, manifest=self.manifest, logs=self.root, out=self.root)
+        job.result.side_effect = lambda app, column, target, status, reason, **more: said.append((app["package"], status, reason, more.get("first_error", "")))
+        job.run_cargo.side_effect = AssertionError("it is not even built")
+        args = argparse.Namespace(leg="macos-arm64", lib=str(lib), apps="AzReview", variant="", target="", deployment_target="11.0", runtime="", speech=str(self.root / "nowhere"),
+                                  run_check=False)
+        with mock.patch.object(demo_build, "release_key_env", lambda variant: {}):
+            demo_build.desktop(args, job)
+        self.assertEqual([row[:3] for row in said], [("AzReview", "failed", "the speech engine did not arrive")])
+        self.assertIn("not whole", said[0][3])
 
     def test_put_brings_the_files_to_an_app_of_ones_own(self):
         se.put(self.root / "folder", "linux", self.speech / "linux")
