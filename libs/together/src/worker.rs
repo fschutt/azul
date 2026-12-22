@@ -108,6 +108,8 @@ impl Worker {
         };
         let _ = self.news.send(News::Trouble(None));
         let _ = self.news.send(News::Opened { me: doc.writer(), person: doc.person() });
+        // A guest is in no list of devices: who they are themselves is known from here.
+        self.know(doc.writer(), doc.person());
         let mut desk = Desk::new(doc);
         self.tell_table(desk.document(), None);
         let mut trouble = false;

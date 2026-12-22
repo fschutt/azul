@@ -26,6 +26,6 @@ tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "
 [lib]
 name = "azlin_together"
 
-#[[example]]
-#name = "together-sim"
-#path = "examples/together-sim/main.rs"
+[[example]]
+name = "together-sim"
+path = "examples/together-sim/main.rs"
