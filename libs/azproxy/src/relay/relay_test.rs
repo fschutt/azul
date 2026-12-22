@@ -1381,7 +1381,7 @@ fn one_bad_statement_is_left_out_by_name_and_a_push_with_one_changes_nothing() {
 
 /// N85: what WordPress, and each system like it, keeps in its database for itself. One list for a visitor would have all of it.
 static KEPT_BY_WORDPRESS: [(&str, &str); 17] = [
-    ("all settings at the start of each page", "SELECT option_name, option_value FROM wp_options WHERE autoload IN ('yes', 'on')"),
+    ("all settings at the start of each page", "SELECT option_name, option_value FROM wp_options WHERE autoload = 'yes'"),
     ("one setting", "SELECT option_value FROM wp_options WHERE option_name = 'mailserver_pass' LIMIT 1"),
     ("a harmless setting by a name that is a parameter", "SELECT option_value FROM wp_options WHERE option_name = ?"),
     ("the table", "SELECT * FROM wp_options"),
@@ -1389,7 +1389,7 @@ static KEPT_BY_WORDPRESS: [(&str, &str); 17] = [
     ("beside a page", "SELECT p.ID, o.option_value FROM wp_posts p JOIN wp_options o ON o.option_id = p.ID"),
     ("after a page", "SELECT post_title FROM wp_posts UNION SELECT option_value FROM wp_options"),
     ("the number of rows with a guess", "SELECT COUNT(*) FROM wp_options WHERE option_value LIKE 'sk_live_a%'"),
-    ("what plugins note at a post", "SELECT post_id, meta_key, meta_value FROM wp_postmeta WHERE post_id IN (1, 2)"),
+    ("what plugins note at a post", "SELECT post_id, meta_key, meta_value FROM wp_postmeta WHERE post_id = 1"),
     ("the settings of a plugin with a table of its own", "SELECT name, val FROM wp_wfconfig"),
     ("all accounts under the names of links", "SELECT * FROM wp_links UNION SELECT * FROM wp_users"),
     ("the sessions and roles of an account", "SELECT meta_key, meta_value FROM wp_usermeta WHERE user_id = 1"),

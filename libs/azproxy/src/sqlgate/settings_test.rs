@@ -22,7 +22,6 @@ fn the_first_query_of_every_cms_is_for_no_visitor() {
         "SELECT user_id, meta_key, meta_value FROM wp_usermeta WHERE user_id IN (1)",
         "SELECT meta_value FROM wp_sitemeta",
         "SELECT * FROM wp_woocommerce_sessions",
-        "SELECT permissions FROM wp_woocommerce_api_keys",
         "UPDATE wp_options SET option_value = 'x' WHERE option_name = 'siteurl'",
         "INSERT INTO wp_options VALUES (1, 'a', 'b', 'yes')",
         "DELETE FROM wp_options WHERE option_name = 'x'",
@@ -54,6 +53,7 @@ fn no_statement_names_the_password_of_an_account() {
     for sql in [
         "SELECT name, pass FROM users_field_data WHERE uid = 1",
         "SELECT HEX(password) FROM jos_users",
+        "SELECT permissions FROM wp_woocommerce_api_keys",
         "SELECT u.name FROM users u WHERE u.password LIKE 'a%'",
         "UPDATE users SET password = 'x' WHERE id = 1",
         "INSERT INTO users (name, `password`) VALUES ('a', 'b')",

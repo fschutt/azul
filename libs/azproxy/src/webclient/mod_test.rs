@@ -310,7 +310,7 @@ fn an_address_of_the_runtime_gives_the_file_that_lies_there_and_no_other() {
 #[test]
 fn a_file_of_a_named_version_is_for_this_visitor_and_only_while_the_version_may_be_seen() {
     let dir = TempDir::new("azproxy-webclient-seen");
-    let closed = |deny: &str| APP.replace("\"client\":", &format!("\"routes\": {{ \"deny\": [{deny}] }}, \"cache\": [{{ \"match\": \"/*.css\", \"ttl\": \"1h\" }}], \"client\":"));
+    let closed = |deny: &str| APP.replace("\"client\":", &format!("\"routes\": {{ \"deny\": [{deny}] }}, \"cache\": [{{ \"match\": \"*.css\", \"ttl\": \"1h\" }}], \"client\":"));
     let shared = Shared::new(Some(load(dir.path(), &closed(""), 1, &app_files("one"))));
     let one = version_said(&shared);
     let named = |version: &str, path: &str, now: u64| {
