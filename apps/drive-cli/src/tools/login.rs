@@ -168,11 +168,21 @@ pub fn login(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         let text = keys::public_file_text(public)?;
         perm::write_file(&recipient_path, text.as_bytes(), 0o644, true).map_err(guard)?;
     }
-    if !wanted.is_empty() {
-        let text = format!("{CONFIG_MARKER}\n{}\n", wanted.join("\n"));
-        perm::write_file(&config_path, text.as_bytes(), 0o644, true).map_err(guard)?;
+    // the place of the login before this one goes, what the user wrote below it stays
+    let kept: Vec<&str> = existing.as_deref().filter(|_| ours).map_or_else(Vec::new, |text| {
+        let place = |line: &str| {
+            let name = line.split('=').next().unwrap_or_default().trim();
+            matches!(name, "AZDRIVE_PREFIX" | "AZDRIVE_FOLDER")
+        };
+        text.lines().skip(1).filter(|line| !line.trim().is_empty() && !place(line)).collect()
+    });
+    if !wanted.is_empty() || !kept.is_empty() {
+        let lines: Vec<&str> = wanted.iter().map(String::as_str).chain(kept).collect();
+        let text = format!("{CONFIG_MARKER}\n{}\n", lines.join("\n"));
+        // the address to ping is a secret, and a file that others may read is refused for it
+        let mode = if text.contains("AZDRIVE_PING_URL") { 0o600 } else { 0o644 };
+        perm::write_file(&config_path, text.as_bytes(), mode, true).map_err(guard)?;
     } else if ours {
-        // the place of the login before this one
         std::fs::remove_file(&config_path).map_err(|e| Failure::io(&config_path.display().to_string(), &e))?;
     }
 

@@ -188,6 +188,17 @@ fn a_new_login_leaves_nothing_of_the_place_of_the_one_before() {
     assert_eq!(w.run(&login, b"").code, 0);
     let text = std::fs::read_to_string(&config).unwrap();
     assert!(text.contains("AZDRIVE_PREFIX=servers/a/\n") && !text.contains("FOLDER"), "{text}");
+    // what the user wrote below it is still there after the next key
+    let ping = "AZDRIVE_PING_URL=https://ping.example/web1";
+    let edited = format!("{text}{ping}\n");
+    crate::tools::perm::write_file(&config, edited.as_bytes(), 0o600, true).unwrap();
+    write("servers/b/");
+    assert_eq!(w.run(&login, b"").code, 0);
+    let text = std::fs::read_to_string(&config).unwrap();
+    assert!(text.contains("AZDRIVE_PREFIX=servers/b/\n") && text.contains(ping), "{text}");
+    assert!(!text.contains("servers/a/"), "{text}");
+    assert_eq!(mode_of(&config), 0o600, "the address is a secret");
+    std::fs::write(&config, text.replace(ping, "")).unwrap();
     write("backups/");
     assert_eq!(w.run(&login, b"").code, 0);
     assert!(!config.exists(), "backups/ is where backups go anyway");
