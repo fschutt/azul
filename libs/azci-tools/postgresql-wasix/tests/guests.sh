@@ -29,7 +29,7 @@ is "psql" "$(guest "$pg" --entrypoint psql "${base[@]}" --env PGPASSWORD='the se
 is "psql by the name localhost" "$(guest "$pg" --entrypoint psql "${base[@]}" --env PGPASSWORD='the secret' -- -X -At -h localhost -U ci -d app -c "select 6 * 7" 2>&1)" 42
 is "a wrong password" "$(guest "$pg" --entrypoint psql "${base[@]}" --env PGPASSWORD=wrong -- -X -At -h 127.0.0.1 -U ci -d app -c "select 1" 2>&1 | grep -c 'password authentication failed')" 1
 is "Python" "$(guest "$tools/python.webc" --entrypoint python "${base[@]}" -- /work/client.py 127.0.0.1 5432 ci 'the secret' app 2>&1)" "$want"
-is "Node" "$(guest "$tools/node.webc" --entrypoint node "${base[@]}" -- /work/client.js 127.0.0.1 5432 ci 'the secret' app 2>&1)" "$want"
+is "Node" "$(guest --experimental-napi "$tools/node.webc" --entrypoint node "${base[@]}" -- /work/client.js 127.0.0.1 5432 ci 'the secret' app 2>&1)" "$want"
 guest "$pg" --entrypoint pgbench "${base[@]}" --env PGPASSWORD='the secret' -- -h 127.0.0.1 -U ci -i -q app > bench.txt 2>&1
 is "pgbench with 20 clients" "$(guest "$pg" --entrypoint pgbench "${base[@]}" --env PGPASSWORD='the secret' -- -h 127.0.0.1 -U ci -c 20 -j 4 -t 50 app 2>&1 | tee -a bench.txt | grep 'actually processed')" "number of transactions actually processed: 1000/1000"
 [ $bad = 0 ] && echo "all proofs hold" || { tail -5 server.txt; exit 1; }
