@@ -34,6 +34,8 @@ const LOOK_ALONE_MS: u64 = 5_000;
 const OTHERS_EVERY_MS: u64 = 10_000;
 /// Momentary messages without news: now and then, so that the others see that this one is there (ms).
 const MOMENT_IDLE_MS: u64 = 4_000;
+/// The first word of a connection is said again until the other end answers (ms).
+const HELLO_EVERY_MS: u64 = 3_000;
 /// The name goes with so many momentary messages.
 const NAME_EVERY: u64 = 20;
 /// Somebody who did not type for so long is not typing.
@@ -116,6 +118,9 @@ struct Peer {
     since: u64,
     who: Option<(Writer, Person, Right)>,
     asked: bool,
+    /// The first word of this device, until the other end shows that it was heard.
+    hello: Option<Arc<[u8]>>,
+    hello_at: u64,
     frames: Bucket,
     bytes: Bucket,
     bad: u32,
@@ -728,6 +733,8 @@ impl Together {
             since: now,
             who: None,
             asked: false,
+            hello: None,
+            hello_at: 0,
             frames: Bucket::new(limits::FRAMES, now),
             bytes: Bucket::new(limits::STEP_BYTES, now),
             bad: 0,
@@ -767,8 +774,14 @@ impl Together {
             self.bad(at, now);
             return;
         };
+        if matches!(frame, Frame::Sealed(_) | Frame::Answer(..)) {
+            // Only who knows this device sends it that.
+            peer.hello = None;
+        }
         match (frame, peer.who) {
-            (Frame::Hello(proof), None) if !peer.asked && proof.len() <= limits::HELLO_MAX => {
+            // Said again, because the answer was not there yet.
+            (Frame::Hello(_), who) if peer.asked || who.is_some() => {}
+            (Frame::Hello(proof), None) if proof.len() <= limits::HELLO_MAX => {
                 peer.asked = true;
                 let _ = doc;
                 let job = Job::Check { handle, me: self.beside.me, from: peer.node, bytes: proof.to_vec() };
@@ -1004,9 +1017,9 @@ impl Together {
                     self.beside.listed = verified.collect();
                 }
                 News::Proof { handle, bytes } => {
-                    if self.peers.iter().any(|p| p.handle == handle) {
-                        let bytes = Frame::Hello(&bytes).encode(&self.doc);
-                        self.out.push(Send { handle, bytes: bytes.into(), lasting: true });
+                    if let Some(peer) = self.peers.iter_mut().find(|p| p.handle == handle) {
+                        // It goes out with the next look at the connections.
+                        peer.hello = Some(Frame::Hello(&bytes).encode(&self.doc).into());
                         self.phone_up();
                     }
                 }
@@ -1082,6 +1095,12 @@ impl Together {
             .collect();
         for handle in late {
             self.put_out(handle);
+        }
+        for peer in &mut self.peers {
+            if let Some(hello) = peer.hello.as_ref().filter(|_| now.saturating_sub(peer.hello_at) >= HELLO_EVERY_MS) {
+                self.out.push(Send { handle: peer.handle, bytes: Arc::clone(hello), lasting: true });
+                peer.hello_at = now;
+            }
         }
         self.barred.retain(|_, until| now < *until);
         let Some(place) = self.place.clone() else { return };
