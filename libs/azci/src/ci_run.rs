@@ -1258,6 +1258,14 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     let sched = crate::sched::Config::load(&store.root);
     let mut host = if sched.on { start_sched(&store.root, &sched) } else { None };
     spawner.jobserver = host.as_ref().map(|h| h.auth());
+    let names: Vec<&str> = entries.iter().map(|e| e.id.as_str()).collect();
+    let on = at.and_then(|r| match r.what() {
+        ci_ref::Kind::Branch(name) => Some(name.to_string()),
+        _ => None,
+    });
+    // the checkout of `--ref` is a folder of the run: the repository is the one the command was typed in
+    let repository = check::repo_root().unwrap_or_else(|| root.to_path_buf());
+    crate::runs_view::note_run(dir, &label, &repository, on.as_deref(), &names);
     let mut nodes = [Node { name: "here".to_string(), slots, launcher: &mut spawner }];
     let done = drive_with(&entries, &mut nodes, &choose, &memory, use_memory, &mut |running| {
         if let Some(host) = host.as_mut() {

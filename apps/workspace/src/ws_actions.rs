@@ -130,6 +130,8 @@ pub(crate) enum Act {
     Buy(crate::ws_buy::BuyAct),
     /// A button of the Stores tab of the Runners section: the stores and the secrets kept in them.
     Secrets(crate::ws_secrets::SecretsAct),
+    /// A button of the Runs tab of the Runners section.
+    Runs(crate::ws_runs::RunsAct),
     /// The SSH keys: the steps of a company, the audit, the removal of an old key.
     Ssh(crate::ws_sshkeys::SshAct),
     /// A button of the people sections.
@@ -220,7 +222,7 @@ pub(crate) enum Effect {
 }
 
 /// Seconds since 1970.
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     azul_appkit::update::unix_now()
 }
 
@@ -567,6 +569,7 @@ fn show_view(ws: &mut Ws, index: usize) {
         crate::ws_nav::View::Versions => ws.versions_at = 0,
         crate::ws_nav::View::Sync => ws.sync.at = 0,
         crate::ws_nav::View::Order => crate::ws_vm_picker::opened(ws),
+        crate::ws_nav::View::Runs => crate::ws_runs::opened(ws),
         _ => {}
     }
 }
@@ -576,7 +579,7 @@ fn show_view(ws: &mut Ws, index: usize) {
 pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
     let mut out = Vec::new();
     // the timer of the monitor is no act of the user: it leaves what was last said where it is
-    let by_timer = matches!(act, Act::Monitor(crate::ws_monitor::MonitorAct::Tick) | Act::Deploy(crate::ws_deploy::DeployAct::Look) | Act::Site(crate::ws_site::SiteAct::Look) | Act::Mesh(crate::ws_mesh::MeshAct::Look) | Act::PageConnect(crate::ws_connect::ConnectAct::Poll));
+    let by_timer = matches!(act, Act::Monitor(crate::ws_monitor::MonitorAct::Tick) | Act::Deploy(crate::ws_deploy::DeployAct::Look) | Act::Site(crate::ws_site::SiteAct::Look) | Act::Mesh(crate::ws_mesh::MeshAct::Look) | Act::Runs(crate::ws_runs::RunsAct::Look) | Act::PageConnect(crate::ws_connect::ConnectAct::Poll));
     if !by_timer && !matches!(&act, Act::Buy(buy) if buy.by_timer()) {
         ws.notice = None;
     }
@@ -647,6 +650,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Move(act) => crate::ws_move_dns::reduce(ws, act, &mut out),
         Act::Buy(act) => crate::ws_buy::reduce(ws, act, &mut out),
         Act::Secrets(act) => crate::ws_secrets::reduce(ws, act, &mut out),
+        Act::Runs(act) => crate::ws_runs::reduce(ws, act, &mut out),
         Act::Ssh(act) => crate::ws_sshkeys::reduce(ws, act, &mut out),
         Act::PickServerRole(role) => ws.drafts.server_role = Some(role),
         Act::Monitor(act) => crate::ws_monitor::reduce(ws, act, &mut out),
@@ -1191,7 +1195,7 @@ pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCa
     }
     // the monitor looks at its sources once a step on a worker, whatever page is open
     let redraw = crate::ws_monitor::tick(app, &mut info.callback_info);
-    let (due, health, waiting, versions, releases, sync, mail, vm, mover, buy, secrets, deploy, mesh, connect) = match app.downcast_ref::<Manager>() {
+    let (due, health, waiting, versions, releases, sync, mail, vm, mover, buy, secrets, runs, deploy, mesh, connect) = match app.downcast_ref::<Manager>() {
         Some(m) => (
             look_due(&m.ws, now()),
             health_due(&m.ws, now()),
@@ -1204,6 +1208,7 @@ pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCa
             crate::ws_move_dns::due(&m.ws, now()),
             crate::ws_buy::due(&m.ws, now()),
             crate::ws_secrets::due(&m.ws, now()),
+            crate::ws_runs::due(&m.ws, now()),
             crate::ws_host_deploy::due(&m.ws, now()),
             crate::ws_host_mesh::due(&m.ws, now()),
             crate::ws_host_connect::due(&m.ws, now()),
@@ -1252,6 +1257,10 @@ pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCa
     }
     if let Some(act) = secrets {
         let _updated = run_timed(app, &mut info.callback_info, Act::Secrets(act));
+        return TimerCallbackReturn::continue_and_refresh_dom();
+    }
+    if let Some(act) = runs {
+        let _updated = run_timed(app, &mut info.callback_info, Act::Runs(act));
         return TimerCallbackReturn::continue_and_refresh_dom();
     }
     if let Some(act) = deploy {

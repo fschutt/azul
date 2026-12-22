@@ -23,7 +23,7 @@ Sidebar navigation lists ten sections in order:
 - Domains: Domains, Names, Graphs.
 - Mail: Mailboxes, Set up, Health, Sync, Sending, Reputation, Graphs.
 - People: People, Groups, Permissions.
-- Runners: Runners, Secrets, Agents, Compute, Stores.
+- Runners: Runners, Runs, Secrets, Agents, Compute, Stores.
 - Pages: Pages, Pages VMs, Share links, Monitor, Versions, Health.
 - Databases: Databases, with a collapsed **Advanced** part.
 - Updates: Apps, Channel.
