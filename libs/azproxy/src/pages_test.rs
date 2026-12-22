@@ -35,7 +35,7 @@ fn bench() -> Bench {
 }
 
 fn request<'a>(bench: &'a Bench, out: &'a Path, version: u64) -> PackRequest<'a> {
-    PackRequest { folder: &bench.folder, out, version: Some(version), allow: &[], now: 1_800_000_000, valid_days: None }
+    PackRequest { folder: &bench.folder, out, version: Some(version), allow: &[], now: 1_800_000_000, valid_days: None, php: crate::packager::PhpRequest::default() }
 }
 
 /// The file at `path`, opened as a proxy opens it (no key is needed: nothing in it is sealed).

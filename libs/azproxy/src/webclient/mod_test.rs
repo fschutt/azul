@@ -43,7 +43,7 @@ pub const PHP: &str = r#"{ "format": 3, "site": { "name": "P", "hosts": ["site.e
 pub fn php_site(runtime: bool) -> Vec<(&'static str, Vec<u8>)> {
     let mut files = vec![("index.php", b"<?php echo 1;".to_vec()), ("wp-config.php", b"<?php // config".to_vec()), ("css/a.css", b"a{}".to_vec()), ("css/secret.css", b"s{}".to_vec()), ("css/x.php", b"<?php".to_vec()), ("notes.txt", b"mine".to_vec())];
     if runtime {
-        files.extend([("_azl/rt/0a1b/host.js", b"h".to_vec()), ("_azl/rt/0a1b/php.js", b"p".to_vec()), ("_azl/rt/0a1b/php.wasm", vec![0; 3 * 1024 * 1024]), ("_azl/rt/0a1b/intl.so", b"i".to_vec()), ("_azl/app/77.pak", b"pak".to_vec())]);
+        files.extend([("_azl/rt/0a1b/host.js", b"h".to_vec()), ("_azl/rt/0a1b/php.js", b"p".to_vec()), ("_azl/rt/0a1b/php.wasm", vec![0; 3 * 1024 * 1024]), ("_azl/rt/0a1b/intl.so", b"i".to_vec()), ("_azl/app/77.pak", b"pak".to_vec()), ("_azl/app/77/later.php", b"<?php".to_vec())]);
     }
     files
 }
