@@ -16,6 +16,9 @@ const DAYS: i64 = 90;
 const MOST_LINES: usize = 20_000;
 const MOST_BAD_LINES: usize = 40_000;
 const MOST_TEXT: usize = 300;
+/// What is read of a day, and how many refused hosts of a run are told.
+const MOST_READ: u64 = 1 << 30;
+const MOST_TOLD: usize = 200;
 
 /// What became of a request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,6 +126,43 @@ impl Log {
         // one write for the whole line: the doors of two jobs write into one file
         crate::private::append(&path).and_then(|mut file| file.write_all(format!("{out}\n").as_bytes())).map_err(|e| crate::fsio::io_error(&path, &e))
     }
+}
+
+/// A host that a door has refused, and to whom.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Refused {
+    pub host: String,
+    pub job: String,
+    pub step: u64,
+    pub label: String,
+}
+
+impl Refused {
+    /// What a person reads at the end of a run, with the line that opens the host.
+    pub fn told(&self) -> String {
+        let label = if self.label.starts_with("step ") { String::new() } else { format!(" {}", self.label) };
+        format!("closed: {} for {}, step {}{label}. It opens with \"{}\" in network.allow of azci.json", self.host, self.job, self.step, self.host)
+    }
+}
+
+/// What the doors of a run have refused since `from_ms`, each host once for a step.
+pub fn refused(store: &Path, run: &str, from_ms: u64) -> std::collections::BTreeSet<Refused> {
+    let mut found = std::collections::BTreeSet::new();
+    let days = day_of(from_ms)..=day_of(crate::clock::now_ms());
+    for day in days.take(3) {
+        let Ok(file) = std::fs::File::open(folder(store).join(file_of(day))) else { continue };
+        for line in std::io::BufRead::lines(std::io::BufReader::new(std::io::Read::take(file, MOST_READ))).map_while(Result::ok) {
+            if !line.contains(run) || !line.contains("\"refused\"") || found.len() >= MOST_TOLD {
+                continue;
+            }
+            let value: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
+            if value["run"] == run && value["verdict"] == Verdict::Refused.word() {
+                let text = |key: &str| value[key].as_str().unwrap_or("").to_string();
+                found.insert(Refused { host: text("host"), job: text("job"), step: value["step"].as_u64().unwrap_or(0), label: text("label") });
+            }
+        }
+    }
+    found
 }
 
 #[cfg(test)]

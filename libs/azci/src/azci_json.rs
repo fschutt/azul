@@ -513,6 +513,8 @@ pub struct Rules {
     pub unspoken: BTreeSet<String>,
     /// The secrets that hold a key of `pages.deploy`, in this file or in a line that was approved once: azci signs with them, and no job gets one.
     pub keys: BTreeSet<String>,
+    /// Without an azci.json: the hosts that the workflows of the run name (`azci_derive.rs`). No secret goes to one of them.
+    pub derived: BTreeSet<String>,
 }
 
 impl Rules {
@@ -549,7 +551,17 @@ impl Rules {
             }
         }
         let unspoken = stand_ins.iter().filter(|(name, hosts)| hosts.is_empty() && (!file.stand_ins.contains(*name) || waiting.iter().any(|ask| matches!(ask, Ask::MayGo { secret, .. } if secret == *name)))).map(|(name, _)| name.clone()).collect();
-        Rules { asks, stand_ins, waiting, unspoken, keys }
+        Rules { asks, stand_ins, waiting, unspoken, keys, derived: BTreeSet::new() }
+    }
+
+    /// Whether a job that holds no secret reaches this host.
+    pub fn opens(&self, host: &str) -> bool {
+        self.derived.contains(host)
+            || self.asks.iter().any(|ask| match ask {
+                Ask::Allow { host: pattern, .. } => fits(pattern, host),
+                Ask::Open => true,
+                _ => false,
+            })
     }
 
     /// Who answers for GitHub.

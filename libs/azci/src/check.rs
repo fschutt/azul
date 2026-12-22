@@ -2201,7 +2201,11 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         let reach = match (&store, &root) {
             (Some(store), Some(root)) => {
                 // a file that cannot be read is said here, before a run ends with it
-                let opened = crate::azci_approve::load(&store.root, root, event.as_ref().is_some_and(|event| event.name.starts_with("pull_request")).then_some(at.as_ref()))?;
+                let mut opened = crate::azci_approve::load(&store.root, root, event.as_ref().is_some_and(|event| event.name.starts_with("pull_request")).then_some(at.as_ref()))?;
+                if opened.file.is_none() && doors {
+                    let pull = event.as_ref().is_some_and(|event| event.name.starts_with("pull_request")).then_some(at.as_ref());
+                    opened.rules.derived = crate::azci_derive::of_run(&store.root, root, std::slice::from_ref(file), pull).hosts;
+                }
                 for line in opened.notes {
                     if !notes.contains(&line) {
                         notes.push(line);

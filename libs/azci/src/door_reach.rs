@@ -147,6 +147,7 @@ impl Reach {
 
     fn opens(&self, host: &str) -> bool {
         API.contains(&host)
+            || self.rules.derived.contains(host)
             || self.rules.asks.iter().any(|ask| match ask {
                 // the door closes it again for a job that holds a secret, and the report says so
                 Ask::Open => true,

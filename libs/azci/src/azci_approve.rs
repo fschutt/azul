@@ -100,7 +100,7 @@ pub struct Loaded {
 }
 
 /// The commit of the branch that a pull request goes to, as this clone has it.
-fn base_commit(root: &Path, base: &str) -> Option<String> {
+pub fn base_commit(root: &Path, base: &str) -> Option<String> {
     [format!("refs/remotes/origin/{base}"), format!("refs/heads/{base}")].iter().find_map(|name| {
         let out = Command::new("git").arg("-C").arg(root).args(["rev-parse", "--verify", "-q", "--end-of-options", &format!("{name}^{{commit}}")]).output().ok()?;
         out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())

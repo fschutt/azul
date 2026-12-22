@@ -153,3 +153,12 @@ fn a_host_that_may_be_a_look_alike_is_marked_and_gets_no_secret() {
     let all: Vec<&String> = found.hosts.values().flatten().chain(&found.fakes).collect();
     assert!(all.iter().any(|line| line.contains("like npmjs.org")), "{found:?}");
 }
+
+#[test]
+fn a_lock_file_and_the_origin_say_hosts_too() {
+    let steps = "      - run: python3 build.py\n      - run: git fetch --tags\n      - run: rustup target add wasm32-wasip1\n      - run: git status\n";
+    let root = repository("locks", &[(".github/workflows/build.yml", &flow(steps)), ("build.py", "import subprocess\nsubprocess.run(['cargo', 'build'])\n"), ("sub/Cargo.lock", "version = 4\nsource = \"git+https://github.com/acme/x#1\"\n")]);
+    let found = read_files(&root, &workflow::find(&root), Some("git.example.com/acme/site")).unwrap();
+    assert_eq!(hosts(&found), ["git.example.com", "github.com", "index.crates.io", "static.crates.io", "static.rust-lang.org"]);
+    assert_eq!(found.hosts["index.crates.io"].iter().collect::<Vec<_>>(), ["sub/Cargo.lock"]);
+}

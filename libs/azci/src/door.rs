@@ -158,7 +158,7 @@ pub struct Setup {
     pub log: Option<Log>,
     /// The word that a guest shows as its token for GitHub.
     pub token: String,
-    /// The door of a native job: what azci does not answer goes straight on to a public address, and nobody reads it. The box of the job has no
+    /// The door of a native job: what azci does not answer goes straight on to a public address of a host that is open, and nobody reads it. The box of the job has no
     /// other way out.
     pub straight: bool,
     /// What goes straight on reaches public addresses only: always, but for a test with a server of its own.
@@ -168,6 +168,8 @@ pub struct Setup {
 /// The name under which a native job pushes to its repository (`https://azci.invalid/OWNER/NAME`): only this door knows it, so a push that misses the
 /// door goes nowhere.
 pub static OWN_GIT: &str = "azci.invalid";
+/// Why a host is closed, and the line that opens it.
+static NOT_OPEN: &str = "it is not open for this job (\"allow\" in azci.json)";
 /// The hosts that a native job is answered for here.
 static ANSWERED: [&str; 3] = ["api.github.com", "uploads.github.com", OWN_GIT];
 
@@ -332,6 +334,10 @@ fn serve(shared: &Shared, step: &Arc<Step>, head: &Head, stream: TcpStream, writ
             Some((host, _)) if shared.setup.vault.found_in(head.target.as_bytes()).is_some() || !azci_json::is_host(&host) => refuse_greeting(writer, 403, "azci: only a public name is reached"),
             Some((host, asks)) => {
                 step.said.lock().unwrap_or_else(PoisonError::into_inner).asked = true;
+                if !shared.setup.rules.opens(&host) {
+                    Visit { shared, step }.refused(&host, &head.method, "", NOT_OPEN);
+                    return refuse_greeting(writer, 403, "azci: this host is not open for the job");
+                }
                 straight_on(shared, &host, 80, &stream, writer, Some(&asks))
             }
             None => refuse_greeting(writer, 501, "the door takes CONNECT"),
@@ -349,6 +355,10 @@ fn serve(shared: &Shared, step: &Arc<Step>, head: &Head, stream: TcpStream, writ
     }
     let bare = host.trim_start_matches('[').trim_end_matches(']');
     if shared.setup.straight && !(port == 443 && ANSWERED.contains(&bare)) {
+        if !shared.setup.rules.opens(bare) {
+            visit.refused(bare, "CONNECT", "", NOT_OPEN);
+            return refuse_greeting(writer, 403, "azci: this host is not open for the job");
+        }
         return straight_on(shared, bare, port, &stream, writer, None);
     }
     if bare.parse::<IpAddr>().is_ok() || !azci_json::is_host(&host) {
@@ -500,8 +510,10 @@ impl Visit<'_> {
             // a job that holds a secret reaches the hosts that are named and no other
             Ask::Open => setup.vault.is_empty(),
             _ => false,
-        });
-        if allowed || setup.straight || setup.vault.hosts().any(|pattern| azci_json::fits(pattern, host)) {
+        }) || setup.rules.derived.contains(host)
+            // the API of GitHub is answered for a native job: what it asks about another repository goes there, without the word of the run
+            || (setup.straight && ANSWERED.contains(&host));
+        if allowed || setup.vault.hosts().any(|pattern| azci_json::fits(pattern, host)) {
             Way::Out { to: Target { host: host.to_string(), port: 443, path: String::new() }, redirected: false }
         } else {
             Way::Closed
@@ -638,7 +650,7 @@ impl Visit<'_> {
                 Answer::error(403, "azci stopped this")
             }
             None => {
-                let why = if host == OWN_GIT { "a job pushes to its own repository only" } else if tls { "it is not open for this job (\"allow\" in azci.json)" } else { "nothing leaves without https" };
+                let why = if host == OWN_GIT { "a job pushes to its own repository only" } else if tls { NOT_OPEN } else { "nothing leaves without https" };
                 self.refused(host, &head.method, head.path(), why);
                 Answer::error(403, &format!("azci: {host}: {why}"))
             }
