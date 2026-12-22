@@ -45,7 +45,7 @@ azproxy status
 ```
 
 - `install`: puts the program on the server over ssh and starts it, with HTTPS on every address.
-- `template init`: writes the folder to start from. Open `my-site/sdt.toml` and write your host into `hosts`.
+- `template init`: writes the folder to start from. Open `my-site/azproxy.json` and write your host into `hosts`.
 - `package`: makes the signed `.sdt` file of the folder.
 - `deploy`: puts the file on the server so that visitors see it, and asks Let's Encrypt for the certificate. The server renews the certificate by itself.
 - `status`: shows for each server whether it answers and which version of each site it serves.
@@ -53,7 +53,7 @@ azproxy status
 ## Guides
 
 - [Start a site from a template](/pages/proxy/docs/templates): the 12 templates of `azproxy template`, and the 9 that AzDrive offers.
-- [Package a page](/pages/proxy/docs/package): the `.sdt` file, `sdt.toml`, the checks and the owner key.
+- [Package a page](/pages/proxy/docs/package): the `.sdt` file, `azproxy.json`, the checks and the owner key.
 - [Install the proxy](/pages/proxy/docs/install-proxy): the server, groups of servers (networks), a second proxy on one server, removing a proxy.
 - [Connect your domain](/pages/proxy/docs/connect-your-domain): DNS records and the HTTPS certificate.
 - [Update and roll back](/pages/proxy/docs/update-and-rollback): two versions online, a share of the visitors, a preview link, going back.
@@ -68,7 +68,7 @@ azproxy status
 
 ## How it works
 
-A page is a folder with a file `sdt.toml` that names the site and its hosts. `azproxy package` turns the folder into one file and signs it with your owner key. The key makes one publisher. Every proxy keeps the id of the publisher and takes only files that this publisher signed.
+A page is a folder with a file `azproxy.json` that names the site and its hosts. `azproxy package` turns the folder into one file and signs it with your owner key. The key makes one publisher. Every proxy keeps the id of the publisher and takes only files that this publisher signed.
 
 A proxy serves many sites, each by its host. A request is answered by the site that its `Host` names. A host that is no site gets the answer 421. A proxy with no site answers 503.
 

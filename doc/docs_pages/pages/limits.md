@@ -63,7 +63,7 @@ Caps of the `.sdt` file:
 - `entry-bytes`: the size of one file unpacked. 128 MiB.
 - `unpacked-bytes`: the size of all files unpacked together. 2 GiB; at most 1 TiB.
 - `ratio`: unpacked to packed, for one file and for all; a file under 1 MiB is exempt. 100; at most 10,000.
-- `meta-bytes`: the size of `sdt.toml`. 16 MiB; at most 64 MiB.
+- `meta-bytes`: the size of the text that is signed, with one line for each file. 16 MiB; at most 64 MiB.
 
 Caps of the visitors on a page:
 
