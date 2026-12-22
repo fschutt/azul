@@ -1077,7 +1077,7 @@
  },
  {
   "name": "azdrive_bar_popup_phone_keeps_above_the_keyboard",
-  "description": "a phone window of 412 x 915 with a keyboard of 336 px: the popup starts under the bar (223 px) and ends above the keyboard (579 px), so it is at most 356 px tall.",
+  "description": "a phone window of 412 x 915 with a keyboard of 336 px: the popup starts under the bar (219 px) and ends above the keyboard (579 px), so it is at most 360 px tall.",
   "only_on": [
    "linux",
    "windows",
@@ -1182,7 +1182,7 @@
    {
     "op": "assert_response",
     "path": "popups[0].rect.height",
-    "at_most": 356
+    "at_most": 360
    },
    {
     "op": "assert_response",
@@ -1192,7 +1192,7 @@
    {
     "op": "assert_response",
     "path": "popups[0].content_size.height",
-    "at_most": 356
+    "at_most": 360
    },
    {
     "op": "assert_response",

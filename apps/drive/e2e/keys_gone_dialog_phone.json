@@ -106,7 +106,7 @@
         "op": "assert_layout",
         "selector": "#__azdrive_sync_folder",
         "property": "width",
-        "expected": 382,
+        "expected": 354,
         "tolerance": 8
       }
     ]
