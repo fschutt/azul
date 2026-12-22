@@ -6,7 +6,7 @@
 use azcloud_kit::azlin_contract::{BucketOp, DriveAccess, ReadOnlyWhy};
 
 use crate::{
-    access::{op_of, passes_allowed, refusal, requests},
+    access::{op_of, passes_allowed, refusal, requests, resting},
     actions::Action,
 };
 
@@ -114,4 +114,34 @@ fn a_drive_being_moved_holds_an_encrypted_drives_deletes_and_its_sync_until_the_
     assert!(passes_allowed(DriveAccess::ReadOnly(ReadOnlyWhy::Unpaid), true));
     assert!(!passes_allowed(DriveAccess::Banned, true));
     assert_ne!(azul_appkit::l10n::t("azdrive-sync-status-moving"), "azdrive-sync-status-moving");
+}
+
+/// A drive that is being closed only gives its files away: nothing is added or deleted, the sync rests
+/// and the status line says why. No read-only state whose sync rests goes without words: such a drive
+/// looked up to date while nothing was uploaded.
+#[test]
+fn a_drive_being_closed_only_gives_its_files_and_every_resting_sync_says_why() {
+    let _words = crate::l10n::in_english();
+    let closing = DriveAccess::ReadOnly(ReadOnlyWhy::Closing);
+    for action in WRITES.iter().chain(DELETES.iter()) {
+        for encrypted in [false, true] {
+            let said = refusal(action, closing, encrypted).unwrap_or_else(|| panic!("{action:?}"));
+            assert!(said.contains("closed"), "{said}");
+        }
+    }
+    assert_eq!(refusal(&Action::Download, closing, true), None);
+    assert!(!passes_allowed(closing, false) && !passes_allowed(closing, true));
+    assert_ne!(azul_appkit::l10n::t("azdrive-sync-status-closing"), "azdrive-sync-status-closing");
+    for why in [
+        ReadOnlyWhy::Unpaid,
+        ReadOnlyWhy::LockdownPending,
+        ReadOnlyWhy::Operator,
+        ReadOnlyWhy::Moving,
+        ReadOnlyWhy::Closing,
+        ReadOnlyWhy::Unknown,
+    ] {
+        let access = DriveAccess::ReadOnly(why);
+        let rests = !passes_allowed(access, false) || !passes_allowed(access, true);
+        assert!(!rests || resting(access).is_some(), "{why:?}: the sync rests without a word");
+    }
 }

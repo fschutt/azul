@@ -578,6 +578,7 @@ azdrive-sync-status-mass-delete = Wartet auf Bestätigung: { $count ->
     } gelöscht
 azdrive-sync-status-read-only = Schreibgeschützt
 azdrive-sync-status-lockdown = Pausiert: Die Sperrung mit dem Wiederherstellungscode steht aus
+azdrive-sync-status-closing = Pausiert: Das Laufwerk wird geschlossen
 azdrive-sync-status-moving = Pausiert: Das Laufwerk zieht um; die Synchronisierung geht nach dem Umzug weiter
 azdrive-sync-status-syncing = Synchronisiere…
 azdrive-sync-status-syncing-files = { $count ->

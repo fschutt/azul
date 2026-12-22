@@ -81,7 +81,7 @@ impl ClosingState {
     }
 }
 
-/// The answer to `POST /v1/drives/{id}/close`, to its `DELETE`, and to `GET /v1/closings/{receipt}`, which asks
+/// The answer to `POST /v1/drives/{id}/close`, to `POST .../close/cancel`, and to `GET /v1/closings/{receipt}`, which asks
 /// for nothing but the receipt: after the end there is no drive any more that could ask.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClosingWire {

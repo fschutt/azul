@@ -580,6 +580,7 @@ azdrive-sync-status-mass-delete = Waiting for you: { $count ->
     } would be deleted
 azdrive-sync-status-read-only = Read-only
 azdrive-sync-status-lockdown = Paused: the lockdown with the recovery code is pending
+azdrive-sync-status-closing = Paused: the drive is being closed
 azdrive-sync-status-moving = Paused: the drive is being moved; syncing resumes after the move
 azdrive-sync-status-syncing = Syncing…
 azdrive-sync-status-syncing-files = Syncing { $count ->

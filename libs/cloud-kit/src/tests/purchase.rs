@@ -35,6 +35,7 @@ fn send(server: &TokenServer<'_>, what: &str, claim: &ClaimKey) -> Result<(), To
         vat_country: "DE",
         withdrawal_consent: true,
         payer: &[],
+        business_vat_id: None,
     };
     let new = CheckoutFor::NewDrive;
     match what {
@@ -45,7 +46,7 @@ fn send(server: &TokenServer<'_>, what: &str, claim: &ClaimKey) -> Result<(), To
             server.checkout_via("1TB", 12, &via, claim, new).map(|_| ())
         }
         "a new drive, by cash" => {
-            server.checkout_cash("1TB", 12, "DE", true, claim, new).map(|_| ())
+            server.checkout_cash("1TB", 12, "DE", None, true, claim, new).map(|_| ())
         }
         "the next months under the price lock" => {
             let renewal = CheckoutFor::Renewal(&lock);
