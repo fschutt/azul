@@ -150,6 +150,12 @@ for where in one two; do hasnt 'post 4242' "$(ask "$where" 4242)"; done
 must azproxy database restore --site "$site" --proxy one --network main --from "$good"
 for where in one two; do has 'post 4242' "$(ask "$where" 4242)"; done
 
+step "the database is gone, by the site's own user: restore all the same"
+on one mariadb --protocol=socket -e "DROP DATABASE \`$(conf "$site" database)\`"
+gone="$(azproxy database restore --site "$site" --proxy one --network main --from "$good" 2>&1)"; echo "$gone"
+has 'could not be saved into a backup' "$gone"
+for where in one two; do has 'post 4242' "$(ask "$where" 4242)"; done
+
 step "a damaged backup is refused, and the site stays"
 on one bash -c "cd /var/lib/azproxy-database/backups/$site && cp -p $good keep && printf x >> $good"
 has 'not the file that was written' "$(refused azproxy database restore --site "$site" --proxy one --network main --from "$good")"
