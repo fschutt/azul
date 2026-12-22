@@ -255,3 +255,17 @@ fn the_signing_key_of_p256_is_wiped_when_it_is_dropped_with_the_features_of_the_
     // `Secret` wipes too, and `Es256Key::secret` is one.
     needs::<Secret<ES256_SECRET_LEN>>();
 }
+
+#[test]
+fn a_public_key_is_an_uncompressed_point_on_the_curve() {
+    let key = Es256Key::from_secret(&[7u8; ES256_SECRET_LEN]).unwrap();
+    let public = key.public_sec1();
+    assert!(es256_public_check(public));
+    let mut off_the_curve = *public;
+    off_the_curve[64] ^= 1;
+    let mut compressed = public[..33].to_vec();
+    compressed[0] = 0x02 | (public[64] & 1);
+    for bad in [&off_the_curve[..], &compressed, &public[..64], &[], &[0u8; 65], &[4u8; 65]] {
+        assert!(!es256_public_check(bad), "{} bytes", bad.len());
+    }
+}

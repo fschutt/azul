@@ -54,6 +54,13 @@ fn key_of(public_sec1: &[u8]) -> Option<VerifyingKey> {
     VerifyingKey::from_sec1_bytes(public_sec1).ok()
 }
 
+/// Whether `public_sec1` is a public key of this scheme: the 65 bytes of an uncompressed point that lies
+/// on the curve. A caller that keeps a key asks before it keeps it.
+#[must_use]
+pub fn es256_public_check(public_sec1: &[u8]) -> bool {
+    key_of(public_sec1).is_some()
+}
+
 /// Whether `signature` (`r || s`, 64 bytes) is a signature of `message` under the public key
 /// `public_sec1`. Every malformed input gives `false`.
 #[must_use]
