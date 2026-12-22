@@ -280,7 +280,7 @@
                                 },
                                 {
                                     "type": "command",
-                                    "content": "sudo apt update && sudo apt install azul"
+                                    "content": "sudo apt update && sudo apt install -y azul"
                                 },
                                 {
                                     "type": "command",
@@ -704,7 +704,7 @@
                                 },
                                 {
                                     "type": "command",
-                                    "content": "sudo apt update && sudo apt install azul"
+                                    "content": "sudo apt update && sudo apt install -y azul"
                                 },
                                 {
                                     "type": "command",
@@ -1046,7 +1046,7 @@
                                 },
                                 {
                                     "type": "command",
-                                    "content": "sudo apt update && sudo apt install azul"
+                                    "content": "sudo apt update && sudo apt install -y azul"
                                 },
                                 {
                                     "type": "command",
@@ -1388,7 +1388,7 @@
                                 },
                                 {
                                     "type": "command",
-                                    "content": "sudo apt update && sudo apt install azul"
+                                    "content": "sudo apt update && sudo apt install -y azul"
                                 },
                                 {
                                     "type": "command",
@@ -1730,7 +1730,7 @@
                                 },
                                 {
                                     "type": "command",
-                                    "content": "sudo apt update && sudo apt install azul"
+                                    "content": "sudo apt update && sudo apt install -y azul"
                                 },
                                 {
                                     "type": "command",
@@ -2072,7 +2072,7 @@
                                 },
                                 {
                                     "type": "command",
-                                    "content": "sudo apt update && sudo apt install azul"
+                                    "content": "sudo apt update && sudo apt install -y azul"
                                 },
                                 {
                                     "type": "command",
@@ -2415,7 +2415,7 @@
                                 },
                                 {
                                     "type": "command",
-                                    "content": "sudo apt update && sudo apt install azul"
+                                    "content": "sudo apt update && sudo apt install -y azul"
                                 },
                                 {
                                     "type": "command",
@@ -2987,6 +2987,7 @@
                         }
                     ],
                     "bundle": {
+                        "azul-d/": "./",
                         "azul.d": "azul.d",
                         "hello-world.d": "hello-world.d"
                     }
@@ -3008,7 +3009,7 @@
                                 },
                                 {
                                     "type": "command",
-                                    "content": "sudo apt update && sudo apt install azul"
+                                    "content": "sudo apt update && sudo apt install -y azul"
                                 },
                                 {
                                     "type": "command",
@@ -3274,7 +3275,7 @@
                                 },
                                 {
                                     "type": "command",
-                                    "content": "sudo apt update && sudo apt install azul"
+                                    "content": "sudo apt update && sudo apt install -y azul"
                                 },
                                 {
                                     "type": "command",
@@ -3519,7 +3520,7 @@
                                 },
                                 {
                                     "type": "command",
-                                    "content": "sudo apt update && sudo apt install azul"
+                                    "content": "sudo apt update && sudo apt install -y azul"
                                 },
                                 {
                                     "type": "command",
@@ -3923,7 +3924,7 @@
                             "os": [
                                 "linux"
                             ],
-                            "description": "Debian / Ubuntu: install libazul from the self-hosted apt repository (JNA loads libazul.so from /usr/lib), then compile the generated binding and the hello-world with kotlinc",
+                            "description": "Debian / Ubuntu: install libazul from the self-hosted apt repository (JNA loads libazul.so from /usr/lib), then compile the hello-world with kotlinc against the binding azul-kotlin.jar",
                             "steps": [
                                 {
                                     "type": "command",
@@ -3931,11 +3932,11 @@
                                 },
                                 {
                                     "type": "command",
-                                    "content": "sudo apt update && sudo apt install azul"
+                                    "content": "sudo apt update && sudo apt install -y azul"
                                 },
                                 {
                                     "type": "command",
-                                    "content": "curl -LO https://github.com/fschutt/azul/releases/download/$VERSION/Azul.kt"
+                                    "content": "curl -o azul-kotlin.jar $HOSTNAME/ui/maven/rs/azul/azul-kotlin/$VERSION/azul-kotlin-$VERSION.jar"
                                 },
                                 {
                                     "type": "command",
@@ -3947,11 +3948,11 @@
                                 },
                                 {
                                     "type": "command",
-                                    "content": "kotlinc -J-Xmx4g -cp jna.jar Azul.kt HelloWorld.kt -include-runtime -d hello-world.jar"
+                                    "content": "kotlinc -cp azul-kotlin.jar:jna.jar HelloWorld.kt -include-runtime -d hello-world.jar"
                                 },
                                 {
                                     "type": "command",
-                                    "content": "java -cp hello-world.jar:jna.jar com.azul.HelloWorldKt"
+                                    "content": "java -cp hello-world.jar:azul-kotlin.jar:jna.jar com.azul.HelloWorldKt"
                                 }
                             ]
                         },
@@ -3961,7 +3962,7 @@
                             "os": [
                                 "linux"
                             ],
-                            "description": "Download the prebuilt library, the generated Azul.kt binding, the hello-world source, and JNA, then compile with kotlinc and run",
+                            "description": "Download the prebuilt library, the binding azul-kotlin.jar, the hello-world source, and JNA, then compile with kotlinc and run",
                             "steps": [
                                 {
                                     "type": "command",
@@ -3969,7 +3970,7 @@
                                 },
                                 {
                                     "type": "command",
-                                    "content": "curl -LO https://github.com/fschutt/azul/releases/download/$VERSION/Azul.kt"
+                                    "content": "curl -o azul-kotlin.jar $HOSTNAME/ui/maven/rs/azul/azul-kotlin/$VERSION/azul-kotlin-$VERSION.jar"
                                 },
                                 {
                                     "type": "command",
@@ -3981,11 +3982,11 @@
                                 },
                                 {
                                     "type": "command",
-                                    "content": "kotlinc -J-Xmx4g -cp jna.jar Azul.kt HelloWorld.kt -include-runtime -d hello-world.jar"
+                                    "content": "kotlinc -cp azul-kotlin.jar:jna.jar HelloWorld.kt -include-runtime -d hello-world.jar"
                                 },
                                 {
                                     "type": "command",
-                                    "content": "java -Djna.library.path=. -cp hello-world.jar:jna.jar com.azul.HelloWorldKt"
+                                    "content": "java -Djna.library.path=. -cp hello-world.jar:azul-kotlin.jar:jna.jar com.azul.HelloWorldKt"
                                 }
                             ]
                         },
@@ -4007,7 +4008,7 @@
                                 },
                                 {
                                     "type": "command",
-                                    "content": "curl -LO https://github.com/fschutt/azul/releases/download/$VERSION/Azul.kt"
+                                    "content": "curl -o azul-kotlin.jar $HOSTNAME/ui/maven/rs/azul/azul-kotlin/$VERSION/azul-kotlin-$VERSION.jar"
                                 },
                                 {
                                     "type": "command",
@@ -4019,11 +4020,11 @@
                                 },
                                 {
                                     "type": "command",
-                                    "content": "kotlinc -J-Xmx4g -cp jna.jar Azul.kt HelloWorld.kt -include-runtime -d hello-world.jar"
+                                    "content": "kotlinc -cp azul-kotlin.jar:jna.jar HelloWorld.kt -include-runtime -d hello-world.jar"
                                 },
                                 {
                                     "type": "command",
-                                    "content": "java -XstartOnFirstThread -Djna.library.path=\"$(brew --prefix)/lib\" -cp hello-world.jar:jna.jar com.azul.HelloWorldKt"
+                                    "content": "java -XstartOnFirstThread -Djna.library.path=\"$(brew --prefix)/lib\" -cp hello-world.jar:azul-kotlin.jar:jna.jar com.azul.HelloWorldKt"
                                 }
                             ]
                         },
@@ -4033,7 +4034,7 @@
                             "os": [
                                 "macos"
                             ],
-                            "description": "Download the prebuilt library, the generated Azul.kt binding, the hello-world source, and JNA, then compile with kotlinc and run",
+                            "description": "Download the prebuilt library, the binding azul-kotlin.jar, the hello-world source, and JNA, then compile with kotlinc and run",
                             "steps": [
                                 {
                                     "type": "command",
@@ -4041,7 +4042,7 @@
                                 },
                                 {
                                     "type": "command",
-                                    "content": "curl -LO https://github.com/fschutt/azul/releases/download/$VERSION/Azul.kt"
+                                    "content": "curl -o azul-kotlin.jar $HOSTNAME/ui/maven/rs/azul/azul-kotlin/$VERSION/azul-kotlin-$VERSION.jar"
                                 },
                                 {
                                     "type": "command",
@@ -4053,11 +4054,11 @@
                                 },
                                 {
                                     "type": "command",
-                                    "content": "kotlinc -J-Xmx4g -cp jna.jar Azul.kt HelloWorld.kt -include-runtime -d hello-world.jar"
+                                    "content": "kotlinc -cp azul-kotlin.jar:jna.jar HelloWorld.kt -include-runtime -d hello-world.jar"
                                 },
                                 {
                                     "type": "command",
-                                    "content": "java -XstartOnFirstThread -Djna.library.path=. -cp hello-world.jar:jna.jar com.azul.HelloWorldKt"
+                                    "content": "java -XstartOnFirstThread -Djna.library.path=. -cp hello-world.jar:azul-kotlin.jar:jna.jar com.azul.HelloWorldKt"
                                 }
                             ]
                         }
@@ -4174,7 +4175,7 @@
                                 },
                                 {
                                     "type": "command",
-                                    "content": "sudo apt update && sudo apt install azul"
+                                    "content": "sudo apt update && sudo apt install -y azul"
                                 },
                                 {
                                     "type": "command",
@@ -4427,15 +4428,15 @@
                                 },
                                 {
                                     "type": "command",
-                                    "content": "curl -O $HOSTNAME/ui/release/$VERSION/hello-world.nim"
+                                    "content": "curl -o hello_world.nim $HOSTNAME/ui/release/$VERSION/hello-world.nim"
                                 },
                                 {
                                     "type": "command",
-                                    "content": "nim c -d:release hello-world.nim"
+                                    "content": "nim c -d:release hello_world.nim"
                                 },
                                 {
                                     "type": "command",
-                                    "content": "LD_LIBRARY_PATH=. ./hello-world"
+                                    "content": "LD_LIBRARY_PATH=. ./hello_world"
                                 }
                             ]
                         },
@@ -4457,15 +4458,15 @@
                                 },
                                 {
                                     "type": "command",
-                                    "content": "curl -O $HOSTNAME/ui/release/$VERSION/hello-world.nim"
+                                    "content": "curl -o hello_world.nim $HOSTNAME/ui/release/$VERSION/hello-world.nim"
                                 },
                                 {
                                     "type": "command",
-                                    "content": "nim c -d:release hello-world.nim"
+                                    "content": "nim c -d:release hello_world.nim"
                                 },
                                 {
                                     "type": "command",
-                                    "content": "DYLD_LIBRARY_PATH=. ./hello-world"
+                                    "content": "DYLD_LIBRARY_PATH=. ./hello_world"
                                 }
                             ]
                         },
@@ -4487,15 +4488,15 @@
                                 },
                                 {
                                     "type": "command",
-                                    "content": "curl -O $HOSTNAME/ui/release/$VERSION/hello-world.nim"
+                                    "content": "curl -o hello_world.nim $HOSTNAME/ui/release/$VERSION/hello-world.nim"
                                 },
                                 {
                                     "type": "command",
-                                    "content": "nim c -d:release hello-world.nim"
+                                    "content": "nim c -d:release hello_world.nim"
                                 },
                                 {
                                     "type": "command",
-                                    "content": ".\\hello-world.exe"
+                                    "content": ".\\hello_world.exe"
                                 }
                             ]
                         }
@@ -4719,7 +4720,7 @@
                                 },
                                 {
                                     "type": "command",
-                                    "content": "sudo apt update && sudo apt install azul"
+                                    "content": "sudo apt update && sudo apt install -y azul"
                                 },
                                 {
                                     "type": "command",
@@ -4735,7 +4736,7 @@
                                 },
                                 {
                                     "type": "command",
-                                    "content": "dune exec ./hello_world.exe"
+                                    "content": "ulimit -s unlimited && dune exec ./hello_world.exe"
                                 }
                             ]
                         },
@@ -4765,7 +4766,7 @@
                                 },
                                 {
                                     "type": "command",
-                                    "content": "LD_LIBRARY_PATH=. dune exec ./hello_world.exe"
+                                    "content": "ulimit -s unlimited && LD_LIBRARY_PATH=. dune exec ./hello_world.exe"
                                 }
                             ]
                         },
@@ -5067,7 +5068,7 @@
                                 },
                                 {
                                     "type": "command",
-                                    "content": "sudo apt update && sudo apt install azul"
+                                    "content": "sudo apt update && sudo apt install -y azul"
                                 },
                                 {
                                     "type": "command",
@@ -5402,12 +5403,8 @@
                             "os": [
                                 "linux"
                             ],
-                            "description": "Build from source: the PHP binding is a Zend extension compiled from the azul repository (there is no prebuilt extension yet), so this needs a Rust toolchain, a checkout at the release tag and the code generator; pHP's full-GUI counter needs the native Zend extension (ext-php-rs). The release ships the desktop libazul (not a PHP module), so build the php-extension flavor from the azul source, then run the driver with it. See examples/php/README.md.",
+                            "description": "Build from source: the PHP binding is a Zend extension compiled from the azul repository (there is no prebuilt extension yet), so this needs a Rust toolchain, a checkout at the release tag and the code generator; the counter needs the native Zend extension (ext-php-rs). The release ships the desktop libazul (not a PHP module), so build the php-extension flavor from the azul source, then run the driver with it.",
                             "steps": [
-                                {
-                                    "type": "command",
-                                    "content": "curl -O $HOSTNAME/ui/release/$VERSION/hello-world.php"
-                                },
                                 {
                                     "type": "command",
                                     "content": "git clone --depth 1 --branch $VERSION https://github.com/fschutt/azul && cd azul"
@@ -5422,7 +5419,7 @@
                                 },
                                 {
                                     "type": "command",
-                                    "content": "php -d extension=$PWD/target/phpext/release/libazul.so hello-world.php"
+                                    "content": "php -d extension=$PWD/target/phpext/release/libazul.so examples/php/hello-world.php"
                                 }
                             ]
                         },
@@ -5432,12 +5429,8 @@
                             "os": [
                                 "macos"
                             ],
-                            "description": "Build from source: the PHP binding is a Zend extension compiled from the azul repository (there is no prebuilt extension yet), so this needs a Rust toolchain, a checkout at the release tag and the code generator; pHP's full-GUI counter needs the native Zend extension (ext-php-rs). The release ships the desktop libazul (not a PHP module), so build the php-extension flavor from the azul source, then run the driver with it. See examples/php/README.md.",
+                            "description": "Build from source: the PHP binding is a Zend extension compiled from the azul repository (there is no prebuilt extension yet), so this needs a Rust toolchain, a checkout at the release tag and the code generator; the counter needs the native Zend extension (ext-php-rs). The release ships the desktop libazul (not a PHP module), so build the php-extension flavor from the azul source, then run the driver with it.",
                             "steps": [
-                                {
-                                    "type": "command",
-                                    "content": "curl -O $HOSTNAME/ui/release/$VERSION/hello-world.php"
-                                },
                                 {
                                     "type": "command",
                                     "content": "git clone --depth 1 --branch $VERSION https://github.com/fschutt/azul && cd azul"
@@ -5456,7 +5449,7 @@
                                 },
                                 {
                                     "type": "command",
-                                    "content": "php -d extension=$PWD/target/phpext/release/libazul.dylib hello-world.php"
+                                    "content": "php -d extension=$PWD/target/phpext/release/libazul.dylib examples/php/hello-world.php"
                                 }
                             ]
                         },
@@ -5466,12 +5459,8 @@
                             "os": [
                                 "windows"
                             ],
-                            "description": "Build from source: the PHP binding is a Zend extension compiled from the azul repository (there is no prebuilt extension yet), so this needs a Rust toolchain, a checkout at the release tag and the code generator; pHP's full-GUI counter needs the native Zend extension (ext-php-rs). The release ships the desktop libazul (not a PHP module), so build the php-extension flavor from the azul source, then run the driver with it. See examples/php/README.md.",
+                            "description": "Build from source: the PHP binding is a Zend extension compiled from the azul repository (there is no prebuilt extension yet), so this needs a Rust toolchain, a checkout at the release tag and the code generator; the counter needs the native Zend extension (ext-php-rs). The release ships the desktop libazul (not a PHP module), so build the php-extension flavor from the azul source, then run the driver with it.",
                             "steps": [
-                                {
-                                    "type": "command",
-                                    "content": "curl -O $HOSTNAME/ui/release/$VERSION/hello-world.php"
-                                },
                                 {
                                     "type": "command",
                                     "content": "git clone --depth 1 --branch $VERSION https://github.com/fschutt/azul && cd azul"
@@ -5486,7 +5475,7 @@
                                 },
                                 {
                                     "type": "command",
-                                    "content": "php -d extension=%CD%\\target\\phpext\\release\\azul.dll hello-world.php"
+                                    "content": "php -d extension=%CD%\\target\\phpext\\release\\azul.dll examples\\php\\hello-world.php"
                                 }
                             ]
                         }
@@ -5592,6 +5581,14 @@
                             ],
                             "description": "Install the abi3 wheel from the azul.rs package index - a standard PEP 503 simple index, so it works with pip, uv, poetry or pdm (e.g. `uv pip install azul --index-url $HOSTNAME/ui`)",
                             "steps": [
+                                {
+                                    "type": "command",
+                                    "content": "python3 -m venv azul-env"
+                                },
+                                {
+                                    "type": "command",
+                                    "content": "source azul-env/bin/activate"
+                                },
                                 {
                                     "type": "command",
                                     "content": "pip install azul --index-url $HOSTNAME/ui"
@@ -5981,6 +5978,10 @@
                                 },
                                 {
                                     "type": "command",
+                                    "content": "export PATH=\"$PATH:$HOME/.cache/scalacli/local-repo/bin/scala-cli\""
+                                },
+                                {
+                                    "type": "command",
                                     "content": "curl -O $HOSTNAME/ui/release/$VERSION/HelloWorld.scala"
                                 },
                                 {
@@ -6036,7 +6037,10 @@
                     ],
                     "bundle": {
                         "HelloWorld.scala": "HelloWorld.scala",
-                        "azul-java.zip": "azul-java/"
+                        "azul-java.zip": "azul-java/",
+                        "build.properties": "project/build.properties",
+                        "build.sbt": "build.sbt",
+                        "plugins.sbt": "project/plugins.sbt"
                     }
                 },
                 "smalltalk": {
@@ -6412,7 +6416,7 @@
                                 },
                                 {
                                     "type": "command",
-                                    "content": "sudo apt update && sudo apt install azul"
+                                    "content": "sudo apt update && sudo apt install -y azul"
                                 },
                                 {
                                     "type": "command",
