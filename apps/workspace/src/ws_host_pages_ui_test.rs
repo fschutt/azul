@@ -76,8 +76,6 @@ fn the_card_of_a_proxy_page_has_its_address_machines_dns_versions_and_buttons() 
     let card = page_card(&m.ws, &app(), &id_of(&m, "Company site"));
     for id in [
         "workspace-page-detail",
-        "workspace-page-mode-link",
-        "workspace-page-mode-proxy",
         "workspace-page-address",
         "workspace-page-address-edit",
         "workspace-page-vm-0",
@@ -96,6 +94,7 @@ fn the_card_of_a_proxy_page_has_its_address_machines_dns_versions_and_buttons() 
     assert!(!has_id(&card, "workspace-page-vm-3"));
     assert!(!has_id(&card, "workspace-page-link-visible"), "a Proxy page has no share link");
     assert!(!has_id(&card, "workspace-page-not-allowed"));
+    assert!(!has_id(&card, "workspace-page-mode-link"), "nothing serves a Link page: it is not offered");
 }
 
 #[test]
@@ -103,7 +102,7 @@ fn the_card_of_a_link_page_has_its_link_and_no_address_or_machine() {
     let _words = crate::l10n::in_english();
     let m = manager(0);
     let card = page_card(&m.ws, &app(), &id_of(&m, "Product launch"));
-    for id in ["workspace-page-link-visible", "workspace-page-link-paste", "workspace-page-link-remove", "workspace-page-roll-back"] {
+    for id in ["workspace-page-mode-link", "workspace-page-mode-proxy", "workspace-page-link-visible", "workspace-page-link-paste", "workspace-page-link-remove", "workspace-page-roll-back"] {
         assert!(has_id(&card, id), "{id}");
     }
     for id in ["workspace-page-address", "workspace-page-vm-0", "workspace-page-dns", "workspace-page-link-none"] {
@@ -158,7 +157,6 @@ fn a_member_sees_the_card_with_the_reason_and_the_buttons_dim() {
     let card = page_card(&m.ws, &app(), &id_of(&m, "Company site"));
     assert!(has_id(&card, "workspace-page-not-allowed"));
     assert!(has_id(&card, "workspace-page-vm-0"), "the switch is there, dim");
-    assert!(has_id(&card, "workspace-page-mode-proxy"));
     assert!(has_id(&card, "workspace-page-pause"));
 }
 
@@ -233,20 +231,22 @@ fn the_links_tab_lists_the_link_pages_with_what_can_be_done_with_each() {
 }
 
 #[test]
-fn with_no_link_page_the_tab_says_so() {
-    let _words = crate::l10n::in_english();
-    let mut m = manager(2);
-    m.ws.workspace.pages.list.retain(|p| p.mode == PageMode::Proxy);
-    let dom = page(&m, &app());
-    assert!(has_id(&dom, "workspace-links-empty"));
-    assert!(!has_id(&dom, "workspace-link-row-0"));
-}
-
-#[test]
 fn the_tab_that_is_open_decides_the_page() {
     let _words = crate::l10n::in_english();
     for (tab, id) in [(0, "workspace-page-pages"), (1, "workspace-page-pagesvms"), (2, "workspace-page-links")] {
         let m = manager(tab);
         assert!(has_id(&page(&m, &app()), id), "tab {tab}");
+    }
+}
+
+/// `--screen requests`: the number of its tab depends on whether the tab of the share links is there.
+#[test]
+fn a_start_opens_the_requests_with_and_without_link_pages() {
+    for links in [true, false] {
+        let mut m = manager(0);
+        m.ws.open_section(Section::Overview);
+        m.ws.workspace.pages.list.retain(|page| links || page.mode != PageMode::Link);
+        crate::begin(&mut m, Some("requests"), false);
+        assert_eq!(m.ws.view(), crate::ws_nav::View::Requests, "{links}");
     }
 }

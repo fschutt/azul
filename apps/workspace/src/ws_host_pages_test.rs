@@ -110,7 +110,7 @@ fn a_press_on_a_page_opens_it_and_on_a_phone_as_a_sheet() {
 fn a_sheet_opens_with_its_form_empty_or_with_what_it_is_about() {
     let ws = with_sheet(PageSheet::Add);
     assert!(ws.pages_ui.drafts.file.is_empty() && ws.pages_ui.drafts.name.is_empty() && ws.pages_ui.drafts.address.is_empty());
-    assert_eq!(ws.pages_ui.mode, PageMode::Link);
+    assert_eq!(ws.pages_ui.mode, PageMode::Proxy);
     let id = page(&ws, "Company site");
     let ws = with_sheet(PageSheet::Rename { id: id.clone() });
     assert_eq!(ws.pages_ui.drafts.name, "Company site");
@@ -221,6 +221,7 @@ fn a_link_page_is_added_with_its_link_and_the_part_that_opens_it_goes_to_the_key
     let mut ws = with_sheet(PageSheet::Add);
     ws.pages_ui.drafts.file = "Report.sdt".to_string();
     ws.pages_ui.drafts.link = LINK.to_string();
+    ws.pages_ui.mode = PageMode::Link;
     let out = go(&mut ws, PagesAct::SavePage);
     assert_eq!(notice_key(&ws), None);
     assert_eq!(ws.sheet, Sheet::None);
@@ -274,6 +275,7 @@ fn a_link_that_is_refused_in_the_form_is_cleared_and_adds_nothing() {
     let mut ws = with_sheet(PageSheet::Add);
     ws.pages_ui.drafts.file = "Report.sdt".to_string();
     ws.pages_ui.drafts.link = "http://view.example.org/s/1".to_string();
+    ws.pages_ui.mode = PageMode::Link;
     let before = ws.workspace.clone();
     let out = go(&mut ws, PagesAct::SavePage);
     assert_eq!(notice_key(&ws), Some("azworkspace-pages-link-not-https"));

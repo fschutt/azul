@@ -44,6 +44,16 @@ fn the_tab_is_there_from_the_second_network_on_and_only_in_the_sections_with_net
     assert_eq!(ws.views(), Section::Servers.views().to_vec());
 }
 
+/// The share links are there for the pages that have one.
+#[test]
+fn the_tab_of_the_share_links_goes_with_the_last_link_page() {
+    let mut ws = window();
+    ws.open_section(Section::Pages);
+    assert!(ws.views().contains(&View::Links));
+    ws.workspace.pages.list.retain(|page| page.mode != PageMode::Link);
+    assert!(!ws.views().contains(&View::Links));
+}
+
 #[test]
 fn the_open_view_follows_the_dynamic_tab_and_falls_back_when_it_goes() {
     let mut ws = window();

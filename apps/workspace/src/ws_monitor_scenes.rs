@@ -26,7 +26,7 @@ use azworkspace_core::{
 use crate::{
     ws::Ws,
     ws_e2e::{made_key, reset},
-    ws_monitor::{now, open_dashboard, tab_of, Editor, Export},
+    ws_monitor::{now, open_dashboard, Editor, Export},
     ws_nav::{Section, View},
 };
 
@@ -228,7 +228,7 @@ fn seed(ws: &mut Ws) {
 /// Opens `view` of `section`.
 fn open(ws: &mut Ws, section: Section, view: View) {
     ws.open_section(section);
-    ws.tab = tab_of(section, view).unwrap_or(0);
+    ws.tab = ws.views().iter().position(|one| *one == view).unwrap_or(0);
 }
 
 /// A dashboard of the user's with one panel, open on the Overview.

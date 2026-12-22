@@ -794,3 +794,11 @@ fn a_link_that_could_not_be_kept_is_dropped_by_the_report_and_its_store_name_is_
     assert_eq!(key(ws.drop_page_link("pag-99")), "azworkspace-pages-unknown");
     assert_eq!(crate::page_link::share_store_name(&id), "azlin-workspace-page-pag-1");
 }
+
+/// Nothing serves a Link page yet: a new page is none, and one that is there can be given servers.
+#[test]
+fn only_what_serves_a_page_is_offered() {
+    assert_eq!(PageMode::OFFERED, [PageMode::Proxy]);
+    assert_eq!(PageMode::Proxy.choices(), [PageMode::Proxy]);
+    assert_eq!(PageMode::Link.choices(), [PageMode::Link, PageMode::Proxy]);
+}

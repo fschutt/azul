@@ -60,8 +60,6 @@ fn the_card_of_a_proxy_page_has_its_address_machines_dns_versions_and_buttons() 
     let card = page_card(&model, &DeployUi::default(), &crate::ws_openfile::FileUi::default(), &crate::ws_connect::ConnectUi::default(), &stage.facts(), &app(), &id_of(&model, "Company site"));
     for id in [
         "workspace-page-detail",
-        "workspace-page-mode-link",
-        "workspace-page-mode-proxy",
         "workspace-page-address",
         "workspace-page-address-edit",
         "workspace-page-vm-0",
@@ -80,6 +78,7 @@ fn the_card_of_a_proxy_page_has_its_address_machines_dns_versions_and_buttons() 
     assert!(!has_id(&card, "workspace-page-vm-3"));
     assert!(!has_id(&card, "workspace-page-link-visible"), "a Proxy page has no share link");
     assert!(!has_id(&card, "workspace-page-not-allowed"));
+    assert!(!has_id(&card, "workspace-page-mode-link"), "nothing serves a Link page: it is not offered");
 }
 
 #[test]
@@ -87,7 +86,7 @@ fn the_card_of_a_link_page_has_its_link_and_no_address_or_machine() {
     let _words = crate::l10n::in_english();
     let (model, stage) = world();
     let card = page_card(&model, &DeployUi::default(), &crate::ws_openfile::FileUi::default(), &crate::ws_connect::ConnectUi::default(), &stage.facts(), &app(), &id_of(&model, "Product launch"));
-    for id in ["workspace-page-link-visible", "workspace-page-link-paste", "workspace-page-link-remove", "workspace-page-roll-back"] {
+    for id in ["workspace-page-mode-link", "workspace-page-mode-proxy", "workspace-page-link-visible", "workspace-page-link-paste", "workspace-page-link-remove", "workspace-page-roll-back"] {
         assert!(has_id(&card, id), "{id}");
     }
     for id in ["workspace-page-address", "workspace-page-vm-0", "workspace-page-dns", "workspace-page-link-none"] {
@@ -115,7 +114,6 @@ fn a_member_sees_the_card_with_the_reason_and_the_buttons_dim() {
     let card = page_card(&model, &DeployUi::default(), &crate::ws_openfile::FileUi::default(), &crate::ws_connect::ConnectUi::default(), &stage.facts(), &app(), &id_of(&model, "Company site"));
     assert!(has_id(&card, "workspace-page-not-allowed"));
     assert!(has_id(&card, "workspace-page-vm-0"), "the switch is there, dim");
-    assert!(has_id(&card, "workspace-page-mode-proxy"));
     assert!(has_id(&card, "workspace-page-pause"));
 }
 

@@ -161,7 +161,7 @@ pub(crate) struct PagesUi {
 
 impl Default for PagesUi {
     fn default() -> PagesUi {
-        PagesUi { page: None, mode: PageMode::Link, vms: Vec::new(), networks: Vec::new(), drafts: PagesDrafts::default() }
+        PagesUi { page: None, mode: PageMode::OFFERED[0], vms: Vec::new(), networks: Vec::new(), drafts: PagesDrafts::default() }
     }
 }
 
@@ -209,7 +209,7 @@ fn open_sheet(st: &mut PagesUi, model: &Workspace, sheet: PageSheet, cmds: &mut 
     cmds.push(Cmd::Unfocus);
     match &sheet {
         PageSheet::Add => {
-            st.mode = PageMode::Link;
+            st.mode = PageMode::OFFERED[0];
             st.vms.clear();
             st.networks.clear();
         }

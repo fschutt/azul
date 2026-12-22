@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_desktop_page_sheets",
-    "description": "What lies over the Pages section on a desktop window (1280 x 800, flora), as dialogs: one page, the form that adds a page as a Link page, the same form as a Proxy page with an address and two web servers ticked, an address that was refused because it names a machine and not a name, the address of a page, the share link to paste, a share link that was refused (and the field is empty again), the versions of a page, the question before a page is taken out, and the form that adds a web server.",
+    "description": "What lies over the Pages section on a desktop window (1280 x 800, flora), as dialogs: one page, the form that adds a page, the same form with an address and two web servers ticked, an address that was refused because it names a machine and not a name, the address of a page, the share link to paste, a share link that was refused (and the field is empty again), the versions of a page, the question before a page is taken out, and the form that adds a web server.",
     "only_on": [
       "linux",
       "windows",
@@ -100,15 +100,15 @@
         "selector": "#workspace-page-name"
       },
       {
-        "op": "assert_exists",
+        "op": "assert_not_exists",
         "selector": "#workspace-page-draft-link"
       },
       {
-        "op": "assert_exists",
+        "op": "assert_not_exists",
         "selector": "#workspace-page-draft-proxy"
       },
       {
-        "op": "assert_exists",
+        "op": "assert_not_exists",
         "selector": "#workspace-page-link"
       },
       {
@@ -120,7 +120,7 @@
         "selector": "#workspace-sheet-cancel"
       },
       {
-        "op": "assert_not_exists",
+        "op": "assert_exists",
         "selector": "#workspace-page-address-field"
       },
       {
@@ -137,7 +137,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Add a page: the file, the name, how it is served, and the field of the share link"
+        "text": "SHOT Add a page: the file, the name and the address"
       },
       {
         "op": "take_screenshot"
@@ -201,7 +201,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Add a Proxy page: the address, the web servers to tick and the sentence that the proxy reads the page in clear text"
+        "text": "SHOT Add a page, filled in: the address, the web servers to tick and the sentence that the proxy reads the page in clear text"
       },
       {
         "op": "take_screenshot"
