@@ -252,7 +252,8 @@ impl OwnDbBackend for SampleOwnDb {
     fn restore(&self, _ask: &Ask, _from: &str, _copy: bool, on: &mut dyn FnMut(Step)) -> Result<Done, Words> {
         SampleOwnDb::walk(on, &["backup", "load", "connect", "check"]);
         if let Some(own) = self.has().as_mut() {
-            own.before = Some(std::mem::replace(&mut own.database, format!("{}_r2", own.database)));
+            let next = format!("{}_r2", own.database);
+            own.before = Some(std::mem::replace(&mut own.database, next));
         }
         Ok(SampleOwnDb::everywhere())
     }

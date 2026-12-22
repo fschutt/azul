@@ -3,22 +3,22 @@
 # system. It installs, reads and writes over the link between the servers, makes a backup and reads it back, restores, goes back, updates and
 # removes. It needs podman (rootless is enough), 2 GB of disk and the network for the packages. Nothing of the machine itself is changed.
 #   bash libs/azproxy/smoke-database.sh <azproxy of the owner> <azproxy for a server> [ubuntu:24.04 | debian:12 | rockylinux:9]
-# KEEP=1 leaves the containers for a look; they are named database-bed-*.
+# KEEP=1 leaves the containers for a look; they are named database-bed-*, or BED_NAME-*.
 set -euo pipefail
 owner="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 server="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
 from="${3:-ubuntu:24.04}"
-name=database-bed
+name="${BED_NAME:-database-bed}"
 net=$name
 site=wp.bed.example
 base="$(mktemp -d "${TMPDIR:-/tmp}/database-bed.XXXXXX")"
 step() { printf '\n== %s\n' "$*"; }
 die() { echo "FAIL: $*"; exit 1; }
+clear() { podman rm -f -t 1 "$name-ctl" "$name-one" "$name-two" "$name-other" > /dev/null 2>&1 || true; }
 end() {
-  if [ -z "${KEEP:-}" ]; then
-    podman rm -f -t 1 "$name-ctl" "$name-one" "$name-two" "$name-other" > /dev/null 2>&1 || true
-    podman network rm "$net" > /dev/null 2>&1 || true
-  fi
+  [ -z "${KEEP:-}" ] || { echo "kept: $base and the containers $name-*"; return; }
+  clear
+  podman network rm "$net" > /dev/null 2>&1 || true
   rm -r "${base:?}"
 }
 trap end EXIT
@@ -39,6 +39,7 @@ RUN $packages
 STOPSIGNAL SIGRTMIN+3
 CMD ["/sbin/init"]
 BED
+clear
 podman network exists "$net" || podman network create "$net" > /dev/null
 mkdir "$base/bin"
 cp "$owner" "$base/bin/azproxy"; cp "$server" "$base/bin/azproxy-server"
@@ -55,7 +56,7 @@ key="$(on ctl cat /root/key.pub)"
 for where in one two; do
   echo "$key" | on "$where" bash -c 'mkdir -p /root/.ssh && chmod 700 /root/.ssh && cat > /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys'
   print="$(on "$where" ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | awk '{ print $2 }')"
-  azproxy install --ssh "root@$(address "$where")" --key /root/key --name "$where" --port 8080 --bind 0.0.0.0 --https-bind 0.0.0.0 --host-key "$print" --binary /bed/azproxy-server > /dev/null 2>&1 || die "azproxy on $where"
+  azproxy install --ssh "root@$(address "$where")" --key /root/key --name "$where" --port 8080 --bind 127.0.0.1 --https-bind 0.0.0.0 --host-key "$print" --binary /bed/azproxy-server > "$base/server-$where" 2>&1 || { cat "$base/server-$where"; die "azproxy on $where"; }
 done
 azproxy network create main one two > "$base/network" 2>&1 || { cat "$base/network"; die "the network"; }
 on ctl bash -c "mkdir -p /root/site && echo '<h1>bed</h1>' > /root/site/index.html && printf '{ \"format\": 3, \"site\": { \"name\": \"bed\", \"hosts\": [\"$site\"], \"kind\": \"static\" } }' > /root/site/azproxy.json"
@@ -127,7 +128,7 @@ step "a database of somebody else is left alone"
 echo "$key" | on other bash -c 'mkdir -p /root/.ssh && chmod 700 /root/.ssh && cat > /root/.ssh/authorized_keys'
 on other bash -c 'if command -v apt-get > /dev/null; then DEBIAN_FRONTEND=noninteractive apt-get -qq -y install --no-install-recommends mariadb-server; else dnf -q -y install mariadb-server; fi' > /dev/null 2>&1
 print="$(on other ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | awk '{ print $2 }')"
-azproxy install --ssh "root@$(address other)" --key /root/key --name other --port 8080 --bind 0.0.0.0 --host-key "$print" --binary /bed/azproxy-server > /dev/null 2>&1
+azproxy install --ssh "root@$(address other)" --key /root/key --name other --port 8080 --bind 127.0.0.1 --host-key "$print" --binary /bed/azproxy-server > /dev/null 2>&1
 azproxy deploy /root/site --site "$site" --proxy other > /dev/null 2>&1
 azproxy database install --site "$site" --proxy other 2>&1 | tee "$base/other" || true
 has 'is left alone' "$(cat "$base/other")"
