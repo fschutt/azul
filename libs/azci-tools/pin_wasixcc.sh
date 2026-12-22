@@ -60,7 +60,8 @@ azci_pin_wasixcc() {
 # azlin4 adds 0013, signal delivery without SIG_IGN calls or a null default handler (wasix-sysroot-azlin4),
 # azlin7 adds 0014-0033: IFTODT, getpriority/setpriority/nice, chmod checks its target, AF_UNIX address length, default actions end by the
 # signal, setitimer/alarm, kill and epoll_ctl give -1 and errno, posix_spawn with a null attr, five upstream fixes (relative paths per thread,
-# clang 22, XSI signal calls, futex timeout 0) and their tests (wasix-sysroot-azlin7; azlin5 and azlin6 were builds without a row). A line is
+# clang 22, XSI signal calls, futex timeout 0) and their tests (wasix-sysroot-azlin7; azlin5 and azlin6 were builds without a row),
+# azlin8 adds 0034: a child of system(), execv() and execl() gets the environment as it is now (wasix-sysroot-azlin8). A line is
 # pinned by its four AZCI_WASIXCC_<LINE>_* values.
 # The store keeps the five sysroots of a line as one tar (wasix-libc/bundle.py, top folder = the row name), read from the tools store in parts of
 # 1 MiB; its sha256 and then each sysroot's are checked. A row of tools.json takes a line with "wasixcc_pin": "<line>"; the other rows keep
@@ -107,6 +108,14 @@ sysroot-eh 7ef98924048a4ba4fa5e6d73ad4bd48aaed17acdd37f749259d67bafe2c60d9f
 sysroot-ehpic 36a3955ebf6aa281ca44559c23f719583d277b914b8ed3582c49f9e61b4a1626
 sysroot-exnref-eh c9302878b2d32a3bfa98ccd2d3e5534b4586590fc4f9eac03b6b32f6c0f77a17
 sysroot-exnref-ehpic e22488880351b5023b6e3873d37c8fc09af25a9bd6f6e263521a5fc640b1b9ee"
+AZCI_WASIXCC_AZLIN8_BLOB=https://tools.azlin.io/v1/blobs/sha384-2361416b49e397beca57cbde7abb69d1f6ac94e830ab5a58c7c1623b1e16a188e6bc2be1722a577916bc2c2079d6f21f
+AZCI_WASIXCC_AZLIN8_SHA256=6b5d15aaca95f30ece38ce054ec0ac63c7a4201fcd22138fc955663433cd3118
+AZCI_WASIXCC_AZLIN8_SIZE=30187520
+AZCI_WASIXCC_AZLIN8_SYSROOTS="sysroot c01296c4dc962885e8769c303c05b87fc762fcd60bac713a2d3a9bad034de185
+sysroot-eh 3ef8a699afd9afd882faf5918222121a937a519be0957c2fc72cba625b1dd0ec
+sysroot-ehpic 6614d44090061bcd9859693b385caaecfeb52218d3ea40293f7027010ad5837c
+sysroot-exnref-eh aedf34614e4e1bc5d435c379b9c3320a31a67f8b2c6ae5e10003a69c7da35eb1
+sysroot-exnref-ehpic a2ab5931ccde41787bbbf5123899fcd9fc18e39961f827d8689ff46216687dfc"
 
 azci_pin_wasixcc_line() {
   local line=$1 dir=$2 key blob sha256 size sysroots top tar first last name sha

@@ -1,0 +1,5 @@
+# the smoke test of the row ninja plans this build (ninja -n): one edge
+rule say
+  command = echo hi > $out
+  description = SAY $out
+build out.txt: say

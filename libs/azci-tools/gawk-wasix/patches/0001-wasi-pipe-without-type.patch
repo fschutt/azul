@@ -1,0 +1,12 @@
+--- a/posix/gawkmisc.c
++++ b/posix/gawkmisc.c
+@@ -247,6 +247,9 @@
+ #ifdef S_IFIFO
+ 	case S_IFIFO:
+ #endif
++#ifdef __wasi__
++	case 0:		/* Wasmer 7.6.0 gives a pipe no file type */
++#endif
+ 		return true;
+ 	case S_IFDIR:
+ 		*isdir = true;

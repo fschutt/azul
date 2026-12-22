@@ -11,7 +11,7 @@ network = false
 
 [run]
 setup = "printf 'program hello\\n  print *, \"hello from fortran\", 6 * 7\\nend program hello\\n' > hello.f90"
-command = "\"{wasmer}\" run --volume \"$AZCI_TOOL_LFORTRAN:/lfortran\" --volume \"{work}:/w\" \"$AZCI_TOOL_LFORTRAN/bin/lfortran\" -- --backend=wasm /w/hello.f90 -o /w/hello.wasm && out=$(\"{wasmer}\" run hello.wasm) && printf '%s\\n' \"$out\" && printf 'HASH %s\\n' \"$(printf '%s\\n' \"$out\" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -d' ' -f1)\""
+command = "\"{wasmer}\" run --volume \"{work}:/w\" \"$AZCI_TOOL_LFORTRAN\" --entrypoint lfortran -- --backend=wasm /w/hello.f90 -o /w/hello.wasm && out=$(\"{wasmer}\" run hello.wasm) && printf '%s\\n' \"$out\" && printf 'HASH %s\\n' \"$(printf '%s\\n' \"$out\" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -d' ' -f1)\""
 timeout = 600
 
 [pass]

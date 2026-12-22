@@ -1,0 +1,20 @@
+--- a/src/main.c
++++ b/src/main.c
+@@ -1164,7 +1164,7 @@
+ extern char **environ;
+ #endif
+ 
+-#if defined(_AMIGA) || defined(MK_OS_ZOS)
++#if defined(_AMIGA) || defined(MK_OS_ZOS) || defined(__wasi__)
+ int
+ main (int argc, char **argv)
+ #else
+@@ -1482,7 +1482,7 @@
+      done before $(MAKE) is figured out so its definitions will not be
+      from the environment.  */
+ 
+-#ifdef MK_OS_ZOS
++#if defined(MK_OS_ZOS) || defined(__wasi__)
+   char **envp = environ;
+ #endif
+ 

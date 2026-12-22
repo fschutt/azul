@@ -1,0 +1,86 @@
+system, execv: hand on the environment as it is now
+
+system() gave posix_spawn an empty list and execv() gave proc_exec4 a null
+one, so a child saw the environment that the process had started with:
+setenv() before system(), execv() or execl() had no effect on it. popen,
+posix_spawn, execve and execvp were right.
+
+diff --git a/libc-top-half/musl/src/process/execv.c b/libc-top-half/musl/src/process/execv.c
+index ae13015..b0fe310 100644
+--- a/libc-top-half/musl/src/process/execv.c
++++ b/libc-top-half/musl/src/process/execv.c
+@@ -3,38 +3,14 @@
+ 
+ #ifdef __wasilibc_unmodified_upstream
+ extern char **__environ;
+-#else
+-#include <stdlib.h>
+-#include <errno.h>
+-#include <wasi/api.h>
+ #endif
+ 
+-size_t __wasilibc_count_strings(char *const strings[]);
+-
+ int execv(const char *path, char *const argv[])
+ {
+-#ifdef __wasilibc_unmodified_upstream
+-	return execve(path, argv, __environ);
+-#else
+-	size_t argc = __wasilibc_count_strings(argv);
+-
+-	int e = __wasi_proc_exec4(
+-		path,
+-		(const uint8_t **)argv,
+-		argc,
+-		NULL,
+-		0,
+-		__WASI_BOOL_FALSE,
+-		"");
+-#ifdef __wasm_exception_handling__
+-	extern _Noreturn void __vfork_restore();
+-	if (e == 0) {
+-		__vfork_restore();
+-	}
+-#endif
+-
+-	// A return from proc_exec automatically means it failed
+-	errno = e;
+-	return -1;
++#ifndef __wasilibc_unmodified_upstream
++// The environment as it is now: with a null list the engine takes the one that
++// the process started with. The header goes inside the function body.
++#include "wasi/libc-environ-compat.h"
+ #endif
++	return execve(path, argv, __environ);
+ }
+diff --git a/libc-top-half/musl/src/process/system.c b/libc-top-half/musl/src/process/system.c
+index f05cb06..44e4cee 100644
+--- a/libc-top-half/musl/src/process/system.c
++++ b/libc-top-half/musl/src/process/system.c
+@@ -16,6 +16,11 @@ pid_t waitpid(pid_t pid, int *status, int options);
+ 
+ int system(const char *cmd)
+ {
++#ifndef __wasilibc_unmodified_upstream
++// The child gets the environment as it is now. The header goes inside the
++// function body.
++#include "wasi/libc-environ-compat.h"
++#endif
+ 	pid_t pid;
+ 	sigset_t old, reset;
+ 	struct sigaction sa = { .sa_handler = SIG_IGN }, oldint, oldquit;
+@@ -38,14 +43,8 @@ int system(const char *cmd)
+ 	posix_spawnattr_setsigmask(&attr, &old);
+ 	posix_spawnattr_setsigdefault(&attr, &reset);
+ 	posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSIGDEF|POSIX_SPAWN_SETSIGMASK);
+-#ifdef __wasilibc_unmodified_upstream
+ 	ret = posix_spawn(&pid, "/bin/sh", 0, &attr,
+ 		(char *[]){"sh", "-c", (char *)cmd, 0}, __environ);
+-#else
+-	char* envp = NULL;
+-	ret = posix_spawn(&pid, "/bin/sh", 0, &attr,
+-		(char *[]){"sh", "-c", (char *)cmd, 0}, &envp);
+-#endif
+ 	posix_spawnattr_destroy(&attr);
+ 
+ 	if (!ret) while (waitpid(pid, &status, 0)<0 && errno == EINTR);

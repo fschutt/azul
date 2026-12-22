@@ -1,0 +1,11 @@
+--- a/src/read.c
++++ b/src/read.c
+@@ -3108,7 +3108,7 @@
+           free (home_dir);
+           home_dir = getenv ("HOME");
+         }
+-# if !defined(_AMIGA) && !defined(WINDOWS32)
++# if !defined(_AMIGA) && !defined(WINDOWS32) && !defined(__wasi__)
+       if (home_dir == 0 || home_dir[0] == '\0')
+         {
+           char *logname = getlogin ();

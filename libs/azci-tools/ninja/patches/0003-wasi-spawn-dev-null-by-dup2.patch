@@ -1,0 +1,40 @@
+--- a/src/subprocess-posix.cc
++++ b/src/subprocess-posix.cc
+@@ -72,6 +72,9 @@
+     SetCloseOnExec(fd_);
+   }
+ 
++#ifdef __wasi__
++  int devnull = -1;
++#endif
+   posix_spawn_file_actions_t action;
+   int err = posix_spawn_file_actions_init(&action);
+   if (err != 0)
+@@ -104,8 +107,16 @@
+     // No need to posix_spawnattr_setpgroup(&attr, 0), it's the default.
+ 
+     // Open /dev/null over stdin.
++#ifdef __wasi__
++    // Wasmer 7.6.0 refuses addopen onto an fd in use (EEXIST): open it here.
++    devnull = open("/dev/null", O_RDONLY | O_CLOEXEC);
++    if (devnull < 0)
++      Fatal("open /dev/null: %s", strerror(errno));
++    err = posix_spawn_file_actions_adddup2(&action, devnull, 0);
++#else
+     err = posix_spawn_file_actions_addopen(&action, 0, "/dev/null", O_RDONLY,
+           0);
++#endif
+     if (err != 0) {
+       Fatal("posix_spawn_file_actions_addopen: %s", strerror(err));
+     }
+@@ -142,6 +153,10 @@
+   if (err != 0)
+     Fatal("posix_spawn_file_actions_destroy: %s", strerror(err));
+ 
++#ifdef __wasi__
++  if (devnull >= 0)
++    close(devnull);
++#endif
+   if (!use_console_)
+     close(subproc_stdout_fd);
+   return true;
