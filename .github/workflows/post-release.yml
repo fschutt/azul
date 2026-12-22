@@ -28,7 +28,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "azul version to verify (default: the version in api.json)"
+        description: "azul version to verify (default: the newest GitHub Release)"
         required: false
       base_url:
         description: "Base URL to verify against (default: https://azul.rs)"
@@ -119,6 +119,7 @@ jobs:
         if: steps.gate.outputs.deployed == 'true'
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           INPUT_BASE_URL: ${{ github.event.inputs.base_url }}
           INPUT_VERSION: ${{ github.event.inputs.version }}
         run: |
@@ -126,14 +127,12 @@ jobs:
           BASE="$INPUT_BASE_URL"
           [ -n "$BASE" ] || BASE="https://azul.rs"
 
-          VERSION="$INPUT_VERSION"
-          if [ -z "$VERSION" ]; then
-            # api.json is the source of truth for the published version.
-            VERSION=$(python3 -c 'import json;print(next(iter(json.load(open("api.json")))))')
-          fi
+          # The newest GitHub Release, not api.json: the repository is ahead of what is published. A version that the site
+          # does not serve ends this job with one sentence, and the other jobs do not start.
+          LATEST="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)"
+          VERSION="$(python3 scripts/ci/published_release.py --base "$BASE" --latest "$LATEST" --version "$INPUT_VERSION")"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "base_url=$BASE"   >> "$GITHUB_OUTPUT"
-          echo "::notice::verifying azul $VERSION against $BASE"
 
           # $BASE/releases is an HTML redirect stub. We must resolve the actual
           # `<meta http-equiv="refresh">` target rather than blindly checking

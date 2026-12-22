@@ -5,7 +5,7 @@ render one frame headless and exit.
 
     run_install_steps.py --api api.json --lang haskell --platform linux \
         --base https://azul.rs --version 0.2.0 [--variant linux-apt] \
-        [--workdir DIR]
+        [--release-base URL] [--workdir DIR] [--own-home]
 
 WHY: every language's routes live in api.json (installation.languages.<lang>.
 install[], one entry per dropdown option on the frontpage: "Linux (apt)",
@@ -39,6 +39,14 @@ the registry and drops what the compiler setup of the runner put there: the PATH
 from before it is appended again. A route that uses bash syntax (`$PWD`,
 `printf`, `NAME=value command`) runs under Git Bash, with path conversion off
 and the working directory on PATH.
+
+Before a release: `--base` and `--release-base` name a web server in front of a
+release folder made from today's code (the second one stands for the files of the
+GitHub Release), so the lines run against what is going to be published.
+
+The programs of others that a route starts report nothing to their makers (QUIET
+below). `--own-home` gives each route a home and caches inside its own directory;
+use it on every machine that is not thrown away afterwards.
 """
 import argparse, json, os, re, shutil, subprocess, sys, tempfile
 
@@ -54,7 +62,9 @@ ap.add_argument("--platform", required=True, choices=["linux", "macos", "windows
 ap.add_argument("--variant", help="run only this route (its `id` in api.json), container routes included")
 ap.add_argument("--base", default="https://azul.rs")
 ap.add_argument("--version", required=True)
+ap.add_argument("--release-base", help="stands for the files of the GitHub Release")
 ap.add_argument("--workdir")
+ap.add_argument("--own-home", action="store_true", help="HOME and all caches inside the directory of the route")
 ap.add_argument("--timeout", type=int, default=1200)
 a = ap.parse_args()
 
@@ -87,6 +97,37 @@ def interp(s):
              .replace("%HOSTNAME%", base).replace("%VERSION%", a.version)
              .replace("${VERSION}", a.version)
              .replace("$HOSTNAME", base).replace("$VERSION", a.version))
+
+# The files of the GitHub Release, from the staging server when one is named.
+RELEASE = f"https://github.com/fschutt/azul/releases/download/{a.version}"
+if a.release_base:
+    _interp = interp
+    def interp(s):
+        return _interp(s).replace(RELEASE, a.release_base.rstrip("/"))
+
+# Reports, telemetry, audits and update questions of the tools that the routes start. V sends a report by itself
+# when the C compiler fails; `dotnet` counts its commands; `npm install` sends the list of the packages.
+QUIET = {
+    "DO_NOT_TRACK": "1", "V_C_ERROR_BUG_REPORT_DISABLED": "1", "DOTNET_CLI_TELEMETRY_OPTOUT": "1", "DOTNET_NOLOGO": "1",
+    "POWERSHELL_TELEMETRY_OPTOUT": "1", "POWERSHELL_UPDATECHECK": "Off", "HOMEBREW_NO_ANALYTICS": "1", "GOTELEMETRY": "off",
+    "npm_config_audit": "false", "npm_config_fund": "false", "npm_config_update_notifier": "false",
+    "BUN_ENABLE_CRASH_REPORTING": "0", "DENO_NO_UPDATE_CHECK": "1",
+}
+
+def own_home(work):
+    """A home of the route: HOME, and the caches that do not follow it (a Java program takes the home of the account)."""
+    home = os.path.join(work, ".home")
+    os.makedirs(os.path.join(home, "tmp"), exist_ok=True)
+    env = {"HOME": home, "TMPDIR": os.path.join(home, "tmp"), "JAVA_TOOL_OPTIONS": f"-Duser.home={home} -Djna.tmpdir={home}/tmp"}
+    for name, sub in (("XDG_CACHE_HOME", ".cache"), ("XDG_CONFIG_HOME", ".config"), ("XDG_DATA_HOME", ".local/share"), ("CARGO_HOME", ".cargo"),
+                      ("GRADLE_USER_HOME", ".gradle"), ("DOTNET_CLI_HOME", ""), ("NUGET_PACKAGES", ".nuget/packages"), ("GOPATH", "go"),
+                      ("GOCACHE", ".cache/go-build"), ("DENO_DIR", ".deno"), ("npm_config_cache", ".npm"), ("OPAMROOT", ".opam"),
+                      ("COURSIER_CACHE", ".cache/coursier")):
+        env[name] = os.path.join(home, sub) if sub else home
+    # rustup looks for its toolchains in the home, too: they stay where they are
+    env["RUSTUP_HOME"] = os.environ.get("RUSTUP_HOME") or os.path.join(os.path.expanduser("~"), ".rustup")
+    # a toolchain that was set up before the run (opam's switch) stays the one that is used
+    return {k: v for k, v in env.items() if not (k == "OPAMROOT" and os.environ.get("OPAMROOT"))}
 
 FRAME_MARKER = "a frame rendered, exiting 0"
 CMD_BUILTINS = {"set", "if", "for", "echo", "cd", "chdir", "copy", "ren", "rename", "mkdir", "md", "rd", "rmdir", "del", "erase", "type",
@@ -161,7 +202,9 @@ def run_route(v):
     print("\n".join(f"    $ {c}" for c in cmds))
     sys.stdout.flush()
 
-    env = dict(os.environ, AZ_BACKEND="headless", AZ_LOG="info", AZ_EXIT_SUCCESS_AFTER_FRAME_RENDER="1")
+    env = dict(os.environ, **QUIET, AZ_BACKEND="headless", AZ_LOG="info", AZ_EXIT_SUCCESS_AFTER_FRAME_RENDER="1")
+    if a.own_home:
+        env.update(own_home(work))
     if win:
         env["MSYS_NO_PATHCONV"] = "1"
     if use_cmd:
