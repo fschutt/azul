@@ -110,6 +110,9 @@ impl Seen {
     }
 }
 
+/// The files of a folder as the app last read or wrote them, by key.
+type Files = BTreeMap<String, Seen>;
+
 /// The versions a device saw in this run and that are no file any more.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Past {
@@ -129,22 +132,26 @@ impl Past {
         }
     }
 
-    fn newest(&self, fits: impl Fn(&Version) -> bool) -> Option<&[u8]> {
+    /// The newest version that fits, of these and of the files `seen`.
+    fn newest<'a>(&'a self, seen: &'a Files, fits: impl Fn(&Version) -> bool) -> Option<&'a [u8]> {
         self.versions
             .iter()
+            .map(|(version, bytes)| (version, bytes))
+            .chain(seen.values().map(|file| (&file.version, &file.bytes)))
             .filter(|(v, _)| fits(v))
             .max_by_key(|(v, _)| (v.at(), &v.id))
             .map(|(_, bytes)| bytes.as_slice())
     }
 
     /// The newest version both were made from.
-    fn common(&self, x: &Version, y: &Version) -> Option<&[u8]> {
-        self.newest(|v| v.is_before(x) && v.is_before(y))
+    fn common<'a>(&'a self, seen: &'a Files, x: &Version, y: &Version) -> Option<&'a [u8]> {
+        self.newest(seen, |v| v.is_named_by(x) && v.is_named_by(y))
+            .or_else(|| self.newest(seen, |v| v.is_before(x) && v.is_before(y)))
     }
 
     /// The newest version `v` was made from.
-    fn before(&self, v: &Version) -> Option<&[u8]> {
-        self.newest(|past| past.is_before(v))
+    fn before<'a>(&'a self, seen: &'a Files, v: &Version) -> Option<&'a [u8]> {
+        self.newest(seen, |past| past.is_before(v))
     }
 }
 
@@ -157,9 +164,21 @@ pub enum Against {
     Base(Option<Vec<u8>>),
 }
 
-/// What `theirs` is merged against in an app that knows `known`. `aside`: a sync tool keeps `known` as a
-/// copy, so whatever has its place was not made from it.
-fn against(theirs: &Version, known: Option<(&Version, &[u8])>, past: &Past, aside: bool) -> Against {
+/// Whether the version `known` gives way to `theirs` although nothing says that that one was made from it:
+/// one of the two has no line. What is made of both does not name `known` then, so that a sync tool's copy of
+/// it that arrives later is merged and not deleted. `aside`: as in [`against`].
+fn gives_way(theirs: &Version, known: &Version, aside: bool) -> bool {
+    !aside
+        && match lineage::relate(theirs, known) {
+            Relation::Unsaid => true,
+            Relation::Beside => !known.says,
+            Relation::Same | Relation::Newer | Relation::Older => false,
+        }
+}
+
+/// What `theirs` is merged against in an app that knows `known`; `past` and `seen` hold the other versions it
+/// has. `aside`: a sync tool keeps `known` as a copy, so whatever has its place was not made from it.
+fn against(theirs: &Version, known: Option<(&Version, &[u8])>, past: &Past, seen: &Files, aside: bool) -> Against {
     let Some((version, bytes)) = known else {
         return Against::Base(None);
     };
@@ -168,8 +187,8 @@ fn against(theirs: &Version, known: Option<(&Version, &[u8])>, past: &Past, asid
         // The known version has no line, so none can name it (an app that reads a task and writes it later):
         // what is there was made from it, as far as anybody knows.
         Relation::Beside if !version.says && !aside => Some(bytes.to_vec()),
-        Relation::Beside => past.common(theirs, version).map(<[u8]>::to_vec),
-        Relation::Unsaid if aside => past.before(version).map(<[u8]>::to_vec),
+        Relation::Beside => past.common(seen, theirs, version).map(<[u8]>::to_vec),
+        Relation::Unsaid if aside => past.before(seen, version).map(<[u8]>::to_vec),
         Relation::Same | Relation::Newer | Relation::Unsaid => Some(bytes.to_vec()),
     })
 }
@@ -316,7 +335,7 @@ impl Scan {
 /// Every file of the app as it last read or wrote it.
 #[derive(Debug, Clone, Default)]
 pub struct Known {
-    seen: BTreeMap<String, Seen>,
+    seen: Files,
     past: Arc<Past>,
     /// A delete that waits for the write of another key.
     after: HashMap<String, String>,
@@ -435,7 +454,7 @@ impl Known {
     #[must_use]
     pub fn against(&self, theirs: &[u8], known: &[u8]) -> Against {
         let version = lineage::version_of(known);
-        against(&lineage::version_of(theirs), Some((&version, known)), &self.past, false)
+        against(&lineage::version_of(theirs), Some((&version, known)), &self.past, &self.seen, false)
     }
 
     /// Whether the file `main` says that it was made from the file `other`.
@@ -452,7 +471,7 @@ impl Known {
             _ if copy.is_before(main) => Against::Nothing,
             // It does not say what it was made from, and it lost its place: from what is unknown.
             Relation::Unsaid => Against::Base(None),
-            Relation::Newer | Relation::Beside => against(copy, Some((main, bytes)), &self.past, true),
+            Relation::Newer | Relation::Beside => against(copy, Some((main, bytes)), &self.past, &self.seen, true),
         }
     }
 
@@ -498,6 +517,21 @@ impl Known {
     #[must_use]
     pub fn turned_up(&self, key: &str) -> bool {
         self.new.contains(key) || self.back.contains(key)
+    }
+
+    /// The copies of the file `key` that hold nothing but what it holds, for whoever deletes it: a copy that is
+    /// left says that somebody else may still write the file, which would come back.
+    #[must_use]
+    pub fn held_copies(&self, key: &str) -> Vec<String> {
+        let Some(file) = self.seen.get(key) else {
+            return Vec::new();
+        };
+        let held = |copy: &Seen| copy.version.text == file.version.text || copy.version.is_before(&file.version);
+        self.copies
+            .iter()
+            .filter(|(copy, main)| *main == key && self.seen.get(*copy).is_some_and(held))
+            .map(|(copy, _)| copy.clone())
+            .collect()
     }
 
     /// A sync tool's copy of the file `key` is there.
@@ -683,7 +717,7 @@ impl Known {
                     // Kept from its delete.
                     (None, Some(now)) => {
                         let seen = self.seen.get(&l.key).map(|s| (&s.version, s.bytes.as_slice()));
-                        against(&lineage::version_of(now), seen, &self.past, false)
+                        against(&lineage::version_of(now), seen, &self.past, &self.seen, false)
                     }
                     (None, None) => Against::Base(None),
                 };
@@ -787,6 +821,7 @@ impl Known {
                     &new.version,
                     Some((&before.version, &before.bytes)),
                     &self.past,
+                    &self.seen,
                     !aside.is_empty(),
                 );
                 for copy in &aside {
@@ -803,10 +838,8 @@ impl Known {
                     copy_of: None,
                 });
             }
-            // What the app shows was made from the version before too. Not when that one was taken for an
-            // old one because the new one does not say: a copy of it that arrives later has to be merged.
-            let gives_way = lineage::relate(&new.version, &before.version) == Relation::Unsaid
-                && self.aside(&key, &before.version).is_empty();
+            // What the app shows was made from the version before too.
+            let gives_way = gives_way(&new.version, &before.version, !self.aside(&key, &before.version).is_empty());
             if !gives_way && !before.version.is_before(&new.version) && before.version.id != new.version.id {
                 self.name(&key, &before.version.line);
             }
@@ -1122,12 +1155,10 @@ fn put(
             continue;
         };
         let version = lineage::version_of(theirs);
-        // As in `Known::take`: a known version that gives way to one that says nothing is not named.
-        let gives_way =
-            known.as_ref().is_some_and(|(v, _)| !item.aside && lineage::relate(&version, v) == Relation::Unsaid);
+        let gives_way = known.as_ref().is_some_and(|(v, _)| gives_way(&version, v, item.aside));
         let line = if gives_way { version.line.clone() } else { version.line.join(&my_line) };
         let line = line.join(&item.also);
-        let merged = match against(&version, known.as_ref().map(|(v, b)| (v, *b)), &item.past, item.aside) {
+        let merged = match against(&version, known.as_ref().map(|(v, b)| (v, *b)), &item.past, &Files::new(), item.aside) {
             Against::Nothing => Merged::One(mine.to_vec()),
             // Nobody changed it since.
             Against::Base(Some(b)) if lineage::version_of(&b).text == version.text => Merged::One(mine.to_vec()),

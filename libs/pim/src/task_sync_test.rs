@@ -136,7 +136,7 @@ impl Device {
     pub(super) fn delete(&mut self, id: &str) {
         let i = self.tasks.iter().position(|t| t.id == id).expect("the task");
         let t = self.tasks.remove(i);
-        self.queue.delete(t.key());
+        self.files.delete(&mut self.queue, &t.key());
     }
 }
 

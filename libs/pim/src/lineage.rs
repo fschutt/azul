@@ -334,14 +334,14 @@ pub fn relate(theirs: &Version, known: &Version) -> Relation {
     if theirs.id == known.id || theirs.text == known.text {
         return Relation::Same;
     }
-    let (newer, older) = (known.is_in(&theirs.line), theirs.is_in(&known.line));
+    let (newer, older) = (known.is_before(theirs), theirs.is_before(known));
     // Two edits of a program that keeps the line it read: it does not say whether the second has the first.
     let kept_line = theirs.edited.is_some() && theirs.edited == known.edited;
-    if newer && !older {
+    if newer {
         Relation::Newer
     } else if !theirs.says || kept_line {
         Relation::Unsaid
-    } else if older && !newer {
+    } else if older {
         Relation::Older
     } else {
         Relation::Beside
@@ -349,18 +349,22 @@ pub fn relate(theirs: &Version, known: &Version) -> Relation {
 }
 
 impl Version {
-    /// Whether `other` was made from this version (and is another one).
+    /// Whether `other` was made from this version (and is another one). The events say it. Only when they say
+    /// nothing at all, the text does: a program that writes no line had this one then.
     #[must_use]
     pub fn is_before(&self, other: &Version) -> bool {
-        if self.text == other.text {
-            return other.line.holds(&self.line) && !self.line.holds(&other.line);
+        let (before, after) = (other.line.holds(&self.line), self.line.holds(&other.line));
+        if before || after {
+            return before && !after;
         }
-        self.is_in(&other.line) && !other.is_in(&self.line)
+        let had = |line: &Line, v: &Version| line.runs.contains_key(&format!("t{}", v.text));
+        self.text != other.text && had(&other.line, self) && !had(&self.line, other)
     }
 
-    /// Whether `line` names this version, or its text: a program that writes no line had it then.
-    fn is_in(&self, line: &Line) -> bool {
-        line.holds(&self.line) || line.runs.contains_key(&format!("t{}", self.text))
+    /// As [`Version::is_before`], by the events alone.
+    #[must_use]
+    pub fn is_named_by(&self, other: &Version) -> bool {
+        other.line.holds(&self.line) && !self.line.holds(&other.line)
     }
 
     /// The count of its newest event: of two versions one made from the other has the higher one.

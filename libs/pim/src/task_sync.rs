@@ -269,6 +269,14 @@ impl TaskFiles {
         }
     }
 
+    /// Queues the delete of the task file `key`, and of a sync tool's copies that hold no more than it does.
+    pub fn delete(&self, queue: &mut WriteQueue, key: &str) {
+        for copy in self.known.held_copies(key) {
+            queue.delete(copy);
+        }
+        queue.delete(key.to_string());
+    }
+
     /// Queues the file of `list` when another device deleted it and a task of it is saved here.
     pub fn keep_list(&self, queue: &mut WriteQueue, lists: &[TaskList], list: &str) {
         let key = list_key(list);
@@ -339,6 +347,7 @@ impl TaskFiles {
     ) -> News {
         let mut news = News::default();
         if changes.is_empty() {
+            self.take_lone_copies(book, &mut news, now);
             self.tidy_copies(book);
             return news;
         }
@@ -346,7 +355,7 @@ impl TaskFiles {
         // The files, then the copies of them, then what is gone: `Known` hands them out in this order.
         for change in &changes {
             if change.now.is_none() {
-                self.take_gone(book, &mut news, &change.key, change.base.as_deref(), now);
+                self.take_gone(book, &mut news, &at, &change.key, change.base.as_deref(), now);
                 continue;
             }
             let (key, base) = (&change.key, change.base.as_deref());
@@ -382,20 +391,46 @@ impl TaskFiles {
                 Some(Content::Unreadable(_)) | None => {}
             }
         }
+        self.take_lone_copies(book, &mut news, now);
         self.tidy_lists(book, &mut news);
         self.tidy_copies(book);
         news
     }
 
+    /// The copies of a file whose task has another file now, in the list it was moved to: what that one does not
+    /// hold is merged into it.
+    fn take_lone_copies(&mut self, book: &mut Book<'_>, news: &mut News, now: NaiveDateTime) {
+        let lone = self.known.lone_copies();
+        if lone.is_empty() {
+            return;
+        }
+        let mut at = Places::of(self, book);
+        for (copy, main) in lone {
+            let Some(i) = id_in(&main).and_then(|id| at.tasks.get(&id).copied()) else {
+                continue;
+            };
+            let key = book.tasks[i].key();
+            let Some(bytes) = self.known.bytes(&copy).map(<[u8]>::to_vec).filter(|_| self.is_there(&key)) else {
+                continue;
+            };
+            let Content::TaskCopy(mut theirs) = content(&copy, &bytes, now) else {
+                continue;
+            };
+            let (old, base) = match self.known.follow(&copy, &key) {
+                Against::Nothing => (true, None),
+                Against::Base(base) => (false, base),
+            };
+            if base.is_none() {
+                // The folder is only where the tool put it.
+                theirs.list.clone_from(&book.tasks[i].list);
+            }
+            let change = Change { key: copy, base, now: Some(bytes), old, copy_of: Some(key) };
+            self.take_task(book, news, &mut at, &change, theirs, now);
+        }
+    }
+
     /// A sync tool's copy goes once the file it is a copy of says that it holds it, on the drive.
     fn tidy_copies(&mut self, book: &mut Book<'_>) {
-        for (copy, main) in self.known.lone_copies() {
-            // The task was moved since.
-            let now = id_in(&main).and_then(|id| book.tasks.iter().find(|t| t.id == id)).map(Task::key);
-            if let Some(now) = now.filter(|now| self.is_there(now)) {
-                self.known.follow(&copy, &now);
-            }
-        }
         for key in self.known.silent(reads) {
             let text = match parse_key(&key) {
                 KeyKind::Task { list, task } => {
@@ -595,7 +630,15 @@ impl TaskFiles {
             .map(<[u8]>::to_vec)
     }
 
-    fn take_gone(&mut self, book: &mut Book<'_>, news: &mut News, key: &str, base: Option<&[u8]>, now: NaiveDateTime) {
+    fn take_gone(
+        &mut self,
+        book: &mut Book<'_>,
+        news: &mut News,
+        at: &Places,
+        key: &str,
+        base: Option<&[u8]>,
+        now: NaiveDateTime,
+    ) {
         let KeyKind::Task { list, task: id } = parse_key(key) else {
             return;
         };
@@ -604,6 +647,35 @@ impl TaskFiles {
             book.queue.forget(key);
             return;
         };
+        // Two devices moved it: it is in the other list.
+        let other = at.files.get(&id).into_iter().flatten().find(|k| *k != key && self.is_there(k)).cloned();
+        if let Some((other, bytes)) = other.and_then(|k| Some((k.clone(), self.known.bytes(&k)?.to_vec()))) {
+            if let Content::Task(theirs) = content(&other, &bytes, now) {
+                let typing = book.typing == Some(id.as_str());
+                let mut merged = match base.map(|own| self.known.against(&bytes, own)) {
+                    Some(Against::Nothing) => book.tasks[i].clone(),
+                    Some(Against::Base(base)) => {
+                        let base = base.and_then(|b| read_task_where_it_says(&b, &theirs.list, now));
+                        merge_tasks(base.as_ref(), &book.tasks[i], &theirs, typing).0
+                    }
+                    None => merge_tasks(None, &book.tasks[i], &theirs, typing).0,
+                };
+                merged.list.clone_from(&theirs.list);
+                // Neither the write of the file that is gone nor the delete of this one that may wait for it.
+                book.queue.forget(key);
+                book.queue.forget(&other);
+                self.known.delete_at_once(&other);
+                if let Some(own) = base {
+                    self.known.merged_in(&other, own);
+                }
+                if !same(&merged, &theirs) {
+                    book.queue.put(other, task_to_json(&merged).into_bytes());
+                }
+                news.changed |= merged != book.tasks[i];
+                book.tasks[i] = merged;
+                return;
+            }
+        }
         let as_it_was = base
             .and_then(|b| read_task(b, &list, now).ok())
             .is_some_and(|b| same(&b, &book.tasks[i]));
@@ -767,3 +839,7 @@ mod task_sync_test;
 #[cfg(test)]
 #[path = "task_sync_past_test.rs"]
 mod task_sync_past_test;
+
+#[cfg(test)]
+#[path = "task_sync_many_test.rs"]
+mod task_sync_many_test;

@@ -334,3 +334,34 @@ fn a_device_that_slept_makes_no_second_record() {
     assert_eq!(x.cards, [Card::new("a", "Ann 59", &[])]);
     assert_eq!(y.cards, x.cards);
 }
+
+/// Files from before there was a line, and ones that have it: x changes one, y sees that and changes it back.
+#[test]
+fn a_change_taken_back_stays_taken_back() {
+    for lined in [false, true] {
+        let dir = TempDir::create();
+        let first = Card::new("a", "Ann", &["home"]);
+        LocalDrive::new(&dir.0).put(&first.key(), &first.bytes()).unwrap();
+        let mut x = Device::on(&dir);
+        x.look();
+        if lined {
+            x.put(Card::new("a", "Ann 1", &["home"]));
+            x.save();
+        }
+        let was = x.cards[0].clone();
+        let mut y = Device::on(&dir);
+        x.put(Card::new("a", "Anna", &["home", "work"]));
+        x.save();
+        x.look();
+        y.settle();
+        assert_eq!(y.cards[0].name, "Anna");
+        y.put(was.clone());
+        y.save();
+        for _ in 0..3 {
+            x.settle();
+            y.settle();
+        }
+        assert_eq!(x.cards, [was], "lined {lined}");
+        assert_eq!(y.cards, x.cards);
+    }
+}

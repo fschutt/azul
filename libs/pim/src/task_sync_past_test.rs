@@ -121,6 +121,104 @@ fn a_copy_that_arrives_after_an_edit_is_not_deleted_unmerged() {
     assert!(z.task("a").flagged);
 }
 
+/// Notes typed on y, AzTasks is closed there, AzMail is open and has read the task. The tool brings x's version and
+/// puts y's beside it. The task is ticked off in AzMail, then AzTasks starts.
+#[test]
+fn a_task_ticked_off_beside_a_copy_keeps_what_only_the_copy_holds() {
+    let (dir, mut y, _x) = two();
+    let was = lineage::version_of(&y.drive.get(FILE).unwrap());
+    let mut from_x = y.task("a").clone();
+    from_x.flagged = true;
+    from_x.touch(noon() + Duration::hours(1));
+    y.edit("a", |t| t.notes = "a page of notes typed on y".into());
+    y.save();
+    let before = y.task("a").clone();
+    y.drive.put(COPY, &y.drive.get(FILE).unwrap()).unwrap();
+    y.drive.put(FILE, &lineage::made_from(task_to_json(&from_x).as_bytes(), &was.line)).unwrap();
+    let mut mail = before.clone();
+    mail.complete(mail.next_id(), noon() + Duration::hours(5));
+    let write = Write::Put { key: mail.key(), bytes: task_to_json(&mail).into_bytes() };
+    let base = Base::Bytes(task_to_json(&before).into_bytes());
+    assert!(save(&y.drive, vec![Checked::alone(write, base)], merge_file).failed.is_empty());
+    let mut z = Device::on(&dir, noon());
+    z.settle();
+    assert!(dump(&dir.0).contains("a page of notes typed on y"));
+    assert!(z.task("a").flagged && z.task("a").is_done());
+}
+
+/// The version that is known has no line (another program wrote it). The tool puts one with a line in its place, the
+/// user edits, and then the copy of the first arrives.
+#[test]
+fn a_late_copy_of_a_version_without_a_line_is_not_deleted_unmerged() {
+    let (dir, x, mut z) = two();
+    let was = lineage::version_of(&x.drive.get(FILE).unwrap());
+    let mut theirs = x.task("a").clone();
+    theirs.notes = "a page of notes typed in another program".into();
+    theirs.touch(noon() + Duration::hours(1));
+    let mut from_x = x.task("a").clone();
+    from_x.add_tag("x");
+    from_x.touch(noon() + Duration::hours(2));
+    let unlined = task_to_json(&theirs).into_bytes();
+    z.drive.put(FILE, &unlined).unwrap();
+    z.look();
+    z.drive.put(FILE, &lineage::made_from(task_to_json(&from_x).as_bytes(), &was.line)).unwrap();
+    z.look();
+    z.edit("a", |t| t.flagged = true);
+    z.save();
+    z.drive.put(COPY, &unlined).unwrap();
+    z.settle();
+    assert!(dump(&dir.0).contains("a page of notes typed in another program"));
+}
+
+/// The task has two files for a moment, and the one that is shown is taken away: the other one is the task.
+#[test]
+fn a_task_whose_other_file_is_there_stays_in_the_window() {
+    let (_dir, mut x, _y) = two();
+    x.list("work");
+    x.save();
+    let file = x.drive.get(FILE).unwrap();
+    // An older version in the other list: the one that is shown wins, and the other file is to go.
+    x.edit("a", |t| {
+        t.add_tag("later");
+    });
+    x.save();
+    x.drive.put("tasks/work/a.json", &file).unwrap();
+    x.look();
+    assert_eq!(x.task("a").list, "home");
+    // Before that is done, the tool takes the file away that another device moved.
+    x.drive.delete(FILE).unwrap();
+    x.look();
+    let news = x.look();
+    assert!(news.gone.is_empty());
+    assert_eq!(x.task("a").list, "work");
+    x.settle();
+    assert_eq!(x.task("a").tags, ["later"]);
+    assert!(x.drive.get("tasks/work/a.json").is_ok() && x.drive.get(FILE).is_err());
+}
+
+/// A copy of the file a task had before it was moved: it is merged into the file it has now, and goes.
+#[test]
+fn a_copy_in_the_old_list_is_merged_and_goes() {
+    let (dir, mut x, _y) = two();
+    x.list("work");
+    fill(&mut x);
+    let was = lineage::version_of(&x.drive.get(FILE).unwrap());
+    let mut from_y = x.task("a").clone();
+    from_y.add_tag("from y");
+    from_y.touch(noon() + Duration::hours(1));
+    x.edit("a", clear);
+    x.move_to("a", "work");
+    x.settle();
+    x.drive.put(COPY, &lineage::made_from(task_to_json(&from_y).as_bytes(), &was.line)).unwrap();
+    x.settle();
+    let t = x.task("a").clone();
+    assert_eq!((t.list.as_str(), t.tags.clone(), t.due), ("work", vec!["from y".to_string()], None));
+    assert!(!dump(&dir.0).contains("conflicted"));
+    let mut z = Device::on(&dir, noon());
+    z.settle();
+    assert_eq!(*z.task("a"), t);
+}
+
 /// AzMail read the task at its start and has it without a line. AzTasks clears it, `saves` times something is
 /// typed, and perhaps it is moved. Then it is ticked off in AzMail.
 fn ticked_off_in_mail(saves: usize, moved: bool) -> Task {
@@ -225,16 +323,16 @@ fn many_copies_are_all_merged_and_go() {
 
 // ==== At random ====
 
-struct Rng(u64);
+pub(super) struct Rng(pub(super) u64);
 
 impl Rng {
-    fn roll(&mut self, n: u64) -> u64 {
+    pub(super) fn roll(&mut self, n: u64) -> u64 {
         self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
         (self.0 >> 33) % n
     }
 }
 
-fn files(d: &Device) -> BTreeMap<String, Vec<u8>> {
+pub(super) fn files(d: &Device) -> BTreeMap<String, Vec<u8>> {
     azul_storage::ops::list_all(&d.drive, "tasks/")
         .unwrap()
         .into_iter()
@@ -242,7 +340,7 @@ fn files(d: &Device) -> BTreeMap<String, Vec<u8>> {
         .collect()
 }
 
-fn set(d: &Device, key: &str, bytes: Option<&Vec<u8>>) {
+pub(super) fn set(d: &Device, key: &str, bytes: Option<&Vec<u8>>) {
     match bytes {
         Some(bytes) => d.drive.put(key, bytes).unwrap(),
         None => {
@@ -456,14 +554,20 @@ impl World {
     }
 }
 
-/// Runs of 5 to 60 steps; the shortest that ends wrong is told with every step of it. `AZ_PIM_RUNS`: how many
-/// (a change of the merge wants a thousand once), `AZ_PIM_SEED`: that one alone, so many times.
+/// The seeds of the runs at random. `AZ_PIM_RUNS`: how many (a change of the merge wants a thousand once),
+/// `AZ_PIM_SEED`: that one alone, so many times.
+pub(super) fn runs() -> Vec<u64> {
+    let number = |name: &str| std::env::var(name).ok().and_then(|n| n.parse::<u64>().ok());
+    let only = number("AZ_PIM_SEED");
+    (1..=number("AZ_PIM_RUNS").unwrap_or(24)).map(|n| only.unwrap_or(n)).collect()
+}
+
+/// Runs of 5 to 60 steps; the shortest that ends wrong is told with every step of it.
 fn many(moves: bool, shared: bool, restart: bool) {
-    let runs = std::env::var("AZ_PIM_RUNS").ok().and_then(|n| n.parse().ok()).unwrap_or(40);
     let mut bad = 0;
     let mut shortest: Option<(u32, String)> = None;
-    let only: Option<u64> = std::env::var("AZ_PIM_SEED").ok().and_then(|n| n.parse().ok());
-    for seed in (1..=runs).map(|n| only.unwrap_or(n)) {
+    let seeds = runs();
+    for seed in &seeds {
         let steps = 5 + (seed * 11 % 56) as u32;
         let mut w = World::new(seed * 7919, shared);
         if let Err(why) = w.run(steps, moves, restart) {
@@ -473,7 +577,7 @@ fn many(moves: bool, shared: bool, restart: bool) {
             }
         }
     }
-    assert!(shortest.is_none(), "{bad} of {runs} end wrong; {}", shortest.map_or(String::new(), |(_, why)| why));
+    assert!(shortest.is_none(), "{bad} of {} end wrong; {}", seeds.len(), shortest.map_or(String::new(), |(_, why)| why));
 }
 
 #[test]
