@@ -918,8 +918,8 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     } else {
         crate::say(&begun.job.code.to_string());
         eprintln!("AzCI: {}", begun.text(now));
-        if planned.as_ref().is_some_and(|p| p.intent.parks()) {
-            eprintln!("AzCI: {}", jobhook::parked_note(begun.job.code));
+        if let Some(note) = planned.as_ref().and_then(|p| p.intent.wake_note(begun.job.code)) {
+            eprintln!("AzCI: {note}");
         }
     }
     Ok(0)

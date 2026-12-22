@@ -258,9 +258,9 @@ fn a_session_is_woken_by_claude_unless_the_table_names_a_command() {
     assert_eq!(applied("[agent]\nresume = \"claude\"\n").1, Vec::<String>::new());
     let (config, notes) = applied("[agent]\nresume = \"claude\"\nresume-command = [\"a\", \"{run}\", \"{text}\"]\n");
     assert_eq!((config.resume, notes.len()), (Resume::Command, 1), "{notes:?}");
-    // a word that is not claude stays as it was, and one line says what to write
+    // a word that is not claude wakes nobody, and one line says what to write
     let (config, notes) = applied("[agent]\nresume = \"codex\"\nresume-run = \"a b\"\n");
-    assert_eq!((config.resume, config.resume_run), (Resume::Claude, None));
+    assert_eq!((config.resume, config.resume_run), (Resume::Nobody, None));
     assert_eq!(notes.len(), 2, "{notes:?}");
     assert!(notes[0].contains("resume is \"claude\"; another program is named by resume-command"), "{notes:?}");
     assert!(notes[1].contains("resume-run is the name of a run"), "{notes:?}");
@@ -284,11 +284,11 @@ fn a_command_that_wakes_a_run_has_a_program_and_each_placeholder_once() {
         "[\"agent\", \"a\\nb\", \"{run}\", \"{text}\"]",
     ] {
         let (config, notes) = applied(&format!("[agent]\nresume-command = {bad}\n"));
-        assert_eq!((config.resume, config.resume_command.len(), notes.len()), (Resume::Claude, 0, 1), "{bad}: {notes:?}");
+        assert_eq!((config.resume, config.resume_command.len(), notes.len()), (Resume::Nobody, 0, 1), "{bad}: {notes:?}");
     }
     let words = |n: usize| format!("[agent]\nresume-command = [\"agent\", \"{{run}}\", \"{{text}}\"{}]\n", ", \"x\"".repeat(n));
     assert_eq!(applied(&words(MOST_COMMAND_WORDS - 3)).0.resume, Resume::Command);
-    assert_eq!(applied(&words(MOST_COMMAND_WORDS - 2)).0.resume, Resume::Claude);
+    assert_eq!(applied(&words(MOST_COMMAND_WORDS - 2)).0.resume, Resume::Nobody);
 }
 
 #[test]
@@ -309,4 +309,60 @@ fn a_name_of_a_run_is_what_a_command_may_be_given_as_one_word() {
     for bad in ["", "-a", "--budget", "a b", "a;b", "a\nb", "a/b", "a\\b", "$(id)", "`id`", "a'b", "a\"b", "\u{e4}", long.as_str()] {
         assert!(!valid_run(bad), "{bad:?}");
     }
+}
+
+#[test]
+fn a_wake_that_is_set_and_cannot_be_used_wakes_nobody_and_never_claude() {
+    let good = "resume-command = [\"agent\", \"{run}\", \"{text}\"]";
+    for (what, text) in [
+        ("an unknown word", "[agent]\nresume = \"codex\"\n".to_string()),
+        ("no text", "[agent]\nresume = 3\n".to_string()),
+        ("an unknown word beside a good command", format!("[agent]\nresume = \"codex\"\n{good}\n")),
+        ("a command that is wrong", "[agent]\nresume-command = [\"agent\"]\n".to_string()),
+        ("claude said, and a command that is wrong", "[agent]\nresume = \"claude\"\nresume-command = \"agent\"\n".to_string()),
+        ("the key with a mistake", "[agent]\nresume_command = [\"agent\", \"{run}\", \"{text}\"]\n".to_string()),
+        ("a key with a mistake beside a good command", format!("[agent]\n{good}\nresume_limit = 1\n")),
+        ("a run and nothing that wakes it", "[agent]\nresume-run = \"run-7\"\n".to_string()),
+        ("a table that is none", "agent = \"claude\"\n".to_string()),
+        ("a file that is no TOML", "[agent]\nresume-command = [\"agent\", \n".to_string()),
+    ] {
+        let (config, notes) = applied(&text);
+        assert_eq!((config.resume, config.resume_command.len()), (Resume::Nobody, 0), "{what}");
+        let why = config.resume_fault.clone().unwrap_or_else(|| panic!("{what}: no reason"));
+        assert!(!why.is_empty() && !why.contains('\n') && !notes.is_empty(), "{what}: {why:?} {notes:?}");
+        assert!(config.describe().contains(&format!("resume = nobody ({why})")), "{what}");
+    }
+    // nothing is set, or claude is: claude. Another key that is unknown is said and changes nothing here
+    for text in ["", "[agent]\n", "[jobs]\nmax_mb = 1\n", "[agent]\nresume = \"claude\"\n", "[agent]\nresume = \"claude\"\nresume-run = \"run-7\"\n"] {
+        let (config, notes) = applied(text);
+        assert_eq!((config.resume, config.resume_fault, notes.len()), (Resume::Claude, None, 0), "{text:?}: {notes:?}");
+    }
+    let (config, notes) = applied("[agent]\nmax_resume = 2\n");
+    assert_eq!((config.resume, notes.len()), (Resume::Claude, 1), "{notes:?}");
+    assert!(notes[0].contains("max_resume is not a key of azci"), "{notes:?}");
+}
+
+#[test]
+fn a_program_that_is_not_found_and_a_file_that_cannot_be_read_wake_nobody() {
+    let scratch = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/azci-tests").join(format!("agentcfg-program-{}-{}", std::process::id(), crate::clock::now_ms())));
+    std::fs::create_dir_all(&*scratch).unwrap();
+    let file = scratch.join("ci.toml");
+    assert_eq!(Config::load(&scratch).0.resume, Resume::Claude, "no file: nothing is set");
+    let line = |program: &str| format!("[agent]\nresume-command = [{program:?}, \"{{run}}\", \"{{text}}\"]\n");
+    let there = std::env::current_exe().unwrap().display().to_string();
+    std::fs::write(&file, line(&there)).unwrap();
+    let (config, notes) = Config::load(&scratch);
+    assert_eq!((config.resume, config.resume_command.first(), notes.len()), (Resume::Command, Some(&there), 0), "{notes:?}");
+    let gone = scratch.join("gone").display().to_string();
+    for missing in ["azci-no-program-of-this-name", gone.as_str()] {
+        std::fs::write(&file, line(missing)).unwrap();
+        let (config, notes) = Config::load(&scratch);
+        assert_eq!((config.resume, config.resume_command.len()), (Resume::Nobody, 0), "{missing}");
+        assert!(config.resume_fault.unwrap().contains(missing) && notes.iter().any(|n| n.contains("is not found")), "{notes:?}");
+    }
+    // a folder in the place of the file is there and cannot be read
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    let (config, notes) = Config::load(&scratch);
+    assert_eq!((config.resume, notes.len()), (Resume::Nobody, 1), "{notes:?}");
 }

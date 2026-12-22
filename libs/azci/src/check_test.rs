@@ -1336,3 +1336,17 @@ fn the_files_of_one_call_read_the_indexes_of_their_image_once() {
     let counts = shared.map(|library| library.counts).unwrap_or_default();
     assert_eq!((counts.releases, counts.package_indexes_parsed, counts.contents_indexes_parsed), (2, 1, 2), "four files, one parse of each index");
 }
+
+#[test]
+fn a_wake_that_cannot_be_used_is_said_by_the_check() {
+    let scratch = crate::scratch::Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/azci-tests").join(format!("check-agent-{}-{}", std::process::id(), crate::clock::now_ms())));
+    std::fs::create_dir_all(&*scratch).unwrap();
+    assert_eq!(agent_notes(&scratch), Vec::<String>::new());
+    std::fs::write(scratch.join("ci.toml"), "[agent]\nresume_command = [\"agent\"]\nmax_resume = 1\n").unwrap();
+    let notes = agent_notes(&scratch);
+    assert_eq!(notes.len(), 3, "{notes:?}");
+    for key in ["max_resume", "resume_command"] {
+        assert!(notes[..2].iter().any(|n| n.contains(&format!("{key} is not a key of azci"))), "{key}: {notes:?}");
+    }
+    assert_eq!(notes[2], "nobody is woken when a job ends: resume_command is not a key of azci");
+}

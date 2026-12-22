@@ -733,8 +733,8 @@ fn run(store: &Store, args: &[String], node: Option<&str>) -> Result<u8, String>
     if let Some(hint) = agent::hint_once(store, &caller, clock::now_ms()) {
         eprintln!("{hint}");
     }
-    if intent.as_ref().is_some_and(|i| i.parks()) {
-        eprintln!("{}", jobhook::parked_note(job.code));
+    if let Some(note) = intent.as_ref().and_then(|i| i.wake_note(job.code)) {
+        eprintln!("{note}");
     }
     if run.and_wait {
         return Ok(follow::and_wait(store, job, run.json, run.timeout));

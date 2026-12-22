@@ -63,12 +63,15 @@ pub fn valid_run(name: &str) -> bool {
     !name.is_empty() && name.len() <= MOST_RUN_BYTES && !name.starts_with('-') && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
-/// What wakes the parked session of an agent: `claude --resume SESSION -p TEXT`, or the program of `resume-command`.
+/// What wakes the parked session of an agent: `claude --resume SESSION -p TEXT`, or the program of `resume-command`. Claude only when nothing
+/// is set: whoever wrote something else down may have written limits with it, so a line that cannot be used wakes nobody.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Resume {
     #[default]
     Claude,
     Command,
+    /// What is set cannot be used: [`Config::resume_fault`] says why.
+    Nobody,
 }
 
 impl Resume {
@@ -76,6 +79,7 @@ impl Resume {
         match self {
             Resume::Claude => "claude",
             Resume::Command => "command",
+            Resume::Nobody => "nobody",
         }
     }
 }
@@ -108,6 +112,13 @@ pub fn resume_command(value: &toml::Value) -> Result<Vec<String>, String> {
 /// arrives as it is.
 pub fn fill_command(words: &[String], run: &str, text: &str) -> Vec<String> {
     words.iter().skip(1).map(|word| word.replacen(RUN_WORD, run, 1).replacen(TEXT_WORD, text, 1)).collect()
+}
+
+/// Is the first word of a `resume-command` a program that can be started: a file by its whole path, or a name on `path`?
+pub fn program_is_there(program: &str, path: &std::ffi::OsStr) -> bool {
+    // joined to a folder, a whole path stays what it is
+    let there = |name: &str| crate::kvm::find_on_path(name, path).is_some();
+    there(program) || (cfg!(windows) && there(&format!("{program}.exe")))
 }
 
 /// What happens to a job that was lost (nothing runs it any more): the session is resumed with the answer, or only a notification is sent.
@@ -179,6 +190,8 @@ pub struct Config {
     pub resume: Resume,
     /// The program that wakes a run, with its arguments, for [`Resume::Command`].
     pub resume_command: Vec<String>,
+    /// Why nobody is woken, for [`Resume::Nobody`]: one line.
+    pub resume_fault: Option<String>,
     /// The run that is woken when neither `AZCI_RESUME_RUN` nor `--resume-run` names one.
     pub resume_run: Option<String>,
 }
@@ -198,6 +211,7 @@ pub static DEFAULTS: Config = Config {
     on_lost: OnLost::Resume,
     resume: Resume::Claude,
     resume_command: Vec::new(),
+    resume_fault: None,
     resume_run: None,
 };
 
@@ -257,12 +271,27 @@ impl Config {
         let mut notes = Vec::new();
         let table: toml::Table = match text.parse() {
             Ok(table) => table,
-            Err(why) => return vec![format!("{name}: {why}")],
+            Err(why) => {
+                self.wake_nobody(format!("{name} is not a TOML file that can be read"));
+                return vec![format!("{name}: {why}")];
+            }
         };
-        let Some(agent) = table.get("agent").and_then(toml::Value::as_table) else { return notes };
+        let agent = match table.get("agent") {
+            None => return notes,
+            Some(toml::Value::Table(agent)) => agent,
+            Some(_) => {
+                self.wake_nobody(format!("agent in {name} is not a table"));
+                return vec![format!("{name}: agent is not a table: write [agent]")];
+            }
+        };
+        // why what is set for the wake cannot be used: the first reason counts, and it wins over what the other keys say
+        let mut fault: Option<String> = None;
         for key in agent.keys() {
             if !KEYS.contains(&key.as_str()) {
                 notes.push(format!("{name}: [agent] {key} is not a key of azci (they are {})", KEYS.join(", ")));
+                if key.to_ascii_lowercase().starts_with("resume") {
+                    fault.get_or_insert(format!("{key} is not a key of azci"));
+                }
             }
         }
         let say = |notes: &mut Vec<String>, line: String| notes.push(format!("{name}: [agent] {line}"));
@@ -367,6 +396,7 @@ impl Config {
         }
         if let Some(value) = agent.get("resume") {
             if value.as_str() != Some(Resume::Claude.name()) {
+                fault.get_or_insert("resume is set to a word that is not \"claude\"".to_string());
                 say(&mut notes, "resume is \"claude\"; another program is named by resume-command = [\"PROGRAM\", \"send\", \"{run}\", \"{text}\"]".to_string());
             } else if agent.contains_key("resume-command") {
                 say(&mut notes, "resume and resume-command are both set: resume-command is taken".to_string());
@@ -375,25 +405,53 @@ impl Config {
         if let Some(value) = agent.get("resume-command") {
             match resume_command(value) {
                 Ok(words) => (self.resume, self.resume_command) = (Resume::Command, words),
-                Err(why) => say(&mut notes, why),
+                Err(why) => {
+                    fault.get_or_insert(why.clone());
+                    say(&mut notes, why);
+                }
             }
         }
         if let Some(value) = agent.get("resume-run") {
+            if !agent.contains_key("resume") && !agent.contains_key("resume-command") {
+                let why = "resume-run names a run, and no resume-command says what wakes it";
+                fault.get_or_insert(why.to_string());
+                say(&mut notes, why.to_string());
+            }
             match value.as_str().filter(|name| valid_run(name)) {
                 Some(name) => self.resume_run = Some(name.to_string()),
                 None => say(&mut notes, format!("resume-run is the name of a run: letters, digits, . _ and -, at most {MOST_RUN_BYTES} bytes, not beginning with -")),
             }
         }
+        if let Some(why) = fault {
+            self.wake_nobody(why);
+        }
         notes
+    }
+
+    fn wake_nobody(&mut self, why: String) {
+        self.resume = Resume::Nobody;
+        self.resume_command = Vec::new();
+        self.resume_fault = Some(crate::textfmt::one_line(&why, 300));
     }
 
     /// The defaults, then the `[agent]` table of `ci.toml` in the AzCI folder `root`. The notes are for stderr.
     pub fn load(root: &Path) -> (Config, Vec<String>) {
         let mut config = Config::default();
-        let notes = match std::fs::read_to_string(root.join("ci.toml")) {
+        let mut notes = match std::fs::read_to_string(root.join("ci.toml")) {
             Ok(text) => config.apply(&text, "ci.toml"),
-            Err(_) => Vec::new(),
+            Err(why) if why.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(why) => {
+                config.wake_nobody(format!("ci.toml cannot be read: {why}"));
+                vec![format!("ci.toml: {why}")]
+            }
         };
+        if let Some(program) = config.resume_command.first().cloned() {
+            if !program_is_there(&program, &std::env::var_os("PATH").unwrap_or_default()) {
+                let why = format!("the program of resume-command is not found: {program}");
+                notes.push(format!("ci.toml: [agent] {why}"));
+                config.wake_nobody(why);
+            }
+        }
         (config, notes)
     }
 
@@ -412,7 +470,10 @@ impl Config {
             format!("max_wakes_per_hour = {}", self.max_wakes_per_hour),
             format!("watch_looks_per_hour = {}", self.watch_looks_per_hour),
             format!("on_lost = {}", if self.on_lost == OnLost::Notify { "notify" } else { "resume" }),
-            format!("resume = {}", self.resume.name()),
+            match &self.resume_fault {
+                Some(why) => format!("resume = nobody ({why})"),
+                None => format!("resume = {}", self.resume.name()),
+            },
             format!("resume-command = {}", if self.resume_command.is_empty() { "not set".to_string() } else { format!("{:?}", self.resume_command) }),
             format!("resume-run = {}", self.resume_run.as_deref().unwrap_or("not set")),
         ]

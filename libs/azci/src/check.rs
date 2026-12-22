@@ -2101,6 +2101,13 @@ fn third_party_line(report: &Report, option: bool) -> Option<String> {
     report.findings.iter().any(|f| f.verdict == Verdict::Native).then(|| crate::native_policy::THIRD_PARTY_REFUSED.to_string())
 }
 
+/// What is wrong in the `[agent]` table of `ci.toml` in the AzCI folder `root`, and that nobody is woken because of it.
+fn agent_notes(root: &Path) -> Vec<String> {
+    let (config, mut notes) = crate::agentcfg::Config::load(root);
+    notes.extend(config.resume_fault.map(|why| format!("nobody is woken when a job ends: {why}")));
+    notes
+}
+
 /// `azci check [file.yml ... | ci:<event>] [--json] [--manifest tools.json] [--plan]`. With no file and no `ci:` word the event is
 /// `ci:push`.
 pub fn command(args: &[String]) -> Result<u8, String> {
@@ -2134,6 +2141,8 @@ pub fn command(args: &[String]) -> Result<u8, String> {
     // the workarounds that are built in, and those in the folder of the store: a folder that cannot be read is an error
     let store = crate::job::Store::open_default().ok();
     let workarounds = crate::workaround_cmd::load(store.as_ref())?;
+    let agent = store.as_ref().map_or_else(Vec::new, |store| agent_notes(&store.root));
+    notes.extend(agent.iter().cloned());
     let third_party = store.as_ref().is_some_and(|store| crate::mesh::settings::load(store).jobs_third_party == Some(true));
     let observed = match &options.observed {
         Some(file) => {
@@ -2168,6 +2177,9 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         let report = check_reaching(&workflow, &catalogue, root.as_deref(), reach);
         code = code.max(report.exit_code());
         let mut document = report.json();
+        if !agent.is_empty() {
+            document["agent"] = json!(agent);
+        }
         let summary = report.apt(&table);
         document["apt"] = summary.json();
         // a job that installs packages: the indexes of its image say what the packages hold; offline, the table is used

@@ -170,6 +170,7 @@ fn an_intent_is_read_back_as_it_was_written() {
         hooks: Hooks { on_finish: Some(Action::Resume), on_fail: Some(Action::Exec(PathBuf::from("/x/on fail.sh"))), on_any: Some(Action::Notify), on_check: Some(Action::Notify) },
         session: Some("3a2a8b66-f8c7-410d-8477-ab02e5872f31".to_string()),
         resume: Resume::Command,
+        resume_fault: Some("a reason of one line".to_string()),
         cwd: PathBuf::from("/work/a project"),
         timeout_s: Some(3600),
         skips: 1,
@@ -1308,4 +1309,61 @@ fn the_text_that_wakes_a_run_is_the_one_that_wakes_a_session_short_and_without_t
     write_intent(&store, &j, &Intent { resume: Resume::Command, ..resume_all("run-7") }).unwrap();
     assert_eq!(deliver(&cx(&store, &fake), &j, now_ms()), Delivery::Done);
     assert_eq!(fake.resumed(), 3, "the transcript of a session says nothing about a run of another program");
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// what is set for the wake cannot be used
+
+fn faulty() -> Config {
+    let mut config = Config::default();
+    config.apply("[agent]\nresume = \"codex\"\nkeepalive_every = \"30m\"\n", "ci.toml");
+    assert_eq!(config.resume, Resume::Nobody);
+    config
+}
+
+#[test]
+fn a_job_whose_wake_cannot_be_used_starts_says_so_and_wakes_nobody() {
+    let config = faulty();
+    let resume = Hooks { on_finish: Some(Action::Resume), on_fail: Some(Action::Resume), ..Hooks::default() };
+    // with a session of Claude Code and without one: the job starts, and the session is not kept
+    for session in [Some("claude-session"), None] {
+        let intent = intent_for(&resume, session, None, Path::new("/work"), &Timers::default(), &config).unwrap().unwrap().intent;
+        assert_eq!((intent.resume, &intent.session, intent.keepalive_every_s, intent.parks()), (Resume::Nobody, &None, None, false));
+        assert_eq!(Intent::parse(&intent.to_text()).unwrap(), intent);
+        // what the one who started it reads: not "end your turn", but who has to look
+        let note = intent.wake_note(Code::from_value(12).unwrap()).unwrap();
+        assert!(note.contains("Nobody is woken when it ends: resume is set to a word that is not \"claude\"") && note.contains("azci wait "), "{note}");
+        assert!(!note.contains("End your turn"), "{note}");
+    }
+    // the record of the job says it at its end, once, and no session is started
+    let store = store("nobody");
+    let fake = Fake::default();
+    let intent = intent_for(&resume, Some("claude-session"), None, Path::new("/work"), &Timers::default(), &config).unwrap().unwrap().intent;
+    let j = job(&store, "make", Status::Failed, Some(1));
+    write_intent(&store, &j, &intent).unwrap();
+    // the file was repaired since: what the job was started with counts
+    assert_eq!(deliver(&cx(&store, &fake), &j, now_ms()), Delivery::Done);
+    let record = fs::read_to_string(delivered_path(&j)).unwrap();
+    assert!(record.contains("resume: nobody is woken, resume is set to a word that is not \"claude\""), "{record}");
+    assert!(digest_path(&j).exists(), "the answer is kept");
+    assert_eq!(fake.resumed(), 0);
+    // a job that asks for no wake has nothing to say
+    let notify = Hooks { on_finish: Some(Action::Notify), ..Hooks::default() };
+    let intent = intent_for(&notify, None, None, Path::new("/work"), &Timers::default(), &config).unwrap().unwrap().intent;
+    assert_eq!(intent.wake_note(Code::from_value(12).unwrap()), None);
+}
+
+#[test]
+fn a_file_that_breaks_while_the_job_runs_wakes_nobody_at_its_end_and_in_between() {
+    let config = faulty();
+    let store = store("nobody-later");
+    let fake = Fake::default();
+    let cx = Cx { store: &store, effects: &fake, hook_timeout: Duration::from_secs(5), config: &config };
+    let intent = Intent { wake_after_s: Some(3600), keepalive_every_s: Some(1800), max_resumes: 5, ..resume_all("s-1") };
+    let j = running_with(&store, &intent);
+    assert_eq!(supervise(&cx, &j, &clock_ending(&j, 2 * 3600)), Delivery::Done);
+    assert_eq!(fake.resumed(), 0, "{:?}", texts(&fake));
+    let log = fs::read_to_string(hooks_dir(&j).join("log")).unwrap();
+    assert!(log.contains("wake: nobody is woken, ") && log.contains("keepalive skipped: "), "{log}");
+    assert!(fs::read_to_string(delivered_path(&j)).unwrap().contains("resume: nobody is woken, "));
 }
