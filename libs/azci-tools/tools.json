@@ -4263,6 +4263,50 @@
         ],
         "expect": "golangci-lint has version 2.15.0"
       }
+    },
+    {
+      "name": "wasix-just",
+      "version": "1.59.0",
+      "license": {
+        "spdx": "CC0-1.0",
+        "files": "the licence files of the tag",
+        "sha256": {
+          "LICENSE": "a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499"
+        }
+      },
+      "needed_by": "repositories whose steps are recipes of a justfile: just in the engine",
+      "why": "just starts sh for each line of a recipe and the interpreter of a script recipe: a step has bash and coreutils on PATH. An interpreter that is not at the path of its #! line (/usr/bin/env, /usr/bin/python3) is looked up by its name.",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/casey/just",
+        "ref": "1.59.0",
+        "commit": "2638e9c0941edb1f409da7426fa7842887656973"
+      },
+      "patches": [
+        {
+          "file": "libs/azci-tools/just/patches/0001-wasi-platform.patch",
+          "sha384": "5457b30ec8f0eccaa060514f81c03444845a88e37d6d5904aa1576a5518a1e468cfe31dcbda3f0262a3017e6a0aea570",
+          "upstream": null,
+          "why": "just has code for unix and windows only. The patch adds a WASI platform: the interpreter of a script is started by its name, since a file has no execute permission; signals end the program without a handler; the test request for a variable gives a String, as serde has no OsString there."
+        }
+      ],
+      "cargo": {
+        "args": [
+          "--bin",
+          "just"
+        ],
+        "bin": "just",
+        "rustflags": [
+          "-C",
+          "link-arg=-lc"
+        ]
+      },
+      "smoke": {
+        "args": [
+          "--version"
+        ],
+        "expect": "just 1.59.0"
+      }
     }
   ]
 }
