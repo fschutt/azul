@@ -36,6 +36,8 @@ const OTHERS_EVERY_MS: u64 = 10_000;
 const MOMENT_IDLE_MS: u64 = 4_000;
 /// The first word of a connection is said again until the other end answers (ms).
 const HELLO_EVERY_MS: u64 = 3_000;
+/// A connection that ends because of who is there stays up for so long, so that they hear it (ms).
+const OVER_MS: u64 = 1_500;
 /// The name goes with so many momentary messages.
 const NAME_EVERY: u64 = 20;
 /// Somebody who did not type for so long is not typing.
@@ -516,6 +518,8 @@ pub struct Together {
     out: Vec<Send>,
     dials: Vec<String>,
     hangups: Vec<u64>,
+    /// Connections that end at that time.
+    over_at: Vec<(u64, u64)>,
     counts: Counts,
     who_saved: Vec<u8>,
 }
@@ -599,6 +603,7 @@ impl Together {
             out: Vec::new(),
             dials: Vec::new(),
             hangups: Vec::new(),
+            over_at: Vec::new(),
             counts: Counts::default(),
             files,
             who_saved: Vec::new(),
@@ -848,6 +853,11 @@ impl Together {
             }
             // The question came with the first word, which is still looked at: it is asked again.
             (Frame::Question(..), None) => self.counts.dropped += 1,
+            // Only the device the document lies on says that for all.
+            (Frame::Over, _) if from_host => {
+                let _ = self.jobs.send(Job::Over);
+            }
+            (Frame::Over, _) => {}
             (Frame::Answer(id, answer), _) if from_host => match (&self.phone, Answer::decode(answer)) {
                 (Some(phone), Some(answer)) => phone.answered(id, answer),
                 _ => self.bad(at, now),
@@ -871,6 +881,14 @@ impl Together {
     fn put_out(&mut self, handle: u64) {
         self.counts.put_out += 1;
         self.hangups.push(handle);
+        self.disconnected(handle);
+    }
+
+    /// Somebody is put out because of who they are: they hear it, and the connection ends a moment later.
+    fn say_over(&mut self, handle: u64, now: u64) {
+        self.counts.put_out += 1;
+        self.out.push(Send { handle, bytes: Frame::Over.encode(&self.doc).into(), lasting: true });
+        self.over_at.push((now + OVER_MS, handle));
         self.disconnected(handle);
     }
 
@@ -1056,7 +1074,7 @@ impl Together {
                     None => {
                         if let Some(peer) = self.peers.iter().find(|p| p.handle == handle) {
                             self.barred.insert(peer.node, now + limits::BAD_MS / 4);
-                            self.put_out(handle);
+                            self.say_over(handle, now);
                         }
                     }
                 },
@@ -1100,7 +1118,7 @@ impl Together {
         }
         self.table = table;
         for handle in gone {
-            self.put_out(handle);
+            self.say_over(handle, wall_ms());
         }
     }
 
@@ -1124,6 +1142,9 @@ impl Together {
             }
         }
         self.barred.retain(|_, until| now < *until);
+        let (ended, left) = std::mem::take(&mut self.over_at).into_iter().partition(|(at, _)| now >= *at);
+        self.over_at = left;
+        self.hangups.extend(Vec::into_iter(ended).map(|(_, handle): (u64, u64)| handle));
         let Some(place) = self.place.clone() else { return };
         if self.me.is_some() && self.table.state.is_some() {
             self.beside.announce(&place, now);

@@ -41,6 +41,8 @@ pub(crate) enum Job {
     Prove { handle: u64, me: [u8; 32], to: [u8; 32] },
     Check { handle: u64, me: [u8; 32], from: [u8; 32], bytes: Vec<u8> },
     Question { handle: u64, by: Writer, device: [u8; 32], id: u32, bytes: Vec<u8>, now: u64 },
+    /// The device the document lies on says that it is not open to this one any more.
+    Over,
     /// Something the app does with the rights: a link made or stopped, somebody put out.
     Change(Change),
     Stop,
@@ -287,6 +289,7 @@ impl Worker {
                     doc.add(0, &Line::Changes(Vec::new()).encode())?;
                 }
             }
+            Job::Over => self.over = true,
             Job::Stop => {}
         }
         Ok(())

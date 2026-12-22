@@ -21,6 +21,8 @@ pub(crate) enum Frame<'a> {
     /// A guest asks the device the document lies on.
     Question(u32, &'a [u8]),
     Answer(u32, &'a [u8]),
+    /// The document is not open to whoever is at the other end (any more).
+    Over,
 }
 
 impl Frame<'_> {
@@ -30,6 +32,7 @@ impl Frame<'_> {
             Frame::Sealed(b) => (1, None, b),
             Frame::Question(id, b) => (2, Some(*id), b),
             Frame::Answer(id, b) => (3, Some(*id), b),
+            Frame::Over => (4, None, &[]),
         };
         let mut out = Vec::with_capacity(HEAD + 4 + rest.len());
         out.extend_from_slice(&[KIND, VERSION]);
@@ -53,6 +56,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<([u8; 16], Frame<'_>)> {
         1 => Frame::Sealed(rest),
         2 => numbered().map(|(id, rest)| Frame::Question(id, rest))?,
         3 => numbered().map(|(id, rest)| Frame::Answer(id, rest))?,
+        4 if rest.is_empty() => Frame::Over,
         _ => return None,
     };
     Some((*doc, frame))
@@ -186,7 +190,7 @@ mod tests {
     #[test]
     fn a_message_comes_back_as_it_was_and_a_cut_one_is_none() {
         let doc = [7; 16];
-        for frame in [Frame::Hello(b"who"), Frame::Sealed(b""), Frame::Question(9, b"q"), Frame::Answer(u32::MAX, b"a")] {
+        for frame in [Frame::Hello(b"who"), Frame::Sealed(b""), Frame::Question(9, b"q"), Frame::Answer(u32::MAX, b"a"), Frame::Over] {
             let bytes = frame.encode(&doc);
             assert_eq!(decode(&bytes), Some((doc, frame)));
         }

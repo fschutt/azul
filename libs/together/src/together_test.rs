@@ -285,3 +285,50 @@ fn join_me_a_guest_writes_through_the_host_and_is_gone_when_the_link_is_stopped(
     w.all_have("now hers mine", &[a, r]);
     assert_eq!(w.text(g).as_deref(), Some("hers mine"));
 }
+
+#[test]
+fn a_guest_who_was_away_while_the_key_changed_comes_back_to_the_same_text() {
+    let mut w = World::new();
+    let anna = Service::connect(host(w.root.path(), &w.own("a"), "Anna"), "Anna").unwrap();
+    anna.space("team", true).unwrap();
+    let a = w.add(on_drive(&anna), "a");
+    let (tell, links) = channel();
+    w.it(a).change_rights(move |doc| {
+        for _ in 0..2 {
+            let _ = tell.send(doc.make_link(Right::Edit, 0)?);
+        }
+        Ok(())
+    });
+    w.until("anna is there", |w| w.it(a).document().is_some());
+    w.type_in(a, 0, "one ").unwrap();
+    let (first, second) = (links.recv().unwrap(), links.recv().unwrap());
+    let place = Place { node: hex(&w.sites[a].node), relay: None };
+    let invited = |link: &azlin_space_kit::DocumentLink, n: u8| Setup::Invited {
+        secret: link.secret.to_string(),
+        places: vec![place.clone()],
+        guest: [n; 16],
+    };
+    w.lost = 20;
+    let (g, other) = (w.add(invited(&first, 1), "Gast"), w.add(invited(&second, 2), "Anderer"));
+    w.all_have("one ", &[a, g, other]);
+    w.sites[g].up = false;
+    for handle in w.wires.iter().filter(|x| x.1 == g || x.2 == g).map(|x| x.0).collect::<Vec<_>>() {
+        w.cut(handle);
+    }
+    for n in 0..30 {
+        w.type_in(g, 4 + n, "g").unwrap();
+        w.type_in(a, 0, "a").unwrap();
+        w.type_in(other, 0, "o").unwrap();
+        for _ in 0..20 {
+            w.round();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    w.until("the others' lines are in the log", |w| w.it(other).document().unwrap().is_saved());
+    let id = second.id.clone();
+    w.it(a).change_rights(move |doc| doc.stop_link(&id));
+    w.sites[g].up = true;
+    w.until("the same", |w| w.text(a) == w.text(g) && w.text(g).is_some_and(|t| t.len() == 94));
+    w.until("all is in the log", |w| w.it(g).document().unwrap().is_saved() && w.it(a).document().unwrap().is_saved());
+    w.until("whose link is over hears it", |w| w.it(other).tick(wall_ms()).right.is_none());
+}
