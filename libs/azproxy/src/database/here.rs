@@ -11,7 +11,7 @@ use crate::{
     store::Store,
 };
 
-/// What `here` answers, as JSON: `site` (whether it is here), `app` (whether it runs a program), `bound` (its database: address, TLS,
+/// What `here` answers, as JSON: `site` (whether it is here), `bound` (its database: address, TLS,
 /// alias, secret), `damaged`, `copies` (backups that this server holds for another one).
 ///
 /// # Errors
@@ -28,16 +28,10 @@ pub fn answer(root: &Path, host: &str) -> Result<Value, Failure> {
     let copies: Vec<Value> = copies::held(root, host).iter().map(|copy| json!({ "name": copy.name, "bytes": copy.bytes })).collect();
     Ok(json!({
         "site": site.root().is_dir(),
-        "app": site.root().is_dir() && has_app(&site),
         "bound": bound,
         "damaged": config.is_some_and(|config| config.is_err()),
         "copies": copies,
     }))
-}
-
-/// Whether the live version of the site runs a program.
-fn has_app(site: &Store) -> bool {
-    site.current().ok().flatten().and_then(|dir| crate::site::Site::load(&dir).ok()).is_some_and(|live| live.meta.as_ref().is_some_and(|meta| meta.run.is_some()))
 }
 
 /// The refusal of a command that names no site of this server.

@@ -16,7 +16,7 @@ fn a_server_says_what_a_site_is_bound_to_and_never_the_password() {
     assert_eq!(answer(SITE)["site"], false);
     store.ensure_site(SITE).unwrap();
     let first = answer(SITE);
-    assert_eq!((&first["site"], &first["app"], &first["bound"], &first["damaged"]), (&json!(true), &json!(false), &Value::Null, &json!(false)));
+    assert_eq!((&first["site"], &first["bound"], &first["damaged"]), (&json!(true), &Value::Null, &json!(false)));
     let folder = relay_dir_for(store.root(), SITE);
     let config = RelayConfig { site: SITE.to_string(), engine: BackendKind::MySql, address: Some("mysql://u@127.0.0.1:3306/d".to_string()), secret_name: "DB_PASSWORD".to_string(), tls: TlsMode::parse("link:vps1").unwrap(), ..RelayConfig::default() };
     save_config(&folder, &config).unwrap();

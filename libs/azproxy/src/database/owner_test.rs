@@ -103,7 +103,7 @@ impl Fake {
                     let tls = if bind["--tls"] == "loopback" { "disabled" } else { bind["--tls"].as_str() };
                     json!({ "address": bind["--url"], "tls": tls, "lend": bind.get("--lend").is_some_and(|word| word == "on"), "alias": bind["--alias"], "secret": bind["--secret"], "browser": "read" })
                 });
-                said(json!({ "site": true, "app": true, "bound": bound, "damaged": false, "copies": [{ "name": "2026-12-19T023000Z.sql.gz", "bytes": 9 }] }))
+                said(json!({ "site": true, "bound": bound, "damaged": false, "copies": [{ "name": "2026-12-19T023000Z.sql.gz", "bytes": 9 }] }))
             }
             ("set", _) => {
                 let value = script.split("<<'AZ_").nth(1).unwrap().lines().nth(1).unwrap().to_string();
@@ -210,7 +210,7 @@ fn a_plan_names_everything_and_changes_nothing() {
     assert!(has(Kind::Package, "one", "mariadb-server") && has(Kind::File, "one", "90-azproxy.cnf") && has(Kind::Service, "one", "mariadb") && has(Kind::Timer, "one", "backup"));
     assert!(has(Kind::Database, "one", "s_wp_example_org_") && has(Kind::User, "one", "s_wp_example_org_") && has(Kind::Site, "one", SITE) && has(Kind::Site, "two", SITE) && has(Kind::Secret, "two", SECRET));
     assert!(!plan.items.iter().any(|item| item.server == "two" && matches!(item.kind, Kind::Package | Kind::File | Kind::Service)), "the other server gets no database");
-    assert_eq!(plan.notes, [Note::Empty], "the site has an app whose content stays behind");
+    assert_eq!(plan.notes, [Note::Empty], "what the site has now stays behind");
     let calls = bed.state().calls.clone();
     assert!(calls.iter().all(|call| call.ends_with("root look") || call.contains("database here")), "{calls:?}");
 }
@@ -315,6 +315,19 @@ fn a_removal_makes_a_last_backup_and_touches_no_site_that_has_moved_on() {
     assert!(at("/backup\"") < at("one relay unbind") && at("one relay unbind") < at("root remove"));
     drop(state);
     assert_eq!(bed.owner().remove(&both(), false, &mut |_| {}).unwrap_err().code, "database-none");
+}
+
+/// Server `one` was lost and is back: the site is on a database of `two` by now, which has the same name. The old one goes alone.
+#[test]
+fn a_removal_of_the_old_database_leaves_the_site_on_the_new_one_of_the_same_name() {
+    let bed = Bed::new();
+    bed.set_up().unwrap();
+    for (server, way) in [("one", "link:two"), ("two", "loopback")] {
+        bed.state().bound.get_mut(server).unwrap().insert("--tls".to_string(), way.to_string());
+    }
+    let before = bed.state().bound.clone();
+    bed.owner().remove(&both(), false, &mut |_| {}).unwrap();
+    assert_eq!(bed.state().bound, before);
 }
 
 #[test]

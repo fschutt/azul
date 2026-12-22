@@ -223,7 +223,6 @@ impl Note {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Bound {
     pub site: bool,
-    pub app: bool,
     pub address: Option<String>,
     pub tls: String,
     pub lend: bool,
@@ -241,7 +240,6 @@ impl Bound {
         let bound = &value["bound"];
         Bound {
             site: value["site"] == true,
-            app: value["app"] == true,
             address: text(&bound["address"]),
             tls: text(&bound["tls"]).unwrap_or_default(),
             lend: bound["lend"] == true,

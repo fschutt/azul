@@ -476,7 +476,7 @@ impl Owner<'_> {
         on(step(2, "connect"));
         for server in &servers {
             // A site that has moved to another database keeps that one.
-            let result = self.bound(server, &to.site).and_then(|bound| if is_on(&bound, own) { ask(self.ssh, self.home, server, &["relay", "unbind", "--site", &to.site, "--json"], None, None).map(|_| ()) } else { Ok(()) });
+            let result = self.bound(server, &to.site).and_then(|bound| if is_on(&bound, own, server, &to.server) { ask(self.ssh, self.home, server, &["relay", "unbind", "--site", &to.site, "--json"], None, None).map(|_| ()) } else { Ok(()) });
             match result {
                 Ok(()) => done.servers.push(server.clone()),
                 Err(failure) if *server == to.server => return Err(failure),
@@ -492,9 +492,12 @@ impl Owner<'_> {
     }
 }
 
-/// Whether the site is on this database, through whichever way.
-fn is_on(bound: &Bound, own: &super::look::Own) -> bool {
-    bound.address.as_deref().is_some_and(|address| address.ends_with(&format!("@127.0.0.1:{PORT}/{}", own.database)) || own.before.as_ref().is_some_and(|before| address.ends_with(&format!("@127.0.0.1:{PORT}/{before}"))))
+/// Whether the site of `server` is on this database of `home`, or on the one from before a restore. The names say nothing alone: when a
+/// site moved to another server after a loss, its database there is called the same.
+fn is_on(bound: &Bound, own: &super::look::Own, server: &str, home: &str) -> bool {
+    let way = if server == home { bound.tls == "disabled" } else { bound.tls == format!("link:{home}") };
+    let named = |name: &str| bound.address.as_deref().is_some_and(|address| address.ends_with(&format!("@127.0.0.1:{PORT}/{name}")));
+    way && (named(&own.database) || own.before.as_deref().is_some_and(named))
 }
 
 /// Whether the site of `server` is connected to the database as it should be.
@@ -546,10 +549,10 @@ fn plan_of(ask: &Ask, servers: &[String], look: &Look, here: &Bound, silent: Vec
         add(Kind::Site, server, &ask.site, if *server == ask.server { format!("127.0.0.1:{PORT}/{database}") } else { format!("{}, sealed", ask.server) });
     }
     let mut notes = Vec::new();
-    if there.is_none() && here.app {
+    if there.is_none() {
         notes.push(Note::Empty);
     }
-    if let Some(address) = here.address.clone().filter(|_| !is_this(here, ask, &ask.server, servers, &names, database)).filter(|_| there.is_none_or(|own| !is_on(here, own))) {
+    if let Some(address) = here.address.clone().filter(|_| !is_this(here, ask, &ask.server, servers, &names, database)).filter(|_| there.is_none_or(|own| !is_on(here, own, &ask.server, &ask.server))) {
         notes.push(Note::Leaves(address));
     }
     if is_little(look.memory_mb) {
