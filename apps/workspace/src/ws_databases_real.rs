@@ -3,8 +3,10 @@
 //!
 //! Secrets passed to [`AzproxyDatabases::set_secret`] travel strictly through an in-memory `Input`
 //! backed by `Zeroizing<Vec<u8>>` inside [`AzproxyConnect::run`] — never in argv, never in the
-//! environment, and redacted from stderr messages. Owner keys are never created here: missing keys
-//! return [`DatabasesError::Refused`] with [`NO_OWNER_KEY`]. Every call blocks; only a job runs it.
+//! environment, and redacted from stderr messages. No call here signs anything, so none needs the owner key.
+//! Every call blocks; only a job runs it.
+//!
+//! The relay of a website runs on its servers: each call finds them (`azproxy site list`) and names one after the other.
 
 use azworkspace_core::{
     connect::NO_OWNER_KEY,
@@ -39,6 +41,9 @@ pub(crate) struct AzproxyDatabases {
     azproxy: AzproxyConnect,
 }
 
+/// What each server answered to a call, by its name.
+type Answers = Vec<(String, Result<Value, DatabasesError>)>;
+
 impl AzproxyDatabases {
     /// Creates the backend using `azproxy`'s home, ssh folder, and owner keyring.
     pub(crate) fn new(azproxy: AzproxyConnect) -> AzproxyDatabases {
@@ -49,10 +54,129 @@ impl AzproxyDatabases {
         self.azproxy.keychain().map_err(DatabasesError::Refused)
     }
 
-    fn keychain_with_key(&self) -> Result<azproxy::keychain::Keychain, DatabasesError> {
-        let failed = |why: String| Words::new("azworkspace-databases-backend-key-failed").arg("why", why);
-        self.azproxy.keychain_with_key(&failed).map_err(DatabasesError::Refused)
+    /// The servers of the website `host`: a relay belongs to a server, so every command says which one it is for. A server of the
+    /// website's network that does not answer is one of them: it misses the change, and is named.
+    fn servers_of(&self, host: &str) -> Result<Vec<String>, DatabasesError> {
+        let home = self.azproxy.home().ok_or_else(|| DatabasesError::Failed("azproxy has no home folder".to_string()))?;
+        let networks = home.network_names();
+        let listed: Vec<String> = networks.iter().filter_map(|name| home.network(name).ok()).flat_map(|network| network.members).collect();
+        let alone = home.names().into_iter().filter(|name| !listed.contains(name)).map(|name| ("--proxy", name));
+        let mut silent = false;
+        for (flag, name) in networks.into_iter().map(|name| ("--network", name)).chain(alone) {
+            let ran = self.azproxy.run(self.keychain()?, &["site", "list", flag, name.as_str(), "--json"].map(str::to_string), None);
+            match serving(&ran.out, host, &name) {
+                Some(servers) if !servers.is_empty() => return Ok(servers),
+                Some(_) => {}
+                None => silent = true,
+            }
+        }
+        // nothing is said of the website while a server that may have it does not answer
+        Err(if silent { DatabasesError::Unreachable } else { DatabasesError::Refused(Words::new("azworkspace-databases-no-server").arg("host", host)) })
     }
+
+    /// Runs the relay command `args` on every server of `host`, one after the other. `value` goes to its standard input.
+    fn on_each(&self, host: &str, args: &[String], value: Option<&Secret>) -> Result<Answers, DatabasesError> {
+        let mut answers = Vec::new();
+        for server in self.servers_of(host)? {
+            let ran = self.azproxy.run(self.keychain()?, &on_server(args, &server), value);
+            answers.push((server, answer_of(&ran)));
+        }
+        Ok(answers)
+    }
+
+    /// The same for a change that every server has to take.
+    fn change(&self, host: &str, args: &[String], value: Option<&Secret>) -> Result<(), DatabasesError> {
+        all_of(self.on_each(host, args, value)?)
+    }
+}
+
+/// `args` for one server, with an answer in JSON.
+pub(crate) fn on_server(args: &[String], server: &str) -> Vec<String> {
+    let mut words = args.to_vec();
+    if !words.iter().any(|word| word == "--json" || word == "--export") {
+        words.push("--json".to_string());
+    }
+    words.extend(["--proxy".to_string(), server.to_string()]);
+    words
+}
+
+/// The servers that serve `host` in the JSON of `azproxy site list`, with the ones that did not answer when another one has it. `None`:
+/// nobody answered. The list of one server has its `sites` only; `name` is its name.
+pub(crate) fn serving(json: &[u8], host: &str, name: &str) -> Option<Vec<String>> {
+    let value = serde_json::from_slice::<Value>(json).ok()?;
+    let has = |list: &Value| list.get("sites").and_then(Value::as_array).is_some_and(|sites| sites.iter().any(|site| site.get("host").and_then(Value::as_str) == Some(host)));
+    let Some(proxies) = value.get("proxies").and_then(Value::as_array).filter(|proxies| !proxies.is_empty()) else {
+        value.get("sites")?;
+        return Some(if has(&value) { vec![name.to_string()] } else { Vec::new() });
+    };
+    let answers = |proxy: &Value| proxy.get("reachable").and_then(Value::as_bool) == Some(true);
+    if !proxies.iter().any(has) {
+        return proxies.iter().all(answers).then(Vec::new);
+    }
+    Some(proxies.iter().filter(|proxy| has(proxy) || !answers(proxy)).filter_map(|proxy| proxy.get("name")?.as_str().map(str::to_string)).collect())
+}
+
+/// The answer of the one server a command was for: `[{"proxy": NAME, "answer": ..., "error": ...}]`, or what the command said without
+/// JSON (`set --secret` has none).
+pub(crate) fn answer_of(ran: &Ran) -> Result<Value, DatabasesError> {
+    let row = serde_json::from_slice::<Value>(&ran.out).ok().and_then(|value| match value {
+        Value::Array(rows) => rows.into_iter().next(),
+        _ => None,
+    });
+    match row {
+        Some(row) if row.get("answer").is_some_and(|answer| !answer.is_null()) => Ok(row["answer"].clone()),
+        Some(row) if ran.status != TRY_LATER => Err(DatabasesError::Failed(row.get("error").and_then(Value::as_str).unwrap_or("no answer").to_string())),
+        _ if ran.status == 0 => Ok(Value::Null),
+        _ => Err(map_error(ran)),
+    }
+}
+
+/// Whether every server took a change. When some did and some did not, the ones that did not are named.
+pub(crate) fn all_of(answers: Answers) -> Result<(), DatabasesError> {
+    let count = answers.len();
+    let failed: Vec<(String, DatabasesError)> = answers.into_iter().filter_map(|(server, answer)| Some((server, answer.err()?))).collect();
+    if failed.is_empty() {
+        return Ok(());
+    }
+    if failed.len() == count {
+        return Err(failed.into_iter().next().map_or(DatabasesError::Unreachable, |(_, error)| error));
+    }
+    let names: Vec<String> = failed.into_iter().map(|(server, _)| server).collect();
+    Err(DatabasesError::Refused(Words::new("azworkspace-databases-missed").arg("servers", names.join(", "))))
+}
+
+/// The answer of the first server that gave one: the same for every server (the statements), or the log of that server.
+pub(crate) fn first_of(answers: Answers) -> Result<Value, DatabasesError> {
+    let mut why = DatabasesError::Unreachable;
+    for (_, answer) in answers {
+        match answer {
+            Ok(value) => return Ok(value),
+            Err(error) => why = error,
+        }
+    }
+    Err(why)
+}
+
+/// The health of a database that every server of the website has to reach: the first server that does not reach it says why.
+pub(crate) fn worst_of(host: &str, alias: &str, answers: Answers) -> Result<DbHealth, DatabasesError> {
+    let several = answers.len() > 1;
+    let mut good = None;
+    for (server, answer) in answers {
+        let bad = |message: String| DbHealth { host: host.to_string(), alias: alias.to_string(), ok: false, engine: None, latency_ms: None, message: Some(if several { format!("{server}: {message}") } else { message }) };
+        match answer {
+            Ok(value) => {
+                let mut health: DbHealth = serde_json::from_value(value).map_err(|error| DatabasesError::Failed(format!("relay check: {error}")))?;
+                cap_text(&mut health.message);
+                if !health.ok {
+                    return Ok(bad(health.message.unwrap_or_default()));
+                }
+                good.get_or_insert(health);
+            }
+            Err(error) if !several => return Err(error),
+            Err(error) => return Ok(bad(error.to_string())),
+        }
+    }
+    good.ok_or(DatabasesError::Unreachable)
 }
 
 fn cap_text(text: &mut Option<String>) {
@@ -75,26 +199,27 @@ pub(crate) fn map_error(ran: &Ran) -> DatabasesError {
     DatabasesError::Failed(ran.why.clone())
 }
 
-/// Reads delivery info from `azproxy relay bind` output.
-pub(crate) fn delivery_of(ran: &Ran, host: &str) -> Result<DbDelivery, DatabasesError> {
-    if ran.status != 0 {
-        return Err(map_error(ran));
+/// Which servers took a binding.
+pub(crate) fn delivery_of(answers: Answers) -> Result<DbDelivery, DatabasesError> {
+    let mut delivery = DbDelivery::default();
+    let mut why = DatabasesError::Unreachable;
+    for (server, answer) in answers {
+        match answer {
+            Ok(_) => delivery.done.push(server),
+            Err(error) => {
+                delivery.missed.push(server);
+                why = error;
+            }
+        }
     }
-    let text = String::from_utf8_lossy(&ran.out);
-    let missed = azproxy::networks::missed_in(&text);
-    Ok(DbDelivery { done: vec![host.to_string()], missed })
-}
-
-/// Parses `azproxy relay check --site HOST --alias ALIAS --json`.
-pub(crate) fn parse_health(json: &[u8]) -> Result<DbHealth, DatabasesError> {
-    let mut health: DbHealth = serde_json::from_slice(json).map_err(|error| DatabasesError::Failed(format!("relay check: {error}")))?;
-    cap_text(&mut health.message);
-    Ok(health)
+    if delivery.done.is_empty() {
+        return Err(why);
+    }
+    Ok(delivery)
 }
 
 /// Parses `azproxy relay statements --site HOST --json` (accepts `{"statements":[...]}` or `[...]`).
-pub(crate) fn parse_statements(json: &[u8]) -> Result<Vec<StatementRow>, DatabasesError> {
-    let value: Value = serde_json::from_slice(json).map_err(|error| DatabasesError::Failed(format!("relay statements: {error}")))?;
+pub(crate) fn parse_statements(value: Value) -> Result<Vec<StatementRow>, DatabasesError> {
     let list = match value {
         Value::Array(items) => items,
         Value::Object(mut map) => match map.remove("statements") {
@@ -112,15 +237,15 @@ pub(crate) fn parse_statements(json: &[u8]) -> Result<Vec<StatementRow>, Databas
 }
 
 /// Parses `azproxy relay audit --site HOST --limit N --json`.
-pub(crate) fn parse_audit(json: &[u8]) -> Result<AuditSummary, DatabasesError> {
-    let mut summary: AuditSummary = serde_json::from_slice(json).map_err(|error| DatabasesError::Failed(format!("relay audit: {error}")))?;
+pub(crate) fn parse_audit(value: Value) -> Result<AuditSummary, DatabasesError> {
+    let mut summary: AuditSummary = serde_json::from_value(value).map_err(|error| DatabasesError::Failed(format!("relay audit: {error}")))?;
     summary.entries.truncate(MAX_AUDIT_ENTRIES);
     Ok(summary)
 }
 
 /// Parses `azproxy relay audit --site HOST --verify --json`.
-pub(crate) fn parse_audit_verify(json: &[u8]) -> Result<AuditVerify, DatabasesError> {
-    let mut verify: AuditVerify = serde_json::from_slice(json).map_err(|error| DatabasesError::Failed(format!("relay audit verify: {error}")))?;
+pub(crate) fn parse_audit_verify(value: Value) -> Result<AuditVerify, DatabasesError> {
+    let mut verify: AuditVerify = serde_json::from_value(value).map_err(|error| DatabasesError::Failed(format!("relay audit verify: {error}")))?;
     cap_text(&mut verify.message);
     Ok(verify)
 }
@@ -143,8 +268,7 @@ impl DatabasesBackend for AzproxyDatabases {
             }
         }
         read_address(&plan.url, MAX_URL_BYTES).map_err(DatabasesError::Refused)?;
-        let ran = self.azproxy.run(self.keychain_with_key()?, &plan.args(), None);
-        delivery_of(&ran, &plan.host)
+        delivery_of(self.on_each(&plan.host, &plan.args(), None)?)
     }
 
     fn set_secret(&self, host: &str, name: &str, value: &Secret) -> Result<(), DatabasesError> {
@@ -155,12 +279,7 @@ impl DatabasesBackend for AzproxyDatabases {
             return Err(DatabasesError::Refused(Words::new("azworkspace-databases-secret-name-invalid")));
         }
         // `value` is passed strictly via in-memory stdin (`Zeroizing<Vec<u8>>`), never argv or env.
-        let ran = self.azproxy.run(self.keychain_with_key()?, &BindPlan::set_secret_args(host, name), Some(value));
-        if ran.status == 0 {
-            Ok(())
-        } else {
-            Err(map_error(&ran))
-        }
+        self.change(host, &BindPlan::set_secret_args(host, name), Some(value))
     }
 
     fn check(&self, host: &str, alias: &str) -> Result<DbHealth, DatabasesError> {
@@ -170,48 +289,28 @@ impl DatabasesBackend for AzproxyDatabases {
         if !valid_alias(alias) {
             return Err(DatabasesError::Refused(Words::new("azworkspace-databases-alias-invalid")));
         }
-        let ran = self.azproxy.run(self.keychain()?, &BindPlan::check_args(host, alias), None);
-        match parse_health(&ran.out) {
-            Ok(health) => Ok(health),
-            Err(_) if ran.status != 0 => Err(map_error(&ran)),
-            Err(error) => Err(error),
-        }
+        worst_of(host, alias, self.on_each(host, &BindPlan::check_args(host, alias), None)?)
     }
 
     fn statements(&self, host: &str) -> Result<Vec<StatementRow>, DatabasesError> {
         if !valid_site_host(host) {
             return Err(DatabasesError::Refused(Words::new("azworkspace-databases-bind-host-invalid")));
         }
-        let ran = self.azproxy.run(self.keychain()?, &BindPlan::statements_args(host), None);
-        match parse_statements(&ran.out) {
-            Ok(rows) => Ok(rows),
-            Err(_) if ran.status != 0 => Err(map_error(&ran)),
-            Err(error) => Err(error),
-        }
+        parse_statements(first_of(self.on_each(host, &BindPlan::statements_args(host), None)?)?)
     }
 
     fn approve_statement(&self, host: &str, id: &str) -> Result<(), DatabasesError> {
         if !valid_site_host(host) {
             return Err(DatabasesError::Refused(Words::new("azworkspace-databases-bind-host-invalid")));
         }
-        let ran = self.azproxy.run(self.keychain_with_key()?, &BindPlan::approve_args(host, id), None);
-        if ran.status == 0 {
-            Ok(())
-        } else {
-            Err(map_error(&ran))
-        }
+        self.change(host, &BindPlan::approve_args(host, id), None)
     }
 
     fn disable_statement(&self, host: &str, id: &str) -> Result<(), DatabasesError> {
         if !valid_site_host(host) {
             return Err(DatabasesError::Refused(Words::new("azworkspace-databases-bind-host-invalid")));
         }
-        let ran = self.azproxy.run(self.keychain_with_key()?, &BindPlan::disable_args(host, id), None);
-        if ran.status == 0 {
-            Ok(())
-        } else {
-            Err(map_error(&ran))
-        }
+        self.change(host, &BindPlan::disable_args(host, id), None)
     }
 
     fn audit_read(&self, host: &str, limit: usize) -> Result<AuditSummary, DatabasesError> {
@@ -219,31 +318,32 @@ impl DatabasesBackend for AzproxyDatabases {
             return Err(DatabasesError::Refused(Words::new("azworkspace-databases-bind-host-invalid")));
         }
         let capped = limit.min(MAX_AUDIT_ENTRIES);
-        let ran = self.azproxy.run(self.keychain()?, &BindPlan::audit_args(host, capped), None);
-        match parse_audit(&ran.out) {
-            Ok(summary) => Ok(summary),
-            Err(_) if ran.status != 0 => Err(map_error(&ran)),
-            Err(error) => Err(error),
-        }
+        parse_audit(first_of(self.on_each(host, &BindPlan::audit_args(host, capped), None)?)?)
     }
 
     fn audit_verify(&self, host: &str) -> Result<AuditVerify, DatabasesError> {
         if !valid_site_host(host) {
             return Err(DatabasesError::Refused(Words::new("azworkspace-databases-bind-host-invalid")));
         }
-        let ran = self.azproxy.run(self.keychain()?, &BindPlan::audit_verify_args(host), None);
-        match parse_audit_verify(&ran.out) {
-            Ok(verify) => Ok(verify),
-            Err(_) if ran.status != 0 => Err(map_error(&ran)),
-            Err(error) => Err(error),
+        // every server has a log of its own: one that is broken is the answer
+        let mut intact = None;
+        for (_, answer) in self.on_each(host, &BindPlan::audit_verify_args(host), None)? {
+            let verify = parse_audit_verify(answer?)?;
+            if !verify.ok {
+                return Ok(verify);
+            }
+            intact.get_or_insert(verify);
         }
+        intact.ok_or(DatabasesError::Unreachable)
     }
 
     fn audit_export(&self, host: &str, format: AuditFormat) -> Result<String, DatabasesError> {
         if !valid_site_host(host) {
             return Err(DatabasesError::Refused(Words::new("azworkspace-databases-bind-host-invalid")));
         }
-        let ran = self.azproxy.run(self.keychain()?, &BindPlan::audit_export_args(host, format), None);
+        // the log of the first server: the command takes one server at a time
+        let server = self.servers_of(host)?.into_iter().next().ok_or(DatabasesError::Unreachable)?;
+        let ran = self.azproxy.run(self.keychain()?, &on_server(&BindPlan::audit_export_args(host, format), &server), None);
         if ran.status != 0 {
             return Err(map_error(&ran));
         }
