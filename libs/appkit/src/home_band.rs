@@ -34,8 +34,12 @@ use crate::{
 /// band 111 to 114 px tall on the Pixel 8 emulator). The host's phone form has the same lines, so that a picture of it is what the device shows.
 const PHONE_LINES: bool = false;
 
-/// The text of a phone's band does not grow with the system's text size: see [`HomeBand::dom`].
+/// The text of a band does not grow with the system's text size: see [`HomeBand::dom`].
 const BAND_TEXT: &str = "--azul-text-scale-max: 1;";
+
+/// The height of the name of a `LocationBar` in a compact band, in px. Its pen and its dots keep their 48 dp for a finger and reach over
+/// the line above and below.
+const LOCATION_NAME_PX: u32 = 36;
 
 /// The id of a line of the band `band`: the band's id, `_` and `which` (`context` for the small row, `thing` for the big one).
 #[must_use]
@@ -194,13 +198,26 @@ fn indented(line: Dom) -> Dom {
 /// The side padding azul's `LocationBar` keeps inside itself (`padding: 8px 16px`, `0.25rem 1rem` compact).
 const LOCATION_BAR_INSET_PX: u32 = 16;
 
+/// The room it keeps inside itself above and below its lines.
+const LOCATION_BAR_ROOM_PX: u32 = 8;
+
 /// `block` (a `LocationBar`) with its first letters on the band's text edge: the icon column and its gap, less the padding the bar
-/// keeps inside itself, so its crumbs and its name start where the search placeholder starts (R-010).
-fn indented_block(block: Dom) -> Dom {
+/// keeps inside itself, so its crumbs and its name start where the search placeholder starts (R-010). The bar is made for a band it has to
+/// itself: here the search stands under it, so its text does not grow, and in a `compact` band it gives up its room above and below.
+fn indented_block(mut block: Dom, compact: bool) -> Dom {
+    let lines: &mut [Dom] = block.children.as_mut();
+    for (row, line) in lines.iter_mut().enumerate() {
+        // the bar's own style (a cap of 1.3, its padding) wins over one given from outside, so this one stands on its lines
+        line.set_css(BAND_TEXT);
+        if compact && row == 1 {
+            line.set_css(format!("height: {LOCATION_NAME_PX}px;"));
+        }
+    }
     Dom::create_div()
         .with_css(format!(
-            "display: flex; flex-direction: column; min-width: 0px; padding-left: {}px; box-sizing: border-box;",
-            (BAND_ICON_COLUMN_PX + BAND_ICON_GAP_PX).saturating_sub(LOCATION_BAR_INSET_PX)
+            "display: flex; flex-direction: column; min-width: 0px; padding-left: {}px; box-sizing: border-box; margin: -{}px 0px;",
+            (BAND_ICON_COLUMN_PX + BAND_ICON_GAP_PX).saturating_sub(LOCATION_BAR_INSET_PX),
+            if compact { LOCATION_BAR_ROOM_PX } else { 0 }
         ))
         .with_child(block)
 }
@@ -276,7 +293,7 @@ impl HomeBand {
                 }
                 rows
             }
-            Top::Block(block) => vec![indented_block(block)],
+            Top::Block(block) => vec![indented_block(block, compact)],
         };
         // the quadrant is a phone's: a desktop has the same commands as buttons of the tab's groups
         let side = compact.then(|| {
@@ -285,9 +302,9 @@ impl HomeBand {
             button_grid(&self.id, cells)
         });
         let band = home_band(&self.id, rows, side, self.search);
-        // A phone's band is 106 dp whatever the system's text size: its lines and its four buttons keep the size that
-        // fits, or the lower two buttons and the search bar would stand below its edge.
-        let band = if compact { band.with_css(BAND_TEXT) } else { band };
+        // A band is 106 dp whatever the system's text size: its lines and its four buttons keep the size that fits, or
+        // the lower two buttons and the search bar would stand below its edge.
+        let band = band.with_css(BAND_TEXT);
         match self.width {
             Some(px) => band.with_css(format!("width: {px}px; flex-grow: 0; flex-shrink: 0;")),
             None => band,
