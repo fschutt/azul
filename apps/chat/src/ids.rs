@@ -81,6 +81,12 @@ names! {
     LOCKED = "locked";
     /// The end of the message list: the list is scrolled to it when a conversation opens or a message is sent.
     MESSAGES_END = "messages-end";
+    THREAD_END = "thread-end";
+    ALONE = "alone";
+    ALONE_INVITE = "alone-invite";
+    BLOCKED_BAR = "blocked-bar";
+    UNBLOCK_NOW = "unblock-now";
+    HEAD_INVITE = "head-invite";
     /// The start of the rows that are built (the room for the ones over them ends here).
     MESSAGES_START = "messages-start";
     MESSAGES_START_ROOM = "messages-start-room";

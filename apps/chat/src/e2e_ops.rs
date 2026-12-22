@@ -9,14 +9,15 @@
 //!   conversation, as a peer's record does;
 //! - `azchat_typing` (`from`): that person writes in the open conversation, until the next message of theirs;
 //! - `azchat_record` (`ms`): a voice message of that length is being recorded, a tone in the microphone's place;
-//! - `azchat_fill` (`count`): so many messages more stand in the open conversation (the long list);
+//! - `azchat_fill` (`count`): so many messages more stand in the open conversation (the long list), with `pictures: true` every sixth with
+//!   a picture, with `thread: true` as answers in the open thread;
 //! - `azchat_on_phone`: the window sits on a Pixel 8 (its bars, its cutout) and draws under the bars as a phone's build does;
 //! - `azchat_link`: the invite link of the open conversation (a proof run hands it to the second device);
 //! - `azchat_state`: what the window holds, as JSON (`snapshot.rs`).
 
 use azul::{error::CustomE2eOpResult, json::Json, prelude::*, str::String as AzString, time::SystemTimeDiff, widgets::SidebarState};
 use azul_chat_core::{backup::HistoryKey, limits, record::Record, space::{SpaceKind, SpaceState}};
-use azul_room_core::entry::Entry;
+use azul_room_core::entry::{Attachment, Entry};
 
 use crate::{
     over::Over,
@@ -124,7 +125,7 @@ static OPS: [Op; 10] = [
     Op {
         name: STATE,
         summary: "what the window holds: the conversation, the list, the thread, the composer",
-        description: "Answers one JSON object: spaces, team, current, kind, listed, built, first, at_end, filled, hovered, unread, reading \
+        description: "Answers one JSON object: spaces, team, current, kind, listed, built, first, at_end, filled, thread_at_end, last, last_quotes, blocked, hovered, unread, reading \
                       (conversation, new, join, members, report or storage), thread, thread_answers, over, side, pinned, editing, \
                       quoting, recording, mic, sound, draft, query, channels, notice, settings, backup_waiting, backup, live, peers, \
                       here, writes, frame_us, layout_us, phone. A scenario reads one with assert_response and a path such as result.reading.",
@@ -196,6 +197,10 @@ pub(crate) fn snapshot_of(s: &ChatApp) -> Snapshot {
         first: s.win.first,
         at_end: s.at_end,
         filled: true,
+        thread_at_end: true,
+        last: log.and_then(|l| l.messages().last()).map(|m| if m.deleted { String::from("(deleted)") } else { m.text.clone() }).unwrap_or_default(),
+        last_quotes: log.and_then(|l| l.messages().last()).is_some_and(|m| m.quote.is_some()),
+        blocked: s.index.blocked.len(),
         hovered: text_of_message(&s.hover.as_ref().map(|h| h.id.clone())),
         unread: facts.unread(),
         reading: match &s.reading {
@@ -288,7 +293,7 @@ fn deliver(s: &mut ChatApp, from: &str, text: &str) -> Result<String, String> {
 }
 
 /// `count` messages before the ones of the open conversation, of every length a person writes. How many it lists then.
-pub(crate) fn fill(s: &mut ChatApp, count: usize) -> Option<usize> {
+pub(crate) fn fill(s: &mut ChatApp, count: usize, pictures: bool) -> Option<usize> {
     const WORDS: [&str; 6] = [
         "Fine with me.",
         "The build is green again, the cause was a stale cache on one of the machines.",
@@ -300,18 +305,48 @@ pub(crate) fn fill(s: &mut ChatApp, count: usize) -> Option<usize> {
     ];
     let room = s.current.clone()?;
     let people: Vec<(String, String)> = s.index.find(&room)?.people.iter().map(|p| (p.device.clone(), p.name.clone())).collect();
+    let picture: Vec<Attachment> = azul_chat_core::sample::file("harbour.jpg")
+        .map(|bytes| Attachment {
+            name: String::from("harbour.jpg"),
+            size: bytes.len() as u64,
+            data: azul_pim::data_uri::encode_base64(bytes),
+            ..Attachment::default()
+        })
+        .into_iter()
+        .collect();
     let log = s.logs.entry(room).or_default();
     let first = log.messages().next().map_or(1_700_000_000_000, |m| m.ts);
     for i in 0..count {
         let (device, name) = people.get(i / 3 % people.len().max(1))?;
         let mut entry = Entry::message(WORDS[i * 7 % WORDS.len()], None, first - (count - i) as u64 * 180_000);
         entry.name = name.clone();
+        if pictures && i % 6 == 0 {
+            entry.files = picture.clone();
+        }
         log.apply(&Record { id: format!("fill{i:06}"), sender: device.clone(), entry });
     }
     let listed = log.top_level(limits::MAX_LISTED).len();
     s.win = crate::list_window::ListWindow::at_end();
     s.scroll = Some(ui::ScrollTo::End);
     Some(listed)
+}
+
+/// `count` answers more stand in the open thread.
+fn fill_thread(s: &mut ChatApp, count: usize) {
+    let (Some(room), Some(root)) = (s.current.clone(), s.thread.clone()) else { return };
+    let me = s.me.clone();
+    let log = s.logs.entry(room).or_default();
+    let last = log.thread(&root).last().map_or(0, |m| m.ts);
+    for i in 0..count {
+        let entry = Entry::message(&format!("Answer {i}"), Some(&root), last + 1 + i as u64);
+        log.apply(&Record { id: format!("answer{i:06}"), sender: me.clone(), entry });
+    }
+    s.thread_to_end = true;
+}
+
+/// Whether `key` is `true` in the op's arguments.
+fn is_set(json: &str, key: &str) -> bool {
+    json.split_once(&format!("\"{key}\"")).is_some_and(|(_, rest)| rest.trim_start_matches([':', ' ']).starts_with("true"))
 }
 
 extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, args: AzString) -> CustomE2eOpResult {
@@ -326,7 +361,7 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
             // a reading changes nothing: no rebuild
             STATE => {
                 let timings = info.get_frame_timings();
-                let state = Snapshot { frame_us: timings.frame_work_us, layout_us: timings.layout_us, filled: ui::list_is_filled(&info), ..snapshot_of(s) };
+                let state = Snapshot { frame_us: timings.frame_work_us, layout_us: timings.layout_us, filled: ui::list_is_filled(&info), thread_at_end: ui::thread_at_end(&info), ..snapshot_of(s) };
                 return reply(&state.to_json());
             }
             LINK => {
@@ -341,7 +376,7 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
             }
             LOAD_SAMPLE => {
                 ui::load_sample(s);
-                if args.as_str().split_once("\"empty\"").is_some_and(|(_, rest)| rest.trim_start_matches([':', ' ']).starts_with("true")) {
+                if is_set(args.as_str(), "empty") {
                     ui::empty_sample(s);
                 }
                 format!("{{\"success\":true,\"spaces\":{}}}", s.index.spaces.len())
@@ -372,7 +407,11 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
                 let made = s.voice.recording.as_ref().map_or(0, crate::voice_run::Recording::length_ms);
                 format!("{{\"success\":true,\"ms\":{made}}}")
             }
-            FILL => match fill(s, number_of(args.as_str(), "count").min(limits::MAX_LISTED)) {
+            FILL if is_set(args.as_str(), "thread") => {
+                fill_thread(s, number_of(args.as_str(), "count").min(limits::MAX_LISTED));
+                "{\"success\":true}".to_string()
+            }
+            FILL => match fill(s, number_of(args.as_str(), "count").min(limits::MAX_LISTED), is_set(args.as_str(), "pictures")) {
                 Some(listed) => format!("{{\"success\":true,\"listed\":{listed}}}"),
                 None => failure("no conversation is open"),
             },
@@ -407,7 +446,7 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
 /// Whether an op left the list to be scrolled (a conversation opened).
 fn guard_scroll(app: &RefAny) -> bool {
     let mut app = app.clone();
-    app.downcast_ref::<ChatApp>().is_some_and(|s| s.scroll.is_some())
+    app.downcast_ref::<ChatApp>().is_some_and(|s| s.wants_scroll())
 }
 
 extern "C" fn on_rebuild(_data: RefAny, _info: TimerCallbackInfo) -> TimerCallbackReturn {

@@ -113,6 +113,14 @@
         "op": "wait_frame"
       },
       {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.blocked",
+        "equals": 1
+      },
+      {
         "op": "print",
         "text": "SHOT Bernd is blocked: what he wrote is not shown"
       },
@@ -176,6 +184,14 @@
         "op": "wait_frame"
       },
       {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.blocked",
+        "equals": 0
+      },
+      {
         "op": "click",
         "selector": "#__azchat_head-people"
       },
@@ -235,6 +251,247 @@
         "op": "assert_response",
         "path": "result.side",
         "equals": "people"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_member-3"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_item-write-to"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 300,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.current",
+        "equals": "Elif"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.team",
+        "equals": ""
+      },
+      {
+        "op": "assert_response",
+        "path": "result.reading",
+        "equals": "members"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_members-link"
+      },
+      {
+        "op": "print",
+        "text": "SHOT A first message to Elif: the link to send"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_dialog-close"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_composer-field"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_head-invite"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_member-0"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_item-block"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 300,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_blocked-bar"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_unblock-now"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azchat_request-bar"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azchat_composer-field"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The direct message with a blocked person"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_unblock-now"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 300,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_composer-field"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azchat_blocked-bar"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_team-0"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "click",
@@ -300,6 +557,11 @@
         "op": "assert_response",
         "path": "result.team",
         "equals": ""
+      },
+      {
+        "op": "assert_response",
+        "path": "result.reading",
+        "equals": "conversation"
       }
     ]
   }

@@ -219,7 +219,7 @@ pub(crate) extern "C" fn on_keyring_result(mut data: RefAny, mut info: CallbackI
         (None, _) => {}
     }
     crate::actions::go_on(s, &mut info, &app);
-    let scrolls = s.scroll.is_some() || s.focus.is_some();
+    let scrolls = s.wants_scroll();
     drop(guard);
     if scrolls {
         crate::ui::scroll_later(&mut info, &data);
