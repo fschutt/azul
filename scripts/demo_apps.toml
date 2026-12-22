@@ -138,6 +138,11 @@ targets = ["linux", "macos-arm64"]
 artifact_only = true
 reason = "the engine's debug server for the E2E runs of the desktop apps (never shipped)"
 
+# The speech engine in the desktop downloads of the apps that say `speech = true` (scripts/speech_engine.py: Whistle and Cactus, Apache 2.0, with
+# its notice). `ship = false` takes it out of all of them; the apps then use the recogniser of the system.
+[speech_engine]
+ship = true
+
 # ---------------------------------------------------------------------------------------------------
 # The apps. `weight` (1 light .. 3 heavy) is what the plan job balances the build groups by: the guess
 # of the first run, replaced by the measured seconds of the status table.
@@ -188,6 +193,7 @@ dir = "apps/meet"
 description = "screenshare, video and audio capture and playback"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
 weight = 2
+speech = true   # as AzReview: the transcript of a call is written on the computer
 local_ai = true   # it opens the runtime library of the on-device AI: the bundles carry it (see the header)
 docker = true
 # AzMeet's endpoint is azul.iroh (IrohEndpoint::bind): the lean `mobile` library has no iroh, so on a phone it cannot bind (bind_failure)
@@ -279,6 +285,7 @@ dir = "apps/review"
 description = "ink-first code review for a pen tablet"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
 weight = 2
+speech = true   # the speech engine comes with it (scripts/speech_engine.py): what is said to the pages is written down on every computer
 
 [[app]]
 package = "AzCalculator"

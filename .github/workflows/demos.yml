@@ -602,6 +602,14 @@ jobs:
         env:
           RUNTIME_COLUMN: ${{ matrix.runtime_column }}
         run: bash scripts/ci/localai_runtime.sh "$RUNTIME_COLUMN" runtime-out
+      # The speech engine goes into the .app of the apps that ship it (`speech = true` in scripts/demo_apps.toml), under the signature. When it
+      # cannot be fetched those apps are failed (scripts/demo_build.py says why) and the others are built.
+      - name: The speech engine
+        continue-on-error: true
+        env:
+          DEMO_LEG: ${{ matrix.leg }}
+          DEMO_APPS: ${{ matrix.apps }}
+        run: python3 scripts/speech_engine.py fetch --out speech-out --columns "$DEMO_LEG" --apps "$DEMO_APPS"
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: app-icons
@@ -619,7 +627,7 @@ jobs:
           python3 scripts/demo_build.py desktop --leg "$DEMO_LEG" --apps "$DEMO_APPS"
           --lib "libazul-prebuilt/$DEMO_LIB_FILE" --out demos-out --results demos-results
           ${DEMO_TARGET:+--target "$DEMO_TARGET"}
-          --deployment-target "$DEMO_DEPLOYMENT_TARGET" --variant "$DEMO_VARIANT" --runtime runtime-out
+          --deployment-target "$DEMO_DEPLOYMENT_TARGET" --variant "$DEMO_VARIANT" --runtime runtime-out --speech speech-out
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
@@ -1117,18 +1125,23 @@ jobs:
         with:
           name: app-icons
           path: app-icons
+      # Beside the Linux and Windows builds of the apps that ship it; the macOS apps have it inside.
+      - name: The speech engine
+        run: python3 scripts/speech_engine.py fetch --out demo-speech --columns "linux windows"
       - name: The release assets
         env:
           AZ_APP_ICONS: app-icons
           VERSION: ${{ needs.plan.outputs.version }}
           GIT_SHA: ${{ github.sha }}
         run: >-
-          python3 scripts/demo_publish.py assemble --in demo-all --out release-assets --runtime demo-runtime
+          python3 scripts/demo_publish.py assemble --in demo-all --out release-assets --runtime demo-runtime --speech demo-speech
           --version "$VERSION" --sha "$GIT_SHA" --consume
       # Every asset of an app that offers on-device AI holds the runtime library, and no other asset does: a person who downloads a model
       # must not read that the runtime was not found. Nothing is uploaded when this fails.
       - name: The bundles of the apps that offer on-device AI hold the runtime library
         run: python3 scripts/ci/check_localai_bundle.py assets release-assets
+      - name: The apps that ship the speech engine hold it whole, with its notice
+        run: python3 scripts/speech_engine.py assets release-assets
       # The status of the run rides along as demo-status.json.
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
