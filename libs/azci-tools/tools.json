@@ -613,19 +613,18 @@
           "regress_run": "vps3 jobs/FORK FINAL-suite 2026-12-22: 968 ok, 22 named gaps, 2 skips, no false pass"
         },
         "aarch64-unknown-linux-gnu": {
-          "size": 75781224,
-          "sha384": "882eb5ff37c361e17959008fbcd6c3a7248bacbf543cb4299329770d9ccd36738de612db574938f6033cdc8b06409175",
-          "patch_set": "sha384:10fc0183c3235ecfd15a6b8e8eeadc80f8089f271c300b61300924f0af73d59062fc1c90e56f243c7e344699449d8e35",
-          "stale": true,
-          "built_in_run": 49385372055,
-          "regress_run": 49387206036
+          "size": 52418920,
+          "sha384": "c74ed7dcc731b7ed9fd361de23b423432dcedc02edfd695c9287d566c3e3fa3b9838a65f0cd1b2cd603864433e93a2ab",
+          "patch_set": "sha384:87e063e326692637697ce59585cb123bd66fee36f499166f8e571bd0d3b64f91f9e99e66f1e55797ceb2e30c752ef2cc",
+          "store_version": "7.6.0-p83",
+          "untried": "cross-built with cargo-zigbuild on azbuild-vps3 from fork ae60cd11f1 (2026-12-22), no napi; no native aarch64 host in this lane, so the conformance suite was not run on it (x86-64 ran it green)"
         },
         "aarch64-apple-darwin": {
-          "size": 116517600,
-          "sha384": "750af6c76b3344d72e469e20e815d1c718e43810487056d7f9c37afba4ca45292aaaf0e98865dc4e5ccd7e796857f801",
-          "patch_set": null,
-          "stale": true,
-          "note": "the engine row of 2026-12-12 with five of the ten patches (spawn-open-fd, host-hard-link, arm64-far-call, napi-thread-env-ids, napi-busy-thread); no build run is recorded for it"
+          "size": 70667648,
+          "sha384": "35869ff9ab72bf0bc224655e7a1a3ae96f5e80a5c4d3e2b63ddc1ee08d17c631bf36d368abad6045a40c851a2690b0f7",
+          "patch_set": "sha384:87e063e326692637697ce59585cb123bd66fee36f499166f8e571bd0d3b64f91f9e99e66f1e55797ceb2e30c752ef2cc",
+          "store_version": "7.6.0-p83",
+          "untried": "cross-built with cargo-zigbuild + macOS SDK on azbuild-vps3 from fork ae60cd11f1 (2026-12-22), no napi; no Mac in this lane, so neither the suite nor the virtual-fs confinement unit tests were run on it"
         }
       },
       "node_requires": "A node that loads LLVM artifacts needs libgcc 13 or newer (Ubuntu 24.04, Debian 13). On libgcc 12 the first load of the rustc artifact takes 38 s (measured: run 49027030598 on ubuntu-22.04-arm; 0.26 s on libgcc 14, run 49028234346; 99.36 percent of the samples in _Unwind_Find_FDE, run 49027549737). The libgcc mechanism is our reading of the source. x86 on libgcc 12: 32 s for the first load of the rustc artifact (measured: run 49400371401 on ubuntu-22.04).",
