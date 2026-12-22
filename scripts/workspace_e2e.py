@@ -6,17 +6,17 @@ fake manifests on a local server, in a sandbox home folder.
     0. a sandbox: HOME, AZLIN_CONFIG (rollout group 60, no update source) and XDG_DATA_HOME
        under a temporary folder, a fake package manager (brew on macOS, apt
        elsewhere) first on the PATH; a local HTTP server with a manifest per app and channel and
-       the artifacts: AzWriter is the real AzWriter program, the runtime and AzClock are bytes;
+       the artifacts: AzWriter is the real AzWriter program, AzClock is bytes;
     0b. a first run through the package manager (the default when one is found): its page
        offers it (recommended), AzWriter and AzClock ticked, the Ready page shows its command,
        Install runs the fake package manager for them (pkexec on Linux) and shows its output;
        it installs nothing, so the next start is a first run again;
     1. the wizard, Azlin's own way picked on the package manager's page (Copy puts `...
        azlin-writer azlin-clock` on the clipboard); the destination (~/.azlin/apps, the space lines); the
-       apps (the groups cleared, AzWriter and AzClock ticked: the total is 70 + 15 + 7 MB);
+       apps (the groups cleared, AzWriter and AzClock ticked: the total is 15 + 7 MB);
        the channel (stable, auto-update); no update source yet: the Updates page says so, the
        Ready page holds Install with a sentence; the local server's address typed into the
-       source's field (Enter) goes into the config and the summary; Install: the runtime, AzWriter and AzClock 0.1.0 are
+       source's field (Enter) goes into the config and the summary; Install: AzWriter and AzClock 0.1.0 are
        fetched and put in place (`current/`, `current.json`, the .desktop file on Linux, the
        ~/.azlin/bin link and the .zshrc line on macOS); Finish shows the installed apps;
     2. the table: AzWriter 0.1.1 is published (no rollout) and AzClock 0.2.0 half rolled out
@@ -226,7 +226,7 @@ def set_source(app, box, rel, out):
 
 
 def tick_writer_and_clock(app):
-    """Every group cleared, then AzWriter and AzClock ticked: the runtime stays (required)."""
+    """Every group cleared, then AzWriter and AzClock ticked."""
     for group in ("Office", "Mail, calendar and contacts", "Pictures, music and video", "Tools"):
         app.click(text=group)
     app.click(text="AzWriter")
@@ -278,7 +278,7 @@ def walk_wizard(app, box, rel, out):
     next_to(app, "components")
 
     tick_writer_and_clock(app)
-    want = (70 + 15 + 7) * MB
+    want = (15 + 7) * MB
     app.until("the total", lambda: app.last("AZWORKSPACE_TOTAL") == str(want))
     app.screenshot(os.path.join(out, "4-components.png"))
 
@@ -305,7 +305,7 @@ def walk_wizard(app, box, rel, out):
     next_to(app, "installing")
     app.until("the install to end", lambda: app.last("AZWORKSPACE_DONE"))
     done = app.last("AZWORKSPACE_DONE")
-    if done != "installed=3 failed=0":
+    if done != "installed=2 failed=0":
         raise Failure("the install reported %r: %s" % (done, app.printed("AZWORKSPACE_INSTALL_FAILED")))
     app.click(text="Show details")
     app.screenshot(os.path.join(out, "7-installed.png"))
@@ -315,7 +315,7 @@ def walk_wizard(app, box, rel, out):
 
 
 def check_installed_files(box, writer_bytes):
-    for key, version in (("runtime", "0.1.0"), ("azwriter", "0.1.0"), ("azclock", "0.1.0")):
+    for key, version in (("azwriter", "0.1.0"), ("azclock", "0.1.0")):
         reg = box.registration(key)
         if reg.get("version") != version or not reg.get("managed"):
             raise Failure("%s's registration: %s" % (key, reg))
@@ -518,7 +518,6 @@ def body(args, logs, out):
         "cohort": 60,
         "allow_unsigned": True,
     }))
-    rel.publish("runtime", "stable", "0.1.0", b"the azul runtime 0.1.0")
     rel.publish("azwriter", "stable", "0.1.0", writer_bytes)
     rel.publish("azclock", "stable", "0.1.0", b"clock 0.1.0")
     try:
@@ -548,7 +547,8 @@ def body(args, logs, out):
         # compiled in): the key wins over `allow_unsigned`, and the unsigned release is refused.
         rel.publish("azwriter", "stable", "0.1.3", writer_bytes)
         edit_config(box.config, lambda u: u.update({
-            "root_public_key": "RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3",
+            # the hash of three letters: a key of nobody. The signed way itself is apps/workspace/src/jobs_signed_test.rs
+            "root_public_key": "1:3:cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7",
         }))
         app = start_manager("signed", manager_bin, box, logs, args)
         try:
@@ -557,8 +557,8 @@ def body(args, logs, out):
             result = app.last("AZWORKSPACE_CHECKED")
             if result != "available=0 failed=1":
                 raise Failure("the unsigned release was not refused: %r" % result)
-            if not app.shows("UNSIGNED"):
-                raise Failure("the refusal does not say the release is unsigned")
+            if not app.shows("is no list of updates"):
+                raise Failure("the refusal does not say that this is no signed list")
             app.screenshot(os.path.join(out, "12b-unsigned.png"))
         finally:
             app.stop()

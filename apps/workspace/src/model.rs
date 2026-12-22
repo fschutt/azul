@@ -15,26 +15,14 @@ use azul_appkit::{
     anchors::{self, NoRootKey, UpdatePolicy},
     azlin_config::{AzlinConfig, Channel, UpdatesSection},
     update::{
-        audience_for, background_round, copy_verified, manifest_url_for, read_json,
-        read_small_text, sha256_of_file, write_bytes, write_json, AppPaths, ApplyRequest, Audience,
-        Check, CheckRequest, InstallKind, Registration, Release, Round, RoundOutcome, Staged,
-        UpdateEngine, Verified, APPS_DIR, RELEASE_FILE, REQUEST_FILE, STATE_FILE_MAX,
+        audience_for, background_round, install, manifest_url_for, read_json, write_bytes,
+        AppPaths, ApplyRequest, Audience, Check, CheckRequest, InstallKind, Registration, Release, Round,
+        RoundOutcome, Staged, UpdateEngine, Verified, APPS_DIR, REQUEST_FILE, STATE_FILE_MAX,
     },
 };
 
 /// One megabyte.
 pub const MB: u64 = 1024 * 1024;
-
-/// The file in a version's folder that holds the SHA-256 of its program as it was installed
-/// (the hash of the bytes that passed the engine's checks): Revert checks the version it brings
-/// back against it, since that version has not been through the engine since.
-const PROGRAM_HASH_FILE: &str = "program.sha256";
-
-/// The folder the version being replaced waits in while its successor is moved into place.
-const REPLACED_DIR: &str = "replaced";
-
-/// The folder the version Revert leaves waits in while the previous one is moved into place.
-const REVERTED_DIR: &str = "reverted";
 
 /// The rollback marks the engine keeps for an app: `<registry>/state/<channel>/update-state.json`
 /// (azul-layout's `UpdateState`). They outlive the program: see [`uninstall`].
@@ -266,19 +254,10 @@ impl Os {
     }
 }
 
-/// The bytes the `selected` apps take, with the runtime they need.
+/// The bytes the `selected` apps take.
 #[must_use]
 pub fn needed_bytes(selected: &[&AppEntry]) -> u64 {
-    let apps: u64 = selected
-        .iter()
-        .filter(|a| !a.is_runtime())
-        .map(|a| a.size_mb * MB)
-        .sum();
-    if apps == 0 {
-        0
-    } else {
-        apps + RUNTIME.size_mb * MB
-    }
+    selected.iter().filter(|a| !a.is_runtime()).map(|a| a.size_mb * MB).sum()
 }
 
 /// One row of the wizard's component list.
@@ -298,17 +277,11 @@ pub struct ComponentRow {
     pub entry: Option<&'static AppEntry>,
 }
 
-/// The wizard's component list: the runtime (required), then each group with its apps under it.
+/// The wizard's component list: each group with its apps under it. Every app brings the library it needs in its own
+/// program, so there is no runtime to pick ([`RUNTIME`] is only for a copy that an earlier version installed).
 #[must_use]
 pub fn component_rows() -> Vec<ComponentRow> {
-    let mut rows = vec![ComponentRow {
-        label: "azworkspace-component-runtime",
-        description_key: RUNTIME.summary_key,
-        bytes: RUNTIME.size_mb * MB,
-        depth: 0,
-        required: true,
-        entry: Some(&RUNTIME),
-    }];
+    let mut rows = Vec::new();
     for (group, label) in GROUPS.into_iter().enumerate() {
         rows.push(ComponentRow {
             label,
@@ -733,47 +706,15 @@ impl Places {
 // Installing, updating, reverting, uninstalling
 // ---------------------------------------------------------------------------
 
-/// The bytes of every file under `dir`.
-#[must_use]
-pub fn folder_bytes(dir: &Path) -> u64 {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return 0;
-    };
-    entries
-        .flatten()
-        .map(|e| match e.metadata() {
-            Ok(m) if m.is_dir() => folder_bytes(&e.path()),
-            Ok(m) => m.len(),
-            Err(_) => 0,
-        })
-        .sum()
-}
+pub use azul_appkit::update::install::{folder_bytes, previous_release, settle};
 
-/// "Cannot write to <dir>": the folder needs rights the manager does not ask for.
-fn not_writable(dir: &Path, e: &std::io::Error) -> String {
-    format!(
-        "cannot write to {} ({e}); choose a folder of your own or install through your \
-         package manager",
-        dir.display()
-    )
-}
-
-/// Puts the VERIFIED file `verified` in place as the app's current version: the new version is
-/// laid out in `next/` first (a failure there leaves the installed one untouched; the copy is
-/// hashed and has to be the bytes that passed the engine's checks, so a file swapped between the
-/// check and now is not installed, and the hash is kept beside it for Revert), the current one
-/// becomes the previous one, and the registration says so. A staged update of this version is used
-/// up.
-///
-/// The order protects both versions that are kept: the installed one moves aside to `replaced/`,
-/// the new one takes its name, and only then does the old previous version go and `replaced/`
-/// become `prev/`. A move that fails ("in use" on Windows) leaves the previous version where it was
-/// (it used to be deleted first, and with it the Revert target), and a crash in the middle is
-/// finished or undone by [`settle`].
+/// Puts the verified file in place as the app's current version and keeps the one before it for Revert
+/// (azlin-appkit's [`install::place`]: laid out beside, hashed again while it is unpacked, swapped, and wherever
+/// that stops, a whole version is in place or comes back). A staged update of this version is used up.
 ///
 /// # Errors
 ///
-/// What failed, in words; the installed version is still there.
+/// What failed (`update::said` has its sentence); the installed version is still there.
 pub fn place(
     places: &Places,
     entry: &AppEntry,
@@ -783,148 +724,11 @@ pub fn place(
     now_unix: u64,
 ) -> Result<Registration, String> {
     let paths = places.app(entry.key);
-    azul_storage::durable::create_private_dirs(&paths.install).map_err(|e| not_writable(&paths.install, &e))?;
-    settle(&paths);
-    let next = paths.install.join("next");
-    let _ = std::fs::remove_dir_all(&next);
     let program = entry.file_name(places.os);
-    let laid_out = (|| -> Result<(), String> {
-        azul_storage::durable::create_private_dirs(&next).map_err(|e| not_writable(&paths.install, &e))?;
-        copy_verified(verified, &next.join(&program))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(next.join(&program), std::fs::Permissions::from_mode(0o755))
-                .map_err(|e| not_writable(&paths.install, &e))?;
-        }
-        write_bytes(&next.join(PROGRAM_HASH_FILE), verified.sha256().as_bytes())
-            .map_err(|e| not_writable(&paths.install, &e))?;
-        write_json(&next.join(RELEASE_FILE), release).map_err(|e| not_writable(&paths.install, &e))
-    })();
-    if let Err(why) = laid_out {
-        let _ = std::fs::remove_dir_all(&next);
-        return Err(why);
-    }
-    let current = paths.current();
-    if let Err(why) = activate(&paths, entry.name, |from, to| std::fs::rename(from, to)) {
-        let _ = std::fs::remove_dir_all(&next);
-        return Err(why);
-    }
-    let before: Option<Registration> = read_json(&paths.registration());
-    let registration = Registration {
-        name: entry.name.to_string(),
-        key: entry.key.to_string(),
-        version: release.version.clone(),
-        binary: current.join(&program).to_string_lossy().into_owned(),
-        channel: channel.name().to_string(),
-        size_bytes: folder_bytes(&current),
-        updated_unix: now_unix,
-        launched_unix: before.map_or(0, |b| b.launched_unix),
-        managed: true,
-    };
-    write_json(&paths.registration(), &registration)
-        .map_err(|e| format!("{}: {e}", paths.registration().display()))?;
+    let installing = install::Installing { paths: &paths, name: entry.name, program: &program, channel, now_unix };
+    let registration = install::place(&installing, verified, release)?;
     forget_staged(&paths, &release.version);
     Ok(registration)
-}
-
-/// The folders of an app's install folder that the manager makes, and no other: the installed
-/// version, the one before it, the one being laid out, and the two that wait while a move is made.
-fn made_folders(paths: &AppPaths) -> [PathBuf; 5] {
-    [
-        paths.current(),
-        paths.prev(),
-        paths.install.join("next"),
-        paths.install.join(REPLACED_DIR),
-        paths.install.join(REVERTED_DIR),
-    ]
-}
-
-/// Moves the version laid out in `next/` into `current/`: the installed one waits in `replaced/`
-/// meanwhile, the one kept for Revert (`prev/`) is not touched until the new one is in place, and
-/// then [`settle`] makes the replaced one the previous one. A move that fails puts the installed
-/// version back. `rename` is a parameter so a refused move ("in use" on Windows) can be made to
-/// happen in a test.
-fn activate(
-    paths: &AppPaths,
-    name: &str,
-    rename: impl Fn(&Path, &Path) -> std::io::Result<()>,
-) -> Result<(), String> {
-    let (next, current) = (paths.install.join("next"), paths.current());
-    let replaced = paths.install.join(REPLACED_DIR);
-    if current.exists() {
-        rename(&current, &replaced).map_err(|e| {
-            format!(
-                "{} is in use ({e}); close {name} and try again",
-                current.display()
-            )
-        })?;
-    }
-    if let Err(e) = rename(&next, &current) {
-        // Put the installed version back.
-        if replaced.exists() {
-            let _ = rename(&replaced, &current);
-        }
-        return Err(format!("{}: {e}", current.display()));
-    }
-    settle(paths);
-    Ok(())
-}
-
-/// Finishes or undoes what a crash (or a refused move) left in the middle of [`place`]: a
-/// `replaced/` folder with no `current/` is the installed version, moved aside and not replaced
-/// (it is put back); next to a `current/` it is the version that was replaced (the previous
-/// version before it goes, and it becomes `prev/`). Cheap when there is nothing to do.
-pub fn settle(paths: &AppPaths) {
-    let replaced = paths.install.join(REPLACED_DIR);
-    if replaced.exists() && !replaced.is_dir() {
-        let _ = std::fs::remove_file(&replaced);
-    }
-    if replaced.is_dir() {
-        if paths.current().exists() {
-            let _ = std::fs::remove_dir_all(paths.prev());
-            // The replaced version becomes the one Revert goes back to. When it cannot (on Windows a
-            // file of the old `prev/` held open leaves that folder half gone, and the move over it
-            // fails), it STAYS where it is and the next settle tries again: deleting it threw away
-            // the Revert target without a word (X-DELTA-AZDRIVE-KEYS-35).
-            if let Err(e) = std::fs::rename(&replaced, paths.prev()) {
-                eprintln!(
-                    "[workspace] the previous version stays in {}: {e}",
-                    replaced.display()
-                );
-            }
-        } else {
-            let _ = std::fs::rename(&replaced, paths.current());
-        }
-    }
-    // The same for a Revert that stopped between its two moves ([`revert`]): the version being
-    // left is the installed one while `current/` is missing, a leftover once it is there.
-    let left = paths.install.join(REVERTED_DIR);
-    if left.is_dir() {
-        if paths.current().exists() {
-            let _ = std::fs::remove_dir_all(&left);
-        } else {
-            let _ = std::fs::rename(&left, paths.current());
-        }
-    }
-}
-
-/// Whether the program in `dir` is the one whose hash was recorded when it was installed
-/// ([`PROGRAM_HASH_FILE`]).
-fn program_matches_its_record(dir: &Path, program: &str) -> Result<(), String> {
-    // A hash is 64 digits: the file is read as far as a hash goes and no further (any process of the
-    // user can write it, X-DELTA-AZDRIVE-KEYS-35).
-    let recorded = read_small_text(&dir.join(PROGRAM_HASH_FILE), 256)
-        .ok_or_else(|| "it has no recorded hash (it was not placed by this manager)".to_string())?;
-    let actual = sha256_of_file(&dir.join(program))?;
-    if actual.eq_ignore_ascii_case(recorded.trim()) {
-        Ok(())
-    } else {
-        Err(format!(
-            "its program is not the one that was installed (sha256:{} then, sha256:{actual} now)",
-            recorded.trim()
-        ))
-    }
 }
 
 /// Throws away the staged update of `version`: its file (the one the code names, never the one
@@ -936,12 +740,6 @@ fn forget_staged(paths: &AppPaths, version: &str) {
     if read_json::<Staged>(&paths.staged()).is_some_and(|s| s.release.version == version) {
         let _ = std::fs::remove_file(paths.staged());
     }
-}
-
-/// The version kept for Revert (`prev/`), if there is one.
-#[must_use]
-pub fn previous_release(paths: &AppPaths) -> Option<Release> {
-    read_json(&paths.prev().join(RELEASE_FILE))
 }
 
 /// Rolls the app back to the version before: `prev/` becomes `current/` and the newer version
@@ -958,46 +756,7 @@ pub fn revert(
     now_unix: u64,
 ) -> Result<(String, Registration), String> {
     let paths = places.app(entry.key);
-    settle(&paths);
-    let previous = previous_release(&paths)
-        .ok_or_else(|| format!("{} has no previous version to go back to", entry.name))?;
-    // The version brought back has not been through the engine since it was installed: it has to
-    // be the program whose hash was recorded then (REVIEW Y7: it was re-activated unchecked).
-    program_matches_its_record(&paths.prev(), &entry.file_name(places.os)).map_err(|why| {
-        format!(
-            "the previous version of {} is not restored: {why}",
-            entry.name
-        )
-    })?;
-    let current: Option<Release> = read_json(&paths.current().join(RELEASE_FILE));
-    let from = current.map(|r| r.version).unwrap_or_default();
-    let dropped = paths.install.join(REVERTED_DIR);
-    let _ = std::fs::remove_dir_all(&dropped);
-    if paths.current().exists() {
-        std::fs::rename(paths.current(), &dropped).map_err(|e| {
-            format!("{} is in use ({e}); close {} and try again", paths.current().display(), entry.name)
-        })?;
-    }
-    if let Err(e) = std::fs::rename(paths.prev(), paths.current()) {
-        let _ = std::fs::rename(&dropped, paths.current());
-        return Err(format!("{}: {e}", paths.prev().display()));
-    }
-    let _ = std::fs::remove_dir_all(&dropped);
-    let before: Registration = read_json(&paths.registration()).unwrap_or_default();
-    let program = entry.file_name(places.os);
-    let registration = Registration {
-        name: entry.name.to_string(),
-        key: entry.key.to_string(),
-        version: previous.version.clone(),
-        binary: paths.current().join(&program).to_string_lossy().into_owned(),
-        channel: before.channel,
-        size_bytes: folder_bytes(&paths.current()),
-        updated_unix: now_unix,
-        launched_unix: before.launched_unix,
-        managed: true,
-    };
-    write_json(&paths.registration(), &registration)
-        .map_err(|e| format!("{}: {e}", paths.registration().display()))?;
+    let (from, registration) = install::revert(&paths, entry.name, now_unix)?;
     if !from.is_empty() {
         let skipped = from.clone();
         AzlinConfig::edit(&places.config, |c| {
@@ -1053,10 +812,9 @@ fn rollback_marks(paths: &AppPaths) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
 }
 
 /// Removes the app: its shortcuts, its install folder and its registry folder (its data in the
-/// data folder stays: that is the user's). Its rollback marks stay: they hold the highest key
-/// generation the engine accepted, and a reinstall that began again at generation 0 would accept a
-/// retired, unexpired signing key once more (REVIEW Y7). They are no user data and no program,
-/// just two numbers and a version per channel.
+/// data folder stays: that is the user's). Its rollback marks stay: the newest version it had on each
+/// channel (REVIEW Y7). They are no user data and no program. What was seen of the keys and the lists
+/// holds for every app and lies outside its folder ([`AppPaths::shared`]).
 ///
 /// The marks are read BEFORE anything is removed: in the default layout the install folder
 /// (`<azlin>/apps/<key>`) and the registry folder are ONE folder, and the first removal takes the
@@ -1086,28 +844,32 @@ pub fn uninstall(places: &Places, entry: &AppEntry) -> Result<(), String> {
 /// The removals of [`uninstall`]: the shortcuts, the folders the manager made, the install folder
 /// and the registry folder.
 fn remove_app(places: &Places, entry: &AppEntry, paths: &AppPaths) -> Result<(), String> {
+    // not while the app is being installed, and nobody installs it until it is gone
+    let lock = install::lock(paths)?;
+    // The versions first: while the app is open they stay, and with them the way to start it.
+    install::remove_versions(paths, &lock)?;
     let program = paths.current().join(entry.file_name(places.os));
     for shortcut in shortcuts(places, entry, &program) {
         shortcut.remove();
     }
-    // The folders the manager made go, and the app's folder with them when nothing else is in it.
-    // The folder can be one the user already had (`~/Documents/aznotes` chosen as the install
-    // folder's place): what is not the manager's stays (X-DELTA-AZDRIVE-KEYS-35).
-    for folder in made_folders(paths) {
-        if folder.exists() {
-            std::fs::remove_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    // The records go, and the folders with them when nothing else is in them. The install folder can be
+    // one the user already had (`~/Documents/aznotes`), and files that they put beside a program are in
+    // `kept/`: what is not the manager's stays (X-DELTA-AZDRIVE-KEYS-35).
+    let gone = |path: &Path, removed: std::io::Result<()>| match removed {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", path.display())),
+        _ => Ok(()),
+    };
+    for file in [paths.registration(), paths.staged(), paths.request()] {
+        gone(&file, std::fs::remove_file(&file))?;
+    }
+    for folder in [paths.staging(), paths.registry.join("state")] {
+        gone(&folder, std::fs::remove_dir_all(&folder))?;
+    }
+    for folder in [&paths.install, &paths.registry] {
+        match std::fs::remove_dir(folder) {
+            Err(e) if e.kind() == std::io::ErrorKind::DirectoryNotEmpty => {}
+            removed => gone(folder, removed)?,
         }
-    }
-    match std::fs::remove_dir(&paths.install) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        // something of the user's is in it: the folder stays with it
-        Err(_) if paths.install.is_dir() => {}
-        Err(e) => return Err(format!("{}: {e}", paths.install.display())),
-    }
-    if paths.registry.exists() {
-        std::fs::remove_dir_all(&paths.registry)
-            .map_err(|e| format!("{}: {e}", paths.registry.display()))?;
     }
     Ok(())
 }
@@ -1456,16 +1218,18 @@ pub fn install_new(
     let policy = fetching.policy().map_err(|e| e.to_string())?;
     let url = fetching.manifest(entry, channel)?;
     let paths = fetching.places.app(entry.key);
-    let state = paths.state(channel);
+    let marks = paths.marks(channel);
     // A fresh install has no marks to refuse an older release with: it asks for one newer than
     // what the vendor has retired (X-DELTA-AZDRIVE-KEYS-33), "0" while nothing is.
     let floor = anchors::release_floor(fetching.floors, entry.key);
     let ask = |audience| {
         engine.check(&CheckRequest {
+            app: entry.key,
             manifest_url: &url,
+            policy: &policy,
             current_version: floor,
             channel,
-            state_dir: &state,
+            marks: &marks,
             cohort: fetching.cohort,
             audience,
         })
@@ -1479,7 +1243,7 @@ pub fn install_new(
         },
         Check::Failed(why) => return Err(why),
     };
-    let verified = engine.stage(entry.key, &release, &paths.staging(), &policy, &state)?;
+    let verified = engine.stage(entry.key, &release, &paths.staging(), &policy, &marks)?;
     let placed = place(
         &fetching.places,
         entry,
@@ -1514,20 +1278,20 @@ pub fn update_to(
 ) -> Result<Registration, String> {
     let policy = fetching.policy().map_err(|e| e.to_string())?;
     let paths = fetching.places.app(entry.key);
-    let state = paths.state(channel);
+    let marks = paths.marks(channel);
     // The staged file of this release is where the code keeps it; what staged.json says is not
     // read. It is checked again against the release in hand (a file on disk is not trusted
     // across runs); a file that fails is thrown away.
     let kept = paths.staged_file(&release.version).filter(|f| f.exists());
     let verified = match kept {
-        Some(file) => match engine.verify(entry.key, &file, release, &policy, &state) {
+        Some(file) => match engine.verify(entry.key, &file, release, &policy, &marks) {
             Ok(verified) => verified,
             Err(why) => {
                 forget_staged(&paths, &release.version);
                 return Err(why);
             }
         },
-        None => engine.stage(entry.key, release, &paths.staging(), &policy, &state)?,
+        None => engine.stage(entry.key, release, &paths.staging(), &policy, &marks)?,
     };
     let placed = place(
         &fetching.places,
@@ -2072,7 +1836,7 @@ pub fn write_storage(config: &mut AzlinConfig, answer: &StorageAnswer) {
 /// published at a default address, so a first run starts without one.
 #[must_use]
 pub fn has_source(updates: &UpdatesSection) -> bool {
-    manifest_url_for(updates, RUNTIME_KEY, Channel::Stable).is_some()
+    manifest_url_for(updates, "", Channel::Stable).is_some()
 }
 
 /// What this build proves an update with, for the words the screens show: nothing claims a
@@ -2170,6 +1934,8 @@ mod model_tests {
     use std::sync::Mutex;
 
     use azul_storage::testing::TempDir;
+
+    use azul_appkit::update::{write_json, Place};
 
     use super::*;
 
@@ -2285,7 +2051,7 @@ mod model_tests {
             r: &Release,
             dir: &Path,
             policy: &UpdatePolicy,
-            _: &Path,
+            _: &Place,
         ) -> Result<Verified, String> {
             self.proofs.lock().unwrap().push(policy.is_signed());
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -2299,7 +2065,7 @@ mod model_tests {
             file: &Path,
             _: &Release,
             policy: &UpdatePolicy,
-            _: &Path,
+            _: &Place,
         ) -> Result<Verified, String> {
             self.proofs.lock().unwrap().push(policy.is_signed());
             if self.refuse_verify {
@@ -2337,8 +2103,8 @@ mod model_tests {
         }) == Some(true)
     }
 
-    /// A well-formed update root key: minisign's documentation key (a key of nobody).
-    const KEY: &str = "RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3";
+    /// A well-formed update root key: number, suite and the SHA-384 of three letters (a key of nobody).
+    const KEY: &str = "1:3:cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7";
     /// A build with a root key compiled in.
     const ARMED: &[&str] = &[KEY];
 
@@ -2423,16 +2189,15 @@ mod model_tests {
             assert_eq!(entry(a.key), Some(a));
         }
         let rows = component_rows();
-        assert!(rows[0].required && rows[0].entry == Some(&RUNTIME));
-        assert_eq!(rows.iter().filter(|r| r.entry.is_some()).count(), APPS.len() + 1);
+        assert!(rows.iter().all(|r| !r.required && r.entry != Some(&RUNTIME)), "no release has a runtime to install");
+        assert_eq!(rows.iter().filter(|r| r.entry.is_some()).count(), APPS.len());
         assert_eq!(rows.iter().filter(|r| r.entry.is_none()).count(), GROUPS.len());
     }
 
     #[test]
-    fn the_space_needed_is_the_apps_and_the_runtime_they_share() {
+    fn the_space_needed_is_the_one_of_the_apps() {
         assert_eq!(needed_bytes(&[]), 0);
-        assert_eq!(needed_bytes(&[writer()]), (15 + 70) * MB);
-        assert_eq!(needed_bytes(&[&RUNTIME, writer(), entry("azclock").unwrap()]), (15 + 7 + 70) * MB);
+        assert_eq!(needed_bytes(&[&RUNTIME, writer(), entry("azclock").unwrap()]), (15 + 7) * MB);
     }
 
     #[test]
@@ -2844,7 +2609,7 @@ mod model_tests {
         )
         .unwrap_err();
         assert!(
-            refused.contains("changed after it was verified"),
+            refused.starts_with("kit-update-refused-damaged"),
             "{refused}"
         );
         let reg: Registration = read_json(&paths.registration()).unwrap();
@@ -2854,7 +2619,7 @@ mod model_tests {
         );
         assert_eq!(std::fs::read_to_string(&reg.binary).unwrap(), "v1");
         assert!(
-            !paths.install.join("next").exists(),
+            !paths.install.join(".azlin-update").exists(),
             "no half-laid version stays"
         );
     }
@@ -3148,20 +2913,13 @@ mod model_tests {
             2,
         )
         .unwrap();
-        let hash = std::fs::read_to_string(paths.prev().join(PROGRAM_HASH_FILE)).unwrap();
-        assert_eq!(
-            hash.len(),
-            64,
-            "the hash of the installed program is kept: {hash}"
-        );
+        let record = std::fs::read_to_string(paths.prev().join("files.sha384")).unwrap();
+        assert!(record.contains(" x AzWriter"), "the hash of the installed program is kept: {record}");
 
         // The kept version changed on disk.
         std::fs::write(paths.prev().join("AzWriter"), "EVIL").unwrap();
         let err = revert(&p, writer(), 3).unwrap_err();
-        assert!(
-            err.contains("not restored") && err.contains("not the one that was installed"),
-            "{err}"
-        );
+        assert!(err.starts_with("kit-update-refused-changed"), "{err}");
         assert_eq!(
             program_of(&paths.current()),
             "v2",
@@ -3171,83 +2929,15 @@ mod model_tests {
 
         // A version nobody recorded a hash for.
         std::fs::write(paths.prev().join("AzWriter"), "v1").unwrap();
-        std::fs::remove_file(paths.prev().join(PROGRAM_HASH_FILE)).unwrap();
+        std::fs::remove_file(paths.prev().join("files.sha384")).unwrap();
         let err = revert(&p, writer(), 4).unwrap_err();
-        assert!(err.contains("no recorded hash"), "{err}");
+        assert!(err.contains("has no record"), "{err}");
 
         // The program that was installed comes back.
-        std::fs::write(paths.prev().join(PROGRAM_HASH_FILE), hash).unwrap();
+        std::fs::write(paths.prev().join("files.sha384"), record).unwrap();
         let (from, reg) = revert(&p, writer(), 5).unwrap();
         assert_eq!((from.as_str(), reg.version.as_str()), ("2.0.0", "1.0.0"));
         assert_eq!(program_of(&paths.current()), "v1");
-    }
-
-    /// An update used to delete `prev/` BEFORE it moved the installed version: a refused move
-    /// ("in use" on Windows) cost the Revert target, and a crash between the two renames left no
-    /// `current/` at all. The moves are injected here so that the refusal happens on any host.
-    #[test]
-    fn y7_a_refused_move_leaves_the_installed_version_and_the_revert_target() {
-        let dir = TempDir::new("installmgr-refused");
-        let p = places(dir.path(), Os::Linux);
-        let paths = p.app("azwriter");
-        place(
-            &p,
-            writer(),
-            &file_with(dir.path(), "v1"),
-            &release("1.0.0"),
-            Channel::Stable,
-            1,
-        )
-        .unwrap();
-        place(
-            &p,
-            writer(),
-            &file_with(dir.path(), "v2"),
-            &release("2.0.0"),
-            Channel::Stable,
-            2,
-        )
-        .unwrap();
-        let next = paths.install.join("next");
-        std::fs::create_dir_all(&next).unwrap();
-        std::fs::write(next.join("AzWriter"), "v3").unwrap();
-
-        // The installed version is in use: its move aside is refused.
-        let err = activate(&paths, "AzWriter", |from, to| {
-            if from == paths.current().as_path() {
-                Err(std::io::Error::other("in use"))
-            } else {
-                std::fs::rename(from, to)
-            }
-        })
-        .unwrap_err();
-        assert!(err.contains("is in use"), "{err}");
-        assert_eq!(program_of(&paths.current()), "v2");
-        assert_eq!(
-            program_of(&paths.prev()),
-            "v1",
-            "the Revert target survives a refused update"
-        );
-
-        // The new version cannot take its place: the installed one is put back.
-        let err = activate(&paths, "AzWriter", |from, to| {
-            if from == next.as_path() {
-                Err(std::io::Error::other("denied"))
-            } else {
-                std::fs::rename(from, to)
-            }
-        })
-        .unwrap_err();
-        assert!(err.contains("denied"), "{err}");
-        assert_eq!(program_of(&paths.current()), "v2");
-        assert_eq!(program_of(&paths.prev()), "v1");
-        assert!(!paths.install.join(REPLACED_DIR).exists());
-
-        // Nothing refused: v3 is in, v2 is the previous version, v1 is gone.
-        activate(&paths, "AzWriter", |from, to| std::fs::rename(from, to)).unwrap();
-        assert_eq!(program_of(&paths.current()), "v3");
-        assert_eq!(program_of(&paths.prev()), "v2");
-        assert!(!paths.install.join(REPLACED_DIR).exists());
     }
 
     #[test]
@@ -3274,59 +2964,21 @@ mod model_tests {
         )
         .unwrap();
         // The crash: the installed version had moved aside and the new one was not in yet.
-        std::fs::rename(paths.current(), paths.install.join(REPLACED_DIR)).unwrap();
-        std::fs::create_dir_all(paths.install.join("next")).unwrap();
+        let work = paths.install.join(".azlin-update");
+        std::fs::create_dir_all(work.join("next")).unwrap();
+        std::fs::rename(paths.current(), work.join("replaced")).unwrap();
         assert!(!paths.current().exists());
 
         // Listing the installed apps heals it.
         let apps = installed(&FakeEngine::default(), &f.places, &f.updates);
         assert_eq!(apps.len(), 1);
         assert_eq!(program_of(&paths.current()), "v2");
-        assert!(!paths.install.join(REPLACED_DIR).exists());
+        assert!(!work.exists());
         assert_eq!(
             program_of(&paths.prev()),
             "v1",
             "the Revert target is untouched"
         );
-    }
-
-    #[test]
-    fn y7_a_crash_after_the_new_version_is_in_is_finished() {
-        let dir = TempDir::new("installmgr-crash-b");
-        let p = places(dir.path(), Os::Linux);
-        let paths = p.app("azwriter");
-        place(
-            &p,
-            writer(),
-            &file_with(dir.path(), "v1"),
-            &release("1.0.0"),
-            Channel::Stable,
-            1,
-        )
-        .unwrap();
-        place(
-            &p,
-            writer(),
-            &file_with(dir.path(), "v2"),
-            &release("2.0.0"),
-            Channel::Stable,
-            2,
-        )
-        .unwrap();
-        // The crash: v2 moved aside and v3 moved in, the old previous version not yet gone.
-        std::fs::rename(paths.current(), paths.install.join(REPLACED_DIR)).unwrap();
-        std::fs::create_dir_all(paths.current()).unwrap();
-        std::fs::write(paths.current().join("AzWriter"), "v3").unwrap();
-
-        settle(&paths);
-        assert_eq!(program_of(&paths.current()), "v3");
-        assert_eq!(program_of(&paths.prev()), "v2");
-        assert!(!paths.install.join(REPLACED_DIR).exists());
-        // A stray FILE of that name is no version and is not taken for one.
-        std::fs::write(paths.install.join(REPLACED_DIR), "junk").unwrap();
-        settle(&paths);
-        assert!(!paths.install.join(REPLACED_DIR).exists());
-        assert_eq!(program_of(&paths.prev()), "v2");
     }
 
     // ---- REVIEW Y9: what a launcher line carries --------------------------------------------
@@ -3784,46 +3436,6 @@ mod model_tests {
             Some(Path::new(&registration.binary))
         );
         assert!(!paths.request().exists());
-    }
-
-    /// X-DELTA-AZDRIVE-KEYS-35 (settle): the replaced version that could not become `prev/` was
-    /// deleted - the Revert target lost without a word. It stays, and the next settle tries again.
-    #[cfg(unix)]
-    #[test]
-    fn x_delta_azdrive_keys_35_a_replaced_version_that_cannot_become_the_previous_one_stays() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = TempDir::new("installmgr-settle-keeps");
-        let p = places(dir.path(), Os::Linux);
-        let paths = p.app("azwriter");
-        std::fs::create_dir_all(paths.current()).unwrap();
-        std::fs::write(paths.current().join("AzWriter"), "v2").unwrap();
-        let replaced = paths.install.join(REPLACED_DIR);
-        std::fs::create_dir_all(&replaced).unwrap();
-        std::fs::write(replaced.join("AzWriter"), "v1").unwrap();
-        // An old `prev/` that cannot be removed whole (a file in it held open, as on Windows): a
-        // folder whose own folder takes no write leaves it half there, and the move over it fails.
-        let locked = paths.prev().join("old");
-        std::fs::create_dir_all(&locked).unwrap();
-        std::fs::write(locked.join("AzWriter"), "v0").unwrap();
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
-
-        settle(&paths);
-        let kept = std::fs::read_to_string(replaced.join("AzWriter"));
-        // let the sandbox go before anything is asserted
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert_eq!(
-            kept.as_deref().ok(),
-            Some("v1"),
-            "the replaced version stays: {kept:?}"
-        );
-
-        // Once the old `prev/` can go, the next settle makes the replaced version the previous one.
-        settle(&paths);
-        assert!(!replaced.exists());
-        assert_eq!(
-            std::fs::read_to_string(paths.prev().join("AzWriter")).unwrap(),
-            "v1"
-        );
     }
 
     /// X-DELTA-AZDRIVE-KEYS-35 (uninstall): `<install_dir>/<key>` was removed whole, and the folder

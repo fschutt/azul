@@ -71,13 +71,17 @@ default = []
 test-hooks = ["azlin-appkit/test-hooks"]
 
 [dev-dependencies]
-# signs the list of the mail server in a test (`ws_mail_release`)
-azlin-crypto = { path = "../../libs/crypto" }
+# signs the list of the mail server in a test (`ws_mail_release`), and the releases below
+azlin-crypto = { path = "../../libs/crypto", features = ["os-rng"] }
 # The one temporary folder for tests (azul_storage::testing::TempDir).
 azlin-storage = { path = "../../libs/storage", features = ["testing"] }
 # The unit tests run a manager whose config spells the update choice (a fake engine proves
 # nothing); a build for users takes its root key from its constants alone.
 azlin-appkit = { path = "../../libs/appkit", features = ["azul", "test-hooks"] }
+# A release signed with throwaway keys, for the test that installs one over the real engine (jobs_signed_test.rs).
+azlin-app-release = { path = "../../libs/app-release", features = ["sign"] }
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
 # The test that changes a signed groups file by hand reads and writes its base64 document.
 base64 = "0.22"
 

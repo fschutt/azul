@@ -536,7 +536,7 @@ pub(crate) extern "C" fn on_progress(
     mut info: CallbackInfo,
 ) -> Update {
     let data_ref = data.clone();
-    let Some(progress) = msg.downcast_ref::<Progress>().map(|p| Progress::clone(&p)) else {
+    let Some(progress) = msg.downcast_ref::<Progress>().map(|p| Progress::clone(&p).said()) else {
         return Update::DoNothing;
     };
     let Some(mut guard) = data.downcast_mut::<Manager>() else {
@@ -836,7 +836,7 @@ pub fn start() {
     if agent_mode {
         std::process::exit(ws_sshagent::headless(places.azlin_dir.clone()));
     }
-    let (cohort, problem) = update::machine_cohort(&AzulEngine, &places.config, &updates);
+    let (cohort, problem) = update::machine_cohort(&AzulEngine::default(), &places.config, &updates);
     if let Some(problem) = problem {
         eprintln!("[workspace] {problem}");
     }
@@ -857,7 +857,7 @@ pub fn start() {
             eprintln!("[workspace] {e}");
         }
     }
-    let apps = model::installed(&AzulEngine, &places, &updates);
+    let apps = model::installed(&AzulEngine::default(), &places, &updates);
     // The screenshots of the website: `--sample --screen apps` shows invented installed apps in
     // the table, so a picture does not depend on the machine it is taken on.
     let sample_apps = args.sample && matches!(args.screen.as_deref(), Some("apps" | "updates")) && apply.is_none();

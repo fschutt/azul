@@ -2,7 +2,7 @@
 //! with no Azlin app (a phone installs none). Welcome; when the system has a package manager (brew, apt, dnf,
 //! pacman, flatpak, winget) the apps are installed through it (the manager shows the command, runs it and shows its
 //! output) unless the user picks Azlin's own way on its page. Azlin's own way (the only one without a package
-//! manager): the install folder with the space needed and free; the apps (the runtime required, the apps in
+//! manager): the install folder with the space needed and free; the apps (in
 //! groups); the channel (stable or beta), auto-update and the update source; the summary; the install itself on a
 //! `Thread` (fetch, verify, put in place, shortcuts) with its log; the end, whose Finish opens Updates.
 
@@ -67,7 +67,7 @@ pub(crate) struct Wizard {
 /// How far the install is.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct InstallProgress {
-    /// The apps to install (the runtime counted).
+    /// The apps to install.
     pub(crate) total: usize,
     /// The apps done, installed or not.
     pub(crate) done: usize,
@@ -118,7 +118,7 @@ impl Wizard {
         }
     }
 
-    /// The apps the ticks pick, the runtime first.
+    /// The apps the ticks pick.
     pub(crate) fn selected(&self) -> Vec<&'static AppEntry> {
         self.components
             .components
@@ -931,7 +931,7 @@ mod tests {
         unarmed.keys = &[];
         let mut armed = manager(None);
         armed.updates = azul_appkit::azlin_config::UpdatesSection::default();
-        armed.keys = &["RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3"];
+        armed.keys = &["1:3:cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7"];
         let without = welcome_text(&unarmed);
         let with = welcome_text(&armed);
         assert_ne!(without, with, "the claim follows the keys");

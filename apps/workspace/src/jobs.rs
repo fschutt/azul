@@ -8,15 +8,14 @@ use azul::{
 };
 use azul_appkit::{
     azlin_config::{AzlinConfig, Channel},
-    update::{unix_now, AzulEngine, Registration, Release, UpdateEngine},
+    update::{install, unix_now, AzulEngine, Registration, Release, UpdateEngine},
 };
 
 use crate::model::{self, AppEntry, Fetching, Installed, PackageManager, Status, StorageAnswer};
 
 /// One piece of work.
 pub(crate) enum Job {
-    /// The first install of `apps` from `channel`, the runtime first. The wizard's choices go
-    /// into the config before: the channel and auto-update for every app, the install folder
+    /// The first install of `apps` from `channel`. The wizard's choices go into the config before: the channel and auto-update for every app, the install folder
     /// when it is not the default one.
     Install {
         apps: Vec<&'static AppEntry>,
@@ -164,6 +163,23 @@ pub(crate) enum Progress {
     Finished { kind: JobKind },
 }
 
+impl Progress {
+    /// The step with its reason as a sentence of the window (`update::said`). The worker has no words, so it sends the key of the
+    /// sentence and what exactly was wrong.
+    pub(crate) fn said(self) -> Progress {
+        let say = |why: String| azul_appkit::update::said(&why);
+        match self {
+            Progress::Installed { key, result, problems } => Progress::Installed { key, result: result.map_err(say), problems },
+            Progress::Checked { key, status: Status::Failed(why) } => Progress::Checked { key, status: Status::Failed(say(why)) },
+            Progress::Updated { key, result } => Progress::Updated { key, result: result.map_err(say) },
+            Progress::Reverted { key, result } => Progress::Reverted { key, result: result.map_err(say) },
+            Progress::Uninstalled { key, result } => Progress::Uninstalled { key, result: result.map_err(say) },
+            Progress::Requested { key, result } => Progress::Requested { key, result: result.map_err(say) },
+            other => other,
+        }
+    }
+}
+
 /// What the worker thread gets.
 struct JobInit {
     /// Taken by the worker (a `RefAny` hands out references only).
@@ -200,7 +216,7 @@ extern "C" fn worker(mut init: RefAny, mut sender: ThreadSender, _receiver: Thre
             RefAny::new(progress),
         )));
     };
-    run(&AzulEngine, job, &fetching, &mut send);
+    run(&AzulEngine::default(), job, &fetching, &mut send);
     send(Progress::Finished { kind });
 }
 
@@ -311,8 +327,7 @@ fn through_manager<T>(
     run()
 }
 
-/// The first install: the runtime first (without it no app starts, so a failed runtime ends
-/// the install), then every app.
+/// The first install: every app, one after the other. One that fails does not stop the others.
 fn install(
     engine: &dyn UpdateEngine,
     fetching: &Fetching,
@@ -320,22 +335,12 @@ fn install(
     channel: Channel,
     send: &mut dyn FnMut(Progress),
 ) {
-    let mut runtime_failed = None;
     for entry in apps {
         let key = entry.key.to_string();
         send(Progress::Started { key: key.clone() });
-        let outcome = match &runtime_failed {
-            Some(why) => Err(format!("the Azlin runtime could not be installed: {why}")),
-            None => model::install_new(engine, fetching, entry, channel, unix_now()),
-        };
-        let (result, problems) = match outcome {
+        let (result, problems) = match model::install_new(engine, fetching, entry, channel, unix_now()) {
             Ok((registration, problems)) => (Ok(registration), problems),
-            Err(why) => {
-                if entry.is_runtime() {
-                    runtime_failed = Some(why.clone());
-                }
-                (Err(why), Vec::new())
-            }
+            Err(why) => (Err(why), Vec::new()),
         };
         send(Progress::Installed {
             key,
@@ -363,6 +368,14 @@ fn requests(engine: &dyn UpdateEngine, fetching: &Fetching, send: &mut dyn FnMut
             eprintln!("[workspace] the Update now of {key} is too old; ignored");
             continue;
         }
+        // A second AzWorkspace sees the same request: one of them carries it out, and only while it is there.
+        let paths = fetching.places.app(&key);
+        let Ok(_mine) = install::lock_request(&paths) else {
+            continue;
+        };
+        if !paths.request().exists() {
+            continue;
+        }
         send(Progress::Started { key: key.clone() });
         // The request is spent after the attempt, and the app comes back whatever the attempt came
         // to (X-DELTA-AZDRIVE-KEYS-35).
@@ -378,6 +391,10 @@ fn requests(engine: &dyn UpdateEngine, fetching: &Fetching, send: &mut dyn FnMut
         });
     }
 }
+
+#[cfg(test)]
+#[path = "jobs_signed_test.rs"]
+mod jobs_signed_test;
 
 #[cfg(test)]
 mod tests {
