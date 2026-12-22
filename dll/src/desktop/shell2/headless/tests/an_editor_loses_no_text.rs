@@ -5,9 +5,15 @@
 //! typed until then went into the old text, and after an input method's commit it heard nothing.
 
 use azul_core::window::VirtualKeyCode;
-use azul_layout::widgets::rich_text::{RichBlock, RichBlockKind, RichFormat};
+use azul_layout::widgets::{
+    rich_text::{RichBlock, RichBlockKind, RichFormat, RichTextDoc},
+    rich_text_editor::RichTextEditorState,
+};
 
-use super::{an_editor_keeps_its_caret_when_a_block_changes_its_kind::Editor, *};
+use super::{
+    an_editor_keeps_its_caret_when_a_block_changes_its_kind::{page_with_a_field, Editor},
+    *,
+};
 
 const BULLETS: usize = 0;
 const BOLD: usize = 4;
@@ -16,6 +22,7 @@ const UNDO: usize = 6;
 const REDO: usize = 7;
 const COPY: usize = 8;
 const CUT: usize = 9;
+const PASTE: usize = 10;
 
 fn lines(texts: &[&str]) -> Vec<RichBlock> {
     texts.iter().map(|text| RichBlock::paragraph(*text)).collect()
@@ -43,6 +50,18 @@ impl Editor {
         let mut editor = self.key_down(held).key_down(key).key_up(key).key_up(held);
         editor.settle();
         editor
+    }
+
+    /// The app shows the document of `state` in the same place, as after a key of its own.
+    fn show(mut self, state: &RichTextEditorState) -> Self {
+        self.app.borrow_mut().downcast_mut::<NotesEditor>().expect("the app's state").editor = state.clone();
+        self.window.regenerate_layout().expect("the page with the other document");
+        self.settle();
+        self
+    }
+
+    fn state(&self) -> RichTextEditorState {
+        self.app.borrow_mut().downcast_ref::<NotesEditor>().expect("the app's state").editor.clone()
     }
 
     fn copied(&self) -> Option<String> {
@@ -83,6 +102,22 @@ fn a_letter_typed_right_after_two_lines_were_joined_stands_at_the_seam() {
     let editor = Editor::open(lines(&["One", "two"]), 1, 0, 0).key_down(VirtualKeyCode::Back);
     let editor = editor.typed_ahead(&["-"]).key_up(VirtualKeyCode::Back);
     assert_eq!(editor.texts(), ["One-two"]);
+}
+
+/// Backspace at the start of an item takes it out of its list, the next one joins it to the line above; Delete
+/// at the end of a line takes the next line up. In the middle of a line both take a letter, as ever.
+#[test]
+fn a_key_at_the_edge_of_a_line_joins_it() {
+    let back = |editor: Editor| editor.pressed(VirtualKeyCode::Back);
+    let item = vec![RichBlock::paragraph("One"), RichBlock::text(RichBlockKind::Bullet(0), "two")];
+    let editor = back(Editor::open(item, 1, 0, 0));
+    assert_eq!(editor.heard()[1], (RichBlockKind::Paragraph, "two".to_string()));
+    assert_eq!(back(editor).texts(), ["Onetwo"]);
+    let editor = Editor::open(lines(&["One", "two"]), 0, 0, 3).pressed(VirtualKeyCode::Delete);
+    assert_eq!(editor.texts(), ["Onetwo"]);
+    assert_eq!(editor.clicked(UNDO).texts(), ["One", "two"]);
+    assert_eq!(back(Editor::open(lines(&["One", "two"]), 1, 0, 1)).texts(), ["One", "wo"]);
+    assert_eq!(back(Editor::open(lines(&["One"]), 0, 0, 0)).texts(), ["One"], "nothing above it");
 }
 
 /// Undo and Redo leave the caret where the text changed, not at the end of the document.
@@ -132,12 +167,13 @@ fn two_buttons_after_each_other_change_every_selected_line() {
             break;
         }
     }
-    let editor = editor.key_up(VirtualKeyCode::LShift);
+    let kinds = |editor: &Editor| editor.heard().into_iter().map(|(kind, _)| kind).collect::<Vec<_>>();
+    let (bullet, plain) = (RichBlockKind::Bullet(0), RichBlockKind::Paragraph);
+    let editor = editor.key_down(VirtualKeyCode::End).key_up(VirtualKeyCode::End).key_up(VirtualKeyCode::LShift);
     assert_eq!(editor.selected().len(), 3, "premise: three lines, {:?}", editor.selected());
     let editor = editor.clicked(BOLD).clicked(ITALIC).clicked(BULLETS);
-    let kinds: Vec<RichBlockKind> = editor.heard().into_iter().map(|(kind, _)| kind).collect();
-    let bullet = RichBlockKind::Bullet(0);
-    assert_eq!(kinds, [bullet.clone(), bullet.clone(), bullet, RichBlockKind::Paragraph]);
+    let kinds = kinds(&editor);
+    assert_eq!(kinds, [bullet.clone(), bullet.clone(), bullet, plain]);
     assert!(editor.has(0, 1, 3, RichFormat::Bold) && editor.has(0, 1, 3, RichFormat::Italic), "both");
     assert!(!editor.has(0, 0, 1, RichFormat::Bold), "the letter in front of it stays plain");
 }
@@ -157,6 +193,26 @@ fn a_button_copies_and_cuts_what_was_selected() {
     assert_eq!(editor.typed("X").clicked(UNDO).clicked(UNDO).texts(), ["One", "Two"], "and Undo brings it back");
 }
 
+/// The keyboard was in another field (the receiver of a mail) when the button was pressed: a format goes back
+/// to the text, to the place somebody wrote at last, and so do the letters after it. The clipboard goes
+/// nowhere: nobody has said where to. It went to the end of the document, behind the quoted mail.
+#[test]
+fn a_button_pressed_after_another_field_had_the_keyboard() {
+    let there = || {
+        let editor = Editor::open_in(page_with_a_field, lines(&["One", "Two"]), 0, 0, 3).typed("a");
+        let place = rects_by_class(&editor.window, "__azul-native-text-input-container")[0];
+        let mut editor = editor;
+        click_at(&mut editor.window, place.origin.x + 5.0, place.origin.y + place.size.height / 2.0);
+        editor.settle();
+        editor
+    };
+    let editor = there().clicked(BOLD).typed("b");
+    assert_eq!(editor.texts(), ["Oneab", "Two"]);
+    assert!(editor.has(0, 4, 5, RichFormat::Bold) && !editor.has(0, 0, 4, RichFormat::Bold), "b and nothing else");
+    let editor = there().clicked(PASTE);
+    assert_eq!(editor.texts(), ["Onea", "Two"]);
+}
+
 /// Escape drops the selection; the keyboard stays in the text. After it Tab leaves a list, which moves its
 /// item otherwise.
 #[test]
@@ -165,10 +221,44 @@ fn escape_keeps_the_keyboard_in_the_text() {
     assert!(editor.selected().is_empty());
     assert_eq!(editor.typed("X").texts(), ["One twoX"]);
 
-    let item = || Editor::open(vec![RichBlock::text(RichBlockKind::Bullet(0), "milk")], 0, 0, 4);
-    assert_eq!(item().pressed(VirtualKeyCode::Tab).heard()[0].0, RichBlockKind::Bullet(1), "premise");
+    let items = || ["milk", "eggs"].map(|text| RichBlock::text(RichBlockKind::Bullet(0), text)).to_vec();
+    let item = || Editor::open(items(), 1, 0, 4);
+    assert_eq!(item().pressed(VirtualKeyCode::Tab).heard()[1].0, RichBlockKind::Bullet(1), "premise");
     let editor = item().pressed(VirtualKeyCode::Escape).pressed(VirtualKeyCode::Tab);
-    assert_eq!(editor.heard()[0].0, RichBlockKind::Bullet(0));
+    assert_eq!(editor.heard()[1].0, RichBlockKind::Bullet(0));
     let lw = editor.window.common.layout_window.as_ref().expect("laid out");
     assert!(!lw.focus_is_editable(), "Tab went on to the next control");
+}
+
+/// Two documents with the same text, one after the other in the same place: each has its own caret, its own
+/// letters and its own undo.
+#[test]
+fn two_documents_with_the_same_text_are_two() {
+    let editor = Editor::open(lines(&["same", "end"]), 0, 0, 4).typed("X");
+    let first = editor.state();
+    let other = RichTextEditorState::create(RichTextDoc::from_blocks(lines(&["sameX", "end"])));
+    let editor = editor.show(&other);
+    assert_eq!(editor.texts(), ["sameX", "end"]);
+    assert_eq!(editor.clicked(UNDO).texts(), ["sameX", "end"], "nothing was done in this one yet");
+
+    // Who wrote in the one before goes on in this one, from its top.
+    let editor = Editor::open(lines(&["same", "end"]), 0, 0, 4).typed("X").show(&other).typed("Y");
+    assert_eq!(editor.texts(), ["YsameX", "end"]);
+    let second = editor.state();
+    let editor = editor.show(&first).command(VirtualKeyCode::Z);
+    assert_eq!(editor.texts(), ["same", "end"], "the undo of the first one");
+    assert_eq!(second.doc.plain_text().as_str(), "YsameX\nend", "and the other one stays as it was");
+}
+
+/// What was typed and then taken away again letter by letter is there after one undo.
+#[test]
+fn a_word_that_was_deleted_comes_back_by_itself() {
+    let mut editor = Editor::open(lines(&["One"]), 0, 0, 3).typed(" two");
+    for _ in 0..4 {
+        editor = editor.pressed(VirtualKeyCode::Back);
+    }
+    assert_eq!(editor.texts(), ["One"], "premise");
+    let editor = editor.clicked(UNDO);
+    assert_eq!(editor.texts(), ["One two"]);
+    assert_eq!(editor.clicked(UNDO).texts(), ["One"]);
 }

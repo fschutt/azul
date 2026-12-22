@@ -110,6 +110,13 @@ extern "C" fn page_with_a_hint(mut data: RefAny, _info: LayoutCallbackInfo) -> D
     body.with_child(editor.content_dom())
 }
 
+/// The ribbon, a field of one line, and the editor: a mail with its receiver.
+pub(super) extern "C" fn page_with_a_field(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
+    let editor = editor_of(&mut data);
+    let field = azul_layout::widgets::text_input::TextInput::create().with_text("anna@example.com".into()).dom();
+    under_the_ribbon(&data, vec![field, editor.content_dom()])
+}
+
 pub(super) struct Editor {
     pub(super) window: HeadlessWindow,
     pub(super) app: Arc<RefCell<RefAny>>,
