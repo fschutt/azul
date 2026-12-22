@@ -526,7 +526,19 @@ pub struct Together {
 
 impl std::fmt::Debug for Together {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Together({:?}, {} connections)", self.me, self.peers.len())
+        let known = self.peers.iter().filter(|p| p.who.is_some()).count();
+        let w = &self.window;
+        write!(
+            f,
+            "Together(connections {known} of {}, key {}, next line {}, whole {}, looking {}, adding {}, trouble {:?})",
+            self.peers.len(),
+            self.keys.newest(),
+            w.next,
+            w.whole,
+            w.looking,
+            w.adding,
+            w.trouble,
+        )
     }
 }
 

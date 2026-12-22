@@ -367,7 +367,7 @@ pub fn run(args: &Args) {
             let (kb, high) = memory_kb();
             most_kb = most_kb.max(high);
             let ways = net.ways();
-            hands.say(format!("# at {now} mem {kb} ways {} {} {} standing {standing}", ways.0, ways.1, ways.2));
+            hands.say(format!("# at {now} mem {kb} ways {} {} {} standing {standing} {it:?}", ways.0, ways.1, ways.2));
         }
         if now >= until {
             it.hurry();

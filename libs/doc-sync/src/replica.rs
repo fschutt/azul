@@ -399,6 +399,12 @@ impl Replica {
         made
     }
 
+    /// How many steps [`undo`](Replica::undo) and [`redo`](Replica::redo) have: for the buttons.
+    #[must_use]
+    pub fn history(&self) -> (usize, usize) {
+        (self.done.len(), self.undone.len())
+    }
+
     /// Who may only comment takes back only comments.
     fn may_toggle(&self, step: &[(u64, u64)]) -> bool {
         self.role >= Role::Edit

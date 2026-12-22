@@ -153,6 +153,11 @@ impl Hands {
         let place = body();
         let all = elements(doc);
         let len = all.len() as u64;
+        // The steps were done again under another session, or the program was started again: the list of what can be
+        // taken back begins anew.
+        while self.ops.len() > doc.history().0 {
+            self.ops.remove(0);
+        }
         let caret = match doc.find(&spot) {
             Cursor::Text { caret, .. } => caret.min(len),
             _ => 0,
