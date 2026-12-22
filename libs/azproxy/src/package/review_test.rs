@@ -44,6 +44,10 @@ fn each_kind_has_its_place_and_what_is_surely_right_has_none() {
         ("class P { static function m($a) {} } P::m(&$x);", "call-by-reference"),
         ("$b = (unset) $a;", "not-parsed"),
         ("function g($this) {}", "not-parsed"),
+        ("while ($a) { if ($b) { continue 2; } }", "not-parsed"),
+        ("while ($a) { $f = function () { break; }; }", "not-parsed"),
+        ("while ($a) { while ($b) { break $n; } }", "not-parsed"),
+        ("do { break; } while ($a); break;", "not-parsed"),
         ("function g() { global $this; }", "not-parsed"),
         ("class A { function m($x) {} } class B extends A { function m(X $x) {} }", "signature"),
         ("class Util { function clean($a) { return $this->b; } } array_map(array('Util', 'clean'), $x);", "static-call"),
@@ -59,7 +63,7 @@ fn each_kind_has_its_place_and_what_is_surely_right_has_none() {
     ] {
         assert_eq!(kinds(text), [kind], "{text}");
     }
-    for text in ["if (strlen($a) == 0) {}", "$i = 3; if ($i == 0) {}", "if ($a === 0) {}", "$l = array(); count($l); in_array(1, $l);", "$sum = 0; $sum += 1;", "$a = 'x'; echo $a . 'y';", "preg_replace('/e/', 'a', $x);", "$o->name['x'];", "$o->count($x);", "function f(&$a) {} f(&$x);", "class Text { function match() {} }", "class P { static function m(&$a) {} } P::m(&$x); $p->m(&$x);", "call_user_func('f', &$x);", "$q = 'SELECT 1 WHERE id = ' . (int) $_GET['id'] . \" AND n = '\" . mysql_real_escape_string($_GET['n']) . \"'\";", "echo 'Sum: ' . ($a + $b), $a + $b . 'x';", "switch ($t) { case 'a': case 'b': }", "switch (strlen($t)) { case 0: case 'a': }", "class A { function A() {} } new A;", "implode(',', array(1));"] {
+    for text in ["if (strlen($a) == 0) {}", "$i = 3; if ($i == 0) {}", "if ($a === 0) {}", "$l = array(); count($l); in_array(1, $l);", "$sum = 0; $sum += 1;", "$a = 'x'; echo $a . 'y';", "preg_replace('/e/', 'a', $x);", "$o->name['x'];", "$o->count($x);", "function f(&$a) {} f(&$x);", "class Text { function match() {} }", "class P { static function m(&$a) {} } P::m(&$x); $p->m(&$x);", "call_user_func('f', &$x);", "$q = 'SELECT 1 WHERE id = ' . (int) $_GET['id'] . \" AND n = '\" . mysql_real_escape_string($_GET['n']) . \"'\";", "echo 'Sum: ' . ($a + $b), $a + $b . 'x';", "switch ($t) { case 'a': case 'b': }", "switch (strlen($t)) { case 0: case 'a': }", "class A { function A() {} } new A;", "while ($a) { switch ($b) { case 1: continue 2; } }", "for (;;) if ($a) break;", "foreach ($a as $b): break; endforeach;", "do { break; } while (0);", "while (1) { for (;;) break 2; }", "$o->break();", "implode(',', array(1));"] {
         assert_eq!(kinds(text), Vec::<String>::new(), "{text}");
     }
 }

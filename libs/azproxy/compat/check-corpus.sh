@@ -7,7 +7,7 @@
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 AZPROXY=$1; shift
-WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
+WORK=$(mktemp -d); trap 'rm -rf "${WORK:?}"' EXIT
 right() { # NAME COMMAND: 0 when the file prints what it should and ends with 0
   local name=$1; shift
   "$@" "$name" > "$WORK/got" 2> "$WORK/err" && cmp -s "$WORK/got" "$HERE/corpus/$name.txt"
@@ -17,7 +17,7 @@ run_after() { APP="$APP_DIR" "${PHP[@]}" -c /app/azrun.ini "/app/$1.php"; }
 PHP=("$@")
 total=0 before=0 after=0
 for mode in "" --lenient; do
-  rm -rf "$WORK/site"; mkdir -p "$WORK/site" "$WORK/before"
+  rm -rf "${WORK:?}/site"; mkdir -p "$WORK/site" "$WORK/before"
   for file in "$HERE"/corpus/*.php; do
     name=$(basename "$file" .php)
     case "$name" in mysql*) [ -z "${DB_HOST:-}" ] && continue;; esac

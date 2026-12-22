@@ -96,6 +96,7 @@ impl Review {
         let values = Values::new(tokens, &shape);
         self.sql(path, source, tokens, &shape);
         self.operators(path, tokens);
+        self.jumps(path, source, tokens, &shape);
         self.declarations(path, tokens, &shape, facts);
         for (at, token) in tokens.iter().enumerate() {
             let line = token.line;
@@ -306,6 +307,51 @@ impl Review {
         }
         if let (Some(line), true) = (number, text) {
             self.add("compare-zero", path, line, "case number");
+        }
+    }
+
+    /// `continue 2` with one loop around it, `break` with none, `break $n`: PHP 7 and later do not load the file.
+    fn jumps(&mut self, path: &str, source: &[u8], tokens: &[Token], shape: &Outline) {
+        let place = |at: usize| shape.function_at(at).map(|function| function.word);
+        // The ends of the blocks and of the loops around the token, the innermost last.
+        let mut blocks: Vec<usize> = Vec::new();
+        let mut loops: Vec<(usize, Option<usize>)> = Vec::new();
+        for (at, token) in tokens.iter().enumerate() {
+            while blocks.last().is_some_and(|&end| end <= at) {
+                blocks.pop();
+            }
+            while loops.last().is_some_and(|&(end, _)| end <= at) {
+                loops.pop();
+            }
+            let name = match &token.tok {
+                Tok::Op("{") => {
+                    blocks.extend(shape.pair.get(at).copied().flatten());
+                    continue;
+                }
+                Tok::Ident(name) if !op(tokens, before(at, 1), "->") && !op(tokens, before(at, 1), "::") && !word(tokens, before(at, 1), "function") && !word(tokens, before(at, 1), "const") => name.to_ascii_lowercase(),
+                _ => continue,
+            };
+            let body = match name.as_str() {
+                "for" | "foreach" | "while" | "switch" if op(tokens, at + 1, "(") => shape.pair.get(at + 1).copied().flatten().map(|close| close + 1),
+                "do" => Some(at + 1),
+                "break" | "continue" if !op(tokens, at + 1, "(") => {
+                    let count = match tokens.get(at + 1) {
+                        Some(Token { tok: Tok::Num, start, end, .. }) => std::str::from_utf8(&source[*start..*end]).ok().and_then(|text| text.parse::<usize>().ok()).unwrap_or(1).max(1),
+                        Some(Token { tok: Tok::Var(_), .. }) => usize::MAX,
+                        _ => 1,
+                    };
+                    if loops.iter().rev().take(256).filter(|(_, function)| *function == place(at)).count() < count {
+                        self.add("not-parsed", path, token.line, if count == usize::MAX { format!("{name} $") } else { format!("{name} {count}") });
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            // The `;` after `do {} while ($a)` is no body.
+            let Some(body) = body.filter(|&body| !op(tokens, body, ";")) else { continue };
+            // A body without braces, or up to `endwhile`: at most to the end of the block around it.
+            let end = if op(tokens, body, "{") { shape.pair.get(body).copied().flatten() } else { None };
+            loops.push((end.or_else(|| blocks.last().copied()).unwrap_or(tokens.len()), place(at)));
         }
     }
 
