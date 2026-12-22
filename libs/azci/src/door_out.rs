@@ -1,0 +1,163 @@
+//! What the door of a run sends on to the internet (`door.rs`).
+//!
+//! The name is looked up here and not in the guest, and only a public address is used: a name that leads into the network of this machine leads
+//! nowhere. TLS is checked as everywhere in azci: with the roots of the web, and with a post-quantum key exchange unless the owner of the machine
+//! has approved the older one for that host. No redirect is followed: the guest asks for the next address, and the door looks at that too.
+
+use std::{
+    io::Read,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    time::Duration,
+};
+
+use azlin_tls::{
+    agents::{connector, Agents},
+    ClientTls,
+};
+use ureq::{
+    http,
+    unversioned::{
+        resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver},
+        transport::NextTimeout,
+    },
+    SendBody,
+};
+
+/// A request that leaves.
+pub struct Sending<'a> {
+    pub host: &'a str,
+    pub port: u16,
+    pub method: &'a str,
+    pub target: &'a str,
+    pub headers: &'a [(String, String)],
+    /// `None`: it has no body.
+    pub body: Option<&'a mut dyn Read>,
+}
+
+/// What came back. The body is read while it comes.
+pub struct Came {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Box<dyn Read>,
+}
+
+/// The internet, or what a test puts in its place.
+pub trait World: Send + Sync {
+    fn send(&self, call: Sending<'_>) -> Result<Came, String>;
+}
+
+/// Whether an address is one of the internet: not of this machine, of a home or office network, of a carrier or of nothing.
+pub fn is_public(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(v4) => is_public_4(v4),
+        IpAddr::V6(v6) => {
+            let part = v6.segments();
+            let inner = |high: u16, low: u16| is_public_4(Ipv4Addr::from((u32::from(high) << 16) | u32::from(low)));
+            match part {
+                // an older address inside of a new one
+                [0, 0, 0, 0, 0, 0xffff, high, low] | [0x64, 0xff9b, 0, 0, 0, 0, high, low] => inner(high, low),
+                [0x2002, high, low, ..] => inner(high, low),
+                // of the documents, of tunnels, of names that are keys
+                [0x2001, 0xdb8, ..] | [0x3fff, 0..=0xfff, ..] => false,
+                [0x2001, second, ..] if second < 0x200 => false,
+                _ => part[0] & 0xe000 == 0x2000 && v6 != Ipv6Addr::UNSPECIFIED,
+            }
+        }
+    }
+}
+
+fn is_public_4(address: Ipv4Addr) -> bool {
+    let [a, b, c, _] = address.octets();
+    !(address.is_private()
+        || address.is_loopback()
+        || address.is_link_local()
+        || address.is_multicast()
+        || address.is_documentation()
+        || a == 0
+        || a >= 240
+        || (a == 100 && (64..128).contains(&b))
+        || (a == 192 && b == 0 && c == 0)
+        || (a == 192 && b == 88 && c == 99)
+        || (a == 198 && (18..20).contains(&b)))
+}
+
+/// The names of the internet with their public addresses only. The connection goes to the addresses that were looked at, so a name that has
+/// another address a moment later gains nothing.
+#[derive(Debug, Default)]
+struct PublicOnly(DefaultResolver);
+
+impl Resolver for PublicOnly {
+    fn resolve(&self, uri: &http::Uri, config: &ureq::config::Config, timeout: NextTimeout) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        let found = self.0.resolve(uri, config, timeout)?;
+        let mut kept = self.empty();
+        found.iter().filter(|address| is_public(address.ip())).for_each(|address| kept.push(*address));
+        if kept.is_empty() {
+            return Err(ureq::Error::HostNotFound);
+        }
+        Ok(kept)
+    }
+}
+
+/// GitHub's servers offer no hybrid key exchange (looked at on 22 December 2026).
+static GITHUB: [&str; 8] = [
+    "github.com", "api.github.com", "uploads.github.com", "codeload.github.com", "raw.githubusercontent.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com", "github-releases.githubusercontent.com",
+];
+static GITHUB_REASON: &str = "the servers of GitHub offer no hybrid key exchange";
+static APPROVED_REASON: &str = "the owner of the machine approved it in azci.json";
+
+pub struct Web(Agents);
+
+impl Web {
+    /// `classical` are the hosts that the owner has approved an older key exchange for.
+    pub fn new(classical: &[String]) -> Result<Web, String> {
+        let mut policy = ClientTls::strict();
+        let approved = classical.iter().map(|host| (host.as_str(), APPROVED_REASON));
+        for (host, reason) in GITHUB.iter().map(|host| (*host, GITHUB_REASON)).chain(approved.filter(|(host, _)| !GITHUB.contains(host))) {
+            policy = policy.allowing(host, reason, "azci", azlin_tls::unix_now()).map_err(|why| format!("{host} cannot be allowed a classical key exchange: {why:?}"))?;
+        }
+        Ok(Web(Agents::new(policy, |provider| {
+            let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::Rustls).unversioned_rustls_crypto_provider(provider).root_certs(ureq::tls::RootCerts::WebPki).build();
+            // a proxy in the environment of azci would look the name up itself
+            let config = ureq::Agent::config_builder()
+                .tls_config(tls)
+                .https_only(true)
+                .http_status_as_error(false)
+                .max_redirects(0)
+                .proxy(None)
+                .allow_non_standard_methods(true)
+                .user_agent("")
+                .accept("")
+                .accept_encoding("")
+                .timeout_resolve(Some(Duration::from_secs(20)))
+                .timeout_connect(Some(Duration::from_secs(30)))
+                .timeout_recv_response(Some(Duration::from_secs(600)))
+                .build();
+            ureq::Agent::with_parts(config, connector(64), PublicOnly::default())
+        })))
+    }
+}
+
+impl World for Web {
+    fn send(&self, call: Sending<'_>) -> Result<Came, String> {
+        let port = if call.port == 443 { String::new() } else { format!(":{}", call.port) };
+        let url = format!("https://{}{port}{}", call.host, call.target);
+        let mut request = http::Request::builder().method(call.method).uri(&url);
+        for (name, value) in call.headers {
+            request = request.header(name, value);
+        }
+        // the address can hold a secret: no message shows it
+        let bad = |_: http::Error| format!("the request to {} cannot be sent as it is", call.host);
+        let agent = self.0.for_url(&format!("https://{}/", call.host));
+        let answer = match call.body {
+            Some(mut body) => agent.run(request.body(SendBody::from_reader(&mut body)).map_err(bad)?),
+            None => agent.run(request.body(SendBody::none()).map_err(bad)?),
+        };
+        let answer = answer.map_err(|why| self.0.describe(&format!("https://{}/", call.host), &why))?;
+        let headers = answer.headers().iter().filter_map(|(name, value)| Some((name.as_str().to_string(), value.to_str().ok()?.to_string()))).collect();
+        Ok(Came { status: answer.status().as_u16(), headers, body: Box::new(answer.into_body().into_with_config().limit(u64::MAX).reader()) })
+    }
+}
+
+#[cfg(test)]
+#[path = "door_out_test.rs"]
+mod tests;

@@ -1,0 +1,704 @@
+//! The door of a job: every connection of its guests ends here, on this machine, whatever program makes it.
+//!
+//! The engine leads each connection to it (`--net-via`, a `CONNECT` with a word that is new for each step), so the door knows the step and the
+//! name that was asked for. It answers in the name of the host, with the authority of this one run ([`azlin_tls::run_ca`]), and decides:
+//!
+//! * the calls to GitHub are answered by azci itself (`github_api.rs`), or go on with the token of the user when that was approved,
+//! * a host that `azci.json` opens and its owner has approved gets the request, with the secrets that may go there put in on the way,
+//! * everything else is refused, and a request that carries a secret to where it may not go is stopped, which makes the job red.
+//!
+//! A step that holds the value of a secret has no door and no network at all.
+
+use std::{
+    collections::{BTreeSet, HashMap},
+    io::{self, BufReader, Read, Write},
+    net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, Mutex, PoisonError,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use azlin_tls::run_ca::RunCa;
+
+use crate::{
+    azci_json::{self, Ask, Rules, Target},
+    door_http::{self as http, Answer, Body, Fault, Head, Length},
+    door_log::{Line, Log, Verdict},
+    door_out::{Sending, World},
+    door_own::{self, NoMoreParts, Own},
+    door_secrets::{Stop, Vault},
+};
+
+/// How many connections of one job are open at one time.
+const MOST_CONNECTIONS: usize = 128;
+/// A guest that says nothing for so long is not waited for.
+const SILENCE: Duration = Duration::from_secs(600);
+/// A connection that has not said where it goes.
+const GREETING: Duration = Duration::from_secs(20);
+/// How long the end of a step waits for what its last requests came to.
+const LAST_WORDS: Duration = Duration::from_secs(3);
+const MOST_SAID: usize = 40;
+/// How much of a request that is refused is read to see whether a secret is in it.
+const MOST_REFUSED: u64 = 64 << 20;
+/// What a report shows of an address.
+const MOST_SHOWN: usize = 120;
+
+/// What a step did at the door that its report has to say.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Said {
+    /// A secret on its way to where it may not go: the step has failed.
+    pub stopped: BTreeSet<String>,
+    /// Hosts that are not open.
+    pub refused: BTreeSet<String>,
+    /// What azci cannot answer, `no answer for GET ...`.
+    pub unknown: BTreeSet<String>,
+    /// What the report says and what changes nothing.
+    pub notes: BTreeSet<String>,
+    /// The step asked for something, whatever came of it.
+    pub asked: bool,
+    /// What was written: a release, a comment, a run that was started.
+    pub wrote: BTreeSet<String>,
+}
+
+impl Said {
+    pub fn is_empty(&self) -> bool {
+        *self == Said::default()
+    }
+
+    fn add(list: &mut BTreeSet<String>, text: String) {
+        if list.len() < MOST_SAID {
+            list.insert(text);
+        }
+    }
+}
+
+struct Step {
+    number: usize,
+    label: String,
+    /// It is an action, and not a script of the workflow.
+    action: bool,
+    /// It holds the value of a secret: it reaches GitHub and nothing else.
+    holds: bool,
+    said: Mutex<Said>,
+    going: AtomicUsize,
+}
+
+/// What a step gets to reach the door.
+pub struct Pass {
+    /// `Bearer ...`: the word of the step, for the engine and never for the guest.
+    pub word: String,
+    step: Arc<Step>,
+}
+
+/// A call to GitHub, as the provider gets it.
+pub struct Asked<'a> {
+    pub host: &'a str,
+    pub method: &'a str,
+    /// The parts of the path between the slashes, decoded.
+    pub parts: Vec<String>,
+    pub query: Vec<(String, String)>,
+    pub head: &'a Head,
+}
+
+impl Asked<'_> {
+    pub fn asks(&self, name: &str) -> Option<&str> {
+        self.query.iter().find(|(there, _)| there == name).map(|(_, value)| value.as_str())
+    }
+}
+
+/// What a provider says.
+pub enum Reply {
+    Whole(Answer),
+    /// A file, streamed. `headers` say what it is.
+    File { headers: Vec<(String, String)>, file: std::fs::File, bytes: u64 },
+}
+
+pub struct Provided {
+    pub reply: Reply,
+    /// What the call has written, for the report.
+    pub wrote: Option<String>,
+    /// The call is not known: this is what the report names.
+    pub unknown: Option<String>,
+}
+
+impl Provided {
+    pub fn whole(answer: Answer) -> Provided {
+        Provided { reply: Reply::Whole(answer), wrote: None, unknown: None }
+    }
+}
+
+/// Who answers for GitHub.
+pub trait Provider: Send + Sync {
+    /// `None`: the call is not about the repository of the job, and the rules of the network decide.
+    fn answer(&self, asked: &Asked<'_>, body: &mut dyn Read) -> Option<Provided>;
+    /// Whether [`Provider::answer`] would give one. Nothing is done.
+    fn takes(&self, asked: &Asked<'_>) -> bool;
+}
+
+static METHODS: [&str; 17] = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "PROPFIND", "PROPPATCH", "MKCOL", "COPY", "MOVE", "LOCK", "UNLOCK", "REPORT", "SEARCH", "PURGE"];
+/// The hosts whose calls a provider sees first.
+static GITHUB: [&str; 6] = ["api.github.com", "uploads.github.com", "github.com", "codeload.github.com", "raw.githubusercontent.com", "objects.githubusercontent.com"];
+
+/// What a door is made of.
+pub struct Setup {
+    pub rules: Rules,
+    pub vault: Arc<Vault>,
+    pub own: Own,
+    pub provider: Option<Box<dyn Provider>>,
+    pub world: Box<dyn World>,
+    pub log: Option<Log>,
+    /// The word that a guest shows as its token for GitHub.
+    pub token: String,
+}
+
+struct Shared {
+    setup: Setup,
+    ca: RunCa,
+    steps: Mutex<HashMap<String, Arc<Step>>>,
+    open: AtomicUsize,
+    ended: AtomicBool,
+}
+
+pub struct Door {
+    shared: Arc<Shared>,
+    address: SocketAddr,
+}
+
+/// Where a request goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Way {
+    /// To the host itself, or where the redirect leads.
+    Out { to: Target, redirected: bool },
+    Closed,
+}
+
+fn shown(text: &str) -> String {
+    crate::textfmt::cut(&crate::terminal::plain(text).replace(['\n', '\t'], " "), MOST_SHOWN)
+}
+
+impl Door {
+    /// Opens the door of a job, for at most `seconds`.
+    pub fn open(name: &str, seconds: u64, setup: Setup) -> Result<Door, String> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|e| format!("the door of the job: {e}"))?;
+        let address = listener.local_addr().map_err(|e| format!("the door of the job: {e}"))?;
+        let ca = RunCa::new(name, azlin_tls::unix_now(), seconds)?;
+        let shared = Arc::new(Shared { setup, ca, steps: Mutex::default(), open: AtomicUsize::new(0), ended: AtomicBool::new(false) });
+        let inside = shared.clone();
+        thread::Builder::new().name("door".to_string()).spawn(move || listen(&listener, &inside)).map_err(|e| format!("the door of the job: {e}"))?;
+        Ok(Door { shared, address })
+    }
+
+    pub fn address(&self) -> SocketAddr {
+        self.address
+    }
+
+    /// The certificate that the programs of the guest have to trust.
+    pub fn certificate(&self) -> String {
+        self.shared.ca.pem()
+    }
+
+    /// Lets a step in. The word of the one before is worth nothing any more.
+    pub fn step(&self, number: usize, label: &str, action: bool, holds: bool) -> Result<Pass, String> {
+        let step = Arc::new(Step { number, label: label.to_string(), action, holds, said: Mutex::default(), going: AtomicUsize::new(0) });
+        let word = format!("Bearer {}", crate::door_secrets::word("")?);
+        self.shared.steps.lock().unwrap_or_else(PoisonError::into_inner).insert(word.clone(), step.clone());
+        Ok(Pass { word, step })
+    }
+
+    /// The step has ended: what it did here.
+    pub fn end(&self, pass: &Pass) -> Said {
+        self.shared.steps.lock().unwrap_or_else(PoisonError::into_inner).remove(&pass.word);
+        let began = Instant::now();
+        while pass.step.going.load(Ordering::Acquire) > 0 && began.elapsed() < LAST_WORDS {
+            thread::sleep(Duration::from_millis(20));
+        }
+        // what is still going was looked at before it left: it waits for its host, and nobody is there for the answer
+        std::mem::take(&mut *pass.step.said.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+impl Drop for Door {
+    fn drop(&mut self) {
+        self.shared.ended.store(true, Ordering::Release);
+        self.shared.steps.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        // the listener looks at the flag when somebody comes
+        let _ = TcpStream::connect_timeout(&self.address, Duration::from_secs(1));
+    }
+}
+
+/// Takes one off a count when it goes, whatever ends the work. It was put on before.
+struct Count<'a>(&'a AtomicUsize);
+
+
+impl Drop for Count<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn listen(listener: &TcpListener, shared: &Arc<Shared>) {
+    for stream in listener.incoming() {
+        if shared.ended.load(Ordering::Acquire) {
+            return;
+        }
+        let Ok(stream) = stream else {
+            // out of files, for a moment
+            thread::sleep(Duration::from_millis(50));
+            continue;
+        };
+        if shared.open.load(Ordering::Acquire) >= MOST_CONNECTIONS {
+            continue;
+        }
+        let inside = shared.clone();
+        inside.open.fetch_add(1, Ordering::AcqRel);
+        let made = thread::Builder::new().name("door-guest".to_string()).stack_size(1 << 20).spawn({
+            let inside = inside.clone();
+            move || {
+                let _one = Count(&inside.open);
+                greet(&inside, stream);
+            }
+        });
+        if made.is_err() {
+            shared.open.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
+/// The words that the engine says for the guest: `CONNECT host:port` with the word of the step.
+fn greet(shared: &Shared, stream: TcpStream) {
+    let _ = (stream.set_read_timeout(Some(GREETING)), stream.set_write_timeout(Some(SILENCE)), stream.set_nodelay(true));
+    let Ok(mut writer) = stream.try_clone() else { return };
+    // one byte at a time from the socket: what follows the greeting belongs to the TLS of the guest
+    let mut reader = BufReader::with_capacity(1, &stream);
+    let head = match http::read_head(&mut reader) {
+        Ok(Some(head)) => head,
+        Ok(None) => return,
+        Err(fault) => return refuse_greeting(&mut writer, if fault.0 == 0 { 400 } else { fault.0 }, fault.1),
+    };
+    let word = head.header("proxy-authorization").unwrap_or("");
+    let step = {
+        let steps = shared.steps.lock().unwrap_or_else(PoisonError::into_inner);
+        steps.iter().find(|(there, _)| azul_crypto::ct::ct_eq(there.as_bytes(), word.as_bytes())).map(|(_, step)| {
+            // counted before the step can end
+            step.going.fetch_add(1, Ordering::AcqRel);
+            step.clone()
+        })
+    };
+    let Some(step) = step else { return refuse_greeting(&mut writer, 407, "this door is for the steps of a job") };
+    let _one = Count(&step.going);
+    serve(shared, &step, &head, stream, &mut writer);
+}
+
+fn refuse_greeting(writer: &mut TcpStream, status: u16, why: &str) {
+    let _ = http::write_answer(writer, "CONNECT", &Answer::error(status, why), false);
+}
+
+fn serve(shared: &Shared, step: &Arc<Step>, head: &Head, stream: TcpStream, writer: &mut TcpStream) {
+    if head.method != "CONNECT" {
+        return refuse_greeting(writer, 501, "the door takes CONNECT");
+    }
+    let visit = Visit { shared, step };
+    visit.say(|said| said.asked = true);
+    let Some((host, port)) = head.target.rsplit_once(':').and_then(|(host, port)| Some((host.to_ascii_lowercase(), port.parse::<u16>().ok()?))) else {
+        return refuse_greeting(writer, 400, "that is no name and no port");
+    };
+    // a name can carry a secret by itself: `value.evil.example`
+    if let Some(secret) = shared.setup.vault.found_in(head.target.as_bytes()).or_else(|| shared.setup.vault.found_in(host.as_bytes())) {
+        visit.stopped(&Stop { secret: secret.to_string(), why: "it is in the name of a host".to_string() }, "a host", "CONNECT", "");
+        return refuse_greeting(writer, 403, "azci stopped this");
+    }
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    if bare.parse::<IpAddr>().is_ok() || !azci_json::is_host(&host) {
+        visit.refused(&host, "CONNECT", "", "only a public name is reached, no address and no name of this machine or this network");
+        return refuse_greeting(writer, 403, "azci: only a public name is reached");
+    }
+    if port != 443 && port != 80 {
+        visit.refused(&format!("{host}:{port}"), "CONNECT", "", "only https is let through");
+        return refuse_greeting(writer, 403, "azci: only https is let through");
+    }
+    let _ = stream.set_read_timeout(Some(SILENCE));
+    if writer.write_all(b"HTTP/1.1 200 OK\r\n\r\n").is_err() {
+        return;
+    }
+    if port == 80 {
+        let mut inside = BufReader::new(stream);
+        // nothing leaves without TLS: it is read to see what it carries
+        while visit.one(&host, false, &mut inside) {}
+        return;
+    }
+    let Ok(mut inside) = shared.ca.accept(&host, stream) else { return };
+    if let Err(why) = inside.shake() {
+        // a program that asked and went away has said nothing
+        if !why.is_empty() {
+            visit.refused(&host, "CONNECT", "", &format!("the program does not take the certificate of the run ({why})"));
+        }
+        return;
+    }
+    let mut inside = BufReader::new(inside);
+    while visit.one(&host, true, &mut inside) {}
+    inside.into_inner().finish();
+}
+
+/// One connection of a step.
+struct Visit<'a> {
+    shared: &'a Shared,
+    step: &'a Arc<Step>,
+}
+
+impl Visit<'_> {
+    fn say(&self, what: impl FnOnce(&mut Said)) {
+        what(&mut self.step.said.lock().unwrap_or_else(PoisonError::into_inner));
+    }
+
+    fn log(&self, host: &str, method: &str, path: &str, status: u16, secrets: &[String], verdict: Verdict) -> Result<(), String> {
+        match &self.shared.setup.log {
+            Some(log) => log.write(&Line { step: self.step.number, label: &self.step.label, host, method, path, status, secrets, verdict }),
+            None => Ok(()),
+        }
+    }
+
+    fn stopped(&self, stop: &Stop, host: &str, method: &str, path: &str) {
+        let text = format!("azci stopped the secret {} on its way to {}: {}", stop.secret, shown(host), stop.why);
+        self.say(|said| Said::add(&mut said.stopped, text));
+        let _ = self.log(host, method, path, 403, std::slice::from_ref(&stop.secret), Verdict::Stopped);
+    }
+
+    fn refused(&self, host: &str, method: &str, path: &str, why: &str) {
+        self.say(|said| Said::add(&mut said.refused, format!("{}: {why}", shown(host))));
+        let _ = self.log(host, method, path, 403, &[], Verdict::Refused);
+    }
+
+    /// Where the network rules lead a request for this host.
+    fn way(&self, host: &str) -> Way {
+        let setup = &self.shared.setup;
+        if self.step.holds && !(setup.provider.is_none() && matches!(host, "api.github.com" | "uploads.github.com")) {
+            return Way::Closed;
+        }
+        for ask in &setup.rules.asks {
+            if let Ask::Redirect { from, to } = ask {
+                if from == host {
+                    return Way::Out { to: to.clone(), redirected: true };
+                }
+            }
+        }
+        let allowed = setup.rules.asks.iter().any(|ask| match ask {
+            Ask::Allow { host: pattern, .. } => azci_json::fits(pattern, host),
+            // a job that holds a secret reaches the hosts that are named and no other
+            Ask::Open => setup.vault.is_empty(),
+            _ => false,
+        });
+        if allowed || setup.vault.hosts().any(|pattern| azci_json::fits(pattern, host)) {
+            Way::Out { to: Target { host: host.to_string(), port: 443, path: String::new() }, redirected: false }
+        } else {
+            Way::Closed
+        }
+    }
+
+    /// Reads one request and answers it. `false`: the connection ends.
+    fn one<S: Read + Write>(&self, host: &str, tls: bool, stream: &mut BufReader<S>) -> bool {
+        let head = match http::read_head(stream) {
+            Ok(Some(head)) => head,
+            Ok(None) | Err(Fault(0, _)) => return false,
+            Err(Fault(status, why)) => {
+                self.refused(host, "?", "", why);
+                let _ = http::write_answer(stream.get_mut(), "GET", &Answer::error(status, &format!("azci: {why}")), false);
+                return false;
+            }
+        };
+        if !METHODS.contains(&head.method.as_str()) {
+            Body::new(stream, head.length).skip(MOST_REFUSED);
+            self.refused(host, "?", "", "the method of its request is not known");
+            let _ = http::write_answer(stream.get_mut(), "GET", &Answer::error(501, "azci: the method of the request is not known"), false);
+            return false;
+        }
+        // a request names the host of its connection: another one would be a way around the rules
+        let named = head.header("host").map(|value| value.strip_suffix(":443").or_else(|| value.strip_suffix(":80")).unwrap_or(value));
+        if !head.target.starts_with('/') || named.is_some_and(|named| !named.eq_ignore_ascii_case(host)) || head.headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("host")).count() > 1 {
+            self.refused(host, &head.method, "", "its request names another host");
+            let _ = http::write_answer(stream.get_mut(), &head.method, &Answer::error(400, "azci: the request names another host than its connection"), false);
+            return false;
+        }
+        if head.header("expect").is_some_and(|value| value.eq_ignore_ascii_case("100-continue")) && stream.get_mut().write_all(b"HTTP/1.1 100 Continue\r\n\r\n").is_err() {
+            return false;
+        }
+        let known = tls && GITHUB.contains(&host);
+        if known {
+            if let Some(keep) = self.provided(host, &head, stream) {
+                return keep;
+            }
+        }
+        match self.way(host) {
+            Way::Out { to, redirected } if tls => self.pass(host, &to, redirected, &head, stream),
+            _ => self.closed(host, tls, &head, stream),
+        }
+    }
+
+    /// Asks the provider. `None`: it has nothing to do with the call, and nothing of the body was read.
+    fn provided<S: Read + Write>(&self, host: &str, head: &Head, stream: &mut BufReader<S>) -> Option<bool> {
+        let setup = &self.shared.setup;
+        let provider = setup.provider.as_ref()?;
+        let parts: Option<Vec<String>> = head.path().trim_start_matches('/').split('/').map(|part| http::decoded(part, false)).collect();
+        let query: Option<Vec<(String, String)>> = head
+            .query()
+            .split('&')
+            .filter(|pair| !pair.is_empty())
+            .map(|pair| {
+                let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+                Some((http::decoded(name, true)?, http::decoded(value, true)?))
+            })
+            .collect();
+        let (Some(parts), Some(query)) = (parts, query) else {
+            let _ = http::write_answer(stream.get_mut(), &head.method, &Answer::error(400, "azci: the address cannot be read"), false);
+            return Some(false);
+        };
+        // a HEAD is a GET whose body stays here
+        let method = if head.method == "HEAD" { "GET" } else { &head.method };
+        let asked = Asked { host, method, parts, query, head };
+        if !provider.takes(&asked) {
+            return None;
+        }
+        let (parts, query) = (&asked.parts, &asked.query);
+        // what is written here can leave the machine later
+        let texts = head.headers.iter().flat_map(|(name, value)| [name, value]).chain(parts).chain(query.iter().flat_map(|(name, value)| [name, value])).chain([&head.target]);
+        let heads = texts.into_iter().find_map(|text| setup.vault.found_in(text.as_bytes())).map(str::to_string);
+        if let Some(secret) = heads {
+            self.stopped(&Stop { secret, why: "it is in the request".to_string() }, host, &head.method, "");
+            Body::new(stream, head.length).skip(MOST_REFUSED);
+            let _ = http::write_answer(stream.get_mut(), &head.method, &Answer::error(403, "azci stopped this"), false);
+            return Some(false);
+        }
+        let mut body = Body::new(stream, head.length);
+        let mut guarded = setup.vault.guard(&mut body);
+        let provided = provider.answer(&asked, &mut guarded)?;
+        if let Some(secret) = guarded.found().map(str::to_string) {
+            self.stopped(&Stop { secret, why: "it is in what the request sends".to_string() }, host, &head.method, head.path());
+            body.skip(MOST_REFUSED);
+            let _ = http::write_answer(stream.get_mut(), &head.method, &Answer::error(403, "azci stopped this"), false);
+            return Some(false);
+        }
+        let keep = head.keep && body.skip(1 << 20);
+        self.say(|said| {
+            if let Some(text) = &provided.wrote {
+                Said::add(&mut said.wrote, crate::textfmt::cut(&crate::terminal::plain(text).replace(['\n', '\t'], " "), 400));
+            }
+            if let Some(text) = &provided.unknown {
+                Said::add(&mut said.unknown, shown(text));
+            }
+        });
+        let (status, sent) = match provided.reply {
+            Reply::Whole(answer) => (answer.status, http::write_answer(stream.get_mut(), &head.method, &answer, keep)),
+            Reply::File { headers, file, bytes } => (200, send_file(stream.get_mut(), &head.method, headers, file, bytes, keep)),
+        };
+        if self.log(host, &head.method, head.path(), status, &[], Verdict::Local).is_err() {
+            return Some(false);
+        }
+        Some(keep && sent.is_ok())
+    }
+
+    /// Refuses a request, after a look at what it carries.
+    fn closed<S: Read + Write>(&self, host: &str, tls: bool, head: &Head, stream: &mut BufReader<S>) -> bool {
+        let vault = &self.shared.setup.vault;
+        let mut found = vault.outgoing(host, &head.target, &head.headers).err();
+        if found.is_none() {
+            let mut body = Body::new(stream, head.length);
+            let mut guarded = vault.guard((&mut body).take(MOST_REFUSED));
+            let _ = io::copy(&mut guarded, &mut io::sink());
+            found = guarded.found().map(|secret| Stop { secret: secret.to_string(), why: "it is in what the request sends".to_string() });
+            // a program that is still sending would not read the answer
+            body.skip(MOST_REFUSED);
+        } else {
+            Body::new(stream, head.length).skip(MOST_REFUSED);
+        }
+        let answer = match &found {
+            Some(stop) => {
+                self.stopped(stop, host, &head.method, "");
+                Answer::error(403, "azci stopped this")
+            }
+            None => {
+                let why = if tls { "it is not open for this job (\"allow\" in azci.json)" } else { "nothing leaves without https" };
+                self.refused(host, &head.method, head.path(), why);
+                Answer::error(403, &format!("azci: {host}: {why}"))
+            }
+        };
+        let _ = http::write_answer(stream.get_mut(), &head.method, &answer, false);
+        false
+    }
+
+    /// Sends a request on, with its secrets, and the answer back.
+    fn pass<S: Read + Write>(&self, host: &str, to: &Target, redirected: bool, head: &Head, stream: &mut BufReader<S>) -> bool {
+        let setup = &self.shared.setup;
+        let stop = |visit: &Self, stop: &Stop, stream: &mut BufReader<S>| {
+            visit.stopped(stop, host, &head.method, "");
+            let _ = http::write_answer(stream.get_mut(), &head.method, &Answer::error(403, &format!("azci stopped the secret {}: {}", stop.secret, stop.why)), false);
+            false
+        };
+        let tells = setup.vault.tells(&to.host);
+        let kept: Vec<(String, String)> = head
+            .headers
+            .iter()
+            .filter(|(name, _)| !between_two(name) && !name.eq_ignore_ascii_case("host") && !name.eq_ignore_ascii_case("expect"))
+            // an answer that is packed or comes in parts could carry a secret past the search
+            .filter(|(name, _)| !tells || !["accept-encoding", "range", "if-range"].iter().any(|one| name.eq_ignore_ascii_case(one)))
+            // the word of this run is for the door and for nobody else
+            .filter(|(name, value)| !(name.eq_ignore_ascii_case("authorization") && self.is_token_of_the_run(value)))
+            .cloned()
+            .collect();
+        let target = format!("{}{}", to.path, head.target);
+        let outgoing = match setup.vault.outgoing(&to.host, &target, &kept) {
+            Ok(outgoing) => outgoing,
+            Err(why) => {
+                Body::new(stream, head.length).skip(MOST_REFUSED);
+                return stop(self, &why, stream);
+            }
+        };
+        let mut body = Body::new(stream, head.length);
+        let mut front = Vec::new();
+        let writes = !matches!(head.method.as_str(), "GET" | "HEAD" | "OPTIONS");
+        if writes && (&mut body).take(door_own::FRONT).read_to_end(&mut front).is_err() {
+            return false;
+        }
+        if writes && matches!(to.host.as_str(), "api.github.com" | "uploads.github.com") && !self.step.action && setup.rules.github() != azci_json::Answer::GitHub {
+            // a script of the workflow that publishes is not run here, and this one looked as if azci answered it
+            let why = "a script writes to GitHub itself only when azci.json says that GitHub answers";
+            self.refused(host, &head.method, head.path(), why);
+            body.skip(MOST_REFUSED);
+            let _ = http::write_answer(stream.get_mut(), &head.method, &Answer::error(403, &format!("azci: {why}")), false);
+            return false;
+        }
+        if !outgoing.used.is_empty() || writes {
+            if let Err(why) = setup.own.allows(&to.host, &head.method, target.split('?').next().unwrap_or(""), head.header("content-type").unwrap_or(""), &front) {
+                let why = format!("{} {}: {why}", head.method, shown(head.path()));
+                body.skip(MOST_REFUSED);
+                if let Some(secret) = outgoing.used.first() {
+                    return stop(self, &Stop { secret: secret.clone(), why }, stream);
+                }
+                self.refused(host, &head.method, head.path(), &why);
+                let _ = http::write_answer(stream.get_mut(), &head.method, &Answer::error(403, &format!("azci: {why}")), false);
+                return false;
+            }
+        }
+        // the log knows of a secret before the secret leaves
+        if let Err(why) = self.log(host, &head.method, head.path(), 0, &outgoing.used, Verdict::Sent) {
+            self.say(|said| Said::add(&mut said.stopped, format!("the log of the door cannot be written: {why}")));
+            let _ = http::write_answer(stream.get_mut(), &head.method, &Answer::error(502, "azci: the log of the door cannot be written"), false);
+            return false;
+        }
+        // the rest of a form that names a package is read for a second name
+        let divider = matches!(to.host.as_str(), "upload.pypi.org" | "test.pypi.org").then(|| door_own::divider(head.header("content-type").unwrap_or(""))).flatten();
+        let rest: Box<dyn Read + '_> = match &divider {
+            Some(divider) if writes => Box::new(NoMoreParts::new(&mut body, divider, &front)),
+            _ => Box::new(&mut body),
+        };
+        let mut guarded = setup.vault.guard(front.as_slice().chain(rest));
+        let has_body = head.length != Length::None;
+        let came = setup.world.send(Sending { host: &to.host, port: to.port, method: &head.method, target: &outgoing.target, headers: &outgoing.headers, body: has_body.then_some(&mut guarded as &mut dyn Read) });
+        let found = guarded.found().map(str::to_string);
+        drop(guarded);
+        if let Some(secret) = found {
+            body.skip(MOST_REFUSED);
+            return stop(self, &Stop { secret, why: "it is in what the request sends".to_string() }, stream);
+        }
+        let came = match came {
+            Ok(came) => came,
+            Err(why) => {
+                let why = setup.vault.without_values(&why);
+                self.say(|said| Said::add(&mut said.refused, format!("{}: {}", shown(host), shown(&why))));
+                let _ = http::write_answer(stream.get_mut(), &head.method, &Answer::error(502, &format!("azci: {host}: {why}")), false);
+                return false;
+            }
+        };
+        let all_read = body.ended();
+        self.back(host, to, redirected, head, came, stream) && all_read && head.keep
+    }
+
+    /// The answer of a host, to the guest. One that holds a secret does not go in: the job may use it and never read it.
+    fn back<S: Read + Write>(&self, host: &str, to: &Target, redirected: bool, head: &Head, mut came: crate::door_out::Came, stream: &mut BufReader<S>) -> bool {
+        let vault = &self.shared.setup.vault;
+        // a host that got a secret can tell it later too, to a request that carries none
+        let tells = vault.tells(&to.host);
+        let packed = came.headers.iter().any(|(name, value)| name.eq_ignore_ascii_case("content-encoding") && !value.eq_ignore_ascii_case("identity"));
+        if tells && packed {
+            self.refused(host, &head.method, head.path(), "its answer is compressed, so nobody can say whether a secret is in it");
+            let _ = http::write_answer(stream.get_mut(), &head.method, &Answer::error(502, &format!("azci: {host}: its answer is compressed and cannot be searched")), false);
+            return false;
+        }
+        let length = came.headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("content-length")).and_then(|(_, value)| value.trim().parse::<u64>().ok());
+        let mut headers: Vec<(String, String)> = came.headers.iter().filter(|(name, _)| !between_two(name) && !name.eq_ignore_ascii_case("content-length") && !name.eq_ignore_ascii_case("alt-svc")).cloned().collect();
+        if redirected {
+            // where the target sends its guests on is a place of the target, under the name that the job knows
+            let own = to.to_string();
+            for (_, value) in headers.iter_mut().filter(|(name, _)| name.eq_ignore_ascii_case("location")) {
+                if let Some(rest) = value.strip_prefix(&own).filter(|rest| rest.is_empty() || rest.starts_with(['/', '?'])) {
+                    *value = format!("https://{host}{rest}");
+                }
+            }
+        }
+        if let Some(secret) = headers.iter().filter(|_| tells).find_map(|(name, value)| vault.told_in(value.as_bytes()).or_else(|| vault.told_in(name.as_bytes()))).map(str::to_string) {
+            self.stopped(&Stop { secret, why: "the host sends it back".to_string() }, host, &head.method, "");
+            let _ = http::write_answer(stream.get_mut(), &head.method, &Answer::error(502, "azci: the answer holds a secret"), false);
+            return false;
+        }
+        let none = http::bodyless(&head.method, came.status);
+        if let Some(length) = length.filter(|_| !none || head.method == "HEAD") {
+            headers.push(("Content-Length".to_string(), length.to_string()));
+        } else if !none {
+            headers.push(("Transfer-Encoding".to_string(), "chunked".to_string()));
+        }
+        headers.push(("Connection".to_string(), if head.keep { "keep-alive" } else { "close" }.to_string()));
+        let to_guest = stream.get_mut();
+        if http::write_head(to_guest, came.status, &headers).is_err() {
+            return false;
+        }
+        if none {
+            return to_guest.flush().is_ok();
+        }
+        let mut guarded;
+        let from: &mut dyn Read = if tells {
+            guarded = vault.guard_answer(&mut came.body);
+            &mut guarded
+        } else {
+            &mut came.body
+        };
+        let sent = match length {
+            Some(length) => io::copy(&mut from.take(length), to_guest).and_then(|sent| to_guest.flush().map(|()| sent)).map(|sent| sent == length),
+            None => http::write_pieces(&mut { from }, to_guest).map(|_| true),
+        };
+        if sent.is_err() && tells {
+            // the guest sees a cut answer; whether a secret or the network cut it is told in the report
+            self.say(|said| Said::add(&mut said.refused, format!("{}: its answer was cut", shown(host))));
+        }
+        matches!(sent, Ok(true))
+    }
+
+    fn is_token_of_the_run(&self, value: &str) -> bool {
+        value.contains(&self.shared.setup.token) || {
+            let code = value.split_once(' ').map_or("", |(_, code)| code.trim());
+            crate::cache_goprog::base64_decode(code).is_some_and(|text| String::from_utf8_lossy(&text).contains(&self.shared.setup.token))
+        }
+    }
+}
+
+fn send_file(to: &mut impl Write, method: &str, mut headers: Vec<(String, String)>, file: std::fs::File, bytes: u64, keep: bool) -> io::Result<()> {
+    headers.push(("Content-Length".to_string(), bytes.to_string()));
+    headers.push(("Connection".to_string(), if keep { "keep-alive" } else { "close" }.to_string()));
+    http::write_head(to, 200, &headers)?;
+    if method != "HEAD" {
+        let sent = io::copy(&mut file.take(bytes), to)?;
+        if sent != bytes {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the file became shorter"));
+        }
+    }
+    to.flush()
+}
+
+/// A header that is about this one connection and not about the request.
+fn between_two(name: &str) -> bool {
+    ["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade", "http2-settings"].iter().any(|one| name.eq_ignore_ascii_case(one))
+}
+
+#[cfg(test)]
+#[path = "door_test.rs"]
+mod tests;

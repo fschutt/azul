@@ -1,0 +1,68 @@
+//! What the token of a job may do, as the `permissions:` of its workflow say it (`github_api.rs`).
+//!
+//! GitHub refuses a call that the workflow did not ask the right for, and so does azci: a job that passes here and is refused there would be no
+//! news to anybody until it matters. A workflow that says nothing gets what the settings of the repository say at GitHub, and nobody knows them here:
+//! the call is answered, and the step is approximated.
+
+use serde_yaml::Value as Yaml;
+
+use crate::{action_meta::field, yaml_read};
+
+/// The rights that a workflow names.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Rights {
+    /// It names none.
+    #[default]
+    Unsaid,
+    All,
+    /// The scopes that may be written to.
+    Writes(Vec<String>),
+}
+
+fn read(value: &Yaml) -> Rights {
+    match value {
+        Yaml::String(word) if word == "write-all" => Rights::All,
+        Yaml::Mapping(scopes) => Rights::Writes(scopes.iter().filter(|(_, level)| level.as_str() == Some("write")).filter_map(|(scope, _)| scope.as_str().map(str::to_string)).collect()),
+        // `read-all`, `{}` and what is not known
+        _ => Rights::Writes(Vec::new()),
+    }
+}
+
+impl Rights {
+    /// Those of a job: its own, else those of the file.
+    pub fn of(file: &str, job: &str) -> Rights {
+        let text = crate::fsio::read_text_capped(std::path::Path::new(file), 4 << 20).unwrap_or_default();
+        let Ok(yaml) = yaml_read::read(&text) else { return Rights::Unsaid };
+        let own = field(&yaml, "jobs").and_then(|jobs| field(jobs, job)).and_then(|job| field(job, "permissions"));
+        own.or_else(|| field(&yaml, "permissions")).map_or(Rights::Unsaid, read)
+    }
+
+    /// Whether the token may write to one of the scopes; `None`: the workflow does not say.
+    pub fn may_write(&self, scopes: &[&str]) -> Option<bool> {
+        match self {
+            Rights::Unsaid => None,
+            Rights::All => Some(true),
+            Rights::Writes(list) => Some(list.iter().any(|scope| scopes.contains(&scope.as_str()))),
+        }
+    }
+}
+
+/// The scopes that let a call write, by what follows `repos/OWNER/NAME`.
+pub fn scopes(rest: &[&str]) -> &'static [&'static str] {
+    match rest {
+        ["releases" | "git" | "contents", ..] => &["contents"],
+        // a comment on a pull request counts as one on its issue
+        ["issues", ..] => &["issues", "pull-requests"],
+        ["pulls", ..] => &["pull-requests"],
+        ["actions", ..] => &["actions"],
+        ["statuses", ..] => &["statuses"],
+        ["check-runs" | "check-suites", ..] => &["checks"],
+        ["deployments", ..] => &["deployments"],
+        ["pages", ..] => &["pages"],
+        _ => &[],
+    }
+}
+
+#[cfg(test)]
+#[path = "github_rights_test.rs"]
+mod tests;

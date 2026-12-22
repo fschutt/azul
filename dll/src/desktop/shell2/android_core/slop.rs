@@ -84,6 +84,16 @@ impl TapSlop {
         };
     }
 
+    /// The contact stopped a list that was rolling: it is no tap any more, and it pans from its first move, without a
+    /// slop, as the system's own lists do. Answers whether it is a finger; a mouse or a stylus still clicks.
+    pub fn caught_a_roll(&mut self) -> bool {
+        let finger = !matches!(self.contact, Contact::Free);
+        if finger {
+            self.contact = Contact::Pan;
+        }
+        finger
+    }
+
     /// The contact moved to `pos`.
     pub fn moved(&mut self, pos: (f32, f32)) -> Move {
         let Contact::Candidate { down, slop } = self.contact else {

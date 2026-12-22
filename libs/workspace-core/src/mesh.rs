@@ -22,8 +22,9 @@ use crate::{
     words::Words,
 };
 
-/// The longest name of a machine the window shows, in characters.
-pub const NAME_CHARS: usize = 40;
+/// The longest name of a machine the window shows, in characters: the length azci gives names (`azlin_mesh_requests::MACHINE_NAME_MAX`).
+/// A machine that got a longer one before is shown cut; it is still reached, because every call names its [`Machine::id`].
+pub const NAME_CHARS: usize = 48;
 
 /// The longest code or fingerprint the window shows, in characters.
 pub const CODE_CHARS: usize = 32;
@@ -37,8 +38,12 @@ pub enum MachineState {
     Running(u32),
     /// Did not answer for this many minutes.
     Silent(u32),
-    /// A machine added over SSH: a look asks none of them, so nothing is known.
+    /// A machine added over SSH that nobody asked lately ([`MeshBackend::ask_machines`]), so nothing is known.
     Unasked,
+    /// Nobody confirmed its host key here yet, so it cannot be asked ([`MeshBackend::trust`]).
+    Unconfirmed,
+    /// It was asked and gave no answer that counts: why.
+    Refused(Words),
 }
 
 /// How this computer reaches a machine. One machine can be in the list both ways, under one name.
@@ -56,6 +61,8 @@ pub enum UpdateState {
     Current,
     /// A newer version is there (its text).
     Available(String),
+    /// Another build than the newest release (its version), which is not known to be newer.
+    Other(String),
     Updating,
     Failed,
     Unknown,
@@ -65,6 +72,9 @@ pub enum UpdateState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Machine {
     pub kind: MachineKind,
+    /// What an update and a removal name. Never shown; two machines whose names look the same have two of them.
+    pub id: String,
+    /// The name, to be read.
     pub name: String,
     /// Where it is: `user@host`, or what the program says (`this network`).
     pub login: String,
@@ -74,6 +84,17 @@ pub struct Machine {
     pub version: Option<String>,
     pub update: UpdateState,
     pub state: MachineState,
+}
+
+impl Machine {
+    /// The whole name: the one shown is cut when it is very long, and two machines may look the same then.
+    #[must_use]
+    pub fn whole_name(&self) -> &str {
+        match self.kind {
+            MachineKind::Ssh => &self.id,
+            MachineKind::Member => &self.name,
+        }
+    }
 }
 
 /// What a look at the machines found.
@@ -104,7 +125,7 @@ pub struct JoinRequest {
     pub can_accept: bool,
     /// The request was passed on to the founder, who answers it.
     pub asked: bool,
-    /// When it asked, and when the request ends (seconds since 1970).
+    /// When it asked (seconds since 1970; 0: an azci that does not say it), and when the request ends.
     pub asked_at: u64,
     pub expires_at: u64,
 }
@@ -160,19 +181,15 @@ pub fn requests_command() -> String {
     Line::new("azci").word("requests").finish()
 }
 
-/// A machine on the local network that could be added.
+/// A machine of the local network that says it can be added over SSH. What it says is untrusted: see [`clean_text`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Found {
     pub name: String,
     pub address: String,
-    pub os: String,
-    pub arch: String,
-    pub cores: u32,
-    pub memory_mb: u64,
-    /// The port of its ssh, when it has one.
-    pub ssh_port: Option<u16>,
-    /// It can be added over ssh.
-    pub addable: bool,
+    /// The program that answered, with its version.
+    pub program: String,
+    /// The port of its ssh.
+    pub ssh_port: u16,
 }
 
 /// Why a call to the mesh did not work. The words say what happened; a text the program gave is kept for the log.
@@ -231,6 +248,15 @@ pub trait MeshBackend: Send + Sync {
     /// [`MeshError::Unreachable`] when the program does not answer.
     fn machines(&self) -> Result<Machines, MeshError>;
 
+    /// The same after each machine that was added over SSH was asked whether it answers and what it runs. A person asked for it.
+    ///
+    /// # Errors
+    ///
+    /// As [`MeshBackend::machines`].
+    fn ask_machines(&self) -> Result<Machines, MeshError> {
+        self.machines()
+    }
+
     /// The requests to join that are open at `now` (seconds since 1970).
     ///
     /// # Errors
@@ -267,19 +293,28 @@ pub trait MeshBackend: Send + Sync {
     /// [`MeshError::NotBuilt`] when the program cannot.
     fn discover(&self, wait_seconds: u32) -> Result<Vec<Found>, MeshError>;
 
-    /// Brings a machine to the newest program. `host_key` is the fingerprint that the person confirmed for it, when there was a question.
+    /// Confirms the host key of the machine with this id. Without `host_key` the question comes back, with the fingerprint to compare.
+    ///
+    /// # Errors
+    ///
+    /// [`MeshError::HostKey`] when nobody confirmed it yet; [`MeshError::NotBuilt`] when the program has no such machines.
+    fn trust(&self, _id: &str, _host_key: Option<&str>) -> Result<(), MeshError> {
+        Err(MeshError::NotBuilt("azci"))
+    }
+
+    /// Brings the machine with this id to the newest program. `host_key` is the fingerprint that the person confirmed for it, when there was a question.
     ///
     /// # Errors
     ///
     /// [`MeshError::HostKey`] when the host key was never confirmed; [`MeshError::Refused`] with words when the machine cannot.
-    fn update(&self, name: &str, host_key: Option<&str>) -> Result<(), MeshError>;
+    fn update(&self, id: &str, host_key: Option<&str>) -> Result<(), MeshError>;
 
-    /// Takes a machine out: the one of this kind, when two have the name.
+    /// Takes the machine with this id out: the one of this kind, when two have it.
     ///
     /// # Errors
     ///
     /// [`MeshError::Refused`] with words when there is no such machine.
-    fn remove(&self, name: &str, kind: MachineKind) -> Result<(), MeshError>;
+    fn remove(&self, id: &str, kind: MachineKind) -> Result<(), MeshError>;
 }
 
 /// `text` of an unknown machine made safe to show: control characters, new lines and the characters that turn text around are

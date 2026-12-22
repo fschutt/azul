@@ -143,3 +143,27 @@ fn only_a_finger_tap_leaves_no_hover_behind() {
     pointer.down(false, (10.0, 10.0), 8.0);
     assert!(!pointer.up().is_a_finger_tap(), "a mouse or a stylus keeps its hover");
 }
+
+/// A finger that stops a rolling list taps nothing and takes the list along from its first move: no slop, no jump.
+#[test]
+fn a_finger_that_stopped_a_list_pans_at_once_and_never_clicks() {
+    let mut tap = finger((10.0, 10.0));
+    assert!(tap.caught_a_roll());
+    assert_eq!(tap.moved((10.0, 12.0)), Move::Follow, "2 dp are inside the slop, and the list follows all the same");
+    assert_eq!(tap.up(), Lift::Pan);
+    let mut still = finger((10.0, 10.0));
+    assert!(still.caught_a_roll());
+    assert_eq!(still.up(), Lift::Pan, "it only stopped the list");
+    // The finger after it is a tap candidate again.
+    still.down(true, (10.0, 10.0), TOUCH_SLOP_DP);
+    assert_eq!(still.up(), Lift::Click { at: Some((10.0, 10.0)) });
+}
+
+/// The list stops for a mouse and a stylus too, but what they press is pressed.
+#[test]
+fn a_mouse_that_stops_a_list_still_clicks() {
+    let mut mouse = TapSlop::default();
+    mouse.down(false, (10.0, 10.0), TOUCH_SLOP_DP);
+    assert!(!mouse.caught_a_roll());
+    assert_eq!(mouse.up(), Lift::Click { at: None });
+}

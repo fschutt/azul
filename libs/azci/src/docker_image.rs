@@ -1,14 +1,17 @@
 //! The images of Docker that azci stands in for: `docker-images.toml` says for a name which tools of the store do its work, what it runs by
 //! itself and which version that is. Nothing is pulled: an image is a name for programs. A name without a row is refused, with the name.
 //!
-//! A repository adds rows in `.azci/docker-images.toml`, for images of its own. Such a row names tools of the store and nothing else.
+//! A repository adds rows in `images` of its azci.json, for images of its own; the table `.azci/docker-images.toml` is still read. Such a row names
+//! tools of the store and nothing else.
 
 use std::{collections::BTreeMap, path::Path};
 
 /// The table that azci has.
 static BUILT_IN: &str = include_str!("../docker-images.toml");
 /// The table of a repository, below the checkout.
-pub static OWN: &str = ".azci/docker-images.toml";
+static OLD: &str = ".azci/docker-images.toml";
+/// Where a repository names its own rows, as a message says it.
+pub static OWN: &str = "images in azci.json";
 const LARGEST_TABLE: u64 = 1 << 20;
 const MOST_ROWS: usize = 2_000;
 /// The longest name of an image, as the registries take.
@@ -32,6 +35,8 @@ static REGISTRIES: [&str; 9] = [
 pub struct Row {
     /// Names without a registry, `*` stands for any text.
     pub names: Vec<String>,
+    /// The one tag that the row is for; empty for every tag.
+    pub tag: String,
     /// The tools of the store that a job gets for it.
     pub tools: Vec<String>,
     /// What those tools are; a tag that asks for another one is told.
@@ -61,6 +66,28 @@ pub struct Table {
 /// `*` stands for any text, a `/` too.
 fn fits(pattern: &str, name: &str) -> bool {
     crate::job_run::glob_match(pattern, name)
+}
+
+/// A row of `images` in azci.json: `"node:20": ["node", "npm"]`, or an object with the keys of a row.
+pub fn row_of_json(name: &str, value: &serde_json::Value) -> Result<Row, String> {
+    // a name of a row can hold a `*`, a name of an image cannot
+    Image::parse(&name.replace('*', "x"))?;
+    let (image, tag) = parts_of(name);
+    let mut table = match value {
+        serde_json::Value::Array(tools) => toml::Table::from_iter([("tools".to_string(), toml::Value::try_from(tools).map_err(|_| "its tools are a list of names")?)]),
+        serde_json::Value::Object(_) => toml::Value::try_from(value).ok().and_then(|value| value.as_table().cloned()).ok_or("an image is a list of tools or an object")?,
+        _ => return Err("an image is a list of tools or an object".to_string()),
+    };
+    if table.contains_key("match") {
+        return Err("an image has no match: its name is the key".to_string());
+    }
+    table.insert("match".to_string(), toml::Value::Array(vec![toml::Value::String(image.to_string())]));
+    let mut row = row_of(&table)?;
+    if row.tools.is_empty() && row.refused.is_empty() {
+        return Err("it names no tool of the store".to_string());
+    }
+    row.tag = tag.to_string();
+    Ok(row)
 }
 
 /// A word that is written into the shell text of a job as it is.
@@ -159,26 +186,66 @@ impl Table {
         read(BUILT_IN, "docker-images.toml").unwrap_or_default()
     }
 
-    /// The table for the checkout `root`: its own rows, then those of azci.
+    /// The table for the checkout `root`: the rows of its azci.json, then those of the table that was there before it, then those of azci.
     pub fn of(root: &Path) -> Result<Table, String> {
-        let file = root.join(OWN);
         let mut table = Table::built_in();
-        match std::fs::symlink_metadata(&file) {
-            Err(_) => return Ok(table),
-            Ok(meta) if !meta.is_file() => return Err(format!("{OWN} is not a file")),
-            Ok(_) => {}
-        }
-        let own = read(&crate::fsio::read_text_capped_as(&file, OWN, LARGEST_TABLE)?, OWN)?;
-        table.rows.splice(0..0, own.rows);
+        let own = Table::old(root)?;
         table.strict_tags |= own.strict_tags;
+        table.rows.splice(0..0, own.rows);
+        let images = crate::azci_json::of(root)?.unwrap_or_default().images;
+        table.rows.splice(0..0, images);
         Ok(table)
+    }
+
+    /// `.azci/docker-images.toml`, which `images` in azci.json has taken the place of.
+    fn old(root: &Path) -> Result<Table, String> {
+        let file = root.join(OLD);
+        match std::fs::symlink_metadata(&file) {
+            Err(_) => Ok(Table::default()),
+            Ok(meta) if !meta.is_file() => Err(format!("{OLD} is not a file")),
+            Ok(_) => read(&crate::fsio::read_text_capped_as(&file, OLD, LARGEST_TABLE)?, OLD),
+        }
+    }
+
+    /// What the owner of a repository writes into azci.json to have the rows of its old table there; `None` when it has none.
+    pub fn moved(root: &Path) -> Result<Option<String>, String> {
+        let old = Table::old(root)?;
+        if old.rows.is_empty() {
+            return Ok(None);
+        }
+        let mut images = serde_json::Map::new();
+        for row in &old.rows {
+            // an image of azci.json has one name
+            for name in &row.names {
+                let mut one = serde_json::Map::new();
+                let words = |list: &[String]| serde_json::json!(list);
+                let mut put = |key: &str, value: serde_json::Value, there: bool| {
+                    if there {
+                        one.insert(key.to_string(), value);
+                    }
+                };
+                put("tools", words(&row.tools), !row.tools.is_empty());
+                put("version", row.version.clone().into(), !row.version.is_empty());
+                put("first", row.first.clone().into(), !row.first.is_empty());
+                put("always", row.always.into(), row.always);
+                put("command", words(&row.command), !row.command.is_empty());
+                put("folder", row.folder.clone().into(), !row.folder.is_empty());
+                put("env", serde_json::json!(row.env), !row.env.is_empty());
+                put("alias", serde_json::json!(row.alias), !row.alias.is_empty());
+                put("refused", row.refused.clone().into(), !row.refused.is_empty());
+                let value = if one.len() == 1 && one.contains_key("tools") { one.remove("tools").unwrap_or_default() } else { one.into() };
+                images.insert(name.clone(), value);
+            }
+        }
+        let strict = if old.strict_tags { " (strict_tags has no place there: name each tag, \"node:20\")" } else { "" };
+        Ok(Some(format!("{}{strict}", serde_json::json!({ "images": images }))))
     }
 
     /// The row of an image, or the line that refuses it.
     pub fn row(&self, image: &Image) -> Result<&Row, String> {
-        let row = self.rows.iter().find(|row| row.names.iter().any(|name| fits(name, &image.name)));
+        let row = self.rows.iter().find(|row| (row.tag.is_empty() || row.tag == image.tag) && row.names.iter().any(|name| fits(name, &image.name)));
         match row {
-            None => Err(format!("no tools of the store stand in for the image {} (a row in {OWN} names them)", image.text)),
+            None => Err(format!("no tools of the store stand in for the image {} ({OWN} names them)", image.text)),
             Some(row) if !row.refused.is_empty() => Err(format!("the image {} is not run: {}", image.text, row.refused)),
             Some(row) => Ok(row),
         }
@@ -202,19 +269,24 @@ pub struct Image {
     pub tag: String,
 }
 
+/// The name without its registry, and the tag.
+fn parts_of(text: &str) -> (&str, &str) {
+    let whole = text.split('@').next().unwrap_or("");
+    // a `:` behind the last `/` is the tag; one before it is the port of a registry
+    let (name, tag) = match whole.rsplit_once(':') {
+        Some((name, tag)) if !tag.contains('/') => (name, tag),
+        _ => (whole, ""),
+    };
+    (REGISTRIES.iter().find_map(|registry| name.strip_prefix(registry)).unwrap_or(name), tag)
+}
+
 impl Image {
     pub fn parse(text: &str) -> Result<Image, String> {
         let bad = || format!("not the name of an image: {}", crate::textfmt::cut(&text.replace(char::is_control, "?"), 80));
         if text.is_empty() || text.len() > LONGEST || !text.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-/:@".contains(&b)) || text.starts_with('-') {
             return Err(bad());
         }
-        let whole = text.split('@').next().unwrap_or("");
-        // a `:` behind the last `/` is the tag; one before it is the port of a registry
-        let (name, tag) = match whole.rsplit_once(':') {
-            Some((name, tag)) if !tag.contains('/') => (name, tag),
-            _ => (whole, ""),
-        };
-        let name = REGISTRIES.iter().find_map(|registry| name.strip_prefix(registry)).unwrap_or(name);
+        let (name, tag) = parts_of(text);
         if name.is_empty() {
             return Err(bad());
         }

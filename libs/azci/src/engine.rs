@@ -82,6 +82,11 @@ impl Runtime for WasmerChild {
                     .map_err(|e| format!("{}: {e}", self.program.display()))?;
                 Ok(String::from_utf8_lossy(&out.stdout).contains("experimental-napi"))
             }
+            // the engine leads every connection of the guest to one address of this machine
+            "net-via" => {
+                let out = self.command(&[]).args(["run", "--help"]).stdin(Stdio::null()).output().map_err(|e| format!("{}: {e}", self.program.display()))?;
+                Ok(String::from_utf8_lossy(&out.stdout).contains("--net-via"))
+            }
             other => Err(format!("unknown engine feature {other:?}")),
         }
     }

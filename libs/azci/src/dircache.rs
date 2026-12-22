@@ -89,11 +89,22 @@ pub struct Listing {
     root: PathBuf,
     files: OnceCell<Vec<String>>,
     digests: RefCell<BTreeMap<Vec<String>, String>>,
+    answers: bool,
 }
 
 impl Listing {
     pub fn new(root: &Path) -> Listing {
-        Listing { root: root.to_path_buf(), files: OnceCell::new(), digests: RefCell::new(BTreeMap::new()) }
+        Listing { root: root.to_path_buf(), files: OnceCell::new(), digests: RefCell::new(BTreeMap::new()), answers: false }
+    }
+
+    /// For the jobs of a machine where azci answers for GitHub (`door.rs`): a step that writes there is one that runs.
+    pub fn answering(mut self, answers: bool) -> Listing {
+        self.answers = answers;
+        self
+    }
+
+    pub fn answers(&self) -> bool {
+        self.answers
     }
 
     pub fn root(&self) -> &Path {

@@ -73,6 +73,11 @@ class Bed:
         base = {"PATH": os.environ["PATH"], "HOME": self.tmp, "LD_LIBRARY_PATH": self.bins, "LANG": "C.UTF-8", "XDG_RUNTIME_DIR": os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")}
         return subprocess.run(args, env={**base, **(env or {})}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout, text=True, errors="replace")
 
+    def server_program(self):
+        """The azproxy for the server: `azproxy-server`, a static one, or the one of this computer."""
+        static = os.path.join(self.bins, "azproxy-server")
+        return static if os.path.isfile(static) else os.path.join(self.bins, "azproxy")
+
     def azproxy(self, *args, timeout=240):
         return self.run([os.path.join(self.bins, "azproxy"), *args], {"AZPROXY_HOME": self.path("ada/azproxy")}, timeout)
 
@@ -89,7 +94,7 @@ class Bed:
         time.sleep(1)
         print_ = subprocess.run(["ssh-keygen", "-lf", f"{ssh}/host.pub"], capture_output=True, text=True).stdout.split()[1]
         user = subprocess.run(["id", "-un"], capture_output=True, text=True).stdout.strip()
-        made = self.azproxy("install", "--ssh", f"{user}@127.0.0.1:{SSH_PORT}", "--key", f"{ssh}/ada", "--host-key", print_, "--name", "web1", "--mode", "user", "--instance", INSTANCE, "--port", str(PROXY_PORT), "--network", "main", "--binary", f"{self.bins}/azproxy", timeout=300)
+        made = self.azproxy("install", "--ssh", f"{user}@127.0.0.1:{SSH_PORT}", "--key", f"{ssh}/ada", "--host-key", print_, "--name", "web1", "--mode", "user", "--instance", INSTANCE, "--port", str(PROXY_PORT), "--network", "main", "--binary", self.server_program(), timeout=300)
         with open(f"{self.out}/install.log", "w") as f:
             f.write(made.stdout)
         ok = self.note("the proxy is installed", made.returncode == 0, made.stdout[-600:])

@@ -20,12 +20,15 @@ use azworkspace_core::{
     words::Words,
 };
 
+pub use crate::program_source::MachineUpdate;
 use crate::{
-    cache_trust, clock, fsio,
+    clock, fsio,
     job::Store,
     mesh::verbs,
     node::{self, Node},
-    private, replicate, update, update_record,
+    private,
+    program_source::{self, Source},
+    replicate, update, update_record,
 };
 
 /// Exit status matching `azproxy::install` / sysexits.
@@ -42,7 +45,7 @@ pub const SCRIPT_TIMEOUT: Duration = Duration::from_secs(300);
 pub const COPY_TIMEOUT: Duration = Duration::from_secs(600);
 
 const THERE_DIR: &str = "\"$HOME\"/.local/bin";
-const THERE_BIN: &str = "\"$HOME\"/.local/bin/azci";
+pub(crate) const THERE_BIN: &str = "\"$HOME\"/.local/bin/azci";
 
 /// A structured failure matching `azproxy::install::Failure` (`exit`, `code`, `message`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -148,18 +151,12 @@ pub enum MachineKind {
     Mesh,
 }
 
-/// Update status returned by [`list_machines`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum MachineUpdate {
-    Current,
-    Available(String),
-    Unknown,
-}
-
 /// One machine in [`MachineList`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MachineEntry {
     pub kind: MachineKind,
+    /// What an update, a removal and a question name: the whole name of an SSH node, the key of a member of the network.
+    pub id: String,
     pub name: String,
     pub login: String,
     pub os: String,
@@ -331,17 +328,6 @@ pub fn trust_host(
     }
 }
 
-/// Looks up `azci-<target>` in `beside` (if given), then `<store_root>/binaries`.
-pub fn find_binary(store_root: &Path, beside: Option<&Path>, os: &str, cpu: &str) -> Result<PathBuf, String> {
-    let name = node::program_name(os, cpu);
-    beside
-        .into_iter()
-        .map(|dir| dir.join(&name))
-        .chain([store_root.join("binaries").join(&name)])
-        .find(|p| p.is_file())
-        .ok_or_else(|| format!("no {name} here: name it with --binary <file>"))
-}
-
 fn validate_key(key: &Path) -> Result<PathBuf, Failure> {
     match node::store_name(key) {
         Some(name) if node::valid_store_name(name) => Ok(key.to_path_buf()),
@@ -353,13 +339,6 @@ fn validate_key(key: &Path) -> Result<PathBuf, Failure> {
             }
             Ok(abs)
         }
-    }
-}
-
-fn release_keys(release_key: Option<&str>) -> Result<azul_crypto::sig::VerifyKeys, String> {
-    match release_key {
-        Some(hex) => cache_trust::release_key_from(Some(hex)),
-        None => cache_trust::release_key(),
     }
 }
 
@@ -515,6 +494,28 @@ fn ensure_wasmer(ssh: &dyn SshTransport, target: &Target, store_root: &Path, os:
     Ok(())
 }
 
+/// Copies the program to the machine and puts it in the place of the one that is there. Whether something changed, and whether an older
+/// program was kept.
+fn copy_program(ssh: &dyn SshTransport, target: &Target, binary: &Path, program: &update::Program) -> Result<(bool, bool), Failure> {
+    let stage = stage_dir(ssh, target)?;
+    let remote = format!("{stage}/azci");
+    if let Err(words) = ssh.copy_file(target, binary, &remote, COPY_TIMEOUT) {
+        cleanup_stage(ssh, target, &stage);
+        return Err(failure_of_ssh(&words));
+    }
+    let installed = ssh.run(target, &install_binary_script(&stage, &program.sha384), SCRIPT_TIMEOUT).map_err(|w| {
+        cleanup_stage(ssh, target, &stage);
+        let mut why = failure_of_ssh(&w);
+        why.message = format!("{}. The machine may run the new program already: install again, the old one goes back when the new one does not work", why.message);
+        why
+    })?;
+    if installed.code != 0 {
+        return Err(script_failure(&installed, "installing the program"));
+    }
+    // a program that was there before is kept as azci.prev, and goes back when the new one does not work on this node
+    Ok((parse_state(&installed.stdout) == StepState::Changed, installed.stdout.lines().any(|line| line.trim() == "AZ-PREV=yes")))
+}
+
 /// Installs or updates `azci` on a remote host over `ssh` in this process.
 ///
 /// Steps:
@@ -533,9 +534,7 @@ pub fn run_in_process(
     let (login, ssh_port) = node::parse_target(&args.ssh).map_err(Failure::usage)?;
     let (user, host) = split_login(&login)?;
     let name = args.name.clone().unwrap_or_else(|| host.to_string());
-    if !node::valid_name(&name) {
-        return Err(Failure::usage(format!("{name:?} cannot be a node name: use letters, digits, . _ -")));
-    }
+    node::new_name(&name).map_err(Failure::usage)?;
     let key = validate_key(&args.key)?;
     let known_hosts = store_root.join("known_hosts");
     let target = Target {
@@ -559,37 +558,32 @@ pub fn run_in_process(
         return Err(script_failure(&uname, "asking the node what it is"));
     }
     let (os, cpu) = node::machine_of(&uname.stdout).map_err(|why| Failure::refused("unsupported-machine", why))?;
+    let source = Source::new(store_root, args.release_key.as_deref(), &|name| std::env::var(name).ok());
     let binary = match &args.binary {
         Some(file) if file.is_file() => file.clone(),
         Some(file) => return Err(Failure::refused("no-binary", format!("there is no program file {}", file.display()))),
-        None => find_binary(store_root, beside, os, cpu).map_err(|why| Failure::refused("no-binary", why))?,
+        None => program_source::found(&source, beside, os, cpu).map_err(|why| Failure::refused("no-binary", why))?,
     };
     let program = update::Program::read(&binary, &replicate::sha384_of).map_err(|why| Failure::refused("bad-binary", why))?;
     if program.os != os || program.arch != cpu {
         return Err(Failure::refused("wrong-cpu", format!("{} is for {} {}, the node is {os} {cpu}", binary.display(), program.os, program.arch)));
     }
-    update_record::check_with(&program, release_keys(args.release_key.as_deref()))
+    update_record::check_with(&program, source.release.clone())
         .map_err(|why| Failure::refused("release-record", why))?;
 
-    on(&Event::step(2, format!("copying {} to ~/.local/bin/azci ({os} {cpu})", binary.display())));
-    let stage = stage_dir(ssh, &target)?;
-    let remote = format!("{stage}/azci");
-    if let Err(words) = ssh.copy_file(&target, &binary, &remote, COPY_TIMEOUT) {
-        cleanup_stage(ssh, &target, &stage);
-        return Err(failure_of_ssh(&words));
-    }
-    let installed = ssh.run(&target, &install_binary_script(&stage, &program.sha384), SCRIPT_TIMEOUT).map_err(|w| {
-        cleanup_stage(ssh, &target, &stage);
-        let mut why = failure_of_ssh(&w);
-        why.message = format!("{}. The machine may run the new program already: install again, the old one goes back when the new one does not work", why.message);
-        why
-    })?;
-    if installed.code != 0 {
-        return Err(script_failure(&installed, "installing the program"));
-    }
-    let changed = parse_state(&installed.stdout) == StepState::Changed;
-    // a program that was there before is kept as azci.prev, and goes back when the new one does not work on this node
-    let had_one = installed.stdout.lines().any(|line| line.trim() == "AZ-PREV=yes");
+    // a machine that is added again, or by a second owner, keeps an azci that is newer than the release
+    let there = program_source::release_of_program(&program.file)
+        .and_then(|_| ssh.run(&target, &format!("{THERE_BIN} __facts\n"), SCRIPT_TIMEOUT).ok())
+        .filter(|out| out.code == 0)
+        .map(|out| update::parse_reported(&out.stdout).azci)
+        .unwrap_or_default();
+    let (changed, had_one) = if let Some(why) = program_source::stays(&there, &program.file) {
+        on(&Event::step(2, format!("the program stays: {why}")));
+        (false, false)
+    } else {
+        on(&Event::step(2, format!("copying {} to ~/.local/bin/azci ({os} {cpu})", binary.display())));
+        copy_program(ssh, &target, &binary, &program)?
+    };
     let undo = |why: Failure| if had_one { put_back(ssh, &target, why) } else { why };
 
     on(&Event::step(3, "Wasmer on the node".to_string()));
@@ -643,32 +637,34 @@ pub struct TransportFleet<'a> {
     pub known_hosts: PathBuf,
 }
 
+fn node_file(store: &Store, name: &str) -> Result<Node, String> {
+    if !node::valid_name(name) {
+        return Err(format!("there is no node {name:?}, see `azci list`"));
+    }
+    let text = fs::read_to_string(store.root.join("nodes").join(name)).map_err(|_| format!("there is no node {name:?}, see `azci list`"))?;
+    Node::parse(name, &text).ok_or_else(|| format!("the file of node {name:?} is damaged"))
+}
+
+/// The machine `name` as it was added, and how ssh reaches it.
+pub(crate) fn node_and_target(store: &Store, name: &str, known_hosts: &Path) -> Result<(Node, Target), String> {
+    let node = node_file(store, name)?;
+    let (user, host) = split_login(&node.login).map_err(|f| f.message)?;
+    let target = Target { host: host.to_string(), port: node.port, user: user.to_string(), key_path: node.key.clone(), known_hosts: known_hosts.to_path_buf() };
+    ssh::validate(&target, &SshLimits::default()).map_err(|words| describe_ssh(&words))?;
+    Ok((node, target))
+}
+
 impl<'a> TransportFleet<'a> {
     pub fn new(ssh: &'a dyn SshTransport, store: &'a Store, known_hosts: PathBuf) -> TransportFleet<'a> {
         TransportFleet { ssh, store, known_hosts }
     }
 
     fn node(&self, name: &str) -> Result<Node, String> {
-        if !node::valid_name(name) {
-            return Err(format!("there is no node {name:?}, see `azci list`"));
-        }
-        let text = fs::read_to_string(self.store.root.join("nodes").join(name))
-            .map_err(|_| format!("there is no node {name:?}, see `azci list`"))?;
-        Node::parse(name, &text).ok_or_else(|| format!("the file of node {name:?} is damaged"))
+        node_file(self.store, name)
     }
 
     fn target_for(&self, name: &str) -> Result<Target, String> {
-        let node = self.node(name)?;
-        let (user, host) = split_login(&node.login).map_err(|f| f.message)?;
-        let target = Target {
-            host: host.to_string(),
-            port: node.port,
-            user: user.to_string(),
-            key_path: node.key,
-            known_hosts: self.known_hosts.clone(),
-        };
-        ssh::validate(&target, &SshLimits::default()).map_err(|words| describe_ssh(&words))?;
-        Ok(target)
+        node_and_target(self.store, name, &self.known_hosts).map(|(_, target)| target)
     }
 
     fn run_ok(&self, name: &str, script: &str, what: &str) -> Result<Output, String> {
@@ -834,16 +830,26 @@ pub type MeshHome = crate::mesh::net::util::Home;
 #[cfg(not(feature = "mesh"))]
 pub type MeshHome = Path;
 
+/// Whether a person said to leave this machine alone (`azci node ignore-version`): for the build it has, until a release comes out that is
+/// newer than the azci the person said it with.
+fn ignored(entry: Option<&update::Ignore>, have: &str, release: &str, now: u64) -> bool {
+    let told = entry.map(|e| e.reference_seen.as_str()).filter(|told| !update::newer(release, told)).unwrap_or(release);
+    update::is_ignored(entry, have, told, now)
+}
+
 /// Lists SSH nodes (with `seen.tsv`/`ignored.tsv`) and, when feature `mesh` is enabled, mesh members via `cli::view_at`.
 /// Never creates folders, keys, or endpoints when empty.
 ///
-/// `home` has the keyring of the caller. A keyring that is not open yet leaves the other members offline with the reason.
-pub fn list_machines(store_root: &Path, home: &MeshHome) -> MachineList {
+/// `home` has the keyring of the caller. A keyring that is not open yet leaves the other members offline with the reason. Whether an update
+/// is there is said against the program that an update would send ([`program_source::state_of`]); `beside` and `release_key` are the ones
+/// of the update.
+pub fn list_machines(store_root: &Path, beside: Option<&Path>, release_key: Option<&str>, home: &MeshHome) -> MachineList {
     let store = Store { root: store_root.to_path_buf() };
     let seen = update::load_seen(&store).unwrap_or_default();
     let ignores = update::load_ignores(&store).unwrap_or_default();
-    let reference = update::build();
     let now = clock::now_ms();
+    let release = program_source::release_of(release_key).ok();
+    let newest = release.as_ref().and_then(|keys| program_source::kept(store_root, keys, now / 1000));
     let mut machines = Vec::new();
     for entry in verbs::list_ssh(&store) {
         match entry.node {
@@ -853,12 +859,9 @@ pub fn list_machines(store_root: &Path, home: &MeshHome) -> MachineList {
                     Some(record) => {
                         let (os, arch) = os_arch_of_target(&record.reported.target);
                         let version = (!record.reported.azci.is_empty()).then(|| record.reported.azci.clone());
-                        let ignored = update::is_ignored(ignores.get(&entry.name), &record.reported.azci, &reference, now);
-                        let update_state = match update::judge_seen(&reference, record, update::PROTO_MIN) {
-                            update::Verdict::Current => MachineUpdate::Current,
-                            update::Verdict::Differs if ignored => MachineUpdate::Current,
-                            update::Verdict::Differs => MachineUpdate::Available(reference.clone()),
-                            update::Verdict::NoReport | update::Verdict::TooOld => MachineUpdate::Unknown,
+                        let update_state = match program_source::state_of(record, os, arch, store_root, beside, release.as_ref(), newest.as_ref()) {
+                            MachineUpdate::Available(version) if ignored(ignores.get(&entry.name), &record.reported.azci, &version, now) => MachineUpdate::Current,
+                            other => other,
                         };
                         (os.to_string(), arch.to_string(), version, update_state)
                     }
@@ -866,6 +869,7 @@ pub fn list_machines(store_root: &Path, home: &MeshHome) -> MachineList {
                 };
                 machines.push(MachineEntry {
                     kind: MachineKind::Ssh,
+                    id: entry.name.clone(),
                     name: entry.name,
                     login,
                     os,
@@ -880,6 +884,7 @@ pub fn list_machines(store_root: &Path, home: &MeshHome) -> MachineList {
             }
             None => machines.push(MachineEntry {
                 kind: MachineKind::Ssh,
+                id: entry.name.clone(),
                 name: entry.name,
                 login: String::new(),
                 os: String::new(),
@@ -914,6 +919,7 @@ pub fn list_machines(store_root: &Path, home: &MeshHome) -> MachineList {
                     };
                     machines.push(MachineEntry {
                         kind: MachineKind::Mesh,
+                        id: word(m, "id"),
                         name: word(m, "name"),
                         login: if this_machine { "this machine".to_string() } else { "mesh".to_string() },
                         os: word(m, "os"),
@@ -940,7 +946,7 @@ pub fn list_machines(store_root: &Path, home: &MeshHome) -> MachineList {
     MachineList { machines, mesh_error }
 }
 
-/// Removes an SSH node or a mesh member by name.
+/// Removes an SSH node or a mesh member by name; a member also by its id ([`MachineEntry::id`]).
 ///
 /// - SSH-only: deletes `<store_root>/nodes/<name>` and `<store_root>/node-status/<name>`.
 /// - Mesh-only: removes through `mesh::net::network::remove_member`.

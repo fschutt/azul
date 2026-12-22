@@ -18,6 +18,8 @@ publish = false
 default = []
 # `Agents`: a strict ureq agent and, when the caller named a host, a second one for those hosts.
 ureq = ["dep:ureq", "rustls-rustcrypto/ureq"]
+# `run_ca`: a certificate authority that lives as long as one run of azci, for the door that its guests end at.
+run-ca = ["azlin-crypto/os-rng"]
 
 [dependencies]
 # The policy, the peer rules and the diagnostic: no TLS library, no I/O.

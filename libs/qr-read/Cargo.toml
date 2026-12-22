@@ -1,0 +1,13 @@
+[package]
+name = "azlin-qr-read"
+version = "0.1.0"
+edition = "2021"
+license = "(MIT OR Apache-2.0) AND ISC"
+publish = false
+description = "Reads QR codes in a grey picture: rqrr 0.11.0 (Moritz Wanzenböck; after quirc by Daniel Beer) with a bound on its work and without its panics"
+
+[lib]
+name = "azlin_qr_read"
+path = "src/lib.rs"
+
+[dependencies]

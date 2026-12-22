@@ -153,6 +153,9 @@ mod stub {
         pub fn members(&self) -> Result<StorageSpaceMemberVec, SyncError> { no_engine() }
         pub fn links(&self) -> Result<StorageLinkVec, SyncError> { no_engine() }
         pub fn revoke_link(&self, _id: AzString) -> Result<(), SyncError> { no_engine() }
+        pub fn held_files(&self) -> Result<StorageHeldFileVec, SyncError> { no_engine() }
+        pub fn take_held_file(&self, _id: AzString) -> Result<StorageObjectInfo, SyncError> { no_engine() }
+        pub fn refuse_held_file(&self, _id: AzString) -> Result<(), SyncError> { no_engine() }
         pub fn open_log(&self, _name: AzString) -> Result<StorageLog, SyncError> { no_engine() }
         pub fn grant(&self, _principal: AzString, _role: StorageSpaceRole) -> Result<(), SyncError> { no_engine() }
         pub fn revoke(&self, _principal: AzString) -> Result<(), SyncError> { no_engine() }

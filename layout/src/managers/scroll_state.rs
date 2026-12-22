@@ -61,7 +61,11 @@ use azul_core::{
 use azul_css::impl_option;
 
 use crate::{
-    managers::hover::InputPointId,
+    managers::{
+        fling::{fling_speed, FlingCurve},
+        gesture::GestureConfig,
+        hover::InputPointId,
+    },
     solver3::{
         layout_tree::{LayoutNodeId, LayoutTree},
         scrollbar::{
@@ -114,6 +118,13 @@ pub enum ScrollInputSource {
     /// (rubber-banding overshoot). The OS sends this when
     /// `NSEventPhaseEnded` or momentumPhaseEnded is detected.
     TrackpadEnd,
+    /// The last finger left a touch screen while it moved (`delta` carries its SPEED in px per second, not a
+    /// distance): the box rolls on by itself on the system's curve. A screen has no driver that sends the tail as
+    /// [`Self::TrackpadMomentum`], so the physics makes it. Sent by [`ScrollManager::record_touch_lift`].
+    TouchFling(FlingCurve),
+    /// A finger came down while something rolled: it stops where it is.
+    /// Sent by [`ScrollManager::catch_fling`].
+    TouchCatch,
     /// Discrete mouse wheel steps (Windows/Linux mouse wheel).
     /// Applied as velocity impulse with momentum decay.
     WheelDiscrete,
@@ -140,8 +151,8 @@ impl ScrollInputSource {
         match self {
             Self::TrackpadContinuous => (ScrollPhase::Changed, ScrollPhase::None),
             Self::TrackpadMomentum => (ScrollPhase::None, ScrollPhase::Changed),
-            Self::TrackpadEnd => (ScrollPhase::Ended, ScrollPhase::None),
-            Self::WheelDiscrete | Self::Programmatic | Self::AnimateTo => {
+            Self::TrackpadEnd | Self::TouchFling(_) => (ScrollPhase::Ended, ScrollPhase::None),
+            Self::WheelDiscrete | Self::Programmatic | Self::AnimateTo | Self::TouchCatch => {
                 (ScrollPhase::None, ScrollPhase::None)
             }
         }
@@ -149,7 +160,7 @@ impl ScrollInputSource {
 
     /// Whether this input is the USER moving the view with their own hand.
     ///
-    /// The four gesture sources are; the two engine ones are not. A caret
+    /// The gesture sources are; the two engine ones are not. A caret
     /// glide (`AnimateTo`) and an app's `scroll_to` (`Programmatic`) are the
     /// engine moving the view on somebody's behalf, and a reveal that ends up
     /// in this queue must not be read back as the user having scrolled away
@@ -161,6 +172,8 @@ impl ScrollInputSource {
             Self::TrackpadContinuous
                 | Self::TrackpadMomentum
                 | Self::TrackpadEnd
+                | Self::TouchFling(_)
+                | Self::TouchCatch
                 | Self::WheelDiscrete
         )
     }
@@ -224,7 +237,13 @@ pub struct ScrollInput {
 #[derive(Debug, Clone, Default)]
 pub struct ScrollInputQueue {
     inner: Arc<Mutex<Vec<ScrollInput>>>,
+    /// The boxes a page that was built again has numbered anew since the physics last looked, by the number the physics
+    /// knows; `None` for one that is gone ([`Self::take_renumbered`]).
+    renumbered: Arc<Mutex<RenumberedBoxes>>,
 }
+
+/// A box's number before a page was built again, and after.
+pub type RenumberedBoxes = BTreeMap<(DomId, NodeId), Option<NodeId>>;
 
 #[cfg(feature = "std")]
 impl ScrollInputQueue {
@@ -232,7 +251,50 @@ impl ScrollInputQueue {
     pub fn new() -> Self {
         Self {
             inner: Arc::new(Mutex::new(Vec::new())),
+            renumbered: Arc::new(Mutex::new(BTreeMap::new())),
         }
+    }
+
+    /// The nodes of `dom` have new numbers: what is queued follows its box, and the physics will hear of `boxes` (their old
+    /// numbers). Answers whether a flick was queued for a box that is gone.
+    fn renumber(&self, dom: DomId, map: &crate::managers::NodeIdMap, boxes: &[NodeId]) -> bool {
+        let mut lost_a_flick = false;
+        if let Ok(mut queue) = self.inner.lock() {
+            queue.retain_mut(|input| {
+                if input.dom_id != dom || input.source == ScrollInputSource::TouchCatch {
+                    return true;
+                }
+                let Some(now) = map.resolve(input.node_id) else {
+                    lost_a_flick |= matches!(input.source, ScrollInputSource::TouchFling(_));
+                    return false;
+                };
+                input.node_id = now;
+                true
+            });
+        }
+        if let Ok(mut renumbered) = self.renumbered.lock() {
+            let mut known: Vec<NodeId> = Vec::new();
+            for (_, now) in renumbered.iter_mut().filter(|((d, _), _)| *d == dom) {
+                known.extend(*now);
+                *now = now.and_then(|n| map.resolve(n));
+            }
+            for &old in boxes.iter().filter(|old| !known.contains(old)) {
+                let now = map.resolve(old);
+                if now != Some(old) {
+                    // A number the physics knows from before belongs to another box there.
+                    renumbered.entry((dom, old)).or_insert(now);
+                }
+            }
+        }
+        lost_a_flick
+    }
+
+    /// What [`Self::renumber`] collected since the last call.
+    #[must_use]
+    pub fn take_renumbered(&self) -> RenumberedBoxes {
+        self.renumbered
+            .lock()
+            .map_or_else(|_| BTreeMap::new(), |mut renumbered| core::mem::take(&mut *renumbered))
     }
 
     /// Push a new scroll input (called from platform event handler)
@@ -493,10 +555,10 @@ impl ScrollGestureLatch {
             ScrollInputSource::TrackpadContinuous => {
                 !self.wheel && self.fingers_down && fresh(TRACKPAD_LATCH_TIMEOUT_MS)
             }
-            ScrollInputSource::TrackpadMomentum | ScrollInputSource::TrackpadEnd => {
-                !self.wheel && fresh(TRACKPAD_LATCH_TIMEOUT_MS)
-            }
-            ScrollInputSource::Programmatic | ScrollInputSource::AnimateTo => false,
+            ScrollInputSource::TrackpadMomentum
+            | ScrollInputSource::TrackpadEnd
+            | ScrollInputSource::TouchFling(_) => !self.wheel && fresh(TRACKPAD_LATCH_TIMEOUT_MS),
+            ScrollInputSource::Programmatic | ScrollInputSource::AnimateTo | ScrollInputSource::TouchCatch => false,
         }
     }
 }
@@ -723,6 +785,12 @@ pub struct ScrollManager {
     /// Phase transitions observed since the last drain, oldest first. Drained
     /// by `EventProvider::get_pending_events`.
     pub pending_scroll_phase: Vec<ScrollPhaseTransition>,
+    /// A flick rolls on ([`Self::record_touch_lift`]): the next finger that comes down stops it and taps nothing
+    /// ([`Self::catch_fling`]). Over when the physics says that everything rests ([`Self::settle_scroll_gesture`]).
+    flinging: bool,
+    /// The last step of the finger was taken back by a `Scroll` callback ([`Self::cancel_queued_scroll_input`]: a map
+    /// that pans itself), so the box behind it does not roll on either when the finger lifts.
+    touch_step_vetoed: bool,
     /// The boxes the scroll gesture in flight drives
     /// ([`ScrollGestureLatch`]), set and read by
     /// [`Self::record_scroll_from_hit_test`]. Without it every event re-picked
@@ -1107,6 +1175,12 @@ impl ScrollManager {
             return false;
         };
         self.pending_wheel_event = None;
+        match input.source {
+            ScrollInputSource::TrackpadContinuous => self.touch_step_vetoed = true,
+            // Nothing will roll, so nothing else would close the gesture.
+            ScrollInputSource::TouchFling(_) => self.settle_scroll_gesture(),
+            _ => {}
+        }
         self.scroll_input_queue.cancel(&input)
     }
 
@@ -1160,12 +1234,21 @@ impl ScrollManager {
             self.note_user_scroll();
         }
 
+        if source == ScrollInputSource::TrackpadContinuous {
+            self.touch_step_vetoed = false;
+        }
+
         // Record the raw wheel delta for this pass unconditionally — even when the
         // cursor isn't over a scroll container — so a `Scroll` event can be aimed
         // at the hovered node (wheel-as-zoom widgets like the map rely on this).
-        self.pending_wheel_event = Some(LogicalPosition {
-            x: delta_x,
-            y: delta_y,
+        // The speed of a flick is no distance: its pass says what the end of a touch says, no movement.
+        self.pending_wheel_event = Some(if matches!(source, ScrollInputSource::TouchFling(_)) {
+            LogicalPosition::zero()
+        } else {
+            LogicalPosition {
+                x: delta_x,
+                y: delta_y,
+            }
         });
         // The phases as far as the source tells them; a backend that knows
         // them exactly (macOS) overwrites them with `set_pending_wheel_phases`.
@@ -1214,8 +1297,13 @@ impl ScrollManager {
         let (eff_x, eff_y) = (delta_x * sign, delta_y * sign);
         let (dom_id, node_id) =
             self.latched_scroll_target(source, under_pointer, pointer, eff_x, eff_y, &now)?;
-        let (delta_x, delta_y) =
-            self.map_wheel_onto_the_only_scrollable_axis(dom_id, node_id, delta_x, delta_y);
+        // Not the speed of a flick: its smaller axis was taken away (`fling_speed`), so it would look like the wheel of a
+        // mouse, and a strip the finger pulled a little to the left would fly to the right with the speed of the way down.
+        let (delta_x, delta_y) = if matches!(source, ScrollInputSource::TouchFling(_)) {
+            (delta_x, delta_y)
+        } else {
+            self.map_wheel_onto_the_only_scrollable_axis(dom_id, node_id, delta_x, delta_y)
+        };
         let input = ScrollInput {
             dom_id,
             node_id,
@@ -1230,6 +1318,72 @@ impl ScrollManager {
         };
         let should_start_timer = self.record_scroll_input(input);
         Some((dom_id, node_id, should_start_timer))
+    }
+
+    /// The last finger of a pan left a touch screen, at `speed` (px per second, as the finger moved): what every shell
+    /// with a touch screen calls at the lift, in place of a `TrackpadEnd` of its own.
+    ///
+    /// Fast enough for the system ([`GestureConfig::min_fling_velocity`]), the box the finger moved rolls on along
+    /// `curve`, and `ScrollEnd` comes when it rests. Else the gesture ends here, as a `TrackpadEnd`.
+    #[cfg(feature = "std")]
+    #[allow(clippy::too_many_arguments)] // the lift, and what `record_scroll_from_hit_test` asks for
+    pub fn record_touch_lift(
+        &mut self,
+        speed: LogicalPosition,
+        curve: FlingCurve,
+        config: &GestureConfig,
+        hover_manager: &crate::managers::hover::HoverManager,
+        input_point_id: &InputPointId,
+        now: Instant,
+    ) -> Option<(DomId, NodeId, bool)> {
+        let speed = if self.scroll_gesture_active && !self.touch_step_vetoed {
+            fling_speed(speed, config.min_fling_velocity, config.max_fling_velocity)
+        } else {
+            None
+        };
+        let (speed, source) = speed.map_or((LogicalPosition::zero(), ScrollInputSource::TrackpadEnd), |speed| {
+            (speed, ScrollInputSource::TouchFling(curve))
+        });
+        let recorded = self.record_scroll_from_hit_test(
+            speed.x,
+            speed.y,
+            source,
+            ScrollInputDevice::Touchscreen,
+            hover_manager,
+            input_point_id,
+            now,
+        );
+        if source != ScrollInputSource::TrackpadEnd {
+            if recorded.is_some() {
+                self.flinging = true;
+            } else {
+                // No box to roll: nothing would ever say that the gesture is over.
+                self.settle_scroll_gesture();
+            }
+        }
+        recorded
+    }
+
+    /// A finger came down on a touch screen. When a flick still rolls, it stops where it is, `ScrollEnd` is told, and
+    /// the answer is `true`: this finger only stopped the list, it taps nothing, and it pans from its first step.
+    #[cfg(feature = "std")]
+    pub fn catch_fling(&mut self, now: Instant) -> bool {
+        if !self.flinging {
+            return false;
+        }
+        // Every box that rolls stops, the one the finger moved and one that took over from it, so the ids say nothing.
+        // Not `record_scroll_input`: this is no step a `Scroll` callback could take back.
+        self.scroll_input_queue.push(ScrollInput {
+            dom_id: DomId::ROOT_ID,
+            node_id: NodeId::ZERO,
+            delta: LogicalPosition::zero(),
+            timestamp: now,
+            source: ScrollInputSource::TouchCatch,
+            device: ScrollInputDevice::Touchscreen,
+        });
+        self.note_user_scroll();
+        self.settle_scroll_gesture();
+        true
     }
 
     /// The box an input of `source` drives, within the gesture it belongs to.
@@ -1280,6 +1434,12 @@ impl ScrollManager {
                 .target
                 .filter(|&(dom_id, node_id)| self.is_node_scrollable(dom_id, node_id))
                 .or_else(handed_over),
+            // The way the finger went at the end decides: a strip that took the first sideways steps of a flick down the page
+            // leaves the roll to the page.
+            ScrollInputSource::TouchFling(_) => latch
+                .target
+                .filter(|&(dom_id, node_id)| self.can_consume_delta(dom_id, node_id, eff_x, eff_y))
+                .or_else(handed_over),
             _ => handed_over(),
         };
         if let Some(latch) = self.gesture_latch.as_mut() {
@@ -1287,7 +1447,7 @@ impl ScrollManager {
                 latch.target = target;
             }
             latch.last_input = now.clone();
-            if source == ScrollInputSource::TrackpadEnd {
+            if matches!(source, ScrollInputSource::TrackpadEnd | ScrollInputSource::TouchFling(_)) {
                 latch.fingers_down = false;
             }
         }
@@ -2736,6 +2896,8 @@ mod last_action_wins {
             ScrollInputSource::TrackpadContinuous,
             ScrollInputSource::TrackpadMomentum,
             ScrollInputSource::TrackpadEnd,
+            ScrollInputSource::TouchFling(crate::managers::fling::FlingCurve::Android),
+            ScrollInputSource::TouchCatch,
         ] {
             assert!(user.is_user_scroll(), "{user:?} is the user's own hand");
         }
@@ -2790,6 +2952,17 @@ impl crate::managers::NodeIdRemap for ScrollManager {
     /// `node_moves` contains an entry for every matched node, so "absent from the
     /// map" unambiguously means "unmounted".
     fn remap_node_ids(&mut self, dom: DomId, map: &crate::managers::NodeIdMap) {
+        #[cfg(feature = "std")]
+        {
+            let boxes: Vec<NodeId> = self.states.keys().filter(|(d, _)| *d == dom).map(|(_, n)| *n).collect();
+            if self.scroll_input_queue.renumber(dom, map, &boxes) {
+                self.settle_scroll_gesture();
+            }
+            // So that a `Scroll` callback of this pass still finds the step it takes back.
+            if let Some(queued) = self.queued_this_pass.as_mut().filter(|queued| queued.dom_id == dom) {
+                queued.node_id = map.resolve(queued.node_id).unwrap_or(queued.node_id);
+            }
+        }
         crate::managers::remap_dom_keys(&mut self.states, dom, map);
         // The gesture in flight keeps its boxes under their new ids. When one
         // of them unmounted the page under the pointer changed, and the next
@@ -5845,10 +6018,15 @@ impl ScrollManager {
     /// - `TrackpadMomentum` is still the same gesture: the fingers are up, but the OS is playing
     ///   out a canned tail. Ending on the finger lift would fire `ScrollEnd` while the content is
     ///   visibly still moving.
+    /// - `TouchFling` neither: the finger is up and the box rolls on. The physics closes the gesture
+    ///   when it rests ([`Self::settle_scroll_gesture`]), the next finger when it stops the box.
     /// - `Programmatic` and `AnimateTo` are not user gestures and never open or close one.
     pub fn note_scroll_phase(&mut self, source: ScrollInputSource) {
         match source {
-            ScrollInputSource::Programmatic | ScrollInputSource::AnimateTo => {}
+            ScrollInputSource::Programmatic
+            | ScrollInputSource::AnimateTo
+            | ScrollInputSource::TouchFling(_)
+            | ScrollInputSource::TouchCatch => {}
             ScrollInputSource::TrackpadEnd => {
                 if self.scroll_gesture_active {
                     self.scroll_gesture_active = false;
@@ -5873,7 +6051,9 @@ impl ScrollManager {
     /// "finger lift" for a ratcheting wheel — so a `WheelDiscrete` gesture
     /// would otherwise stay open forever and never fire `ScrollEnd`. The
     /// physics timer calls this when the scroll velocity settles.
+    /// The end of a flick on a touch screen comes the same way.
     pub fn settle_scroll_gesture(&mut self) {
+        self.flinging = false;
         if self.scroll_gesture_active {
             self.scroll_gesture_active = false;
             self.pending_scroll_phase.push(ScrollPhaseTransition::Ended);
@@ -5991,3 +6171,8 @@ mod audit_a6_tests {
 #[cfg(test)]
 #[path = "scroll_state_easings_test.rs"]
 mod scroll_state_easings_test;
+
+/// The lift of a finger, and the finger that stops what rolls (`ScrollManager::record_touch_lift`).
+#[cfg(all(test, feature = "std"))]
+#[path = "scroll_state_touch_lift_test.rs"]
+mod scroll_state_touch_lift_test;

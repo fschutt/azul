@@ -193,7 +193,7 @@ impl Runtime for WasmerEmbedded {
     /// The engine has no N-API (the build of the store has it on x86-64 and not on Arm: V8 is a download at build time).
     fn has(&self, feature: &str) -> Result<bool, String> {
         match feature {
-            "napi" => Ok(false),
+            "napi" | "net-via" => Ok(false),
             other => Err(format!("unknown engine feature {other:?}")),
         }
     }

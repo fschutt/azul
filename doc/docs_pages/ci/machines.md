@@ -110,8 +110,10 @@ azci native list
 - `azci join NAME [--lan | --ssh USER@HOST [--key FILE] | --at ID@IP:PORT] [--id SHORT] [--name MACHINE]`: waits up to 10 minutes for an accept. `--id SHORT` picks one of two networks with the same name.
 - `azci leave`: takes this machine out. The last machine that leaves ends the network.
 - `azci node requests | accept NAME CODE | refuse NAME | ask NAME CODE`
-- `azci node add USER@HOST --key FILE [--name N] [--binary FILE]`, `azci node ls`, `azci node update NAME|--all [--dry-run]`, `azci node ignore-version NAME [--for DAYS | --forever | --clear]`.
-- `azci install --ssh USER@HOST[:PORT] --key FILE [--name NAME] [--binary FILE]`.
+- `azci node add USER@HOST --key FILE [--name N] [--host-key SHA256:FP] [--binary FILE]`, `azci node ls`, `azci node update NAME|--all [--dry-run]`, `azci node ignore-version NAME [--for DAYS | --forever | --clear]`.
+- `azci install --ssh USER@HOST[:PORT] --key FILE [--name NAME] [--host-key SHA256:FP] [--binary FILE]`: copies the program of the newest release. With `--host-key`, ssh takes the host key with this fingerprint and no other.
+- `azci install --lan USER@NAME --host-key SHA256:FP --key FILE`: the same for a machine that answers under this name on the local network.
+- `azci node discover [--wait SECONDS] [--json]`: the machines of the local network that can be added. The service of azci answers on UDP port 47317 when the machine has an sshd (`ssh_port` under `[lan]` in `ci.toml` names a port other than 22); `azci node announce` answers until you stop it. Open that UDP port in the firewall of the machine for the local network. `AZCI_LAN=off` turns both off.
 - `azci list`, `azci remove NAME [--ssh | --mesh]`.
 - `azci uninstall`: takes the service of this machine away with the firewall rule.
 - `azci set port N`, `azci set disk-max SIZE` (`512M`, `20G`), `azci set relay URL|off`, `azci set compiled-modules local|signed`.

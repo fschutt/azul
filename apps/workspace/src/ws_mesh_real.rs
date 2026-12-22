@@ -8,12 +8,19 @@
 //! `azci` process. Mesh-only updates are pull-only (`azci update --apply`) and return `MeshError::Refused`. Every call blocks:
 //! only a job makes it.
 
-use std::{path::{Path, PathBuf}, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
 
 use azci::{
     install::{self, MachineEntry, MachineKind as Kind, MachineUpdate, RemoveError, TransportFleet},
+    install_ask::{self, Asked},
     mesh::net::util::Home,
     node::{self, Node},
+    program_source::{self, Source},
     update::{self, Outcome as UpdateOutcome, Program},
 };
 use azlin_mesh_requests::{digits_of, text_of, Requests};
@@ -30,6 +37,12 @@ use crate::ws_keystore::StoreSsh;
 
 /// How long a decision waits for the answer of the serving machine (the command line of azci waits as long).
 const ANSWER_WAIT: Duration = Duration::from_secs(40);
+
+/// How long the answer of a machine that was asked over SSH is shown, in seconds: after that nothing is known about it again.
+const ANSWER_SECS: u64 = 600;
+
+/// How often the newest release of azci is looked for while the app runs, in seconds.
+const RELEASE_EVERY_SECS: u64 = 6 * 60 * 60;
 
 /// The longest reason that is shown for members that cannot be read, in characters.
 const WHY_CHARS: usize = 160;
@@ -64,6 +77,56 @@ pub(crate) struct AzciMesh {
     step: Duration,
     /// Where the question of the local network goes; none: the group and the broadcast address.
     lan: Option<DiscoverSettings>,
+    seen: Mutex<Seen>,
+    /// The folder of a release, in a test.
+    #[cfg(test)]
+    source: Option<String>,
+}
+
+/// What the looks of this run found out about the machines.
+#[derive(Debug, Default)]
+struct Seen {
+    /// What a machine said that was asked over SSH, and when.
+    asked: BTreeMap<String, (u64, Asked)>,
+    /// Since when a machine does not answer.
+    silent_since: BTreeMap<String, u64>,
+    /// When the newest release was looked for.
+    release_at: u64,
+}
+
+impl Seen {
+    /// The state of a machine at `now`: what the list says, else what the machine said when it was asked. The minutes of silence are the
+    /// ones between the first look that found it silent and the last: a machine that nobody asks again does not get worse by itself.
+    fn state_of(&mut self, entry: &MachineEntry, now: u64) -> MachineState {
+        let asked = self.asked.get(&entry.id).filter(|(at, _)| entry.kind == Kind::Ssh && entry.online.is_none() && now.saturating_sub(*at) < ANSWER_SECS);
+        let state = match (entry.online, entry.jobs, asked) {
+            (Some(true), Some(jobs), _) if jobs > 0 => MachineState::Running(jobs),
+            (Some(true), ..) => MachineState::Idle,
+            (Some(false), ..) => MachineState::Silent(self.silent_for(entry, now)),
+            // a question that is too old says nothing, and since when it is silent is kept for the next one
+            (None, _, None) => return MachineState::Unasked,
+            (None, _, Some((at, asked))) => match asked.clone() {
+                Asked::Silent => {
+                    let at = *at;
+                    MachineState::Silent(self.silent_for(entry, at))
+                }
+                Asked::Answers(Some(jobs)) if jobs > 0 => MachineState::Running(jobs),
+                Asked::Answers(_) => MachineState::Idle,
+                Asked::Unconfirmed => MachineState::Unconfirmed,
+                Asked::Not(why) => MachineState::Refused(why),
+            },
+        };
+        if !matches!(state, MachineState::Silent(_)) {
+            self.silent_since.remove(&entry.id);
+        }
+        state
+    }
+
+    /// The minutes from the first look that found the machine silent to the one at `at`.
+    fn silent_for(&mut self, entry: &MachineEntry, at: u64) -> u32 {
+        let since = *self.silent_since.entry(entry.id.clone()).or_insert(at);
+        u32::try_from(at.saturating_sub(since) / 60).unwrap_or(u32::MAX)
+    }
 }
 
 fn variable(name: &str) -> Option<String> {
@@ -86,6 +149,9 @@ impl AzciMesh {
             wait: ANSWER_WAIT,
             step: ANSWER_STEP,
             lan: None,
+            seen: Mutex::default(),
+            #[cfg(test)]
+            source: None,
         }
     }
 
@@ -103,6 +169,9 @@ impl AzciMesh {
             wait,
             step: Duration::from_millis(20),
             lan,
+            // a test looks for no release on the network, but in the folder it names (`with_source`)
+            seen: Mutex::new(Seen { release_at: u64::MAX, ..Seen::default() }),
+            source: None,
         }
     }
 
@@ -125,6 +194,14 @@ impl AzciMesh {
         self
     }
 
+    /// Looks for releases in the folder `base`.
+    #[cfg(test)]
+    pub(crate) fn with_source(mut self, base: &Path) -> AzciMesh {
+        self.source = Some(base.display().to_string());
+        self.seen = Mutex::default();
+        self
+    }
+
     fn requests_folder(&self) -> Result<Requests, MeshError> {
         self.dir.as_deref().map(Requests::of_mesh).ok_or_else(|| MeshError::Failed("no home folder: set AZCI_HOME".to_string()))
     }
@@ -141,6 +218,71 @@ impl AzciMesh {
             Some(keys) => Home::for_reading(dir.to_path_buf(), keys.clone()),
             None => Home::without_keyring(dir.to_path_buf()),
         }
+    }
+
+    /// The release key of a test; none: the one of this build.
+    fn release_key(&self) -> Option<&str> {
+        #[cfg(test)]
+        return self.release_key.as_deref();
+        #[cfg(not(test))]
+        None
+    }
+
+    /// Where the program for a machine comes from.
+    fn source<'a>(&self, store_root: &'a Path) -> Source<'a> {
+        let source = Source::new(store_root, self.release_key(), &variable);
+        #[cfg(test)]
+        let source = Source { base: self.source.clone().unwrap_or_else(|| "none".to_string()), ..source };
+        source
+    }
+
+    /// Looks for the newest release when the last look was long ago and there is a machine it could go to. That it cannot be reached
+    /// changes nothing: the list says so with "version not known".
+    fn look_for_release(&self, store_root: &Path, now: u64) {
+        {
+            let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+            if now.saturating_sub(seen.release_at) < RELEASE_EVERY_SECS || node::names(&azci::job::Store { root: store_root.to_path_buf() }).is_empty() {
+                return;
+            }
+            seen.release_at = now;
+        }
+        let _ = program_source::look(&self.source(store_root));
+    }
+
+    /// The SSH machine with this id, as it was added.
+    fn node(&self, store_root: &Path, id: &str) -> Result<Node, MeshError> {
+        if !valid_id(id) {
+            return Err(no_machine(id));
+        }
+        let text = std::fs::read_to_string(store_root.join("nodes").join(id)).map_err(|_| no_machine(id))?;
+        Node::parse(id, &text).ok_or_else(|| MeshError::Failed(format!("the file of node {id:?} is damaged")))
+    }
+
+    /// The way to a machine whose host key a person confirmed, here (`host_key`) or before.
+    fn trusted(&self, store_root: &Path, node: &Node, host_key: Option<&str>) -> Result<Arc<dyn SshTransport>, MeshError> {
+        let host = node.login.split_once('@').map_or(node.login.as_str(), |(_, h)| h);
+        let ssh = self.transport_for(node)?;
+        match check_host_key(ssh.as_ref(), &store_root.join("known_hosts"), host, node.port).map_err(MeshError::Refused)? {
+            HostTrust::Pinned { .. } => {}
+            HostTrust::Changed { .. } => return Err(MeshError::Refused(Words::new("azworkspace-mesh-host-key-changed").arg("host", clean_text(host, NAME_CHARS)))),
+            // a node that the command line added: ssh took its key without a question, so the person is asked here once
+            HostTrust::New(seen) => match host_key {
+                Some(_) => {
+                    install::trust_host(ssh.as_ref(), store_root, host, node.port, host_key, &mut |_| false).map_err(|failure| MeshError::Failed(failure.message))?;
+                }
+                None => return Err(MeshError::HostKey { host: host.to_string(), fingerprint: seen.fingerprint }),
+            },
+        }
+        Ok(ssh)
+    }
+
+    fn list(&self, now: u64) -> Result<Machines, MeshError> {
+        let (store_root, home) = self.store_and_home()?;
+        let listed = install::list_machines(store_root, self.exe_dir.as_deref(), self.release_key(), &Self::mesh_home(home, self.quiet.as_ref()));
+        let missing = listed.mesh_error.map(|why| Words::new("azworkspace-mesh-members-unread").arg("why", clean_text(&why, WHY_CHARS)));
+        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        let list = listed.machines.iter().map(|entry| machine_of(entry, seen.state_of(entry, now))).collect();
+        Ok(Machines { list, missing })
     }
 
     /// The transport for a node: only post-quantum key exchanges, unless the node was added with the exception.
@@ -184,24 +326,29 @@ impl AzciMesh {
     }
 }
 
-/// Converts an `azci::install::MachineEntry` into a window `Machine`, sanitizing all foreign text.
-pub(crate) fn machine_of(entry: &MachineEntry) -> Machine {
+/// Whether an id can be the one of an SSH machine: the name of a file, never a path.
+fn valid_id(id: &str) -> bool {
+    !id.is_empty() && !id.starts_with(['.', '-']) && id.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+}
+
+fn no_machine(id: &str) -> MeshError {
+    MeshError::Refused(Words::new("azworkspace-mesh-no-machine").arg("name", clean_text(id, NAME_CHARS)))
+}
+
+/// Converts an `azci::install::MachineEntry` into a window `Machine`, sanitizing all foreign text. The id stays as it is: it is sent back.
+pub(crate) fn machine_of(entry: &MachineEntry, state: MachineState) -> Machine {
     let update = match &entry.update {
         MachineUpdate::Current => UpdateState::Current,
         MachineUpdate::Available(latest) => UpdateState::Available(clean_text(latest, NAME_CHARS)),
+        MachineUpdate::Other(latest) => UpdateState::Other(clean_text(latest, NAME_CHARS)),
         MachineUpdate::Unknown => UpdateState::Unknown,
-    };
-    let state = match (entry.online, entry.jobs) {
-        (Some(true), Some(jobs)) if jobs > 0 => MachineState::Running(jobs),
-        (Some(true), _) => MachineState::Idle,
-        (Some(false), _) => MachineState::Silent(0),
-        (None, _) => MachineState::Unasked,
     };
     Machine {
         kind: match entry.kind {
             Kind::Ssh => MachineKind::Ssh,
             Kind::Mesh => MachineKind::Member,
         },
+        id: entry.id.clone(),
         name: clean_text(&entry.name, NAME_CHARS),
         login: clean_text(&entry.login, NAME_CHARS),
         os: clean_text(&entry.os, NAME_CHARS),
@@ -227,7 +374,7 @@ pub(crate) fn request_of(value: &Value, now: u64) -> JoinRequest {
         arch: text("arch"),
         can_accept: flag("founder"),
         asked: flag("asked"),
-        asked_at: value.get("asked_at").and_then(Value::as_u64).unwrap_or(now),
+        asked_at: value.get("asked_at").and_then(Value::as_u64).filter(|at| *at <= now).unwrap_or(0),
         expires_at: value.get("expires").and_then(Value::as_u64).unwrap_or(0),
     }
     .cleaned()
@@ -235,16 +382,12 @@ pub(crate) fn request_of(value: &Value, now: u64) -> JoinRequest {
 
 /// A machine that answered the question of the local network.
 pub(crate) fn found_of(found: &lan::Found) -> Found {
-    let ssh = found.announcement.ssh_port;
+    let said = &found.announcement;
     Found {
-        name: found.announcement.name.clone(),
+        name: clean_text(&said.name, NAME_CHARS),
         address: found.address.to_string(),
-        os: String::new(),
-        arch: String::new(),
-        cores: 0,
-        memory_mb: 0,
-        ssh_port: (ssh != 0).then_some(ssh),
-        addable: ssh != 0,
+        program: clean_text(&format!("{} {}", said.program, said.version), NAME_CHARS),
+        ssh_port: said.ssh_port,
     }
 }
 
@@ -254,10 +397,22 @@ impl MeshBackend for AzciMesh {
     }
 
     fn machines(&self) -> Result<Machines, MeshError> {
-        let (store_root, home) = self.store_and_home()?;
-        let listed = install::list_machines(store_root, &Self::mesh_home(home, self.quiet.as_ref()));
-        let missing = listed.mesh_error.map(|why| Words::new("azworkspace-mesh-members-unread").arg("why", clean_text(&why, WHY_CHARS)));
-        Ok(Machines { list: listed.machines.iter().map(machine_of).collect(), missing })
+        let now = azproxy::clock::now();
+        self.look_for_release(self.store_and_home()?.0, now);
+        self.list(now)
+    }
+
+    fn ask_machines(&self) -> Result<Machines, MeshError> {
+        let (store_root, _) = self.store_and_home()?;
+        self.look_for_release(store_root, azproxy::clock::now());
+        let names: Vec<String> = node::names(&azci::job::Store { root: store_root.to_path_buf() });
+        let said = install_ask::ask(store_root, &names, &|node| self.transport_for(node).map_err(|e| e.words()));
+        let now = azproxy::clock::now();
+        {
+            let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+            seen.asked = said.into_iter().map(|(name, asked)| (name, (now, asked))).collect();
+        }
+        self.list(now)
     }
 
     fn requests(&self, now: u64) -> Result<Vec<JoinRequest>, MeshError> {
@@ -286,77 +441,47 @@ impl MeshBackend for AzciMesh {
         Ok(found.iter().take(lan::MAX_FOUND).map(found_of).collect())
     }
 
-    fn update(&self, name: &str, host_key: Option<&str>) -> Result<(), MeshError> {
-        let no_machine = || MeshError::Refused(Words::new("azworkspace-mesh-no-machine").arg("name", name));
-        if name.is_empty() || name.starts_with(['.', '-']) || !name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) {
-            return Err(no_machine());
-        }
+    fn trust(&self, id: &str, host_key: Option<&str>) -> Result<(), MeshError> {
+        let (store_root, _) = self.store_and_home()?;
+        self.trusted(store_root, &self.node(store_root, id)?, host_key).map(|_| ())
+    }
+
+    fn update(&self, id: &str, host_key: Option<&str>) -> Result<(), MeshError> {
         let (store_root, home) = self.store_and_home()?;
-        let node_file = store_root.join("nodes").join(name);
-        let is_ssh = node_file.is_file();
-        let is_mesh = azci::mesh::net::cli::is_member_at(&Self::mesh_home(home, None), name);
-        match (is_ssh, is_mesh) {
-            (false, true) => Err(MeshError::Refused(Words::new("azworkspace-mesh-update-pull-only").arg("name", name))),
-            (false, false) => Err(no_machine()),
-            (true, _) => {
-                let text = std::fs::read_to_string(&node_file).map_err(|e| MeshError::Failed(format!("{name}: {e}")))?;
-                let parsed = Node::parse(name, &text).ok_or_else(|| MeshError::Failed(format!("the file of node {name:?} is damaged")))?;
-                let host = parsed.login.split_once('@').map_or(parsed.login.as_str(), |(_, h)| h);
-                let ssh = self.transport_for(&parsed)?;
-                let known_hosts = store_root.join("known_hosts");
-                match check_host_key(ssh.as_ref(), &known_hosts, host, parsed.port).map_err(|w| MeshError::Failed(w.to_string()))? {
-                    HostTrust::Pinned { .. } => {}
-                    HostTrust::Changed { .. } => {
-                        return Err(MeshError::Failed(format!("the host key of {host} changed; nothing was sent")));
-                    }
-                    // a node that the command line added: ssh took its key without a question, so the person is asked here once
-                    HostTrust::New(seen) => match host_key {
-                        Some(_) => {
-                            install::trust_host(ssh.as_ref(), store_root, host, parsed.port, host_key, &mut |_| false).map_err(|failure| MeshError::Failed(failure.message))?;
-                        }
-                        None => return Err(MeshError::HostKey { host: host.to_string(), fingerprint: seen.fingerprint }),
-                    },
-                }
-                let store = azci::job::Store { root: store_root.to_path_buf() };
-                let fleet = TransportFleet::new(ssh.as_ref(), &store, known_hosts);
-                #[cfg(test)]
-                let release_key = self.release_key.as_deref();
-                #[cfg(not(test))]
-                let release_key: Option<&str> = None;
-                let programs = |os: &str, arch: &str| -> Result<Program, String> {
-                    let file = install::find_binary(store_root, self.exe_dir.as_deref(), os, arch)?;
-                    let program = Program::read(&file, &azci::replicate::sha384_of)?;
-                    if program.os != os || program.arch != arch {
-                        return Err(format!("{} is for {} {}, the node is {os} {arch}", file.display(), program.os, program.arch));
-                    }
-                    let release = match release_key {
-                        Some(hex) => azci::cache_trust::release_key_from(Some(hex)),
-                        None => azci::cache_trust::release_key(),
-                    };
-                    azci::update_record::check_with(&program, release)?;
-                    Ok(program)
-                };
-                match update::update_node(&fleet, name, &programs, false) {
-                    UpdateOutcome::Updated(_) | UpdateOutcome::Current(_) | UpdateOutcome::Planned(_) => Ok(()),
-                    UpdateOutcome::Refused(why) | UpdateOutcome::Failed(why) => Err(MeshError::Failed(why)),
-                }
-            }
+        if !valid_id(id) || !store_root.join("nodes").join(id).is_file() {
+            return Err(match azci::mesh::net::cli::member_name_at(&Self::mesh_home(home, None), id) {
+                Some(member) => MeshError::Refused(Words::new("azworkspace-mesh-update-pull-only").arg("name", member)),
+                None => no_machine(id),
+            });
+        }
+        let node = self.node(store_root, id)?;
+        let ssh = self.trusted(store_root, &node, host_key)?;
+        let store = azci::job::Store { root: store_root.to_path_buf() };
+        let fleet = TransportFleet::new(ssh.as_ref(), &store, store_root.join("known_hosts"));
+        let source = self.source(store_root);
+        let programs = |os: &str, arch: &str| -> Result<Program, String> { program_source::program(&source, self.exe_dir.as_deref(), os, arch) };
+        match update::update_node(&fleet, id, &programs, false) {
+            UpdateOutcome::Updated(_) | UpdateOutcome::Current(_) | UpdateOutcome::Planned(_) => Ok(()),
+            UpdateOutcome::Refused(why) | UpdateOutcome::Failed(why) => Err(MeshError::Failed(why)),
         }
     }
 
-    fn remove(&self, name: &str, kind: MachineKind) -> Result<(), MeshError> {
+    fn remove(&self, id: &str, kind: MachineKind) -> Result<(), MeshError> {
         let (store_root, home) = self.store_and_home()?;
+        // what a person reads: the name, never the key of a member
+        let member = (kind == MachineKind::Member).then(|| azci::mesh::net::cli::member_name_at(&Self::mesh_home(home, None), id)).flatten();
+        let name = clean_text(member.as_deref().unwrap_or(id), NAME_CHARS);
         let kind = match kind {
             MachineKind::Ssh => Kind::Ssh,
             MachineKind::Member => Kind::Mesh,
         };
-        match install::remove_machine(store_root, &Self::mesh_home(home, self.quiet.as_ref()), name, Some(kind)) {
+        match install::remove_machine(store_root, &Self::mesh_home(home, self.quiet.as_ref()), id, Some(kind)) {
             Ok(_) => Ok(()),
-            Err(RemoveError::NotFound(_)) => Err(MeshError::Refused(Words::new("azworkspace-mesh-no-machine").arg("name", name))),
+            Err(RemoveError::NotFound(_)) => Err(MeshError::Refused(Words::new("azworkspace-mesh-no-machine").arg("name", &name))),
             Err(RemoveError::Refused(why)) if why.contains("stays in the list") => {
-                Err(MeshError::Refused(Words::new("azworkspace-mesh-remove-founder").arg("name", name)))
+                Err(MeshError::Refused(Words::new("azworkspace-mesh-remove-founder").arg("name", &name)))
             }
-            Err(RemoveError::Refused(_)) => Err(MeshError::Refused(Words::new("azworkspace-mesh-remove-owner-only").arg("name", name))),
+            Err(RemoveError::Refused(_)) => Err(MeshError::Refused(Words::new("azworkspace-mesh-remove-owner-only").arg("name", &name))),
             // the kind is given, so a name that two machines have is no question here
             Err(RemoveError::Ambiguous(why) | RemoveError::Failed(why)) => Err(MeshError::Failed(why)),
         }
@@ -366,3 +491,7 @@ impl MeshBackend for AzciMesh {
 #[cfg(test)]
 #[path = "ws_mesh_real_test.rs"]
 mod ws_mesh_real_test;
+
+#[cfg(test)]
+#[path = "ws_runner_bed_test.rs"]
+mod ws_runner_bed_test;

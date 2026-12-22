@@ -260,12 +260,15 @@ fn serve_loop(store: &Store, how: Serve) -> Result<u8, String> {
                 }
             });
         }
+        let quiet = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        crate::lan::answer_in_the_background(store, &name, quiet.clone());
         let watching = tokio::spawn(server.clone().watch());
         let sums = tokio::spawn(super::stats_net::watch(server.clone(), bound.endpoint.clone()));
         tokio::select! {
             _ = server.clone().run(bound.endpoint.clone()) => {}
             _ = stop.notified() => {}
         }
+        quiet.store(true, std::sync::atomic::Ordering::Relaxed);
         watching.abort();
         sums.abort();
         if let Some(beating) = beating {
@@ -623,7 +626,12 @@ pub fn own_name() -> Option<String> {
 
 /// Whether the list of members in `home` (read from the file; nothing is asked on the network) has a member of that name.
 pub fn is_member_at(home: &Home, name: &str) -> bool {
-    matches!(devices::load(home), Ok(Some(signed)) if signed.list.devices.iter().any(|d| d.name == name))
+    matches!(devices::load(home), Ok(Some(signed)) if signed.list.devices.iter().any(|d| d.name == name || d.id == name))
+}
+
+/// The name of the member whose name or id is `key`, from the list of members in `home`.
+pub fn member_name_at(home: &Home, key: &str) -> Option<String> {
+    devices::load(home).ok()??.list.devices.into_iter().find(|d| d.id == key || d.name == key).map(|d| d.name)
 }
 
 /// Whether the list of members of this machine (read from the file; nothing is asked on the network) has a member of that name.

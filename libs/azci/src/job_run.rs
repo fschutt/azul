@@ -86,6 +86,8 @@ pub enum Act {
     Skip(String),
     /// A step that publishes: never run.
     Never(String),
+    /// A step that writes to GitHub and nowhere else, and what it does: it runs where azci answers for GitHub, and never elsewhere.
+    Asks(Box<Act>, String),
     /// A step that cannot run here, and the reason.
     NoRun(String),
     /// A step of a local action: its own steps follow.
@@ -101,6 +103,15 @@ pub enum Act {
 }
 
 impl Act {
+    /// The script of a step and its interpreter, also of one that writes to GitHub.
+    pub(crate) fn script(&self) -> Option<(&str, &'static str)> {
+        match self {
+            Act::Run { script, interpreter, .. } => Some((script, interpreter)),
+            Act::Asks(run, _) => run.script(),
+            _ => None,
+        }
+    }
+
     /// A step that changes what the job does when it is left out.
     pub(crate) fn matters(&self) -> bool {
         self.needs_run()
@@ -108,7 +119,7 @@ impl Act {
 
     /// A step that is not done after one that failed.
     pub(crate) fn needs_run(&self) -> bool {
-        matches!(self, Act::Run { .. } | Act::Download { .. } | Act::Toolchain { .. } | Act::CheckoutOther(_) | Act::Foreign | Act::Action(_))
+        matches!(self, Act::Run { .. } | Act::Asks(..) | Act::Download { .. } | Act::Toolchain { .. } | Act::CheckoutOther(_) | Act::Foreign | Act::Action(_))
     }
 }
 
@@ -175,6 +186,11 @@ pub fn glob_match(pattern: &str, text: &str) -> bool {
 
 /// The first command of a script (or of a script of the checkout it starts) that sends data out.
 fn publisher_in(root: &Path, script: &str, kind: Shell, depth: usize) -> Option<String> {
+    publishers_in(root, script, kind, depth).map(|(why, _)| why)
+}
+
+/// [`publisher_in`], and whether every command of the script that sends something sends it to GitHub, where azci answers.
+fn publishers_in(root: &Path, script: &str, kind: Shell, depth: usize) -> Option<(String, bool)> {
     let functions = step_class::functions_of(script);
     let path_state = |p: &str| match fs::read_to_string(root.join(p)) {
         Ok(_) => PathState::Script,
@@ -183,17 +199,26 @@ fn publisher_in(root: &Path, script: &str, kind: Shell, depth: usize) -> Option<
     let read_text = |p: &str| fs::read_to_string(root.join(p)).ok();
     let earlier: Vec<(usize, String, Option<Class>)> = Vec::new();
     let cx = ClassContext { path_state: &path_state, read_text: &read_text, earlier: &earlier, functions: &functions, artifacts: false, checkout: true };
+    let mut first: Option<String> = None;
     for command in shell::commands(script, kind) {
         match step_class::judge(&command, &cx) {
-            Some(judgement) if judgement.class == Some(Class::Publisher) => return Some(format!("{}: {}", command.text(), judgement.why)),
+            Some(judgement) if judgement.class == Some(Class::Publisher) => {
+                let why = format!("{}: {}", command.text(), judgement.why);
+                if !crate::door_reach::is_answered(&command) {
+                    return Some((why, false));
+                }
+                first.get_or_insert(why);
+            }
             Some(_) => {}
             None if depth < DEEPEST_SCRIPT => {
                 // `bash script.sh`, `./script.sh`
                 let word = if matches!(command.program.as_str(), "bash" | "sh") { command.args.iter().find(|a| !a.starts_with('-')) } else { Some(&command.program) };
                 if let Some(path) = word.filter(|w| plain_relative(w)) {
                     if let Ok(text) = fs::read_to_string(root.join(path)) {
-                        if let Some(found) = publisher_in(root, &text, kind, depth + 1) {
-                            return Some(format!("{path}: {found}"));
+                        match publishers_in(root, &text, kind, depth + 1) {
+                            Some((found, true)) => _ = first.get_or_insert(format!("{path}: {found}")),
+                            Some((found, false)) => return Some((format!("{path}: {found}"), false)),
+                            None => {}
                         }
                     }
                 }
@@ -201,7 +226,7 @@ fn publisher_in(root: &Path, script: &str, kind: Shell, depth: usize) -> Option<
             None => {}
         }
     }
-    None
+    first.map(|why| (why, true))
 }
 
 /// The shell command that installs the toolchain a `rust-toolchain` step names, or why it cannot be said.
@@ -388,7 +413,7 @@ pub fn plan_with(workflow: &Workflow, job: &Job, unknown: Unknown, listing: &dir
             }
         }
         let act = act_of(&filled, root, listing, number)?;
-        if matches!(act, Act::Run { .. }) {
+        if act.script().is_some() {
             unresolved.extend(open_env);
         }
         let (act, guess) = match step.condition {
@@ -419,14 +444,18 @@ pub(crate) fn act_of(step: &Step, root: &Path, listing: &dircache::Listing, _num
             Err(other) => Act::NoRun(format!("the shell {other} is not here")),
             Ok(interpreter) => {
                 let cache_line = if interpreter.starts_with("bash") || interpreter.starts_with("sh") { step_plan::read_line(script) } else { None };
-                match (cache_line, publisher_in(root, script, Shell::of(shell.as_deref(), false), 0)) {
+                match (cache_line, publishers_in(root, script, Shell::of(shell.as_deref(), false), 0)) {
                     (Some(Ok(step_plan::Line::Restore(spec))), _) => Act::Restore { step: spec, id: step.id.clone() },
                     (Some(Ok(step_plan::Line::Save(name))), _) => Act::SaveStep { name },
                     (Some(Err(why)), _) => Act::NoRun(why),
-                    (None, Some(why)) => Act::Never(why),
-                    (None, None) => {
+                    (None, Some((why, false))) => Act::Never(why),
+                    (None, asks) => {
                         let env = step.env.iter().map(|(key, value)| Ok((export::env_name(key)?.to_string(), value.clone()))).collect::<Result<Vec<_>, String>>()?;
-                        Act::Run { script: script.clone(), interpreter, env, dir: step.working_directory.clone(), keep_going: step.continue_on_error }
+                        let run = Act::Run { script: script.clone(), interpreter, env, dir: step.working_directory.clone(), keep_going: step.continue_on_error };
+                        match asks {
+                            Some((why, _)) => Act::Asks(Box::new(run), why),
+                            None => run,
+                        }
                     }
                 }
             }
@@ -498,6 +527,31 @@ pub trait Exec {
     fn log_of_last(&self) -> Option<PathBuf> {
         None
     }
+    /// Whether the calls to GitHub are answered here (`door.rs`).
+    fn answers(&self) -> bool {
+        false
+    }
+    /// What the last command did at the door of the job. It is told once.
+    fn at_the_door(&mut self) -> crate::door::Said {
+        crate::door::Said::default()
+    }
+    /// A secret of the job in a file or a folder that is about to leave the job, with the file that holds it.
+    fn secret_in(&self, _path: &Path) -> Result<Option<(String, PathBuf)>, String> {
+        Ok(None)
+    }
+    /// The same for a text.
+    fn secret_in_text(&self, _text: &str) -> Option<String> {
+        None
+    }
+    /// Whether that secret may not leave the job at all. A job whose repository has no azci.json keeps what it always kept, and the report names the
+    /// secret: a key that ends up in the pages of a site is one that everybody may read.
+    fn is_strict(&self, _secret: &str) -> bool {
+        true
+    }
+    /// A secret whose stand-in is in a file or a folder: at GitHub its value would be there.
+    fn stand_in_in(&self, _path: &Path) -> Result<Option<(String, PathBuf)>, String> {
+        Ok(None)
+    }
 }
 
 /// The limit of a step as the text of a report.
@@ -548,6 +602,11 @@ pub struct GuestExec<'a> {
     pub last: Option<(Code, Option<i32>)>,
     /// What the next step gets besides those.
     pub grant: action_js::Grant,
+    /// The door of the job and its secrets; `None` for a job of a test.
+    pub keeper: Option<crate::door_guest::Keeper>,
+    /// The secrets that the next step names, and what the last one did at the door.
+    pub named: std::collections::BTreeSet<String>,
+    pub said: crate::door::Said,
 }
 
 impl Exec for GuestExec<'_> {
@@ -557,6 +616,7 @@ impl Exec for GuestExec<'_> {
 
     fn give(&mut self, names: &std::collections::BTreeSet<String>) -> Result<(), String> {
         self.workspace.secrets = crate::ci_secrets::only(&self.secrets, names)?;
+        self.named.clone_from(names);
         Ok(())
     }
 
@@ -569,7 +629,9 @@ impl Exec for GuestExec<'_> {
     }
 
     fn run(&mut self, command: &str, limit_s: u64) -> Result<Ran, String> {
-        let _weave = crate::ci_log::Weave::start(self.store, &self.workspace.job);
+        // while a value is in the job, its log is searched before anybody else sees a line of it
+        let waits = self.keeper.as_ref().is_some_and(|keeper| keeper.vault.searches());
+        let weave = (!waits).then(|| crate::ci_log::Weave::start(self.store, &self.workspace.job));
         let grant = std::mem::take(&mut self.grant);
         let mut values = secrets::unpack(&self.workspace.secrets)?;
         values.extend(grant.values);
@@ -578,9 +640,37 @@ impl Exec for GuestExec<'_> {
         for text in others.iter().chain(&grant.blank) {
             secrets::add_blank(&mut values, text);
         }
+        if let Some(why) = self.keeper.as_ref().and_then(|keeper| keeper.refuses(&self.named)) {
+            return Err(why);
+        }
+        let mut pass = None;
+        self.workspace.via = None;
+        if let (Some(keeper), Some((number, label, action))) = (&self.keeper, &grant.step) {
+            // a host could tell the job what the job was not given
+            let held: Vec<String> = keeper.vault.values().map(|value| value.to_string()).collect();
+            held.iter().for_each(|text| secrets::add_blank(&mut values, text));
+            let own: Vec<(String, azlin_secrets::Zeroizing<String>)> = values.iter().filter(|(name, _)| keeper.vault.is_in_job(name)).map(|(name, value)| (name.clone(), value.clone())).collect();
+            own.iter().for_each(|(name, value)| secrets::add_search(&mut values, name, value));
+            if let Some((via, let_in)) = keeper.let_in(&self.workspace.work(), *number, label, *action, &self.named)? {
+                (self.workspace.via, pass) = (Some(via), Some(let_in));
+            }
+        }
         self.workspace.secrets = azlin_secrets::Zeroizing::new(secrets::pack(&values));
-        self.workspace.hosts = grant.hosts;
-        let run = self.workspace.run_step_limited(self.store, command, &self.like, limit_s)?;
+        // the older way to GitHub is for an engine without a door, and for no step that has no network at all
+        let closed = self.keeper.as_ref().is_some_and(|keeper| keeper.has_a_door() || keeper.vault.is_sealed(&self.named));
+        self.workspace.hosts = if closed { Vec::new() } else { grant.hosts };
+        let run = self.workspace.run_step_limited(self.store, command, &self.like, limit_s);
+        if let (Some(keeper), Some(pass)) = (&self.keeper, &pass) {
+            self.said = keeper.end(pass);
+        }
+        let mut run = run?;
+        drop(weave);
+        if self.search_the_log(&run)? {
+            run.tail = tail_of(&run.log);
+        }
+        if waits {
+            crate::ci_log::whole(&self.workspace.job, &run.log);
+        }
         let exit = run.exit.or(run.passed.then_some(0));
         self.last = Some((run.code, exit));
         let stopped = guest_stop(run.state.status, exit, run.state.signal, run.limited, limit_s);
@@ -599,6 +689,30 @@ impl Exec for GuestExec<'_> {
         self.last.as_ref().and_then(|(code, _)| self.store.job(*code).ok()).map(|job| secrets::take_blanked(&job.dir)).unwrap_or_default()
     }
 
+    fn answers(&self) -> bool {
+        self.keeper.as_ref().is_some_and(crate::door_guest::Keeper::answers)
+    }
+
+    fn at_the_door(&mut self) -> crate::door::Said {
+        std::mem::take(&mut self.said)
+    }
+
+    fn secret_in(&self, path: &Path) -> Result<Option<(String, PathBuf)>, String> {
+        self.keeper.as_ref().map_or(Ok(None), |keeper| keeper.vault.in_files(path))
+    }
+
+    fn secret_in_text(&self, text: &str) -> Option<String> {
+        self.keeper.as_ref().and_then(|keeper| keeper.vault.inside(text.as_bytes())).map(str::to_string)
+    }
+
+    fn is_strict(&self, secret: &str) -> bool {
+        self.keeper.as_ref().is_none_or(|keeper| keeper.is_strict(secret))
+    }
+
+    fn stand_in_in(&self, path: &Path) -> Result<Option<(String, PathBuf)>, String> {
+        self.keeper.as_ref().map_or(Ok(None), |keeper| keeper.vault.stand_in_in(path))
+    }
+
     fn log_of_last(&self) -> Option<PathBuf> {
         self.last.as_ref().and_then(|(code, _)| self.store.job(*code).ok()).map(|job| job.log_path())
     }
@@ -613,6 +727,26 @@ impl Exec for GuestExec<'_> {
         let _ = follow::append_step(&self.workspace.job, &line);
         let reason = if report.reason.is_empty() { String::new() } else { format!(": {}", report.reason) };
         crate::ci_log::line(&self.workspace.job, &format!("step {} {}: {}, {}{reason}", report.number, report.label, report.state.word(), crate::clock::seconds(report.ms)));
+    }
+}
+
+impl GuestExec<'_> {
+    /// A secret that a step wrote into its log in another way than it is: in base64, in hex, over several lines. The value itself is blanked while
+    /// the log is written, and so are the first two; what is spread over lines is found here, and the log goes: `true`.
+    fn search_the_log(&mut self, run: &crate::stepwise::StepRun) -> Result<bool, String> {
+        let Some(keeper) = self.keeper.as_ref().filter(|keeper| keeper.vault.searches()) else { return Ok(false) };
+        let mut gone = false;
+        let mut names = self.store.job(run.code).map(|job| secrets::take_found(&job.dir)).unwrap_or_default();
+        if let Some((name, _)) = keeper.vault.in_files(&run.log).unwrap_or(None) {
+            crate::private::write(&run.log, format!("AzCI: this log held the secret {name} in another form, so it is gone\n")).map_err(|e| crate::fsio::io_error(&run.log, &e))?;
+            names.insert(name);
+            gone = true;
+        }
+        for name in names {
+            let text = format!("the step wrote the secret {name} into its log in another form");
+            if keeper.is_strict(&name) { self.said.stopped.insert(text) } else { self.said.notes.insert(text) };
+        }
+        Ok(gone)
     }
 }
 
@@ -964,6 +1098,19 @@ fn take_artifact(work: &Path, source: &Path, to: &Path) -> Result<(), String> {
     take(&inside, source, to)
 }
 
+/// Moves a folder to its place, into the one that is there when a step before made an artifact of this name.
+fn move_into(from: &Path, to: &Path) -> Result<(), String> {
+    let failed = |e: std::io::Error| crate::fsio::io_error(to, &e);
+    if from.is_dir() && to.is_dir() {
+        for entry in fs::read_dir(from).map_err(failed)? {
+            let entry = entry.map_err(failed)?;
+            move_into(&entry.path(), &to.join(entry.file_name()))?;
+        }
+        return Ok(());
+    }
+    fs::rename(from, to).map_err(failed)
+}
+
 /// The reason of a collect that meets a link: a link leads out of the folder of the job, and only the files themselves are copied.
 fn link_reason(path: &str, link: &Path) -> (StepState, String) {
     (StepState::NotRun, format!("the path {path:?} goes through the link {}: only files and folders of the job are copied, so name the file itself", link.display()))
@@ -1111,6 +1258,8 @@ pub struct Report {
     /// The outputs of the job, for the jobs that need it, and what the steps wrote to `GITHUB_STEP_SUMMARY`.
     pub outputs: Value,
     pub summary: String,
+    /// A step asked GitHub or a host: the answer is another one the next time, though nothing here has changed.
+    pub asked: bool,
 }
 
 /// The directory cache for one key: what the restore found, and what the save did.
@@ -1249,7 +1398,7 @@ fn short_line(line: &str) -> String {
 }
 
 /// The interpreter of a step as the reader of scripts knows it.
-fn kind_of(interpreter: &str) -> Shell {
+pub(crate) fn kind_of(interpreter: &str) -> Shell {
     if interpreter.starts_with("python") {
         Shell::Interpreter("python")
     } else {
@@ -1267,7 +1416,7 @@ pub fn packages_wanted(plan: &Plan, named: &[String], tools: &[String]) -> Vec<(
     }
     let mut found: Vec<(&'static str, usize)> = Vec::new();
     for step in &plan.steps {
-        let Act::Run { script, interpreter, .. } = &step.act else { continue };
+        let Some((script, interpreter)) = step.act.script() else { continue };
         let kind = kind_of(interpreter);
         for command in shell::commands(script, kind) {
             let program = shell::program_base(&command.program);
@@ -1309,6 +1458,10 @@ fn tools_besides(needed: std::collections::BTreeMap<String, usize>, named: &[Str
 pub fn stays_with_the_repository(workflow: &Workflow, job: &Job, plan: Option<&Plan>, tools: &std::collections::BTreeSet<String>) -> Option<String> {
     if tools.contains("git") {
         return Some("its steps run git, and the repository is on the machine that starts the run".to_string());
+    }
+    let asks = |step: &Planned| step.act.script().is_some_and(|(script, interpreter)| shell::commands(script, kind_of(interpreter)).iter().any(crate::door_reach::is_github_call));
+    if plan.is_some_and(|plan| plan.steps.iter().any(asks)) {
+        return Some("its steps ask GitHub, and azci answers from the runs of the machine that starts the run".to_string());
     }
     let mut flat = Vec::new();
     export::flat(workflow, &job.steps, 0, &mut Scope::of(job), &mut flat);
@@ -1393,7 +1546,11 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
     let mut seed_folder: Option<PathBuf> = None;
     let mut live = action_live::Live::new(plan, job, options, place, &work, actions);
     exec.begin(live.count());
-    while let Some(planned) = live.next(&work) {
+    let mut asked = false;
+    while let Some(mut planned) = live.next(&work) {
+        if let Act::Asks(run, why) = &planned.act {
+            planned.act = if exec.answers() { (**run).clone() } else { Act::Never(why.clone()) };
+        }
         let planned = &planned;
         let halted = live.hold();
         let limit_s = live.limit(limit_s);
@@ -1450,7 +1607,8 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
                 };
             }
             (Act::SaveStep { name }, _) => report.reason = format!("save {name}: after the last step, when every step passed and the restore missed"),
-            (Act::Never(why), _) => {
+            // a step that writes to GitHub was made one of the two above
+            (Act::Never(why) | Act::Asks(_, why), _) => {
                 report.state = StepState::NotRun;
                 report.reason = format!("never run here: {why}");
             }
@@ -1525,6 +1683,11 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
                     }
                 }
             },
+            (Act::Cache { key, paths, restore: false, save: true, .. }, _) if stopped.is_none() && secret_in_cache(exec, &work, paths).is_some() => {
+                report.state = StepState::Provided;
+                report.reason = secret_in_cache(exec, &work, paths).unwrap_or_default();
+                caches.push(CacheNote { key: key.clone(), what: report.reason.clone() });
+            }
             (Act::Cache { key, restore_keys, paths, restore, save, left_out }, _) => {
                 let (state, reason) = cache_step(options, &work, key, restore_keys, paths, (*restore, *save), *left_out, stopped.is_some(), &mut caches, &mut saves);
                 report.state = state;
@@ -1540,9 +1703,39 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
             }
             (Act::Upload { name, paths, must }, _) => match &options.collect {
                 Some(into) => {
-                    let (mut state, mut reason) = collect(into, &work, name, paths);
-                    if *must && state == StepState::Collected && fs::read_dir(into.join(name)).map_or(true, |mut files| files.next().is_none()) {
+                    // beside the artifacts of the job until it is whole and was searched: nobody finds it there
+                    let part = into.parent().unwrap_or(Path::new("")).join(format!(".part-{}-{}-{}", into.file_name().unwrap_or_default().to_string_lossy(), std::process::id(), planned.number));
+                    let _ = fs::remove_dir_all(&part);
+                    let (mut state, mut reason) = collect(&part, &work, name, paths);
+                    if *must && state == StepState::Collected && fs::read_dir(part.join(name)).map_or(true, |mut files| files.next().is_none()) {
                         (state, reason) = (StepState::NotRun, format!("no file was found for the artifact {name} ({})", paths.join(", ")));
+                    }
+                    let holds = if state == StepState::Collected { exec.secret_in(&part.join(name)) } else { Ok(None) };
+                    let place = |file: &Path| file.strip_prefix(part.join(name)).unwrap_or(file).display().to_string();
+                    let mut notes = Vec::new();
+                    let found = match holds {
+                        Ok(Some((secret, file))) if exec.is_strict(&secret) => Some(format!("the secret {secret} is in {} of the artifact {name}", place(&file))),
+                        Ok(Some((secret, file))) => {
+                            notes.push(format!("the secret {secret} is in {} of it", place(&file)));
+                            None
+                        }
+                        Ok(None) => None,
+                        Err(why) => Some(why),
+                    };
+                    if let (None, StepState::Collected, Ok(Some((secret, file)))) = (&found, state, exec.stand_in_in(&part)) {
+                        report.guess = true;
+                        notes.push(format!("{} of it has a stand-in where GitHub has the value of the secret {secret}", place(&file)));
+                    }
+                    if found.is_none() && state == StepState::Collected {
+                        match fs::create_dir_all(into).map_err(|e| crate::fsio::io_error(into, &e)).and_then(|()| move_into(&part.join(name), &into.join(name))) {
+                            Ok(()) => reason = notes.iter().fold(reason.replace(&part.display().to_string(), &into.display().to_string()), |text, note| format!("{text}; {note}")),
+                            Err(why) => (state, reason) = (StepState::NotRun, why),
+                        }
+                    }
+                    let _ = fs::remove_dir_all(&part);
+                    if let Some(why) = found {
+                        (state, reason, report.void) = (StepState::Failed, format!("{why}: nothing of it was kept"), true);
+                        stopped = halt(options, format!("step {} did not pass", planned.number));
                     }
                     report.state = state;
                     report.reason = reason;
@@ -1591,15 +1784,36 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
                 }
             }
         }
+        let said = exec.at_the_door();
+        asked |= said.asked;
+        if told_by_the_door(said, &mut report) {
+            stopped = halt(options, format!("step {} failed", planned.number));
+        }
         live.done(planned, &mut report, exec);
         exec.progress(&report);
         steps.push(report);
     }
-    let (outputs, left_out) = live.outputs(job, &work);
+    let (mut outputs, mut left_out) = live.outputs(job, &work);
+    let held: Vec<(String, String)> = outputs.as_object().into_iter().flatten().filter_map(|(name, value)| Some((name.clone(), exec.secret_in_text(&format!("{name} {}", value.as_str()?))?))).collect();
+    for (name, secret) in held {
+        // another job could have the network that this one had not
+        if let Some(outputs) = outputs.as_object_mut() {
+            outputs.remove(&name);
+        }
+        if !exec.is_strict(&secret) {
+            left_out.push(format!("the output {name} of the job holds the secret {secret} and is left out"));
+            continue;
+        }
+        steps.push(StepReport { number: steps.len() + 1, label: "the outputs of the job".to_string(), state: StepState::Failed, ms: 0, reason: format!("{name} holds the secret {secret}: it is not handed on"), guess: false, tail: Vec::new(), lane: String::new(), let_pass: false, void: true });
+    }
     // what `actions/cache` saves after the last step, when the job has not failed
     if stopped.is_none() && !steps.iter().any(|s| s.state == StepState::Failed) {
         if let Some(root) = &options.dircache {
             for (key, paths, at) in saves {
+                if let Some(why) = secret_in_cache(exec, &work, &paths) {
+                    caches[at].what = format!("{}; {why}", caches[at].what);
+                    continue;
+                }
                 let said = match (dircache::DirCache { root: root.clone() }).save(&key, &paths, &work, dircache::MOST_ENTRY_BYTES) {
                     Ok(dircache::Saved::Stored(bytes)) => format!("saved {bytes} bytes"),
                     Ok(dircache::Saved::Exists) => "an entry with this key is kept already".to_string(),
@@ -1629,7 +1843,43 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
         caches,
         outputs,
         summary: live.summary,
+        asked,
     }
+}
+
+/// Why the folders of a cache are not kept: a job that has the network could take them.
+fn secret_in_cache(exec: &dyn Exec, work: &Path, paths: &[String]) -> Option<String> {
+    paths.iter().filter(|path| work.join(path).symlink_metadata().is_ok()).find_map(|path| match exec.secret_in(&work.join(path)) {
+        Ok(found) => found.filter(|(secret, _)| exec.is_strict(secret)).map(|(secret, _)| format!("not saved: the secret {secret} is in {path}")),
+        Err(why) => Some(format!("not saved: {why}")),
+    })
+}
+
+/// Puts what a step did at the door of the job into its report. `true`: it sent a secret to where that may not go, and has failed whatever it
+/// made of the answer.
+fn told_by_the_door(said: crate::door::Said, report: &mut StepReport) -> bool {
+    let mut notes: Vec<String> = Vec::new();
+    let mut part = |front: &str, list: &std::collections::BTreeSet<String>| {
+        if !list.is_empty() {
+            notes.push(format!("{front}{}", list.iter().cloned().collect::<Vec<_>>().join("; ")));
+        }
+    };
+    part("", &said.stopped);
+    part("", &said.notes);
+    part("written: ", &said.wrote);
+    part("not as at GitHub: ", &said.unknown);
+    part("closed: ", &said.refused);
+    if !notes.is_empty() {
+        let notes = notes.join("; ");
+        report.reason = if report.reason.is_empty() { notes } else { format!("{}; {notes}", report.reason) };
+    }
+    // at GitHub the step would have got an answer: what it made of a refusal is not its result there
+    report.guess |= !said.unknown.is_empty() || !said.refused.is_empty();
+    if said.stopped.is_empty() {
+        return false;
+    }
+    (report.state, report.void) = (StepState::Failed, true);
+    true
 }
 
 /// The seeded files for the steps of a job: a folder of this run, the files the lock files of `work` pick, and for a guest the folder
@@ -1844,8 +2094,7 @@ fn blockers_of(steps: &[StepReport], plan: &Plan, found: &[workaround::Found], j
                 .collect();
             let planned = plan.steps.iter().find(|p| p.number == s.number);
             let native = match planned.and_then(|p| match &p.act {
-                Act::Run { script, interpreter, .. } => guest_reason(script, kind_of(interpreter), lanes),
-                _ => None,
+                act => act.script().and_then(|(script, interpreter)| guest_reason(script, kind_of(interpreter), lanes)),
             }) {
                 Some((reason, why)) => format!("{}: {why}", reason.name()),
                 None => format!("unknown, needs a look: {}", s.reason),
@@ -1969,6 +2218,7 @@ pub fn json(report: &Report) -> Value {
         })).collect::<Vec<_>>(),
         "outputs": report.outputs,
         "summary": report.summary,
+        "asked": report.asked,
         "caches": report.caches.iter().map(|c| json!({ "key": c.key, "what": c.what })).collect::<Vec<_>>(),
         "blockers": report.blockers.iter().map(|b| json!({
             "n": b.number,
@@ -2065,7 +2315,7 @@ fn read_plan(ask: &ReadAsk<'_>, facts: &[(String, String)], say_cells: bool) -> 
 }
 
 /// The name of a workflow, as `github.workflow` says it: the `name:` of the file, else its path in the repository.
-fn workflow_name(file: &str) -> String {
+pub(crate) fn workflow_name(file: &str) -> String {
     let named = crate::fsio::read_text_capped(Path::new(file), 4 << 20).ok().and_then(|text| crate::yaml_read::read(&text).ok());
     let named = named.as_ref().and_then(|yaml| crate::action_meta::field(yaml, "name")).and_then(crate::action_meta::text).filter(|name| !name.is_empty() && !name.contains(char::is_control));
     named.unwrap_or_else(|| Path::new(file).file_name().map_or(file.to_string(), |name| format!(".github/workflows/{}", name.to_string_lossy())))
@@ -2119,6 +2369,18 @@ fn run_with_step_cache(
     // the files are listed for a save. They are listed without git then, as they were for the restore.
     if exec.place() == Place::Guest && !report.failed() {
         if let Err(why) = repo_steps::without_repository(&exec.work()) {
+            crate::say(&format!("azci step-cache: nothing is kept: {why}"));
+            return Ok(report);
+        }
+    }
+    match exec.secret_in(&exec.work()) {
+        Ok(found) if found.as_ref().is_none_or(|(secret, _)| !exec.is_strict(secret)) => {}
+        Ok(None) => {}
+        Ok(Some((secret, file))) => {
+            crate::say(&format!("azci step-cache: nothing is kept: the secret {secret} is in {}", file.display()));
+            return Ok(report);
+        }
+        Err(why) => {
             crate::say(&format!("azci step-cache: nothing is kept: {why}"));
             return Ok(report);
         }
@@ -2230,11 +2492,21 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     // a job that another machine sent has caches of its own (`ci_box.rs`)
     let sender = std::env::var(crate::ci_box::SENDER).ok().filter(|sender| !sender.is_empty());
     options.dircache = crate::nodehome::node_dir().ok().map(|dir| dircache::place(&dir, sender.as_deref()));
-    let secret_names: Vec<String> = crate::secrets::unpack(&secrets)?.into_keys().collect();
-    options.secret_names.clone_from(&secret_names);
+    let mut secret_names: Vec<String> = crate::secrets::unpack(&secrets)?.into_keys().collect();
     if !secrets.is_empty() && (native || forge.is_some()) {
         return Err("--secrets-stdin is for a job in the WASM lane".to_string());
     }
+    // the door of the job is there before the workflow is read: the job has a token for GitHub by it
+    let mut keeper = None;
+    if !native && forge.is_none() {
+        let engine = crate::engine::select_from_env(like.engine, runner::announced(store)?, store)?;
+        let workflow = options.facts.field("workflow").unwrap_or(&file).to_string();
+        let opening = crate::door_guest::Opening { store, root: &root, facts: &options.facts, workflow: &workflow, job: &job_name, permissions: crate::github_rights::Rights::of(&file, &job_name), has_engine: crate::door_guest::engine_has_one(&*engine), away: sender.is_some(), seconds: 4 * DEFAULT_LIMIT_S };
+        let (opened, packed, names) = crate::door_guest::Keeper::open(&opening, &secrets)?;
+        opened.notes.iter().for_each(|line| eprintln!("AzCI: {line}"));
+        (keeper, secrets, secret_names) = (Some(opened), packed, names);
+    }
+    options.secret_names.clone_from(&secret_names);
     let asked = ReadAsk { file: &file, job_name: &job_name, cell: cell.as_deref(), unknown, root: &root, secrets: &secret_names };
     let (mut workflow, mut at, mut plan) = read_plan(&asked, &[], true)?;
     // a job with restore steps is planned as if every restore missed: the packages and the tools of the steps that a hit leaves out
@@ -2252,7 +2524,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
             .steps
             .iter()
             .filter_map(|s| match &s.act {
-                Act::Never(why) => Some(format!("step {} {}: {why}", s.number, s.label)),
+                Act::Never(why) | Act::Asks(_, why) => Some(format!("step {} {}: {why}", s.number, s.label)),
                 _ => None,
             })
             .collect();
@@ -2329,7 +2601,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         if let Some(file) = std::env::var_os("AZCI_CI_CODE_FILE") {
             let _ = fs::write(file, workspace.job.code.to_string());
         }
-        let mut exec = GuestExec { store, workspace, like, secrets, last: None, grant: action_js::Grant::default() };
+        let mut exec = GuestExec { store, workspace, like, secrets, last: None, grant: action_js::Grant::default(), keeper, named: std::collections::BTreeSet::new(), said: crate::door::Said::default() };
         options.seed_out = Some(store.root.join("seed-out"));
         let report = run_with_step_cache(store, &asked, &plan, job, &uploads, &mut exec, &mut options, &found, busted)?;
         // a job that did not run completely did not pass, for `azci wait CODE` too

@@ -8,7 +8,7 @@
 
 use std::{path::Path, sync::Arc};
 
-use azlin_space_kit::{Audience, LinkInfo, LinkSettings, Notify, Role, Service, Space};
+use azlin_space_kit::{Audience, HeldFile, LinkInfo, LinkSettings, Notify, Role, Service, Space};
 use azul_css::{corety::OptionString, AzString, U8Vec};
 use azul_storage::{
     crypto::Zeroizing,
@@ -638,6 +638,49 @@ impl StorageSpace {
         limits::text("the link id", id.as_str(), limits::PATH_BYTES_MAX)?;
         limits::text("the member", member.as_str(), limits::PATH_BYTES_MAX)?;
         parts.on_kit("approving a link", |space| space.approve(id.as_str(), member.as_str()))
+    }
+
+    /// The files that a manager decides about, at most 1,000. They were sent to this space, and their sender may not
+    /// send files here any more: it was removed while a file was on its way, or long before. Ask the sender before
+    /// you take one in.
+    ///
+    /// # Errors
+    ///
+    /// `Denied` for a member that does not manage the space.
+    pub fn held_files(&self) -> Result<StorageHeldFileVec, SyncError> {
+        let files = self.parts()?.on_kit("a list of held files", Space::held_files)?;
+        let one = |file: HeldFile| StorageHeldFile {
+            id: AzString::from(file.id),
+            path: AzString::from(file.path),
+            size: file.size,
+            time: i64::try_from(file.at).unwrap_or(i64::MAX),
+            member: AzString::from(file.by),
+            link_id: file.link.map(AzString::from).into(),
+        };
+        Ok(files.into_iter().map(one).collect::<Vec<_>>().into())
+    }
+
+    /// Takes the held file `id` into the space. It replaces no file: when its path is taken it gets a number.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` when this file is not held any more, `Denied` as `held_files`.
+    pub fn take_held_file(&self, id: AzString) -> Result<StorageObjectInfo, SyncError> {
+        let parts = self.parts()?;
+        limits::text("the id of the held file", id.as_str(), limits::PATH_BYTES_MAX)?;
+        let path = parts.on_kit("taking a held file in", |space| space.take_held(id.as_str()))?;
+        self.head(AzString::from(path))
+    }
+
+    /// Deletes the held file `id` for good.
+    ///
+    /// # Errors
+    ///
+    /// As `take_held_file`.
+    pub fn refuse_held_file(&self, id: AzString) -> Result<(), SyncError> {
+        let parts = self.parts()?;
+        limits::text("the id of the held file", id.as_str(), limits::PATH_BYTES_MAX)?;
+        parts.on_kit("refusing a held file", |space| space.refuse_held(id.as_str()))
     }
 
     /// Opens the log `name`. A log begins with its first line. The log `audit` is written by nobody:

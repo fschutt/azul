@@ -533,11 +533,9 @@ fn the_help_of_each_command_with_verbs_names_every_verb_as_azci_command_verb() {
             assert!(text.contains(&format!("azci {command} {verb}")), "the help of {command} lacks the line of {verb}");
         }
     }
-    if cfg!(feature = "lan") {
-        let text = asked("node --help").expect("an answer of the help").expect("a text of the help");
-        for verb in ["discover", "announce"] {
-            assert!(text.contains(&format!("azci node {verb}")), "the help of node lacks the line of {verb}");
-        }
+    let text = asked("node --help").expect("an answer of the help").expect("a text of the help");
+    for verb in ["discover", "announce"] {
+        assert!(text.contains(&format!("azci node {verb}")), "the help of node lacks the line of {verb}");
     }
 }
 

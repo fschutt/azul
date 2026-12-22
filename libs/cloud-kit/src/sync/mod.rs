@@ -738,17 +738,101 @@ fn save_cache(index_path: &Path, etag: Option<&str>, index: &RemoteIndex) {
     }
 }
 
-/// What a pass sends, kept beside its base from before its first upload until the base is
+/// What the passes send, kept beside the base from before a pass's first upload until a base is
 /// saved. After a pass that stopped in between, the next one takes what of it is on the drive
 /// into the base ([`adopt_sent`]).
 #[derive(Default, Serialize, Deserialize)]
 struct Sending {
+    /// The base the passes worked from ([`base_name`]): the note is of no use to another one, where a
+    /// name that is missing here would read as a delete. `None`: the base cannot be told from another (it
+    /// is in a database), or an older version wrote the note.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    base: Option<String>,
     /// Each key and the content the pass sends under it (`None`: its delete).
     files: BTreeMap<String, Option<String>>,
+    /// The same of the passes before it that stopped short too, the newest last: the saved base
+    /// knows none of it, and any of it may be what the drive holds.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    earlier: BTreeMap<String, Vec<Option<String>>>,
+    /// The folders all these passes renamed on the drive, from and to, in their order. A folder moves
+    /// before the files and before the drive's record of the folders is written, so after a cut the
+    /// drive may show it under its new name as a folder nobody knows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    moves: Vec<(String, String)>,
 }
+
+/// The most contents of one key, and the most renamed folders, a note keeps of the passes before.
+const EARLIER_SENDS: usize = 8;
+const EARLIER_MOVES: usize = 256;
 
 fn sending_path(index_path: &Path) -> PathBuf {
     index_path.with_extension("sending.json")
+}
+
+/// A name for the base file at `index_path` as it is now under `rules`, for what a pass writes down beside
+/// it: every save puts a new file in its place, so it gets another name, and so does a folder that is left
+/// out or taken in again (its copies may be removed here meanwhile, and that is no delete). `None` when
+/// there is none, and for a base in a database, which is changed in place.
+pub(crate) fn base_name(index_path: &Path, rules: &Rules) -> Option<String> {
+    if index_path.extension().is_some_and(|e| e == "db") {
+        return None;
+    }
+    let meta = fs::metadata(index_path).ok()?;
+    let written = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    #[cfg(unix)]
+    let file = std::os::unix::fs::MetadataExt::ino(&meta);
+    #[cfg(not(unix))]
+    let file = 0;
+    Some(format!("{} {} {file}, {}", written.as_nanos(), meta.len(), rules_name(rules)))
+}
+
+/// `rules` in short.
+fn rules_name(rules: &Rules) -> String {
+    let all: Vec<String> = rules.list().into_iter().map(|(pattern, _)| pattern).collect();
+    format!("rules {}", local::hash_bytes(all.join("\n").as_bytes()))
+}
+
+/// Takes the note of what was sent away when it belongs to another base than `base`: it must not be used
+/// when that base's name comes back (the rules as they were before).
+fn keep_sent_of(index_path: &Path, base: Option<&str>) {
+    let path = sending_path(index_path);
+    // collapse-ok: a note that cannot be read is not adopted either.
+    if let Ok(Some(note)) = read_json::<Sending>(&path) {
+        if note.base.as_deref() != base {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+/// After an edit of the base by the app: what cut passes left behind is as true for the new base file -
+/// but for the keys `gone`, which the edit was about. `was`: its name before ([`base_name`]). The caller
+/// holds the pass's lock, so no pass writes these notes now.
+pub(crate) fn carry_notes(index_path: &Path, rules: &Rules, was: Option<&str>, gone: &dyn Fn(&str) -> bool) {
+    let (Some(was), Some(now)) = (was, base_name(index_path, rules)) else {
+        return;
+    };
+    let path = sending_path(index_path);
+    // collapse-ok: a note that is not carried is not used: the next pass asks where it could have known.
+    if let Ok(Some(mut note)) = read_json::<Sending>(&path) {
+        if note.base.as_deref() == Some(was) {
+            note.files.retain(|key, _| !gone(key));
+            note.earlier.retain(|key, _| !gone(key));
+            note.base = Some(now.clone());
+            let _ = write_json(&path, &note, true);
+        }
+    }
+    if let Some(state_dir) = index_path.parent() {
+        let _ = journal::Journal::new(state_dir).carry(was, &now, gone);
+    }
+}
+
+/// Forgets what cut passes left behind: the user has just said what is to become of these files.
+pub(crate) fn forget_notes(index_path: &Path) -> CloudResult<()> {
+    match fs::remove_file(sending_path(index_path)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+        _ => {}
+    }
+    index_path.parent().map_or(Ok(()), |state_dir| journal::Journal::new(state_dir).saved())
 }
 
 /// Notes what `actions` send (best effort: without it a pass that stops short only makes the
@@ -761,9 +845,12 @@ fn sending_path(index_path: &Path) -> PathBuf {
 /// and finishes the conflict ([`merge::plan`], `cut_conflicts`).
 fn note_sending(
     index_path: &Path,
+    was: Option<&str>,
+    now: Option<&str>,
     actions: &[Action],
     scan: &Scan,
     merged: &BTreeMap<String, Merged>,
+    folder_moves: &[(String, String)],
 ) {
     let mut files = BTreeMap::new();
     for action in actions {
@@ -780,35 +867,214 @@ fn note_sending(
         }
     }
     let path = sending_path(index_path);
-    if files.is_empty() {
+    // A note that is still there is of a pass that saved no base. What this pass adopted of it is in
+    // the base in memory only: when this one stops short as well, the next needs it again.
+    // (`was`: the base this pass read; it may have written the marks of what is left out since, `now`.)
+    let before: Sending = read_json(&path)
+        .ok()
+        .flatten()
+        .filter(|note: &Sending| note.base.as_deref() == was || note.base.as_deref() == now)
+        .unwrap_or_default();
+    let (mut earlier, mut moves) = (before.earlier, before.moves);
+    moves.extend_from_slice(folder_moves);
+    moves.dedup();
+    moves.drain(..moves.len().saturating_sub(EARLIER_MOVES));
+    for (key, sent) in before.files {
+        let all = earlier.entry(key).or_default();
+        all.retain(|one| *one != sent);
+        all.push(sent);
+        if all.len() > EARLIER_SENDS {
+            all.remove(0);
+        }
+    }
+    if files.is_empty() && earlier.is_empty() && moves.is_empty() {
         let _ = fs::remove_file(path);
     } else {
-        let _ = write_json(&path, &Sending { files }, true);
+        let base = now.map(str::to_string);
+        let _ = write_json(&path, &Sending { base, files, earlier, moves }, true);
     }
 }
 
-/// Takes into `base` what the last pass sent (its note beside the base) as far as `remote`
-/// holds it: a version the drive names with the content sent, a delete the drive has made.
-/// What did not land stays as the base had it. The entries it changed, as they were.
-fn adopt_sent(
-    index_path: &Path,
+/// Takes into `base` what cut passes did here (`landed`, [`engine::Observer::landed`]): a version of the
+/// drive that came down, a file that went to the trash, one that was renamed as the drive had it. Without
+/// it a file that came down and was edited since looks changed on both sides, and one that was deleted or
+/// renamed since comes back. The entries it changed, as they were.
+fn adopt_landed(
+    landed: &[journal::Intent],
+    scan: &Scan,
     remote: &RemoteIndex,
     base: &mut BTreeMap<String, BaseEntry>,
+) -> Vec<(String, Option<BaseEntry>)> {
+    let mut changed = Vec::new();
+    for step in landed {
+        match step {
+            journal::Intent::Download { key, hash, exec } => {
+                let (was, here, there) = (base.get(key), scan.files.get(key), remote.files.get(key));
+                // The base describes the very file that is here: it was written after this step.
+                let newer = was.zip(here).is_some_and(|(was, here)| {
+                    was.hash == here.hash
+                        && (was.mtime_ns, was.ctime_ns, was.ino) == (here.mtime_ns, here.ctime_ns, here.ino)
+                });
+                let link = here.is_some_and(|f| f.link.is_some()) || there.is_some_and(|f| f.link.is_some());
+                if newer || link || was.is_some_and(|b| b.hash == *hash) {
+                    continue;
+                }
+                let entry = BaseEntry {
+                    hash: hash.clone(),
+                    size: there.filter(|f| f.hash == *hash).map_or(0, |f| f.size),
+                    exec: *exec,
+                    ..BaseEntry::default()
+                };
+                changed.push((key.clone(), base.insert(key.clone(), entry)));
+            }
+            // A conflict's file went to its copy's name: nothing is missing under the old one.
+            journal::Intent::Trash { key, .. } | journal::Intent::Conflict { key, .. } => {
+                if let Some(was) = base.remove(key) {
+                    changed.push((key.clone(), Some(was)));
+                }
+            }
+            journal::Intent::Move { from, to } | journal::Intent::CaseRename { from, to, .. } => {
+                if base.contains_key(to) {
+                    continue;
+                }
+                if let Some(entry) = base.remove(from) {
+                    changed.push((from.clone(), Some(entry.clone())));
+                    changed.push((to.clone(), base.insert(to.clone(), entry)));
+                }
+            }
+            journal::Intent::Replace { .. } | journal::Intent::Evict { .. } => {}
+        }
+    }
+    changed
+}
+
+/// Takes the folders cut passes renamed on the drive into the base: each file and folder the base has
+/// under an old name goes to the name the drive has it under now. Without it the base knows nothing of
+/// the files under the new name: one edited here since would be a conflict with itself, one deleted
+/// here would come back.
+fn adopt_moves(
+    moves: &[(String, String)],
+    sent: &BTreeMap<String, Vec<Option<String>>>,
+    remote: &RemoteIndex,
+    base: &mut BTreeMap<String, BaseEntry>,
+    folders: &mut BTreeMap<String, BaseFolder>,
+    changed: &mut Vec<(String, Option<BaseEntry>)>,
+) {
+    // A move the drive never heard of: a file the base has under the old name is there still.
+    let landed: Vec<(String, String)> = moves
+        .iter()
+        .filter(|(from, _)| {
+            let inside = format!("{from}/");
+            !base
+                .range(inside.clone()..)
+                .take_while(|(key, _)| key.starts_with(&inside))
+                .any(|(key, entry)| remote.files.get(key).is_some_and(|file| file.hash == entry.hash))
+        })
+        .cloned()
+        .collect();
+    let moves = &landed;
+    if moves.is_empty() {
+        return;
+    }
+    // Where the moves put `key`, the last one first: how many of them landed is seen on the drive.
+    let places = |key: &str| {
+        let mut out: Vec<String> = Vec::new();
+        for one in moves {
+            let now = out.last().map_or(key, String::as_str);
+            let next = folders::moved(now, std::slice::from_ref(one));
+            if next != now {
+                out.push(next);
+            }
+        }
+        out.reverse();
+        out
+    };
+    let mut moved_files = Vec::new();
+    for (key, entry) in base.iter() {
+        let known = |at: &str, file: &RemoteFile| {
+            file.hash == entry.hash
+                || sent.get(at).is_some_and(|all| all.iter().any(|one| one.as_ref() == Some(&file.hash)))
+        };
+        // Its old name is free on the drive, or another file has it now.
+        let there = remote.files.get(key);
+        if there.is_some_and(|file| file.hash == entry.hash) {
+            continue;
+        }
+        let to = places(key).into_iter().find(|at| {
+            !base.contains_key(at)
+                && remote.files.get(at).is_some_and(|file| there.is_none() || known(at, file))
+        });
+        if let Some(to) = to {
+            moved_files.push((key.clone(), to));
+        }
+    }
+    let mut moved_folders: Vec<(String, String)> = Vec::new();
+    for key in folders.keys() {
+        let to = places(key).into_iter().find(|at| {
+            let inside = |file: &str, folder: &str| {
+                file.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/'))
+            };
+            !folders.contains_key(at)
+                && remote.folders.contains_key(at)
+                && (!remote.folders.contains_key(key)
+                    || moved_files.iter().any(|(from, now)| inside(from, key) && inside(now, at)))
+        });
+        if let Some(to) = to {
+            moved_folders.push((key.clone(), to));
+        }
+    }
+    for (from, to) in moved_files {
+        if let Some(entry) = base.remove(&from) {
+            changed.push((from, Some(entry.clone())));
+            changed.push((to.clone(), base.insert(to, entry)));
+        }
+    }
+    for (from, to) in moved_folders {
+        if let (Some(mut folder), Some(there)) = (folders.remove(&from), remote.folders.get(&to)) {
+            // The drive knows it by the identity of its new name.
+            folder.id.clone_from(&there.id);
+            folders.insert(to, folder);
+        }
+    }
+}
+
+/// Takes into `base` what the passes since it was saved sent (their note beside it) as far as
+/// `remote` holds it: a version the drive names with a content sent, a delete the drive has made.
+/// What did not land stays as the base had it. The entries it changed, as they were.
+fn adopt_sent(
+    device: &str,
+    index_path: &Path,
+    works_from: Option<&str>,
+    remote: &RemoteIndex,
+    base: &mut BTreeMap<String, BaseEntry>,
+    folders: &mut BTreeMap<String, BaseFolder>,
 ) -> Vec<(String, Option<BaseEntry>)> {
     let mut changed = Vec::new();
     let Ok(Some(sent)) = read_json::<Sending>(&sending_path(index_path)) else {
         return changed;
     };
-    for (key, hash) in sent.files {
-        match (hash, remote.files.get(&key)) {
-            (Some(hash), Some(file)) if file.hash == hash => {
-                if base.get(&key).is_some_and(|b| b.hash == hash) {
+    if sent.base.as_deref() != works_from {
+        return changed;
+    }
+    let mut all = sent.earlier;
+    for (key, one) in sent.files {
+        all.entry(key).or_default().push(one);
+    }
+    adopt_moves(&sent.moves, &all, remote, base, folders, &mut changed);
+    for (key, sent) in all {
+        match remote.files.get(&key) {
+            // Another device may have put the very content back that this one sent: that is its change.
+            Some(file)
+                if (file.device.is_empty() || file.device == device)
+                    && sent.iter().any(|one| one.as_ref() == Some(&file.hash)) =>
+            {
+                if base.get(&key).is_some_and(|b| b.hash == file.hash) {
                     continue;
                 }
                 let was = base.insert(
                     key.clone(),
                     BaseEntry {
-                        hash,
+                        hash: file.hash.clone(),
                         size: file.size,
                         exec: file.exec,
                         ..BaseEntry::default()
@@ -816,7 +1082,7 @@ fn adopt_sent(
                 );
                 changed.push((key, was));
             }
-            (None, None) => {
+            None if sent.contains(&None) => {
                 if let Some(was) = base.remove(&key) {
                     changed.push((key, Some(was)));
                 }
@@ -2874,6 +3140,7 @@ fn write_download(
     let step = engine::Step::Download {
         key: &d.key,
         hash: &hash,
+        exec: d.exec,
         replaces: d.expect.is_some(),
         writer: &d.writer,
     };
@@ -4251,6 +4518,7 @@ fn run_pass<R: SyncRemote + ?Sized>(
         hooks.cancelled()
     });
     let mut read_at = written_at(index_path);
+    let mut works_from = base_name(index_path, &root.rules);
     // What the base said before the last pass's own changes were taken into it.
     let mut adopted = Vec::new();
     // D5: a base that cannot be read (damaged, from a newer version) is no reason to delete
@@ -4403,8 +4671,19 @@ fn run_pass<R: SyncRemote + ?Sized>(
         }
     }
     if !opts.dry_run {
+        // A base that is not there or cannot be read has no name; the folder's marker tells whether it is
+        // the folder of the pass that was cut, and not the empty mount point of its disk.
+        if !paired {
+            works_from =
+                index.root_id.as_ref().map(|id| format!("no base, folder {id}, {}", rules_name(&root.rules)));
+        }
+        keep_sent_of(index_path, works_from.as_deref());
+        hooks.keep_landed_of(works_from.as_deref());
         note_left_out(&root.rules, &mut index, index_path, &mut read_at)?;
     }
+    // The base this pass writes its own steps down with: the marks above may have made it a new one.
+    let base_now = if paired { base_name(index_path, &root.rules) } else { works_from.clone() };
+    hooks.works_from(base_now.as_deref());
     report.scanned = scanned.files.len();
     report.hashed = scanned.hashed;
     report.excluded = scanned.excluded;
@@ -4474,8 +4753,16 @@ fn run_pass<R: SyncRemote + ?Sized>(
         // A4: what the last pass of this folder sent before it stopped short of saving its
         // base (a crash or a kill after its commit) and that is on the drive now is this
         // device's own last change, never another device's: the base takes it first.
-        if attempt == 1 && !opts.dry_run && remote.generation >= index.generation {
-            adopted = adopt_sent(index_path, &remote, &mut index.files);
+        // What a cut pass got from the drive comes before what it sent: a file that came down was
+        // edited and sent after that.
+        if attempt == 1 && !opts.dry_run {
+            let landed = works_from.as_deref().map_or_else(Vec::new, |base| hooks.landed(base));
+            adopted = adopt_landed(&landed, &scanned, &remote, &mut index.files);
+            if remote.generation >= index.generation {
+                let base = works_from.as_deref();
+                let (files, folders) = (&mut index.files, &mut index.folders);
+                adopted.extend(adopt_sent(&opts.device, index_path, base, &remote, files, folders));
+            }
         }
         // A3, C1: folders renamed since the base, here or on the drive, move as folders: the
         // drive's renames are made here now, this side's go to the drive with this commit, and
@@ -4856,7 +5143,15 @@ fn run_pass<R: SyncRemote + ?Sized>(
         }
         let merged = merge_json_files(remote_side, root, &actions, base, &readable, &mut report)?;
         if !opts.dry_run {
-            note_sending(index_path, &actions, &scan, &merged);
+            note_sending(
+                index_path,
+                works_from.as_deref(),
+                base_now.as_deref(),
+                &actions,
+                &scan,
+                &merged,
+                &there_moves,
+            );
         }
         hooks.point("before-upload");
         let abandoned = remote_side.upload(
@@ -4985,7 +5280,8 @@ fn run_pass<R: SyncRemote + ?Sized>(
         }
     }
     let mut before = std::mem::replace(&mut index.files, base);
-    for (key, was) in adopted {
+    // The last change of a key first: the first one says how the base had it.
+    for (key, was) in adopted.into_iter().rev() {
         match was {
             Some(entry) => before.insert(key, entry),
             None => before.remove(&key),
@@ -5015,7 +5311,8 @@ fn run_pass<R: SyncRemote + ?Sized>(
         }
         index.save(index_path)?;
     }
-    // The base knows what this pass sent now.
+    // The base knows what this pass sent and got now.
+    hooks.saved();
     let _ = fs::remove_file(sending_path(index_path));
     save_cache(index_path, index.remote_etag.as_deref(), &committed);
     report.cloud_only = index
@@ -5298,11 +5595,19 @@ fn fetch_one<R: SyncRemote + ?Sized>(
     // collapse-ok: a base that is busy for all that time keeps its cloud-only entry beside the file
     // that is here, which the next pass reads as present and makes whole.
     if let Ok(_held) = base_lock(index_path) {
+        let was = base_name(index_path, &root.rules);
         let mut index = synced_index(root, index_path)?;
         if let Some(entry) = local::entry_now(&root.path, key, &hash) {
             index.files.insert(key.to_string(), entry);
         }
         index.save(index_path)?;
+        // What a cut pass left behind stays of use, when no pass runs just now that writes it.
+        let turn = index_path.parent().map(|dir| {
+            azul_storage::lock::LockDir::new(dir.join("locks")).lock(session::PASS_LOCK, Duration::ZERO)
+        });
+        if matches!(turn, Some(Ok(_))) {
+            carry_notes(index_path, &root.rules, was.as_deref(), &|other| other == key);
+        }
     }
     Ok(path)
 }
@@ -5434,7 +5739,7 @@ pub(crate) fn evict_file_with(
         if let (Some(journal), Some(ticket)) = (&journal, ticket) {
             // collapse-ok: a line that cannot be marked done leaves a step whose recovery finds
             // the aside gone and does nothing.
-            let _ = journal.done(ticket);
+            let _ = journal.done(ticket, None);
         }
     };
     match take_away_as(&dir, name, &aside, &st) {

@@ -1,0 +1,117 @@
+use std::fs;
+
+use super::*;
+use crate::{azci_json::Rules, scratch::Scratch};
+
+fn scratch(name: &str) -> Scratch {
+    let root = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-door-guest-{name}-{}", std::process::id())));
+    fs::create_dir_all(root.join("job/work")).unwrap();
+    root
+}
+
+#[test]
+fn the_word_of_a_step_is_beside_its_folder_until_the_engine_starts() {
+    let root = scratch("file");
+    let work = root.join("job/work");
+    let via = Via { address: "127.0.0.1:4711".to_string(), word: "Bearer abc".to_string() };
+    note(&work, Some(&via)).unwrap();
+    #[cfg(unix)]
+    assert_eq!(std::os::unix::fs::PermissionsExt::mode(&fs::metadata(root.join("job/door")).unwrap().permissions()) & 0o077, 0);
+    assert!(take(&work) == Some(via) && take(&work).is_none());
+    for bad in ["", "{}", r#"{"address": "192.0.2.1:80", "word": "x"}"#, r#"{"address": "127.0.0.1", "word": "x"}"#, "{\"address\": \"127.0.0.1:1\", \"word\": \"a\\nb\"}"] {
+        fs::write(root.join("job/door"), bad).unwrap();
+        assert!(take(&work).is_none(), "{bad}");
+    }
+}
+
+#[test]
+fn a_guest_is_led_to_the_door_and_told_nothing_of_the_word() {
+    let via = Via { address: "127.0.0.1:4711".to_string(), word: "Bearer abc".to_string() };
+    let mut args: Vec<String> = ["run", "--net=dns:allow=api.github.com:443", "node", "--", "x"].map(str::to_string).to_vec();
+    lead(&mut args, &via);
+    assert_eq!(&args[..4], ["run", "--net-via=127.0.0.1:4711", "--env", "SSL_CERT_FILE=/work/.azci-job/run-ca.pem"]);
+    assert!(args.ends_with(&["node", "--", "x"].map(str::to_string)) && !args.iter().any(|arg| arg.starts_with("--net=") || arg.contains("abc")));
+    assert_eq!(word(&via), ("WASMER_NET_VIA_AUTH", "Bearer abc"));
+}
+
+fn opened(root: &Scratch, secrets: &[(&str, &str)], json: &str, has_engine: bool) -> Result<(Keeper, Values, Vec<String>), String> {
+    let store = Store::open_at(root.join("store")).unwrap();
+    let mut facts = Facts::default();
+    facts.set("repository", "acme/site".to_string());
+    let ask = Opening { store: &store, root: root, facts: &facts, workflow: "ci.yml", job: "build", permissions: crate::github_rights::Rights::Unsaid, has_engine, away: false, seconds: 60 };
+    let file = crate::azci_json::read(json).unwrap();
+    let rules = Rules::of(Some(&file), &file.asks.iter().map(Ask::to_string).collect());
+    let mut values: Values = secrets.iter().map(|(name, value)| ((*name).to_string(), Zeroizing::new((*value).to_string()))).collect();
+    Keeper::with(&ask, &mut values, Loaded { file: Some(file), rules, ..Loaded::default() }, false).map(|(keeper, packed, names)| (keeper, secrets::unpack(&packed).unwrap(), names))
+}
+
+#[test]
+fn a_job_has_a_token_for_the_door_and_the_values_that_azci_json_leaves_it() {
+    let root = scratch("open");
+    let json = r#"{"version": 1, "secrets": {"may_go_to": {"NPM_TOKEN": ["registry.npmjs.org"]}, "in_job": ["GPG_KEY"]}}"#;
+    let secrets = [("NPM_TOKEN", "npm_0123456789abcdefghij"), ("GPG_KEY", "gpg-0123456789"), ("OTHER", "other-0123456789")];
+    let (keeper, job, names) = opened(&root, &secrets, json, true).unwrap();
+    assert!(keeper.answers() && keeper.has_a_door() && keeper.is_strict("OTHER") && names == ["GITHUB_TOKEN", "GPG_KEY", "NPM_TOKEN", "OTHER"]);
+    assert!(job["GITHUB_TOKEN"].starts_with("ghs_") && *job["NPM_TOKEN"] != "npm_0123456789abcdefghij" && *job["GPG_KEY"] == "gpg-0123456789" && *job["OTHER"] == "other-0123456789");
+    let work = root.join("job/work");
+    let names = |list: &[&str]| list.iter().map(|name| (*name).to_string()).collect::<BTreeSet<_>>();
+    assert!(keeper.let_in(&work, 1, "signs", false, &names(&["GPG_KEY", "NPM_TOKEN"])).unwrap().is_none(), "a step with the key has no network");
+    let (via, pass) = keeper.let_in(&work, 2, "publishes", false, &names(&["NPM_TOKEN"])).unwrap().unwrap();
+    assert!(via.word.starts_with("Bearer ") && fs::read_to_string(work.join(CERTIFICATE)).unwrap().starts_with("-----BEGIN CERTIFICATE-----"));
+    assert!(keeper.end(&pass).is_empty());
+}
+
+#[test]
+fn an_engine_without_a_way_to_a_door_runs_the_job_as_before() {
+    let root = scratch("old");
+    let json = r#"{"version": 1, "network": {"allow": ["a.example"]}, "secrets": {"may_go_to": {"NPM_TOKEN": ["registry.npmjs.org"]}}}"#;
+    let (keeper, job, names) = opened(&root, &[("GITHUB_TOKEN", "ghp_real0123456789"), ("NPM_TOKEN", "npm_0123456789abcdefghij")], json, false).unwrap();
+    assert!(!keeper.answers() && !keeper.has_a_door() && names == ["GITHUB_TOKEN", "NPM_TOKEN"] && *job["GITHUB_TOKEN"] == "ghp_real0123456789");
+    assert!(*job["NPM_TOKEN"] != "npm_0123456789abcdefghij", "what azci.json closes is closed with every engine");
+    assert!(keeper.notes.iter().any(|note| note.contains("no way to the hosts")), "{:?}", keeper.notes);
+    let (_, job, _) = opened(&root, &[], r#"{"version": 1}"#, false).unwrap();
+    assert!(job.is_empty(), "no token that is worth nothing");
+}
+
+#[test]
+fn the_token_of_the_user_stays_outside() {
+    let root = scratch("real");
+    let (keeper, job, _) = opened(&root, &[("GITHUB_TOKEN", "ghp_real0123456789")], r#"{"version": 1}"#, true).unwrap();
+    assert!(job["GITHUB_TOKEN"].starts_with("ghp_") && *job["GITHUB_TOKEN"] != "ghp_real0123456789");
+    assert_eq!(keeper.vault.hosts().collect::<Vec<_>>(), ["api.github.com", "uploads.github.com"]);
+    assert!(keeper.has_a_door() && !keeper.answers(), "a script does not write to GitHub itself because the user gave a token");
+    let why = opened(&root, &[], r#"{"version": 1, "network": {"github": {"answer": "github"}}}"#, true).err().unwrap();
+    assert!(why.contains("--secret GITHUB_TOKEN"), "{why}");
+}
+
+#[test]
+fn a_step_with_a_secret_that_waits_for_approval_does_not_run_with_its_stand_in() {
+    let root = scratch("waits");
+    let store = Store::open_at(root.join("store")).unwrap();
+    let mut facts = Facts::default();
+    facts.set("repository", "acme/site".to_string());
+    let ask = Opening { store: &store, root: &root, facts: &facts, workflow: "ci.yml", job: "build", permissions: crate::github_rights::Rights::Unsaid, has_engine: true, away: false, seconds: 60 };
+    let file = crate::azci_json::read(r#"{"version": 1, "secrets": {"may_go_to": {"A": ["a.example"], "NOWHERE": []}, "in_job": ["KEY"]}}"#).unwrap();
+    let mut values: Values = ["A", "NOWHERE", "KEY"].iter().map(|name| ((*name).to_string(), Zeroizing::new("0123456789abcdef".to_string()))).collect();
+    let rules = Rules::of(Some(&file), &BTreeSet::new());
+    let (keeper, ..) = Keeper::with(&ask, &mut values, Loaded { file: Some(file), rules, ..Loaded::default() }, false).unwrap();
+    let refuses = |name: &str| keeper.refuses(&BTreeSet::from([name.to_string()]));
+    assert!(refuses("KEY").unwrap().contains("azci config approve") && refuses("A").is_some());
+    assert!(refuses("NOWHERE").is_none(), "its owner has said that it goes nowhere");
+    // a commit that takes the line out again changes nothing for the secret
+    let approved = BTreeSet::from(["give the job the value of the secret KEY; its steps have no network".to_string()]);
+    assert_eq!(Rules::of(None, &approved).unspoken, BTreeSet::from(["KEY".to_string()]));
+}
+
+#[test]
+fn an_ordinary_word_of_the_repository_is_not_searched_for() {
+    let root = scratch("words");
+    let repo = root.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&repo).args(args).output().unwrap().status.success());
+    git(&["init", "-q"]);
+    fs::write(repo.join("deploy.yml"), "region: us-east-1\n").unwrap();
+    git(&["add", "."]);
+    let values: Values = [("REGION", "us-east-1"), ("OWNER", "acme"), ("PASSWORD", "correct-horse"), ("TOKEN", "Us-East-1")].iter().map(|(name, value)| ((*name).to_string(), Zeroizing::new((*value).to_string()))).collect();
+    assert_eq!(words_of_the_repository(&repo, "github.com/acme/site", &values).into_iter().collect::<Vec<_>>(), ["OWNER", "REGION"]);
+}

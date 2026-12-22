@@ -199,7 +199,7 @@ jobs:
           && python3 scripts/test_android_elf_check.py && python3 scripts/test_ios_symbol_gate.py
           && python3 scripts/test_android_release_sign.py && python3 scripts/test_ios_sideload.py
           && python3 scripts/test_check_localai_bundle.py
-          && python3 scripts/test_docs_lock.py && python3 scripts/test_counted_tests.py && python3 scripts/test_check_guide_samples.py && python3 scripts/test_arch_guard.py
+          && python3 scripts/test_docs_lock.py && python3 scripts/test_counted_tests.py && python3 scripts/test_app_scenes.py && python3 scripts/test_check_guide_samples.py && python3 scripts/test_arch_guard.py
           && python3 -I scripts/test_e2e_pixel_diff.py
 
       # The disk images, the notarizing, the .msix and the winget files of the offered apps (apps/offered.toml): with stand-ins for the tools of
@@ -1583,7 +1583,7 @@ jobs:
       - name: Run the tests of the libraries of the programs without a window
         run: |
           set -o pipefail
-          cargo test --locked -p azlin-agent-kit -p azlin-azrun -p azlin-credits -p azlin-importer -p azlin-keyfind -p azlin-mesh-requests -p azlin-readcode \
+          cargo test --locked -p azlin-agent-kit -p azlin-azrun -p azlin-credits -p azlin-importer -p azlin-keyfind -p azlin-mesh-requests -p azlin-qr-read -p azlin-readcode \
             -p azlin-start-mode -p azlin-tls -p azlin-webauthn --no-fail-fast 2>&1 | tee azul-program-libraries-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-program-libraries-tests.txt
 

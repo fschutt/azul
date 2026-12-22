@@ -1,0 +1,75 @@
+# azci.json
+
+## What it is
+
+`azci.json` at the top of a repository says which hosts its jobs reach, where each secret goes, and where the pages are published. Your workflow files stay as they are.
+
+## How it works
+
+Every connection of a job ends at azci on your machine. azci looks the name up, checks the request against the file, and passes it on over https. A host that the file leaves out gets the answer 403, and the result of the step names it.
+
+A secret stays outside of the job. The job holds a stand-in of the same shape, and azci puts the value into the login header of a request to a host of `may_go_to`. A request that carries the stand-in to another host is stopped, and the step fails with the name of the secret and of the host.
+
+Whoever commits can change the file, so each line that opens something waits for you: `azci config approve` shows the new lines and approves them for this machine. A line that closes something counts at once. For a pull request, the file of the branch it goes to counts.
+
+## Set up
+
+1. Write the file:
+
+```json
+{
+  "$schema": "https://azul.rs/schemas/azci-1.json",
+  "version": 1,
+  "network": {
+    "allow": ["registry.npmjs.org"],
+    "redirects": { "downloads.example.com": "https://my-worker.example.com/files" }
+  },
+  "secrets": {
+    "from": { "NPM_TOKEN": { "vault": "team", "path": "NPM_TOKEN" } },
+    "may_go_to": { "NPM_TOKEN": ["registry.npmjs.org"] },
+    "in_job": ["GPG_KEY"]
+  },
+  "pages": {
+    "artifact": "sdt",
+    "deploy": { "network": "team", "site": "docs.example.com", "auth": { "secret": "PAGES_KEY" }, "as": "preview" }
+  }
+}
+```
+
+2. Look at what it opens, and approve it:
+
+```bash
+azci config approve
+```
+
+3. Run the workflow:
+
+```bash
+azci run ci:push
+```
+
+## Reference
+
+- `network.allow`: the hosts, by name. `*.example.com` means every name under example.com. `{ "host": "old.example.com", "tls": "classical" }` is for a server without a post-quantum key exchange.
+- `network.default`: `deny`, or `allow` for every public host in the jobs that read no secret.
+- `network.redirects`: a host and the address that takes its requests. Path, query and body stay as they are.
+- `secrets.from`: the store (`vault`) and the name there (`path`).
+- `secrets.may_go_to`: the hosts of a secret.
+- `secrets.in_job`: secrets that a program holds itself, such as a signing key. The steps that read one have no network.
+- `pages.deploy`: the network and the site, the secret with the deploy key, and `preview` or `live`. azci signs outside of the job.
+- `images`: the tools of the store that stand in for an image, `"node:20": ["node", "npm"]`.
+- `azci config`: what the file opens, and what of it is approved. `check` ends with 1 while a line waits, `forget` takes every approval back, `schema` prints the schema.
+
+## Limits
+
+- A host that a secret may go to can take other data of the job too. At GitHub, npm, crates.io and PyPI, azci lets a request with a secret write to the repository of the job and its packages only.
+- A value that a program encrypts first is not found.
+
+## Works with
+
+- [Secrets](/ci/docs/secrets): the stores and the scopes.
+- [Workflows](/ci/docs/workflows): run your GitHub workflow files.
+
+## More
+
+Back to the [WASM CI documentation](/ci/docs).

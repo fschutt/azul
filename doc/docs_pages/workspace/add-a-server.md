@@ -8,7 +8,7 @@ An SSH key is like a house key that fits only your server. Workspace makes the p
 
 ## Set up
 1. Open Servers, sub-page Servers, and press "Add a server". On a phone the form opens as a bottom sheet.
-2. Fill in Name, for example `mail1`, Its address, for example `203.0.113.10`, User name, for example `root`, and Port, `22` by default.
+2. Fill in Name, for example `mail1`, Its address, for example `203.0.113.10`, User name, for example `root`, and Port, `22` by default. For a computer in the same network that runs azci, press "Find in this network" and Use: name, address and port are filled in.
 3. Under "What is it for?" pick Mail, Web pages or Runner.
 4. Choose the key. "Make a key for me" makes a new pair. "Use my own key" opens a field for the private key; it stays on this computer, outside the workspace file. A key with a passphrase, a PuTTY key and a public key are refused with a sentence that says what to do.
 5. After "The key is ready", press Copy key and put it in the form where your server company asks for a key, or in the authorized keys of the user.

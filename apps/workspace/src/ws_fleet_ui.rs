@@ -162,6 +162,7 @@ fn machine_row(app: &RefAny, machine: &Machine, index: usize, off: Option<&'stat
     let (level, state, outdated) = match (&machine.state, &machine.update) {
         (MachineState::Silent(_), _) => (Some(Level::Fail), t("azworkspace-fleet-unreachable"), false),
         (_, UpdateState::Available(_)) => (Some(Level::Warn), t("azworkspace-fleet-outdated"), true),
+        (_, UpdateState::Other(_)) => (None, t("azworkspace-fleet-other"), false),
         (_, UpdateState::Current) => (Some(Level::Ok), t("azworkspace-fleet-current"), false),
         _ => (None, t("azworkspace-fleet-unknown"), false),
     };
@@ -171,7 +172,7 @@ fn machine_row(app: &RefAny, machine: &Machine, index: usize, off: Option<&'stat
         tag(&format!("azci {version}"), if outdated { YELLOW } else { GREY }),
     ];
     if outdated {
-        cells.push(controls(vec![change(app, "azworkspace-fleet-update", &format!("workspace-fleet-machine-{index}-update"), Act::Mesh(MeshAct::Update(machine.name.clone())), off)]));
+        cells.push(controls(vec![change(app, "azworkspace-fleet-update", &format!("workspace-fleet-machine-{index}-update"), Act::Mesh(MeshAct::Update(crate::ws_mesh::Named::of(machine))), off)]));
     }
     pieces::flex_row(ROW, cells).with_id(format!("workspace-fleet-machine-{index}").as_str())
 }

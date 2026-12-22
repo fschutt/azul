@@ -65,6 +65,7 @@ Run the CI files of your repository the same way: `azci check` says which jobs c
 - [Install](/ci/docs/install): the install scripts, the checks they make, the folder they write to.
 - [Run and watch](/ci/docs/run-and-watch): run, wait, logs, cancel, files, split, and a service that runs every new commit.
 - [Workflows](/ci/docs/workflows): run your GitHub workflow files, check and plan them first.
+- [azci.json](/ci/docs/azci-json): the hosts, the secrets and the pages of the jobs of a repository.
 - [Machines](/ci/docs/machines): add machines, join them into a network, spread jobs over them.
 - [Cache](/ci/docs/cache): unchanged jobs, the compile cache, the shared cache and its signed entries.
 - [Tools](/ci/docs/tools): the tool store, patched tools, a store of your own.

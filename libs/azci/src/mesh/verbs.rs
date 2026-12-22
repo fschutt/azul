@@ -41,7 +41,7 @@ pub fn install(store: &Store, args: &[String]) -> Result<u8, String> {
 }
 
 fn install_machine(store: &Store, args: &mut Vec<String>, json_out: bool) -> Result<u8, String> {
-    const USAGE: &str = "usage: azci install --ssh USER@HOST[:PORT] --key FILE [--name NAME]; azci install --lan USER@NAME --host-key SHA256:FP --key FILE";
+    const USAGE: &str = "usage: azci install --ssh USER@HOST[:PORT] --key FILE [--name NAME] [--host-key SHA256:FP]; azci install --lan USER@NAME --host-key SHA256:FP --key FILE";
     let by_name = args.iter().any(|a| a == "--lan");
     let word = if by_name { "--lan" } else { "--ssh" };
     let at = args.iter().position(|a| a == word).ok_or(USAGE)?;
@@ -52,9 +52,6 @@ fn install_machine(store: &Store, args: &mut Vec<String>, json_out: bool) -> Res
     args.remove(at);
     let mut add = vec![target];
     if by_name {
-        #[cfg(not(feature = "lan"))]
-        return Err("this build of azci has no search of the local network (the feature lan); azci install --ssh USER@HOST --key FILE puts azci on a machine by its address".to_string());
-        #[cfg(feature = "lan")]
         add.push("--lan".to_string());
     }
     add.append(args);

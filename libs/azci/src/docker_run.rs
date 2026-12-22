@@ -240,7 +240,8 @@ fn image_arms(table: &Table) -> String {
     let list = |words: &[String]| words.iter().map(|word| shell::quote(word)).collect::<Vec<_>>().join(" ");
     let mut out = String::new();
     for row in &table.rows {
-        let names = row.names.join("|");
+        // the shell looks a name up together with its tag, `node:20`
+        let names = row.names.iter().map(|name| format!("{name}:{}", if row.tag.is_empty() { "*" } else { &row.tag })).collect::<Vec<_>>().join("|");
         if !row.refused.is_empty() {
             let _ = writeln!(out, "    {names}) azci_docker_no \"the image $1 is not run: \"{}; return ;;", shell::quote(&row.refused));
             continue;

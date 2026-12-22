@@ -930,6 +930,7 @@ dependencies = [
  "azlin-credits",
  "azlin-crypto",
  "azlin-fonts-calmet",
+ "azlin-lan",
  "azlin-mesh-requests",
  "azlin-metrics",
  "azlin-pay-sandbox",
@@ -950,7 +951,6 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
- "swarm-discovery",
  "tar",
  "tokio",
  "toml 1.2.3+spec-1.1.0",
@@ -971,6 +971,7 @@ dependencies = [
  "azlin-drive-cli",
  "azlin-idtoken",
  "azlin-keyfind",
+ "azlin-lan",
  "azlin-metrics",
  "azlin-sdt",
  "azlin-storage",
@@ -1215,7 +1216,9 @@ name = "azlin-companion"
 version = "0.1.0"
 dependencies = [
  "azlin-app-identity",
+ "azlin-appkit",
  "azlin-fonts-calmet",
+ "azlin-qr-read",
  "azlin-review-link",
  "azul-dll",
  "ctor",
@@ -1685,6 +1688,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-lan"
+version = "0.1.0"
+
+[[package]]
 name = "azlin-linkkit"
 version = "0.1.0"
 dependencies = [
@@ -2061,6 +2068,10 @@ dependencies = [
  "deranged",
  "flate2",
 ]
+
+[[package]]
+name = "azlin-qr-read"
+version = "0.1.0"
 
 [[package]]
 name = "azlin-readcode"

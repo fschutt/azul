@@ -85,6 +85,14 @@ impl SshTransport for KeySsh {
         }
     }
 
+    fn scan_host_keys(&self, host: &str, port: u16) -> Outcome<Vec<HostKey>> {
+        if cfg!(any(target_os = "android", target_os = "ios")) {
+            StoreSsh::scanner().scan_host_key(host, port).map(|key| vec![key])
+        } else {
+            OpenSsh::default().scan_host_keys(host, port)
+        }
+    }
+
     fn run(&self, target: &Target, script: &str, timeout: Duration) -> Outcome<Output> {
         self.of(target)?.run(target, script, timeout)
     }

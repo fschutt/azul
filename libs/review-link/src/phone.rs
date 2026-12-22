@@ -51,6 +51,11 @@ pub trait PhoneApi {
     /// The text is no offer.
     fn begin_pairing(&mut self, now: Millis, offer: &str) -> Result<(), OfferError>;
 
+    /// The Mac whose code was scanned or pasted may take the place of the one the phone is paired with (`PhoneView::replaces`).
+    fn allow_replacing(&mut self, now: Millis) {
+        let _ = now;
+    }
+
     /// Tries again after a failure.
     fn retry(&mut self, now: Millis);
 

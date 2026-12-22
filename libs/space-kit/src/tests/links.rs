@@ -349,7 +349,7 @@ fn a_file_that_lands_while_a_link_is_revoked_is_in_the_space() {
         let visit = || SharedLink::open(Computer::new(dir.path(), "x").desk(), &link.url, &anyone()).unwrap();
         let (open, after) = (visit(), visit());
 
-        let (drive, then) = meanwhile(dir.path(), of_a_link);
+        let (drive, then) = meanwhile(dir.path(), |key, _| key.contains("/c/"));
         let revoking = Service::connect(Host { drive, ..pc.host() }, "owner").unwrap().space("books", false).unwrap();
         let answer = Arc::new(Mutex::new(None));
         let said = Arc::clone(&answer);
@@ -370,6 +370,38 @@ fn a_file_that_lands_while_a_link_is_revoked_is_in_the_space() {
         assert_eq!(names(drive.as_ref()), ["in/file", "in/form.txt"], "asked before: {asked_before}");
         assert_eq!(drive.get("in/file").unwrap(), b"last");
     }
+}
+
+/// Whoever writes the folder takes the end of a link out of its record. The end is signed, so nothing comes in, also
+/// not from an owner who was put out of the space and knows the key of the link.
+#[test]
+fn nobody_takes_back_the_end_of_a_link_that_takes_files() {
+    let lab = Lab::new();
+    let anna = lab.member("anna");
+    lab.space.grant("anna", Role::Manager).unwrap();
+    let hers = anna.space("books", false).unwrap();
+    let write = LinkSettings { write: true, ..LinkSettings::default() };
+    let link = hers.create_link("out/", &write).unwrap();
+    let open = lab.open(&link, &anyone()).unwrap();
+    let before = names(hers.drive().unwrap().as_ref());
+    hers.revoke("owner").unwrap();
+    hers.revoke_link(&link.id).unwrap();
+
+    crate::links::links_test::leave_past_the_desk(&open, b"his");
+    let boxes: Vec<String> = azul_storage::ops::list_all(hers.bucket.as_ref(), "d/").unwrap().into_iter().map(|o| o.key).collect();
+    assert_eq!(boxes.len(), 1);
+    let at = lab.dir.path().join(format!("links/{}.json", link.id));
+    let record = std::fs::read(&at).unwrap();
+    std::fs::write(&at, crate::links::links_test::bring_back(&record, &link.id, &boxes)).unwrap();
+    assert_eq!(names(hers.drive().unwrap().as_ref()), before);
+    assert!(refused(lab.open(&link, &anyone())).contains("revoked"));
+    denied(open.upload("more.txt", b"more"));
+    assert!(hers.links().unwrap().is_empty());
+    // Its record says that nobody finished the end: then a manager decides, and sees that it came through the link.
+    let held = hers.held_files().unwrap();
+    assert_eq!(held.iter().map(|file| file.link.as_deref()).collect::<Vec<_>>(), [Some(&link.id[..])]);
+    // Another start of the program knows nothing but what lies there.
+    assert_eq!(names(anna.space("books", false).unwrap().drive().unwrap().as_ref()), before);
 }
 
 #[test]

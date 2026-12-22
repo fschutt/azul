@@ -541,7 +541,7 @@ fn password_job(ws: &mut Ws, server: String, off: bool, out: &mut Vec<Effect>) {
     ws.sheet = Sheet::None;
     let Some(target) = target_of(ws, &server) else { return };
     let job = AgentJob::Password { server: server.clone(), target, off, services: ws.services_for(&server) };
-    work(ws, "azworkspace-busy-password", job_of(job), out);
+    work(ws, "azworkspace-busy-sign-in", job_of(job), out);
 }
 
 fn job_of(job: AgentJob) -> WsJob {

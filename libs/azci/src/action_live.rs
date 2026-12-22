@@ -558,16 +558,15 @@ impl<'a> Live<'a> {
         // a secret in an input of an action that azci does itself (the token of a checkout) is not used
         let act = job_run::act_of(&filled, &self.plan.root, &Listing::new(work), number)?;
         match act {
-            Act::Run { script, interpreter, env, dir, .. } => {
-                if let Some((name, names)) = self.env_unknown.first().filter(|_| strict) {
-                    return Err(ctx::missing_text(&format!("the variable {name} of the job"), names));
+            // a step that writes to GitHub gets what every script gets
+            Act::Asks(run, why) => match *run {
+                Act::Run { script, interpreter, env, dir, .. } => {
+                    let run = self.script_of(frame, script, interpreter, env, dir, strict)?;
+                    Ok(Act::Asks(Box::new(run), why))
                 }
-                let mut all = self.shell_env(frame);
-                all.extend(env);
-                let (script, secrets) = ctx::pasted(&script, interpreter).unwrap_or((script, Vec::new()));
-                all.extend(secrets);
-                Ok(Act::Run { script, interpreter, env: all, dir, keep_going: self.let_pass(frame, self.now.go_on) })
-            }
+                other => Ok(Act::Asks(Box::new(other), why)),
+            },
+            Act::Run { script, interpreter, env, dir, .. } => self.script_of(frame, script, interpreter, env, dir, strict),
             Act::Foreign => {
                 if let Some((name, names)) = unknown_inputs.first() {
                     return Err(ctx::missing_text(&format!("its input {name}"), names));
@@ -582,6 +581,18 @@ impl<'a> Live<'a> {
             }
             other => Ok(other),
         }
+    }
+
+    /// A script as it runs: with the variables of a runner, what the steps before wrote to `GITHUB_ENV`, and the secrets that are pasted into its text.
+    fn script_of(&self, frame: usize, script: String, interpreter: &'static str, env: Vec<(String, String)>, dir: Option<String>, strict: bool) -> Result<Act, String> {
+                if let Some((name, names)) = self.env_unknown.first().filter(|_| strict) {
+                    return Err(ctx::missing_text(&format!("the variable {name} of the job"), names));
+                }
+                let mut all = self.shell_env(frame);
+                all.extend(env);
+                let (script, secrets) = ctx::pasted(&script, interpreter).unwrap_or((script, Vec::new()));
+                all.extend(secrets);
+                Ok(Act::Run { script, interpreter, env: all, dir, keep_going: self.let_pass(frame, self.now.go_on) })
     }
 
     /// The variables that a script of `frame` finds besides those of the job, which its wrapper sets.
@@ -938,7 +949,7 @@ impl<'a> Live<'a> {
             Act::Action(call) => call.hosts.clone(),
             _ => Vec::new(),
         };
-        Grant { values, blank, hosts }
+        Grant { values, blank, hosts, step: Some((planned.number, planned.label.clone(), matches!(planned.act, Act::Action(_)))) }
     }
 
     /// Puts the secrets of the job and the values that were asked to be blank out of a text, each by its name: from then on they are carried

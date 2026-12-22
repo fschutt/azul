@@ -71,9 +71,12 @@ mod forge_status;
 mod github;
 mod ghwatch;
 mod hook;
+mod host_key;
 mod host_panic;
 #[cfg(feature = "install")]
 pub mod install;
+#[cfg(feature = "install")]
+pub mod install_ask;
 mod inventory;
 mod plan;
 pub mod job;
@@ -81,10 +84,24 @@ mod job_run;
 mod logs;
 mod log_keep;
 mod lanes;
-#[cfg(feature = "lan")]
 mod lan;
 mod bundled;
 mod dircache;
+mod azci_approve;
+mod azci_json;
+mod door;
+mod door_guest;
+mod door_http;
+mod door_log;
+mod door_out;
+mod door_own;
+mod door_reach;
+mod door_secrets;
+mod github_api;
+mod github_releases;
+mod github_rights;
+mod github_runs;
+mod zip_write;
 mod docker_cli;
 mod docker_image;
 mod docker_run;
@@ -144,6 +161,7 @@ mod pack;
 mod landlock;
 pub mod private;
 mod profile;
+pub mod program_source;
 mod python_reads;
 mod ready;
 mod regress;
@@ -346,6 +364,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         "native" => native::command(&store, rest)?,
         "kvm" => return kvm::command(&store, rest),
         "secret" => secrets::command(rest)?,
+        "config" => return azci_approve::command(&store, rest),
         "tool" | "tools" => tools::command(rest)?,
         "inventory" => return inventory::command(rest),
         "advise" => return advise::command(rest),
@@ -728,10 +747,6 @@ fn run(store: &Store, args: &[String], node: Option<&str>) -> Result<u8, String>
         // the code alone on stdout, so that CODE=$(azci run ...) holds it; what a person reads goes to stderr
         say(&job.code.to_string());
         update_hint(store);
-        #[cfg(feature = "lan")]
-        if node.is_none() {
-            lan_hint(store, &job);
-        }
     }
     Ok(0)
 }
@@ -751,19 +766,6 @@ fn update_hint(store: &Store) {
         return;
     }
     if let Some(text) = update::hint(store, std::env::var("AZCI_UPDATE_HINT").ok().as_deref()) {
-        eprintln!("{text}");
-    }
-}
-
-/// After the code: when a machine of this network that runs AzCI would finish the job sooner, a line says so. Only for a
-/// person at a terminal; it reads what `node announce` and `node discover` wrote, and sends nothing.
-#[cfg(feature = "lan")]
-fn lan_hint(store: &Store, job: &Job) {
-    use io::IsTerminal;
-    if !io::stderr().is_terminal() {
-        return;
-    }
-    if let Some(text) = lan::hint(store, job, std::env::var("AZCI_LAN").ok().as_deref()) {
         eprintln!("{text}");
     }
 }

@@ -156,7 +156,7 @@ unsafe fn status_bar_of(view: *mut Object) -> Option<(bool, f32)> {
 
 /// `UIInterfaceOrientation` of the scene the view is in: 1 upright, 2 upside down, 3 landscape right, 4 landscape left;
 /// 0 when UIKit does not say (no window yet, before iOS 13).
-unsafe fn interface_orientation_of(view: *mut Object) -> i64 {
+pub(super) unsafe fn interface_orientation_of(view: *mut Object) -> i64 {
     let scene = scene_of(view);
     if !responds(scene, sel!(interfaceOrientation)) {
         return 0;

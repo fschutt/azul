@@ -22,6 +22,7 @@ use std::{
 
 use serde_json::{json, Value};
 
+pub use crate::update::newer;
 use crate::{artifact, clock::now_s, fsio::read_capped};
 
 use super::{
@@ -127,22 +128,6 @@ pub fn newest_first<T>(mut offers: Vec<(Release, T)>) -> Vec<(Release, T)> {
         }
     });
     offers
-}
-
-/// Whether version `candidate` is newer than `than`: the numbers before the first `-` or `+` compare one by one (missing ones are 0),
-/// and a version with a `-` suffix (a prerelease) is older than the same numbers without it. What follows a `+` (the build) is ignored,
-/// a `-` inside it included.
-pub fn newer(candidate: &str, than: &str) -> bool {
-    let numbers = |v: &str| -> Vec<u64> { v.split(['-', '+']).next().unwrap_or("").split('.').map(|p| p.parse::<u64>().unwrap_or(0)).collect() };
-    let prerelease = |v: &str| v.split('+').next().unwrap_or("").contains('-');
-    let (a, b) = (numbers(candidate), numbers(than));
-    for at in 0..a.len().max(b.len()) {
-        let (x, y) = (a.get(at).copied().unwrap_or(0), b.get(at).copied().unwrap_or(0));
-        if x != y {
-            return x > y;
-        }
-    }
-    !prerelease(candidate) && prerelease(than)
 }
 
 impl Release {

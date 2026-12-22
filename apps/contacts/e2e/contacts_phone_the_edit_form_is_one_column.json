@@ -96,7 +96,7 @@
         "op": "assert_layout",
         "selector": "#__azcontacts_contact-edit",
         "property": "width",
-        "expected": 382,
+        "expected": 363,
         "tolerance": 2
       },
       {

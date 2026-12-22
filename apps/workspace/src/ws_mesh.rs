@@ -20,7 +20,7 @@ use azworkspace_core::{
     admin_model::Workspace,
     checks::Level,
     installs::Program,
-    mesh::{clean_text, machine_list, notify_due, prune_notified, request_list, JoinRequest, Machine, MachineKind, MachineState, Machines, MeshBackend, MeshError, NAME_CHARS},
+    mesh::{clean_text, machine_list, notify_due, prune_notified, request_list, Found, JoinRequest, Machine, MachineKind, MachineState, Machines, MeshBackend, MeshError, NAME_CHARS},
     networks::NetworkKind,
     words::Words,
 };
@@ -31,15 +31,28 @@ use crate::{
     ws_notify::Outgoing,
 };
 
+/// A machine that a button means: the id is what is sent, the name what a person reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Named {
+    pub(crate) id: String,
+    pub(crate) name: String,
+}
+
+impl Named {
+    pub(crate) fn of(machine: &Machine) -> Named {
+        Named { id: machine.id.clone(), name: machine.name.clone() }
+    }
+}
+
 /// What lies over the Runners section for the mesh.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum MeshSheet {
     /// One request to join, with the code and the fingerprint to compare.
     Request { id: String },
     /// The question before a machine leaves the mesh.
-    Remove { name: String, kind: MachineKind },
-    /// The host key of a machine that nobody confirmed yet, to compare before the update goes on.
-    HostKey { name: String, host: String, fingerprint: String },
+    Remove { machine: Named, kind: MachineKind },
+    /// The host key of a machine that nobody confirmed yet, to compare; `update` says that an update waits for it.
+    HostKey { machine: Named, host: String, fingerprint: String, update: bool },
 }
 
 /// What the buttons of the mesh do.
@@ -47,18 +60,28 @@ pub(crate) enum MeshSheet {
 pub(crate) enum MeshAct {
     /// Looks at the machines and the requests.
     Look,
+    /// The same, and asks the machines that were added over SSH.
+    Check,
     OpenRequest(String),
     /// Accepts the request: the code the person compared is the one on the screen.
     Accept(String),
     Refuse(String),
     /// Passes the request on to the founder of the mesh.
     Ask(String),
-    Update(String),
-    /// Updates the machine of this name; its host key has this fingerprint, the person compared it.
-    UpdateTrusted(String, String),
+    Update(Named),
+    /// Updates the machine; its host key has this fingerprint, the person compared it.
+    UpdateTrusted(Named, String),
+    /// Reads the host key of a machine that nobody confirmed yet, for the question about it.
+    AskTrust(Named),
+    /// The host key of the machine has this fingerprint, the person compared it.
+    Trust(Named, String),
     /// Opens the question before a machine is taken out.
-    AskRemove(String, MachineKind),
-    Remove(String, MachineKind),
+    AskRemove(Named, MachineKind),
+    Remove(Named, MachineKind),
+    /// Looks for servers on the local network, for the form that adds one.
+    Find,
+    /// Puts the server at this place of the list into the form.
+    Take(usize),
     /// Whether a request is told as a notification of the system.
     Notify(bool),
     /// A sheet is left.
@@ -77,7 +100,14 @@ pub(crate) struct MeshUi {
     pub(crate) error: Option<Words>,
     /// The requests that were told to the system.
     pub(crate) notified: BTreeSet<String>,
+    /// The servers of the local network that answered; none while nobody looked.
+    pub(crate) found: Option<Vec<Found>>,
+    /// The name that the last of them put into the form: the next one takes its place, a name the person typed stays.
+    pub(crate) taken_name: Option<String>,
 }
+
+/// How long the local network is listened to, in seconds.
+const FIND_SECS: u32 = 3;
 
 /// How often the mesh is looked at while the app runs, in seconds: a request lives five minutes.
 pub(crate) const LOOK_EVERY_SECS: u64 = 15;
@@ -94,11 +124,14 @@ pub(crate) struct Job {
 #[derive(Clone)]
 enum Call {
     Look,
+    Check,
+    Find,
     Accept { id: String, code: String, name: String },
     Refuse { id: String, code: String, name: String },
     Ask { id: String, code: String, name: String },
-    Update { name: String, host_key: Option<String> },
-    Remove { name: String, kind: MachineKind },
+    Update { machine: Named, host_key: Option<String> },
+    Trust { machine: Named, host_key: Option<String> },
+    Remove { machine: Named, kind: MachineKind },
 }
 
 /// What a call was.
@@ -110,6 +143,7 @@ pub(crate) enum What {
     Refused(String),
     Asked(String),
     Updated(String),
+    Trusted(String),
     Removed(String),
 }
 
@@ -121,6 +155,8 @@ pub(crate) struct Answer {
     pub(crate) result: Result<(), Words>,
     /// A question the call ended with: the sheet that asks it.
     pub(crate) question: Option<MeshSheet>,
+    /// The servers of the local network, when they were looked for.
+    pub(crate) found: Option<Vec<Found>>,
     pub(crate) machines: Result<Machines, Words>,
     pub(crate) requests: Result<Vec<JoinRequest>, Words>,
     pub(crate) at: u64,
@@ -130,9 +166,18 @@ pub(crate) struct Answer {
 pub(crate) fn run(job: Job) -> Answer {
     let backend = job.backend.as_ref();
     let at = azul_appkit::update::unix_now();
-    let mut question = None;
+    let (mut question, mut found) = (None, None);
+    // a machine whose key was just confirmed can be asked now
+    let asks = matches!(job.call, Call::Check | Call::Trust { host_key: Some(_), .. });
     let (what, result) = match job.call {
-        Call::Look => (What::Look, Ok(())),
+        Call::Look | Call::Check => (What::Look, Ok(())),
+        Call::Find => match backend.discover(FIND_SECS) {
+            Ok(list) => {
+                found = Some(list);
+                (What::Look, Ok(()))
+            }
+            Err(e) => (What::Look, Err(e.words())),
+        },
         Call::Accept { id, code, name } => {
             let result = backend.accept(&id, &code).map_err(|e| e.words());
             (What::Accepted(name), result)
@@ -145,23 +190,39 @@ pub(crate) fn run(job: Job) -> Answer {
             let result = backend.ask(&id, &code).map_err(|e| e.words());
             (What::Asked(name), result)
         }
-        Call::Update { name, host_key } => {
-            let result = backend.update(&name, host_key.as_deref()).map_err(|e| {
+        Call::Update { machine, host_key } => {
+            let result = backend.update(&machine.id, host_key.as_deref()).map_err(|e| {
                 if let MeshError::HostKey { host, fingerprint } = &e {
-                    question = Some(MeshSheet::HostKey { name: name.clone(), host: clean_text(host, NAME_CHARS), fingerprint: fingerprint.clone() });
+                    question = Some(MeshSheet::HostKey { machine: machine.clone(), host: clean_text(host, NAME_CHARS), fingerprint: fingerprint.clone(), update: true });
                 }
                 e.words()
             });
-            (What::Updated(name), result)
+            (What::Updated(machine.name), result)
         }
-        Call::Remove { name, kind } => {
-            let result = backend.remove(&name, kind).map_err(|e| e.words());
-            (What::Removed(name), result)
+        Call::Trust { machine, host_key } => {
+            let result = match backend.trust(&machine.id, host_key.as_deref()) {
+                // the question is what was asked for: the sheet says it, no notice
+                Err(MeshError::HostKey { host, fingerprint }) => {
+                    question = Some(MeshSheet::HostKey { machine: machine.clone(), host: clean_text(&host, NAME_CHARS), fingerprint, update: false });
+                    return look_after(What::Look, Ok(()), question, None, backend, false, at);
+                }
+                other => other.map_err(|e| e.words()),
+            };
+            (What::Trusted(machine.name), result)
+        }
+        Call::Remove { machine, kind } => {
+            let result = backend.remove(&machine.id, kind).map_err(|e| e.words());
+            (What::Removed(machine.name), result)
         }
     };
-    let machines = backend.machines().map_err(|e| e.words());
+    look_after(what, result, question, found, backend, asks, at)
+}
+
+/// The look after a call. With `asks` the machines that were added over SSH are asked too.
+fn look_after(what: What, result: Result<(), Words>, question: Option<MeshSheet>, found: Option<Vec<Found>>, backend: &dyn MeshBackend, asks: bool, at: u64) -> Answer {
+    let machines = if asks { backend.ask_machines() } else { backend.machines() }.map_err(|e| e.words());
     let requests = backend.requests(at).map_err(|e| e.words());
-    Answer { what, result, question, machines, requests, at }
+    Answer { what, result, question, found, machines, requests, at }
 }
 
 /// What only this screen asks of its host.
@@ -213,7 +274,7 @@ pub(crate) fn lines(st: &MeshUi) -> Vec<Line> {
     });
     let silent = st.machines.iter().filter_map(|machine| match machine.state {
         MachineState::Silent(minutes) if minutes >= 2 => Some(Line {
-            id: format!("mesh-silent:{}", machine.name),
+            id: format!("mesh-silent:{}", machine.id),
             level: Level::Fail,
             source: machine.name.clone(),
             words: Words::new("azworkspace-mesh-line-silent").arg("minutes", minutes),
@@ -264,6 +325,10 @@ pub(crate) fn update(st: &mut MeshUi, model: &mut Workspace, f: &Facts<'_>, msg:
             st.looked_at = f.now;
             cmds.push(work(f, "azworkspace-busy-mesh-look", Call::Look));
         }
+        MeshAct::Check => {
+            st.looked_at = f.now;
+            cmds.push(work(f, "azworkspace-busy-mesh-look", Call::Check));
+        }
         MeshAct::OpenRequest(id) => {
             cmds.push(Cmd::Notice(None));
             cmds.push(Cmd::Open(MeshSheet::Request { id }));
@@ -303,32 +368,48 @@ pub(crate) fn update(st: &mut MeshUi, model: &mut Workspace, f: &Facts<'_>, msg:
                 }
             }
         }
-        MeshAct::Update(name) => {
+        MeshAct::Update(machine) => {
             if allowed(model, f, &mut cmds) {
                 cmds.push(Cmd::Notice(None));
-                cmds.push(work(f, "azworkspace-busy-mesh", Call::Update { name, host_key: None }));
+                cmds.push(work(f, "azworkspace-busy-mesh", Call::Update { machine, host_key: None }));
             }
         }
-        MeshAct::UpdateTrusted(name, fingerprint) => {
-            if allowed(model, f, &mut cmds) {
-                cmds.push(Cmd::Notice(None));
-                cmds.push(Cmd::Close);
-                cmds.push(work(f, "azworkspace-busy-mesh", Call::Update { name, host_key: Some(fingerprint) }));
-            }
-        }
-        MeshAct::AskRemove(name, kind) => {
-            if allowed(model, f, &mut cmds) {
-                cmds.push(Cmd::Notice(None));
-                cmds.push(Cmd::Open(MeshSheet::Remove { name, kind }));
-            }
-        }
-        MeshAct::Remove(name, kind) => {
+        MeshAct::UpdateTrusted(machine, fingerprint) => {
             if allowed(model, f, &mut cmds) {
                 cmds.push(Cmd::Notice(None));
                 cmds.push(Cmd::Close);
-                cmds.push(work(f, "azworkspace-busy-mesh", Call::Remove { name, kind }));
+                cmds.push(work(f, "azworkspace-busy-mesh", Call::Update { machine, host_key: Some(fingerprint) }));
             }
         }
+        MeshAct::AskTrust(machine) => {
+            if allowed(model, f, &mut cmds) {
+                cmds.push(Cmd::Notice(None));
+                cmds.push(work(f, "azworkspace-busy-mesh", Call::Trust { machine, host_key: None }));
+            }
+        }
+        MeshAct::Trust(machine, fingerprint) => {
+            if allowed(model, f, &mut cmds) {
+                cmds.push(Cmd::Notice(None));
+                cmds.push(Cmd::Close);
+                cmds.push(work(f, "azworkspace-busy-mesh", Call::Trust { machine, host_key: Some(fingerprint) }));
+            }
+        }
+        MeshAct::AskRemove(machine, kind) => {
+            if allowed(model, f, &mut cmds) {
+                cmds.push(Cmd::Notice(None));
+                cmds.push(Cmd::Open(MeshSheet::Remove { machine, kind }));
+            }
+        }
+        MeshAct::Remove(machine, kind) => {
+            if allowed(model, f, &mut cmds) {
+                cmds.push(Cmd::Notice(None));
+                cmds.push(Cmd::Close);
+                cmds.push(work(f, "azworkspace-busy-mesh", Call::Remove { machine, kind }));
+            }
+        }
+        MeshAct::Find => cmds.push(work(f, "azworkspace-busy-server-find", Call::Find)),
+        // the form is the window's: `ws_host_mesh` fills it
+        MeshAct::Take(_) => {}
         MeshAct::Notify(on) => {
             model.set_notify_requests(on);
             cmds.push(Cmd::Save);
@@ -348,6 +429,7 @@ fn done_words(what: &What) -> Option<Words> {
         What::Refused(name) => Some(Words::new("azworkspace-mesh-done-refused").arg("name", name)),
         What::Asked(name) => Some(Words::new("azworkspace-mesh-done-asked").arg("name", name)),
         What::Updated(name) => Some(Words::new("azworkspace-mesh-done-updated").arg("name", name)),
+        What::Trusted(name) => Some(Words::new("azworkspace-mesh-done-trusted").arg("name", name)),
         What::Removed(name) => Some(Words::new("azworkspace-mesh-done-removed").arg("name", name)),
     }
 }
@@ -363,6 +445,9 @@ pub(crate) fn apply(st: &mut MeshUi, model: &Workspace, f: &Facts<'_>, sheet: Op
                 cmds.push(Cmd::Notice(Some(words)));
             }
         }
+    }
+    if let Some(found) = answer.found {
+        st.found = Some(found);
     }
     st.looked_at = answer.at;
     st.error = None;

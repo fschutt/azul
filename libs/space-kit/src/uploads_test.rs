@@ -9,6 +9,14 @@ pub(crate) fn leave_as(space: &Space, by: &Service, path: &str, data: &[u8]) {
     leave(space.bucket.as_ref(), &space.id, (epoch, &to), path, data, from, |raw| keys.sign(UPLOAD_DOMAIN, raw)).map(|_| ()).unwrap();
 }
 
+/// Leaves a file that says it is of `named` and that `signer` signed.
+pub(crate) fn leave_forged(space: &Space, named: &Service, signer: &Service, path: &str) {
+    let (epoch, to) = space.with_chain(|chain, _| Ok(chain.uploads_key().unwrap())).unwrap();
+    let from = Sender::Member { device: hex(named.inner.me.keys.id.as_bytes()) };
+    let sign = |raw: &[u8]| signer.inner.me.keys.sign(UPLOAD_DOMAIN, raw);
+    leave(space.bucket.as_ref(), &space.id, (epoch, &to), path, b"forged", from, sign).map(|_| ()).unwrap();
+}
+
 /// Leaves a box whose name the program itself refuses to send.
 pub(crate) fn leave_unchecked(space: &Space, by: &Service, path: &str) {
     let epoch = space.with_chain(|chain, _| Ok(chain.uploads_key().unwrap().0)).unwrap();

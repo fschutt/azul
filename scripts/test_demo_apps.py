@@ -2643,12 +2643,11 @@ class AfterTapTest(unittest.TestCase):
         self.assertEqual(smoke["after_tap"], ["Demo Mac"])
         self.assertEqual(smoke["after_tap_gone"], ["Connect to AzReview"])
         self.assertEqual(json.loads(demo_apps.plan(m)["smoke_after"]),
-                         {"AzCompanion": {"found": ["Demo Mac"], "gone": ["Connect to AzReview"], "probe_tap": "Scan QR code",
-                                          "probe_found": ["Scanning the code comes with the next version"]}})
+                         {"AzCompanion": {"found": ["Demo Mac"], "gone": ["Connect to AzReview"], "probe_tap": "", "probe_found": []}})
 
     def test_a_first_press_with_a_short_effect_is_looked_at_one_second_after_it(self):
-        # "Scan QR code" only shows a toast of 2.5 s ("Scanning the code comes with the next version ..."): if it is on the screen 1 s after
-        # the press, a tap reaches the app's callbacks; if not, none does (the input path)
+        # a key that only shows a toast of 2.5 s: if it is on the screen 1 s after the press, a tap reaches the app's callbacks; if not,
+        # none does (the input path)
         passed, reason = smoke_verdict.judge(self.tap(probe_label="Scan QR code", probe_found={"Scanning the code": False},
                                                       after_found={"Demo Mac": True}))
         self.assertFalse(passed)

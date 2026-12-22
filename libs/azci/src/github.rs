@@ -256,6 +256,9 @@ pub fn add(variables: &mut Vec<(String, String)>, checkout: &Path) {
     }
 }
 
+/// Set by `azci run` for the jobs of a dispatch: the file with its inputs, a list of `name=value`.
+pub static INPUTS_FILE: &str = "AZCI_CI_INPUTS_FILE";
+
 /// Set by `azci run` for the jobs that it starts: the `GITHUB_*` variables are those of its run. Without it they can be those of a runner of
 /// GitHub that carries this one job (`azci job --forge`), whose event and branch are not those of the workflow file.
 pub static OF_A_RUN: &str = "AZCI_CI_FACTS";
@@ -276,7 +279,14 @@ pub fn put_given(facts: &mut Context, variable: &dyn Fn(&str) -> Option<String>)
         at.put(facts);
     }
     if let Some(event) = variable("GITHUB_EVENT_NAME").filter(|name| !name.is_empty()) {
-        facts.set("github.event_name", Expr::Text(event));
+        facts.set("github.event_name", Expr::Text(event.clone()));
+        // the run has written the inputs of its dispatch into a file; the reader of the workflow adds the defaults
+        if event == "workflow_dispatch" {
+            let given = variable(INPUTS_FILE).and_then(|file| crate::fsio::read_text_capped(Path::new(&file), LARGEST_EVENT).ok()).and_then(|text| serde_json::from_str::<Vec<String>>(&text).ok()).unwrap_or_default();
+            for (name, value) in given.iter().filter_map(|text| text.split_once('=')) {
+                facts.set(&format!("github.event.inputs.{}", name.to_ascii_lowercase()), Expr::Text(crate::ci_secrets::foreign(value)));
+            }
+        }
     }
 }
 
@@ -289,6 +299,13 @@ pub fn ref_name(reference: &str) -> String {
         }
     }
     reference.to_string()
+}
+
+/// The host and the path of the `origin` remote of a checkout, `github.com/owner/name`.
+pub fn origin(checkout: &Path) -> Option<String> {
+    let out = Command::new("git").arg("-C").arg(checkout).args(["remote", "get-url", "origin"]).output().ok()?;
+    let (host, path) = place_of(String::from_utf8_lossy(&out.stdout).trim()).filter(|_| out.status.success())?;
+    Some(format!("{host}/{path}").to_ascii_lowercase())
 }
 
 /// `owner/name` from the address of a repository on GitHub. A name or a token in front of

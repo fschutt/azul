@@ -63,6 +63,7 @@ impl FakeMesh {
     pub fn sample(now: u64) -> FakeMesh {
         let machine = |name: &str, login: &str, version: &str, update: UpdateState, state: MachineState| Machine {
             kind: if login.contains('@') { MachineKind::Ssh } else { MachineKind::Member },
+            id: name.to_string(),
             name: name.to_string(),
             login: login.to_string(),
             os: "Linux".to_string(),
@@ -88,7 +89,7 @@ impl FakeMesh {
                 asked_at: now,
                 expires_at: now + 300,
             })
-            .with_found(Found { name: "linux-box".to_string(), address: "192.0.2.88".to_string(), os: "Linux".to_string(), arch: "x86-64".to_string(), cores: 4, memory_mb: 8192, ssh_port: Some(22), addable: true })
+            .with_found(Found { name: "linux-box".to_string(), address: "192.0.2.88".to_string(), program: NEWEST.to_string(), ssh_port: 22 })
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -125,6 +126,7 @@ impl MeshBackend for FakeMesh {
         let request = state.requests.remove(at);
         state.machines.push(Machine {
             kind: MachineKind::Member,
+            id: request.id.clone(),
             name: clean_text(&request.name, NAME_CHARS),
             login: clean_text(&request.from, NAME_CHARS),
             os: clean_text(&request.os, NAME_CHARS),
@@ -164,10 +166,21 @@ impl MeshBackend for FakeMesh {
         Ok(state.found.clone())
     }
 
-    fn update(&self, name: &str, _host_key: Option<&str>) -> Result<(), MeshError> {
+    fn trust(&self, id: &str, host_key: Option<&str>) -> Result<(), MeshError> {
         let mut state = self.state();
-        state.calls.push(format!("update {name}"));
-        let machine = state.machines.iter_mut().find(|m| m.name == name).ok_or_else(|| MeshError::Refused(Words::new("azworkspace-mesh-no-machine").arg("name", name)))?;
+        state.calls.push(format!("trust {id}"));
+        let machine = state.machines.iter_mut().find(|m| m.id == id).ok_or_else(|| MeshError::Refused(Words::new("azworkspace-mesh-no-machine").arg("name", id)))?;
+        if host_key.is_none() && machine.state == MachineState::Unconfirmed {
+            return Err(MeshError::HostKey { host: machine.name.clone(), fingerprint: "SHA256:HIZtEQv3FVtQqcVb6wfrN+Z6jPBZCB3ypH9AcjZ0KtU".to_string() });
+        }
+        machine.state = MachineState::Idle;
+        Ok(())
+    }
+
+    fn update(&self, id: &str, _host_key: Option<&str>) -> Result<(), MeshError> {
+        let mut state = self.state();
+        state.calls.push(format!("update {id}"));
+        let machine = state.machines.iter_mut().find(|m| m.id == id).ok_or_else(|| MeshError::Refused(Words::new("azworkspace-mesh-no-machine").arg("name", id)))?;
         machine.version = Some(NEWEST.to_string());
         machine.update = UpdateState::Current;
         if matches!(machine.state, MachineState::Silent(_)) {
@@ -176,13 +189,13 @@ impl MeshBackend for FakeMesh {
         Ok(())
     }
 
-    fn remove(&self, name: &str, kind: MachineKind) -> Result<(), MeshError> {
+    fn remove(&self, id: &str, kind: MachineKind) -> Result<(), MeshError> {
         let mut state = self.state();
-        state.calls.push(format!("remove {name}"));
+        state.calls.push(format!("remove {id}"));
         let before = state.machines.len();
-        state.machines.retain(|m| m.name != name || m.kind != kind);
+        state.machines.retain(|m| m.id != id || m.kind != kind);
         if state.machines.len() == before {
-            return Err(MeshError::Refused(Words::new("azworkspace-mesh-no-machine").arg("name", name)));
+            return Err(MeshError::Refused(Words::new("azworkspace-mesh-no-machine").arg("name", id)));
         }
         Ok(())
     }

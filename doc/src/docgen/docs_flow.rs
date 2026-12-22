@@ -24,8 +24,19 @@ pub const FLOW_DIR: &str = "flow";
 /// The folder of the site the diagrams are copied to.
 pub const URL_DIR: &str = "docs-flow";
 
-/// Copies the diagrams of every docs folder to `<site>/docs-flow/<group>/`.
+/// The JSON schemas that a file of a user names in its `$schema`: the file of the checkout and its address on the site. An editor asks for them;
+/// the programs that read those files have their own copy.
+pub static SCHEMAS: &[(&str, &str)] = &[("libs/azci/src/azci_json.schema.json", "schemas/azci-1.json")];
+
+/// Copies the diagrams of every docs folder to `<site>/docs-flow/<group>/`, and the schemas to their addresses.
 pub fn write_assets(project_root: &Path, root_dir: &Path) -> anyhow::Result<()> {
+    for (from, to) in SCHEMAS {
+        let to = root_dir.join(to);
+        if let Some(folder) = to.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        std::fs::copy(project_root.join(from), &to).map_err(|e| anyhow::anyhow!("schema {from}: {e}"))?;
+    }
     for (dir, group) in DIRS {
         let from = project_root.join("doc").join(dir).join(FLOW_DIR);
         if !from.is_dir() {

@@ -80,24 +80,35 @@ Hand a secret to the steps that name it:
 azci run ci:push --secret DEPLOY_TOKEN
 ```
 
-### Actions of the marketplace
+## Actions of the marketplace
 
 A step with `uses: OWNER/REPO@VERSION` runs its action. JavaScript actions and composite actions run in the guest of the step, with the secrets that the step names and with the GitHub API when the step hands over the token of the job. azci fetches an action once, keeps it by its commit, and writes the commit into the run. `azci check` names every action whose version is a branch or a tag: a full commit always means the same code. The caches, the artifacts, the checkout and the setup actions of GitHub are done by azci itself.
 
-### Docker
+## Docker
 
 `docker run` in a step and `container:` of a job run on the tools of the store: `python:3.13` is the Python of the store, `node:24` its Node, `ubuntu`, `debian` and `alpine` are a shell with the usual programs. The command gets the folders of `-v` (below the folder of the job, or named volumes), the variables of `-e` and `--env-file`, the folder of `-w` and the program of `--entrypoint`, and its exit code is the one of `docker run`.
 
-A tag that asks for another version than the store has is told in the result, for example `python:3.11 runs as python 3.13`. Name your own images in `.azci/docker-images.toml`:
+A tag that asks for another version than the store has is told in the result, for example `python:3.11 runs as python 3.13`. Name your own images in `azci.json`:
 
-```toml
-strict_tags = true          # another version than the tag asks for fails the step
-
-[[image]]
-match = ["acme/ci"]         # ghcr.io/acme/ci
-tools = ["git", "python"]   # tools of the store
-command = ["bash"]
+```json
+{
+  "version": 1,
+  "images": {
+    "acme/ci": ["git", "python"],
+    "node:20": { "tools": ["node", "npm"], "first": "node", "always": true }
+  }
+}
 ```
+
+A table in `.azci/docker-images.toml` is still read, and `azci config check` prints it as the part of `azci.json` that takes its place.
+
+## GitHub
+
+`api.github.com` answers from this machine: the runs and artifacts are those of azci, a release is a folder, a comment and a label are kept in a file, and `POST .../dispatches` starts a run here. The job gets a `GITHUB_TOKEN` that counts for this run only. The result of a step says what it wrote and where that is. A call that azci does not know gets status 501 with its name, and nothing is done. `azci run --secret GITHUB_TOKEN` sends the calls of an action to GitHub itself.
+
+## The network of a job
+
+A job reaches the hosts that [azci.json](/ci/docs/azci-json) names, over https.
 
 Deploy the pages of the workflow to your own servers. The folder of `actions/upload-pages-artifact` goes to the network of [azproxy](/pages/proxy/docs) in place of `actions/deploy-pages`:
 
@@ -127,7 +138,7 @@ azci export .github/workflows/ci.yml --dir scripts --job test
 
 - `azci check [FILE.yml | ci:EVENT]`: `--json`, `--plan`, `--event NAME`, `--input NAME=VALUE`, `--manifest FILE`, `--no-called`, `--bust-cache NAMES`. Exit 0, or 3 when a job fits none of the nodes.
 - `azci plan [FILE.yml]`: `--steps`, `--explain`, `--json`, `--all`, `--network none|fake:FILE.toml`, `--costs FILE`, `--like JOB`, `--seconds N`, `--event`, `--input`. A made-up network is a file of `[[node]]` entries with `name`, `count`, `os`, `arch`, `cores`, `memory_gb`, `speed`, `link_mbps`, `tier`, `native`, `tools`, `pool`, `start_delay_s`, `queue_delay_s` and `same_os`.
-- `azci run ci:EVENT | FILE.yml`: `--ref REF`, `--as FULLREF` (run the commit as what was pushed to `refs/heads/main` or `refs/tags/v1`), `--base BRANCH` with `--as refs/pull/7/merge`, `--node NAME|here`, `--parallel N`, `--secret NAME`, `--logs-to PLACE`, `--artifacts-to PLACE`, `--pages-to NETWORK[/HOST]`, `--pages-percent N`, `--dry`, `--no-cache`, `--bust-cache NAMES`, `--manifest FILE`.
+- `azci run ci:EVENT | FILE.yml`: `--input NAME=VALUE` (a run of `workflow_dispatch`, with the file), `--ref REF`, `--as FULLREF` (run the commit as what was pushed to `refs/heads/main` or `refs/tags/v1`), `--base BRANCH` with `--as refs/pull/7/merge`, `--node NAME|here`, `--parallel N`, `--secret NAME`, `--logs-to PLACE`, `--artifacts-to PLACE`, `--pages-to NETWORK[/HOST]`, `--pages-percent N`, `--dry`, `--no-cache`, `--bust-cache NAMES`, `--manifest FILE`.
 - `azci job FILE.yml JOB`: `--assume JOB=DIR`, `--collect DIR`, `--native`, `--forge NODE`, `--keep-going`, `--cell VALUE`, `--unknown run|skip`, `--json`.
 - `azci inventory FILE.yml`: jobs, longest chain, programs, actions.
 - `azci export FILE.yml --dir D --job ID`: scripts of the Linux cells, and `D/steps.txt` with a line for each job.

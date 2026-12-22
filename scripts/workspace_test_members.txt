@@ -99,6 +99,7 @@ tested: azlin-credits         # app_tests (amounts and limits of the ledger, the
 tested: azlin-importer        # app_tests (export files of other services: reading, preview, import, undo, report; the feature ui compiles with the six apps that open its window)
 tested: azlin-keyfind         # app_tests
 tested: azlin-mesh-requests   # app_tests (the folder of the requests to join)
+tested: azlin-qr-read         # app_tests (codes through a camera's eyes, and pictures made to freeze or end the reader)
 tested: azlin-readcode        # app_tests (the alphabet and the generator of the codes)
 tested: azlin-start-mode      # app_tests (window, help or command line)
 tested: azlin-tls             # app_tests (the TLS policy)

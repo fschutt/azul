@@ -166,6 +166,7 @@ fn a_half_download_a_crash_left_is_cleaned_up_before_the_next_pass_scans() {
         .begin(Intent::Download {
             key: String::from("doc.txt"),
             hash: hash_bytes(b"new"),
+            exec: false,
         })
         .unwrap();
     let (_, summary) = a.pass(&store);

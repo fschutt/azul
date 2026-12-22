@@ -82,10 +82,25 @@ fn read_part(file: &Path, what: &str, most: usize) -> Result<Vec<u8>, String> {
     fs::read(file).map_err(|e| crate::fsio::io_error(file, &e))
 }
 
-/// [`check`] with the release key named: a key that is an error ends the check with that error.
+/// The sha384 that the signed record beside `program` names, when the release key signed it. The program itself is not read.
+pub fn sha384_in(program: &Path, release: &VerifyKeys) -> Option<String> {
+    let (record, signature) = files_of(program);
+    let text = read_part(&record, "signed record", MOST_RECORD_BYTES).ok()?;
+    let sig = read_part(&signature, "signature of the record", cache_trust::MOST_SIG_BYTES).ok()?;
+    cache_trust::verify_release_text("program record", &text, &sig, release, MOST_RECORD_BYTES).ok()?;
+    let text = String::from_utf8(text).ok()?;
+    let digest = text.strip_prefix(FIRST_LINE)?.lines().find_map(|line| line.strip_prefix("sha384 "))?;
+    (digest.len() == 96 && digest.bytes().all(|b| b.is_ascii_hexdigit())).then(|| digest.to_ascii_lowercase())
+}
+
+/// [`check`] with the release key named: a key that is an error ends the check with that error. A program of a release that was fetched
+/// (`program_source`) has the signed manifest of the release beside it in place of a record of its own.
 pub fn check_with(program: &Program, release: Result<VerifyKeys, String>) -> Result<(), String> {
     let release = release?;
     let (record, signature) = files_of(&program.file);
+    if !record.exists() && program.file.with_file_name("manifest.sig").is_file() {
+        return crate::program_source::names(program, &release, crate::clock::now_ms() / 1000);
+    }
     let text = read_part(&record, "signed record", MOST_RECORD_BYTES)?;
     let sig = read_part(&signature, "signature of the record", cache_trust::MOST_SIG_BYTES)?;
     verify(&text, &sig, &release, program)

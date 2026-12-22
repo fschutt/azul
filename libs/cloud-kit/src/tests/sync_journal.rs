@@ -17,6 +17,7 @@ fn a_step_marked_done_is_no_open_step_and_one_cut_off_by_a_crash_is() {
         .begin(Intent::Download {
             key: String::from("a.txt"),
             hash: hash_bytes(b"a"),
+            exec: false,
         })
         .unwrap();
     let b = journal
@@ -25,7 +26,7 @@ fn a_step_marked_done_is_no_open_step_and_one_cut_off_by_a_crash_is() {
             to: String::from(".azlin/sync/trash/2026-10-24/b.txt"),
         })
         .unwrap();
-    journal.done(a).unwrap();
+    journal.done(a, None).unwrap();
     // A new process (after the crash) reads the same journal.
     let again = Journal::new(state.path());
     let open = again.open_steps();
@@ -37,6 +38,7 @@ fn a_step_marked_done_is_no_open_step_and_one_cut_off_by_a_crash_is() {
         .begin(Intent::Download {
             key: String::from("c.txt"),
             hash: hash_bytes(b"c"),
+            exec: false,
         })
         .unwrap();
     assert!(c.0 > b.0);
@@ -56,6 +58,7 @@ fn a_half_download_leaves_no_temp_file_after_recovery_and_the_old_version_whole(
         .begin(Intent::Download {
             key: String::from("docs/a.txt"),
             hash: hash_bytes(b"new"),
+            exec: false,
         })
         .unwrap();
     let recovery = Journal::new(state.path()).recover(root.path()).unwrap();
@@ -122,6 +125,7 @@ fn recovery_never_acts_through_a_folder_that_became_a_link() {
         .begin(Intent::Download {
             key: String::from("docs/a.txt"),
             hash: hash_bytes(b"x"),
+            exec: false,
         })
         .unwrap();
     let recovery = journal.recover(root.path()).unwrap();

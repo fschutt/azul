@@ -7,6 +7,11 @@ use azworkspace_core::{fleet::Standing, fleet_fake::{FakeFleet, NEWEST, OLD}};
 use super::*;
 use crate::screen::Stage;
 
+/// A machine whose id is its name, as the sample has them.
+fn named(id: &str) -> crate::ws_mesh::Named {
+    crate::ws_mesh::Named { id: id.to_string(), name: id.to_string() }
+}
+
 /// A workspace that imported the folder with the two servers of the network `mesh`, and the stand-in `fleet`.
 fn imported(fleet: FakeFleet) -> (Stage, Workspace, FleetUi, Arc<FakeFleet>) {
     let fleet = Arc::new(fleet);
@@ -129,8 +134,8 @@ fn without_a_release_nothing_is_called_current_or_old() {
 
 #[test]
 fn the_machines_of_azci_follow_one_after_the_other_and_stop_at_a_failure() {
-    let mut st = FleetUi { machines: vec!["b".to_string(), "c".to_string()], ..FleetUi::default() };
-    assert!(matches!(machine_done(&mut st, true), Some(Cmd::Out(Out::Machine(name))) if name == "b"));
+    let mut st = FleetUi { machines: vec![named("b"), named("c")], ..FleetUi::default() };
+    assert!(matches!(machine_done(&mut st, true), Some(Cmd::Out(Out::Machine(machine))) if machine.id == "b"));
     assert!(machine_done(&mut st, false).is_none());
     assert!(st.machines.is_empty());
 }

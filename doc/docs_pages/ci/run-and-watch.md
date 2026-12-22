@@ -80,7 +80,7 @@ azci uninstall --watcher
 
 Pull requests of the repository owner and of your own account run. `--accept alice,bob` adds accounts, and `--accept any` runs the pull requests of every account.
 
-### Results on GitHub, GitLab and Forgejo
+## Results on GitHub, GitLab and Forgejo
 
 The service tells the server of the repository about each run: a commit gets one status for each workflow, `pending` at the start and `success`, `failure` or `error` at the end. Required checks of a protected branch work with these statuses.
 
@@ -107,7 +107,7 @@ logs = "https://ci.example.org/{run}"   # the link of the status
 classical = true                        # for a server that has no hybrid post-quantum key exchange yet
 ```
 
-### Start at once with a webhook
+## Start at once with a webhook
 
 The service looks every 60 seconds. A webhook makes it look at the moment of the push:
 

@@ -252,6 +252,30 @@ fn versions_come_back_one_by_one_and_as_of_a_time() {
 }
 
 #[test]
+fn a_file_of_somebody_who_is_out_waits_for_a_manager() {
+    let root = TempDir::new("sdk-held");
+    let me = owner(root.path());
+    let space = me.create_space(az("docs")).unwrap();
+    put(&space, "in/a.txt", "mine");
+    let anna = join(root.path(), "anna-pc", &me.invite_member(az("anna")).unwrap());
+    space.grant(az("anna"), StorageSpaceRole::Uploader).unwrap();
+    // Not through `put`, which looks at the file afterwards: a member with this role reads none.
+    let _ = anna.open_space(az("docs")).unwrap().put(az("in/a.txt"), b"hers".to_vec().into());
+    let _ = anna.open_space(az("docs")).unwrap().put(az("in/b.txt"), b"rubbish".to_vec().into());
+    me.remove_member(az("anna"), true).unwrap();
+
+    assert_eq!(paths(&space), ["in/a.txt"]);
+    let held = space.held_files().unwrap();
+    let [first, second] = held.as_ref() else { panic!("{held:?}") };
+    assert_eq!((first.path.as_str(), first.member.as_str(), first.size, &first.link_id), ("in/a.txt", "anna", 4, &OptionString::None));
+    assert_eq!(space.take_held_file(first.id.clone()).unwrap().path.as_str(), "in/a (2).txt");
+    space.refuse_held_file(second.id.clone()).unwrap();
+    assert_eq!(kind(space.refuse_held_file(second.id.clone())), SyncErrorKind::NotFound);
+    assert_eq!((get(&space, "in/a.txt").unwrap(), get(&space, "in/a (2).txt").unwrap()), ("mine".into(), "hers".into()));
+    assert!(space.held_files().unwrap().as_ref().is_empty());
+}
+
+#[test]
 fn a_link_is_made_listed_opened_and_ended() {
     let root = TempDir::new("sdk-links");
     let me = owner(root.path());

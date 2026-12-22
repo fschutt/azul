@@ -22,6 +22,7 @@ use azworkspace_core::{
 use crate::{
     screen::{self, Facts},
     ws_lines::{Line, Place},
+    ws_mesh::Named,
 };
 
 /// How often the servers and the release are looked at while the app runs, in seconds.
@@ -85,8 +86,8 @@ pub(crate) struct FleetUi {
     pub(crate) run: Option<Run>,
     /// The networks that follow the one that runs ("Update all").
     pub(crate) later: Vec<Id>,
-    /// The machines of azci that follow, by name.
-    pub(crate) machines: Vec<String>,
+    /// The machines of azci that follow.
+    pub(crate) machines: Vec<Named>,
     /// The servers that a server list named and this workspace has no login for.
     pub(crate) others: Vec<(String, String)>,
     /// The servers that were looked at and run neither azproxy nor azci.
@@ -190,8 +191,8 @@ pub(crate) fn tally(st: &FleetUi, model: &Workspace, id: &str) -> Tally {
 }
 
 /// The machines of azci with an older program.
-pub(crate) fn outdated_machines(machines: &[Machine]) -> Vec<String> {
-    machines.iter().filter(|machine| matches!(machine.update, UpdateState::Available(_))).map(|machine| machine.name.clone()).collect()
+pub(crate) fn outdated_machines(machines: &[Machine]) -> Vec<Named> {
+    machines.iter().filter(|machine| matches!(machine.update, UpdateState::Available(_))).map(Named::of).collect()
 }
 
 /// The line for the list of things to look at: servers that run an older program.
@@ -292,7 +293,7 @@ pub(crate) enum Out {
     /// The folder dialog of the system.
     PickFolder,
     /// The next machine of azci is updated by the mesh screen.
-    Machine(String),
+    Machine(Named),
     /// The Apps view of the updates.
     OpenApps,
 }

@@ -20,6 +20,12 @@ azul = { path = "../../dll", package = "azul-dll", default-features = false, fea
 azlin-fonts-calmet = { path = "../../libs/fonts-calmet", features = ["azul"] }
 # What the phone and AzReview say to each other: frames, pairing, the phone's client, the host.
 azlin-review-link = { path = "../../libs/review-link", features = ["azul"] }
+# Reads the pairing code in the camera's picture (`src/scan.rs`); its work is bounded whatever the camera sees.
+azlin-qr-read = { path = "../../libs/qr-read" }
+
+[dev-dependencies]
+# The encoder AzReview draws the code with: what the tests of the reader read (`src/scan_test.rs`).
+azlin-appkit = { path = "../../libs/appkit", default-features = false }
 
 # Android loads the app as a library (its entry is a load-time constructor, see lib.rs); iOS and the desktop run the binary.
 [target.'cfg(target_os = "android")'.dependencies]

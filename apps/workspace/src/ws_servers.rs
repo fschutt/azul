@@ -336,15 +336,16 @@ fn role_choice(ws: &Ws, app: &RefAny) -> Dom {
 
 /// The form: what it is for, a name, the address, the user, and the key.
 fn add_form(ws: &Ws, app: &RefAny) -> Dom {
-    let inputs = vec![
-        role_choice(ws, app),
+    let mut inputs = vec![role_choice(ws, app)];
+    inputs.extend(crate::ws_mesh_ui::find_part(&ws.mesh_ui, ws.running, app));
+    inputs.extend([
         field(app, Field::ServerName, &ws.drafts.server_name, "azworkspace-server-name", "azworkspace-server-name-placeholder", "workspace-server-name", "gap: 3px;"),
         field(app, Field::ServerHost, &ws.drafts.server_host, "azworkspace-server-host", "azworkspace-server-host-placeholder", "workspace-server-host", "gap: 3px;"),
         controls(vec![
             field(app, Field::ServerUser, &ws.drafts.server_user, "azworkspace-server-user", "azworkspace-server-user-placeholder", "workspace-server-user", "gap: 3px; flex-grow: 1;"),
             field(app, Field::ServerPort, &ws.drafts.server_port, "azworkspace-server-port", "azworkspace-server-port-placeholder", "workspace-server-port", "gap: 3px; width: 90px;"),
         ]),
-    ];
+    ]);
     let key_part = key_part(ws, app, false);
     let connect = if ws.pending_key.is_some() {
         primary(app, "azworkspace-server-connect", "workspace-server-connect", Act::SubmitServer)

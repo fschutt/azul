@@ -824,7 +824,8 @@ pub fn forget_base(state_dir: &Path) -> CloudResult<()> {
             Err(e) => return Err(e).with_context(|| path.display().to_string()),
         }
     }
-    Ok(())
+    // What a cut pass got before: the new base starts without it, too.
+    super::journal::Journal::new(state_dir).saved()
 }
 
 /// The drive side of a pairing.
@@ -1772,6 +1773,7 @@ impl SyncSession {
         let _single_flight = self.edit_lock()?;
         let index_path = self.index_path();
         let _base = super::base_lock(&index_path)?;
+        let was = super::base_name(&index_path, &self.root().rules);
         let mut index = LocalIndex::load(&index_path)?;
         // Each file is reached from the folder's root without a link: a delete never removes
         // a file in a folder a link below the synced folder points at.
@@ -1809,6 +1811,8 @@ impl SyncSession {
         }
         if let Some(index) = &index {
             index.save(&index_path)?;
+            // What a cut pass sent or got of these files is what makes this their delete.
+            super::carry_notes(&index_path, &self.root().rules, was.as_deref(), &|_| false);
         }
         self.forget_files(&targets)?;
         Ok(targets)
@@ -1978,6 +1982,9 @@ impl SyncSession {
                 }
                 index.save(&path)?;
             }
+            // Files a cut pass sent or got are in no base yet: with nothing left behind of that pass
+            // they are new on the drive, and come down again.
+            super::forget_notes(&path)?;
         }
         let now = crate::now();
         self.change(|states| {

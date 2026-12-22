@@ -8,10 +8,12 @@ use azul::{
     callbacks::{TextAreaOnTextInputCallbackType, TextInputOnTextInputCallbackType},
     dom::{DomNodeId, VirtualKeyCode},
     gesture::{HapticPattern, HapticTarget},
-    misc::Capability,
+    image::RawImageFormat,
+    misc::{Capability, PermissionState},
     option::OptionPixelValue,
     prelude::*,
     str::String as AzString,
+    video::VideoFrame,
     widgets::{OnTextInputReturn, TextAreaState, TextInputState, TextInputValid},
 };
 use azul_review_link::frame::Haptic;
@@ -22,6 +24,7 @@ use super::{chrome, Action, EnvSource, PadEvent, Root};
 use azul::time::SystemTimeDiff;
 use crate::env::{Env, Insets, Lang, Platform};
 use crate::layout;
+use crate::scan::{Luma, Order};
 
 /// What a tap carries: the app and what to do.
 pub struct ActCtx {
@@ -60,6 +63,10 @@ pub extern "C" fn on_act(mut data: RefAny, mut info: CallbackInfo) -> Update {
         let _opened = info.open_app_settings(Capability::LocalNetwork);
         return Update::DoNothing;
     }
+    if action == Action::OpenCameraSettings {
+        let _opened = info.open_app_settings(Capability::Camera);
+        return Update::DoNothing;
+    }
     let Some(mut root) = root_ref.downcast_mut::<Root>() else {
         return Update::DoNothing;
     };
@@ -68,6 +75,40 @@ pub extern "C" fn on_act(mut data: RefAny, mut info: CallbackInfo) -> Update {
         connect_now(&mut root, &mut info);
     }
     let now = root.now();
+    if root.perform(now, action) {
+        Update::RefreshDom
+    } else {
+        Update::DoNothing
+    }
+}
+
+/// A frame of the camera while the pairing screen scans: a few times a second the codes in it are read, beside the screen's own work, and a
+/// later frame brings what they say. That is not logged, it can be the pairing secret.
+pub extern "C" fn on_camera_frame(mut data: RefAny, mut info: CallbackInfo, frame: VideoFrame) -> Update {
+    let Some(mut root) = data.downcast_mut::<Root>() else {
+        return Update::DoNothing;
+    };
+    let now = root.now();
+    let texts = root.ui.reader.take();
+    if !root.ui.reader.is_busy() && root.looks_at_frame(now) {
+        let order = match frame.format {
+            RawImageFormat::RGBA8 => Some(Order::Rgba),
+            RawImageFormat::BGRA8 => Some(Order::Bgra),
+            // an NV12 frame begins with its brightness, whatever its colours mean
+            RawImageFormat::NV12Rec601Video | RawImageFormat::NV12Rec601Full | RawImageFormat::NV12Rec709Video | RawImageFormat::NV12Rec709Full => Some(Order::Grey),
+            _ => None,
+        };
+        let picture = order.and_then(|order| Luma::of(frame.bytes.as_ref(), frame.width as usize, frame.height as usize, order));
+        if let Some(picture) = picture {
+            root.ui.reader.start(picture);
+        }
+    }
+    let Some(action) = texts.and_then(|texts| root.scanned(&texts)) else {
+        return Update::DoNothing;
+    };
+    if root.wants_connection_for(&action) {
+        connect_now(&mut root, &mut info);
+    }
     if root.perform(now, action) {
         Update::RefreshDom
     } else {
@@ -268,6 +309,10 @@ pub extern "C" fn tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCa
     };
     let now = root.now();
     let mut changed = root.tick(now);
+    if root.ui.scan.is_some() {
+        let state = info.callback_info.get_permission_status(Capability::Camera);
+        changed |= root.camera_refused(matches!(state, PermissionState::Denied | PermissionState::Restricted));
+    }
     if let Some(buzz) = root.take_haptic() {
         let pattern = match buzz {
             Haptic::Success => HapticPattern::Success,

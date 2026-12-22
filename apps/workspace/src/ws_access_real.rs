@@ -207,7 +207,7 @@ impl RealSystems {
         let machines = self.mesh.machines().map_err(|e| mesh_off(&e))?;
         let mut entries: Vec<Entry> = Vec::new();
         for m in &machines.list {
-            let item = Ref::new(RefKind::Machine, m.name.as_str(), format!("{} {}", m.name, m.login));
+            let item = Ref::new(RefKind::Machine, m.whole_name(), format!("{} {}", m.name, m.login));
             // one machine can be there both ways, under one name
             if !entries.iter().any(|e| e.item.same(&item)) {
                 entries.push(Entry { item, person: None, made_at: None });
@@ -218,8 +218,8 @@ impl RealSystems {
 
     fn take_mesh(&self, take: &Take) -> Result<Taken, Off> {
         let before = self.mesh.machines().map_err(|e| mesh_off(&e))?;
-        for machine in before.list.iter().filter(|m| take.items.iter().any(|i| m.name.eq_ignore_ascii_case(&i.id))) {
-            self.mesh.remove(&machine.name, machine.kind).map_err(|e| mesh_off(&e))?;
+        for machine in before.list.iter().filter(|m| take.items.iter().any(|i| m.whole_name().eq_ignore_ascii_case(&i.id))) {
+            self.mesh.remove(&machine.id, machine.kind).map_err(|e| mesh_off(&e))?;
         }
         // the look hands the new list to every member that answers; one that is silent has the old list and still takes the
         // removed machine
@@ -228,7 +228,7 @@ impl RealSystems {
         // a list that names some machines and not others proves nothing about those
         let mut taken = Taken { missed: after.list.iter().filter(silent).map(|m| m.name.clone()).collect(), open: after.missing.clone(), ..Taken::default() };
         for item in &take.items {
-            let there = after.list.iter().any(|m| m.name.eq_ignore_ascii_case(&item.id));
+            let there = after.list.iter().any(|m| m.whole_name().eq_ignore_ascii_case(&item.id));
             (if there { &mut taken.left } else { &mut taken.gone }).push(item.clone());
         }
         Ok(taken)

@@ -754,6 +754,31 @@ impl_vec_clone!(StorageInvitation, StorageInvitationVec, StorageInvitationVecDes
 impl_vec_partialeq!(StorageInvitation, StorageInvitationVec);
 impl_option!(StorageInvitation, OptionStorageInvitation, copy = false, [Debug, Clone, PartialEq]);
 
+/// A file that was sent to a space and that a manager decides about, because its sender may not send files there any
+/// more.
+#[repr(C)]
+#[derive(Debug, Clone, PartialEq)]
+pub struct StorageHeldFile {
+    /// The id to give to `take_held_file` and `refuse_held_file`.
+    pub id: AzString,
+    /// The path the sender wanted.
+    pub path: AzString,
+    /// Bytes.
+    pub size: u64,
+    /// When it was sent, Unix seconds. Only the sender says so: it may have been sent later.
+    pub time: i64,
+    /// The member who sent it, or who made the link it came through.
+    pub member: AzString,
+    /// The id of the link it came through. Anybody who has the link may have sent it.
+    pub link_id: OptionString,
+}
+
+impl_vec!(StorageHeldFile, StorageHeldFileVec, StorageHeldFileVecDestructor, StorageHeldFileVecDestructorType, StorageHeldFileVecSlice, OptionStorageHeldFile);
+impl_vec_debug!(StorageHeldFile, StorageHeldFileVec);
+impl_vec_clone!(StorageHeldFile, StorageHeldFileVec, StorageHeldFileVecDestructor);
+impl_vec_partialeq!(StorageHeldFile, StorageHeldFileVec);
+impl_option!(StorageHeldFile, OptionStorageHeldFile, copy = false, [Debug, Clone, PartialEq]);
+
 /// A line of a log.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
@@ -1146,6 +1171,7 @@ impl_result!(StorageLinkVec, SyncError, ResultStorageLinkVecSyncError, copy = fa
 impl_result!(StorageSpaceMemberVec, SyncError, ResultStorageSpaceMemberVecSyncError, copy = false, clone = false, [Debug, Clone, PartialEq]);
 impl_result!(StorageAccountDeviceVec, SyncError, ResultStorageAccountDeviceVecSyncError, copy = false, clone = false, [Debug, Clone, PartialEq]);
 impl_result!(StorageInvitationVec, SyncError, ResultStorageInvitationVecSyncError, copy = false, clone = false, [Debug, Clone, PartialEq]);
+impl_result!(StorageHeldFileVec, SyncError, ResultStorageHeldFileVecSyncError, copy = false, clone = false, [Debug, Clone, PartialEq]);
 impl_result!(StorageLogLineVec, SyncError, ResultStorageLogLineVecSyncError, copy = false, clone = false, [Debug, Clone, PartialEq]);
 impl_result!(StorageAccountInfo, SyncError, ResultStorageAccountInfoSyncError, copy = false, clone = false, [Debug, Clone, PartialEq]);
 impl_result!(StorageSyncReport, SyncError, ResultStorageSyncReportSyncError, copy = false, clone = false, [Debug, Clone, PartialEq]);

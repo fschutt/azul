@@ -215,6 +215,15 @@ impl AndroidWebViews {
         }
     }
 
+    /// A page of one of them is on the screen.
+    #[must_use]
+    pub fn shows_one(&self) -> bool {
+        self.placed.values().any(|(placement, transform)| {
+            let place = android_place(placement, transform.as_ref(), self.scale);
+            place.visible && place.clip[2] > 0 && place.clip[3] > 0
+        })
+    }
+
     fn send_place(&self, id: WebViewId) {
         let Some((placement, transform)) = self.placed.get(&id) else {
             return;

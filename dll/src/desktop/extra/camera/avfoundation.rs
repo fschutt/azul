@@ -1,4 +1,7 @@
-//! macOS camera capture backend via objc2 / AVFoundation.
+//! macOS and iOS camera capture backend via objc2 / AVFoundation.
+//!
+//! On an iPhone it opens the camera of the side that was asked for, and AVFoundation turns the pictures upright for the way
+//! the screen stands ([`Upright`]).
 //!
 //! Runs an `AVCaptureSession` sample-buffer delegate that pushes frames into a shared
 //! [`CaptureSlot`] drained by `read`, plugging into `capture_common::register_camera_backend`.
@@ -147,11 +150,104 @@ impl FrameDelegate {
 /// Live capture state behind the seam's `u64` handle (worker-thread-local).
 struct AvfCam {
     session: Retained<AVCaptureSession>,
+    #[cfg(target_os = "ios")]
+    upright: Upright,
     /// Kept for `reconfigure` (frame rate lives on the device).
     device: Retained<AVCaptureDevice>,
     _delegate: Retained<FrameDelegate>,
     slot: Arc<CaptureSlot>,
     last_seq: u64,
+}
+
+/// Keeps the pictures of a phone's camera upright. The sensor lies on its side in the phone, and the phone is held this way
+/// and that; the connection between the camera and our output turns the pictures (`videoOrientation`), so no copy is made.
+#[cfg(target_os = "ios")]
+struct Upright {
+    connection: Option<Retained<AVCaptureConnection>>,
+    /// The way the screen stands (`UIInterfaceOrientation`), as the main thread last said. 0: not known.
+    screen: Arc<core::sync::atomic::AtomicI64>,
+    asked: std::time::Instant,
+    /// What the connection was last told.
+    told: i64,
+}
+
+#[cfg(target_os = "ios")]
+impl Upright {
+    /// How often the way the screen stands is asked for while the camera runs.
+    const ASK_EVERY: std::time::Duration = std::time::Duration::from_millis(300);
+
+    /// How long the camera waits for the first answer: the pictures of an upright phone are the guess after that.
+    const FIRST_ANSWER: std::time::Duration = std::time::Duration::from_millis(500);
+
+    /// Asks the main thread (UIKit answers nobody else) and waits for the first answer. For the camera's worker thread.
+    fn asked() -> Self {
+        use core::sync::atomic::Ordering;
+        let screen = Arc::new(core::sync::atomic::AtomicI64::new(0));
+        let (answer, answered) = std::sync::mpsc::channel();
+        dispatch2::DispatchQueue::main().exec_async(move || {
+            // SAFETY: the main queue runs on the main thread.
+            let _ = answer.send(unsafe { crate::desktop::shell2::ios::interface_orientation() });
+        });
+        screen.store(answered.recv_timeout(Self::FIRST_ANSWER).unwrap_or(0), Ordering::Relaxed);
+        Self {
+            connection: None,
+            screen,
+            asked: std::time::Instant::now(),
+            told: 0,
+        }
+    }
+
+    /// Asks again without waiting, when it is time; the answer is there for one of the next pictures.
+    fn ask_now_and_then(&mut self) {
+        if self.asked.elapsed() < Self::ASK_EVERY {
+            return;
+        }
+        self.asked = std::time::Instant::now();
+        let screen = self.screen.clone();
+        dispatch2::DispatchQueue::main().exec_async(move || {
+            // SAFETY: the main queue runs on the main thread.
+            let stands = unsafe { crate::desktop::shell2::ios::interface_orientation() };
+            screen.store(stands, core::sync::atomic::Ordering::Relaxed);
+        });
+    }
+
+    /// 1 upright, 2 upside down, 3 and 4 on a side; upright while nobody has said.
+    fn stands(&self) -> i64 {
+        match self.screen.load(core::sync::atomic::Ordering::Relaxed) {
+            known @ 1..=4 => known,
+            _ => 1,
+        }
+    }
+
+    /// Tells the connection when the screen stands another way than before.
+    fn turn(&mut self) {
+        let stands = self.stands();
+        if stands == self.told {
+            return;
+        }
+        let Some(connection) = self.connection.as_ref() else {
+            return;
+        };
+        self.told = stands;
+        // SAFETY: a live connection; the setter throws only when the turn is not supported, which is asked first. The four
+        // values of UIInterfaceOrientation and AVCaptureVideoOrientation are the same (AVCam, Apple's sample).
+        // Deprecated since iOS 17 for an angle that means another thing on some iPads; the names mean the same on all.
+        #[allow(deprecated)]
+        unsafe {
+            if connection.isVideoOrientationSupported() {
+                connection.setVideoOrientation(objc2_av_foundation::AVCaptureVideoOrientation(stands as isize));
+            }
+        }
+    }
+
+    /// The size to ask the sensor for, for an upright picture of `width` x `height`: the presets lie on their side.
+    fn sensor_size(&self, width: u32, height: u32) -> (u32, u32) {
+        if matches!(self.stands(), 1 | 2) {
+            (height, width)
+        } else {
+            (width, height)
+        }
+    }
 }
 
 /// Returns `AVCaptureSessionPreset960x540` on macOS only (referencing the symbol on iOS fails
@@ -264,7 +360,15 @@ const DEVICE_TYPE_NAMES: [&core::ffi::CStr; 4] = [
 
 /// Selects the capture device at `index` via `AVCaptureDeviceDiscoverySession`, falling back
 /// to device `0` or `defaultDeviceWithMediaType` and logging discovered devices once.
-unsafe fn select_device(media: &AVMediaType, index: u32) -> Option<Retained<AVCaptureDevice>> { unsafe {
+///
+/// On an iPhone `index` counts among the cameras of the side `facing` (`geometry::choose_camera`): the first one the system
+/// names is the back camera, whatever was asked for.
+#[cfg_attr(not(target_os = "ios"), allow(unused_variables))]
+unsafe fn select_device(
+    media: &AVMediaType,
+    index: u32,
+    facing: azul_core::camera::CameraFacing,
+) -> Option<Retained<AVCaptureDevice>> { unsafe {
     let mut types: Vec<&'static AVCaptureDeviceType> = Vec::new();
     for name in DEVICE_TYPE_NAMES {
         if let Some(t) = devtype_named(name) {
@@ -303,6 +407,22 @@ unsafe fn select_device(media: &AVMediaType, index: u32) -> Option<Retained<AVCa
                 names.join(", ")
             );
         });
+        #[cfg(target_os = "ios")]
+        {
+            use azul_core::camera::CameraFacing;
+            let sides: Vec<Option<CameraFacing>> = (0..count)
+                .map(|i| match devices.objectAtIndex(i).position() {
+                    AVCaptureDevicePosition::Front => Some(CameraFacing::Front),
+                    AVCaptureDevicePosition::Back => Some(CameraFacing::Back),
+                    _ => Some(CameraFacing::External),
+                })
+                .collect();
+            if let Some(chosen) = super::geometry::choose_camera(&sides, facing, index as usize) {
+                crate::plog_info!("[camera] avfoundation: {facing:?} asked, camera {chosen} of {sides:?}");
+                return Some(devices.objectAtIndex(chosen));
+            }
+        }
+        #[cfg(not(target_os = "ios"))]
         if count > 0 {
             let picked = if (index as usize) < count {
                 index as usize
@@ -336,7 +456,11 @@ pub(super) fn open(request: &CaptureRequest) -> u64 {
             Some(m) => m,
             None => return 0,
         };
-        let device = match select_device(media, index) {
+        #[cfg(target_os = "ios")]
+        let mut upright = Upright::asked();
+        #[cfg(target_os = "ios")]
+        let (width, height) = upright.sensor_size(width, height);
+        let device = match select_device(media, index, request.facing) {
             Some(d) => d,
             None => return 0,
         };
@@ -380,12 +504,20 @@ pub(super) fn open(request: &CaptureRequest) -> u64 {
             return 0;
         }
         session.addOutput(&output);
+        // Before the session runs: a turn while it runs costs a few pictures.
+        #[cfg(target_os = "ios")]
+        {
+            upright.connection = output.connectionWithMediaType(media);
+            upright.turn();
+        }
         session.startRunning();
         // After startRunning: the preset has settled the active format.
         apply_fps(&device, request.fps);
 
         let cam = AvfCam {
             session,
+            #[cfg(target_os = "ios")]
+            upright,
             device,
             _delegate: delegate,
             slot,
@@ -411,6 +543,12 @@ pub(super) fn read(handle: u64, out: &mut Vec<u8>) -> CaptureRead {
         Some(c) => c,
         None => return CaptureRead::Ended,
     };
+    // The phone may have been turned since the last picture.
+    #[cfg(target_os = "ios")]
+    {
+        cam.upright.ask_now_and_then();
+        cam.upright.turn();
+    }
     match cam.slot.take_newer(
         &mut cam.last_seq,
         out,
@@ -432,8 +570,11 @@ pub(super) fn reconfigure(handle: u64, request: &CaptureRequest) -> bool {
         Some(c) => c,
         None => return false,
     };
+    let (width, height) = (request.width, request.height);
+    #[cfg(target_os = "ios")]
+    let (width, height) = cam.upright.sensor_size(width, height);
     unsafe {
-        if let Some(preset) = preset_for(request.width, request.height) {
+        if let Some(preset) = preset_for(width, height) {
             cam.session.beginConfiguration();
             if cam.session.canSetSessionPreset(preset) {
                 cam.session.setSessionPreset(preset);
