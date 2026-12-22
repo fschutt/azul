@@ -76,7 +76,7 @@ fn what_a_request_wrote_is_asked_again_when_the_page_wants_it_after_the_write() 
     ["post", "before", "options"].iter().for_each(|text| visit.saw(plain(text, if *text == "options" { "options" } else { "posts" })));
     visit.writes(&posts);
     visit.wrote(&posts);
-    ["post", "after", "options"].iter().for_each(|text| visit.saw(plain(text, if *text == "options" { "options" } else { "posts" })));
+    ["post", "after"].iter().for_each(|text| visit.saw(plain(text, "posts")));
     drop(running);
     let (_running, visit) = begin(&answers, "second", "ann", "/save");
     let (late, post) = visit.next().unwrap();

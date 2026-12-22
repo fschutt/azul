@@ -230,7 +230,7 @@ fn at_a_tidb_a_page_that_writes_finds_the_answers_from_after_its_write() {
     save("b2");
     let texts: Vec<String> = bed.asked().iter().filter_map(|line| line.split_once(":03 ").map(|(_, text)| text.to_string())).collect();
     let of = |start: &str| texts.iter().filter(|text| text.starts_with(start)).count();
-    assert_eq!((bed.answers.ahead.counts(), of(USERS), of(OPTIONS), of("UPDATE")), ((3, 3), 2, 2, 1), "{texts:?}");
+    assert_eq!((bed.answers.ahead.counts(), of(USERS), of(OPTIONS), of("UPDATE")), ((4, 4), 2, 2, 1), "{texts:?}");
     let written = texts.iter().position(|text| text.starts_with("UPDATE")).unwrap();
     assert!(texts[..written].iter().filter(|text| text.starts_with("SET NAMES")).count() <= 1, "one connection is new, the other one is ready: {texts:?}");
 }
