@@ -276,6 +276,7 @@ fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
         View::Runners | View::Secrets | View::Agents | View::Compute => crate::ws_host_runners::page(m, app),
         View::Stores => crate::ws_secrets_ui::page(m, app),
         View::Pages | View::PagesVms | View::Links => crate::ws_host_pages::page(m, app),
+        View::SiteMonitor | View::SiteVersions | View::SiteHealth => crate::ws_host_site::page(m, app),
         View::Databases => crate::ws_host_databases::page(m, app),
         View::Apps | View::Channel => crate::ws_updates::page(m, app),
         View::Storage | View::Services | View::Language => crate::ws_settings::page(m, app),

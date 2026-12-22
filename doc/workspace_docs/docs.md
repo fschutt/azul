@@ -24,7 +24,8 @@ Sidebar navigation lists nine sections in order:
 - Mail: Mailboxes, Set up, Health, Sync, Sending, Reputation, Graphs.
 - People: People, Groups, Permissions.
 - Runners: Runners, Secrets, Agents, Compute, Stores.
-- Pages: Pages, Pages VMs, Share links, and collapsed **Advanced** (databases).
+- Pages: Pages, Pages VMs, Share links, Monitor, Versions, Health.
+- Databases: Databases, with a collapsed **Advanced** part.
 - Updates: Apps, Channel.
 - Settings: Storage, Services, Language.
 
@@ -126,28 +127,31 @@ Deploying uploads a release to every Pages VM for the site:
 
 ## Databases
 
-Database configuration lives under collapsed **Pages › Advanced**. Sites that never open it run on a single database with working defaults. Azlin hosts no databases; Page Proxy connects to owner-hosted or managed databases.
+A site has one database. **Databases** lists it with the site that uses it. The collapsed part **Advanced** holds more servers for one site and the SQL defaults; a site that never opens it runs on a single database with working defaults. Azlin hosts no databases; Page Proxy connects to your own or to managed ones.
 
 - Connections: Lists configured databases per network with engine (`MySQL`, `MariaDB`, or `libSQL`), host, pinned TLS cert, secret name (never the credential value), last check time, and read-only status. **Add a connection** saves credentials straight to the keyring or secret store; per-entry actions include **Check**, **Rotate**, and **Mark as private**.
-- Network mapping: Maps page networks to connection aliases (applied on next deploy).
 - Statements: Reviews new and changed SQL queries per site version (source file/line, query text, lint status, read/write mode, bindings, tables). **Approve** pins the site release record; **Disable** halts a statement immediately; **Set binding** and **Edit limits** customize query behavior.
 - Sign-in: Selects the visitor authentication mode. For site-managed user tables, maps table name, columns, hash algorithm, and claims, with **Save** and **Test sign-in**.
-- Columns: Marks secret columns to redact and per-user ownership columns on user-owned tables.
+- Columns: **Secret columns** under Advanced names the columns that never reach a visitor.
 - Migration: Tracks legacy queries that `azproxy package` could not rewrite automatically, with **Open** and **Mark as done**.
 - Audit and Health: Displays the proxy audit chain and database connection health.
 
 Opening Advanced views never accesses the keyring; keyring reads happen only when clicking Connect, Check, Deploy, or Rotate.
 
-**Topology.** Select one topology per site:
+**Servers.** Under Advanced, choose how the servers of a site stand to each other, add each one with its name, address and password, and press **Save**. The password goes to your servers and is not kept on this computer. Set up the replication at your database, and put `read_only = ON` into the configuration file of each replica: a replica that takes writes is refused.
 
-- Single: One database node (default).
-- Primary and replicas: Routes writes to primary and reads to caught-up replicas; replicas lagging beyond `5` seconds are skipped. **Promote** fails over a replica to primary.
-- Multi-primary: MariaDB Galera, MySQL Group Replication, or Percona XtraDB Cluster (`>= 3` nodes). Any node accepts writes, increasing availability rather than write throughput.
-- Sharded: Citus, Vitess, TiDB, YugabyteDB, or CockroachDB; routes queries by a configured shard-key column to scale write throughput.
+- One database: one server reads and writes (default).
+- Primary and replicas: the primary takes the writes, the replicas the reads. A replica that is more than `5` seconds behind is not read, and a visitor who has just written reads only from a server that has the change (each server of Page Proxy knows the writes that went through it). When the primary does not answer, reads go on and writes get HTTP `503` with `Retry-After`.
+- Multi-primary: MariaDB Galera or MySQL Group Replication with three servers or more. Any member that is in the majority takes writes. This raises availability, not write throughput.
+- Sharded: each value of the shard key lives on one server. The key is a claim of the visitor's sign-in, or, for a site without one, an argument of an approved statement. A shard can have replicas. A server with the role Router takes the statements without a key.
 
-**Managed databases.** Supported targets include AWS RDS/Aurora, PlanetScale, Azure Database for MySQL, Google Cloud SQL, Neon, Supabase, and Citus on Azure. TLS is required by default with server-name verification and certificate pinning or system roots.
+**Make primary** turns a replica into the primary. Page Proxy closes the old primary for writes, waits until the replica has everything, opens the replica and tells every server of the network. When a step fails, nothing is switched. Type the name and the password of an administrator of the database for it; they are used once and kept nowhere. The user of the site itself must not have the rights `SUPER` or `READ_ONLY ADMIN`, because a server that is closed does not stop a user who has them. With a managed database, switch at the provider first, and then here without an administrator.
 
-**SQL defaults.** Defaults cap each site at `8` concurrent database queries, queuing up to `256` reads and `64` writes for `5` seconds before returning HTTP `503` with `Retry-After`, and caching read responses in browsers for `10` seconds. All limits are tunable within hard caps.
+**The primary is gone** is for a server that does not come back. The replica first applies what it has received. Writes that only the old primary had are lost. Keep the old primary switched off until it is set up again as a replica.
+
+**Managed databases.** Page Proxy speaks to MySQL, MariaDB and libSQL. TLS is required by default, and the name of the server is checked against the authorities of the system or against your own one.
+
+**SQL defaults.** Defaults cap each site at `8` concurrent database queries, queuing up to `256` reads and `64` writes for `5` seconds before returning HTTP `503` with `Retry-After`, and keeping the answers of approved reads for `2` seconds. **SQL defaults** under Advanced changes each of them.
 
 ## Runners
 

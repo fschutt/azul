@@ -105,6 +105,11 @@ impl AzproxyConnect {
     /// Runs one command and keeps all it said: the exit status, the standard output (at most [`MAX_OUTPUT_BYTES`], wiped when
     /// it is dropped: a preview link is in it) and the last line of the error output, as [`AzproxyConnect::call`] words it.
     pub(crate) fn run(&self, keychain: Keychain, args: &[String], token: Option<&Secret>) -> Ran {
+        self.run_up_to(MAX_OUTPUT_BYTES, keychain, args, token)
+    }
+
+    /// The same for an answer of up to `most` bytes.
+    pub(crate) fn run_up_to(&self, most: usize, keychain: Keychain, args: &[String], token: Option<&Secret>) -> Ran {
         let stdin = token.map(|token| {
             let bytes = Zeroizing::new(token.expose().as_bytes().to_vec());
             Input::new(move |cap| Ok(bytes.iter().take(cap).copied().collect()))
@@ -126,7 +131,7 @@ impl AzproxyConnect {
         let mut err: Vec<u8> = Vec::new();
         let status = cli::run(args, &env, &mut *out, &mut err);
         drop(env);
-        out.truncate(MAX_OUTPUT_BYTES);
+        out.truncate(most);
         err.truncate(MAX_OUTPUT_BYTES);
         let text = String::from_utf8_lossy(&err).to_string();
         let last = text.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or("").trim().to_string();

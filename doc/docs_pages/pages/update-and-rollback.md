@@ -17,6 +17,12 @@ The first version of a site goes live for everybody at once. After it the site i
 
 A share of N percent gives N of every 100 visitors the new version, and the rest keep the live one. A visitor stays on one version. The first request picks a bucket from 0 to 9999 and sets it in a cookie for a day. A client without a cookie gets its bucket from a hash of the site, the version, its address and its User-Agent. When the share rises, nobody goes back to the old version. While a share is on, answers are private to one visitor in a cache (`Vary: Cookie`, `Cache-Control: private`).
 
+While a share is on, each server compares the two versions every five seconds. A failure is an answer with a status of 500 or more. An app that is still starting and a request that the visitor broke off do not count. The server counts visitors, by their address, and not requests, so one visitor cannot end a rollout; somebody with a dozen addresses can (`go_back = false` turns it off). An address that is on both versions, such as an office or a cache in front of the server, counts for neither. When the new version failed for clearly more visitors in the last ten minutes, the server gives everybody the old version again, keeps the new one on the disk, and says why in `azproxy status --long`. The next `azproxy deploy --percent N` starts a new count. Three settings under `[deploy]` in `sdt.toml` change this:
+
+- `go_back`: `false` turns it off. The default is `true`. These settings need `min_azproxy = "0.3.0"`.
+- `go_back_requests`: the requests the new version must have answered before it is judged. 50; 10 to 1,000,000. A version that fails for each of its first visitors is judged at once.
+- `go_back_percent`: for how many of 100 visitors more than on the old version it may fail. 2; 0 to 100.
+
 The servers keep the last 3 versions (the setting `versions-kept`).
 
 ## Set up

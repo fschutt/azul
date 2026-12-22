@@ -98,6 +98,7 @@ impl Ws {
         match field {
             Field::Networks(field) => self.networks_ui.drafts.set(*field, text),
             Field::Databases(field) => self.databases_ui.drafts.set(*field, text),
+            Field::Adv(field) => self.site_ui.adv.set(*field, text),
             Field::Deploy(field) => self.deploy_ui.drafts.set(*field, text),
             Field::Runners(field) => self.runners_ui.drafts.set(*field, text),
             Field::Ssh(field) => self.ssh_ui.agent.drafts.set(*field, text),
@@ -113,6 +114,7 @@ impl Ws {
         match field {
             Field::Networks(field) => self.networks_ui.drafts.get(*field),
             Field::Databases(field) => self.databases_ui.drafts.get(*field),
+            Field::Adv(field) => self.site_ui.adv.text(*field),
             Field::Deploy(field) => self.deploy_ui.drafts.get(*field),
             Field::Runners(field) => self.runners_ui.drafts.get(*field),
             Field::Ssh(field) => self.ssh_ui.agent.drafts.get(*field),

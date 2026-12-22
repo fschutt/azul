@@ -98,7 +98,7 @@ The tables of `sdt.toml`:
 - `[[cache]]`: `match`, `ttl` (a number with `s`, `m`, `h`, `d` or `y`), `immutable`, `revalidate`, `stale_while_revalidate`, `stale_if_error`. A file whose name carries its hash is `immutable`; the other files are `no-cache`.
 - `[[limit]]`: rate limits for paths, see [Who may visit](/pages/proxy/docs/access).
 - `[optimize]`: `variants` (`["br", "gzip"]`) and `hashed_names` (`"detect"`, `"off"` or a list of patterns).
-- `[deploy]`: `percent`, `preview`, `first` (`"live"` or `"staged"`).
+- `[deploy]`: `percent`, `preview`, `first` (`"live"` or `"staged"`), `go_back`, `go_back_requests`, `go_back_percent`.
 - `[client]`, `[client.app]`, `[[client.runtimes]]`: a page that runs in the browser (kind `client-run`).
 - `[run]`, `[health]`, `[app_cache]`: an app that the app runner starts (kind `wasix`), see [Sites that run an app](/pages/proxy/docs/app-sites).
 

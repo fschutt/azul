@@ -148,6 +148,8 @@ pub(crate) enum Act {
     Networks(crate::ws_networks::NetworksAct),
     /// A button of the Databases section.
     Databases(crate::ws_databases::DatabasesAct),
+    /// A button of the Monitor, Versions and Health pages, or of the advanced part of the databases.
+    Site(crate::ws_site::SiteAct),
     /// A button of the calls to the machines that serve a page.
     Deploy(crate::ws_deploy::DeployAct),
     /// A button of the mesh of the runners.
@@ -574,7 +576,7 @@ fn show_view(ws: &mut Ws, index: usize) {
 pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
     let mut out = Vec::new();
     // the timer of the monitor is no act of the user: it leaves what was last said where it is
-    let by_timer = matches!(act, Act::Monitor(crate::ws_monitor::MonitorAct::Tick) | Act::Deploy(crate::ws_deploy::DeployAct::Look) | Act::Mesh(crate::ws_mesh::MeshAct::Look) | Act::PageConnect(crate::ws_connect::ConnectAct::Poll));
+    let by_timer = matches!(act, Act::Monitor(crate::ws_monitor::MonitorAct::Tick) | Act::Deploy(crate::ws_deploy::DeployAct::Look) | Act::Site(crate::ws_site::SiteAct::Look) | Act::Mesh(crate::ws_mesh::MeshAct::Look) | Act::PageConnect(crate::ws_connect::ConnectAct::Poll));
     if !by_timer && !matches!(&act, Act::Buy(buy) if buy.by_timer()) {
         ws.notice = None;
     }
@@ -651,6 +653,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Programs(act) => crate::ws_host_programs::reduce(ws, act, &mut out),
         Act::Networks(act) => crate::ws_host_networks::reduce(ws, act, &mut out),
         Act::Databases(act) => crate::ws_host_databases::reduce(ws, act, &mut out),
+        Act::Site(act) => crate::ws_host_site::reduce(ws, act, &mut out),
         Act::Deploy(act) => crate::ws_host_deploy::reduce(ws, act, &mut out),
         Act::Mesh(act) => crate::ws_host_mesh::reduce(ws, act, &mut out),
         Act::Login(act) => crate::ws_host_login::reduce(ws, act, &mut out),
@@ -1033,6 +1036,7 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
         Field::PageConnect(crate::ws_connect::ConnectField::ProviderKey) => Some(Act::PageConnect(crate::ws_connect::ConnectAct::SaveKey)),
         Field::PageConnect(crate::ws_connect::ConnectField::OwnerKey) => Some(Act::PageConnect(crate::ws_connect::ConnectAct::ImportKey)),
         Field::PageConnect(_) => Some(Act::PageConnect(crate::ws_connect::ConnectAct::Enter)),
+        Field::Adv(_) => None,
         Field::Databases(_) => Some(Act::Databases(crate::ws_databases::DatabasesAct::Enter)),
         _ => None,
     };
@@ -1180,6 +1184,10 @@ pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCa
         }
     } else {
         return TimerCallbackReturn::terminate_unchanged();
+    }
+    if app.downcast_ref::<Manager>().is_some_and(|m| crate::ws_host_site::due(&m.ws, now())) {
+        let _updated = run_timed(app, &mut info.callback_info, Act::Site(crate::ws_site::SiteAct::Look));
+        return TimerCallbackReturn::continue_and_refresh_dom();
     }
     // the monitor looks at its sources once a step on a worker, whatever page is open
     let redraw = crate::ws_monitor::tick(app, &mut info.callback_info);

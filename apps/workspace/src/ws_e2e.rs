@@ -42,7 +42,7 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 288] = [
+pub(crate) static SCENES: [&str; 296] = [
     "overview",
     "servers",
     "server-detail",
@@ -331,6 +331,14 @@ pub(crate) static SCENES: [&str; 288] = [
     "databases-one",
     "databases",
     "databases-two",
+    "site-monitor",
+    "site-versions",
+    "site-versions-back",
+    "site-health",
+    "databases-advanced",
+    "databases-replicas",
+    "databases-promote",
+    "databases-shards",
 ];
 
 /// What the state op answers for the `view` and the `sheet`.
@@ -419,6 +427,7 @@ pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
     ws.programs_ui = crate::ws_programs::ProgramsUi::default();
     ws.networks_ui = crate::ws_networks::NetworksUi::default();
     ws.databases_ui = crate::ws_databases::DatabasesUi::default();
+    ws.site_ui = crate::ws_site::SiteUi::default();
     ws.deploy_ui = crate::ws_deploy::DeployUi::default();
     ws.mesh_ui = crate::ws_mesh::MeshUi::default();
     ws.connect_ui = crate::ws_connect::ConnectUi::default();
@@ -1271,6 +1280,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         other if crate::ws_e2e_upgrade::is_scene(other) => crate::ws_e2e_upgrade::scene(ws, other)?,
         other if crate::ws_e2e_move_dns::is_scene(other) => crate::ws_e2e_move_dns::scene(ws, other)?,
         other if crate::ws_e2e_buy::is_scene(other) => crate::ws_e2e_buy::scene(ws, other)?,
+        other if crate::ws_e2e_site::is_scene(other) => crate::ws_e2e_site::scene(ws, other)?,
         other if crate::ws_e2e_net::is_scene(other) => crate::ws_e2e_net::scene(ws, other)?,
         other if crate::ws_monitor_scenes::NAMES.contains(&other) => crate::ws_monitor_scenes::apply(ws, other),
         other => match other.strip_prefix("onboarding-").and_then(|n| n.parse::<usize>().ok()) {

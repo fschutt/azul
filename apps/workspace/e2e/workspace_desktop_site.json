@@ -1,0 +1,305 @@
+[
+  {
+    "name": "azworkspace_desktop_site",
+    "description": "Monitor, Versions and Health of one site on a desktop window (1280 x 800, flora), with an invented day and invented servers. The numbers are the ones azproxy counts.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "site-monitor"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-site-monitor"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-site-requests"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-site-errors"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-site-speed"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-site-memory"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-site-surge"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-site-charts"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-site-chart-requests"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-site-chart-app"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-site-empty"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-site-problem"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The monitor of one site: requests, errors, speed and memory of the last 24 hours, with one surge"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "site-versions"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-site-versions"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-site-version-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-site-version-1"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-site-rollout"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-site-rollback"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-site-version-2"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-site-taken-back"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Two versions online: the share and the errors of each"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-site-rollout"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "rollout"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "site-versions-back"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-site-taken-back"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-site-version-1"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The new version failed more often: the servers went back by themselves and say why"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "site-health"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-site-health"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-site-server-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-site-server-1"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-site-kept"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-site-keep-0"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The servers of the site: app, database, memory and certificate, and the pages kept in memory"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "set_mode",
+        "mode": "dark"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "site-monitor"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-site-charts"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The monitor in dark mode"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

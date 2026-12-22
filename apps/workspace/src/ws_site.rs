@@ -1,0 +1,249 @@
+//! The state and the messages of the screens that watch one site (Monitor, Versions, Health: `ws_site_ui`), and the way to the
+//! advanced part of the databases (`ws_advdb`). Every look at the servers is a job; the screens show the last answer and its age.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
+use azworkspace_core::{
+    admin_model::Workspace,
+    pages::PageMode,
+    site_day::{ServerDay, SiteDay},
+    words::Words,
+};
+
+use crate::{
+    screen::{self, Facts},
+    ws_advdb::{AdvAct, AdvAnswer, AdvCall, AdvUi, End},
+    ws_site_backend::SiteBackend,
+};
+
+/// The seconds after which an open screen asks again.
+pub(crate) const LOOK_EVERY: u64 = 60;
+
+/// A site that servers of a network serve.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Site {
+    pub(crate) page: String,
+    pub(crate) name: String,
+    pub(crate) host: String,
+    /// The names of the networks that serve it. Each of them has servers of its own.
+    pub(crate) networks: Vec<String>,
+}
+
+/// The sites that can be watched: the pages with an address and a network.
+pub(crate) fn sites(model: &Workspace) -> Vec<Site> {
+    model
+        .pages
+        .list
+        .iter()
+        .filter(|page| page.mode == PageMode::Proxy && !page.address.is_empty())
+        .filter_map(|page| {
+            let networks: Vec<String> = page.networks.iter().filter_map(|id| model.network(id)).map(|network| network.name.clone()).collect();
+            (!networks.is_empty()).then(|| Site { page: page.id.clone(), name: page.name.clone(), host: page.address.clone(), networks })
+        })
+        .collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SiteAct {
+    /// Shows another site.
+    Pick(String),
+    /// Asks the servers now.
+    Look,
+    Adv(AdvAct),
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SiteUi {
+    /// The address of the site that is shown; the first one when none was picked.
+    pub(crate) host: Option<String>,
+    pub(crate) days: BTreeMap<String, SiteDay>,
+    /// When each site was asked last, answered or not: a server that is down is not asked in a loop.
+    pub(crate) asked: BTreeMap<String, u64>,
+    pub(crate) problem: BTreeMap<String, Words>,
+    pub(crate) adv: AdvUi,
+    /// The sites whose database is being changed: one change at a time.
+    pub(crate) running: BTreeSet<String>,
+    /// How the last change of the database of each site ended. It stays until the next one, also when another site is open by then.
+    pub(crate) told: BTreeMap<String, Words>,
+}
+
+impl SiteUi {
+    /// The site that is shown.
+    pub(crate) fn shown(&self, model: &Workspace) -> Option<Site> {
+        let mut all = sites(model);
+        let at = all.iter().position(|site| Some(&site.host) == self.host.as_ref()).unwrap_or(0);
+        (at < all.len()).then(|| all.swap_remove(at))
+    }
+
+    /// Makes the advanced part the one of `host`. The servers and passwords that were typed for another site are gone: they must not reach
+    /// this one. Says whether it was another one.
+    fn turn_to(&mut self, host: &str) -> bool {
+        let other = self.adv.host.as_deref() != Some(host);
+        if other {
+            self.adv = AdvUi { open: self.adv.open, host: Some(host.to_string()), ..AdvUi::default() };
+        }
+        other
+    }
+}
+
+/// One blocking call.
+#[derive(Clone)]
+pub(crate) struct Job {
+    pub(crate) backend: Arc<dyn SiteBackend>,
+    pub(crate) site: Site,
+    pub(crate) call: Call,
+}
+
+#[derive(Clone)]
+pub(crate) enum Call {
+    Day,
+    Adv(AdvCall),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum Answer {
+    Day { host: String, result: Result<SiteDay, Words> },
+    Adv { host: String, answer: Box<AdvAnswer> },
+}
+
+/// The day on the servers of all networks. A network that does not answer is a server that does not; the reason counts when none does.
+fn day(backend: &dyn SiteBackend, networks: &[String], host: &str) -> Result<SiteDay, Words> {
+    let mut out = SiteDay { host: host.to_string(), servers: Vec::new() };
+    let mut why = None;
+    for network in networks {
+        match backend.day(network, host) {
+            Ok(day) => {
+                for server in day.servers {
+                    if !out.servers.iter().any(|one| one.name == server.name) {
+                        out.servers.push(server);
+                    }
+                }
+            }
+            Err(words) => {
+                out.servers.push(ServerDay { name: network.clone(), ..ServerDay::default() });
+                why.get_or_insert(words);
+            }
+        }
+    }
+    match why {
+        Some(words) if !out.servers.iter().any(|server| server.reachable) => Err(words),
+        _ => Ok(out),
+    }
+}
+
+/// Runs a call. Blocking: on a worker.
+pub(crate) fn run(job: Job) -> Answer {
+    let host = job.site.host.clone();
+    match job.call {
+        Call::Day => Answer::Day { result: day(&*job.backend, &job.site.networks, &host), host },
+        // A change goes to a page with one network only (`update`), and a look asks the first one.
+        Call::Adv(call) => Answer::Adv { answer: Box::new(crate::ws_advdb::run(&*job.backend, job.site.networks.first().map_or("", String::as_str), &host, call)), host },
+    }
+}
+
+/// What the screens ask of the window.
+#[derive(Clone)]
+pub(crate) enum Out {
+    Job { busy: &'static str, job: Job },
+}
+
+pub(crate) type Cmd = screen::Cmd<(), Out>;
+
+fn ask(st: &mut SiteUi, model: &Workspace, f: &Facts<'_>, cmds: &mut Vec<Cmd>) {
+    if let Some(site) = st.shown(model) {
+        st.asked.insert(site.host.clone(), f.now);
+        cmds.push(Cmd::Out(Out::Job { busy: "azworkspace-busy-site", job: Job { backend: f.backends.site.clone(), site, call: Call::Day } }));
+    }
+}
+
+/// Whether the numbers of the site that is shown are old, and nothing else is going on.
+pub(crate) fn due(st: &SiteUi, model: &Workspace, f: &Facts<'_>) -> bool {
+    f.calm && st.shown(model).is_some_and(|site| st.asked.get(&site.host).is_none_or(|at| f.now.saturating_sub(*at) >= LOOK_EVERY))
+}
+
+pub(crate) fn update(st: &mut SiteUi, model: &Workspace, f: &Facts<'_>, act: SiteAct) -> Vec<Cmd> {
+    let mut cmds = Vec::new();
+    match act {
+        SiteAct::Pick(host) => {
+            st.turn_to(&host);
+            st.host = Some(host);
+            if st.adv.open {
+                return update(st, model, f, SiteAct::Adv(AdvAct::Look));
+            }
+            if due(st, model, f) {
+                ask(st, model, f, &mut cmds);
+            }
+        }
+        SiteAct::Look => ask(st, model, f, &mut cmds),
+        SiteAct::Adv(act) => {
+            let Some(site) = st.shown(model) else { return cmds };
+            let may = f.may_manage_servers(model);
+            // The page that was open is gone or has another address: what is on the screen belongs to that one.
+            let act = if st.turn_to(&site.host) && !matches!(act, AdvAct::Toggle) { AdvAct::Look } else { act };
+            if act.changes_servers() {
+                let refused = if st.running.contains(&site.host) {
+                    Some("azworkspace-advdb-running")
+                } else if site.networks.len() > 1 {
+                    // Each network has its own proxies. One that is not told goes on with the servers of before.
+                    Some("azworkspace-advdb-several-networks")
+                } else {
+                    None
+                };
+                if let Some(key) = refused {
+                    return vec![Cmd::Notice(Some(Words::new(key)))];
+                }
+            }
+            match crate::ws_advdb::update(&mut st.adv, act, may, f.backends.site.has_topologies()) {
+                Ok(None) => cmds.push(Cmd::Notice(None)),
+                Ok(Some(call)) => {
+                    if call.is_change() {
+                        st.running.insert(site.host.clone());
+                        st.told.remove(&site.host);
+                    }
+                    cmds.push(Cmd::Notice(None));
+                    cmds.push(Cmd::Out(Out::Job { busy: "azworkspace-busy-databases", job: Job { backend: f.backends.site.clone(), site, call: Call::Adv(call) } }));
+                }
+                Err(words) => cmds.push(Cmd::Notice(Some(words))),
+            }
+        }
+    }
+    cmds
+}
+
+pub(crate) fn apply(st: &mut SiteUi, model: &Workspace, answer: Answer) -> Vec<Cmd> {
+    match answer {
+        Answer::Day { host, result } => {
+            match result {
+                Ok(day) => {
+                    st.problem.remove(&host);
+                    st.days.insert(host, day);
+                }
+                // The last numbers stay, with their age; the reason is over them.
+                Err(words) => {
+                    st.problem.insert(host, words);
+                }
+            }
+            Vec::new()
+        }
+        Answer::Adv { host, answer } => {
+            if answer.end != End::Looked {
+                st.running.remove(&host);
+                // How a change ended is never dropped: a person may have to close a server by hand because of it.
+                if let Some(tell) = &answer.tell {
+                    st.told.insert(host.clone(), tell.clone());
+                }
+            }
+            if st.shown(model).is_none_or(|site| site.host != host) || st.adv.host.as_deref() != Some(host.as_str()) {
+                return if answer.end == End::Looked { Vec::new() } else { vec![Cmd::Notice(Some(Words::new("azworkspace-advdb-elsewhere").arg("site", host)))] };
+            }
+            vec![Cmd::Notice(crate::ws_advdb::apply(&mut st.adv, *answer))]
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "ws_site_test.rs"]
+mod ws_site_test;

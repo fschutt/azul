@@ -147,7 +147,7 @@ fn row(app: &RefAny, st: &DatabasesUi, database: &Database, index: usize, may: b
 }
 
 /// The Databases page: the list, or the guide's row while the list is empty.
-pub(crate) fn page(st: &DatabasesUi, model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Dom {
+pub(crate) fn page(st: &DatabasesUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, advanced: Option<Dom>) -> Dom {
     let may = f.may_manage_servers(model);
     let add = act(DatabasesAct::Sheet(DatabaseSheet::Add));
     let list = &model.databases.list;
@@ -167,6 +167,7 @@ pub(crate) fn page(st: &DatabasesUi, model: &Workspace, f: &Facts<'_>, app: &Ref
     if f.backends.databases.is_sample() {
         children.push(muted(&t("azworkspace-backend-sample")).with_id("workspace-databases-sample"));
     }
+    children.extend(advanced);
     frame_page("workspace-page-databases", children)
 }
 

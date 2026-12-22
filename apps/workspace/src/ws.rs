@@ -257,6 +257,8 @@ pub(crate) enum Field {
     Networks(crate::ws_networks::NetworkField),
     /// A text of the databases (the name and the address of the one being added; an address never holds a password).
     Databases(crate::ws_databases::DatabaseField),
+    /// A text of the advanced part of the databases (a password among them).
+    Adv(crate::ws_advdb::AdvField),
     /// A text of the Runners section (the name of a secret or of an agent being put into the list; never the secret itself).
     Runners(crate::ws_runners::RunnerField),
     /// A text of the SSH keys (a passphrase, a password: in memory only, cleared when used).
@@ -340,7 +342,7 @@ impl Drafts {
             // the texts of the networks are kept by their screen (`Ws::draft`)
             Field::Networks(_) => "",
             // the texts of the databases are kept by their screen (`Ws::draft`)
-            Field::Databases(_) => "",
+            Field::Databases(_) | Field::Adv(_) => "",
             // the texts of the Runners section are kept by their screen (`Ws::draft`)
             Field::Runners(_) | Field::Ssh(_) => "",
             // the texts of the pages are kept by their screen (`Ws::draft`)
@@ -392,7 +394,7 @@ impl Drafts {
             // the texts of the networks are kept by their screen (`Ws::keep_draft`)
             Field::Networks(_) => return,
             // the texts of the databases are kept by their screen (`Ws::keep_draft`)
-            Field::Databases(_) => return,
+            Field::Databases(_) | Field::Adv(_) => return,
             // the texts of the Runners section are kept by their screen (`Ws::keep_draft`)
             Field::Runners(_) | Field::Ssh(_) => return,
             // the texts of the pages are kept by their screen (`Ws::keep_draft`)
@@ -689,6 +691,8 @@ pub(crate) struct Ws {
     pub(crate) networks_ui: crate::ws_networks::NetworksUi,
     /// What the databases screen holds: the form of the one being added.
     pub(crate) databases_ui: crate::ws_databases::DatabasesUi,
+    /// The site that is watched, and the advanced part of the databases.
+    pub(crate) site_ui: crate::ws_site::SiteUi,
     /// What the window holds of the calls to the machines that serve the pages.
     pub(crate) deploy_ui: crate::ws_deploy::DeployUi,
     /// The machines of the mesh and the requests to join.
@@ -809,6 +813,7 @@ impl Ws {
             programs_ui: crate::ws_programs::ProgramsUi::default(),
             networks_ui: crate::ws_networks::NetworksUi::default(),
             databases_ui: crate::ws_databases::DatabasesUi::default(),
+            site_ui: crate::ws_site::SiteUi::default(),
             deploy_ui: crate::ws_deploy::DeployUi::default(),
             mesh_ui: crate::ws_mesh::MeshUi::default(),
             ssh_ui: crate::ws_sshkeys::SshUi::default(),
