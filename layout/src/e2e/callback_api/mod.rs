@@ -335,15 +335,6 @@ impl FromApiArg for Selection {
     }
 }
 
-impl FromApiArg for azul_core::selection::SelectionVec {
-    fn from_api_arg(v: &Value, field: &str, cx: &ArgCtx<'_>) -> Result<Self, String> {
-        let items = v.as_array().ok_or_else(|| wrong(cx, field, "an array of selections", v))?;
-        let parsed: Result<Vec<Selection>, String> =
-            items.iter().map(|s| Selection::from_api_arg(s, field, cx)).collect();
-        parsed.map(Into::into)
-    }
-}
-
 impl FromApiArg for azul_core::selection::DocumentSelectionSpanVec {
     fn from_api_arg(v: &Value, field: &str, cx: &ArgCtx<'_>) -> Result<Self, String> {
         let items = v.as_array().ok_or_else(|| wrong(cx, field, "an array of {node, start_byte, end_byte}", v))?;

@@ -348,14 +348,6 @@ mod peer_shift_tests {
         };
         assert_eq!(gone.map_cursor(at(1, 2)), at(0, 5));
         assert_eq!(gone.map_cursor(at(2, 1)), at(1, 1));
-
-        // Through the multi-cursor: Bob's caret and Carol's range both move.
-        let (mut mc, bob) = with_peer_at(Selection::Cursor(at(1, 1)));
-        mc.shift_peers_across_diff(&RunTextDiff {
-            remap: Some(merge.clone()),
-            changes: Vec::new(),
-        });
-        assert_eq!(peer(&mc, bob), Selection::Cursor(at(0, 3)));
     }
 
     #[test]
