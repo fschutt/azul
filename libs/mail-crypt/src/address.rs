@@ -24,7 +24,9 @@ pub fn normal(address: &str) -> Option<String> {
             && !label.ends_with('-')
             && label.chars().all(|c| if c.is_ascii() { c.is_ascii_alphanumeric() || c == '-' } else { c.is_alphanumeric() })
     });
-    (local_ok && domain_ok).then(|| address.to_lowercase())
+    // The Kelvin sign is a letter whose small form is the `k` of ASCII: two addresses would be one.
+    let is_two = address.chars().any(|c| !c.is_ascii() && c.to_lowercase().any(|small| small.is_ascii()));
+    (local_ok && domain_ok && !is_two).then(|| address.to_lowercase())
 }
 
 /// Whether two addresses are the same mailbox.

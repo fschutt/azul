@@ -191,6 +191,9 @@ fn carried_attachments(s: &MailApp, kind: ComposeKind) -> Vec<AttachedFile> {
     let Some(open) = s.open.as_ref() else {
         return Vec::new();
     };
+    if !crate::ui_crypt::may_quote(open.crypt.as_ref(), kind) {
+        return Vec::new();
+    }
     let opened = open.crypt.as_ref().filter(|shown| !shown.parts.is_empty());
     let parts: Vec<message::AttachmentPart> = if let Some(shown) = opened {
         shown.parts.iter().flat_map(|part| message::attachment_parts(part.bytes.expose())).collect()
@@ -446,7 +449,10 @@ fn open_compose_from(
     kind: ComposeKind,
     given: Option<(StartFields, RichTextDoc)>,
 ) {
-    let original = s.open.as_ref().and_then(|o| o.view.clone());
+    let original = s
+        .open
+        .as_ref()
+        .and_then(|open| Some(crate::ui_crypt::to_answer(open.view.as_ref()?, &open.entry.subject, open.crypt.as_ref(), kind)));
     let (account_id, from) = match sender_account(s, kind) {
         Some(account) => (account.id.clone(), account.sender()),
         None => {

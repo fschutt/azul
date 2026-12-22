@@ -954,10 +954,15 @@ azmail-crypt-state-expired = Abgelaufen am { $date }
 azmail-crypt-state-revoked = Widerrufen
 azmail-crypt-state-verified = Geprüft
 azmail-crypt-state-first = Nicht geprüft
-azmail-crypt-imported = { $count ->
-    [one] 1 Schlüssel importiert
-   *[other] { $count } Schlüssel importiert
-}
+azmail-crypt-imported-own = Ihr Schlüssel wurde importiert
+azmail-crypt-imported = Schlüssel importiert: { $who }
+azmail-crypt-choose = Die Datei nennt mehrere Adressen. Für wen ist der Schlüssel?
+azmail-crypt-add = Für diese Adresse hinzufügen
+azmail-crypt-import-mine = Als meinen Schlüssel importieren
+azmail-crypt-ask-mine = Ist das Ihr eigener Schlüssel? Die Datei enthält den privaten Schlüssel für { $who }. Wer die Datei sonst noch hat, kann Ihre E-Mails lesen.
+azmail-crypt-left-out = Nicht übernommen, weil der verschlüsselte Text sie nicht nennt: { $who }
+azmail-crypt-add-all = Alle hinzufügen
+azmail-crypt-unverified-for = Schlüssel nicht geprüft: { $who }
 azmail-crypt-found = Schlüssel für { $found } von { $asked } Empfängern gefunden
 azmail-crypt-ask-revoke = Schlüssel endgültig widerrufen? Kontakte verwenden ihn nicht mehr, sobald sie den widerrufenen Schlüssel erhalten.
 azmail-crypt-ask-delete = Schlüssel löschen? Damit verschlüsselte Nachrichten öffnet nur noch die Wiederherstellungsdatei.

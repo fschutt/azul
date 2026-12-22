@@ -1816,6 +1816,7 @@ dependencies = [
  "imap",
  "imap-proto",
  "lettre",
+ "log",
  "mail-parser",
  "microdns 0.2.1",
  "micromail",

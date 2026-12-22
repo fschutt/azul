@@ -144,7 +144,7 @@ fn to_one_of(
         let handing = Arc::new(Handing::default());
         let (tell, told) = mpsc::channel();
         let (work, begun, server) = (job.clone(), handing.clone(), host.clone());
-        let started = thread::Builder::new().name(String::from("azmail-deliver")).spawn(move || {
+        let started = thread::Builder::new().name(String::from("mail to a server")).spawn(move || {
             let (settings, from, recipients, message) = &*work;
             to_server(settings, &server, port, from, recipients, message, &begun, |went| {
                 // Nobody listens any more: the time was up.

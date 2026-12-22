@@ -13,10 +13,7 @@
 //! notification. Where a message that is being written touches the disk or a server is listed at
 //! [`Seal`].
 
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex, PoisonError},
-};
+use std::{collections::BTreeMap, sync::Arc};
 
 use azmail_crypt::{
     address,
@@ -34,7 +31,10 @@ use azmail_crypt::{
     write::Writer,
     Cert, Error, Fingerprint, Limits, OsRng, SecretBytes, SecretText,
 };
-use azul_storage::keyring::KeyringStore;
+use azul_storage::{
+    keyring::KeyringStore,
+    lock::{HeldLock, LockDir},
+};
 
 use crate::{
     account,
@@ -48,6 +48,8 @@ pub(crate) static ENGINE: Rpgp = Rpgp;
 
 const FOLDER: &str = "keys";
 const BOOK: &str = "keys/contacts.json";
+/// How long a writer of the key files waits for another one, who may be waiting for an answer of the system's keyring.
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The key files of an account, through the one drive every file of AzMail is written through.
 struct Files(MailStore);
@@ -88,16 +90,20 @@ impl Certs for Known {
         found
     }
 
+    /// An own key signs for its one address, and for a contact whose key it is too; whoever made it can have written others
+    /// into it.
     fn is_of(&self, cert: &Cert, address: &str) -> bool {
-        self.book.is_of(cert, address) || self.own.iter().any(|k| k.cert.fingerprint == cert.fingerprint && address::same(&k.address, address))
+        match self.own.iter().find(|own| own.cert.fingerprint == cert.fingerprint) {
+            Some(own) => {
+                let held = self.book.contact(address).and_then(|contact| contact.key.as_ref());
+                address::same(&own.address, address) || held.is_some_and(|held| held.cert.fingerprint == cert.fingerprint)
+            }
+            None => self.book.is_of(cert, address),
+        }
     }
 }
 
 impl Known {
-    pub(crate) fn own_ids(&self) -> Vec<Fingerprint> {
-        self.own.iter().map(|k| k.cert.fingerprint.clone()).collect()
-    }
-
     /// The own key that is in use for an address.
     pub(crate) fn own_for(&self, wanted: &str, now: i64) -> Option<&OwnKey> {
         let valid = |k: &&OwnKey| {
@@ -119,8 +125,6 @@ pub(crate) struct Crypt {
     pub(crate) then: Option<crate::compose::ComposeKind>,
     /// The path of a message the person opened that is still being downloaded.
     pub(crate) downloading: Option<String>,
-    /// One writer of the key files at a time.
-    pub(crate) lock: Arc<Mutex<()>>,
 }
 
 /// The most real subjects kept in memory.
@@ -196,7 +200,6 @@ pub(crate) struct Desk {
     pub(crate) account_id: String,
     /// The person's keyring: the first use opens the app's gate, so it is held by what the person started only.
     pub(crate) ring: Arc<dyn KeyringStore>,
-    pub(crate) lock: Arc<Mutex<()>>,
 }
 
 impl Desk {
@@ -207,10 +210,20 @@ impl Desk {
         work(&Custody { files: &files, ring: &*self.ring, engine: &ENGINE, scope: scope(&self.account_id), limits: &limits })
     }
 
+    /// The one writer of the account's key files, among the Threads of this AzMail and among several AzMail on this
+    /// computer.
+    fn one_writer(&self) -> Result<HeldLock, Error> {
+        let folder = account::account_dir(&self.root, &self.account_id).path().join(FOLDER);
+        LockDir::new(folder).lock_best_effort(FOLDER, LOCK_WAIT).map_err(|why| {
+            eprintln!("[azmail] {why}");
+            Error::Io(std::io::ErrorKind::WouldBlock)
+        })
+    }
+
     /// Changes the contacts' keys: the file is read, changed and written while no other Thread does the same.
     /// Files that cannot be read are left as they are.
     pub(crate) fn change<T>(&self, change: impl FnOnce(&mut KeyBook) -> Result<T, Error>) -> Result<(T, Known), Error> {
-        let _one = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let _one = self.one_writer()?;
         let mut known = load(&self.root, &self.account_id);
         if let Some(why) = known.problem {
             return Err(why);
@@ -235,6 +248,8 @@ pub(crate) struct Shown {
     pub(crate) parts: Vec<Part>,
     /// It is being opened: the parts come from a Thread.
     pub(crate) busy: bool,
+    /// The address lines that stand outside of its encryption only ([`read::Section::only_outside`]).
+    pub(crate) only_outside: Vec<&'static str>,
 }
 
 /// One document of a message.
@@ -292,7 +307,7 @@ pub(crate) fn look(raw: &[u8]) -> Look {
 #[must_use]
 pub(crate) fn closed(raw: &[u8], busy: bool) -> Option<Shown> {
     let look = look(raw);
-    (look.encrypted || look.signed).then(|| Shown { bar: None, rules: Rules::from_outside(look), parts: Vec::new(), busy })
+    (look.encrypted || look.signed).then(|| Shown { bar: None, rules: Rules::from_outside(look), parts: Vec::new(), busy, only_outside: Vec::new() })
 }
 
 /// Opens a message (blocking; the keyring may ask).
@@ -302,6 +317,9 @@ pub(crate) fn open(desk: &Desk, asked: &Opening, now: i64) -> Opened {
     let raw = crate::head::Head::read(&asked.raw).certain(&asked.raw);
     let (mut known, mut offer) = (load(&desk.root, &desk.account_id), None);
     let mut changed = false;
+    // The key of the sender that the person compared.
+    let compared = address::single(&asked.from)
+        .and_then(|from| known.book.contact(&from)?.key.as_ref().filter(|held| held.verified.is_some()).map(|held| held.cert.fingerprint.clone()));
     if asked.learn && known.problem.is_none() {
         // The key in the message first: the signature may be made with it.
         let entity = azmail_crypt::text::crlf(&raw);
@@ -322,15 +340,16 @@ pub(crate) fn open(desk: &Desk, asked: &Opening, now: i64) -> Opened {
     });
     let shown = read.map(|reading| {
         let look = look(&asked.raw);
-        if let Some(inside) = reading.gossip_from.as_ref().filter(|_| asked.learn) {
+        if let Some(inside) = reading.gossip_from.as_ref().filter(|_| asked.learn && is_signed_by(&reading, compared.as_ref())) {
             if let Some(new) = take_gossip(desk, inside, &asked.from, now) {
                 changed |= new.book != known.book;
                 known = new;
             }
         }
         let rules = Rules::of(&reading, look);
-        let bar = display::bar(&reading, &known.book, &known.own_ids());
+        let bar = display::bar(&reading, &known.book, &known.own);
         let mut parts = Vec::new();
+        let only_outside = reading.sections.iter().filter(|s| s.encrypted).flat_map(|s| s.only_outside.clone()).collect();
         for section in reading.sections {
             let Content::Message(bytes) = section.content else {
                 continue;
@@ -350,12 +369,22 @@ pub(crate) fn open(desk: &Desk, asked: &Opening, now: i64) -> Opened {
                 signed: section.signature != read::Signature::None,
             });
         }
-        Shown { bar, rules, parts, busy: false }
+        Shown { bar, rules, parts, busy: false, only_outside }
     });
-    Opened { path: asked.path.clone(), shown, known: changed.then_some(known), offer }
+    // As it is now: reading took its time, and the keys may have changed meanwhile.
+    let known = changed.then(|| load(&desk.root, &desk.account_id));
+    Opened { path: asked.path.clone(), shown, known, offer }
 }
 
-/// The keys of the other recipients inside an encrypted message.
+/// Whether the whole message is signed by its sender with the key `known`, which the person compared. Anybody can write
+/// "the key of BEN is this one" into an encrypted message, and bring a key of his own to sign it with, in the same message
+/// or in one before.
+fn is_signed_by(reading: &read::Reading, known: Option<&Fingerprint>) -> bool {
+    !reading.sections.is_empty()
+        && reading.sections.iter().all(|s| matches!(&s.signature, read::Signature::Sender(cert) if known == Some(&cert.fingerprint)) && !s.other_sender)
+}
+
+/// The keys of the other recipients inside an encrypted message; `inside` is what its signature covers.
 fn take_gossip(desk: &Desk, inside: &SecretBytes, from: &str, now: i64) -> Option<Known> {
     let limits = Limits::default();
     let entity = Entity::parse(inside.expose(), &limits).ok()?;
@@ -374,8 +403,9 @@ fn take_gossip(desk: &Desk, inside: &SecretBytes, from: &str, now: i64) -> Optio
         for header in &headers {
             // One key that does not read takes nothing from the others.
             if let Ok(certs) = ENGINE.public_keys(&header.key, &limits) {
-                for cert in certs.iter().filter(|c| c.has_address(&header.address)).take(1) {
-                    let _ = book.offer(&header.address, cert, Source::Gossip, now, &ENGINE, &limits);
+                let cert = certs.iter().find(|c| c.has_address(&header.address)).and_then(|c| ENGINE.only_address(c, &header.address, &limits).ok());
+                if let Some(cert) = cert {
+                    let _ = book.offer(&header.address, &cert, Source::Gossip, now, &ENGINE, &limits);
                 }
             }
         }
@@ -465,9 +495,12 @@ pub(crate) struct Missing {
     pub(crate) nobody: Vec<String>,
     /// Recipients whose key changed.
     pub(crate) changed: Vec<String>,
+    /// Recipients with a key that nobody compared. The message can go out.
+    pub(crate) unverified: Vec<String>,
 }
 
 impl Missing {
+    /// Whether every recipient has a key to use.
     pub(crate) fn is_empty(&self) -> bool {
         self.nobody.is_empty() && self.changed.is_empty()
     }
@@ -481,7 +514,12 @@ pub(crate) fn parties(known: &Known, addresses: &[String], now: i64) -> (Vec<Par
         let own = known.own_for(&address, now).map(|own| own.cert.clone());
         let cert = match (own, known.book.choose(&address, now)) {
             (Some(own), _) => Some(own),
-            (None, Choice::Use { cert, .. }) => Some(cert),
+            (None, Choice::Use { cert, verified }) => {
+                if !verified {
+                    missing.unverified.push(address.clone());
+                }
+                Some(cert)
+            }
             (None, Choice::Ask { .. }) => {
                 missing.changed.push(address.clone());
                 None
@@ -570,10 +608,16 @@ pub(crate) enum KeyWork {
     Create {
         user_id: String,
     },
-    /// A key file: own secret keys, or a contact's public ones.
+    /// A key file: own secret keys, or a contact's public ones. `mine`: the person said that the secret keys are theirs.
     Import {
         file: Vec<u8>,
         passphrase: Option<Arc<SecretText>>,
+        mine: bool,
+    },
+    /// The keys of a file for the addresses the person chose ([`KeyDone::Choose`]).
+    Add {
+        file: Vec<u8>,
+        chosen: Vec<Named>,
     },
     /// The recovery file of an own key, with its code.
     Recovery(Fingerprint),
@@ -583,9 +627,10 @@ pub(crate) enum KeyWork {
     Expiry(Fingerprint, Option<i64>),
     Revoke(Fingerprint),
     DeleteOwn(Fingerprint),
-    /// The contact's changed key is taken, or the old one kept.
+    /// The contact's changed key `seen` is taken, or the old one kept.
     Decide {
         address: String,
+        seen: Fingerprint,
         take: bool,
     },
     /// The person compared the fingerprint.
@@ -603,14 +648,27 @@ pub(crate) enum KeyWork {
     },
 }
 
+/// A key of a file and one address it names. Whoever makes a key writes the addresses into it, also those of others.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Named {
+    pub(crate) address: String,
+    pub(crate) fingerprint: Fingerprint,
+}
+
 /// What the Thread did.
 pub(crate) enum KeyDone {
     Nothing,
-    /// How many own keys and how many contacts' keys came in.
+    /// How many own keys came in, for which contacts one, and for which it waits beside the one they have.
     Imported {
         own: usize,
-        contacts: usize,
+        contacts: Vec<String>,
+        waiting: Vec<String>,
     },
+    /// The file holds secret keys for the own address, which are not among the own ones: the person says whether they made
+    /// them. Whoever gave them the file could read their mail otherwise. Nothing was changed.
+    IsItMine(Vec<Named>),
+    /// The file names several addresses: the person says for which of them its keys are taken. Nothing was changed.
+    Choose(Vec<Named>),
     /// The file to save, and the code to show once.
     Recovery {
         key: Fingerprint,
@@ -638,26 +696,26 @@ pub(crate) fn work(
 
 fn do_work(desk: &Desk, own_address: &str, work: &KeyWork, now: i64, fetch: &mut dyn azmail_crypt::wkd::Fetch) -> Result<KeyDone, Error> {
     let limits = Limits::default();
-    let one_writer = || desk.lock.lock().unwrap_or_else(PoisonError::into_inner);
     match work {
         KeyWork::Create { user_id } => {
-            let _one = one_writer();
+            let _one = desk.one_writer()?;
             let key = ENGINE.create(&NewKey { user_id: user_id.clone(), created: now, expires: None }, &mut OsRng)?;
             desk.with_custody(|custody| custody.keep(&key, own_address, &mut OsRng))?;
             Ok(KeyDone::Nothing)
         }
-        KeyWork::Import { file, passphrase } => import(desk, own_address, file, passphrase.as_deref(), now),
+        KeyWork::Import { file, passphrase, mine } => import(desk, own_address, file, passphrase.as_deref(), *mine, now),
+        KeyWork::Add { file, chosen } => add(desk, &public_keys(file)?, chosen, now),
         KeyWork::Recovery(fingerprint) => {
             let made = desk.with_custody(|custody| recovery::make(&custody.open(fingerprint)?, &ENGINE, &mut OsRng))?;
             Ok(KeyDone::Recovery { key: fingerprint.clone(), file: made.file, code: made.code })
         }
         KeyWork::Saved(fingerprint) => {
-            let _one = one_writer();
+            let _one = desk.one_writer()?;
             desk.with_custody(|custody| custody.mark_saved(fingerprint))?;
             Ok(KeyDone::Nothing)
         }
         KeyWork::Expiry(fingerprint, expires) => {
-            let _one = one_writer();
+            let _one = desk.one_writer()?;
             desk.with_custody(|custody| {
                 let key = ENGINE.set_expiry(&custody.open(fingerprint)?, *expires, now, &mut OsRng)?;
                 custody.keep(&key, own_address, &mut OsRng)
@@ -665,7 +723,7 @@ fn do_work(desk: &Desk, own_address: &str, work: &KeyWork, now: i64, fetch: &mut
             Ok(KeyDone::Nothing)
         }
         KeyWork::Revoke(fingerprint) => {
-            let _one = one_writer();
+            let _one = desk.one_writer()?;
             desk.with_custody(|custody| {
                 let key = ENGINE.revoke(&custody.open(fingerprint)?, RevocationReason::Unspecified, now, &mut OsRng)?;
                 custody.keep(&key, own_address, &mut OsRng)
@@ -673,12 +731,12 @@ fn do_work(desk: &Desk, own_address: &str, work: &KeyWork, now: i64, fetch: &mut
             Ok(KeyDone::Nothing)
         }
         KeyWork::DeleteOwn(fingerprint) => {
-            let _one = one_writer();
+            let _one = desk.one_writer()?;
             desk.with_custody(|custody| custody.delete(fingerprint))?;
             Ok(KeyDone::Nothing)
         }
-        KeyWork::Decide { address, take } => {
-            desk.change(|book| Ok(if *take { book.take_changed(address) } else { book.keep_old(address) }))?;
+        KeyWork::Decide { address, seen, take } => {
+            desk.change(|book| Ok(if *take { book.take_changed(address, seen) } else { book.keep_old(address, seen) }))?;
             Ok(KeyDone::Nothing)
         }
         KeyWork::Verify { address, fingerprint, on } => {
@@ -713,8 +771,9 @@ fn do_work(desk: &Desk, own_address: &str, work: &KeyWork, now: i64, fetch: &mut
     }
 }
 
-/// A key file: every own key in it is kept, every public key is offered to the contacts it names.
-fn import(desk: &Desk, own_address: &str, file: &[u8], passphrase: Option<&SecretText>, now: i64) -> Result<KeyDone, Error> {
+/// A key file: every own key in it is kept. A public key goes to the contact it names; when the file names several
+/// addresses the person is asked first.
+fn import(desk: &Desk, own_address: &str, file: &[u8], passphrase: Option<&SecretText>, mine: bool, now: i64) -> Result<KeyDone, Error> {
     let limits = Limits::default();
     let is_secret = armor::blocks(file, &limits).is_ok_and(|blocks| blocks.iter().any(|b| b.kind == Kind::PrivateKey));
     // Binary data does not say what it is before it is read.
@@ -724,35 +783,65 @@ fn import(desk: &Desk, own_address: &str, file: &[u8], passphrase: Option<&Secre
         Err(_) => Vec::new(),
     };
     if !secret.is_empty() {
-        let _one = desk.lock.lock().unwrap_or_else(PoisonError::into_inner);
-        let own = desk.with_custody(|custody| {
-            let mut own = 0;
-            for key in secret.iter().filter(|key| key.cert.has_address(own_address)) {
-                custody.keep(key, own_address, &mut OsRng)?;
-                own += 1;
-            }
-            Ok(own)
-        })?;
-        return if own == 0 { Err(Error::Refused("user-id")) } else { Ok(KeyDone::Imported { own, contacts: 0 }) };
+        let own: Vec<_> = secret.iter().filter(|key| key.cert.has_address(own_address)).collect();
+        if own.is_empty() {
+            return Err(Error::Refused("user-id"));
+        }
+        let _one = desk.one_writer()?;
+        let known = load(&desk.root, &desk.account_id).own;
+        let new = own.iter().map(|key| &key.cert.fingerprint).filter(|key| known.iter().all(|own| own.cert.fingerprint != **key));
+        let new: Vec<Named> = new.map(|key| Named { address: own_address.to_string(), fingerprint: key.clone() }).collect();
+        if !mine && !new.is_empty() {
+            return Ok(KeyDone::IsItMine(new));
+        }
+        desk.with_custody(|custody| own.iter().try_for_each(|key| custody.keep(key, own_address, &mut OsRng)))?;
+        return Ok(KeyDone::Imported { own: own.len(), contacts: Vec::new(), waiting: Vec::new() });
     }
-    let data = armor::data_of(file, Kind::PublicKey, &limits)?;
-    let certs = ENGINE.public_keys(&data, &limits)?;
-    let (contacts, _) = desk.change(|book| {
-        let mut contacts = 0;
-        for cert in &certs {
-            let named: Vec<String> = cert.user_ids.iter().filter_map(|id| address::of_user_id(id)).collect();
-            for address in named {
-                if book.offer(&address, cert, Source::Import, now, &ENGINE, &limits).is_ok() {
-                    contacts += 1;
-                }
+    let certs = public_keys(file)?;
+    let mut named: Vec<Named> = Vec::new();
+    for cert in &certs {
+        for address in cert.user_ids.iter().filter_map(|id| address::of_user_id(id)) {
+            let one = Named { address, fingerprint: cert.fingerprint.clone() };
+            if !named.contains(&one) {
+                named.push(one);
             }
         }
-        Ok(contacts)
+    }
+    if named.len() > 1 { Ok(KeyDone::Choose(named)) } else { add(desk, &certs, &named, now) }
+}
+
+/// The public keys of a file.
+fn public_keys(file: &[u8]) -> Result<Vec<Cert>, Error> {
+    let limits = Limits::default();
+    ENGINE.public_keys(&armor::data_of(file, Kind::PublicKey, &limits)?, &limits)
+}
+
+/// Offers each chosen key to the contact with the chosen address, and to no other.
+fn add(desk: &Desk, certs: &[Cert], chosen: &[Named], now: i64) -> Result<KeyDone, Error> {
+    let limits = Limits::default();
+    let ((contacts, waiting), _) = desk.change(|book| {
+        let (mut contacts, mut waiting): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+        for one in chosen {
+            let Some(cert) = certs.iter().find(|cert| cert.fingerprint == one.fingerprint && cert.has_address(&one.address)) else {
+                continue;
+            };
+            // What is kept names this address alone, so that nobody else is signed for by it.
+            let kept = ENGINE.only_address(cert, &one.address, &limits)?;
+            let list = match book.offer(&one.address, &kept, Source::Import, now, &ENGINE, &limits) {
+                Ok(Offer::Changed) => &mut waiting,
+                Ok(_) => &mut contacts,
+                Err(_) => continue,
+            };
+            if !list.contains(&one.address) {
+                list.push(one.address.clone());
+            }
+        }
+        Ok((contacts, waiting))
     })?;
-    if contacts == 0 {
+    if contacts.is_empty() && waiting.is_empty() {
         return Err(Error::Refused("key-not-usable"));
     }
-    Ok(KeyDone::Imported { own: 0, contacts })
+    Ok(KeyDone::Imported { own: 0, contacts, waiting })
 }
 
 /// An own public key as a file for somebody else.
@@ -779,6 +868,7 @@ pub(crate) fn opened(s: &mut crate::MailApp, account_id: &str, answer: &mut Open
             rules: Rules::from_outside(Look { encrypted: true, signed: false }),
             parts: Vec::new(),
             busy: false,
+            only_outside: Vec::new(),
         },
     };
     if !is_shown(s, account_id, &answer.path) {

@@ -81,6 +81,14 @@ microdns = "0.2.1"
 # the message stays micromail's. New in the tree: lettre and email_address only.
 lettre = { version = "0.11.26", default-features = false, features = ["smtp-transport", "rustls-no-provider", "webpki-roots"] }
 
+# Only its switch: the OpenPGP library under azlin-mail-crypt writes opened secret keys to `log::debug!`, and with it a
+# finished build has no line of that level (azlin-srcgate's pgp_gate).
+log = { version = "0.4", default-features = false, features = ["release_max_level_info"] }
+
+# On a phone the engine and its logger are in the same program: every build there is without them.
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+log = { version = "0.4", default-features = false, features = ["max_level_info"] }
+
 [target.'cfg(target_os = "android")'.dependencies]
 # The Android entry: the library starts the app when the activity loads it (lib.rs, android_ctor), as the other phone apps do.
 ctor = "1.0"

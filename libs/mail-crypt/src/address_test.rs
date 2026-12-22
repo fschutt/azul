@@ -5,7 +5,7 @@ fn an_address_is_lowered_and_checked() {
     assert_eq!(normal(" Ada.L+x@Example.ORG ").as_deref(), Some("ada.l+x@example.org"));
     assert_eq!(normal("postmaster@localhost").as_deref(), Some("postmaster@localhost"));
     assert!(same("Ada@Example.org", "ada@example.ORG"));
-    for bad in ["", "ada", "@b", "a@", "a b@c", "a@b@c", "a@b..c", ".a@b", "a@-b", "a\"b@c", "<a@b>", "a@b\u{202e}c", "a@[127.0.0.1]"] {
+    for bad in ["", "ada", "@b", "a@", "a b@c", "a@b@c", "a@b..c", ".a@b", "a@-b", "a\"b@c", "<a@b>", "a@b\u{202e}c", "a@[127.0.0.1]", "mar\u{212a}@example.org"] {
         assert_eq!(normal(bad), None, "{bad}");
         assert!(!same(bad, bad), "{bad}");
     }

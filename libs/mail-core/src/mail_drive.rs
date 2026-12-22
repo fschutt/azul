@@ -1488,7 +1488,7 @@ mod tests {
         let error = refused
             .list(&ListRequest::recursive("mail/"))
             .expect_err("a restored drive nobody announced is a rollback");
-        assert!(error.to_string().contains("older index"), "{error}");
+        assert!(error.to_string().contains("does not follow the one this device has seen"), "{error}");
 
         let mut session = crate::azlin::AzlinSession::with_token("d_restore", "dt_f.0.t");
         session.restore = Some(RestoreNotice {

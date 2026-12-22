@@ -85,7 +85,7 @@ fn shown(section: &Section) -> String {
 }
 
 fn said(reading: &Reading) -> Bar {
-    bar(reading, &friends(), &[me().cert.fingerprint]).unwrap()
+    bar(reading, &friends(), &[crate::custody::OwnKey { cert: me().cert, address: "me@example.org".into(), saved: false }]).unwrap()
 }
 
 fn signed_by_ada() -> Seal {
@@ -300,6 +300,14 @@ fn signed_first_and_encrypted_after_is_read_as_both() {
     let reading = read_mine(raw.as_bytes());
     assert_eq!(said(&reading), Bar { lock: Lock::Encrypted, seal: signed_by_ada(), partly_signed: false, other_sender: false });
     assert!(shown(&reading.sections[0]).contains("Subject: Hello\r\n"));
+    // What stands above the signed part inside is nobody's word: no key is taken from there.
+    let data = FakeEngine.seal(format!("To: carl@example.org\r\nAutocrypt-Gossip: addr=carl@example.org; keydata=AAAA\r\n{inner}").as_bytes(), &[&me().cert], None, NOW, &mut rng()).unwrap();
+    let head = raw.split_once("-----BEGIN PGP MESSAGE").unwrap().0;
+    let reading = read_mine(format!("{head}{}\r\n--e--\r\n", armor::write(Kind::Message, &data)).as_bytes());
+    assert_eq!(said(&reading).seal, signed_by_ada());
+    let covered = String::from_utf8(reading.gossip_from.unwrap().expose().to_vec()).unwrap();
+    assert!(covered.contains("hello") || covered.contains("Subject: Hello"), "{covered}");
+    assert!(!covered.contains("Gossip") && !covered.contains("carl"), "{covered}");
 }
 
 #[test]

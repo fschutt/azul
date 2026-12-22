@@ -29,7 +29,7 @@ use azul_appkit::{
 use crate::{
     account::Secret,
     compose::{self, ComposeFields, ComposeKind, SendDoubt},
-    crypt::{self, Desk, KeyDone, KeyWork, Known, Missing, Opening, Seal},
+    crypt::{self, Desk, KeyDone, KeyWork, Known, Missing, Named, Opening, Seal},
     ids, message, spawn_io, ui_backstage, ui_compose, ui_main, with_app, IoDone, IoJob, MailApp, OpenMessage,
 };
 
@@ -98,7 +98,7 @@ pub(crate) fn answered(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny, ac
 }
 
 pub(crate) fn desk(s: &MailApp, account_id: &str) -> Desk {
-    Desk { root: s.root.clone(), account_id: account_id.to_string(), ring: s.keyrings.user(), lock: s.crypt.lock.clone() }
+    Desk { root: s.root.clone(), account_id: account_id.to_string(), ring: s.keyrings.user() }
 }
 
 /// The HTTPS client of the key directories: no redirect, no cookies, at most the bytes asked for.
@@ -157,13 +157,21 @@ pub(crate) fn open_message(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny
     let sent = view.and_then(|v| chrono::DateTime::parse_from_rfc3339(&v.date).ok()).map_or(0, |d| d.timestamp());
     let role = crate::folders::Role::of_key(&folder);
     let own = compose::bare_address(&from).is_some_and(|from| compose::same_address(&from, &account.1));
-    let learn =
-        !own && !matches!(role, crate::folders::Role::Spam | crate::folders::Role::Trash | crate::folders::Role::Sent | crate::folders::Role::Drafts);
+    let learn = !own && teaches(role, view.and_then(|v| v.doubt.as_ref()), open.entry.vouch.as_ref());
     if let Some(open) = s.open.as_mut() {
         open.crypt = crypt::closed(&raw, true);
     }
     let job = Job::Open(Opening { path, raw: Arc::new(raw), from, sent, learn });
     spawn_io(info, app, IoJob::Crypt { desk: desk(s, &account.0), job });
+}
+
+/// Whether a stranger's mail may bring a key: not from a folder of junk or of the own mail, not when programs read its
+/// sender differently, and not when the domain it names says that it is false.
+fn teaches(role: crate::folders::Role, doubt: Option<&message::Doubt>, vouch: Option<&crate::vouch::Vouch>) -> bool {
+    use crate::folders::Role;
+    !matches!(role, Role::Spam | Role::Trash | Role::Sent | Role::Drafts)
+        && !matches!(doubt, Some(message::Doubt::Sender(_) | message::Doubt::Unquoted(_)))
+        && !matches!(vouch, Some(crate::vouch::Vouch::Denied(_)))
 }
 
 /// The message in the pane was downloaded: it is opened when the person had opened it.
@@ -198,6 +206,67 @@ pub(crate) enum Hold {
     /// It stays closed, and why. A draft or a mail of the Outbox that cannot be read must not open as an empty one:
     /// saving or sending that would replace it, here and on the server.
     Closed(String),
+}
+
+/// Whether an answer or a forward may bring anything of what stands inside the open message.
+pub(crate) fn may_quote(shown: Option<&crypt::Shown>, kind: ComposeKind) -> bool {
+    matches!(kind, ComposeKind::Draft | ComposeKind::Again) || shown.is_none_or(|shown| shown.rules.quote == Quote::All)
+}
+
+/// The address lines of the open message that do not count for the message window. Whoever sends an encrypted message on,
+/// or files a draft back with a line of his own, writes them outside of the encryption; and of a message that may not be
+/// quoted none counts.
+fn lines_not_taken(shown: Option<&crypt::Shown>, kind: ComposeKind) -> Vec<&'static str> {
+    if may_quote(shown, kind) { shown.map(|shown| shown.only_outside.clone()).unwrap_or_default() } else { vec!["reply-to", "to", "cc", "bcc"] }
+}
+
+/// The open message as a message window starts from it, without the lines that do not count: an answer goes to the sender
+/// then. When nothing of it may be quoted, its subject is the one `outside`, which everybody could read on the way: the
+/// real one can be of a text that somebody sent on without being able to read it.
+pub(crate) fn to_answer(view: &message::MessageView, outside: &str, shown: Option<&crypt::Shown>, kind: ComposeKind) -> message::MessageView {
+    let mut view = view.clone();
+    if !may_quote(shown, kind) {
+        view.subject = outside.to_string();
+        view.attachments.clear();
+    }
+    for line in lines_not_taken(shown, kind) {
+        match line {
+            "reply-to" => view.reply_to.clear(),
+            "to" => view.to.clear(),
+            "cc" => view.cc.clear(),
+            _ => view.bcc.clear(),
+        }
+    }
+    view
+}
+
+/// Whom the message window for `kind` would have, had [`to_answer`] taken every line. `me` is the person's own address.
+fn left_out(view: &message::MessageView, shown: Option<&crypt::Shown>, kind: ComposeKind, me: &str) -> Vec<String> {
+    let is_mine = compose::bare_address(&view.from).is_some_and(|from| compose::same_address(&from, me));
+    let wanted: &[&str] = match kind {
+        // An answer to an own message goes to its recipients.
+        ComposeKind::Reply if is_mine => &["to"],
+        ComposeKind::Reply => &["reply-to"],
+        ComposeKind::ReplyAll => &["reply-to", "to", "cc"],
+        ComposeKind::Draft | ComposeKind::Again => &["to", "cc", "bcc"],
+        _ => &[],
+    };
+    let mut out: Vec<String> = Vec::new();
+    for line in lines_not_taken(shown, kind).into_iter().filter(|line| wanted.contains(line)) {
+        let text = match line {
+            "reply-to" => &view.reply_to,
+            "to" => &view.to,
+            "cc" => &view.cc,
+            _ => &view.bcc,
+        };
+        for address in compose::split_addresses(text).iter().filter_map(|entry| compose::bare_address(entry)) {
+            let is_there = compose::same_address(&address, me) || compose::same_address(&address, &view.from);
+            if !is_there && !out.iter().any(|a| compose::same_address(a, &address)) {
+                out.push(address);
+            }
+        }
+    }
+    out
 }
 
 /// Whether the message window for `kind` opens over an encrypted message in this state.
@@ -385,6 +454,8 @@ pub(crate) struct Switches {
     pub(crate) encrypt: bool,
     /// It answers or forwards a message that was encrypted.
     pub(crate) from_encrypted: bool,
+    /// Addresses of that message that were not taken over ([`left_out`]).
+    pub(crate) left_out: Vec<String>,
 }
 
 /// The switches a message window starts with: an answer to an encrypted message and a draft that was
@@ -394,8 +465,9 @@ pub(crate) fn start(s: &mut MailApp, account_id: &str, from: &str, kind: Compose
     let encrypted = kind != ComposeKind::New && original.is_some_and(|shown| shown.rules.answer_encrypted);
     let root = s.root.clone();
     let address = compose::bare_address(from).unwrap_or_default();
+    let left_out = s.open.as_ref().and_then(|open| Some(left_out(open.view.as_ref()?, original, kind, &address))).unwrap_or_default();
     let has_key = s.crypt.known(&root, account_id).own_for(&address, crate::now_unix()).is_some();
-    Switches { sign: encrypted && has_key, encrypt: encrypted, from_encrypted: encrypted }
+    Switches { sign: encrypted && has_key, encrypt: encrypted, from_encrypted: encrypted, left_out }
 }
 
 /// The recipients of a message: To and Cc, then Bcc.
@@ -411,6 +483,7 @@ pub(crate) fn missing(known: &Known, fields: &ComposeFields, now: i64) -> Missin
     let (_, more) = crypt::parties(known, &bcc, now);
     missing.nobody.extend(more.nobody);
     missing.changed.extend(more.changed);
+    missing.unverified.extend(more.unverified);
     missing
 }
 
@@ -473,7 +546,9 @@ pub(crate) enum Keep {
 
 /// How the draft and the crash copy of a message are kept.
 pub(crate) fn keep(s: &mut MailApp, account_id: &str, from: &str, switches: &Switches) -> Keep {
-    if !switches.encrypt {
+    // With Encrypt switched off in an answer to an encrypted message its text is still in the window: until the person
+    // has said at Send that it may go out in clear, it is not written in clear either.
+    if !switches.encrypt && !switches.from_encrypted {
         return Keep::Plain;
     }
     let root = s.root.clone();
@@ -509,7 +584,8 @@ impl Keep {
     }
 }
 
-/// Under the ribbon while Encrypt is on: who has no key, or whose key changed.
+/// Under the ribbon: whom the window did not take over from an encrypted message and, while Encrypt is on, who has no key or
+/// whose key changed.
 pub(crate) fn compose_bar(
     s: &MailApp,
     account_id: &str,
@@ -517,22 +593,25 @@ pub(crate) fn compose_bar(
     switches: &Switches,
     find: (RefAny, ButtonOnClickCallbackType),
 ) -> Option<Dom> {
-    if !switches.encrypt {
-        return None;
+    let listed = |key: &str, who: &[String]| t_args(key, &[("who", Arg::from(who.join(", ")))]);
+    let mut column = Dom::create_div().with_css("display: flex; flex-direction: column; flex-shrink: 0;");
+    if !switches.left_out.is_empty() {
+        column.add_child(InfoBar::create(listed("azmail-crypt-left-out", &switches.left_out)).with_kind(AlertKind::Info).with_icon("key").dom());
     }
-    let known = s.crypt.seen(account_id)?;
+    let known = s.crypt.seen(account_id).filter(|_| switches.encrypt);
+    let Some(known) = known else {
+        return (!switches.left_out.is_empty()).then(|| column.with_id(ids::COMPOSE_CRYPT_BAR));
+    };
     let now = crate::now_unix();
     let address = compose::bare_address(&fields.from).unwrap_or_default();
-    let mut column = Dom::create_div().with_css("display: flex; flex-direction: column; flex-shrink: 0;");
     if known.own_for(&address, now).is_none() {
         column.add_child(InfoBar::create(label("azmail-crypt-no-own-key")).with_kind(AlertKind::Warning).with_icon("key").dom());
         return Some(column.with_id(ids::COMPOSE_CRYPT_BAR));
     }
     let missing = missing(known, fields, now);
-    if missing.is_empty() {
+    if missing.is_empty() && missing.unverified.is_empty() && switches.left_out.is_empty() {
         return None;
     }
-    let listed = |key: &str, who: &[String]| t_args(key, &[("who", Arg::from(who.join(", ")))]);
     if !missing.changed.is_empty() {
         column.add_child(InfoBar::create(listed("azmail-crypt-changed-for", &missing.changed)).with_kind(AlertKind::Warning).with_icon("key").dom());
     }
@@ -545,6 +624,9 @@ pub(crate) fn compose_bar(
                 .with_on_action(find.0, find.1)
                 .dom(),
         );
+    }
+    if !missing.unverified.is_empty() {
+        column.add_child(InfoBar::create(listed("azmail-crypt-unverified-for", &missing.unverified)).with_kind(AlertKind::Info).with_icon("key").dom());
     }
     Some(column.with_id(ids::COMPOSE_CRYPT_BAR))
 }
@@ -567,8 +649,11 @@ pub(crate) fn take_changed(s: &mut MailApp, info: &mut CallbackInfo, app: &RefAn
     let mut known = s.crypt.known(&root, account_id).clone();
     let address = compose::bare_address(&fields.from).unwrap_or_default();
     for changed in missing(&known, fields, crate::now_unix()).changed {
-        known.book.take_changed(&changed);
-        let job = Job::Keys { address: address.clone(), work: KeyWork::Decide { address: changed, take: true } };
+        let Some(seen) = known.book.contact(&changed).and_then(|contact| contact.changed.as_ref()).map(|held| held.cert.fingerprint.clone()) else {
+            continue;
+        };
+        known.book.take_changed(&changed, &seen);
+        let job = Job::Keys { address: address.clone(), work: KeyWork::Decide { address: changed, seen, take: true } };
         spawn_io(info, app.clone(), IoJob::Crypt { desk: desk(s, account_id), job });
     }
     // The window goes on with the answer at once; the Thread writes it down.
@@ -600,6 +685,9 @@ impl NewRecovery {
     }
 }
 
+/// A key file and its passphrase.
+type KeyFile = (Vec<u8>, Option<Arc<SecretText>>);
+
 /// The page's state.
 #[derive(Default)]
 pub(crate) struct Page {
@@ -607,10 +695,14 @@ pub(crate) struct Page {
     pub(crate) busy: bool,
     pub(crate) notice: String,
     recovery: Option<NewRecovery>,
-    /// The key file that is being imported.
-    importing: Option<Vec<u8>>,
+    /// The key file that is being imported, and its passphrase.
+    importing: Option<KeyFile>,
     /// A key file that needs its passphrase, and what is typed.
     locked: Option<(Vec<u8>, Secret)>,
+    /// A key file that names several addresses, and those that were not answered yet.
+    choosing: Option<(Vec<u8>, Vec<Named>)>,
+    /// A file with secret keys for the account's address, until the person said that they are theirs.
+    is_it_mine: Option<(KeyFile, Vec<Named>)>,
     /// The question that is open.
     ask: Option<Act>,
 }
@@ -621,6 +713,9 @@ pub(crate) enum Act {
     Create,
     Import,
     Unlock,
+    Add(Named),
+    AddAll,
+    ImportMine,
     Recovery(Fingerprint),
     SaveRecovery,
     RecoveryDone,
@@ -630,8 +725,8 @@ pub(crate) enum Act {
     DeleteOwn(Fingerprint),
     Verify(String, Fingerprint),
     Unverify(String, Fingerprint),
-    Take(String),
-    Keep(String),
+    Take(String, Fingerprint),
+    Keep(String, Fingerprint),
     Remove(String),
     Cancel,
 }
@@ -652,6 +747,9 @@ impl Act {
         match self {
             Act::Create => "azmail-crypt-create",
             Act::Import | Act::Unlock => "azmail-crypt-import",
+            Act::Add(_) => "azmail-crypt-add",
+            Act::AddAll => "azmail-crypt-add-all",
+            Act::ImportMine => "azmail-crypt-import-mine",
             Act::Recovery(_) => "azmail-crypt-make-recovery",
             Act::SaveRecovery => "azmail-crypt-save-file",
             Act::RecoveryDone => "azmail-crypt-code-noted",
@@ -662,8 +760,8 @@ impl Act {
             Act::DeleteOwn(_) | Act::Remove(_) => "azmail-crypt-delete",
             Act::Verify(..) => "azmail-crypt-verify",
             Act::Unverify(..) => "azmail-crypt-unverify",
-            Act::Take(_) => "azmail-crypt-take",
-            Act::Keep(_) => "azmail-crypt-keep",
+            Act::Take(..) => "azmail-crypt-take",
+            Act::Keep(..) => "azmail-crypt-keep",
             Act::Cancel => "kit-button-cancel",
         }
     }
@@ -794,7 +892,7 @@ fn contact(s: &MailApp, app: &RefAny, index: usize, address: &str, contact: &azm
     if let Some(changed) = &contact.changed {
         view.add_child(line(&t("azmail-crypt-changed-key"), "font-weight: 700; padding-top: 6px;"));
         view.add_child(fingerprint(&changed.cert.fingerprint));
-        view.add_child(buttons(app, &[Act::Take(address.to_string()), Act::Keep(address.to_string())]));
+        view.add_child(buttons(app, &[Act::Take(address.to_string(), changed.cert.fingerprint.clone()), Act::Keep(address.to_string(), changed.cert.fingerprint.clone())]));
     }
     if let Some(ask) = s.crypt.page.ask.as_ref().filter(|ask| matches!(ask, Act::Verify(a, _) if a == address)) {
         return view.with_child(question(app, ask));
@@ -803,8 +901,35 @@ fn contact(s: &MailApp, app: &RefAny, index: usize, address: &str, contact: &azm
     view.with_child(buttons(app, &acts))
 }
 
+/// The buttons under the own keys. Without a key in use a new one can be made, also beside a revoked or expired one, which
+/// stays for the messages encrypted to it.
+fn ways_to_a_key(known: &Known, email: &str, now: i64) -> &'static [Act] {
+    if known.own_for(email, now).is_some() { &[Act::Import] } else { &[Act::Create, Act::Import] }
+}
+
 /// The most contacts the page lists.
 const CONTACTS_SHOWN: usize = 200;
+
+/// For which addresses the keys of a file are taken: each has its own button. All at once only when every key names one
+/// address, as in a file of many contacts: a key that names several may name somebody whose key it is not.
+fn choice(app: &RefAny, named: &[Named]) -> Dom {
+    let mut view = block(ids::CRYPT_CHOICE).with_child(line(&t("azmail-crypt-choose"), "font-weight: 700;"));
+    for one in named.iter().take(CONTACTS_SHOWN) {
+        view.add_child(line(&one.address, "padding-top: 6px;"));
+        view.add_child(fingerprint(&one.fingerprint));
+        view.add_child(buttons(app, &[Act::Add(one.clone())]));
+    }
+    if named.len() > CONTACTS_SHOWN {
+        view.add_child(note(&t_args("azmail-held-more", &[("count", Arg::from(named.len() - CONTACTS_SHOWN))])));
+    }
+    view.with_child(buttons(app, if one_address_each(named) { &[Act::AddAll, Act::Cancel] } else { &[Act::Cancel] }))
+}
+
+/// Whether no key is there for two addresses.
+fn one_address_each(named: &[Named]) -> bool {
+    let keys: std::collections::BTreeSet<String> = named.iter().map(|one| one.fingerprint.hex()).collect();
+    keys.len() == named.len()
+}
 
 /// The page's content.
 pub(crate) fn page(s: &MailApp, app: &RefAny) -> Dom {
@@ -839,6 +964,17 @@ pub(crate) fn page(s: &MailApp, app: &RefAny) -> Dom {
                 .with_child(buttons(app, &[Act::Unlock, Act::Cancel])),
         );
     }
+    if let Some((_, named)) = &state.choosing {
+        children.push(choice(app, named));
+    }
+    if let Some((_, named)) = &state.is_it_mine {
+        let who = named.first().map_or("", |one| one.address.as_str());
+        let mut view = block(ids::CRYPT_CHOICE).with_child(line(&t_args("azmail-crypt-ask-mine", &[("who", Arg::from(who))]), "font-weight: 700;"));
+        for one in named {
+            view.add_child(fingerprint(&one.fingerprint));
+        }
+        children.push(view.with_child(buttons(app, &[Act::ImportMine, Act::Cancel])));
+    }
     let Some(known) = s.crypt.seen(&state.account).filter(|_| !state.account.is_empty()) else {
         children.push(note("azmail-info-no-account"));
         return backstage_page("azmail-crypt-title", children);
@@ -851,7 +987,8 @@ pub(crate) fn page(s: &MailApp, app: &RefAny) -> Dom {
     for (index, own) in known.own.iter().enumerate() {
         children.push(own_key(s, app, index, own, now));
     }
-    children.push(buttons(app, &if known.own.is_empty() { vec![Act::Create, Act::Import] } else { vec![Act::Import] }).with_id(ids::CRYPT_ADD));
+    let email = s.accounts.iter().find(|a| a.id == state.account).map_or("", |a| a.email.as_str());
+    children.push(buttons(app, ways_to_a_key(known, email, now)).with_id(ids::CRYPT_ADD));
     children.push(section("azmail-crypt-contacts"));
     let count = known.book.contacts().count();
     if count == 0 {
@@ -923,7 +1060,30 @@ fn run_act(s: &mut MailApp, info: &mut CallbackInfo, app: &RefAny, act: Act) {
             let Some((file, typed)) = s.crypt.page.locked.take() else {
                 return;
             };
-            KeyWork::Import { file, passphrase: Some(Arc::new(SecretText::new(typed.expose().to_string()))) }
+            KeyWork::Import { file, passphrase: Some(Arc::new(SecretText::new(typed.expose().to_string()))), mine: false }
+        }
+        Act::ImportMine => {
+            let Some(((file, passphrase), _)) = s.crypt.page.is_it_mine.take() else {
+                return;
+            };
+            KeyWork::Import { file, passphrase, mine: true }
+        }
+        Act::Add(one) => {
+            let Some((file, rest)) = s.crypt.page.choosing.as_mut() else {
+                return;
+            };
+            rest.retain(|named| *named != one);
+            let (file, done) = (file.clone(), rest.is_empty());
+            if done {
+                s.crypt.page.choosing = None;
+            }
+            KeyWork::Add { file, chosen: vec![one] }
+        }
+        Act::AddAll => {
+            let Some((file, chosen)) = s.crypt.page.choosing.take() else {
+                return;
+            };
+            KeyWork::Add { file, chosen }
         }
         Act::Recovery(fpr) => KeyWork::Recovery(fpr),
         Act::SaveRecovery => {
@@ -960,11 +1120,13 @@ fn run_act(s: &mut MailApp, info: &mut CallbackInfo, app: &RefAny, act: Act) {
         Act::DeleteOwn(fpr) => KeyWork::DeleteOwn(fpr),
         Act::Verify(address, fingerprint) => KeyWork::Verify { address, fingerprint, on: true },
         Act::Unverify(address, fingerprint) => KeyWork::Verify { address, fingerprint, on: false },
-        Act::Take(address) => KeyWork::Decide { address, take: true },
-        Act::Keep(address) => KeyWork::Decide { address, take: false },
+        Act::Take(address, seen) => KeyWork::Decide { address, seen, take: true },
+        Act::Keep(address, seen) => KeyWork::Decide { address, seen, take: false },
         Act::Remove(address) => KeyWork::Remove { address },
         Act::Cancel => {
             s.crypt.page.locked = None;
+            s.crypt.page.choosing = None;
+            s.crypt.page.is_it_mine = None;
             return;
         }
     };
@@ -977,8 +1139,8 @@ fn start_work(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny, work: KeyWo
         return;
     };
     s.crypt.page.busy = true;
-    if let KeyWork::Import { file, .. } = &work {
-        s.crypt.page.importing = Some(file.clone());
+    if let KeyWork::Import { file, passphrase, .. } = &work {
+        s.crypt.page.importing = Some((file.clone(), passphrase.clone()));
     }
     spawn_io(info, app, IoJob::Crypt { desk: desk(s, &account_id), job: Job::Keys { address, work } });
 }
@@ -1002,7 +1164,7 @@ extern "C" fn on_key_file(mut app: RefAny, mut info: CallbackInfo, result: RefAn
     };
     with_app(&mut app, |s, app| {
         match azul_appkit::files::read_outside(&path) {
-            Ok(file) if file.len() <= KEY_FILE_MAX => start_work(s, &mut info, app, KeyWork::Import { file, passphrase: None }),
+            Ok(file) if file.len() <= KEY_FILE_MAX => start_work(s, &mut info, app, KeyWork::Import { file, passphrase: None, mine: false }),
             Ok(_) => s.crypt.page.notice = t("azmail-crypt-key-not-usable"),
             Err(e) => {
                 s.crypt.page.notice =
@@ -1017,12 +1179,16 @@ extern "C" fn on_key_file(mut app: RefAny, mut info: CallbackInfo, result: RefAn
 /// The Thread worked on the keys.
 fn finished(s: &mut MailApp, account_id: &str, done: Result<KeyDone, Error>) {
     println!("AZMAIL_CRYPT_KEYS {account_id} {}", done.as_ref().map_or_else(Error::code, |_| "ok"));
-    let counted = |key: &str, count: usize| t_args(key, &[("count", Arg::from(count))]);
     let notice = match &done {
         // What the page said meanwhile (a file was saved) stays.
         Ok(KeyDone::Nothing) => s.crypt.page.notice.clone(),
         Ok(KeyDone::Recovery { .. }) => String::new(),
-        Ok(KeyDone::Imported { own, contacts }) => counted("azmail-crypt-imported", own + contacts),
+        Ok(KeyDone::Imported { contacts, waiting, .. }) if contacts.is_empty() && waiting.is_empty() => t("azmail-crypt-imported-own"),
+        Ok(KeyDone::Imported { contacts, waiting, .. }) => {
+            let said = |key: &str, who: &[String]| (!who.is_empty()).then(|| t_args(key, &[("who", Arg::from(who.join(", ")))]));
+            [said("azmail-crypt-imported", contacts), said("azmail-crypt-changed-for", waiting)].into_iter().flatten().collect::<Vec<_>>().join("\n")
+        }
+        Ok(KeyDone::Choose(_) | KeyDone::IsItMine(_)) => String::new(),
         Ok(KeyDone::Found { found, asked }) => t_args("azmail-crypt-found", &[("found", Arg::from(*found)), ("asked", Arg::from(*asked))]),
         Err(why) => error_text(why),
     };
@@ -1037,10 +1203,14 @@ fn finished(s: &mut MailApp, account_id: &str, done: Result<KeyDone, Error>) {
     s.crypt.page.notice = notice;
     let file = s.crypt.page.importing.take();
     if matches!(done, Err(Error::WrongPassphrase)) {
-        s.crypt.page.locked = file.map(|file| (file, Secret::new(String::new())));
+        s.crypt.page.locked = file.map(|(file, _)| (file, Secret::new(String::new())));
+        return;
     }
-    if let Ok(KeyDone::Recovery { key, file, code }) = done {
-        s.crypt.page.recovery = Some(NewRecovery { key, file, code, shared: false });
+    match done {
+        Ok(KeyDone::Recovery { key, file, code }) => s.crypt.page.recovery = Some(NewRecovery { key, file, code, shared: false }),
+        Ok(KeyDone::Choose(named)) => s.crypt.page.choosing = file.map(|(file, _)| (file, named)),
+        Ok(KeyDone::IsItMine(named)) => s.crypt.page.is_it_mine = file.map(|file| (file, named)),
+        _ => {}
     }
 }
 

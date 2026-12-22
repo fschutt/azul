@@ -20,7 +20,7 @@ use crate::{
     inline::{self, Piece},
     limits::Limits,
     mime::{ContentType, Entity},
-    protect::{as_message, has_protected_fields},
+    protect::{as_message, has_protected_fields, only_outside},
     secret::SecretBytes,
     text::crlf,
 };
@@ -79,6 +79,11 @@ pub struct Section {
     pub has_fields: bool,
     /// Another sender is named inside than outside. The text was written by or for somebody else.
     pub other_sender: bool,
+    /// The sender outside is named inside too, among the protected fields.
+    pub names_sender: bool,
+    /// The address lines (`reply-to`, `to`, `cc`, `bcc`) that stand outside only. Whoever sends on a message that he cannot read
+    /// writes them: an answer with the opened text must not go there.
+    pub only_outside: Vec<&'static str>,
 }
 
 /// What there is to show of a section.
@@ -128,7 +133,8 @@ pub struct Reading {
     pub sender: Option<String>,
     /// Public keys that came in the text (blocks, not checked).
     pub keys: Vec<Vec<u8>>,
-    /// The inside of the encrypted message, for its `Autocrypt-Gossip` fields.
+    /// What the signature of the encrypted message covers, else all of its inside, for its `Autocrypt-Gossip` fields. Around
+    /// a part that is signed inside anybody can write fields.
     pub gossip_from: Option<SecretBytes>,
 }
 
@@ -283,7 +289,8 @@ impl State<'_, '_> {
     }
 
     fn push(&mut self, content: Content, encrypted: bool, signature: Signature) {
-        self.out.sections.push(Section { content, encrypted, signature, has_fields: false, other_sender: false });
+        let only_outside = only_outside(self.outer, None);
+        self.out.sections.push(Section { content, encrypted, signature, has_fields: false, other_sender: false, names_sender: false, only_outside });
     }
 
     /// A part without protection.
@@ -376,9 +383,11 @@ impl State<'_, '_> {
         // Inside a signed part the fields count only when the signature is the sender's.
         let has_fields = has_protected_fields(part) && (encrypted || matches!(signature, Signature::Sender(_)));
         let inner = part.one("from").ok().flatten().map(|from| address::single(&from.value()));
+        let names_sender = has_protected_fields(part) && self.sender.is_some() && inner.as_ref() == Some(&self.sender);
         let other_sender = has_protected_fields(part) && inner.is_some_and(|inner| inner.is_none() || inner != self.sender);
-        let message = as_message(self.outer, part, has_fields);
-        self.out.sections.push(Section { content: Content::Message(SecretBytes::new(message)), encrypted, signature, has_fields, other_sender });
+        let only_outside = only_outside(self.outer, Some(part).filter(|_| has_fields));
+        let message = SecretBytes::new(as_message(self.outer, part, has_fields));
+        self.out.sections.push(Section { content: Content::Message(message), encrypted, signature, has_fields, other_sender, names_sender, only_outside });
     }
 
     fn encrypted(&mut self, entity: &Entity<'_>, rng: &mut dyn Rng) -> Result<(), Error> {
@@ -413,21 +422,21 @@ impl State<'_, '_> {
         let signature = self.judge(Ok(opened.signatures));
         // Signed first, encrypted after (RFC 3156, section 6.1): the signature is a part inside.
         let inner_signed = part.content_type().is_ok_and(|ct| ct.kind == "multipart/signed" && ct.param_is("protocol", "application/pgp-signature"));
-        let mut done = false;
+        let mut signed_part = None;
         if signature == Signature::None && inner_signed {
             if let Some([content, inner]) = part.parts(self.ask.limits).ok().as_deref() {
                 if let Ok(content_part) = Entity::parse(content, self.ask.limits) {
                     let signature = self.check(content, inner);
                     self.push_part(&content_part, true, signature);
-                    done = true;
+                    signed_part = Some(SecretBytes::new(content.to_vec()));
                 }
             }
         }
-        if !done {
+        if signed_part.is_none() {
             self.push_part(&part, true, signature);
         }
         if self.out.gossip_from.is_none() {
-            self.out.gossip_from = Some(payload);
+            self.out.gossip_from = signed_part.or(Some(payload));
         }
         Ok(())
     }

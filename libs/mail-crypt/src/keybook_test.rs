@@ -43,16 +43,19 @@ fn the_person_takes_the_new_key_or_keeps_the_old_one() {
     offer(&mut book, &key(1).cert, Source::Autocrypt).unwrap();
     assert!(book.verify(ADA, &key(1).cert.fingerprint, 5000));
     offer(&mut book, &key(2).cert, Source::Autocrypt).unwrap();
+    let another = key(3).cert.fingerprint;
+    assert!(!book.take_changed(ADA, &another) && !book.keep_old(ADA, &another), "not the key the person saw");
     let mut kept = book.clone();
-    assert!(kept.keep_old("Ada@Example.org"));
+    assert!(kept.keep_old("Ada@Example.org", &key(2).cert.fingerprint));
     assert_eq!(kept.choose(ADA, 5000), Choice::Use { cert: key(1).cert, verified: true });
     assert_eq!(offer(&mut kept, &key(2).cert, Source::Autocrypt), Ok(Offer::Ignored), "it is not asked twice");
     assert_eq!(used(&kept), Some(1));
     assert_eq!(offer(&mut kept, &key(2).cert, Source::Import), Ok(Offer::Changed), "a file the person picks counts again");
-    assert!(book.take_changed(ADA));
+    assert!(book.take_changed(ADA, &key(2).cert.fingerprint));
     assert_eq!(book.choose(ADA, 5000), Choice::Use { cert: key(2).cert, verified: false }, "the mark belongs to the old key");
     assert_eq!(offer(&mut book, &key(1).cert, Source::Autocrypt), Ok(Offer::Ignored));
-    assert!(!book.take_changed(ADA) && !book.keep_old(ADA));
+    let new = key(2).cert.fingerprint;
+    assert!(!book.take_changed(ADA, &new) && !book.keep_old(ADA, &new));
 }
 
 #[test]
@@ -131,7 +134,7 @@ fn the_book_survives_its_file() {
     offer(&mut book, &key(1).cert, Source::Autocrypt).unwrap();
     book.verify(ADA, &key(1).cert.fingerprint, 77);
     offer(&mut book, &key(2).cert, Source::Wkd).unwrap();
-    book.keep_old(ADA);
+    book.keep_old(ADA, &key(2).cert.fingerprint);
     offer(&mut book, &key(3).cert, Source::Wkd).unwrap();
     let json = book.to_json(&limits()).unwrap();
     assert_eq!(KeyBook::from_json(&json, &FakeEngine, &limits()), Ok((book, 0)));
@@ -147,6 +150,28 @@ fn a_file_that_was_changed_by_hand_keeps_no_mark_for_another_key() {
     assert_ne!(json, swapped);
     let (read, lost) = KeyBook::from_json(swapped.as_bytes(), &FakeEngine, &limits()).unwrap();
     assert_eq!((lost, read.choose(ADA, 5000)), (1, Choice::Missing));
+}
+
+/// A key that does not read any more (a stricter library, a damaged line) does not make room for a stranger's.
+#[test]
+fn in_the_place_of_a_key_that_is_lost_no_other_steps_by_itself() {
+    let mut book = KeyBook::default();
+    offer(&mut book, &key(1).cert, Source::Autocrypt).unwrap();
+    book.verify(ADA, &key(1).cert.fingerprint, 77);
+    let json = String::from_utf8(book.to_json(&limits()).unwrap()).unwrap();
+    let damaged = json.replace(&STANDARD.encode(&key(1).cert.data), "AAAA");
+    let (mut read, lost) = KeyBook::from_json(damaged.as_bytes(), &FakeEngine, &limits()).unwrap();
+    assert_eq!(lost, 1);
+    assert_eq!(read.to_json(&limits()).unwrap(), damaged.as_bytes(), "its line stays in the file");
+    assert_eq!(offer(&mut read, &key(2).cert, Source::Gossip), Ok(Offer::Ignored));
+    assert_eq!(offer(&mut read, &key(2).cert, Source::Autocrypt), Ok(Offer::Changed));
+    assert_eq!(read.choose(ADA, 5000), Choice::Ask { changed: key(2).cert });
+    let mut same = read.clone();
+    assert!(read.take_changed(ADA, &key(2).cert.fingerprint) && used(&read) == Some(2));
+    // The very key comes back: it is the first one again, and its mark has to be given anew.
+    assert!(same.keep_old(ADA, &key(2).cert.fingerprint));
+    assert_eq!(offer(&mut same, &key(1).cert, Source::Autocrypt), Ok(Offer::First));
+    assert_eq!(same.choose(ADA, 5000), Choice::Use { cert: key(1).cert, verified: false });
 }
 
 #[test]

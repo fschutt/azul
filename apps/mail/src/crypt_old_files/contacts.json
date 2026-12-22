@@ -1,0 +1,44 @@
+{
+  "format": "azmail.keys",
+  "version": 1,
+  "contacts": [
+    {
+      "address": "ben@example.net",
+      "key": {
+        "fingerprint": "F1861EE84DDDB2A0F6B95D67C354519219D570C0",
+        "source": "autocrypt",
+        "since": 1790000000,
+        "verified": 1790000005,
+        "key": "xjMEarE7gBYJKwYBBAHaRw8BAQdA0VGNqAlDGi5epulTVuUzsY6zwR945rXYvGpxhqMFabrNFUJlbiA8YmVuQGV4YW1wbGUubmV0PsKNBBMWCAA1BQJqsTuAFiEE8YYe6E3dsqD2uV1nw1RRkhnVcMACGwMCGQECHgEECwkIBwQVCgkIBBYAAgEACgkQw1RRkhnVcMC+8gD9FuYx9DY9qGsOysRHQhw02kvkGZXOatZl6fnQVlVBD70BAJJsC9dP60hfUOr9OJ2M5jyTgWC61TbHbLWH/3zqfIUDzjgEarE7gBIKKwYBBAGXVQEFAQEHQPVA35ffG1Etjrg/qFLlRC9VtKUThjff2MbW5thsFnpqAwEIB8J4BBgWCAAgBQJqsTuAFiEE8YYe6E3dsqD2uV1nw1RRkhnVcMACGwwACgkQw1RRkhnVcMAqMQEA17fUlIKHjIdYgWq1urDswgkS9heCKO0go4YcNBhFsagA/jH+pOrflQuD6c+cZM447cd434ynGFnKREUrrMPNfjMC"
+      },
+      "autocrypt": {
+        "stamp": 0,
+        "last_seen": 0,
+        "prefers_encryption": false
+      }
+    },
+    {
+      "address": "cy@example.com",
+      "key": {
+        "fingerprint": "51C79673FD0598F562A71D2140335A318A69E7C5",
+        "source": "wkd",
+        "since": 1790000000,
+        "key": "xjMEarE7gBYJKwYBBAHaRw8BAQdAR8m+RTDiaOyZIGDDPQNEu9PcmRFfC94E7csnQ/1Wdk/NE0N5IDxjeUBleGFtcGxlLmNvbT7CjQQTFggANQUCarE7gBYhBFHHlnP9BZj1YqcdIUAzWjGKaefFAhsDAhkBAh4BBAsJCAcEFQoJCAQWAAIBAAoJEEAzWjGKaefFg8QA+wSkVoTXpXq++6wwuAQovvXNAn0qMCX4J4DR70lIwEkSAQCG+9PYWntYKVbIY7rH4DXNdbnq1NcB85oDzOJf8RwDAc44BGqxO4ASCisGAQQBl1UBBQEBB0ClPw0x0DxD8cXJDbHYZ7DhX+IwzJ+1obESd7OWAtvfWAMBCAfCeAQYFggAIAUCarE7gBYhBFHHlnP9BZj1YqcdIUAzWjGKaefFAhsMAAoJEEAzWjGKaefFI3gA/0ukyridVYa7g/GpYo8vlMA33L/WWcCT09HjE76bl0r3AP9K6UHR2SCk6KCQmlGQhFbLdKuUTPuzmMRbK1plyo7PBw=="
+      },
+      "changed": {
+        "fingerprint": "8CFEEAE7F5B6C0C17F470BAA7CE81DF949A8F82B",
+        "source": "autocrypt",
+        "since": 1790000003,
+        "key": "xjMEarE7ghYJKwYBBAHaRw8BAQdA8w7Hsn03Ku9hrR+Kod03qgX5R5p7PRBXDHjtGBKy2jTNE0N5IDxjeUBleGFtcGxlLmNvbT7CjQQTFggANQUCarE7ghYhBIz+6uf1tsDBf0cLqnzoHflJqPgrAhsDAhkBAh4BBAsJCAcEFQoJCAQWAAIBAAoJEHzoHflJqPgrRroA/1OG/K9qOwD9dMZMbfdfIwMBnay/UEcLOZiaHENeaTbPAPwLkjaB39tlk5CuZIOFiPbuzKXWxWUGgE2InefiUsfUDs44BGqxO4ISCisGAQQBl1UBBQEBB0AM0Yeanb97NiclHx7VfOdL2oHGOTHuyxCXYR3wrn23VQMBCAfCeAQYFggAIAUCarE7ghYhBIz+6uf1tsDBf0cLqnzoHflJqPgrAhsMAAoJEHzoHflJqPgrsa4BANG3lxHpJKVok6vlAiLhCU44UTGSAYEWK4Nl2vCsVE5yAQDodpt/GhJ2v3VJpV+WxYWTCdyA30+58hXv8tXTp3XqDQ=="
+      },
+      "refused": [
+        "C032EE7D74EC6E3D0B0CA2D3E3E8393DDE826C97"
+      ],
+      "autocrypt": {
+        "stamp": 0,
+        "last_seen": 0,
+        "prefers_encryption": false
+      }
+    }
+  ]
+}

@@ -77,3 +77,12 @@ fn what_follows_a_broken_block_is_not_cut_further() {
     let got = cut(&format!("a\n{}{MESSAGE}", signed("-x")));
     assert!(matches!(&got[..], [Piece::Text(_), Piece::Broken(rest, _)] if rest.ends_with(MESSAGE.as_bytes())));
 }
+
+#[test]
+fn what_stands_behind_too_many_blocks_is_shown_as_text() {
+    let most = Limits::default().armor_blocks;
+    let text = format!("{}\nthe end\n", format!("a letter\n{MESSAGE}").repeat(most + 3));
+    let got = cut(&text);
+    assert_eq!(got.iter().filter(|piece| matches!(piece, Piece::Message(_))).count(), most);
+    assert!(matches!(got.last(), Some(Piece::Broken(rest, Error::TooLarge { .. })) if rest.starts_with(b"a letter\n-----BEGIN") && rest.ends_with(b"the end\n")), "{got:?}");
+}
