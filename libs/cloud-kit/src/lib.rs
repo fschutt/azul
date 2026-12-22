@@ -111,6 +111,8 @@ pub mod lock;
 pub mod operators;
 pub mod ops;
 pub mod outbox;
+#[cfg(feature = "encryption")]
+pub mod page_links;
 pub mod pending;
 pub mod period;
 pub mod policy;

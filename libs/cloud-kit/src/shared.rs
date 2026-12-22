@@ -648,6 +648,24 @@ impl SharedKeyring {
         Ok(made?)
     }
 
+    /// A key of the drive `drive_id` that only reads, for `days` days, to sign the addresses of one link
+    /// ([`TokenServer::create_link_key`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`SharedKeyring::create_backup_key`].
+    pub fn create_link_key(
+        &self,
+        server: &TokenServer<'_>,
+        drive_id: &str,
+        days: u32,
+    ) -> CloudResult<HostKey> {
+        let made = self.with_drive_token(drive_id, |token| {
+            server.create_link_key(drive_id, token, days)
+        })?;
+        Ok(made?)
+    }
+
     /// The keys of the drive `drive_id` that work ([`TokenServer::drive_keys`]).
     ///
     /// # Errors

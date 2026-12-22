@@ -62,6 +62,7 @@ pub mod keys;
 /// it, and what a drive key touches (ARCH29 C7).
 pub mod keystate;
 pub mod passkey;
+mod random;
 pub mod share;
 pub mod shamir;
 
@@ -245,7 +246,8 @@ impl From<CryptoError> for std::io::Error {
 
 /// Fills `buf` from the OS random source.
 pub fn random_bytes(buf: &mut [u8]) -> Result<(), CryptoError> {
-    getrandom::getrandom(buf).map_err(|_| CryptoError::Random)
+    use azul_crypto::Rng as _;
+    random::OsRng.fill(buf).map_err(|_| CryptoError::Random)
 }
 
 /// Whether two secrets are equal, in constant time: the compare of `azlin-crypto` never stops at

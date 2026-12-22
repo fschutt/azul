@@ -65,7 +65,6 @@ use azul_crypto::{
     kem::KemPublic,
     policy::Policy,
     registry::{SUITE_ROOT_1024, SUITE_STRONG_1024},
-    rng::OsRng,
     seal::{open as open_envelope, peek, seal_to},
     CryptoError as SuiteError, SuiteId,
 };
@@ -75,6 +74,7 @@ use zeroize::{Zeroize, Zeroizing};
 use super::{
     from_hex,
     keys::{MemberKey, RecoveryCode, RECOVERY_CODE_LEN, RECOVERY_CODE_STRONG_LEN},
+    random::OsRng,
     shamir::{self, Share},
     to_hex, CryptoError, KEY_LEN, NONCE_LEN, TAG_LEN,
 };

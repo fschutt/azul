@@ -64,6 +64,7 @@ use crate::{
     encrypted::EncryptedDrive,
     key::check_key,
     ops::list_all,
+    share_records::{record_key, records_of},
     sigv4::uri_encode,
     time::now_unix,
     Drive, DriveError, S3Drive,
@@ -126,17 +127,32 @@ pub fn share<D: Drive>(
     expires: Option<u64>,
     presign: Option<&dyn Presigner>,
 ) -> Result<NewShare, DriveError> {
+    let key = ShareKey::generate().map_err(|e| e.for_key("a new share"))?;
+    share_with(drive, key, paths, title, expires, presign)
+}
+
+/// [`share`] under a key of the caller: one that a password is a part of. It is random, and of this share only.
+pub fn share_with<D: Drive>(
+    drive: &EncryptedDrive<D>,
+    key: ShareKey,
+    paths: &[&str],
+    title: Option<&str>,
+    expires: Option<u64>,
+    presign: Option<&dyn Presigner>,
+) -> Result<NewShare, DriveError> {
     let now = now_unix();
-    let lifetime = match (presign.is_some(), expires) {
-        (false, _) => None,
-        (true, Some(at)) if at > now && at - now <= MAX_PRESIGNED_SECS => Some(at - now),
+    match (presign.is_some(), expires) {
+        (false, _) => {}
+        (true, Some(at)) if at > now && at - now <= MAX_PRESIGNED_SECS => {}
         (true, _) => {
             return Err(DriveError::InvalidConfig(String::from(
                 "presigned links last seven days at most and need an end within them; longer \
                  links come with the token server's share endpoint",
             )))
         }
-    };
+    }
+    // Asked at each signature: a share of many files takes a while to make, and its addresses end with it.
+    let left = || expires.map(|at| at.saturating_sub(now_unix()).max(1));
     let mut files: Vec<(String, String)> = Vec::new(); // (path, name in the share)
     for &path in paths {
         if path.ends_with('/') {
@@ -152,7 +168,6 @@ pub fn share<D: Drive>(
             files.push((path.to_string(), last_part(path).to_string()));
         }
     }
-    let key = ShareKey::generate().map_err(|e| e.for_key("a new share"))?;
     let id = key.id();
     let mut entries: Vec<ShareEntry> = Vec::with_capacity(files.len());
     for (path, name) in files {
@@ -162,25 +177,24 @@ pub fn share<D: Drive>(
                 reason: "two shared files have this name",
             });
         }
-        let index_entry = drive.entry(&path)?;
         let shared = drive.share_file(&path, &key)?;
-        let url = match (presign, lifetime) {
+        // Looked at afterwards, and it must be the same file: else its size and hash are those of another one.
+        let now = drive.entry(&path)?;
+        let Some(object) = now.object.filter(|object| object.id == shared.object) else {
+            return Err(DriveError::Conflict { key: path });
+        };
+        let url = match (presign, left()) {
             (Some(presigner), Some(secs)) => {
                 Some(presigner.presigned_get(&shared.object.bucket_key(), secs)?)
             }
             _ => None,
         };
-        let blake3 = index_entry
-            .object
-            .as_ref()
-            .map(|o| o.blake3)
-            .unwrap_or_default();
         entries.push(ShareEntry {
             name,
             object: shared.object,
             stored_size: shared.stored_size,
-            size: index_entry.size,
-            blake3,
+            size: now.size,
+            blake3: object.blake3,
             wrapped_key: shared.wrapped_key,
             url,
         });
@@ -194,7 +208,7 @@ pub fn share<D: Drive>(
     let at = manifest_key(&id);
     let sealed = manifest.seal(&key).map_err(|e| e.for_key(&at))?;
     drive.inner().put(&at, &sealed)?;
-    let manifest_url = match (presign, lifetime) {
+    let manifest_url = match (presign, left()) {
         (Some(presigner), Some(secs)) => Some(presigner.presigned_get(&at, secs)?),
         _ => None,
     };
@@ -305,11 +319,23 @@ pub fn list_shares(bucket: &dyn Drive) -> Result<Vec<KeyId>, DriveError> {
 }
 
 /// Revokes the share `id`: its manifest leaves the bucket (see the module documentation for
-/// what that does and does not take back).
+/// what that does and does not take back), and then what the owner kept of it.
 pub fn revoke_share(bucket: &dyn Drive, id: &KeyId) -> Result<(), DriveError> {
-    match bucket.delete(&manifest_key(id)) {
-        Ok(()) | Err(DriveError::NotFound { .. }) => Ok(()),
-        Err(e) => Err(e),
+    close_share(bucket, id)?;
+    gone(bucket.delete(&record_key(id)))
+}
+
+/// The first half of [`revoke_share`]: nobody opens the share any more, and the owner still sees it. For a share
+/// whose addresses have a key of their own, until that key is taken back too.
+pub fn close_share(bucket: &dyn Drive, id: &KeyId) -> Result<(), DriveError> {
+    gone(bucket.delete(&manifest_key(id)))
+}
+
+/// A delete of what is not there has done its work.
+fn gone(deleted: Result<(), DriveError>) -> Result<(), DriveError> {
+    match deleted {
+        Err(DriveError::NotFound { .. }) => Ok(()),
+        other => other,
     }
 }
 
@@ -318,6 +344,10 @@ pub fn revoke_all_shares(bucket: &dyn Drive) -> Result<usize, DriveError> {
     let shares = list_shares(bucket)?;
     for id in &shares {
         revoke_share(bucket, id)?;
+    }
+    // A record whose share is gone already.
+    for id in records_of(bucket)? {
+        revoke_share(bucket, &id)?;
     }
     Ok(shares.len())
 }

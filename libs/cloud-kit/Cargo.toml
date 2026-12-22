@@ -39,6 +39,8 @@ azlin-contract = { path = "../contract" }
 # seal, the Ed25519 of the device and recovery keys. This crate names no primitive crate except the
 # RSA of the blind signatures (below).
 azlin-crypto = { path = "../crypto" }
+# The link to a page that opens files of an encrypted drive in a browser (page_links.rs, feature `encryption`).
+azlin-linkkit = { path = "../linkkit", optional = true }
 # The sync's name policy compares names in NFC, as macOS stores them decomposed and other systems
 # composed (no new crate: 0.1.25 is in Cargo.lock through url's idna).
 unicode-normalization = "0.1"
@@ -91,7 +93,7 @@ default = []
 # Encrypted drives (encryption.rs): azlin-storage's AZL1 objects, the device's keys, the join
 # code's key seal. Off in the kit itself; the apps on it (AzDrive, AzMail, the mail core,
 # azcloud) turn it on by default - "we always encrypt and compress".
-encryption = ["azlin-storage/encryption"]
+encryption = ["azlin-storage/encryption", "dep:azlin-linkkit"]
 # The sync's base as a SQLite state database (sync/base.rs): a `.db` local index. turso, the
 # pure-Rust SQLite azul's `Db` and azlin-storage's index cache run on (turso-azul 0.7.4, default
 # features off; in Cargo.lock already). Not for 32-bit Linux, like the dll's `db-sqlite`.

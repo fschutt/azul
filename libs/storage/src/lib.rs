@@ -56,6 +56,8 @@ pub mod cap;
 pub mod catalog;
 pub mod checked;
 pub mod config;
+/// A page on another host reads signed addresses of a bucket: the bucket's rules for it.
+pub mod cors;
 /// What a running transfer is told (the bytes done) and asks (whether to stop).
 pub mod ctl;
 /// One folder on disk read in batches: names, kinds and (where the platform has them with the
@@ -188,6 +190,9 @@ pub mod migrate;
 /// An encrypted drive's files written again, smaller, while the computer is idle.
 #[cfg(feature = "encryption")]
 pub mod recompress;
+/// What the owner of an encrypted drive sees of its links.
+#[cfg(feature = "encryption")]
+pub mod share_records;
 /// Links to an encrypted drive's files: share manifests, presigned links.
 #[cfg(feature = "encryption")]
 pub mod sharing;

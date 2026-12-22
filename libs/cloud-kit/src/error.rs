@@ -62,6 +62,15 @@ impl CloudError {
         }
     }
 
+    /// The code the token server refused with (`too_many_keys`), when it did.
+    #[must_use]
+    pub fn token_code(&self) -> Option<&str> {
+        match self.root() {
+            CloudError::Token(TokenError::Refused { code, .. }) => Some(code),
+            _ => None,
+        }
+    }
+
     /// The token server refused this device's drive token (revoked, reused, unknown), or a node
     /// the credentials it was given for it: retrying does not help, signing in to (joining) the
     /// drive again does.

@@ -21,12 +21,13 @@
 //!   name does not open. The drive's id is the context of the key file.
 
 pub use azlin_drop::DropPublicRecord;
-use azlin_drop::{keyfile::KeyFile, plain, DropError, DropSecret, OsEntropy};
+use azlin_drop::{keyfile::KeyFile, plain, DropError, DropSecret};
 use zeroize::Zeroizing;
 
 use super::{
     drops::{is_drop_key, permitted, DropFolder, Dropped, IngestReport, DROP_PREFIX, MAX_DROP_LEN},
     keystate::Permit,
+    random::OsEntropy,
     CryptoError, DriveKey, KeyId,
 };
 use crate::{ops::list_all, Drive, DriveError};

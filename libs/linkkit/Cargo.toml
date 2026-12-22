@@ -12,6 +12,7 @@ publish = false
 
 [dependencies]
 azlin-links = { path = "../links" }
+azlin-linkpass = { path = "../linkpass" }
 azlin-crypto = { path = "../crypto", default-features = false }
 base64 = "0.22"
 zeroize = "1.8"

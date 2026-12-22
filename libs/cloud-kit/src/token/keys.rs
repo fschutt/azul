@@ -104,10 +104,39 @@ impl<'a> TokenServer<'a> {
         prefix: &str,
         days: u32,
     ) -> Result<HostKey, TokenError> {
+        self.create_key(drive_id, drive_token, ("wo", prefix), days)
+    }
+
+    /// A key of the drive that only reads, for `days` days: what signs the addresses of one link
+    /// ([`crate::page_links`]). This computer signs with it and forgets it; the storage keeps it sealed, to check the
+    /// signatures. Whoever has an address reads one sealed object with it, until its end or until the key is taken
+    /// back.
+    ///
+    /// # Errors
+    ///
+    /// As [`TokenServer::create_backup_key`].
+    pub fn create_link_key(
+        &self,
+        drive_id: &str,
+        drive_token: &str,
+        days: u32,
+    ) -> Result<HostKey, TokenError> {
+        self.create_key(drive_id, drive_token, ("ro", ""), days)
+    }
+
+    /// A key with exactly the rights `perms` in the folder `prefix` (empty: the whole drive).
+    fn create_key(
+        &self,
+        drive_id: &str,
+        drive_token: &str,
+        (perms, prefix): (&str, &str),
+        days: u32,
+    ) -> Result<HostKey, TokenError> {
         let path = format!("/v1/drives/{}/keys", check_id(drive_id)?);
         let token = self.token_of(drive_token)?;
         let days = days.clamp(1, KEY_DAYS_MAX);
-        let body = json!({ "perms": "wo", "prefix": prefix, "expires_days": days });
+        let folder = (!prefix.is_empty()).then_some(prefix);
+        let body = json!({ "perms": perms, "prefix": folder, "expires_days": days });
         let value = self.call(Method::Post, &path, Some(token), Some(&body))?;
         let text = |name: &str| value[name].as_str().unwrap_or_default().trim().to_string();
         let key = HostKey {
@@ -121,13 +150,14 @@ impl<'a> TokenServer<'a> {
                 "the token server answered no key",
             )));
         }
-        if text("perms") != "wo" || key.prefix != prefix {
+        if text("perms") != perms || key.prefix != prefix {
             // it can do more than it was asked for: nobody gets it
+            let what = if perms == "wo" { "add" } else { "read" };
             let taken = self.remove_key(drive_id, drive_token, &key.access_key_id);
             return Err(TokenError::Protocol(match taken {
-                Ok(()) => String::from("this storage server makes no keys that only add"),
+                Ok(()) => format!("this storage server makes no keys that only {what}"),
                 Err(e) => format!(
-                    "this storage server makes no keys that only add, and the key {} it made was not taken back: {e}",
+                    "this storage server makes no keys that only {what}, and the key {} it made was not taken back: {e}",
                     key.access_key_id
                 ),
             }));

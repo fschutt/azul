@@ -37,10 +37,10 @@ azlin-contract = { path = "../contract" }
 # The one crypto crate: the member wrap of the drive key is sealed to a member's suite 3 key with it
 # (`seal_to`, `open`), and the version 1 files of before are read through its `compat` reader. Plain Rust,
 # no libazul; already in the tree through azlin-drop.
-azlin-crypto = { path = "../crypto" }
+azlin-crypto = { path = "../crypto", default-features = false }
 # The hybrid drop of the drive's own mail server (src/crypto/hybrid_drop.rs): the sealed envelope, the drop key
 # pair and its key file. The one crate that names the primitives for it; plain Rust, no libazul.
-azlin-drop = { path = "../drop", optional = true }
+azlin-drop = { path = "../drop", default-features = false, optional = true }
 
 # ---- feature `opendal`: data sources through Apache OpenDAL (OpendalDrive) ----
 # No default features: no reqwest, no HTTP transport of OpenDAL's own - its HTTP
@@ -103,8 +103,6 @@ tokio = { version = "1.52", default-features = false, optional = true, features 
 # segment, pack member records. zstd and brotli come through it.
 azlin-compress = { path = "../compress", optional = true }
 # The key of a recovery code is the password-hash role of `azlin-crypto` (Argon2id).
-# The OS random source: file keys, nonces, object ids, salts.
-getrandom = { version = "0.2", optional = true }
 # Wiping keys and plaintext buffers (`secret`, `key_file`, and the feature `encryption`).
 zeroize = { version = "1.8", features = ["alloc"] }
 # The drive's policy file, `.azlin/policy.toml` in the drive index (src/meta/policy.rs);
@@ -118,6 +116,13 @@ toml = { version = "1.2", optional = true }
 # engine does not compile there).
 turso = { package = "turso-azul", version = "0.7.4", default-features = false, optional = true }
 aegis = { version = "0.9", features = ["pure-rust"], optional = true }
+
+# The random source of the system: file keys, nonces, object ids, salts. A module in a browser (libs/link-page) opens
+# files and makes none, so it has no random source, and no glue of wasm-bindgen for one: there every call for random
+# bytes fails (src/crypto/random.rs).
+[target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dependencies]
+azlin-crypto = { path = "../crypto", default-features = false, features = ["os-rng"] }
+azlin-drop = { path = "../drop", default-features = false, features = ["os-rng"], optional = true }
 
 # macOS: `getattrlistbulk`, a folder's names, kinds, sizes and dates in one call per batch
 # (src/dir_read.rs); every Unix: `openat` and friends, a synced folder's files reached without
@@ -169,7 +174,6 @@ sealed-stream = ["dep:azlin-drop"]
 # Client-side encryption: the AZL1 object format, the drive's keys, EncryptedDrive.
 encryption = [
     "dep:azlin-compress",
-    "dep:getrandom",
     "dep:toml",
     "dep:azlin-drop",
 ]

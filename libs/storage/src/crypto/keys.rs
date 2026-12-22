@@ -43,7 +43,6 @@ use azul_crypto::{
     pwhash::{check_cost, password_hash_in, KdfCost, KdfMemory, COST_PHONE},
     recovery_code::{code_from_text, code_to_text, CODE_BYTES, CODE_SYMBOLS},
     registry::SUITE_STRONG_1024,
-    rng::OsRng,
     seal::{open as open_envelope, peek, seal_to},
     CryptoError as SuiteError, SuiteId,
 };
@@ -51,8 +50,8 @@ use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
 use super::{
-    from_hex, hex_array, random_bytes, to_hex, CryptoError, DriveKey, KeyId, KEY_LEN, NONCE_LEN,
-    TAG_LEN,
+    from_hex, hex_array, random::OsRng, random_bytes, to_hex, CryptoError, DriveKey, KeyId, KEY_LEN,
+    NONCE_LEN, TAG_LEN,
 };
 use crate::{Drive, DriveError};
 
