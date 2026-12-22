@@ -1,7 +1,7 @@
 [
   {
-    "name": "azchat_phone_the_rail_the_conversation_and_the_composer",
-    "description": "AzChat with the phone's layout (AZCHAT_FORM=phone, 412 x 915): the tab row is the full width with icon squares, the slim rail stands under it beside the conversation with the quick buttons at its bottom, the composer at the foot. The toggle opens the sidebar as a drawer that pushes the view aside; choosing a conversation closes it.",
+    "name": "azchat_phone_the_messages_the_drawer_and_the_people",
+    "description": "AzChat on a phone (411 x 915, a Pixel 8): the messages have the whole width; the teams and the channels are a drawer from the left, the people one from the right.",
     "only_on": [
       "linux",
       "windows",
@@ -10,26 +10,15 @@
     "steps": [
       {
         "op": "resize",
-        "width": 412,
+        "width": 411,
         "height": 915
       },
       {
+        "op": "azchat_on_phone"
+      },
+      {
         "op": "set_mode",
-        "mode": "light"
-      },
-      {
-        "op": "set_theme",
-        "theme": "flora"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
+        "mode": "dark"
       },
       {
         "op": "wait_frame"
@@ -39,7 +28,7 @@
       },
       {
         "op": "wait",
-        "ms": 1500,
+        "ms": 700,
         "real": true
       },
       {
@@ -56,30 +45,6 @@
         "op": "wait_frame"
       },
       {
-        "op": "assert_exists",
-        "selector": ".__azul-native-app-frame-phone"
-      },
-      {
-        "op": "assert_exists",
-        "selector": ".__azul-native-sidebar-rail"
-      },
-      {
-        "op": "assert_exists",
-        "selector": ".__azul-native-sidebar-quick"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#__azchat_messages"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#__azchat_composer"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": ".__azul-native-app-frame-catcher"
-      },
-      {
         "op": "azchat_state"
       },
       {
@@ -89,82 +54,127 @@
       },
       {
         "op": "assert_response",
+        "path": "result.channels",
+        "equals": false
+      },
+      {
+        "op": "assert_response",
         "path": "result.current",
         "equals": "general"
       },
       {
-        "op": "assert_response",
-        "path": "result.sidebar",
-        "equals": "rail"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.unread",
-        "equals": 6
-      },
-      {
-        "op": "print",
-        "text": "SHOT Built for a phone: #general with all the room, the rail under the tab row with the unread conversations and the quick buttons, the composer at the foot"
-      },
-      {
-        "op": "take_screenshot"
-      },
-      {
-        "op": "click",
-        "selector": ".__azul-native-sidebar-toggle"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
+        "op": "assert_exists",
+        "selector": "#__azchat_head-drawer"
       },
       {
         "op": "assert_exists",
-        "selector": ".__azul-native-sidebar-expanded"
+        "selector": "#__azchat_head-people"
       },
       {
         "op": "assert_exists",
-        "selector": ".__azul-native-app-frame-catcher"
-      },
-      {
-        "op": "print",
-        "text": "SHOT The drawer is open: the conversations in their three sections, the view pushed aside (not covered)"
-      },
-      {
-        "op": "take_screenshot"
-      },
-      {
-        "op": "click",
-        "text": "design"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
+        "selector": "#__azchat_head-search"
       },
       {
         "op": "assert_exists",
-        "selector": ".__azul-native-sidebar-rail"
+        "selector": "#__azchat_composer-field"
       },
       {
         "op": "assert_not_exists",
-        "selector": ".__azul-native-app-frame-catcher"
+        "selector": "#__azchat_rail"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azchat_people"
+      },
+      {
+        "op": "print",
+        "text": "SHOT #general on a phone"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_head-drawer"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.channels",
+        "equals": true
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_drawer"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_rail"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_row-1"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_me"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The drawer: the teams and the channels"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_row-1"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 300,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "azchat_state"
@@ -175,8 +185,134 @@
         "equals": "design"
       },
       {
+        "op": "assert_response",
+        "path": "result.channels",
+        "equals": false
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azchat_drawer"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_head-people"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_people"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_item-pins"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_item-mute"
+      },
+      {
         "op": "print",
-        "text": "SHOT #design chosen: the drawer closed, the conversation shown"
+        "text": "SHOT The people"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "key_down",
+        "key": "Escape"
+      },
+      {
+        "op": "key_up",
+        "key": "Escape"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azchat_people"
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_head-drawer"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_row-0"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 300,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Light"
       },
       {
         "op": "take_screenshot"
