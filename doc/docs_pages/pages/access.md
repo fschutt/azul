@@ -88,7 +88,7 @@ Show a staged version to a colleague for two hours:
 azproxy preview --minutes 120
 ```
 
-Send the link `https://www.example.org/?azp-preview=TOKEN` to the colleague. The token is made on your computer and printed once. The proxy keeps only a hash of it. A link that matches no grant gets the ordinary answer.
+Send the link `https://www.example.org/?azp-preview=TOKEN` to the colleague. The token is made on your computer and printed once. The proxy keeps only a hash of it. A link that is over, taken back or not ready yet shows a page that says so, and never the live site. The preview of an app works on copies of its folders; a database outside the servers is the same one for the preview and the live site.
 
 Take the links back:
 
