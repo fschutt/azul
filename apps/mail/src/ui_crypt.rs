@@ -281,7 +281,7 @@ pub(crate) fn lines(bar: &Bar) -> Vec<Line> {
         Signed::Signed { address, verified: true } => out.push(line("verified", named("azmail-crypt-signed-verified", address), Tone::Good)),
         Signed::Signed { address, verified: false } => out.push(line("draw", named("azmail-crypt-signed", address), Tone::Plain)),
         Signed::KeyChanged { address, .. } => out.push(line("key", named("azmail-crypt-key-changed", address), Tone::Warning)),
-        Signed::Other { address } => out.push(line("person_alert", named("azmail-crypt-signed-by-other", address), Tone::Warning)),
+        Signed::Other { address } => out.push(line("gpp_maybe", named("azmail-crypt-signed-by-other", address), Tone::Warning)),
         Signed::NotValid => out.push(line("gpp_bad", t("azmail-crypt-not-valid"), Tone::Danger)),
         Signed::UnknownKey(_) => out.push(line("key", t("azmail-crypt-unknown-key"), Tone::Plain)),
         Signed::Expired { address } => out.push(line("key", named("azmail-crypt-signer-expired", address), Tone::Warning)),
@@ -292,7 +292,7 @@ pub(crate) fn lines(bar: &Bar) -> Vec<Line> {
         out.push(line("warning", t("azmail-crypt-partly-signed"), Tone::Warning));
     }
     if bar.other_sender {
-        out.push(line("person_alert", t("azmail-crypt-other-sender"), Tone::Danger));
+        out.push(line("gpp_maybe", t("azmail-crypt-other-sender"), Tone::Danger));
     }
     out
 }
