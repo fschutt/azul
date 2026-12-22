@@ -208,6 +208,27 @@ fn a_stop_that_the_second_server_knows_counts_before_the_version_of_the_first() 
 }
 
 #[test]
+fn an_old_key_that_was_replaced_is_over_on_a_server_that_was_off_and_the_new_one_works_there() {
+    let two = Two::new();
+    let old = two.key("GitHub", May::Live, &[&two.bed.proxy, &two.b]);
+    // b is off while the key gets another in its place.
+    let (new, rotate) = crate::deploykey::owner::new_key_for(HOST, "GitHub", "ac-1f2e", &mut OsRng).unwrap();
+    two.give(&rotate, &[&two.bed.proxy, &two.b], &[&two.bed.proxy], NOW + 1);
+    assert!(two.bed.upload(&old, Do::Live, 2, CLOSED).is_err(), "over on the server that heard it");
+    // Its first look, before its door opens: the old one is over there too.
+    let lines = two.b_looks();
+    let take = |secret: &Secret, version: u64| {
+        let (path, signed) = two.bed.package(secret, Do::Live, version, CLOSED);
+        take::take_in(&two.site_b(), &Limits::default(), NOW, &path, &signed)
+    };
+    assert!(take(&old, 2).is_err(), "{lines:?}");
+    assert!(matches!(take(&new, 3), Ok(Done::Live)));
+    // The list from before brings it back on neither.
+    let held = list::held(&two.site_b(), NOW).unwrap().unwrap();
+    assert_eq!((held.keys.len(), held.keys[0].by.as_str(), held.stopped.contains(&old.id().unwrap())), (1, "ac-1f2e", true));
+}
+
+#[test]
 fn a_server_that_is_behind_does_not_undo_a_rollback() {
     let two = Two::new();
     let secret = two.key("GitHub", May::Live, &[&two.bed.proxy, &two.b]);

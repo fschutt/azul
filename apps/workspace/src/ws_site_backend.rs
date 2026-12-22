@@ -45,6 +45,10 @@ pub(crate) trait SiteBackend: Send + Sync {
     fn deploy_key_make(&self, _network: &str, _host: &str, _wish: &Wish) -> Result<Made, Words> {
         Err(Words::new("azworkspace-pages-backend-unreachable"))
     }
+    /// Puts a new key in the place of the one with this id, with the same name, rights and end. `by` is the account that makes it.
+    fn deploy_key_rotate(&self, _network: &str, _host: &str, _id: &str, _by: &str) -> Result<Made, Words> {
+        Err(Words::new("azworkspace-pages-backend-unreachable"))
+    }
     /// Stops the key with this id: the servers that were not told.
     fn deploy_key_stop(&self, _network: &str, _host: &str, _id: &str) -> Result<Vec<String>, Words> {
         Err(Words::new("azworkspace-pages-backend-unreachable"))
@@ -131,7 +135,21 @@ impl SiteBackend for AzproxySite {
 
     fn deploy_key_make(&self, network: &str, host: &str, wish: &Wish) -> Result<Made, Words> {
         let days = wish.days.to_string();
-        let ran = self.call(&["deploy-key", "create", &wish.name, "--may", wish.may.word(), "--days", &days, "--site", host, "--network", network, "--json"])?;
+        let mut line = vec!["deploy-key", "create", &wish.name, "--may", wish.may.word(), "--days", &days, "--site", host, "--network", network, "--json"];
+        if !wish.by.is_empty() {
+            line.extend(["--by", &wish.by]);
+        }
+        let ran = self.call(&line)?;
+        let value: Value = serde_json::from_slice(&ran.out).map_err(|_| failed(&ran.why))?;
+        Made::of_json(&value).ok_or_else(|| failed(&ran.why))
+    }
+
+    fn deploy_key_rotate(&self, network: &str, host: &str, id: &str, by: &str) -> Result<Made, Words> {
+        let mut line = vec!["deploy-key", "rotate", id, "--site", host, "--network", network, "--json"];
+        if !by.is_empty() {
+            line.extend(["--by", by]);
+        }
+        let ran = self.call(&line)?;
         let value: Value = serde_json::from_slice(&ran.out).map_err(|_| failed(&ran.why))?;
         Made::of_json(&value).ok_or_else(|| failed(&ran.why))
     }
@@ -200,8 +218,16 @@ impl SiteBackend for SampleSite {
             return Err(failed(&format!("{host} has a deploy key {} already", wish.name)));
         }
         let id = format!("{:064x}", seen.keys.len() + 1);
-        seen.keys.push(ws_site_keys::Key { id: id.clone(), name: wish.name.clone(), may: wish.may, until: self.now + wish.days * 86_400, last: None });
+        seen.keys.push(ws_site_keys::Key { id: id.clone(), name: wish.name.clone(), may: wish.may, until: self.now + wish.days * 86_400, by: wish.by.clone(), last: None });
         Ok(Made { id, name: wish.name.clone(), key: format!("azlin-deploy-1:{host}:3:{}", "5e".repeat(32)).into(), missed: Vec::new() })
+    }
+
+    fn deploy_key_rotate(&self, _network: &str, host: &str, id: &str, by: &str) -> Result<Made, Words> {
+        let mut seen = self.keys.lock().unwrap_or_else(PoisonError::into_inner);
+        let new = format!("{:064x}", seen.keys.len() + 100);
+        let key = seen.keys.iter_mut().find(|key| key.id == id).ok_or_else(|| failed("no such key"))?;
+        (key.id, key.by) = (new.clone(), by.to_string());
+        Ok(Made { id: new, name: key.name.clone(), key: format!("azlin-deploy-1:{host}:3:{}", "6f".repeat(32)).into(), missed: Vec::new() })
     }
 
     fn deploy_key_stop(&self, _network: &str, _host: &str, id: &str) -> Result<Vec<String>, Words> {

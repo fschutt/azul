@@ -73,6 +73,26 @@ fn a_change_starts_from_the_newest_list_without_what_anybody_knows_to_be_over() 
 }
 
 #[test]
+fn a_new_key_takes_the_place_of_an_old_one_with_its_rights_and_its_end() {
+    let servers = vec!["0a".repeat(16)];
+    let wish = Wish { previews: 2, mb_day: 7, by: "ac-1f2e".to_string(), ..Wish::new("GitHub", May::Ask) };
+    let id = Secret::generate(HOST, &mut OsRng).unwrap().id().unwrap();
+    let first = next(HOST, &servers, None, &Change::Add { id, wish }, NOW).unwrap();
+    let rotate = |by: &str| new_key_for(HOST, "GitHub", by, &mut OsRng).unwrap().1;
+    let second = next(HOST, &servers, Some(&first), &rotate("ac-9b0c"), NOW + 60).unwrap();
+    let (old, new) = (&first.keys[0], &second.keys[0]);
+    assert_eq!((second.keys.len(), new.name.as_str(), new.may, new.until, new.previews, new.mb_day, new.by.as_str()), (1, "GitHub", May::Ask, old.until, 2, 7, "ac-9b0c"));
+    assert!(new.id != old.id && second.stopped == [old.id] && new.made == NOW + 60);
+    assert_eq!(Keys::parse_body(&second.body()).unwrap(), second, "who made it is on the signed list");
+    // An address is no id: every server of the site reads the list.
+    assert!(next(HOST, &servers, Some(&second), &rotate("ben@example.org"), NOW).is_err());
+    assert_eq!(next(HOST, &servers, Some(&second), &rotate(""), old.until).unwrap_err().code, "deploy-ended");
+    // The owner is nobody by name, and a list without the word is the owner's.
+    let plain = next(HOST, &servers, None, &add("Forgejo"), NOW).unwrap();
+    assert!(!plain.body().contains("\"by\"") && Keys::parse_body(&plain.body()).unwrap().keys[0].by.is_empty());
+}
+
+#[test]
 fn the_yes_keeps_the_last_builds_only() {
     let servers = vec!["0a".repeat(16)];
     let keys = (0..=MAX_YES as u8).fold(None, |held: Option<Keys>, at| Some(next(HOST, &servers, held.as_ref(), &Change::Yes(yes(at)), NOW).unwrap())).unwrap();

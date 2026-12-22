@@ -10,7 +10,7 @@ use crate::{
     ws_changes::ChangesAct,
     ws_nav::View,
     ws_numbers::NumbersAct,
-    ws_site_keys::KeysAct,
+    ws_site_keys::{Done, KeysAct},
     ws_site_keys_ui,
     ws_site::{self, Answer, Out, SiteAct},
     Manager,
@@ -34,6 +34,11 @@ fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
 }
 
 pub(crate) fn reduce(ws: &mut Ws, act: SiteAct, out: &mut Vec<Effect>) {
+    if let SiteAct::Keys(KeysAct::Enough(old)) = &act {
+        ws.workspace.access.key_is_there(&old.host, &old.name);
+        out.push(Effect::Save);
+        return;
+    }
     let on_numbers = NUMBERS.contains(&ws.view());
     let on_changes = ws.view() == View::SiteChanges;
     // The versions that wait for a yes are on top of the ones of the day.
@@ -72,6 +77,17 @@ pub(crate) fn apply(ws: &mut Ws, mut answer: Answer) -> Next {
     if let (true, Answer::Keys { answer, .. }) = (ws.login.shown(), &mut answer) {
         answer.drop_secret();
     }
+    // Where a new key went is kept in the workspace, so that another one can take its place later.
+    let mut save = false;
+    if let Answer::Keys { host, answer } = &answer {
+        if let Some(Ok(Done::Made { name, stored, .. })) = &answer.done {
+            ws.workspace.access.key_is_there(host, name);
+            if let Some(stored) = stored {
+                ws.workspace.access.store_key(stored.clone());
+            }
+            save = true;
+        }
+    }
     // The minute until the next look begins with the answer: servers that need longer than that would be asked without a pause.
     let now = azul_appkit::update::unix_now();
     match &answer {
@@ -90,7 +106,9 @@ pub(crate) fn apply(ws: &mut Ws, mut answer: Answer) -> Next {
     }
     let mut out = Vec::new();
     carry(ws, cmds, Sheet::SiteKeys, carry_out, &mut out);
-    next_of(out)
+    let mut next = next_of(out);
+    next.save |= save;
+    next
 }
 
 /// The look that runs by itself while one of the screens is open.

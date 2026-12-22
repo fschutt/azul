@@ -38,7 +38,7 @@ fn go(a: AccessAct) -> Act {
 pub(crate) fn place_name(ws: &Ws, place: &Place) -> String {
     match place {
         Place::Mail { server } | Place::MailAdmin { server } | Place::Shell { server } => ws.workspace.server(server).map_or_else(|| server.clone(), |s| s.name.clone()),
-        Place::Site { host, .. } | Place::Previews { host, .. } => host.clone(),
+        Place::Site { host, .. } | Place::Previews { host, .. } | Place::DeployKeys { host, .. } => host.clone(),
         Place::Mesh | Place::Pages => String::new(),
         Place::Drive { id } => id.clone(),
     }
@@ -127,16 +127,18 @@ fn plan_rows(ws: &Ws, app: &RefAny, plan: &Plan) -> Vec<Dom> {
         };
         rows.push(row(&format!("workspace-access-plan-{i}"), mark, &title, &below, Vec::new()));
     }
-    if !plan.foreign.is_empty() {
+    let (keys, foreign): (Vec<_>, Vec<_>) = plan.foreign.iter().partition(|(place, _)| matches!(place, Place::DeployKeys { .. }));
+    rows.extend(key_question(ws, app, &keys));
+    if !foreign.is_empty() {
         rows.push(heading(&t("azworkspace-access-plan-foreign")));
         rows.push(muted(&t("azworkspace-access-foreign-effect")));
-        let count = |stays: bool| plan.foreign.iter().filter(|(_, e)| ws.access_ui.decided.iter().any(|d| d.same(&e.item)) && ws.access_ui.choice.spare.iter().any(|s| s.same(&e.item)) == stays).count();
-        let items: Vec<Ref> = plan.foreign.iter().map(|(_, e)| e.item.clone()).collect();
+        let count = |stays: bool| foreign.iter().filter(|(_, e)| ws.access_ui.decided.iter().any(|d| d.same(&e.item)) && ws.access_ui.choice.spare.iter().any(|s| s.same(&e.item)) == stays).count();
+        let items: Vec<Ref> = foreign.iter().map(|(_, e)| e.item.clone()).collect();
         rows.push(controls(vec![
-            chip(app, &t("azworkspace-access-foreign-all-go"), "workspace-access-foreign-all-go", go(AccessAct::Choose { items: items.clone(), stay: false }), count(false) == plan.foreign.len()),
-            chip(app, &t("azworkspace-access-foreign-all-stay"), "workspace-access-foreign-all-stay", go(AccessAct::Choose { items, stay: true }), count(true) == plan.foreign.len()),
+            chip(app, &t("azworkspace-access-foreign-all-go"), "workspace-access-foreign-all-go", go(AccessAct::Choose { items: items.clone(), stay: false }), count(false) == foreign.len()),
+            chip(app, &t("azworkspace-access-foreign-all-stay"), "workspace-access-foreign-all-stay", go(AccessAct::Choose { items, stay: true }), count(true) == foreign.len()),
         ]));
-        rows.extend(plan.foreign.iter().enumerate().map(|(i, (_, entry))| foreign_row(ws, app, i, entry)));
+        rows.extend(foreign.iter().enumerate().map(|(i, (_, entry))| foreign_row(ws, app, i, entry)));
     }
     if !hand.is_empty() {
         rows.push(heading(&t("azworkspace-access-plan-hand")));
@@ -145,6 +147,29 @@ fn plan_rows(ws: &Ws, app: &RefAny, plan: &Plan) -> Vec<Dom> {
         let (title, below) = work_words(ws, work);
         rows.push(row(&format!("workspace-access-hand-{i}"), grey_dot(), &title, &[below], Vec::new()));
     }
+    rows
+}
+
+/// "Replace these keys?" for the deploy keys that the person made: one answer for all, or one for each. Nothing is chosen beforehand.
+fn key_question(ws: &Ws, app: &RefAny, keys: &[&(Place, Entry)]) -> Vec<Dom> {
+    if keys.is_empty() {
+        return Vec::new();
+    }
+    let answer = |item: &Ref| ws.access_ui.decided.iter().any(|d| d.same(item)).then(|| ws.access_ui.choice.spare.iter().any(|s| s.same(item)));
+    let chips = |id: &str, items: Vec<Ref>| {
+        let all = |stay: bool| items.iter().all(|item| answer(item) == Some(stay));
+        let (yes, no) = (all(false), all(true));
+        vec![
+            chip(app, &t("azworkspace-access-keys-yes"), &format!("{id}-yes"), go(AccessAct::Choose { items: items.clone(), stay: false }), yes),
+            chip(app, &t("azworkspace-access-keys-no"), &format!("{id}-no"), go(AccessAct::Choose { items, stay: true }), no),
+        ]
+    };
+    let mut rows = vec![heading(&t("azworkspace-access-keys-ask")), controls(chips("workspace-access-keys-all", keys.iter().map(|(_, entry)| entry.item.clone()).collect()))];
+    rows.extend(keys.iter().enumerate().map(|(i, (place, entry))| {
+        let id = format!("workspace-access-key-{i}");
+        let mark = if answer(&entry.item) == Some(false) { dot(Level::Ok) } else { grey_dot() };
+        row(&id, mark, &item_words(&entry.item), &[place_name(ws, place)], if keys.len() > 1 { chips(&id, vec![entry.item.clone()]) } else { Vec::new() })
+    }));
     rows
 }
 
@@ -278,6 +303,12 @@ fn step_row(ws: &Ws, app: &RefAny, job: &Job, step: &Step) -> Dom {
     };
     let mut end = vec![state];
     let back = matches!(step.work, Work::Hand(Hand::Back { .. }));
+    // "Replace these keys?" of a place that answered later
+    if matches!(step.work, Work::Hand(Hand::Foreign { place: Place::DeployKeys { .. }, .. })) && !step.is_done() {
+        end.push(button(app, "azworkspace-access-keys-yes", &format!("{id}-take"), go(AccessAct::TakeForeign { job: job.id.clone(), step: step.id })));
+        end.push(button(app, "azworkspace-access-keys-no", &format!("{id}-done"), go(AccessAct::Confirm { job: job.id.clone(), step: step.id })));
+        return row(&id, mark, &title, &below, end);
+    }
     if (back || matches!(step.work, Work::Hand(Hand::Foreign { .. }))) && !step.is_done() {
         end.push(danger(app, "azworkspace-access-foreign-goes", &format!("{id}-take"), go(AccessAct::TakeForeign { job: job.id.clone(), step: step.id })));
     }
@@ -444,10 +475,13 @@ pub(crate) fn holds(ws: &Ws, app: &RefAny, address: &str) -> Vec<Dom> {
 pub(crate) fn lost(ws: &Ws, app: &RefAny, address: &str, device: &str) -> Vec<Dom> {
     let mut rows = vec![heading(&if device.is_empty() { person_name(ws, address) } else { format!("{}: {device}", person_name(ws, address)) })];
     rows.extend(said(ws));
-    rows.extend(plan_rows(ws, app, &azworkspace_core::access::plan::plan_device(&ws.workspace, address, device)));
+    let places = all_places(ws);
+    let sites = azworkspace_core::access::plan::Sites { looks: &ws.access_ui.looks, places: &places, choice: &ws.access_ui.choice };
+    let plan = azworkspace_core::access::plan::plan_lost(&ws.workspace, address, device, sites);
+    rows.extend(plan_rows(ws, app, &plan));
     rows.push(muted(&t("azworkspace-access-lost-rest")));
     let lost = go(AccessAct::Lost { address: address.to_string(), device: device.to_string() });
-    rows.push(controls(vec![button(app, "azworkspace-groups-cancel", "workspace-sheet-cancel", Act::CloseSheet), danger(app, "azworkspace-access-lost-go", "workspace-access-lost-go", lost)]));
+    rows.push(controls(vec![button(app, "azworkspace-groups-cancel", "workspace-sheet-cancel", Act::CloseSheet), if ws.access_ui.looking > 0 { ws_look::idle_button(app, "azworkspace-access-lost-go", "workspace-access-lost-go", lost, "azworkspace-access-wait") } else if undecided(ws, &plan) { ws_look::idle_button(app, "azworkspace-access-lost-go", "workspace-access-lost-go", lost, "azworkspace-access-keys-decide") } else { danger(app, "azworkspace-access-lost-go", "workspace-access-lost-go", lost) }]));
     rows
 }
 

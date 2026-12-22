@@ -91,6 +91,7 @@ mod ws_fleet_ui;
 mod ws_frame;
 mod ws_group_sheets;
 mod ws_access;
+mod ws_access_keys;
 mod ws_access_pages;
 mod ws_access_real;
 mod ws_access_ui;

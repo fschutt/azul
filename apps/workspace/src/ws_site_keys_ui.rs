@@ -5,7 +5,7 @@ use azul_appkit::{
     l10n::{t, t_args, Arg},
     pieces,
 };
-use azworkspace_core::{admin_model::Workspace, checks::Level};
+use azworkspace_core::{access::model::NeededKey, admin_model::Workspace, checks::Level};
 
 use crate::{
     screen::Facts,
@@ -44,7 +44,30 @@ fn last(key: &Key, now: u64) -> String {
     parts.join(", ")
 }
 
-fn key_row(key: &Key, at: usize, f: &Facts<'_>, app: &RefAny, may: bool) -> Dom {
+/// Who made a key, by the lists of the workspace.
+fn maker(model: &Workspace, key: &Key) -> String {
+    let named = |words: &str, name: &str| t_args(words, &[("name", Arg::from(name))]);
+    if key.by.is_empty() {
+        return t("azworkspace-site-keys-by-owner");
+    }
+    if let Some(name) = model.access.left_name(&key.by) {
+        return named("azworkspace-site-keys-by-left", name);
+    }
+    model.people.iter().find(|person| person.account.as_deref() == Some(key.by.as_str())).map_or_else(|| t("azworkspace-site-keys-by-other"), |person| named("azworkspace-site-keys-by", &person.name))
+}
+
+/// A key that was stopped when its maker left, and that a CI job still needs.
+fn needed_row(old: &NeededKey, at: usize, app: &RefAny, may: bool) -> Dom {
+    let cells = vec![
+        dot(Level::Warn),
+        cell("font-size: 13px; flex-grow: 1; min-width: 180px;", t_args("azworkspace-site-keys-needed", &[("name", Arg::from(old.name.as_str()))])),
+        gbutton(app, "azworkspace-site-keys-new", &format!("workspace-site-key-renew-{at}"), act(KeysAct::Renew(old.clone())), may, "azworkspace-pages-not-allowed"),
+        gbutton(app, "azworkspace-site-keys-enough", &format!("workspace-site-key-enough-{at}"), act(KeysAct::Enough(old.clone())), may, "azworkspace-pages-not-allowed"),
+    ];
+    pieces::flex_row(ROW, cells).with_id(format!("workspace-site-key-needed-{at}"))
+}
+
+fn key_row(key: &Key, at: usize, model: &Workspace, f: &Facts<'_>, app: &RefAny, may: bool) -> Dom {
     let end = if key.until <= f.now {
         tag(&t("azworkspace-site-ended"), GREY)
     } else {
@@ -55,6 +78,7 @@ fn key_row(key: &Key, at: usize, f: &Facts<'_>, app: &RefAny, may: bool) -> Dom 
         cell("font-size: 15px; font-weight: bold; min-width: 130px;", key.name.as_str()),
         cell("font-size: 13px; min-width: 120px;", t(key.may.words())),
         end,
+        cell("font-size: 13px; opacity: 0.8; min-width: 150px;", maker(model, key)),
         cell("font-size: 13px; opacity: 0.8; flex-grow: 1; min-width: 180px;", last(key, f.now)),
         gbutton(app, "azworkspace-site-keys-stop", &format!("workspace-site-key-stop-{at}"), stop, may, "azworkspace-pages-not-allowed"),
     ];
@@ -75,12 +99,13 @@ pub(crate) fn part(st: &KeysUi, shown: &Site, model: &Workspace, f: &Facts<'_>, 
         out.push(pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Fail), plain(&ws_look::say(words))]).with_id("workspace-site-keys-problem"));
     }
     out.push(controls(vec![gbutton(app, "azworkspace-site-keys-new", "workspace-site-key-new", act(KeysAct::New), may, "azworkspace-pages-not-allowed")]));
+    out.extend(model.access.needed_keys.iter().filter(|old| old.host == shown.host).enumerate().map(|(at, old)| needed_row(old, at, app, may)));
     let Some(seen) = st.seen(&shown.host) else { return out };
     out.extend(missed(seen));
     if seen.keys.is_empty() {
         out.push(muted(&t("azworkspace-site-keys-none")).with_id("workspace-site-keys-none"));
     }
-    let rows = seen.keys.iter().enumerate().map(|(at, key)| key_row(key, at, f, app, may)).collect();
+    let rows = seen.keys.iter().enumerate().map(|(at, key)| key_row(key, at, model, f, app, may)).collect();
     out.push(pieces::column("gap: 6px; min-width: 0px;", rows).with_id("workspace-site-keys"));
     out
 }

@@ -93,6 +93,23 @@ fn a_version_that_wants_more_is_named_before_it_is_let_live() {
 }
 
 #[test]
+fn a_key_is_rotated_and_the_ones_of_an_account_are_listed() {
+    let bed = Bed::new();
+    assert_eq!(go(&bed, &["create", "GitHub", "--may", "live", "--by", "ac-1f2e"]).0, 0);
+    assert_eq!(go(&bed, &["create", "Forgejo", "--may", "ask"]).0, 0);
+    let (_, out, _) = go(&bed, &["list", "--by", "ac-1f2e"]);
+    assert!(out.contains("GitHub") && out.contains("made by ac-1f2e") && !out.contains("Forgejo"), "{out}");
+    let (code, out, err) = go(&bed, &["rotate", "GitHub", "--json"]);
+    assert_eq!(code, 0, "{err}");
+    let said: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!((said["name"].as_str(), said["may"].as_str()), (Some("GitHub"), Some("live")));
+    let new = Secret::from_text(said["key"].as_str().unwrap()).unwrap();
+    assert_eq!(bed.upload(&new, Do::Live, 2, CLOSED), Ok(take::Done::Live));
+    assert!(go(&bed, &["list", "--by", "ac-1f2e"]).1.contains("no deploy keys") && go(&bed, &["list"]).1.contains("made by the owner"));
+    assert!(go(&bed, &["rotate", "Nobody"]).0 != 0 && go(&bed, &["create", "x", "--may", "live", "--by", "a@b.c"]).0 != 0);
+}
+
+#[test]
 fn words_that_do_not_go_together_are_refused() {
     let bed = Bed::new();
     for (line, word) in [

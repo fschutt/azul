@@ -210,3 +210,36 @@ fn whoever_leaves_the_group_of_a_place_is_tried_there_whatever_the_last_look_sai
     let plans = plan_change((&before, TODAY), (&after, TODAY), &looks, &[site.clone()]);
     assert_eq!(plans[0].1.steps, [Work::Look { place: site, items: vec![] }]);
 }
+
+#[test]
+fn the_deploy_keys_of_a_person_are_decided_on_and_never_taken_by_themselves() {
+    let mut ws = sample_with_groups();
+    let (ben, clara, anna) = (address(&ws, "ben"), address(&ws, "clara"), address(&ws, "anna"));
+    let keys = Place::DeployKeys { host: "shop.example.org".into(), network: "main".into() };
+    let seen = Seen { entries: vec![entry(RefKind::DeployKey, "k1", Some(&ben)), entry(RefKind::DeployKey, "k2", Some(&ben)), entry(RefKind::DeployKey, "k3", Some(&clara)), entry(RefKind::DeployKey, "k4", None)], ..Seen::default() };
+    let looks: Looks = [(keys.clone(), Ok(seen))].into();
+    let places = [keys.clone()];
+    ws.people.iter_mut().find(|p| p.local_part == "ben").unwrap().account = Some("ac-ben".into());
+    let all = plan_removal(&ws, &ws.access, &looks, &places, &ben, &Choice::default(), 0).unwrap();
+    assert_eq!(all.foreign.iter().map(|(_, e)| e.item.id.as_str()).collect::<Vec<_>>(), ["k1", "k2"], "both are asked about");
+    assert_eq!(takes(&all), [(&keys, vec!["k1", "k2"])]);
+    let one = Choice { spare: vec![Ref::new(RefKind::DeployKey, "k1", "")] };
+    assert_eq!(takes(&plan_removal(&ws, &ws.access, &looks, &places, &ben, &one, 0).unwrap()), [(&keys, vec!["k2"])]);
+    // A lost device asks the same, and a place that was not looked at yet is looked at.
+    let sites = |looks| Sites { looks, places: &places, choice: &one };
+    let lost = plan_lost(&ws, &ben, "Laptop", sites(&looks));
+    assert_eq!((lost.foreign.len(), takes(&lost)), (2, vec![(&keys, vec!["k2"])]));
+    assert!(plan_lost(&ws, &ben, "Laptop", sites(&Looks::default())).steps.contains(&Work::Look { place: keys.clone(), items: vec![] }));
+    // Whoever never opened the workspace made none, and a change of a role asks for nothing.
+    assert!(plan_removal(&ws, &ws.access, &Looks::default(), &places, &clara, &Choice::default(), 0).unwrap().steps.iter().all(|w| w.place() != Some(&keys)));
+    let before = ws.clone();
+    ws.set_role(&ben, Role::Member).unwrap();
+    assert!(plan_change((&before, TODAY), (&ws, TODAY), &looks, &places).is_empty());
+    // What they made is still known as theirs, also at a place that answers later, and the answer is in the log.
+    let limits = Limits::default();
+    let name = ws.person(&ben).unwrap().name.clone();
+    let removal = crate::access::work::Removal { address: ben, successor: Some(anna.clone()), choice: one.clone() };
+    ws.remove_with_access(&GroupCtx { actor: &anna, today: TODAY, limits: &limits }, &removal, &looks, &places, 0).unwrap();
+    assert_eq!((ws.access.left_name("ac-ben"), ws.access.left_name("ac-clara")), (Some(name.as_str()), None));
+    assert!(ws.access.log.iter().any(|event| event.act == crate::access::audit::Act::Spared && event.items.iter().any(|item| item.id == "k1")));
+}

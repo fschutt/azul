@@ -72,6 +72,29 @@ fn each_key_is_a_row_with_its_stop_and_an_ended_one_says_so() {
 }
 
 #[test]
+fn a_row_says_who_made_the_key_and_a_stopped_one_asks_for_another() {
+    let _words = crate::l10n::in_english();
+    let (mut model, stage, site) = world();
+    let app = RefAny::new(());
+    model.people[0].account = Some("ac-here".to_string());
+    model.access.left_accounts.push(azworkspace_core::access::model::LeftAccount { account: "ac-gone".to_string(), address: "ben@example.org".to_string(), name: "Ben Example".to_string() });
+    model.access.needed_keys.push(NeededKey { host: site.host.clone(), name: "Nightly".to_string(), may: "ask".to_string(), until: Stage::NOW + 20 * 86_400, was: String::new() });
+    let made = |seen: &mut Seen| {
+        (seen.keys[0].by, seen.keys[1].by, seen.keys[2].by) = ("ac-here".to_string(), "ac-gone".to_string(), "ac-other".to_string());
+    };
+    let dom = page(part(&looked(&site.host, made), &site, &model, &stage.facts(), &app));
+    let said = said_on(&dom);
+    for text in [format!("Made by {}", model.people[0].name), "Made by Ben Example, who left".to_string(), "Made by somebody else".to_string(), "“Nightly” was stopped".to_string()] {
+        assert!(said.contains(&text), "{text}: {said}");
+    }
+    assert_ids(&dom, &["workspace-site-key-renew-0", "workspace-site-key-enough-0"], &[]);
+    // Its form has the same name, rights and end, and shows the key.
+    let mut st = KeysUi::default();
+    let _ = crate::ws_site_keys::update(&mut st, &model, &stage.facts(), 1, KeysAct::Renew(model.access.needed_keys[0].clone()));
+    assert_eq!((st.form.name.as_str(), st.form.may, st.form.days, st.form.place), ("Nightly", May::Ask, 20, Place::Show));
+}
+
+#[test]
 fn a_version_that_waits_shows_what_is_new_and_all_of_it_when_a_server_is_silent() {
     let _words = crate::l10n::in_english();
     let (model, stage, site) = world();
@@ -101,7 +124,7 @@ fn the_sheet_asks_for_a_repository_only_for_a_store_and_shows_a_key_whole() {
     st.form.place = Place::Show;
     assert_ids(&of(&st, KeySheet::New), &["workspace-site-key-name"], &["workspace-site-key-repository", "workspace-site-key-secret"]);
     let backend = SampleSite::new(Stage::NOW, false);
-    let wish = crate::ws_site_keys::Wish { name: "GitHub".to_string(), may: May::Preview, days: 90 };
+    let wish = crate::ws_site_keys::Wish { name: "GitHub".to_string(), may: May::Preview, days: 90, by: String::new() };
     let _ = apply(&mut st, &site.host, run(&backend, None, "main", &site.host, KeysCall::Make { wish, into: None }));
     let dom = of(&st, KeySheet::Shown);
     assert_ids(&dom, &["workspace-site-key-shown", "workspace-site-key-copy", "workspace-sheet-close"], &[]);

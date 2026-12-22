@@ -24,19 +24,24 @@ pub struct Wish {
     pub days: u64,
     pub previews: u64,
     pub mb_day: u64,
+    /// The account that makes it; empty for the owner.
+    pub by: String,
 }
 
 impl Wish {
     /// A key with the usual limits.
     #[must_use]
     pub fn new(name: &str, may: May) -> Wish {
-        Wish { name: name.to_string(), may, days: list::DEFAULT_DAYS, previews: list::DEFAULT_PREVIEWS, mb_day: list::DEFAULT_MB_DAY }
+        Wish { name: name.to_string(), may, days: list::DEFAULT_DAYS, previews: list::DEFAULT_PREVIEWS, mb_day: list::DEFAULT_MB_DAY, by: String::new() }
     }
 
     fn check(&self) -> Result<(), Failure> {
         let bad = |words: String| Err(Failure::usage(words));
         if !list::valid_name(&self.name) {
             return bad(format!("the name of a deploy key is one line of at most {} characters", list::MAX_NAME));
+        }
+        if !list::valid_by(&self.by) {
+            return bad("--by is the id of an account: letters, digits, dots, dashes and colons".to_string());
         }
         if !(1..=MOST_DAYS).contains(&self.days) {
             return bad(format!("a deploy key is good for 1 to {MOST_DAYS} days"));
@@ -58,6 +63,9 @@ pub enum Change {
     Add { id: [u8; 32], wish: Wish },
     /// The key with this name or id is over.
     Stop(String),
+    /// The key with this name or id is over, and the one with the id `id` takes its name, its rights and its end. One list says both: there is
+    /// no moment with two keys or with none.
+    Rotate { word: String, id: [u8; 32], by: String },
     /// This build, which waits for a person, goes live.
     Yes(Yes),
     /// The same keys, for the servers that have the site now.
@@ -89,6 +97,13 @@ pub fn base(site: &str, lists: &[Keys], stopped: &[[u8; 32]]) -> Option<Keys> {
     Some(newest)
 }
 
+fn stop(keys: &mut Keys, id: [u8; 32]) {
+    keys.keys.retain(|key| key.id != id);
+    keys.stopped.push(id);
+    let from = keys.stopped.len().saturating_sub(MAX_STOPPED);
+    keys.stopped.drain(..from);
+}
+
 fn refused(refusal: Refusal) -> Failure {
     Failure::new(exit::REFUSED, refusal.code, refusal.text)
 }
@@ -114,14 +129,22 @@ pub fn next(site: &str, servers: &[String], held: Option<&Keys>, change: &Change
             if keys.keys.len() >= MAX_KEYS {
                 return Err(refuse("deploy-many", format!("{site} has {MAX_KEYS} deploy keys, and that is the most: stop one first")));
             }
-            keys.keys.push(Key { id: *id, name: wish.name.clone(), may: wish.may, made: now, until: now + wish.days * 86_400, previews: wish.previews, mb_day: wish.mb_day });
+            keys.keys.push(Key { id: *id, name: wish.name.clone(), may: wish.may, made: now, until: now + wish.days * 86_400, previews: wish.previews, mb_day: wish.mb_day, by: wish.by.clone() });
         }
         Change::Stop(word) => {
             let id = keys.find(word).map_err(refused)?.id;
-            keys.keys.retain(|key| key.id != id);
-            keys.stopped.push(id);
-            let from = keys.stopped.len().saturating_sub(MAX_STOPPED);
-            keys.stopped.drain(..from);
+            stop(&mut keys, id);
+        }
+        Change::Rotate { word, id, by } => {
+            if !list::valid_by(by) {
+                return Err(Failure::usage("--by is the id of an account: letters, digits, dots, dashes and colons"));
+            }
+            let old = keys.find(word).map_err(refused)?.clone();
+            if old.until <= now {
+                return Err(refuse("deploy-ended", format!("the deploy key {} of {site} has ended: make a new one (azproxy deploy-key create)", old.name)));
+            }
+            stop(&mut keys, old.id);
+            keys.keys.push(Key { id: *id, made: now, by: by.clone(), ..old });
         }
         Change::Yes(yes) => {
             keys.yes.retain(|other| other.build != yes.build);
@@ -248,6 +271,17 @@ pub fn new_key(site: &str, wish: Wish, rng: &mut dyn Rng) -> Result<(Secret, Cha
     let secret = Secret::generate(site, rng).map_err(refused)?;
     let id = secret.id().map_err(refused)?;
     Ok((secret, Change::Add { id, wish }))
+}
+
+/// A key that takes the place of the one with the name or id `word`: its secret half and the change.
+///
+/// # Errors
+///
+/// `deploy-key` when the random source or the signature role fails.
+pub fn new_key_for(site: &str, word: &str, by: &str, rng: &mut dyn Rng) -> Result<(Secret, Change), Failure> {
+    let secret = Secret::generate(site, rng).map_err(refused)?;
+    let id = secret.id().map_err(refused)?;
+    Ok((secret, Change::Rotate { word: word.to_string(), id, by: by.to_string() }))
 }
 
 #[cfg(feature = "install")]
@@ -510,8 +544,8 @@ mod remote {
         let (given, failed) = hand_out(ssh, home, &names, &text, rng, err);
         match failed.first() {
             Some((name, why)) if given.is_empty() => {
-                // A new key that nobody took is not remembered: its other half is thrown away.
-                if matches!(change, Change::Add { .. }) {
+                // A new key that nobody took is not remembered: its other half is thrown away. The one that it was to replace goes on.
+                if matches!(change, Change::Add { .. } | Change::Rotate { .. }) {
                     match before {
                         Some(before) => perm::write_file(&path, &before, 0o600, true)?,
                         None => std::fs::remove_file(&path).map_err(|error| Failure::io(&path.display().to_string(), &error))?,

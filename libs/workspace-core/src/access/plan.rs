@@ -45,6 +45,7 @@ pub fn places(ws: &Workspace, book: &Book, drives: &[String]) -> Vec<Place> {
         for network in ws.networks_of_page(page) {
             out.insert(Place::Site { host: page.address.clone(), network: network.name.clone() });
             out.insert(Place::Previews { host: page.address.clone(), network: network.name.clone() });
+            out.insert(Place::DeployKeys { host: page.address.clone(), network: network.name.clone() });
         }
     }
     // a site that was set up in a terminal is in no list, and on the same servers
@@ -71,7 +72,8 @@ pub fn wanted(ws: &Workspace, book: &Book, person: &str, place: &Place, today: u
         Place::Shell { .. } | Place::MailAdmin { .. } | Place::Previews { .. } => found.role.allows(Action::ManageServers),
         // a page is sent through the shared drive
         Place::Pages => found.role.allows(Action::Write),
-        Place::Mail { .. } | Place::Site { .. } | Place::Mesh | Place::Drive { .. } => true,
+        // a key belongs to its CI job and not to a role: who made it is asked when the person leaves
+        Place::Mail { .. } | Place::Site { .. } | Place::Mesh | Place::Drive { .. } | Place::DeployKeys { .. } => true,
     }
 }
 
@@ -88,7 +90,7 @@ pub fn is_nobodys(ws: &Workspace, book: &Book, place: &Place, entry: &Entry) -> 
         RefKind::SshKey | RefKind::Machine | RefKind::DriveMember | RefKind::PageSender => owner.is_none(),
         RefKind::SiteMember => owner.is_none_or(|o| ws.person(&o).is_none()),
         RefKind::Mailbox => !entry.item.id.starts_with(POSTMASTER) && book.kept(&entry.item.id).is_none() && owner.is_none_or(|o| ws.person(&o).is_none()),
-        RefKind::AppPassword | RefKind::ApiKey | RefKind::MailApp | RefKind::MailGrant | RefKind::AdminPassword | RefKind::PreviewLinks => false,
+        RefKind::AppPassword | RefKind::ApiKey | RefKind::MailApp | RefKind::MailGrant | RefKind::AdminPassword | RefKind::PreviewLinks | RefKind::DeployKey => false,
     }
 }
 
@@ -140,6 +142,11 @@ pub fn cared_for(book: &Book, address: &str, server: &str) -> Vec<Ref> {
 #[must_use]
 pub fn at_place(ws: &Workspace, book: &Book, place: &Place, seen: &Seen, leaver: Leaver<'_>, known: &[Ref]) -> (Vec<Work>, Vec<Entry>) {
     let Leaver { address, admin } = leaver;
+    if let Place::DeployKeys { .. } = place {
+        // a CI job goes on with it: whether a new key takes its place is decided by a person, never by this list
+        let theirs = |e: &&Entry| book.owner_of(place, e).is_some_and(|o| o.eq_ignore_ascii_case(address));
+        return (Vec::new(), seen.entries.iter().filter(theirs).cloned().collect());
+    }
     let mut out = Vec::new();
     let mut items: Vec<Ref> = known.to_vec();
     let owned = seen.entries.iter().filter(|e| book.owner_of(place, e).is_some_and(|o| o.eq_ignore_ascii_case(address))).map(|e| e.item.clone());
@@ -207,6 +214,8 @@ impl Builder<'_> {
         match place {
             // whoever ran the server may have left something at any mailbox of it
             Place::Mail { server } => self.person.role.allows(Action::ManageServers) || (self.person.mailbox != Mailbox::No && mail_server(self.ws, &self.person.domain).as_deref() == Some(server)),
+            // the list of the keys names accounts: whoever never opened the workspace made none
+            Place::DeployKeys { .. } => self.person.account.is_some(),
             _ => true,
         }
     }
@@ -321,6 +330,36 @@ pub fn plan_device(ws: &Workspace, address: &str, device: &str) -> Plan {
     }
     if ws.person(address).is_some_and(|p| p.mailbox != Mailbox::No) {
         plan.steps.push(Work::Hand(Hand::DeviceMail { address: address.to_string() }));
+    }
+    in_order(plan)
+}
+
+/// What is at the sites and concerns a lost device: the deploy keys that the person made. No list says on which device a copy is.
+#[derive(Clone, Copy)]
+pub struct Sites<'a> {
+    pub looks: &'a Looks,
+    pub places: &'a [Place],
+    pub choice: &'a Choice,
+}
+
+/// [`plan_device`], and the deploy keys that the person made: they are decided on, as when the person leaves.
+#[must_use]
+pub fn plan_lost(ws: &Workspace, address: &str, device: &str, sites: Sites<'_>) -> Plan {
+    let mut plan = plan_device(ws, address, device);
+    if ws.person(address).is_none_or(|person| person.account.is_none()) {
+        return plan;
+    }
+    for place in sites.places.iter().filter(|place| matches!(place, Place::DeployKeys { .. })) {
+        let Some(Ok(seen)) = sites.looks.get(place) else {
+            plan.steps.push(Work::Look { place: place.clone(), items: Vec::new() });
+            continue;
+        };
+        let (_, theirs) = at_place(ws, &ws.access, place, seen, Leaver { address, admin: false }, &[]);
+        let goes: Vec<Ref> = theirs.iter().filter(|e| !sites.choice.spare.iter().any(|s| s.same(&e.item))).map(|e| e.item.clone()).collect();
+        if !goes.is_empty() {
+            plan.steps.push(Work::Take { place: place.clone(), items: goes, whole: false });
+        }
+        plan.foreign.extend(theirs.into_iter().map(|e| (place.clone(), e)));
     }
     in_order(plan)
 }

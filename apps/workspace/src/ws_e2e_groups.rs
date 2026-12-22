@@ -98,6 +98,7 @@ const NOW: u64 = 1_800_000_000;
 /// The systems of a sample: Ben runs a server and has something at each place, one key belongs to nobody.
 pub(crate) fn sample_systems(ws: &Ws) -> FakeSystems {
     let world = FakeSystems::new();
+    let mut asked = false;
     for place in crate::ws_access::all_places(ws) {
         world.place(&place);
         match &place {
@@ -115,6 +116,12 @@ pub(crate) fn sample_systems(ws: &Ws) -> FakeSystems {
             }
             Place::Mesh => world.door(&place, Ref::new(RefKind::Machine, "ben-desktop", "ben-desktop"), None, "a machine"),
             Place::Pages => world.door(&place, bens_pages(), None, "a page"),
+            Place::DeployKeys { .. } if !asked => {
+                asked = true;
+                for item in bens_keys() {
+                    world.door(&place, item, Some(&address(ws, "ben")), "a deploy key");
+                }
+            }
             _ => {}
         }
     }
@@ -127,6 +134,9 @@ fn access(ws: &mut Ws) {
     let _ = ws.workspace.set_role(&ben, Role::Admin);
     for person in &mut ws.workspace.people {
         person.mailbox = Mailbox::Yes;
+        if person.address() == ben {
+            person.account = Some("ac-ben".to_string());
+        }
     }
     ws.access_ui.now = Some(NOW);
     ws.workspace.access.day = ws.today();
@@ -142,6 +152,11 @@ fn access(ws: &mut Ws) {
         let _ = ws.workspace.access.assign(&Place::Mesh, Ref::new(RefKind::Machine, "ben-desktop", "ben-desktop"), &ben, "Desktop", "", NOW);
     }
     ws.access_ui.stand_in = Some(Arc::new(world));
+}
+
+/// The deploy keys that Ben made.
+fn bens_keys() -> Vec<Ref> {
+    vec![Ref::new(RefKind::DeployKey, "3c".repeat(32), "GitHub previews, last used 15 January 2027"), Ref::new(RefKind::DeployKey, "a7".repeat(32), "Release job, never used")]
 }
 
 /// The key that Ben signs his pages with.
@@ -194,6 +209,7 @@ fn leave(ws: &mut Ws, local: &str) {
     }
     let c2 = Ref::new(RefKind::AppPassword, "c/2", "");
     act_now(ws, Act::Access(AccessAct::Choose { items: vec![c2], stay: false }));
+    act_now(ws, Act::Access(AccessAct::Choose { items: bens_keys(), stay: false }));
     act_now(ws, Act::People(PeopleAct::Offboard(who)));
     ws.notice = None;
 }
@@ -360,6 +376,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             access(ws);
             let ben = address(ws, "ben");
             ws.groups_ui.person = Some(ben.clone());
+            act_now(ws, Act::Access(AccessAct::Look));
             open(ws, GroupSheet::Lost { address: ben, device: "Laptop".to_string() });
         }
         "sheet-access-change" => {

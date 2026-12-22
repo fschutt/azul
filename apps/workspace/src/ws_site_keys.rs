@@ -8,6 +8,7 @@
 use std::{collections::BTreeMap, fmt};
 
 use azworkspace_core::{
+    access::model::{NeededKey, StoredKey},
     admin_model::Workspace,
     secret_stores::{Scope, ScopeKind, SecretStores, Zeroizing},
     secrets_flow::{self, PutInput},
@@ -78,6 +79,8 @@ pub(crate) struct Key {
     pub(crate) name: String,
     pub(crate) may: May,
     pub(crate) until: u64,
+    /// The account that made it; empty for the owner.
+    pub(crate) by: String,
     pub(crate) last: Option<Last>,
 }
 
@@ -133,7 +136,7 @@ impl Seen {
         value.get("keys")?.as_array()?;
         let last = |last: &Value| Last { at: number_of(last, "at"), version: number_of(last, "version"), commit: text_of(last, "commit"), from: text_of(last, "from") };
         let keys = rows(value, "keys")
-            .filter_map(|key| Some(Key { id: text_of(key, "id"), name: text_of(key, "name"), may: May::of(key.get("may")?.as_str()?)?, until: number_of(key, "until"), last: key.get("last").filter(|used| used.is_object()).map(last) }))
+            .filter_map(|key| Some(Key { id: text_of(key, "id"), name: text_of(key, "name"), may: May::of(key.get("may")?.as_str()?)?, until: number_of(key, "until"), by: text_of(key, "by"), last: key.get("last").filter(|used| used.is_object()).map(last) }))
             .collect();
         let waiting = rows(value, "waiting")
             .map(|one| {
@@ -153,9 +156,13 @@ impl Seen {
                 }
             })
             .collect();
+        // One that answers with an older list still takes a key that is over elsewhere.
+        let serial = |server: &Value| number_of(server, "serial");
+        let newest = rows(value, "servers").map(serial).max().unwrap_or(0);
+        let is_behind = |server: &Value| (1..newest).contains(&serial(server));
         // A server that this computer does not know is as silent as one that is off.
         let unknown = rows(value, "unknown").filter_map(Value::as_str).map(|id| id.chars().take(12).collect());
-        let missed = rows(value, "servers").filter(|server| server.get("error").is_some()).map(|server| text_of(server, "proxy")).chain(unknown).collect();
+        let missed = rows(value, "servers").filter(|server| server.get("error").is_some() || is_behind(server)).map(|server| text_of(server, "proxy")).chain(unknown).collect();
         Some(Seen { keys, waiting, missed })
     }
 }
@@ -166,6 +173,8 @@ pub(crate) struct Wish {
     pub(crate) name: String,
     pub(crate) may: May,
     pub(crate) days: u64,
+    /// The account that makes it.
+    pub(crate) by: String,
 }
 
 /// A key that was made. Its secret half is here once.
@@ -261,6 +270,10 @@ pub(crate) enum KeysAct {
     Look,
     /// Opens the form.
     New,
+    /// Opens it for a key that was stopped and that the CI needs again: the same name, rights and end, shown once.
+    Renew(NeededKey),
+    /// The CI needs none any more.
+    Enough(NeededKey),
     May(May),
     Days(u64),
     Place(Place),
@@ -316,7 +329,7 @@ impl KeysCall {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Done {
     /// The key is made; its secret half is here when it is to be shown.
-    Made { name: String, shown: Option<Made>, missed: Vec<String> },
+    Made { name: String, shown: Option<Made>, stored: Option<StoredKey>, missed: Vec<String> },
     Stopped { name: String, missed: Vec<String> },
     Let { version: u64 },
 }
@@ -364,11 +377,14 @@ fn make(backend: &dyn SiteBackend, stores: Option<&dyn SecretStores>, network: &
     };
     let made = backend.deploy_key_make(network, host, wish)?;
     let missed = made.missed.clone();
-    let Some((into, stores, active)) = store else { return Ok(Done::Made { name: made.name.clone(), shown: Some(made), missed }) };
+    let Some((into, stores, active)) = store else { return Ok(Done::Made { name: made.name.clone(), shown: Some(made), stored: None, missed }) };
     let scope = into.scope();
     let input = PutInput { name: into.secret.trim().to_string(), kind: scope.kind, target: scope.target, value: made.key.clone() };
     match secrets_flow::put(stores, &active, &input) {
-        Ok(_) => Ok(Done::Made { name: made.name, shown: None, missed }),
+        Ok(_) => {
+            let stored = StoredKey { key: made.id, store: active, secret: into.secret.trim().to_string(), repository: into.repository.trim().to_string(), was: String::new() };
+            Ok(Done::Made { name: made.name, shown: None, stored: Some(stored), missed })
+        }
         // Nobody has the secret half: the key goes again.
         Err(why) => match backend.deploy_key_stop(network, host, &made.id) {
             Ok(_) => Err(why),
@@ -438,7 +454,7 @@ pub(crate) enum Step {
 /// `networks` are the ones that serve the site.
 pub(crate) fn update(st: &mut KeysUi, model: &Workspace, f: &Facts<'_>, networks: usize, act: KeysAct) -> Step {
     let refused = |key: &'static str| Step::Refused(Words::new(key));
-    let changes = !matches!(act, KeysAct::Look | KeysAct::May(_) | KeysAct::Days(_) | KeysAct::Place(_) | KeysAct::CopyShown);
+    let changes = !matches!(act, KeysAct::Look | KeysAct::Enough(_) | KeysAct::May(_) | KeysAct::Days(_) | KeysAct::Place(_) | KeysAct::CopyShown);
     if changes && !f.may_manage_servers(model) {
         return refused("azworkspace-pages-not-allowed");
     }
@@ -446,7 +462,7 @@ pub(crate) fn update(st: &mut KeysUi, model: &Workspace, f: &Facts<'_>, networks
     if changes && networks > 1 {
         return refused("azworkspace-site-keys-several-networks");
     }
-    if changes && act != KeysAct::New && st.changing {
+    if changes && !matches!(act, KeysAct::New | KeysAct::Renew(_)) && st.changing {
         return refused("azworkspace-site-keys-running");
     }
     let step = step(st, model, f, act);
@@ -462,6 +478,14 @@ fn step(st: &mut KeysUi, model: &Workspace, f: &Facts<'_>, act: KeysAct) -> Step
             st.closed();
             Step::Open(KeySheet::New)
         }
+        KeysAct::Renew(old) => {
+            st.closed();
+            let days = if old.until == 0 { DAYS[0] } else { old.until.saturating_sub(f.now).div_ceil(86_400).clamp(1, DAYS[3]) };
+            st.form = Form { name: old.name, may: May::of(&old.may).unwrap_or_default(), days, place: Place::Show, ..Form::default() };
+            Step::Open(KeySheet::New)
+        }
+        // The window takes the line out of the workspace ([`crate::ws_host_site`]).
+        KeysAct::Enough(_) => Step::Nothing,
         KeysAct::May(may) => {
             st.form.may = may;
             Step::Nothing
@@ -488,7 +512,7 @@ fn step(st: &mut KeysUi, model: &Workspace, f: &Facts<'_>, act: KeysAct) -> Step
                     Some(Kept { secret: st.form.secret.clone(), repository: st.form.repository.clone() })
                 }
             };
-            Step::Call(KeysCall::Make { wish: Wish { name, may: st.form.may, days: st.form.days }, into })
+            Step::Call(KeysCall::Make { wish: Wish { name, may: st.form.may, days: st.form.days, by: model.person(f.actor).and_then(|person| person.account.clone()).unwrap_or_default() }, into })
         }
         KeysAct::CopyShown => st.shown.as_ref().map_or(Step::Nothing, |made| Step::Copy(made.key.to_string())),
         KeysAct::Stop { id, name } => Step::Call(KeysCall::Stop { id, name }),
@@ -545,6 +569,7 @@ pub(crate) fn sample(now: u64) -> Seen {
         name: name.to_string(),
         may,
         until,
+        by: String::new(),
         last: last.map(|(ago, version, commit, from)| Last { at: now.saturating_sub(ago), version, commit: commit.to_string(), from: from.to_string() }),
     };
     Seen {
