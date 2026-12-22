@@ -31,6 +31,9 @@ pub const Z_MIN: f32 = 0.5;
 /// window may spend on it.
 pub const Z_MAX: f32 = 2.0;
 
+/// How far before a page the strip may stand and still be at it, px at zoom 1.
+const SAME_PX: f32 = 0.5;
+
 /// The size AzReview has when the layout gives none (an A4 sheet at the size the pages have been drawn at).
 const DEFAULT_PAGE: (f32, f32) = (554.0, 784.0);
 
@@ -146,7 +149,8 @@ impl Looking {
         let zoom = held_zoom(zoom);
         let finite = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
         let across = finite(scroll.0) / zoom;
-        let page = ((across / g.stride()).floor() as usize).min(g.pages - 1);
+        // (a strip that was scrolled to a page stands a hair before it now and then: 1023.9999 of 1024)
+        let page = (((across + SAME_PX) / g.stride()).floor() as usize).min(g.pages - 1);
         let x = (across - page as f32 * g.stride()).max(0.0);
         Looking { zoom, page, at: (x.min(g.max_across(zoom)), (finite(scroll.1) / zoom).min(g.max_down(zoom))) }
     }
