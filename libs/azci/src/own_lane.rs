@@ -572,7 +572,7 @@ pub fn cargo_folder() -> Option<PathBuf> {
 }
 
 /// The first folder of PATH, with cargo's in front, that has the program.
-fn folder_of(program: &str) -> Option<PathBuf> {
+pub fn folder_of(program: &str) -> Option<PathBuf> {
     let path = with_cargo(&std::env::var("PATH").unwrap_or_default(), cargo_folder());
     path.split(':').filter(|folder| !folder.is_empty()).map(PathBuf::from).find(|folder| is_name(program) && folder.join(program).is_file())
 }

@@ -10,7 +10,6 @@ use std::fmt;
 use azul_crypto::{
     kem::{kem_keygen, KemSecret},
     registry::SUITE_ROOT_1024,
-    rng::OsRng,
     SuiteId,
 };
 use zeroize::Zeroizing;
@@ -18,6 +17,7 @@ use zeroize::Zeroizing;
 use super::{damaged, suite_error, ContactPublic};
 use crate::crypto::{
     keys::{MemberKey, MemberSecret},
+    random::OsRng,
     CryptoError, KEY_LEN,
 };
 

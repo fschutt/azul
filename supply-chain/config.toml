@@ -922,7 +922,7 @@ notes = "embedded engine, 2026-12-16, owner go"
 [[exemptions.cpu-time]]
 version = "1.0.0"
 criteria = "safe-to-deploy"
-notes = "per-thread CPU time (libc / winapi calls), through lepton_jpeg 0.5.8 (azlin-compress, the JPEG transform), on Windows only in this tree; not read."
+notes = "per-thread CPU time (libc / winapi calls), through lepton_jpeg 0.5.9 (azlin-compress, the JPEG transform), on Windows only in this tree; not read."
 
 [[exemptions.cpubits]]
 version = "0.1.1"
@@ -1784,7 +1784,7 @@ criteria = "safe-to-deploy"
 [[exemptions.git-version]]
 version = "0.3.9"
 criteria = "safe-to-deploy"
-notes = "the version string through lepton_jpeg 0.5.8 (azlin-compress, the JPEG transform); a re-export of git-version-macro; no unsafe."
+notes = "the version string through lepton_jpeg 0.5.9 (azlin-compress, the JPEG transform); a re-export of git-version-macro; no unsafe."
 
 [[exemptions.git-version-macro]]
 version = "0.3.9"
@@ -2656,7 +2656,7 @@ criteria = "safe-to-deploy"
 notes = "endian helpers of the exr crate; in the build only with azul-layout's exr feature, which no shipped set turns on"
 
 [[exemptions.lepton_jpeg]]
-version = "0.5.8"
+version = "0.5.9"
 criteria = "safe-to-deploy"
 notes = "Microsoft's Lepton (Apache-2.0), azlin-compress's JPEG transform; #![forbid(unsafe_code)]; pinned exactly because the stored format depends on it (libs/compress/FORMAT.md); not read beyond its API and header writer."
 
@@ -4434,11 +4434,6 @@ notes = "embedded engine, 2026-12-16, owner go"
 version = "1.0.23"
 criteria = "safe-to-deploy"
 
-[[exemptions.safe_arch]]
-version = "0.9.3"
-criteria = "safe-to-deploy"
-notes = "SIMD intrinsics behind safe functions for wide, through lepton_jpeg 0.5.8 (azlin-compress, the JPEG transform); unsafe is the intrinsics; not read."
-
 [[exemptions.saffron]]
 version = "0.1.0"
 criteria = "safe-to-deploy"
@@ -5022,9 +5017,9 @@ version = "2.0.21"
 criteria = "safe-to-deploy"
 
 [[exemptions.thread-priority]]
-version = "1.2.0"
+version = "3.1.1"
 criteria = "safe-to-deploy"
-notes = "thread priority calls (libc / winapi), through lepton_jpeg 0.5.8 (azlin-compress, the JPEG transform), on Linux and Windows only; not read."
+notes = "thread priority calls (libc / winapi), through lepton_jpeg 0.5.9 (azlin-compress, the JPEG transform), on Linux and Windows only; not read."
 
 [[exemptions.thread_local]]
 version = "1.1.10"
@@ -5577,9 +5572,9 @@ version = "1.6.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.wide]]
-version = "0.8.3"
+version = "1.8.0"
 criteria = "safe-to-deploy"
-notes = "portable SIMD types for Lepton's DCT, through lepton_jpeg 0.5.8 (azlin-compress, the JPEG transform); not read."
+notes = "portable SIMD types for Lepton's DCT, through lepton_jpeg 0.5.9 (azlin-compress, the JPEG transform); not read."
 
 [[exemptions.widestring]]
 version = "1.2.1"

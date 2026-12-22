@@ -7,7 +7,8 @@ static WHOLE: &str = r#"{
     "default": "deny",
     "allow": ["registry.npmjs.org", "*.Example.com", {"host": "old.example", "tls": "classical"}],
     "redirects": {"githubstorage.com": "https://worker.example.com/gh/"},
-    "github": {"answer": "local"}
+    "github": {"comments": "local", "default": "local"},
+    "providers": {"work": {"url": "https://gitlab.example.com/team/app", "secret": "GITLAB_TOKEN", "kind": "gitlab"}}
   },
   "pages": {"artifact": "sdt", "deploy": {"network": "team", "site": "docs.example.com", "auth": {"secret": "AZPROXY_DEPLOY"}, "as": "preview"}},
   "secrets": {
@@ -41,6 +42,17 @@ fn the_whole_file_is_read_and_each_line_that_opens_something_is_one_a_person_can
     assert_eq!(file.stand_ins.iter().map(String::as_str).collect::<Vec<_>>(), ["NOWHERE", "NPM_TOKEN"]);
     assert_eq!((file.images.len(), file.pages_folder), (1, false));
     assert_eq!(read(r#"{"version": 1}"#).unwrap(), File::default());
+    assert_eq!(lines(&read(r#"{"version": 1, "network": {"github": "github"}}"#).unwrap()), ["GitHub itself answers, with your token"]);
+}
+
+#[test]
+fn without_a_line_about_github_azci_answers_as_with_local() {
+    for text in [r#"{"version": 1}"#, r#"{"version": 1, "network": {}}"#, r#"{"version": 1, "network": {"github": "local"}}"#, r#"{"version": 1, "network": {"github": {}}}"#, r#"{"version": 1, "network": {"github": {"comments": "local", "runs": "local"}}}"#] {
+        let file = read(text).unwrap();
+        assert_eq!(file, File::default(), "{text}");
+        let rules = Rules::of(Some(&file), &BTreeSet::new());
+        assert_eq!((rules.github(), rules), (Answer::Local, Rules::of(None, &BTreeSet::new())), "{text}: nothing to approve, and nothing is open");
+    }
 }
 
 #[test]
@@ -57,7 +69,21 @@ fn a_key_that_is_not_known_names_the_nearest_and_nothing_is_guessed() {
         ("[]", "is an object"),
         (r#"{"version": 1,}"#, "azci.json: "),
         (r#"{"version": 1, "network": {"default": "open"}}"#, r#"network.default is "deny" or "allow""#),
-        (r#"{"version": 1, "network": {"github": {"answer": "none"}}}"#, r#""local" or "forge" or "github""#),
+        (r#"{"version": 1, "network": {"github": {"answer": "local"}}}"#, r#"network.github has no "answer""#),
+        (r#"{"version": 1, "github": "local"}"#, r#"the file has no "github""#),
+        (r#"{"version": 1, "network": {"github": "locl"}}"#, r#"network.github: "locl" is no place for these calls: is it "local"?"#),
+        (r#"{"version": 1, "network": {"github": {"coments": "local"}}}"#, r#"network.github has no "coments": is it "comments"?"#),
+        (r#"{"version": 1, "network": {"github": {"comments": "somewhere-else"}}}"#, "network.github.comments: \"somewhere-else\" is no place for these calls: known are"),
+        (r#"{"version": 1, "network": {"github": "gitlab"}}"#, r#"network.github: "gitlab" is not built yet: "local" is"#),
+        (r#"{"version": 1, "network": {"github": {"comments": "gitlab"}}}"#, r#"network.github.comments: "gitlab" is not built yet"#),
+        (r#"{"version": 1, "network": {"github": {"releases": "github"}}}"#, r#"network.github.releases: "github" is not built yet"#),
+        (r#"{"version": 1, "network": {"github": {"issues": "work"}, "providers": {"work": {"url": "https://git.example.com/a/b", "secret": "T"}}}}"#, r#"network.github.issues: "work" is not built yet"#),
+        (r#"{"version": 1, "network": {"github": {"default": "https://git.example.com/api/v3"}}}"#, r#""https://git.example.com/api/v3" is not built yet"#),
+        (r#"{"version": 1, "network": {"github": "https://localhost/api"}}"#, "network.github is an address like"),
+        (r#"{"version": 1, "network": {"providers": {"github": {"url": "https://a.example/b", "secret": "T"}}}}"#, "other than local and github"),
+        (r#"{"version": 1, "network": {"providers": {"work": {"url": "https://a.example/b"}}}}"#, r#"network.providers.work needs "secret""#),
+        (r#"{"version": 1, "network": {"providers": {"work": {"url": "http://a.example/b", "secret": "T"}}}}"#, "network.providers.work.url is an address"),
+        (r#"{"version": 1, "network": {"providers": {"work": {"url": "https://a.example/b", "secret": "T", "kind": "svn"}}}}"#, r#"network.providers.work.kind is "gitlab""#),
         (r#"{"version": 1, "pages": {"deploy": {"site": "a.example", "network": "n"}}}"#, r#"needs "auth""#),
         (r#"{"version": 1, "secrets": {"may_go_to": {"A-B": []}}}"#, "is not the name of a secret"),
         (r#"{"version": 1, "secrets": {"may_go_to": {"A": ["a.example"]}, "in_job": ["A"]}}"#, "goes to no host"),
@@ -128,7 +154,10 @@ fn the_schema_knows_the_keys_that_the_reader_knows() {
     let schema: Value = serde_json::from_str(SCHEMA).unwrap();
     let keys = |value: &Value| value["properties"].as_object().unwrap().keys().cloned().collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
     assert_eq!(keys(&schema), ["$schema", "images", "network", "pages", "secrets", "version"]);
-    assert_eq!(keys(&schema["properties"]["network"]), ["allow", "default", "github", "redirects"]);
+    assert_eq!(keys(&schema["properties"]["network"]), ["allow", "default", "github", "providers", "redirects"]);
+    let network = &schema["properties"]["network"]["properties"];
+    assert_eq!(keys(&network["github"]["oneOf"][1]), KINDS.iter().map(|kind| (*kind).to_string()).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>());
+    assert_eq!(keys(&network["providers"]["additionalProperties"]), ["kind", "secret", "url"]);
     assert_eq!(keys(&schema["properties"]["pages"]["properties"]["deploy"]), ["as", "auth", "network", "site"]);
     assert_eq!(keys(&schema["properties"]["secrets"]), ["from", "in_job", "may_go_to"]);
 }

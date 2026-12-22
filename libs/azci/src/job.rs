@@ -536,14 +536,14 @@ impl Job {
         Ok(shared)
     }
 
-    /// The size of the files of the work folder, in bytes. The folder of a finished job stays as it is, so the first answer is kept in
+    /// The size of the files of the work folder and of the folders that the steps share, in bytes. The folder of a finished job stays as it is, so the first answer is kept in
     /// the file `work-bytes`; ask for a job that has ended.
     pub fn work_bytes(&self) -> u64 {
         let kept = self.dir.join("work-bytes");
         if let Some(bytes) = fs::read_to_string(&kept).ok().and_then(|t| t.trim().parse().ok()) {
             return bytes;
         }
-        let bytes = folder_bytes(&self.work());
+        let bytes = folder_bytes(&self.work()) + folder_bytes(&self.dir.join("shared"));
         let _ = crate::private::write(&kept, bytes.to_string());
         bytes
     }

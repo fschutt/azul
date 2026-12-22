@@ -124,6 +124,33 @@ fn a_key_that_can_do_more_is_taken_back_and_not_given_out() {
     }
 }
 
+/// The key that signs the addresses of one link reads and does nothing else.
+#[test]
+fn a_link_gets_a_key_that_only_reads() {
+    let good = r#"{"access_key_id": "AZKTEST", "secret_access_key": "s", "perms": "ro", "prefix": null, "expires_at": "2027-01-15T08:00:00Z"}"#;
+    for (answer, given) in [
+        (good.to_string(), true),
+        (good.replace("\"ro\"", "\"rw\""), false),
+        (good.replace("null", "\"backups/\""), false),
+    ] {
+        let fake = Fake::new(move |call, n| {
+            Ok(match n {
+                0 => {
+                    let body: Value = serde_json::from_slice(&call.body).unwrap();
+                    assert_eq!(body, json!({"perms": "ro", "prefix": null, "expires_days": 7}));
+                    json_reply(201, &answer)
+                }
+                _ => json_reply(200, r#"{"revoked": "AZKTEST"}"#),
+            })
+        });
+        let transport = Shared(fake.clone());
+        let server = TokenServer::new(TOKEN, &transport).unwrap();
+        let made = server.create_link_key("d_1", "dt_f.1.x", 7);
+        assert_eq!(made.is_ok(), given, "{made:?}");
+        assert_eq!(fake.calls().len(), if given { 1 } else { 2 }, "another key is taken back");
+    }
+}
+
 #[test]
 fn the_list_names_the_hosts_and_leaves_other_keys_alone() {
     let fake = Fake::new(|call, _| {

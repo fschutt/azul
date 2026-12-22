@@ -50,16 +50,93 @@ fn a_pull_request_that_a_job_makes_is_found_again_by_every_way_to_ask() {
     assert_eq!(bed.call("PATCH", "/pulls/1000001", &json!({"base": "none"})).status, 422);
     assert_eq!(bed.call("PATCH", "/pulls/1000001", &json!({"state": "closed", "title": "Done"})).json()["title"], "Done");
     assert_eq!(numbers("/pulls"), [7]);
-    // the one of the event is GitHub's
-    let got = bed.call("PATCH", "/pulls/7", &json!({"state": "closed"}));
+    let got = bed.call("PATCH", "/pulls/99", &json!({"state": "closed"}));
     assert!(got.status == 501 && got.wrote.is_none() && got.json()["message"].as_str().unwrap().contains("nothing was done"));
+}
+
+#[test]
+fn what_a_job_changes_about_the_pull_request_of_the_event_counts_until_something_happens_at_github() {
+    let mut bed = bed("overlay");
+    let got = bed.call("PATCH", "/pulls/7", &json!({"state": "closed", "title": "Done"}));
+    assert_eq!((got.status, got.wrote.as_deref(), got.json()["title"].clone()), (200, Some("the pull request #7, changed on this machine"), json!("Done")));
+    let (said, _) = graphql(&bed, "{ repository(owner: \"acme\", name: \"site\") { pullRequest(number: 7) { title state headRefName } } }", Value::Null);
+    assert_eq!(said["data"]["repository"]["pullRequest"], json!({"title": "Done", "state": "CLOSED", "headRefName": "change"}));
+    assert_eq!((bed.get("/pulls/7")["state"].clone(), bed.get("/pulls").as_array().unwrap().len(), bed.local.facts.event.as_ref().unwrap()["pull_request"]["title"].clone()), (json!("closed"), 0, json!("A change")));
+    graphql(&bed, "mutation { updatePullRequest(input: {pullRequestId: \"PR_7\", body: \"new\"}) { pullRequest { body } } }", Value::Null);
+    assert_eq!((bed.get("/pulls/7")["title"].clone(), bed.get("/pulls/7")["body"].clone()), (json!("Done"), json!("new")), "one change after the other");
+    bed.call("POST", "/issues/7/labels", &json!({"labels": ["ci-ok"]}));
+    bed.call("POST", "/issues/7/assignees", &json!({"assignees": ["ada"]}));
+    assert_eq!(bed.get("/pulls/7")["labels"], json!([{"name": "ci-ok"}, {"name": "old"}]));
+    // somebody has given it a label at GitHub since
+    let pull = &mut bed.local.facts.event.as_mut().unwrap()["pull_request"];
+    (pull["updated_at"], pull["labels"], pull["assignees"]) = (json!("2026-12-22T10:00:00Z"), json!([{"name": "breaking"}]), json!([{"login": "bob"}]));
+    assert_eq!((bed.get("/pulls/7")["title"].clone(), bed.get("/pulls").as_array().unwrap().len()), (json!("A change"), 1));
+    assert_eq!((bed.get("/pulls/7")["labels"].clone(), bed.get("/issues/7/labels")[0]["name"].clone(), bed.get("/pulls/7")["assignees"].clone()), (json!([{"name": "breaking"}]), json!("breaking"), json!([{"login": "bob"}])));
+    let (said, _) = graphql(&bed, "{ repository(owner: \"acme\", name: \"site\") { pullRequest(number: 7) { assignees(first: 9) { nodes { login } } labels(first: 9) { nodes { name } } } } }", Value::Null);
+    assert_eq!(said["data"]["repository"]["pullRequest"], json!({"assignees": {"nodes": [{"login": "bob"}]}, "labels": {"nodes": [{"name": "breaking"}]}}));
+    // the next change begins with what is there now
+    assert_eq!(bed.call("POST", "/issues/7/assignees", &json!({"assignees": ["eve"]})).json()["assignees"], json!([{"login": "bob"}, {"login": "eve"}]));
+}
+
+#[test]
+fn reviews_people_a_lock_and_the_wish_to_merge_are_read_again() {
+    let bed = bed("people");
+    let pull = |fields: &str| graphql(&bed, &format!("{{ repository(owner: \"acme\", name: \"site\") {{ pullRequest(number: 7) {{ {fields} }} }} }}"), Value::Null).0["data"]["repository"]["pullRequest"].clone();
+    let change = |name: &str, more: &str| graphql(&bed, &format!("mutation {{ {name}(input: {{{more}}}) {{ __typename }} }}"), Value::Null);
+    let (_, got) = change("addPullRequestReview", "pullRequestId: \"PR_7\", event: APPROVE, body: \"fine\"");
+    assert!(got.wrote.unwrap().contains("a review of #7, APPROVED") && got.unknown.unwrap().contains("approve pull requests"));
+    assert_eq!(pull("reviews(first: 5) { nodes { state body author { login } } }")["reviews"]["nodes"], json!([{"state": "APPROVED", "body": "fine", "author": {"login": "github-actions"}}]));
+    change("replaceActorsForAssignable", "assignableId: \"PR_7\", actorLogins: [\"ada\", \"bob\"]");
+    change("requestReviewsByLogin", "pullRequestId: \"PR_7\", userLogins: [\"eve\"], botLogins: [], teamSlugs: [], union: true");
+    let (said, _) = graphql(&bed, "mutation LockLockable($input:LockLockableInput!){lockLockable(input: $input){lockedRecord{locked}}}", json!({"input": {"lockableId": "PR_7", "lockReason": "SPAM"}}));
+    assert_eq!(said["data"]["lockLockable"]["lockedRecord"]["locked"], true);
+    assert!(change("enablePullRequestAutoMerge", "pullRequestId: \"PR_7\", mergeMethod: SQUASH").1.wrote.unwrap().contains("nothing is merged"));
+    assert_eq!(pull("locked activeLockReason assignees(first: 9) { nodes { login } } reviewRequests(first: 9) { nodes { requestedReviewer { __typename ... on User { login } } } } autoMergeRequest { mergeMethod enabledBy { login } }"), json!({
+        "locked": true, "activeLockReason": "SPAM", "assignees": {"nodes": [{"login": "ada"}, {"login": "bob"}]}, "reviewRequests": {"nodes": [{"requestedReviewer": {"__typename": "User", "login": "eve"}}]},
+        "autoMergeRequest": {"mergeMethod": "SQUASH", "enabledBy": {"login": "github-actions"}},
+    }));
+    assert_eq!(bed.get("/pulls/7")["assignees"], json!([{"login": "ada"}, {"login": "bob"}]));
+    change("disablePullRequestAutoMerge", "pullRequestId: \"PR_7\"");
+    assert_eq!(pull("autoMergeRequest { mergeMethod }"), json!({"autoMergeRequest": null}));
+    let (said, got) = change("mergePullRequest", "pullRequestId: \"PR_7\"");
+    assert!(said["errors"][0]["message"].as_str().unwrap().contains("azci moves no branch") && got.wrote.is_none());
+}
+
+#[test]
+fn the_checks_of_a_pull_request_are_the_jobs_of_this_machine_and_what_was_written() {
+    let bed = bed("rollup");
+    let sha = bed.local.facts.field("sha").unwrap().to_string();
+    let ask = || graphql(&bed, "{ repository(owner: \"acme\", name: \"site\") { pullRequest(number: 7) { statusCheckRollup: commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes { __typename ... on CheckRun { name status conclusion } ... on StatusContext { context state } } } } } } } } } }", Value::Null).0["data"]["repository"]["pullRequest"]["statusCheckRollup"]["nodes"][0]["commit"]["statusCheckRollup"].clone();
+    assert_eq!(ask(), Value::Null);
+    bed.call("POST", &format!("/statuses/{sha}"), &json!({"state": "success", "context": "lint"}));
+    bed.call("POST", "/check-runs", &json!({"name": "size", "head_sha": sha, "conclusion": "failure"}));
+    assert_eq!(ask()["contexts"]["nodes"], json!([{"__typename": "CheckRun", "name": "size", "status": "COMPLETED", "conclusion": "FAILURE"}, {"__typename": "StatusContext", "context": "lint", "state": "SUCCESS"}]));
+}
+
+#[test]
+fn a_search_finds_what_this_machine_knows() {
+    let bed = bed("search");
+    bed.call("POST", "/issues", &json!({"title": "Release branch not green: main", "labels": ["release-freeze"]}));
+    let find = |query: &str| {
+        let (said, _) = graphql(&bed, "query($q: String!, $limit: Int!) { search(query: $q, type: ISSUE, last: $limit) { issueCount nodes { ... on Issue { number } ... on PullRequest { number } } } }", json!({"q": query, "limit": 30}));
+        if said["data"].is_null() { said["errors"][0]["message"].clone() } else { said["data"]["search"]["nodes"].clone() }
+    };
+    let one = json!([{"number": 1_000_001}]);
+    assert_eq!(find("( in:title \"not green\" ) repo:acme/site state:open type:issue"), one);
+    assert_eq!(find("label:release-freeze repo:acme/site"), one);
+    assert_eq!(find("( head:chan ) base:main repo:acme/site state:open type:pr"), json!([{"number": 7}]));
+    assert_eq!(find("repo:acme/site sort:created-asc"), json!([{"number": 7}, {"number": 1_000_001}]));
+    assert!(find("repo:other/thing is:pr").as_str().unwrap().contains("another repository"));
+    assert!(find("repo:acme/site review-requested:ada").as_str().unwrap().contains("review-requested:ada of a search is not known"));
+    let rest = bed.ask("GET", "https://api.github.com/search/issues?q=repo%3Aacme%2Fsite+is%3Aissue", &[("Authorization", "token ghs_run")], b"").unwrap();
+    assert_eq!((rest.json()["total_count"].clone(), rest.json()["items"][0]["number"].clone()), (json!(1), json!(1_000_001)));
 }
 
 #[test]
 fn what_is_given_and_not_kept_is_told() {
     let bed = bed("not-kept");
-    let made = bed.call("POST", "/issues", &json!({"title": "x", "labels": ["bug", {"name": "web"}], "assignees": ["ada"], "milestone": null}));
-    assert_eq!((made.status, made.json()["labels"].clone(), made.unknown.as_deref()), (201, json!([{"name": "bug"}, {"name": "web"}]), Some("assignees is not kept here")));
+    let made = bed.call("POST", "/issues", &json!({"title": "x", "labels": ["bug", {"name": "web"}], "assignees": ["ada"], "milestone": null, "milestone_id": 1}));
+    assert_eq!((made.status, made.json()["labels"].clone(), made.unknown.as_deref()), (201, json!([{"name": "bug"}, {"name": "web"}]), Some("milestone_id is not kept here")));
     let (said, got) = graphql(&bed, "mutation($input: UpdateIssueInput!) { updateIssue(input: $input) { __typename issue { labels(first: 9) { nodes { name } } } } }", json!({"input": {"id": "I_1000001", "labelIds": ["L_web"], "milestoneId": "M_1"}}));
     assert_eq!(said["data"]["updateIssue"], json!({"__typename": "UpdateIssuePayload", "issue": {"labels": {"nodes": [{"name": "web"}]}}}));
     assert!(got.wrote.is_some() && got.unknown.unwrap().contains("milestoneId is not kept here"));
@@ -122,7 +199,17 @@ fn a_comment_and_labels_by_graphql_are_those_of_the_rest_calls() {
     assert_eq!(bed.get("/issues/7/comments")[0]["body"], "hello");
     graphql(&bed, "mutation($input: AddLabelsToLabelableInput!) { addLabelsToLabelable(input: $input) { __typename } }", json!({"input": {"labelableId": "PR_7", "labelIds": ["L_new"]}}));
     assert_eq!(bed.get("/issues/7/labels").as_array().unwrap().len(), 2);
-    let (said, got) = graphql(&bed, "{ repository(owner: \"acme\", name: \"site\") { pullRequest(number: 7) { comments(last: 1) { nodes { body } } reviews(first: 1) { totalCount } } } }", Value::Null);
+    let node = bed.get("/issues/7/comments")[0]["node_id"].clone();
+    let (said, _) = graphql(&bed, "mutation($id: ID!) { minimizeComment(input: {subjectId: $id, classifier: RESOLVED}) { minimizedComment { isMinimized } } }", json!({"id": node}));
+    assert_eq!(said["data"]["minimizeComment"]["minimizedComment"]["isMinimized"], true);
+    // `gh pr comment --edit-last`, and `--delete-last`
+    let other = bed.call("POST", "/issues/7/comments", &json!({"body": "last"})).json()["node_id"].clone();
+    let (said, _) = graphql(&bed, "mutation($input: UpdateIssueCommentInput!) { updateIssueComment(input: $input) { issueComment { body } } }", json!({"input": {"id": other, "body": "newer"}}));
+    assert_eq!((said["data"]["updateIssueComment"]["issueComment"]["body"].clone(), bed.get("/issues/7/comments")[1]["body"].clone()), (json!("newer"), json!("newer")));
+    graphql(&bed, "mutation($id: ID!) { deleteIssueComment(input: {id: $id}) { clientMutationId } }", json!({"id": other}));
+    assert_eq!(bed.get("/issues/7/comments").as_array().unwrap().len(), 1);
+    let (said, got) = graphql(&bed, "{ repository(owner: \"acme\", name: \"site\") { pullRequest(number: 7) { comments(last: 1) { nodes { body minimizedReason } } reviews(first: 1) { totalCount } } } }", Value::Null);
+    assert_eq!(said["data"]["repository"]["pullRequest"]["comments"]["nodes"][0]["minimizedReason"], "resolved");
     assert_eq!(said["data"]["repository"]["pullRequest"]["comments"]["nodes"][0]["body"], "hello");
     let unsure = got.unknown.unwrap();
     assert!(unsure.contains("comments") && unsure.contains("reviews"), "{unsure}");
@@ -144,8 +231,9 @@ fn what_graphql_cannot_answer_is_an_error_and_told() {
         ("{ repository(owner: \"other\", name: \"thing\") { name } }", "another repository"),
         ("{ repository(owner: \"acme\", name: \"site\") { pullRequest(number: 99) { id } } }", "number of 99"),
         ("{ repository(owner: \"acme\", name: \"site\") { discussions(first: 1) { totalCount } } }", "discussions is not known"),
-        ("mutation { mergePullRequest(input: {pullRequestId: \"PR_7\"}) { clientMutationId } }", "mergePullRequest is not known"),
-        ("mutation { closePullRequest(input: {pullRequestId: \"PR_7\"}) { clientMutationId } }", "was made on this machine"),
+        ("mutation { mergePullRequest(input: {pullRequestId: \"PR_7\"}) { clientMutationId } }", "azci moves no branch"),
+        ("mutation { transferIssue(input: {issueId: \"I_7\"}) { clientMutationId } }", "transferIssue is not known"),
+        ("mutation { closePullRequest(input: {pullRequestId: \"PR_99\"}) { clientMutationId } }", "azci knows no #99"),
         ("{", "ends early"),
     ] {
         let (said, got) = graphql(&bed, query, Value::Null);

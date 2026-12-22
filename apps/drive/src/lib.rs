@@ -290,6 +290,9 @@ mod vouchers;
 mod devices;
 /// AzDrive's words through azul's localization: its resources, the kit's error table.
 mod l10n;
+/// Links of an encrypted drive that open in a browser: Share, and "My links".
+#[cfg(feature = "encryption")]
+mod links;
 /// "Restore as of..." of an Azlin drive (Options > Drives, the drive's menu).
 mod restore;
 #[cfg(test)]
@@ -1204,6 +1207,9 @@ pub(crate) enum Popup {
     },
     /// "Backup servers..." of a drive.
     BackupHosts(backup_host::HostsDialog),
+    /// Share on an encrypted drive, and "My links".
+    #[cfg(feature = "encryption")]
+    Links(Box<links::Dialog>),
     /// The folder sync's dialogs: pairing a drive with a folder, a conflict (D52), stopping.
     Sync(sync_view::SyncDialog),
     /// "Restore as of..." of an Azlin drive: the time typed, why not, a restore on its way.
@@ -4119,6 +4125,8 @@ pub(crate) extern "C" fn on_job_done(
             result,
         } => devices::removed(&mut info, &handle, s, &drive_id, &member, result),
         Outcome::Hosts(outcome) => backup_host::finished(&mut info, &handle, s, outcome),
+        #[cfg(feature = "encryption")]
+        Outcome::Links(outcome) => links::finished(&mut info, s, outcome),
         Outcome::Sync(outcome) => {
             refresh = sync_jobs::on_outcome(&mut info, &handle, s, outcome);
         }
@@ -4320,7 +4328,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     if let Some(popup) = s.popup.as_ref() {
         let (title, panel) = ui_dialogs::popup_parts(popup, s, &app);
         if s.inline_dialogs {
-            body.add_child(ui_dialogs::inline_sheet(title, panel));
+            body.add_child(ui_dialogs::inline_sheet(title, panel, s.phone));
         } else {
             let (closed_by, close_box) = ui_dialogs::window_close(popup);
             // Its fixed id keeps its window while it turns into another (a busy setup into its

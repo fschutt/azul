@@ -293,6 +293,12 @@ impl Journal {
             .collect()
     }
 
+    /// Whether a pass did something here and saved no base after it.
+    #[must_use]
+    pub fn left_landed(&self) -> bool {
+        !self.landed_lines().is_empty()
+    }
+
     /// Every landed step since a base was saved last, with the base its pass worked from.
     fn landed_lines(&self) -> Vec<(Intent, String)> {
         let mut begun: std::collections::BTreeMap<u64, Intent> = std::collections::BTreeMap::new();

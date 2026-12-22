@@ -358,12 +358,6 @@ pub(crate) fn refused_read_only(action: &Action) -> bool {
     )
 }
 
-/// Why a drive whose names come from an encrypted index has no links: a presigned URL names an
-/// object of the bucket, and the bucket holds none under the file's name.
-pub(crate) fn link_refusal(encrypted: bool) -> Option<String> {
-    encrypted.then(|| String::from("azdrive-why-link-encrypted"))
-}
-
 /// Why `action` cannot run now, or `None` when it can (the ribbon greys the
 /// control and says why).
 pub(crate) fn why_not(s: &DriveState, action: &Action) -> Option<String> {
@@ -404,12 +398,7 @@ pub(crate) fn why_not(s: &DriveState, action: &Action) -> Option<String> {
         Action::Copy | Action::Cut | Action::MoveToMenu | Action::CopyToMenu
         | Action::DeleteMenu | Action::Delete | Action::DeletePermanently | Action::Zip
         | Action::Email => need_selection(),
-        Action::Share => need_selection().or_else(|| {
-            link_refusal(
-                s.current_drive()
-                    .is_some_and(|i| crate::names_from_drive_index(&s.slots[i])),
-            )
-        }),
+        Action::Share => need_selection(),
         Action::Paste => need_folder().or_else(|| {
             s.clipboard
                 .is_none()
@@ -613,6 +602,10 @@ pub(crate) fn run_action(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveSta
             s.selection.invert(&order);
             s.print_selection();
         }
+        // A signed address names an object of the bucket, and the bucket of an encrypted drive has none under the
+        // file's name: there a link opens on a page (`links`).
+        #[cfg(feature = "encryption")]
+        Action::Share if s.current_drive().is_some_and(|i| crate::links::offered(&s.slots[i])) => crate::links::open_form(s),
         Action::Share => share_link(info, s),
         Action::Email => email_selected(s),
         Action::Zip => zip_selected(info, app, s),

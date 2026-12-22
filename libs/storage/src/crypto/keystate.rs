@@ -1855,6 +1855,9 @@ pub const SHARES: Consumer = Consumer {
         "libs/storage/src/sharing.rs#open_shared_entry",
         "libs/storage/src/encrypted.rs#share_file",
         "libs/storage/src/encrypted.rs#read_shared",
+        // What the owner sees of the links ("My links"): it goes with the share.
+        "libs/storage/src/share_records.rs#seal",
+        "libs/storage/src/share_records.rs#open",
     ],
 };
 

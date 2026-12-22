@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 use crate::{
     door::{Asked, Provided, Reply},
     door_http::Answer,
-    github_api::{broken, encoded, good, missing, number_of, only_here, paged, question, unknown, wrote, Local, Said},
+    github_api::{broken, but, encoded, good, missing, number_of, only_here, paged, question, unknown, wrote, Local, Said},
 };
 
 /// What the report says when a release was asked for that this machine does not have.
@@ -136,10 +136,14 @@ impl Local {
 
     fn create(&self, body: &mut dyn Read) -> Said {
         let asked = question(body)?;
-        if asked["generate_release_notes"] == json!(true) {
-            return Ok(unknown("release notes that are generated"));
+        let mut asked = asked;
+        let generated = asked["generate_release_notes"] == json!(true);
+        if generated {
+            let notes = self.notes_for(asked["tag_name"].as_str().unwrap_or(""), asked["previous_tag_name"].as_str(), asked["target_commitish"].as_str())?;
+            let own = asked["body"].as_str().filter(|text| !text.is_empty()).map(|text| format!("{text}\n\n")).unwrap_or_default();
+            asked["body"] = json!(own + notes["body"].as_str().unwrap_or(""));
         }
-        self.locked(|folder| {
+        let said = self.locked(|folder| {
             let now = crate::clock::now_ms();
             let mut record = json!({"tag": null, "target": self.facts.field("sha"), "name": null, "body": null, "draft": false, "prerelease": false, "at": now, "assets": []});
             self.change(&mut record, &asked)?;
@@ -158,7 +162,8 @@ impl Local {
             crate::private::make_folder(&one.folder.join("files")).map_err(|e| broken(crate::fsio::io_error(&one.folder, &e)))?;
             self.keep(&one.folder.join("release.json"), &one.record)?;
             wrote(Answer::json(201, &self.release_json(&one)), format!("the {} {tag}, kept in {}", if one.record["draft"] == json!(true) { "draft" } else { "release" }, one.folder.display()))
-        })
+        });
+        if generated && said.is_ok() { but(said, "release notes from the commits, without pull requests") } else { said }
     }
 
     fn edit(&self, id: &str, body: &mut dyn Read) -> Said {
@@ -300,7 +305,7 @@ pub fn answer(local: &Local, asked: &Asked<'_>, rest: &[&str], body: &mut dyn Re
         ("GET", ["assets", id]) => local.asset(id).and_then(|(one, asset)| {
             if asked.head.header("accept").is_some_and(|accept| accept.contains("application/octet-stream")) {
                 let name = encoded(asset["name"].as_str().unwrap_or(""));
-                return Ok(Provided::whole(Answer { status: 302, headers: vec![("Location".to_string(), format!("https://objects.githubusercontent.com/azci/assets/{id}/{name}"))], body: Vec::new() }));
+                return Ok(Provided::whole(Answer { status: 302, headers: vec![("Location".to_string(), format!("https://api.github.com/azci/assets/{id}/{name}"))], body: Vec::new() }));
             }
             good(&local.asset_json(&one.record, &asset))
         }),

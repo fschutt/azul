@@ -73,7 +73,7 @@ fn the_next_start_of_the_program_knows_the_stream() {
         .map(|b| format!("{b:02x}"))
         .collect();
     let record = std::fs::read_to_string(dir.join(format!("{hash}.decoding"))).unwrap();
-    assert_eq!(record.trim(), "decoding 3 by 1");
+    assert_eq!(record.trim(), format!("decoding 3 by {}", crate::transform::marker::DECODERS));
     assert!(matches!(
         Marker::enter_decoding(&dir, &stream),
         Entered::Left

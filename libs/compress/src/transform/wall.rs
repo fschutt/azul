@@ -42,7 +42,7 @@ type Piece = io::Result<Zeroizing<Vec<u8>>>;
 
 /// The caller's reader, seen from the contained thread.
 struct Asks<'p> {
-    parts: &'p Parts<Step>,
+    parts: &'p Parts<'p, Step>,
     answers: Receiver<Piece>,
     piece: Zeroizing<Vec<u8>>,
     at: usize,
@@ -73,7 +73,7 @@ impl Read for Asks<'_> {
 
 /// The caller's writer, seen from the contained thread.
 struct Hands<'p> {
-    parts: &'p Parts<Step>,
+    parts: &'p Parts<'p, Step>,
     piece: Zeroizing<Vec<u8>>,
     /// The size of this piece.
     size: usize,

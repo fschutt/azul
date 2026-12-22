@@ -1,0 +1,231 @@
+// Opens the link and its files, away from the page so that the page stays quick. The key of the link is only here and in
+// link_page.wasm: no request holds it. What is fetched are sealed bytes from the address that the link names.
+"use strict";
+
+const LIST_MAX = 16 * 1024 * 1024;
+const NEEDS = 1;
+const BYTES = 2;
+const NO_KEY = -2;
+const NO_LINK = -1;
+const NO_MEMORY = -5;
+
+/** What went wrong, in a word that the page has a sentence for. */
+class Bad extends Error {
+  constructor(word) {
+    super(word);
+    this.word = word;
+  }
+}
+
+const program = fetch(new URL("link_page.wasm", self.location.href))
+  .then((reply) => {
+    if (!reply.ok) throw new Bad("offline");
+    return reply.arrayBuffer();
+  })
+  .then((bytes) => WebAssembly.compile(bytes));
+const begin = () => program.then((code) => WebAssembly.instantiate(code, {})).then((instance) => instance.exports);
+
+let module = begin();
+/** What the module was asked, to ask a new one the same. */
+let asked = { fragment: "", password: "" };
+let link = 0;
+let address = "";
+let sealed = null;
+let list = 0;
+let urls = [];
+const readings = new Map();
+let count = 0;
+
+/** Runs `call` with a buffer that holds `bytes`. */
+function lend(az, bytes, call) {
+  const at = az.az_alloc(bytes.length);
+  new Uint8Array(az.memory.buffer, at, bytes.length).set(bytes);
+  try {
+    return call(at, bytes.length);
+  } finally {
+    az.az_free(at, bytes.length);
+  }
+}
+
+/** Runs `call` with a block for four numbers, and answers what it answers with the block. */
+function ask(az, call) {
+  // 8 bytes more: the numbers begin at a multiple of 8.
+  const at = az.az_alloc(40);
+  try {
+    const out = at + ((8 - (at % 8)) % 8);
+    const said = call(out);
+    const numbers = [...new BigUint64Array(az.memory.buffer, out, 4)].map(Number);
+    return { said, numbers };
+  } finally {
+    az.az_free(at, 40);
+  }
+}
+
+const text = (az, at, length) => new TextDecoder().decode(new Uint8Array(az.memory.buffer, at, length));
+const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+
+/** Only a secure address. On this computer, for a look, the page itself has none, and then neither does the other end. */
+function allowed(url) {
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Bad("gone");
+  }
+  if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && self.location.protocol === "http:")) throw new Bad("gone");
+  return parsed.href;
+}
+
+/** Fetches a part of a sealed object that has `object` bytes, or a whole list. A server that is busy, or no connection, is asked
+ * three times. No answer is read further than it can be long. */
+async function get(url, from, length, object) {
+  const headers = length === undefined ? {} : { Range: `bytes=${from}-${from + length - 1}` };
+  for (let turn = 0; ; turn += 1) {
+    let reply;
+    try {
+      reply = await fetch(allowed(url), { headers, mode: "cors", credentials: "omit", cache: "no-store", redirect: "error", referrerPolicy: "no-referrer" });
+      if (reply.ok) {
+        const whole = reply.status !== 206;
+        const bytes = await read(reply, length === undefined ? LIST_MAX : whole ? object : length);
+        if (!bytes) throw new Bad(length === undefined ? "gone" : "damaged");
+        return { whole, bytes };
+      }
+    } catch (error) {
+      if (error instanceof Bad) throw error;
+      reply = null;
+    }
+    const again = !reply || reply.status === 429 || reply.status >= 500;
+    if (!again) throw new Bad("gone");
+    if (turn === 2) throw new Bad(reply || self.navigator.onLine === false ? "offline" : "gone");
+    await pause(400 * 4 ** turn);
+  }
+}
+
+/** The body, or `null` when it is longer than `most` bytes. */
+async function read(reply, most) {
+  const parts = [];
+  let size = 0;
+  const reader = reply.body.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > most) {
+      await reader.cancel();
+      return null;
+    }
+    parts.push(value);
+  }
+  const bytes = new Uint8Array(size);
+  let at = 0;
+  for (const part of parts) {
+    bytes.set(part, at);
+    at += part.length;
+  }
+  return bytes;
+}
+
+/** A module that stopped in the middle of a file is not used any more. A new one opens the same link, and the other files can be
+ * read. */
+async function again() {
+  module = begin();
+  readings.clear();
+  if (!urls.length) return;
+  // Reading the link forgets the password.
+  const { fragment, password } = asked;
+  await calls.link({ fragment });
+  await calls.open({ password });
+}
+
+const calls = {
+  /** Reads the link. Answers whether it needs a password. */
+  async link({ fragment }) {
+    const az = await module;
+    const { said, numbers } = lend(az, new TextEncoder().encode(fragment), (at, length) => ask(az, (out) => az.az_link(at, length, out)));
+    if (said === NO_LINK || said === NO_KEY) throw new Bad("incomplete");
+    if (said < 0) throw new Bad("gone");
+    asked = { fragment, password: "" };
+    link = numbers[0];
+    address = text(az, numbers[1], numbers[2]);
+    return { password: said === 1 };
+  },
+
+  /** Fetches the list and opens it. Answers the names and sizes of the files. */
+  async open({ password }) {
+    const az = await module;
+    sealed ??= (await get(address)).bytes;
+    const typed = new TextEncoder().encode(password || "");
+    const { said, numbers } = lend(az, sealed, (listAt, listLength) =>
+      lend(az, typed, (at, length) => ask(az, (out) => az.az_open(link, at, typed.length ? length : 0, listAt, listLength, out))),
+    );
+    if (said === NO_MEMORY) throw new Bad("memory");
+    if (said !== 0) throw new Bad(typed.length ? "password" : "gone");
+    list = numbers[0];
+    const { ends, files } = JSON.parse(text(az, numbers[1], numbers[2]));
+    asked.password = password || "";
+    urls = files.map((file) => file.url);
+    return { ends, files: files.map(({ name, size }) => ({ name, size })) };
+  },
+
+  /** Begins to read a file. */
+  async read({ file }) {
+    const az = await module;
+    const { said, numbers } = ask(az, (out) => az.az_read(list, file, out));
+    if (said !== 0) throw new Bad("damaged");
+    count += 1;
+    readings.set(count, { at: numbers[0], url: urls[file], sum: 0 });
+    return { reading: count };
+  },
+
+  /** The next bytes of a file, or its end with the sum that a zip file keeps. */
+  async next({ reading }) {
+    const az = await module;
+    for (;;) {
+      const one = readings.get(reading);
+      if (!one) throw new Bad("stopped");
+      const { said, numbers } = ask(az, (out) => az.az_step(one.at, out));
+      if (said === NEEDS) {
+        const [from, length, object] = numbers;
+        const { whole, bytes } = await get(one.url, from, length, object);
+        // It was closed while the bytes were on their way.
+        if (!readings.has(reading)) throw new Bad("stopped");
+        if (!bytes.length) throw new Bad("damaged");
+        const at = az.az_alloc(bytes.length);
+        new Uint8Array(az.memory.buffer, at, bytes.length).set(bytes);
+        az.az_feed(one.at, whole ? 0 : from, at, bytes.length);
+      } else if (said === BYTES) {
+        one.sum = az.az_crc32(one.sum, numbers[0], numbers[1]) >>> 0;
+        const bytes = new Uint8Array(az.memory.buffer, numbers[0], numbers[1]).slice();
+        return { bytes: bytes.buffer };
+      } else if (said === 0) {
+        const { sum } = one;
+        await calls.close({ reading });
+        return { sum };
+      } else {
+        await calls.close({ reading });
+        throw new Bad("damaged");
+      }
+    }
+  },
+
+  /** Stops reading a file. */
+  async close({ reading }) {
+    const az = await module;
+    const one = readings.get(reading);
+    readings.delete(reading);
+    if (one) az.az_drop_file(one.at);
+    return {};
+  },
+};
+
+self.onmessage = async ({ data }) => {
+  const { id, call, ...more } = data;
+  try {
+    const answer = await calls[call](more);
+    self.postMessage({ id, answer }, answer.bytes ? [answer.bytes] : []);
+  } catch (error) {
+    const stopped = error instanceof WebAssembly.RuntimeError;
+    if (stopped) await again().catch(() => {});
+    self.postMessage({ id, bad: error instanceof Bad ? error.word : stopped ? "damaged" : "old" });
+  }
+};

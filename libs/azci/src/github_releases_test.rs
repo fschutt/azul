@@ -57,7 +57,7 @@ fn a_draft_is_found_by_its_number_only_until_it_is_published() {
     for bad in [json!({}), json!({"tag_name": ""}), json!({"tag_name": "a b"}), json!({"tag_name": "../x"}), json!({"tag_name": "-x"}), json!({"tag_name": 1}), json!({"tag_name": "v2", "draft": "yes"})] {
         assert_eq!(bed.call("POST", "/releases", &bad).status, 422, "{bad}");
     }
-    assert_eq!(bed.call("POST", "/releases", &json!({"tag_name": "v3", "generate_release_notes": true})).status, 501);
+    assert_eq!(bed.call("POST", "/releases", &json!({"tag_name": "v3", "target_commitish": "none", "generate_release_notes": true})).status, 201);
 }
 
 #[test]

@@ -1,11 +1,10 @@
 use std::path::PathBuf;
 
-use azul_appkit::l10n::t_label;
 use azul_storage::testing::TempDir;
 
 use crate::{
     actions::{
-        drive_in_view, drive_of_root, file_paths, forget_places, link_refusal, refused_read_only, refused_while_picking,
+        drive_in_view, drive_of_root, file_paths, forget_places, refused_read_only, refused_while_picking,
         system_files_to_paste,
         Action,
     },
@@ -54,16 +53,6 @@ fn a_picker_changes_no_file_but_makes_a_new_folder_to_save_into() {
     }
     assert!(!refused_while_picking(&Action::NewFolder));
     assert!(!refused_while_picking(&Action::Open));
-}
-
-/// "Copy link" of a file on an encrypted drive said anyone could download it for seven days, and
-/// the link named an object the bucket does not have.
-#[test]
-fn an_encrypted_drives_files_have_no_link_and_the_reason_is_words() {
-    let _words = crate::l10n::in_english();
-    assert_eq!(link_refusal(false), None);
-    let why = link_refusal(true).expect("a reason");
-    assert!(t_label(&why).contains("encrypted"), "{}", t_label(&why));
 }
 
 /// The same folder added twice was two drives with the same files.

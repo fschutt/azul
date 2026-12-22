@@ -153,7 +153,6 @@ azdrive-why-built-in-drive = Home and the Azlin data folder stay.
 azdrive-why-nothing-to-undo = No previous action to undo.
 azdrive-why-restore-trash = Select items in the trash to put them back.
 azdrive-why-no-trash = No trash to open from here.
-azdrive-why-link-encrypted = Files of an encrypted drive have no link: download the file and send it.
 azdrive-why-no-azterm = AzTerm is not installed next to AzDrive.
 azdrive-why-terminal-cloud = Terminals open only in local folders; this folder is inside an S3 bucket.
 azdrive-why-terminal-local = Open a local drive folder first.
@@ -306,8 +305,8 @@ azdrive-link-failed = Could not create share link:
 azdrive-link-failed-for = No link to "{ $name }":
 azdrive-link-folder = A folder has no download link: copied its s3:// address.
 azdrive-links-copied = { $count ->
-        [one] Copied a link: anyone holding it can download the file for 7 days.
-       *[other] Copied { $count } links: anyone holding one can download its file for 7 days.
+        [one] Copied a link: anyone holding it can download the file for 7 days. It cannot be stopped.
+       *[other] Copied { $count } links: anyone holding one can download its file for 7 days. They cannot be stopped.
     }
 azdrive-email-opened = A new message with the items' addresses is open.
 azdrive-email-no-app = The system has no mail app to open.
@@ -596,13 +595,74 @@ azdrive-sync-status-conflicts = Waiting for you: { $count ->
 azdrive-sync-status-failed = Not synced: { $error }
 azdrive-sync-status-never = Not synced yet
 azdrive-sync-status-up-to-date = Up to date
-azdrive-sync-status-skipped = Up to date, but { $count ->
-        [one] one file can't sync
+azdrive-sync-status-skipped = { $count ->
+        [one] One file can't sync
        *[other] { $count } files can't sync
+    }: { $names }
+azdrive-sync-status-skipped-names = { $count ->
+        [one] One file has a name that can't sync
+       *[other] { $count } files have names that can't sync
+    }: { $names }
+azdrive-sync-status-skipped-too-large = { $count ->
+        [one] One file is too large
+       *[other] { $count } files are too large
+    } for the drive: { $names }
+azdrive-sync-status-skipped-unreadable = { $count ->
+        [one] One file can't be read
+       *[other] { $count } files can't be read
+    } on this computer: { $names }
+azdrive-sync-status-skipped-damaged = { $count ->
+        [one] One file is damaged
+       *[other] { $count } files are damaged
+    } on the drive: { $names }
+azdrive-sync-status-skipped-not-files = { $count ->
+        [one] One link or device doesn't sync
+       *[other] { $count } links or devices don't sync
+    }: { $names }
+azdrive-sync-status-skipped-ignored = { $count ->
+        [0] The ignore file leaves no file to sync
+        [one] The ignore file was changed: one file no longer syncs ({ $names })
+       *[other] The ignore file was changed: { $count } files no longer sync ({ $names })
+    }
+azdrive-sync-status-others = { $count ->
+        [one] one more file is not synced
+       *[other] { $count } more files are not synced
     }
 azdrive-sync-status-disk-full = This computer's disk is full: { $count ->
         [one] one file waits
        *[other] { $count } files wait
+    } ({ $names })
+azdrive-sync-status-drive-full = { $count ->
+        [0] The drive is full
+        [one] The drive is full: one file waits here ({ $names })
+       *[other] The drive is full: { $count } files wait here ({ $names })
+    }
+azdrive-sync-status-read-only-files = Read-only: { $count ->
+        [one] one file waits
+       *[other] { $count } files wait
+    } here ({ $names })
+azdrive-sync-status-offline = { $count ->
+        [0] Offline since { $since }
+        [one] Offline since { $since }: one file waits here ({ $names })
+       *[other] Offline since { $since }: { $count } files wait here ({ $names })
+    }
+azdrive-sync-status-sign-in = { $count ->
+        [0] Not synced: sign in again
+        [one] Sign in again: one file waits here ({ $names })
+       *[other] Sign in again: { $count } files wait here ({ $names })
+    }
+azdrive-sync-status-folder-gone = Not synced: the folder is not on this computer
+azdrive-sync-status-drive-unreadable = Not synced: the drive's list of files can't be read
+azdrive-sync-status-question = { $count ->
+        [0] Waiting for you
+        [one] Waiting for you: one file ({ $names })
+       *[other] Waiting for you: { $count } files ({ $names })
+    }
+azdrive-sync-status-unfinished = The last sync was interrupted
+azdrive-sync-status-waiting = { $count ->
+        [0] Waits for the next sync
+        [one] One file waits for the next sync ({ $names })
+       *[other] { $count } files wait for the next sync ({ $names })
     }
 azdrive-sync-state-cloud-only = Cloud only: downloaded when opened
 azdrive-sync-state-downloading = Downloading
@@ -2920,3 +2980,39 @@ azdrive-sent-withdrawn = Withdrawn
 azdrive-sent-expired = Expired
 azdrive-sent-withdraw = Withdraw
 azdrive-sent-check = Check now
+
+# Links of an encrypted drive that open in a browser (links.rs)
+azdrive-weblink-title = Share "{ $name }"
+azdrive-weblink-title-many = Share { $count } items
+azdrive-weblink-ends = Ends
+azdrive-weblink-hour = In 1 hour
+azdrive-weblink-day = In 1 day
+azdrive-weblink-week = In 7 days
+azdrive-weblink-password = Password (optional)
+azdrive-weblink-password-short = A password has at least { $count } characters.
+azdrive-weblink-make = Create link
+azdrive-weblink-making = Creating the link…
+azdrive-weblink-copied = Link copied
+azdrive-weblink-made = The link to { $name } is under My links
+azdrive-weblink-mine = My links
+azdrive-weblink-none = No links
+azdrive-weblink-files = { $count ->
+        [one] 1 file
+       *[other] { $count } files
+    }
+azdrive-weblink-until = Until { $date }
+azdrive-weblink-with-password = Password
+azdrive-weblink-and-more = { $name } and { $count } more
+azdrive-weblink-changed = Changed since: the link opens the old file.
+azdrive-weblink-gone = Moved or deleted: the link opens the old files.
+azdrive-weblink-closing = Not quite stopped: whoever opened it before can still download. Press Stop again.
+azdrive-weblink-stop = Stop
+azdrive-weblink-stop-all = Stop all
+azdrive-weblink-stop-sure = Stop now?
+azdrive-weblink-stop-named = Stop the link to { $name }
+azdrive-weblink-err-page = The page for links does not answer: { $page }
+azdrive-weblink-err-policy = The page { $page } may not read from this storage.
+azdrive-weblink-err-read = This storage does not let a browser open links yet.
+azdrive-weblink-err-files = A link opens at most { $count } files.
+azdrive-weblink-err-many = This drive has all the links and server keys it can have. Stop one first.
+azdrive-options-link-page = Page that opens links

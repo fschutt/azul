@@ -535,7 +535,7 @@ fn check(base: &Path, roots: &[Root]) -> Result<usize, Vec<String>> {
 /// tree (2026-11-12), not a count written from a read of the sources. A list that grows or shrinks on purpose
 /// changes its number here in the same commit.
 const BASELINE: Counts = Counts {
-    consumers: 31,
+    consumers: 33,
     data_path: 11,
     harness: 1,
 };

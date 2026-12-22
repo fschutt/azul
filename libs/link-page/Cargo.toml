@@ -1,0 +1,31 @@
+[package]
+name = "azlin-link-page"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    What the page behind a link does in the browser: it opens the sealed list of a share of an encrypted drive and
+    its files, piece by piece, as a WebAssembly module of wasm32-unknown-unknown. The module imports nothing: it
+    has no network, no clock and no random source. page/ holds the page itself: static files, for any web server.
+"""
+publish = false
+
+[dependencies]
+# The formats: the list of a share (AZS1) and the objects of a drive (AZL1).
+azlin-storage = { path = "../storage", features = ["encryption"] }
+# The link and its password.
+azlin-linkkit = { path = "../linkkit" }
+azlin-crypto = { path = "../crypto", default-features = false }
+serde_json = "1"
+
+[dev-dependencies]
+azlin-storage = { path = "../storage", features = ["encryption", "testing"] }
+azlin-cloud-kit = { path = "../cloud-kit", features = ["encryption"] }
+
+[lib]
+name = "azlin_link_page"
+path = "src/lib.rs"
+# cdylib is the module the page loads; rlib is for the tests on the host.
+crate-type = ["cdylib", "rlib"]

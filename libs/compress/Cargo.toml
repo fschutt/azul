@@ -14,7 +14,7 @@ zstd = { version = "0.14.3", default-features = false }
 brotli = "8"
 # Lossless JPEG recompression (Lepton), pure Rust, `forbid(unsafe_code)`. Pinned exactly: every
 # version we ever write with must stay decodable (see FORMAT.md).
-lepton_jpeg = "=0.5.8"
+lepton_jpeg = "=0.5.9"
 # The packed header of a Lepton stream is read once before Lepton reads it (already in Cargo.lock: Lepton unpacks it with the same).
 flate2 = "1"
 # Deflate reconstruction (PDF, ZIP and Office, PNG, gzip): preflate-rs 0.7.6 vendored without its

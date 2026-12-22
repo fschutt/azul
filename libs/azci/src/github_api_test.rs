@@ -144,11 +144,9 @@ fn the_token_of_the_run_counts_and_no_other() {
 fn what_is_not_known_is_said_by_name_and_never_made_up() {
     let bed = bed("unknown");
     for (method, path, name) in [
-        ("GET", "/pulls/12/files", "GET repos/{repo}/pulls/{n}/files"),
         ("GET", "/issues/3/events", "GET repos/{repo}/issues/{n}/events"),
         ("PUT", "/actions/secrets/X", "PUT repos/{repo}/actions/secrets"),
-        ("POST", "/pulls/3/reviews", "POST repos/{repo}/pulls/{n}/reviews"),
-        ("GET", "/contents/.github", "the list of a folder (contents)"),
+        ("POST", "/pulls/3/comments", "POST repos/{repo}/pulls/{n}/comments"),
     ] {
         let got = bed.call(method, path, &json!({}));
         assert_eq!((got.status, got.unknown.clone()), (501, Some(format!("no answer for {name}"))), "{method} {path}");
@@ -170,6 +168,9 @@ fn commits_branches_tags_and_files_come_from_the_clone() {
     assert_eq!(bed.get("/branches").as_array().unwrap().len(), 2);
     assert_eq!(bed.get("")["default_branch"], "main");
     assert_eq!(bed.get("/contents/b.txt?ref=change")["content"], json!(crate::cache_goprog::base64_encode(b"two\nthree\n")));
+    let names = |path: &str| bed.get(path).as_array().unwrap().iter().map(|one| format!("{} {}", one["type"].as_str().unwrap(), one["path"].as_str().unwrap())).collect::<Vec<_>>();
+    assert_eq!((names("/contents/.github?ref=change"), names("/contents/?ref=change")), (vec!["dir .github/workflows".to_string()], vec!["dir .github".to_string(), "file a.txt".to_string(), "file b.txt".to_string()]));
+    assert_eq!(bed.get("/pulls/7/files")[0]["patch"], "@@ -0,0 +1,2 @@\n+two\n+three");
     let raw = bed.ask("GET", "https://api.github.com/repos/acme/site/contents/a.txt", &[("Accept", "application/vnd.github.raw+json")], b"").unwrap();
     assert_eq!(raw.body, b"one\n");
     for bad in ["/commits/--help", "/commits/main..change", "/commits/none", "/git/ref/heads/none", "/contents/b.txt", "/commits/HEAD@%7B1%7D"] {
@@ -181,7 +182,7 @@ fn commits_branches_tags_and_files_come_from_the_clone() {
 fn the_pull_request_of_the_run_is_known_with_its_files_and_labels() {
     let mut bed = bed("pull");
     assert_eq!(bed.get("/pulls/7")["title"], "A change");
-    assert_eq!(bed.get("/pulls/7/files"), json!([{"filename": "b.txt", "status": "added", "additions": 2, "deletions": 0, "changes": 2}]));
+    assert_eq!(bed.get("/pulls/7/files"), json!([{"filename": "b.txt", "status": "added", "additions": 2, "deletions": 0, "changes": 2, "patch": "@@ -0,0 +1,2 @@\n+two\n+three"}]));
     let names = |value: Value| value.as_array().unwrap().iter().map(|one| one["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
     assert_eq!(names(bed.get("/issues/7/labels")), ["old"]);
     let got = bed.call("POST", "/issues/7/labels", &json!({"labels": ["web", "api"]}));

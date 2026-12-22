@@ -48,6 +48,7 @@
       { "op": "drive_disk", "device": "b", "clear": true },
       { "op": "drive_sync", "device": "b" },
       { "op": "drive_check", "check": "file", "device": "b", "path": "big1.bin", "same_as": "{root:a}/big1.bin" },
+      { "op": "drive_sync", "device": "a" },
       { "op": "drive_check", "check": "converged" },
       { "op": "drive_cleanup" }
     ]

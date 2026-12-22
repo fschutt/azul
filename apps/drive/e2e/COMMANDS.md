@@ -474,7 +474,7 @@ path.
 
 | op | arguments | result |
 |---|---|---|
-| `drive_mark_objects` | `remote`, `name` | `objects`: records every content object (AZL1 objects and packs, plain blobs) and its BLAKE3, for the `objects_fresh` check |
+| `drive_mark_objects` | `remote`, `name`, `at_least` (bytes, default 0) | `objects`: records every content object of that size (AZL1 objects and packs, plain blobs) and its BLAKE3, for the `objects_fresh` check |
 
 ### Checks of what is stored and what is left readable
 
@@ -594,8 +594,8 @@ a read that failed (`unread`) or met a version another device wrote or deleted m
 whose bytes are not (`rotted`) gets the drive's version back (`restored`), the damaged bytes
 going into the folder's trash (and its operations log). Each finding is listed as
 `hash-mismatch`; the report is kept as `verify.json` in the state folder. `drive_bitrot` changes
-bytes in place as a failing disk does: the size and the modification time stay (the change time
-moves - only a raw write to the disk keeps that).
+bytes in place as a failing disk does, which leaves no trace: the size stays, the file is an hour old, and
+the base takes its new change time, as if nothing had been written.
 
 ### Versions
 
@@ -689,7 +689,7 @@ waiting outside the device's folder), until `drive_racer_stop` (or `drive_cleanu
 
 AzDrive watches every synced folder (azlin-cloud-kit's `sync::watcher`, looked at every second): a
 change heard asks for a pass at once, so a save travels in seconds instead of at the next poll.
-An E2E device's folder is watched only after `drive_watch` (a scenario's passes are its own).
+An E2E device's folder is watched only after `drive_watch` (a scenario's passes are its own); it answers once the watcher runs.
 `drive_wait_auto` waits for a pass the device started by itself to end. `drive_quit` is what a
 quit does before the window goes - every synced drive that is not paused gets a last pass, and
 the close waits for it (a second close stops it) - with the window left open: it answers once
@@ -726,10 +726,10 @@ before they answer.
 | `drive_volume` | `device`, `fs` | `mount`, `fs` |
 | `drive_pair` / `drive_open` | as above, plus `fs`: the device's folder at the top of such a volume first | as above |
 | `drive_detach` / `drive_attach` | `device` | `detached` / `attached` |
-| `drive_mount_inside` | `device`, `path`, `fs` (default `apfs:16m`), `files` (`{name: text}`) | `mount` |
+| `drive_mount_inside` | `device`, `path`, `fs` (default `native:16m`), `files` (`{name: text}`) | `mount` |
 | `drive_unmount_inside` | `device`, `path` | `detached` |
 
-`fs` is a file system and a size: `apfs:16m`, `apfs-cs:16m` (case-sensitive), `hfs:16m`,
+`fs` is a file system and a size: `native:16m` (this system's own: APFS, ext4), `apfs:16m`, `apfs-cs:16m` (case-sensitive), `hfs:16m`,
 `fat32:40m`, `exfat:16m` (macOS: a disk image through `hdiutil`), `ext4:64m`, `fat32:40m`,
 `exfat:16m` (Linux: a loop device, mounted with `sudo -n`, which a scenario's machine must
 allow; elsewhere the commands fail). `drive_volume` puts the device's (still empty) folder at

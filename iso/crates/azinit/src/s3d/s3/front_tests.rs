@@ -741,3 +741,31 @@ fn the_skew_is_judged_on_the_nodes_clock_not_the_system_clock() {
         "not signed: no clock to judge"
     );
 }
+
+/// A link that opens in a browser: the page gets the object and the refusal of a signed address, and nothing that is
+/// signed in its headers or not at all.
+#[tokio::test]
+async fn a_page_reads_the_answers_to_signed_addresses_and_to_nothing_else() {
+    let (svc, seen) = front(super::s3_config());
+    let front = super::Front(svc, None, super::limits::S3_BODY);
+    let date = now_amz();
+    let path = format!("/{BUCKET}/photo.jpg");
+    let link = presigned_get(&path, &date);
+    let may = |answer: &s3s::HttpResponse| answer.headers().get("access-control-allow-origin").cloned();
+    let good = front.call(plain("GET", &link)).await.unwrap();
+    assert_eq!((good.status().as_u16(), may(&good).unwrap().as_bytes()), (200, &b"*"[..]));
+    let (address, rest) = link.split_once("X-Amz-Signature=").unwrap();
+    let wrong = format!("{address}X-Amz-Signature={}{}", "0".repeat(64), &rest[64..]);
+    let over = front.call(plain("GET", &wrong)).await.unwrap();
+    assert_eq!((over.status().as_u16(), may(&over).is_some()), (403, true), "a page tells it from no connection");
+    let before = seen.all().len();
+    let mut asks = plain("OPTIONS", &link);
+    asks.headers_mut().insert("access-control-request-method", http::HeaderValue::from_static("GET"));
+    let answer = front.call(asks).await.unwrap();
+    assert_eq!((answer.status().as_u16(), may(&answer).is_some()), (204, true));
+    assert_eq!(seen.all().len(), before, "the store is not asked");
+    for request in [signed("GET", &path, &[], &[], b"", &date), plain("GET", &path)] {
+        let answer = front.call(request).await.unwrap();
+        assert!(may(&answer).is_none(), "{}", answer.status());
+    }
+}

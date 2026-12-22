@@ -1,0 +1,260 @@
+//! What a folder's state says after real passes ([`crate::sync::standing`]): "up to date" only when every
+//! file of it is on the drive in its newest version, else the reason, how many files, and their names.
+//! Several of these said "up to date" before.
+
+use std::{
+    fs,
+    sync::{atomic::AtomicBool, Arc},
+};
+
+use azul_storage::DriveError;
+
+use super::{
+    fake_s3::S3Bucket,
+    sync_session::{big, limited, paired, pass_of, Paired},
+};
+use crate::{
+    error::{CloudError, CloudResult},
+    store::{Conditional, RemoteObject, RemoteStore},
+    sync::{
+        remote::{index_key, RemoteIndex},
+        session::{SyncSession, SyncStates},
+        standing::{Behind, Why},
+    },
+};
+
+const MB: u64 = 1024 * 1024;
+
+/// A drive that refuses the writes of keys that `refuses` names.
+struct Drive {
+    store: Arc<S3Bucket>,
+    refuses: Box<dyn Fn(&str) -> Option<DriveError> + Send + Sync>,
+}
+
+impl Drive {
+    fn put_allowed(&self, key: &str) -> CloudResult<()> {
+        (self.refuses)(key).map_or(Ok(()), |e| Err(CloudError::Drive(e)))
+    }
+}
+
+impl RemoteStore for Drive {
+    fn get_unless(&self, key: &str, etag: Option<&str>) -> CloudResult<Conditional> {
+        RemoteStore::get_unless(&*self.store, key, etag)
+    }
+
+    fn fetch(&self, key: &str, size: u64) -> CloudResult<Option<Vec<u8>>> {
+        RemoteStore::fetch(&*self.store, key, size)
+    }
+
+    fn put(&self, key: &str, bytes: &[u8]) -> CloudResult<String> {
+        self.put_allowed(key)?;
+        RemoteStore::put(&*self.store, key, bytes)
+    }
+
+    fn put_if(&self, key: &str, bytes: &[u8], etag: Option<&str>) -> CloudResult<Option<String>> {
+        self.put_allowed(key)?;
+        RemoteStore::put_if(&*self.store, key, bytes, etag)
+    }
+
+    fn head(&self, key: &str) -> CloudResult<Option<u64>> {
+        RemoteStore::head(&*self.store, key)
+    }
+
+    fn delete(&self, key: &str) -> CloudResult<()> {
+        RemoteStore::delete(&*self.store, key)
+    }
+
+    fn list(&self, prefix: &str) -> CloudResult<Vec<RemoteObject>> {
+        RemoteStore::list(&*self.store, prefix)
+    }
+}
+
+/// The states of `p` after a pass on `drive`, whether it failed or not.
+fn after(p: &Paired, name: &str, drive: Drive) -> SyncStates {
+    let session = SyncSession::plain(p.session.setup().clone(), p.state.path().to_path_buf(), name, Arc::new(drive));
+    let _ = session.pass(&AtomicBool::new(false), &mut |_| {});
+    session.states()
+}
+
+fn refusing(store: &Arc<S3Bucket>, refuses: impl Fn(&str) -> Option<DriveError> + Send + Sync + 'static) -> Drive {
+    Drive { store: store.clone(), refuses: Box::new(refuses) }
+}
+
+fn behind(states: &SyncStates) -> Behind {
+    states.behind().expect("not up to date")
+}
+
+#[test]
+fn a_folder_that_is_all_there_is_up_to_date() {
+    let store = Arc::new(S3Bucket::new());
+    let a = paired("standing-good", &store, |_| {});
+    a.write("a.txt", b"a");
+    // A note about a file that is there: a name Windows cannot hold.
+    a.write("What now?.txt", b"b");
+    assert_eq!(a.pass().0.behind(), None);
+}
+
+#[test]
+fn a_note_about_a_file_does_not_hide_that_it_is_missing() {
+    for name in ["plain.txt", "What now?.txt"] {
+        let store = Arc::new(S3Bucket::new());
+        let a = paired("standing-note", &store, |_| {});
+        a.write(name, b"first");
+        // An app writes it between the scan and the upload: what the scan saw is not sent.
+        let path = a.folder.path().join(name);
+        let remote: Arc<dyn RemoteStore> = store.clone();
+        let setup = a.session.setup().clone();
+        let session = SyncSession::plain(setup, a.state.path().to_path_buf(), "standing-note", remote)
+            .with_points(Arc::new(move |point: &str| {
+                if point == "before-upload" {
+                    fs::write(&path, "changed while it was sent").unwrap();
+                }
+            }));
+        let found = behind(&pass_of(&session).states);
+        assert_eq!((found.why, found.count), (Why::Waiting, 1), "{name}: {found:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn one_link_does_not_hide_the_files_that_wait() {
+    let store = Arc::new(S3Bucket::new());
+    let a = paired("standing-link", &store, |_| {});
+    std::os::unix::fs::symlink("/usr/bin/env", a.folder.path().join("python3")).unwrap();
+    for i in 0..5 {
+        a.write(&format!("film-{i}.mov"), &big(i));
+    }
+    let found = behind(&pass_of(&limited(&a, "standing-link", &store, MB)).states);
+    assert_eq!((found.why, found.count, found.others), (Why::Waiting, 5, 1), "{found:?}");
+    assert_eq!(found.names, ["film-0.mov", "film-1.mov", "film-2.mov"]);
+}
+
+#[test]
+fn a_drive_that_takes_no_writes_and_a_full_one_name_the_files_that_wait() {
+    let full = || DriveError::Service(Box::new(azul_storage::ServiceError {
+        status: 507,
+        code: String::from("QuotaExceeded"),
+        ..azul_storage::ServiceError::default()
+    }));
+    let denied = || DriveError::Denied { message: String::from("this drive takes no writes") };
+    // The index alone is refused (a drive that is full to the last byte), or everything.
+    let index_only = |key: &str| key.ends_with("index.json");
+    for (what, why, refusal, only_index) in [
+        ("full", Why::DriveFull, full as fn() -> DriveError, false),
+        ("full for the index", Why::DriveFull, full, true),
+        ("denied", Why::ReadOnly, denied, false),
+    ] {
+        let store = Arc::new(S3Bucket::new());
+        let a = paired("standing-refused", &store, |_| {});
+        a.write("first.txt", b"first");
+        a.pass();
+        for i in 0..5 {
+            a.write(&format!("thesis-{i}.txt"), format!("text {i}").as_bytes());
+        }
+        let drive = refusing(&store, move |key| (!only_index || index_only(key)).then(refusal));
+        let found = behind(&after(&a, "standing-refused", drive));
+        assert_eq!(found.why, why, "{what}: {found:?}");
+        assert_eq!(found.count + found.others, 5, "{what}: {found:?}");
+        // And up to date again once it takes them.
+        assert_eq!(a.pass().0.behind(), None, "{what}");
+    }
+}
+
+#[test]
+fn a_damaged_copy_on_the_drive_stays_said_until_it_is_replaced() {
+    let store = Arc::new(S3Bucket::new());
+    let a = paired("standing-damaged", &store, |_| {});
+    a.write("only.txt", b"the only copy");
+    a.write("other.txt", b"other");
+    a.pass();
+    let blob = store.keys().into_iter().find(|key| {
+        key.contains("/blobs/") && store.read(key).is_some_and(|bytes| bytes == b"the only copy")
+    });
+    store.write(&blob.expect("the blob"), b"rotten bytes!".to_vec());
+    let freed = a.session.free_up(&[String::from("only.txt")]).unwrap();
+    assert!(freed.freed.is_empty(), "{freed:?}");
+    let said = |states: &SyncStates| (behind(states).why, behind(states).names);
+    let damaged = (Why::Damaged, vec![String::from("only.txt")]);
+    assert_eq!(said(&a.session.states()), damaged);
+    // A pass reads no copy back: it cannot say that this one is whole.
+    a.write("other.txt", b"other, changed");
+    assert_eq!(said(&a.pass().0), damaged);
+    // The read-back sends it again from the good copy here.
+    let report = a.session.verify().unwrap();
+    assert_eq!(report.healed, ["only.txt"]);
+    assert_eq!(a.session.states().behind(), None);
+    assert_eq!(a.pass().0.behind(), None);
+}
+
+#[test]
+fn an_ignore_file_of_everything_is_never_up_to_date() {
+    let store = Arc::new(S3Bucket::new());
+    let a = paired("standing-ignore-all", &store, |_| {});
+    a.write(".azcloudignore", b"*\n");
+    a.write("a.txt", b"a");
+    a.write("b.txt", b"b");
+    let found = behind(&a.pass().0);
+    assert_eq!((found.why, found.count), (Why::Ignored, 0), "{found:?}");
+}
+
+#[test]
+fn a_file_the_user_left_out_himself_is_no_worry_and_one_somebody_else_left_out_is_when_it_changes() {
+    let store = Arc::new(S3Bucket::new());
+    let (a, b) = (paired("standing-own", &store, |_| {}), paired("standing-other", &store, |_| {}));
+    for key in ["notes/a.txt", "notes/b.txt", "keep.txt"] {
+        a.write(key, b"first");
+    }
+    a.pass();
+    b.pass();
+    a.write(".azcloudignore", b"notes/\n");
+    a.pass();
+    a.write("notes/a.txt", b"edited where it was left out");
+    assert_eq!(a.pass().0.behind(), None, "his own choice");
+    assert_eq!(b.pass().0.behind(), None, "as they were: both are on the drive");
+    b.write("notes/a.txt", b"edited on the other computer");
+    let found = behind(&b.pass().0);
+    assert_eq!((found.why, found.count), (Why::Ignored, 1), "{found:?}");
+    assert_eq!(found.names, ["notes/a.txt"]);
+    fs::remove_file(b.folder.path().join("notes/a.txt")).unwrap();
+    assert_eq!(b.pass().0.behind(), None, "gone here: nothing waits");
+}
+
+#[test]
+fn a_pass_that_was_cut_is_told_at_the_next_start_and_a_panic_at_once() {
+    let store = Arc::new(S3Bucket::new());
+    let a = paired("standing-cut", &store, |_| {});
+    a.write("a.txt", b"a");
+    a.pass();
+    a.write("b.txt", b"b");
+    let root = a.folder.path().to_path_buf();
+    let remote: Arc<dyn RemoteStore> = store.clone();
+    let setup = a.session.setup().clone();
+    let cut = SyncSession::plain(setup, a.state.path().to_path_buf(), "standing-cut", remote)
+        .with_points(Arc::new(move |name: &str| crate::sync::faults::point(&root, name)));
+    crate::sync::faults::arm_crash(a.folder.path(), "after-commit");
+    let pass = std::panic::AssertUnwindSafe(|| cut.pass(&AtomicBool::new(false), &mut |_| {}).map(|_| ()));
+    assert!(std::panic::catch_unwind(pass).is_err(), "the pass is cut");
+    crate::sync::faults::clear(a.folder.path());
+    let left = SyncStates::as_left(a.state.path());
+    assert_eq!(behind(&left).why, Why::Unfinished);
+    assert_eq!(behind(&a.session.interrupted()).why, Why::Unfinished);
+    assert_eq!(behind(&a.session.states()).why, Why::Unfinished, "kept, so that no later look forgets it");
+    assert_eq!(a.pass().0.behind(), None);
+    assert_eq!(SyncStates::as_left(a.state.path()).behind(), None);
+}
+
+#[test]
+fn a_moved_file_is_not_counted_as_sent() {
+    let store = Arc::new(S3Bucket::new());
+    let a = paired("standing-moved", &store, |_| {});
+    a.write("inbox/film.bin", b"the film");
+    a.write("inbox/keep.txt", b"keep");
+    a.pass();
+    fs::create_dir_all(a.folder.path().join("archive")).unwrap();
+    fs::rename(a.folder.path().join("inbox/film.bin"), a.folder.path().join("archive/film.bin")).unwrap();
+    a.write("new.txt", b"new");
+    let report = pass_of(&a.session).report.expect("a report");
+    assert_eq!((report.files_up, report.files_moved), (1, 1), "{}", report.summary());
+    let index = RemoteIndex::parse(&store.read(&index_key("Documents/")).expect("an index")).unwrap();
+    assert!(index.files.contains_key("archive/film.bin") && !index.files.contains_key("inbox/film.bin"));
+}

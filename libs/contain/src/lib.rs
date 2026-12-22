@@ -45,7 +45,7 @@
 )]
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     fmt,
     panic::{self, AssertUnwindSafe, PanicHookInfo},
     sync::{
@@ -228,20 +228,21 @@ fn short(file: &str) -> &str {
 }
 
 /// Hands parts of the result to the caller of [`run`] while the work goes on.
-pub struct Parts<P> {
-    hand: Box<dyn Fn(P) -> bool + Send>,
+pub struct Parts<'a, P> {
+    hand: Box<dyn Fn(P) -> bool + 'a>,
 }
 
-impl<P> Parts<P> {
+impl<P> Parts<'_, P> {
     /// Hands `part` over; waits while the caller has [`PARTS_AHEAD`] of them to take. `false`: the
-    /// caller wants no more, and the work may stop.
+    /// caller wants no more, and the work may stop. The work may wait for what the caller does with a
+    /// part (an answer to a question): the caller takes each one while the work goes on.
     #[must_use]
     pub fn hand(&self, part: P) -> bool {
         (self.hand)(part)
     }
 }
 
-impl<P> fmt::Debug for Parts<P> {
+impl<P> fmt::Debug for Parts<'_, P> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Parts")
     }
@@ -265,7 +266,7 @@ enum Said<P, T> {
 /// # Errors
 /// [`Fault`]: the work panicked, `take` declined, or too many pieces of work stand still.
 pub fn run<P, T>(
-    work: impl FnOnce(&Parts<P>) -> T + Send + 'static,
+    work: impl FnOnce(&Parts<'_, P>) -> T + Send + 'static,
     take: impl FnMut(P) -> bool,
 ) -> Result<T, Fault>
 where
@@ -295,7 +296,7 @@ pub fn will_hold(bytes: u64) -> bool {
 fn run_as<P, T>(
     after: After,
     memory: Memory,
-    work: impl FnOnce(&Parts<P>) -> T + Send + 'static,
+    work: impl FnOnce(&Parts<'_, P>) -> T + Send + 'static,
     mut take: impl FnMut(P) -> bool,
 ) -> Result<T, Fault>
 where
@@ -365,7 +366,7 @@ where
 
 /// The work itself, and what it comes to.
 fn finish<P, T>(
-    work: impl FnOnce(&Parts<P>) -> T,
+    work: impl FnOnce(&Parts<'_, P>) -> T,
     watch: &Watch,
     said: &SyncSender<Said<P, T>>,
 ) -> Said<P, T>
@@ -392,33 +393,28 @@ fn place_of(watch: &Watch) -> String {
         .unwrap_or_else(|| String::from("an unknown place"))
 }
 
-/// The work on the calling thread: no thread could be started. Its parts are kept until it is done.
+/// The work on the calling thread: no thread could be started (a browser has none, and a full system starts no more).
+/// `take` gets each part at once and not at the end: the work may wait for its answer.
 fn run_here<P, T>(
-    work: impl FnOnce(&Parts<P>) -> T,
-    mut take: impl FnMut(P) -> bool,
+    work: impl FnOnce(&Parts<'_, P>) -> T,
+    take: impl FnMut(P) -> bool,
 ) -> Result<T, Fault>
 where
     P: Send + 'static,
 {
-    let kept = Arc::new(Mutex::new(Vec::new()));
-    let parts = {
-        let kept = Arc::clone(&kept);
-        Parts {
-            hand: Box::new(move |part| {
-                kept.lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push(part);
-                true
-            }),
-        }
+    let take = RefCell::new(take);
+    let declined = Cell::new(false);
+    let parts = Parts {
+        hand: Box::new(|part| {
+            let taken = !declined.get() && (take.borrow_mut())(part);
+            declined.set(!taken);
+            taken
+        }),
     };
     let value = panic::catch_unwind(AssertUnwindSafe(|| work(&parts)))
         .map_err(|_| Fault::Panicked(String::from("an unknown place")))?;
-    let parts = std::mem::take(&mut *kept.lock().unwrap_or_else(PoisonError::into_inner));
-    for part in parts {
-        if !take(part) {
-            return Err(Fault::Declined);
-        }
+    if declined.get() {
+        return Err(Fault::Declined);
     }
     Ok(value)
 }

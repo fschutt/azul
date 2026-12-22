@@ -915,6 +915,10 @@ pub enum StartPlace {
     ThisPc,
 }
 
+/// The page of Azlin that opens links (`libs/link-page`). It has a host of its own: it shows files of strangers, so
+/// nothing else may be kept for its address.
+pub const LINK_PAGE: &str = "https://open.azlin.io/";
+
 /// What AzDrive remembers between runs (`<config dir>/azul-drive/settings.json`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -974,6 +978,9 @@ pub struct Settings {
     /// question is not asked again. Kept on this computer only; it leaves it in a checkout
     /// alone (the VAT country).
     pub residence_country: Option<String>,
+    /// The page that opens the links of an encrypted drive (`links`): whoever runs a server can have one of
+    /// their own.
+    pub link_page: String,
 }
 
 /// The settings file is a document several windows (processes) change: it is saved by merging
@@ -1012,6 +1019,7 @@ impl Default for Settings {
             recent_searches: Vec::new(),
             density: Density::Normal,
             residence_country: None,
+            link_page: String::from(LINK_PAGE),
         }
     }
 }

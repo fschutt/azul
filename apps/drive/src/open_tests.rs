@@ -147,6 +147,7 @@ impl FakeS3 {
                         .and_then(|n| n.parse().ok())
                         .unwrap_or(1000),
                     refresh: false,
+                    only_bucket: false,
                 };
                 let Ok(page) = self.bucket.list(&request) else {
                     return error(500, "InternalError");

@@ -23,7 +23,7 @@
   },
   {
     "name": "a symlink to a synced file is never followed and stays a link here",
-    "description": "ICLOUD-007: links and aliases into the synced tree. Rule S1: links are inert, listed and skipped by default; the file they point at syncs by its own name.",
+    "description": "ICLOUD-007: links and aliases into the synced tree. Rule S1: links are inert, listed and skipped by default; the file they point at syncs by its own name. Links that stay inside the folder are synced as links; the ones to outside are listed.",
     "steps": [
       { "op": "drive_create", "remote": "r2", "encrypted": false },
       { "op": "drive_open", "device": "c", "remote": "r2" },
@@ -36,9 +36,9 @@
       { "op": "drive_sync", "device": "c" },
       { "op": "drive_sync", "device": "d" },
       { "op": "drive_check", "check": "file", "device": "d", "path": "Documents/f.txt", "text": "the real file" },
-      { "op": "drive_check", "check": "problem", "device": "c", "code": "symlink-skipped", "key": "Documents/alias.txt" },
+      { "op": "drive_check", "check": "problem", "device": "c", "code": "symlink-skipped", "absent": true },
       { "op": "drive_check", "check": "link", "device": "c", "path": "Documents/alias.txt" },
-      { "op": "drive_check", "check": "remote_count", "count": 1 },
+      { "op": "drive_check", "check": "link", "device": "d", "path": "Documents/alias.txt" },
       { "op": "drive_cleanup" }
     ]
   },

@@ -196,6 +196,22 @@ fn work_without_a_thread_of_its_own_gives_the_same_parts() {
     );
 }
 
+/// The decoders of azlin-compress ask their caller for the next bytes and wait for them. Without a
+/// thread the question lay in a list until the work was done, and the work waited for ever.
+#[test]
+fn work_without_a_thread_of_its_own_gets_the_answers_it_waits_for() {
+    let (answer, answers) = mpsc::channel::<u32>();
+    let value = run_here(
+        move |out: &Parts<u32>| {
+            let wait = Duration::from_secs(5);
+            let ask = |n| out.hand(n).then(|| answers.recv_timeout(wait).ok()).flatten();
+            Some(ask(1)? + ask(2)?)
+        },
+        |n| answer.send(n * 10).is_ok(),
+    );
+    assert_eq!(value, Ok(Some(30)));
+}
+
 /// The review of F-01: sixteen files of 16 KB kept 4.9 GB, because threads were counted and not what
 /// they hold. A work that needs more than is left stops by itself, and a small one still runs.
 #[test]

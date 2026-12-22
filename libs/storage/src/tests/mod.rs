@@ -25,6 +25,9 @@ mod ctl;
 mod declared;
 /// A folder read in batches, a listing page that stats only its own entries.
 mod dir_read;
+/// The owner's record beside each share of an encrypted drive.
+#[cfg(feature = "encryption")]
+mod share_records;
 /// A reason at every verb that destroys (ARCH30-1): what each witness covers, what the three `*_for`
 /// calls refuse and do.
 mod erase;

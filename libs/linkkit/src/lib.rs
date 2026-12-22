@@ -10,6 +10,8 @@
 //! sealed to the devices of the named people ("only this person can open it"). Whoever lacks one of
 //! the parts has a key that opens nothing.
 //!
+//! A link of another kind opens in a browser, and no server looks at it: [`page`].
+//!
 //! # What a holder and the server can do
 //!
 //! - The server knows the id, the sizes, the times and the options. It never sees the key, so it
@@ -19,6 +21,8 @@
 //! - Content that somebody has downloaded stays with them. Revoking stops new downloads.
 
 #![forbid(unsafe_code)]
+
+pub mod page;
 
 use azlin_links::PublicLinkId;
 use azul_crypto::kdf::{kdf, Context};

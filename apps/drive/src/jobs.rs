@@ -573,6 +573,9 @@ pub(crate) enum Job {
     },
     /// "Backup servers...": the list, a server added or removed.
     Hosts(crate::backup_host::HostJob),
+    /// A link of an encrypted drive: made, listed, stopped.
+    #[cfg(feature = "encryption")]
+    Links(crate::links::LinkJob),
     /// The folder sync: a pass, a file opened through it, pins, "Free up space", an answer.
     Sync(crate::sync_jobs::SyncJob),
     /// A round of drives' keyring entries, read one after the other (`unlock.rs`): quietly for
@@ -673,6 +676,8 @@ impl Job {
             | Job::ReadKeys(_) => false,
             Job::Sync(job) => job.cuts_data(),
             Job::Hosts(job) => job.cuts_data(),
+            #[cfg(feature = "encryption")]
+            Job::Links(job) => job.cuts_data(),
             Job::Page(job) => job.cuts_data(),
             #[cfg(feature = "encryption")]
             Job::Encryption(_) => false,
@@ -724,6 +729,8 @@ impl Job {
             Job::Page(_) => KeyringUse::None,
             Job::Hosts(job) if job.asks_keyring() => KeyringUse::Person("give a server a backup key"),
             Job::Hosts(_) => KeyringUse::None,
+            #[cfg(feature = "encryption")]
+            Job::Links(_) => KeyringUse::Person("share by link"),
             Job::Scan { .. }
             | Job::Stat { .. }
             | Job::Count { .. }
@@ -1088,6 +1095,8 @@ pub(crate) enum Outcome {
     },
     /// What the work of "Backup servers..." came to.
     Hosts(crate::backup_host::HostOutcome),
+    #[cfg(feature = "encryption")]
+    Links(crate::links::LinkOutcome),
     /// What a sync job did (a pass's progress while it runs).
     Sync(crate::sync_jobs::SyncOutcome),
     /// What a [`Job::ReadKeys`] round read, drive by drive.
@@ -4722,6 +4731,8 @@ fn run_job(job: Job, sender: &mut ThreadSender, keyrings: &crate::keyrings::Keyr
             }
         }
         Job::Hosts(job) => Outcome::Hosts(crate::backup_host::run(job)),
+        #[cfg(feature = "encryption")]
+        Job::Links(job) => Outcome::Links(crate::links::run(job)),
         Job::Sync(job) => {
             let mut emit = |outcome: Outcome| send(sender, outcome);
             crate::sync_jobs::run(job, &mut emit)

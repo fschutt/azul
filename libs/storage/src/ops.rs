@@ -25,13 +25,14 @@ pub fn list_all<D: Drive + ?Sized>(drive: &D, prefix: &str) -> Result<Vec<Object
 }
 
 /// [`list_all`] as the bucket has it now: a drive that answers from a copy it polls (an
-/// encrypted drive's index) asks the bucket first ([`ListRequest::refresh`]). What a sync pass
-/// works from: a copy up to a poll time old would miss what another device just committed.
+/// encrypted drive's index) asks the bucket first, and fails when it cannot reach it
+/// ([`ListRequest::only_bucket`]). What a sync pass works from: a copy up to a poll time old would miss
+/// what another device just committed, and one of an hour ago would pass for the drive as it is.
 pub fn list_all_fresh<D: Drive + ?Sized>(
     drive: &D,
     prefix: &str,
 ) -> Result<Vec<ObjectInfo>, DriveError> {
-    list_from(drive, ListRequest::recursive(prefix).with_max_keys(DEFAULT_PAGE_SIZE).refreshed())
+    list_from(drive, ListRequest::recursive(prefix).with_max_keys(DEFAULT_PAGE_SIZE).from_the_bucket())
 }
 
 /// [`list_all`] with `page_size` keys per listing call (a test of the paging asks for small
@@ -59,6 +60,7 @@ fn list_from<D: Drive + ?Sized>(
             Some(token) => {
                 request = pages.next(request, token, out.len())?;
                 request.refresh = false;
+                request.only_bucket = false;
             }
             None => break,
         }

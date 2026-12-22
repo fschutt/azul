@@ -56,6 +56,8 @@ pub mod cap;
 pub mod catalog;
 pub mod checked;
 pub mod config;
+/// A page on another host reads signed addresses of a bucket: the bucket's rules for it.
+pub mod cors;
 /// What a running transfer is told (the bytes done) and asks (whether to stop).
 pub mod ctl;
 /// One folder on disk read in batches: names, kinds and (where the platform has them with the
@@ -188,6 +190,9 @@ pub mod migrate;
 /// An encrypted drive's files written again, smaller, while the computer is idle.
 #[cfg(feature = "encryption")]
 pub mod recompress;
+/// What the owner of an encrypted drive sees of its links.
+#[cfg(feature = "encryption")]
+pub mod share_records;
 /// Links to an encrypted drive's files: share manifests, presigned links.
 #[cfg(feature = "encryption")]
 pub mod sharing;
@@ -292,6 +297,10 @@ pub struct ListRequest {
     /// (an encrypted drive's index) reads the bucket first, its poll time aside. A plain
     /// bucket lists from the bucket anyway.
     pub refresh: bool,
+    /// With `refresh`: only the bucket may answer. A drive that lists from a copy says that it could not
+    /// reach the bucket and does not answer from the copy: a sync that took an old copy for the drive as
+    /// it is now would call a folder up to date without a connection.
+    pub only_bucket: bool,
 }
 
 impl ListRequest {
@@ -304,6 +313,7 @@ impl ListRequest {
             continuation: None,
             max_keys: DEFAULT_PAGE_SIZE,
             refresh: false,
+            only_bucket: false,
         }
     }
 
@@ -316,6 +326,7 @@ impl ListRequest {
             continuation: None,
             max_keys: DEFAULT_PAGE_SIZE,
             refresh: false,
+            only_bucket: false,
         }
     }
 
@@ -336,6 +347,13 @@ impl ListRequest {
     pub fn refreshed(mut self) -> Self {
         self.refresh = true;
         self
+    }
+
+    /// The listing comes from the bucket or not at all ([`ListRequest::only_bucket`]).
+    #[must_use]
+    pub fn from_the_bucket(mut self) -> Self {
+        self.only_bucket = true;
+        self.refreshed()
     }
 
     /// The page size this request asks for.

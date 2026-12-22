@@ -15,9 +15,11 @@ A file written today must still open in twenty years. So:
   a released build ever **wrote** is decoded by every later build. Decoders are never removed.
 - A writer may stop writing something. A reader never stops reading it.
 - Code that gives stored bytes their meaning is pinned and frozen:
-  - `lepton_jpeg = "=0.5.8"`. Moving to another Lepton version needs either a proof that the new
+  - `lepton_jpeg = "=0.5.9"`. Moving to another Lepton version needs either a proof that the new
     version decodes every stream the old one wrote (checked against the golden vectors), or a new
-    transform version that keeps the old crate as a second, renamed dependency.
+    transform version that keeps the old crate as a second, renamed dependency. From 0.5.8 to 0.5.9 (2026-12-22, a
+    decoder without a clock, for browsers): the golden vectors decode, and of 739 pictures (whole, cut off, with bytes
+    behind their end, with restart markers) each version read all 1,557 records that the other one would have stored.
   - `zstd` (0.14.3 or later) and `brotli`: standard formats; any later decoder reads them.
   - `libs/preflate` (vendored, see below): its rebuild turns corrections into deflate
     bytes, so it **is** transform 2 version 1. A change that alters what it rebuilds from any
@@ -39,7 +41,7 @@ A file written today must still open in twenty years. So:
   what goes past it by name. The writer's check has the same allowance: what is over it is stored as
   it is.
 - A Lepton record is refused when its packed header has no image, no parts, a length that is not there,
-  or the field `CRS`, which Lepton 0.5.8 reads and never writes.
+  or the field `CRS`, which Lepton 0.5.8 and 0.5.9 read and never write.
 
 ## Segment codec bytes
 
@@ -88,7 +90,7 @@ a whole deflate stream) crosses segment boundaries.
 | id | version | transform | for |
 |---|---|---|---|
 | 0 | 0 | none | everything else |
-| 1 | 1 | JPEG images through Lepton (`lepton_jpeg` 0.5.8) | JPEG files; TIFF and camera RAW files (their JPEG previews) |
+| 1 | 1 | JPEG images through Lepton (`lepton_jpeg` 0.5.8, 0.5.9) | JPEG files; TIFF and camera RAW files (their JPEG previews) |
 | 2 | 1 | containers: deflate streams rebuilt by azlin-preflate, JPEG images through Lepton | PDF, ZIP and the formats built on it (DOCX, XLSX, PPTX, ODF, EPUB, JAR), PNG, gzip |
 
 The writer keeps a transform only after it has decoded the transform's output and compared it

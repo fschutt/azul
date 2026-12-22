@@ -17,8 +17,8 @@
 //!         "FRS" u32 length, bytes | "GRB" u32 length, bytes | "EEE" 7 u32
 //! ```
 //!
-//! Lepton also reads "CRS" (restart markers of each scan). Version 0.5.8, the only one we ever wrote
-//! with, never fills it when it reads a JPEG, and a wrong one made its decoder panic with the whole
+//! Lepton also reads "CRS" (restart markers of each scan). Versions 0.5.8 and 0.5.9, the only ones we ever wrote
+//! with, never fill it when they read a JPEG, and a wrong one made its decoder panic with the whole
 //! picture in memory: it is refused.
 
 use std::io::{self, Read};

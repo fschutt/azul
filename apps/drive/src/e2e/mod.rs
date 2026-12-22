@@ -153,7 +153,7 @@ const OPS: &[OpDoc] = &[
     OpDoc { name: "drive_local_fault", summary: "a folder the scan cannot list for some passes", args: &[DEVICE, ("path", "string", false), ("readdir_error", "string", true), ("passes", "number", false)] },
     OpDoc { name: "drive_xattr", summary: "set an extended attribute", args: &[DEVICE, PATH, ("name", "string", true), ("text", "string", false), ("hex", "string", false), ("size", "number", false), ("seed", "number", false)] },
     OpDoc { name: "drive_chflags", summary: "set BSD flags as chflags does (macOS)", args: &[DEVICE, PATH, ("flags", "string", true)] },
-    OpDoc { name: "drive_mark_objects", summary: "record a remote's stored objects under a name", args: &[("remote", "string", false), ("name", "string", true)] },
+    OpDoc { name: "drive_mark_objects", summary: "record a remote's stored objects under a name", args: &[("remote", "string", false), ("name", "string", true), ("at_least", "number", false)] },
 ];
 
 /// Adds the commands to `config` when a scenario or the debug server can reach them.
@@ -827,7 +827,7 @@ fn restart(s: &mut DriveState, args: &Args) -> Answer {
         return Err(String::from("a pass runs: wait for it first (drive_wait_idle)"));
     }
     if let Some(dir) = state_dir {
-        s.sync_view.store.set_states(&drive_id, SyncStates::load(&dir));
+        s.sync_view.store.set_states(&drive_id, SyncStates::as_left(&dir));
     }
     // A restarted app has hashed nothing yet.
     b_files::reset_hashed(&drive_id);

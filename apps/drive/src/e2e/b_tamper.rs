@@ -815,11 +815,15 @@ pub(crate) fn content_objects(remote: &Remote) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// `drive_mark_objects` (`remote`, `name`): records the remote's content objects now.
+/// `drive_mark_objects` (`remote`, `name`, `at_least`): records the remote's content objects now, of
+/// `at_least` bytes (0 by default): the sync's own record of the folder is a small object among them, whose
+/// older versions stay.
 pub(crate) fn mark_objects(args: &Args) -> Answer {
     let remote = with_harness(|h| h.remote_of(args))?;
     let name = need(args, "name")?.to_string();
-    let objects = content_objects(&remote);
+    let at_least = args.get("at_least").and_then(serde_json::Value::as_u64).unwrap_or(0);
+    let mut objects = content_objects(&remote);
+    objects.retain(|key, _| remote.read(key).is_some_and(|bytes| bytes.len() as u64 >= at_least));
     let count = objects.len();
     lock(&MARKS).insert((remote.dir.clone(), name), objects);
     Ok(serde_json::json!({ "objects": count }))

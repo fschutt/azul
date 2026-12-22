@@ -29,11 +29,14 @@ pub enum Answer {
     /// azci, from the runs and the files of this machine.
     #[default]
     Local,
-    /// A Forgejo or GitLab of one's own.
-    Forge,
     /// GitHub itself, with the token of the user.
     GitHub,
 }
+
+/// The kinds of calls to GitHub that go to one place, reading and writing; `default`: the rest.
+static KINDS: [&str; 8] = ["comments", "pull_requests", "issues", "labels", "releases", "runs", "statuses", "default"];
+/// What a provider can be.
+static PROVIDERS: [&str; 4] = ["gitlab", "forgejo", "gitea", "github"];
 
 /// Where a redirect leads: `https://HOST[:PORT]/PATH`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -84,7 +87,6 @@ impl fmt::Display for Ask {
             Ask::Allow { host, classical: true } => write!(f, "reach {host}, also without a post-quantum key exchange"),
             Ask::Redirect { from, to } => write!(f, "send {from} to {to}"),
             Ask::Github(Answer::Local) => write!(f, "azci answers for GitHub"),
-            Ask::Github(Answer::Forge) => write!(f, "the forge answers for GitHub"),
             Ask::Github(Answer::GitHub) => write!(f, "GitHub itself answers, with your token"),
             Ask::MayGo { secret, host } => write!(f, "send the secret {secret} to {host}"),
             Ask::From { secret, store, name } => write!(f, "take the secret {secret} from the store {store}, where it is {name}"),
@@ -253,7 +255,7 @@ fn list<'a>(value: &'a Value, place: &str) -> Result<&'a Vec<Value>, String> {
 }
 
 fn network(value: &Value, file: &mut File) -> Result<(), String> {
-    let map = object(value, "network", &["default", "allow", "redirects", "github"])?;
+    let map = object(value, "network", &["default", "allow", "redirects", "github", "providers"])?;
     if let Some(value) = map.get("default") {
         if one_of(text(value, "network.default")?, "network.default", &["deny", "allow"])? == "allow" {
             file.asks.insert(Ask::Open);
@@ -284,15 +286,57 @@ fn network(value: &Value, file: &mut File) -> Result<(), String> {
             file.asks.insert(Ask::Redirect { from, to });
         }
     }
-    if let Some(value) = map.get("github") {
-        let answer = needed(object(value, "network.github", &["answer"])?, "answer", "network.github")?;
-        let answer = match one_of(answer, "network.github.answer", &["local", "forge", "github"])? {
-            "github" => Answer::GitHub,
-            "forge" => Answer::Forge,
-            _ => Answer::Local,
+    let names = map.get("providers").map(providers).transpose()?.unwrap_or_default();
+    map.get("github").map_or(Ok(()), |value| github(value, &names, file))
+}
+
+/// The names under `network.providers`: the address of a repository on another forge, and the secret that opens it.
+fn providers(value: &Value) -> Result<BTreeSet<&str>, String> {
+    let pairs = value.as_object().filter(|pairs| pairs.len() <= MOST_ROWS).ok_or("network.providers is an object: { \"gitlab\": { \"url\": \"https://...\", \"secret\": \"NAME\" } }")?;
+    for (name, value) in pairs {
+        let shown = crate::textfmt::cut(&name.replace(char::is_control, "?"), 60);
+        let place = format!("network.providers.{shown}");
+        if name.is_empty() || name.len() > 60 || !name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') || ["local", "github"].contains(&name.as_str()) {
+            return Err(format!("{place}: a provider has a name of small letters, digits and -, other than local and github"));
+        }
+        let map = object(value, &place, &["url", "secret", "kind"])?;
+        target(map.get("url").ok_or_else(|| format!("{place} needs \"url\""))?, &format!("{place}.url"))?;
+        secret(needed(map, "secret", &place)?, &place)?;
+        map.get("kind").map(|kind| one_of(text(kind, &format!("{place}.kind"))?, &format!("{place}.kind"), &PROVIDERS)).transpose()?;
+    }
+    Ok(pairs.keys().map(String::as_str).collect())
+}
+
+/// `"github": "local"`, as without a line, or a place for each kind of call. What is not built yet is said by its name.
+fn github(value: &Value, providers: &BTreeSet<&str>, file: &mut File) -> Result<(), String> {
+    let place_of = |value: &Value, place: &str| -> Result<String, String> {
+        let name = text(value, place)?;
+        if name.starts_with("https://") {
+            return target(value, place).map(|to| to.to_string());
+        }
+        let known: Vec<&str> = ["local", "github", "gitlab"].into_iter().chain(providers.iter().copied()).collect();
+        if known.contains(&name) {
+            return Ok(name.to_string());
+        }
+        let near = known.iter().min_by_key(|word| distance(name, word)).copied().unwrap_or("");
+        let help = if distance(name, near) <= 1 + near.len() / 3 { format!("is it {near:?}?") } else { "known are \"local\", \"github\", a name of \"providers\" and an address".to_string() };
+        Err(format!("{place}: {:?} is no place for these calls: {help}", crate::textfmt::cut(name, 60)))
+    };
+    if value.is_string() {
+        return match place_of(value, "network.github")?.as_str() {
+            "local" => Ok(()),
+            "github" => {
+                file.asks.insert(Ask::Github(Answer::GitHub));
+                Ok(())
+            }
+            other => Err(format!("network.github: {other:?} is not built yet: \"local\" is, where azci answers")),
         };
-        if answer != Answer::Local {
-            file.asks.insert(Ask::Github(answer));
+    }
+    for (kind, value) in object(value, "network.github", &KINDS)? {
+        let place = format!("network.github.{kind}");
+        let to = place_of(value, &place)?;
+        if to != "local" {
+            return Err(format!("{place}: {to:?} is not built yet: \"local\" is, where azci answers"));
         }
     }
     Ok(())

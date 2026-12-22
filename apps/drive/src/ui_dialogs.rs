@@ -459,6 +459,8 @@ pub(crate) fn popup_parts(popup: &Popup, s: &DriveState, app: &RefAny) -> (Strin
         Popup::Encryption(dialog) => crate::encryption::dialog_parts(dialog, s, app),
         Popup::Sync(dialog) => crate::sync_view::dialog_parts(dialog, s, app),
         Popup::BackupHosts(dialog) => crate::backup_host::dialog_parts(dialog, s, app),
+        #[cfg(feature = "encryption")]
+        Popup::Links(dialog) => crate::links::dialog_parts(dialog, app),
         Popup::Restore {
             drive_id,
             text,
@@ -946,16 +948,17 @@ extern "C" fn on_clear_finished(mut data: RefAny, mut info: CallbackInfo) -> Upd
     with_state(&mut data, &mut info, |_info, _app, s| s.queue.clear_finished())
 }
 
-/// A dialog as a sheet inside the window (`--dialogs inline`).
-pub(crate) fn inline_sheet(title: String, panel: Dom) -> Dom {
+/// A dialog as a sheet inside the window (`--dialogs inline`): at its right edge, and on a phone from edge to edge.
+pub(crate) fn inline_sheet(title: String, panel: Dom, phone: bool) -> Dom {
+    let place = if phone { "left: 12px; right: 12px;" } else { "right: 24px; width: 440px;" };
     Dom::create_div()
         .with_id(ids::SHEET)
-        .with_css(
-            "position: absolute; z-index: 100; top: 120px; right: 24px; width: 440px; padding: 16px; \
+        .with_css(AzString::from(format!(
+            "position: absolute; z-index: 100; top: 120px; {place} padding: 16px; \
              display: flex; flex-direction: column; background: system:window-background; \
              border: 1px solid system:separator; border-radius: 6px; \
              box-shadow: 0px 4px 16px rgba(0, 0, 0, 0.25);",
-        )
+        )))
         .with_child(
             Dom::create_span_with_text(AzString::from(title))
                 .with_css("font-size: 16px; font-weight: bold; margin-bottom: 6px;"),
@@ -1465,6 +1468,8 @@ fn options_of(s: &DriveState, app: &RefAny, category: usize) -> Vec<(String, Dom
             for (at, extra) in crate::recovery::options_sections(s, app).into_iter().enumerate() {
                 sections.insert(1 + at, extra);
             }
+            #[cfg(feature = "encryption")]
+            sections.push(section("azdrive-options-link-page", crate::links::page_setting(s, app)));
             sections
         }
     }

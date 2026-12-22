@@ -437,6 +437,9 @@ enum SideAction {
     Restore(String),
     /// "Backup servers...": the servers that add backups to the drive.
     BackupHosts(String),
+    /// "My links": the links of an encrypted drive.
+    #[cfg(feature = "encryption")]
+    Links(String),
     /// "Recover with trusted contacts...".
     #[cfg(feature = "encryption")]
     ContactsRecover(String),
@@ -548,6 +551,10 @@ fn menu_entries(s: &DriveState, row: &Row) -> Vec<(String, SideAction)> {
                 SideAction::Restore(slot.entry.id.clone()),
             ));
         }
+        #[cfg(feature = "encryption")]
+        if crate::links::offered(slot) {
+            entries.push((String::from("azdrive-weblink-mine"), SideAction::Links(slot.entry.id.clone())));
+        }
         if crate::backup_host::offered(&slot.entry) {
             entries.push((
                 String::from("azdrive-side-backup-hosts"),
@@ -640,6 +647,8 @@ fn run(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, action: SideAc
         }
         SideAction::Restore(drive_id) => crate::restore::open(s, &drive_id),
         SideAction::BackupHosts(drive_id) => crate::backup_host::open(info, app, s, &drive_id),
+        #[cfg(feature = "encryption")]
+        SideAction::Links(drive_id) => crate::links::open_mine(info, app, s, &drive_id),
         #[cfg(feature = "encryption")]
         SideAction::ContactsRecover(drive_id) => {
             crate::recovery_contacts::ask_recover(info, app, s, &drive_id, false);
@@ -1094,6 +1103,8 @@ fn entry_icon(action: &SideAction) -> &'static str {
         SideAction::Sync(..) => "sync",
         SideAction::Restore(_) => "history",
         SideAction::BackupHosts(_) => "dns",
+        #[cfg(feature = "encryption")]
+        SideAction::Links(_) => "link",
         SideAction::Eject(_) => "eject",
         _ => "more_horiz",
     }

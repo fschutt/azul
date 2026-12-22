@@ -1,7 +1,7 @@
 [
   {
     "name": "links in the root (an accented name to a secret outside, a link to a subfolder) are listed and never followed",
-    "description": "KDRIVE-010 (kDrive): symlinks with accented paths, links to folders and stat() that followed links gave broken links, errors and wrong dates. Rule S1: links in the root are inert: never followed when scanning or reading; with the strict default each is listed (symlink-skipped) and skipped; the secret behind one never reaches the drive. sync-chaos sec-remote-link-objects, sec-write-through-local-link.",
+    "description": "KDRIVE-010 (kDrive): symlinks with accented paths, links to folders and stat() that followed links gave broken links, errors and wrong dates. Rule S1: links in the root are inert: never followed when scanning or reading; with the strict default each is listed (symlink-skipped) and skipped; the secret behind one never reaches the drive. sync-chaos sec-remote-link-objects, sec-write-through-local-link. Links that stay inside the folder are synced as links; the ones to outside are listed.",
     "steps": [
       { "op": "drive_create", "remote": "r" },
       { "op": "drive_open", "device": "a", "remote": "r" },
@@ -15,13 +15,12 @@
       { "op": "drive_sync", "device": "a" },
       { "op": "drive_sync", "device": "b" },
       { "op": "drive_check", "check": "problem", "device": "a", "code": "symlink-skipped", "key": "l\u00e9-link" },
-      { "op": "drive_check", "check": "problem", "device": "a", "code": "symlink-skipped", "key": "dirlink" },
+      { "op": "drive_check", "check": "problem", "device": "a", "code": "symlink-skipped", "key": "dirlink", "absent": true },
       { "op": "drive_check", "check": "remote_never_has", "remote": "r" },
-      { "op": "drive_check", "check": "remote_count", "remote": "r", "count": 1 },
+      { "op": "drive_check", "check": "remote_file", "remote": "r", "key": "sub/file.txt", "text": "in sub" },
       { "op": "drive_check", "check": "link", "device": "b", "path": "l\u00e9-link", "absent": true },
-      { "op": "drive_check", "check": "link", "device": "b", "path": "dirlink", "absent": true },
+      { "op": "drive_check", "check": "link", "device": "b", "path": "dirlink" },
       { "op": "drive_check", "check": "file", "device": "b", "path": "sub/file.txt", "text": "in sub" },
-      { "op": "drive_check", "check": "files_count", "device": "b", "count": 1 },
       { "op": "drive_check", "check": "outside_untouched" },
       { "op": "drive_sync", "device": "a" },
       { "op": "drive_check", "check": "last_pass_quiet", "device": "a" },

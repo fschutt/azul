@@ -51,6 +51,10 @@ struct Bed {
 }
 
 fn bed_with(json: &str, secrets: &[(&str, &str)], answer: impl Fn(&str) -> (u16, Vec<(String, String)>, String) + Send + Sync + 'static) -> Bed {
+    bed_of(json, secrets, false, answer)
+}
+
+fn bed_of(json: &str, secrets: &[(&str, &str)], straight: bool, answer: impl Fn(&str) -> (u16, Vec<(String, String)>, String) + Send + Sync + 'static) -> Bed {
     let file: File = azci_json::read(json).unwrap();
     let approved = file.asks.iter().map(Ask::to_string).collect();
     let rules = Rules::of(Some(&file), &approved);
@@ -58,7 +62,7 @@ fn bed_with(json: &str, secrets: &[(&str, &str)], answer: impl Fn(&str) -> (u16,
     let (vault, job) = Vault::new(&values, &rules.stand_ins, BTreeSet::new()).unwrap();
     let sent = Sent::default();
     let own = Own { github: Some("acme/site".to_string()), npm: BTreeSet::from(["site".to_string()]), ..Own::default() };
-    let setup = Setup { rules, vault: Arc::new(vault), own, provider: Some(Box::new(One)), world: Box::new(Fake(sent.clone(), Box::new(answer))), log: None, token: "ghs_run".to_string() };
+    let setup = Setup { rules, vault: Arc::new(vault), own, provider: Some(Box::new(One)), world: Box::new(Fake(sent.clone(), Box::new(answer))), log: None, token: "ghs_run".to_string(), straight };
     Bed { door: Door::open("test", 600, setup).unwrap(), sent, job }
 }
 
@@ -165,11 +169,42 @@ fn a_connection_needs_the_word_of_a_step_that_is_going() {
     for word in ["", "Bearer ", "Bearer x", "Basic x"] {
         assert_eq!(bed.greet(word, "example.com:443").1, 407, "{word}");
     }
+    // a program that has the door for its proxy says the word in another way
+    let basic = |name: &str| format!("Basic {}", crate::cache_goprog::base64_encode(format!("{name}:{}", pass.word.trim_start_matches("Bearer ")).as_bytes()));
+    assert_eq!((bed.greet(&basic("azci"), "example.com:443").1, bed.greet(&basic("other"), "example.com:443").1), (200, 407));
     let next = bed.step();
     assert_ne!(pass.word, next.word);
     bed.door.end(&pass);
     assert_eq!(bed.greet(&pass.word, "example.com:443").1, 407, "a step that has ended has no way in");
     assert_eq!(bed.greet(&next.word, "example.com:443").1, 200);
+}
+
+#[test]
+fn a_native_job_is_answered_for_github_and_goes_straight_on_everywhere_else() {
+    let bed = bed_of(r#"{"version": 1}"#, &[], true, |_| (200, vec![("Content-Length".to_string(), "2".to_string())], "ok".to_string()));
+    let pass = bed.step();
+    let far = TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = far.local_addr().unwrap();
+    let other = thread::spawn(move || {
+        let (mut stream, _) = far.accept().unwrap();
+        let mut heard = String::new();
+        stream.read_to_string(&mut heard).unwrap();
+        stream.write_all(format!("heard {heard}").as_bytes()).unwrap();
+    });
+    let (mut stream, status) = bed.greet(&pass.word, &at.to_string());
+    assert_eq!(status, 200);
+    stream.write_all(b"hello").unwrap();
+    stream.shutdown(std::net::Shutdown::Write).unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    other.join().unwrap();
+    assert_eq!(answer, "heard hello");
+    assert_eq!(bed.greet(&pass.word, "127.0.0.1:1").1, 502);
+    // azci answers for the repository of the job, and GitHub for the others
+    assert_eq!((bed.ask(&pass, "api.github.com", &get("api.github.com", "/repos/acme/site", "")).0, bed.sent()), (200, 0));
+    assert_eq!((bed.ask(&pass, "api.github.com", &get("api.github.com", "/other/thing", "Authorization: token ghs_run\r\n")).0, bed.sent()), (200, 1));
+    assert!(bed.sent.lock().unwrap()[0].3.iter().all(|(name, _)| !name.eq_ignore_ascii_case("authorization")), "the word of the run stays here");
+    assert_eq!(bed.greet("Bearer x", &at.to_string()).1, 407, "only a step of the job");
 }
 
 #[test]
@@ -371,7 +406,7 @@ fn the_log_of_the_door_names_the_secret_and_the_host_before_it_goes() {
     let sent = Sent::default();
     let world = Fake(sent.clone(), Box::new(|_| (200, Vec::new(), String::new())));
     let log = Log::open(&store, serde_json::json!({"job": "build"})).unwrap();
-    let setup = Setup { rules, vault: Arc::new(vault), own: Own::default(), provider: None, world: Box::new(world), log: Some(log), token: "ghs_run".to_string() };
+    let setup = Setup { rules, vault: Arc::new(vault), own: Own::default(), provider: None, world: Box::new(world), log: Some(log), token: "ghs_run".to_string(), straight: false };
     let bed = Bed { door: Door::open("test", 60, setup).unwrap(), sent, job };
     let pass = bed.step();
     let bearer = format!("Authorization: Bearer {}\r\n", *bed.job["NPM_TOKEN"]);
