@@ -465,13 +465,16 @@ pub(crate) struct Lane {
     host_check: Arc<crate::unknown::HostCheck>,
     #[cfg(target_os = "linux")]
     hot: std::sync::OnceLock<Arc<crate::hot::Hot>>,
+    /// The TLS settings that offer HTTP/2, too: only the threads of [`crate::hot`] speak it, so they are there when those run.
+    #[cfg(target_os = "linux")]
+    two: std::sync::OnceLock<TlsConfig>,
 }
 
 /// Where a connection comes from, and the places it holds until it is dropped.
 pub(crate) struct Origin {
     address: Option<IpAddr>,
     local: Option<SocketAddr>,
-    /// `None` for a link of another server of the network, which is no visitor.
+    /// `None` for a link of another server of the network, which is no visitor, and for a request of HTTP/2, whose connection holds the place.
     _slot: Option<Slot>,
     /// The place of its address, or of the visitor that a balancer names.
     _own: Option<AddressSlot>,
@@ -495,15 +498,19 @@ impl Origin {
     pub fn line(self, wire: Wire) -> Line {
         let server_name = match &wire {
             Wire::Tls(stream) => stream.server_name().map(str::to_string),
-            Wire::Plain(_) => None,
+            Wire::Plain(_) | Wire::Pipe(_) => None,
         };
         Line { wire, rest: Vec::new(), served: 0, server_name, set: None, origin: self }
     }
 }
 
 impl Line {
-    pub fn socket(&self) -> &TcpStream {
+    pub fn socket(&self) -> Option<&TcpStream> {
         self.wire.socket()
+    }
+
+    pub fn address(&self) -> Option<IpAddr> {
+        self.origin.address
     }
 }
 
@@ -658,7 +665,7 @@ pub fn response_seconds(write_seconds: u64, body_bytes: u64) -> u64 {
 }
 
 /// Counts one connection while it lives.
-struct Slot(Arc<AtomicUsize>);
+pub(crate) struct Slot(Arc<AtomicUsize>);
 
 impl Drop for Slot {
     fn drop(&mut self) {
@@ -675,7 +682,101 @@ enum HeadError {
     Early(http::Response),
 }
 
-pub(crate) use crate::tls::Wire;
+/// One connection: [`crate::tls::Wire`], and the requests of HTTP/2, which have none of their own.
+pub(crate) enum Wire {
+    Plain(TcpStream),
+    Tls(Box<TlsStream>),
+    /// One request of a connection of HTTP/2 ([`crate::h2`]).
+    Pipe(Near),
+}
+
+/// The thread's end of a request of HTTP/2. When it is dropped before [`Wire::finish`], the thread ended in the middle of its answer.
+pub(crate) struct Near {
+    pipe: Arc<crate::h2::pipe::Pipe>,
+    wait: Duration,
+}
+
+impl Near {
+    pub fn new(pipe: Arc<crate::h2::pipe::Pipe>, wait: Duration) -> Near {
+        Near { pipe, wait }
+    }
+}
+
+impl Drop for Near {
+    fn drop(&mut self) {
+        self.pipe.break_off();
+    }
+}
+
+impl Wire {
+    /// Reads some bytes, at the latest until `deadline`. `Ok(0)` is the end.
+    pub(crate) fn read_by(&mut self, buf: &mut [u8], deadline: Instant) -> io::Result<usize> {
+        match self {
+            Wire::Plain(stream) => {
+                let left = deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()).ok_or_else(|| io::Error::from(io::ErrorKind::TimedOut))?;
+                stream.set_read_timeout(Some(left))?;
+                loop {
+                    match io::Read::read(stream, buf) {
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                        other => return other,
+                    }
+                }
+            }
+            Wire::Tls(stream) => stream.read_by(buf, deadline),
+            Wire::Pipe(near) => near.pipe.read_by(buf, deadline),
+        }
+    }
+
+    /// The socket of the connection; a request of HTTP/2 has none of its own.
+    pub(crate) fn socket(&self) -> Option<&TcpStream> {
+        match self {
+            Wire::Plain(stream) => Some(stream),
+            Wire::Tls(stream) => Some(stream.socket()),
+            Wire::Pipe(_) => None,
+        }
+    }
+
+    /// The time one write may take.
+    pub(crate) fn set_write_timeout(&mut self, time: Duration) -> io::Result<()> {
+        match self {
+            Wire::Plain(stream) => stream.set_write_timeout(Some(time)),
+            Wire::Tls(stream) => stream.socket().set_write_timeout(Some(time)),
+            Wire::Pipe(near) => {
+                near.wait = time;
+                Ok(())
+            }
+        }
+    }
+
+    /// The end of what is sent: the closing message of TLS, then the end of the stream.
+    pub(crate) fn finish(&mut self) {
+        match self {
+            Wire::Plain(stream) => {
+                let _ = stream.shutdown(Shutdown::Write);
+            }
+            Wire::Tls(stream) => stream.finish(),
+            Wire::Pipe(near) => near.pipe.finish(),
+        }
+    }
+}
+
+impl Write for Wire {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Wire::Plain(stream) => stream.write(buf),
+            Wire::Tls(stream) => stream.write(buf),
+            Wire::Pipe(near) => near.pipe.write(buf, near.wait),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Wire::Plain(stream) => stream.flush(),
+            Wire::Tls(stream) => stream.flush(),
+            Wire::Pipe(_) => Ok(()),
+        }
+    }
+}
 
 /// The seconds a connection that has a thread of its own waits for the start of its next request.
 pub const KEEP_ALIVE_SECONDS: u64 = 5;
@@ -899,6 +1000,9 @@ impl Lane {
 
     pub(crate) fn tls(&self) -> Option<(&TlsConfig, &Certificates)> {
         match &self.mode {
+            #[cfg(target_os = "linux")]
+            Mode::Tls { config, certificates } => Some((self.two.get().unwrap_or(config), certificates)),
+            #[cfg(not(target_os = "linux"))]
             Mode::Tls { config, certificates } => Some((config, certificates)),
             _ => None,
         }
@@ -968,8 +1072,8 @@ impl Lane {
                 Err(response) => early = Some(response),
             }
         }
-        let wire = match &self.mode {
-            Mode::Tls { config, certificates } => match TlsStream::accept(config, certificates, stream, Instant::now() + Duration::from_secs(self.limits.read_seconds)) {
+        let wire = match self.tls() {
+            Some((config, certificates)) => match TlsStream::accept(config, certificates, stream, Instant::now() + Duration::from_secs(self.limits.read_seconds)) {
                 Ok(tls) => {
                     // The handshake used the time that was left of its own; a response gets the full write time.
                     let _ = tls.socket().set_write_timeout(Some(Duration::from_secs(self.limits.write_seconds)));
@@ -977,9 +1081,15 @@ impl Lane {
                 }
                 Err(_) => return,
             },
-            _ => Wire::Plain(stream),
+            None => Wire::Plain(stream),
         };
-        self.talk(origin.line(wire), early, place);
+        let line = origin.line(wire);
+        if matches!(&line.wire, Wire::Tls(stream) if crate::tls::is_h2(stream)) {
+            // Only the threads that hold connections speak it.
+            let _ = self.park(line);
+            return;
+        }
+        self.talk(line, early, place);
     }
 
     /// Gives a request that the memory did not answer to a thread of its own, or a 503 when too many have one.
@@ -993,11 +1103,25 @@ impl Lane {
             line.wire.finish();
             return;
         };
-        if line.socket().set_nonblocking(false).is_err() {
+        if line.socket().is_none_or(|socket| socket.set_nonblocking(false).is_err()) {
             return;
         }
         let lane = Arc::clone(self);
         let _ = self.pool.run(Box::new(move || lane.talk(line, None, Some(place))));
+    }
+
+    /// Gives one request of a connection of HTTP/2 to a thread, over the pipe that `make` makes; `None` when too many have one.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn hand_over_one(self: &Arc<Lane>, of: &Line, make: impl FnOnce(Slot) -> Arc<crate::h2::pipe::Pipe>) -> Option<Arc<crate::h2::pipe::Pipe>> {
+        // The place goes with the pipe: an answer that nobody has taken yet is held in memory after its thread has ended.
+        let pipe = make(self.place()?);
+        let origin = Origin { address: of.origin.address, local: of.origin.local, _slot: None, _own: None };
+        let near = Near::new(Arc::clone(&pipe), Duration::from_secs(self.limits.write_seconds));
+        let line = Line { server_name: of.server_name.clone(), ..origin.line(Wire::Pipe(near)) };
+        let lane = Arc::clone(self);
+        // Without a thread the pipe is dropped, and the client hears that the request failed.
+        let _ = self.pool.run(Box::new(move || lane.talk(line, None, None)));
+        Some(pipe)
     }
 
     /// Gives a connection back that waits for its next request; `Some` when there is nobody who holds it.
@@ -1016,7 +1140,14 @@ impl Lane {
         let mut line = Some(line);
         let mut early = early;
         while let Some(now) = line.take() {
-            line = self.one(now, early.take()).and_then(|line| self.park(line));
+            line = self.one(now, early.take()).and_then(|mut line| {
+                if matches!(line.wire, Wire::Pipe(_)) {
+                    // It carries one request and ends, and this answer is whole.
+                    line.wire.finish();
+                    return None;
+                }
+                self.park(line)
+            });
         }
     }
 
@@ -1281,12 +1412,17 @@ impl Server {
             host_check: Arc::clone(&self.host_check),
             #[cfg(target_os = "linux")]
             hot: std::sync::OnceLock::new(),
+            #[cfg(target_os = "linux")]
+            two: std::sync::OnceLock::new(),
         });
         // The listener that only redirects has nothing in memory.
         #[cfg(target_os = "linux")]
         if !matches!(self.mode, Mode::Redirect { .. }) {
             if let Some(hot) = crate::hot::Hot::start(&lane) {
                 let _ = lane.hot.set(hot);
+                if let Mode::Tls { config, .. } = &self.mode {
+                    let _ = lane.two.set(Arc::new(config.speaking(&[crate::tls::H2, crate::tls::HTTP_1])));
+                }
             }
         }
         thread::scope(|scope| {

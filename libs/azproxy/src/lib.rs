@@ -69,6 +69,7 @@ pub mod certlook;
 #[cfg(feature = "install")]
 pub mod home_import;
 pub mod issue;
+mod h2;
 #[cfg(target_os = "linux")]
 mod hot;
 pub mod kept;
@@ -124,6 +125,7 @@ pub mod store;
 pub mod streams;
 pub mod strict;
 pub mod sync;
+pub mod tickets;
 pub mod tls;
 pub mod traffic;
 pub mod unit;

@@ -35,13 +35,16 @@ impl TlsStream {
     ///
     /// The error of the socket or of the TLS layer.
     pub fn read_now(&mut self, buf: &mut [u8]) -> io::Result<Came> {
-        for _ in 0..READS_WITHOUT_TEXT {
+        for turn in 0..=READS_WITHOUT_TEXT {
             match self.conn.reader().read(buf) {
                 Ok(count) => return Ok(Came::Bytes(count)),
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
                 // The client closed the socket without the closing message: the end of what it said.
                 Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(Came::Bytes(0)),
                 Err(error) => return Err(error),
+            }
+            if turn == READS_WITHOUT_TEXT {
+                break;
             }
             match self.conn.read_tls(&mut self.sock) {
                 Ok(0) => return Ok(Came::Bytes(0)),

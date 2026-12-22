@@ -34,6 +34,8 @@ const MOST_THREADS: usize = 64;
 /// The place where a thread finds what others hand it.
 struct Desk<T> {
     inbox: Mutex<Vec<T>>,
+    /// The connections for which another thread has done something, with their serial number.
+    pokes: Mutex<Vec<(u64, u64)>>,
     bell: OwnedFd,
     /// The connections that the thread holds, with the ones in the inbox.
     held: AtomicUsize,
@@ -41,7 +43,7 @@ struct Desk<T> {
 
 impl<T> Desk<T> {
     fn new(bell: OwnedFd) -> Desk<T> {
-        Desk { inbox: Mutex::new(Vec::new()), bell, held: AtomicUsize::new(0) }
+        Desk { inbox: Mutex::new(Vec::new()), pokes: Mutex::default(), bell, held: AtomicUsize::new(0) }
     }
 
     fn put(&self, one: T) {
@@ -57,6 +59,21 @@ impl<T> Desk<T> {
 
     fn take(&self) -> Vec<T> {
         std::mem::take(&mut *self.inbox.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Something is there for the connection `key`, when it still is the one with this number.
+    fn poke(&self, key: u64, serial: u64) {
+        let mut pokes = self.pokes.lock().unwrap_or_else(PoisonError::into_inner);
+        let first = pokes.is_empty();
+        pokes.push((key, serial));
+        drop(pokes);
+        if first {
+            poll::ring(&self.bell);
+        }
+    }
+
+    fn take_pokes(&self) -> Vec<(u64, u64)> {
+        std::mem::take(&mut *self.pokes.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     fn gone(&self) {

@@ -44,13 +44,35 @@ pub fn first_host(chain_pem: &[u8]) -> Option<String> {
     azlin_tls_server::leaf_names(chain_pem).into_iter().find(|name| !name.starts_with("*.") && crate::store::valid_site_name(name))
 }
 
-/// A TLS 1.3 server over `certificates`, offering HTTP/1.1 only ([`azlin_tls_server::server_config`]).
+/// The names of the two protocols in the handshake.
+pub(crate) static H2: &[u8] = b"h2";
+pub(crate) static HTTP_1: &[u8] = b"http/1.1";
+
+/// Whether the client of this connection chose HTTP/2.
+#[must_use]
+pub fn is_h2(stream: &TlsStream) -> bool {
+    stream.protocol() == Some(H2)
+}
+
+/// A TLS 1.3 server over `certificates`, offering HTTP/1.1 only ([`azlin_tls_server::server_config`]). A visitor who comes back is known by a
+/// ticket that he holds ([`crate::tickets`]).
 ///
 /// # Errors
 ///
 /// A failure (1) if the provider does not take the setup, which a test of every build would have shown.
 pub fn server_config(certificates: Arc<Certificates>, policy: Policy) -> Result<TlsConfig, Failure> {
-    azlin_tls_server::server_config(certificates, policy).map_err(|refused| failure(exit::FAILED, refused))
+    server_config_with(certificates, policy, &Arc::default())
+}
+
+/// [`server_config`] with tickets whose keys somebody else holds, too: the link to the other servers of the network.
+///
+/// # Errors
+///
+/// As [`server_config`].
+pub fn server_config_with(certificates: Arc<Certificates>, policy: Policy, tickets: &Arc<crate::tickets::Tickets>) -> Result<TlsConfig, Failure> {
+    let ticketer = Arc::clone(tickets) as Arc<dyn rustls::server::ProducesTickets>;
+    let servers = azlin_tls_server::server_config(certificates, policy).map_err(|refused| failure(exit::FAILED, refused))?;
+    Ok(Arc::new(servers.with_tickets(&ticketer)))
 }
 
 #[cfg(test)]

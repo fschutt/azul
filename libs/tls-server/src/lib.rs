@@ -49,7 +49,7 @@ use rustls::{
         pem::{self, PemObject},
         CertificateDer, PrivateKeyDer,
     },
-    server::{AcceptedAlert, Acceptor, ClientHello, ResolvesServerCert},
+    server::{AcceptedAlert, Acceptor, ClientHello, NoServerSessionStorage, ProducesTickets, ResolvesServerCert},
     sign::CertifiedKey,
     ServerConfig, ServerConnection, SignatureScheme,
 };
@@ -418,6 +418,32 @@ pub fn server_config(certificates: Arc<Certificates>, policy: Policy) -> Result<
 }
 
 impl Servers {
+    fn with(&self, change: impl Fn(&mut ServerConfig)) -> Servers {
+        let changed = |config: &Arc<ServerConfig>| {
+            let mut config = ServerConfig::clone(config);
+            change(&mut config);
+            Arc::new(config)
+        };
+        Servers { hybrid: changed(&self.hybrid), classical: self.classical.as_ref().map(changed) }
+    }
+
+    /// The same servers offering these application protocols, the one they like best first ([`TlsStream::protocol`] says which it became).
+    #[must_use]
+    pub fn speaking(&self, protocols: &[&[u8]]) -> Servers {
+        self.with(|config| config.alpn_protocols = protocols.iter().map(|name| name.to_vec()).collect())
+    }
+
+    /// The same servers, which know a client who comes back by a ticket that he holds, sealed by `ticketer`, and keep no list of sessions. Data
+    /// in his first message is not taken: whoever records it could send it twice.
+    #[must_use]
+    pub fn with_tickets(&self, ticketer: &Arc<dyn ProducesTickets>) -> Servers {
+        self.with(|config| {
+            config.session_storage = Arc::new(NoServerSessionStorage {});
+            config.ticketer = Arc::clone(ticketer);
+            config.max_early_data_size = 0;
+        })
+    }
+
     /// The config that serves a client with these groups.
     fn choose(&self, groups: &[u16]) -> Arc<ServerConfig> {
         match &self.classical {
@@ -533,6 +559,12 @@ impl TlsStream {
     #[must_use]
     pub fn server_name(&self) -> Option<&str> {
         self.server_name.as_deref()
+    }
+
+    /// The application protocol that the client chose of the ones the server offered; `None` when he named none.
+    #[must_use]
+    pub fn protocol(&self) -> Option<&[u8]> {
+        self.conn.alpn_protocol()
     }
 
     /// The code point of the key exchange group of this connection.

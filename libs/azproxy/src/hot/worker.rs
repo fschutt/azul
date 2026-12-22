@@ -15,10 +15,11 @@ use super::{
     Desk,
 };
 use crate::{
+    h2::{self, hpack, pipe::Pipe},
     http,
     kept::serve::{Batch, Seat},
     server::{response_seconds, Lane, Line, Wire},
-    tls::Came,
+    tls::{self, Came},
 };
 
 /// The bytes that are read at once.
@@ -30,6 +31,9 @@ const MOST_READS_IN_A_ROW: usize = 32;
 /// How often a client may send what is no text before its request is whole. It ends then: no client that asks for something does that.
 const MOST_WITHOUT_TEXT: u32 = 16;
 const MOST_BYTES_IN_A_ROW: usize = 1024 * 1024;
+/// The requests of one connection of HTTP/2 that have a thread at the same moment; the others wait in the connection. A browser asks for all
+/// pictures of a page at once, and an app that takes one after the other lets a few wait and refuses the rest.
+const MOST_THREADS: usize = 8;
 /// The requests that one connection carries at most.
 const MOST_REQUESTS: usize = 100_000;
 /// The time between two looks for connections that wait too long.
@@ -51,8 +55,23 @@ enum State {
     /// The next request, or the rest of its head, has not come.
     Reading,
     Sending(Sending),
+    /// Many requests at once, over HTTP/2.
+    Two(Box<Two>),
     /// Everything is said; the other side has so many bytes and so much time to end.
     Ending(usize),
+}
+
+/// A connection of HTTP/2.
+struct Two {
+    talk: h2::Connection,
+    /// The bytes of its frames that are sent.
+    at: usize,
+    /// The bytes of answers that were made when the client began to have less room than there was to say, and when that was.
+    made: (u64, Instant),
+    /// Since when no request is on.
+    idle: Option<Instant>,
+    /// The requests that need a thread and have none yet.
+    waiting: Vec<h2::Asked>,
 }
 
 struct Conn {
@@ -72,6 +91,8 @@ struct Conn {
     again: bool,
     /// The reads since the last whole request that gave no text.
     empty: u32,
+    /// Tells it from another connection that had its key before.
+    serial: u64,
 }
 
 /// How far a connection is after its turn.
@@ -97,11 +118,12 @@ pub(super) struct Worker {
     buffer: Vec<u8>,
     out: Vec<u8>,
     now: u64,
+    serial: u64,
 }
 
 impl Worker {
     pub fn new(poll: Poll, desk: Arc<Desk<Line>>, lane: Arc<Lane>) -> Worker {
-        Worker { poll, desk, lane, held: Vec::new(), free: Vec::new(), again: Vec::new(), seat: Seat::default(), batch: Batch::default(), buffer: vec![0; READ_BYTES], out: Vec::with_capacity(READ_BYTES * 2), now: 0 }
+        Worker { poll, desk, lane, held: Vec::new(), free: Vec::new(), again: Vec::new(), seat: Seat::default(), batch: Batch::default(), buffer: vec![0; READ_BYTES], out: Vec::with_capacity(READ_BYTES * 2), now: 0, serial: 0 }
     }
 
     pub fn run(mut self, stop: &AtomicBool) {
@@ -131,6 +153,12 @@ impl Worker {
                 for line in self.desk.take() {
                     self.sit(line);
                 }
+                for (key, serial) in self.desk.take_pokes() {
+                    // One that has more to do comes to its turn in the next round.
+                    if usize::try_from(key).ok().and_then(|at| self.held.get(at)).and_then(Option::as_ref).is_some_and(|conn| conn.serial == serial && !conn.again) {
+                        self.turn(key);
+                    }
+                }
             }
             if swept.elapsed() >= SWEEP {
                 swept = Instant::now();
@@ -147,19 +175,22 @@ impl Worker {
 
     /// Takes a connection in. Its next request may be there already.
     fn sit(&mut self, line: Line) {
-        if line.socket().set_nonblocking(true).is_err() {
-            return self.desk.gone();
-        }
+        let Some(socket) = line.socket().filter(|socket| socket.set_nonblocking(true).is_ok()) else { return self.desk.gone() };
         let at = self.free.pop().unwrap_or(self.held.len());
         let key = at as u64;
-        if self.poll.add(line.socket(), key, For::Reading).is_err() {
+        if self.poll.add(socket, key, For::Reading).is_err() {
             self.free.push(at);
             return self.desk.gone();
         }
         let now = Instant::now();
+        self.serial += 1;
+        let state = match &line.wire {
+            Wire::Tls(stream) if tls::is_h2(stream) => State::Two(Box::new(Two { talk: h2::Connection::new(self.lane.limits().header_bytes), at: 0, made: (0, now), idle: Some(now), waiting: Vec::new() })),
+            _ => State::Reading,
+        };
         // What came behind the request that a thread has answered is the start of the next one: its time runs.
         let wait = self.lane.wait(if line.rest.is_empty() { line.served } else { 0 });
-        let conn = Box::new(Conn { until: now + wait, hsts: self.lane.vouched(line.server_name.as_deref()), line, state: State::Reading, waits: For::Reading, moved: now, seen: 0, again: false, empty: 0 });
+        let conn = Box::new(Conn { until: now + wait, hsts: self.lane.vouched(line.server_name.as_deref()), line, state, waits: For::Reading, moved: now, seen: 0, again: false, empty: 0, serial: self.serial });
         if at == self.held.len() {
             self.held.push(Some(conn));
         } else {
@@ -172,11 +203,11 @@ impl Worker {
     fn turn(&mut self, key: u64) {
         let Ok(at) = usize::try_from(key) else { return };
         let Some(mut conn) = self.held.get_mut(at).and_then(Option::take) else { return };
-        let turn = self.go_on(&mut conn).unwrap_or(Turn::Gone);
+        let turn = self.go_on(&mut conn, key).unwrap_or(Turn::Gone);
         match turn {
             Turn::Waits(what) => {
                 if conn.waits != what {
-                    if self.poll.change(conn.line.socket(), key, what).is_err() {
+                    if conn.line.socket().is_none_or(|socket| self.poll.change(socket, key, what).is_err()) {
                         return self.gone(at);
                     }
                     conn.waits = what;
@@ -190,7 +221,9 @@ impl Worker {
                 self.held[at] = Some(conn);
             }
             Turn::Handed => {
-                self.poll.remove(conn.line.socket());
+                if let Some(socket) = conn.line.socket() {
+                    self.poll.remove(socket);
+                }
                 self.gone(at);
                 self.lane.hand_over(conn.line);
             }
@@ -204,7 +237,14 @@ impl Worker {
         self.desk.gone();
     }
 
-    fn go_on(&mut self, conn: &mut Conn) -> io::Result<Turn> {
+    fn go_on(&mut self, conn: &mut Conn, key: u64) -> io::Result<Turn> {
+        if let State::Two(two) = &mut conn.state {
+            let turn = self.go_on_two((&mut conn.line, &mut conn.empty), two, (key, conn.serial), conn.hsts)?;
+            if let Some(turn) = turn {
+                return Ok(turn);
+            }
+            self.answered(conn, false)?;
+        }
         let (mut budget, mut reads) = (MOST_IN_A_ROW, MOST_READS_IN_A_ROW);
         loop {
             match &mut conn.state {
@@ -223,6 +263,8 @@ impl Worker {
                     }
                 }
                 State::Ending(_) | State::Reading if reads == 0 => return Ok(Turn::Again),
+                // It is handled above, and ends in `Ending`.
+                State::Two(_) => return Ok(Turn::Gone),
                 State::Ending(left) => {
                     reads -= 1;
                     let mut buffer = std::mem::take(&mut self.buffer);
@@ -276,6 +318,130 @@ impl Worker {
                     }
                 }
             }
+        }
+    }
+
+    /// Goes on with a connection of HTTP/2. `None` when it is over and everything is sent.
+    fn go_on_two(&mut self, (line, empty): (&mut Line, &mut u32), two: &mut Two, name: (u64, u64), hsts: bool) -> io::Result<Option<Turn>> {
+        let mut sent_now = 0;
+        for _ in 0..MOST_IN_A_ROW {
+            // What can be said is said, as far as the client and the socket have room.
+            let mut blocked = false;
+            loop {
+                self.give_threads(line, two, name);
+                two.talk.fill();
+                if two.talk.out().is_empty() {
+                    break;
+                }
+                let mut first = First { head: &two.talk.out()[two.at..], body: &[], sent: 0 };
+                let done = first.send(&mut line.wire)?;
+                two.at += first.sent;
+                sent_now += first.sent;
+                if !done {
+                    blocked = true;
+                    break;
+                }
+                two.at = 0;
+                let out = two.talk.out();
+                out.clear();
+                if two.talk.is_idle() {
+                    // A connection that waits holds no buffer.
+                    *two.talk.out() = Vec::new();
+                }
+                if sent_now >= MOST_BYTES_IN_A_ROW {
+                    return Ok(Some(Turn::Again));
+                }
+            }
+            if two.talk.is_over() && !blocked {
+                return Ok(None);
+            }
+            let now = Instant::now();
+            two.idle = if two.talk.is_idle() { two.idle.or(Some(now)) } else { None };
+            if !two.talk.wants_input() {
+                return Ok(Some(Turn::Waits(For::Writing)));
+            }
+            let mut buffer = std::mem::take(&mut self.buffer);
+            let read = read_now(&mut line.wire, &mut buffer);
+            let asked = match read {
+                Ok(Came::Bytes(count @ 1..)) => {
+                    // The frames that carry nothing are counted by the connection itself.
+                    *empty = 0;
+                    Ok(two.talk.feed(&buffer[..count]))
+                }
+                Ok(Came::Bytes(_)) => Err(Turn::Gone),
+                Ok(Came::Nothing) => Err(Turn::Waits(if blocked { For::Both } else { For::Reading })),
+                Ok(Came::NoText) => {
+                    *empty += 1;
+                    Err(if *empty > MOST_WITHOUT_TEXT { Turn::Gone } else { Turn::Again })
+                }
+                Err(error) => {
+                    self.buffer = buffer;
+                    return Err(error);
+                }
+            };
+            self.buffer = buffer;
+            match asked {
+                Ok(asked) => {
+                    if !asked.is_empty() {
+                        two.idle = None;
+                    }
+                    for asked in asked {
+                        self.answer_two(line, two, asked, hsts);
+                    }
+                }
+                Err(turn) => return Ok(Some(turn)),
+            }
+        }
+        Ok(Some(Turn::Again))
+    }
+
+    /// Answers one request of HTTP/2 from memory, or has a thread do it.
+    fn answer_two(&mut self, line: &mut Line, two: &mut Two, asked: h2::Asked, hsts: bool) {
+        line.served += 1;
+        if line.served >= MOST_REQUESTS {
+            two.talk.close();
+        }
+        let began = Instant::now();
+        self.out.clear();
+        let head = asked.head.strip_suffix(b"\r\n\r\n").unwrap_or(&asked.head);
+        if !asked.body {
+            if let Some(given) = self.seat.give_in_blocks(self.lane.sites(), head, line.server_name.as_deref(), hsts, self.now, &mut self.out) {
+                two.talk.answer(asked.stream, &self.out, given.body);
+                self.batch.count(&given, began.elapsed());
+                return;
+            }
+        }
+        two.waiting.push(asked);
+    }
+
+    /// Gives the requests that wait a thread, the urgent ones first, as long as their connection has fewer than it may.
+    fn give_threads(&mut self, line: &Line, two: &mut Two, name: (u64, u64)) {
+        if two.waiting.is_empty() {
+            return;
+        }
+        // The client may have given some of them up.
+        two.waiting.retain(|asked| two.talk.urgency(asked.stream).is_some());
+        while two.talk.threads() < MOST_THREADS {
+            let Some(at) = (0..two.waiting.len()).min_by_key(|at| (two.talk.urgency(two.waiting[*at].stream), two.waiting[*at].stream)) else { return };
+            let asked = two.waiting.swap_remove(at);
+            self.give_thread(line, two, asked, name);
+        }
+    }
+
+    fn give_thread(&mut self, line: &Line, two: &mut Two, asked: h2::Asked, (key, serial): (u64, u64)) {
+        let head_only = asked.head.starts_with(b"HEAD ");
+        let desk = Arc::clone(&self.desk);
+        let made = self.lane.hand_over_one(line, |place| Pipe::new(asked.head, asked.body, Box::new(move || desk.poke(key, serial)), Box::new(place)));
+        if let Some(pipe) = made {
+            two.talk.answer_by(asked.stream, pipe, head_only);
+        } else {
+            self.out.clear();
+            let text: Arc<[u8]> = Arc::from(self.lane.limits().requests_sentence().into_bytes());
+            hpack::status(&mut self.out, 503);
+            for (name, value) in [("content-type", "text/plain; charset=utf-8"), ("cache-control", "no-store"), ("retry-after", "1"), ("content-length", &text.len().to_string())] {
+                hpack::field(&mut self.out, name, value.as_bytes());
+            }
+            two.talk.answer(asked.stream, &self.out, Some(&text).filter(|_| !head_only));
         }
     }
 
@@ -353,7 +519,7 @@ impl Worker {
             // The buffer of the socket has room for thirty bytes, or the client is one that does not read.
             stream.send_now()?;
         }
-        conn.line.socket().shutdown(std::net::Shutdown::Write)?;
+        conn.line.socket().map_or(Ok(()), |socket| socket.shutdown(std::net::Shutdown::Write))?;
         conn.state = State::Ending(DRAIN_BYTES);
         conn.until = now + DRAIN;
         Ok(())
@@ -365,8 +531,23 @@ impl Worker {
         // When most places are taken, a connection that only waits is given up earlier.
         let patience = self.lane.patience();
         for at in 0..self.held.len() {
-            let Some(conn) = &self.held[at] else { continue };
-            let over = match conn.state {
+            let Some(conn) = &mut self.held[at] else { continue };
+            let over = match &mut conn.state {
+                State::Two(two) => {
+                    if !two.talk.is_stuck() {
+                        two.made = (two.talk.made(), now);
+                    }
+                    if two.idle.is_some_and(|since| now.duration_since(since) >= patience.min(self.lane.wait(conn.line.served))) {
+                        // The client hears that no further request is taken, so it sends none that is lost.
+                        two.talk.close();
+                        if !std::mem::replace(&mut conn.again, true) {
+                            self.again.push(at as u64);
+                        }
+                    }
+                    // Answers that wait for a client that takes nothing, or next to nothing: 16 KiB a second are asked of it.
+                    let taken = two.talk.made().saturating_sub(two.made.0);
+                    now.duration_since(two.made.1) >= Duration::from_secs(response_seconds(self.lane.limits().write_seconds, taken.saturating_mul(4)))
+                }
                 State::Reading if conn.line.rest.is_empty() => now >= conn.until || (conn.line.served > 0 && now.duration_since(conn.moved) >= patience),
                 State::Sending(_) => now >= conn.until || now.duration_since(conn.moved) >= still,
                 _ => now >= conn.until,
@@ -388,6 +569,7 @@ impl Worker {
 /// Reads what is there without waiting.
 fn read_now(wire: &mut Wire, buffer: &mut [u8]) -> io::Result<Came> {
     match wire {
+        Wire::Pipe(_) => Err(io::ErrorKind::Unsupported.into()),
         Wire::Plain(stream) => loop {
             match stream.read(buffer) {
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
@@ -432,6 +614,7 @@ impl First<'_> {
         let all = self.head.len() + self.body.len();
         loop {
             match wire {
+                Wire::Pipe(_) => return Err(io::ErrorKind::Unsupported.into()),
                 Wire::Plain(stream) => {
                     if self.sent == all {
                         return Ok(true);

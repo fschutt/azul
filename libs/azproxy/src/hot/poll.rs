@@ -25,6 +25,7 @@ pub enum For {
     Reading,
     /// Room to write.
     Writing,
+    Both,
 }
 
 impl For {
@@ -32,6 +33,7 @@ impl For {
         match self {
             For::Reading => EventFlags::IN | EventFlags::RDHUP,
             For::Writing => EventFlags::OUT,
+            For::Both => EventFlags::IN | EventFlags::RDHUP | EventFlags::OUT,
         }
     }
 }

@@ -14,7 +14,7 @@ use super::{
     ask::{Ask, Class, Wants},
     marks::Reads,
 };
-use crate::http::etag_matches;
+use crate::{h2::hpack, http::etag_matches};
 
 /// What the memory of a page costs besides its bytes.
 const OVERHEAD: usize = 512;
@@ -77,6 +77,9 @@ struct Form {
     head: Box<[u8]>,
     /// The same for a 304.
     unchanged: Box<[u8]>,
+    /// Both as blocks of HTTP/2.
+    block: Box<[u8]>,
+    unchanged_block: Box<[u8]>,
     body: Arc<[u8]>,
 }
 
@@ -133,12 +136,17 @@ const ASKED_STEP: u64 = 8;
 pub struct DateLine {
     pub now: u64,
     line: String,
+    /// The same for HTTP/2.
+    block: Vec<u8>,
+    /// [`HSTS`] for HTTP/2.
+    hsts: Vec<u8>,
 }
 
 impl DateLine {
     #[must_use]
     pub fn at(now: u64) -> DateLine {
-        DateLine { now, line: format!("Date: {}\r\n", crate::http::http_date(now)) }
+        let line = format!("Date: {}\r\n", crate::http::http_date(now));
+        DateLine { now, block: hpack::block_of(line.as_bytes()), hsts: hpack::block_of(HSTS.as_bytes()), line }
     }
 
     /// The line for `now`.
@@ -170,13 +178,7 @@ impl Copy {
     /// `HEAD`). `keep` says whether the connection stays open, `hsts` whether it is HTTPS with a certificate that somebody
     /// vouches for ([`crate::certs::vouched_over`]).
     pub fn answer<'c>(&'c self, ask: &Ask<'_>, date: &DateLine, keep: bool, hsts: bool, out: &mut Vec<u8>) -> Option<&'c Arc<[u8]>> {
-        let form = match (ask.wants(), &self.br, &self.gzip) {
-            (Wants::Br | Wants::BrOrGzip, Some(br), _) => br,
-            (Wants::GzipOrBr, Some(br), None) => br,
-            (Wants::Gzip | Wants::GzipOrBr | Wants::BrOrGzip, _, Some(gzip)) => gzip,
-            _ => &self.plain,
-        };
-        let same = !ask.if_none_match.is_empty() && etag_matches(ask.if_none_match, &form.tag);
+        let (form, same) = self.form(ask);
         out.extend_from_slice(if same { b"HTTP/1.1 304 Not Modified\r\n" } else { b"HTTP/1.1 200 OK\r\n" });
         out.extend_from_slice(date.line.as_bytes());
         if self.kind == Kind::Page {
@@ -204,6 +206,34 @@ impl Copy {
             }
     }
 
+    /// [`Copy::answer`] for HTTP/2, which is spoken over HTTPS only: `out` gets the block of the headers.
+    pub fn answer_in_blocks<'c>(&'c self, ask: &Ask<'_>, date: &DateLine, hsts: bool, out: &mut Vec<u8>) -> Option<&'c Arc<[u8]>> {
+        let (form, same) = self.form(ask);
+        hpack::status(out, if same { 304 } else { 200 });
+        out.extend_from_slice(&date.block);
+        if hsts {
+            out.extend_from_slice(&date.hsts);
+        }
+        if self.kind == Kind::Page {
+            let mut age = Vec::with_capacity(20);
+            digits(&mut age, date.now.saturating_sub(self.made.at));
+            hpack::age(out, &age);
+        }
+        out.extend_from_slice(if same { &form.unchanged_block } else { &form.block });
+        (!same && !ask.head_only).then_some(&form.body)
+    }
+
+    /// The form that answers `ask`, and whether the client has it already.
+    fn form(&self, ask: &Ask<'_>) -> (&Form, bool) {
+        let form = match (ask.wants(), &self.br, &self.gzip) {
+            (Wants::Br | Wants::BrOrGzip, Some(br), _) => br,
+            (Wants::GzipOrBr, Some(br), None) => br,
+            (Wants::Gzip | Wants::GzipOrBr | Wants::BrOrGzip, _, Some(gzip)) => gzip,
+            _ => &self.plain,
+        };
+        (form, !ask.if_none_match.is_empty() && etag_matches(ask.if_none_match, &form.tag))
+    }
+
     /// Notes that somebody asked.
     pub fn touch(&self, now: u64) {
         if now > self.asked.load(Ordering::Relaxed).saturating_add(ASKED_STEP) {
@@ -221,7 +251,7 @@ impl Copy {
     #[must_use]
     pub fn bytes(&self) -> usize {
         let forms = [Some(&self.plain), self.gzip.as_ref(), self.br.as_ref()];
-        forms.into_iter().flatten().map(|form| form.head.len() + form.unchanged.len() + form.body.len()).sum::<usize>() + OVERHEAD
+        forms.into_iter().flatten().map(|form| form.head.len() + form.unchanged.len() + form.block.len() + form.unchanged_block.len() + form.body.len()).sum::<usize>() + OVERHEAD
     }
 
     /// Takes over who asked last from the copy that this one replaces, as a request from before this one was made.
@@ -317,8 +347,11 @@ impl Parts {
         for (name, value) in &self.headers {
             line(&mut head, name, value);
         }
+        let whole = head + &shared;
+        let block = |text: &str| hpack::block_of(text.as_bytes()).into_boxed_slice();
+        let (block, unchanged_block) = (block(&whole), block(&shared));
         let finished = |text: String| format!("{text}\r\n").into_bytes().into_boxed_slice();
-        Form { tag, head: finished(head + &shared), unchanged: finished(shared), body: Arc::clone(body) }
+        Form { tag, head: finished(whole), unchanged: finished(shared), block, unchanged_block, body: Arc::clone(body) }
     }
 
     /// The copy of these parts.

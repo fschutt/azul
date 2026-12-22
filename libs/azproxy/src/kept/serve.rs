@@ -42,11 +42,29 @@ pub struct Given<'a> {
     pub kind: Kind,
 }
 
+/// The language of an answer.
+#[derive(Clone, Copy)]
+enum How {
+    One { may_keep: bool },
+    Two,
+}
+
 impl Seat {
     /// Answers the request with this head when the memory can, and `None` when somebody else has to. `server_name` is the name of the
-    /// handshake over TLS, and the request has to be for it; `hsts` says whether somebody vouches for its certificate. `may_keep` says whether the connection may carry another request.
+    /// handshake over TLS, and the request has to be for it; `hsts` says whether somebody vouches for its certificate. `may_keep` says
+    /// whether the connection may carry another request.
     #[allow(clippy::too_many_arguments)]
     pub fn give<'s>(&'s mut self, sites: &Sites, head: &[u8], server_name: Option<&str>, secure: bool, hsts: bool, now: u64, may_keep: bool, out: &mut Vec<u8>) -> Option<Given<'s>> {
+        self.look(sites, head, server_name, secure, hsts, now, How::One { may_keep }, out)
+    }
+
+    /// [`Seat::give`] for a request of HTTP/2, whose head was written as one of HTTP/1.1: `out` gets the block of the headers.
+    pub fn give_in_blocks<'s>(&'s mut self, sites: &Sites, head: &[u8], server_name: Option<&str>, hsts: bool, now: u64, out: &mut Vec<u8>) -> Option<Given<'s>> {
+        self.look(sites, head, server_name, true, hsts, now, How::Two, out)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn look<'s>(&'s mut self, sites: &Sites, head: &[u8], server_name: Option<&str>, secure: bool, hsts: bool, now: u64, how: How, out: &mut Vec<u8>) -> Option<Given<'s>> {
         let ask = Ask::read(head)?;
         if secure && !server_name.is_some_and(|name| name.eq_ignore_ascii_case(ask.host)) {
             return None;
@@ -74,12 +92,18 @@ impl Seat {
             *seen = turn;
         }
         let copy = view.find(&ask, secure, &mut self.text).filter(|copy| copy.has_form(&ask))?;
-        let keep = may_keep && ask.keep_alive;
         let date = self.date.get_or_insert_with(|| DateLine::at(now));
         date.turn(now);
         copy.touch(now);
         shared.touch(now);
-        Some(Given { body: copy.answer(&ask, date, keep, secure && hsts, out), keep, shared, version: view.version, kind: copy.kind })
+        let (body, keep) = match how {
+            How::One { may_keep } => {
+                let keep = may_keep && ask.keep_alive;
+                (copy.answer(&ask, date, keep, secure && hsts, out), keep)
+            }
+            How::Two => (copy.answer_in_blocks(&ask, date, hsts, out), true),
+        };
+        Some(Given { body, keep, shared, version: view.version, kind: copy.kind })
     }
 }
 

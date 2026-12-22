@@ -317,10 +317,15 @@ struct Sealer {
 impl Sealer {
     /// Does a handshake and takes the keys of the connection.
     fn connect(bed: &Bed, pki: &pki::Pki) -> Sealer {
+        Sealer::speaking(bed, pki, b"http/1.1")
+    }
+
+    fn speaking(bed: &Bed, pki: &pki::Pki, protocol: &[u8]) -> Sealer {
         let mut provider = rustls_rustcrypto::provider_hybrid();
         provider.cipher_suites.retain(|suite| suite.suite() == rustls::CipherSuite::TLS13_AES_256_GCM_SHA384);
         let mut config = (*pki::client_config(pki, provider, &[&rustls::version::TLS13])).clone();
         config.enable_secret_extraction = true;
+        config.alpn_protocols = vec![protocol.to_vec()];
         let mut conn = rustls::ClientConnection::new(Arc::new(config), HOST.to_string().try_into().unwrap()).unwrap();
         let mut sock = bed.connect();
         while conn.is_handshaking() || conn.wants_write() {
@@ -425,5 +430,153 @@ fn the_start_of_a_request_behind_an_answer_has_the_time_of_a_request() {
     let mut rest = Vec::new();
     let _ = stream.read_to_end(&mut rest);
     assert!(began.elapsed() < Duration::from_secs(15), "{:?}", began.elapsed());
+    bed.finish();
+}
+
+/// One frame of HTTP/2.
+fn frame(kind: u8, flags: u8, stream: u32, payload: &[u8]) -> Vec<u8> {
+    let length = u32::try_from(payload.len()).unwrap().to_be_bytes();
+    [&length[1..], &[kind, flags], &stream.to_be_bytes(), payload].concat()
+}
+
+/// Reads until every one of `streams` has ended: the status and the headers of each, and its body.
+fn answers(stream: &mut impl Read, reader: &mut crate::h2::hpack::Reader, streams: &[u32]) -> std::collections::BTreeMap<u32, (String, Vec<u8>)> {
+    let mut found: std::collections::BTreeMap<u32, (String, Vec<u8>)> = std::collections::BTreeMap::new();
+    let mut left = streams.to_vec();
+    while !left.is_empty() {
+        let mut head = [0u8; 9];
+        stream.read_exact(&mut head).unwrap();
+        let mut payload = vec![0u8; u32::from_be_bytes([0, head[0], head[1], head[2]]) as usize];
+        stream.read_exact(&mut payload).unwrap();
+        let of = u32::from_be_bytes([head[5], head[6], head[7], head[8]]);
+        match head[3] {
+            0 => found.get_mut(&of).unwrap().1.extend_from_slice(&payload),
+            1 => {
+                let fields = reader.read(&payload, 1 << 20).unwrap().unwrap();
+                let lines = fields.iter().map(|(name, value)| format!("{}: {}\n", String::from_utf8_lossy(name), String::from_utf8_lossy(value))).collect();
+                found.insert(of, (lines, Vec::new()));
+            }
+            4 | 8 => continue,
+            kind => panic!("a frame of the kind {kind} for {of}: {payload:?}"),
+        }
+        if head[4] & 1 != 0 {
+            left.retain(|one| *one != of);
+        }
+    }
+    found
+}
+
+/// What a browser does: HTTP/2 chosen in the handshake, several requests at once, pages from memory and files from the disk, and a second
+/// connection for which its ticket spares the certificate.
+#[test]
+fn a_browser_gets_everything_over_one_connection_of_http_2_and_comes_back_with_a_ticket() {
+    let made = pki::make(&[HOST], pki::LONG, 1);
+    let bed = start(Limits::default(), Some(&made));
+    let mut config = (*pki::client_config(&made, rustls_rustcrypto::provider_hybrid(), &[&rustls::version::TLS13])).clone();
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    let config = Arc::new(config);
+    let get = |stream: u32, path: &str| {
+        let mut block = Vec::new();
+        for (name, value) in [(":method", "GET"), (":scheme", "https"), (":path", path), (":authority", HOST), ("accept-encoding", "gzip, br")] {
+            crate::h2::hpack::field(&mut block, name, value.as_bytes());
+        }
+        frame(1, 4 | 1, stream, &block)
+    };
+    for (turn, kind) in [rustls::HandshakeKind::Full, rustls::HandshakeKind::Resumed].into_iter().enumerate() {
+        let name = rustls::pki_types::ServerName::try_from(HOST.to_string()).unwrap();
+        let mut stream = rustls::StreamOwned::new(rustls::ClientConnection::new(Arc::clone(&config), name).unwrap(), bed.connect());
+        let mut reader = crate::h2::hpack::Reader::default();
+        // Room for the large page: 16 MiB for each answer and for the connection.
+        let room = (16u32 << 20).to_be_bytes();
+        let mut first = crate::h2::PREFACE.to_vec();
+        first.extend(frame(4, 0, 0, &[&[0, 4][..], &room].concat()));
+        first.extend(frame(8, 0, 0, &room));
+        first.extend([get(1, "/a"), get(3, "/large"), get(5, "/static/a.css"), get(7, "/nothing-here.css")].concat());
+        stream.write_all(&first).unwrap();
+        let all = answers(&mut stream, &mut reader, &[1, 3, 5, 7]);
+        assert_eq!(stream.conn.alpn_protocol(), Some(&b"h2"[..]));
+        assert_eq!(stream.conn.handshake_kind(), Some(kind), "connection {turn}");
+        assert!(all[&1].0.starts_with(":status: 200\n") && all[&1].0.contains("strict-transport-security: ") && all[&1].0.contains("\nage: ") && all[&1].1 == b"small", "{:?}", all[&1]);
+        assert!(all[&3].1.len() == 8 << 20 && all[&3].1.iter().all(|byte| *byte == b'z'));
+        assert_eq!(all[&5].1, b"body{}");
+        assert!(!all[&7].0.starts_with(":status: 200"), "{}", all[&7].0);
+        // The connection is there for the next one, also after a thread has answered on it.
+        stream.write_all(&get(9, "/a")).unwrap();
+        assert_eq!(answers(&mut stream, &mut reader, &[9])[&9].1, b"small");
+    }
+    bed.finish();
+}
+
+/// The start of a request that never comes whole holds its place no longer than a connection that says nothing.
+#[test]
+fn a_client_of_http_2_that_goes_silent_in_the_middle_of_its_headers_is_dropped() {
+    let made = pki::make(&[HOST], pki::LONG, 1);
+    let bed = start(Limits { read_seconds: 1, keep_alive_seconds: 1, ..Limits::default() }, Some(&made));
+    let mut config = (*pki::client_config(&made, rustls_rustcrypto::provider_hybrid(), &[&rustls::version::TLS13])).clone();
+    config.alpn_protocols = vec![b"h2".to_vec()];
+    let name = rustls::pki_types::ServerName::try_from(HOST.to_string()).unwrap();
+    let mut stream = rustls::StreamOwned::new(rustls::ClientConnection::new(Arc::new(config), name).unwrap(), bed.connect());
+    // The headers of a request without their end, and nothing more.
+    stream.write_all(&[crate::h2::PREFACE.to_vec(), frame(4, 0, 0, &[]), frame(1, 0, 1, b"\x82")].concat()).unwrap();
+    let mut rest = Vec::new();
+    let began = Instant::now();
+    let _ = stream.read_to_end(&mut rest);
+    assert!(began.elapsed() < Duration::from_secs(15), "{:?}", began.elapsed());
+    bed.finish();
+}
+
+/// The headers of a request of HTTP/2.
+fn asking(method: &str, path: &str, more: &[(&str, &str)]) -> Vec<u8> {
+    let mut block = Vec::new();
+    for (name, value) in [(":method", method), (":scheme", "https"), (":path", path), (":authority", HOST)].iter().chain(more) {
+        crate::h2::hpack::field(&mut block, name, value.as_bytes());
+    }
+    block
+}
+
+/// A browser asks for all pictures of a page at once. Few of them have a thread at the same moment, and none is refused for it.
+#[test]
+fn many_files_at_once_over_one_connection_wait_for_each_other_and_all_come() {
+    let made = pki::make(&[HOST], pki::LONG, 1);
+    let bed = start(Limits { requests: 8, ..Limits::default() }, Some(&made));
+    let mut config = (*pki::client_config(&made, rustls_rustcrypto::provider_hybrid(), &[&rustls::version::TLS13])).clone();
+    config.alpn_protocols = vec![b"h2".to_vec()];
+    let name = rustls::pki_types::ServerName::try_from(HOST.to_string()).unwrap();
+    let mut stream = rustls::StreamOwned::new(rustls::ClientConnection::new(Arc::new(config), name).unwrap(), bed.connect());
+    let streams: Vec<u32> = (0..60).map(|n| n * 2 + 1).collect();
+    let mut first = [crate::h2::PREFACE.to_vec(), frame(4, 0, 0, &[])].concat();
+    // A range is answered by a thread, never from memory.
+    streams.iter().for_each(|stream| first.extend(frame(1, 4 | 1, *stream, &asking("GET", "/static/a.css", &[("range", "bytes=0-")]))));
+    stream.write_all(&first).unwrap();
+    let all = answers(&mut stream, &mut crate::h2::hpack::Reader::default(), &streams);
+    assert!(all.values().all(|(head, body)| head.starts_with(":status: 206") && body == b"body{}"), "{all:?}");
+    bed.finish();
+}
+
+/// An upload in whole records with a pause behind each, as a client sends it that waits for room: a record is larger than one look at the socket.
+#[test]
+fn an_upload_in_bursts_does_not_look_like_a_client_that_says_nothing() {
+    let made = pki::make(&[HOST], pki::LONG, 1);
+    let bed = start(Limits::default(), Some(&made));
+    let mut client = Sealer::speaking(&bed, &made, b"h2");
+    let first = [crate::h2::PREFACE.to_vec(), frame(4, 0, 0, &[]), frame(1, 4, 1, &asking("POST", "/upload", &[("content-length", "819200")]))].concat();
+    let sealed = client.seal(&first);
+    client.sock.write_all(&sealed).unwrap();
+    // 800 KiB: less than the room of the connection, so nothing has to be read for it.
+    for _ in 0..50 {
+        let record = client.seal(&frame(0, 0, 1, &[7u8; 16_375]));
+        client.sock.write_all(&record).unwrap();
+        thread::sleep(Duration::from_millis(5));
+    }
+    client.sock.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+    let mut buffer = vec![0u8; 65_536];
+    let end = loop {
+        match client.sock.read(&mut buffer) {
+            Ok(0) => break "closed".to_string(),
+            Ok(_) => {}
+            Err(error) => break format!("{:?}", error.kind()),
+        }
+    };
+    assert_eq!(end, "WouldBlock", "the connection is there still");
     bed.finish();
 }
