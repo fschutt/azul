@@ -183,6 +183,8 @@ pub struct Session {
     log_since: Option<u64>,
     /// When somebody was last sent the own steps again.
     answered: u64,
+    /// Somebody misses the own steps from this id on.
+    asked: Option<u64>,
     /// The snapshot this copy goes back to was rejected.
     start_over: bool,
     /// The person's lines are refused with these rights: no line is added before there are new ones.
@@ -232,6 +234,7 @@ impl Session {
             waiting_since: None,
             log_since: None,
             answered: 0,
+            asked: None,
             start_over: false,
             barred: None,
             rejects: Vec::new(),
@@ -404,7 +407,7 @@ impl Session {
     }
 
     fn hear(&mut self, links: &mut Links<'_>, now: u64) -> bool {
-        let (mut changed, mut asked) = (false, None::<u64>);
+        let mut changed = false;
         for _ in 0..MESSAGES {
             let Some((from, bytes)) = links.peers.next() else { break };
             let role = links.rights.role(from, links.rights.latest()).unwrap_or(Role::None);
@@ -423,17 +426,9 @@ impl Session {
                     }
                 }
                 Ok(Message::Ask { actor, from }) if actor == self.replica.me() && role >= Role::View => {
-                    asked = Some(asked.map_or(from, |a| a.min(from)));
+                    self.asked = Some(self.asked.map_or(from, |a| a.min(from)));
                 }
                 _ => {}
-            }
-        }
-        // One answer for all who ask, now and then, and only with what is in the journal: they build on it.
-        let due = now.saturating_sub(self.answered) >= ANSWER_EVERY;
-        if let Some(from) = asked.filter(|_| due && self.saved_steps == self.replica.saved_steps()) {
-            self.answered = now;
-            for change in self.replica.steps_from(from) {
-                links.peers.send(&Message::Change(change).encode());
             }
         }
         changed
@@ -453,6 +448,16 @@ impl Session {
     }
 
     fn tell(&mut self, links: &mut Links<'_>, now: u64, role: Role) {
+        // One answer for all who asked, now and then. (Here and not where the question comes in: an answer
+        // has only steps that are in the journal, because the others build on them.)
+        if now.saturating_sub(self.answered) >= ANSWER_EVERY {
+            if let Some(from) = self.asked.take() {
+                self.answered = now;
+                for change in self.replica.steps_from(from) {
+                    links.peers.send(&Message::Change(change).encode());
+                }
+            }
+        }
         if role >= Role::Comment {
             for change in self.replica.tell() {
                 links.peers.send(&Message::Change(change).encode());
