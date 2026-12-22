@@ -26,11 +26,21 @@ Open a person to see Role, Groups and "What the role Member allows": Read the sh
 
 To move a group, press Move, pick the place (Top level is for workspace admins; groups that cannot take it say why) and press Move. A move that loosens a rule inside needs an admin of the workspace and says how many rules become looser.
 
-Press "Edit rules" to set rules in a group. The rules are: Devices per person, Length of a sign-in, Who approves a new device, Sign in through the company, Recovery with a passkey, What the audit records, Devices in the browser, Sharing outside the workspace. "Not set" means the group above decides. A value looser than the group above is marked and cannot be saved.
+Press "Edit rules" to set rules in a group. The rules are: Devices per person, Length of a sign-in, Who approves a new device, Sign in through the company, Recovery with a passkey, What the audit records, Devices in the browser, Sharing outside the workspace. "Not set" means the group above decides. A value looser than the group above is marked and cannot be saved. The length of a sign-in is set at the sites the people of the group sign in to. "Not checked anywhere yet" marks a rule that is saved only.
 
 Archive hides a group and Restore brings it back. An empty group can be deleted.
 
-To remove a person press "Remove this person". The sheet lists every effect before anything happens: stop the sign-ins, take the person out of their groups, give groups they alone own to another owner, change the keys of those groups. The files and mail of the person stay where they are. The person can be invited again.
+A change that takes access away is asked about first: the sheet says what ends where, and "Do it" makes the change.
+
+To remove a person press "Remove this person". Choose who takes over the mailbox and the groups. The sheet lists what ends where: the mailbox with its app passwords, API keys, signed-in apps and forwarding, the sign-in at the sites, the keys on the servers with their open connections, the machines of the runners, the devices of the drives. When an administrator leaves, it also lists keys on other mailboxes that this person may have made: choose Remove or Keep. "To do by hand" names what no program can change, for example a password at a provider. Press "Remove person".
+
+The card "Access still open" stays on the People page until every item is done. A server that is off is asked again until it is done there. A key that comes back with an old copy of a server is taken away again. "Allow again" keeps one that was given back on purpose. An item to do by hand is closed with Done. The mailbox stays with its mail under "Kept mailboxes": press "New password" and give it to the successor. A group with an owner above it goes to that owner, the others to the successor. Files already copied, and programs left on a server, stay with the person.
+
+A key on a server names nobody. The first time you press "Check access", the card "Belongs to nobody" lists such keys, machines and devices: press Assign and choose the person and the device. When a device is lost, open the person and press "Laptop lost": what is noted for that device ends. For the mail on it, set a new password under Mail; that ends every sign-in of the mailbox.
+
+Press Places in a group to keep a site, a server or a drive for that group. Who leaves the group loses it. Somebody who is there without being in the group is listed under "Not in the group", with Remove.
+
+"Access log" lists who took what away from whom, and says whether a line was changed later.
 
 The sub-page Permissions is read only. It lists what each workspace role may do, what each role in a group may do, and four notes.
 
