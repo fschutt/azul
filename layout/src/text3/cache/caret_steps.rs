@@ -95,6 +95,25 @@ impl LinePlaces {
         Self { with_text, behind_break }
     }
 
+    /// How far the line behind a line with text stands below it, near `line`: from the lines with text
+    /// themselves, as the glyphs are taller than the line (or lower) whenever the line height says so. The
+    /// height of the text where there is one line of it.
+    fn pitch_near(&self, line: usize) -> Option<f32> {
+        let above = self.with_text.range(..=line).next_back();
+        let below = self.with_text.range(line..).next();
+        let pair = match (above, below) {
+            (Some(above), Some(below)) if above.0 != below.0 => Some((above, below)),
+            (Some(last), _) => self.with_text.range(..*last.0).next_back().map(|before| (before, last)),
+            (None, Some(first)) => self.with_text.range(first.0 + 1..).next().map(|next| (first, next)),
+            (None, None) => None,
+        };
+        let one = above.or(below).map(|(_, (_, height))| *height);
+        #[allow(clippy::cast_precision_loss)] // line counts are small
+        pair.map(|((from, (top, _)), (to, (bottom, _)))| (bottom - top) / (to - from) as f32)
+            .filter(|pitch| pitch.is_finite() && *pitch > 0.0)
+            .or(one)
+    }
+
     /// The place of the line without a character that `run` is: at the start of its line, counted from
     /// the nearest line with text (all lines of such a text have one style).
     fn of_blank_line(&self, run: u32) -> Option<LogicalRect> {
@@ -110,7 +129,7 @@ impl LinePlaces {
             return None;
         }
         #[allow(clippy::cast_precision_loss)] // line counts are small
-        let away = near.abs_diff(line) as f32 * height;
+        let away = near.abs_diff(line) as f32 * self.pitch_near(line)?;
         Some(LogicalRect {
             origin: LogicalPosition {
                 x: 0.0,

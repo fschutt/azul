@@ -63,8 +63,11 @@ fn rust_fontconfig_selector() -> FontSelector {
 fn a_point_on_an_empty_line_is_that_lines_caret_and_one_on_text_is_none() {
     let rows = 12_u16;
     let (layout, blank) = text_with_empty_lines(u32::from(rows));
-    let (item, _) = layout.clusters().next().expect("text");
-    let (top, height) = (item.position.y, item.item.bounds().height);
+    // The distance of two lines, which is not the height of their glyphs.
+    let top_of = |line: usize| {
+        layout.clusters().find(|(item, _)| item.line_index == line).map(|(item, _)| item.position.y).expect("text")
+    };
+    let (top, height) = (top_of(0), (top_of(2) - top_of(0)) / 2.0);
     let runs: Vec<u32> = blank.iter().copied().collect();
     for row in 0..rows {
         let at = |line: f32| layout.blank_line_at(LogicalPosition { x: 3.0, y: top + (line + 0.5) * height }, &blank);
