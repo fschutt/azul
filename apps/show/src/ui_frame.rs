@@ -21,8 +21,8 @@
 //!   (`ui_location`), then Home, Insert, Design, Present (`ribbon`). On a phone the strip stands IN
 //!   the status bar's band, round the camera cutout: the shell pads the frame by the insets, and
 //!   by the keyboard, so a text box in edit never ends up under it.
-//! - The body is the shown deck's view (`views`): the slide on its desk with the thumbnails beside
-//!   it (a phone: under it, on demand), the slide sorter, the outline or the notes page. The
+//! - The body is the shown deck's view: the deck as one document (`flow_ui`), or (`views`) the slide on its desk with the thumbnails beside
+//!   it (a phone: under it, on demand), the slide sorter or the notes page. The
 //!   notes pane (`ui_notes`) is no standing pane: it comes on demand beside the slide, or as the
 //!   bottom pane of a phone.
 //! - FILE selected: the body is the File pages (`backstage`), under the same strip and tab pills; no notes pane stands beside them.
@@ -39,11 +39,10 @@ use azul_appkit::shell::Shell;
 use crate::{
     app::{command, AppState, BackstagePage, Command, OpenDeck, PresenterMonitor, View},
     commands::on_command,
-    ids, pane, ribbon, s, ui_insert, ui_notes, ui_section, ui_sheet, ui_sidebar, views,
+    flow_ui, ids, pane, ribbon, s, ui_insert, ui_notes, ui_section, ui_sheet, ui_sidebar, views,
 };
 
-/// The width beside the slide in the main view, px: the column of thumbnails or the outline at its
-/// left and the pane at its right. A phone's slide has the whole width (its thumbnails stand under
+/// The width beside the slide in the main view, px: the column of thumbnails at its left and the pane at its right. A phone's slide has the whole width (its thumbnails stand under
 /// it, its pane is the bottom pane).
 #[must_use]
 pub(crate) fn beside(st: &AppState, main_width: f32, phone: bool) -> f32 {
@@ -51,8 +50,7 @@ pub(crate) fn beside(st: &AppState, main_width: f32, phone: bool) -> f32 {
         return 0.0;
     }
     let left = match st.view {
-        View::Normal | View::NotesPage if st.thumbs => pane::THUMBS_WIDTH,
-        View::Outline => pane::OUTLINE_WIDTH,
+        View::Slides | View::NotesPage if st.thumbs => pane::THUMBS_WIDTH,
         _ => 0.0,
     };
     let right = if st.pane_shown() { pane::pane_width(st.notes_size, main_width) } else { 0.0 };
@@ -96,21 +94,11 @@ fn thumbs_grid(app: &RefAny, d: &OpenDeck) -> Dom {
         .with_child(views::strip(app, d, ThumbnailStripLayout::Grid, pane::PHONE_THUMB_WIDTH).with_css("flex-grow: 1;"))
 }
 
-/// The outline as a column beside the slide (a desktop's).
-fn outline_column(app: &RefAny, d: &OpenDeck) -> Dom {
-    Dom::create_div()
-        .with_css(format!(
-            "display: flex; flex-direction: column; width: {}px; flex-shrink: 0; min-height: 0px; \
-             border-right: 1px solid system:separator;",
-            pane::OUTLINE_WIDTH
-        ))
-        .with_child(views::outline(app, &d.editor, false))
-}
-
 /// The main view of the shown deck: what the view and the form of the window ask for.
 fn main_view(app: &RefAny, st: &AppState, d: &OpenDeck, scale: f32, room: pane::Room, phone: bool) -> Dom {
     match (st.view, phone) {
-        (View::Normal, false) => {
+        (View::Flow, _) => flow_ui::page(app, d, phone),
+        (View::Slides, false) => {
             let mut kids = Vec::new();
             if st.thumbs {
                 kids.push(thumbs_column(app, d));
@@ -118,7 +106,7 @@ fn main_view(app: &RefAny, st: &AppState, d: &OpenDeck, scale: f32, room: pane::
             kids.push(views::canvas(app, st, d, scale, false));
             row(kids)
         }
-        (View::Normal, true) => {
+        (View::Slides, true) => {
             let canvas = views::canvas(app, st, d, scale, true);
             if st.thumbs {
                 // The slide keeps its own height at the top. The thumbnails under it take the rest.
@@ -131,9 +119,6 @@ fn main_view(app: &RefAny, st: &AppState, d: &OpenDeck, scale: f32, room: pane::
             }
         }
         (View::Sorter, _) => views::sorter(app, st, d, room.width),
-        (View::Outline, false) => row(vec![outline_column(app, d), views::canvas(app, st, d, scale, false)]),
-        // a phone's outline is the whole view: a slide is one tap on its number away
-        (View::Outline, true) => column(vec![views::outline(app, &d.editor, true)]),
         (View::NotesPage, false) => {
             let mut kids = Vec::new();
             if st.thumbs {

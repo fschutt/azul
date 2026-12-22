@@ -23,10 +23,13 @@ use azdrive_cli::tools::exit::{self, Failure};
 
 use crate::{limits::Limits, memory::MemoryPool, server::Shared, store::Store};
 
+/// The sites by host.
+pub(crate) type Table = RwLock<BTreeMap<String, Arc<Shared>>>;
+
 /// The table of the sites that run, by host.
 #[derive(Debug, Default)]
 pub struct Sites {
-    map: RwLock<BTreeMap<String, Arc<Shared>>>,
+    map: Arc<Table>,
     /// The socket of the app runner of this proxy: the same for all of its sites.
     runner: Option<PathBuf>,
     /// Proxy-wide memory accounting and LRU eviction pool.
@@ -53,13 +56,13 @@ impl Sites {
     /// The sites of a proxy whose app runner listens on `socket`.
     #[must_use]
     pub fn with_runner(socket: PathBuf) -> Sites {
-        Sites { map: RwLock::new(BTreeMap::new()), runner: Some(socket), memory: Arc::default() }
+        Sites { map: Arc::default(), runner: Some(socket), memory: Arc::default() }
     }
 
     /// The sites of a proxy with an explicit runner socket and shared memory pool.
     #[must_use]
     pub fn with_memory(socket: PathBuf, memory: Arc<MemoryPool>) -> Sites {
-        Sites { map: RwLock::new(BTreeMap::new()), runner: Some(socket), memory }
+        Sites { map: Arc::default(), runner: Some(socket), memory }
     }
 
     /// The proxy-wide memory accounting pool.
@@ -86,6 +89,8 @@ impl Sites {
 
     /// Puts a site in the table (replaces the one of the same host).
     pub fn add(&self, host: &str, shared: Arc<Shared>) {
+        // So that the gate of one host of a site can ask the other ones.
+        let _ = shared.table.set(Arc::downgrade(&self.map));
         self.map.write().unwrap_or_else(std::sync::PoisonError::into_inner).insert(host.to_string(), shared);
     }
 

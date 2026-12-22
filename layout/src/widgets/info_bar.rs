@@ -306,6 +306,9 @@ pub(crate) fn build(bar: InfoBar, look: &InfoBarLook) -> Dom {
                 .with_ids_and_classes(IdOrClassVec::from_const_slice(BAR_ICON_CLASS))
                 .with_css_props(part(INFO_BAR_FIXED_BASE, &look.icon)),
         );
+    } else if let Some(sign) = crate::widgets::alert::kind_sign(kind) {
+        // no glyph of the app's own: the kind's, for a user who does not tell the strips apart by their colour
+        children.push(sign);
     }
     children.push(
         crate::widgets::widget_p_with_text(text.clone())
@@ -390,7 +393,7 @@ mod info_bar_tests {
     /// Every text of the subtree, in document order.
     fn texts(node: &Dom, out: &mut Vec<String>) {
         if let NodeType::Text(s) = node.root.get_node_type() {
-            out.push(s.as_ref().as_str().to_string());
+            out.push(crate::engine_words::in_english(s.as_ref()));
         }
         for c in node.children.as_ref() {
             texts(c, out);
@@ -442,7 +445,7 @@ mod info_bar_tests {
         let info = dom.root.get_accessibility_info().expect("a role");
         assert_eq!(info.role, azul_core::a11y::AccessibilityRole::Alert);
         assert_eq!(
-            info.accessibility_name.as_ref().map(|n| n.as_str()),
+            info.accessibility_name.as_ref().map(crate::engine_words::in_english).as_deref(),
             Some(NOTICE)
         );
         assert!(dom.root.get_tab_index().is_none(), "the strip takes no focus");
@@ -453,7 +456,7 @@ mod info_bar_tests {
                 .1
                 .root
                 .get_accessibility_info()
-                .and_then(|i| i.accessibility_name.as_ref().map(|n| n.as_str().to_string())),
+                .and_then(|i| i.accessibility_name.as_ref().map(crate::engine_words::in_english)),
             Some("Download pictures".to_string()),
             "the action is named by its label"
         );

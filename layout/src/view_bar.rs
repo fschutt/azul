@@ -163,7 +163,7 @@ mod dom {
                     .with_tab_index(TabIndex::Auto)
                     .with_accessibility_info(AccessibilityInfo {
                         role: AccessibilityRole::PushButton,
-                        accessibility_name: Some(AzString::from_const_str("Back")).into(),
+                        accessibility_name: Some(AzString::tr("azul-action-back")).into(),
                         ..Default::default()
                     })
                     .with_callback(

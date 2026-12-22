@@ -1,0 +1,22 @@
+{
+ "contract": 1,
+ "command": "dev node add",
+ "env": "dev",
+ "at": 1759900060,
+ "action": "dev node add",
+ "dry_run": false,
+ "summary": "server-dev1-2 joined the cluster map at epoch 3 with 12 disks: the shards the epoch places on it move there",
+ "steps": [],
+ "warnings": [],
+ "costs_money": false,
+ "destructive": false,
+ "done": true,
+ "details": {},
+ "result": {
+  "name": "server-dev1-2",
+  "id": 2,
+  "dc": "dev1",
+  "disks": 12,
+  "map_epoch": 3
+ }
+}

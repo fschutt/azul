@@ -1,0 +1,26 @@
+{
+ "contract": 1,
+ "command": "dev disk evacuate",
+ "env": "dev",
+ "at": 1759900060,
+ "action": "dev disk evacuate",
+ "dry_run": true,
+ "summary": "Evacuate azlin-data0 on n1: the next map epoch drains it",
+ "steps": [
+  "map epoch 4: disk 1 (azlin-data0 of n1) draining",
+  "the servers copy its shards to the disks the epoch places them on; it serves reads until they are copied",
+  "once it holds no shard it can be pulled"
+ ],
+ "warnings": [],
+ "costs_money": false,
+ "destructive": true,
+ "done": false,
+ "details": {
+  "node": "n1",
+  "disk": "azlin-data0",
+  "map_disk": 1,
+  "epoch": 4,
+  "store": "v1"
+ },
+ "result": null
+}

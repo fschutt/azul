@@ -1,0 +1,52 @@
+# `wrangler deploy` from iso/azworker/watcher, after `azctl schema apply` (the pages' alert columns).
+# Secrets, all installed by `azctl secrets push watcher --env <env>` from <env>/watcher.yaml of the
+# secrets repo, never as [vars] (azctl's tests check it): CONTROL_URL, CONTROL_TOKEN (a read-write JWT:
+# the watcher records its pages), DISCORD_WEBHOOK, ALERT_WEBHOOK (a plain JSON webhook, the second
+# channel), ALERT_MAIL_FROM and ALERT_MAIL_TO (e-mail, with the [[send_email]] binding below),
+# ALERT_SECOND (`fallback`: the second channels only when Discord did not take a notice; `always`),
+# HEALTHCHECKS_PING.
+name = "azlin-watcher"
+main = "build/worker/shim.mjs"
+compatibility_date = "2026-09-01"
+workers_dev = false
+
+[build]
+# worker-build pinned to the `worker` crate of Cargo.lock (0.8.7): an unpinned install builds with
+# whatever crates.io serves that day
+command = "cargo install -q worker-build --version 0.8.7 --locked && worker-build --release"
+
+# wrangler does not inherit `vars` into an [env.*]: every environment below names all of them
+# (`azctl`'s tests check it).
+[vars]
+# seconds without a heartbeat that count as down (120 in production)
+DOWN_SECS = "120"
+# the token server's public address, asked from outside each run (`token-server-unreachable`,
+# ENTERPRISE27 M40); empty: not asked
+TOKEN_URL = ""
+
+[triggers]
+crons = ["*/5 * * * *"]
+
+# E-mail as the second channel: Cloudflare Email Routing on the zone, the destination address
+# verified there, then per environment:
+# [[env.live.send_email]]
+# name = "ALERT_MAIL"
+# destination_address = "<the verified address>"
+
+[env.trial]
+name = "azlin-watcher-trial"
+vars = { DOWN_SECS = "120", TOKEN_URL = "https://token-trial.azlin.io" }
+routes = [{ pattern = "status-trial.azlin.io", custom_domain = true }]
+
+[env.live]
+name = "azlin-watcher"
+vars = { DOWN_SECS = "120", TOKEN_URL = "https://token.azlin.io" }
+routes = [{ pattern = "status.azlin.io", custom_domain = true }]
+
+# The fully local stack (iso/docs/GETTING-STARTED.md): `npx wrangler dev --env local --port 8788`;
+# secrets from `.dev.vars` (ignored by git): CONTROL_URL=http://127.0.0.1:8080 (the dev sqld),
+# CONTROL_TOKEN=<iso/dev/state/admin.jwt>; no DISCORD_WEBHOOK / HEALTHCHECKS_PING. 30 s as in
+# `azctl --env dev watch`.
+[env.local]
+name = "azlin-watcher-local"
+vars = { DOWN_SECS = "30", TOKEN_URL = "" }

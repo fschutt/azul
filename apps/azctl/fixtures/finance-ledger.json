@@ -1,0 +1,104 @@
+{
+ "contract": 1,
+ "command": "finance ledger",
+ "env": "dev",
+ "at": 1791590400,
+ "year": 2026,
+ "records": 14,
+ "verified": true,
+ "chain_error": null,
+ "trial_balance": [
+  {
+   "account": "0670",
+   "name": "Geringwertige Wirtschaftsgüter",
+   "debit": 25900,
+   "credit": 25900,
+   "balance": 0
+  },
+  {
+   "account": "0690",
+   "name": "Sonstige Betriebs- und Geschäftsausstattung",
+   "debit": 120000,
+   "credit": 10000,
+   "balance": 110000
+  },
+  {
+   "account": "1407",
+   "name": "Abziehbare Vorsteuer nach § 13b UStG 19 %",
+   "debit": 68400,
+   "credit": 0,
+   "balance": 68400
+  },
+  {
+   "account": "1800",
+   "name": "Bank",
+   "debit": 640000,
+   "credit": 548900,
+   "balance": 91100
+  },
+  {
+   "account": "2900",
+   "name": "Gezeichnetes Kapital",
+   "debit": 0,
+   "credit": 100000,
+   "balance": -100000
+  },
+  {
+   "account": "3510",
+   "name": "Verbindlichkeiten gegenüber Gesellschaftern",
+   "debit": 0,
+   "credit": 300000,
+   "balance": -300000
+  },
+  {
+   "account": "3837",
+   "name": "Umsatzsteuer nach § 13b UStG 19 %",
+   "debit": 0,
+   "credit": 68400,
+   "balance": -68400
+  },
+  {
+   "account": "4338",
+   "name": "Erlöse aus im Drittland steuerbaren Leistungen",
+   "debit": 0,
+   "credit": 240000,
+   "balance": -240000
+  },
+  {
+   "account": "5923",
+   "name": "Sonstige Leistungen eines im anderen EU-Land ansässigen Unternehmers 19 % VSt / 19 % USt",
+   "debit": 360000,
+   "credit": 0,
+   "balance": 360000
+  },
+  {
+   "account": "6220",
+   "name": "Abschreibungen auf Sachanlagen",
+   "debit": 10000,
+   "credit": 0,
+   "balance": 10000
+  },
+  {
+   "account": "6260",
+   "name": "Sofortabschreibung geringwertiger Wirtschaftsgüter",
+   "debit": 25900,
+   "credit": 0,
+   "balance": 25900
+  },
+  {
+   "account": "6300",
+   "name": "Sonstige betriebliche Aufwendungen",
+   "debit": 18000,
+   "credit": 0,
+   "balance": 18000
+  },
+  {
+   "account": "6825",
+   "name": "Rechts- und Beratungskosten",
+   "debit": 25000,
+   "credit": 0,
+   "balance": 25000
+  }
+ ],
+ "findings": []
+}

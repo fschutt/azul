@@ -1,0 +1,16 @@
+# row: W1S13A-zn-hand-over-order
+# why: the draft is marked handed over BEFORE it is queued: a crash between the two loses it (N17)
+# killers: azlin-entitle:hand_over_signs_queues_and_marks_in_that_order, azlin-entitle:n17_a_crash_at_every_point_resumes
+diff --git a/iso/crates/azlin-entitle/src/service.rs b/iso/crates/azlin-entitle/src/service.rs
+--- a/iso/crates/azlin-entitle/src/service.rs
++++ b/iso/crates/azlin-entitle/src/service.rs
+@@ -69,8 +69,8 @@
+     draft: &EntitlementDraft,
+ ) -> Result<HandedOver, HandOverError> {
+     let signed = sign(draft, canon, signer)?;
++    let marked = ledger.handed_over(&draft.account, draft.version);
+     let enqueued = outbox.enqueue(now, signed)?;
+-    let marked = ledger.handed_over(&draft.account, draft.version);
+     Ok(HandedOver { enqueued, marked })
+ }
+ 

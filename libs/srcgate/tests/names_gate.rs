@@ -779,6 +779,13 @@ const ALLOWED: &[Allow] = &[
         "keep_in_trash's walk to the file: no folder made (ARCH29 C6c)",
     ),
     Allow::exactly(
+        "libs/cloud-kit/src/sync/session.rs",
+        WALK_EXISTING,
+        1,
+        "move_to_trash: a file the user deletes through the app, a record of the engine's or a name of the \
+         folder's own listing, walked to and moved out into the folder's trash: no folder is made",
+    ),
+    Allow::exactly(
         "libs/cloud-kit/src/sync/mod.rs",
         WALK_EXISTING,
         8,

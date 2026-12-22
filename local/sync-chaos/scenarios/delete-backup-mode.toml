@@ -1,0 +1,12 @@
+id = "delete-backup-mode"
+class = "delete"
+title = "One-way (backup) pairs: deleting the cloud copy never touches the originals, and every delete path (single, batch, burst) goes through one policy"
+rules = ["D1", "D2"]
+sources = ["PCLOUD-010", "ICEDRIVE-001", "FILEN-002", "FILEN-023"]
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "pending"
+pending = "v1 ships two-way pairs only; one-way pairs come later and must pass this first"
+adapters = ["engine"]
+# The safe outcome, for the client that will run it:
+outcome = "With a 'keep' policy no remote delete happens for 1, 2 or 500 local deletes; a backup pair never applies a remote delete to the source; a mirror shows a dry run before its first delete."

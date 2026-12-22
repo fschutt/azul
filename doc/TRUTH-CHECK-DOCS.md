@@ -10,7 +10,7 @@ The input of the pre-deploy truth check. One line each: page | section | what co
 - /pages/proxy/docs | A database for a page (More than one database) | replicas, multi-primary, sharding and DBaaS connections in the relay; the Advanced screen in AzWorkspace.
 - /pages/proxy/docs | In AzWorkspace | the Pages, Monitor, Versions and Health screens as drawn; per-site charts.
 - /pages/proxy/docs | In AzWorkspace (Two versions online) | automatic rollback when the new version fails more often.
-- /pages/proxy/docs | Who may visit | the six sign-in modes, `azl.signIn()`, tokens, and mode "the site's own users" (/_azl/auth/site, password_verify rewrite).
+- /pages/proxy/docs | Who may visit | the screen in AzWorkspace (open the page, Who may visit); the modes, `azl.signIn()`, the tokens and the site's own users are built in `azproxy::visitor` and set with `azproxy access`. The relay reads the token when its route `/_azl/sql` has landed (lane R).
 - /sdk/docs | Spaces and devices (roles) | `grant`, `revoke` and `open_log` (Unsupported in v1, not in api.txt); roles manager/editor/viewer/uploader; SSO and group sync; new keys on member removal.
 - /sdk/docs | Versions | `versions`, `restore_version`, `restore_as_of` answer Unsupported in v1.
 - /sdk/docs | Sharing | `create_link`, `links`, `revoke_link` answer Unsupported in v1; the link options (audience, password, expiry and limits, rights, watermark, notify, open log) in AzDrive/AzWorkspace; libs/linkkit and libs/linkpass are placeholders.

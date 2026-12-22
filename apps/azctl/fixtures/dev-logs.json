@@ -1,0 +1,9 @@
+{"contract":1,"command":"dev logs","env":"dev","at":1759900000,
+ "files":[{"name":"n1","path":"/Users/me/azul-apps/iso/dev/state/nodes/n1/s3d.log",
+    "lines":["2026-10-08T05:30:00Z INFO n1: leader for term 3","2026-10-08T05:30:02Z INFO n1: serving s3 on 127.0.0.1:9001"]},
+   {"name":"n2","path":"/Users/me/azul-apps/iso/dev/state/nodes/n2/s3d.log","lines":["2026-10-08T05:30:01Z INFO n2: follower of n1"]},
+   {"name":"n3","path":"/Users/me/azul-apps/iso/dev/state/nodes/n3/s3d.log","lines":["2026-10-08T05:30:01Z INFO n3: follower of n1"]},
+   {"name":"sqld","path":"/Users/me/azul-apps/iso/dev/state/sqld.log","lines":[]},
+   {"name":"lb","path":"/Users/me/azul-apps/iso/dev/state/lb.log","lines":["[lb] 3 of 3 backends healthy"]},
+   {"name":"token","path":"/Users/me/azul-apps/iso/dev/state/token.log","lines":["[token] token server on 127.0.0.1:8081 (dev=true, long-lived=false)"]},
+   {"name":"proxy","path":"/Users/me/azul-apps/iso/dev/state/proxy.log","lines":[]}]}

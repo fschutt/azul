@@ -56,6 +56,24 @@ pub fn accept(store: &Store, limits: &Limits, now: u64, file: &Path, staged: boo
         Err(failure) if failure.code == "not-connected" => None,
         Err(failure) => return Err(failure),
     };
+    take_in(store, limits, now, file, publisher, staged)
+}
+
+/// [`accept`] for a file that a peer sent ([`crate::catchup`]), which may take minutes. `publisher` is the one the site was pinned to when the
+/// file was asked for. When the site was taken away meanwhile, or made again for somebody else, the file is refused and no folder is made:
+/// a site with no pin takes the publisher of the first file it sees, and that would be whoever the peer lets speak.
+///
+/// # Errors
+///
+/// `site-gone` (2) for that case; otherwise as [`accept`].
+pub fn accept_from_peer(store: &Store, limits: &Limits, now: u64, file: &Path, publisher: [u8; 32]) -> Result<Accepted, Failure> {
+    if !store.root().is_dir() || crate::status::load_publisher(store)? != Some(publisher) {
+        return Err(Failure::new(exit::REFUSED, "site-gone", "the site was taken away, or made again, while the file was on its way"));
+    }
+    take_in(store, limits, now, file, Some(publisher), false)
+}
+
+fn take_in(store: &Store, limits: &Limits, now: u64, file: &Path, publisher: Option<[u8; 32]>, staged: bool) -> Result<Accepted, Failure> {
     // The live version is known by its head, not by its files: a version whose files were damaged on the disk is what a pushed file
     // repairs, so the push must not stop at it. A head that cannot be read counts as none, and the floor stands in for it.
     let current = match store.current()? {
@@ -206,6 +224,20 @@ pub(crate) mod remote_push {
         Ok(meta.len())
     }
 
+    /// The hosts that a file names, in small letters.
+    pub fn hosts_in(file: &Path, words_of_limits: &[String], cap: u64) -> Result<Vec<String>, Failure> {
+        let words = file.display().to_string();
+        let source = azlin_sdt::FileSource::open(file).map_err(|error| crate::packager::failure_of(&words, &error))?;
+        // A file that is over a limit is one that this person raised, as for the server.
+        let mut limits = crate::limits::Limits::default();
+        limits.set_all(&words_of_limits.iter().map(String::as_str).collect::<Vec<_>>())?;
+        let mut limits = limits.sdt;
+        limits.container_bytes = limits.container_bytes.max(cap);
+        let options = azlin_sdt::sdtfile::OpenOptions { limits, program_version: env!("CARGO_PKG_VERSION").to_string(), publisher: None };
+        let opened = azlin_sdt::sdtfile::open(&source, &options).map_err(|error| crate::packager::failure_of(&words, &error))?;
+        Ok(opened.meta.site.hosts.iter().map(|host| host.to_ascii_lowercase()).collect())
+    }
+
     /// Pushes `file` to the proxy `name` of this computer. `limits` are the `--limit` arguments the person gave; they
     /// are checked by the caller and handed on to `accept`, and `cap` is the size they allow.
     ///
@@ -225,6 +257,15 @@ pub(crate) mod remote_push {
             let _ = writeln!(err, "{line}");
         };
         let size = checked_size(file, cap)?;
+        // A site that asks its visitors to sign in is never on a server before its settings are. The other hosts of the file show the same
+        // pages, and the settings may be at one of them (`www.example.org` beside `example.org`): theirs go there first, too.
+        let mut hosts = hosts_in(file, limits, cap)?;
+        if let Some(site) = site.filter(|site| !hosts.iter().any(|host| host == site)) {
+            hosts.push(site.to_string());
+        }
+        for host in &hosts {
+            crate::visitor::owner::before_push(ssh, home, name, host, crate::clock::now(), rng, err)?;
+        }
         say(err, format!("[1/3] checking the host key of {host}"));
         let mut never = |_: &azworkspace_core::ssh::HostKey| false;
         trust_host(ssh, home, host, record.ssh_port, None, &mut never)?;

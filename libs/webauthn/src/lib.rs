@@ -18,7 +18,7 @@
 
 #![forbid(unsafe_code)]
 
-use azul_crypto::compat::{es256_verify_der, sha256};
+use azul_crypto::compat::{es256_verify_der, sha256, Rs256Key};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use subtle::ConstantTimeEq;
 
@@ -32,6 +32,8 @@ const P256_SPKI_PREFIX: [u8; 26] = [
 ];
 /// The COSE id of ES256, as `getPublicKeyAlgorithm()` gives it.
 pub const COSE_ES256: i64 = -7;
+/// The COSE id of RS256: the keys that Windows Hello makes on computers whose security chip has RSA only.
+pub const COSE_RS256: i64 = -257;
 /// The fixed head of the authenticator data: the hash of the relying party id, the flags, the counter.
 const AUTH_DATA_HEAD: usize = 32 + 1 + 4;
 /// The longest client data that is read.
@@ -212,7 +214,7 @@ pub fn check_registration(
 pub struct Assertion<'a> {
     pub auth_data: &'a [u8],
     pub client_data_json: &'a [u8],
-    /// The ES256 signature as DER, as WebAuthn carries it.
+    /// The ES256 signature as DER, as WebAuthn carries it (for RS256 the bytes of the signature).
     pub signature_der: &'a [u8],
 }
 
@@ -229,6 +231,42 @@ pub fn verify_assertion(point: &[u8; P256_POINT_LEN], assertion: &Assertion<'_>,
     signed.extend_from_slice(assertion.auth_data);
     signed.extend_from_slice(&sha256(assertion.client_data_json));
     if !es256_verify_der(point, &signed, assertion.signature_der) {
+        return Err(WebauthnError::Signature);
+    }
+    Ok(flags)
+}
+
+/// [`check_registration`] for a relying party that takes the keys of Windows Hello too: ES256 or RS256 (RSA of 2048 to 4096 bits). The key is
+/// kept as its SubjectPublicKeyInfo, as `getPublicKey()` gives it, and [`verify_assertion_of`] reads from it which of the two it is.
+///
+/// # Errors
+///
+/// The refusal of the first check that fails; [`WebauthnError::Key`] for a key that is not the one its algorithm says.
+pub fn check_registration_of(client_data_json: &[u8], auth_data: &[u8], public_key_spki: &[u8], public_key_alg: i64, expected: &Expected<'_>) -> Result<Flags, WebauthnError> {
+    check_client_data(client_data_json, "webauthn.create", expected)?;
+    let flags = check_auth_data(auth_data, expected)?;
+    match public_key_alg {
+        COSE_ES256 => p256_point_of_spki(public_key_spki).map(|_| flags),
+        COSE_RS256 => Rs256Key::public_bits(public_key_spki).map(|_| flags).map_err(|_| WebauthnError::Key),
+        _ => Err(WebauthnError::Key),
+    }
+}
+
+/// [`verify_assertion`] for a key that [`check_registration_of`] took.
+///
+/// # Errors
+///
+/// The refusal of the first check that fails.
+pub fn verify_assertion_of(public_key_spki: &[u8], assertion: &Assertion<'_>, expected: &Expected<'_>) -> Result<Flags, WebauthnError> {
+    if let Ok(point) = p256_point_of_spki(public_key_spki) {
+        return verify_assertion(&point, assertion, expected);
+    }
+    check_client_data(assertion.client_data_json, "webauthn.get", expected)?;
+    let flags = check_auth_data(assertion.auth_data, expected)?;
+    let mut signed = Vec::with_capacity(assertion.auth_data.len() + 32);
+    signed.extend_from_slice(assertion.auth_data);
+    signed.extend_from_slice(&sha256(assertion.client_data_json));
+    if !Rs256Key::verify(public_key_spki, &signed, assertion.signature_der) {
         return Err(WebauthnError::Signature);
     }
     Ok(flags)

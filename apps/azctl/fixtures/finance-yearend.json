@@ -1,0 +1,277 @@
+{
+ "contract": 1,
+ "command": "finance yearend",
+ "env": "dev",
+ "at": 1791590400,
+ "year": 2026,
+ "balance_sheet": {
+  "assets": [
+   {
+    "key": "A",
+    "label": "Anlagevermögen",
+    "cents": 110000,
+    "accounts": []
+   },
+   {
+    "key": "A.I",
+    "label": "Immaterielle Vermögensgegenstände",
+    "cents": 0,
+    "accounts": []
+   },
+   {
+    "key": "A.II",
+    "label": "Sachanlagen",
+    "cents": 110000,
+    "accounts": [
+     [
+      "0670",
+      0
+     ],
+     [
+      "0690",
+      110000
+     ]
+    ]
+   },
+   {
+    "key": "A.III",
+    "label": "Finanzanlagen",
+    "cents": 0,
+    "accounts": []
+   },
+   {
+    "key": "B",
+    "label": "Umlaufvermögen",
+    "cents": 91100,
+    "accounts": []
+   },
+   {
+    "key": "B.I",
+    "label": "Vorräte",
+    "cents": 0,
+    "accounts": []
+   },
+   {
+    "key": "B.II",
+    "label": "Forderungen und sonstige Vermögensgegenstände",
+    "cents": 0,
+    "accounts": []
+   },
+   {
+    "key": "B.III",
+    "label": "Wertpapiere",
+    "cents": 0,
+    "accounts": []
+   },
+   {
+    "key": "B.IV",
+    "label": "Kassenbestand, Bundesbankguthaben, Guthaben bei Kreditinstituten und Schecks",
+    "cents": 91100,
+    "accounts": [
+     [
+      "1800",
+      91100
+     ]
+    ]
+   },
+   {
+    "key": "C",
+    "label": "Rechnungsabgrenzungsposten",
+    "cents": 0,
+    "accounts": []
+   },
+   {
+    "key": "E",
+    "label": "Nicht durch Eigenkapital gedeckter Fehlbetrag",
+    "cents": 98900,
+    "accounts": []
+   }
+  ],
+  "equity_liabilities": [
+   {
+    "key": "A",
+    "label": "Eigenkapital",
+    "cents": 0,
+    "accounts": []
+   },
+   {
+    "key": "A.I",
+    "label": "Gezeichnetes Kapital",
+    "cents": 100000,
+    "accounts": [
+     [
+      "2900",
+      100000
+     ]
+    ]
+   },
+   {
+    "key": "A.II",
+    "label": "Kapitalrücklage",
+    "cents": 0,
+    "accounts": []
+   },
+   {
+    "key": "A.III",
+    "label": "Gewinnrücklagen (gesetzliche Rücklage, § 5a (3) GmbHG)",
+    "cents": 0,
+    "accounts": [
+     [
+      "2930",
+      0
+     ]
+    ]
+   },
+   {
+    "key": "A.IV",
+    "label": "Bilanzgewinn / Bilanzverlust",
+    "cents": -198900,
+    "accounts": []
+   },
+   {
+    "key": "B",
+    "label": "Rückstellungen",
+    "cents": 0,
+    "accounts": []
+   },
+   {
+    "key": "C",
+    "label": "Verbindlichkeiten",
+    "cents": 300000,
+    "accounts": [
+     [
+      "3510",
+      300000
+     ]
+    ]
+   },
+   {
+    "key": "D",
+    "label": "Rechnungsabgrenzungsposten",
+    "cents": 0,
+    "accounts": []
+   }
+  ],
+  "total_assets_cents": 300000,
+  "total_equity_liabilities_cents": 300000
+ },
+ "income_statement": {
+  "lines": [
+   {
+    "key": "1",
+    "label": "Umsatzerlöse",
+    "cents": 240000,
+    "accounts": [
+     [
+      "4338",
+      240000
+     ]
+    ]
+   },
+   {
+    "key": "2",
+    "label": "sonstige Erträge",
+    "cents": 0,
+    "accounts": []
+   },
+   {
+    "key": "3",
+    "label": "Materialaufwand",
+    "cents": -360000,
+    "accounts": [
+     [
+      "5923",
+      -360000
+     ]
+    ]
+   },
+   {
+    "key": "4",
+    "label": "Personalaufwand",
+    "cents": 0,
+    "accounts": []
+   },
+   {
+    "key": "5",
+    "label": "Abschreibungen",
+    "cents": -35900,
+    "accounts": [
+     [
+      "6220",
+      -10000
+     ],
+     [
+      "6260",
+      -25900
+     ]
+    ]
+   },
+   {
+    "key": "6",
+    "label": "sonstige Aufwendungen",
+    "cents": -43000,
+    "accounts": [
+     [
+      "6300",
+      -18000
+     ],
+     [
+      "6825",
+      -25000
+     ]
+    ]
+   },
+   {
+    "key": "7",
+    "label": "Steuern",
+    "cents": 0,
+    "accounts": []
+   },
+   {
+    "key": "8",
+    "label": "Jahresüberschuss / Jahresfehlbetrag",
+    "cents": -198900,
+    "accounts": []
+   }
+  ]
+ },
+ "taxes": {
+  "profit_before_tax_cents": -198900,
+  "loss_used_cents": 0,
+  "loss_carried_cents": 198900,
+  "taxable_income_euros": 0,
+  "corporate_tax_cents": 0,
+  "solidarity_cents": 0,
+  "trade_add_backs_cents": 0,
+  "trade_income_euros": 0,
+  "trade_loss_carried_cents": 198900,
+  "trade_tax_base_cents": 0,
+  "trade_tax_cents": 0,
+  "corporate_prepaid_cents": 0,
+  "trade_prepaid_cents": 0,
+  "corporate_provision_cents": 0,
+  "trade_provision_cents": 0
+ },
+ "reserve": {
+  "loss_carried_before_cents": 0,
+  "allocation_cents": 0,
+  "total_cents": 0
+ },
+ "net_income_cents": -198900,
+ "posted": false,
+ "closing": [],
+ "micro": {
+  "total_assets_cents": 300000,
+  "revenue_cents": 240000,
+  "micro": true
+ },
+ "findings": [
+  "half the share capital is lost: the managing director must call a shareholders' meeting at once (§ 49 (3) GmbHG)",
+  "the equity is used up: check for over-indebtedness (§ 19 InsO) - a positive going-concern forecast for the next 12 months, or a subordination (Rangrücktritt) of the shareholder loans; the managing director's duty to file is § 15a InsO"
+ ],
+ "register_closable": true,
+ "notes": [
+  "A micro company (§ 267a HGB): the balance sheet's lettered items, the eight lines of § 275 (5) HGB; drawn up within six months, adopted within eleven, deposited within twelve.",
+  "`finance yearend --post` puts the provisions into the books and freezes the year's figures; `finance ebilanz` and `finance deposit` file them."
+ ]
+}

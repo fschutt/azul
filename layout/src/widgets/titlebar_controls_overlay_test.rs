@@ -55,3 +55,22 @@ fn the_controls_take_the_ink_of_the_window_text_so_that_they_read_on_the_strip()
         }
     }
 }
+
+#[test]
+fn the_controls_over_a_dark_page_take_its_ink_at_rest_in_every_theme() {
+    let ink = ColorU::new_rgb(0xec, 0xee, 0xf0);
+    for theme in [UiTheme::Flat, UiTheme::Flora] {
+        let overlay = bar(theme).dom_controls_only_in(&ALL, TitlebarButtonSide::Right, Some(ink));
+        let buttons = overlay.children.as_ref()[0].children.as_ref();
+        assert_eq!(buttons.len(), 3, "{theme:?}");
+        for node in std::iter::once(&overlay).chain(buttons) {
+            for dark in [false, true] {
+                let color = tc::resolve(node, CssPropertyType::TextColor, dark, None);
+                assert!(
+                    matches!(&color, Some(CssProperty::TextColor(c)) if c.get_property().map(|c| c.inner) == Some(ink)),
+                    "{theme:?} dark={dark}: {color:?}"
+                );
+            }
+        }
+    }
+}

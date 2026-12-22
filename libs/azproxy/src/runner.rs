@@ -228,6 +228,12 @@ impl Runner<'_> {
         tell(self.shared);
         let mut repeated = 0u32;
         while !stop.load(Ordering::SeqCst) {
+            // The folder was moved away (`azproxy site remove`): the scan of the folders ends this loop within a second. A look would write
+            // the status, and with it make the folder again: the site would stay for ever, with nothing in it.
+            if !self.store.root().is_dir() {
+                thread::sleep(Duration::from_millis(100));
+                continue;
+            }
             let before = self.stamp();
             let planned = self.take_plan();
             if planned != last_plan {

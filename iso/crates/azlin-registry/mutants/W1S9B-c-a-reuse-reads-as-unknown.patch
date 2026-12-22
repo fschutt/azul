@@ -1,0 +1,16 @@
+# row: W1S9B-c-a-reuse-reads-as-unknown
+# why: reuse is classified as unknown: an old token that leaked is refused but the family is not revoked, no revocation row, no log line, no event
+# killers: azlin-registry:s9b_04_once_the_new_token_was_used_the_old_one_is_a_reuse
+#   azlin-registry:s9b_03_a_lost_answer_is_answered_again
+diff --git a/iso/crates/azlin-registry/src/session/refresh.rs b/iso/crates/azlin-registry/src/session/refresh.rs
+--- a/iso/crates/azlin-registry/src/session/refresh.rs
++++ b/iso/crates/azlin-registry/src/session/refresh.rs
+@@ -290,7 +290,7 @@
+         // an old token again, or the previous one once the current one was presented: the token
+         // leaked (the token server accepted the previous one only for a read: no read presents a
+         // token any more, DRIFT X-DELTA-W1S9B-7)
+-        Match::Reused | Match::Previous => return Ok(reuse(ctx, &family, today)),
++        Match::Reused | Match::Previous => return Err(RefreshRefusal::Unauthorized.into()),
+         Match::Unknown => return Err(RefreshRefusal::Unauthorized.into()),
+     };
+     let device = view

@@ -534,8 +534,8 @@ mod autotest_generated {
         assert!(pos.number.get() > 0.0);
         assert!(neg.number.get() < 0.0);
         // Saturation, not wraparound: +inf must not come back out negative.
-        assert_eq!(pos.number.number(), isize::MAX);
-        assert_eq!(neg.number.number(), isize::MIN);
+        assert_eq!(pos.number.number(), crate::props::basic::pixel::MAX_LENGTH_NUMBER);
+        assert_eq!(neg.number.number(), -crate::props::basic::pixel::MAX_LENGTH_NUMBER);
     }
 
     #[test]

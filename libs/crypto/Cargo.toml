@@ -57,6 +57,10 @@ slh-dsa = { version = "0.2", features = ["zeroize"] }
 p256 = { version = "0.14", default-features = false, features = ["ecdsa"] }
 # RS256 for the protocols that fix it (Domain Connect): rsa 0.10, constant-time, blinded signatures.
 rsa = { version = "0.10", default-features = false, features = ["std", "encoding", "pkcs1v15"] }
+# The password hashes of a site's own user table (compat_password): bcrypt is Blowfish with the feature that has its key schedule, and
+# phpass is MD5. Both are checked for that one peer and never made. Both crates were in the lock already.
+blowfish = { version = "0.10", default-features = false, features = ["bcrypt"] }
+md-5 = { version = "0.10", default-features = false }
 argon2 = { version = "0.5.3", default-features = false, features = ["alloc", "zeroize"] }
 getrandom = { version = "0.2", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }

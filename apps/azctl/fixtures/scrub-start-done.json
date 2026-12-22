@@ -1,0 +1,16 @@
+{
+ "contract": 1,
+ "command": "scrub start",
+ "env": "dev",
+ "at": 1760500000,
+ "action": "deep scrub of disk 7",
+ "nodes": [
+  {
+   "node": "ams1-s1",
+   "answer": {
+    "ok": true
+   },
+   "error": null
+  }
+ ]
+}

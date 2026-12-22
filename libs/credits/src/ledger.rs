@@ -14,6 +14,12 @@
 //! - OWNER: only [`Actor::Owner`] raises a limit or switches it off.
 //! - STORAGE: a day of storage is charged in full against the limits; what the balance lacks
 //!   becomes `owed`, and the next deposit pays it first.
+//! - REVERSED: money its provider took back (a chargeback, a returned debit) leaves the balance,
+//!   never the open holds; what the free balance lacks becomes `owed`.
+//! - COLLECTED: what is owed is paid as soon as the free balance has it, by a row of its own.
+//! - SUM: balance, held and owed are the sums of the rows ([`crate::audit`]).
+//! - CLOCK: what a month spent is kept by month, so a clock that jumps and comes back neither
+//!   forgets it nor counts it twice; the days of unpaid storage are counted one at a time.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -23,6 +29,7 @@ use crate::{
     amount::Micros,
     day::{Day, Month},
     refusal::{Bound, Refusal},
+    rule::StorageRule,
 };
 
 /// The monthly limit of a new account and of a new project: 5.00, switched on.
@@ -38,15 +45,14 @@ pub const HOLD_FACTOR_UNKNOWN: u32 = 2000;
 pub const MAX_SEEN: usize = 4096;
 /// The most projects of one account.
 pub const MAX_PROJECTS: usize = 1000;
+/// The most members with a limit of their own in one account.
+pub const MAX_MEMBERS: usize = 1000;
 /// The most open holds of one account.
-pub const MAX_HOLDS: usize = 10_000;
+pub const MAX_HOLDS: usize = 1000;
 /// The longest project or namespace name.
 pub const MAX_NAME: usize = 128;
-/// Days of a blocked account before the first notice, the second notice, and the deletion of
-/// the metered namespaces.
-pub const NOTICE_FIRST_DAYS: u32 = 30;
-pub const NOTICE_SECOND_DAYS: u32 = 75;
-pub const DELETE_DAYS: u32 = 90;
+/// The months a limit's spending is kept for.
+const MONTHS_KEPT: usize = 6;
 
 /// The id that makes an event apply once (a checkout id, a job's receipt id, a request id).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -73,6 +79,8 @@ impl Default for Limit {
 pub enum Scope {
     Account,
     Project(String),
+    /// One member of the network, by its device id.
+    Member(String),
 }
 
 /// Who asks for a limit change. The server maps a request signed by a device of role `owner`
@@ -91,6 +99,8 @@ pub struct Hold {
     pub source: Source,
     pub job: String,
     pub project: String,
+    /// The member whose limit it counts against; none for an owner device.
+    pub member: Option<String>,
     pub cap: Micros,
     pub day: Day,
 }
@@ -100,24 +110,99 @@ pub enum Event {
     /// A redeemed credit token: `amount` in the account's currency.
     Deposit { source: Source, amount: Micros },
     /// Reserve before a cloud job starts: `estimate` times `factor` thousandths, at least `min`.
-    Hold { source: Source, job: String, project: String, estimate: Micros, factor: u32, min: Micros },
+    Hold {
+        source: Source,
+        job: String,
+        project: String,
+        member: Option<String>,
+        estimate: Micros,
+        factor: u32,
+        min: Micros,
+    },
     /// The node's signed receipt: charge `cost` (at most the cap), release the rest.
     Settle { source: Source, hold: HoldId, cost: Micros },
     /// A hold whose lease ended without a receipt: released in full.
     Release { source: Source, hold: HoldId },
-    /// One day of metered storage of a namespace.
-    StorageDay { source: Source, namespace: String, project: String, cost: Micros },
+    /// What a project stored on the day `of`.
+    StorageDay { source: Source, of: Day, project: String, cost: Micros },
     /// Set the limit of the account or of a project.
     SetLimit { source: Source, scope: Scope, limit: Limit, by: Actor },
     /// Pay back available credit (on request, to the original method).
     Refund { source: Source, amount: Micros },
+    /// A refund its provider refused: the amount is in the balance again.
+    Returned { source: Source, amount: Micros },
+    /// Money its provider took back: a chargeback, a returned debit, a refund made there.
+    Reversal { source: Source, amount: Micros },
+    /// Set the automatic top-up.
+    SetAuto { source: Source, auto: AutoRule, by: Actor },
+    /// An automatic charge starts: it counts in the month before the provider is asked.
+    AutoStart { source: Source },
+    /// The automatic charge `charge` ended. One that failed switches the automatic top-up off.
+    AutoEnd { source: Source, charge: Source, end: ChargeEnd },
+}
+
+/// How an automatic charge ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChargeEnd {
+    Paid,
+    Failed,
+    /// The provider was never asked: the owner switched the automatic top-up off before.
+    Dropped,
+}
+
+/// The automatic top-up: off by default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AutoRule {
+    pub on: bool,
+    /// Tops up once less than this is available.
+    pub below: Micros,
+    pub amount: Micros,
+    /// The most it charges in a calendar month (UTC).
+    pub month_max: Micros,
+}
+
+/// An automatic charge that has not ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutoCharge {
+    pub source: Source,
+    pub amount: Micros,
+    pub month: Month,
+}
+
+/// Why the automatic top-up switched itself off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoStop {
+    /// Its last charge failed.
+    Failed,
+    /// Money went back, by a refund or a chargeback: whoever takes money back is not charged for
+    /// the gap it leaves.
+    MoneyBack,
+}
+
+/// The automatic top-up and what it did.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Auto {
+    pub rule: AutoRule,
+    pub pending: Option<AutoCharge>,
+    /// What switched it off, when that was not its owner; setting it again clears this.
+    pub stopped: Option<AutoStop>,
+    pub(crate) charged: ByMonth,
 }
 
 impl Event {
     /// Whether the event moves money in or out of the balance: its source is kept for good.
     #[must_use]
     pub fn kept_for_good(&self) -> bool {
-        matches!(self, Event::Deposit { .. } | Event::Refund { .. } | Event::StorageDay { .. })
+        matches!(
+            self,
+            Event::Deposit { .. }
+                | Event::Refund { .. }
+                | Event::Returned { .. }
+                | Event::Reversal { .. }
+                | Event::StorageDay { .. }
+                | Event::AutoStart { .. }
+                | Event::AutoEnd { .. }
+        )
     }
 
     #[must_use]
@@ -129,7 +214,12 @@ impl Event {
             | Event::Release { source, .. }
             | Event::StorageDay { source, .. }
             | Event::SetLimit { source, .. }
-            | Event::Refund { source, .. } => source,
+            | Event::Refund { source, .. }
+            | Event::Returned { source, .. }
+            | Event::Reversal { source, .. }
+            | Event::SetAuto { source, .. }
+            | Event::AutoStart { source }
+            | Event::AutoEnd { source, .. } => source,
         }
     }
 }
@@ -141,15 +231,26 @@ pub enum RowKind {
     /// `amount` is the cap.
     Hold { hold: HoldId, job: String, project: String },
     /// `amount` is the cost; `released` went back.
-    Settle { hold: HoldId, released: Micros },
+    Settle { hold: HoldId, job: String, project: String, released: Micros },
     /// `amount` went back.
-    Release { hold: HoldId },
-    /// `amount` is the day's cost; `owed` of it the balance lacked.
-    StorageDay { namespace: String, project: String, owed: Micros },
+    Release { hold: HoldId, job: String },
+    /// `amount` is the cost of the day `of`; `owed` of it the balance lacked.
+    StorageDay { of: Day, project: String, owed: Micros },
     /// `amount` is the new monthly limit.
     Limit { scope: Scope, on: bool },
     /// `amount` went out.
     Refund,
+    /// `amount` came back.
+    Returned,
+    /// `amount` was taken back; `owed` of it the free balance lacked.
+    Reversal { owed: Micros },
+    /// `amount` is one automatic top-up.
+    AutoSet { on: bool },
+    /// `amount` is asked of the provider; the balance moves with the deposit.
+    AutoStart,
+    AutoEnd { end: ChargeEnd },
+    /// `amount` of what was owed is paid from the balance.
+    Collected,
 }
 
 /// One journal row. The journal is append-only; the balance is the sum of its rows.
@@ -162,6 +263,7 @@ pub struct Row {
     pub amount: Micros,
     pub balance: Micros,
     pub held: Micros,
+    pub owed: Micros,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -172,48 +274,61 @@ pub enum Outcome {
     Refused(Refusal),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum NoticeKind {
-    First,
-    Second,
-    Delete,
-}
-
-/// A storage notice of a blocked account. Each one goes out with an export link, valid until
-/// `delete_on`.
+/// What metered storage may do now. Reads go on until it is archived.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Notice {
-    pub kind: NoticeKind,
-    pub blocked_since: Day,
-    pub delete_on: Day,
+pub enum StorageMode {
+    Writable,
+    ReadOnly,
+    Archived,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Spend {
-    limit: Limit,
-    month: Month,
-    spent: Micros,
+/// What the storage of the days that are not charged yet comes to, today with the bytes counted so
+/// far.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct StorageDue {
+    /// All projects of the account.
+    pub account: Micros,
+    pub project: Micros,
 }
 
-impl Spend {
-    fn new(today: Day) -> Spend {
-        Spend { limit: Limit::default(), month: today.month(), spent: Micros::ZERO }
-    }
+/// Amounts by calendar month: a clock that jumps to another month and back finds the month's
+/// amount as it left it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct ByMonth(pub(crate) BTreeMap<Month, Micros>);
 
-    fn spent_in(&self, month: Month) -> Micros {
-        if self.month == month {
-            self.spent
-        } else {
-            Micros::ZERO
-        }
+impl ByMonth {
+    fn get(&self, month: Month) -> Micros {
+        self.0.get(&month).copied().unwrap_or(Micros::ZERO)
     }
 
     fn add(&mut self, month: Month, amount: Micros) {
-        if self.month != month {
-            self.month = month;
-            self.spent = Micros::ZERO;
+        if amount == Micros::ZERO {
+            return;
         }
-        self.spent = self.spent.checked_add(amount).unwrap_or(Micros(u64::MAX));
+        let sum = self.get(month).checked_add(amount).unwrap_or(Micros(u64::MAX));
+        self.0.insert(month, sum);
+        while self.0.len() > MONTHS_KEPT {
+            let Some(oldest) = self.0.keys().find(|m| **m != month).copied() else { return };
+            self.0.remove(&oldest);
+        }
+    }
+
+    fn take(&mut self, month: Month, amount: Micros) {
+        if let Some(sum) = self.0.get_mut(&month) {
+            *sum = sum.saturating_sub(amount);
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct Spend {
+    pub(crate) limit: Limit,
+    pub(crate) spent: ByMonth,
+}
+
+impl Spend {
+    fn add(&mut self, month: Month, amount: Micros) {
+        self.spent.add(month, amount);
     }
 
     /// What is left of the limit this month after `held`; `u64::MAX` when the limit is off.
@@ -221,7 +336,11 @@ impl Spend {
         if !self.limit.on {
             return Micros(u64::MAX);
         }
-        self.limit.monthly.saturating_sub(self.spent_in(month)).saturating_sub(held)
+        self.limit.monthly.saturating_sub(self.spent.get(month)).saturating_sub(held)
+    }
+
+    fn used(&self, month: Month, held: Micros) -> Micros {
+        self.spent.get(month).checked_add(held).unwrap_or(Micros(u64::MAX))
     }
 }
 
@@ -244,48 +363,92 @@ pub struct Status {
     pub available: Micros,
     pub account: LimitView,
     pub projects: Vec<(String, LimitView)>,
+    pub members: Vec<(String, LimitView)>,
     pub storage_writable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ledger {
-    currency: Currency,
-    balance: Micros,
-    held: Micros,
-    owed: Micros,
-    account: Spend,
-    projects: BTreeMap<String, Spend>,
-    holds: BTreeMap<HoldId, Hold>,
-    next_hold: u64,
-    next_seq: u64,
+    pub(crate) currency: Currency,
+    /// Whether credit ever came in: from then on the currency is fixed.
+    pub(crate) paid: bool,
+    pub(crate) balance: Micros,
+    pub(crate) held: Micros,
+    pub(crate) owed: Micros,
+    pub(crate) account: Spend,
+    pub(crate) projects: BTreeMap<String, Spend>,
+    pub(crate) members: BTreeMap<String, Spend>,
+    pub(crate) holds: BTreeMap<HoldId, Hold>,
+    pub(crate) next_hold: u64,
+    pub(crate) next_seq: u64,
     /// The ring of the latest sources of limit changes, holds, settles and releases.
-    seen: VecDeque<Source>,
+    pub(crate) seen: VecDeque<Source>,
     /// The source of every applied deposit, refund and storage day, for good.
-    kept: BTreeSet<Source>,
+    pub(crate) kept: BTreeSet<Source>,
     /// The source of each open hold.
-    open: BTreeMap<Source, HoldId>,
-    blocked_since: Option<Day>,
+    pub(crate) open: BTreeMap<Source, HoldId>,
+    pub(crate) auto: Auto,
+    /// Whether metered storage was ever charged.
+    pub(crate) stores: bool,
+    /// The days storage was kept without credit, and the last day that was counted.
+    pub(crate) unpaid_days: u32,
+    pub(crate) unpaid_day: Option<Day>,
 }
 
 impl Ledger {
-    /// A new account in `currency`, fixed for its life (P-01), with the default limit.
+    /// A new account in `currency` with the default limit. The first deposit fixes the currency
+    /// for the account's life (P-01).
     #[must_use]
-    pub fn new(currency: Currency, today: Day) -> Ledger {
+    pub fn new(currency: Currency) -> Ledger {
         Ledger {
             currency,
+            paid: false,
             balance: Micros::ZERO,
             held: Micros::ZERO,
             owed: Micros::ZERO,
-            account: Spend::new(today),
+            account: Spend::default(),
             projects: BTreeMap::new(),
+            members: BTreeMap::new(),
             holds: BTreeMap::new(),
             next_hold: 1,
             next_seq: 1,
             seen: VecDeque::new(),
             kept: BTreeSet::new(),
             open: BTreeMap::new(),
-            blocked_since: Some(today),
+            auto: Auto::default(),
+            stores: false,
+            unpaid_days: 0,
+            unpaid_day: None,
         }
+    }
+
+    /// The currency of a deposit that is about to apply: the first one fixes the account's.
+    ///
+    /// # Errors
+    /// [`Refusal::Currency`]: the account is in another one.
+    pub fn take_currency(&mut self, currency: &Currency) -> Result<(), Refusal> {
+        if self.paid && *currency != self.currency {
+            return Err(Refusal::Currency { account: self.currency.clone(), asked: currency.clone() });
+        }
+        self.currency = currency.clone();
+        Ok(())
+    }
+
+    /// Whether credit ever came in.
+    #[must_use]
+    pub fn paid(&self) -> bool {
+        self.paid
+    }
+
+    #[must_use]
+    pub fn auto(&self) -> &Auto {
+        &self.auto
+    }
+
+    /// Marks `source` as applied before: a caller that keeps the journal in a database asks it
+    /// for the one source of the event at hand.
+    pub fn note_applied(&mut self, source: Source) {
+        self.kept.insert(source);
     }
 
     #[must_use]
@@ -338,20 +501,23 @@ impl Ledger {
         let for_good = event.kept_for_good();
         let result = match event {
             Event::Deposit { amount, .. } => self.deposit(amount),
-            Event::Hold { job, project, estimate, factor, min, .. } => {
-                self.take_hold(&source, job, project, estimate, factor, min, today)
+            Event::Hold { job, project, member, estimate, factor, min, .. } => {
+                self.take_hold(&source, job, project, member, estimate, factor, min, today)
             }
             Event::Settle { hold, cost, .. } => self.settle(hold, Some(cost), today),
             Event::Release { hold, .. } => self.settle(hold, None, today),
-            Event::StorageDay { namespace, project, cost, .. } => {
-                self.storage_day(namespace, project, cost, today)
-            }
-            Event::SetLimit { scope, limit, by, .. } => self.set_limit(scope, limit, by, today),
+            Event::StorageDay { of, project, cost, .. } => self.storage_day(of, project, cost, today),
+            Event::SetLimit { scope, limit, by, .. } => self.set_limit(scope, limit, by),
             Event::Refund { amount, .. } => self.refund(amount),
+            Event::Returned { amount, .. } => self.returned(amount),
+            Event::Reversal { amount, .. } => self.reversal(amount),
+            Event::SetAuto { auto, by, .. } => self.set_auto(auto, by),
+            Event::AutoStart { .. } => self.auto_start(&source, today),
+            Event::AutoEnd { charge, end, .. } => self.auto_end(&charge, end),
         };
         match result {
             Err(refusal) => Outcome::Refused(refusal),
-            Ok(parts) => {
+            Ok((kind, amount)) => {
                 if for_good {
                     self.kept.insert(source.clone());
                 } else {
@@ -360,51 +526,57 @@ impl Ledger {
                         self.seen.pop_front();
                     }
                 }
-                self.update_blocked(today);
-                let rows = parts
-                    .into_iter()
-                    .map(|(kind, amount)| {
-                        let row = Row {
-                            seq: self.next_seq,
-                            day: today,
-                            source: source.clone(),
-                            kind,
-                            amount,
-                            balance: self.balance,
-                            held: self.held,
-                        };
-                        self.next_seq += 1;
-                        row
-                    })
-                    .collect();
+                let mut rows = vec![self.row(source.clone(), kind, amount, today)];
+                let due = self.owed.min(self.balance.saturating_sub(self.held));
+                if due > Micros::ZERO {
+                    self.balance = self.balance.saturating_sub(due);
+                    self.owed = self.owed.saturating_sub(due);
+                    rows.push(self.row(Source(format!("{}+owed", source.0)), RowKind::Collected, due, today));
+                }
+                if !self.unpaid() {
+                    self.unpaid_days = 0;
+                    self.unpaid_day = None;
+                }
                 Outcome::Applied(rows)
             }
         }
     }
 
-    fn deposit(&mut self, amount: Micros) -> Result<Vec<(RowKind, Micros)>, Refusal> {
+    fn row(&mut self, source: Source, kind: RowKind, amount: Micros, day: Day) -> Row {
+        let row = Row { seq: self.next_seq, day, source, kind, amount, balance: self.balance, held: self.held, owed: self.owed };
+        self.next_seq += 1;
+        row
+    }
+
+    fn deposit(&mut self, amount: Micros) -> Result<(RowKind, Micros), Refusal> {
         let owed_paid = amount.min(self.owed);
         let rest = amount.saturating_sub(owed_paid);
         self.balance = self.balance.checked_add(rest).ok_or(Refusal::Overflow)?;
         self.owed = self.owed.saturating_sub(owed_paid);
-        Ok(vec![(RowKind::Deposit { owed_paid }, amount)])
+        self.paid = true;
+        Ok((RowKind::Deposit { owed_paid }, amount))
     }
 
     /// The project's spend as it stands, or a new one with the default limit; checks the name
     /// and the room for one more project, and changes nothing.
-    fn project(&self, name: &str, today: Day) -> Result<Spend, Refusal> {
-        check_name(name)?;
-        match self.projects.get(name) {
-            Some(spend) => Ok(spend.clone()),
-            None if self.projects.len() >= MAX_PROJECTS => {
-                Err(Refusal::Full { what: "projects", max: MAX_PROJECTS })
-            }
-            None => Ok(Spend::new(today)),
-        }
+    fn project(&self, name: &str) -> Result<Spend, Refusal> {
+        spend_of(&self.projects, name, "projects", MAX_PROJECTS)
+    }
+
+    fn member(&self, id: &str) -> Result<Spend, Refusal> {
+        spend_of(&self.members, id, "members", MAX_MEMBERS)
+    }
+
+    fn held_where(&self, of: impl Fn(&Hold) -> bool) -> Micros {
+        Micros(self.holds.values().filter(|h| of(h)).map(|h| h.cap.0).fold(0, u64::saturating_add))
     }
 
     fn held_by(&self, project: &str) -> Micros {
-        Micros(self.holds.values().filter(|h| h.project == project).map(|h| h.cap.0).sum())
+        self.held_where(|h| h.project == project)
+    }
+
+    fn held_by_member(&self, member: &str) -> Micros {
+        self.held_where(|h| h.member.as_deref() == Some(member))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -413,58 +585,62 @@ impl Ledger {
         source: &Source,
         job: String,
         project: String,
+        member: Option<String>,
         estimate: Micros,
         factor: u32,
         min: Micros,
         today: Day,
-    ) -> Result<Vec<(RowKind, Micros)>, Refusal> {
+    ) -> Result<(RowKind, Micros), Refusal> {
         if self.holds.len() >= MAX_HOLDS {
             return Err(Refusal::Full { what: "open holds", max: MAX_HOLDS });
         }
+        check_name(&job)?;
         let month = today.month();
-        let spend = self.project(&project, today)?;
+        let spend = self.project(&project)?;
+        let own = member.as_deref().map(|m| self.member(m)).transpose()?;
         let factor = u128::from(factor.clamp(1000, 10_000));
         let want = u64::try_from((u128::from(estimate.0) * factor).div_ceil(1000)).unwrap_or(u64::MAX);
         let needed = Micros(min.0.max(1));
         let want = Micros(want.max(needed.0));
-        let project_held = self.held_by(&project);
-        let bounds = [
-            (Bound::ProjectLimit, spend.left(month, project_held), &spend),
-            (Bound::AccountLimit, self.account.left(month, self.held), &self.account),
-        ];
+        let mut bounds = vec![(Bound::ProjectLimit, &spend, self.held_by(&project))];
+        if let (Some(id), Some(own)) = (&member, &own) {
+            bounds.push((Bound::MemberLimit, own, self.held_by_member(id)));
+        }
+        bounds.push((Bound::AccountLimit, &self.account, self.held));
         let available = self.available();
         let mut cap = want.min(available);
-        for (_, left, _) in &bounds {
-            cap = cap.min(*left);
+        for (_, s, held) in &bounds {
+            cap = cap.min(s.left(month, *held));
         }
         if cap < needed {
             let (bound, left, used, limit) = bounds
                 .iter()
-                .filter(|(_, left, _)| *left < needed)
-                .map(|(b, left, s)| {
-                    let held = if *b == Bound::ProjectLimit { project_held } else { self.held };
-                    (*b, *left, s.spent_in(month).checked_add(held).unwrap_or(Micros(u64::MAX)), s.limit.monthly)
-                })
-                .next()
+                .map(|(b, s, held)| (*b, s.left(month, *held), s.used(month, *held), s.limit.monthly))
+                .find(|(_, left, ..)| *left < needed)
                 .unwrap_or((Bound::Balance, available, Micros::ZERO, Micros::ZERO));
-            return Err(Refusal::Spend { bound, needed, left, used, limit, month, project });
+            return Err(Refusal::Spend { bound, needed, left, used, limit, month, project, member });
         }
+        let held = self.held.checked_add(cap).ok_or(Refusal::Overflow)?;
         let id = HoldId(self.next_hold);
         self.next_hold += 1;
-        self.held = self.held.checked_add(cap).ok_or(Refusal::Overflow)?;
+        self.held = held;
         self.projects.entry(project.clone()).or_insert(spend);
+        if let (Some(id), Some(own)) = (&member, own) {
+            self.members.entry(id.clone()).or_insert(own);
+        }
         self.open.insert(source.clone(), id);
-        self.holds.insert(id, Hold { id, source: source.clone(), job: job.clone(), project: project.clone(), cap, day: today });
-        Ok(vec![(RowKind::Hold { hold: id, job, project }, cap)])
+        let hold = Hold { id, source: source.clone(), job: job.clone(), project: project.clone(), member, cap, day: today };
+        self.holds.insert(id, hold);
+        Ok((RowKind::Hold { hold: id, job, project }, cap))
     }
 
     /// Settle with a cost, or release in full with `None`.
-    fn settle(&mut self, id: HoldId, cost: Option<Micros>, today: Day) -> Result<Vec<(RowKind, Micros)>, Refusal> {
+    fn settle(&mut self, id: HoldId, cost: Option<Micros>, today: Day) -> Result<(RowKind, Micros), Refusal> {
         let hold = self.holds.remove(&id).ok_or(Refusal::UnknownHold { hold: id.0 })?;
         self.open.remove(&hold.source);
         self.held = self.held.saturating_sub(hold.cap);
         let Some(cost) = cost else {
-            return Ok(vec![(RowKind::Release { hold: id }, hold.cap)]);
+            return Ok((RowKind::Release { hold: id, job: hold.job }, hold.cap));
         };
         let cost = cost.min(hold.cap);
         // COVERED: the balance held the cap, so it holds the cost.
@@ -474,125 +650,225 @@ impl Ledger {
         if let Some(p) = self.projects.get_mut(&hold.project) {
             p.add(month, cost);
         }
-        Ok(vec![(RowKind::Settle { hold: id, released: hold.cap.saturating_sub(cost) }, cost)])
+        if let Some(m) = hold.member.as_ref().and_then(|m| self.members.get_mut(m)) {
+            m.add(month, cost);
+        }
+        let released = hold.cap.saturating_sub(cost);
+        Ok((RowKind::Settle { hold: id, job: hold.job, project: hold.project, released }, cost))
     }
 
     fn storage_day(
         &mut self,
-        namespace: String,
+        of: Day,
         project: String,
         cost: Micros,
         today: Day,
-    ) -> Result<Vec<(RowKind, Micros)>, Refusal> {
-        check_name(&namespace)?;
-        let mut spend = self.project(&project, today)?;
+    ) -> Result<(RowKind, Micros), Refusal> {
+        // the bytes were stored: a day is charged to the account also when its list of projects is
+        // full (`storage` lets such a project write nothing)
+        let known = match self.project(&project) {
+            Ok(spend) => Some(spend),
+            Err(Refusal::Full { .. }) => None,
+            Err(r) => return Err(r),
+        };
         let month = today.month();
         let free = self.balance.saturating_sub(self.held);
         let charged = cost.min(free);
         let owed = cost.saturating_sub(charged);
         let total_owed = self.owed.checked_add(owed).ok_or(Refusal::Overflow)?;
-        spend.add(month, cost);
-        self.projects.insert(project.clone(), spend);
+        if let Some(mut spend) = known {
+            spend.add(month, cost);
+            self.projects.insert(project.clone(), spend);
+        }
         self.account.add(month, cost);
         self.balance = self.balance.saturating_sub(charged);
         self.owed = total_owed;
-        Ok(vec![(RowKind::StorageDay { namespace, project, owed }, cost)])
+        self.stores = true;
+        Ok((RowKind::StorageDay { of, project, owed }, cost))
     }
 
-    fn set_limit(&mut self, scope: Scope, limit: Limit, by: Actor, today: Day) -> Result<Vec<(RowKind, Micros)>, Refusal> {
+    fn set_limit(&mut self, scope: Scope, limit: Limit, by: Actor) -> Result<(RowKind, Micros), Refusal> {
         if limit.monthly > MAX_LIMIT {
             return Err(Refusal::LimitTooHigh { max: MAX_LIMIT });
         }
-        let mut project = match &scope {
-            Scope::Account => None,
-            Scope::Project(name) => Some(self.project(name, today)?),
+        let mut spend = match &scope {
+            Scope::Account => self.account.clone(),
+            Scope::Project(name) => self.project(name)?,
+            Scope::Member(id) => self.member(id)?,
         };
-        let current = project.as_ref().map_or(self.account.limit, |p| p.limit);
-        let lowers = limit.on && (!current.on || limit.monthly <= current.monthly);
+        let lowers = limit.on && (!spend.limit.on || limit.monthly <= spend.limit.monthly);
         if by == Actor::Grant && !lowers {
             return Err(Refusal::OwnerOnly { scope });
         }
-        match (&scope, project.as_mut()) {
-            (Scope::Project(name), Some(p)) => {
-                p.limit = limit;
-                self.projects.insert(name.clone(), p.clone());
+        spend.limit = limit;
+        match &scope {
+            Scope::Account => self.account = spend,
+            Scope::Project(name) => {
+                self.projects.insert(name.clone(), spend);
             }
-            _ => self.account.limit = limit,
+            Scope::Member(id) => {
+                self.members.insert(id.clone(), spend);
+            }
         }
-        Ok(vec![(RowKind::Limit { scope, on: limit.on }, limit.monthly)])
+        Ok((RowKind::Limit { scope, on: limit.on }, limit.monthly))
     }
 
-    fn refund(&mut self, amount: Micros) -> Result<Vec<(RowKind, Micros)>, Refusal> {
+    fn refund(&mut self, amount: Micros) -> Result<(RowKind, Micros), Refusal> {
         let available = self.available();
         if amount > available {
             return Err(Refusal::RefundAboveAvailable { available });
         }
         self.balance = self.balance.saturating_sub(amount);
-        Ok(vec![(RowKind::Refund, amount)])
+        self.stop_auto(AutoStop::MoneyBack);
+        Ok((RowKind::Refund, amount))
     }
 
-    fn blocked(&self, today: Day) -> bool {
-        let month = today.month();
-        self.available() == Micros::ZERO || self.owed > Micros::ZERO || self.account.left(month, self.held) == Micros::ZERO
+    fn returned(&mut self, amount: Micros) -> Result<(RowKind, Micros), Refusal> {
+        self.balance = self.balance.checked_add(amount).ok_or(Refusal::Overflow)?;
+        Ok((RowKind::Returned, amount))
     }
 
-    fn update_blocked(&mut self, today: Day) {
-        match (self.blocked(today), self.blocked_since) {
-            (true, None) => self.blocked_since = Some(today),
-            (false, Some(_)) => self.blocked_since = None,
-            _ => {}
+    fn reversal(&mut self, amount: Micros) -> Result<(RowKind, Micros), Refusal> {
+        let taken = amount.min(self.balance.saturating_sub(self.held));
+        let owed = amount.saturating_sub(taken);
+        self.owed = self.owed.checked_add(owed).ok_or(Refusal::Overflow)?;
+        self.balance = self.balance.saturating_sub(taken);
+        self.stop_auto(AutoStop::MoneyBack);
+        Ok((RowKind::Reversal { owed }, amount))
+    }
+
+    /// Switches the automatic top-up off and keeps why; one that was off stays as it was.
+    fn stop_auto(&mut self, why: AutoStop) {
+        if self.auto.rule.on {
+            self.auto.rule.on = false;
+            self.auto.stopped = Some(why);
         }
     }
 
-    /// Whether metered storage of `project` takes writes today: the account has credit
-    /// available, owes nothing, and both limits have room. Reads go on in every case.
+    fn set_auto(&mut self, auto: AutoRule, by: Actor) -> Result<(RowKind, Micros), Refusal> {
+        if auto.on && by != Actor::Owner {
+            return Err(Refusal::AutoOwnerOnly);
+        }
+        if auto.on && (auto.amount == Micros::ZERO || auto.below == Micros::ZERO || auto.month_max < auto.amount) {
+            return Err(Refusal::AutoAmounts);
+        }
+        // switched off, it keeps the amounts it had: they show what was set
+        self.auto.rule = if auto.on { auto } else { AutoRule { on: false, ..self.auto.rule } };
+        self.auto.stopped = None;
+        Ok((RowKind::AutoSet { on: auto.on }, self.auto.rule.amount))
+    }
+
+    /// The amount of the automatic top-up that is due now, if one is.
     #[must_use]
-    pub fn storage_writable(&self, project: &str, today: Day) -> bool {
-        if self.blocked(today) {
+    pub fn auto_due(&self, today: Day) -> Option<Micros> {
+        let r = self.auto.rule;
+        let charged = self.auto.charged.get(today.month()).checked_add(r.amount)?;
+        let due = r.on && self.auto.pending.is_none() && self.available() < r.below && charged <= r.month_max;
+        due.then_some(r.amount)
+    }
+
+    /// What the automatic top-up charged in the month of `today`, a charge under way included.
+    #[must_use]
+    pub fn auto_charged(&self, today: Day) -> Micros {
+        self.auto.charged.get(today.month())
+    }
+
+    fn auto_start(&mut self, source: &Source, today: Day) -> Result<(RowKind, Micros), Refusal> {
+        let amount = self.auto_due(today).ok_or(Refusal::AutoNotDue)?;
+        let month = today.month();
+        self.auto.charged.add(month, amount);
+        self.auto.pending = Some(AutoCharge { source: source.clone(), amount, month });
+        Ok((RowKind::AutoStart, amount))
+    }
+
+    fn auto_end(&mut self, charge: &Source, end: ChargeEnd) -> Result<(RowKind, Micros), Refusal> {
+        let ended = self.auto.pending.take_if(|p| p.source == *charge).ok_or(Refusal::AutoNotDue)?;
+        if end != ChargeEnd::Paid {
+            self.auto.charged.take(ended.month, ended.amount);
+        }
+        if end == ChargeEnd::Failed {
+            self.stop_auto(AutoStop::Failed);
+        }
+        Ok((RowKind::AutoEnd { end }, ended.amount))
+    }
+
+    /// The first day the automatic top-up may be due: `today`, or the first of the next month once
+    /// this one's maximum leaves no room for a charge.
+    #[must_use]
+    pub fn auto_from(&self, today: Day) -> Day {
+        let r = self.auto.rule;
+        let month = today.month();
+        let room = self.auto.charged.get(month).checked_add(r.amount).is_some_and(|c| c <= r.month_max);
+        if room || self.auto.pending.is_some() {
+            today
+        } else {
+            today.plus(month.days().saturating_sub(today.date().2) + 1)
+        }
+    }
+
+    /// Whether the account has nothing available or owes for storage it used.
+    #[must_use]
+    pub fn unpaid(&self) -> bool {
+        self.available() == Micros::ZERO || self.owed > Micros::ZERO
+    }
+
+    /// Whether metered storage was ever charged.
+    #[must_use]
+    pub fn stores(&self) -> bool {
+        self.stores
+    }
+
+    /// The last day that was counted as one of storage without credit.
+    #[must_use]
+    pub fn unpaid_day(&self) -> Option<Day> {
+        self.unpaid_day
+    }
+
+    /// The days storage was kept without credit so far.
+    #[must_use]
+    pub fn unpaid_days(&self) -> u32 {
+        self.unpaid_days
+    }
+
+    /// Counts `today` as one day of storage without credit; whether it changed anything. A day
+    /// counts once and only after the last one counted, so a clock that jumps ahead adds one
+    /// day, never the days between. A last one more than a day ahead is of a clock that was
+    /// wrong, and holds nothing up.
+    pub fn count_unpaid_day(&mut self, today: Day) -> bool {
+        let counted = |d: Day| today <= d && d <= today.plus(1);
+        if !self.stores || !self.unpaid() || self.unpaid_day.is_some_and(counted) {
             return false;
         }
-        match self.projects.get(project) {
-            Some(p) => p.left(today.month(), self.held_by(project)) > Micros::ZERO,
-            None => true,
+        self.unpaid_days = self.unpaid_days.saturating_add(1);
+        self.unpaid_day = Some(today);
+        true
+    }
+
+    /// What metered storage of `project` may do on `today`. Writes need credit and room in both
+    /// limits for `due`, what the days that are not charged yet will cost; a used-up limit alone
+    /// never archives anything, since the storage is paid for. A project the account has no room
+    /// for writes nothing.
+    #[must_use]
+    pub fn storage(&self, project: &str, today: Day, rule: &StorageRule, due: StorageDue) -> StorageMode {
+        if self.unpaid() {
+            return if self.unpaid_days >= rule.archive_after() { StorageMode::Archived } else { StorageMode::ReadOnly };
         }
-    }
-
-    /// The day the account became blocked, while it is.
-    #[must_use]
-    pub fn blocked_since(&self) -> Option<Day> {
-        self.blocked_since
-    }
-
-    /// The notice due today for metered storage: the latest threshold crossed that is later
-    /// than `sent` (the last notice already sent). The caller sends it to accounts that hold
-    /// metered storage.
-    #[must_use]
-    pub fn storage_notice(&self, today: Day, sent: Option<NoticeKind>) -> Option<Notice> {
-        let since = self.blocked_since?;
-        let days = today.since(since);
-        let kind = if days >= DELETE_DAYS {
-            NoticeKind::Delete
-        } else if days >= NOTICE_SECOND_DAYS {
-            NoticeKind::Second
-        } else if days >= NOTICE_FIRST_DAYS {
-            NoticeKind::First
+        let month = today.month();
+        let own = self.project(project).map_or(Micros::ZERO, |p| p.left(month, self.held_by(project)));
+        let fits = |left: Micros, due: Micros| left > due || (left == due && due > Micros::ZERO);
+        let room = fits(self.available(), due.account) && fits(self.account.left(month, self.held), due.account) && fits(own, due.project);
+        if room {
+            StorageMode::Writable
         } else {
-            return None;
-        };
-        if sent.is_some_and(|s| s >= kind) {
-            return None;
+            StorageMode::ReadOnly
         }
-        Some(Notice { kind, blocked_since: since, delete_on: since.plus(DELETE_DAYS) })
     }
 
     /// The account at a glance on `today`.
     #[must_use]
     pub fn status(&self, today: Day) -> Status {
         let month = today.month();
-        let view = |s: &Spend, held: Micros| LimitView {
-            limit: s.limit,
-            used: s.spent_in(month).checked_add(held).unwrap_or(Micros(u64::MAX)),
-        };
+        let view = |s: &Spend, held: Micros| LimitView { limit: s.limit, used: s.used(month, held) };
         Status {
             currency: self.currency.clone(),
             month,
@@ -602,8 +878,20 @@ impl Ledger {
             available: self.available(),
             account: view(&self.account, self.held),
             projects: self.projects.iter().map(|(n, s)| (n.clone(), view(s, self.held_by(n)))).collect(),
-            storage_writable: !self.blocked(today),
+            members: self.members.iter().map(|(n, s)| (n.clone(), view(s, self.held_by_member(n)))).collect(),
+            storage_writable: !self.unpaid() && self.account.left(month, self.held) > Micros::ZERO,
         }
+    }
+}
+
+/// The spend of `name` as it stands, or a new one with the default limit; checks the name and the
+/// room for one more.
+fn spend_of(of: &BTreeMap<String, Spend>, name: &str, what: &'static str, max: usize) -> Result<Spend, Refusal> {
+    check_name(name)?;
+    match of.get(name) {
+        Some(spend) => Ok(spend.clone()),
+        None if of.len() >= max => Err(Refusal::Full { what, max }),
+        None => Ok(Spend::default()),
     }
 }
 
@@ -619,3 +907,7 @@ fn check_name(name: &str) -> Result<(), Refusal> {
 #[cfg(test)]
 #[path = "ledger_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "ledger_prop_test.rs"]
+mod prop_tests;

@@ -1,0 +1,35 @@
+{
+ "source": "icloud-notes",
+ "id": "n-006",
+ "title": "Bilder",
+ "bodyHtml": "<div>Bilder</div><img src=\"/pic.png\" alt=\"lake.png\"><img src=\"blob:http://127.0.0.1:41693/7b6fadca-c675-4714-9534-95fd9c771649\" alt=\"\"><img src=\"https://other.example/x.png\" alt=\"far.png\"><img src=\"/slow.png\" alt=\"slow.png\">",
+ "folder": "Notes",
+ "created": "2026-03-03T03:03:00Z",
+ "modified": "2026-03-03T03:03:00Z",
+ "files": [
+  {
+   "src": "/pic.png",
+   "file": "files/n-006-1.png",
+   "name": "lake.png",
+   "size": 9
+  },
+  {
+   "src": "blob:http://127.0.0.1:41693/7b6fadca-c675-4714-9534-95fd9c771649",
+   "file": "files/n-006-2.png",
+   "name": "",
+   "size": 9
+  },
+  {
+   "src": "/slow.png",
+   "file": "files/n-006-3.png",
+   "name": "slow.png",
+   "size": 4
+  }
+ ],
+ "missing": [
+  {
+   "name": "far.png",
+   "reason": "on another site"
+  }
+ ]
+}

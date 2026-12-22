@@ -544,12 +544,16 @@ fn is_track(info: &mut CallbackInfo, node: DomNodeId) -> bool {
 }
 
 /// What a screen reader says for a bar at `state`: "1:12 of 9:22".
-pub(crate) fn value_text(state: SeekBarState) -> String {
-    alloc::format!(
-        "{} of {}",
-        media_time(state.position_s),
-        media_time(state.duration_s)
-    )
+pub(crate) fn value_text(state: SeekBarState) -> AzString {
+    use crate::engine_words::{say, word_with, WordArg};
+
+    say(&word_with(
+        "azul-media-position",
+        &[
+            ("position", WordArg::Text(&media_time(state.position_s))),
+            ("duration", WordArg::Text(&media_time(state.duration_s))),
+        ],
+    ))
 }
 
 /// Moves the played part, the thumb and the time label of the bar whose trough is `track` to
@@ -585,7 +589,7 @@ fn show_position(
                 }
             }
         }
-        info.set_accessibility_value(track, AzString::from(value_text(state)));
+        info.set_accessibility_value(track, value_text(state));
         return;
     }
     // [fills [buffered, played], ticks.., rail [thumb]]: both move by a
@@ -600,7 +604,7 @@ fn show_position(
     if let Some(rail) = info.get_last_child(track) {
         info.set_css_property(rail, slid(percent));
     }
-    info.set_accessibility_value(track, AzString::from(value_text(state)));
+    info.set_accessibility_value(track, value_text(state));
     // The time label: the root's first child when it is not the trough itself.
     if let Some(root) = info.get_parent(track) {
         if let Some(label) = info.get_first_child(root).filter(|l| *l != track) {
@@ -1155,7 +1159,7 @@ pub(crate) fn build(bar: SeekBar, look: &SeekBarLook) -> Dom {
         .with_accessibility_info(azul_core::a11y::AccessibilityInfo {
             role: azul_core::a11y::AccessibilityRole::Slider,
             accessibility_name,
-            accessibility_value: Some(AzString::from(value_text(state))).into(),
+            accessibility_value: Some(value_text(state)).into(),
             ..Default::default()
         })
         .with_children(DomVec::from_vec(parts));
@@ -1259,7 +1263,7 @@ mod seek_bar_tests {
     fn texts(node: &Dom, out: &mut Vec<String>) {
         if let NodeType::Text(s) = node.root.get_node_type() {
             if !s.as_ref().as_str().is_empty() {
-                out.push(s.as_ref().as_str().to_string());
+                out.push(crate::engine_words::in_english(s.as_ref()));
             }
         }
         for c in node.children.as_ref() {
@@ -1454,11 +1458,11 @@ mod seek_bar_tests {
         let info = stops[0].1.root.get_accessibility_info().expect("a role");
         assert_eq!(info.role, azul_core::a11y::AccessibilityRole::Slider);
         assert_eq!(
-            info.accessibility_value.as_ref().map(|v| v.as_str()),
+            info.accessibility_value.as_ref().map(crate::engine_words::in_english).as_deref(),
             Some("1:12 of 9:22")
         );
         assert_eq!(
-            info.accessibility_name.as_ref().map(|v| v.as_str()),
+            info.accessibility_name.as_ref().map(crate::engine_words::in_english).as_deref(),
             Some("Playback position")
         );
     }

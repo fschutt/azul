@@ -2774,6 +2774,14 @@ pub fn copy_static_assets(output_dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// A program of somebody else that the deploy starts (`npx` loads it from a registry). It does not get the text of the imprint, which
+/// is in the environment of the deploy.
+fn outside_program(program: &str, args: &[String]) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    command.args(args).env_remove(crate::docgen::imprint::SECRET);
+    command
+}
+
 /// Build the pagefind search index over the generated guide pages.
 ///
 /// Drives the floating search panel on guide pages (the API search uses a
@@ -2785,8 +2793,6 @@ pub fn copy_static_assets(output_dir: &Path) -> Result<()> {
 /// search index if `/pagefind/pagefind.js` 404s, so guide pages stay
 /// searchable either way.
 pub fn run_pagefind(deploy_dir: &Path) -> Result<()> {
-    use std::process::Command;
-
     let guide_dir = deploy_dir.join("guide");
     if !guide_dir.is_dir() {
         println!("  [INFO] No guide/ directory in deploy, skipping pagefind");
@@ -2822,7 +2828,7 @@ pub fn run_pagefind(deploy_dir: &Path) -> Result<()> {
     attempts.push(("npx", npx_args));
 
     for (cmd, args) in &attempts {
-        match Command::new(cmd).args(args).status() {
+        match outside_program(cmd, args).status() {
             Ok(status) if status.success() => {
                 println!("  [OK] Generated pagefind index via `{}`", cmd);
                 return Ok(());
@@ -2975,6 +2981,10 @@ fn generate_nfpm_yaml_content(version: &str, package: &crate::api::PackageConfig
 #[cfg(test)]
 #[path = "release_page_test.rs"]
 mod release_page_tests;
+
+#[cfg(test)]
+#[path = "deploy_env_test.rs"]
+mod deploy_env_test;
 
 #[cfg(test)]
 mod tests {

@@ -381,12 +381,16 @@ pub fn archive_name(display: Option<&str>) -> String {
 /// What an archive holds, as the app takes it back.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Loaded {
+    /// The folder under review when the archive was written, as it names it (empty: it does not say).
+    pub root: String,
     /// The file under review, as the archive names it.
     pub file: String,
     pub strokes: Vec<Stroke>,
     pub notes: Vec<Note>,
     /// The words the quick slashes took.
     pub slashes: Vec<Deletion>,
+    /// The voice clips: they are written again with the archive, which is always written whole.
+    pub clips: Vec<VoiceClip>,
 }
 
 impl Loaded {
@@ -567,6 +571,47 @@ fn talk_from(json: &Json) -> Conversation {
     talk
 }
 
+/// The most voice clips that are read back of one archive.
+const MAX_CLIPS: usize = 4_096;
+
+/// A voice clip of the archive: its sound out of the WAV its entry names; none for one whose sound is missing.
+fn clip_from(zip: &Zip, json: &Json) -> Option<VoiceClip> {
+    let name = text_of(json, "audio")?;
+    if !zip.contains(name.as_str()) {
+        return None;
+    }
+    let raw = zip.get_file(name.as_str());
+    Some(VoiceClip {
+        samples: samples_of_wav(raw.as_slice())?,
+        sample_rate: count(json, "sample_rate").and_then(|r| u32::try_from(r).ok())?,
+        stroke_ids: items(json, "stroke_ids")
+            .iter()
+            .filter_map(|id| id.as_int().into_option().and_then(|id| u64::try_from(id).ok()))
+            .collect(),
+    })
+}
+
+/// The samples of a mono 16-bit PCM WAV as [`wav`] writes it: the chunk `data`, wherever it stands.
+fn samples_of_wav(wav: &[u8]) -> Option<Vec<f32>> {
+    if wav.get(0..4)? != b"RIFF" || wav.get(8..12)? != b"WAVE" {
+        return None;
+    }
+    let mut at = 12usize;
+    loop {
+        let head = wav.get(at..at.checked_add(8)?)?;
+        let len = usize::try_from(u32::from_le_bytes([head[4], head[5], head[6], head[7]])).ok()?;
+        let body = at + 8;
+        let end = body.checked_add(len)?;
+        if &head[0..4] == b"data" {
+            let data = wav.get(body..end.min(wav.len()))?;
+            return Some(
+                data.chunks_exact(2).map(|s| f32::from(i16::from_le_bytes([s[0], s[1]])) / f32::from(i16::MAX)).collect(),
+            );
+        }
+        at = end.checked_add(len % 2)?;
+    }
+}
+
 /// Reads an archive [`archive`] wrote, or an older one; the keys a later version adds are ignored,
 /// a stroke or a note that cannot be read is left out and the rest kept.
 ///
@@ -591,7 +636,9 @@ pub fn load(archive: &[u8]) -> Result<Loaded, String> {
         ));
     }
     Ok(Loaded {
+        root: text_of(&json, "root").unwrap_or_default(),
         file: text_of(&json, "file").unwrap_or_default(),
+        clips: items(&json, "clips").iter().take(MAX_CLIPS).filter_map(|c| clip_from(&zip, c)).collect(),
         strokes: items(&json, "strokes").iter().filter_map(stroke_from).collect(),
         notes: items(&json, "notes").iter().filter_map(note_from).collect(),
         slashes: items(&json, "slashes")

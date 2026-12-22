@@ -1,0 +1,4 @@
+{"contract":1,"command":"node-config","env":"dev","at":1759900000,
+ "knobs":[{"key":"delete_rate_per_10s","value":"2000","sealed_bytes":null,"version":1759800000,"signed":true},
+   {"key":"failover_domain","value":"","sealed_bytes":null,"version":1759800010,"signed":true},
+   {"key":"remote_s3:4:secret_sealed","value":null,"sealed_bytes":64,"version":1759800020,"signed":true}]}

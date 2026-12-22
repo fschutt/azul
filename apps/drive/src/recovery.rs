@@ -628,12 +628,16 @@ pub(crate) fn drill_parts(dialog: &Dialog, s: &DriveState, app: &RefAny) -> (Str
         .with_child(line(&t_args("azdrive-drill-what", &[("name", Arg::from(name))])))
         .with_child(crate::ui_dialogs::label("azdrive-drill-code"))
         .with_child(
-            TextInput::create()
-                .with_placeholder(AzString::from(CODE_PLACEHOLDER))
-                .with_on_text_input(
-                    app.clone(),
-                    crate::encryption::on_typed as TextInputOnTextInputCallbackType,
-                )
+            crate::ui_dialogs::enter_presses(
+                TextInput::create()
+                    .with_placeholder(AzString::from(CODE_PLACEHOLDER))
+                    .with_on_text_input(
+                        app.clone(),
+                        crate::encryption::on_typed as TextInputOnTextInputCallbackType,
+                    ),
+                app.clone(),
+                on_drill_check,
+            )
                 .dom()
                 .with_id(ids::DRILL_CODE),
         );

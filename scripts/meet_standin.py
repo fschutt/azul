@@ -6,7 +6,8 @@ runner has no copy of it, so this is the same HTTP API written from the API of t
 `apps/meet/CRYPTO.md` and the client (`apps/meet/src/service.rs`,
 `chatroom.rs`) state it: rooms and their short codes, the peers of a call with their signed iroh
 tickets and their expiry, the members of an encrypted room with their signed records, knocks and
-admissions, the sealed room keys, the sealed messages, and the one-read `sync`. Like the Worker it
+admissions, the sealed room keys, the sealed messages, the one-read `sync` of a room and `POST /sync`,
+the held request for all rooms of an app. Like the Worker it
 stores records it cannot read and checks the signatures it can check (every request that changes
 something is signed by a device, every record carries its own signature): `cryptography` verifies
 Ed25519 where it is installed (`pip install cryptography`), and without it nothing is verified and
@@ -19,6 +20,9 @@ Version 2 of the records (`apps/meet/CRYPTO.md`, section 12): a member record ca
 set base64>`. Like the Worker, the stand-in checks the Ed25519 part only, as access control, and says so.
 Records of version 1 are taken too unless the stand-in is started with `--require-kem` (the Worker's
 `REQUIRE_KEM`), which answers them with 426 `upgrade_required`.
+
+With `--no-sync` it answers `POST /sync` with 404, as a service from before that route: the apps then ask
+room by room.
 
     python3 scripts/meet_standin.py [--host 0.0.0.0] [--port 8790] [--peer-ttl 120] [--log requests.jsonl]
 
@@ -55,7 +59,19 @@ MAX_MEMBERS = 100
 MAX_BODY_BYTES = 32 * 1024
 MAX_KEY_BODY_BYTES = 1024 * 1024
 MAX_MESSAGE_BODY_BYTES = 32 * 1024
+# The only name an announcement in an encrypted room keeps: a pseudonym (AzChat's voice channels).
+ALIAS_RE = re.compile(r"^[0-9a-f]{24}$")
 MAX_SEALED_CHARS = 4096
+# `POST /sync` (cf-workers/meet/src/watch.js)
+MAX_SYNC_BODY_BYTES = 512 * 1024
+MAX_WATCHED_ROOMS = 50
+MAX_NEWS = 5
+MAX_WAIT_SECONDS = 240
+MAX_STAY_SECONDS = 10800
+RECENT_MS = 300_000
+HEARTBEAT_SECONDS = 15
+# How often a held request looks again; the Worker looks every 2 s (window in front) or 15 s.
+CHECK_SECONDS = 0.2
 # The largest body of any route: the key upload.
 MAX_BODY = MAX_KEY_BODY_BYTES
 # The bundles of suite 3 in base64: the KEM bundle is 1,665 bytes, the signature key bundle 2,624.
@@ -201,8 +217,10 @@ class Room:
 
 
 class Service:
-    def __init__(self, peer_ttl_seconds=120, log=None, require_kem=False):
+    def __init__(self, peer_ttl_seconds=120, log=None, require_kem=False, watch=True):
         self.lock = threading.Lock()
+        # Whether it knows `POST /sync`; a service from before that route answers 404.
+        self.watch = watch
         # The Worker's REQUIRE_KEM: refuse a member record of version 1 (no `kem`) with 426.
         self.require_kem = require_kem
         # The numbers the sync answer lists as `limits`, and the stand-in holds requests to.
@@ -305,41 +323,55 @@ class Service:
             device = str(body.get("device", "")).lower()
             if device != caller:
                 raise Refuse(403, "not_your_record")
-            member = self.member_of(room, device)
-            sig = str(body.get("sig", ""))
-            if member.get("kem"):
-                # a device of version 2 signs with its set: the Ed25519 part is checked here
-                if split_sig(sig) is None:
-                    raise Refuse(400, "invalid_sig")
-                if not verify_composite(device, sig, peer_input_v2(room.id, node, ticket)):
-                    raise Refuse(401, "bad_peer_signature")
-            else:
-                sig = sig.lower()
-                if not HEX128_RE.match(sig):
-                    raise Refuse(400, "invalid_sig")
-                if not verify(device, sig, peer_input(room.id, node, ticket)):
-                    raise Refuse(401, "bad_peer_signature")
-            existing = room.peers.get(node)
-            if existing and existing.get("device") and existing["device"] != device:
-                raise Refuse(403, "not_your_record")
-            name = "Guest"
+            sig = self.announcement_sig(room, device, node, ticket, body.get("sig", ""))
+            name = self.alias_of(body.get("name"))
         chat_only = room.invite_key is not None and body.get("chat_only") is True
+        expires = now + self.peer_ttl_ms
+        self.seat(room, node, ticket, name, device, sig, chat_only, now, expires)
+        return 200, {"ok": True, "room": room.id, "expires": iso(expires), "peer_ttl_seconds": self.peer_ttl_ms // 1000,
+                     "starts_at": room.starts_at, "ends_at": room.ends_at}
+
+    def alias_of(self, name):
+        return name if isinstance(name, str) and ALIAS_RE.match(name) else "Guest"
+
+    def announcement_sig(self, room, device, node, ticket, sig):
+        """The signature of an announcement as it is kept, checked: a member signs the ticket of its own endpoint."""
+        member = self.member_of(room, device)
+        sig = str(sig)
+        if member.get("kem"):
+            # a device of version 2 signs with its set: the Ed25519 part is checked here
+            if split_sig(sig) is None:
+                raise Refuse(400, "invalid_sig")
+            if not verify_composite(device, sig, peer_input_v2(room.id, node, ticket)):
+                raise Refuse(401, "bad_peer_signature")
+        else:
+            sig = sig.lower()
+            if not HEX128_RE.match(sig):
+                raise Refuse(400, "invalid_sig")
+            if not verify(device, sig, peer_input(room.id, node, ticket)):
+                raise Refuse(401, "bad_peer_signature")
+        existing = room.peers.get(node)
+        if existing and existing.get("device") and existing["device"] != device:
+            raise Refuse(403, "not_your_record")
+        return sig
+
+    def seat(self, room, node, ticket, name, device, sig, chat_only, now, expires):
         peers = self.live_peers(room, now)
         if not chat_only and node not in peers and sum(1 for p in peers.values() if not p["chat_only"]) >= MAX_PEERS:
             raise Refuse(409, "room_full")
-        expires = now + self.peer_ttl_ms
         room.peers[node] = {"node_id": node, "ticket": ticket, "name": name, "updated": now, "expires": expires,
                             "device": device, "sig": sig, "chat_only": chat_only}
-        return 200, {"ok": True, "room": room.id, "expires": iso(expires), "peer_ttl_seconds": self.peer_ttl_ms // 1000,
-                     "starts_at": room.starts_at, "ends_at": room.ends_at}
+
+    def peer_json(self, p):
+        return {"node_id": p["node_id"], "ticket": p["ticket"], "name": p["name"], "updated": iso(p["updated"]),
+                "device": p["device"], "sig": p["sig"], "chat_only": p["chat_only"]}
 
     def list_peers(self, key, query, now):
         room = self.room(key)
         except_node = (query.get("except", [""])[0] or "").strip().lower() or None
-        peers = [p for n, p in sorted(self.live_peers(room, now).items()) if n != except_node]
-        return 200, {"room": room.id, "peer_ttl_seconds": self.peer_ttl_ms // 1000, "peers": [
-            {"node_id": p["node_id"], "ticket": p["ticket"], "name": p["name"], "updated": iso(p["updated"]),
-             "device": p["device"], "sig": p["sig"], "chat_only": p["chat_only"]} for p in peers]}
+        # not signed: only who asked for something in the last minutes
+        peers = [p for n, p in sorted(self.live_peers(room, now).items()) if n != except_node and now - p["updated"] < RECENT_MS]
+        return 200, {"room": room.id, "peer_ttl_seconds": self.peer_ttl_ms // 1000, "peers": [self.peer_json(p) for p in peers]}
 
     def leave_peer(self, key, node, headers, raw, path, now):
         room = self.room(key)
@@ -433,7 +465,8 @@ class Service:
             raise Refuse(409, "room_full", limit=self.limits["members"])
         row = {"dh": dh, "kem": kem, "sig_pk": sig_pk, "sealed_name": sealed_name, "name": name, "ts": ts, "sig": sig,
                "proof": proof, "admitted_by": None, "admission": None, "state": state,
-               "joined": existing["joined"] if existing else now, "wire": body.get("wire")}
+               "joined": existing["joined"] if existing else now, "wire": body.get("wire"),
+               "stored": existing.get("stored", 0) if existing else 0}
         if existing and existing["state"] == "member" and state == "member":
             row["admitted_by"], row["admission"] = existing["admitted_by"], existing["admission"]
         room.members[device] = row
@@ -548,6 +581,8 @@ class Service:
         if not any(k["key_id"] == key_id for k in room.keys):
             raise Refuse(409, "unknown_key")
         existing = next((m for m in room.messages if m["id"] == mid), None)
+        if existing and existing["sender"] != caller:
+            raise Refuse(409, "id_taken")
         if existing:
             return 200, {"ok": True, "room": room.id, "id": mid, "seq": existing["seq"], "duplicate": True}
         self.seq += 1
@@ -591,6 +626,138 @@ class Service:
             shown, nxt, more = self.messages_after(room, after, 200)
             out["messages"], out["next"], out["more"] = shown, nxt, more
         return 200, out
+
+    # ---- one request for all rooms ----
+
+    def watch_read(self, headers, raw, path, now):
+        """The request of `POST /sync`, checked."""
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            raise Refuse(400, "invalid_body")
+        if not isinstance(body, dict) or not isinstance(body.get("rooms"), list):
+            raise Refuse(400, "invalid_sync")
+        if not 1 <= len(body["rooms"]) <= MAX_WATCHED_ROOMS:
+            raise Refuse(400, "too_many_rooms", limit=MAX_WATCHED_ROOMS)
+
+        def count(value):
+            if value is None:
+                return 0
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise Refuse(400, "invalid_sync")
+            return value
+
+        device = body.get("device")
+        if device is not None:
+            device = str(device).lower()
+            if not HEX64_RE.match(device):
+                raise Refuse(400, "invalid_device")
+        node = body.get("node")
+        if node is not None:
+            node = {"id": str(node.get("node_id", "")).strip().lower(), "ticket": str(node.get("ticket", "")).strip()}
+            if not NODE_ID_RE.match(node["id"]):
+                raise Refuse(400, "invalid_node_id")
+            if len(node["ticket"]) > 2048 or not TICKET_RE.match(node["ticket"]):
+                raise Refuse(400, "invalid_ticket")
+            if body.get("host") != headers.get("host"):
+                raise Refuse(400, "wrong_host")
+            if self.signer("POST", path, headers, raw, now) != device:
+                raise Refuse(403, "not_your_record")
+        items = []
+        for r in body["rooms"]:
+            room = str(r.get("room", "") if isinstance(r, dict) else "").lower()
+            if not ROOM_ID_RE.match(room) or any(i["room"] == room for i in items):
+                raise Refuse(400, "invalid_sync")
+            rev = r.get("members_rev")
+            items.append({"room": room, "after": count(r.get("after")), "keys_after": count(r.get("keys_after")),
+                          "members_rev": None if rev is None else count(rev), "stored": count(r.get("stored")),
+                          "peers": str(r.get("peers") or ""), "announce": r.get("announce") if node else None,
+                          "chat_only": r.get("chat_only") is not False, "name": self.alias_of(r.get("alias"))})
+        return {"device": device, "node": node, "rooms": items, "wait": min(count(body.get("wait")), MAX_WAIT_SECONDS),
+                "stay": min(count(body.get("stay")), MAX_STAY_SECONDS)}
+
+    def watch_announce(self, ask, now):
+        """Lists the app's endpoint in the rooms that ask for it, and takes note of what the device has stored."""
+        refused = {}
+        node, device = ask["node"], ask["device"]
+        if node is None:
+            return refused
+        expires = now + max(self.peer_ttl_ms, (ask["wait"] + 60) * 1000, ask["stay"] * 1000)
+        for item in ask["rooms"]:
+            room = self.rooms.get(item["room"])
+            if room is None:
+                continue
+            announce = item["announce"]
+            if announce is True or isinstance(announce, str):
+                own = self.live_peers(room, now).get(node["id"])
+                if own and own["device"] == device and own["ticket"] == node["ticket"] and own["chat_only"] == item["chat_only"] \
+                        and own["name"] == item["name"]:
+                    own["updated"], own["expires"] = now, max(own["expires"], expires)
+                else:
+                    try:
+                        if announce is True:
+                            raise Refuse(409, "not_announced")
+                        if not room.invite_key:
+                            raise Refuse(409, "not_encrypted")
+                        sig = self.announcement_sig(room, device, node["id"], node["ticket"], announce)
+                        self.seat(room, node["id"], node["ticket"], item["name"], device, sig, item["chat_only"], now, expires)
+                    except Refuse as refusal:
+                        refused[room.id] = refusal.body["error"]
+            row = room.members.get(device)
+            if item["stored"] > 0 and row and row["state"] == "member":
+                row["stored"] = max(row.get("stored", 0), item["stored"])
+                least = min(r.get("stored", 0) for r in room.members.values() if r["state"] == "member")
+                room.messages = [m for m in room.messages if m["seq"] > least]
+        return refused
+
+    def watch_news(self, ask, origin, now):
+        """The rooms of the request that have something the app does not know yet, and whether there are more of them."""
+        out = []
+        for item in ask["rooms"]:
+            room = self.rooms.get(item["room"])
+            if room is None:
+                out.append({"room": item["room"], "status": 404})
+                continue
+            own = ask["node"]["id"] if ask["node"] else None
+            reader = room.members.get(ask["device"]) if ask["node"] else None
+            whole = reader is not None and reader["state"] == "member"
+            peers = [dict(self.peer_json(p), recent=now - p["updated"] < RECENT_MS)
+                     for n, p in sorted(self.live_peers(room, now).items()) if n != own and (whole or now - p["updated"] < RECENT_MS)]
+            shown = "\n".join("%s %s %s %s %s" % (p["node_id"], p["ticket"], p["chat_only"], p["name"], p["recent"]) for p in peers)
+            tag = hashlib.sha256(shown.encode("utf-8")).hexdigest()[:16] if peers else ""
+            unread = ask["device"] is not None and (
+                item["members_rev"] != room.members_rev or bool(self.keys_for(room, ask["device"], item["keys_after"]))
+                or (not self.chat_over_peers and any(m["seq"] > item["after"] for m in room.messages)))
+            if not unread and tag == item["peers"]:
+                continue
+            if len(out) >= MAX_NEWS:
+                return out, True
+            entry = {"room": room.id, "status": 200, "peers": peers, "peers_tag": tag}
+            if unread:
+                query = {"for": [ask["device"]], "after": [str(item["after"])], "keys_after": [str(item["keys_after"])]}
+                if item["members_rev"] is not None:
+                    query["members_rev"] = [str(item["members_rev"])]
+                entry["sync"] = self.sync(room.id, query, origin, now)[1]
+            out.append(entry)
+        return out, False
+
+    def watch_rooms(self, headers, raw, path, origin):
+        """Answers `POST /sync`: yields None each time it looked and there was nothing, at last the answer."""
+        started = self.now()
+        with self.lock:
+            self.counts["POST /sync"] = self.counts.get("POST /sync", 0) + 1
+            if not self.watch:
+                raise Refuse(404, "not_found")
+            ask = self.watch_read(headers, raw, path, started)
+            refused = self.watch_announce(ask, started)
+        while True:
+            now = self.now()
+            with self.lock:
+                rooms, more = self.watch_news(ask, origin, now)
+            if rooms or refused or now >= started + ask["wait"] * 1000:
+                yield {"now": now, "rooms": rooms, "more": more, "refused": refused}
+                return
+            yield None
 
     # ---- dispatch ----
 
@@ -670,6 +837,8 @@ class Service:
     def body_limit(self, method, raw_path):
         """The bytes the body of this request may have: the key upload, a message, or any other."""
         parts = [p for p in urllib.parse.urlsplit(raw_path).path.split("/") if p]
+        if parts == ["sync"]:
+            return MAX_SYNC_BODY_BYTES
         if len(parts) == 3 and parts[0] == "rooms" and method == "POST":
             if parts[2] == "keys":
                 return self.limits["key_body_bytes"]
@@ -697,6 +866,33 @@ def make_handler(service):
             if self.command != "HEAD":
                 self.wfile.write(data)
 
+        def reply_held(self, answers):
+            """The answer of a held request: spaces while there is nothing to say, then the JSON."""
+            def chunk(data):
+                self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
+                self.wfile.flush()
+
+            body = next(answers)
+            if body is not None:
+                self.reply(200, body)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            beat = time.time()
+            try:
+                while body is None:
+                    time.sleep(CHECK_SECONDS)
+                    body = next(answers)
+                    if body is None and time.time() - beat >= HEARTBEAT_SECONDS:
+                        beat = time.time()
+                        chunk(b" ")
+                chunk(json.dumps(body).encode("utf-8"))
+                self.wfile.write(b"0\r\n\r\n")
+            except OSError:  # the app hung up
+                self.close_connection = True
+
         def serve(self):
             length = int(self.headers.get("Content-Length") or 0)
             limit = service.body_limit(self.command, self.path)
@@ -709,11 +905,17 @@ def make_handler(service):
             headers = {k.lower(): v for k, v in self.headers.items()}
             origin = "http://%s" % (self.headers.get("Host") or "127.0.0.1")
             started = time.time()
+            path = self.path.split("?")[0]
             try:
-                _route, (status, body) = service.handle(self.command, self.path, headers, raw, origin)
+                if self.command == "POST" and path == "/sync":
+                    status = 200
+                    self.reply_held(service.watch_rooms(headers, raw, path, origin))
+                else:
+                    _route, (status, body) = service.handle(self.command, self.path, headers, raw, origin)
+                    self.reply(status, body)
             except Refuse as refusal:
-                status, body = refusal.status, refusal.body
-            self.reply(status, body)
+                status = refusal.status
+                self.reply(status, refusal.body)
             service.write_log({"t": round(started, 3), "method": self.command, "path": self.path.split("?")[0],
                                "status": status, "ms": round((time.time() - started) * 1000, 1)})
 
@@ -725,10 +927,10 @@ def make_handler(service):
     return Handler
 
 
-def start(port=0, peer_ttl_seconds=120, log_path=None, host="127.0.0.1", require_kem=False):
+def start(port=0, peer_ttl_seconds=120, log_path=None, host="127.0.0.1", require_kem=False, watch=True):
     """Starts the service on `port` (0: the system picks); returns (server, url). `server.shutdown()` stops it."""
     log = open(log_path, "a", encoding="utf-8") if log_path else None
-    service = Service(peer_ttl_seconds, log, require_kem)
+    service = Service(peer_ttl_seconds, log, require_kem, watch)
     server = http.server.ThreadingHTTPServer((host, port), make_handler(service))
     server.daemon_threads = True
     server.service = service
@@ -743,8 +945,9 @@ def main():
     parser.add_argument("--peer-ttl", type=int, default=120, help="seconds a peer stays listed after its last announcement")
     parser.add_argument("--log", help="one JSON line per request")
     parser.add_argument("--require-kem", action="store_true", help="refuse a member record of version 1 (the Worker's REQUIRE_KEM)")
+    parser.add_argument("--no-sync", action="store_true", help="answer POST /sync with 404, as a service from before that route")
     args = parser.parse_args()
-    server, url = start(args.port, args.peer_ttl, args.log, args.host, args.require_kem)
+    server, url = start(args.port, args.peer_ttl, args.log, args.host, args.require_kem, not args.no_sync)
     print("meetings service stand-in at %s (signatures %s)" % (url, "verified" if Ed25519PublicKey else "NOT verified: pip install cryptography"), flush=True)
     try:
         threading.Event().wait()

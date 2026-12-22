@@ -470,7 +470,7 @@ pub(crate) fn build(controls: MediaControls, look: &MediaControlsLook) -> Dom {
         let kind = if overlay { ButtonType::Link } else { kind };
         let mut b = Button::with_type(AzString::from_const_str(""), kind)
             .with_icon(AzString::from_const_str(icon));
-        b.alt = AzString::from_const_str(name);
+        b.alt = AzString::tr(name);
         if let Some(px) = if play { play_px } else { icon_px } {
             b.icon_style = azul_css::dynamic_selector::OptionCssPropertyWithConditionsVec::Some(
                 CssPropertyWithConditionsVec::from_vec(media_icon_style(px, overlay)),
@@ -495,7 +495,7 @@ pub(crate) fn build(controls: MediaControls, look: &MediaControlsLook) -> Dom {
     use MediaControlsAction as A;
     let mut children: Vec<Dom> = Vec::with_capacity(8);
     if show_shuffle_repeat {
-        let name = if shuffle { "Shuffle on" } else { "Shuffle off" };
+        let name = if shuffle { "azul-media-shuffle-on" } else { "azul-media-shuffle-off" };
         children.push(button(
             "shuffle",
             name,
@@ -506,7 +506,7 @@ pub(crate) fn build(controls: MediaControls, look: &MediaControlsLook) -> Dom {
     }
     children.push(button(
         "skip_previous",
-        "Previous",
+        "azul-media-previous",
         A::Previous,
         ButtonType::Link,
         None,
@@ -514,33 +514,33 @@ pub(crate) fn build(controls: MediaControls, look: &MediaControlsLook) -> Dom {
     if show_skip {
         children.push(button(
             "replay",
-            "Back 15 seconds",
+            "azul-media-back",
             A::SkipBack,
             ButtonType::Link,
             None,
         ));
     }
     let (icon, name) = if playing {
-        ("pause", "Pause")
+        ("pause", "azul-media-pause")
     } else {
-        ("play_arrow", "Play")
+        ("play_arrow", "azul-media-play")
     };
     children.push(button(icon, name, A::PlayPause, ButtonType::Primary, None));
     if show_skip {
         children.push(button(
             "forward_30",
-            "Forward 30 seconds",
+            "azul-media-forward",
             A::SkipForward,
             ButtonType::Link,
             None,
         ));
     }
-    children.push(button("skip_next", "Next", A::Next, ButtonType::Link, None));
+    children.push(button("skip_next", "azul-media-next", A::Next, ButtonType::Link, None));
     if show_shuffle_repeat {
         let (icon, name) = match repeat {
-            MediaRepeat::Off => ("repeat", "Repeat off"),
-            MediaRepeat::All => ("repeat", "Repeat all"),
-            MediaRepeat::One => ("repeat_one", "Repeat one"),
+            MediaRepeat::Off => ("repeat", "azul-media-repeat-off"),
+            MediaRepeat::All => ("repeat", "azul-media-repeat-all"),
+            MediaRepeat::One => ("repeat_one", "azul-media-repeat-one"),
         };
         children.push(button(
             icon,
@@ -553,7 +553,7 @@ pub(crate) fn build(controls: MediaControls, look: &MediaControlsLook) -> Dom {
     if volume >= 0.0 {
         let on_change: SliderOnValueChangeCallbackType = on_media_volume;
         let mut slider = Slider::create(volume.clamp(0.0, 1.0) * 100.0, 0.0, 100.0)
-            .with_accessibility_name("Volume")
+            .with_accessibility_name(AzString::tr("azul-media-volume"))
             .with_on_value_change(shared.clone(), on_change);
         if let Some(t) = theme.into_option() {
             slider = slider.with_theme(t);
@@ -644,7 +644,7 @@ mod media_controls_tests {
                 n.root.get_accessibility_info().and_then(|i| {
                     i.accessibility_name
                         .as_ref()
-                        .map(|s| s.as_str().to_string())
+                        .map(crate::engine_words::in_english)
                 })
             })
             .collect()
@@ -704,7 +704,7 @@ mod media_controls_tests {
         let info = dom.root.get_accessibility_info().expect("a role");
         assert_eq!(info.role, azul_core::a11y::AccessibilityRole::Toolbar);
         assert_eq!(
-            info.accessibility_name.as_ref().map(|s| s.as_str()),
+            info.accessibility_name.as_ref().map(crate::engine_words::in_english).as_deref(),
             Some("Player")
         );
         assert!(theme_checks::has_class(

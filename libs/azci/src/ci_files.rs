@@ -1,18 +1,16 @@
 //! The CI files of a checkout that an event starts: `ci:push`, `ci:pr` and the other events a workflow names.
 //!
-//! Every file of `.github/workflows` is read for its `on:`. A file is started by the event when it lists it, and for a push when
-//! the branch passes `branches` / `branches-ignore` (a push that names only `tags` is not started by a branch). The filters that
+//! Every file of `.github/workflows` is read for its `on:`. A file is started by the event when it lists it and the ref of the run passes
+//! its filters: a push to a branch `branches` / `branches-ignore`, a push of a tag `tags` / `tags-ignore`, and a pull request `branches` for the
+//! branch it goes into. A file that filters by the branch is not started when the branch is not known. The filters that
 //! need the changed files (`paths`, `paths-ignore`) are not known without a diff: the file is kept and the answer says so. A
 //! file with a bad `on:` is an error that names it, not a file that is left out.
 
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 use serde_yaml::Value as Yaml;
 
-use crate::ready::glob;
+use crate::ci_ref::{passes, Kind, RunRef, ACTIONS};
 
 /// The event of no argument: what a push starts.
 pub const DEFAULT_WORD: &str = "ci:push";
@@ -32,6 +30,8 @@ pub struct Selection {
     pub files: Vec<PathBuf>,
     /// One line for each file it does not start, and one for each filter that was not evaluated.
     pub notes: Vec<String>,
+    /// The files that name the event and that a filter keeps out, with the line that says why.
+    pub kept_out: Vec<(PathBuf, String)>,
 }
 
 /// `ci:pr` is `pull_request`, `ci:dispatch` is `workflow_dispatch`; any other name is the name of the event.
@@ -50,14 +50,8 @@ pub fn event_of(word: &str) -> Result<String, String> {
     }
 }
 
-/// The branch the checkout is on, read from `.git/HEAD` (no program is started). `None` for a detached head.
-pub fn current_branch(root: &Path) -> Option<String> {
-    let head = fs::read_to_string(root.join(".git/HEAD")).ok()?;
-    head.trim().strip_prefix("ref: refs/heads/").map(str::to_string)
-}
-
-/// The files of `root` that `event` starts, for a push to `branch` (`None`: not known, so the branch filter is not applied).
-pub fn select(root: &Path, event: &str, branch: Option<&str>) -> Result<Selection, String> {
+/// The files of `root` that `event` starts for the ref `at` (`None`: not known, so a file that filters by it is not started).
+pub fn select(root: &Path, event: &str, at: Option<&RunRef>) -> Result<Selection, String> {
     let mut found = crate::workflow::find(root);
     if found.len() > MOST_FILES {
         return Err(format!("{} workflow files: at most {MOST_FILES} are read", found.len()));
@@ -68,8 +62,13 @@ pub fn select(root: &Path, event: &str, branch: Option<&str>) -> Result<Selectio
         let shown = file.strip_prefix(root).unwrap_or(&file).display().to_string();
         let text = crate::fsio::read_text_capped_as(&file, &shown, LARGEST_FILE)?;
         let yaml: Yaml = crate::yaml_read::read(&text).map_err(|e| format!("{shown}: {e}"))?;
-        match starts(&yaml, event, branch) {
+        match starts(&yaml, event, at) {
             Start::No(why) => selection.notes.push(format!("{shown}: not started by {event} ({why})")),
+            Start::Out(why) => {
+                let line = format!("{shown}: not started by {event} ({why})");
+                selection.notes.push(line.clone());
+                selection.kept_out.push((file, line));
+            }
             Start::Yes(notes) => {
                 selection.notes.extend(notes.into_iter().map(|note| format!("{shown}: {note}")));
                 selection.files.push(file);
@@ -82,15 +81,40 @@ pub fn select(root: &Path, event: &str, branch: Option<&str>) -> Result<Selectio
 #[derive(Debug, PartialEq, Eq)]
 enum Start {
     Yes(Vec<String>),
+    /// The file does not name the event.
     No(String),
+    /// It names the event, and a filter keeps it out.
+    Out(String),
+}
+
+/// A name in a list may look like a number (`branches: [2024]`).
+fn text(yaml: &Yaml) -> Option<String> {
+    match yaml {
+        Yaml::String(one) => Some(one.clone()),
+        Yaml::Number(one) => Some(one.to_string()),
+        Yaml::Bool(one) => Some(one.to_string()),
+        _ => None,
+    }
 }
 
 fn texts(yaml: Option<&Yaml>) -> Vec<String> {
     match yaml {
-        Some(Yaml::String(one)) => vec![one.clone()],
-        Some(Yaml::Sequence(many)) => many.iter().filter_map(|v| v.as_str().map(str::to_string)).collect(),
-        _ => Vec::new(),
+        Some(Yaml::Sequence(many)) => many.iter().filter_map(text).collect(),
+        Some(one) => text(one).into_iter().collect(),
+        None => Vec::new(),
     }
+}
+
+/// The patterns of a filter that is written. One that holds something else than names is an error: read as no filter it would start the file
+/// for every ref.
+fn patterns(detail: &Yaml, event: &str, filter: &str) -> Result<Option<Vec<String>>, String> {
+    let Some(yaml) = detail.get(filter) else { return Ok(None) };
+    let found = texts(Some(yaml));
+    let written = yaml.as_sequence().map_or(1, Vec::len);
+    if found.is_empty() || found.len() != written {
+        return Err(format!("on.{event}.{filter} is not a list of names"));
+    }
+    Ok(Some(found))
 }
 
 fn names(on: &Yaml) -> Vec<String> {
@@ -100,15 +124,26 @@ fn names(on: &Yaml) -> Vec<String> {
     }
 }
 
-/// Whether `branch` passes the patterns of a push: a `*` does not cross a `/`, a `**` does.
-fn branch_matches(pattern: &str, branch: &str) -> bool {
-    if pattern.contains("**") {
-        return glob(&pattern.replace("**", "*"), branch);
+/// Whether `name` passes a filter and its `-ignore`; the reason when it does not. A file has one of the two.
+fn filtered(detail: &Yaml, event: &str, filter: &str, what: &str, name: Option<&str>, says: &str) -> Result<(), String> {
+    let (wanted, ignored) = (patterns(detail, event, filter)?, patterns(detail, event, &format!("{filter}-ignore"))?);
+    if wanted.is_none() && ignored.is_none() {
+        return Ok(());
     }
-    glob(pattern, branch) && pattern.matches('/').count() == branch.matches('/').count()
+    let (wanted, ignored) = (wanted.unwrap_or_default(), ignored.unwrap_or_default());
+    let Some(name) = name else {
+        return Err(format!("on.{event} filters by {filter}, and {what} is not known here ({says} says it)"));
+    };
+    if !wanted.is_empty() && !passes(&wanted, name) {
+        return Err(format!("{what} {name} is not in on.{event}.{filter}: {}", wanted.join(", ")));
+    }
+    if passes(&ignored, name) {
+        return Err(format!("{what} {name} is in on.{event}.{filter}-ignore: {}", ignored.join(", ")));
+    }
+    Ok(())
 }
 
-fn starts(yaml: &Yaml, event: &str, branch: Option<&str>) -> Start {
+fn starts(yaml: &Yaml, event: &str, at: Option<&RunRef>) -> Start {
     let Some(on) = yaml.get("on") else {
         return Start::No("no on:".to_string());
     };
@@ -121,29 +156,43 @@ fn starts(yaml: &Yaml, event: &str, branch: Option<&str>) -> Start {
         return Start::Yes(Vec::new());
     };
     let mut notes = Vec::new();
-    if event == "push" {
-        let (branches, ignored, tags) = (texts(detail.get("branches")), texts(detail.get("branches-ignore")), texts(detail.get("tags")));
-        if branches.is_empty() && !tags.is_empty() && ignored.is_empty() {
-            return Start::No(format!("on.push names only tags: {}", tags.join(", ")));
-        }
-        match branch {
-            Some(branch) => {
-                if !branches.is_empty() && !branches.iter().any(|p| branch_matches(p, branch)) {
-                    return Start::No(format!("the branch {branch} is not in on.push.branches: {}", branches.join(", ")));
-                }
-                if ignored.iter().any(|p| branch_matches(p, branch)) {
-                    return Start::No(format!("the branch {branch} is in on.push.branches-ignore: {}", ignored.join(", ")));
-                }
+    let (as_branch, as_pull) = ("azci run --as refs/heads/NAME", "azci run --as refs/pull/NUMBER/merge --base BRANCH");
+    let named = |filter: &str| detail.get(filter).is_some() || detail.get(format!("{filter}-ignore")).is_some();
+    let judged = match (event, at.map(RunRef::what)) {
+        // a file that filters branches only is not started by a tag, and the other way round
+        ("push", Some(Kind::Tag(_))) if named("branches") && !named("tags") => Err("on.push names only branches, and this is a tag".to_string()),
+        ("push", Some(Kind::Tag(tag))) => filtered(detail, event, "tags", "the tag", Some(tag), as_branch),
+        ("push", Some(Kind::Branch(_))) if named("tags") && !named("branches") => Err(format!("on.push names only tags: {}", texts(detail.get("tags")).join(", "))),
+        ("push", Some(Kind::Branch(branch))) => filtered(detail, event, "branches", "the branch", Some(branch), as_branch),
+        ("push", _) if named("tags") && !named("branches") => Err("on.push names only tags, and what this commit is pushed as is not known here".to_string()),
+        ("push", _) => filtered(detail, event, "branches", "the branch", None, as_branch),
+        ("pull_request" | "pull_request_target", _) => {
+            let types = texts(detail.get("types"));
+            let action = at.and_then(RunRef::action);
+            let fits = |kind: &String| action.map_or(ACTIONS.contains(&kind.as_str()), |word| word == kind);
+            if types.is_empty() || types.iter().any(fits) {
+                filtered(detail, event, "branches", "the branch of the pull request's base", at.and_then(RunRef::base), as_pull)
+            } else {
+                Err(format!("on.{event}.types names only {}, and this is {}", types.join(", "), action.unwrap_or("a new commit")))
             }
-            None if !branches.is_empty() || !ignored.is_empty() => {
-                notes.push("the branch is not known (a detached head), so the branch filter was not applied".to_string());
-            }
-            None => {}
         }
+        ("workflow_run" | "merge_group", at) => {
+            let branch = at.and_then(|at| match at {
+                Kind::Branch(name) => Some(name),
+                _ => None,
+            });
+            filtered(detail, event, "branches", "the branch", branch, as_branch)
+        }
+        _ => Ok(()),
+    };
+    if let Err(why) = judged {
+        return Start::Out(why);
     }
+    // a push of a tag has no changed files: GitHub does not look at the paths for it
+    let tag = matches!(at.map(RunRef::what), Some(Kind::Tag(_)));
     for filter in ["paths", "paths-ignore"] {
         let patterns = texts(detail.get(filter));
-        if !patterns.is_empty() {
+        if !patterns.is_empty() && !tag {
             notes.push(format!("on.{event}.{filter} ({}) needs the changed files: assumed to match", patterns.join(", ")));
         }
     }

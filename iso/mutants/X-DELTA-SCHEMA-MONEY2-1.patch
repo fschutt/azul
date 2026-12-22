@@ -1,0 +1,21 @@
+# row: X-DELTA-SCHEMA-MONEY2-1, WO-1
+# why: the helper every reader and writer of a drive row takes its requirement from drops the server's own flag (`Config::drive_mac_required`, the Worker var DRIVE_MAC_REQUIRED): the requirement is the knob's row again, in the database it guards, and a writer who deletes that row lowers it
+# killers: azlin-token:x_delta_schema_money2_1_a_server_that_holds_the_requirement_refuses_the_row_a_writer_left_whatever_the_database_says
+#   azlin-token:x_delta_schema_money2_1_a_signed_off_knob_lowers_nothing_the_server_holds_and_its_own_writes_refuse_the_row_too
+#   azlin-token:x_delta_schema_money2_1_the_servers_own_restore_opens_a_locked_drive_under_the_requirement_it_holds
+# replay: iso/scripts/mutants.sh --patch iso/mutants/X-DELTA-SCHEMA-MONEY2-1.patch   (apply: git apply from the repository root; undo: git apply -R)
+# guard: `entitlement::macs` (entitlement.rs:56), the one place verified, check, change, the sweep and the reopen of a locked drive take the requirement from;
+#   the hunk is hand mutant m97c of hold B30-FIXBACK-MONEY7 h7
+diff --git a/iso/crates/azlin-token/src/drives/entitlement.rs b/iso/crates/azlin-token/src/drives/entitlement.rs
+index 96e89ea..83198ed 100644
+--- a/iso/crates/azlin-token/src/drives/entitlement.rs
++++ b/iso/crates/azlin-token/src/drives/entitlement.rs
+@@ -54,7 +54,7 @@ pub(crate) fn unverified(id: &str, trust: DriveTrust) -> Response {
+ /// database ([`crate::Config::drive_mac_required`]). The one place every reader and writer of a drive row takes the
+ /// requirement from, so that no row of the database it guards lowers it (X-DELTA-SCHEMA-MONEY2-1).
+ pub(crate) fn macs<'a, H: HttpPost>(svc: &Service<H>, held: &'a [MasterKey]) -> DriveMacs<'a> {
+-    DriveMacs::new(held, svc.drive_mac_required())
++    DriveMacs::new(held, svc.drive_mac_required() && false)
+ }
+ 
+ /// The `select` columns that carry the rollout's knob ([`rowsig::DRIVE_MAC_REQUIRED_KEY`]): for a

@@ -92,9 +92,46 @@ pub struct HeldShare {
     pub label: String,
     /// The sealed share's text; empty until the owner sent it.
     pub sealed: String,
+    /// The id of the split it is of (public: every printed share shows it): one owner may seal the
+    /// shares of several drives to the one key file they were sent. Empty before a share came.
+    pub split: String,
     /// When the key was made, and when the share came (seconds since 1970).
     pub made: u64,
     pub received: Option<u64>,
+}
+
+/// The shares to answer a recovery with, as places in `held`: the newest first. After a new recovery
+/// code the owner's older share opens nothing any more and bears the same words, so the one that came
+/// last is the one to reach for; `true` marks it among those of one owner's words and key.
+#[must_use]
+pub fn answer_order(held: &[HeldShare]) -> Vec<(usize, bool)> {
+    let mut order: Vec<usize> = (0..held.len()).filter(|&i| !held[i].sealed.is_empty()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse((held[i].received.unwrap_or(0), i)));
+    let same = |a: usize, b: usize| held[a].key_id == held[b].key_id && held[a].label == held[b].label;
+    order
+        .iter()
+        .enumerate()
+        .map(|(at, &i)| (i, !order[..at].iter().any(|&newer| same(newer, i))))
+        .collect()
+}
+
+/// Keeps `share` (a share of a split, sealed to the key it names) among the `held`: in the place of the
+/// same split's, which came before, or of the key that waits for its first share; else beside the
+/// others. A share of another split is of another drive or of another code of the drive: it never
+/// takes the place of one this computer holds, which may be all that opens its drive.
+pub fn keep_held_share(held: &mut Vec<HeldShare>, share: HeldShare) {
+    let same_key = |h: &HeldShare| h.key_id == share.key_id;
+    let at = held
+        .iter()
+        .position(|h| same_key(h) && (h.sealed == share.sealed || h.split == share.split))
+        .or_else(|| held.iter().position(|h| same_key(h) && h.sealed.is_empty()));
+    match at {
+        Some(at) => {
+            let made = held[at].made;
+            held[at] = HeldShare { made, ..share };
+        }
+        None => held.push(share),
+    }
 }
 
 /// One drive's recovery.
@@ -1544,3 +1581,7 @@ mod tests {
         assert!(!state.moves_files, "the move's end clears it");
     }
 }
+
+#[cfg(test)]
+#[path = "recovery_health_test.rs"]
+mod recovery_health_test;

@@ -45,3 +45,18 @@ fn the_name_of_a_ref_drops_its_kind() {
     assert_eq!(ref_name("refs/pull/7/merge"), "7/merge");
     assert_eq!(ref_name("a1b2c3d"), "a1b2c3d");
 }
+
+#[test]
+fn the_event_of_a_carrier_is_not_the_event_of_the_job() {
+    let of = |list: &[(&str, &str)]| {
+        let mut facts = crate::expr::Context::new();
+        put_given(&mut facts, &|name| list.iter().find(|(there, _)| *there == name).map(|(_, value)| value.to_string()));
+        facts
+    };
+    // a runner of GitHub that carries one job of a workflow: its own event and branch say nothing of that file
+    let carrier = of(&[("GITHUB_EVENT_NAME", "workflow_dispatch"), ("GITHUB_REF", "refs/heads/carrier")]);
+    assert!(carrier.get("github.event_name").is_unknown() && carrier.get("github.ref").is_unknown());
+    let run = of(&[(OF_A_RUN, "1"), ("GITHUB_EVENT_NAME", "push"), ("GITHUB_REF", "refs/heads/main")]);
+    assert_eq!(run.get("github.event_name").text().as_deref(), Some("push"));
+    assert_eq!(run.get("github.ref_name").text().as_deref(), Some("main"));
+}

@@ -405,7 +405,7 @@ fn build_flat(wave: Waveform, look: &WaveformLook) -> azul_core::dom::Dom {
         .with_accessibility_info(azul_core::a11y::AccessibilityInfo {
             role: azul_core::a11y::AccessibilityRole::Slider,
             accessibility_name,
-            accessibility_value: Some(AzString::from(value_text(state))).into(),
+            accessibility_value: Some(value_text(state)).into(),
             ..Default::default()
         });
 
@@ -540,7 +540,7 @@ fn build_tree(wave: Waveform, look: &WaveformLook) -> azul_core::dom::Dom {
         .with_accessibility_info(azul_core::a11y::AccessibilityInfo {
             role: azul_core::a11y::AccessibilityRole::Slider,
             accessibility_name,
-            accessibility_value: Some(AzString::from(value_text(state))).into(),
+            accessibility_value: Some(value_text(state)).into(),
             ..Default::default()
         })
         .with_children(DomVec::from_vec(children))
@@ -760,7 +760,7 @@ mod waveform_widget_tests {
         let info = dom.root.get_accessibility_info().expect("a role");
         assert_eq!(info.role, azul_core::a11y::AccessibilityRole::Slider);
         assert_eq!(
-            info.accessibility_value.as_ref().map(|v| v.as_str()),
+            info.accessibility_value.as_ref().map(crate::engine_words::in_english).as_deref(),
             Some("0:30 of 2:00")
         );
     }

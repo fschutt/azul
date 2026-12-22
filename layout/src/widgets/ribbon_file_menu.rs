@@ -1091,10 +1091,9 @@ pub(crate) fn build(menu: RibbonFileMenu, look: &RibbonFileMenuLook) -> Dom {
                 on_pin,
             ),
             no_text(),
-            AzString::from(format!(
-                "{} {}",
-                if place.pinned { "Unpin" } else { "Pin" },
-                place.label.as_str()
+            crate::engine_words::say(&crate::engine_words::word_with(
+                if place.pinned { "azul-action-unpin-of" } else { "azul-action-pin-of" },
+                &[("name", crate::engine_words::WordArg::Text(place.label.as_str()))],
             )),
             theme,
         );
@@ -1208,7 +1207,7 @@ pub(crate) fn build(menu: RibbonFileMenu, look: &RibbonFileMenuLook) -> Dom {
         // (`transient::transient_takes_focus`).
         .with_accessibility_info(AccessibilityInfo {
             role: AccessibilityRole::Grouping,
-            accessibility_name: Some(AzString::from_const_str("File")).into(),
+            accessibility_name: Some(AzString::tr("azul-file-menu-label")).into(),
             ..Default::default()
         })
         .with_children(DomVec::from_vec(alloc::vec![commands_column, side]));
@@ -1676,7 +1675,7 @@ mod tests {
     /// Every text of the subtree, in document order.
     fn texts(node: &Dom, out: &mut Vec<String>) {
         if let NodeType::Text(t) = node.root.get_node_type() {
-            out.push(t.as_ref().as_str().to_string());
+            out.push(crate::engine_words::in_english(t.as_ref()));
         }
         for c in node.children.as_ref() {
             texts(c, out);

@@ -549,3 +549,20 @@ fn the_ground_and_the_fixed_elements_of_a_layout_are_the_decks_and_scale_with_it
     deck.forget_template();
     assert!(deck.fixed_elements(kind).is_empty() && deck.ground_of(kind).is_none() && deck.layout_spec(kind).is_none());
 }
+
+#[test]
+fn a_template_keeps_bullets_and_the_alignment_made_by_hand() {
+    let mut deck = Deck::new("d", "Plain", Theme::office(), SlideSize::Wide);
+    deck.add_slide(1, LayoutKind::TitleAndContent);
+    let wanted = [("a plain line", false, Align::Center), ("a point", true, Align::Left)];
+    if let Some(b) = deck.slides[1].elements.iter_mut().find(|e| e.placeholder == Some(PlaceholderRole::Body)).and_then(|e| e.body_mut()) {
+        b.paragraphs = wanted
+            .iter()
+            .map(|(text, bullet, align)| crate::model::Paragraph { bullet: *bullet, align: *align, ..crate::model::Paragraph::plain(text) })
+            .collect();
+    }
+    deck.apply_template(&builtins(SlideSize::Wide).pop().expect("a template"));
+    let b = deck.slides[1].placeholder(PlaceholderRole::Body).and_then(Element::body).expect("a body");
+    let got: Vec<(String, bool, Align)> = b.paragraphs.iter().map(|p| (p.text(), p.bullet, p.align)).collect();
+    assert_eq!(got, wanted.map(|(t, b, a)| (t.to_string(), b, a)));
+}

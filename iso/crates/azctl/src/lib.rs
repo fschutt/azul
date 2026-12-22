@@ -1,0 +1,281 @@
+//! azctl as a library: the control plane on your laptop (ctl), the native token server for local
+//! tests, and the dev environment's load balancer and fault proxy. The azctl CLI (src/main.rs)
+//! and the AzCtl GUI both call [`run`]: the CLI with the process's stdio, the GUI on a job thread
+//! per command with writers of its own ([`Io`]). The node itself is `azinit` (init + s3d), linked
+//! here as a library for the tests.
+//!
+//! - `host` feature: `ctl` (the default role), `token`
+//! - `dev` feature: `dev-lb` (the local load balancer), `proxy`, `acme-mock`, `pay-sandbox` (the
+//!   payment sandbox), `local-db` (the stand-in for Turso), `mock-host` (the WebDAV stand-in,
+//!   the test webhook and the watcher's tick), `s3d` (a process-mode node), the fake payment
+//!   provider, `--long-lived` keys
+//!
+//! A run never ends the process and never prints past its [`Io`]: help and usage errors come
+//! back as exit codes, and a run's variables, `--json` state and HTTP client are its own
+//! (the run context, `ctx`).
+
+#![deny(unsafe_code)]
+// A CLI may stop with an error, never with a panic (REVIEW-AZCTL-2026-10 L1). The `testing`
+// suites (the dev harness, where a panic is a failed check) opt out in ctl/mod.rs.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
+#![allow(
+    clippy::type_complexity,
+    clippy::too_many_arguments,
+    clippy::large_enum_variant
+)]
+// ARCH30-3: the one place the test targets are excused (scripts/lints.py counts every other call): a test asks the file system it just
+// built, and a failed stat fails its assertion. Production code is not under it: the lib built without `cfg(test)` still reports.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "a test asserts on the files it made: a failed stat fails the assertion"
+    )
+)]
+
+// The run's own `println!` and friends: they write to the run's writers (`ctx`), so a command
+// running inside the GUI never prints to the GUI's terminal. Defined before the modules, so
+// every module sees them.
+
+/// A line on the run's stdout (`println!`).
+macro_rules! outln {
+    () => {
+        $crate::ctx::out_line("")
+    };
+    ($($arg:tt)*) => {
+        $crate::ctx::out_line(&format!($($arg)*))
+    };
+}
+
+/// Text on the run's stdout (`print!`).
+macro_rules! out_text {
+    ($($arg:tt)*) => {
+        $crate::ctx::out_str(&format!($($arg)*))
+    };
+}
+
+/// A line on the run's stderr (`eprintln!`).
+macro_rules! errln {
+    () => {
+        $crate::ctx::err_line("")
+    };
+    ($($arg:tt)*) => {
+        $crate::ctx::err_line(&format!($($arg)*))
+    };
+}
+
+/// Text on the run's stderr (`eprint!`).
+macro_rules! err_text {
+    ($($arg:tt)*) => {
+        $crate::ctx::err_str(&format!($($arg)*))
+    };
+}
+
+mod ctx;
+/// The local test environment's settings (paths, services, VMs, the presets' shapes) and where
+/// discovery finds what is not set.
+pub mod localcfg;
+/// The local stack as one thing: its parts, the order they start in, their addresses on the port
+/// base, and the state each part and the whole stack is in.
+pub mod localstack;
+
+#[cfg(feature = "host")]
+mod ctl;
+#[cfg(feature = "dev")]
+mod lb;
+// the local stack's stand-in for Turso (`azctl local-db`); its tests run in every test build
+#[cfg(any(test, feature = "dev"))]
+#[cfg_attr(not(feature = "dev"), allow(dead_code))]
+mod localdb;
+// the off-site WebDAV stand-in, and the mock host that runs the stack's test stand-ins on its
+// threads (`azctl mock-host`)
+#[cfg(any(test, feature = "dev"))]
+#[cfg_attr(not(feature = "dev"), allow(dead_code))]
+mod davmock;
+#[cfg(any(test, feature = "dev"))]
+#[cfg_attr(not(feature = "dev"), allow(dead_code))]
+mod mocks;
+// the tests read its arguments too (devenv_tests)
+#[cfg(any(test, feature = "dev"))]
+#[cfg_attr(not(feature = "dev"), allow(dead_code))]
+mod pay_sandbox;
+#[cfg(feature = "dev")]
+mod proxy;
+#[cfg(feature = "host")]
+mod proxy_doc;
+#[cfg(feature = "host")]
+mod token_native;
+
+pub use ctx::{Io, SelfCommand, CANCELLED};
+
+/// Typed calls (`status`, `images`, `silences`): the CLI's own structs instead of its JSON.
+#[cfg(feature = "host")]
+pub use ctl::api;
+
+/// The roles that are servers of their own: they install a process-wide logger and run until
+/// their process ends, so they run only in a process of their own ([`Io::owns_process`]). They
+/// are dispatched before the ctl commands, so none may take a command's name (`lb` is the
+/// operator's Cloudflare command; the local balancer is `dev-lb`).
+const SERVER_ROLES: [&str; 8] = [
+    "token",
+    "dev-lb",
+    "proxy",
+    "acme-mock",
+    "pay-sandbox",
+    "local-db",
+    "mock-host",
+    "s3d",
+];
+
+/// The stack a run works on: the size of the CLI's main thread. clap's parsers of the whole
+/// command tree take more than the 2 MiB of a spawned thread in a debug build, and a command's
+/// future lives on the stack while the runtime drives it.
+const RUN_STACK: usize = 8 * 1024 * 1024;
+
+/// Runs `azctl <args>` (`args` without the program name) with `io`: its exit code. A
+/// [`CANCELLED`] run of a command that only reads printed no document; one that changed something
+/// and ended itself at a checkpoint printed its error document (what it had changed: `completed`,
+/// `next`) before it returned [`CANCELLED`]. The run works on a thread of its own with
+/// [`RUN_STACK`], so any thread of the caller may start it.
+pub fn run(args: Vec<String>, io: Io) -> i32 {
+    // the run is handed over once its thread exists, so a thread the system refuses can still
+    // be told on the run's own stderr
+    let (hand, take) = std::sync::mpsc::channel::<(Vec<String>, Io)>();
+    let worker = std::thread::Builder::new()
+        .name("azctl run".to_string())
+        .stack_size(RUN_STACK)
+        .spawn(move || {
+            let Ok((args, io)) = take.recv() else {
+                return 2;
+            };
+            let (_run, _entered) = ctx::begin(io);
+            dispatch(args)
+        });
+    match worker {
+        Ok(handle) => {
+            // the receiver lives until the thread has it: a send fails only if the thread died
+            let _ = hand.send((args, io));
+            match handle.join() {
+                Ok(code) => code,
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+        Err(e) => {
+            use std::io::Write;
+            let mut io = io;
+            let _ = writeln!(io.stderr, "error: no thread for the run: {e}");
+            1
+        }
+    }
+}
+
+/// The role `args` names, run.
+fn dispatch(args: Vec<String>) -> i32 {
+    let role = args.first().cloned();
+    if let Some(r) = role.as_deref().filter(|r| SERVER_ROLES.contains(r)) {
+        if !ctx::owns_process() {
+            errln!(
+                "azctl {r} is a server that runs as its own process (it logs for the whole \
+                 process and runs until the process ends): start it as a child process"
+            );
+            return 2;
+        }
+    }
+    // rustls needs a process-wide crypto provider before the first TLS handshake; installing it
+    // again (a second run, a program that installed it) changes nothing
+    azinit::util::install_crypto_provider();
+    match role.as_deref() {
+        #[cfg(feature = "host")]
+        Some("ctl") => ctx::block_on(ctl::main(tail(&args))),
+        #[cfg(feature = "host")]
+        Some("token") => ctx::block_on(token_native::main(tail(&args))),
+        #[cfg(feature = "dev")]
+        Some("dev-lb") => ctx::block_on(lb::main(tail(&args))),
+        #[cfg(feature = "dev")]
+        Some("proxy") => ctx::block_on(proxy::main(tail(&args))),
+        // the local stack's ACME CA (`azctl dev up` starts it)
+        #[cfg(feature = "dev")]
+        Some("acme-mock") => ctx::block_on(ctl::testing::acme_mock::main(tail(&args))),
+        // the local stack's payment sandbox (`azctl dev up` starts it)
+        #[cfg(feature = "dev")]
+        Some("pay-sandbox") => pay_sandbox::main(tail(&args)),
+        // the local stack's databases without sqld (`azctl dev up` starts it)
+        #[cfg(feature = "dev")]
+        Some("local-db") => ctx::block_on(localdb::main(tail(&args))),
+        // the stack's test stand-ins on threads of one process: the off-site WebDAV stand-in,
+        // the watcher's test webhook and its tick (`dev up` and the stack start it)
+        #[cfg(feature = "dev")]
+        Some("mock-host") => ctx::block_on(mocks::host_main(tail(&args))),
+        // a process-mode node of the local environment: azinit's S3 server, linked here, so no
+        // second binary is needed (`dev up --processes` starts it as `azctl s3d`)
+        #[cfg(feature = "dev")]
+        Some("s3d") => {
+            // as the image's s3d: a guarded request may unwind, any other panic aborts (M05)
+            azinit::util::panics::install();
+            ctx::block_on(azinit::s3d::main(tail(&args)))
+        }
+        Some("version") | Some("--version") | Some("-V") => {
+            outln!("azctl {}{}", azlin_proto::version(), flavour());
+            0
+        }
+        // Every other command is a ctl command: `azctl dev up` == `azctl ctl dev up`.
+        #[cfg(feature = "host")]
+        Some(_) => ctx::block_on(ctl::main(args)),
+        _ => {
+            errln!(
+                "azctl {}{}\nusage: azctl <ctl|token{}> ...",
+                azlin_proto::version(),
+                flavour(),
+                if cfg!(feature = "dev") {
+                    "|dev-lb|proxy|acme-mock|pay-sandbox|local-db|mock-host|s3d"
+                } else {
+                    ""
+                }
+            );
+            2
+        }
+    }
+}
+
+/// The arguments after the role.
+fn tail(args: &[String]) -> Vec<String> {
+    args.get(1..).map(<[String]>::to_vec).unwrap_or_default()
+}
+
+fn flavour() -> &'static str {
+    if cfg!(feature = "dev") {
+        " (host, dev)"
+    } else {
+        " (host)"
+    }
+}
+
+#[cfg(all(test, feature = "host"))]
+mod tests {
+    use clap::CommandFactory;
+
+    /// A server role is dispatched before the ctl commands, so a role named like a command would
+    /// hide that command whenever it comes first (`azctl lb sync`).
+    #[test]
+    fn no_server_role_hides_a_ctl_command() {
+        let cli = super::ctl::Cli::command();
+        for sub in cli.get_subcommands() {
+            assert!(
+                !super::SERVER_ROLES.contains(&sub.get_name()),
+                "the server role {} hides `azctl {}`",
+                sub.get_name(),
+                sub.get_name()
+            );
+        }
+    }
+}

@@ -1,0 +1,37 @@
+{
+ "contract": 1,
+ "command": "finance export",
+ "env": "dev",
+ "at": 1791590400,
+ "year": 2026,
+ "files": [
+  {
+   "name": "bookings-2026.csv",
+   "path": "/Users/me/Documents/Azlin/finance/books-2026/bookings-2026.csv",
+   "bytes": 4211,
+   "what": "every booking of the year, with its voucher"
+  },
+  {
+   "name": "assets-2026.csv",
+   "path": "/Users/me/Documents/Azlin/finance/books-2026/assets-2026.csv",
+   "bytes": 702,
+   "what": "the asset register"
+  },
+  {
+   "name": "invoices-2026.csv",
+   "path": "/Users/me/Documents/Azlin/finance/books-2026/invoices-2026.csv",
+   "bytes": 1388,
+   "what": "the purchase invoices, with their references"
+  },
+  {
+   "name": "datev-2026.csv",
+   "path": "/Users/me/Documents/Azlin/finance/books-2026/datev-2026.csv",
+   "bytes": 5530,
+   "what": "DATEV Buchungsstapel (EXTF 700, SKR 04)"
+  }
+ ],
+ "checks": [],
+ "notes": [
+  "The ledger's CSV keeps the invoice references; the DATEV batch is for any accountant's software."
+ ]
+}

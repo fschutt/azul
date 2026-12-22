@@ -1,0 +1,16 @@
+# row: W1S9A-e-rotate-ignores-a-revoked-family
+# why: rotate no longer refuses a revoked family: a revoked device session keeps rotating (and answering) its token
+# killers: azlin-registry:s9a_16_rotate_spends_once
+#   azlin-registry:s9a_19_revoke_is_final_and_idempotent
+diff --git a/iso/crates/azlin-registry/src/family.rs b/iso/crates/azlin-registry/src/family.rs
+--- a/iso/crates/azlin-registry/src/family.rs
++++ b/iso/crates/azlin-registry/src/family.rs
+@@ -135,7 +135,7 @@
+     new: TokenHash,
+     today: DayStart,
+ ) -> Result<FamilyRow, FamilyError> {
+-    if family.revoked_at.is_some() {
++    if family.revoked_at.is_some() && false {
+         return Err(FamilyError::Revoked);
+     }
+     let used = match m {

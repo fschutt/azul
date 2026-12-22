@@ -1,0 +1,19 @@
+{
+ "contract": 1,
+ "command": "alerts silence expire",
+ "env": "dev",
+ "at": 1759900000,
+ "action": "alert silence expire",
+ "dry_run": false,
+ "summary": "silence #3 ended: what it held back pages on the watcher's next run",
+ "steps": [],
+ "warnings": [],
+ "costs_money": false,
+ "destructive": false,
+ "done": true,
+ "details": {},
+ "result": {
+  "id": 3,
+  "ended_at": 1759900000
+ }
+}

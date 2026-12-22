@@ -99,8 +99,36 @@ pub fn trust(store: &Store, text: &str, replace: bool) -> Result<Trusted, Failur
         None => Trusted::Set,
     };
     perm::make_private_dir(&dir(store))?;
+    if state == Trusted::Replaced {
+        keep_former(store)?;
+    }
     perm::write_file(&file, records::public_text(&new).as_bytes(), 0o600, true)?;
     Ok(state)
+}
+
+/// The folder of the owner keys that were replaced.
+fn former_dir(store: &Store) -> PathBuf {
+    dir(store).join("former")
+}
+
+/// The most replaced owner keys that are remembered.
+const MOST_FORMER: usize = 8;
+
+/// Remembers the owner key of now before another one takes its place: what the server holds from that owner (the access settings of a site)
+/// can still be checked. Nothing new is taken from it.
+fn keep_former(store: &Store) -> Result<(), Failure> {
+    let Some(old) = read_trusted(store)? else { return Ok(()) };
+    let text = records::public_text(&old);
+    perm::make_private_dir(&former_dir(store))?;
+    let name = azlin_sdt::text::hex(&azul_crypto::hash::blake3_256(text.as_bytes())[..8]);
+    perm::write_file(&former_dir(store).join(format!("{name}.pub")), text.as_bytes(), 0o600, true)
+}
+
+/// The owner keys that were replaced on purpose, for checking what the server took from them.
+pub(crate) fn former_owners(store: &Store) -> Vec<VerifyKeys> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(former_dir(store)).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|kind| kind == "pub")).collect();
+    files.sort();
+    files.iter().take(MOST_FORMER).filter_map(|path| perm::read_capped(path, MAX_FILE_BYTES).ok()).filter_map(|bytes| String::from_utf8(bytes).ok()).filter_map(|text| records::public_from_text(&text).ok()).collect()
 }
 
 pub(crate) fn read_trusted(store: &Store) -> Result<Option<VerifyKeys>, Failure> {

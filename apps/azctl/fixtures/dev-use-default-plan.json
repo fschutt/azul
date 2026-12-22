@@ -1,0 +1,34 @@
+{
+ "contract": 1,
+ "command": "dev use-default",
+ "env": "dev",
+ "at": 1759900000,
+ "action": "dev use-default",
+ "dry_run": true,
+ "summary": "Point the Azlin apps on this computer back where they were before the local environment",
+ "steps": [
+  "put back the endpoints section saved in /Users/me/.azlin/config.json.before-local (the file before the local environment)",
+  "endpoints before: {\"profile\":\"local\",\"token\":\"http://127.0.0.1:8081\",\"s3\":\"http://127.0.0.1:9000\"}",
+  "endpoints after: {\"profile\":\"production\"}",
+  "every other setting of the file stays as it is (the look, the other endpoints)",
+  "delete /Users/me/.azlin/config.json.before-local",
+  "AzDrive, AzMail and the other Azlin apps use it from their next start"
+ ],
+ "warnings": [],
+ "costs_money": false,
+ "destructive": false,
+ "done": false,
+ "details": {
+  "path": "/Users/me/.azlin/config.json",
+  "backup": "/Users/me/.azlin/config.json.before-local",
+  "before": {
+   "profile": "local",
+   "token": "http://127.0.0.1:8081",
+   "s3": "http://127.0.0.1:9000"
+  },
+  "after": {
+   "profile": "production"
+  }
+ },
+ "result": null
+}

@@ -1,0 +1,28 @@
+id = "res-disk-full"
+class = "resilience"
+title = "The disk fills up while a big download is written: the old version stays whole, no partial file, the small files of the pass still arrive"
+rules = ["E3", "A5", "O1"]
+sources = ["PCLOUD-024", "FILEN-031"]
+platforms = ["macos", "linux"]
+mode = "host"
+status = "runnable"
+# Two layers: the download is refused when the disk cannot hold it (the reserve check), and a
+# download that hits ENOSPC anyway leaves the old file whole (temp file and rename).
+catches = ["write-in-place+no-reserve"]
+devices = [{ name = "a" }, { name = "b", fs = "apfs:24m" }]
+steps = [
+  { do = "write", device = "a", path = "big.bin", size = 3000000, seed = 1 },
+  { do = "write", device = "a", path = "small.txt", text = "v1" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "write", device = "a", path = "big.bin", size = 30000000, seed = 2 },
+  { do = "write", device = "a", path = "small.txt", text = "v2" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b", expect_exit = "any" },
+]
+expect = [
+  { check = "problem", device = "b", code_any = ["disk-reserve", "disk-full"], key = "big.bin" },
+  { check = "file", device = "b", path = "big.bin", size = 3000000 },
+  { check = "file", device = "b", path = "small.txt", text = "v2" },
+  { check = "no_temp_files", device = "b" },
+]

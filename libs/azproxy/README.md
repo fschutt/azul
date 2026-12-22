@@ -218,10 +218,10 @@ azproxy status --network main
   `poll-seconds` of each other, not at one moment. Each proxy switches at once and whole, so a visitor sees one version at a
   time from one proxy. Two proxies may show two versions for up to that long.
 * The proxies of a network share one thing: the signed proxy list (`proxylist.rs`). It names each server with the id of its
-  key, its addresses and its place, has a serial, and is signed with the owner's control key (suite 3). `install --network`
-  and `remove` sign a new one, keep it on this computer (`lists/NETWORK.txt`) and give it to every server over ssh. Each
+  key, its addresses and its place, has a serial, and is signed with the owner's control key (suite 3). `install --network`,
+  `network create`, `network add`, `network remove` and `remove` sign a new one, keep it on this computer (`lists/NETWORK.txt`) and give it to every server over ssh. Each
   server keeps the list with the highest serial (`<state>/proxylist/NETWORK.txt`), answers it on port 80 at
-  `/.well-known/azproxy-list/NETWORK`, and asks the other servers of the list for theirs every 10 seconds, so a server that
+  `/.well-known/azproxy-list/NETWORK`, and asks the other servers of the list for theirs every `poll-seconds`, so a server that
   was off when the list changed takes the new one from a peer. A list with the same serial and other bytes, or one that the
   control key did not sign, is refused.
 * The id of a site is made once for the host (`sites/@HOST` in the folder of azproxy), so every proxy takes the file as the
@@ -232,6 +232,8 @@ azproxy status --network main
 * `network remove NAME PROXY` takes a proxy out and raises the epoch of the network. A proxy that is out gets no further
   file from a deploy. It keeps the files it has and still answers with them. Take the site off it with
   `azproxy site remove HOST --proxy PROXY`.
+  A list that no server took ends the command with a status that is not 0, and the last line says what to type: until a server has the
+  list, the proxy that was taken out keeps its access.
 * `network add NAME PROXY` puts a proxy in. The next deploy to the network puts the file on that proxy too.
 * A file is made in one suite (suite 3, P-384 and ML-KEM-1024 together, for the signature that names the publisher, is the
   default), and the pinned publisher of a proxy is the hash of the public keys of that suite. A mix is refused with a sentence
@@ -321,7 +323,7 @@ The tests and the smoke test run against the simulator, not against `drive.azlin
   request with a 308 to the same address on HTTPS for a host that the certificate names, and 421 for any other host.
 * Every HTTPS answer says `Strict-Transport-Security: max-age=15552000`.
 * A certificate comes from a certificate authority, and the servers renew it by themselves (the next section), or it is a file
-  that you have: `azproxy cert --proxy NAME --site HOST --cert FILE --key FILE`. The pair is checked on this computer
+  that you have: `azproxy cert --proxy NAME --site HOST --cert FILE --key FILE`, or `--network NAME` for every server of a network. The pair is checked on this computer
   and again on the server, with the server's clock: the key must sign and the certificate's public key must check the
   signature, the certificate must be valid now and name a host, and the sizes must be inside the caps. A pair that does
   not load is never written. It is kept in `sites/HOST/tls/bundle.pem` of the state folder, mode 0600.

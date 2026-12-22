@@ -1,0 +1,27 @@
+id = "port-office-lock-folder-delete"
+class = "portability"
+title = "A folder deleted elsewhere still holds Word's ~$ lock file here: the document goes to the trash, the lock stays, no error loop"
+rules = ["P11", "D2", "E6"]
+sources = ["SYNCCOM-014", "MBOX-009"]
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "write", device = "a", path = "proj/doc.docx", text = "the document" },
+  { do = "write", device = "a", path = "proj/other.txt", text = "other" },
+  { do = "write", device = "a", path = "outside-proj.txt", text = "stays" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "write", device = "b", path = "proj/~$doc.docx", text = "word has it open" },
+  { do = "rmtree", device = "a", path = "proj" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "trash_has", device = "b", text = "the document" },
+  { check = "file", device = "b", path = "proj/~$doc.docx", text = "word has it open" },
+  { check = "file", device = "b", path = "proj/doc.docx", absent = true },
+  { check = "last_pass_quiet", device = "b" },
+]

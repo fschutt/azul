@@ -112,8 +112,11 @@ mod remote {
         let bench = bench();
         let out = bench.dir.path().join("pages.sdt");
         pack(&bench.home, &request(&bench, &out, 1), &mut OsRng).unwrap();
-        let mut answers = took("accepted: version 1 is live (1 files)");
-        answers.extend([output(0, "STAGE=ok\n", ""), output(0, "AZ-RC=2\nAZ-NOTE=azproxy: the file is not for the key of this proxy\nAZ-STATE=changed\n", "")]);
+        // Each server says first that the site has no sign-in settings.
+        let open = || output(0, "azproxy-access-raw 1 none\n", "");
+        let mut answers = vec![open()];
+        answers.extend(took("accepted: version 1 is live (1 files)"));
+        answers.extend([open(), output(0, "STAGE=ok\n", ""), output(0, "AZ-RC=2\nAZ-NOTE=azproxy: the file is not for the key of this proxy\nAZ-STATE=changed\n", "")]);
         let ssh = pinned(&bench, answers);
         let report = push(&bench.home, &ssh, "main", "pages.test", &out, &mut OsRng).unwrap();
         assert_eq!(report.network, "main");

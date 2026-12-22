@@ -1,0 +1,12 @@
+id = "mobile-restore"
+class = "resilience"
+title = "Restoring a whole backup onto a new phone: a bulk restore that resumes across sleep and app kills"
+rules = ["E5", "A5"]
+sources = ["TERABOX-014", "DEGOO-010", "SYNCCOM-007", "ICEDRIVE-011", "MAGENTA-007"]
+platforms = ["linux"]
+mode = "host"
+status = "pending"
+pending = "AzDrive has no mobile app yet"
+adapters = ["engine"]
+# The safe outcome, for the client that will run it:
+outcome = "A bulk restore of 15,000 files resumes by byte range after sleep and kills, verifies each file's hash before it appears, and shows the right account's tree or an explicit sign-in, never another account's."

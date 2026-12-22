@@ -239,8 +239,11 @@ export async function openWorld() {
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
   world.url = `http://127.0.0.1:${server.address().port}`;
 
+  // The key of the signer is kept in the keychain of a Mac, and the tests have a stand-in for it: the scripts see a Mac on every computer.
+  const mac = encodeURIComponent("Object.defineProperty(process, 'platform', { value: 'darwin' })");
   const env = () => ({
     PATH: `${bin}:${process.env.PATH}`, HOME: root, TMPDIR: root,
+    NODE_OPTIONS: `--import=data:text/javascript,${mac}`,
     AZLIN_WORKERS_TEST: world.url, AZLIN_WORKERS_TEST_PROGRAMS: bin, AZLIN_WORKERS_NOTES: world.notes,
     ...world.env,
   });

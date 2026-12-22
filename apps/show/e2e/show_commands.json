@@ -6,7 +6,7 @@
    "windows",
    "macos"
   ],
-  "description": "AzShow on a Pixel 8: the band's search line takes /outline, /normal and /notes, which switch the view and open the notes pane, and finds a word (the slide that holds it comes up). One picture after each. The bar keeps its text from one scenario to the next, so each entry selects what is there first.",
+  "description": "AzShow on a Pixel 8: the band's search line takes /flow, /slides and /notes, which switch the view and open the notes pane, and finds a word (the slide that holds it comes up). One picture after each. The bar keeps its text from one scenario to the next, so each entry selects what is there first.",
   "steps": [
    {
     "op": "set_display_preset",
@@ -72,7 +72,7 @@
    },
    {
     "op": "text_input",
-    "text": "/outline"
+    "text": "/flow"
    },
    {
     "op": "wait_frame"
@@ -157,7 +157,7 @@
    },
    {
     "op": "text_input",
-    "text": "/normal"
+    "text": "/slides"
    },
    {
     "op": "wait_frame"

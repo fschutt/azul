@@ -41,7 +41,10 @@ pub fn show_key_command(key: VirtualKeyCode, typed: &mut String) -> Option<Comma
         _ => None,
     };
     if let Some(d) = digit {
-        typed.push(d);
+        // a key held down types on and on: no deck has a slide of more digits
+        if typed.len() < 5 {
+            typed.push(d);
+        }
         return None;
     }
     let cmd = match key {

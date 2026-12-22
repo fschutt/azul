@@ -916,6 +916,61 @@ pub(crate) fn widget_p_chrome() -> azul_core::dom::Dom {
     azul_core::dom::Dom::create_p().with_component_css(widget_p_chrome_sheet())
 }
 
+/// The heights of the boxes that stand in for `total` px of the rows a long list does not draw: one, or as many as it takes to keep
+/// each within `longest` (one length of the engine is held at `MAX_LENGTH_PX`, and a list of two million rows is taller than that).
+/// At most 64: with the longest length that is two thousand million px, where an `f32` tells no rows apart any more.
+#[must_use]
+pub(crate) fn spacer_heights_within(total: f64, longest: f64) -> Vec<f64> {
+    const MOST: usize = 64;
+    let mut left = if total.is_finite() { total.max(0.0) } else { 0.0 };
+    let mut pieces = Vec::with_capacity(1);
+    while left > longest && pieces.len() + 1 < MOST {
+        pieces.push(longest);
+        left -= longest;
+    }
+    pieces.push(left.min(longest));
+    pieces
+}
+
+/// A spacer of a windowed list, `total` tall in the unit of `height`: one box of `style`, or one that holds several boxes under each
+/// other where a single one would be longer than `longest` ([`spacer_heights_within`]). Either way it is one child of the list.
+#[must_use]
+pub(crate) fn window_spacer(
+    mut style: Vec<azul_css::dynamic_selector::CssPropertyWithConditions>,
+    total: f64,
+    longest: f64,
+    height: impl Fn(f64) -> azul_css::dynamic_selector::CssPropertyWithConditions,
+) -> azul_core::dom::Dom {
+    use azul_core::dom::Dom;
+
+    let pieces = spacer_heights_within(total, longest);
+    if let [only] = pieces[..] {
+        style.push(height(only));
+        return Dom::create_div().with_css_props(style.into());
+    }
+    let boxes: Vec<Dom> = pieces
+        .into_iter()
+        .map(|piece| Dom::create_div().with_css_props(vec![height(piece)].into()))
+        .collect();
+    Dom::create_div().with_css_props(style.into()).with_children(boxes.into())
+}
+
+/// `text` as this window says it: a key of the engine's words, or of the app's own messages (`AzString::tr`), in the window's
+/// language; any other text as it is. For what a callback hands on by itself (a tooltip, the title of a file dialog, a text it
+/// writes into a node): the strings of a DOM are said by the layout pass.
+pub(crate) fn said_by(info: &crate::callbacks::CallbackInfo, text: azul_css::AzString) -> azul_css::AzString {
+    if !text.is_localizable() {
+        return text;
+    }
+    let said = info.translate(text.clone(), azul_core::dom::FluentArgKVVec::from_vec(Vec::new()));
+    if said.as_str() != text.as_str() {
+        return said;
+    }
+    // A build without Fluent translates no key, and still says the engine's own words.
+    let language = info.get_layout_window().active_language();
+    crate::engine_words::engine_text(text.as_str(), language.id.as_str(), &[]).map_or(said, azul_css::AzString::from)
+}
+
 /// [`widget_p_chrome`] with a text child — the widget-owned twin of
 /// `Dom::create_p_with_text`.
 #[must_use]
@@ -982,7 +1037,7 @@ mod ua_paragraph_margin {
                     .as_ref()
                     .first()
                     .and_then(|c| match c.root.get_node_type() {
-                        NodeType::Text(t) => Some(t.as_ref().as_str().to_string()),
+                        NodeType::Text(t) => Some(crate::engine_words::in_english(t.as_ref())),
                         _ => None,
                     })
                     .unwrap_or_default();

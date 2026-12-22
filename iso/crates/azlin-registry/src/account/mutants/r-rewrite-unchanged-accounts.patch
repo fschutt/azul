@@ -1,0 +1,15 @@
+# row: W1S9D-r-rewrite-unchanged-accounts
+# why: the tick rewrites an account that is already in its derived state (S9D-08)
+# killers: azlin-registry:s9d_08_an_account_already_in_its_derived_state_is_not_rewritten
+diff --git a/iso/crates/azlin-registry/src/account/lifecycle.rs b/iso/crates/azlin-registry/src/account/lifecycle.rs
+--- a/iso/crates/azlin-registry/src/account/lifecycle.rs
++++ b/iso/crates/azlin-registry/src/account/lifecycle.rs
+@@ -487,7 +487,7 @@
+             continue;
+         }
+         let settled = settle(&row, ctx.now);
+-        if settled == row {
++        if false && settled == row {
+             // due by the day, not yet by the second: the boundary day's first second
+             continue;
+         }

@@ -1,0 +1,25 @@
+id = "srv-node-lost-during-upload"
+class = "server"
+title = "A storage node dies in the middle of 200 uploads and comes back: the client retries, nothing acknowledged is lost, every file reads back"
+rules = ["V1", "E6"]
+sources = ["INFOMANIAK-003", "SYNCCOM-006"]
+platforms = ["linux", "macos"]
+mode = "dc"
+status = "runnable"
+linux_round = "local/sync-chaos/dc/server.sh up block && local/sync-chaos/run.sh --dc --scenario srv-node-lost-during-upload"
+adapters = ["azcloud", "engine"]
+needs = ["stack"]
+devices = [{ name = "a" }]
+steps = [
+  { do = "many", device = "a", dir = "photos", count = 200, size = 65536, seed = 5 },
+  { do = "sync_bg", device = "a" },
+  { do = "sleep", seconds = 2 },
+  { do = "run", cmd = "{harness}/dc/server.sh kill-node n2" },
+  { do = "wait", device = "a", expect_exit = "any", timeout = 600 },
+  { do = "sync", device = "a", expect_exit = "any", timeout = 600 },
+  { do = "run", cmd = "{harness}/dc/server.sh start-node n2" },
+  { do = "sync", device = "a", timeout = 600 },
+]
+expect = [
+  { check = "run_ok", cmd = "{harness}/dc/server.sh verify {state:a} {root:a} {prefix}" },
+]

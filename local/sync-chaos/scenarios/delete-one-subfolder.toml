@@ -1,0 +1,32 @@
+id = "delete-one-subfolder"
+class = "delete"
+title = "Deleting one subfolder deletes exactly that subtree on the drive; its siblings stay, and the next passes do nothing"
+rules = ["D1", "D2", "D4"]
+sources = ["FILEN-002", "ICEDRIVE-001"]
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+catches = ["hard-delete"]
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "many", device = "a", dir = "work/alpha", count = 5, text_prefix = "alpha" },
+  { do = "many", device = "a", dir = "work/beta", count = 5, text_prefix = "beta" },
+  { do = "many", device = "a", dir = "work/gamma", count = 5, text_prefix = "gamma" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "rmtree", device = "a", path = "work/beta" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "remote_count", glob = "work/beta/*", count = 0 },
+  { check = "remote_count", glob = "work/alpha/*", count = 5 },
+  { check = "remote_count", glob = "work/gamma/*", count = 5 },
+  { check = "files_count", device = "b", count = 10 },
+  { check = "trash_has", device = "b", text = "beta 0" },
+  { check = "kept", texts = ["beta 0", "beta 4"] },
+  { check = "last_pass_quiet", device = "a" },
+  { check = "last_pass_quiet", device = "b" },
+]

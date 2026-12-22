@@ -1,0 +1,20 @@
+# row: X-AR2-A4
+# why: the leader counts a row that says `done` as an end again (the word of a request's row is read as a `Done` latch after the latch is read): a signed request a node token set to `done` is not run, and a request hidden under junk that says `done` is never reached
+# killers: azinit:s3d::repair::restore_loop_tests::x_ar2_a4_a_request_a_node_token_set_to_any_word_runs_whatever_the_word_says
+#   azinit:s3d::repair::restore_loop_tests::x_delta_offsite4_1_a_request_hidden_under_a_thousand_junk_rows_is_read_after_the_pass_crosses_them
+# note: replayed 2026-11-14 on 10c877f32 (the Mac, one cg hold; the touched file's mtime bumped first so the control built from the sources, azinit +dev in 133 s): KILLED - both killers red with the patch ("a request whose row says done was not run"; the request hidden under junk that says done was not reached), green without (each ran one test: the control was green first); the patch was reversed and the tree proved restored (hashes equal, git status and git diff --stat empty, mtimes bumped)
+# replay: iso/scripts/mutants.sh --patch iso/mutants/X-AR2-A4.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/repair.rs
++++ b/iso/crates/azinit/src/s3d/repair.rs
+@@ -1720,6 +1720,11 @@
+             rl::Age::Within
+         };
+         let latch = latch_of(&entry.outcomes, request, round);
++        let latch = if entry.word == "done" {
++            rl::Latch::Done
++        } else {
++            latch
++        };
+         // what this replica holds of it: the answers kept under its pages' request ids, never the word of the row (X-AR2-A4). A read
+         // that failed is not "never applied": the request waits for the next round, and nothing is proposed or written for it
+         let ran = match memory.ended.get(&request.id) {

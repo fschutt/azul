@@ -143,7 +143,7 @@ fn connect_then_sync_takes_the_file_at_the_place_and_says_so_and_a_refused_file_
 }
 
 #[test]
-fn package_moves_the_owner_key_into_the_keyring_once_and_says_so_on_the_error_output() {
+fn package_moves_the_owner_key_into_the_keyring_in_two_commands_and_says_each_on_the_error_output() {
     let dir = TempDir::new("azproxy-cli");
     let files = env(&dir);
     let home = Home::new(files.home.clone().unwrap());
@@ -157,16 +157,21 @@ fn package_moves_the_owner_key_into_the_keyring_once_and_says_so_on_the_error_ou
     let signer = home.owner_keys(false).unwrap().publisher();
     assert!(home.owner_key_file().is_file());
 
-    // a computer with a keyring: the first command that needs the key moves it, and says so
+    // a computer with a keyring: the first command that needs the key puts it there and says so, a later one removes the file
     let memory = Arc::new(azul_storage::keyring::MemoryKeyring::new());
-    let keyring = Env { keychain: Keychain::in_keyring(memory.clone()), ..files.clone() };
+    let kept = Arc::new(crate::keychain::tests::OfTheSystem(memory.clone()));
+    let keyring = Env { keychain: Keychain::in_keyring(kept), ..files.clone() };
     let (code, out, err) = package(&keyring, 2);
     assert_eq!(code, 0, "{err}");
     assert!(out.starts_with("packaged "), "{out}");
-    assert!(err.starts_with("azproxy: the owner key moved from ") && err.contains("owner.key") && err.contains("io.azlin.azproxy") && err.lines().count() == 1, "{err}");
-    assert!(!home.owner_key_file().exists());
+    assert!(err.starts_with("azproxy: the owner key is in the keyring") && err.contains("owner.key") && err.contains("io.azlin.azproxy") && err.lines().count() == 1, "{err}");
+    assert!(home.owner_key_file().is_file());
     assert_eq!(memory.names(), ["owner-key"]);
+    crate::keychain::tests::time_passes(&home.owner_key_file());
     let (code, _, err) = package(&keyring, 3);
+    assert!(code == 0 && err.contains("is removed") && err.lines().count() == 1, "{err}");
+    assert!(!home.owner_key_file().exists());
+    let (code, _, err) = package(&keyring, 4);
     assert_eq!((code, err.as_str()), (0, ""), "the move is told once");
     assert_eq!(home_of(&keyring).unwrap().owner_keys(false).unwrap().publisher(), signer, "the same owner as before the move");
 
@@ -757,13 +762,28 @@ mod cert_acme {
         let dir = TempDir::new("azproxy-cli");
         let env = env(&dir);
         let root = dir.path().join("lib");
-        for flag in ["--name b.test", "--staging", "--accept-terms", "--new-account", "--renew", "--email me@example.test", "--wait 5", "--acme-directory https://ca.test/dir", "--dns-hook ./hook", "--dns-hook-env TOKEN", "--dns-wait 5", "--dns-01 cloudflare", "--token -", "--network main"] {
+        for flag in ["--name b.test", "--staging", "--accept-terms", "--new-account", "--renew", "--email me@example.test", "--wait 5", "--acme-directory https://ca.test/dir", "--dns-hook ./hook", "--dns-hook-env TOKEN", "--dns-wait 5", "--dns-01 cloudflare", "--token -"] {
             let (code, out, err) = go(&env, &format!("cert --root {} --cert /nonexistent --key /nonexistent {flag}", root.display()));
             let name = flag.split(' ').next().unwrap();
             assert_eq!(code, 64, "{flag}: {err}");
             assert!(out.is_empty() && err.contains(&format!("cert: {name} goes with --acme")) && err.lines().count() == 1, "{flag}: {out:?} {err:?}");
         }
         assert!(!root.exists() && !dir.path().join("home").exists(), "nothing was made");
+    }
+
+    #[test]
+    fn a_certificate_file_goes_to_one_server_to_a_network_or_to_a_folder_and_to_one_of_them_only() {
+        let dir = TempDir::new("azproxy-cli");
+        let env = env(&dir);
+        for line in ["--proxy web --network main", "--network main --root /x", "--proxy web --root /x"] {
+            let (code, out, err) = go(&env, &format!("cert --cert /nonexistent --key /nonexistent {line}"));
+            assert_eq!(code, 64, "{line}: {err}");
+            assert!(out.is_empty() && err.contains("--proxy, --network or --root, only one of them"), "{line}: {err}");
+        }
+        // A network that is not there is refused before the files with the key are read.
+        let (code, out, err) = go(&env, "cert --cert /nonexistent --key /nonexistent --network main");
+        assert_ne!(code, 0);
+        assert!(out.is_empty() && err.contains("main") && !err.contains("/nonexistent"), "{err}");
     }
 
     #[test]
@@ -1327,7 +1347,7 @@ fn list_json_has_a_row_for_each_proxy_and_the_networks_it_is_in() {
     let home = Home::new(env.home.clone().unwrap());
     let record = crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: vec![1; 32], version: "v".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System };
     home.save_record(&record).unwrap();
-    assert_eq!(go(&env, "network create main web").0, 0);
+    networks::run(&args::parse(help::find("network").unwrap(), &words("create main web")).unwrap(), &home, &mut Vec::new()).unwrap();
     let json: serde_json::Value = serde_json::from_str(&go(&env, "list --json").1).unwrap();
     assert_eq!((json["machines"][0]["name"].as_str(), json["machines"][0]["networks"][0].as_str()), (Some("web"), Some("main")));
     assert!(go(&env, "list").1.ends_with("not connected  in main\nNext: azproxy status\n"));
@@ -1355,7 +1375,7 @@ fn remove_and_update_refuse_before_they_ask_a_server_and_forget_needs_no_server(
     let home = Home::new(env.home.clone().unwrap());
     let record = crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: vec![1; 32], version: "v".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System };
     home.save_record(&record).unwrap();
-    assert_eq!(go(&env, "network create main web").0, 0);
+    networks::run(&args::parse(help::find("network").unwrap(), &words("create main web")).unwrap(), &home, &mut Vec::new()).unwrap();
     // Without --yes and without anybody to answer, nothing is changed; the question names the network the server leaves.
     let parsed = args::parse(help::find("remove").unwrap(), &words("web --forget")).unwrap();
     let mut asked = Vec::new();
@@ -1790,6 +1810,29 @@ fn the_share_of_sdt_toml_is_used_when_percent_is_not_given_and_the_flag_wins_ove
     assert!(out.contains("pages.test: v3 is live for everybody"), "{out}");
 }
 
+/// The words of a rollback are read in the middle of an incident: they say that everybody is back only when it is so.
+#[test]
+fn a_rollback_that_the_server_refuses_does_not_say_that_everybody_is_back() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let (root, site) = local_proxy(&dir, &env);
+    assert_eq!(go(&env, &format!("deploy {} --root {}", site.display(), root.display())).0, 0);
+    std::fs::write(site.join("index.html"), b"<h1>two</h1>").unwrap();
+    assert_eq!(go(&env, &format!("deploy {} --root {} --percent 100", site.display(), root.display())).0, 0);
+    // No proxy runs here that would follow the plan: version 2 is made live as its loop does it.
+    let store = Store::new(&root).site("pages.test").unwrap();
+    store.set_current(&store.versions()[1]).unwrap();
+    // In the mode auto a proxy takes no rollout record.
+    assert_eq!(go(&env, &format!("site mode pages.test auto --root {}", root.display())).0, 0);
+    let (code, out, err) = go(&env, &format!("rollback --site pages.test --root {}", root.display()));
+    assert_eq!(code, 2, "{out}{err}");
+    assert!(out.contains("record-mode") && out.contains("pages.test: not done on every server"), "{out}");
+    assert!(!out.contains("everybody is back"), "{out}");
+    let (code, out, err) = go(&env, &format!("deploy --percent 100 --site pages.test --version 2 --root {}", root.display()));
+    assert_eq!(code, 2, "{out}{err}");
+    assert!(!out.contains("is live for everybody"), "{out}");
+}
+
 #[test]
 fn a_share_without_numbers_finds_the_site_and_the_versions_on_the_servers_and_says_when_there_is_nothing() {
     let dir = TempDir::new("azproxy-cli");
@@ -2097,6 +2140,94 @@ mod deploy_acme {
         assert!(out.ends_with("Next: azproxy status --proxy web1\n"), "{out}");
         assert!(!err.contains("is on the servers"), "{err}");
         assert_eq!(ssh.scripts().len(), 3, "the check, the settings and the order");
+    }
+
+    /// A server that is taken out of a network by hand is out of the signed list too: without it the others go on giving it every version.
+    #[cfg(feature = "install")]
+    #[test]
+    fn a_change_of_the_members_signs_a_list_and_gives_it_to_those_that_are_in() {
+        use crate::scripted::{output, Scripted};
+
+        let bed = bed(HOST, "--proxy web1");
+        // Each server has a key of its own: the list refuses two servers with one id.
+        bed.home.save_record(&ProxyRecord { bridge_public: vec![5; 32], ..record("web2", "deploy@192.0.2.20") }).unwrap();
+        let held = |home: &Home| crate::proxylist::saved(home, "main").unwrap().map(|list| (list.serial, list.members.into_iter().map(|member| member.name).collect::<Vec<_>>()));
+        // Only web1 is scripted: a word to web2 would be a failure of the test's ssh, and the last lines say so.
+        let ssh = Scripted::on("192.0.2.10", 22, 1).answering((0..3).map(|_| output(0, "AZ-RC=0\nAZ-STATE=changed\n", "")).collect());
+        azworkspace_core::ssh::pin(&bed.home.known_hosts(), &ssh.key).unwrap();
+        bed.home.control_keys(true).unwrap();
+        let run = |line: &str| {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let status = network_command_with(&ssh, &args::parse(help::find("network").unwrap(), &words(line)).unwrap(), &bed.env, &mut out, &mut err).unwrap();
+            let (out, err) = texts(out, err);
+            (status, out, err)
+        };
+        assert_eq!(run("create main").0, 0);
+        assert!(held(&bed.home).is_none() && ssh.scripts().is_empty(), "an empty network has no list");
+        assert_eq!(run("add main web1").0, 0);
+        assert_eq!(held(&bed.home), Some((1, vec!["web1".to_string()])));
+        assert_eq!(run("add main web1").0, 0);
+        assert_eq!((held(&bed.home).unwrap().0, ssh.scripts().len()), (1, 1), "a member that is one already signs nothing");
+        // web2 joins: its host key is not known here, so it hears of the list from web1.
+        let (status, out, err) = run("add main web2");
+        assert_eq!((status, held(&bed.home)), (exit::TRY_LATER, Some((2, vec!["web1".to_string(), "web2".to_string()]))), "{out}{err}");
+        assert!(out.contains("proxy list of main: serial 2, 2 servers; given to web1; web2 did not take it"), "{out}");
+        let (status, out, err) = run("remove main web2");
+        assert_eq!((status, held(&bed.home)), (0, Some((3, vec!["web1".to_string()]))), "{out}{err}");
+        assert!(out.contains("proxy list of main: serial 3, 1 server; given to web1"), "{out}");
+        let scripts = ssh.scripts();
+        assert!(scripts.len() == 3 && scripts[1].contains("proxy web2 ") && scripts[2].contains("serial 3\n") && !scripts[2].contains("proxy web2 "), "the server that stays gets the list without the one that left");
+    }
+
+    /// The owner takes a server out while no server can be reached. The list is signed and lies on this computer only: the command must not
+    /// say that the others hand it on, and must give it when it is typed again.
+    #[cfg(feature = "install")]
+    #[test]
+    fn a_list_that_no_server_took_is_given_again_and_the_command_does_not_say_that_all_is_well() {
+        use crate::scripted::{output, Scripted};
+
+        let bed = bed(HOST, "--proxy web1");
+        bed.home.save_record(&ProxyRecord { bridge_public: vec![5; 32], ..record("web2", "deploy@192.0.2.20") }).unwrap();
+        let taken = || output(0, "AZ-RC=0\nAZ-STATE=changed\n", "");
+        let ssh = Scripted::on("192.0.2.10", 22, 1).answering(vec![taken(), taken()]);
+        azworkspace_core::ssh::pin(&bed.home.known_hosts(), &ssh.key).unwrap();
+        let run = |line: &str| {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let status = network_command_with(&ssh, &args::parse(help::find("network").unwrap(), &words(line)).unwrap(), &bed.env, &mut out, &mut err);
+            let (out, err) = texts(out, err);
+            (status, out, err)
+        };
+        // Without a control key nothing is signed, and none is made: no server would trust it.
+        let (status, _, err) = run("create main web1");
+        assert!(status.is_err() && !bed.home.control_key_file().exists() && ssh.scripts().is_empty(), "{err}");
+        assert!(err.contains("Next: azproxy network add main web1"), "{err}");
+        bed.home.control_keys(true).unwrap();
+        assert_eq!(run("add main web1").0.unwrap(), 0, "what could not be signed is made up for");
+        assert_eq!(run("add main web2").0.unwrap(), exit::TRY_LATER, "web2 is not reached, web1 has the list");
+        assert_eq!(crate::proxylist::undelivered(&bed.home, "main"), ["web2"]);
+        // web2 may know no server that is still in, so the list is given to it again until it has it.
+        ssh.answers.lock().unwrap().push(taken());
+        let (status, _, err) = run("add main web2");
+        assert_eq!(status.unwrap(), exit::TRY_LATER);
+        assert!(err.contains("the new list of main is not on web2") && err.contains("Next: azproxy network add main web2"), "{err}");
+        // Now web1 does not answer either (the script has no answer left).
+        let (status, out, err) = run("remove main web2");
+        assert_eq!(status.unwrap(), exit::TRY_LATER);
+        assert!(out.contains("no server has this list, and a server that was taken out keeps its access") && !out.contains("gets it from"), "{out}");
+        assert!(err.contains("is not on web1") && err.contains("Next: azproxy network add main web1"), "{err}");
+        assert_eq!(run("add main web1").0.unwrap(), exit::TRY_LATER, "still nobody has it: not 0");
+        ssh.answers.lock().unwrap().push(taken());
+        assert_eq!(run("add main web1").0.unwrap(), 0);
+        let scripts = ssh.scripts();
+        let last = scripts.last().unwrap();
+        assert!(last.contains("proxy web1 ") && !last.contains("proxy web2 "), "{last}");
+        assert_eq!(run("add main web1").0.unwrap(), 0);
+        assert_eq!(ssh.scripts().len(), scripts.len(), "delivered: nothing more to give");
+        // A server that was installed anew under its name has another key: the list with the old one lets the old one in.
+        bed.home.save_record(&ProxyRecord { bridge_public: vec![6; 32], ..record("web1", "deploy@192.0.2.10") }).unwrap();
+        ssh.answers.lock().unwrap().push(taken());
+        assert_eq!(run("add main web1").0.unwrap(), 0);
+        assert_eq!(ssh.scripts().len(), scripts.len() + 1);
     }
 
     #[test]

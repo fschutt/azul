@@ -1,0 +1,439 @@
+{
+ "contract": 1,
+ "command": "map edit",
+ "env": "dev",
+ "at": 1760500000,
+ "cluster": "eu1",
+ "shape": {
+  "data": 4,
+  "spare": 2
+ },
+ "published_epoch": 3,
+ "draft_epoch": 4,
+ "layout": [
+  {
+   "id": 1,
+   "name": "ams1",
+   "metro": "ams",
+   "mark": "same",
+   "servers": [
+    {
+     "id": 1,
+     "name": "ams1-s1",
+     "mark": "changed",
+     "waiting": false,
+     "removable": false,
+     "share_permille": 1000,
+     "profile": "t640-x86-v4-xfs12disk",
+     "used": 12000000000000,
+     "total": 96000000000000,
+     "heard_at": 1760499900,
+     "disks": [
+      {
+       "id": 1,
+       "tag": "a1b2c3d4e5f60001",
+       "capacity_gb": 16000,
+       "state": "in",
+       "weight_milli": 1000,
+       "share_permille": 166,
+       "mark": "same",
+       "next": [
+        "draining",
+        "out"
+       ]
+      },
+      {
+       "id": 2,
+       "tag": "a1b2c3d4e5f60002",
+       "capacity_gb": 16000,
+       "state": "in",
+       "weight_milli": 1000,
+       "share_permille": 166,
+       "mark": "same",
+       "next": [
+        "draining",
+        "out"
+       ]
+      },
+      {
+       "id": 3,
+       "tag": "a1b2c3d4e5f60003",
+       "capacity_gb": 16000,
+       "state": "in",
+       "weight_milli": 500,
+       "share_permille": 90,
+       "mark": "changed",
+       "next": [
+        "draining",
+        "out"
+       ],
+       "weight_was": 1000
+      },
+      {
+       "id": 4,
+       "tag": "a1b2c3d4e5f60004",
+       "capacity_gb": 16000,
+       "state": "in",
+       "weight_milli": 1000,
+       "share_permille": 166,
+       "mark": "same",
+       "next": [
+        "draining",
+        "out"
+       ]
+      },
+      {
+       "id": 5,
+       "tag": "a1b2c3d4e5f60005",
+       "capacity_gb": 16000,
+       "state": "in",
+       "weight_milli": 1000,
+       "share_permille": 166,
+       "mark": "same",
+       "next": [
+        "draining",
+        "out"
+       ]
+      },
+      {
+       "id": 6,
+       "tag": "a1b2c3d4e5f60006",
+       "capacity_gb": 16000,
+       "state": "in",
+       "weight_milli": 1000,
+       "share_permille": 166,
+       "mark": "same",
+       "next": [
+        "draining",
+        "out"
+       ]
+      }
+     ]
+    },
+    {
+     "id": 4,
+     "name": "ams1-s2",
+     "mark": "new",
+     "waiting": false,
+     "removable": true,
+     "share_permille": 0,
+     "profile": "t640-x86-v4-xfs12disk",
+     "used": null,
+     "total": null,
+     "heard_at": 1760499950,
+     "disks": [
+      {
+       "id": 7,
+       "tag": "a1b2c3d4e5f60007",
+       "capacity_gb": 16000,
+       "state": "burn-in",
+       "weight_milli": 1000,
+       "share_permille": 0,
+       "mark": "new",
+       "next": [
+        "new",
+        "in",
+        "out"
+       ]
+      },
+      {
+       "id": 8,
+       "tag": "a1b2c3d4e5f60008",
+       "capacity_gb": 16000,
+       "state": "burn-in",
+       "weight_milli": 1000,
+       "share_permille": 0,
+       "mark": "new",
+       "next": [
+        "new",
+        "in",
+        "out"
+       ]
+      },
+      {
+       "id": 9,
+       "tag": "a1b2c3d4e5f60009",
+       "capacity_gb": 16000,
+       "state": "burn-in",
+       "weight_milli": 1000,
+       "share_permille": 0,
+       "mark": "new",
+       "next": [
+        "new",
+        "in",
+        "out"
+       ]
+      },
+      {
+       "id": 10,
+       "tag": "a1b2c3d4e5f6000a",
+       "capacity_gb": 16000,
+       "state": "burn-in",
+       "weight_milli": 1000,
+       "share_permille": 0,
+       "mark": "new",
+       "next": [
+        "new",
+        "in",
+        "out"
+       ]
+      },
+      {
+       "id": 11,
+       "tag": "a1b2c3d4e5f6000b",
+       "capacity_gb": 16000,
+       "state": "burn-in",
+       "weight_milli": 1000,
+       "share_permille": 0,
+       "mark": "new",
+       "next": [
+        "new",
+        "in",
+        "out"
+       ]
+      },
+      {
+       "id": 12,
+       "tag": "a1b2c3d4e5f6000c",
+       "capacity_gb": 16000,
+       "state": "burn-in",
+       "weight_milli": 1000,
+       "share_permille": 0,
+       "mark": "new",
+       "next": [
+        "new",
+        "in",
+        "out"
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "rule": {
+  "kind": "three-servers"
+ },
+ "rules": [
+  {
+   "choice": {
+    "kind": "one-server"
+   },
+   "survives": {
+    "placeable": true,
+    "disk": true,
+    "server": false,
+    "dc": false,
+    "per_server": 6,
+    "per_dc": 6,
+    "loosened": false,
+    "disks": 6,
+    "servers": 1,
+    "dcs": 1
+   },
+   "needs_servers": 1,
+   "needs_dcs": 1,
+   "current": false
+  },
+  {
+   "choice": {
+    "kind": "three-servers"
+   },
+   "survives": {
+    "placeable": true,
+    "disk": true,
+    "server": false,
+    "dc": false,
+    "per_server": 6,
+    "per_dc": 6,
+    "loosened": true,
+    "disks": 6,
+    "servers": 1,
+    "dcs": 1
+   },
+   "needs_servers": 3,
+   "needs_dcs": 1,
+   "current": true
+  },
+  {
+   "choice": {
+    "kind": "three-dcs-one-server"
+   },
+   "survives": {
+    "placeable": true,
+    "disk": true,
+    "server": false,
+    "dc": false,
+    "per_server": 6,
+    "per_dc": 6,
+    "loosened": true,
+    "disks": 6,
+    "servers": 1,
+    "dcs": 1
+   },
+   "needs_servers": 3,
+   "needs_dcs": 3,
+   "current": false
+  },
+  {
+   "choice": {
+    "kind": "three-dcs-two-servers"
+   },
+   "survives": {
+    "placeable": true,
+    "disk": true,
+    "server": false,
+    "dc": false,
+    "per_server": 6,
+    "per_dc": 6,
+    "loosened": true,
+    "disks": 6,
+    "servers": 1,
+    "dcs": 1
+   },
+   "needs_servers": 6,
+   "needs_dcs": 3,
+   "current": false
+  },
+  {
+   "choice": {
+    "kind": "three-dcs"
+   },
+   "survives": {
+    "placeable": true,
+    "disk": true,
+    "server": false,
+    "dc": false,
+    "per_server": 6,
+    "per_dc": 6,
+    "loosened": true,
+    "disks": 6,
+    "servers": 1,
+    "dcs": 1
+   },
+   "needs_servers": 6,
+   "needs_dcs": 3,
+   "current": false
+  },
+  {
+   "choice": {
+    "kind": "many-dcs"
+   },
+   "survives": {
+    "placeable": true,
+    "disk": true,
+    "server": false,
+    "dc": false,
+    "per_server": 6,
+    "per_dc": 6,
+    "loosened": true,
+    "disks": 6,
+    "servers": 1,
+    "dcs": 1
+   },
+   "needs_servers": 6,
+   "needs_dcs": 3,
+   "current": false
+  }
+ ],
+ "before": {
+  "placeable": true,
+  "disk": true,
+  "server": false,
+  "dc": false,
+  "per_server": 6,
+  "per_dc": 6,
+  "loosened": false,
+  "disks": 6,
+  "servers": 1,
+  "dcs": 1
+ },
+ "after": {
+  "placeable": true,
+  "disk": true,
+  "server": false,
+  "dc": false,
+  "per_server": 6,
+  "per_dc": 6,
+  "loosened": true,
+  "disks": 6,
+  "servers": 1,
+  "dcs": 1
+ },
+ "capacity_before": {
+  "raw": 96000000000000,
+  "usable": 64000000000000,
+  "used": 12000000000000,
+  "data": 8000000000000,
+  "joining": 0,
+  "leaving": 0
+ },
+ "capacity_after": {
+  "raw": 96000000000000,
+  "usable": 64000000000000,
+  "used": 12000000000000,
+  "data": 8000000000000,
+  "joining": 96000000000000,
+  "leaving": 0
+ },
+ "changes": [
+  {
+   "change": "rule",
+   "from": {
+    "kind": "one-server"
+   },
+   "to": {
+    "kind": "three-servers"
+   }
+  },
+  {
+   "change": "server_joins",
+   "name": "ams1-s2",
+   "dc": "ams1",
+   "disks": 6,
+   "bytes": 96000000000000
+  },
+  {
+   "change": "disk_share",
+   "disk": 3,
+   "server": "ams1-s1",
+   "from": 1000,
+   "to": 500
+  }
+ ],
+ "steps": [
+  {
+   "at": 1760499000,
+   "by": "operator",
+   "edit": {
+    "edit": "set_disk_share",
+    "disk": 3,
+    "weight_milli": 500
+   },
+   "server": "ams1-s1"
+  },
+  {
+   "at": 1760500100,
+   "by": "operator",
+   "edit": {
+    "edit": "set_rule",
+    "rule": {
+     "kind": "three-servers"
+    }
+   },
+   "server": null
+  }
+ ],
+ "can_undo": true,
+ "problems": [
+  {
+   "problem": "rule_needs_servers",
+   "need": 3,
+   "have": 1,
+   "per": 6,
+   "left": 0,
+   "data": 4
+  }
+ ],
+ "local": true
+}

@@ -337,7 +337,7 @@ impl ShellNavigationPane {
             groups: ShellNavigationGroupVec::from_const_slice(&[]),
             modules: ShellNavigationModuleVec::from_const_slice(&[]),
             on_event: None.into(),
-            label: AzString::from_const_str("Navigation"),
+            label: AzString::tr("azul-shell-navigation"),
             active_module: 0,
             theme: OptionUiTheme::None,
             collapsed: false,
@@ -818,7 +818,7 @@ fn switcher(
         .with_class(AzString::from_const_str(class))
         .with_css_props(part(base, skin))
         .with_accessibility_info(AccessibilityInfo::named(
-            "Modules",
+            AzString::tr("azul-shell-modules"),
             AccessibilityRole::PageTabList,
         ))
         .with_children(DomVec::from_vec(items))
@@ -827,9 +827,9 @@ fn switcher(
 /// The collapse / expand chevron in its footer row.
 fn footer(collapsed: bool, on_event: &OptionShellNavigationPaneOnEvent, inner: Option<UiTheme>, look: &ShellLook) -> Dom {
     let (icon, name) = if collapsed {
-        ("chevron_right", "Expand the navigation pane")
+        ("chevron_right", "azul-shell-navigation-expand")
     } else {
-        ("chevron_left", "Collapse the navigation pane")
+        ("chevron_left", "azul-shell-navigation-collapse")
     };
     let on_click: ButtonOnClickCallbackType = on_collapse_click;
     let mut button = Button::create(AzString::from_const_str(""))
@@ -849,7 +849,7 @@ fn footer(collapsed: bool, on_event: &OptionShellNavigationPaneOnEvent, inner: O
     Dom::create_div()
         .with_class(AzString::from_const_str(FOOTER_CLASS))
         .with_css_props(part(ROW_BASE, &look.nav_footer))
-        .with_child(button.dom().with_accessibility_name(name))
+        .with_child(button.dom().with_accessibility_name(AzString::tr(name)))
 }
 
 /// One group's tree, reporting its clicks, toggles and drops as the group's.
@@ -1041,7 +1041,7 @@ mod navigation_pane_tests {
         assert_eq!(
             dom.root
                 .get_accessibility_info()
-                .and_then(|i| i.accessibility_name.as_ref().map(|s| s.as_str().to_string())),
+                .and_then(|i| i.accessibility_name.as_ref().map(crate::engine_words::in_english)),
             Some("Navigation".to_string())
         );
         let kids = dom.children.as_ref();
@@ -1104,7 +1104,7 @@ mod navigation_pane_tests {
             items[1]
                 .root
                 .get_accessibility_info()
-                .and_then(|i| i.accessibility_name.as_ref().map(|s| s.as_str().to_string())),
+                .and_then(|i| i.accessibility_name.as_ref().map(crate::engine_words::in_english)),
             Some("Calendar".to_string())
         );
     }
@@ -1282,7 +1282,7 @@ mod trees_only_tests {
         let mut out = Vec::new();
         if let NodeType::Text(t) = node.root.get_node_type() {
             if !t.as_str().is_empty() {
-                out.push(t.as_str().to_string());
+                out.push(crate::engine_words::in_english(t.as_ref()));
             }
         }
         for c in node.children.as_ref() {

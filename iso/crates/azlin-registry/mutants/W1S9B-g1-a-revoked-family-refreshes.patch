@@ -1,0 +1,16 @@
+# row: W1S9B-g1-a-revoked-family-refreshes
+# why: the revoked-family check of the token path is off: a family a reuse or a lockdown revoked is rotated again and granted credentials
+# killers: azlin-registry:s9b_04_once_the_new_token_was_used_the_old_one_is_a_reuse
+#   azlin-registry:s9b_06_a_revoked_family_or_device_or_member_refuses
+diff --git a/iso/crates/azlin-registry/src/session/refresh.rs b/iso/crates/azlin-registry/src/session/refresh.rs
+--- a/iso/crates/azlin-registry/src/session/refresh.rs
++++ b/iso/crates/azlin-registry/src/session/refresh.rs
+@@ -274,7 +274,7 @@
+     if family.account != cmd.account || family.device != *device_id {
+         return Err(RefreshRefusal::Unauthorized.into());
+     }
+-    if family.revoked_at.is_some() {
++    if false && family.revoked_at.is_some() {
+         return Err(RefreshRefusal::CredentialsRevoked.into());
+     }
+     let account = view

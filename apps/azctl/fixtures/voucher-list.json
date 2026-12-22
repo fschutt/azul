@@ -1,0 +1,4 @@
+{"contract":1,"command":"voucher list","env":"dev","at":1759900000,
+ "vouchers":[{"code_hash":"9f2c41d0aa11","tier":"1TB","months":1,"value_cents":0,"channel":"cash","redeemed":false,"voided":false},
+   {"code_hash":"03ab77e1bb22","tier":null,"months":0,"value_cents":500,"channel":"reseller:shop","redeemed":true,"voided":false}],
+ "summary":{"issued":2,"redeemed":1,"voided":0}}

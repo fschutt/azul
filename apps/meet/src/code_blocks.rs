@@ -134,13 +134,13 @@ pub(crate) fn code_dom(code: &str, rem: f32, bold: bool) -> Dom {
 }
 
 /// A code with its label over it: "Safety code", then the blocks. For a row of a list.
-pub(crate) fn labelled(code: &str) -> Dom {
+pub(crate) fn labelled(g: &crate::ui_parts::Ground, code: &str) -> Dom {
     if code.trim().is_empty() {
         return Dom::create_div();
     }
     Dom::create_div()
         .with_css("display: flex; flex-direction: column; gap: 2px; min-width: 0px;")
-        .with_child(ui::text(&t("azmeet-safety-label"), ui::SECONDARY))
+        .with_child(ui::text(&t("azmeet-safety-label"), &g.note()))
         .with_child(code_dom(code, ROW_REM, false))
 }
 

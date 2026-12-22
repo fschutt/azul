@@ -1,0 +1,12 @@
+id = "crypto-malicious-server"
+class = "security"
+title = "A malicious server: substituted share keys, swapped encrypted names, dropped, reordered, replayed or spliced chunks, long names past the server's limit"
+rules = ["M2", "S15", "I1"]
+sources = ["FILEN-032", "SYNCCOM-023", "PCLOUD-017", "ICEDRIVE-020", "ICEDRIVE-015", "KOOFR-012", "MAGENTA-003", "ICLOUD-011"]
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "pending"
+pending = "needs the encrypted engine (azul-storage AZL1 objects and the drive index) under a test server that tampers; azul-storage's own tests cover parts (encrypted.rs)"
+adapters = ["engine"]
+# The safe outcome, for the client that will run it:
+outcome = "Every key and structure is authenticated: a substituted public key is refused, a chunk dropped, swapped, replayed or spliced fails its AEAD and the file is listed, never written; encrypted names decrypt to the same NFC bytes on every client; a name too long once encrypted is refused before upload."

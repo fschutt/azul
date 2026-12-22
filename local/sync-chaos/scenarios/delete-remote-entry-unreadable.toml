@@ -1,0 +1,30 @@
+id = "delete-remote-entry-unreadable"
+class = "delete"
+title = "Remote entries that cannot be read (they fail to decrypt, they name no content) are unknown: the local copies stay"
+rules = ["D6", "M1", "O1"]
+sources = ["FILEN-005", "MAGENTA-012"]
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+needs = ["tamper"]
+catches = ["drop-bad-entries"]
+# Filen deleted local copies of entries whose metadata failed to decrypt or whose parent was
+# missing from the listing. An unreadable entry is never the same as an absent one.
+devices = [{ name = "a" }]
+steps = [
+  { do = "write", device = "a", path = "x.txt", text = "x" },
+  { do = "write", device = "a", path = "y.txt", text = "y" },
+  { do = "write", device = "a", path = "z.txt", text = "z" },
+  { do = "sync", device = "a" },
+  { do = "tamper", op = "raw_entry", key = "x.txt", entry_json = "{\"hash\": \"bad tag\", \"size\": -1}" },
+  { do = "tamper", op = "raw_entry", key = "y.txt", entry_json = "\"not even an object\"" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "a" },
+]
+expect = [
+  { check = "file", device = "a", path = "x.txt", text = "x" },
+  { check = "file", device = "a", path = "y.txt", text = "y" },
+  { check = "problem", device = "a", code = "remote-entry-unreadable", key = "x.txt" },
+  { check = "problem", device = "a", code = "remote-entry-unreadable", key = "y.txt" },
+  { check = "trash_empty", device = "a" },
+]

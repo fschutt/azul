@@ -1,0 +1,421 @@
+{
+ "contract": 1,
+ "command": "map show",
+ "env": "dev",
+ "at": 1760500000,
+ "cluster": "eu1",
+ "published": {
+  "cluster": "eu1",
+  "epoch": 3,
+  "prev": "abababababababababababababababababababababababababababababababab",
+  "created_at": 1760413600,
+  "pg_bits": 14,
+  "rule": {
+   "max_per_dc": 6,
+   "max_per_server": 6,
+   "whole_dc": false,
+   "whole_server": false
+  },
+  "dcs": [
+   {
+    "id": 1,
+    "name": "ams1",
+    "metro": "ams"
+   }
+  ],
+  "servers": [
+   {
+    "id": 1,
+    "dc": 1,
+    "name": "ams1-s1",
+    "sign_pubkey": "x",
+    "cluster_addr": "10.0.0.1:9001",
+    "public_url": "http://198.51.100.1:9000"
+   }
+  ],
+  "disks": [
+   {
+    "id": 1,
+    "server": 1,
+    "tag": "a1b2c3d4e5f60001",
+    "capacity_gb": 16000,
+    "state": "in",
+    "weight_milli": 1000
+   },
+   {
+    "id": 2,
+    "server": 1,
+    "tag": "a1b2c3d4e5f60002",
+    "capacity_gb": 16000,
+    "state": "in",
+    "weight_milli": 1000
+   },
+   {
+    "id": 3,
+    "server": 1,
+    "tag": "a1b2c3d4e5f60003",
+    "capacity_gb": 16000,
+    "state": "in",
+    "weight_milli": 1000
+   },
+   {
+    "id": 4,
+    "server": 1,
+    "tag": "a1b2c3d4e5f60004",
+    "capacity_gb": 16000,
+    "state": "in",
+    "weight_milli": 1000
+   },
+   {
+    "id": 5,
+    "server": 1,
+    "tag": "a1b2c3d4e5f60005",
+    "capacity_gb": 16000,
+    "state": "in",
+    "weight_milli": 1000
+   },
+   {
+    "id": 6,
+    "server": 1,
+    "tag": "a1b2c3d4e5f60006",
+    "capacity_gb": 16000,
+    "state": "in",
+    "weight_milli": 1000
+   },
+   {
+    "id": 7,
+    "server": 1,
+    "tag": "a1b2c3d4e5f60007",
+    "capacity_gb": 16000,
+    "state": "in",
+    "weight_milli": 1000
+   },
+   {
+    "id": 8,
+    "server": 1,
+    "tag": "a1b2c3d4e5f60008",
+    "capacity_gb": 16000,
+    "state": "in",
+    "weight_milli": 1000
+   },
+   {
+    "id": 9,
+    "server": 1,
+    "tag": "a1b2c3d4e5f60009",
+    "capacity_gb": 16000,
+    "state": "in",
+    "weight_milli": 1000
+   },
+   {
+    "id": 10,
+    "server": 1,
+    "tag": "a1b2c3d4e5f6000a",
+    "capacity_gb": 16000,
+    "state": "in",
+    "weight_milli": 1000
+   },
+   {
+    "id": 11,
+    "server": 1,
+    "tag": "a1b2c3d4e5f6000b",
+    "capacity_gb": 16000,
+    "state": "in",
+    "weight_milli": 1000
+   },
+   {
+    "id": 12,
+    "server": 1,
+    "tag": "a1b2c3d4e5f6000c",
+    "capacity_gb": 16000,
+    "state": "in",
+    "weight_milli": 1000
+   }
+  ],
+  "meta_voters": [
+   1
+  ]
+ },
+ "published_hash": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+ "key_gen": 0,
+ "draft": {
+  "v": 1,
+  "base_epoch": 3,
+  "base_hash": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+  "map": {
+   "cluster": "eu1",
+   "epoch": 4,
+   "prev": "abababababababababababababababababababababababababababababababab",
+   "created_at": 1760413600,
+   "pg_bits": 14,
+   "rule": {
+    "max_per_dc": 6,
+    "max_per_server": 6,
+    "whole_dc": false,
+    "whole_server": false
+   },
+   "dcs": [
+    {
+     "id": 1,
+     "name": "ams1",
+     "metro": "ams"
+    }
+   ],
+   "servers": [
+    {
+     "id": 1,
+     "dc": 1,
+     "name": "ams1-s1",
+     "sign_pubkey": "x",
+     "cluster_addr": "10.0.0.1:9001",
+     "public_url": "http://198.51.100.1:9000"
+    },
+    {
+     "id": 4,
+     "dc": 1,
+     "name": "ams1-s2",
+     "sign_pubkey": "y",
+     "cluster_addr": "10.0.0.4:9001",
+     "public_url": "http://198.51.100.4:9000"
+    }
+   ],
+   "disks": [
+    {
+     "id": 1,
+     "server": 1,
+     "tag": "a1b2c3d4e5f60001",
+     "capacity_gb": 16000,
+     "state": "in",
+     "weight_milli": 1000
+    },
+    {
+     "id": 2,
+     "server": 1,
+     "tag": "a1b2c3d4e5f60002",
+     "capacity_gb": 16000,
+     "state": "in",
+     "weight_milli": 1000
+    },
+    {
+     "id": 3,
+     "server": 1,
+     "tag": "a1b2c3d4e5f60003",
+     "capacity_gb": 16000,
+     "state": "in",
+     "weight_milli": 1000
+    },
+    {
+     "id": 4,
+     "server": 1,
+     "tag": "a1b2c3d4e5f60004",
+     "capacity_gb": 16000,
+     "state": "in",
+     "weight_milli": 1000
+    },
+    {
+     "id": 5,
+     "server": 1,
+     "tag": "a1b2c3d4e5f60005",
+     "capacity_gb": 16000,
+     "state": "in",
+     "weight_milli": 1000
+    },
+    {
+     "id": 6,
+     "server": 1,
+     "tag": "a1b2c3d4e5f60006",
+     "capacity_gb": 16000,
+     "state": "in",
+     "weight_milli": 1000
+    },
+    {
+     "id": 7,
+     "server": 1,
+     "tag": "a1b2c3d4e5f60007",
+     "capacity_gb": 16000,
+     "state": "in",
+     "weight_milli": 1000
+    },
+    {
+     "id": 8,
+     "server": 1,
+     "tag": "a1b2c3d4e5f60008",
+     "capacity_gb": 16000,
+     "state": "in",
+     "weight_milli": 1000
+    },
+    {
+     "id": 9,
+     "server": 1,
+     "tag": "a1b2c3d4e5f60009",
+     "capacity_gb": 16000,
+     "state": "in",
+     "weight_milli": 1000
+    },
+    {
+     "id": 10,
+     "server": 1,
+     "tag": "a1b2c3d4e5f6000a",
+     "capacity_gb": 16000,
+     "state": "in",
+     "weight_milli": 1000
+    },
+    {
+     "id": 11,
+     "server": 1,
+     "tag": "a1b2c3d4e5f6000b",
+     "capacity_gb": 16000,
+     "state": "in",
+     "weight_milli": 1000
+    },
+    {
+     "id": 12,
+     "server": 1,
+     "tag": "a1b2c3d4e5f6000c",
+     "capacity_gb": 16000,
+     "state": "in",
+     "weight_milli": 1000
+    },
+    {
+     "id": 13,
+     "server": 4,
+     "tag": "a1b2c3d4e5f6000d",
+     "capacity_gb": 16000,
+     "state": "burn-in",
+     "weight_milli": 1000
+    },
+    {
+     "id": 14,
+     "server": 4,
+     "tag": "a1b2c3d4e5f6000e",
+     "capacity_gb": 16000,
+     "state": "burn-in",
+     "weight_milli": 1000
+    },
+    {
+     "id": 15,
+     "server": 4,
+     "tag": "a1b2c3d4e5f6000f",
+     "capacity_gb": 16000,
+     "state": "burn-in",
+     "weight_milli": 1000
+    },
+    {
+     "id": 16,
+     "server": 4,
+     "tag": "a1b2c3d4e5f60010",
+     "capacity_gb": 16000,
+     "state": "burn-in",
+     "weight_milli": 1000
+    },
+    {
+     "id": 17,
+     "server": 4,
+     "tag": "a1b2c3d4e5f60011",
+     "capacity_gb": 16000,
+     "state": "burn-in",
+     "weight_milli": 1000
+    },
+    {
+     "id": 18,
+     "server": 4,
+     "tag": "a1b2c3d4e5f60012",
+     "capacity_gb": 16000,
+     "state": "burn-in",
+     "weight_milli": 1000
+    },
+    {
+     "id": 19,
+     "server": 4,
+     "tag": "a1b2c3d4e5f60013",
+     "capacity_gb": 16000,
+     "state": "burn-in",
+     "weight_milli": 1000
+    },
+    {
+     "id": 20,
+     "server": 4,
+     "tag": "a1b2c3d4e5f60014",
+     "capacity_gb": 16000,
+     "state": "burn-in",
+     "weight_milli": 1000
+    },
+    {
+     "id": 21,
+     "server": 4,
+     "tag": "a1b2c3d4e5f60015",
+     "capacity_gb": 16000,
+     "state": "burn-in",
+     "weight_milli": 1000
+    },
+    {
+     "id": 22,
+     "server": 4,
+     "tag": "a1b2c3d4e5f60016",
+     "capacity_gb": 16000,
+     "state": "burn-in",
+     "weight_milli": 1000
+    },
+    {
+     "id": 23,
+     "server": 4,
+     "tag": "a1b2c3d4e5f60017",
+     "capacity_gb": 16000,
+     "state": "burn-in",
+     "weight_milli": 1000
+    }
+   ],
+   "meta_voters": [
+    1
+   ]
+  },
+  "pending": [],
+  "serials": {},
+  "refused": [
+   {
+    "server": 4,
+    "tag": "f00dfeedbeef0001",
+    "dev": "sdl",
+    "model": "WDC WD40EFAX-68JH4N1",
+    "why": "sdl (WDC WD40EFAX-68JH4N1) is a known SMR model"
+   }
+  ]
+ },
+ "changes": [
+  "server ams1-s2 (4) joins",
+  "disk 13 on server 4 joins as burn-in",
+  "disk 14 on server 4 joins as burn-in",
+  "disk 15 on server 4 joins as burn-in",
+  "disk 16 on server 4 joins as burn-in",
+  "disk 17 on server 4 joins as burn-in",
+  "disk 18 on server 4 joins as burn-in",
+  "disk 19 on server 4 joins as burn-in",
+  "disk 20 on server 4 joins as burn-in",
+  "disk 21 on server 4 joins as burn-in",
+  "disk 22 on server 4 joins as burn-in",
+  "disk 23 on server 4 joins as burn-in"
+ ],
+ "servers": [
+  {
+   "id": 1,
+   "name": "ams1-s1",
+   "dc": "ams1",
+   "disks": 12,
+   "in_disks": 12,
+   "burn_in": 0,
+   "draining": 0,
+   "capacity_gb": 192000,
+   "pending": false
+  },
+  {
+   "id": 4,
+   "name": "ams1-s2",
+   "dc": "ams1",
+   "disks": 11,
+   "in_disks": 0,
+   "burn_in": 11,
+   "draining": 0,
+   "capacity_gb": 0,
+   "pending": false
+  }
+ ]
+}

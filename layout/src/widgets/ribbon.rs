@@ -5956,7 +5956,10 @@ fn split_button_dom(rb: RibbonButton, large: bool, s: &RibbonStyle, theme: UiThe
     let disabled = rb.is_disabled();
     let name = button_name(&rb);
     let tip = (rb.label.as_str().is_empty() && !disabled).then(|| name.clone());
-    let arrow_name = AzString::from(alloc::format!("{} options", name.as_str()));
+    let arrow_name = crate::engine_words::say(&crate::engine_words::word_with(
+        "azul-action-options-of",
+        &[("name", crate::engine_words::WordArg::Text(name.as_str()))],
+    ));
     let (base, part_main, part_arrow) = if large {
         (
             s.resolved_large_button_style(),
@@ -6279,7 +6282,7 @@ fn group_dom(
             s.resolved_arrow_icon_style(),
             Some(l).into(),
             AzString::from_const_str(""),
-            AzString::from_const_str("More options"),
+            AzString::tr("azul-action-more-options"),
             OptionUiTheme::Some(theme),
         )
         .dom();
@@ -6514,7 +6517,7 @@ fn gallery_dom(
                 s.resolved_arrow_icon_style(),
                 OptionButtonOnClick::None,
                 AzString::from_const_str(""),
-                AzString::from_const_str(["Previous row", "Next row", "More"][i]),
+                AzString::tr(["azul-ribbon-gallery-previous", "azul-ribbon-gallery-next", "azul-ribbon-gallery-more"][i]),
                 OptionUiTheme::Some(theme),
             ).dom();
             // The third button is "More": it expands the panel.
@@ -8797,7 +8800,7 @@ mod tests {
         let rb = small_btn("format_bold", "").with_alt(AzString::from_const_str("Bold"));
         let node = render_item(RibbonItem::SmallButton(rb));
         let info = node.root.get_accessibility_info().expect("a button role");
-        assert_eq!(info.accessibility_name.as_ref().map(|n| n.as_str()), Some("Bold"));
+        assert_eq!(info.accessibility_name.as_ref().map(crate::engine_words::in_english).as_deref(), Some("Bold"));
     }
 
     #[test]
@@ -8859,7 +8862,7 @@ mod tests {
             "announced as unavailable"
         );
         assert_eq!(
-            a11y.description.as_ref().map(|d| d.as_str()),
+            a11y.description.as_ref().map(crate::engine_words::in_english).as_deref(),
             Some(reason),
             "the reason is the description"
         );
@@ -11024,7 +11027,7 @@ mod office_2010_kinds_tests {
     fn name_of(node: &Dom) -> Option<String> {
         node.root
             .get_accessibility_info()
-            .and_then(|i| i.accessibility_name.as_ref().map(|n| n.as_str().to_string()))
+            .and_then(|i| i.accessibility_name.as_ref().map(crate::engine_words::in_english))
     }
 
     /// The items row of the only group of a one-tab flat ribbon.

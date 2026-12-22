@@ -1070,7 +1070,7 @@ pub(crate) fn build(bar: AddressBar, look: &AddressBarLook) -> Dom {
             } else {
                 OptionButtonOnClick::None
             },
-            AzString::from_const_str(name),
+            AzString::tr(name),
         );
         let mut classes: Vec<IdOrClass> = NAV_CLASS.to_vec();
         if let Some(kind) = kind {
@@ -1098,7 +1098,7 @@ pub(crate) fn build(bar: AddressBar, look: &AddressBarLook) -> Dom {
         let on_focus_lost: TextInputOnFocusLostCallbackType = on_path_focus_lost;
         let input = TextInput::create()
             .with_text(path)
-            .with_accessibility_name(AzString::from_const_str("Address"))
+            .with_accessibility_name(AzString::tr("azul-address-label"))
             .with_on_virtual_key_down(shared.clone(), on_key)
             .with_on_focus_lost(shared.clone(), on_focus_lost)
             .with_theme(look.theme);
@@ -1141,7 +1141,7 @@ pub(crate) fn build(bar: AddressBar, look: &AddressBarLook) -> Dom {
                     }),
                     on_overflow,
                 ),
-                AzString::from_const_str("Hidden locations"),
+                AzString::tr("azul-address-hidden"),
             );
             overflow.root.add_class(AzString::from_const_str(OVERFLOW_CLASS));
             trail.push(overflow);
@@ -1183,7 +1183,10 @@ pub(crate) fn build(bar: AddressBar, look: &AddressBarLook) -> Dom {
                     }),
                     on_chevron,
                 ),
-                AzString::from(format!("{} menu", label.as_str())),
+                crate::engine_words::say(&crate::engine_words::word_with(
+                    "azul-action-menu-of",
+                    &[("name", crate::engine_words::WordArg::Text(label.as_str()))],
+                )),
             );
             chevron.root.add_class(AzString::from_const_str(CHEVRON_CLASS));
             trail.push(chevron);
@@ -1211,7 +1214,7 @@ pub(crate) fn build(bar: AddressBar, look: &AddressBarLook) -> Dom {
         &look.refresh,
         &look.refresh_icon,
         click(shared.clone(), on_refresh),
-        AzString::from_const_str("Refresh"),
+        AzString::tr("azul-action-refresh"),
     );
     refresh.root.add_class(AzString::from_const_str(REFRESH_CLASS));
     let refresh_apart = if look.refresh_apart {
@@ -1321,7 +1324,7 @@ pub(crate) fn build(bar: AddressBar, look: &AddressBarLook) -> Dom {
     let mut parts = alloc::vec![
         nav(
             "arrow_back",
-            "Back",
+            "azul-action-back",
             can_go_back,
             &look.round,
             Some(ROUND_CLASS),
@@ -1329,7 +1332,7 @@ pub(crate) fn build(bar: AddressBar, look: &AddressBarLook) -> Dom {
         ),
         nav(
             "arrow_forward",
-            "Forward",
+            "azul-address-forward",
             can_go_forward,
             &look.round,
             Some(ROUND_CLASS),
@@ -1339,14 +1342,14 @@ pub(crate) fn build(bar: AddressBar, look: &AddressBarLook) -> Dom {
     if show_recent {
         parts.push(nav(
             "expand_more",
-            "Recent locations",
+            "azul-address-recent",
             true,
             &look.recent,
             Some(RECENT_CLASS),
             on_recent,
         ));
     }
-    parts.push(nav("arrow_upward", "Up", can_go_up, &look.arrow, None, on_up));
+    parts.push(nav("arrow_upward", "azul-address-up", can_go_up, &look.arrow, None, on_up));
     parts.push(field_box);
     if let Some(refresh) = refresh_apart {
         parts.push(refresh);
@@ -1560,7 +1563,7 @@ mod address_bar_tests {
     /// Every text of the subtree, in document order.
     fn texts(node: &Dom, out: &mut Vec<String>) {
         if let NodeType::Text(s) = node.root.get_node_type() {
-            out.push(s.as_ref().as_str().to_string());
+            out.push(crate::engine_words::in_english(s.as_ref()));
         }
         for c in node.children.as_ref() {
             texts(c, out);

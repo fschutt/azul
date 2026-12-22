@@ -1,0 +1,88 @@
+# The pictures of the Storage Server page (doc/storage_pages/storage_server.toml of the public repository).
+# Each one is a crop of a screenshot of the GUI E2E: `shot` is the PNG, `crop` is [x, y, width, height].
+# The pictures job (azctl-pictures.yml) takes the screenshots in a window of 1100 x 900 pixels, the fake azctl behind it,
+# its times moved to now. The page pane starts at x = 236 and is 855 wide; the sidebar spans x = 0 to 222. The engine draws
+# the window's own buttons over the top right corner (x > 995, y < 36): every crop starts at y = 36 or lower, so a picture
+# never shows them.
+# `about` says what the picture shows (the alt text of the page starts from it). `quality` is the first WebP quality
+# to try; the script lowers it until the file is at most 120 000 bytes.
+# Nothing here is a real server, address or name: the fake's data is made up (site_pictures.py scans it first), and
+# every picture is looked at before it is committed. The crops of the local environment stop above its state folder.
+
+[[picture]]
+shot = "01-overview.png"
+crop = [0, 38, 1100, 570]
+file = "overview.webp"
+about = "Overview with the sidebar: one block that is degraded, its three servers with state, role and release, and where they stand"
+
+[[picture]]
+shot = "02-connections.png"
+crop = [236, 40, 855, 665]
+file = "drives.webp"
+about = "Connections: active drives with signups and cancellations, devices in use, open connections, the servers and the drive pool"
+
+[[picture]]
+shot = "05-disks.png"
+crop = [236, 40, 855, 505]
+file = "disks.webp"
+about = "Disks: every disk as a colored box by server, with filters for problems, disks being tested and disks being emptied"
+
+[[picture]]
+shot = "03a-capacity-fill.png"
+crop = [236, 40, 855, 355]
+file = "capacity.webp"
+about = "Capacity: how full the block is against its thresholds, and the next step AzCtl proposes, with a Plan button"
+
+[[picture]]
+shot = "14j-images.png"
+crop = [236, 40, 855, 575]
+file = "images.webp"
+about = "Images: the versions of one server image with state, kernel size, key and approvals, and the next step on each row"
+
+[[picture]]
+shot = "14-releases.png"
+crop = [236, 40, 855, 675]
+file = "releases.webp"
+about = "Releases: what each server runs against what it should run, the published releases, the rollout steps, and the buttons to roll out, halt, resume and roll back"
+
+[[picture]]
+shot = "16m-runbooks.png"
+crop = [236, 40, 855, 540]
+file = "runbooks.webp"
+about = "Runbooks: a started runbook with its steps ticked one by one, above the list of runbooks with a Start button each"
+
+[[picture]]
+shot = "14h-prices.png"
+crop = [236, 40, 855, 335]
+file = "prices.webp"
+about = "Prices: the ladder new customers buy from, with each tier's price by the month and by the year and how many drives are sold"
+
+[[picture]]
+shot = "16k-health.png"
+crop = [236, 40, 855, 555]
+file = "health.webp"
+about = "Health: one check of the whole cluster, with a verdict and a row for each finding, each with its fix"
+
+[[picture]]
+shot = "16g3-servers-preview.png"
+crop = [236, 248, 855, 400]
+file = "preview.webp"
+about = "The preview of a cluster change: the data that moves, the time it takes, and what the cluster survives before, during and after"
+
+[[picture]]
+shot = "16j-servers-check.png"
+crop = [236, 238, 855, 600]
+file = "wizard.webp"
+about = "Add a server, step 4: the report of the new server's hardware, each finding with its fix"
+
+[[picture]]
+shot = "16g-servers.png"
+crop = [236, 36, 855, 182]
+file = "protection.webp"
+about = "Protection: 4 data pieces and 2 spare pieces, and what the cluster survives with the changes that wait"
+
+[[picture]]
+shot = "15b-local.png"
+crop = [236, 276, 855, 246]
+file = "local.webp"
+about = "The local test cluster: the parts that start, and the buttons Check it works and Open AzDrive"

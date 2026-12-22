@@ -1,0 +1,260 @@
+//! Derived events and their audiences (planning/architecture.md section 5.13 "Sync: events,
+//! watch, push, append logs, peers"; build unit S9, lane W1-S9a).
+//!
+//! "Every event is derived from a committed Raft entry by a pure function of that entry (1.4 rule
+//! 3). So every replica derives the same events with the same index, the entry's Raft log index,
+//! and a duplicate is recognized by its index." An apply returns the events of its entry as
+//! [`DerivedEvent`]s; the node's watcher registry delivers them (a bounded queue per watcher).
+//!
+//! The audience of an event is data, resolved against the registry by [`audience_devices`]:
+//! "Security events (`revoked`, `wipe_requested`, `key_epoch`, `policy_changed`) reach every device
+//! of the member, whatever it asked for", and [`Audience::Device`] delivers to a device WHATEVER
+//! its state (a removed device must learn it); every other audience reaches ACTIVE devices only.
+
+use std::collections::BTreeSet;
+
+use azlin_keys::Epoch;
+use azlin_regbase::{
+    AccountId, AccountRole, DeviceId, FamilyId, LogIndex, MemberId, PolicyEpoch, SmallText,
+    SpaceId, UserGroupId,
+};
+
+use crate::error::StoreError;
+use crate::rows::{DeviceState, MemberState};
+use crate::store::{PageLimit, RegistryRead, PAGE_MAX};
+
+/// The most devices an audience resolves to: a larger audience is `TooLarge`, never truncated (the
+/// watcher registry of a node fans out to watchers, it does not hold an account's whole fleet).
+pub const AUDIENCE_DEVICES_MAX: usize = 4_096;
+
+closed_enum! {
+    /// The kinds of event (planning/architecture.md section 5.13, the events table: `head_changed`,
+    /// `log_appended`, `revoked`, `key_epoch`, `policy_changed`, `inbox_item`, `objects_written`,
+    /// `peer_online`, `link_used`, `wipe_requested`). A test parses the table.
+    ///
+    /// Caller: `DerivedEvent::kind`; S9b (`revoked`), S9c (`log_appended`, `revoked`,
+    /// `wipe_requested`), later the sync units.
+    EventKind, "event kind", {
+        /// A space's head moved.
+        HeadChanged = 0 => "head_changed",
+        /// An entry was appended to the team log or a space chain.
+        LogAppended = 1 => "log_appended",
+        /// A family, device or member was revoked.
+        Revoked = 2 => "revoked",
+        /// A space or group key moved to a new epoch.
+        KeyEpoch = 3 => "key_epoch",
+        /// The policy epoch changed.
+        PolicyChanged = 4 => "policy_changed",
+        /// An inbox item arrived (a request).
+        InboxItem = 5 => "inbox_item",
+        /// Objects were written (the keys before the commit: others prefetch).
+        ObjectsWritten = 6 => "objects_written",
+        /// A peer came online (LAN sync).
+        PeerOnline = 7 => "peer_online",
+        /// A link was used.
+        LinkUsed = 8 => "link_used",
+        /// A device is asked to wipe itself.
+        WipeRequested = 9 => "wipe_requested",
+    }
+}
+
+/// Who an event reaches (planning/architecture.md section 5.9 "Notices come from the metadata
+/// group ... to every admin and to the subject's devices"; section 5.13).
+///
+/// Caller: `DerivedEvent::audience`, `audience_devices`; S9b to S9f.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Audience {
+    /// The active devices of the account's owners and admins.
+    AccountAdmins,
+    /// The active devices of one member.
+    MemberDevices(MemberId),
+    /// One device, whatever its state: a revoked or removed device must learn it.
+    Device(DeviceId),
+    /// The union of the admins' and the member's active devices, without duplicates.
+    AdminsAndMemberDevices(MemberId),
+    /// Every active device of the account.
+    AllDevicesOfAccount,
+}
+
+/// What a team-log event is about.
+///
+/// Caller: `EventSubject::TeamLog`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum LogSubject {
+    /// A device (`device_add`, `device_remove`).
+    Device(DeviceId),
+    /// A member.
+    Member(MemberId),
+    /// The account itself.
+    Account,
+}
+
+/// The payload of an event (planning/architecture.md section 5.13, the events table).
+///
+/// Caller: `DerivedEvent::subject`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum EventSubject {
+    /// A token family (`revoked`).
+    Family(FamilyId),
+    /// A device (`revoked`, `wipe_requested`).
+    Device(DeviceId),
+    /// A member (`revoked`).
+    Member(MemberId),
+    /// A team-log entry (`log_appended`): the operation word and what it is about.
+    TeamLog {
+        /// The entry's operation (`device_add`): a word of the team log's own list.
+        op: SmallText,
+        /// What the entry is about.
+        subject: LogSubject,
+    },
+    /// A space (`head_changed`, `log_appended` of a space chain).
+    Space(SpaceId),
+    /// A space key's new epoch (`key_epoch`).
+    SpaceKey {
+        /// The space.
+        space: SpaceId,
+        /// The new epoch.
+        epoch: Epoch,
+    },
+    /// A group key's new epoch (`key_epoch`).
+    GroupKey {
+        /// The group.
+        group: UserGroupId,
+        /// The new epoch.
+        epoch: Epoch,
+    },
+    /// The new policy epoch (`policy_changed`).
+    Policy(PolicyEpoch),
+}
+
+/// One event derived from a committed entry: the same on every replica, recognized by its index.
+///
+/// Implements planning/architecture.md section 5.13 ("Where events come from").
+///
+/// Caller: `Applied::events` of every apply; the node's watcher registry (later).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DerivedEvent {
+    /// The kind of event.
+    pub kind: EventKind,
+    /// The account it is about.
+    pub account: AccountId,
+    /// The payload.
+    pub subject: EventSubject,
+    /// Who it reaches.
+    pub audience: Audience,
+    /// The Raft log index of the entry it was derived from.
+    pub index: LogIndex,
+}
+
+/// An effect another unit carries out because of a committed entry: it is not a change of the
+/// registry. Matched with a wildcard arm outside this crate (the list grows).
+///
+/// Caller: `Applied::effects`; S9c (a lockdown or a member removal), consumed by S16 (links).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Effect {
+    /// The member's links are revoked (their share keys can no longer be used).
+    RevokeLinksOfMember {
+        /// The account.
+        account: AccountId,
+        /// The member.
+        member: MemberId,
+    },
+}
+
+/// The active devices of `member` of `account`, added to `out`.
+fn add_member_devices(
+    view: &impl RegistryRead,
+    account: &AccountId,
+    member: &MemberId,
+    out: &mut BTreeSet<DeviceId>,
+) -> Result<(), StoreError> {
+    for row in view.devices_of_member(account, member)? {
+        if row.state == DeviceState::Active {
+            out.insert(row.device);
+        }
+    }
+    Ok(())
+}
+
+/// The devices an audience reaches, sorted by device id: the ACTIVE devices of the owners and
+/// admins ([`Audience::AccountAdmins`]: an owner or an admin in state `active`), of one member, of
+/// both without duplicates, of the whole account, or the one device named whatever its state
+/// (when it belongs to the account). A revoked or pending device receives nothing through any
+/// other audience. At most [`AUDIENCE_DEVICES_MAX`]; a larger audience is
+/// [`StoreError::TooLarge`], and a failed read is an error, never an empty audience.
+///
+/// Implements planning/architecture.md section 5.9 and section 5.13.
+///
+/// Caller: the node's watcher registry (S33, later), `Fixture` and the tests of S9b to S9d.
+pub fn audience_devices(
+    view: &impl RegistryRead,
+    account: &AccountId,
+    audience: &Audience,
+) -> Result<Vec<DeviceId>, StoreError> {
+    let mut out: BTreeSet<DeviceId> = BTreeSet::new();
+    match audience {
+        Audience::Device(device) => {
+            if let Some(row) = view.device(device)? {
+                if row.account == *account {
+                    out.insert(row.device);
+                }
+            }
+        }
+        Audience::MemberDevices(member) => add_member_devices(view, account, member, &mut out)?,
+        Audience::AccountAdmins => add_admin_devices(view, account, &mut out)?,
+        Audience::AdminsAndMemberDevices(member) => {
+            add_admin_devices(view, account, &mut out)?;
+            add_member_devices(view, account, member, &mut out)?;
+        }
+        Audience::AllDevicesOfAccount => {
+            let mut after: Option<DeviceId> = None;
+            loop {
+                let page = view.devices_page(account, after.as_ref(), PageLimit::MAX)?;
+                let done = page.len() < PAGE_MAX;
+                after = page.last().map(|row| row.device);
+                for row in page {
+                    if row.state == DeviceState::Active {
+                        out.insert(row.device);
+                    }
+                }
+                if out.len() > AUDIENCE_DEVICES_MAX {
+                    return Err(StoreError::TooLarge("audience"));
+                }
+                if done {
+                    break;
+                }
+            }
+        }
+    }
+    if out.len() > AUDIENCE_DEVICES_MAX {
+        return Err(StoreError::TooLarge("audience"));
+    }
+    Ok(out.into_iter().collect())
+}
+
+/// The active devices of the active owners and admins of `account`, added to `out`.
+fn add_admin_devices(
+    view: &impl RegistryRead,
+    account: &AccountId,
+    out: &mut BTreeSet<DeviceId>,
+) -> Result<(), StoreError> {
+    let mut after: Option<MemberId> = None;
+    loop {
+        let page = view.members_page(account, after.as_ref(), PageLimit::MAX)?;
+        let done = page.len() < PAGE_MAX;
+        after = page.last().map(|row| row.member);
+        for member in page {
+            let admin = matches!(member.role, AccountRole::Owner | AccountRole::Admin);
+            if admin && member.state == MemberState::Active {
+                add_member_devices(view, account, &member.member, out)?;
+            }
+        }
+        if out.len() > AUDIENCE_DEVICES_MAX {
+            return Err(StoreError::TooLarge("audience"));
+        }
+        if done {
+            return Ok(());
+        }
+    }
+}

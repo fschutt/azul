@@ -1,0 +1,16 @@
+# row: X-DELTA-OFFSITE8B-4
+# why: the page statement's inner limit 200 is removed: the leader's read of the window is no longer bounded by what it asks for but by what the table holds, so a table a node token fills makes every round dearer (the evidence of the bound; the row stays PARTIAL until S43: a stall that never ends needs a statement every round)
+# killers: azinit:s3d::repair::restore_loop_tests::x_delta_offsite6_4_the_work_of_a_page_does_not_grow_with_the_table
+# note: replayed 2026-11-14 on 10c877f32 (the Mac, one cg hold; control azinit +dev in 64 s): KILLED - the 1 killer red with the patch (one page of the leader cost what the table held), green without; reversed and the tree proved restored. The row stays PARTIAL until S43: the patch is the evidence of the bound on a page's work, not of the residual (a stall needs a statement every round)
+# replay: iso/scripts/mutants.sh --patch iso/mutants/X-DELTA-OFFSITE8B-4.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azlin-proto/src/restore_latch.rs
++++ b/iso/crates/azlin-proto/src/restore_latch.rs
+@@ -592,7 +592,7 @@
+              r.id as id, r.bucket as bucket, r.prefix as prefix, r.as_of as as_of, r.requested_at as requested_at, \
+              r.status as status, r.sig as sig, r.report_sig as report_sig \
+              from restore_requests r where r.requested_at >= {now} - {ttl} and {keyset} \
+-             order by r.requested_at desc, r.id desc limit {RESTORE_PAGE_ROWS}) p \
++             order by r.requested_at desc, r.id desc) p \
+              left join buckets b on b.name = p.bucket{block_filter} \
+              left join restore_outcomes o on o.request_id = p.id and b.name is not null and o.status in ({LATCH_STATUSES}) \
+              order by p.n, o.status",

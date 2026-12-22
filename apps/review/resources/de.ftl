@@ -113,6 +113,7 @@ azreview-rec-preview = Kameravorschau
 azreview-rec-list-title = Aufnahmen
 azreview-rec-reveal = Ordner zeigen
 azreview-rec-delete = Löschen
+azreview-rec-delete-sure = Endgültig löschen?
 azreview-rec-notice-display-missing = Der konfigurierte Bildschirm { $id } fehlt; es wird stattdessen der Bildschirm dieses Fensters aufgenommen.
 azreview-menu-recorder = Aufnahme...
 azreview-rec-who-unknown = das Programm, das AzReview gestartet hat

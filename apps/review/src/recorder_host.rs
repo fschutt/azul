@@ -25,7 +25,7 @@ use crate::{
     recorder_fs::{delete_recording, list_recordings, recover_all, RecordingInfo},
     recorder_hook::RecorderHook,
     recorder_manifest::{is_safe_relative, AppInfo, HostInfo, SessionState, Workspace},
-    recorder_panel::{access_perm, duration_text, hud, notice_note, rows, size_text, start_error_text, Access, Hud, Note, Row, Severity},
+    recorder_panel::{access_perm, access_phrase, duration_text, hud, notice_note, rows, size_text, start_error_text, Access, Hud, Note, Row, Severity},
     recorder_screen::{Tapped, TapFrame},
     recorder_settings::{RecorderSettings, ScreenKind, DEFAULT_FFMPEG},
 };
@@ -303,10 +303,14 @@ impl RecorderHost {
 
     // ---- what the window asks the system for ----
 
-    /// The camera is asked for to look at (`on`), and what the system says of it.
+    /// The camera is asked for to look at (`on`), and what the system says of it. A refused camera shows nothing: the panel says why.
     pub fn set_preview(&mut self, on: bool, access: Access) {
-        self.preview_on = on;
+        self.preview_on = on && allows(access);
         self.preview = Some(access);
+        if on && !allows(access) {
+            let why = access_phrase(TrackName::Camera, access, &self.facts.who);
+            self.push(Severity::Warning, Text::from(why));
+        }
     }
 
     /// The camera's preview is on.

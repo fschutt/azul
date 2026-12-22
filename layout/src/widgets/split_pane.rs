@@ -239,7 +239,7 @@ const MAX_RATIO: f32 = 0.95;
 const KEY_STEP: f32 = 0.01;
 const KEY_STEP_COARSE: f32 = 0.10;
 /// The divider's accessible name (the APG window splitter's label).
-const DIVIDER_NAME: &str = "Resize panes";
+const DIVIDER_NAME: &str = "azul-split-divider";
 
 // ---- colours ----
 /// Divider colour (#adb5bd, mid grey).
@@ -812,7 +812,7 @@ impl SplitPane {
             .with_tab_index(TabIndex::Auto)
             .with_accessibility_info(azul_core::a11y::AccessibilityInfo {
                 role: azul_core::a11y::AccessibilityRole::Grip,
-                accessibility_name: Some(AzString::from_const_str(DIVIDER_NAME)).into(),
+                accessibility_name: Some(AzString::tr(DIVIDER_NAME)).into(),
                 accessibility_value: Some(AzString::from(format!(
                     "{}",
                     (ratio * 100.0).round() as i32
@@ -3681,7 +3681,7 @@ mod autotest_generated {
             a11y.accessibility_value
                 .clone()
                 .into_option()
-                .map(|v| v.as_str().to_string()),
+                .map(|v| crate::engine_words::in_english(&v)),
             Some("25".to_string()),
             "the separator's value is the first pane's share, in percent"
         );

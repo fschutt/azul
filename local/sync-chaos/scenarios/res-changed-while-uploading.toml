@@ -1,0 +1,33 @@
+id = "res-changed-while-uploading"
+class = "resilience"
+title = "A file rewritten in place while it is read for upload never reaches the drive torn; a file deleted while read is not committed"
+rules = ["A6", "E5"]
+sources = ["SYNCCOM-008", "PCLOUD-006", "JOTTA-015"]
+platforms = ["macos", "linux"]
+mode = "host"
+status = "runnable"
+needs = ["pause"]
+catches = ["no-change-check"]
+devices = [{ name = "a" }]
+steps = [
+  { do = "write", device = "a", path = "big.txt", fill = "A", size = 300000 },
+  { do = "sync_bg", device = "a", pause_at = "mid-read" },
+  { do = "overwrite_in_place", device = "a", path = "big.txt", fill = "B", size = 300000 },
+  { do = "cont", device = "a" },
+  { do = "wait", device = "a" },
+  { do = "check", check = "remote_count", count = 0 },
+  { do = "sync", device = "a" },
+  { do = "check", check = "remote_file", key = "big.txt", uniform = true, same_as = "big.txt" },
+  { do = "write", device = "a", path = "gone.txt", fill = "C", size = 300000 },
+  { do = "sync_bg", device = "a", pause_at = "mid-read" },
+  { do = "rm", device = "a", path = "gone.txt" },
+  { do = "cont", device = "a" },
+  { do = "wait", device = "a" },
+  { do = "sync", device = "a" },
+]
+expect = [
+  { check = "problem", device = "a", code = "changed-during-sync", key = "big.txt" },
+  { check = "remote_file", key = "gone.txt", absent = true },
+  { check = "remote_file", key = "big.txt", uniform = true },
+  { check = "last_pass_quiet", device = "a" },
+]

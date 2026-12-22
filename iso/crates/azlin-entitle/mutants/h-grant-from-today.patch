@@ -1,0 +1,18 @@
+# row: W1S13A-h-grant-from-today
+# why: a grant extends from today instead of the old end: paying early loses the days that were left (N2)
+# killers: azlin-entitle:n2_a_granted_period_extends_period_until_by_the_days_paid
+diff --git a/iso/crates/azlin-entitle/src/ledger.rs b/iso/crates/azlin-entitle/src/ledger.rs
+--- a/iso/crates/azlin-entitle/src/ledger.rs
++++ b/iso/crates/azlin-entitle/src/ledger.rs
+@@ -380,10 +380,7 @@
+                     effect: Effect::Applied,
+                 });
+             }
+-            let base = match state.period_until {
+-                Some(end) if end > today => end,
+-                _ => today,
+-            };
++            let base = today;
+             let end = base.plus(Days::new(net)).ok_or(LedgerError::DayOverflow)?;
+             check_period(end, today)?;
+             state.tier = Some(tier.clone());

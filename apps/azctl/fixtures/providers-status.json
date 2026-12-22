@@ -1,0 +1,9 @@
+{"contract":1,"command":"providers status","env":"dev","at":1759900000,
+ "providers":[
+  {"name":"dc1","type":"example-dedicated","label":"Dedicated servers","error":null,
+   "servers":[{"id":"2345001","kind":"dedicated","name":"n1","ip":"203.0.113.10","product":"BIG-12","location":"DC-A","datacenter":"DC-A-8","status":"ready","cancelled":false,"ours":"n1"},
+              {"id":"2345002","kind":"dedicated","name":"n2","ip":"203.0.113.11","product":"BIG-12","location":"DC-A","datacenter":"DC-A-8","status":"ready","cancelled":false,"ours":"n2"},
+              {"id":"2345003","kind":"dedicated","name":"","ip":"203.0.113.12","product":"BIG-12","location":"DC-B","datacenter":"DC-B-3","status":"ready","cancelled":false,"ours":null}]},
+  {"name":"vm1","type":"example-virtual","label":"Virtual servers","error":null,
+   "servers":[{"id":"42","kind":"virtual","name":"watch","ip":"203.0.113.50","product":"small-2","location":"dc-c","datacenter":"dc-c-2","status":"running","cancelled":false,"ours":null}]}],
+ "calls":2}

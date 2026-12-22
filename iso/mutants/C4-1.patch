@@ -1,0 +1,27 @@
+# row: C4-1
+# why: the maintenance compaction is neither paced by its disk latency fault nor reports a plain aborted: `io_pause` is not called (a slow_io_ms fault leaves the job as fast as ever, so no scenario can hold it open until it is aborted) and an aborted job reports `aborted: aborted` again (the scenario that waited for the word failed on a correct abort)
+# killers: azinit:s3d::pg::compact::tests::c4_1_an_aborted_compaction_reports_exactly_aborted
+#   azinit:s3d::pg::compact::tests::c4_1_a_disks_latency_fault_slows_its_compaction
+#   azinit:s3d::pg::compact::tests::c4_1_an_abort_cuts_the_pause_of_a_slowed_compaction_short
+# note: replayed 2026-11-14 on 6031cc84f (the Mac, one cg hold): KILLED - all 3 killers red with the patch (first failures: compact_tests.rs:356 left "aborted: aborted" right "aborted"; compact_tests.rs:436 'the compaction asked the fault layer 0 times: it never reads through it'; compact_tests.rs:483 left Ok(Done) right Ok(Aborted)), green without it
+# replay: iso/scripts/mutants.sh --patch iso/mutants/C4-1.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/pg/compact.rs
++++ b/iso/crates/azinit/src/s3d/pg/compact.rs
+@@ -719,7 +719,7 @@
+             for it in &round {
+                 // the disk's latency fault paces the job; an abort cuts the wait short and is seen
+                 // right after it
+-                io_pause(w);
++                let _ = &io_pause;
+                 if w.job.abort.load(Ordering::Relaxed) {
+                     abandon_window(w, f, cur.take())?;
+                     return Ok(Status::Aborted);
+@@ -1345,7 +1345,7 @@
+             // exactly `aborted`, as `CompactProgress` documents: the reason is in the event
+             // `abort_compaction` raised, and "aborted: aborted" matched no consumer's word
+             // (REVIEW28 C4-1: a real abort failed the scenario that waited for the word)
+-            Ok(Status::Aborted) => (Status::Aborted, None),
++            Ok(Status::Aborted) => (Status::Aborted, Some("aborted".to_string())),
+             Ok(s) => (s, None),
+             Err(e) => (Status::Failed, Some(e)),
+         };

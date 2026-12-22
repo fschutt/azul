@@ -1,0 +1,15 @@
+# row: W1S9D-n-unlock-lifts-a-ban
+# why: an unlock lifts the lock of a finished ban (only an unban may) (S9D-13)
+# killers: azlin-registry:s9d_13_lock_and_unlock_leave_the_other_holds_alone
+diff --git a/iso/crates/azlin-registry/src/account/operator.rs b/iso/crates/azlin-registry/src/account/operator.rs
+--- a/iso/crates/azlin-registry/src/account/operator.rs
++++ b/iso/crates/azlin-registry/src/account/operator.rs
+@@ -170,7 +170,7 @@
+ /// `Unlock`: the operator's hold away, unless it is not set or a finished ban holds the account (only
+ /// an unban lifts a ban).
+ fn unlock(row: &AccountRow, now: LeaderTime) -> Option<Edit> {
+-    if !row.holds.contains(ReadOnlyWhy::Operator) || ban::is_over(row.ban_until, now) {
++    if !row.holds.contains(ReadOnlyWhy::Operator) {
+         return None;
+     }
+     let mut edited = row.clone();

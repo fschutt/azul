@@ -1,0 +1,15 @@
+# row: W1S9D-e-ban-in-the-past
+# why: the check that a ban ends after the leader stamp is dropped (S9D-10 e)
+# killers: azlin-registry:s9d_10_a_ban_that_is_in_the_past_or_too_long_is_refused
+diff --git a/iso/crates/azlin-registry/src/account/ban.rs b/iso/crates/azlin-registry/src/account/ban.rs
+--- a/iso/crates/azlin-registry/src/account/ban.rs
++++ b/iso/crates/azlin-registry/src/account/ban.rs
+@@ -51,7 +51,7 @@
+ ///
+ /// Caller: `banned`.
+ pub(crate) fn check_until(until: DayStart, now: LeaderTime) -> Result<(), AccountRefusal> {
+-    if until.start() <= now {
++    if false && until.start() <= now {
+         return Err(AccountRefusal::BanInThePast);
+     }
+     if let Some(latest) = DayStart::of(now).plus_days(MAX_BAN_GRACE) {

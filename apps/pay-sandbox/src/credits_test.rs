@@ -1,3 +1,4 @@
+use azlin_credits::testlist::{self, World};
 use serde_json::Value;
 
 use super::*;
@@ -22,7 +23,8 @@ fn send(fake: &mut FakeCredits, method: &str, path: &str, body: Value, signed_by
     (r.status, v)
 }
 
-fn top_up(fake: &mut FakeCredits, amount: u64) {
+/// Tops up and redeems; the code.
+fn top_up(fake: &mut FakeCredits, amount: u64) -> String {
     let (code, t) = send(fake, "POST", "/v1/credits/topup", json!({"account": "net1", "amount_micros": amount}), Some("d1"));
     assert_eq!(code, 200, "{t}");
     let id = t["id"].as_str().expect("id").to_string();
@@ -30,11 +32,37 @@ fn top_up(fake: &mut FakeCredits, amount: u64) {
     assert_eq!(t["url"], format!("{BASE}/credits/pay/{id}"));
     let (code, _) = send(fake, "POST", &format!("/pay/{id}"), Value::Null, None);
     assert_eq!(code, 200);
-    let (_, t) = send(fake, "GET", &format!("/v1/credits/topup/{id}"), Value::Null, None);
+    let (_, t) = send(fake, "GET", &format!("/v1/credits/topup/{id}"), Value::Null, Some("d1"));
     assert_eq!(t["state"], "paid");
     let code_text = t["code"].as_str().expect("code").to_string();
     let (code, s) = send(fake, "POST", "/v1/credits/redeem", json!({"account": "net1", "code": code_text}), Some("d1"));
     assert_eq!(code, 200, "{s}");
+    code_text
+}
+
+/// Sec-audit L18: whoever counts ids learns no code, and guessing one ends after twenty tries.
+#[test]
+fn a_code_is_not_told_by_its_id_and_not_guessed() {
+    let mut fake = FakeCredits::default();
+    let codes = [top_up(&mut fake, 5_000_000), top_up(&mut fake, 5_000_000)];
+    assert_ne!(codes[0][..13], codes[1][..13], "they share the prefix alone");
+    let ids: Vec<String> = fake.topups.keys().cloned().collect();
+    for id in &ids {
+        assert!(codes.iter().all(|c| !c.contains(id.as_str())));
+        for who in [None, Some("d2")] {
+            let (_, t) = send(&mut fake, "GET", &format!("/v1/credits/topup/{id}"), Value::Null, who);
+            assert!(t.get("code").is_none_or(Value::is_null) && !t.to_string().contains("AZKT"), "{who:?}: {t}");
+        }
+    }
+    let mut redeem = |code: &str| send(&mut fake, "POST", "/v1/credits/redeem", json!({"account": "net1", "code": code}), Some("d2")).0;
+    for id in &ids {
+        assert_eq!(redeem(&format!("AZKT-{id}")), 400);
+    }
+    for _ in 0..18 {
+        assert_eq!(redeem("AZKT-guess"), 400);
+    }
+    assert_eq!(redeem("AZKT-guess"), 429);
+    assert_eq!(redeem(&codes[0]), 429, "a good one waits too");
 }
 
 #[test]
@@ -50,24 +78,54 @@ fn a_new_account_has_a_zero_balance_and_the_default_limit() {
 #[test]
 fn a_paid_top_up_redeems_once_into_the_balance() {
     let mut fake = FakeCredits::default();
-    top_up(&mut fake, 20_000_000);
+    let paid = top_up(&mut fake, 20_000_000);
     let (_, s) = send(&mut fake, "GET", "/v1/credits/status?account=net1", Value::Null, None);
     assert_eq!(s["balance_micros"], 20_000_000);
     // the same code again keeps the balance as it was
-    let id = fake.topups.keys().next().expect("topup").clone();
-    let (_, s) = send(&mut fake, "POST", "/v1/credits/redeem", json!({"account": "net1", "code": format!("AZKT-{id}")}), Some("d1"));
+    let (_, s) = send(&mut fake, "POST", "/v1/credits/redeem", json!({"account": "net1", "code": paid}), Some("d1"));
     assert_eq!(s["balance_micros"], 20_000_000);
     // another account cannot take it
-    let (code, _) = send(&mut fake, "POST", "/v1/credits/redeem", json!({"account": "net2", "code": format!("AZKT-{id}")}), Some("d1"));
+    let (code, _) = send(&mut fake, "POST", "/v1/credits/redeem", json!({"account": "net2", "code": paid}), Some("d1"));
     assert_eq!(code, 400);
+}
+
+/// The stand-in as the shared list sees it.
+struct Stand(FakeCredits);
+
+impl World for Stand {
+    fn call(&mut self, method: &str, path: &str, headers: &[(String, String)], body: &[u8], now_s: u64) -> (u16, Vec<u8>) {
+        let (path, query) = path.split_once('?').map_or((path, None), |(p, q)| (p, Some(q)));
+        let req = Request { method, path, query, headers, body };
+        let r = self.0.handle(&req, path, BASE, now_s as i64);
+        (r.status, r.body)
+    }
+    fn payment(&mut self, topup: &TopupAnswer, what: Payment, _now_s: u64) {
+        self.0.provider_says(&topup.id, what);
+    }
+    fn charges_succeed(&mut self, yes: bool) {
+        self.0.charges_succeed(yes);
+    }
+    fn refunds_go(&mut self, yes: bool) {
+        self.0.refunds_go(yes);
+    }
+    fn tick(&mut self, now_s: u64) {
+        self.0.tick(now_s);
+    }
+    fn ticket_key(&self) -> (u16, String) {
+        self.0.ticket_public()
+    }
+}
+
+#[test]
+fn the_stand_in_answers_the_list_the_token_server_answers() {
+    testlist::run(&|config| Box::new(Stand(FakeCredits::new(config.clone(), Trust::Signature))));
 }
 
 #[test]
 fn a_code_redeemed_again_after_5000_ledger_events_answers_the_same_balance() {
     let mut fake = FakeCredits::default();
-    top_up(&mut fake, 20_000_000);
-    let id = fake.topups.keys().next().expect("topup").clone();
-    let redeem = json!({"account": "net1", "code": format!("AZKT-{id}")});
+    let paid = top_up(&mut fake, 20_000_000);
+    let redeem = json!({"account": "net1", "code": paid});
     // 2500 charged runs: a hold and a settle each, 1 micro-unit a run
     for i in 0..2500 {
         let (code, s) = send(&mut fake, "POST", "/_dev/charge", json!({"account": "net1", "project": "azul", "job": format!("j{i}"), "cost_micros": 1}), None);

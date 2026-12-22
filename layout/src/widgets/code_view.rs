@@ -925,7 +925,7 @@ impl CodeView {
         Self {
             view: CodeViewView::create(),
             id: AzString::from_const_str("code-view"),
-            accessibility_name: AzString::from_const_str("Code"),
+            accessibility_name: AzString::tr("azul-code-label"),
             data_source: None.into(),
             on_event: None.into(),
             viewport_width: 1200.0,
@@ -3501,14 +3501,19 @@ fn place(x: f32, y: f32, w: f32, h: f32) -> [CssPropertyWithConditions; 4] {
 }
 
 /// What a screen reader hears the view say where the caret is.
-fn caret_value(cv: &CodeView) -> String {
+fn caret_value(cv: &CodeView) -> AzString {
+    use crate::engine_words::{say, word_with, WordArg};
+
     let head = cv.view.primary().head;
-    alloc::format!(
-        "Line {} of {}, byte {}",
-        head.line.saturating_add(1),
-        cv.line_count.max(1),
-        head.column.saturating_add(1)
-    )
+    let count = |n: u64| WordArg::Number(i64::try_from(n).unwrap_or(i64::MAX));
+    say(&word_with(
+        "azul-code-caret",
+        &[
+            ("line", count(u64::from(head.line).saturating_add(1))),
+            ("lines", count(u64::from(cv.line_count.max(1)))),
+            ("byte", count(u64::from(head.column).saturating_add(1))),
+        ],
+    ))
 }
 
 /// The view's DOM in `look`: the view node - the focus stop, the handlers,
@@ -3527,7 +3532,7 @@ pub(crate) fn build(resolved: CodeViewResolved, look: &CodeViewLook) -> Dom {
     props.push(simple(CssProperty::const_font_family(MONO_FAMILY)));
     props.push(simple(CssProperty::const_font_size(StyleFontSize::px(cv.font_size))));
     let a11y = AccessibilityInfo {
-        accessibility_value: Some(AzString::from(caret_value(&cv))).into(),
+        accessibility_value: Some(caret_value(&cv)).into(),
         ..AccessibilityInfo::named(cv.accessibility_name.clone(), AccessibilityRole::Text)
     };
     let id = cv.id.clone();
@@ -3702,7 +3707,7 @@ pub(crate) fn build_lines(resolved: CodeViewResolved, look: &CodeViewLook) -> Do
                 .with_ids_and_classes(IdOrClassVec::from_const_slice(TRACK_CLASS))
                 .with_css_props(CssPropertyWithConditionsVec::from_vec(track))
                 .with_accessibility_info(AccessibilityInfo {
-                    accessibility_name: azul_css::OptionString::Some(AzString::from_const_str("Lines")),
+                    accessibility_name: azul_css::OptionString::Some(AzString::tr("azul-code-lines")),
                     role: AccessibilityRole::ScrollBar,
                     accessibility_value: azul_css::OptionString::Some(AzString::from(scrolled_percent(view.top_line, cv.line_count).to_string())),
                     ..Default::default()

@@ -147,14 +147,23 @@ impl TileCapacity {
         self.total > 0 && (self.free as f64) < (self.total as f64) * 0.1
     }
 
-    /// Returns a formatted capacity label (for example `"324 GB free of 456 GB"`).
+    /// Returns a formatted capacity label in English (for example `"324 GB free of 456 GB"`); the tile says it in the window's
+    /// language.
     #[must_use]
     pub fn label(&self) -> AzString {
-        AzString::from(alloc::format!(
-            "{} free of {}",
-            DiskSpace::format_bytes(self.free),
-            DiskSpace::format_bytes(self.total)
-        ))
+        AzString::from(crate::engine_words::in_english(&crate::engine_words::say(&self.words())))
+    }
+
+    /// [`Self::label`] as a part of a composed text (`crate::engine_words::say`).
+    fn words(&self) -> String {
+        use crate::engine_words::{word_with, WordArg};
+        word_with(
+            "azul-disk-free",
+            &[
+                ("free", WordArg::Text(DiskSpace::format_bytes(self.free).as_str())),
+                ("total", WordArg::Text(DiskSpace::format_bytes(self.total).as_str())),
+            ],
+        )
     }
 }
 
@@ -517,10 +526,10 @@ pub(crate) fn build(tile: Tile, look: &TileLook) -> Dom {
                 .with_height(PixelValue::const_px(look.bar_height))
                 .with_bar_background(fill)
                 .with_container_background(look.bar_track.clone())
-                .with_accessibility_name(AzString::from(alloc::format!(
+                .with_accessibility_name(crate::engine_words::say(&alloc::format!(
                     "{}: {}",
-                    title.as_str(),
-                    capacity.label().as_str()
+                    crate::engine_words::verbatim(title.as_str()),
+                    capacity.words()
                 )));
             if let Some(theme) = theme.into_option() {
                 bar = bar.with_theme(theme);
@@ -531,7 +540,7 @@ pub(crate) fn build(tile: Tile, look: &TileLook) -> Dom {
                     .with_css_props(part(TILE_BAR_BASE, &look.bar))
                     .with_child(bar.dom()),
             );
-            column.push(line(capacity.label(), TILE_DETAIL_CLASS, &look.detail));
+            column.push(line(crate::engine_words::say(&capacity.words()), TILE_DETAIL_CLASS, &look.detail));
         }
         None => {
             for text in detail.as_str().split('\n').filter(|t| !t.is_empty()) {
@@ -660,7 +669,10 @@ mod tile_tests {
                 "{}: the bar is the progress bar widget",
                 theme.name()
             );
-            assert_eq!(text_of(&column[2]), Some("324 GB free of 456 GB"));
+            assert!(matches!(
+            column[2].children.as_ref()[0].root.get_node_type(),
+            NodeType::Text(s) if crate::engine_words::in_english(s.as_ref()) == "324 GB free of 456 GB"
+        ));
         }
     }
 

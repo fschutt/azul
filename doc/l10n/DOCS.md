@@ -17,10 +17,18 @@ translation is shown in English, never empty and never an error.
 
 `azul-doc l10n docs` lists the documents of each group and how many have a translation in each released language.
 
+## The documents that are translated today
+
+A page of `doc/docs_pages/<family>/<slug>.md` with a file `<slug>.de.md` next to it is written twice: at its address and at
+`/de/<address>` (`doc/src/docgen/docs_pages.rs`). The two name each other in the head (`hreflang`) and in the last line of the footer
+("de / [en]"). The menu and the footer of the German page are German, from the same keys (`doc/src/l10n/pass.rs`). A link with
+`data-lang-href="de"` leads a reader of German to the German page: the footer has it on Support, Privacy and Imprint. A test holds that
+these three exist in every released language.
+
 ## Design: how a reader will switch
 
-This part is the design, and the build does not write these pages yet (see "What the code does today" below). A translated
-document will be its own page at `/de/<address of the English page>`, written at build time from the translated file and only
+This part is the design for the guide and the documentation of the products, and the build does not write those pages yet (see "What
+the code does today" below). A translated document will be its own page at `/de/<address of the English page>`, written at build time from the translated file and only
 when the file exists. The English page will name it as the alternative for German (`<link rel="alternate" hreflang="de">`),
 and the language line in the footer will open it when the reader picks `de`. The translated page will have `lang="de"`, its menu
 and its buttons will come from the dictionaries as on every page, and its text will be the document. The code `en` on it will

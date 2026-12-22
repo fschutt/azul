@@ -1,0 +1,12 @@
+{"contract":1,"command":"overflow up","env":"dev","at":1759900000,
+ "action":"overflow up","dry_run":true,
+ "summary":"Create the overflow block b-overflow (2+1) on https://s3.example.com bucket azlin-overflow: 3 local s3d processes",
+ "steps":["create the block b-overflow (2+1, backend remote-s3) with its box key in the keychain",
+          "seal the remote credentials into node_config for its nodes (key id AKEXAMPLE0001, secret from provider bucket1 (secret_key))",
+          "start 3 local s3d processes for it (ports after the running nodes)"],
+ "warnings":["the bucket bills by the stored terabyte and the downloads past the free egress"],
+ "costs_money":false,"destructive":false,"done":false,
+ "details":{"name":"b-overflow","layout":"2+1","endpoint":"https://s3.example.com",
+   "bucket":"azlin-overflow","access_key":"AKEXAMPLE0001","secret_source":"provider bucket1 (secret_key)",
+   "block_endpoint":"local processes","servers":{"count":3,"type":"process","location":"local","provider":"dev"}},
+ "result":null}

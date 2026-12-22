@@ -1,0 +1,22 @@
+{
+ "contract": 1,
+ "command": "release key status",
+ "env": "dev",
+ "at": 1759900000,
+ "current": {
+  "id": "k-dev-2026",
+  "in_keychain": true,
+  "made_at": 1756900000
+ },
+ "next": {
+  "id": "k-dev-2027",
+  "in_keychain": false,
+  "made_at": null
+ },
+ "shares": {
+  "a": false,
+  "b": true,
+  "c": true
+ },
+ "phase": "dev-passphrase"
+}

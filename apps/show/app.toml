@@ -37,15 +37,15 @@ de = "Folien mit Sprechernotizen und Referentenansicht. Öffnet PowerPoint-Datei
 en = """
 Azlin Present builds slide decks from text boxes, shapes, pictures, tables and charts. Move, resize, rotate and group objects with snapping guides, pick one of seven layouts and themes in 16:9 or 4:3, and add transitions and animations.
 
-Switch between the normal view, the slide sorter, the outline and the notes page. The full-screen slide show comes with a Presenter View that shows the next slide, your notes and a timer.
+A presentation is written as one flowing text, like Markdown: a line of three dashes starts a new slide. One switch shows the slides; the slide sorter and the notes page are there too. The full-screen slide show comes with a Presenter View that shows the next slide, your notes and a timer.
 
-Open PowerPoint files, find and replace across slides and notes, and export as PDF or PNG images."""
+Open PowerPoint and Markdown files, find and replace across slides and notes, and export as PDF, PowerPoint, Markdown or PNG images."""
 de = """
 Azlin Präsentationen baut Folien aus Textfeldern, Formen, Bildern, Tabellen und Diagrammen. Objekte lassen sich mit Einrastlinien verschieben, in der Größe ändern, drehen und gruppieren, dazu kommen sieben Layouts und Designs in 16:9 oder 4:3 sowie Übergänge und Animationen.
 
-Sie wechseln zwischen Normalansicht, Foliensortierung, Gliederung und Notizenseite. Die Bildschirmpräsentation bringt eine Referentenansicht mit, die die nächste Folie, Ihre Notizen und einen Zeitmesser zeigt.
+Eine Präsentation schreiben Sie als einen fließenden Text, wie in Markdown: Eine Zeile aus drei Strichen beginnt eine neue Folie. Ein Umschalter zeigt die Folien, dazu gibt es die Foliensortierung und die Notizenseite. Die Bildschirmpräsentation bringt eine Referentenansicht mit, die die nächste Folie, Ihre Notizen und einen Zeitmesser zeigt.
 
-PowerPoint-Dateien werden geöffnet, Folien und Notizen lassen sich durchsuchen und ersetzen, und der Export erzeugt PDF oder PNG-Bilder."""
+PowerPoint- und Markdown-Dateien werden geöffnet, Folien und Notizen lassen sich durchsuchen und ersetzen, und der Export erzeugt PDF, PowerPoint, Markdown oder PNG-Bilder."""
 
 # new: the App Store keywords (comma-separated, at most 100 characters), the .desktop Keywords, the AppStream keywords
 [keywords]

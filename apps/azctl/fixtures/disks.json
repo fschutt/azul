@@ -1,0 +1,5 @@
+{"contract":1,"command":"disks","env":"dev","at":1759900000,
+ "disks":[
+  {"node":"n2","node_id":2,"disk":"azlin-data1","state":"failed","pending":12,"reallocated":40,"temp_c":51,"power_on_hours":20412,"io_errors":3,"at":1759899000,"score":1001240},
+  {"node":"n1","node_id":1,"disk":"azlin-data0","state":"ok","pending":0,"reallocated":0,"temp_c":null,"power_on_hours":null,"io_errors":0,"at":1759899000,"score":0},
+  {"node":"n1","node_id":1,"disk":"azlin-data1","state":"ok","pending":0,"reallocated":0,"temp_c":null,"power_on_hours":null,"io_errors":0,"at":1759899000,"score":0}]}

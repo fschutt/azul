@@ -525,17 +525,26 @@ pub struct PeerState {
     pub muted: bool,
     /// The participant hears nobody.
     pub deafened: bool,
+    /// The participant's hand is up.
+    pub hand: bool,
 }
 
 /// A control message between two participants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Control {
     State(PeerState),
+    /// A reaction, by its place in the list of the window (`call_ui::REACTIONS`).
+    Reaction(u8),
 }
 
 const CONTROL_STATE: u8 = 1;
+/// The kinds 2 to 7, 10 and 11 are other modules' (`video_wire`, `routes`, `transcript`). A peer that does not know this kind
+/// passes over it.
+const CONTROL_REACTION: u8 = 12;
 const FLAG_MUTED: u8 = 1;
 const FLAG_DEAFENED: u8 = 2;
+/// A peer that does not know this flag reads the other two.
+const FLAG_HAND: u8 = 4;
 
 /// The control message announcing `state`.
 pub fn encode_state(state: PeerState) -> Vec<u8> {
@@ -546,7 +555,15 @@ pub fn encode_state(state: PeerState) -> Vec<u8> {
     if state.deafened {
         flags |= FLAG_DEAFENED;
     }
+    if state.hand {
+        flags |= FLAG_HAND;
+    }
     vec![CONTROL_STATE, flags]
+}
+
+/// The control message of the reaction `kind`.
+pub fn encode_reaction(kind: u8) -> Vec<u8> {
+    vec![CONTROL_REACTION, kind]
 }
 
 /// Reads a control message; `None` for an unknown kind or a short message.
@@ -555,7 +572,9 @@ pub fn decode_control(bytes: &[u8]) -> Option<Control> {
         [CONTROL_STATE, flags, ..] => Some(Control::State(PeerState {
             muted: flags & FLAG_MUTED != 0,
             deafened: flags & FLAG_DEAFENED != 0,
+            hand: flags & FLAG_HAND != 0,
         })),
+        [CONTROL_REACTION, kind, ..] => Some(Control::Reaction(*kind)),
         _ => None,
     }
 }
@@ -1175,7 +1194,7 @@ mod tests {
             (false, true, 2),
             (true, true, 3),
         ] {
-            let state = PeerState { muted, deafened };
+            let state = PeerState { muted, deafened, hand: false };
             let bytes = encode_state(state);
             assert_eq!(bytes, vec![1, flags]);
             assert_eq!(decode_control(&bytes), Some(Control::State(state)));
@@ -1189,12 +1208,22 @@ mod tests {
         assert_eq!(decode_control(&[0, 1]), None);
         assert_eq!(decode_control(&[9, 1]), None);
         assert_eq!(
-            decode_control(&[1, 0b101, 42]),
+            decode_control(&[1, 0b1001, 42]),
             Some(Control::State(PeerState {
                 muted: true,
-                deafened: false
+                deafened: false,
+                hand: false,
             }))
         );
+    }
+
+    #[test]
+    fn a_raised_hand_and_a_reaction_travel_as_two_bytes() {
+        let hand = PeerState { hand: true, ..PeerState::default() };
+        assert_eq!(encode_state(hand), vec![1, 4]);
+        assert_eq!(decode_control(&[1, 4]), Some(Control::State(hand)));
+        assert_eq!(decode_control(&encode_reaction(3)), Some(Control::Reaction(3)));
+        assert_eq!(decode_control(&[12]), None, "a reaction without its kind");
     }
 
     #[test]
@@ -1202,6 +1231,7 @@ mod tests {
         let muted = PeerState {
             muted: true,
             deafened: false,
+            hand: false,
         };
         assert_eq!(
             person_line("Ben · connected", Some(muted)),
@@ -1212,7 +1242,8 @@ mod tests {
                 "Ben · connected",
                 Some(PeerState {
                     muted: true,
-                    deafened: true
+                    deafened: true,
+                    hand: false,
                 })
             ),
             "Ben · connected · muted · deafened"
@@ -1227,7 +1258,8 @@ mod tests {
                 "Ada (you)",
                 Some(PeerState {
                     muted: false,
-                    deafened: true
+                    deafened: true,
+                    hand: false,
                 })
             ),
             "Ada (you) · deafened"

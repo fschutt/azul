@@ -595,7 +595,7 @@ impl TokenInput {
 
 impl Default for TokenInput {
     fn default() -> Self {
-        Self::create(StringVec::from_const_slice(&[]), AzString::from_const_str("Tokens"))
+        Self::create(StringVec::from_const_slice(&[]), AzString::tr("azul-tokens-label"))
     }
 }
 
@@ -1103,7 +1103,7 @@ pub(crate) fn build(input: TokenInput, look: &TokenInputLook) -> Dom {
             // focus in the entry (the ARIA combobox) - typing goes on.
             .with_accessibility_info(AccessibilityInfo {
                 role: AccessibilityRole::List,
-                accessibility_name: Some(AzString::from_const_str("Suggestions")).into(),
+                accessibility_name: Some(AzString::tr("azul-tokens-suggestions")).into(),
                 ..Default::default()
             })
             .with_children(DomVec::from_vec(options));
@@ -1837,7 +1837,7 @@ mod token_input_tests {
             let info = dom.root.get_accessibility_info().cloned().unwrap_or_default();
             assert_eq!(info.role, AccessibilityRole::Grouping);
             assert_eq!(
-                info.accessibility_name.as_ref().map(|n| n.as_str().to_string()),
+                info.accessibility_name.as_ref().map(crate::engine_words::in_english),
                 Some(String::from("To"))
             );
             let parts = dom.children.as_ref();

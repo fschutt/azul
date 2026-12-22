@@ -72,7 +72,8 @@ fn go_in(f: &mut FindState, ed: &mut crate::editor::Editor, backwards: bool) {
     }
 }
 
-extern "C" fn on_find_event(mut data: RefAny, _info: CallbackInfo, event: StandardDialogEvent) -> Update {
+extern "C" fn on_find_event(mut data: RefAny, mut info: CallbackInfo, event: StandardDialogEvent) -> Update {
+    let app = data.clone();
     let Some(mut guard) = data.downcast_mut::<AppState>() else {
         return Update::DoNothing;
     };
@@ -138,5 +139,11 @@ extern "C" fn on_find_event(mut data: RefAny, _info: CallbackInfo, event: Standa
         StandardDialogEventKind::Cancel => s.find = None,
         _ => return Update::DoNothing,
     }
+    if matches!(kind, StandardDialogEventKind::FindNext | StandardDialogEventKind::FindPrevious | StandardDialogEventKind::Replace) {
+        // the flow scrolls to it, and chooses no text of the slide behind it
+        let needle = s.find.as_ref().map(|f| f.text.clone()).unwrap_or_default();
+        crate::flow_ui::show_found(s, &mut info, &app, &needle);
+    }
+    crate::flow_ui::after_command(s, &mut info);
     Update::RefreshDom
 }

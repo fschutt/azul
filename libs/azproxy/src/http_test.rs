@@ -34,7 +34,7 @@ fn the_end_of_a_head_is_the_empty_line() {
 #[test]
 fn a_request_is_read_with_its_path_decoded_and_its_query_dropped() {
     let request = parse(b"GET /a%20b/%C3%A4.html?x=1#top HTTP/1.1\r\nHost: example\r\nIf-None-Match: \"abc\"").unwrap();
-    assert_eq!(request, Request { path: "/a b/\u{e4}.html".to_string(), if_none_match: Some("\"abc\"".to_string()), host: Some("example".to_string()), query: Some("x=1".to_string()), keep_alive: true, ..Request::default() });
+    assert_eq!(request, Request { path: "/a b/\u{e4}.html".to_string(), sent: "/a%20b/%C3%A4.html".to_string(), if_none_match: Some("\"abc\"".to_string()), host: Some("example".to_string()), query: Some("x=1".to_string()), keep_alive: true, ..Request::default() });
     assert_eq!(parse(b"HEAD / HTTP/1.0").unwrap().method, Method::Head);
     assert_eq!(parse(b"OPTIONS * HTTP/1.1").unwrap().path, "*");
     assert_eq!(parse(b"GET /x HTTP/1.1\nHost: a").unwrap().path, "/x");
@@ -511,4 +511,32 @@ fn a_small_body_goes_out_in_the_write_of_the_head_and_the_head_says_whether_the_
     let mut out = Counted { bytes: Vec::new(), writes: 0 };
     write_response(&mut out, &big, None).unwrap();
     assert_eq!(out.writes, 2);
+}
+
+#[test]
+fn an_answer_for_one_visitor_is_private_whatever_the_rules_of_the_site_say() {
+    for (rule, want) in [
+        ("public, max-age=600", "private, max-age=600"),
+        ("max-age=600", "private, max-age=600"),
+        ("public, max-age=31536000, immutable", "private, max-age=31536000, immutable"),
+        ("public, s-maxage=600, stale-while-revalidate=60", "private"),
+        ("private, no-cache", "private, no-cache"),
+        ("no-cache", "private, no-cache"),
+        ("No-Store", "No-Store"),
+        ("", "private"),
+    ] {
+        for own in [true, false] {
+            let mut response = plain(200, "x", 0);
+            response.headers.retain(|(name, _)| *name != "Cache-Control");
+            if own { response.headers.push(("Cache-Control", rule.to_string())) } else { response.extra.push(("cache-control".to_string(), rule.to_string())) }
+            response.extra.extend([("CDN-Cache-Control".to_string(), "max-age=600".to_string()), ("Surrogate-Control".to_string(), "max-age=600".to_string()), ("Expires".to_string(), "x".to_string()), ("X-Own".to_string(), "1".to_string())]);
+            make_personal(&mut response);
+            assert_eq!(response.header("Cache-Control"), Some(want), "{rule}");
+            assert_eq!((response.header("CDN-Cache-Control"), response.header("Surrogate-Control"), response.header("Expires"), response.header("X-Own"), response.header("Vary")), (None, None, None, Some("1"), Some("Cookie")));
+        }
+    }
+    let mut response = plain(200, "x", 0);
+    response.headers.retain(|(name, _)| *name != "Cache-Control");
+    make_personal(&mut response);
+    assert_eq!(response.header("Cache-Control"), Some("private, no-cache"));
 }

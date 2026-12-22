@@ -900,8 +900,8 @@ fn the_page_cap_is_ten_thousand_unless_set() {
     assert_eq!(capped, plain);
 }
 
-/// A box of 1e12px has its one page with the text, the pages end at the cap, and
-/// the layout says so: a warning, `truncated`.
+/// A box of 1e12px (held at the longest length, 2^25 px: some thirty thousand pages) has its one page with the text, the pages end
+/// at the cap, and the layout says so: a warning, `truncated`.
 #[test]
 fn a_box_of_1e12px_is_cut_at_the_cap_with_a_warning() {
     let (result, messages) = lay_out_a4(&one_box("height:1e12px"), FakePageConfig::new());
@@ -914,7 +914,11 @@ fn a_box_of_1e12px_is_cut_at_the_cap_with_a_warning() {
     assert!(result.truncated);
     assert_eq!(pages_with_items(&result), 1);
     assert!(!result.pages[0].items.is_empty());
-    assert!(result.total_content_height > 1.0e11, "the height of the document is still said");
+    assert!(
+        result.total_content_height >= azul_css::props::basic::pixel::MAX_LENGTH_PX,
+        "the height of the document is still said: {}",
+        result.total_content_height
+    );
     let warnings: Vec<&LayoutDebugMessage> = messages
         .iter()
         .filter(|m| m.message.contains("max_pages") && m.message.contains("10000"))

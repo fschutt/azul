@@ -1,0 +1,7 @@
+{"contract":1,"command":"dns stale","env":"dev","at":1760100000,
+ "nodes":[
+  {"node":"n1","node_id":1,"reachable":true,"error":null,"own_zones":["s3-trial.azlin.io","azlin-dns-failover.com"],
+   "names":[{"name":"n9.s3-trial.azlin.io","addrs":["203.0.113.19"],"answered_at":1760000000,"stale_since":1760090000,"nxdomain":true,"own":true,"error":"n9.s3-trial.azlin.io: primary: NXDOMAIN (the name does not exist)"}]},
+  {"node":"n2","node_id":2,"reachable":true,"error":null,"own_zones":["s3-trial.azlin.io"],"names":[]},
+  {"node":"n3","node_id":3,"reachable":false,"error":"timed out","own_zones":[],"names":[]}],
+ "total":1}

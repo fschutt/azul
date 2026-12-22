@@ -145,8 +145,29 @@ fn a_node_that_never_answers_ends_the_drain_and_the_run_goes_on() {
     let slept = Mutex::new(Duration::ZERO);
     recorder.drain(&net, &|d| *slept.lock().unwrap() += d);
     assert!(held.lock().unwrap().data.samples.is_empty());
-    // the nodes were asked a few hundred times at most, a second apart
-    assert!(*slept.lock().unwrap() <= Duration::from_secs(MOST_DRAIN_ROUNDS as u64));
+    // A run whose steps have all passed waits for this, and with a machine that is gone each round costs the time of an ssh connection.
+    assert_eq!(*slept.lock().unwrap(), Duration::from_secs(MOST_SILENT_ROUNDS as u64), "asked a few times, a second apart");
+}
+
+#[test]
+fn a_node_that_is_silent_for_a_moment_while_the_rest_is_read_loses_nothing() {
+    let a = folder("moment");
+    let net = Fake::new(&[("n1", &a)]);
+    let (recorder, held) = recorder(Vec::new());
+    let mut ring = ring(&a, 3);
+    recorder.bind("n1", 3, 1);
+    push_samples(&mut ring, 1, 30);
+    recorder.ended("n1", 3);
+    net.unplug("n1", true);
+    let rounds = Mutex::new(0);
+    recorder.drain(&net, &|_| {
+        let mut rounds = rounds.lock().unwrap();
+        *rounds += 1;
+        if *rounds == MOST_SILENT_ROUNDS - 1 {
+            net.unplug("n1", false);
+        }
+    });
+    assert_eq!(numbers(&held, "n1", 3), (1..=30).collect::<Vec<u64>>());
 }
 
 #[test]

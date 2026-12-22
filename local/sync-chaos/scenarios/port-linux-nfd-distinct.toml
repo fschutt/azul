@@ -1,0 +1,25 @@
+id = "port-linux-nfd-distinct"
+class = "portability"
+title = "On ext4 café in NFC and NFD are two files; both go up, and a case-folding ext4 device gets one and lists the other"
+rules = ["P2", "P1"]
+sources = ["FILEN-011", "KDRIVE-004"]
+platforms = ["linux"]
+mode = "vm"
+status = "runnable"
+linux_round = "local/sync-chaos/run.sh --vm linux --scenario port-linux-nfd-distinct"
+catches = ["fold-blind"]
+devices = [{ name = "a", fs = "ext4:64m" }, { name = "b", fs = "ext4cf:64m" }]
+steps = [
+  { do = "write", device = "a", path = "café.txt", text = "composed" },
+  { do = "write", device = "a", path = "café.txt", text = "decomposed" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "files_count", device = "a", count = 2 },
+  { check = "remote_count", count = 2 },
+  { check = "files_count", device = "b", count = 1 },
+  { check = "problem", device = "b", code = "name-collision" },
+  { check = "trash_empty", device = "b" },
+]

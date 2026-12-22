@@ -1,0 +1,115 @@
+[package]
+name = "azctl"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "Azlin Storage control plane: ctl (your laptop), the native token server, the dev load balancer and fault proxy"
+
+# The library: every command, called by the CLI below and in-process by the AzCtl GUI
+# (apps/azctl), which links it by path.
+[lib]
+name = "azctl"
+path = "src/lib.rs"
+
+# The CLI: the library's `run` with the process's arguments and stdio.
+[[bin]]
+name = "azctl"
+path = "src/main.rs"
+
+[features]
+default = ["host"]
+host = ["dep:clap", "azlin-token", "dep:azul-pay-methods", "dep:azlin-tax", "azinit/host", "dep:qrcode", "dep:argon2", "dep:crypto_secretbox", "dep:tempfile", "dep:age", "dep:gix", "dep:zip", "dep:flate2", "dep:libc", "dep:security-framework", "dep:windows-sys", "dep:zstd", "dep:rustix", "dep:azlin-pair"]
+dev = ["host", "azinit/dev", "dep:turmoil", "azlin-proto/strict-docs"]
+# The direct ELSTER submission (ctl/eric.rs). It needs the crate eric-sdk 0.7.2 (Apache-2.0, the
+# eric-rs repository), not in the lockfile yet: after its review add
+# `eric-sdk = { version = "0.7.2", optional = true }` and make this `["host", "dep:eric-sdk"]`.
+eric = ["host"]
+
+[dependencies]
+azlin-proto = { workspace = true, features = ["approvals", "shares"] }
+# pairing a phone and asking it for approvals (ctl/approvers.rs): the protocol the phone app
+# shares, over iroh (1.3.0, already in Cargo.lock through azinit and azlin-client)
+azlin-pair = { path = "../azlin-pair", features = ["iroh"], optional = true }
+azinit = { workspace = true }
+azlin-token = { workspace = true, optional = true }
+# the payment methods registry: `test purchase` pays every local method the token server offers
+azul-pay-methods = { workspace = true, optional = true }
+azlin-tax = { workspace = true, optional = true }
+# the local stack's payment sandbox (`azctl pay-sandbox`, dev builds only) and its test keys,
+# which the dev token server is configured with; it refuses to start in a release build
+azul-pay-sandbox = { workspace = true }
+tokio = { workspace = true }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
+http = { workspace = true }
+http-body-util = { workspace = true }
+bytes = { workspace = true }
+futures = { workspace = true }
+reqwest = { workspace = true }
+s3s = { workspace = true }
+openraft = { workspace = true }
+rustls = { workspace = true }
+tokio-rustls = { workspace = true }
+aws-lc-rs = { workspace = true }
+rcgen = { workspace = true }
+rusqlite = { workspace = true, features = ["hooks"] }
+ed25519-dalek = { workspace = true }
+blake3 = { workspace = true }
+sha2 = { workspace = true }
+jsonwebtoken = { workspace = true }
+mimalloc = { workspace = true }
+toml = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+postcard = { workspace = true }
+base64 = { workspace = true }
+hex = { workspace = true }
+anyhow = { workspace = true }
+clap = { workspace = true, optional = true }
+log = { workspace = true }
+brotli = { workspace = true }
+qrcode = { workspace = true, optional = true }
+async-trait = { workspace = true }
+time = { workspace = true }
+argon2 = { workspace = true, optional = true }
+# release keys and their shares are wiped from memory after use (ctl/relkey.rs); already in Cargo.lock
+zeroize = "1"
+crypto_secretbox = { workspace = true, optional = true }
+tempfile = { workspace = true, optional = true }
+age = { workspace = true, optional = true }
+turmoil = { workspace = true, optional = true }
+# the secrets store's local git work (ctl/git.rs)
+gix = { workspace = true, optional = true }
+# a CI run's artifact, as GitHub's ZIP (ctl/github.rs); flate2's own default backend, miniz_oxide
+# (safe Rust, built for azlin-compress already), inflates its members
+zip = { workspace = true, optional = true }
+flate2 = { version = "=1.1.10", default-features = false, features = ["rust_backend"], optional = true }
+# a VM's blank data disks unpack in-process (ctl/vm.rs), no zstd program: the binding azul-storage
+# pins, its libzstd 1.5.7 built by zstd-sys's build.rs (vetted: iso/supply-chain/config.toml)
+zstd = { version = "=0.14.3", default-features = false, optional = true }
+
+# the passphrase prompt turns the terminal's echo off itself (ctl/relkey.rs); this machine's memory
+# on macOS (ctl/procs.rs: sysctlbyname instead of the sysctl program). The local environment's
+# processes by pid (ctl/procs.rs: kill(2), waitpid(2) instead of the kill and ps programs); rustix
+# is already in the lock through azinit and tempfile
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true, optional = true }
+rustix = { version = "=1.1.5", features = ["process"], optional = true }
+
+# the Keychain through the Security framework, not the `security` program (ctl/keychain.rs)
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = { version = "=3.7.0", optional = true }
+
+# the passphrase prompt turns the console's echo off itself (ctl/relkey.rs); a process's state and
+# its end (ctl/procs.rs)
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Threading"], optional = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+# the pins the tests regenerate with UPDATE_PINS=1 (ARCH27 RF12)
+azlin-proto = { workspace = true, features = ["pins"] }
+# the tests' phone (azlin-pair's SoftwareKey, M21): compiled into tests only
+azlin-pair = { path = "../azlin-pair", features = ["iroh", "software-key"] }

@@ -38,6 +38,7 @@ fn as_refs(conns: &[(u64, String)]) -> Vec<(u64, &str)> {
 /// it; and this side's messages of the room, sealed for the peers, to every one. A room with
 /// nobody online keeps its messages until someone is.
 pub(crate) fn flush(s: &mut MeetState, endpoint: &IrohEndpoint) {
+    watch::tell_what_is_kept(s, endpoint);
     let (call_room, remotes, conns) = handles(s);
     let conn_refs = as_refs(&conns);
     let mut rooms: Vec<&str> = call_room.iter().map(String::as_str).collect();
@@ -70,6 +71,10 @@ pub(crate) fn flush(s: &mut MeetState, endpoint: &IrohEndpoint) {
             };
             chat.peer_records(me)
         };
+        // what the peers have is no longer waiting: the room's file says so
+        if !records.is_empty() {
+            s.unsaved.chats.insert(room.to_string());
+        }
         for record in records {
             let bytes = record.encode();
             for handle in &targets {
@@ -99,6 +104,9 @@ pub(crate) fn on_record(s: &mut MeetState, endpoint: &IrohEndpoint, conn: u64, r
     for m in &changes.arrived {
         println!("AZMEET_PEER_CHAT {}: {}", member_name(&m.name), m.text);
     }
+    if s.chats.get(&room).is_some_and(|chat| chat.holds(&record.id, &record.sender)) {
+        watch::took_record(s, &room, &record.sender, &record.id);
+    }
     if new {
         let bytes = record.encode();
         for handle in targets_of(call_room.as_deref(), &remotes, &conn_refs, &room, Some(conn)) {
@@ -113,7 +121,7 @@ pub(crate) fn on_record(s: &mut MeetState, endpoint: &IrohEndpoint, conn: u64, r
 }
 
 /// A peer said which records of the room it carries it holds: it gets the ones this side holds
-/// and it lacks. Nothing in the window changes.
+/// and it lacks. Nothing in the window changes: the list says what the peer has in memory, only `ChatGot` that it is on its disk.
 pub(crate) fn on_have(s: &MeetState, endpoint: &IrohEndpoint, conn: u64, have: &ChatHave) -> bool {
     let (call_room, remotes, conns) = handles(s);
     if room_of_conn(call_room.as_deref(), &remotes, &as_refs(&conns), conn) != Some(have.room.as_str()) {

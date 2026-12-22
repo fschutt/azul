@@ -181,6 +181,16 @@ impl Note {
         }
     }
 
+    /// The title as the window says it: a page without one is "Untitled" in the window's language.
+    #[must_use]
+    pub fn shown_title(&self) -> String {
+        if self.meta.title.trim().is_empty() {
+            azul_appkit::l10n::t(UNTITLED_KEY)
+        } else {
+            self.display_title().to_string()
+        }
+    }
+
     #[must_use]
     pub fn is_trashed(&self) -> bool {
         is_trash_path(&self.notebook)
@@ -536,6 +546,22 @@ impl SortKey {
         })
     }
 
+    /// The key's name in the settings file (as the bar's `/sort` takes it).
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            SortKey::Modified => "modified",
+            SortKey::Created => "created",
+            SortKey::Title => "title",
+        }
+    }
+
+    /// The key with this name.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<SortKey> {
+        SortKey::ALL.into_iter().find(|key| key.name() == name.trim())
+    }
+
     /// The next key ("Arrange by" cycles).
     #[must_use]
     pub fn next(self) -> SortKey {
@@ -575,6 +601,23 @@ impl Default for Query {
             sort: SortKey::Modified,
             descending: true,
         }
+    }
+}
+
+impl Query {
+    /// All pages in the order the settings file keeps (`by`: [`SortKey::name`], `down`: `true` or
+    /// `false`); a missing or odd value keeps the default.
+    #[must_use]
+    pub fn sorted_as(by: Option<&str>, down: Option<&str>) -> Query {
+        let mut query = Query::default();
+        if let Some(sort) = by.and_then(SortKey::from_name) {
+            query.sort = sort;
+            query.descending = sort != SortKey::Title;
+        }
+        if let Some(down) = down.and_then(|d| d.trim().parse::<bool>().ok()) {
+            query.descending = down;
+        }
+        query
     }
 }
 
@@ -1043,6 +1086,17 @@ pub fn row_preview(note: &Note) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_order_of_the_pages_is_read_back_from_the_settings() {
+        for key in SortKey::ALL {
+            assert_eq!(SortKey::from_name(key.name()), Some(key));
+        }
+        let kept = Query::sorted_as(Some("title"), Some("true"));
+        assert_eq!((kept.sort, kept.descending), (SortKey::Title, true));
+        assert_eq!(Query::sorted_as(None, None), Query::default());
+        assert_eq!(Query::sorted_as(Some("size"), Some("yes")), Query::default());
+    }
 
     const DAY: u64 = 86_400;
     /// 2026-09-30 12:00 UTC.

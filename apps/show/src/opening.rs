@@ -46,6 +46,7 @@ use crate::{
     app::{AppState, Command, OpenDeck, Screen},
     commands, limits, office,
     storage::{self, OfficeImport},
+    view_choice::Origin,
 };
 
 /// The message that says what the jobs do.
@@ -348,7 +349,7 @@ fn show_first(st: &mut AppState, app: &RefAny, info: &mut CallbackInfo, at: usiz
     let Easy { imported, total } = easy;
     let opening = st.opening[at].id;
     let office::Imported { deck, media, .. } = imported;
-    if !commands::open_deck(st, deck, std::collections::HashMap::new(), false) {
+    if !commands::open_deck_from(st, deck, std::collections::HashMap::new(), false, Origin::PowerPoint) {
         return false;
     }
     if let Some(shown) = st.deck_mut() {
@@ -456,10 +457,14 @@ fn finish(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, at: usize, i
         }
         // the person closed the first slides meanwhile
         None if opening.shown => return,
-        None => commands::open_deck(st, *deck, std::collections::HashMap::new(), true),
+        None => commands::open_deck_from(st, *deck, std::collections::HashMap::new(), true, Origin::PowerPoint),
     };
     if !done {
         return;
+    }
+    if let Some(index) = st.index_of(&id) {
+        // opened again from the list, the deck is no PowerPoint file any more: the view it has now is kept for it
+        commands::remember_view(st, info, index);
     }
     st.pictures.retain(|p| p.deck_id != id);
     start_pictures(st, info, app, &id, media);

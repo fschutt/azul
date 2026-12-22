@@ -1,0 +1,21 @@
+{
+ "contract": 1,
+ "command": "prices draft seed",
+ "env": "dev",
+ "at": 1791590400,
+ "action": "prices draft seed",
+ "dry_run": true,
+ "summary": "the seed price drafts",
+ "steps": [
+  "add the draft default (12 tiers)",
+  "keep the draft decided (it exists)",
+  "add the draft strict (8 tiers)",
+  "add the draft competitive (8 tiers)"
+ ],
+ "warnings": [],
+ "costs_money": false,
+ "destructive": false,
+ "done": false,
+ "details": {},
+ "result": null
+}

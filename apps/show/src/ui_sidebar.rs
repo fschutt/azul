@@ -65,17 +65,17 @@ pub(crate) fn sidebar(st: &AppState, app: &RefAny, info: &LayoutCallbackInfo) ->
     azul_appkit::frame::sidebar_in_window(sidebar, info)
 }
 
-/// The state of a tool: dimmed with no deck open. The view switch is lit while a view other than Normal is shown, the notes toggle
-/// while the pane holds the notes; the others are plain buttons.
+/// The state of a tool: dimmed with no deck open, and the zoom also in the flow, which has none. The notes toggle is lit while the pane holds
+/// the notes; the others are plain buttons (the view switch names the view it goes to).
 #[must_use]
 pub(crate) fn quick_state(quick: Quick, st: &AppState) -> ToolState {
     if st.editor().is_none() {
         return ToolState::Disabled;
     }
     match quick {
-        Quick::ViewSwitch => ToolState::toggle(st.view != View::Normal),
         Quick::Notes => ToolState::toggle(st.pane_holds_notes()),
-        Quick::ZoomOut | Quick::ZoomFit | Quick::ZoomIn | Quick::ThemeColour => ToolState::Plain,
+        Quick::ZoomOut | Quick::ZoomFit | Quick::ZoomIn if st.view == View::Flow => ToolState::Disabled,
+        Quick::ViewSwitch | Quick::ZoomOut | Quick::ZoomFit | Quick::ZoomIn | Quick::ThemeColour => ToolState::Plain,
     }
 }
 

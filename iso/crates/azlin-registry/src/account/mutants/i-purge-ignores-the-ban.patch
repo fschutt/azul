@@ -1,0 +1,14 @@
+# row: W1S9D-i-purge-ignores-the-ban
+# why: a purge is due for an account a ban holds (S9D-15)
+# killers: azlin-registry:s9d_16_a_purge_is_due_only_for_a_deletion_without_a_ban
+diff --git a/iso/crates/azlin-registry/src/account/delete.rs b/iso/crates/azlin-registry/src/account/delete.rs
+--- a/iso/crates/azlin-registry/src/account/delete.rs
++++ b/iso/crates/azlin-registry/src/account/delete.rs
+@@ -96,7 +96,6 @@
+ /// Caller: `lifecycle::sweep_accounts`; S46 checks it again before it purges.
+ pub fn purge_is_due(row: &AccountRow, now: LeaderTime) -> bool {
+     row.state == AccountState::Deleting
+-        && row.ban_until.is_none()
+         && row.step_due.is_some_and(|day| day.start() <= now)
+ }
+ 

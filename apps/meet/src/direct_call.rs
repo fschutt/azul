@@ -279,6 +279,13 @@ fn start_call(s: &mut MeetState, handle: u64, person: RosterPeer, words: String)
         if let Some(room) = s.room.as_mut() {
             room.enter_direct();
         }
+        // The microphone starts as the settings say. The camera waits for its switch: a direct call has no waiting room to see
+        // the picture in first.
+        apply_join_defaults(s);
+        if devices_allowed() && !setting_on("AZMEET_TEST_PATTERN") {
+            s.cam_on = false;
+        }
+        s.call.words = code_blocks::words_text(&words);
         s.notice = say("azmeet-direct-in-call", &[("words", Arg::from(code_blocks::words_text(&words).as_str()))]);
         s.link_status = String::from("in a direct call");
     }
@@ -523,6 +530,8 @@ pub(crate) extern "C" fn on_accept(mut data: RefAny, mut info: CallbackInfo) -> 
     let Some(call) = s.direct.incoming.take() else {
         return Update::DoNothing;
     };
+    // A meeting entered while it rang is left first: this side is in one call.
+    let left = if accepts_peers(s) && !s.direct.in_call { leave_meeting(s) } else { None };
     send(
         s,
         call.handle,
@@ -556,6 +565,10 @@ pub(crate) extern "C" fn on_accept(mut data: RefAny, mut info: CallbackInfo) -> 
     );
     start_call(s, call.handle, newcomer, call.words);
     save_prefs(s, &mut info);
+    drop(guard);
+    if let Some(job) = left {
+        spawn_http(&mut info, data.clone(), job);
+    }
     Update::RefreshDom
 }
 

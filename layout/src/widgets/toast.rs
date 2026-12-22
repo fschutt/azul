@@ -511,6 +511,12 @@ fn next_toast_token() -> AzString {
     crate::uuid::Uuid::short()
 }
 
+/// How long a message that leaves by itself after `ms` stays for this user: at least the time the system was told they need
+/// (Android's "time to take action", Windows's "show notifications for").
+fn time_on_screen(ms: u32, preferences: &azul_css::accessibility::AccessibilityPreferences) -> u32 {
+    preferences.action_timeout_ms.into_option().map_or(ms, |wanted| wanted.max(ms))
+}
+
 /// An auto-dismissing card mounted: its clock starts. One timer, first run
 /// after `ms` (and woken no sooner: the interval is the same span).
 extern "C" fn on_toast_mounted(mut data: RefAny, mut info: CallbackInfo) -> Update {
@@ -525,6 +531,7 @@ extern "C" fn on_toast_mounted(mut data: RefAny, mut info: CallbackInfo) -> Upda
     else {
         return Update::DoNothing;
     };
+    let ms = time_on_screen(ms, &info.get_accessibility_preferences());
     let span = Duration::System(SystemTimeDiff::from_millis(u64::from(ms)));
     let timer = Timer::create(
         RefAny::new(ToastTimeout { state, card, token }),
@@ -1084,7 +1091,15 @@ impl Toast {
             .with_ids_and_classes(IdOrClassVec::from_const_slice(TOAST_MESSAGE_CLASS))
             .with_css_props(skin.message);
 
-        let mut children = alloc::vec![message];
+        let mut children: Vec<Dom> = crate::widgets::alert::kind_sign(match self.kind {
+            ToastKind::Info => crate::widgets::alert::AlertKind::Info,
+            ToastKind::Success => crate::widgets::alert::AlertKind::Success,
+            ToastKind::Warning => crate::widgets::alert::AlertKind::Warning,
+            ToastKind::Danger => crate::widgets::alert::AlertKind::Danger,
+        })
+        .into_iter()
+        .collect();
+        children.push(message);
         // One state for the "x", the action and the clock, so whichever
         // closes the toast first, the others find it closed.
         let state = RefAny::new(self.toast_state);
@@ -1130,7 +1145,7 @@ impl Toast {
             // PushButton rather than the container's role.
             .with_accessibility_info(azul_core::a11y::AccessibilityInfo {
                 role: azul_core::a11y::AccessibilityRole::PushButton,
-                accessibility_name: Some(AzString::from_const_str("Close")).into(),
+                accessibility_name: Some(AzString::tr("azul-action-close")).into(),
                 ..Default::default()
             })
                 .with_callbacks(
@@ -2642,7 +2657,8 @@ mod autotest_generated {
         for kind in ALL_KINDS {
             let dom = Toast::with_kind(AzString::from("m"), kind).dom();
             assert!(dom.root.has_class("__azul-native-toast"));
-            assert_eq!(dom.children.as_ref().len(), 2);
+            let sign = usize::from(kind != ToastKind::Info);
+            assert_eq!(dom.children.as_ref().len(), 2 + sign, "[sign of the kind, message, close]");
 
             // NOTE: `ToastKind::class_name()` is *not* applied to the DOM - the
             // container only ever carries the generic container class.
@@ -2866,7 +2882,7 @@ mod autotest_generated {
     #[test]
     fn dismiss_end_to_end_reaches_a_user_callback_wired_through_the_builder() {
         let mut log = RefAny::new(DismissLog { calls: Vec::new() });
-        let dom = Toast::with_kind(AzString::from("bye"), ToastKind::Danger)
+        let dom = Toast::with_kind(AzString::from("bye"), ToastKind::Info)
             .with_on_dismiss(log.clone(), dismiss_cb(record_dismiss))
             .dom();
         let payload = dom.children.as_ref()[1].root.get_callbacks().as_ref()[0]
@@ -3052,7 +3068,7 @@ mod theme_tests {
     fn the_theme_changes_the_look_not_the_accessibility_tree() {
         let flat = toast(ToastKind::Warning, Some(UiTheme::Flat));
         let flora_dom = toast(ToastKind::Warning, Some(UiTheme::Flora));
-        assert_eq!(tc::a11y_outline(&flat).len(), 1, "the close button");
+        assert_eq!(tc::a11y_outline(&flat).len(), 2, "the sign of the kind and the close button");
         assert_eq!(tc::a11y_outline(&flat), tc::a11y_outline(&flora_dom));
     }
 
@@ -3128,6 +3144,17 @@ mod auto_dismiss_and_stack_tests {
             dom: DomId::ROOT_ID,
             node: NodeHierarchyItemId::from_crate_internal(Some(NodeId::new(index))),
         }
+    }
+
+    #[test]
+    fn a_toast_stays_at_least_as_long_as_the_user_told_the_system() {
+        let wants = |ms: Option<u32>| azul_css::accessibility::AccessibilityPreferences {
+            action_timeout_ms: ms.into(),
+            ..Default::default()
+        };
+        assert_eq!(time_on_screen(3200, &wants(None)), 3200, "nothing said: the app's time");
+        assert_eq!(time_on_screen(3200, &wants(Some(30_000))), 30_000);
+        assert_eq!(time_on_screen(6000, &wants(Some(5000))), 6000, "never sooner than the app wants it gone");
     }
 
     /// A toast that leaves on its own starts its clock when it appears: its

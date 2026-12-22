@@ -1518,7 +1518,7 @@ fn search_field(
     }
     let clear = clear.with_accessibility_info(AccessibilityInfo {
         role: AccessibilityRole::PushButton,
-        accessibility_name: Some(AzString::from_const_str("Clear search")).into(),
+        accessibility_name: Some(AzString::tr("azul-action-clear-search")).into(),
         ..Default::default()
     });
 

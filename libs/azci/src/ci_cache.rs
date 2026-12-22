@@ -18,6 +18,7 @@ use std::{
 };
 
 use crate::{
+    ci_ref::RunRef,
     ci_run::{slug, Done, Entry, Final},
     dircache::{self, Hit},
     fsio::field,
@@ -164,9 +165,18 @@ pub fn engine_mark() -> String {
     format!("azci {} wasmer {} {}", env!("CARGO_PKG_VERSION"), crate::runtime::WASMER_VERSION, crate::engine::Choice::in_effect().name())
 }
 
+/// The words that say what a run is for: the event and the ref with its branches.
+pub fn about(event: Option<&str>, at: Option<&RunRef>) -> String {
+    let reference = at.map_or_else(|| "a ref that is not known".to_string(), |at| crate::ci_ref::words(at).join(" "));
+    format!("{} {reference}", event.unwrap_or("no event"))
+}
+
 /// The print of every job that has one, in the order of `entries`. A job has none when it is not cacheable, when it does not run,
 /// or when a job it needs has none.
-pub fn prints(entries: &[Entry], tree: &Tree, root: &Path, engine: &str) -> Vec<Option<String>> {
+///
+/// `about` says the event and the ref: a job reads both (`if: github.ref == ...` of a step, `GITHUB_REF_NAME` in a script that is not seen here),
+/// so a job that passed for a branch is another job for a tag.
+pub fn prints(entries: &[Entry], tree: &Tree, root: &Path, engine: &str, about: &str) -> Vec<Option<String>> {
     let mut out: Vec<Option<String>> = vec![None; entries.len()];
     let fates = crate::ci_run::effective(entries);
     // a job is printed after the jobs it needs; as many passes as there are jobs settle any order
@@ -192,7 +202,7 @@ pub fn prints(entries: &[Entry], tree: &Tree, root: &Path, engine: &str) -> Vec<
             }
             let workflow = workflow_name(&entry.file, root);
             let text = format!(
-                "azci-ci-print 1\nengine {engine}\ntree {}\nworkflow {workflow}\nkey {}\nid {}\ntools {}\nneeds {needs}",
+                "azci-ci-print 2\nengine {engine}\nabout {about}\ntree {}\nworkflow {workflow}\nkey {}\nid {}\ntools {}\nneeds {needs}",
                 tree.digest_for(&workflow, &entry.reads),
                 entry.key,
                 entry.id,

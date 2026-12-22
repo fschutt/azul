@@ -11,7 +11,7 @@ use azul_core::{
 use azul_css::{
     css::CssPropertyValue,
     props::{
-        basic::PixelValue,
+        basic::{pixel::capped_length_px, PixelValue},
         layout::{
             LayoutDisplay, LayoutFlexDirection, LayoutFlexWrap, LayoutFloat, LayoutHeight,
             LayoutPosition, LayoutWidth, LayoutWritingMode,
@@ -128,7 +128,7 @@ pub fn resolve_percentage_with_box_model(
     // +spec:containing-block:b3388b - percentage resolved against containing block size without
     // re-resolution (css-sizing-3 §5.2.1) CSS 2.1 Section 10.2: percentages resolve against
     // containing block, not available space after margins/borders/padding
-    (containing_block_dimension * percentage).max(0.0)
+    capped_length_px(containing_block_dimension * percentage, containing_block_dimension).max(0.0)
 }
 
 /// Returns true if the DOM subtree rooted at `dom_id` contains any `NodeType::Text`.

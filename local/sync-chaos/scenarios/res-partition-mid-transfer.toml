@@ -1,0 +1,24 @@
+id = "res-partition-mid-transfer"
+class = "resilience"
+title = "The connection drops in the middle of 20 uploads: the drive's index never names a blob that is not there, and the next pass finishes"
+rules = ["E5", "A7"]
+sources = ["SYNCCOM-008", "PCLOUD-006", "PCLOUD-020", "KOOFR-020", "DEGOO-007", "ICEDRIVE-005", "JOTTA-022"]
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+needs = ["faults"]
+catches = ["commit-first"]
+devices = [{ name = "a" }]
+steps = [
+  { do = "many", device = "a", dir = "up", count = 20, text_prefix = "part" },
+  { do = "fault", cut_after_ops = 8 },
+  { do = "sync", device = "a" },
+  { do = "check", check = "remote_consistent" },
+  { do = "fault", clear = true },
+  { do = "sync", device = "a" },
+]
+expect = [
+  { check = "problem", device = "a", code = "remote-offline" },
+  { check = "remote_count", glob = "up/*", count = 20 },
+  { check = "remote_consistent" },
+]

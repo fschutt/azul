@@ -1,0 +1,12 @@
+{"contract":1,"command":"reports","env":"dev","at":1759900000,"all":false,
+ "reports":[
+  {"id":1,"received_at":1759800000,"url":"https://dl.azlin.io/l/abc123","link_id":"abc123",
+   "reason":"This link shares a copy of my photo book without permission.","category":"copyright",
+   "reporter_name":"Ada Example","reporter_email":"ada@example.org",
+   "status":"open","decided_at":null,"decision":null,"statement_sent_at":null,"appeal_at":null,
+   "appeal_decision":null},
+  {"id":2,"received_at":1759850000,"url":"https://dl.azlin.io/l/zz9900","link_id":"zz9900",
+   "reason":"Spam download page","category":"other",
+   "reporter_name":null,"reporter_email":null,
+   "status":"open","decided_at":null,"decision":null,"statement_sent_at":null,"appeal_at":null,
+   "appeal_decision":null}]}

@@ -1180,6 +1180,8 @@ mod a_screen_reader_walks_the_tree_both_ways;
 mod a_screen_reader_reads_only_what_is_rendered;
 #[path = "an_assistive_technology_never_sees_a_stale_tree.rs"]
 mod an_assistive_technology_never_sees_a_stale_tree;
+#[path = "the_accessibility_settings_change_the_widgets.rs"]
+mod the_accessibility_settings_change_the_widgets;
 #[path = "the_accessibility_tree_speaks_the_apps_language.rs"]
 mod the_accessibility_tree_speaks_the_apps_language;
 #[path = "the_engines_own_words_name_its_controls.rs"]
@@ -1240,6 +1242,8 @@ mod a_reader_draws_its_pages_ahead_as_pictures;
 mod a_padded_span_in_a_flex_row_fits_its_text;
 #[path = "a_press_on_an_image_over_text_selects_nothing.rs"]
 mod a_press_on_an_image_over_text_selects_nothing;
+#[path = "no_box_is_longer_than_the_longest_length.rs"]
+mod no_box_is_longer_than_the_longest_length;
 #[path = "no_caret_is_painted_over_selected_text.rs"]
 mod no_caret_is_painted_over_selected_text;
 #[path = "a_press_beside_text_selects_from_the_nearest_character.rs"]

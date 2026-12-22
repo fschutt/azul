@@ -1,0 +1,44 @@
+{
+ "contract": 1,
+ "command": "dev down",
+ "env": "dev",
+ "at": 1759900090,
+ "action": "dev down",
+ "dry_run": false,
+ "summary": "Stop the local environment (its data stays until the next start)",
+ "steps": [
+  "stop n1 (pid 4242)",
+  "stop n2 (pid 4243)",
+  "stop n3 (pid 4244)",
+  "stop sqld (pid 4240)",
+  "stop lb (pid 4250)",
+  "stop token (pid 4251)",
+  "keep the data and the logs in /Users/me/azul-apps/iso/dev/state (the next start wipes them)"
+ ],
+ "warnings": [],
+ "costs_money": false,
+ "destructive": false,
+ "done": true,
+ "details": {
+  "wipe": false,
+  "state_dir": "/Users/me/azul-apps/iso/dev/state",
+  "processes": [
+   {
+    "name": "n1",
+    "pid": 4242
+   }
+  ]
+ },
+ "result": {
+  "stopped": [
+   "n1",
+   "n2",
+   "n3",
+   "sqld",
+   "lb",
+   "token"
+  ],
+  "wiped": false,
+  "state_dir": "/Users/me/azul-apps/iso/dev/state"
+ }
+}

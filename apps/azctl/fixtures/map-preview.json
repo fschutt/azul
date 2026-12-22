@@ -1,0 +1,91 @@
+{
+ "contract": 1,
+ "command": "map preview",
+ "env": "dev",
+ "at": 1760500200,
+ "cluster": "eu1",
+ "from_epoch": 3,
+ "to_epoch": 4,
+ "changes": [
+  {
+   "change": "rule",
+   "from": {
+    "kind": "one-server"
+   },
+   "to": {
+    "kind": "three-servers"
+   }
+  },
+  {
+   "change": "server_joins",
+   "name": "ams1-s2",
+   "dc": "ams1",
+   "disks": 6,
+   "bytes": 96000000000000
+  },
+  {
+   "change": "disk_share",
+   "disk": 3,
+   "server": "ams1-s1",
+   "from": 1000,
+   "to": 500
+  }
+ ],
+ "promoted": [],
+ "stored_bytes": 12000000000000,
+ "bytes_to_move": 4000000000000,
+ "moved_permille": 333,
+ "link_bytes_per_sec": 1000000000,
+ "seconds": 4000,
+ "before": {
+  "placeable": true,
+  "disk": true,
+  "server": true,
+  "dc": false,
+  "per_server": 2,
+  "per_dc": 6,
+  "loosened": false,
+  "disks": 18,
+  "servers": 3,
+  "dcs": 1
+ },
+ "after": {
+  "placeable": true,
+  "disk": true,
+  "server": false,
+  "dc": false,
+  "per_server": 6,
+  "per_dc": 6,
+  "loosened": true,
+  "disks": 6,
+  "servers": 1,
+  "dcs": 1
+ },
+ "during": {
+  "placeable": true,
+  "disk": true,
+  "server": false,
+  "dc": false,
+  "per_server": 6,
+  "per_dc": 6,
+  "loosened": true,
+  "disks": 6,
+  "servers": 1,
+  "dcs": 1
+ },
+ "rebuilds": [],
+ "loosened_groups": 16384,
+ "drops": true,
+ "problems": [
+  {
+   "problem": "rule_needs_servers",
+   "need": 3,
+   "have": 1,
+   "per": 6,
+   "left": 0,
+   "data": 4
+  }
+ ],
+ "ok": true,
+ "confirm_word": "eu1"
+}

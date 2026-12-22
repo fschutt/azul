@@ -74,6 +74,20 @@ fn talk(addr: SocketAddr, raw: &[u8]) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// A connection that sends nothing and that the server has counted. Several threads accept, so without the wait a request that comes later
+/// can be counted first, and the holder is the one too many.
+fn holder(running: &Running) -> TcpStream {
+    let stream = TcpStream::connect(running.addr).unwrap();
+    for _ in 0..100 {
+        if running.watch.open() == 1 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(running.watch.open(), 1, "the server counts the connection");
+    stream
+}
+
 #[test]
 fn a_site_is_served_over_a_socket_and_a_new_version_takes_over_without_a_restart() {
     let dir = TempDir::new("azproxy-server");
@@ -138,17 +152,8 @@ fn one_connection_more_than_the_cap_is_a_503_and_the_next_one_is_served_when_a_s
     let dir = TempDir::new("azproxy-server");
     let shared = Arc::new(Shared::new(Some(decoded(&dir, "v1", 1, &small_site()))));
     let running = Running::start(shared, limits);
-    let holder = TcpStream::connect(running.addr).unwrap();
-    // The listener counts the holder when it accepts it; on a loaded machine that can take a moment, and a request that
-    // comes before is served and gone (it holds no slot), so it is asked again until the count has the holder.
-    let mut refused = String::new();
-    for _ in 0..50 {
-        refused = talk(running.addr, b"GET / HTTP/1.1\r\nConnection: close\r\n\r\n");
-        if refused.starts_with("HTTP/1.1 503 ") {
-            break;
-        }
-        thread::sleep(Duration::from_millis(100));
-    }
+    let holder = holder(&running);
+    let refused = talk(running.addr, b"GET / HTTP/1.1\r\nConnection: close\r\n\r\n");
     assert!(refused.starts_with("HTTP/1.1 503 ") && refused.contains("too many connections"), "{refused}");
     drop(holder);
     let mut served = String::new();
@@ -169,24 +174,11 @@ fn a_refused_client_that_sent_a_body_still_reads_the_whole_503() {
     let dir = TempDir::new("azproxy-server");
     let shared = Arc::new(Shared::new(Some(decoded(&dir, "v1", 1, &small_site()))));
     let running = Running::start(shared, limits);
-    let holder = TcpStream::connect(running.addr).unwrap();
+    let holder = holder(&running);
     // The request has a body that the proxy never reads. Closing at once would reset the connection and could take the answer with it.
     let mut raw = b"POST / HTTP/1.1\r\nConnection: close\r\nContent-Length: 40000\r\n\r\n".to_vec();
     raw.extend(vec![b'x'; 40_000]);
-    let mut refused = String::new();
-    for _ in 0..50 {
-        // A request that is served before the holder is counted is answered and closed with its body unread: the write may fail, and that is not what this test looks at.
-        let mut stream = TcpStream::connect(running.addr).unwrap();
-        stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-        let _ = stream.write_all(&raw);
-        let mut out = Vec::new();
-        let _ = stream.read_to_end(&mut out);
-        refused = String::from_utf8_lossy(&out).into_owned();
-        if refused.contains("too many connections") {
-            break;
-        }
-        thread::sleep(Duration::from_millis(100));
-    }
+    let refused = talk(running.addr, &raw);
     assert!(refused.starts_with("HTTP/1.1 503 ") && refused.contains("too many connections: the server answers at most 1 at the same moment (its setting connections)"), "{refused}");
     drop(holder);
     running.finish();
@@ -392,16 +384,8 @@ mod https {
         let limits = Limits { connections: 1, ..Limits::default() };
         let shared = Arc::new(Shared::new(Some(decoded(&dir, "v1", 1, &small_site()))));
         let running = secure(shared, &certificates(&pki), limits);
-        let holder = TcpStream::connect(running.addr).unwrap();
-        // Asked again until the listener has counted the holder (a loaded machine may take a moment).
-        let mut closed = false;
-        for _ in 0..50 {
-            closed = ask(running.addr, client(&pki), b"GET / HTTP/1.1\r\nConnection: close\r\n\r\n").is_err();
-            if closed {
-                break;
-            }
-            thread::sleep(Duration::from_millis(100));
-        }
+        let holder = holder(&running);
+        let closed = ask(running.addr, client(&pki), b"GET / HTTP/1.1\r\nConnection: close\r\n\r\n").is_err();
         assert!(closed, "the connection over the cap is closed");
         drop(holder);
         let mut served = String::new();

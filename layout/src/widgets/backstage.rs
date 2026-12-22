@@ -922,9 +922,17 @@ static CLS_CONTENT: &[IdOrClass] = &[Class(AzString::from_const_str(
     "__azul-native-backstage-content",
 ))];
 
-/// The default the Office-2013-era look nav labels, in order.
+/// The default the Office-2013-era look nav labels, in order: keys of the engine's words (`crate::engine_words`).
 pub static OFFICE_2013_NAV_LABELS: &[&str] = &[
-    "Info", "New", "Open", "Save", "Save As", "Print", "Share", "Export", "Close",
+    "azul-backstage-info",
+    "azul-backstage-new",
+    "azul-backstage-open",
+    "azul-action-save",
+    "azul-backstage-save-as",
+    "azul-backstage-print",
+    "azul-backstage-share",
+    "azul-backstage-export",
+    "azul-action-close",
 ];
 
 // -- Constructors / builders --
@@ -965,10 +973,10 @@ impl Backstage {
     pub fn office_2013() -> Self {
         let mut items: Vec<BackstageNavItem> = OFFICE_2013_NAV_LABELS
             .iter()
-            .map(|l| BackstageNavItem::new(AzString::from(*l)))
+            .map(|l| BackstageNavItem::new(AzString::tr(l)))
             .collect();
-        items.push(BackstageNavItem::new(AzString::from_const_str("Account")).with_gap_before());
-        items.push(BackstageNavItem::new(AzString::from_const_str("Options")));
+        items.push(BackstageNavItem::new(AzString::tr("azul-backstage-account")).with_gap_before());
+        items.push(BackstageNavItem::new(AzString::tr("azul-backstage-options")));
         Self::new(BackstageNavItemVec::from_vec(items))
     }
 
@@ -1397,11 +1405,11 @@ mod tests {
         assert_eq!(b.nav_items.len(), 11);
         assert_eq!(b.active_item, 0);
         let items = b.nav_items.as_slice();
-        assert_eq!(items[0].label.as_str(), "Info");
-        assert_eq!(items[8].label.as_str(), "Close");
-        assert_eq!(items[9].label.as_str(), "Account");
+        assert_eq!(crate::engine_words::in_english(&items[0].label), "Info");
+        assert_eq!(crate::engine_words::in_english(&items[8].label), "Close");
+        assert_eq!(crate::engine_words::in_english(&items[9].label), "Account");
         assert!(items[9].gap_before);
-        assert_eq!(items[10].label.as_str(), "Options");
+        assert_eq!(crate::engine_words::in_english(&items[10].label), "Options");
         assert!(!items[10].gap_before);
     }
 

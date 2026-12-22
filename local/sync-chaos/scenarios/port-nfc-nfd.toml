@@ -1,0 +1,34 @@
+id = "port-nfc-nfd"
+class = "portability"
+title = "Names in NFD and NFC: the original bytes are kept, a disk that ignores normalization sees one file, never a duplicate"
+rules = ["P2", "P1", "O1"]
+sources = ["FILEN-012", "KDRIVE-003", "KDRIVE-004", "KOOFR-009", "PCLOUD-007", "JOTTA-010", "SYNCCOM-012"]
+platforms = ["macos", "windows"]
+mode = "host"
+status = "runnable"
+needs = ["tamper"]
+catches = ["fold-blind"]
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  # résumé.txt written decomposed (e + U+0301), as older macOS and some apps do.
+  { do = "write", device = "a", path = "résumé.txt", text = "my cv" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  # A Linux device (or a share participant) adds café.txt twice: precomposed and decomposed.
+  { do = "tamper", op = "put", key = "café.txt", text = "composed" },
+  { do = "tamper", op = "put", key = "café.txt", text = "decomposed" },
+  { do = "sync", device = "b" },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "remote_file", key = "résumé.txt", text = "my cv" },
+  { check = "remote_count", glob = "r*", count = 1 },
+  { check = "file", device = "b", path = "résumé.txt", text = "my cv" },
+  { check = "files_count", device = "b", glob = "caf*", count = 1 },
+  { check = "problem", device = "b", code = "name-collision" },
+  { check = "remote_file", key = "café.txt", text = "composed" },
+  { check = "remote_file", key = "café.txt", text = "decomposed" },
+  { check = "trash_empty", device = "b" },
+]

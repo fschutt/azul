@@ -23,7 +23,7 @@ use std::{
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write},
     net::{Ipv4Addr, SocketAddr, TcpStream},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
@@ -216,6 +216,15 @@ fn app_head(request: &Request, instance: &Instance, id: &str, length: u64) -> St
 /// the first and passes the second on.
 pub const REFUSAL_HEADER: &str = "X-Azrun-Refusal";
 
+/// The header that names the version an answer comes from. While a new version starts, the one before answers for the live site.
+pub const VERSION_HEADER: &str = "X-Azrun-Version";
+
+/// Whether a header is one of the runner's own: the app cannot send one.
+#[must_use]
+pub fn is_own_header(name: &str) -> bool {
+    name.get(..8).is_some_and(|start| start.eq_ignore_ascii_case("x-azrun-"))
+}
+
 fn refuse(writer: &mut dyn Write, status: u16, text: &str, retry_after: Option<u64>) {
     let mut headers = vec![("Content-Type", "text/plain; charset=utf-8".to_string()), (REFUSAL_HEADER, "yes".to_string())];
     if let Some(seconds) = retry_after {
@@ -286,9 +295,9 @@ fn exchange(instance: &Instance, request: &Request, id: &str, spool: &mut Spool,
         }
     };
     let reason = if !answer.reason.is_empty() && answer.reason.len() <= 64 && answer.reason.bytes().all(|b| (b' '..0x7f).contains(&b)) { answer.reason.clone() } else { http::reason(answer.status).to_string() };
-    let mut head = format!("HTTP/1.1 {} {reason}\r\nConnection: close\r\n", answer.status);
+    let mut head = format!("HTTP/1.1 {} {reason}\r\nConnection: close\r\n{VERSION_HEADER}: {}\r\n", answer.status, instance.plan.version);
     for (name, value) in &answer.headers {
-        if hop_by_hop(name) || name.eq_ignore_ascii_case("server") || name.eq_ignore_ascii_case("x-powered-by") {
+        if hop_by_hop(name) || is_own_header(name) || name.eq_ignore_ascii_case("server") || name.eq_ignore_ascii_case("x-powered-by") {
             continue;
         }
         head.push_str(&format!("{name}: {value}\r\n"));
@@ -370,11 +379,20 @@ fn mount_file(instance: &Instance, request: &Request) -> Option<MountFile> {
     if runs_as_code(name) {
         return None;
     }
-    let base = instance.mounts().iter().find(|mount| mount.persist.as_ref().is_some_and(|persist| persist.name == route.mount))?.host.clone();
-    // The path is resolved first and must lie inside the folder; a plain file is then opened by its resolved path and must be the file that
-    // was looked at (same device and inode), so a link that is put in place between the two steps cannot change which file is sent.
+    let (host, persist) = instance.mounts().iter().find_map(|mount| mount.persist.as_ref().filter(|persist| persist.name == route.mount).map(|persist| (&mount.host, persist)))?;
+    // Behind the own folder of a preview is the live one, which its app cannot reach.
+    let (file, opened) = std::iter::once(host).chain(&persist.behind).find_map(|base| plain_file(base, relative))?;
+    let modified = opened.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    let etag = format!("W/\"{:x}-{:x}-{:x}\"", opened.len(), modified.as_secs(), modified.subsec_nanos());
+    Some(MountFile { file, length: opened.len(), etag, kind: content_type_of(name) })
+}
+
+/// Opens the plain file `relative` of the folder `base`. The path is resolved first and must lie inside the folder; the file is then opened by
+/// its resolved path and must be the one that was looked at (same device and inode), so a link that is put in place between the two steps cannot
+/// change which file is sent.
+fn plain_file(base: &Path, relative: &str) -> Option<(File, fs::Metadata)> {
     let real = fs::canonicalize(base.join(relative)).ok()?;
-    if !real.starts_with(fs::canonicalize(&base).ok()?) {
+    if !real.starts_with(fs::canonicalize(base).ok()?) {
         return None;
     }
     let resolved = fs::metadata(&real).ok()?;
@@ -383,12 +401,7 @@ fn mount_file(instance: &Instance, request: &Request) -> Option<MountFile> {
     }
     let file = File::open(&real).ok()?;
     let opened = file.metadata().ok()?;
-    if (opened.dev(), opened.ino()) != (resolved.dev(), resolved.ino()) {
-        return None;
-    }
-    let modified = opened.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
-    let etag = format!("W/\"{:x}-{:x}-{:x}\"", opened.len(), modified.as_secs(), modified.subsec_nanos());
-    Some(MountFile { file, length: opened.len(), etag, kind: content_type_of(name) })
+    ((opened.dev(), opened.ino()) == (resolved.dev(), resolved.ino())).then_some((file, opened))
 }
 
 /// Answers a request from a file of a mount: the file with its type, length and ETag, or a 304 for a visitor that has this ETag already.
@@ -396,7 +409,7 @@ fn answer_file(instance: &Instance, request: &Request, found: MountFile, writer:
     let id = request_id(request);
     let same = |given: &str| given.split(',').any(|tag| tag.trim() == "*" || tag.trim().trim_start_matches("W/") == found.etag.trim_start_matches("W/"));
     let not_modified = request.header("If-None-Match").is_some_and(same);
-    let mut headers = vec![("ETag", found.etag.clone()), ("X-Content-Type-Options", "nosniff".to_string())];
+    let mut headers = vec![("ETag", found.etag.clone()), ("X-Content-Type-Options", "nosniff".to_string()), (VERSION_HEADER, instance.plan.version.to_string())];
     let status = if not_modified { 304 } else { 200 };
     if !not_modified {
         headers.push(("Content-Type", found.kind.to_string()));

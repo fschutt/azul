@@ -42,6 +42,7 @@ use azul_css::{
     AzString, OptionString, StringVec,
 };
 
+use crate::engine_words::{say, word, word_with, WordArg};
 use crate::{
     callbacks::CallbackInfo,
     widgets::{
@@ -79,22 +80,36 @@ static WEEKDAYS_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(
 /// The RRULE codes of the weekdays, Monday first (bit 0 of
 /// [`DateRepeatRule::weekdays`] is Monday).
 const WEEKDAY_CODES: [&str; 7] = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
-/// What a weekday's toggle says.
-const WEEKDAY_SHORT: [&str; 7] = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
+/// What a weekday's toggle says. (These and the labels below are keys of the engine's words, `crate::engine_words`.)
+const WEEKDAY_SHORT: [&str; 7] = [
+    "azul-date-weekday-short-1",
+    "azul-date-weekday-short-2",
+    "azul-date-weekday-short-3",
+    "azul-date-weekday-short-4",
+    "azul-date-weekday-short-5",
+    "azul-date-weekday-short-6",
+    "azul-date-weekday-short-0",
+];
 /// A weekday's name, for the monthly choice.
 const WEEKDAY_NAMES: [&str; 7] = [
-    "Monday",
-    "Tuesday",
-    "Wednesday",
-    "Thursday",
-    "Friday",
-    "Saturday",
-    "Sunday",
+    "azul-date-weekday-1",
+    "azul-date-weekday-2",
+    "azul-date-weekday-3",
+    "azul-date-weekday-4",
+    "azul-date-weekday-5",
+    "azul-date-weekday-6",
+    "azul-date-weekday-0",
 ];
 /// The frequency row's segments, in [`DateRepeatFrequency`] order.
-const FREQUENCY_LABELS: [&str; 5] = ["Never", "Daily", "Weekly", "Monthly", "Yearly"];
+const FREQUENCY_LABELS: [&str; 5] = [
+    "azul-repeat-never",
+    "azul-repeat-daily",
+    "azul-repeat-weekly",
+    "azul-repeat-monthly",
+    "azul-repeat-yearly",
+];
 /// The end row's segments, in [`DateRepeatEnd`] order.
-const END_LABELS: [&str; 3] = ["Never", "After", "On"];
+const END_LABELS: [&str; 3] = ["azul-repeat-never", "azul-repeat-end-after", "azul-repeat-end-on"];
 /// The largest interval and count the form takes.
 const MAX_NUMBER: u32 = 999;
 /// [`MAX_NUMBER`] for a number field.
@@ -116,7 +131,7 @@ const ENDS: [DateRepeatEnd; 3] = [
     DateRepeatEnd::OnDate,
 ];
 /// What the "from completion" box says.
-const COMPLETION_LABEL: &str = "Repeat from the day it is completed";
+const COMPLETION_LABEL: &str = "azul-repeat-from-completion";
 
 /// How often a rule repeats.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -828,36 +843,50 @@ pub(crate) static RECURRENCE_FIXED_BASE: &[CssPropertyWithConditions] = &[
     })),
 ];
 
-/// "day" / "days", "week" / "weeks", ...: the unit after the interval.
+/// The word of `key`; no word for an empty one.
+fn key_or_empty(key: &str) -> AzString {
+    if key.is_empty() {
+        AzString::from_const_str("")
+    } else {
+        AzString::tr(key)
+    }
+}
+
+/// "day" / "days", "week" / "weeks", ...: the key of the unit after the interval.
 const fn unit_word(frequency: DateRepeatFrequency, n: u32) -> &'static str {
     let one = n == 1;
     match frequency {
-        DateRepeatFrequency::Daily if one => "day",
-        DateRepeatFrequency::Daily => "days",
-        DateRepeatFrequency::Weekly if one => "week",
-        DateRepeatFrequency::Weekly => "weeks",
-        DateRepeatFrequency::Monthly if one => "month",
-        DateRepeatFrequency::Monthly => "months",
-        DateRepeatFrequency::Yearly if one => "year",
-        DateRepeatFrequency::Yearly => "years",
+        DateRepeatFrequency::Daily if one => "azul-repeat-day",
+        DateRepeatFrequency::Daily => "azul-repeat-days",
+        DateRepeatFrequency::Weekly if one => "azul-repeat-week",
+        DateRepeatFrequency::Weekly => "azul-repeat-weeks",
+        DateRepeatFrequency::Monthly if one => "azul-repeat-month",
+        DateRepeatFrequency::Monthly => "azul-repeat-months",
+        DateRepeatFrequency::Yearly if one => "azul-repeat-year",
+        DateRepeatFrequency::Yearly => "azul-repeat-years",
         DateRepeatFrequency::Never => "",
     }
 }
 
 /// The monthly row's two choices for `rule`'s start: "On day 14", "On the
 /// second Wednesday" (a fifth weekday: "On the last Wednesday").
-fn monthly_labels(rule: &DateRepeatRule) -> Vec<String> {
+fn monthly_labels(rule: &DateRepeatRule) -> Vec<AzString> {
     let ordinal = match rule.start_nth() {
-        1 => "first",
-        2 => "second",
-        3 => "third",
-        4 => "fourth",
-        _ => "last",
+        1 => "azul-repeat-first",
+        2 => "azul-repeat-second",
+        3 => "azul-repeat-third",
+        4 => "azul-repeat-fourth",
+        _ => "azul-repeat-last",
     };
     alloc::vec![
-        alloc::format!("On day {}", rule.start.day),
-        alloc::format!("On the {ordinal} {}", WEEKDAY_NAMES[rule.start_weekday()]),
+        on_day("azul-repeat-on-day", rule.start.day),
+        say(&alloc::format!("{} {}", word(ordinal), word(WEEKDAY_NAMES[rule.start_weekday()]))),
     ]
+}
+
+/// The word of `key` with the day of the month in it.
+fn on_day(key: &str, day: u32) -> AzString {
+    say(&word_with(key, &[("day", WordArg::Number(i64::from(day)))]))
 }
 
 /// The editor's DOM in `look`: editor [row [label, part..]..]. Every part
@@ -882,23 +911,21 @@ pub(crate) fn build(editor: DateRepeatPicker, look: &DateRepeatPickerLook) -> Do
     let theme = theme.into_option();
     let shared = RefAny::new(state);
 
-    let text = |words: String, classes: &'static [IdOrClass], skin: &[CssPropertyWithConditions]| {
-        crate::widgets::widget_p_with_text(AzString::from(words))
+    let text = |words: AzString, classes: &'static [IdOrClass], skin: &[CssPropertyWithConditions]| {
+        crate::widgets::widget_p_with_text(words)
             .with_ids_and_classes(IdOrClassVec::from_const_slice(classes))
             .with_css_props(part(RECURRENCE_LABEL_BASE, skin))
     };
-    let label = |words: &str| text(String::from(words), LABEL_CLASS, &look.label);
-    let unit = |words: &str| text(String::from(words), UNIT_CLASS, &look.unit);
+    let label = |key: &str| text(key_or_empty(key), LABEL_CLASS, &look.label);
+    let unit = |words: AzString| text(words, UNIT_CLASS, &look.unit);
     let row = |children: Vec<Dom>| {
         Dom::create_div()
             .with_ids_and_classes(IdOrClassVec::from_const_slice(ROW_CLASS))
             .with_css_props(part(RECURRENCE_ROW_BASE, &look.row))
             .with_children(DomVec::from_vec(children))
     };
-    let segmented = |labels: Vec<String>, selected: usize, cb: SegmentedOnChangeCallbackType| {
-        let mut s = Segmented::create(StringVec::from_vec(
-            labels.into_iter().map(AzString::from).collect(),
-        ))
+    let segmented = |labels: Vec<AzString>, selected: usize, cb: SegmentedOnChangeCallbackType| {
+        let mut s = Segmented::create(StringVec::from_vec(labels))
         .with_selected_index(selected)
         .with_on_change(shared.clone(), cb);
         if let Some(t) = theme {
@@ -908,7 +935,7 @@ pub(crate) fn build(editor: DateRepeatPicker, look: &DateRepeatPickerLook) -> Do
     };
     let number = |value: u32, name: &'static str, cb: NumberInputOnValueChangeCallbackType| {
         let mut n = NumberInput::create(f32::from(u16::try_from(value).unwrap_or(u16::MAX)))
-            .with_accessibility_name(AzString::from_const_str(name))
+            .with_accessibility_name(AzString::tr(name))
             .with_on_value_change(shared.clone(), cb);
         n.number_input_state.inner.min = 1.0;
         n.number_input_state.inner.max = MAX_NUMBER_F32;
@@ -920,10 +947,10 @@ pub(crate) fn build(editor: DateRepeatPicker, look: &DateRepeatPickerLook) -> Do
             .with_css_props(part(RECURRENCE_FIXED_BASE, &look.number))
             .with_child(n.dom())
     };
-    let labels = |words: &[&str]| words.iter().map(|w| String::from(*w)).collect::<Vec<_>>();
+    let labels = |keys: &[&str]| keys.iter().map(|key| AzString::tr(key)).collect::<Vec<_>>();
 
     let mut rows = alloc::vec![row(alloc::vec![
-        label("Repeats"),
+        label("azul-repeat-repeats"),
         segmented(
             labels(&FREQUENCY_LABELS),
             rule.frequency as usize,
@@ -932,13 +959,13 @@ pub(crate) fn build(editor: DateRepeatPicker, look: &DateRepeatPickerLook) -> Do
     ])];
     if rule.frequency != DateRepeatFrequency::Never {
         let mut every = alloc::vec![
-            label("Every"),
-            number(rule.interval, "Repeat every", on_interval_part),
-            unit(unit_word(rule.frequency, rule.interval)),
+            label("azul-repeat-every"),
+            number(rule.interval, "azul-repeat-every-label", on_interval_part),
+            unit(key_or_empty(unit_word(rule.frequency, rule.interval))),
         ];
         // Without the nth weekday a monthly rule repeats on the start's day: said here.
         if rule.frequency == DateRepeatFrequency::Monthly && !month_weekday_option {
-            every.push(unit(&alloc::format!("on day {}", rule.start.day)));
+            every.push(unit(on_day("azul-repeat-on-day-small", rule.start.day)));
         }
         rows.push(row(every));
         match rule.frequency {
@@ -956,7 +983,7 @@ pub(crate) fn build(editor: DateRepeatPicker, look: &DateRepeatPickerLook) -> Do
                             shared: shared.clone(),
                         });
                         let on_click: ButtonOnClickCallbackType = on_weekday_part;
-                        let mut b = Button::create(AzString::from_const_str(WEEKDAY_SHORT[day]))
+                        let mut b = Button::create(AzString::tr(WEEKDAY_SHORT[day]))
                             .with_toggled(chosen & (1 << day) != 0)
                             .with_on_click(data, on_click);
                         if let Some(t) = theme {
@@ -966,7 +993,7 @@ pub(crate) fn build(editor: DateRepeatPicker, look: &DateRepeatPickerLook) -> Do
                     })
                     .collect();
                 rows.push(row(alloc::vec![
-                    label("On"),
+                    label("azul-repeat-on"),
                     Dom::create_div()
                         .with_ids_and_classes(IdOrClassVec::from_const_slice(WEEKDAYS_CLASS))
                         .with_css_props(part(RECURRENCE_ROW_BASE, &look.weekdays))
@@ -975,28 +1002,28 @@ pub(crate) fn build(editor: DateRepeatPicker, look: &DateRepeatPickerLook) -> Do
             }
             DateRepeatFrequency::Monthly if month_weekday_option => {
                 rows.push(row(alloc::vec![
-                    label("On"),
+                    label("azul-repeat-on"),
                     segmented(monthly_labels(&rule), rule.monthly as usize, on_monthly_part),
                 ]));
             }
             _ => {}
         }
         let mut ends = alloc::vec![
-            label("Ends"),
+            label("azul-repeat-ends"),
             segmented(labels(&END_LABELS), rule.end as usize, on_end_part),
         ];
         match rule.end {
             DateRepeatEnd::Never => {}
             DateRepeatEnd::AfterCount => {
-                ends.push(number(rule.count, "Number of times", on_count_part));
-                ends.push(unit(if rule.count == 1 { "time" } else { "times" }));
+                ends.push(number(rule.count, "azul-repeat-count", on_count_part));
+                ends.push(unit(AzString::tr(if rule.count == 1 { "azul-repeat-time" } else { "azul-repeat-times" })));
             }
             DateRepeatEnd::OnDate => {
                 let on_change: DatePickerOnChangeCallbackType = on_until_part;
                 let mut picker =
                     DatePicker::create(rule.until.year, rule.until.month, rule.until.day)
                         .with_week_start(week_start)
-                        .with_accessibility_name("Last date")
+                        .with_accessibility_name(AzString::tr("azul-repeat-until"))
                         .with_on_change(shared.clone(), on_change);
                 if let Some(t) = theme {
                     picker = picker.with_theme(t);
@@ -1010,7 +1037,7 @@ pub(crate) fn build(editor: DateRepeatPicker, look: &DateRepeatPickerLook) -> Do
         if completion_option {
             let on_toggle: CheckBoxOnToggleCallbackType = on_completion_part;
             let mut check = CheckBox::create(rule.from_completion)
-                .with_accessibility_name(AzString::from_const_str(COMPLETION_LABEL))
+                .with_accessibility_name(AzString::tr(COMPLETION_LABEL))
                 .with_on_toggle(shared.clone(), on_toggle);
             if let Some(t) = theme {
                 check = check.with_theme(t);
@@ -1018,7 +1045,7 @@ pub(crate) fn build(editor: DateRepeatPicker, look: &DateRepeatPickerLook) -> Do
             rows.push(row(alloc::vec![
                 label(""),
                 check.dom(),
-                unit(COMPLETION_LABEL),
+                unit(AzString::tr(COMPLETION_LABEL)),
             ]));
         }
     }
@@ -1036,7 +1063,7 @@ pub(crate) fn build(editor: DateRepeatPicker, look: &DateRepeatPickerLook) -> Do
             accessibility_name: Some(
                 accessibility_name
                     .into_option()
-                    .unwrap_or_else(|| AzString::from_const_str("Repeat")),
+                    .unwrap_or_else(|| AzString::tr("azul-repeat-label")),
             )
             .into(),
             accessibility_value: Some(rule.to_rrule()).into(),
@@ -1350,7 +1377,7 @@ mod date_repeat_picker_tests {
     /// Every text of the subtree, in document order.
     fn texts(node: &Dom, out: &mut Vec<String>) {
         if let NodeType::Text(s) = node.root.get_node_type() {
-            out.push(s.as_ref().as_str().to_string());
+            out.push(crate::engine_words::in_english(s.as_ref()));
         }
         for c in node.children.as_ref() {
             texts(c, out);
@@ -1458,7 +1485,7 @@ mod date_repeat_picker_tests {
         let info = dom.root.get_accessibility_info().expect("a role");
         assert_eq!(info.role, azul_core::a11y::AccessibilityRole::Grouping);
         assert_eq!(
-            info.accessibility_name.as_ref().map(|n| n.as_str()),
+            info.accessibility_name.as_ref().map(crate::engine_words::in_english).as_deref(),
             Some("Repeat")
         );
     }
@@ -1486,7 +1513,7 @@ mod date_repeat_picker_tests {
         let text = nodes
             .iter()
             .position(|nd| {
-                matches!(nd.get_node_type(), NodeType::Text(s) if s.as_ref().as_str() == label)
+                matches!(nd.get_node_type(), NodeType::Text(s) if crate::engine_words::in_english(s.as_ref()) == label)
             })
             .unwrap_or_else(|| panic!("no text {label:?}"));
         let mut at = Some(NodeId::new(text));

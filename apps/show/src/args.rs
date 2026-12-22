@@ -8,10 +8,11 @@ use std::path::PathBuf;
 use azul_appkit::{AppArgs, AppSpec};
 
 /// The names `--screen` takes; the first is the default.
-pub const SCREENS: [&str; 8] = [
+pub const SCREENS: [&str; 9] = [
     "normal",
+    "flow",
+    "slides",
     "sorter",
-    "outline",
     "notes",
     "backstage-new",
     "backstage-open",
@@ -31,13 +32,15 @@ pub const SPEC: AppSpec = AppSpec {
 /// The screen AzShow starts on.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum StartScreen {
-    /// The normal view: rail, slide, notes.
+    /// The view the deck opens in: the flow, or the one chosen last for it.
     #[default]
     Normal,
+    /// The flow view.
+    Flow,
+    /// The slides.
+    Slides,
     /// The slide sorter.
     Sorter,
-    /// The outline view.
-    Outline,
     /// The notes page view.
     Notes,
     /// File > New (the theme picker).
@@ -98,8 +101,9 @@ impl Args {
             return Err(format!("one deck at a time, not {:?}", kit.files));
         }
         let screen = match kit.screen_or_default(&SPEC) {
+            "flow" => StartScreen::Flow,
+            "slides" => StartScreen::Slides,
             "sorter" => StartScreen::Sorter,
-            "outline" => StartScreen::Outline,
             "notes" => StartScreen::Notes,
             "backstage-new" => StartScreen::BackstageNew,
             "backstage-open" => StartScreen::BackstageOpen,
@@ -146,16 +150,21 @@ impl Args {
 pub enum OpenTarget {
     /// The id of a deck under `show/` in the data folder.
     Deck(String),
-    /// A `.show` file anywhere: it is read as a deck of its own.
+    /// A `.show`, PowerPoint or Markdown file anywhere: it is read as a deck of its own.
     File(PathBuf),
 }
 
-/// The thing the bare argument `arg` names: a file when it ends in `.show` or has a path in it,
+/// The thing the bare argument `arg` names: a file when it ends like one the app opens or has a path in it,
 /// else the id of a deck (an id is made of letters, digits and hyphens).
 #[must_use]
 pub fn open_target(arg: &str) -> OpenTarget {
     let arg = arg.trim();
-    let is_file = arg.to_ascii_lowercase().ends_with(".show") || arg.contains('/') || arg.contains('\\');
+    let path = std::path::Path::new(arg);
+    let is_file = arg.to_ascii_lowercase().ends_with(".show")
+        || crate::storage::is_pptx(path)
+        || crate::storage::is_markdown(path)
+        || arg.contains('/')
+        || arg.contains('\\');
     if is_file {
         OpenTarget::File(PathBuf::from(arg))
     } else {
@@ -197,7 +206,8 @@ mod tests {
         for argv in [
             &[][..],
             &["--screen", "sorter"][..],
-            &["--screen", "outline"][..],
+            &["--screen", "flow"][..],
+            &["--screen", "slides"][..],
             &["--screen", "notes"][..],
             &["--screen", "show"][..],
             &["--screen", "settings"][..],
@@ -223,7 +233,8 @@ mod tests {
         assert!(a.sample());
         for (name, screen) in [
             ("normal", StartScreen::Normal),
-            ("outline", StartScreen::Outline),
+            ("flow", StartScreen::Flow),
+            ("slides", StartScreen::Slides),
             ("notes", StartScreen::Notes),
             ("backstage-new", StartScreen::BackstageNew),
             ("backstage-open", StartScreen::BackstageOpen),

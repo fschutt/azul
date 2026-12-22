@@ -38,9 +38,6 @@ const _: () = assert!(THUMB_WIDTH + THUMBS_CHROME <= THUMBS_WIDTH, "a thumbnail 
 /// The width of a thumbnail in the grid under a phone's slide. Three of them with their gaps fit the width beside the rail.
 pub const PHONE_THUMB_WIDTH: f32 = 112.0;
 
-/// The width of the outline's column beside the slide in the outline view.
-pub const OUTLINE_WIDTH: f32 = 300.0;
-
 /// What a desktop window keeps for itself above and below the slide: the tab row and its band,
 /// and the status bar, px.
 pub const DESKTOP_CHROME: f32 = 170.0;
@@ -90,8 +87,7 @@ pub struct Room {
 }
 
 /// The room of the canvas in a main view `main_width` px wide of a window `window_height` px
-/// tall, with `beside` px of the width taken by what stands beside the slide (the thumbnails,
-/// the outline, the right-hand pane).
+/// tall, with `beside` px of the width taken by what stands beside the slide (the thumbnails, the right-hand pane).
 #[must_use]
 pub fn canvas_room(main_width: f32, window_height: f32, beside: f32, phone: bool) -> Room {
     let margin = if phone { PHONE_CANVAS_MARGIN } else { CANVAS_MARGIN };

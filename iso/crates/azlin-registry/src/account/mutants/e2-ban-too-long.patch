@@ -1,0 +1,15 @@
+# row: W1S9D-e2-ban-too-long
+# why: the longest grace is not enforced (S9D-10)
+# killers: azlin-registry:s9d_10_a_ban_that_is_in_the_past_or_too_long_is_refused
+diff --git a/iso/crates/azlin-registry/src/account/ban.rs b/iso/crates/azlin-registry/src/account/ban.rs
+--- a/iso/crates/azlin-registry/src/account/ban.rs
++++ b/iso/crates/azlin-registry/src/account/ban.rs
+@@ -55,7 +55,7 @@
+         return Err(AccountRefusal::BanInThePast);
+     }
+     if let Some(latest) = DayStart::of(now).plus_days(MAX_BAN_GRACE) {
+-        if until > latest {
++        if false && until > latest {
+             return Err(AccountRefusal::GraceTooLong);
+         }
+     }

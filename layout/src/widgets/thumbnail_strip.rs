@@ -396,7 +396,7 @@ impl ThumbnailStrip {
         Self {
             items,
             on_event: None.into(),
-            accessibility_name: AzString::from_const_str("Thumbnails"),
+            accessibility_name: AzString::tr("azul-thumbnails-label"),
             active: 0,
             thumb_width: 160.0,
             thumb_height: 90.0,
@@ -1131,17 +1131,22 @@ fn window_box_extra(height: f32, width: Option<f32>) -> Vec<CssPropertyWithCondi
 }
 
 /// A spacer `px` tall: the rows above or below the window. In a grid it takes a whole line.
+#[allow(clippy::cast_possible_truncation)] // px, from an f32 and no larger
 fn strip_spacer(px: f32, grid: bool, which: &'static str) -> Dom {
     use crate::widgets::themes::decl;
-    let mut css = alloc::vec![decl::px_height(px), decl::no_shrink(), decl::grow(0)];
+    let mut css = alloc::vec![decl::no_shrink(), decl::grow(0)];
     if grid {
         css.push(CssPropertyWithConditions::simple(CssProperty::const_width(
             LayoutWidth::Px(azul_css::props::basic::pixel::PixelValue::const_percent(100)),
         )));
     }
-    Dom::create_div()
-        .with_css_props(CssPropertyWithConditionsVec::from_vec(css))
-        .with_key((STRIP_KEY, which))
+    crate::widgets::window_spacer(
+        css,
+        f64::from(px),
+        f64::from(azul_css::props::basic::pixel::MAX_LENGTH_PX),
+        |piece| decl::px_height(piece as f32),
+    )
+    .with_key((STRIP_KEY, which))
 }
 
 /// A scroll over a windowed strip stopped: the app hears the first item in view.
@@ -1743,13 +1748,13 @@ mod thumbnail_strip_tests {
         let dom = strip(&log).with_theme(UiTheme::Flat).dom();
         let info = dom.root.get_accessibility_info().expect("a11y");
         assert_eq!(info.role, AccessibilityRole::List);
-        assert_eq!(info.accessibility_name.as_ref().map(|n| n.as_str().to_string()), Some(String::from("Slides")));
+        assert_eq!(info.accessibility_name.as_ref().map(crate::engine_words::in_english), Some(String::from("Slides")));
         let kids = dom.children.as_ref();
         assert!(theme_checks::has_class(&kids[2], ITEM_SELECTED_CLASS));
         assert!(theme_checks::has_class(&kids[3], ITEM_HIDDEN_CLASS));
         let item = kids[2].root.get_accessibility_info().expect("a11y");
         assert_eq!(item.role, AccessibilityRole::ListItem);
-        assert_eq!(item.accessibility_name.as_ref().map(|n| n.as_str().to_string()), Some(String::from("Slide 2")));
+        assert_eq!(item.accessibility_name.as_ref().map(crate::engine_words::in_english), Some(String::from("Slide 2")));
         assert!(item.states.as_ref().contains(&AccessibilityState::Selected));
         let other = kids[1].root.get_accessibility_info().expect("a11y");
         assert_eq!(

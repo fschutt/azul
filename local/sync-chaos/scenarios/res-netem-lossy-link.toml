@@ -1,0 +1,23 @@
+id = "res-netem-lossy-link"
+class = "resilience"
+title = "A 64 MiB upload and download over a link with 2 % loss, 40 ms delay and jitter: resumable parts finish on the first logical attempt and the bytes match"
+rules = ["E5", "E6"]
+sources = ["TERABOX-003", "KOOFR-020", "DEGOO-007", "TERABOX-014"]
+platforms = ["linux"]
+mode = "dc"
+status = "runnable"
+needs = ["stack"]
+adapters = ["azcloud", "engine"]
+linux_round = "local/sync-chaos/dc/server.sh up stage0 && local/sync-chaos/run.sh --dc --scenario res-netem-lossy-link"
+# netem shapes the loopback traffic to the node's S3 port (9001 for n1 in process mode; check
+# `local/status.sh` if the stack runs elsewhere).
+devices = [{ name = "a" }]
+steps = [
+  { do = "write", device = "a", path = "big.bin", size = 67108864, seed = 8 },
+  { do = "run", cmd = "{harness}/dc/server.sh netem 9001 loss 2% delay 40ms 10ms" },
+  { do = "sync", device = "a", timeout = 1800 },
+  { do = "run", cmd = "{harness}/dc/server.sh netem-clear" },
+]
+expect = [
+  { check = "run_ok", cmd = "{harness}/dc/server.sh verify {state:a} {root:a} {prefix}" },
+]

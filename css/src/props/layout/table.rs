@@ -496,12 +496,12 @@ mod autotest_generated {
         // f32 whose *1000 scaling overflows (f32::MAX).
         for input in [f32::INFINITY, f32::MAX, 1e38] {
             let s = LayoutBorderSpacing::new(PixelValue::px(input));
-            assert_eq!(raw(s.horizontal), isize::MAX, "{input} must saturate high");
+            assert_eq!(raw(s.horizontal), crate::props::basic::pixel::MAX_LENGTH_NUMBER, "{input} must saturate high");
             assert!(s.horizontal.number.get().is_finite());
         }
         for input in [f32::NEG_INFINITY, f32::MIN, -1e38] {
             let s = LayoutBorderSpacing::new(PixelValue::px(input));
-            assert_eq!(raw(s.horizontal), isize::MIN, "{input} must saturate low");
+            assert_eq!(raw(s.horizontal), -crate::props::basic::pixel::MAX_LENGTH_NUMBER, "{input} must saturate low");
             assert!(s.horizontal.number.get().is_finite());
         }
     }
@@ -973,7 +973,7 @@ mod autotest_generated {
         // *1000 scaling overflows isize) must saturate rather than wrap.
         for input in ["infpx", "infinitypx", "1e40px", "3.5e38px"] {
             let s = parse_border_spacing(input).unwrap();
-            assert_eq!(raw(s.horizontal), isize::MAX, "{input} must saturate high");
+            assert_eq!(raw(s.horizontal), crate::props::basic::pixel::MAX_LENGTH_NUMBER, "{input} must saturate high");
             assert!(
                 s.horizontal.number.get().is_finite(),
                 "{input} must be finite"
@@ -981,7 +981,7 @@ mod autotest_generated {
         }
         for input in ["-infpx", "-1e40px", "-3.5e38px"] {
             let s = parse_border_spacing(input).unwrap();
-            assert_eq!(raw(s.horizontal), isize::MIN, "{input} must saturate low");
+            assert_eq!(raw(s.horizontal), -crate::props::basic::pixel::MAX_LENGTH_NUMBER, "{input} must saturate low");
             assert!(
                 s.horizontal.number.get().is_finite(),
                 "{input} must be finite"
@@ -989,8 +989,8 @@ mod autotest_generated {
         }
         // Saturation is per-axis, and the high/low bounds do not collapse together.
         let s = parse_border_spacing("infpx -infpx").unwrap();
-        assert_eq!(raw(s.horizontal), isize::MAX);
-        assert_eq!(raw(s.vertical), isize::MIN);
+        assert_eq!(raw(s.horizontal), crate::props::basic::pixel::MAX_LENGTH_NUMBER);
+        assert_eq!(raw(s.vertical), -crate::props::basic::pixel::MAX_LENGTH_NUMBER);
         assert_ne!(s.horizontal, s.vertical);
     }
 

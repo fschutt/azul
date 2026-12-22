@@ -1,0 +1,1 @@
+{"action": {"id": 15, "command": "remove_rrset_records", "status": "running", "progress": 0, "started": "2026-10-10T12:00:00+00:00", "finished": null, "resources": [{"id": 4711, "type": "zone"}], "error": null}}

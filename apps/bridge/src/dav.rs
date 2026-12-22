@@ -32,7 +32,7 @@ use std::{
 use azul_storage::{
     ops,
     xfer::{overlap, Overlap},
-    ByteRange, Drive, DriveError, ObjectInfo,
+    ByteRange, Drive, DriveError, ObjectInfo, Precondition,
 };
 
 use crate::{
@@ -328,6 +328,10 @@ struct SwapIntent {
     destination_is_folder: bool,
     /// A MOVE: the source itself goes into place.
     moving: bool,
+    /// Nothing had the destination's name: a copy goes into place when that is still so, and nothing
+    /// steps aside.
+    #[serde(default)]
+    onto_free: bool,
 }
 
 impl std::fmt::Debug for Dav {
@@ -620,6 +624,13 @@ fn timeout_of(head: &Head) -> u64 {
         .map_or(DEFAULT_LOCK_SECS, |s| s.clamp(1, MAX_LOCK_SECS))
 }
 
+/// What a PUT saw of its file before its body came.
+struct Seen {
+    existed: bool,
+    /// What must still hold when the file is put in place; `None`: the client asked for nothing.
+    condition: Option<Precondition>,
+}
+
 impl Dav {
     /// The server over `drive`; `records` is where a replacing COPY or MOVE writes down its steps
     /// ([`SwapRecords`]: the bridge's state folder for a drive that outlives the process).
@@ -910,12 +921,12 @@ impl Dav {
         let allowed = match key_of(&head.target) {
             Err(status) => Err(Response::text(status, "Not a path of the drive.")),
             Ok((key, folder_syntax)) => match self.put_allowed(head, &key, folder_syntax) {
-                Ok(Ok(existed)) => Ok((key, existed)),
+                Ok(Ok(seen)) => Ok((key, seen)),
                 Ok(Err(answer)) => Err(answer),
                 Err(e) => Err(drive_answer(e)),
             },
         };
-        let (key, existed) = match allowed {
+        let (key, seen) = match allowed {
             Ok(allowed) => allowed,
             Err(answer) => return self.refuse_before_body(input, conn, head, framing, &answer, false),
         };
@@ -931,7 +942,7 @@ impl Dav {
             return false;
         }
         let mut body = http::BodyReader::new(input, conn, framing, self.limits.put_bytes);
-        let written = self.put_body(&key, existed, &mut body);
+        let written = self.put_body(&key, &seen, &mut body);
         let failure = body.take_failure();
         match (written, failure) {
             (_, Some(HttpError::Gone)) => false,
@@ -1210,6 +1221,18 @@ impl Dav {
                     (String::from("Accept-Ranges"), String::from("bytes")),
                     (String::from("Content-Type"), content_type_of(key).to_string()),
                 ];
+                // A file opened in a browser is only shown: a page another person put into a shared
+                // folder must not run at the address that has the user's sign-in and every file.
+                response_headers.push((String::from("X-Content-Type-Options"), String::from("nosniff")));
+                // (A browser shows no PDF and plays no film in the sandbox; neither runs a script here.)
+                let kind = content_type_of(key);
+                let plays = kind == "application/pdf" || kind.starts_with("video/") || kind.starts_with("audio/");
+                if !plays {
+                    response_headers.push((
+                        String::from("Content-Security-Policy"),
+                        String::from("sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'"),
+                    ));
+                }
                 if let Some(etag) = &info.etag {
                     response_headers.push((String::from("ETag"), format!("\"{etag}\"")));
                 }
@@ -1259,15 +1282,20 @@ impl Dav {
     fn put(&self, head: &Head, key: &str, folder_syntax: bool, body: &[u8]) -> Result<Response, DriveError> {
         match self.put_allowed(head, key, folder_syntax)? {
             Err(answer) => Ok(answer),
-            Ok(existed) => self.put_body(key, existed, &mut &body[..]),
+            Ok(seen) => self.put_body(key, &seen, &mut &body[..]),
         }
     }
 
-    /// A PUT's checks before its body: `Ok(existed)` - it may write (and a file was there) -
-    /// or the answer that refuses it.
-    fn put_allowed(&self, head: &Head, key: &str, folder_syntax: bool) -> Result<Result<bool, Response>, DriveError> {
+    /// A PUT's checks before its body: `Ok` - it may write, over what it says it saw - or the
+    /// answer that refuses it.
+    fn put_allowed(&self, head: &Head, key: &str, folder_syntax: bool) -> Result<Result<Seen, Response>, DriveError> {
         if key.is_empty() || folder_syntax {
             return Ok(Err(Response::text(Status::METHOD_NOT_ALLOWED, "A folder is made with MKCOL.")));
+        }
+        // A part of a file (an upload that goes on where it stopped) is not the file: written, it
+        // would take the whole one's place (RFC 9110 14.5).
+        if head.header("Content-Range").is_some() {
+            return Ok(Err(Response::text(Status::BAD_REQUEST, "A file is sent whole.")));
         }
         let current = match self.resource(key, false)? {
             Resource::Folder => {
@@ -1283,7 +1311,17 @@ impl Dav {
         if let Some(refusal) = crate::pim::precondition(head, version.as_deref()) {
             return Ok(Err(refusal));
         }
-        let existed = current.is_some();
+        // The body may take minutes: what the client asked about is asked again as the file is put in
+        // place. A client that asked nothing writes over whatever is there.
+        let asked = head.header("If-Match").is_some() || head.header("If-None-Match").is_some();
+        let seen = Seen {
+            existed: current.is_some(),
+            condition: match current {
+                Some(info) => info.etag.map(Precondition::Matches),
+                None => Some(Precondition::Absent),
+            }
+            .filter(|_| asked),
+        };
         if !self.parent_exists(key)? {
             return Ok(Err(Response::text(
                 Status::CONFLICT,
@@ -1293,13 +1331,20 @@ impl Dav {
         if self.locked_out(key, head) {
             return Ok(Err(Response::text(Status::LOCKED, "Locked.")));
         }
-        Ok(Ok(existed))
+        Ok(Ok(seen))
     }
 
     /// Writes the file `key` from `body` as it streams in; the answer to an allowed PUT.
-    fn put_body(&self, key: &str, existed: bool, body: &mut dyn std::io::Read) -> Result<Response, DriveError> {
-        self.drive.put_from(key, body)?;
-        let mut response = Response::new(if existed { Status::NO_CONTENT } else { Status::CREATED });
+    fn put_body(&self, key: &str, seen: &Seen, body: &mut dyn std::io::Read) -> Result<Response, DriveError> {
+        match &seen.condition {
+            Some(condition) => {
+                self.drive.put_from_if(key, body, condition)?;
+            }
+            None => {
+                self.drive.put_from(key, body)?;
+            }
+        }
+        let mut response = Response::new(if seen.existed { Status::NO_CONTENT } else { Status::CREATED });
         if let Ok(info) = self.drive.head(key) {
             if let Some(etag) = info.etag {
                 response = response.with_header("ETag", format!("\"{etag}\""));
@@ -1328,6 +1373,9 @@ impl Dav {
             return Ok(Response::text(Status::LOCKED, "Locked."));
         }
         match resource {
+            Resource::File(info) if head.header("If-Match").is_some() => {
+                crate::pim::delete_as_seen(&*self.drive, &info)?;
+            }
             Resource::File(_) => self.drive.delete(key)?,
             _ => self.drive.delete_folder(&format!("{key}/"))?,
         }
@@ -1364,7 +1412,7 @@ impl Dav {
             return Ok(Response::text(Status::FORBIDDEN, "The drive itself is not copied or moved."));
         }
         let source = self.resource(key, folder_syntax)?;
-        let folder = match source {
+        let folder = match &source {
             Resource::Missing => return Ok(Response::text(Status::NOT_FOUND, "Not there.")),
             Resource::File(_) => false,
             Resource::Folder => true,
@@ -1393,6 +1441,23 @@ impl Dav {
         }
         let depth_zero = head.header("Depth") == Some("0");
         match (&existing, folder) {
+            // A client that replaces nothing: the copy is made beside the name and renamed to it, and
+            // a rename never lands on something. The copy itself replaces what another device put there
+            // since the look.
+            (Resource::Missing, _) if !overwrite => {
+                let done = if moving {
+                    self.put_in_place(key, &target, folder, true, depth_zero)
+                } else {
+                    self.copy_onto_free(key, &target, folder, depth_zero)
+                };
+                if let Err(e) = done {
+                    let refused = matches!(e, DriveError::InvalidKey { .. } | DriveError::Conflict { .. });
+                    if !refused || self.resource(&target, false)? == Resource::Missing {
+                        return Err(e);
+                    }
+                    return Ok(Response::text(Status::PRECONDITION_FAILED, "The destination is there."));
+                }
+            }
             (Resource::Missing, _) => {
                 self.put_in_place(key, &target, folder, moving, depth_zero)?
             }
@@ -1401,9 +1466,10 @@ impl Dav {
             // that copy and then the source's removal - which only a landed copy licenses.
             (Resource::File(_), false) => {
                 self.drive.copy(key, &target)?;
-                if moving {
+                if let (true, Resource::File(copied)) = (moving, &source) {
+                    // Only the version that was looked at: one saved since the copy is nowhere else.
                     // ARCH30-4: Why::Superseded
-                    self.drive.delete(key)?;
+                    crate::pim::delete_as_seen(&*self.drive, copied)?;
                 }
             }
             _ => self.swap_in(
@@ -1529,6 +1595,9 @@ impl Dav {
     /// | the destination stepped aside | the old content whole under the aside name, the new beside | finishes: the new content into place, the old deleted |
     /// | the new content in place | both exist | the old one is deleted |
     /// | the old one deleted | the swap is done | the record goes |
+    ///
+    /// A copy onto a free name ([`Dav::copy_onto_free`]) has two rows: its copy beside the name is
+    /// deleted, and once it is in place the record goes.
     fn swap_in(
         &self,
         key: &str,
@@ -1547,25 +1616,54 @@ impl Dav {
             folder,
             destination_is_folder,
             moving,
+            onto_free: false,
         };
+        self.recorded(&stamp, &intent, depth_zero)
+    }
+
+    /// The copy of `key` under the name `target`, which nothing has: a [`DriveError`] when something
+    /// has it by then, and that stays as it is. It is made beside the name first, with the record of
+    /// [`Dav::swap_in`], so that a kill leaves no copy behind.
+    fn copy_onto_free(&self, key: &str, target: &str, folder: bool, depth_zero: bool) -> Result<(), DriveError> {
+        let stamp = unique_stamp();
+        let intent = SwapIntent {
+            key: key.to_string(),
+            target: target.to_string(),
+            beside: format!("{target}.azul-new-{stamp}"),
+            aside: format!("{target}.azul-old-{stamp}"),
+            folder,
+            destination_is_folder: false,
+            moving: false,
+            onto_free: true,
+        };
+        self.recorded(&stamp, &intent, depth_zero)
+    }
+
+    /// Writes the intent down, takes its steps and removes the record when nothing is left behind.
+    fn recorded(&self, stamp: &str, intent: &SwapIntent, depth_zero: bool) -> Result<(), DriveError> {
+        let target = &intent.target;
         // 0. The intent, durable before anything moves: a record that cannot be written is a swap
         //    that does not start, with nothing touched. The stamp is running BEFORE its record is
         //    there, so that a look at the records that comes between the two never finds a record
         //    nobody owns.
-        let text = serde_json::to_vec(&intent).map_err(|e| DriveError::Io(e.to_string()))?;
-        self.running().insert(stamp.clone());
-        if let Err(e) = self.records.put(&stamp, &text) {
-            self.running().remove(&stamp);
+        let text = serde_json::to_vec(intent).map_err(|e| DriveError::Io(e.to_string()))?;
+        self.running().insert(stamp.to_string());
+        if let Err(e) = self.records.put(stamp, &text) {
+            self.running().remove(stamp);
             return Err(DriveError::Io(format!(
                 "the replacement of {target} was not started, nothing was changed: its record could not be written ({e})"
             )));
         }
-        let (result, clean) = self.swap_steps(&intent, depth_zero);
-        self.running().remove(&stamp);
+        let (result, clean) = if intent.onto_free {
+            self.free_name_steps(intent, depth_zero)
+        } else {
+            self.swap_steps(intent, depth_zero)
+        };
+        self.running().remove(stamp);
         // The intent goes only when nothing this swap made is left behind: a stray keeps it, for
         // the next start to settle.
         if clean {
-            if let Err(e) = self.records.remove(&stamp) {
+            if let Err(e) = self.records.remove(stamp) {
                 eprintln!("[azul-bridge] the record of a finished swap could not be removed ({stamp}): {e}");
             }
         }
@@ -1579,6 +1677,16 @@ impl Dav {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// The steps of [`Dav::copy_onto_free`]; with them, whether nothing is left beside the name.
+    fn free_name_steps(&self, intent: &SwapIntent, depth_zero: bool) -> (Result<(), DriveError>, bool) {
+        let slash = if intent.folder { "/" } else { "" };
+        let done = self
+            .put_in_place(&intent.key, &intent.beside, intent.folder, false, depth_zero)
+            .and_then(|()| self.drive.rename(&format!("{}{slash}", intent.beside), &format!("{}{slash}", intent.target)));
+        let clean = done.is_ok() || self.discard_own(&intent.beside, intent.folder).is_ok();
+        (done, clean)
+    }
+
     /// The steps of a swap ([`Dav::swap_in`]); with them, whether the swap is settled - nothing of
     /// it is left under a staging name.
     fn swap_steps(&self, intent: &SwapIntent, depth_zero: bool) -> (Result<(), DriveError>, bool) {
@@ -1590,6 +1698,7 @@ impl Dav {
             folder,
             destination_is_folder,
             moving,
+            onto_free: _,
         } = intent;
         let (folder, destination_is_folder, moving) = (*folder, *destination_is_folder, *moving);
         let (new_slash, old_slash) = (
@@ -1793,6 +1902,11 @@ impl Dav {
             present(&intent.aside)?,
         );
         match (target, beside, aside) {
+            // The copy that was to go onto a free name, before it did: whole or not, nobody knows of it.
+            (_, true, false) if intent.onto_free => {
+                self.discard_own(&intent.beside, intent.folder)?;
+                Ok(true)
+            }
             // Nothing of the swap is left under a staging name: it was settled before the record
             // could go.
             (_, false, false) => Ok(true),
@@ -1941,8 +2055,13 @@ impl Dav {
             if key.is_empty() || folder_syntax || !self.parent_exists(key)? {
                 return Ok(Response::text(Status::CONFLICT, "The folder it would go into is not there."));
             }
-            self.drive.put(key, &[])?;
-            true
+            // Only while nothing has the name: the look above may be seconds old, and an empty file
+            // must never go over one that another device made since.
+            match crate::pim::write_as_seen(&*self.drive, key, &[], None) {
+                Ok(_) => true,
+                Err(DriveError::Conflict { .. }) => false,
+                Err(e) => return Err(e),
+            }
         } else {
             false
         };
@@ -2000,6 +2119,9 @@ pub(crate) fn drive_answer(e: DriveError) -> Response {
     match e {
         DriveError::NotFound { .. } => Response::text(Status::NOT_FOUND, "Not there."),
         DriveError::InvalidKey { reason, .. } => Response::text(Status::CONFLICT, reason),
+        DriveError::Conflict { .. } => {
+            Response::text(Status::PRECONDITION_FAILED, "It was changed meanwhile.")
+        }
         DriveError::Denied { .. } => Response::text(Status::FORBIDDEN, "The drive refused."),
         DriveError::Locked { .. } => Response::text(
             Status::FORBIDDEN,

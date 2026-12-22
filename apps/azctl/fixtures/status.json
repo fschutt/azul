@@ -1,0 +1,18 @@
+{"contract":1,"command":"status","env":"dev","at":1759900000,
+ "control_url":"libsql://127.0.0.1:8080?tls=0",
+ "blocks":[{"name":"b1","id":1,"k":2,"m":1,"endpoint":"http://127.0.0.1:9000","backend":"local",
+   "health":"degraded","page":null,"fill":0.012,"used_bytes":123456,"total_bytes":206158430208,
+   "nodes":[
+    {"name":"n1","id":1,"slot":0,"state":"up","role":"leader","term":3,"applied_index":120,
+     "release":"v0.1.0","desired_release":null,"heartbeat_age_secs":4,"disk_used":41152,
+     "disk_total":68719476736,"missing_pieces":0,"repair_bytes_left":0,"repair_rate":0,
+     "repair_eta_secs":null,"failed_disks":[],"live":null},
+    {"name":"n2","id":2,"slot":1,"state":"up","role":"follower","term":3,"applied_index":120,
+     "release":"v0.1.0","desired_release":null,"heartbeat_age_secs":6,"disk_used":41152,
+     "disk_total":68719476736,"missing_pieces":3,"repair_bytes_left":3145728,"repair_rate":1048576,
+     "repair_eta_secs":3,"failed_disks":["azlin-data1"],"live":null},
+    {"name":"n3","id":3,"slot":2,"state":"down","role":null,"term":null,"applied_index":null,
+     "release":"v0.1.0","desired_release":"v0.2.0","heartbeat_age_secs":95,"disk_used":41152,
+     "disk_total":68719476736,"missing_pieces":0,"repair_bytes_left":0,"repair_rate":0,
+     "repair_eta_secs":null,"failed_disks":[],"live":null}]}],
+ "open_pages":[{"kind":"node-down","message":"b1: n3 has not reported for 95 s","sent_at":1759899950}]}

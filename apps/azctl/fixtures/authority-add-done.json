@@ -1,0 +1,9 @@
+{"contract":1,"command":"authority add","env":"dev","at":1759900030,
+ "action":"authority add","dry_run":false,
+ "summary":"Authority request #3 entered: LKA Hamburg, § 100j StPO",
+ "steps":["authority_requests: a new open request"],
+ "warnings":[],
+ "costs_money":false,"destructive":false,"done":true,
+ "details":{"authority":"LKA Hamburg","legal_basis":"§ 100j StPO","scope":"d_7f3a","deadline":1760486399,
+   "gag_order":false,"notes":null,"received_at":1759900030},
+ "result":{"id":3}}

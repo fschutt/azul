@@ -2616,6 +2616,24 @@ pub mod parser {
                         } else if let Ok(size) = parse_radial_gradient_size(word) {
                             radial_gradient.size = size;
                             consumed_in_iteration = true;
+                        } else if word.eq_ignore_ascii_case("at") {
+                            // `at <position>`: the centre is what follows the word, to the end of the item. The whole
+                            // item (`ellipse farthest-side at 58% 66%`) is no position: it was passed over, and the
+                            // gradient lay in the box's upper left corner.
+                            let after = current_item
+                                .split_whitespace()
+                                .skip_while(|w| !w.eq_ignore_ascii_case("at"))
+                                .skip(1)
+                                .collect::<Vec<_>>()
+                                .join(" ");
+                            let Ok(pos) = parse_style_background_position(&after) else {
+                                return Err(CssBackgroundParseError::GradientParseError(
+                                    CssGradientStopParseError::Error(input),
+                                ));
+                            };
+                            radial_gradient.position = pos;
+                            consumed_in_iteration = true;
+                            break;
                         } else if let Ok(pos) = parse_style_background_position(current_item) {
                             radial_gradient.position = pos;
                             consumed_in_iteration = true;
@@ -4578,23 +4596,23 @@ pub mod parser {
         }
 
         #[test]
-        fn autotest_radial_gradient_position_is_ignored_when_combined_with_a_shape() {
-            // Pinned quirk: `circle at 50% 50%` fails position parsing as one item and stays at Left/Top.
+        fn a_radial_gradient_lies_where_at_says_beside_a_shape_and_a_size() {
+            let at = |x: f32, y: f32| StyleBackgroundPosition {
+                horizontal: BackgroundPositionHorizontal::Exact(PixelValue::percent(x)),
+                vertical: BackgroundPositionVertical::Exact(PixelValue::percent(y)),
+            };
             let g = radial("radial-gradient(circle at 50% 50%, red, blue)");
-            assert_eq!(g.shape, Shape::Circle);
-            assert_eq!(g.position, StyleBackgroundPosition::default());
-            assert_eq!(g.stops.len(), 2);
+            assert_eq!((g.shape, g.position, g.stops.len()), (Shape::Circle, at(50.0, 50.0), 2));
+            let g = radial("radial-gradient(ellipse farthest-side at 58% 66%, red 0%, blue 100%)");
+            assert_eq!((g.shape, g.size), (Shape::Ellipse, RadialGradientSize::FarthestSide));
+            assert_eq!((g.position, g.stops.len()), (at(58.0, 66.0), 2));
+            assert_eq!(radial("radial-gradient(at 10% 20%, red, blue)").position, at(10.0, 20.0));
+            // no position after the word is no gradient
+            assert!(parse_style_background_content("radial-gradient(circle at nowhere, red, blue)").is_err());
 
-            // A position on its own (no shape/size in the same item) *is* honored.
+            // A position on its own (no shape/size in the same item) is taken without the word too.
             let g = radial("radial-gradient(50% 50%, red, blue)");
-            assert_eq!(
-                g.position,
-                StyleBackgroundPosition {
-                    horizontal: BackgroundPositionHorizontal::Exact(PixelValue::percent(50.0)),
-                    vertical: BackgroundPositionVertical::Exact(PixelValue::percent(50.0)),
-                }
-            );
-            assert_eq!(g.stops.len(), 2);
+            assert_eq!((g.position, g.stops.len()), (at(50.0, 50.0), 2));
         }
 
         #[test]

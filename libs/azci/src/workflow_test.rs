@@ -827,10 +827,35 @@ fn a_called_workflow_sees_the_event_of_the_run_but_not_the_inputs_of_the_dispatc
     workflow.include_called(&options);
     assert_eq!(workflow.jobs.len(), 1, "{:?}", ids(&workflow));
     let steps: Vec<Tri> = workflow.jobs[0].steps.iter().map(|s| s.condition).collect();
-    // `inputs.name` of the child is what its caller gives, which is not known here
-    assert_eq!(steps, [Tri::Unknown, Tri::True, Tri::True]);
+    // `inputs.name` of the child is what its caller gives: nothing here, so it is empty
+    assert_eq!(steps, [Tri::False, Tri::True, Tri::True]);
     // the dispatch itself has them
     assert_eq!(workflow.facts.get("inputs.name"), Value::Text("x".to_string()));
+}
+
+#[test]
+fn a_called_workflow_gets_its_inputs_with_their_kinds() {
+    let root = written(
+        "call-inputs",
+        &[
+            (
+                ".github/workflows/main.yml",
+                "on: push\njobs:\n  call:\n    uses: ./.github/workflows/child.yml\n    with:\n      flag: true\n      name: x-${{ github.event_name }}\n      late: ${{ needs.a.outputs.b }}\n",
+            ),
+            (
+                ".github/workflows/child.yml",
+                "on:\n  workflow_call:\n    inputs:\n      flag:\n        type: boolean\n      name:\n        type: string\n      other:\n        type: string\n        default: d\n      off:\n        type: boolean\n      late:\n        type: string\n\
+                 jobs:\n  inner:\n    runs-on: ubuntu-22.04\n    outputs:\n      it: ${{ steps.a.outputs.b }}\n    steps:\n      - if: inputs.flag == true\n        run: echo ${{ inputs.name }}\n      - if: inputs.other == 'd' && !inputs.off\n        run: x\n      - if: inputs.late == 'y'\n        run: x\n",
+            ),
+        ],
+    );
+    let options = Options { root: Some(root.clone()), facts: Event::from_args(Some("push"), &[]).unwrap().unwrap().facts() };
+    let mut workflow = read_file(&root.join(".github/workflows/main.yml"), &options).unwrap();
+    workflow.include_called(&options);
+    let job = &workflow.jobs[0];
+    let steps: Vec<Tri> = job.steps.iter().map(|s| s.condition).collect();
+    assert_eq!(steps, [Tri::True, Tri::True, Tri::Unknown]);
+    assert!(matches!(&job.steps[0].what, What::Run { script, .. } if script == "echo x-push"), "{:?}", job.steps[0].what);
 }
 
 const WITH_A_RESTORE: &str = "name: T\non: push\njobs:\n  build:\n    runs-on: ubuntu-22.04\n    steps:\n      \
@@ -880,4 +905,24 @@ fn a_workflow_that_stands_for_more_nodes_than_its_text_shows_is_refused_with_its
         vec!["*x"; 5].join(",")
     );
     assert!(read(&small, "small.yml", &Options::default()).is_ok());
+}
+
+#[test]
+fn a_job_waits_for_the_jobs_of_a_called_workflow_that_run() {
+    let root = written(
+        "call-part",
+        &[
+            (".github/workflows/main.yml", "on: push\njobs:\n  call:\n    uses: ./.github/workflows/child.yml\n    with: {publish: false}\n  none:\n    uses: ./.github/workflows/none.yml\n  after:\n    needs: call\n    runs-on: ubuntu-22.04\n    steps:\n      - run: x\n  last:\n    needs: [call, none]\n    runs-on: ubuntu-22.04\n    steps:\n      - run: x\n"),
+            (".github/workflows/child.yml", "on:\n  workflow_call:\n    inputs:\n      publish: {type: boolean}\njobs:\n  test:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: x\n  ship:\n    needs: test\n    if: inputs.publish\n    runs-on: ubuntu-22.04\n    steps:\n      - run: x\n"),
+            (".github/workflows/none.yml", "on: workflow_call\njobs:\n  a:\n    if: github.event_name == 'schedule'\n    runs-on: ubuntu-22.04\n    steps:\n      - run: x\n"),
+        ],
+    );
+    let options = Options { root: Some(root.clone()), facts: Event::from_args(Some("push"), &[]).unwrap().unwrap().facts() };
+    let mut workflow = read_file(&root.join(".github/workflows/main.yml"), &options).unwrap();
+    workflow.include_called(&options);
+    let of = |id: &str| workflow.jobs.iter().find(|job| job.id == id).unwrap_or_else(|| panic!("{id} of {:?}", ids(&workflow)));
+    assert_eq!((of("call / test").condition, of("call / ship").condition), (Tri::True, Tri::False));
+    assert_eq!((of("after").condition, of("after").needs.as_slice()), (Tri::True, ["call / test".to_string()].as_slice()));
+    // a called workflow of which no job runs is left out, and so is what needs it
+    assert_eq!(of("last").condition, Tri::False);
 }

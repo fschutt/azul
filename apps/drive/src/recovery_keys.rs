@@ -280,10 +280,15 @@ extern "C" fn on_typed(
     keep
 }
 
-fn code_input(app: &RefAny, id: AzString) -> Dom {
-    TextInput::create()
-        .with_placeholder(AzString::from(crate::recovery::CODE_PLACEHOLDER))
-        .with_on_text_input(app.clone(), on_typed as TextInputOnTextInputCallbackType)
+/// The field of a recovery code; Enter in it presses the page's button `press`.
+fn code_input(app: &RefAny, id: AzString, press: ButtonOnClickCallbackType) -> Dom {
+    crate::ui_dialogs::enter_presses(
+        TextInput::create()
+            .with_placeholder(AzString::from(crate::recovery::CODE_PLACEHOLDER))
+            .with_on_text_input(app.clone(), on_typed as TextInputOnTextInputCallbackType),
+        app.clone(),
+        press,
+    )
         .dom()
         .with_id(id)
 }
@@ -308,7 +313,7 @@ pub(crate) fn dialog_parts(page: &Page, s: &DriveState, app: &RefAny) -> (String
             let mut body = column(vec![
                 line("azdrive-keys-kit-what"),
                 label("azdrive-drill-code"),
-                code_input(app, ids::KIT_RECOVER_CODE),
+                code_input(app, ids::KIT_RECOVER_CODE, on_kit_find),
             ]);
             if !error.is_empty() {
                 body.add_child(red(error));
@@ -395,7 +400,7 @@ pub(crate) fn dialog_parts(page: &Page, s: &DriveState, app: &RefAny) -> (String
             let mut body = column(vec![
                 line(&text),
                 label("azdrive-keys-a-code"),
-                code_input(app, ids::RECOVERY_SIGN_CODE),
+                code_input(app, ids::RECOVERY_SIGN_CODE, on_sign_ok),
             ]);
             if !error.is_empty() {
                 body.add_child(red(error));

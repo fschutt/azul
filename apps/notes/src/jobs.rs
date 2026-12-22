@@ -2,7 +2,11 @@
 //! note's life around them: open, new, save (debounced, on switching notes,
 //! on closing), versions, external edits, images.
 
-use std::{sync::Arc, time::Duration as StdDuration};
+use std::{
+    collections::BTreeSet,
+    sync::Arc,
+    time::{Duration as StdDuration, Instant},
+};
 
 use azul::{
     callbacks::{CallbackInfo, RefAny, TimerCallbackInfo, TimerCallbackReturn, Update},
@@ -75,6 +79,31 @@ pub fn spawn(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, job: J
     );
 }
 
+/// The settings file's key of the page that was open last.
+pub const LAST_PAGE: &str = "last_page";
+/// The settings file's keys of the page list's order.
+pub const SORT_BY: &str = "sort_by";
+pub const SORT_DOWN: &str = "sort_descending";
+
+/// How long after a failed save the unsaved pages are tried again.
+const RETRY_AFTER: StdDuration = StdDuration::from_secs(10);
+
+/// The page list's order goes into the settings file.
+pub fn keep_sort(info: &mut CallbackInfo, state: &AppState) {
+    azul_appkit::ui::set_value(&state.kit, info, SORT_BY, state.query.sort.name());
+    azul_appkit::ui::set_value(&state.kit, info, SORT_DOWN, &state.query.descending.to_string());
+}
+
+/// The page that was open last, if it is still there and not in the Trash.
+fn last_page(state: &AppState) -> Option<String> {
+    let mut kit = state.kit.clone();
+    let id = kit
+        .downcast_ref::<azul_appkit::ui::Kit>()
+        .and_then(|k| k.settings.get(LAST_PAGE).map(str::to_string))?;
+    let there = state.library.get(&id).is_some_and(|n| !n.is_trashed());
+    (there && !state.args.app.sample).then_some(id)
+}
+
 // ==== Startup, the autosave clock, focus and close ====
 
 /// The window exists: load the library (the sample first with `--sample`)
@@ -113,16 +142,24 @@ extern "C" fn autosave_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> Ti
     };
     let state = &mut *guard;
     let pause = StdDuration::from_millis(state.settings.autosave_ms);
-    let due = state.last_edit.is_some_and(|t| t.elapsed() >= pause);
+    let retry = state.retry_at.is_some_and(|at| Instant::now() >= at);
+    let due = retry || state.last_edit.is_some_and(|t| t.elapsed() >= pause);
     if !due {
         return TimerCallbackReturn::continue_unchanged();
     }
     state.last_edit = None;
+    state.retry_at = None;
     if save_all(&mut info.callback_info, &app, state, false) {
-        TimerCallbackReturn::continue_and_refresh_dom()
-    } else {
-        TimerCallbackReturn::continue_unchanged()
+        return TimerCallbackReturn::continue_and_refresh_dom();
     }
+    if retry && matches!(state.status, Status::Error(_)) && !state.library.notes.iter().any(|n| n.dirty) {
+        // Every page is in its file (only a version was not written): nothing is left to say.
+        state.status = Status::Saved;
+        // and the next close asks again: what is typed from now on is saved first
+        state.close_refused = false;
+        return TimerCallbackReturn::continue_and_refresh_dom();
+    }
+    TimerCallbackReturn::continue_unchanged()
 }
 
 /// One-shot: the keyboard focus goes into the editor (a new note's body
@@ -173,6 +210,10 @@ pub fn rescan(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState) {
         .filter(|n| !n.saved.is_empty())
         .map(|n| (n.key(), n.file_modified))
         .collect();
+    if state.scanning == 0 {
+        state.touched_since_scan.clear();
+    }
+    state.scanning += 1;
     spawn(info, app, state, Job::Rescan { known });
 }
 
@@ -184,8 +225,12 @@ pub extern "C" fn on_close_requested(mut data: RefAny, mut info: CallbackInfo) -
         return Update::DoNothing;
     };
     let state = &mut *guard;
+    if state.close_refused {
+        // The status said that the pages cannot be saved, and the user closes all the same.
+        return Update::DoNothing;
+    }
     save_all(&mut info, &app, state, true);
-    if state.saving.is_empty() {
+    if nothing_on_the_way(state.saving.len(), state.moving) {
         // Nothing on the way (a dirty note whose file already says the
         // same is clean now): the close goes ahead.
         return Update::DoNothing;
@@ -195,6 +240,20 @@ pub extern "C" fn on_close_requested(mut data: RefAny, mut info: CallbackInfo) -
     state.closing = true;
     info.prevent_window_close();
     Update::RefreshDom
+}
+
+/// Whether the window may go: no page on its way to the drive (`saving`), no notebook half moved (`moving`).
+#[must_use]
+pub const fn nothing_on_the_way(saving: usize, moving: usize) -> bool {
+    saving == 0 && moving == 0
+}
+
+/// Whether what a read of the drive brought of page `id` may be older than what the window has: it was written
+/// or deleted here since the read began (`touched`), or its save is under way (`saving`; that save itself looks
+/// whether another device wrote the file).
+#[must_use]
+pub fn window_text_is_newer(id: &str, touched: &BTreeSet<String>, saving: &BTreeSet<String>) -> bool {
+    touched.contains(id) || saving.contains(id)
 }
 
 // ==== Saving ====
@@ -228,6 +287,7 @@ pub fn save_note(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, id
         id: note.id.clone(),
         key: note.key(),
         text,
+        base: note.saved.clone(),
         generation: note.generation,
         old_key: note.moved_from.clone(),
         move_assets,
@@ -297,6 +357,7 @@ pub fn open_note(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, id
         info.reset_editor_content(host, false);
     }
     state.open = Some(id.to_string());
+    azul_appkit::ui::set_value(&state.kit, info, LAST_PAGE, id);
     // The editor starts over on the note's document: its own history, its
     // caret at the start.
     let doc = state
@@ -521,6 +582,7 @@ fn apply(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, outcome: O
                 .note
                 .clone()
                 .filter(|id| state.library.get(id).is_some())
+                .or_else(|| last_page(state))
                 .or_else(|| first_listed(state));
             if let Some(id) = wanted {
                 open_note(info, app, state, &id);
@@ -542,14 +604,18 @@ fn apply(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, outcome: O
             errors,
         } => {
             let mut any = false;
+            state.scanning = state.scanning.saturating_sub(1);
             for file in &changed {
                 let Some(note) = note_of(file) else { continue };
+                if window_text_is_newer(&note.id, &state.touched_since_scan, &state.saving) {
+                    continue;
+                }
                 let open = state.open.as_deref() == Some(note.id.as_str());
                 match state.library.get(&note.id) {
                     Some(mine) if mine.dirty => {
                         state.notice = azul_appkit::l10n::t_args(
                             "aznotes-changed-on-disk",
-                            &[("title", azul_appkit::l10n::Arg::from(mine.display_title()))],
+                            &[("title", azul_appkit::l10n::Arg::from(mine.shown_title()))],
                         );
                     }
                     Some(mine) if mine.saved == note.saved && mine.key() == note.key() => {}
@@ -601,9 +667,12 @@ fn apply(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, outcome: O
             text,
             generation,
             modified,
+            other_kept,
+            written,
             result,
         } => {
             state.saving.remove(&id);
+            state.touched_since_scan.insert(id.clone());
             match result {
                 Ok(()) => {
                     if let Some(note) = state.library.get_mut(&id) {
@@ -616,8 +685,15 @@ fn apply(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, outcome: O
                             note.dirty = false;
                         }
                     }
+                    if other_kept {
+                        let title = state.library.get(&id).map(Note::shown_title).unwrap_or_default();
+                        state.notice = t_args("aznotes-changed-on-disk", &[("title", Arg::from(title))]);
+                    }
                     println!("AZNOTES_SAVED {id} {key}");
                     let dirty = state.library.notes.iter().any(|n| n.dirty);
+                    if !dirty {
+                        state.close_refused = false;
+                    }
                     state.status = if dirty { Status::Editing } else { Status::Saved };
                     // An edit that came in while this save ran (or a note the
                     // autosave skipped because its save was on the way) is
@@ -631,15 +707,26 @@ fn apply(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, outcome: O
                         if dirty {
                             save_all(info, app, state, true);
                         }
-                        if state.saving.is_empty() {
+                        if nothing_on_the_way(state.saving.len(), state.moving) {
                             info.close_window();
                         }
                     }
                 }
                 Err(e) => {
                     eprintln!("[aznotes] saving {key} failed: {e}");
+                    // The page is in its file and only its version is not: the next save must not take this
+                    // text for one another device wrote.
+                    if let Some(note) = state.library.get_mut(&id).filter(|n| written && n.moved_from.is_none()) {
+                        note.saved = text;
+                        note.file_modified = modified;
+                    }
+                    if state.closing {
+                        state.closing = false;
+                        state.close_refused = true;
+                        state.notice = t_args("aznotes-close-not-saved", &[("why", Arg::from(e.as_str()))]);
+                    }
                     state.status = Status::Error(e);
-                    state.closing = false;
+                    state.retry_at = Some(Instant::now() + RETRY_AFTER);
                 }
             }
             Update::RefreshDom
@@ -656,6 +743,9 @@ fn apply(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, outcome: O
         }
         Outcome::Moved { result } => {
             state.moving = state.moving.saturating_sub(1);
+            if state.closing && nothing_on_the_way(state.saving.len(), state.moving) {
+                info.close_window();
+            }
             match result {
                 Ok(_) => Update::DoNothing,
                 Err(why) => {
@@ -755,3 +845,7 @@ fn apply(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, outcome: O
         }
     }
 }
+
+#[cfg(test)]
+#[path = "jobs_test.rs"]
+mod jobs_test;

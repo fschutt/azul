@@ -989,7 +989,7 @@ pub(crate) fn build_dialog(parts: DialogParts) -> Dom {
 
     // ---- the panel ----
     let name = if title.as_str().is_empty() {
-        AzString::from_const_str("Dialog")
+        AzString::tr("azul-dialog-label")
     } else {
         title.clone()
     };
@@ -1027,7 +1027,7 @@ pub(crate) fn build_dialog(parts: DialogParts) -> Dom {
                 // a name.
                 .with_accessibility_info(AccessibilityInfo {
                     role: AccessibilityRole::PushButton,
-                    accessibility_name: Some(AzString::from_const_str("Close")).into(),
+                    accessibility_name: Some(AzString::tr("azul-action-close")).into(),
                     ..Default::default()
                 })
                 .with_callback(
@@ -1972,7 +1972,7 @@ mod tests {
                 .expect("the panel declares its role");
             assert_eq!(info.role, AccessibilityRole::Dialog);
             assert_eq!(
-                info.accessibility_name.as_ref().map(|s| s.as_str()),
+                info.accessibility_name.as_ref().map(crate::engine_words::in_english).as_deref(),
                 Some(name)
             );
             let last = panel.children.as_ref().last().expect("children");
@@ -1982,7 +1982,7 @@ mod tests {
                 .expect("the close button is named");
             assert_eq!(close.role, AccessibilityRole::PushButton);
             assert_eq!(
-                close.accessibility_name.as_ref().map(|s| s.as_str()),
+                close.accessibility_name.as_ref().map(crate::engine_words::in_english).as_deref(),
                 Some("Close")
             );
         }

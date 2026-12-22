@@ -72,7 +72,7 @@ fn mute_and_camera_state_are_what_the_peer_said() {
     let none = report(&s);
     assert!(none["peers"][0]["muted"].is_null(), "nothing said yet");
     assert!(none["peers"][0]["sends_camera"].is_null());
-    s.remotes[0].state = Some(audio::PeerState { muted: true, deafened: false });
+    s.remotes[0].state = Some(audio::PeerState { muted: true, deafened: false, hand: false });
     s.remotes[0].sync = Some(routes::Sync { sends_camera: false, sends_audio: true, ..routes::Sync::default() });
     let said = report(&s);
     assert_eq!(said["peers"][0]["muted"], true);

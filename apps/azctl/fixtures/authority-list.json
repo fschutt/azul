@@ -1,0 +1,9 @@
+{"contract":1,"command":"authority list","env":"dev","at":1759900000,"all":false,
+ "requests":[
+   {"id":2,"received_at":1759650000,"authority":"Staatsanwaltschaft Berlin","legal_basis":"§ 100j StPO",
+    "scope":"d_9e11","deadline":1759800000,"gag_order":false,"decision":null,"provided":null,
+    "responded_at":null,"notes":null,"status":"overdue","days_left":-1},
+   {"id":1,"received_at":1759800000,"authority":"LKA Berlin","legal_basis":"§ 100j StPO",
+    "scope":"d_7f3a, abc123","deadline":1760159200,"gag_order":true,"decision":null,"provided":null,
+    "responded_at":null,"notes":"letter of 2026-10-07","status":"open","days_left":3}],
+ "summary":{"open":1,"overdue":1,"answered":0}}

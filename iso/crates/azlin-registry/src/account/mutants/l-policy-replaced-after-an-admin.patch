@@ -1,0 +1,16 @@
+# row: W1S9D-l-policy-replaced-after-an-admin
+# why: an upward kind change replaces a policy an admin set (S9D-05)
+# killers: azlin-registry:s9d_05_kind_changes
+#   azlin-registry:s9d_05_the_defaults_are_asked_only_when_they_apply
+diff --git a/iso/crates/azlin-registry/src/account/entitlement.rs b/iso/crates/azlin-registry/src/account/entitlement.rs
+--- a/iso/crates/azlin-registry/src/account/entitlement.rs
++++ b/iso/crates/azlin-registry/src/account/entitlement.rs
+@@ -370,7 +370,7 @@
+             edited.kind = facts.kind;
+             // an admin who never set the policy (epoch 0) gets the defaults of the new kind; the
+             // epoch stays, so no credential is invalidated by a plan change (X-DELTA-W1S9D-17)
+-            if row.policy_epoch == PolicyEpoch::ZERO {
++            if true {
+                 edited.policy = defaults.policy_for(facts.kind);
+             }
+         }

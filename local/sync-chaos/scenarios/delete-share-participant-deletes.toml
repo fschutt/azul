@@ -1,0 +1,24 @@
+id = "delete-share-participant-deletes"
+class = "delete"
+title = "Someone the folder is shared with deletes files in it: the owner's copies go to the owner's trash and the drive keeps the versions"
+rules = ["D2", "M1"]
+sources = ["ICLOUD-003", "SYNCCOM-005"]
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+needs = ["tamper"]
+catches = ["hard-delete"]
+devices = [{ name = "a" }]
+steps = [
+  { do = "write", device = "a", path = "shared/plan.md", text = "the plan" },
+  { do = "write", device = "a", path = "shared/budget.xlsx", text = "the budget" },
+  { do = "sync", device = "a" },
+  { do = "tamper", op = "delete", key = "shared/plan.md" },
+  { do = "sync", device = "a" },
+]
+expect = [
+  { check = "file", device = "a", path = "shared/plan.md", absent = true },
+  { check = "trash_has", device = "a", text = "the plan" },
+  { check = "kept", texts = ["the plan"] },
+  { check = "file", device = "a", path = "shared/budget.xlsx", text = "the budget" },
+]

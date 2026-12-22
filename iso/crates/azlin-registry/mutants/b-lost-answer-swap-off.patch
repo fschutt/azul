@@ -1,0 +1,16 @@
+# row: W1S9A-b-lost-answer-swap-off
+# why: the lost-answer swap is off: after a refresh whose answer was lost, the token that was never presented becomes the newest used hash and the caller's own token reads as Reused (the next retry revokes the family)
+# killers: azlin-registry:s9a_16_rotate_spends_once
+#   azlin-registry:s9a_20_property_rotation_sequences
+diff --git a/iso/crates/azlin-registry/src/family.rs b/iso/crates/azlin-registry/src/family.rs
+--- a/iso/crates/azlin-registry/src/family.rs
++++ b/iso/crates/azlin-registry/src/family.rs
+@@ -140,7 +140,7 @@
+     }
+     let used = match m {
+         Match::Current => family.used.pushed(family.current),
+-        Match::LostAnswer => family.used.pushed_before_newest(family.current),
++        Match::LostAnswer => family.used.pushed(family.current),
+         Match::Previous | Match::Reused | Match::Unknown => return Err(FamilyError::NotRotatable),
+     };
+     rotated(family, used, new, today)

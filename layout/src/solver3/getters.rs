@@ -10136,7 +10136,9 @@ pub fn get_used_line_height(
         if let Some(ref cc) = cache.compact_cache {
             match cc.get_line_height(dom_id.index()) {
                 CompactLineHeight::Normal => return LineHeight::Normal,
-                CompactLineHeight::Factor(factor) => return LineHeight::Px(factor * font_size_px),
+                CompactLineHeight::Factor(factor) => {
+                    return LineHeight::Px(azul_css::props::basic::pixel::capped_length_px(factor * font_size_px, font_size_px))
+                }
                 CompactLineHeight::Px(px) => return LineHeight::Px(px * zoom),
                 CompactLineHeight::Uncached => {}
             }

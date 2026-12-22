@@ -14,9 +14,9 @@ use crate::{
     },
     model::{
         Align, Background, Deck, Element, ElementKind, ImageFit, LayoutKind, Paragraph, PlaceholderRole,
-        SlideSize, Transition, TransitionKind,
+        Slide, SlideSize, Transition, TransitionKind,
     },
-    structure::{infer_layout, parts, Part},
+    structure::{infer_layout, parts, Part, TextPart},
 };
 
 /// What the writer collects across the deck.
@@ -82,8 +82,41 @@ fn count_free_overrides(element: &Element) -> usize {
 
 /// The slide `index` of `deck` as the document the file shows.
 fn doc_of_slide(deck: &Deck, index: usize, writer: &mut Writer) -> SlideDoc {
+    doc_of_parts(deck, index, parts(&deck.slides[index]), writer)
+}
+
+/// The parts of a slide with the blank lines of its texts between them, as the person made them (a text of blank lines alone has none).
+fn with_blank_lines(slide: &Slide, list: Vec<Part>) -> Vec<Part> {
+    let mut out = Vec::with_capacity(list.len());
+    let mut shown: Vec<(u64, usize)> = Vec::new();
+    let last: Vec<bool> = list
+        .iter()
+        .enumerate()
+        .map(|(n, part)| matches!(part, Part::Text(t) if !list[n + 1..].iter().any(|p| matches!(p, Part::Text(o) if o.element == t.element))))
+        .collect();
+    for (part, last) in list.into_iter().zip(last) {
+        let Part::Text(text) = &part else {
+            out.push(part);
+            continue;
+        };
+        let paragraphs = slide.element(text.element).and_then(Element::body).map_or(&[][..], |b| b.paragraphs.as_slice());
+        let blank = |index: usize| paragraphs.get(index).map(|p| Part::Text(TextPart { index, paragraph: p.clone(), ..text.clone() }));
+        let from = shown.iter().find(|(id, _)| *id == text.element).map_or(0, |(_, next)| *next);
+        let at = text.index;
+        let after = if last { at + 1..paragraphs.len() } else { 0..0 };
+        let before: Vec<Part> = (from..at).filter_map(blank).collect();
+        let behind: Vec<Part> = after.filter_map(blank).collect();
+        shown.retain(|(id, _)| *id != text.element);
+        shown.push((text.element, at + 1));
+        out.extend(before);
+        out.push(part);
+        out.extend(behind);
+    }
+    out
+}
+
+fn doc_of_parts(deck: &Deck, index: usize, list: Vec<Part>, writer: &mut Writer) -> SlideDoc {
     let slide = &deck.slides[index];
-    let list = parts(slide);
     let mut doc = SlideDoc::empty();
     // a column heading needs the columns around it: a heading outside them is the slide's title
     let second = list.iter().any(|p| match p {
@@ -496,6 +529,12 @@ fn directive_lines(doc: &SlideDoc, writer: &mut Writer) -> Vec<String> {
 /// The slide `index` as the document the Markdown file and the flow view show.
 pub(crate) fn slide_doc_of(deck: &Deck, index: usize) -> SlideDoc {
     doc_of_slide(deck, index, &mut Writer::default())
+}
+
+/// [`slide_doc_of`] with the blank lines of the texts, which a Markdown file does not have.
+pub(crate) fn slide_doc_with_blank_lines(deck: &Deck, index: usize) -> SlideDoc {
+    let slide = &deck.slides[index];
+    doc_of_parts(deck, index, with_blank_lines(slide, parts(slide)), &mut Writer::default())
 }
 
 /// The directives of a slide document as `(key, value)`.

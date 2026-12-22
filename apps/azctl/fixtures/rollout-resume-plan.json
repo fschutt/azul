@@ -1,0 +1,8 @@
+{"contract":1,"command":"rollout resume","env":"dev","at":1759900000,
+ "action":"rollout resume","dry_run":true,
+ "summary":"Lift the rollout halt",
+ "steps":["node_config rollout_halt = 0: nodes follow desired_release again"],
+ "warnings":[],
+ "costs_money":false,"destructive":false,"done":false,
+ "details":{},
+ "result":null}

@@ -1,0 +1,883 @@
+//! The typed calls as a program that links azctl uses them: what they answer, and what they
+//! never write to the run's output.
+
+use std::io::Write;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use super::*;
+
+/// A writer the test reads back.
+#[derive(Clone, Default)]
+struct Sink(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Sink {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Sink {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+    }
+}
+
+/// A run whose configuration, keychain and secrets repo live in `dir`: the encrypted file
+/// keychain stands in for the OS one, so the test never touches the machine's keychain.
+fn io_in(dir: &Path) -> (Io, Sink, Sink) {
+    let (out, err) = (Sink::default(), Sink::default());
+    let io = Io::new(out.clone(), err.clone())
+        .with_var("AZLIN_CONFIG_DIR", dir.join("config"))
+        .with_var("AZLIN_KEYCHAIN", "file")
+        .with_var("AZLIN_KEYCHAIN_PASSPHRASE", "a passphrase of the test")
+        .with_var("AZLIN_DEV_STATE", dir.join("dev"));
+    (io, out, err)
+}
+
+#[test]
+fn secrets_init_hands_a_new_recovery_key_back_as_data_and_never_writes_it_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let (io, out, err) = io_in(dir.path());
+    let done = secrets_init(io, Some("trial"), true).expect("secrets init");
+    let key = done
+        .recovery
+        .as_ref()
+        .expect("a new identity comes with its recovery key");
+    assert!(
+        key.expose().starts_with("AGE-SECRET-KEY-"),
+        "not an age identity"
+    );
+    let said = format!("{}{}", out.text(), err.text());
+    assert!(
+        !said.contains("AGE-SECRET-KEY"),
+        "the private key went to the run's output: {said}"
+    );
+    assert!(
+        !format!("{done:?}").contains("AGE-SECRET-KEY"),
+        "Debug shows the private key"
+    );
+    assert!(done.public_key.starts_with("age1"), "{}", done.public_key);
+    assert!(Path::new(&done.repo).join(".age-recipients").exists());
+}
+
+#[test]
+fn a_second_secrets_init_finds_the_identity_and_has_no_new_key_to_keep() {
+    let dir = tempfile::tempdir().unwrap();
+    let (io, _, _) = io_in(dir.path());
+    let first = secrets_init(io, Some("trial"), true).expect("secrets init");
+    let (io, out, err) = io_in(dir.path());
+    let again = secrets_init(io, Some("trial"), true).expect("secrets init again");
+    assert!(again.recovery.is_none(), "the identity was there already");
+    assert_eq!(again.public_key, first.public_key);
+    assert!(!format!("{}{}", out.text(), err.text()).contains("AGE-SECRET-KEY"));
+}
+
+/// ARCH28 AR3-2 N-1, through the call the GUI's go-live window makes: a keychain that cannot say
+/// whether the age identity is there stops `secrets_init`, and the window gets `failed` with the
+/// keychain's reason; no new identity is stored over the one there.
+#[test]
+fn x_ar3_n1_the_window_gets_failed_with_the_keychains_reason_and_no_new_identity() {
+    use super::super::keychain::tests::{run_with, Counting, LOCKED};
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(Counting::default());
+    let first = secrets_init(run_with(&store, dir.path()), Some("trial"), true)
+        .expect("the first init makes the identity");
+    let held = store.held(super::super::secrets::IDENTITY_SECRET);
+    assert!(held.is_some());
+    let writes = store.writes();
+
+    store.lock_up(true);
+    let f = secrets_init(run_with(&store, dir.path()), Some("trial"), true)
+        .expect_err("N-1: a keychain that could not be read was taken for one without an identity");
+    assert_eq!(f.kind, kinds::FAILED, "{f:?}");
+    assert!(
+        f.message.contains(LOCKED),
+        "the reason reaches the window: {f:?}"
+    );
+    assert_eq!(store.held(super::super::secrets::IDENTITY_SECRET), held);
+    assert_eq!(store.writes(), writes);
+    // the plan the window shows first says the same, instead of promising a new identity
+    let f = secrets_init_plan(run_with(&store, dir.path()), Some("trial"), true)
+        .expect_err("the plan on a keychain that cannot say");
+    assert_eq!(f.kind, kinds::FAILED, "{f:?}");
+
+    store.lock_up(false);
+    let again = secrets_init(run_with(&store, dir.path()), Some("trial"), true).expect("again");
+    assert_eq!(again.public_key, first.public_key);
+    assert!(again.recovery.is_none());
+}
+
+#[test]
+fn secrets_init_has_a_plan_that_creates_nothing() {
+    use clap::Parser;
+    let cli = crate::ctl::Cli::try_parse_from(["azctl", "secrets", "init", "--local", "--dry-run"]);
+    assert!(
+        cli.is_ok(),
+        "AzCtl plans `secrets init --local --dry-run`: {:?}",
+        cli.err()
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let (io, out, err) = io_in(dir.path());
+    let plan = secrets_init_plan(io, Some("trial"), true).expect("the plan");
+    assert!(plan.dry_run);
+    assert!(!plan.steps.is_empty());
+    assert!(
+        !dir.path().join("config").join("secrets").exists(),
+        "the plan made the repo"
+    );
+    assert!(!format!("{}{}", out.text(), err.text()).contains("AGE-SECRET-KEY"));
+}
+
+// ---- the local stack ------------------------------------------------------------------------------
+
+/// The plan of a start under the run's settings: what would start, and nothing starts.
+#[test]
+fn the_stack_plan_says_what_would_start_and_starts_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (io, _, _) = io_in(dir.path());
+    let s = stack_plan(io, &StackRequest::default()).expect("a plan");
+    assert!(s.on(Component::ControlDb) && s.on(Component::Storage));
+    assert!(
+        !dir.path().join("dev").join("dev.json").exists(),
+        "nothing started"
+    );
+}
+
+#[test]
+fn a_stack_that_does_not_run_is_stopped_and_has_nothing_to_check_or_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let (io, _, _) = io_in(dir.path());
+    let st = stack_status(io, false).expect("a status");
+    assert_eq!(st.state, StackState::Stopped);
+    assert!(
+        st.parts.iter().all(|p| p.state == PartState::Off),
+        "{:?}",
+        st.parts
+    );
+    assert_eq!(st.parts.len(), Component::ALL.len());
+    let (io, _, _) = io_in(dir.path());
+    assert_eq!(stack_check(io).unwrap_err().kind, "no_environment");
+    let (io, _, _) = io_in(dir.path());
+    assert_eq!(
+        open_azdrive(io, TestProfile::A).unwrap_err().kind,
+        "no_environment"
+    );
+}
+
+/// Without QEMU the servers cannot run as VMs: the GUI greys VM mode out with a plain reason and
+/// one line on how to get it; process mode still works.
+#[test]
+fn without_qemu_vm_mode_says_why_in_plain_words() {
+    let mut cfg = crate::localcfg::LocalConfig::default();
+    cfg.paths.qemu_arm = Some(std::path::PathBuf::from("/nonexistent/qemu-system-aarch64"));
+    cfg.paths.qemu_x86 = Some(std::path::PathBuf::from("/nonexistent/qemu-system-x86_64"));
+    let why = vms_unavailable(&cfg).expect("no QEMU");
+    assert!(why.contains("QEMU is not installed"), "{why}");
+    assert!(why.contains("brew install qemu"), "{why}");
+    assert!(why.contains("processes"), "process mode still works: {why}");
+}
+
+// ---- REVIEW28 C2-1: a typed change in live is gated as the command line's is ----------------------
+
+/// The window's Deploy, map Apply and Restore ran a typed call that wrote no audit row in live,
+/// where `azctl map apply --yes` writes one first and stops when the trail refuses it (M13). A
+/// `call` of a change in live gets the row before its closure runs: no control database is configured for
+/// live in this run, so the row cannot be written, and the closure never runs.
+#[test]
+fn c2_1_a_typed_change_in_live_stops_when_the_audit_trail_cannot_be_reached_and_never_runs() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let (io, _, _) = io_in(dir.path());
+    let ran = Arc::new(AtomicBool::new(false));
+    let seen = ran.clone();
+    let answer: Result<(), Failure> = call(
+        io,
+        Some("live"),
+        "golive worker deploy",
+        false,
+        move |_, _, _| async move {
+            seen.store(true, Ordering::SeqCst);
+            Ok(())
+        },
+    );
+    let e = answer.expect_err("the audit row cannot be written");
+    assert!(
+        matches!(e.kind.as_str(), kinds::NOT_CONFIGURED | kinds::REFUSED),
+        "{e:?}"
+    );
+    assert!(
+        !ran.load(Ordering::SeqCst),
+        "the change ran without its audit row"
+    );
+}
+
+/// A plan writes no row, and a change in trial needs none: both run the closure and need no
+/// database.
+#[test]
+fn c2_1_a_typed_plan_in_live_and_a_typed_change_in_trial_run_without_an_audit_row() {
+    let dir = tempfile::tempdir().unwrap();
+    for (env, dry_run) in [("live", true), ("trial", false)] {
+        let (io, _, _) = io_in(dir.path());
+        let answer: Result<&str, Failure> = call(
+            io,
+            Some(env),
+            "golive worker deploy",
+            dry_run,
+            |_, _, _| async move { Ok("ran") },
+        );
+        assert_eq!(answer.expect("runs"), "ran", "{env} dry_run {dry_run}");
+    }
+}
+
+/// An action the table does not know does not run, in any environment: a new typed change cannot
+/// skip the question by not being listed.
+#[test]
+fn c2_1_a_typed_change_the_table_does_not_know_does_not_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let (io, _, _) = io_in(dir.path());
+    let answer: Result<(), Failure> = call(
+        io,
+        Some("trial"),
+        "golive launch-everything",
+        false,
+        |_, _, _| async move { Ok(()) },
+    );
+    let e = answer.expect_err("no row");
+    assert_eq!(e.kind, kinds::REFUSED, "{e:?}");
+}
+
+// ---- X-DELTA-OPS-CMD-21: every typed call names a row ------------------------------------------------
+
+/// OPS-CMD-21: `golive_cash_key` called itself local and passed nothing, so a click in LIVE made a
+/// key in the shared secrets store with no question and no audit row. It names its row (a change)
+/// now, and live's gate runs before its body: no control database is configured for live in this
+/// run, so the audit row cannot be written (the trail's own words, "no Turso URL for env live")
+/// and no key is made. The old call answered with the secrets store's error, never the trail's.
+#[test]
+fn ops_cmd_21_a_typed_call_that_called_itself_local_is_gated_in_live_by_its_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let (io, _, _) = io_in(dir.path());
+    let f = golive_cash_key(io, Some("live")).expect_err("the audit trail cannot be reached");
+    assert!(
+        matches!(f.kind.as_str(), kinds::NOT_CONFIGURED | kinds::REFUSED),
+        "{f:?}"
+    );
+    assert!(
+        f.message.contains("no Turso URL for env live"),
+        "the gate must run before the body: {f:?}"
+    );
+}
+
+/// A typed call of a row that does not exist does not run, whatever it would have declared for
+/// itself: a read and a local change need a row now too.
+#[test]
+fn ops_cmd_21_a_typed_read_or_local_change_the_table_does_not_know_does_not_run() {
+    let dir = tempfile::tempdir().unwrap();
+    for dry_run in [false, true] {
+        let (io, _, _) = io_in(dir.path());
+        let answer: Result<(), Failure> = call(
+            io,
+            Some("trial"),
+            "golive show-everything",
+            dry_run,
+            |_, _, _| async move { Ok(()) },
+        );
+        assert_eq!(
+            answer.expect_err("no row").kind,
+            kinds::REFUSED,
+            "dry_run {dry_run}"
+        );
+    }
+}
+
+// ---- OPS-CMD-2: Stop, through the typed call the GUI makes ---------------------------------------------
+
+/// A thread that sets the run's cancel flag after `after`, as the GUI's Stop does.
+fn stop_after(
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+    after: std::time::Duration,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        std::thread::sleep(after);
+        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    })
+}
+
+/// OPS-CMD-2 (the library half of A1-2): a Stop while a typed change waits at an await did not
+/// stop it, it dropped it - the cleanup arm that gives the lease back never ran and the record of
+/// what had been done was never written, so the window said "cancelled" and knew nothing. The
+/// change is not dropped now: it finishes its step, ends itself at its next checkpoint, and the
+/// answer is a stop (kind `cancelled`) that carries what it did (`completed`) and what finishes it
+/// (`next`).
+#[test]
+fn ops_cmd_2_a_stopped_typed_change_ends_itself_at_its_checkpoint_and_reports_what_it_did() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let (io, _, _) = io_in(dir.path());
+    let setter = stop_after(io.cancel.clone(), std::time::Duration::from_millis(150));
+    let cleaned = Arc::new(AtomicBool::new(false));
+    let seen = cleaned.clone();
+    let answer: Result<(), Failure> = call(
+        io,
+        Some("trial"),
+        "profile register",
+        false,
+        move |_, _, _| async move {
+            let mut p = crate::ctl::out::Progress::new();
+            p.did("the first hardware type is registered");
+            p.next("azctl profile register kvm-x86-v3-virtio");
+            // parked at the await a provider call or a database write is when Stop is pressed
+            tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+            let stopped = p.check(crate::ctx::checkpoint());
+            // the cleanup arm: Operation::end
+            seen.store(true, Ordering::SeqCst);
+            stopped
+        },
+    );
+    setter.join().unwrap();
+    assert!(
+        cleaned.load(Ordering::SeqCst),
+        "the change was dropped at its await: its cleanup never ran"
+    );
+    let f = answer.expect_err("a stopped change");
+    assert_eq!(f.kind, CANCELLED_KIND, "{f:?}");
+    assert_eq!(
+        f.completed,
+        ["the first hardware type is registered"],
+        "the record of what was done: {f:?}"
+    );
+    assert_eq!(
+        f.next.as_deref(),
+        Some("azctl profile register kvm-x86-v3-virtio")
+    );
+}
+
+/// The same for a change of this computer (a `config set` row), which the old driver dropped too.
+#[test]
+fn ops_cmd_2_a_stopped_local_change_is_not_dropped_either() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let (io, _, _) = io_in(dir.path());
+    let setter = stop_after(io.cancel.clone(), std::time::Duration::from_millis(150));
+    let cleaned = Arc::new(AtomicBool::new(false));
+    let seen = cleaned.clone();
+    let answer: Result<(), Failure> = call(
+        io,
+        Some("trial"),
+        "config set",
+        false,
+        move |_, _, _| async move {
+            tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+            let stopped = crate::ctx::checkpoint();
+            seen.store(true, Ordering::SeqCst);
+            stopped
+        },
+    );
+    setter.join().unwrap();
+    assert!(cleaned.load(Ordering::SeqCst), "dropped at its await");
+    assert_eq!(answer.expect_err("stopped").kind, CANCELLED_KIND);
+}
+
+/// A read is still dropped at its next await: it holds nothing, and a Stop on a poll that waits a
+/// minute is answered at once.
+#[test]
+fn ops_cmd_2_a_stopped_typed_read_is_still_dropped_at_its_next_await() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let (io, _, _) = io_in(dir.path());
+    let setter = stop_after(io.cancel.clone(), std::time::Duration::from_millis(150));
+    let went_on = Arc::new(AtomicBool::new(false));
+    let seen = went_on.clone();
+    let started = std::time::Instant::now();
+    let answer: Result<(), Failure> = call(
+        io,
+        Some("trial"),
+        "status",
+        false,
+        move |_, _, _| async move {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            seen.store(true, Ordering::SeqCst);
+            Ok(())
+        },
+    );
+    setter.join().unwrap();
+    let f = answer.expect_err("dropped");
+    assert_eq!(f.kind, CANCELLED_KIND, "{f:?}");
+    assert!(f.completed.is_empty(), "a read did nothing: {f:?}");
+    assert!(!went_on.load(Ordering::SeqCst));
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
+}
+
+/// A plan of a change reads: it is dropped like a read, so a Stop on the window's plan does not
+/// wait for the plan's last request (the row says the call changes, the plan changes nothing).
+#[test]
+fn ops_cmd_2_the_plan_of_a_typed_change_is_dropped_like_a_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let (io, _, _) = io_in(dir.path());
+    let setter = stop_after(io.cancel.clone(), std::time::Duration::from_millis(150));
+    let started = std::time::Instant::now();
+    let answer: Result<(), Failure> = call(
+        io,
+        Some("trial"),
+        "profile register",
+        true,
+        |_, _, _| async move {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            Ok(())
+        },
+    );
+    setter.join().unwrap();
+    assert_eq!(answer.expect_err("dropped").kind, CANCELLED_KIND);
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
+}
+
+// ---- X-DELTA-OPS-CMD-7: AzCtl's restore into a new database ---------------------------------------
+
+/// The window's disaster restore (`golive_backup_restore`) into a new, empty database: the old
+/// code opened the control database through the plain schema gate, which refuses a database
+/// without tables ("not set up yet"), and, after a `schema apply`, counted `schema_meta` and the
+/// audit row as rows and refused for good. It plans and restores now, and refuses a database in use.
+#[test]
+fn x_delta_ops_cmd_7_the_typed_restore_goes_into_a_new_database_and_refuses_one_in_use() {
+    use azlin_proto::backup::{Export, SchemaRow, TableDump, FORMAT};
+    use azlin_proto::hrana::Value;
+    let dir = tempfile::tempdir().unwrap();
+    // the new database: a stand-in served by a runtime of its own
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let url = rt.block_on(async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let db = Arc::new(crate::localdb::Standin::open(None, None).unwrap());
+        tokio::spawn(crate::localdb::serve(listener, db));
+        format!("libsql://{addr}?tls=0")
+    });
+    let io_here = || {
+        let (io, _, _) = io_in(dir.path());
+        io.with_var("AZLIN_TURSO_URL", url.clone())
+    };
+    // the operator's secrets store (its identity opens the export)
+    secrets_init(io_here(), Some("trial"), true).expect("secrets init");
+    // an export of a used database, encrypted to the store's recipients
+    let rows = vec![
+        vec![Value::Integer(1), Value::Text("d_alpha".into())],
+        vec![Value::Integer(2), Value::Text("d_beta".into())],
+    ];
+    let export = Export {
+        format: FORMAT.into(),
+        env: "trial".into(),
+        made_at: 1_760_000_000,
+        schema: vec![SchemaRow {
+            kind: "table".into(),
+            name: "drives".into(),
+            sql: "create table drives(id integer primary key, name text)".into(),
+        }],
+        tables: vec![TableDump::new(
+            "drives",
+            vec!["id".to_string(), "name".to_string()],
+            &rows,
+        )],
+    };
+    let repo = dir.path().join("config").join("secrets");
+    let sealed =
+        super::super::secrets::encrypt(&repo, &super::super::backup::encode(&export).unwrap())
+            .expect("encrypted to the store");
+    let file = dir.path().join("turso-trial-2026-11-06.azlb");
+    std::fs::write(&file, sealed).unwrap();
+
+    // the plan opens the export and names the new database as empty enough
+    let plan = golive_backup_restore(io_here(), Some("trial"), Some(&file), None, true)
+        .expect("X-DELTA-OPS-CMD-7: the plan of a restore into a database without tables");
+    assert!(plan.dry_run && !plan.done);
+    let sha = plan.details["sha256"]
+        .as_str()
+        .expect("the digest")
+        .to_string();
+    // the confirmed run restores the file the plan named
+    let done = golive_backup_restore(io_here(), Some("trial"), Some(&file), Some(&sha), false)
+        .expect("the restore");
+    assert!(done.done, "{done:?}");
+    assert_eq!(done.result["tables"], 1);
+    assert_eq!(done.result["rows"], 2);
+    // the database holds the rows now, and a second restore is refused: it is in use
+    let n = rt.block_on(async {
+        let ctl = super::super::control::Ctl::with_token(&url, None, "trial");
+        ctl.client
+            .query("select count(*) as n from drives", vec![])
+            .await
+            .unwrap()
+            .first()
+            .map(|r| r.i64("n"))
+            .unwrap()
+    });
+    assert_eq!(n, 2);
+    let f = golive_backup_restore(io_here(), Some("trial"), Some(&file), Some(&sha), true)
+        .expect_err("a database in use");
+    assert_eq!(f.kind, kinds::REFUSED, "{f:?}");
+    assert!(f.message.contains("holds 2 rows"), "{f:?}");
+}
+
+/// A stand-in control database served by `rt`; its url.
+fn standin_in(rt: &tokio::runtime::Runtime) -> String {
+    rt.block_on(async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let db = Arc::new(crate::localdb::Standin::open(None, None).unwrap());
+        tokio::spawn(crate::localdb::serve(listener, db));
+        format!("libsql://{addr}?tls=0")
+    })
+}
+
+/// The documented disaster restore (OFFSITE.md, "Restore (a lost or damaged Turso database)") run end
+/// to end through the typed call the window makes, against stand-in control databases: the last
+/// export of a used database (the real schema, rows of the control plane, an audit trail), a NEW
+/// database that only `schema apply` set up, the plan, the confirm with the plan's digest, every
+/// table read back as the export had it, and a second restore refused. The pieces were tested
+/// apart (a new database without tables in the test above; a set-up one under a lease in
+/// lease_tests); nothing ran the sequence whole, with the real schema, through the typed call.
+#[test]
+fn x_delta_ops_cmd_7_the_documented_sequence_runs_end_to_end_through_the_typed_call() {
+    use super::super::control::Ctl;
+    let dir = tempfile::tempdir().unwrap();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let (lost, fresh) = (standin_in(&rt), standin_in(&rt));
+    let io_at = |url: &str| {
+        let (io, _, _) = io_in(dir.path());
+        io.with_var("AZLIN_TURSO_URL", url.to_string())
+    };
+    secrets_init(io_at(&fresh), Some("trial"), true).expect("secrets init");
+    // the lost database as the export of the day before saw it: the schema, data, an audit trail
+    let at = 1_760_000_000;
+    let export = rt.block_on(async {
+        use super::super::audit::{append_stmts, entry_hash, AuditKey};
+        let old = Ctl::with_token(&lost, None, "trial");
+        old.apply_schema().await.expect("the old schema");
+        old.client
+            .execute(
+                "insert into service_status(service, reported_at, token_until) values('token-server', 1, 2)",
+                vec![],
+            )
+            .await
+            .unwrap();
+        let key = AuditKey::of(azlin_proto::keys::Seed([7; 32]));
+        let first = append_stmts(&key, "felix", "", 100, "ctl:felix", "node-add", None);
+        let h1 = entry_hash("", 100, "ctl:felix", "node-add", None, &key.id);
+        let second = append_stmts(&key, "felix", &h1, 101, "ctl:felix", "bucket-set", None);
+        old.client.execute_many(&first).await.unwrap();
+        old.client.execute_many(&second).await.unwrap();
+        azlin_proto::backup::read_export(&old.client, "trial", at)
+            .await
+            .expect("the export")
+    });
+    assert!(
+        export
+            .tables
+            .iter()
+            .any(|t| t.name == "rollout_log" && t.rows.len() == 2),
+        "setup: the export carries the audit trail"
+    );
+    let repo = dir.path().join("config").join("secrets");
+    let sealed =
+        super::super::secrets::encrypt(&repo, &super::super::backup::encode(&export).unwrap())
+            .expect("encrypted to the store");
+    let file = dir.path().join("turso-trial-2026-11-06.azlb");
+    std::fs::write(&file, sealed).unwrap();
+    // the new database, under the name the old one had: `schema apply` made it, nothing else
+    let fresh_ctl = Ctl::with_token(&fresh, None, "trial");
+    rt.block_on(async {
+        fresh_ctl.apply_schema().await.expect("the new schema");
+        let n = fresh_ctl
+            .client
+            .query("select count(*) as n from schema_meta", vec![])
+            .await
+            .unwrap()
+            .first()
+            .map(|r| r.i64("n"))
+            .unwrap();
+        assert_eq!(n, 1, "setup: schema apply wrote its version row");
+    });
+    // the plan names the file and its digest, and changes nothing
+    let plan = golive_backup_restore(io_at(&fresh), Some("trial"), Some(&file), None, true)
+        .expect("the plan of the restore into a database `schema apply` made");
+    assert!(plan.dry_run && !plan.done, "{plan:?}");
+    let sha = plan.details["sha256"]
+        .as_str()
+        .expect("the digest")
+        .to_string();
+    let none = rt.block_on(async {
+        fresh_ctl
+            .client
+            .query("select count(*) as n from service_status", vec![])
+            .await
+            .unwrap()
+            .first()
+            .map(|r| r.i64("n"))
+            .unwrap()
+    });
+    assert_eq!(none, 0, "the plan wrote nothing");
+    // the confirm restores the file the plan named, without --force
+    let done = golive_backup_restore(io_at(&fresh), Some("trial"), Some(&file), Some(&sha), false)
+        .expect("the restore");
+    assert!(done.done, "{done:?}");
+    // every table reads back as the export had it (the doc: "reads back identical, table by table")
+    let back = rt.block_on(async {
+        azlin_proto::backup::read_export(&fresh_ctl.client, "trial", at)
+            .await
+            .expect("the restored database's export")
+    });
+    for t in &export.tables {
+        let b = back
+            .tables
+            .iter()
+            .find(|b| b.name == t.name)
+            .unwrap_or_else(|| panic!("{}: the table is not back", t.name));
+        assert_eq!(
+            b.blake3, t.blake3,
+            "{}: reads back as the export had it",
+            t.name
+        );
+    }
+    // a second restore is refused: the database is in use now
+    let again = golive_backup_restore(io_at(&fresh), Some("trial"), Some(&file), Some(&sha), true)
+        .expect_err("a database in use");
+    assert_eq!(again.kind, kinds::REFUSED, "{again:?}");
+    assert!(again.message.contains("holds"), "{again:?}");
+}
+
+/// X-DELTA-OPS-CMD-7: the typed plan of a restore of an export made by a build whose schema this one
+/// does not know is refused in the plan, in the sentence the operator reads, and the confirm is too;
+/// the new database holds no table afterwards (the restore used to write the tables and the rows
+/// and let the next connect refuse the database).
+#[test]
+fn x_delta_ops_cmd_7_the_typed_restore_refuses_an_export_of_a_newer_schema_and_writes_nothing() {
+    use azlin_proto::backup::{Export, SchemaRow, TableDump, FORMAT};
+    use azlin_proto::hrana::Value;
+    let dir = tempfile::tempdir().unwrap();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let url = standin_in(&rt);
+    let io_here = || {
+        let (io, _, _) = io_in(dir.path());
+        io.with_var("AZLIN_TURSO_URL", url.clone())
+    };
+    secrets_init(io_here(), Some("trial"), true).expect("secrets init");
+    let export = Export {
+        format: FORMAT.into(),
+        env: "trial".into(),
+        made_at: 1_760_000_000,
+        schema: vec![
+            SchemaRow {
+                kind: "table".into(),
+                name: "drives".into(),
+                sql: "create table drives(id integer primary key, name text)".into(),
+            },
+            SchemaRow {
+                kind: "table".into(),
+                name: "schema_meta".into(),
+                sql: "create table schema_meta(id integer primary key, epoch integer, version integer, applied_at integer)".into(),
+            },
+        ],
+        tables: vec![
+            TableDump::new(
+                "drives",
+                vec!["id".to_string(), "name".to_string()],
+                &[vec![Value::Integer(1), Value::Text("d_alpha".into())]],
+            ),
+            TableDump::new(
+                "schema_meta",
+                ["id", "epoch", "version", "applied_at"]
+                    .map(String::from)
+                    .to_vec(),
+                &[vec![
+                    Value::Integer(1),
+                    Value::Integer(super::super::schema::EPOCH),
+                    Value::Integer(super::super::schema::VERSION + 1),
+                    Value::Integer(1_760_000_000),
+                ]],
+            ),
+        ],
+    };
+    let repo = dir.path().join("config").join("secrets");
+    let sealed =
+        super::super::secrets::encrypt(&repo, &super::super::backup::encode(&export).unwrap())
+            .expect("encrypted to the store");
+    let file = dir.path().join("turso-trial-2026-11-06.azlb");
+    std::fs::write(&file, sealed).unwrap();
+    for dry_run in [true, false] {
+        let f = golive_backup_restore(io_here(), Some("trial"), Some(&file), None, dry_run)
+            .expect_err("an export of a newer schema");
+        assert_eq!(f.kind, kinds::REFUSED, "{f:?}");
+        assert!(
+            f.message.contains("update AzCtl/azctl first")
+                && f.message.contains("nothing was written"),
+            "{f:?}"
+        );
+    }
+    let tables = rt.block_on(async {
+        super::super::control::Ctl::with_token(&url, None, "trial")
+            .client
+            .query(
+                "select count(*) as n from sqlite_master where type = 'table'",
+                vec![],
+            )
+            .await
+            .unwrap()
+            .first()
+            .map(|r| r.i64("n"))
+            .unwrap()
+    });
+    assert_eq!(tables, 0, "the new database holds no table of the export");
+}
+
+// ---- X-DELTA-OPS-CMD-1: `bucket sweep` holds the lease its row names -----------------------------------
+
+/// `azctl bucket sweep <bucket>` through the run the CLI makes (`crate::run`) against a stand-in
+/// control database. The command table's row names the lease `bucket-move`; the arm took none, so
+/// a sweep paged the old copy of a move while a second operator's `--finish` purged it, then read
+/// the emptied old copy and deleted the live destination's objects. The lease of a move that runs
+/// now refuses the sweep ("held by another run"); once it ended, the sweep runs, finds nothing
+/// pending, and gives its own lease back.
+#[test]
+fn x_delta_ops_cmd_1_bucket_sweep_is_refused_while_a_move_of_the_bucket_holds_its_lease() {
+    use super::super::control::Ctl;
+    use super::super::operation::{OpKind, Operation};
+    let dir = tempfile::tempdir().unwrap();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let url = rt.block_on(async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let db = Arc::new(crate::localdb::Standin::open(None, None).unwrap());
+        tokio::spawn(crate::localdb::serve(listener, db));
+        format!("libsql://{addr}?tls=0")
+    });
+    // the schema, the bucket (a sweep of a name that is no bucket is refused: "no bucket d-x"), and
+    // the lease of another run: a `bucket move d-x --finish` that is running now
+    let mover = rt.block_on(async {
+        let ctl = Ctl::with_token(&url, None, "trial");
+        ctl.apply_schema().await.unwrap();
+        // plain rows: this setup holds no token master to seal a block's key or sign a bucket with
+        for sql in [
+            "insert into blocks(id, name, endpoint, box_pubkey, created_at) values(1, 'b1', 'http://b1.test', 'a key', 1)",
+            "insert into buckets(name, block_id, quota_bytes, created_at) values('d-x', 1, 1073741824, 1)",
+        ] {
+            ctl.client.execute(sql, vec![]).await.unwrap();
+        }
+        Operation::begin(&ctl, OpKind::BucketMove, "d-x")
+            .await
+            .expect("the finish's lease")
+    });
+    let sweep = |what: &str| {
+        let (io, out, err) = io_in(dir.path());
+        let io = io.with_var("AZLIN_TURSO_URL", url.clone());
+        let args = ["ctl", "--env", "trial", "bucket", "sweep", "d-x"];
+        let code = crate::run(args.iter().map(|a| a.to_string()).collect(), io);
+        (what.to_string(), code, out.text(), err.text())
+    };
+    let (what, code, out, err) = sweep("while the move holds the lease");
+    assert_eq!(code, 1, "{what}: stdout {out:?} stderr {err:?}");
+    assert!(
+        err.contains("held by another run"),
+        "{what}: the refusal names the holder: {err:?}"
+    );
+    rt.block_on(mover.end());
+    let (what, code, out, err) = sweep("once the move ended");
+    assert_eq!(code, 0, "{what}: stdout {out:?} stderr {err:?}");
+    assert!(
+        out.contains("no move whose sweep is pending"),
+        "{what}: {out:?}"
+    );
+    // the sweep gave its own lease back: the next move of the bucket is not refused
+    rt.block_on(async {
+        let ctl = Ctl::with_token(&url, None, "trial");
+        Operation::begin(&ctl, OpKind::BucketMove, "d-x")
+            .await
+            .expect("the sweep ended its lease")
+            .end()
+            .await;
+    });
+}
+
+/// SCHEMA-MONEY2-19: when the keychain's map key is not the database's root, every signed price
+/// ladder is refused, `ladder_tier_ids` answers a refusal, and `?` carried it out of `secrets
+/// status` - the one diagnostic that would show why (the generations, the node tokens, the chain)
+/// was gone. Only `secrets issuer-keys` needs the tiers: the status says it as a field, shows
+/// the issuer year as not complete (unknown is not complete), and the rest stands.
+#[test]
+fn x_delta_schema_money2_19_secrets_status_reports_refused_ladders_as_a_field_not_a_failure() {
+    use super::super::control::Ctl;
+    let dir = tempfile::tempdir().unwrap();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let url = rt.block_on(async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let db = Arc::new(crate::localdb::Standin::open(None, None).unwrap());
+        tokio::spawn(crate::localdb::serve(listener, db));
+        format!("libsql://{addr}?tls=0")
+    });
+    rt.block_on(async {
+        let ctl = Ctl::with_token(&url, None, "trial");
+        ctl.apply_schema().await.unwrap();
+        // a signed row nothing vouches for: this environment's key chain refuses it
+        let row = "insert into price_ladders(version, body, hash, key_gen, sig, created_at) values(7, '{}', 'not-a-hash', 0, 'not-a-signature', 0)";
+        ctl.client.execute(row, vec![]).await.unwrap();
+    });
+    let status = |extra: &[&str]| {
+        let (io, out, err) = io_in(dir.path());
+        let io = io.with_var("AZLIN_TURSO_URL", url.clone());
+        let mut args = vec!["ctl", "--env", "trial", "--json", "secrets"];
+        args.extend(extra);
+        let code = crate::run(args.iter().map(|a| a.to_string()).collect(), io);
+        (code, out.text(), err.text())
+    };
+    // a store of this computer's own, so `issuer-keys` reaches the tiers (no stored keys yet)
+    let (code, out, err) = status(&["init", "--local"]);
+    assert_eq!(code, 0, "stdout {out:?} stderr {err:?}");
+    let (code, out, err) = status(&["status"]);
+    assert_eq!(code, 0, "stdout {out:?} stderr {err:?}");
+    let doc: serde_json::Value = serde_json::from_str(out.trim())
+        .unwrap_or_else(|e| panic!("one document on stdout ({e}): {out:?}"));
+    assert_eq!(doc["issuer_year_complete"], false, "{doc}");
+    let why = doc["issuer_tiers_error"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the refusal is a field of the status: {doc}"));
+    assert!(
+        why.contains("1 signed price ladder row(s) do not verify") && why.contains("version 7"),
+        "{why}"
+    );
+    // the rest of the status stands: the diagnostic is there
+    assert!(doc["generations"].is_array(), "{doc}");
+    assert!(doc["token_master"].is_object(), "{doc}");
+    // and `issuer-keys`, which needs the tiers, still refuses (a plan: it changes nothing)
+    let (code, out, err) = status(&["issuer-keys", "--dry-run"]);
+    assert_eq!(
+        code, 1,
+        "the keys of unknown tiers are not made: {out:?} {err:?}"
+    );
+    assert!(
+        format!("{out}{err}").contains("do not verify with this environment's key chain"),
+        "{out} {err}"
+    );
+}

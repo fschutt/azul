@@ -170,16 +170,18 @@ pub(crate) fn flush_files(s: &mut MeetState, info: &mut CallbackInfo) {
     let mut files = Vec::new();
     if unsaved.record {
         if let (Some(key), Some(record)) = (store::meeting_key(&meeting), s.record.as_ref()) {
-            files.push((key, record.to_json().into_bytes()));
+            files.push(store::File { key, bytes: record.to_json().into_bytes(), written: None });
         }
     }
     for id in &unsaved.chats {
         if let (Some(key), Some(chat)) = (store::chat_key(id), s.chats.get(id)) {
-            files.push((key, store::chat_lines(chat.messages()).into_bytes()));
+            let text = store::chat_file(chat.messages(), |m| chat.is_sending(m));
+            let written = s.watch.kept(id).write(chat.given());
+            files.push(store::File { key, bytes: text.into_bytes(), written: Some(written) });
         }
     }
     if unsaved.index {
-        files.push((store::index_key(), s.index.to_json().into_bytes()));
+        files.push(store::File { key: store::index_key(), bytes: s.index.to_json().into_bytes(), written: None });
     }
     store::save(info, root, files);
 }
@@ -216,17 +218,17 @@ pub(crate) extern "C" fn on_history_read(mut data: RefAny, mut msg: RefAny, mut 
         .as_ref()
         .map(|i| i.device().to_string())
         .unwrap_or_default();
-    let earlier = chat
-        .map(|text| store::parse_chat(&text, &me))
-        .unwrap_or_default();
+    let text = chat.unwrap_or_default();
+    let earlier = store::parse_chat(&text, &me);
     if !earlier.is_empty() {
         println!("AZMEET_CHAT_RESTORED {}", earlier.len());
         if let Some(room) = s.chats.get_mut(&meeting) {
-            room.restore(earlier);
+            restore_chat(room, earlier, &store::unsent_ids(&text));
         }
         s.unsaved.chats.insert(meeting.clone());
     }
-    if meeting_name(s) == meeting {
+    let here = meeting_name(s) == meeting;
+    if here {
         let people = record
             .map(|text| store::record_people(&text))
             .unwrap_or_default();
@@ -239,9 +241,41 @@ pub(crate) extern "C" fn on_history_read(mut data: RefAny, mut msg: RefAny, mut 
         }
     }
     // The transcript of the earlier visit: the lines of this one follow it.
-    transcribe::earlier_read(s, &meeting, transcript.as_deref());
+    if here {
+        transcribe::earlier_read(s, &meeting, transcript.as_deref());
+    }
     flush_files(s, &mut info);
     Update::RefreshDom
+}
+
+/// Lists the messages of an earlier visit; the ones that had not left this device (`unsent`) go on their way again, under their ids.
+pub(crate) fn restore_chat(room: &mut chatroom::ChatRoom, earlier: Vec<chatroom::RoomMessage>, unsent: &BTreeSet<String>) {
+    let waiting: Vec<chatroom::RoomMessage> = earlier
+        .iter()
+        // one the meeting server has already (its copy was read first) did leave
+        .filter(|m| m.mine && unsent.contains(&m.id) && !room.messages().iter().any(|here| here.id == m.id))
+        .cloned()
+        .collect();
+    room.restore(earlier);
+    for m in waiting {
+        let mut entry = azul_room_core::entry::Entry::message(&m.text, None, m.ts);
+        entry.name = m.name;
+        room.requeue(&m.id, entry);
+    }
+}
+
+/// The chats of the rooms this device is in, as an earlier run left them: read once this device's identity is here. Until a room's
+/// file is read it is not written ([`flush_files`]), so what the meeting server no longer keeps is not lost with the first new message.
+fn read_all_histories(data: &mut RefAny, info: &mut CallbackInfo) {
+    let app = data.clone();
+    let Some(mut guard) = data.downcast_mut::<MeetState>() else {
+        return;
+    };
+    let s = &mut *guard;
+    let rooms: Vec<String> = s.chats.keys().cloned().collect();
+    for room in rooms {
+        read_history(s, info, app.clone(), &room);
+    }
 }
 
 /// The answer to the leave request; nothing waits on it.
@@ -369,14 +403,18 @@ pub(crate) extern "C" fn room_tick(mut data: RefAny, mut info: TimerCallbackInfo
             // A bind that failed because the platform was not ready yet is tried again.
             retry_bind(s);
             refresh_ticket(s);
+            // The one request for all rooms (`watch`, `chat_tick`) lists this endpoint and says who is there; a service that does not
+            // know it is asked here.
+            let covered = s.room.as_ref().is_some_and(|room| s.watch.covers(&room.worker, wall_ms()));
+            let peers_changed = covered && watch::look_again(s);
             let ts = call_signer_ts(s);
-            let signer = s.identity.as_ref().zip(ts);
-            let job = s.room.as_mut().and_then(|room| room.next_job(signer));
+            let signer = s.identity.as_ref().zip(ts).filter(|_| !covered);
+            let job = s.room.as_mut().filter(|_| !covered).and_then(|room| room.next_job(signer));
             // A room view's chat between calls: its presence on the room's rendezvous.
             let chat_jobs = chat_link::next_jobs(s);
-            // The status slot's battery: asked now and then, the window changes when it did.
+            // The battery of the statistics: asked now and then, the window changes when it did.
             let battery_changed = refresh_battery(s);
-            (job.or_else(|| server_retry(s)), chat_jobs, direct_changed || battery_changed)
+            (job.or_else(|| server_retry(s)), chat_jobs, direct_changed || battery_changed || peers_changed)
         }
         None => (None, Vec::new(), false),
     };
@@ -393,20 +431,51 @@ pub(crate) extern "C" fn room_tick(mut data: RefAny, mut info: TimerCallbackInfo
     }
 }
 
-/// Every [`CHAT_TICK_MS`]: each room's next request (`ChatRoom::next_call`), on its Thread.
+/// Every [`CHAT_TICK_MS`]: each room's next request (`ChatRoom::next_call`), on its Thread; and what the window shows that no
+/// event brings (`call_ui::tick`: the clock, who speaks, the reactions that had their time).
 pub(crate) extern "C" fn chat_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
-    let jobs = match data.downcast_mut::<MeetState>() {
-        Some(mut guard) => chat_jobs(&mut guard),
-        None => Vec::new(),
+    let focused = info.callback_info.get_current_window_state().window_focused;
+    let (jobs, field, mut changed) = match data.downcast_mut::<MeetState>() {
+        Some(mut guard) => {
+            let mut jobs = watch::jobs(&mut guard, focused);
+            jobs.extend(chat_jobs(&mut guard));
+            (jobs, chat_field_change(&mut guard), call_ui::tick(&mut guard))
+        }
+        None => (Vec::new(), None, false),
     };
+    if let Some(mut s) = data.downcast_mut::<MeetState>() {
+        changed |= read_what_shows(&mut s, focused);
+        alerts::post(&mut s, &mut info.callback_info);
+        // the link's timer looks at the transcript; a call shown without a link (a scenario's) has none
+        if s.endpoint.is_none() {
+            changed |= transcribe::pump_all(&mut s, &mut info.callback_info);
+        }
+        // a call that ended by itself gives the screen back too
+        if s.call.fullscreen && ui_screen(&s) != ui::UiScreen::Call && ui_screen(&s) != ui::UiScreen::Settings {
+            call_ui::leave_fullscreen(&mut s, &mut info.callback_info);
+        }
+    }
+    // Another room came on the screen: what was typed outranks the DOM, so its draft is set.
+    if let Some(draft) = field {
+        let dom = azul::dom::DomId { inner: 0 };
+        let node = info.callback_info.get_node_id_by_id_attribute(dom, ids::CHAT_FIELD);
+        if node.into_raw() != 0 {
+            TextInput::set_text_in(info.callback_info, DomNodeId { dom, node }, AzString::from(draft.as_str()));
+        }
+    }
     for job in jobs {
         spawn_http(&mut info.callback_info, data.clone(), job);
     }
-    TimerCallbackReturn::continue_unchanged()
+    if changed {
+        TimerCallbackReturn::continue_and_refresh_dom()
+    } else {
+        TimerCallbackReturn::continue_unchanged()
+    }
 }
 
-/// The requests the rooms send now: the room on screen is read every [`CHAT_OPEN_SYNC_MS`], the
-/// others every [`CHAT_IDLE_SYNC_MS`] (their unread counts).
+/// The requests the rooms send now: a message for somebody who is not connected, a key, a record. What is new in a room comes with the
+/// one request for all of them (`watch`). With a service that does not know it, the room on screen is read every
+/// [`CHAT_OPEN_SYNC_MS`], the others every [`CHAT_IDLE_SYNC_MS`] (their unread counts).
 pub(crate) fn chat_jobs(s: &mut MeetState) -> Vec<HttpJob> {
     let open = active_room_id(s);
     let now = wall_ms();
@@ -415,7 +484,13 @@ pub(crate) fn chat_jobs(s: &mut MeetState) -> Vec<HttpJob> {
     };
     let mut jobs = Vec::new();
     for (id, chat) in s.chats.iter_mut() {
-        let every = if open.as_deref() == Some(id.as_str()) {
+        let every = if s.watch.covers(&chat.server, now) {
+            if s.watch.names(id) || !chat.is_watchable() {
+                chatroom::WATCHED
+            } else {
+                watch::SLOW_SYNC_MS
+            }
+        } else if open.as_deref() == Some(id.as_str()) {
             CHAT_OPEN_SYNC_MS
         } else {
             CHAT_IDLE_SYNC_MS
@@ -519,14 +594,7 @@ pub(crate) fn apply_chat_changes(
             s.notice = problem.clone();
         }
     }
-    // What is on screen is read.
-    let on_screen = s.open_room.as_deref() == Some(id)
-        || (call_room_id(s).as_deref() == Some(id) && s.panel == SidePanel::Chat);
-    if on_screen {
-        if let Some(chat) = s.chats.get_mut(id) {
-            chat.mark_read();
-        }
-    }
+    read_what_shows(s, info.get_current_window_state().window_focused);
     if !changes.arrived.is_empty() || changes.history.is_some() || changes.shown {
         s.unsaved.chats.insert(id.to_string());
     }
@@ -547,6 +615,20 @@ pub(crate) fn apply_chat_changes(
         Update::DoNothing
     };
     (update, follow_up)
+}
+
+/// The room whose chat is on the screen is read while the window is in use; behind another window its messages stay unread (and are
+/// announced, `alerts`) until it is used again. True when messages were unread.
+pub(crate) fn read_what_shows(s: &mut MeetState, focused: bool) -> bool {
+    let room = s.open_room.clone().or_else(|| call_room_id(s).filter(|_| s.panel == SidePanel::Chat));
+    let Some(id) = room.filter(|_| focused) else {
+        return false;
+    };
+    let read = s.chats.get_mut(&id).is_some_and(chatroom::ChatRoom::mark_read);
+    if read {
+        remember_room(s, &id);
+    }
+    read
 }
 
 /// A knock was let in: the waiting room that asked enters its meeting now, with the link the
@@ -577,6 +659,7 @@ pub(crate) fn forget_room(s: &mut MeetState, id: &str) {
         }
     }
     s.chats.remove(id);
+    s.watch.forget(id);
     if s.open_room.as_deref() == Some(id) {
         s.open_room = None;
         s.room_copied = false;
@@ -602,7 +685,9 @@ pub(crate) fn begin_new_room(
         let s = &mut *guard;
         if s.identity.is_none() {
             s.notice = Text::key("azmeet-key-not-loaded");
-            // The person asked for a meeting: the key is read now (the system may ask to unlock the keychain).
+            // The person asked for a meeting: the key is read now (the system may ask to unlock the keychain), and the meeting is
+            // made once it is here (`autostart`).
+            s.asked_new = Some(AskedNew { straight_in, kind, times });
             drop(guard);
             load_identity_asked(data, info);
             return Update::RefreshDom;
@@ -657,7 +742,9 @@ pub(crate) fn begin_join(data: &mut RefAny, info: &mut CallbackInfo, text: &str,
         let s = &mut *guard;
         if s.identity.is_none() {
             s.notice = Text::key("azmeet-key-not-loaded");
-            // The person asked for a meeting: the key is read now (the system may ask to unlock the keychain).
+            // The person asked for a meeting: the key is read now (the system may ask to unlock the keychain), and the meeting is
+            // looked up once it is here (`autostart`).
+            s.asked_link = Some(text.to_string());
             drop(guard);
             load_identity_asked(data, info);
             return Update::RefreshDom;
@@ -720,6 +807,9 @@ pub(crate) fn schedule_times(start: &str, minutes: &str) -> Result<(String, Stri
         .ok()
         .filter(|m| (1..=10_080).contains(m))
         .ok_or_else(|| t("azmeet-schedule-bad-length"))?;
+    if starts.saturating_add(minutes * 60) <= azul_storage::time::now_unix() {
+        return Err(t("azmeet-schedule-past"));
+    }
     Ok((
         azul_storage::time::iso8601(starts),
         azul_storage::time::iso8601(starts + minutes * 60),
@@ -847,7 +937,8 @@ pub(crate) fn enter_room(
     network_changed(s, false);
     let ts = call_signer_ts(s);
     let signer = s.identity.as_ref().zip(ts);
-    s.room.as_mut()?.first_job(signer)
+    // The one request for all rooms announces this endpoint (`watch`).
+    s.room.as_mut().filter(|room| !s.watch.covers(&room.worker, wall_ms()))?.first_job(signer)
 }
 
 /// The start screen opens NO device: a fresh install shows no permission dialog until the user
@@ -876,6 +967,7 @@ pub(crate) fn apply_join_defaults(s: &mut MeetState) {
 /// meeting's code, "Ask to join": a knock, and the meeting is entered once a member lets this
 /// device in (`enter_admitted`).
 pub(crate) extern "C" fn on_join_now(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    alerts::ask(&mut data, &mut info);
     let app = data.clone();
     let job = {
         let Some(mut guard) = data.downcast_mut::<MeetState>() else {
@@ -943,6 +1035,7 @@ pub(crate) extern "C" fn on_waiting_back(mut data: RefAny, _info: CallbackInfo) 
     room.close_waiting();
     room.created = false;
     room.copied = false;
+    close_devices(s);
     s.notice = Text::default();
     Update::RefreshDom
 }
@@ -1053,10 +1146,15 @@ pub(crate) fn autostart(data: &mut RefAny, info: &mut CallbackInfo) -> Update {
     if !due {
         return Update::DoNothing;
     }
+    read_all_histories(data, info);
     // a link the system asked the app to open before the identity was here comes first
     let asked = data.downcast_mut::<MeetState>().and_then(|mut s| s.asked_link.take());
     if let Some(link) = asked {
         return crate::share::open_asked(data, info, link);
+    }
+    let asked = data.downcast_mut::<MeetState>().and_then(|mut s| s.asked_new.take());
+    if let Some(AskedNew { straight_in, kind, times }) = asked {
+        return begin_new_room(data, info, straight_in, kind, times);
     }
     let straight_in = !setting_on("AZMEET_WAITING_ROOM");
     if let Some(link) = setting("AZMEET_OPEN") {

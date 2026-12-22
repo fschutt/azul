@@ -1,0 +1,27 @@
+{
+ "contract": 1,
+ "command": "image sign",
+ "env": "dev",
+ "at": 1759900000,
+ "action": "image sign",
+ "dry_run": false,
+ "summary": "Signed generic-x86-v1 v0.6.0 with k-dev-2026",
+ "steps": [
+  "import and reproduction checked again from the files",
+  "the manifest's difference from the active image shown",
+  "the dev key unsealed with the passphrase, the signature written"
+ ],
+ "warnings": [],
+ "costs_money": false,
+ "destructive": false,
+ "done": true,
+ "details": {
+  "slug": "generic-x86-v1",
+  "version": "v0.6.0",
+  "key_id": "k-dev-2026"
+ },
+ "result": {
+  "ok": true,
+  "signature": "sig-7f3a"
+ }
+}

@@ -750,6 +750,18 @@ impl Listing {
         CertificateRound { words: first_to_end.map(CertificateInfo::words), lacking }
     }
 
+    /// The sites that `proxy` serves without a certificate while another server that answered has one in use, each with whether that one renews
+    /// itself (ACME). A name in DNS leads to every server of a network, so a part of the visitors gets the warning of the browser.
+    fn bare(&self, proxy: &ProxySites) -> Vec<(String, bool)> {
+        let Ok(sites) = &proxy.sites else { return Vec::new() };
+        let theirs = |host: &str| self.proxies.iter().filter_map(|other| Listing::row(other, host)).filter_map(|info| info.certificate.as_ref()).find(|one| one.in_use());
+        sites
+            .iter()
+            .filter(|info| info.live.is_some() && info.certificate.as_ref().is_some_and(CertificateInfo::missing))
+            .filter_map(|info| theirs(&info.host).map(|one| (info.host.clone(), one.renewal.is_some())))
+            .collect()
+    }
+
     /// Every version of `host` that a server which answered names (the live one, the kept ones and the two of a rollout), each
     /// number once, the lowest first. A version is named by its number here, and by its root in the records: this is how a
     /// version that this computer did not build (a build of CI, or of another computer) is named.
@@ -917,7 +929,7 @@ impl Listing {
                 Err(why) => ("DOWN", cut(why, 100)),
                 Ok(sites) => {
                     let said: Vec<String> = sites.iter().map(|info| format!("{} {}", info.host, info.live.as_ref().map_or_else(|| "(nothing live)".to_string(), |live| format!("v{}", live.version)))).collect();
-                    let state = if sites.iter().any(needs_a_look) { "PROBLEM" } else { "ok" };
+                    let state = if sites.iter().any(needs_a_look) || !self.bare(proxy).is_empty() { "PROBLEM" } else { "ok" };
                     (state, if said.is_empty() { "no site yet".to_string() } else { said.join(", ") })
                 }
             };
@@ -947,6 +959,14 @@ impl Listing {
                 }
             }
         }
+        let mut without: Option<(String, bool)> = None;
+        for proxy in &self.proxies {
+            let bare = self.bare(proxy);
+            if let Some(first) = bare.first() {
+                closing.push(format!("{} has no certificate for {}, another server has: visitors get a warning there.", proxy.proxy, bare.iter().take(MOST_REASONS).map(|(host, _)| host.as_str()).collect::<Vec<_>>().join(", ")));
+                without.get_or_insert_with(|| first.clone());
+            }
+        }
         if !disagree.is_empty() {
             closing.push(format!("The servers do not agree about {}.", disagree.iter().map(|host| host.as_str()).collect::<Vec<_>>().join(", ")));
         }
@@ -959,6 +979,7 @@ impl Listing {
         let next = match (failed.first(), hurt.first(), disagree.first(), hosts.first()) {
             (Some((name, _)), _, _, _) => format!("Next: azproxy status --long {name}"),
             (None, Some(name), _, _) => format!("Next: azproxy status --long {name}"),
+            (None, None, _, _) if without.is_some() => without.map_or_else(String::new, |(host, renews)| if renews { format!("Next: azproxy cert {host} --acme{scope}") } else { format!("Next: azproxy cert{scope} --site {host} --cert FILE --key FILE") }),
             (None, None, Some(_), _) => "Next: azproxy site list".to_string(),
             (None, None, None, Some(_)) => "Next: azproxy site list".to_string(),
             _ if total == 0 => "Next: azproxy install --ssh USER@HOST".to_string(),
@@ -1021,7 +1042,10 @@ impl Listing {
                 Err(why) => json!({ "name": proxy.proxy, "address": proxy.address, "reachable": false, "sites": Value::Null, "error": why }),
             })
             .collect();
-        let sites: Vec<Value> = self.hosts().iter().map(|host| json!({ "host": host, "agree": self.agrees(host), "summary": self.agreement(host) })).collect();
+        let sites: Vec<Value> = self.hosts().iter().map(|host| {
+            let without: Vec<&str> = self.proxies.iter().filter(|proxy| self.bare(proxy).iter().any(|(bare, _)| bare == host)).map(|proxy| proxy.proxy.as_str()).collect();
+            json!({ "host": host, "agree": self.agrees(host), "summary": self.agreement(host), "without_certificate": without })
+        }).collect();
         json!({ "proxies": proxies, "sites": sites, "next": self.next_line(None, "") })
     }
 }
@@ -1059,17 +1083,15 @@ fn cut(text: &str, max: usize) -> String {
     format!("{head}...")
 }
 
-/// The listing of one state folder on this computer (`azproxy site list --root DIR`).
+/// The listing of one state folder on this computer (`azproxy site list --root DIR`). With `only`, that site and the steps of its day; when
+/// the proxy does not have it, the listing is empty, and the memory of the proxy is there all the same.
 ///
 /// # Errors
 ///
 /// As [`collect`].
 pub fn list_root(proxy: &Store, now: u64, only: Option<&str>) -> Result<Listing, Failure> {
     let label = proxy.root().display().to_string();
-    let mut sites = collect(proxy, now, None)?;
-    if let Some(host) = only {
-        sites.retain(|info| info.host == host);
-    }
+    let sites = if only.is_some_and(|host| !proxy.site_names().iter().any(|name| name == host)) { Vec::new() } else { collect(proxy, now, only)? };
     let memory = MemoryStatus::load_fresh(proxy, now).map(|status| ProxyMemory::from_status(&status));
     Ok(Listing { proxies: vec![ProxySites { proxy: label, address: String::new(), sites: Ok(sites), memory }] })
 }
@@ -1168,12 +1190,12 @@ mod remote_list {
     }
 
     /// The longest answer read from one proxy.
-    const ANSWER_MAX: usize = 256 * 1024;
+    pub(super) const ANSWER_MAX: usize = 256 * 1024;
 
     /// The script that asks the proxy of the instance for its sites, as the user it runs as.
     #[must_use]
     pub fn list_script(instance: &Instance, site: Option<&str>) -> String {
-        let only = site.map_or_else(String::new, |host| format!(" --site {}", sh_quote(host)));
+        let asked = site.map_or_else(|| "list".to_string(), |host| format!("show {}", sh_quote(host)));
         format!(
             "set -u\n\
              {as_line}\
@@ -1181,7 +1203,7 @@ mod remote_list {
              if [ ! -x \"$BIN\" ] || [ ! -d \"$ROOT\" ]; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi\n\
              RC=0\n\
              ERRF=$(mktemp) || ERRF=/dev/null\n\
-             OUT=$($AS \"$BIN\" site list --root \"$ROOT\" --json{only} 2>\"$ERRF\") || RC=$?\n\
+             OUT=$($AS \"$BIN\" site {asked} --root \"$ROOT\" --json 2>\"$ERRF\") || RC=$?\n\
              echo \"AZ-RC=$RC\"\n\
              printf 'AZ-JSON=%s\\n' \"$(printf '%s' \"$OUT\" | tr -d '\\n')\"\n\
              printf 'AZ-ERR=%s\\n' \"$(head -c 2000 \"$ERRF\" | tr '\\n' ' ')\"\n\
@@ -1192,7 +1214,8 @@ mod remote_list {
         )
     }
 
-    fn ask(ssh: &dyn SshTransport, home: &Home, name: &str) -> Result<(Vec<super::SiteInfo>, Option<super::ProxyMemory>), Failure> {
+    /// Asks one server; with `site`, for that site alone, with the five-minute steps of its day.
+    fn ask(ssh: &dyn SshTransport, home: &Home, name: &str, site: Option<&str>) -> Result<(Vec<super::SiteInfo>, Option<super::ProxyMemory>), Failure> {
         let record = home.record(name)?;
         let (user, host) = split_login(&record.login)?;
         let target = Target { host: host.to_string(), port: record.ssh_port, user: user.to_string(), key_path: record.key.clone(), known_hosts: home.known_hosts() };
@@ -1200,7 +1223,7 @@ mod remote_list {
         remote.validate()?;
         let mut never = |_: &HostKey| false;
         trust_host(ssh, home, host, record.ssh_port, None, &mut never)?;
-        let output = remote.run_ok(&list_script(&record.server()?, None), SCRIPT_SECONDS, "listing the sites")?;
+        let output = remote.run_ok(&list_script(&record.server()?, site), SCRIPT_SECONDS, "listing the sites")?;
         let code = pick(&output, "AZ-RC").and_then(|text| text.parse::<i32>().ok()).unwrap_or(1);
         let json = values(&output.stdout, "AZ-JSON", ANSWER_MAX).into_iter().next().unwrap_or("");
         let said = values(&output.stdout, "AZ-ERR", ANSWER_MAX).into_iter().next().unwrap_or("").trim();
@@ -1255,7 +1278,7 @@ mod remote_list {
         let proxies = names
             .into_iter()
             .map(|name| {
-                let (sites, memory) = match ask(ssh, home, &name) {
+                let (sites, memory) = match ask(ssh, home, &name, site) {
                     Ok((mut rows, memory)) => {
                         // A server that has no such site is a row that says so, not a failure.
                         if let Some(host) = site {

@@ -119,13 +119,13 @@ fn a_small_chart_keeps_its_gutter_whatever_the_unit() {
 #[test]
 fn the_tooltip_writes_the_unit_after_the_value() {
     with_state(load("%"), |st| {
-        assert_eq!(st.tooltip_text(0, 1), "CPU, Feb: 40%");
+        assert_eq!(st.tooltip_text(0, 1, "Other"), "CPU, Feb: 40%");
     });
     with_state(load(" ms"), |st| {
-        assert_eq!(st.tooltip_text(0, 3), "CPU, Apr: 60 ms");
+        assert_eq!(st.tooltip_text(0, 3, "Other"), "CPU, Apr: 60 ms");
     });
     with_state(load(""), |st| {
-        assert_eq!(st.tooltip_text(0, 3), "CPU, Apr: 60");
+        assert_eq!(st.tooltip_text(0, 3, "Other"), "CPU, Apr: 60");
     });
 }
 
@@ -134,15 +134,15 @@ fn the_tooltip_of_a_number_axis_and_of_bars_and_of_a_time_axis_writes_the_unit_t
     let numbers = Chart::create(ChartKind::Scatter, 640.0, 320.0)
         .with_y_unit(AzString::from("%"))
         .with_added_series(series("CPU", &[10.0, 40.0]));
-    with_state(numbers, |st| assert_eq!(st.tooltip_text(0, 1), "CPU, 1: 40%"));
+    with_state(numbers, |st| assert_eq!(st.tooltip_text(0, 1, "Other"), "CPU, 1: 40%"));
     let mut bars = load("kg");
     bars.kind = ChartKind::Bar;
-    with_state(bars, |st| assert_eq!(st.tooltip_text(0, 0), "CPU, Jan: 10kg"));
+    with_state(bars, |st| assert_eq!(st.tooltip_text(0, 0, "Other"), "CPU, Jan: 10kg"));
     let time = Chart::create(ChartKind::Line, 640.0, 320.0)
         .with_x_time(true)
         .with_y_unit(AzString::from("%"))
         .with_added_series(series_xy("CPU", &[(1_796_826_720.0, 10.0), (1_796_826_780.0, 20.0)]));
-    with_state(time, |st| assert_eq!(st.tooltip_text(0, 0), "CPU, 2026-12-09 14:32: 10%"));
+    with_state(time, |st| assert_eq!(st.tooltip_text(0, 0, "Other"), "CPU, 2026-12-09 14:32: 10%"));
 }
 
 #[test]
@@ -151,7 +151,7 @@ fn the_tooltip_of_a_pie_writes_the_unit_after_the_slice_value_and_before_the_sha
         .with_categories(months())
         .with_y_unit(AzString::from("kg"))
         .with_added_series(series("Share", &[1.0, 2.0, 3.0, 4.0]));
-    with_state(pie, |st| assert_eq!(st.tooltip_text(0, 2), "Mar: 3kg (30%)"));
+    with_state(pie, |st| assert_eq!(st.tooltip_text(0, 2, "Other"), "Mar: 3kg (30%)"));
 }
 
 // ---- the text of the summary and the table ----
@@ -183,7 +183,7 @@ fn the_table_writes_the_unit_after_every_value_that_is_a_y() {
         .with_y_unit(AzString::from("%"))
         .with_added_series(series("a", &many));
     let (head, rows) = table_rows(&big);
-    assert_eq!(head[2], "Lowest");
+    assert_eq!(crate::engine_words::in_english(&head[2]), "Lowest");
     assert_eq!(rows[0][1], "101", "a count of points has no unit");
     assert_eq!(rows[0][2], "0%");
     assert!(rows[0][3].ends_with('%') && rows[0][4].ends_with('%') && rows[0][5].ends_with('%'), "{:?}", rows[0]);

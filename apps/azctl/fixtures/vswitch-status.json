@@ -1,0 +1,6 @@
+{"contract":1,"command":"vswitch status","env":"dev","at":1760100000,
+ "nodes":[
+  {"node":"n1","node_id":1,"row":"10.42.0.1","state":"up","iface":"vlan4000","address":"10.42.0.1/24","vlan_id":4000,"mtu":1400,"error":null,"in_use":true},
+  {"node":"n2","node_id":2,"row":"10.42.0.2","state":"failed","iface":"vlan4000","address":"10.42.0.2/24","vlan_id":4000,"mtu":1400,"error":"rtnetlink refused the link: Operation not supported (os error 95) (the kernel may lack CONFIG_VLAN_8021Q)","in_use":false},
+  {"node":"n3","node_id":3,"row":null,"state":"off","iface":null,"address":null,"vlan_id":null,"mtu":null,"error":null,"in_use":false}],
+ "ok":false}

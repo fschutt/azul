@@ -1,0 +1,17 @@
+# row: W1S9D-g-leave-deleting
+# why: an account being deleted leaves Deleting at the next settle, a payment included (S9D-15 g)
+# killers: azlin-registry:s9d_07_and_only_the_lapse
+#   azlin-registry:s9d_15_a_payment_during_deleting_does_not_leave_it
+#   azlin-registry:s9d_16_marks_and_deletions
+diff --git a/iso/crates/azlin-registry/src/account/lifecycle.rs b/iso/crates/azlin-registry/src/account/lifecycle.rs
+--- a/iso/crates/azlin-registry/src/account/lifecycle.rs
++++ b/iso/crates/azlin-registry/src/account/lifecycle.rs
+@@ -278,7 +278,7 @@
+         holds = plus(holds, ReadOnlyWhy::Operator);
+     }
+     // a deletion's cool-off: it reads and cannot write; a finished ban takes the account from it
+-    if a.state == AccountState::Deleting && !ban_over {
++    if false && a.state == AccountState::Deleting && !ban_over {
+         return Derived {
+             state: AccountState::Deleting,
+             holds,

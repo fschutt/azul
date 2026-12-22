@@ -1,0 +1,10 @@
+{"contract":1,"command":"payments cash activate","env":"dev","at":1759900000,
+ "action":"payments cash activate","dry_run":true,
+ "summary":"Activate cash checkout ck_aaaqeayeaudaocajbifqydiob4: EUR 11.88 arrived for EUR 11.88",
+ "steps":["post a `paid` event for checkout ck_aaaqeayeaudaocajbifqydiob4 (EUR 11.88, provider_ref cash) to http://127.0.0.1:8081/v1/webhook/provider, signed with the webhook secret: the provider's path (payment_events, the tax journal, the drive sealed to the customer's claim key)",
+   "the customer's app finds its drive at its next daily poll; nobody tells the customer (CONTRACT cash v1)"],
+ "warnings":[],
+ "costs_money":false,"destructive":false,"done":false,
+ "details":{"checkout_id":"ck_aaaqeayeaudaocajbifqydiob4","amount_cents":1188,"received_cents":1188,
+   "tier":"100GB","months":12,"token_url":"http://127.0.0.1:8081"},
+ "result":null}

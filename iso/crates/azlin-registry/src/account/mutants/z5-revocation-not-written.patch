@@ -1,0 +1,16 @@
+# row: W1S9D-z5-revocation-not-written
+# why: the revocation is computed and never written: the stored anchors keep the key trusted (S9D-23)
+# killers: azlin-registry:s9d_23_a_signed_row_sets_revoked_from_in_the_stored_window
+#   azlin-registry:s9d_23_a_revocation_reaches_the_entitlements_that_follow
+diff --git a/iso/crates/azlin-registry/src/account/keyrev.rs b/iso/crates/azlin-registry/src/account/keyrev.rs
+--- a/iso/crates/azlin-registry/src/account/keyrev.rs
++++ b/iso/crates/azlin-registry/src/account/keyrev.rs
+@@ -176,7 +176,7 @@
+         return Ok(Applied::nothing(reply));
+     }
+     Ok(Applied {
+-        changes: vec![Change::PutAnchors(revoked)],
++        changes: Vec::new(),
+         events: Vec::new(),
+         effects: Vec::new(),
+         reply,

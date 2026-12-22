@@ -1,0 +1,34 @@
+id = "merge-versions-no-false-conflict"
+class = "merge"
+title = "One device saves five versions while the other is off, then edits right after its own upload: no conflict copy, every version kept on the drive"
+rules = ["C1", "C3", "D2"]
+sources = ["SYNCCOM-015", "ICLOUD-009", "ICLOUD-021", "TERABOX-006", "DEGOO-004", "KDRIVE-016"]
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "write", device = "a", path = "report.txt", text = "v1" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "write", device = "a", path = "report.txt", text = "v2" },
+  { do = "sync", device = "a" },
+  { do = "write", device = "a", path = "report.txt", text = "v3" },
+  { do = "sync", device = "a" },
+  { do = "write", device = "a", path = "report.txt", text = "v4" },
+  { do = "sync", device = "a" },
+  { do = "write", device = "a", path = "report.txt", text = "v5" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "write", device = "b", path = "report.txt", text = "v6 from b" },
+  { do = "sync", device = "b" },
+  { do = "write", device = "b", path = "report.txt", text = "v7 from b" },
+  { do = "sync", device = "b" },
+  { do = "sync", device = "a" },
+]
+expect = [
+  { check = "file", device = "a", path = "report.txt", text = "v7 from b" },
+  { check = "conflict_copies", device = "a", path = "report.txt", count = 0 },
+  { check = "conflict_copies", device = "b", path = "report.txt", count = 0 },
+  { check = "kept", texts = ["v1", "v2", "v3", "v4", "v5", "v6 from b"] },
+]

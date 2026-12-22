@@ -27,6 +27,7 @@ use serde_json::{json, Value};
 
 use crate::{
     apt, check, ci_files,
+    ci_ref::{self, RunRef},
     event::Event,
     export::Unknown,
     expr::Tri,
@@ -160,6 +161,20 @@ pub fn first_blocker(verdict: &JobVerdict) -> String {
 pub fn fate_of(workflow: &Workflow, job: &Job, verdict: Option<&JobVerdict>, listing: &Listing) -> Fate {
     if matches!(job.condition, Tri::False) {
         return Fate::Skip("its `if:` is false for this event".to_string());
+    }
+    if job.condition == Tri::Unknown {
+        // a job that is meant for one branch does not run for a commit whose branch nobody named
+        if let Some(name) = job.asks.iter().find(|name| ci_ref::about(name) && workflow.facts.get(name).is_unknown()) {
+            let says = match name.to_ascii_lowercase().as_str() {
+                "github.ref" | "github.ref_name" | "github.ref_type" | "github.event.ref" => ": --as refs/heads/NAME says it",
+                "github.base_ref" | "github.head_ref" | "github.event.pull_request.base.ref" | "github.event.pull_request.head.ref" => ": --as refs/pull/NUMBER/merge --base BRANCH --head BRANCH says it",
+                _ => "",
+            };
+            return Fate::Block(format!("its `if:` asks for {name}, and that is not known for this commit{says}"));
+        }
+        if let Some(name) = job.asks_of_ref.first() {
+            return Fate::Block(format!("its `if:` asks for {name}, which follows from the branch or tag, and that is not known before the run"));
+        }
     }
     if let Some(file) = &job.reusable {
         // a call that was read is replaced by the jobs of the called file: a call that is left here is unread
@@ -820,7 +835,7 @@ pub struct Spawner {
     /// The event of the run (`push`, `pull_request`): the job sees it as `GITHUB_EVENT_NAME`.
     pub event: Option<String>,
     /// The ref of the run (`refs/heads/master`): the job sees it as `GITHUB_REF` and its short name as `GITHUB_REF_NAME`.
-    pub reference: Option<String>,
+    pub reference: Option<RunRef>,
     /// The restore steps of the step cache that miss in this run: names, or `all` (`--bust-cache`).
     pub bust: Vec<String>,
     /// The host's pool while `[sched] on` (`fifo:PATH`): handed to each job as `AZCI_JOBSERVER`. `None`: nothing is handed.
@@ -887,8 +902,13 @@ impl Launcher for Spawner {
         if let Some(auth) = &self.jobserver {
             command.env(crate::sched::JOBSERVER_VARIABLE, auth);
         }
-        if let Some(reference) = &self.reference {
-            command.env("GITHUB_REF", reference).env("GITHUB_REF_NAME", crate::github::ref_name(reference));
+        // what the terminal of the person says about another ref is not handed on
+        for name in ci_ref::VARIABLES {
+            command.env_remove(name);
+        }
+        command.env(crate::github::OF_A_RUN, "1");
+        if let Some(at) = &self.reference {
+            command.envs(at.variables());
         }
         command
             .env("AZCI_CI_CODE_FILE", &code)
@@ -908,13 +928,15 @@ impl Launcher for Spawner {
 // ---------------------------------------------------------------------------------------------------------------
 // the command
 
-const USAGE: &str = "usage: azci run [ci:push | ci:pr | ci:EVENT | FILE.yml...] [--ref REF] [--node here] [--parallel N] [--no-cache] [--bust-cache NAME,NAME|all] [--dry] [--json] [--manifest FILE]";
+const USAGE: &str = "usage: azci run [ci:push | ci:pr | ci:EVENT | FILE.yml...] [--ref REF] [--as FULLREF [--base BRANCH] [--head BRANCH] [--action WORD]] [--node here] [--parallel N] [--no-cache] [--bust-cache NAME,NAME|all] [--dry] [--json] [--manifest FILE]";
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Arguments {
     pub word: Option<String>,
     pub files: Vec<String>,
     pub reference: Option<String>,
+    /// `--as REF [--base BRANCH] [--head BRANCH]`: the ref that the commit is run for, in full.
+    pub at: Option<RunRef>,
     pub node: Option<String>,
     pub parallel: Option<usize>,
     pub dry: bool,
@@ -937,10 +959,15 @@ impl Arguments {
 
 pub fn parse(args: &[String]) -> Result<Arguments, String> {
     let mut out = Arguments::default();
+    let (mut base, mut head, mut action) = (None, None, None);
     let mut it = crate::args::Cursor::new(args);
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--ref" => out.reference = Some(it.value("--ref")?),
+            "--as" => out.at = Some(RunRef::parse(&it.value("--as")?).map_err(|why| format!("--as: {why}"))?),
+            "--base" => base = Some(it.value("--base")?),
+            "--head" => head = Some(it.value("--head")?),
+            "--action" => action = Some(it.value("--action")?),
             "--node" => out.node = Some(it.value("--node")?),
             "--parallel" => {
                 let text = it.value("--parallel")?;
@@ -966,6 +993,14 @@ pub fn parse(args: &[String]) -> Result<Arguments, String> {
     if out.word.is_some() && !out.files.is_empty() {
         return Err("name workflow files or a ci:EVENT word, not both".to_string());
     }
+    if base.is_some() || head.is_some() || action.is_some() {
+        let at = out.at.take().filter(|at| at.what() == ci_ref::Kind::Pull).ok_or("--base, --head and --action go with --as refs/pull/NUMBER/merge")?;
+        let at = at.between(base.as_deref(), head.as_deref())?;
+        out.at = Some(match action {
+            Some(word) => at.doing(&word).map_err(|why| format!("--action: {why}"))?,
+            None => at,
+        });
+    }
     Ok(out)
 }
 
@@ -986,32 +1021,34 @@ pub fn new_run(store: &Store) -> Result<(Code, PathBuf), String> {
     Err("no new code for the run".to_string())
 }
 
-/// A commit id as typed: 7 to 40 hexadecimal digits.
-fn is_sha(text: &str) -> bool {
-    (7..=40).contains(&text.len()) && text.chars().all(|c| c.is_ascii_hexdigit())
+/// The ref that a run is for: the one that `--as` says, else the one that `--ref` names without a doubt, else, in a job on GitHub, the one of
+/// its variables, else the branch of the checkout. A commit has no ref. A pull request that is run by hand goes into the main branch of the
+/// clone: that is a guess, and the line that comes with it says so.
+pub fn ref_of(options: &Arguments, repo: &Path, event: Option<&str>, variable: &dyn Fn(&str) -> Option<String>) -> Result<(Option<RunRef>, Option<String>), String> {
+    if let Some(at) = &options.at {
+        return Ok((Some(at.clone()), None));
+    }
+    let own = match &options.reference {
+        Some(name) => ci_ref::of_name(repo, name)?,
+        // the checkout of a job on GitHub is on no branch, and its variables say the ref
+        None if variable("GITHUB_ACTIONS").is_some_and(|value| value == "true") => ci_ref::given(variable).or_else(|| ci_ref::of_checkout(repo)),
+        None => ci_ref::of_checkout(repo),
+    };
+    if !event.is_some_and(|name| name.starts_with("pull_request")) || own.as_ref().is_some_and(|at| at.what() == ci_ref::Kind::Pull) {
+        return Ok((own, None));
+    }
+    let at = ci_ref::as_pull_request(repo, own.as_ref());
+    let says = "--as refs/pull/NUMBER/merge --base BRANCH";
+    let line = match at.as_ref().and_then(RunRef::base) {
+        Some(base) => format!("taken as a pull request into {base}, the main branch of origin: {says} names another"),
+        None => format!("the branch that the pull request goes into is not known: {says} says it"),
+    };
+    Ok((at, Some(line)))
 }
 
-/// The ref of a run as `GITHUB_REF` says it: a name that starts with `refs/` as it is, a tag `refs/tags/NAME` when the repository has
-/// only that tag, else `refs/heads/NAME`.
-pub fn full_ref(repo: &Path, name: &str) -> String {
-    if name.starts_with("refs/") {
-        return name.to_string();
-    }
-    let has = |reference: &str| {
-        Command::new("git")
-            .arg("-C")
-            .arg(repo)
-            .args(["rev-parse", "--verify", "-q", reference])
-            .output()
-            .is_ok_and(|out| out.status.success())
-    };
-    let branch = format!("refs/heads/{name}");
-    let tag = format!("refs/tags/{name}");
-    if !has(&branch) && has(&tag) {
-        tag
-    } else {
-        branch
-    }
+/// A variable of this process.
+pub fn variable(name: &str) -> Option<String> {
+    std::env::var(name).ok()
 }
 
 /// The files `git` has at `reference`, as a checkout of their own in `dir`. Returns the folder.
@@ -1046,6 +1083,12 @@ pub fn run_command(store: &Store, args: &[String]) -> Result<u8, String> {
     }
     let repo = check::repo_root().ok_or("no .github/workflows here; name a workflow file")?;
     let word = options.word.clone().or_else(|| options.files.is_empty().then(|| ci_files::DEFAULT_WORD.to_string()));
+    // found in the repository that the run is started in: the checkout of a commit is on no branch
+    let event = word.as_deref().map(ci_files::event_of).transpose()?;
+    let (at, line) = ref_of(&options, &repo, event.as_deref(), &variable)?;
+    if let Some(line) = line {
+        eprintln!("AzCI: {line}");
+    }
     // a plan that is only shown leaves no folder behind, unless a checkout of a ref needs one
     let (run, dir) = match options.run {
         Some(run) => {
@@ -1069,7 +1112,7 @@ pub fn run_command(store: &Store, args: &[String]) -> Result<u8, String> {
         }
         None => (repo.clone(), None),
     };
-    let result = run_in(store, &options, word.as_deref(), &root, run, &dir);
+    let result = run_in(store, &options, word.as_deref(), &root, at.as_ref(), run, &dir);
     if let Some(tree) = tree {
         forget_checkout(&repo, &tree);
     }
@@ -1104,19 +1147,21 @@ pub fn expected_compile(root: &Path, entries: &[Entry]) -> Option<(crate::cache_
     Some((crate::cache_meta::expected_compile(&packages, &stats, &cpu), cpu))
 }
 
-fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, run: Option<Code>, dir: &Path) -> Result<u8, String> {
-    let (files, event, label, branch): (Vec<PathBuf>, Option<Event>, String, Option<String>) = match word {
+fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, at: Option<&RunRef>, run: Option<Code>, dir: &Path) -> Result<u8, String> {
+    let (files, event, label): (Vec<PathBuf>, Option<Event>, String) = match word {
         Some(word) => {
             let name = ci_files::event_of(word)?;
-            let branch = options.reference.clone().filter(|r| !is_sha(r)).or_else(|| ci_files::current_branch(root));
-            let selection = ci_files::select(root, &name, branch.as_deref())?;
+            let selection = ci_files::select(root, &name, at)?;
             if selection.files.is_empty() {
                 return Err(format!("{word} starts no workflow file here:\n  {}", selection.notes.join("\n  ")));
             }
+            for (_, line) in &selection.kept_out {
+                eprintln!("AzCI: {line}");
+            }
             let event = Event::from_args(Some(&name), &[])?;
-            (selection.files, event, word.to_string(), branch)
+            (selection.files, event, word.to_string())
         }
-        None => (options.files.iter().map(PathBuf::from).collect(), None, options.files.join(", "), None),
+        None => (options.files.iter().map(PathBuf::from).collect(), None, options.files.join(", ")),
     };
     let catalogue = check::catalogue_of(&options.manifests)?;
     check::require_tool_list(&catalogue)?;
@@ -1126,12 +1171,11 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, r
     // what the restore steps of the step cache would say: only a plan that is shown asks the index of the entries
     let mut step_lines: Vec<String> = Vec::new();
     let mut step_cache = options.dry.then(|| {
-        let reference = branch.as_deref().map(|name| full_ref(root, name));
-        let run_info = crate::step_plan::Run::for_event(root, event.as_ref().map(|e| e.name.as_str()), reference.as_deref(), options.bust.clone());
+        let run_info = crate::step_plan::Run::for_event(root, event.as_ref().map(|e| e.name.as_str()), at.map(RunRef::full), options.bust.clone());
         (crate::step_plan::open_cache(), run_info)
     });
     for file in &files {
-        let (workflow, _) = check::read_for(file, event.as_ref(), branch.as_deref(), true)?;
+        let (workflow, _) = check::read_for(file, event.as_ref(), at, true)?;
         let report = check::check(&workflow, &catalogue, Some(root));
         let verdicts = verdict::judge(&workflow, &report, &table, &catalogue, None);
         entries.extend(entries_of(file, &workflow, &report, &verdicts, &catalogue, &listing));
@@ -1146,7 +1190,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, r
     // the print of each job: what makes a job the same as one that passed before
     match ci_cache::Tree::read(root) {
         Ok(tree) => {
-            let prints = ci_cache::prints(&entries, &tree, root, &ci_cache::engine_mark());
+            let prints = ci_cache::prints(&entries, &tree, root, &ci_cache::engine_mark(), &ci_cache::about(event.as_ref().map(|e| e.name.as_str()), at));
             for (entry, print) in entries.iter_mut().zip(prints) {
                 entry.print = print;
             }
@@ -1196,7 +1240,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, r
         dir: dir.to_path_buf(),
         no_cache: options.no_cache,
         event: event.as_ref().map(|e| e.name.clone()),
-        reference: branch.as_deref().map(|name| full_ref(root, name)),
+        reference: at.cloned(),
         bust: options.bust.clone(),
         jobserver: None,
     };

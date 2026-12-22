@@ -56,6 +56,7 @@ pub fn phone(cx: &Cx) -> Dom {
     // the first mount of the screens says the window is ready (the timer, the connection): the phones' shells never call the window's
     // creation callback, and every shell reports a mount
     .with_callback(EventFilter::Component(ComponentEventFilter::AfterMount), cx.data.clone(), super::glue::on_window_ready)
+    .with_callback(EventFilter::Window(WindowEventFilter::VirtualKeyDown), cx.data.clone(), super::glue::on_key)
     .with_child(screen);
     if let Some((key, _)) = &ui.toast {
         shell.add_child(toast(cx, &cx.t(key)));

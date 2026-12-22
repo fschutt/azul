@@ -1,0 +1,185 @@
+{
+ "contract": 1,
+ "command": "prices competitors apply",
+ "env": "dev",
+ "at": 1791590400,
+ "action": "prices competitors apply",
+ "dry_run": true,
+ "summary": "sign the competitor table as version 1",
+ "steps": [
+  "sign 16 plans read on 2026-10-14 with the operator's key",
+  "insert them into competitor_tables"
+ ],
+ "warnings": [],
+ "costs_money": false,
+ "destructive": false,
+ "done": false,
+ "details": {
+  "version": 1,
+  "read_on": "2026-10-14",
+  "note": "",
+  "plans": [
+   {
+    "provider": "iCloud+",
+    "plan": "iCloud+ 50 GB",
+    "size_gb": 50,
+    "month_cents": 99,
+    "year_cents": null,
+    "currency": "EUR",
+    "read_on": "2026-10-14",
+    "source": "https://support.apple.com/en-us/108047"
+   },
+   {
+    "provider": "iCloud+",
+    "plan": "iCloud+ 200 GB",
+    "size_gb": 200,
+    "month_cents": 299,
+    "year_cents": null,
+    "currency": "EUR",
+    "read_on": "2026-10-14",
+    "source": "https://support.apple.com/en-us/108047"
+   },
+   {
+    "provider": "iCloud+",
+    "plan": "iCloud+ 2 TB",
+    "size_gb": 2000,
+    "month_cents": 999,
+    "year_cents": null,
+    "currency": "EUR",
+    "read_on": "2026-10-14",
+    "source": "https://support.apple.com/en-us/108047"
+   },
+   {
+    "provider": "iCloud+",
+    "plan": "iCloud+ 6 TB",
+    "size_gb": 6000,
+    "month_cents": 2999,
+    "year_cents": null,
+    "currency": "EUR",
+    "read_on": "2026-10-14",
+    "source": "https://support.apple.com/en-us/108047"
+   },
+   {
+    "provider": "iCloud+",
+    "plan": "iCloud+ 12 TB",
+    "size_gb": 12000,
+    "month_cents": 5999,
+    "year_cents": null,
+    "currency": "EUR",
+    "read_on": "2026-10-14",
+    "source": "https://support.apple.com/en-us/108047"
+   },
+   {
+    "provider": "Google One",
+    "plan": "Basic 100 GB",
+    "size_gb": 100,
+    "month_cents": 199,
+    "year_cents": 1999,
+    "currency": "EUR",
+    "read_on": "2026-10-14",
+    "source": "https://one.google.com/about/plans?hl=de&gl=DE"
+   },
+   {
+    "provider": "Google One",
+    "plan": "AI Plus 2 TB",
+    "size_gb": 2000,
+    "month_cents": 999,
+    "year_cents": 9999,
+    "currency": "EUR",
+    "read_on": "2026-10-14",
+    "source": "https://one.google.com/about/plans?hl=de&gl=DE"
+   },
+   {
+    "provider": "Google One",
+    "plan": "AI Pro 5 TB",
+    "size_gb": 5000,
+    "month_cents": 2199,
+    "year_cents": 21999,
+    "currency": "EUR",
+    "read_on": "2026-10-14",
+    "source": "https://one.google.com/about/plans?hl=de&gl=DE"
+   },
+   {
+    "provider": "Proton Drive",
+    "plan": "Drive Plus 200 GB",
+    "size_gb": 200,
+    "month_cents": 499,
+    "year_cents": 4788,
+    "currency": "EUR",
+    "read_on": "2026-10-14",
+    "source": "https://proton.me/drive/pricing?currency=EUR"
+   },
+   {
+    "provider": "Proton Drive",
+    "plan": "Unlimited 500 GB",
+    "size_gb": 500,
+    "month_cents": 1299,
+    "year_cents": null,
+    "currency": "EUR",
+    "read_on": "2026-10-14",
+    "source": "https://proton.me/drive/pricing?currency=EUR"
+   },
+   {
+    "provider": "Proton Drive",
+    "plan": "Business 1 TB",
+    "size_gb": 1000,
+    "month_cents": 999,
+    "year_cents": 9588,
+    "currency": "EUR",
+    "read_on": "2026-10-14",
+    "source": "https://proton.me/drive/pricing?currency=EUR"
+   },
+   {
+    "provider": "Proton Drive",
+    "plan": "Duo 2 TB",
+    "size_gb": 2000,
+    "month_cents": 1999,
+    "year_cents": 17988,
+    "currency": "EUR",
+    "read_on": "2026-10-14",
+    "source": "https://proton.me/drive/pricing?currency=EUR"
+   },
+   {
+    "provider": "Proton Drive",
+    "plan": "Family 3 TB",
+    "size_gb": 3000,
+    "month_cents": 2999,
+    "year_cents": 28788,
+    "currency": "EUR",
+    "read_on": "2026-10-14",
+    "source": "https://proton.me/drive/pricing?currency=EUR"
+   },
+   {
+    "provider": "pCloud",
+    "plan": "Premium 500 GB",
+    "size_gb": 500,
+    "month_cents": 499,
+    "year_cents": 4999,
+    "currency": "EUR",
+    "read_on": "2026-10-14",
+    "source": "https://www.pcloud.com/cloud-storage-pricing-plans.html"
+   },
+   {
+    "provider": "pCloud",
+    "plan": "Premium Plus 2 TB",
+    "size_gb": 2000,
+    "month_cents": 999,
+    "year_cents": 9999,
+    "currency": "EUR",
+    "read_on": "2026-10-14",
+    "source": "https://www.pcloud.com/cloud-storage-pricing-plans.html"
+   },
+   {
+    "provider": "pCloud",
+    "plan": "Ultra 10 TB",
+    "size_gb": 10000,
+    "month_cents": 2999,
+    "year_cents": 29999,
+    "currency": "EUR",
+    "read_on": "2026-10-14",
+    "source": "https://www.pcloud.com/cloud-storage-pricing-plans.html"
+   }
+  ]
+ },
+ "result": null
+}

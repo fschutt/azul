@@ -229,14 +229,15 @@ fn spacer_heights(
 }
 
 /// A spacer `px` tall: the rows above or below the window of a windowed list.
+#[allow(clippy::cast_possible_truncation)] // px, from an f32 and no larger
 fn window_spacer(px: f32, which: &'static str) -> Dom {
-    Dom::create_div()
-        .with_css_props(CssPropertyWithConditionsVec::from_vec(vec![
-            decl::px_height(px),
-            decl::no_shrink(),
-            decl::grow(0),
-        ]))
-        .with_key((ROW_KEY, which))
+    crate::widgets::window_spacer(
+        vec![decl::no_shrink(), decl::grow(0)],
+        f64::from(px),
+        f64::from(azul_css::props::basic::pixel::MAX_LENGTH_PX),
+        |piece| decl::px_height(piece as f32),
+    )
+    .with_key((ROW_KEY, which))
 }
 
 /// The class every row carries: how the arrow-key handler finds the rows.

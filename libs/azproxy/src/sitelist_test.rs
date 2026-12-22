@@ -409,8 +409,8 @@ mod remote {
                 let script = list_script(&instance, site);
                 parses(&script);
                 assert!(script.contains(&format!("runuser -u {} --", instance.user())) && script.contains(&format!("sudo -n -u {}", instance.user())), "{script}");
-                assert!(script.contains("site list --root \"$ROOT\" --json") && script.contains("AZ-ERROR=not-installed") && script.contains("AZ-JSON="), "{script}");
-                assert_eq!(script.contains("--site 'a.test'") || script.contains("--site a.test"), site.is_some(), "{script}");
+                assert!(script.contains("--root \"$ROOT\" --json") && script.contains("AZ-ERROR=not-installed") && script.contains("AZ-JSON="), "{script}");
+                assert_eq!(words_of(&script, "R")[..2], ["site".to_string(), if site.is_some() { "show" } else { "list" }.to_string()], "{script}");
             }
         }
     }
@@ -427,6 +427,49 @@ mod remote {
         assert_eq!(ssh.scripts().len(), 2);
         assert!(found.text(None, "").contains("\n  two   DOWN      "), "{}", found.text(None, ""));
         assert_eq!(found.proxies.iter().map(|proxy| proxy.address.as_str()).collect::<Vec<_>>(), ["example.org", "example.org"]);
+    }
+
+    /// The steps of the day are in the answer for one site only, so the server has to hear which one.
+    #[test]
+    fn the_server_is_told_the_site() {
+        let (_dir, home) = home_of_two();
+        let ssh = Scripted::new(1).answering(vec![answer(vec![info("a.test", Some(7))]), answer(Vec::new())]);
+        pin(&home.known_hosts(), &ssh.key).unwrap();
+        let found = listing(&ssh, &home, &Scope::Network("main".to_string()), Some("a.test"), NOW).unwrap();
+        assert_eq!((found.proxies[0].sites.clone(), found.proxies[1].sites.clone()), (Ok(vec![info("a.test", Some(7))]), Ok(Vec::new())));
+        assert!(ssh.scripts().iter().all(|script| words_of(script, "R") == ["site", "show", "a.test", "--root", "R", "--json"]));
+    }
+
+    /// The words that the script gives to the program, with `root` for its folder.
+    fn words_of(script: &str, root: &str) -> Vec<String> {
+        let line = script.lines().find(|line| line.starts_with("OUT=$(")).unwrap();
+        let words = line.split_once("\"$BIN\" ").unwrap().1.split_once(" 2>").unwrap().0;
+        words.split(' ').map(|word| word.trim_matches('\'').replace("\"$ROOT\"", root)).collect()
+    }
+
+    /// The very words of the script, with the program itself: the whole day of the site is in the answer, and it fits into what is read of it.
+    #[test]
+    fn the_program_knows_the_words_of_the_script_and_gives_the_day() {
+        use crate::traffic::{Report, Step, Sums, STEP_SECONDS};
+        let bench = super::bench();
+        let steps = (0..288u64).map(|at| Step { start: 6_000_000 * STEP_SECONDS + at * STEP_SECONDS, sums: Sums { requests: 1_234_567, errors: 12_345, cache_hits: 987_654, cache_asks: 1_111_111, app_us: 98_765_432_100, app_count: 123_456, database_us: 45_678_901_234, database_count: 1_234_567, bands: [38_580; 32] }, memory_bytes: 123_456_789, peak: 98_765, peak_at: NOW }).collect();
+        std::fs::create_dir_all(bench.store.traffic_file().parent().unwrap()).unwrap();
+        std::fs::write(bench.store.traffic_file(), Report { checked: NOW, versions: Vec::new(), steps }.to_text()).unwrap();
+        let ask = |site: Option<&str>| {
+            let env = crate::cli::Env { home: None, keychain: crate::keychain::Keychain::files(), exe_dir: None, ssh_dir: None, host_name: None, vars: crate::cli::Vars::default(), resolve: None, now: NOW, stdin: None, allow_classical_kex: false, cloudflare_api: None };
+            let line = words_of(&list_script(&Instance::default(), site), &bench.proxy.root().display().to_string());
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let code = crate::cli::run(&line, &env, &mut out, &mut err);
+            assert_eq!(code, 0, "{line:?}: {}", String::from_utf8_lossy(&err));
+            assert!(out.len() * 3 / 2 < remote_list::ANSWER_MAX, "{}", out.len());
+            serde_json::from_slice::<Value>(&out).unwrap()["proxies"][0]["sites"].clone()
+        };
+        let day = ask(Some("a.test"));
+        let first = &day[0]["traffic"]["steps"][0];
+        assert_eq!((day.as_array().unwrap().len(), day[0]["traffic"]["steps"].as_array().map(Vec::len), first[1].as_u64(), first[11].as_u64()), (1, Some(288), Some(1_234_567), Some(123_456)));
+        assert_eq!(ask(Some("b.test")), json!([]), "no such site is an answer, and no failure");
+        let all = ask(None);
+        assert!(all[0]["traffic"].is_object() && all[0]["traffic"]["steps"].is_null(), "the list of all sites stays short");
     }
 
     #[test]
@@ -594,4 +637,28 @@ fn pinned_flag_participates_in_agreement_and_proxy_memory_round_trips() {
     assert_eq!(old_mem, None);
     assert!(!old_sites[0].pinned);
     assert_eq!((old_sites[0].memory_index_bytes, old_sites[0].memory_body_bytes, old_sites[0].app_cache_bytes), (0, 0, 0));
+}
+
+/// A server that joined a network has the pages at once and the certificate only when somebody brings it. A name in DNS leads to it all the same.
+#[test]
+fn a_server_without_the_certificate_that_the_others_have_is_not_called_ok() {
+    let with = |state: &str, renewal: Option<&str>| {
+        let mut one = info("pages.example.org", Some(3));
+        one.certificate = Some(CertificateInfo { state: state.to_string(), days_left: 61, ended: false, renewal: renewal.map(str::to_string), failing: false });
+        one
+    };
+    let listing = |state: &str, renewal: Option<&str>| Listing { proxies: vec![proxy("web1", vec![with("serving", renewal)]), proxy("web2", vec![with(state, None)])] };
+    for state in ["self-signed", "none"] {
+        let text = listing(state, None).status_text(Some("main"), " --network main");
+        assert!(text.contains("web1.example.org   ok ") && text.contains("web2.example.org   PROBLEM "), "{text}");
+        assert!(text.contains("web2 has no certificate for pages.example.org, another server has: visitors get a warning there.") && !text.contains("are ok"), "{text}");
+        assert!(text.ends_with("Next: azproxy cert --network main --site pages.example.org --cert FILE --key FILE\n"), "{text}");
+    }
+    let renews = listing("self-signed", Some("renews by itself")).status_text(Some("main"), " --network main");
+    assert!(renews.ends_with("Next: azproxy cert pages.example.org --acme --network main\n"), "{renews}");
+    assert_eq!(listing("none", None).to_json()["sites"][0]["without_certificate"], serde_json::json!(["web2"]));
+    // A site that no server has a certificate for is as its owner left it: a first deploy, a site behind a TLS front.
+    let nowhere = Listing { proxies: vec![proxy("web1", vec![with("none", None)]), proxy("web2", vec![with("none", None)])] };
+    assert!(nowhere.status_text(None, "").contains("All 2 servers are ok."));
+    assert_eq!(nowhere.to_json()["sites"][0]["without_certificate"], serde_json::json!([]));
 }

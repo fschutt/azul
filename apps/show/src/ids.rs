@@ -35,14 +35,21 @@ pub fn backstage_page(name: &str) -> AzString {
     AzString::from(format!("__azshow_backstage-{}", name.to_lowercase().replace(' ', "-")))
 }
 
+/// The scroll box of the flow view; its document is `flow_view::HOST_ID`, a block of it `<that>-<block>`.
+pub const FLOW: AzString = AzString::from_const_str("__azshow_flow-canvas");
+
+/// The bubble of object `element` in the flow view.
+#[must_use]
+pub fn bubble(element: u64) -> String {
+    format!("__azshow_bubble{element}")
+}
+
 /// The organizing view: the endless column of slides.
 pub const SORTER: AzString = AzString::from_const_str("__azshow_sorter");
 /// The plus at the end of the organizing view's column.
 pub const SORTER_ADD: AzString = AzString::from_const_str("__azshow_sorter_add");
 /// The line where the title of a section is typed (over the slides).
 pub const SECTION_NAME: AzString = AzString::from_const_str("__azshow_section-name");
-/// The prefix of the title line of a slide in the outline: `__azshow_outline-title-<slide index>`.
-pub const OUTLINE_TITLE_PREFIX: &str = "__azshow_outline-title-";
 
 /// The prefix of a text box's ids: `__azshow_tb<element>` is its host (the
 /// contenteditable root), `__azshow_tb<element>-<paragraph>` a paragraph.

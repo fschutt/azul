@@ -1,0 +1,33 @@
+#cloud-config
+# The sync chaos guest: an unprivileged user with passwordless sudo (loop volumes, bind mounts,
+# mknod), the file system tools, the harness from a read-only 9p share, the results to a second.
+users:
+  - name: chaos
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    shell: /bin/bash
+packages:
+  - python3
+  - xfsprogs
+  - btrfs-progs
+  - exfatprogs
+  - dosfstools
+  - e2fsprogs
+  - attr
+  - iproute2
+  - rsync
+runcmd:
+  - mkdir -p /mnt/harness /mnt/results
+  - mount -t 9p -o trans=virtio,version=9p2000.L,ro harness /mnt/harness
+  - mount -t 9p -o trans=virtio,version=9p2000.L results /mnt/results
+  - rsync -a /mnt/harness/ /home/chaos/sync-chaos/
+  - chown -R chaos:chaos /home/chaos/sync-chaos
+  - mkfs.ext4 -q -F /dev/vdb && mkfs.xfs -q -f /dev/vdc && mkfs.btrfs -q -f /dev/vdd
+  - mkdir -p /mnt/ext4 /mnt/xfs /mnt/btrfs
+  - mount /dev/vdb /mnt/ext4 && mount /dev/vdc /mnt/xfs && mount /dev/vdd /mnt/btrfs
+  - chown chaos:chaos /mnt/ext4 /mnt/xfs /mnt/btrfs
+  - |
+    for fs in ext4 xfs btrfs; do
+      su chaos -c "cd /home/chaos/sync-chaos && xargs -a @ARGS_FILE@ -d '\n' python3 -m synchaos --vm-guest --work /mnt/$fs/work --json /tmp/$fs.json" > /tmp/$fs.log 2>&1 || true
+      cp /tmp/$fs.json /tmp/$fs.log /mnt/results/ 2>/dev/null || true
+    done
+  - poweroff

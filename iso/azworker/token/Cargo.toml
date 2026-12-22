@@ -1,0 +1,35 @@
+# The production token server (D54): `azlin-token` compiled to WebAssembly with workers-rs.
+# Built from this directory with `worker-build --release` (wrangler runs it); not a workspace member.
+[package]
+name = "azworker-token"
+version = "0.1.0"
+edition = "2021"
+# the workspace's license (iso/Cargo.toml); this crate is no member
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+azlin-token = { path = "../../crates/azlin-token" }
+azlin-proto = { path = "../../crates/azlin-proto" }
+worker = "0.8"
+worker-macros = "0.8"
+serde_json = "1"
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+# awaiting WebCrypto's promises (the account key signs there); already in Cargo.lock through worker
+wasm-bindgen-futures = "0.4"
+console_error_panic_hook = "0.1"
+# reading a request body in pieces under its cap (ARCH27 K8-16); already in Cargo.lock through worker
+futures-util = { version = "0.3", default-features = false }
+base64 = "0.22"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+# no `strip`: wasm-ld would drop `target_features`, and wasm-bindgen then fails to build the catch
+# wrappers that worker-build's --force-enable-abort-handler needs (workers-rs#1014, wasm-bindgen#5205);
+# wasm-opt strips the names afterwards anyway

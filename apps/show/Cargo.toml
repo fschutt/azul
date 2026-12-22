@@ -8,12 +8,12 @@ description = """
     AzShow - a PowerPoint-style presentation editor on the public azul API.
     The family's frame (a sidebar of the open decks and their slides with a
     rail of quick access, the tab ribbon, the status bar; a desktop's and a
-    phone's from one model), the slide canvas with selectable / movable /
-    resizable / rotatable objects and snapping guides next to the slide
-    thumbnails with sections and drag reorder, text edited in place with
-    AzWriter's rich text model, a notes pane that comes on demand, slide
-    sorter, outline and notes page views, the slide show full screen with a
-    presenter window (current, next, notes, timer). Decks are files:
+    phone's from one model), the whole deck as one flowing document in the
+    shared rich text editor, at one switch the slide canvas with selectable /
+    movable / resizable / rotatable objects and snapping guides next to the
+    slide thumbnails with sections and drag reorder, a notes pane that comes
+    on demand, slide sorter and notes page views, the slide show full screen
+    with a presenter window (current, next, notes, timer). Decks are files:
     show/<uuid>/deck.json and show/<uuid>/media/ through azlin-storage's
     LocalDrive, and `.show` files that open as decks; PDF export through
     azul's PDF path.

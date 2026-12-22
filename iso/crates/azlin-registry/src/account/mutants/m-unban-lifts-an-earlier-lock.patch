@@ -1,0 +1,15 @@
+# row: W1S9D-m-unban-lifts-an-earlier-lock
+# why: an unban in the grace clears the operator hold of a lock set before it (S9D-11)
+# killers: azlin-registry:s9d_11_unban_without_a_ban_and_in_the_grace
+diff --git a/iso/crates/azlin-registry/src/account/ban.rs b/iso/crates/azlin-registry/src/account/ban.rs
+--- a/iso/crates/azlin-registry/src/account/ban.rs
++++ b/iso/crates/azlin-registry/src/account/ban.rs
+@@ -110,7 +110,7 @@
+ pub(crate) fn unbanned(row: &AccountRow, now: LeaderTime) -> Option<AccountRow> {
+     let until = row.ban_until?;
+     let mut edited = row.clone();
+-    if is_over(Some(until), now) {
++    if true {
+         edited.holds = edited.holds.without(ReadOnlyWhy::Operator);
+     }
+     edited.ban_until = None;

@@ -16,10 +16,10 @@ use std::{
     fs,
     net::IpAddr,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-use azdrive_cli::tools::exit::Failure;
+use azdrive_cli::tools::exit::{self, Failure};
 use azlin_sdt::{
     text::{hex, unhex_vec},
     Suite,
@@ -45,6 +45,15 @@ pub const MOST_FILE_BYTES: u64 = 256 * 1024 * 1024;
 pub const MOST_LIVE_BYTES: u64 = 256 * 1024;
 /// The seconds a peer has to send a file.
 pub const FILE_SECONDS: u64 = 300;
+/// The seconds after which a peer is asked for no further file in one look: the other peers, and the list of the network, have their turn.
+/// What is left comes with the next look.
+pub const PEER_LOOK_SECONDS: u64 = 60;
+/// A number that is another one at every look, also when the looks come every full minute.
+fn turn(now: u64) -> usize {
+    let hash = azul_crypto::hash::blake3_256(&now.to_be_bytes());
+    usize::from(u16::from_be_bytes([hash[0], hash[1]]))
+}
+
 /// The bytes of the nonce of the seal.
 const NONCE: usize = azlin_sdt::suite::NONCE_BYTES;
 
@@ -71,6 +80,17 @@ pub fn live_of(site: &Store) -> Option<(u64, String)> {
         return None;
     }
     Some((name.split_once('-')?.0.parse().ok()?, name))
+}
+
+/// Whether this server keeps the signed file of `version` already, live or not: a version that waits for a rollout (the mode staged) or that
+/// was rolled back here is not asked for at every look.
+fn keeps(site: &Store, version: u64) -> bool {
+    let Ok(entries) = fs::read_dir(site.versions_dir()) else { return false };
+    entries.flatten().any(|entry| {
+        let name = entry.file_name();
+        let Some(name) = name.to_str().filter(|name| is_version_name(name)) else { return false };
+        name.split_once('-').and_then(|(number, _)| number.parse::<u64>().ok()) == Some(version) && entry.path().join(SIGNED_FILE).is_file()
+    })
 }
 
 /// The words that bind a seal to its network and question.
@@ -131,6 +151,8 @@ pub struct Question {
 pub enum What {
     Live,
     File { host: String, version: u64 },
+    /// The access settings, the sign-outs and the passkeys of a site ([`crate::visitor::share`]).
+    Access { host: String },
 }
 
 impl What {
@@ -138,6 +160,7 @@ impl What {
         match self {
             What::Live => "live".to_string(),
             What::File { host, version } => format!("file|{host}|{version}"),
+            What::Access { host } => format!("access|{host}"),
         }
     }
 }
@@ -158,6 +181,7 @@ pub fn question(path: &str) -> Option<Question> {
     let what = match &parts[2..] {
         ["live"] => What::Live,
         ["file", host, version] if crate::store::valid_site_name(host) => What::File { host: (*host).to_string(), version: version.parse().ok()? },
+        ["access", host] if crate::store::valid_site_name(host) => What::Access { host: (*host).to_string() },
         _ => return None,
     };
     Some(Question { network: (*network).to_string(), key, what })
@@ -176,8 +200,12 @@ pub fn answer(proxy: &Store, path: &str, client: Option<IpAddr>, rng: &mut dyn R
         return Some(http::plain(403, "this key is not a server of this network at this address", now));
     }
     let plain = match &asked.what {
-        What::Live => live_text(proxy).into_bytes(),
+        What::Live => live_text(proxy, &fingerprint(&asked.key), now).into_bytes(),
         What::File { host, version } => match signed_file(proxy, host, *version) {
+            Some(bytes) => bytes,
+            None => return Some(http::plain(404, "not found", now)),
+        },
+        What::Access { host } => match proxy.site(host).ok().and_then(|site| crate::visitor::share::export(&site, &fingerprint(&asked.key), now)) {
             Some(bytes) => bytes,
             None => return Some(http::plain(404, "not found", now)),
         },
@@ -194,12 +222,16 @@ fn is_member_at(list: &ProxyList, key: &[u8], client: Option<IpAddr>) -> bool {
     list.members.iter().any(|member| member.id == id && client.is_some_and(|ip| member.addresses.contains(&ip)))
 }
 
-/// `HOST VERSION` for each site with a live version whose signed file is kept, one line each.
+/// `HOST VERSION` for each site with a live version whose signed file is kept, one line each, and `access HOST DIGEST` for each site with
+/// access settings that are for the server `asker` too (a server that does not know them reads no version in such a line and goes on).
 #[must_use]
-pub fn live_text(proxy: &Store) -> String {
+pub fn live_text(proxy: &Store, asker: &str, now: u64) -> String {
     let mut text = String::new();
     for host in proxy.site_names() {
         let Ok(site) = proxy.site(&host) else { continue };
+        if let Some(bytes) = crate::visitor::share::export(&site, asker, now) {
+            text.push_str(&format!("access {host} {}\n", crate::visitor::share::digest(&bytes)));
+        }
         let Some((version, name)) = live_of(&site) else { continue };
         if site.versions_dir().join(&name).join(SIGNED_FILE).is_file() {
             text.push_str(&format!("{host} {version}\n"));
@@ -228,6 +260,7 @@ pub fn peer_url(address: IpAddr, port: Option<u16>, question: &Question) -> Stri
     let what = match &question.what {
         What::Live => "live".to_string(),
         What::File { host, version } => format!("file/{host}/{version}"),
+        What::Access { host } => format!("access/{host}"),
     };
     format!("{}{PREFIX}{}/{}/{what}", proxylist::peer_base(address, port), question.network, hex(&question.key))
 }
@@ -271,24 +304,53 @@ impl CatchUp<'_> {
         let mut done: Vec<String> = Vec::new();
         for network in proxylist::networks(self.store.root()) {
             let Ok(Some(list)) = proxylist::held(self.store.root(), &network) else { continue };
-            for peer in list.members.iter().filter(|member| member.id != own) {
+            'peers: for peer in list.members.iter().filter(|member| member.id != own) {
                 let live = Question { network: network.clone(), key: public.clone(), what: What::Live };
                 let Some((address, text)) = peer.addresses.iter().find_map(|address| self.ask(*address, peer.port, &live, &key.slot_secret, MOST_LIVE_BYTES, proxylist::PEER_SECONDS).map(|text| (*address, text))) else { continue };
                 let text = String::from_utf8_lossy(&text).to_string();
-                for line in text.lines() {
+                // Each site once for each peer, whether its file came or not, so that a peer cannot hold this loop with one name said often.
+                let mut asked: Vec<&str> = Vec::new();
+                let mut settings: Vec<&str> = Vec::new();
+                let since = Instant::now();
+                // Each look begins at another site, so that a large one whose file never comes in time does not keep its turn from the rest.
+                let mut told: Vec<&str> = text.lines().collect();
+                let sites = told.len().max(1);
+                told.rotate_left(turn(now) % sites);
+                // Who may see a site is asked before its versions, for all sites: a version is not shown before the rule that closes it.
+                for line in &told {
+                    let Some((host, digest)) = line.strip_prefix("access ").and_then(|rest| rest.split_once(' ')) else { continue };
+                    if settings.contains(&host) {
+                        continue;
+                    }
+                    if since.elapsed() > Duration::from_secs(PEER_LOOK_SECONDS) {
+                        lines.push(format!("{} took over {PEER_LOOK_SECONDS} seconds: the rest waits for the next look", peer.name));
+                        continue 'peers;
+                    }
+                    settings.push(host);
+                    lines.extend(self.access(&network, &public, &key.slot_secret, peer, address, host, digest, now));
+                }
+                for line in told {
                     let Some((host, version)) = line.split_once(' ') else { continue };
                     let Ok(version) = version.parse::<u64>() else { continue };
+                    if asked.contains(&host) {
+                        continue;
+                    }
                     if done.iter().any(|seen| seen == host) || !self.store.site_names().iter().any(|name| name == host) {
                         continue;
                     }
                     let Ok(site) = self.store.site(host) else { continue };
-                    if site.place().is_ok() || live_of(&site).is_some_and(|(have, _)| have >= version) {
+                    if site.place().is_ok() || live_of(&site).is_some_and(|(have, _)| have >= version) || keeps(&site, version) {
                         continue;
                     }
                     // A peer brings new versions of a site, never the first word on whose site it is.
-                    if !crate::status::load_publisher(&site).is_ok_and(|key| key.is_some()) {
+                    asked.push(host);
+                    let Ok(Some(pinned)) = crate::status::load_publisher(&site) else {
                         lines.push(format!("{host}: version {version} of {} is not taken: no publisher is pinned to this site yet", peer.name));
                         continue;
+                    };
+                    if since.elapsed() > Duration::from_secs(PEER_LOOK_SECONDS) {
+                        lines.push(format!("{} took over {PEER_LOOK_SECONDS} seconds: its other versions wait for the next look", peer.name));
+                        break;
                     }
                     let file = Question { network: network.clone(), key: public.clone(), what: What::File { host: host.to_string(), version } };
                     let max = MOST_FILE_BYTES.min(self.limits.sdt.container_bytes);
@@ -297,7 +359,7 @@ impl CatchUp<'_> {
                         continue;
                     };
                     done.push(host.to_string());
-                    lines.push(match self.take(&site, &bytes, now) {
+                    lines.push(match self.take(&site, &bytes, pinned, now) {
                         Ok(words) => format!("{host}: version {version} taken from {} ({words})", peer.name),
                         Err(failure) => format!("{host}: version {version} of {} refused: {}", peer.name, failure.message),
                     });
@@ -307,13 +369,38 @@ impl CatchUp<'_> {
         lines
     }
 
-    /// Takes the bytes of a signed file into the site as a push is taken.
-    fn take(&self, site: &Store, bytes: &[u8], now: u64) -> Result<String, Failure> {
-        site.ensure()?;
+    /// Asks a peer for the access settings, sign-outs and passkeys of a site when its digest is not the one of this server.
+    #[allow(clippy::too_many_arguments)]
+    fn access(&self, network: &str, public: &[u8], secret: &[u8; azlin_sdt::suite::KEY_BYTES], peer: &proxylist::Member, address: IpAddr, host: &str, digest: &str, now: u64) -> Vec<String> {
+        if !self.store.site_names().iter().any(|name| name == host) {
+            return Vec::new();
+        }
+        let ours = self.store.site(host).ok().and_then(|site| crate::visitor::share::export(&site, &fingerprint(public), now)).map(|bytes| crate::visitor::share::digest(&bytes));
+        if ours.as_deref() == Some(digest) {
+            return Vec::new();
+        }
+        let question = Question { network: network.to_string(), key: public.to_vec(), what: What::Access { host: host.to_string() } };
+        let Some(bytes) = self.ask(address, peer.port, &question, secret, crate::visitor::share::MOST_BYTES, FILE_SECONDS) else {
+            return vec![format!("access of {host}: {} did not answer", peer.name)];
+        };
+        match crate::visitor::share::take(self.store, host, &bytes, now) {
+            Ok(taken) => taken.into_iter().map(|line| format!("{line} (from {})", peer.name)).collect(),
+            Err(failure) => vec![format!("access of {host}: what {} gave is refused: {}", peer.name, failure.message)],
+        }
+    }
+
+    /// Takes the bytes of a signed file into the site as a push is taken, when the site is still the one that the file was asked for. The folder
+    /// of the site is never made here: it is gone when the owner removed the site while the peer was sending.
+    fn take(&self, site: &Store, bytes: &[u8], publisher: [u8; 32], now: u64) -> Result<String, Failure> {
+        if !site.root().is_dir() {
+            return Err(Failure::new(exit::REFUSED, "site-gone", "the site was taken away while the file was on its way"));
+        }
         let path: PathBuf = site.incoming_dir().join(format!("catchup-{}.sdt", std::process::id()));
-        fs::create_dir_all(site.incoming_dir()).map_err(|error| Failure::io(&site.incoming_dir().display().to_string(), &error))?;
+        if !site.incoming_dir().is_dir() {
+            fs::create_dir(site.incoming_dir()).map_err(|error| Failure::io(&site.incoming_dir().display().to_string(), &error))?;
+        }
         fs::write(&path, bytes).map_err(|error| Failure::io(&path.display().to_string(), &error))?;
-        let taken = crate::push::accept(site, self.limits, now, &path, false);
+        let taken = crate::push::accept_from_peer(site, self.limits, now, &path, publisher);
         let _ = fs::remove_file(&path);
         taken.map(|accepted| crate::push::describe(&accepted))
     }

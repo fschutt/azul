@@ -45,7 +45,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     browse::Place,
     fileops::{ConflictChoice, SourceItem, TransferKind},
-    ids, with_state, DriveState,
+    ids, with_state, DriveState, Popup,
 };
 
 /// The request and answer format this AzDrive speaks.
@@ -526,8 +526,9 @@ pub(crate) fn confirm(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState)
         .iter()
         .map(|e| (e.key.clone(), e.is_folder))
         .collect();
+    let picker_op = picker.request.op;
     let decision = decide(
-        picker.request.op,
+        picker_op,
         picker.request.multiple,
         &selected,
         s.prefix(),
@@ -540,15 +541,57 @@ pub(crate) fn confirm(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState)
             }
             crate::go(info, app, s, Place::folder(&drive_id, &key), true);
         }
-        Decision::Answer(keys) => answer_keys(info, app, s, keys),
+        Decision::Answer(keys) => pick(info, app, s, keys),
         Decision::NeedName => s.warn(Phrase::new("azdrive-pick-name-needed")),
         Decision::Nothing => {}
     }
 }
 
+/// The user picked `keys`: with the strip's button, Enter or a double-click in the list. Every way in
+/// goes through here, because the app that asked writes the file: from the answer on it is replaced
+/// without another word.
+pub(crate) fn pick(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, keys: Vec<String>) {
+    if let Some(keys) = picked(s, keys) {
+        answer_keys(info, app, s, keys);
+    }
+}
+
+/// `keys`, when they can be answered at once; `None` when the question "Replace?" is open now.
+fn picked(s: &mut DriveState, keys: Vec<String>) -> Option<Vec<String>> {
+    let op = s.picker.as_ref()?.request.op;
+    let Some(key) = file_to_replace(s, op, &keys) else {
+        return Some(keys);
+    };
+    s.popups_opened += 1;
+    s.popup.open(Popup::PickReplace { key });
+    None
+}
+
+/// The file of the open drive that saving as `keys` would replace: one the folder shows, or - on
+/// a drive on this computer - one that is there and hidden, or not listed yet.
+fn file_to_replace(s: &DriveState, op: PickOp, keys: &[String]) -> Option<String> {
+    let ([key], PickOp::Save) = (keys, op) else {
+        return None;
+    };
+    let listed = s.entry(key).is_some_and(|e| !e.is_folder);
+    let on_disk = || {
+        s.current_drive()
+            .and_then(|index| s.local_root(index))
+            .is_some_and(|root| crate::jobs::path_in(&root, key).is_file())
+    };
+    (listed || on_disk()).then(|| key.clone())
+}
+
+/// "Replace?" was answered with yes: the request gets the name.
+pub(crate) fn replace_confirmed(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
+    if let Some(Popup::PickReplace { key }) = s.popup.take() {
+        answer_keys(info, app, s, vec![key]);
+    }
+}
+
 /// Answers `keys` of the open drive: paths on this computer, handles (or fetched copies) of a
 /// cloud drive - when the request takes items from this kind of drive.
-pub(crate) fn answer_keys(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, keys: Vec<String>) {
+fn answer_keys(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, keys: Vec<String>) {
     let (Some(index), Some(drive_id)) = (s.current_drive(), s.current_drive_id()) else {
         return;
     };
@@ -851,10 +894,15 @@ pub(crate) fn strip(s: &DriveState, app: &RefAny) -> Option<Dom> {
                 .with_css("margin-right: 8px; color: system:text;"),
         )
         .with_child(
-            TextInput::create()
-                .with_text(AzString::from(shown))
-                .with_on_text_input(app.clone(), on_name_typed as TextInputOnTextInputCallbackType)
-                .with_accessibility_name(label("azdrive-pick-file-name"))
+            // Enter in the name saves (or opens) it, as in every file dialog.
+            crate::ui_dialogs::enter_presses(
+                TextInput::create()
+                    .with_text(AzString::from(shown))
+                    .with_on_text_input(app.clone(), on_name_typed as TextInputOnTextInputCallbackType)
+                    .with_accessibility_name(label("azdrive-pick-file-name")),
+                app.clone(),
+                on_ok,
+            )
                 .dom()
                 .with_id(ids::PICK_NAME)
                 .with_css("flex-grow: 1; min-width: 120px;"),

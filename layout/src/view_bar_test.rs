@@ -180,12 +180,12 @@ mod dom_pass {
         assert!(has_class(bar, VIEW_BAR_CLASS));
         let info = bar.root.get_accessibility_info().expect("a toolbar");
         assert!(matches!(info.role, AccessibilityRole::Toolbar));
-        assert_eq!(info.accessibility_name.as_option().map(|n| n.as_str()), Some("Compose"));
+        assert_eq!(info.accessibility_name.as_option().map(crate::engine_words::in_english).as_deref(), Some("Compose"));
 
         let back = descendant(bar, VIEW_BAR_BACK_CLASS).expect("the back button");
         let back_info = back.root.get_accessibility_info().expect("a button");
         assert!(matches!(back_info.role, AccessibilityRole::PushButton));
-        assert_eq!(back_info.accessibility_name.as_option().map(|n| n.as_str()), Some("Back"));
+        assert_eq!(back_info.accessibility_name.as_option().map(crate::engine_words::in_english).as_deref(), Some("Back"));
         assert!(!back.root.get_callbacks().as_ref().is_empty(), "a press on it closes the view");
 
         let title = descendant(bar, VIEW_BAR_TITLE_CLASS).expect("the title");

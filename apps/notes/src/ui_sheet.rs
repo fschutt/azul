@@ -103,7 +103,7 @@ pub(crate) fn sheet(s: &AppState, app: &RefAny, phone: bool) -> Option<Dom> {
 fn page_sheet(s: &AppState, sheet: ActionSheet, id: &str) -> Option<ActionSheet> {
     let note = s.library.get(id)?;
     let trashed = note.is_trashed();
-    let mut sheet = sheet.with_title(note.display_title(), note.home_notebook().replace('/', " \u{203a} "));
+    let mut sheet = sheet.with_title(note.shown_title(), note.home_notebook().replace('/', " \u{203a} "));
     if trashed {
         sheet = sheet.with_item(ActionSheetItem::create(label("aznotes-restore"), "restore_from_trash", RESTORE_TAG));
     }

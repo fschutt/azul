@@ -71,7 +71,14 @@ fn a_row_of_the_action_sheet_finds_its_entry_by_its_tag() {
 
 #[test]
 fn every_entry_has_an_icon_and_a_word_of_the_apps_resources() {
-    for list in [Overflow::Insert, Overflow::Shapes, Overflow::Text, Overflow::Group(Group::Illustrations)] {
+    for list in [
+        Overflow::Insert,
+        Overflow::Shapes,
+        Overflow::Text,
+        Overflow::Group(Group::Illustrations),
+        Overflow::Object,
+        Overflow::Drawing,
+    ] {
         assert!(list.key().starts_with("azshow-"), "{list:?}");
         for entry in list.entries() {
             assert!(!entry.icon.is_empty(), "{entry:?}");
@@ -80,4 +87,14 @@ fn every_entry_has_an_icon_and_a_word_of_the_apps_resources() {
             }
         }
     }
+}
+
+#[test]
+fn an_object_can_be_another_kind_and_a_shape_cannot() {
+    let commands = |list: Overflow| list.entries().into_iter().map(|e| e.command).collect::<Vec<_>>();
+    let object = commands(Overflow::Object);
+    assert_eq!(object.len(), 6);
+    assert_eq!(object[0], Command::ObjectKind(ObjectKind::Image));
+    assert_eq!(&object[4..], &commands(Overflow::Drawing)[..]);
+    assert_eq!(commands(Overflow::Drawing), [Command::ShowOnSlide, Command::Delete]);
 }

@@ -1,0 +1,27 @@
+{
+ "contract": 1,
+ "command": "image upload",
+ "env": "dev",
+ "at": 1759900000,
+ "action": "image upload",
+ "dry_run": false,
+ "summary": "Uploaded generic-x86-v1 v0.6.0: 45 chunks, then the images row",
+ "steps": [
+  "45 chunks into release_blobs, one per request",
+  "one batch: images (uploaded), image_profiles, image_sigs"
+ ],
+ "warnings": [],
+ "costs_money": false,
+ "destructive": false,
+ "done": true,
+ "details": {
+  "slug": "generic-x86-v1",
+  "version": "v0.6.0",
+  "chunks": 45,
+  "bytes": 47185920
+ },
+ "result": {
+  "ok": true,
+  "state": "uploaded"
+ }
+}

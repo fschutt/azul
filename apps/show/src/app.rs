@@ -9,6 +9,7 @@ use azul::{
     image::ImageRef,
     option::OptionString,
     vec::MonitorVec,
+    window::WindowFrame,
     widgets::{AdornerFrame, AdornerGuide, SidebarState},
 };
 use azul_appkit::{
@@ -21,39 +22,42 @@ use azul_storage::{Drive, LocalDrive};
 use crate::{
     args::Args,
     editor::Editor,
+    flow_ui::Reveal,
+    flow_view::FlowSession,
     limits,
     opening::{Opening, Pictures},
     pane,
     model::{
-        Align, AnimationEffect, Background, Blank, ChartKind, Color, Deck, ImageFit, LayoutKind, ShapeKind,
+        Align, AnimationEffect, Background, Blank, ChartKind, Color, Deck, ImageFit, LayoutKind, ObjectKind, ShapeKind,
         ShowState, SlideSize, TransitionKind, ZOrder,
     },
     storage::DeckSummary,
+    template_store::{Pick, TemplateSummary},
 };
 
 /// What the editor area shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
+    /// The deck as one flowing document (`flow_ui`): the view a presentation is written in.
+    Flow,
     /// The rail, the slide, the notes.
-    Normal,
+    Slides,
     /// The slide sorter.
     Sorter,
-    /// The outline.
-    Outline,
     /// The notes page.
     NotesPage,
 }
 
 impl View {
-    /// The status bar's view buttons, in order.
-    pub const ALL: [View; 4] = [View::Normal, View::Sorter, View::Outline, View::NotesPage];
+    /// The view buttons of the Present tab, in order.
+    pub const ALL: [View; 4] = [View::Flow, View::Slides, View::Sorter, View::NotesPage];
 
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            View::Normal => "Normal",
+            View::Flow => "Flow",
+            View::Slides => "Slides",
             View::Sorter => "Slide Sorter",
-            View::Outline => "Outline View",
             View::NotesPage => "Notes Page",
         }
     }
@@ -61,9 +65,9 @@ impl View {
     #[must_use]
     pub const fn icon(self) -> &'static str {
         match self {
-            View::Normal => "view_compact",
+            View::Flow => "article",
+            View::Slides => "view_compact",
             View::Sorter => "grid_view",
-            View::Outline => "format_list_bulleted",
             View::NotesPage => "sticky_note_2",
         }
     }
@@ -82,6 +86,8 @@ pub enum BackstagePage {
     Open,
     Save,
     Export,
+    /// The templates: a look with its layouts for the whole deck.
+    Template,
     Close,
     Options,
     About,
@@ -89,12 +95,13 @@ pub enum BackstagePage {
 
 impl BackstagePage {
     /// The navigation, top to bottom.
-    pub const NAV: [BackstagePage; 8] = [
+    pub const NAV: [BackstagePage; 9] = [
         BackstagePage::Info,
         BackstagePage::New,
         BackstagePage::Open,
         BackstagePage::Save,
         BackstagePage::Export,
+        BackstagePage::Template,
         BackstagePage::Close,
         BackstagePage::Options,
         BackstagePage::About,
@@ -108,6 +115,7 @@ impl BackstagePage {
             BackstagePage::Open => "Open",
             BackstagePage::Save => "Save",
             BackstagePage::Export => "Export",
+            BackstagePage::Template => "Template",
             BackstagePage::Close => "Close",
             BackstagePage::Options => "Options",
             BackstagePage::About => "About",
@@ -123,6 +131,7 @@ impl BackstagePage {
             BackstagePage::Open => "folder_open",
             BackstagePage::Save => "save",
             BackstagePage::Export => "ios_share",
+            BackstagePage::Template => "dashboard_customize",
             BackstagePage::Close => "close",
             BackstagePage::Options => "settings",
             BackstagePage::About => "help",
@@ -226,6 +235,8 @@ pub struct ShowRuntime {
     pub typed: String,
     /// The view to go back to.
     pub return_view: View,
+    /// The frame of the window before the show: a maximized window is maximized again.
+    pub return_frame: WindowFrame,
 }
 
 /// Where the presenter view opens (PowerPoint's Slide Show > Monitors): on a
@@ -301,6 +312,13 @@ impl PresenterMonitor {
     }
 }
 
+/// Whether the presenter's window opens: on the monitor it has (`on`), or when nobody can say how many there are. With one screen it would
+/// stand in front of the slides.
+#[must_use]
+pub const fn presenter_has_room(monitors: usize, on: Option<u32>) -> bool {
+    monitors == 0 || on.is_some()
+}
+
 /// What an export writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Export {
@@ -310,6 +328,8 @@ pub enum Export {
     Deck,
     /// The deck as a PowerPoint file.
     Pptx,
+    /// The deck as a folder with a Markdown file and its pictures.
+    Markdown,
 }
 
 /// The layout a new slide gets from the ribbon's New Slide, from its key and from the rail's "+": one
@@ -346,8 +366,14 @@ pub struct OpenDeck {
     pub collab: bool,
     /// A write of the deck is on its way.
     pub saving: bool,
+    /// Save was asked for while a write was on its way: the deck is written once more when that one has landed.
+    pub save_again: bool,
     /// The last write of the deck failed.
     pub save_failed: bool,
+    /// The deck closes as soon as its write has landed: on a full disk it stays, with everything in it.
+    pub closing: bool,
+    /// The write on its way came by itself (`commands::autosave`): nothing is said when it lands.
+    pub autosaved: bool,
     /// The deck has a file: it was opened from one, or written once.
     pub written: bool,
     /// The window's view when the deck was last left (`AppState::show_deck` hands it back).
@@ -357,10 +383,12 @@ pub struct OpenDeck {
     /// The number of the opening (`crate::opening`) whose whole file has not replaced this deck yet: the deck is the first slides of a
     /// PowerPoint file that is still being read. Such a deck is read-only, is not written, and counts as unchanged.
     pub opening: Option<u64>,
+    /// The flow view's document of the deck, from the first time the flow is shown (`crate::flow_ui::prepare`).
+    pub flow: Option<FlowSession>,
 }
 
 impl OpenDeck {
-    /// An open deck: `written` says its file exists already (it was read from it).
+    /// An open deck, in the view a presentation is written in: `written` says its file exists already (it was read from it).
     #[must_use]
     pub fn new(deck: Deck, media: HashMap<String, ImageRef>, written: bool) -> Self {
         Self {
@@ -368,11 +396,15 @@ impl OpenDeck {
             media,
             collab: false,
             saving: false,
+            save_again: false,
             save_failed: false,
+            closing: false,
+            autosaved: false,
             written,
-            view: View::Normal,
+            view: View::Flow,
             zoom: None,
             opening: None,
+            flow: None,
         }
     }
 
@@ -448,6 +480,18 @@ pub struct AppState {
     pub marquee: Option<AdornerFrame>,
     /// The decks File > Open lists.
     pub decks: Vec<DeckSummary>,
+    /// The templates of the data folder, as File > Template lists them after the ones the app brings.
+    pub templates: Vec<TemplateSummary>,
+    /// The titles of the slides changed while the person types in the flow: the slide list is drawn again on the next tick.
+    pub flow_titles: bool,
+    /// The click in the flow that is being answered was a bubble's (`crate::flow_ui`).
+    pub flow_bubble: bool,
+    /// Where the flow scrolls to once its document is laid out again.
+    pub flow_reveal: Option<Reveal>,
+    /// The object the picture that is being picked takes the place of; `None` for a picture of its own.
+    pub replace_object: Option<u64>,
+    /// What the system's clipboard held as text when an object was copied: something else there now was copied after the object.
+    pub object_copied_over: Option<String>,
     /// File > New: the theme, its colour variant, the font scheme, the size.
     pub new_theme: usize,
     pub new_variant: usize,
@@ -480,10 +524,14 @@ pub struct AppState {
     pub find: Option<crate::find::FindState>,
     /// The window is asking "save changes?" (the close guard).
     pub asking_close: bool,
+    /// Seconds since the decks with changes were last written by themselves.
+    pub autosave_secs: u32,
     /// The window closes once every write in flight is done and nothing is left to write.
     pub close_after_save: bool,
     /// Where the presenter view opens (remembered in settings.json).
     pub presenter_monitor: PresenterMonitor,
+    /// The frame the window goes back to after the last show.
+    pub return_frame: WindowFrame,
     /// The jobs of the files that are opening: the status bar says "Opening ..." with the progress of the one in front, and Cancel stops it.
     pub board: Board,
     /// The PowerPoint files that are opening, each with its jobs and the first slides its deck shows meanwhile.
@@ -529,7 +577,7 @@ impl AppState {
             open: Vec::new(),
             active: 0,
             screen: Screen::Editor,
-            view: View::Normal,
+            view: View::Flow,
             page: BackstagePage::New,
             ribbon_tab: START_TAB,
             zoom: None,
@@ -551,6 +599,12 @@ impl AppState {
             guides: Vec::new(),
             marquee: None,
             decks: Vec::new(),
+            templates: Vec::new(),
+            flow_titles: false,
+            flow_bubble: false,
+            flow_reveal: None,
+            replace_object: None,
+            object_copied_over: None,
             new_theme: 1,
             new_variant: 0,
             new_fonts: 0,
@@ -567,13 +621,21 @@ impl AppState {
             find: None,
             asking_close: false,
             close_after_save: false,
+            autosave_secs: 0,
             presenter_monitor: PresenterMonitor::Automatic,
+            return_frame: WindowFrame::Normal,
             board: Board::default(),
             opening: Vec::new(),
             next_opening: 0,
             pictures: Vec::new(),
             password_ask: None,
         }
+    }
+
+    /// Whether the deck `index` waits for its write to close and it landed: it goes now, unless it was edited again meanwhile.
+    #[must_use]
+    pub fn may_go(&self, index: usize) -> bool {
+        self.open.get(index).is_some_and(|d| d.closing && !d.saving && !d.save_failed && !d.editor.dirty)
     }
 
     /// Whether the shown deck is the first slides of a file that is still opening: it is read-only (`crate::opening`).
@@ -703,7 +765,7 @@ impl AppState {
             }
             None => {
                 self.active = 0;
-                self.view = View::Normal;
+                self.view = View::Flow;
                 self.zoom = None;
                 self.forget_transients();
             }
@@ -804,8 +866,14 @@ pub enum Command {
     ToggleCollab,
     /// Exports open deck `index`; it is shown first.
     ExportOf(usize, Export),
-    /// Asks for a `.show` file to open as a new deck.
+    /// Asks for a file to open as a new deck: `.show`, a PowerPoint file, Markdown.
     ImportDeck,
+    /// The shown deck takes this template.
+    TakeTemplate(Pick),
+    /// Asks for a template file (`.azshowtpl`) to add to the templates.
+    ImportTemplate,
+    /// Writes the saved template with this id as a file.
+    ExportTemplate(String),
     /// The shown deck takes this title (typed in the location).
     Rename(String),
     /// The section that starts at the slide with this id takes this title (typed in the row over the slides).
@@ -888,8 +956,14 @@ pub enum Command {
     ShowGoto(usize),
     // ---- view ----
     View(View),
-    /// Slide `n` (0-based) on the canvas, in the normal view.
+    /// Slide `n` (0-based): scrolled to in the flow, on the canvas in any other view.
     GoToSlide(usize),
+    /// The object with this id is selected in the flow and its options are shown (the Format tab).
+    SelectObject(u64),
+    /// The selected object becomes another kind of object where it stands; a picture is asked for with the file dialog.
+    ObjectKind(ObjectKind),
+    /// The object selected in the flow is shown on its slide.
+    ShowOnSlide,
     Zoom(i32),
     ZoomFit,
     /// Opens or closes the notes pane.
@@ -956,9 +1030,10 @@ mod tests {
 
     #[test]
     fn the_views_and_pages_know_their_place() {
-        assert_eq!(View::Outline.index(), 2);
+        assert_eq!(View::Sorter.index(), 2);
         assert_eq!(BackstagePage::Open.index(), 2);
-        assert_eq!(BackstagePage::NAV.len(), 8);
+        assert_eq!(BackstagePage::Template.index(), 5);
+        assert_eq!(BackstagePage::NAV.len(), 9);
         assert_eq!(BackstagePage::About.label(), "About");
     }
 }

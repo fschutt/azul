@@ -2,7 +2,8 @@
 //!
 //! `azul-doc deploy` runs it on the whole site (`full`), and `azul-doc marketing` on the root pages it wrote. The steps:
 //!
-//! 1. every page that holds a token is resolved ([`super::resolve::resolve_page`]);
+//! 1. every page that holds a token is resolved ([`super::resolve::resolve_page`]), a page below `/<code>/` with the words of that
+//!    released language, and any other page in English;
 //! 2. every page that `doc/l10n/offered.toml` lists is held to its promise (no text that is not a key), checked against
 //!    every released language (every key it uses is translated), and gets the script, the switcher and its areas;
 //! 3. in a full run, a key that no page uses and no script asks for is an error;
@@ -125,6 +126,12 @@ pub fn run_with(site: &Path, l10n_dir: &Path, full: bool, inputs: &Inputs) -> an
         }
     }
 
+    // a page below `/de/` is a document in German: its menu and its footer are in German too
+    let localized: BTreeMap<String, Catalog> = released
+        .iter()
+        .filter_map(|language| Some((language.code.clone(), english.in_language_of(catalogs.get(&language.code)?))))
+        .collect();
+
     let brands = brand_words(english);
     let hidden = crate::docgen::apps::hidden_paths();
     let mut keyed_texts = 0usize;
@@ -165,7 +172,8 @@ pub fn run_with(site: &Path, l10n_dir: &Path, full: bool, inputs: &Inputs) -> an
         }
         let mut page_use = Use::default();
         if has_keys {
-            let resolved = resolve_page(&html, english);
+            let words = address.trim_start_matches('/').split('/').next().and_then(|code| localized.get(code)).unwrap_or(english);
+            let resolved = resolve_page(&html, words);
             for problem in &resolved.problems {
                 problems.push(format!("{rel}: {problem}"));
             }
@@ -174,7 +182,9 @@ pub fn run_with(site: &Path, l10n_dir: &Path, full: bool, inputs: &Inputs) -> an
             with_tokens += 1;
             if !is_offered {
                 let left = tree::unmarked(&html, &brands);
-                near.push((left.len(), rel.clone(), left.into_iter().take(16).collect()));
+                // the log of a build is public: the legal pages hold the imprint, so their texts are counted and not shown
+                let shown = if address.contains("/legal/") { 0 } else { 16 };
+                near.push((left.len(), rel.clone(), left.into_iter().take(shown).collect()));
             }
         }
         // the texts that no generator keyed get the key of their English (autokey.rs)

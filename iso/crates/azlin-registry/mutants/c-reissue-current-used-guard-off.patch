@@ -1,0 +1,16 @@
+# row: W1S9A-c-reissue-current-used-guard-off
+# why: reissue_unused no longer refuses a family whose current token was presented: an answer that did arrive is replaced by a second token, and the first (in the client's hands) turns into a reuse
+# killers: azlin-registry:s9a_18_reissue_unused_only_before_the_token_was_presented
+#   azlin-registry:s9a_20_property_rotation_sequences
+diff --git a/iso/crates/azlin-registry/src/family.rs b/iso/crates/azlin-registry/src/family.rs
+--- a/iso/crates/azlin-registry/src/family.rs
++++ b/iso/crates/azlin-registry/src/family.rs
+@@ -185,7 +185,7 @@
+     if family.revoked_at.is_some() {
+         return Err(FamilyError::Revoked);
+     }
+-    if family.current_used {
++    if family.current_used && false {
+         return Err(FamilyError::AlreadyUsed);
+     }
+     rotated(family, family.used.pushed(family.current), new, today)

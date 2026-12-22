@@ -277,6 +277,14 @@ impl<'s, C: Conn> Session<'s, C> {
         }
         let mut first = true;
         loop {
+            // Someone who never signs in does not hold one of the few connections for half an hour.
+            let limits = &self.imap.limits;
+            let quiet = if matches!(self.state, State::NotAuthenticated) {
+                limits.smtp_idle.min(limits.imap_idle)
+            } else {
+                limits.imap_idle
+            };
+            let _ = self.conn.set_read_timeout(Some(quiet));
             let command = match self.read_command(first) {
                 Ok(Some(command)) => command,
                 Ok(None) => continue,
@@ -339,7 +347,8 @@ impl<'s, C: Conn> Session<'s, C> {
                 command.extend_from_slice(&line);
                 return Ok(Some(command));
             };
-            let limit = if append {
+            // A whole message only from someone who signed in.
+            let limit = if append && !matches!(self.state, State::NotAuthenticated) {
                 limits.message_bytes
             } else {
                 limits.literal_bytes
@@ -1024,7 +1033,16 @@ impl<'s, C: Conn> Session<'s, C> {
             let filed = sent::message_id_of(message)
                 .and_then(|id| self.imap.sent.find(&id))
                 .filter(|(mailbox, _)| *mailbox == info.path);
-            if let Some((_, name)) = filed {
+            // Only while the copy is still there: one the user moved out since comes back by this
+            // very command, and the program drops its own once it hears OK.
+            let there = match &filed {
+                Some((_, name)) => match self.imap.store.holds(&info.path, name) {
+                    Ok(there) => there,
+                    Err(e) => return self.store_no(tag, &e),
+                },
+                None => false,
+            };
+            if let Some((_, name)) = filed.filter(|_| there) {
                 let code = self.uid_of(&info.path, &name).map_or(String::new(), |(validity, uid)| {
                     format!("[APPENDUID {validity} {uid}] ")
                 });
@@ -1669,13 +1687,28 @@ impl<'s, C: Conn> Session<'s, C> {
         };
         let path = selected.path.clone();
         let largest = selected.msgs.last().map_or(0, |m| m.uid);
-        let doomed: Vec<usize> = selected
+        let mut doomed: Vec<usize> = selected
             .msgs
             .iter()
             .enumerate()
             .filter(|(_, m)| m.flags.deleted && uids.is_none_or(|set| set.contains(m.uid, largest)))
             .map(|(i, _)| i)
             .collect();
+        if doomed.is_empty() {
+            return Ok(());
+        }
+        // What this connection saw may be long past: a mail another program or AzMail took the mark
+        // from since is kept. The next look at the mailbox tells this program.
+        let marks = self.imap.store.marks().map_err(Some)?;
+        doomed.retain(|&i| {
+            self.selected().is_some_and(|s| {
+                let id = &s.msgs[i].id;
+                // The marker is one for every copy: with a copy flagged in another mailbox it says
+                // nothing of this one, and what programs did here does.
+                marks.get(id).is_some_and(|now| now.deleted)
+                    && (self.imap.flagged_here(&path, id) || !self.imap.flagged_elsewhere(&path, id))
+            })
+        });
         if doomed.is_empty() {
             return Ok(());
         }
@@ -1688,8 +1721,19 @@ impl<'s, C: Conn> Session<'s, C> {
             .filter_map(|&i| self.selected().map(|s| s.msgs[i].id.clone()))
             .collect();
         self.imap.store.expunge(&path, &names).map_err(Some)?;
-        for id in &ids {
+        for (id, name) in ids.iter().zip(&names) {
             self.imap.note_deleted(&path, id, false);
+            // The store took the marker with this copy. One in another mailbox that is flagged too, and
+            // is there, keeps it: its own EXPUNGE asks for it.
+            for other in self.imap.also_flagged(&path, id) {
+                if self.imap.store.holds(&other, name).map_err(Some)? {
+                    self.imap
+                        .store
+                        .set_mark(id, Mark::Deleted, true)
+                        .map_err(Some)?;
+                    break;
+                }
+            }
         }
         self.imap.marks_changed();
         let qresync = self.qresync;

@@ -323,6 +323,7 @@ fn run<R: SyncRemote + ?Sized>(
         ));
     }
     if changed_base {
+        let _base = super::base_lock(index_path)?;
         index.save(index_path)?;
     }
     let told = report.told.clone();

@@ -1,0 +1,22 @@
+{
+ "contract": 1,
+ "command": "disk compact",
+ "env": "dev",
+ "at": 1760500000,
+ "action": "compaction abort of disk 3",
+ "nodes": [
+  {
+   "node": "ams1-s1",
+   "answer": {
+    "disk": 3,
+    "aborting": true,
+    "progress": {
+     "permille": 420,
+     "started_at": 1760496000,
+     "status": "aborting"
+    }
+   },
+   "error": null
+  }
+ ]
+}

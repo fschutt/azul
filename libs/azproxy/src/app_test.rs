@@ -53,6 +53,8 @@ fn version_of(dir: &TempDir, number: u64, text: &str) -> Site {
 struct Fake {
     seen: Arc<Mutex<Vec<String>>>,
     state: Arc<Mutex<(u16, String)>>,
+    /// The version that the answers come from; 0: they do not say.
+    from: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Fake {
@@ -66,9 +68,9 @@ impl Fake {
 }
 
 fn fake_runner(socket: &Path) -> Fake {
-    let fake = Fake { seen: Arc::new(Mutex::new(Vec::new())), state: Arc::new(Mutex::new((404, r#"{"error":"none is announced"}"#.to_string()))) };
+    let fake = Fake { seen: Arc::new(Mutex::new(Vec::new())), state: Arc::new(Mutex::new((404, r#"{"error":"none is announced"}"#.to_string()))), from: Arc::default() };
     let listener = UnixListener::bind(socket).unwrap();
-    let (seen, state) = (Arc::clone(&fake.seen), Arc::clone(&fake.state));
+    let (seen, state, from) = (Arc::clone(&fake.seen), Arc::clone(&fake.state), Arc::clone(&fake.from));
     thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
@@ -86,7 +88,12 @@ fn fake_runner(socket: &Path) -> Fake {
                     seen.push(format!("{} {} cookie={}", request.method, request.target, header("Cookie")));
                     seen.len()
                 };
-                let _ = raw::write_answer(&mut stream, 200, &[("Content-Type", "text/html".to_string())], format!("page {count}").as_bytes());
+                let mut headers = vec![("Content-Type", "text/html".to_string())];
+                match from.load(std::sync::atomic::Ordering::SeqCst) {
+                    0 => {}
+                    number => headers.push(("X-Azrun-Version", number.to_string())),
+                }
+                let _ = raw::write_answer(&mut stream, 200, &headers, format!("page {count}").as_bytes());
             } else if request.header("X-Azrun-Site").is_some() {
                 seen.lock().unwrap().push(format!(
                     "{} {} site={} version={} proto={} for={} host={} body={body}",
@@ -380,6 +387,79 @@ fn a_version_that_the_runner_gave_up_is_announced_again_after_a_while() {
     assert!(fake.seen().last().unwrap().starts_with("POST /v1/version"), "{:?}", fake.seen());
 }
 
+/// A version that ran as a preview worked on a copy of the database. When it goes live it is announced again, so that the runner starts it on
+/// the folders of the site, and it is not switched to as it is.
+#[test]
+fn a_preview_on_a_copy_that_goes_live_is_announced_and_not_switched_to() {
+    let dir = TempDir::new("app");
+    let shared = Shared::new(Some(version(&dir, 2)));
+    let store = store_of(&dir);
+    let fake = fake_runner(&socket_for(proxy_of(&dir).root()));
+    let state = |own: &str| format!(r#"{{"sites":{{"{HOST}":{{"live":1,"versions":[{{"version":2,"state":"ready","mode":"preview"{own}}}]}}}}}}"#);
+    let mut last = String::new();
+    fake.says(200, &state(r#","own_folders":true"#));
+    assert!(sync(&store, &shared, 100, &mut last, &mut |_| {}), "it looks again soon");
+    let seen = fake.seen();
+    assert!(seen.last().unwrap().starts_with("POST /v1/version") && seen.last().unwrap().contains(r#""mode":"live""#), "{seen:?}");
+    assert!(!seen.iter().any(|line| line.contains("switch")), "{seen:?}");
+    // On the folders of the site, without files, or from an earlier runner: the switch, as before.
+    for own in [r#","own_folders":false"#, r#","own_folders":null"#, ""] {
+        let before = fake.seen().len();
+        fake.says(200, &state(own));
+        sync(&store, &shared, 101, &mut last, &mut |_| {});
+        assert!(fake.seen()[before..].iter().any(|line| line.contains("switch")) && !fake.seen()[before..].iter().any(|line| line.starts_with("POST /v1/version ")), "{own}: {:?}", &fake.seen()[before..]);
+    }
+}
+
+/// The version that was live until now answers for the site until the new one is ready: it was stopped in the look that announced the new one,
+/// and the visitors of a WordPress had an error for as long as the new one took to start.
+#[test]
+fn the_old_version_is_stopped_when_the_new_one_is_live_and_not_before() {
+    let dir = TempDir::new("app");
+    let store = store_of(&dir);
+    let fake = fake_runner(&socket_for(proxy_of(&dir).root()));
+    let shared = Shared::new(Some(version(&dir, 2)));
+    let mut last = String::new();
+    let mut look = |live: &str, versions: &str| {
+        let before = fake.seen().len();
+        fake.says(200, &format!(r#"{{"sites":{{"{HOST}":{{"live":{live},"versions":[{versions}]}}}}}}"#));
+        sync(&store, &shared, 100, &mut last, &mut |_| {});
+        fake.seen().split_off(before + 1)
+    };
+    let first = r#"{"version":1,"state":"ready","own_folders":false}"#;
+    let second = |state: &str| format!(r#"{first},{{"version":2,"state":"{state}","own_folders":false}}"#);
+    let announced = look("1", first);
+    assert!(announced.len() == 1 && announced[0].starts_with("POST /v1/version "), "{announced:?}");
+    assert_eq!(look("1", &second("starting")), Vec::<String>::new());
+    assert_eq!(look("1", &second("failed")), Vec::<String>::new(), "a new version that does not start takes the site with it no more");
+    // Another version that nobody is shown goes at once, and so does the old one when the new one is live.
+    let other = look("1", &format!(r#"{},{{"version":7,"state":"ready"}}"#, second("starting")));
+    assert!(other.len() == 1 && other[0].contains("\"version\":7"), "{other:?}");
+    let done = look("2", &second("ready"));
+    assert!(done.len() == 1 && done[0].starts_with("POST /v1/stop") && done[0].contains("\"version\":1"), "{done:?}");
+}
+
+/// The version that was called live and is a preview now is announced again, also when it has the right folders: the runner would let it go live
+/// as soon as it is ready.
+#[test]
+fn a_version_that_is_to_go_live_by_itself_and_is_a_preview_now_is_announced_again() {
+    let dir = TempDir::new("app");
+    let store = store_of(&dir);
+    let fake = fake_runner(&socket_for(proxy_of(&dir).root()));
+    let shared = Shared::new(Some(version(&dir, 1)));
+    let preview = crate::rollout::Preview { token: crate::plan::token_hash(HOST, "tok1"), until: 1_000, site: Arc::new(version(&dir, 2)) };
+    shared.set_picture(crate::rollout::Picture { host: HOST.to_string(), previews: vec![preview], ..crate::rollout::Picture::default() });
+    let mut last = String::new();
+    for (next, asks) in [("2", 1), ("null", 0)] {
+        let before = fake.seen().len();
+        fake.says(200, &format!(r#"{{"sites":{{"{HOST}":{{"live":1,"wanted_live":{next},"versions":[{{"version":1,"state":"ready"}},{{"version":2,"state":"starting"}}]}}}}}}"#));
+        sync(&store, &shared, 100, &mut last, &mut |_| {});
+        let seen = fake.seen().split_off(before + 1);
+        assert_eq!(seen.len(), asks, "{next}: {seen:?}");
+        assert!(seen.iter().all(|line| line.starts_with("POST /v1/version ") && line.contains(r#""mode":"preview""#)), "{seen:?}");
+    }
+}
+
 #[test]
 fn a_site_without_an_app_and_a_proxy_without_a_runner_are_silent() {
     let dir = TempDir::new("app");
@@ -477,6 +557,16 @@ fn a_page_of_the_app_is_kept_for_ttl_and_dropped_by_a_change() {
     assert_eq!(shared.app_cache.size().0, 0, "a change drops every page");
     assert!(get("/page/a?x=1", "").ends_with("page 10"));
 
+    // While a new version starts the one before answers for the site: its page is not kept as one of the new version.
+    fake.from.store(9, std::sync::atomic::Ordering::SeqCst);
+    shared.traffic.sample(100, 0);
+    assert!(get("/page/a?x=5", "").ends_with("page 11") && get("/page/a?x=5", "").ends_with("page 12"));
+    shared.traffic.sample(200, 0);
+    let counted = |number: u64| shared.traffic.window(number, 100, 200).requests;
+    assert_eq!((counted(9), counted(1)), (2, 0), "and it is counted for the version that answered");
+    fake.from.store(1, std::sync::atomic::Ordering::SeqCst);
+    assert!(get("/page/a?x=5", "").ends_with("page 13") && get("/page/a?x=5", "").ends_with("page 13"));
+
     // After ttl the kept page is given with its age while one request in the background fetches the next one.
     time.fetch_add(61, std::sync::atomic::Ordering::SeqCst);
     let stale = get("/page/a?x=1", "");
@@ -485,12 +575,12 @@ fn a_page_of_the_app_is_kept_for_ttl_and_dropped_by_a_change() {
     for _ in 0..50 {
         thread::sleep(Duration::from_millis(40));
         fresh = get("/page/a?x=1", "");
-        if fresh.ends_with("page 11") {
+        if fresh.ends_with("page 14") {
             break;
         }
     }
-    assert!(fresh.ends_with("page 11") && fresh.contains("\r\nAge: 0\r\n"), "{fresh} seen={:?}", fake.seen());
-    assert_eq!(fake.seen().len(), 11, "one refresh: {:?}", fake.seen());
+    assert!(fresh.ends_with("page 14") && fresh.contains("\r\nAge: 0\r\n"), "{fresh} seen={:?}", fake.seen());
+    assert_eq!(fake.seen().len(), 14, "one refresh: {:?}", fake.seen());
 
     stop.stop();
     handle.join().unwrap();
@@ -709,6 +799,9 @@ fn the_source_of_an_app_is_no_answer_whatever_the_head_is() {
         // What is passed on has the one slash that was judged: `//a/xmlrpc.php/x` is the host a for a router that takes the address apart.
         assert!(ask(&format!("GET //a/xmlrpc.php/x?y=//z HTTP/1.1\r\n{host}Connection: close\r\n\r\n")).ends_with("app says hi"));
         assert!(fake.seen()[1].starts_with("GET /a/xmlrpc.php/x?y=//z "), "{:?}", fake.seen());
+        // Up to the `#`: a router that cuts at the `?` only would judge `/static/a.css` where PHP runs `/up/a.php`.
+        assert!(ask(&format!("GET /up/a.php#/../../static/a.css?x=1 HTTP/1.1\r\n{host}Connection: close\r\n\r\n")).ends_with("app says hi"));
+        assert!(fake.seen()[2].starts_with("GET /up/a.php "), "{:?}", fake.seen());
     });
 }
 
@@ -723,10 +816,12 @@ fn the_rules_of_the_version_that_answers_hold_and_not_only_those_of_the_live_one
     shared.set_picture(crate::rollout::Picture { host: HOST.to_string(), split: Some(crate::rollout::Split { new, old, percent: 100 }), ..crate::rollout::Picture::default() });
     with_server(&dir, shared, |ask, fake| {
         for path in ["/inc/x.php", "/setup.php"] {
-            for method in ["GET", "HEAD", "POST"] {
+            for (method, status) in [("GET", 403), ("HEAD", 403), ("POST", 405)] {
                 let answer = ask(&format!("{method} {path} HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
-                assert!(answer.starts_with("HTTP/1.1 403"), "{method} {path}: {answer}");
+                assert!(answer.starts_with(&format!("HTTP/1.1 {status}")), "{method} {path}: {answer}");
                 assert!(method != "HEAD" || answer.ends_with("\r\n\r\n"), "{answer}");
+                // The refusal is one of a share: it is private to the visitor, who gets the cookie of the share with it.
+                assert!(method == "POST" || (answer.contains("\r\nSet-Cookie: azp-bucket=") && (answer.contains("private") || answer.contains("no-store"))), "{answer}");
             }
         }
         assert!(fake.seen().is_empty(), "{:?}", fake.seen());
@@ -736,11 +831,77 @@ fn the_rules_of_the_version_that_answers_hold_and_not_only_those_of_the_live_one
 
 #[test]
 fn an_answer_is_a_failure_of_the_version_only_when_it_is_its_own() {
-    let of = |status, body_read, refused| fault_of(&bridge::Relayed { status, bytes: 0, refused, body_read });
+    let of = |status, body_read, refused| fault_of(&bridge::Relayed { status, bytes: 0, refused, body_read, version: None });
     assert_eq!(of(200, true, false), Fault::None);
     assert_eq!(of(404, true, false), Fault::None);
     assert_eq!(of(500, true, false), Fault::Version, "the app itself");
     assert_eq!(of(503, true, true), Fault::Runner, "it starts, or it has ended");
     assert_eq!(of(503, false, true), Fault::None, "the visitor left in the middle of the body");
     assert_eq!(of(413, false, true), Fault::None);
+}
+
+/// A site of plain pages gets its first version with an app: a visitor of the share and the holder of a preview link reach the app (the
+/// installer of WordPress is behind such a link), everybody else gets the pages.
+#[test]
+fn an_app_behind_plain_pages_is_reached_by_its_share_and_by_a_preview_link() {
+    let dir = TempDir::new("app-first");
+    let keys = keyset();
+    let (bytes, _) = container_with(&keys, &crate::fixtures::authored(""), SITE, 1, &[("index.html", b"plain page"), ("setup.php", b"SOURCE")]);
+    let folder = store_of(&dir).versions_dir().join("1-test");
+    crate::fixtures::decode(&open(bytes, &keys), &folder).unwrap();
+    let plain = Arc::new(Site::load(&folder).unwrap());
+    let text = wasix_text().replace("deny = [\"/xmlrpc.php\"]", "deny = [\"/xmlrpc.php\"]\npreview_only = [\"/setup.php\"]");
+    let app = Arc::new(with_scripts(&dir, 2, &text));
+    let request = |path: &str, cookie: &str| format!("GET {path} HTTP/1.1\r\nHost: {HOST}\r\n{cookie}Connection: close\r\n\r\n");
+
+    let shared = Shared::new(None);
+    shared.set_arc(Arc::clone(&plain));
+    let preview = crate::rollout::Preview { token: crate::plan::token_hash(HOST, "tok1"), until: 1_800_000_100, site: Arc::clone(&app) };
+    shared.set_picture(crate::rollout::Picture { host: HOST.to_string(), previews: vec![preview], ..crate::rollout::Picture::default() });
+    with_server(&dir, shared, |ask, fake| {
+        let owner = "Cookie: azp-preview=tok1\r\n";
+        for path in ["/", "/setup.php"] {
+            let answer = ask(&request(path, owner));
+            assert!(answer.starts_with("HTTP/1.1 200") && answer.ends_with("app says hi"), "{path}: {answer}");
+        }
+        assert_eq!(fake.seen().len(), 2, "{:?}", fake.seen());
+        assert!(fake.seen()[1].contains("version=2"), "{:?}", fake.seen());
+        // The second step of the installer is a POST, and a browser may send its cookies in two headers.
+        let post = ask(&format!("POST /setup.php HTTP/1.1\r\nHost: {HOST}\r\nCookie: theme=dark\r\n{owner}Content-Length: 3\r\nConnection: close\r\n\r\na=b"));
+        assert!(post.starts_with("HTTP/1.1 200") && fake.seen()[2].starts_with("POST /setup.php ") && fake.seen()[2].ends_with("body=a=b"), "{post} {:?}", fake.seen());
+        assert!(ask(&request("/", "")).ends_with("plain page"));
+        assert!(ask(&request("/xmlrpc.php", owner)).starts_with("HTTP/1.1 403"));
+        let link = ask(&request("/?azp-preview=tok1", ""));
+        assert!(link.starts_with("HTTP/1.1 302") && link.contains("Set-Cookie: azp-preview=tok1"), "{link}");
+        assert_eq!(fake.seen().len(), 3, "{:?}", fake.seen());
+    });
+
+    let dir = TempDir::new("app-first-share");
+    store_of(&dir);
+    let shared = Shared::new(None);
+    shared.set_arc(Arc::clone(&plain));
+    shared.set_picture(crate::rollout::Picture { host: HOST.to_string(), split: Some(crate::rollout::Split { new: app, old: plain, percent: 50 }), ..crate::rollout::Picture::default() });
+    with_server(&dir, shared, |ask, _| {
+        let mut seen = std::collections::BTreeSet::new();
+        for n in 0..60 {
+            let answer = ask(&request("/", &format!("User-Agent: visitor {n}\r\n")));
+            assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+            seen.insert(answer.rsplit("\r\n").next().unwrap().to_string());
+        }
+        assert_eq!(seen.into_iter().collect::<Vec<_>>(), ["app says hi", "plain page"]);
+    });
+}
+
+#[test]
+fn a_page_for_an_error_that_is_a_script_is_not_sent() {
+    let dir = TempDir::new("app-error-page");
+    let text = wasix_text().replace("deny = [\"/xmlrpc.php\"]", "error_403 = \"/config/mail.php\"\nerror_503 = \"/index.php\"\ndeny = [\"/xmlrpc.php\"]");
+    let loaded = |number: u64, text: &str| Site::load_with(with_scripts(&dir, number, text).dir(), Some(&Limits::default())).unwrap();
+    assert!(error_page(&loaded(2, &text.replace("/index.php", "/notes.txt"))).is_some(), "a page that is no script is there");
+    let site = loaded(1, &text);
+    assert!(error_page(&site).is_none());
+    with_server(&dir, Shared::new(Some(site)), |ask, _| {
+        let answer = ask(&format!("GET /xmlrpc.php HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n"));
+        assert!(answer.starts_with("HTTP/1.1 403") && !answer.contains("SOURCE"), "{answer}");
+    });
 }

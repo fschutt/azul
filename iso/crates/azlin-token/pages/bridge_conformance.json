@@ -1,0 +1,6 @@
+{
+  "about": "What a card fields page tells the app, per payment: the messages that decide what the popover does (ready, the last completeness before Pay, the provider's error code, the final result). Brand, last4, height and an interim requires_action are left out; both the sandbox's page and Stripe's must send exactly these. bridge_conformance.mjs runs both pages, the azlin-token test reads every line with the app's own parser.",
+  "success": ["/_bridge/ready", "/_bridge/complete?v=1", "/_bridge/result?v=succeeded"],
+  "three_d_secure": ["/_bridge/ready", "/_bridge/complete?v=1", "/_bridge/result?v=succeeded"],
+  "decline": ["/_bridge/ready", "/_bridge/complete?v=1", "/_bridge/error?code=card_declined", "/_bridge/result?v=failed&code=card_declined"]
+}

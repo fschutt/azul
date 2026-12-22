@@ -1,0 +1,16 @@
+# row: W1S9B-f-a-key-proof-revives-a-revoked-family
+# why: a revoked family counts as the device's live family: a key proof continues the family a reuse revoked, and the thief's credentials are not cut
+# killers: azlin-registry:s9b_14_a_device_with_no_live_family_gets_a_new_one
+#   azlin-registry:s9b_14_a_key_proof_never_revives_a_family
+diff --git a/iso/crates/azlin-registry/src/session/refresh.rs b/iso/crates/azlin-registry/src/session/refresh.rs
+--- a/iso/crates/azlin-registry/src/session/refresh.rs
++++ b/iso/crates/azlin-registry/src/session/refresh.rs
+@@ -406,7 +406,7 @@
+         if family.account != cmd.account || family.member != device.member {
+             return Err(Invariant::new("family_names_another_member_than_its_device").into());
+         }
+-        if family.revoked_at.is_none() && lapse_of(family, &account, today)?.is_none() {
++        if lapse_of(family, &account, today)?.is_none() {
+             live.push(family);
+         }
+     }

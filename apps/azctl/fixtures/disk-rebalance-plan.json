@@ -1,0 +1,8 @@
+{"contract":1,"command":"disk rebalance","env":"dev","at":1759900000,
+ "action":"disk rebalance","dry_run":true,
+ "summary":"Rebalance the pieces of n2 over its disks",
+ "steps":["POST /admin/disks/rebalance on n2","progress in `azctl disk status n2`"],
+ "warnings":[],
+ "costs_money":false,"destructive":false,"done":false,
+ "details":{"node":"n2"},
+ "result":null}

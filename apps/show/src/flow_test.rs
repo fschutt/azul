@@ -146,13 +146,195 @@ fn a_slide_whose_layout_the_content_does_not_say_has_a_layout_line_and_so_do_its
     deck.slides[1].section = Some(String::from("Part one"));
     deck.slides[1].transition = Transition { kind: TransitionKind::Fade, duration_ms: 500 };
     let shown = lines(&project_slide(&deck, 1));
-    assert_eq!(
-        shown,
-        ["<layout: title-and-content>", "<section: Part one>", "<hidden: true>", "<transition: fade 500>", "# Only a title"]
-    );
-    // the empty first slide says it is a title slide: a blank one is what its content infers
-    assert_eq!(lines(&project_slide(&deck, 0)), ["<layout: title-slide>"]);
+    assert_eq!(shown, ["<section: Part one>", "<hidden: true>", "<transition: fade 500>", "# Only a title"], "a new slide with a title needs no line");
+    deck.apply_layout(1, LayoutKind::SectionHeader);
+    assert_eq!(lines(&project_slide(&deck, 1))[0], "<layout: section-header>", "a layout nobody would guess has one");
     assert!(project_slide(&deck, 9).is_empty());
+}
+
+#[test]
+fn every_slide_has_a_line_to_write_in_and_an_empty_one_needs_no_layout_line() {
+    let mut deck = Deck::new("d", "Empty", Theme::office(), SlideSize::Wide);
+    deck.add_slide(1, LayoutKind::TitleAndContent);
+    deck.add_slide(2, LayoutKind::Blank);
+    deck.add_slide(3, LayoutKind::TwoContent);
+    let shown = project(&deck);
+    assert_eq!(lines(&shown), ["# ", "---", "# ", "---", "", "---", "<layout: two-content>", "# "]);
+    // it is what the deck is: reading it back changes nothing
+    let before = deck.clone();
+    let report = sync(&mut deck, &shown);
+    assert_eq!((report.changed, report.added, report.removed), (0, 0, 0));
+    assert_eq!(deck, before);
+}
+
+/// The blocks of `lines`, each with the alignment `align`: what the editor gives lines typed after one another.
+fn typed(lines: &[&str], align: Align) -> Vec<FlowBlock> {
+    let mut out = blocks(lines);
+    for block in &mut out {
+        if let FlowBlock::Heading { paragraph, .. } | FlowBlock::Text(paragraph) = block {
+            paragraph.align = align;
+        }
+    }
+    out
+}
+
+fn aligned(deck: &Deck, at: usize, role: PlaceholderRole) -> Vec<Align> {
+    deck.slides[at].placeholder(role).and_then(Element::body).expect("a text").paragraphs.iter().map(|p| p.align).collect()
+}
+
+#[test]
+fn a_title_and_a_few_lines_typed_on_a_new_deck_are_the_title_slide_and_bullets_are_not() {
+    let mut deck = Deck::new("d", "New", Theme::office(), SlideSize::Wide);
+    assert_eq!(project(&deck), typed(&["# "], Align::Center), "the empty title stands where the slide has it");
+    for lines in [&["# My talk"][..], &["# My talk", "", ""], &["# My talk", "Jane Doe"], &["# My talk", "Jane Doe", "May 2027"]] {
+        sync(&mut deck, &typed(lines, Align::Center));
+        assert_eq!(deck.slides[0].layout, LayoutKind::TitleSlide, "{lines:?}");
+    }
+    assert_eq!(aligned(&deck, 0, PlaceholderRole::Subtitle), [Align::Center, Align::Center]);
+    assert_eq!(lines(&project(&deck)), ["# My talk", "Jane Doe", "May 2027"], "and no line has to name the layout");
+    // bullets are the text of a slide: its layout has them at the left, and so have the lines that were centred with the old one
+    let bullets = typed(&["# My talk", "- one", "- two"], Align::Center);
+    let said = project(&deck);
+    let (_, realigned) = sync_between(&mut deck, &said, &bullets, &mut Graveyard::default());
+    assert_eq!(realigned, [0]);
+    assert_eq!(deck.slides[0].layout, LayoutKind::TitleAndContent);
+    assert_eq!(aligned(&deck, 0, PlaceholderRole::Body), [Align::Left, Align::Left]);
+    assert_eq!(aligned(&deck, 0, PlaceholderRole::Title), [Align::Left]);
+    assert_eq!(alignments(&bullets, &project_slide(&deck, 0)), [(0, Align::Left), (1, Align::Left), (2, Align::Left)], "the document is told");
+}
+
+#[test]
+fn an_alignment_made_by_hand_stays_and_moves_no_other_text() {
+    let mut deck = deck();
+    for e in deck.slides[0].elements.iter_mut().filter(|e| e.placeholder == Some(PlaceholderRole::Title)) {
+        e.body_mut().expect("text").paragraphs[0].align = Align::Left;
+    }
+    let mut edited = project(&deck);
+    let at = lines(&edited).iter().position(|l| l == "Welcome").expect("a line");
+    edited[at] = typed(&["Welcome all"], Align::Center).remove(0);
+    sync(&mut deck, &edited);
+    assert_eq!(aligned(&deck, 0, PlaceholderRole::Title), [Align::Left]);
+    assert_eq!(aligned(&deck, 0, PlaceholderRole::Subtitle), [Align::Center]);
+    // the left button on the subtitle
+    edited[at] = typed(&["Welcome all"], Align::Left).remove(0);
+    sync(&mut deck, &edited);
+    assert_eq!(aligned(&deck, 0, PlaceholderRole::Subtitle), [Align::Left]);
+}
+
+#[test]
+fn an_edit_keeps_what_lies_over_what() {
+    let mut deck = deck();
+    // a panel behind the title of the last slide, and the shape of the deck between title and text
+    let panel = deck.mint();
+    let slide = &mut deck.slides[2];
+    let shape = slide.elements.pop().expect("the shape");
+    let mut low = shape.clone();
+    low.id = panel;
+    slide.elements.insert(0, low);
+    slide.elements.insert(2, shape);
+    let order: Vec<u64> = slide.elements.iter().map(|e| e.id).collect();
+    let mut edited = project(&deck);
+    let at = lines(&edited).iter().position(|l| l == "- three").expect("a line");
+    edited[at] = blocks(&["- three and more"]).remove(0);
+    let report = sync(&mut deck, &edited);
+    assert_eq!(report.changed, 1);
+    assert_eq!(deck.slides[2].elements.iter().map(|e| e.id).collect::<Vec<_>>(), order);
+}
+
+#[test]
+fn an_object_moved_by_hand_stays_where_it_is_when_its_slide_is_edited() {
+    let mut ed = crate::editor::Editor::new(deck());
+    ed.go_to(1);
+    let image = object_id(&ed.deck, 1, ObjectKind::Image);
+    let at = ed.slide().index_of(image).expect("the picture");
+    let there = Frame { x: 1500.0, y: 20.0, w: 300.0, h: 200.0, rotation: 5.0 };
+    ed.transform(&[at], &[there], true);
+    let mut edited = project(&ed.deck);
+    let at = lines(&edited).iter().position(|l| l == "- two").expect("a line");
+    edited[at] = blocks(&["- two!"]).remove(0);
+    sync(&mut ed.deck, &edited);
+    assert_eq!(ed.deck.slides[1].element(image).expect("the picture").frame, there);
+}
+
+#[test]
+fn blank_lines_between_two_lines_are_shown_and_stay() {
+    let mut deck = deck();
+    say(&mut deck, 1, PlaceholderRole::Body, "one\n\ntwo\n");
+    let shown = project_slide(&deck, 1);
+    assert_eq!(shown.iter().filter(|b| matches!(b, FlowBlock::Text(p) if is_blank(p))).count(), 2, "{:?}", lines(&shown));
+    let mut edited = project(&deck);
+    let at = lines(&edited).iter().position(|l| l == "- two").expect("a line");
+    edited[at] = blocks(&["- two!"]).remove(0);
+    sync(&mut deck, &edited);
+    let body = deck.slides[1].placeholder(PlaceholderRole::Body).and_then(Element::body).expect("a text").text();
+    assert_eq!(body, "one\n\ntwo!\n");
+    // a Markdown file has none
+    let file = crate::markdown::export(&deck, &crate::markdown::ExportOptions::default()).markdown;
+    assert!(!file.contains("- \n"), "{file}");
+}
+
+#[test]
+fn two_columns_joined_leave_no_empty_place_behind() {
+    let mut deck = Deck::new("d", "Columns", Theme::office(), SlideSize::Wide);
+    deck.apply_layout(0, LayoutKind::TwoContent);
+    say(&mut deck, 0, PlaceholderRole::Title, "Both");
+    say(&mut deck, 0, PlaceholderRole::Body, "a");
+    say(&mut deck, 0, PlaceholderRole::Body2, "b");
+    let mut edited = project(&deck);
+    edited.retain(|b| *b != FlowBlock::Column);
+    sync(&mut deck, &edited);
+    assert_eq!(texts(&deck, 0), ["title: Both", "body (bullet 0): a", "body (bullet 0): b"]);
+    assert!(deck.slides[0].placeholder(PlaceholderRole::Body2).is_none());
+}
+
+#[test]
+fn a_join_that_takes_some_of_the_second_slide_keeps_its_notes() {
+    let mut deck = deck();
+    deck.slides[2].notes = String::from("about beta");
+    let mut edited = project(&deck);
+    let rule = rules_of(&edited)[1];
+    // the rule and the title of the last slide are deleted with a selection
+    edited.drain(rule..=rule + 1);
+    sync(&mut deck, &edited);
+    assert_eq!(deck.slides.len(), 2);
+    assert_eq!(deck.slides[1].notes, "about beta");
+}
+
+#[test]
+fn a_slide_is_shown_at_its_title_or_its_first_text() {
+    let shown = blocks(&["<section: A>", "# One", "x", "---", "<hidden: true>", "[7]", "text", "---", "[8]"]);
+    assert_eq!(head_of_slide(&shown, 0), 1);
+    assert_eq!(head_of_slide(&shown, 1), 6);
+    assert_eq!(head_of_slide(&shown, 2), 8, "a slide of a bubble alone");
+    assert_eq!(head_of_slide(&shown, 9), 0, "no such slide");
+    assert_eq!(head_of_slide(&[], 0), 0);
+}
+
+#[test]
+fn two_slides_joined_keep_the_id_of_the_first_and_the_notes_of_both() {
+    let mut deck = deck();
+    deck.slides[1].notes = String::from("about alpha");
+    deck.slides[2].notes = String::from("about beta");
+    let before = ids(&deck);
+    let mut grave = Graveyard::default();
+    let whole = project(&deck);
+    let mut edited = whole.clone();
+    let rule = rules_of(&edited)[1];
+    edited.remove(rule);
+    sync_with(&mut deck, &edited, &mut grave);
+    assert_eq!(ids(&deck), before[..2]);
+    assert_eq!(deck.slides[1].notes, "about alpha\n\nabout beta");
+    // the rule typed again gives each its own back
+    sync_with(&mut deck, &whole, &mut grave);
+    assert_eq!(deck.slides[1].notes, "about alpha");
+    assert_eq!(deck.slides[2].notes, "about beta");
+    assert_eq!(ids(&deck), before);
+    // a slide that is deleted with its text takes its notes along
+    let mut edited = project(&deck);
+    let rule = rules_of(&edited)[1];
+    edited.truncate(rule);
+    sync_with(&mut deck, &edited, &mut grave);
+    assert_eq!(deck.slides[1].notes, "about alpha");
 }
 
 #[test]

@@ -1,0 +1,15 @@
+# row: W1S9A-d-a-failed-read-reads-as-none
+# why: the audience of one device reads a failed store read as no such device: the device that must learn it was removed is told nothing and nothing says why
+# killers: azlin-registry:s9a_04_sample_transitions_return_the_error_of_a_failed_read
+diff --git a/iso/crates/azlin-registry/src/events.rs b/iso/crates/azlin-registry/src/events.rs
+--- a/iso/crates/azlin-registry/src/events.rs
++++ b/iso/crates/azlin-registry/src/events.rs
+@@ -195,7 +195,7 @@
+     let mut out: BTreeSet<DeviceId> = BTreeSet::new();
+     match audience {
+         Audience::Device(device) => {
+-            if let Some(row) = view.device(device)? {
++            if let Some(row) = view.device(device).ok().flatten() {
+                 if row.account == *account {
+                     out.insert(row.device);
+                 }

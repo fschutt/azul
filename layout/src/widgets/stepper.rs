@@ -796,10 +796,12 @@ extern "C" fn on_step_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
 
 /// The value a stepper announces: "step N of M", 1-based.
 fn step_value(current_step: usize, total_steps: usize) -> AzString {
-    AzString::from(alloc::format!(
-        "step {} of {}",
-        current_step.saturating_add(1),
-        total_steps
+    use crate::engine_words::{say, word_with, WordArg};
+
+    let count = |n: usize| WordArg::Number(i64::try_from(n).unwrap_or(i64::MAX));
+    say(&word_with(
+        "azul-stepper-step",
+        &[("step", count(current_step.saturating_add(1))), ("steps", count(total_steps))],
     ))
 }
 

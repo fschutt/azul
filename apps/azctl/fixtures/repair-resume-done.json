@@ -1,0 +1,16 @@
+{
+ "contract": 1,
+ "command": "repair resume",
+ "env": "dev",
+ "at": 1760500000,
+ "action": "repair resume",
+ "nodes": [
+  {
+   "node": "ams1-s1",
+   "answer": {
+    "ok": true
+   },
+   "error": null
+  }
+ ]
+}

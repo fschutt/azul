@@ -725,7 +725,7 @@ impl TimePicker {
                 on_hour_down as usize,
                 on_hour_scroll as usize,
                 on_hour_key as usize,
-                "hour",
+                &HOURS,
                 &skin,
             ),
             crate::widgets::widget_p_with_text(SEPARATOR_TEXT)
@@ -738,7 +738,7 @@ impl TimePicker {
                 on_minute_down as usize,
                 on_minute_scroll as usize,
                 on_minute_key as usize,
-                "minute",
+                &MINUTES,
                 &skin,
             ),
         ];
@@ -800,7 +800,7 @@ fn build_spinner(
     down_cb: usize,
     scroll_cb: usize,
     key_cb: usize,
-    unit: &str,
+    unit: &SpinUnit,
 ) -> Dom {
     build_spinner_skinned(
         value,
@@ -813,6 +813,28 @@ fn build_spinner(
         &skin_for(UiTheme::Flat),
     )
 }
+
+/// What a spinner column counts: the keys of its name and of what its two arrows do in the engine's words
+/// (`crate::engine_words`).
+struct SpinUnit {
+    /// "Hour".
+    name: &'static str,
+    /// "Increase hour".
+    more: &'static str,
+    /// "Decrease hour".
+    fewer: &'static str,
+}
+
+static HOURS: SpinUnit = SpinUnit {
+    name: "azul-time-hour",
+    more: "azul-time-more-hours",
+    fewer: "azul-time-fewer-hours",
+};
+static MINUTES: SpinUnit = SpinUnit {
+    name: "azul-time-minute",
+    more: "azul-time-more-minutes",
+    fewer: "azul-time-fewer-minutes",
+};
 
 /// Builds one spinner column (up arrow / value display / down arrow). The up and
 /// down arrows carry the shared `state` `RefAny` and the given click handlers; the
@@ -831,12 +853,12 @@ fn build_spinner_skinned(
     down_cb: usize,
     scroll_cb: usize,
     key_cb: usize,
-    unit: &str,
+    unit: &SpinUnit,
     skin: &TimePickerSkin,
 ) -> Dom {
     use azul_core::dom::{EventFilter, FocusEventFilter, HoverEventFilter};
 
-    let arrow_cell = |icon: &'static str, up: bool, name: String, cb: usize, refany: RefAny| -> Dom {
+    let arrow_cell = |icon: &'static str, up: bool, name: &'static str, cb: usize, refany: RefAny| -> Dom {
         // The glyph is drawn `ARROW_ICON_PX` high inside the cell: the line of the cell is as
         // high as the cell, so the triangle in the middle of the glyph is the middle of the cell.
         // The cell stands at the right end of the column, the up arrow over the down arrow.
@@ -880,16 +902,10 @@ fn build_spinner_skinned(
             // what it changes: "Increase hour".
             .with_accessibility_info(azul_core::a11y::AccessibilityInfo {
                 role: azul_core::a11y::AccessibilityRole::PushButton,
-                accessibility_name: Some(AzString::from(name)).into(),
+                accessibility_name: Some(AzString::tr(name)).into(),
                 ..Default::default()
             })
     };
-
-    // "hour" -> "Hour": what the column is called.
-    let mut column_name = String::from(unit);
-    if let Some(first) = column_name.get_mut(..1) {
-        first.make_ascii_uppercase();
-    }
 
     Dom::create_div()
         .with_ids_and_classes(IdOrClassVec::from_const_slice(SPINNER_CLASS))
@@ -922,17 +938,17 @@ fn build_spinner_skinned(
         .with_tab_index(TabIndex::Auto)
         .with_accessibility_info(azul_core::a11y::AccessibilityInfo {
             role: azul_core::a11y::AccessibilityRole::SpinButton,
-            accessibility_name: Some(AzString::from(column_name)).into(),
+            accessibility_name: Some(AzString::tr(unit.name)).into(),
             accessibility_value: Some(value.clone()).into(),
             ..Default::default()
         })
         .with_children(
             alloc::vec![
-                arrow_cell(UP_ICON, true, format!("Increase {unit}"), up_cb, state.clone()),
+                arrow_cell(UP_ICON, true, unit.more, up_cb, state.clone()),
                 crate::widgets::widget_p_with_text(value)
                     .with_ids_and_classes(IdOrClassVec::from_const_slice(DISPLAY_CLASS))
                     .with_css_props(number_cell(&skin.display)),
-                arrow_cell(DOWN_ICON, false, format!("Decrease {unit}"), down_cb, state),
+                arrow_cell(DOWN_ICON, false, unit.fewer, down_cb, state),
             ]
             .into(),
         )
@@ -3073,7 +3089,7 @@ mod autotest_generated {
                 down,
                 on_hour_scroll as usize,
                 on_hour_key as usize,
-                "hour",
+                &HOURS,
             );
             let cells = dom.children.as_ref();
             assert_eq!(cells.len(), 3);
@@ -3099,7 +3115,7 @@ mod autotest_generated {
             2,
             on_hour_scroll as usize,
             on_hour_key as usize,
-            "hour",
+            &HOURS,
         );
         assert_eq!(classes(&dom), vec![CLASS_SPINNER.to_string()]);
         let cells = dom.children.as_ref();
@@ -3133,7 +3149,7 @@ mod autotest_generated {
             long,
         ];
         for v in values {
-            let dom = build_spinner(AzString::from(v.clone()), RefAny::new(0u8), 1, 2, 3, 4, "hour");
+            let dom = build_spinner(AzString::from(v.clone()), RefAny::new(0u8), 1, 2, 3, 4, &HOURS);
             let shown = text_of(&dom.children.as_ref()[1]);
             assert_eq!(
                 shown.as_deref(),
@@ -3154,7 +3170,7 @@ mod autotest_generated {
             2,
             on_hour_scroll as usize,
             on_hour_key as usize,
-            "hour",
+            &HOURS,
         );
         let cells = dom.children.as_ref();
 
@@ -3191,7 +3207,7 @@ mod autotest_generated {
             2,
             on_hour_scroll as usize,
             on_hour_key as usize,
-            "hour",
+            &HOURS,
         );
         for (which, cell) in [("up", 0usize), ("down", 2usize)] {
             let cell = &dom.children.as_ref()[cell];
@@ -3216,7 +3232,7 @@ mod autotest_generated {
     #[test]
     fn build_spinner_reports_its_three_children() {
         for value in ["", "0", "999999"] {
-            let dom = build_spinner(AzString::from(value.to_string()), RefAny::new(0u8), 1, 2, 3, 4, "hour");
+            let dom = build_spinner(AzString::from(value.to_string()), RefAny::new(0u8), 1, 2, 3, 4, &HOURS);
             assert_eq!(dom.estimated_total_children, descendants(&dom));
             // Three cells (▲ / value / ▼), each a styled `<p>` wrapping its
             // bare text leaf per the label convention: 6 descendants.
@@ -4087,7 +4103,7 @@ mod autotest_generated {
             dom.root
                 .accessibility
                 .as_ref()
-                .and_then(|info| info.accessibility_name.as_ref().map(|s| s.as_str().to_string()))
+                .and_then(|info| info.accessibility_name.as_ref().map(crate::engine_words::in_english))
         };
         let dom = TimePicker::create(14, 30).dom();
         let (hour, _, minute) = columns(&dom);
@@ -4186,11 +4202,11 @@ mod autotest_generated {
                 "column {column}"
             );
             assert_eq!(
-                info.accessibility_name.as_ref().map(|s| s.as_str().to_string()),
+                info.accessibility_name.as_ref().map(crate::engine_words::in_english),
                 Some(name.to_string()),
             );
             assert_eq!(
-                info.accessibility_value.as_ref().map(|s| s.as_str().to_string()),
+                info.accessibility_value.as_ref().map(crate::engine_words::in_english),
                 Some(value.to_string()),
             );
         }

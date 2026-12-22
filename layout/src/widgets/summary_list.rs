@@ -350,6 +350,16 @@ impl SummaryListMark {
             (Self::Pin, false) | (Self::None, _) => "",
         }
     }
+
+    /// The key of [`Self::name`] in the engine's words (`crate::engine_words`): what the mark says in the window's language.
+    const fn key(self, on: bool) -> &'static str {
+        match (self, on) {
+            (Self::Flag, true) => "azul-list-unflag",
+            (Self::Flag, false) => "azul-list-flag",
+            (Self::Pin, true) => "azul-action-unpin",
+            (Self::Pin, false) | (Self::None, _) => "",
+        }
+    }
 }
 
 /// One row of the list: a message, or a group header.
@@ -804,9 +814,9 @@ impl SummaryList {
             group_slots: U64Vec::from_const_slice(&[]),
             search: AzString::from_const_str(""),
             search_placeholder: AzString::from_const_str("Search"),
-            sort_label: AzString::from_const_str("Arrange by:"),
-            sort_field: AzString::from_const_str("Date"),
-            sort_direction_label: AzString::from_const_str("Newest on top"),
+            sort_label: AzString::tr("azul-list-arrange"),
+            sort_field: AzString::tr("azul-list-date"),
+            sort_direction_label: AzString::tr("azul-list-newest"),
             on_select: None.into(),
             on_open: None.into(),
             on_flag: None.into(),
@@ -1634,7 +1644,8 @@ extern "C" fn on_sort_field(mut data: RefAny, info: CallbackInfo) -> Update {
         return Update::DoNothing;
     };
     let mut event = SummaryListEvent::create(SummaryListEventKind::Sort, 0, 0);
-    event.text = shared.sort_field.clone();
+    // the app hears the field it named, or the default by its English name, whatever the window speaks
+    event.text = AzString::from(crate::engine_words::in_english(&shared.sort_field));
     fire(&shared.on_sort, info, event)
 }
 
@@ -1760,13 +1771,22 @@ fn fixed_box(nominal_px: usize) -> [CssPropertyWithConditions; 4] {
     ]
 }
 
-/// A spacer `height` tall: the rows outside the window.
-fn spacer(height: LayoutHeight) -> Dom {
-    let mut style = SUMMARY_LIST_SPACER_BASE.to_vec();
-    style.push(CssPropertyWithConditions::simple(CssProperty::height(height)));
-    Dom::create_div()
-        .with_ids_and_classes(IdOrClassVec::from_const_slice(SPACER_CLASS))
-        .with_css_props(CssPropertyWithConditionsVec::from_vec(style))
+/// The tallest box of a spacer, px at text scale 1.0: at the largest text scale it is still one length of the engine.
+const LONGEST_SPACER_PX: f64 =
+    (azul_css::props::basic::pixel::MAX_LENGTH_PX / azul_css::accessibility::MAX_TEXT_SCALE) as f64;
+
+/// A spacer `nominal_px` tall (px at text scale 1.0), its length made by `height`: the rows outside the window.
+fn spacer(nominal_px: f64, height: impl Fn(f64) -> LayoutHeight) -> Dom {
+    crate::widgets::window_spacer(SUMMARY_LIST_SPACER_BASE.to_vec(), nominal_px, LONGEST_SPACER_PX, |piece| {
+        CssPropertyWithConditions::simple(CssProperty::height(height(piece)))
+    })
+    .with_ids_and_classes(IdOrClassVec::from_const_slice(SPACER_CLASS))
+}
+
+/// The length of a spacer over rows that are as tall as their content: `row_height` px each, in whole px.
+#[allow(clippy::cast_possible_truncation)] // whole px, no larger than LONGEST_SPACER_PX
+fn plain_height(px: f64) -> LayoutHeight {
+    LayoutHeight::const_px(px as isize)
 }
 
 /// The list's DOM in `look`: list [toolbar [search, scopes?], sort [label,
@@ -1931,11 +1951,11 @@ pub(crate) fn build(list: SummaryList, look: &SummaryListLook) -> Dom {
     let window = rows.as_ref().len();
     // the rows outside the window stand in as spacers: with fixed heights their exact height, else
     // `row_height` each
-    row_doms.push(spacer(if fixed_heights {
-        rem_height(slots.above(first_row))
+    row_doms.push(if fixed_heights {
+        spacer(slots.above(first_row), rem_height)
     } else {
-        LayoutHeight::const_px((first_row * row_height) as isize)
-    }));
+        spacer(first_row as f64 * row_height as f64, plain_height)
+    });
     let mut group_skin = look.group.clone();
     if fixed_heights {
         group_skin.extend(fixed_box(group_height));
@@ -2053,7 +2073,10 @@ pub(crate) fn build(list: SummaryList, look: &SummaryListLook) -> Dom {
                 .with_icon(AzString::from_const_str(mark_icon))
                 .with_on_click(data.clone(), on_click);
             // The mark's name says what a press does.
-            flag.alt = AzString::from_const_str(mark.name(flagged));
+            flag.alt = match mark.key(flagged) {
+                "" => AzString::from_const_str(""),
+                key => AzString::tr(key),
+            };
             if let Some(theme) = theme {
                 flag = flag.with_theme(theme);
             }
@@ -2147,11 +2170,11 @@ pub(crate) fn build(list: SummaryList, look: &SummaryListLook) -> Dom {
         );
         message_at += 1;
     }
-    row_doms.push(spacer(if fixed_heights {
-        rem_height(slots.below(first_row + window))
+    row_doms.push(if fixed_heights {
+        spacer(slots.below(first_row + window), rem_height)
     } else {
-        LayoutHeight::const_px((total_rows.saturating_sub(first_row + window) * row_height) as isize)
-    }));
+        spacer(total_rows.saturating_sub(first_row + window) as f64 * row_height as f64, plain_height)
+    });
     let mut rows_box = Dom::create_div()
         .with_ids_and_classes(IdOrClassVec::from_const_slice(ROWS_CLASS))
         .with_css_props(part(SUMMARY_LIST_ROWS_BASE, &look.rows))
@@ -2267,7 +2290,7 @@ mod summary_list_tests {
     fn texts(node: &Dom, out: &mut Vec<String>) {
         if let NodeType::Text(s) = node.root.get_node_type() {
             if !s.as_ref().as_str().is_empty() {
-                out.push(s.as_ref().as_str().to_string());
+                out.push(crate::engine_words::in_english(s.as_ref()));
             }
         }
         for c in node.children.as_ref() {
@@ -2369,7 +2392,7 @@ mod summary_list_tests {
         let info = welcome.root.get_accessibility_info().expect("a role");
         assert_eq!(info.role, azul_core::a11y::AccessibilityRole::ListItem);
         assert_eq!(
-            info.accessibility_name.as_ref().map(|n| n.as_str()),
+            info.accessibility_name.as_ref().map(crate::engine_words::in_english).as_deref(),
             Some("Google Mail-Team: Welcome")
         );
         assert_eq!(
@@ -2736,7 +2759,7 @@ mod summary_list_tests {
             .first()
             .and_then(|button| {
                 button.root.attributes().as_ref().iter().find_map(|a| match a {
-                    azul_core::dom::AttributeType::Alt(s) => Some(s.as_str().to_string()),
+                    azul_core::dom::AttributeType::Alt(s) => Some(crate::engine_words::in_english(s)),
                     _ => None,
                 })
             })

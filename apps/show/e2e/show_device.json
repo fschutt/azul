@@ -339,7 +339,7 @@
    },
    {
     "op": "assert_response",
-    "contains": "\"name\":\"Slide Sorter\""
+    "contains": "\"name\":\"Slides\""
    },
    {
     "op": "assert_response",

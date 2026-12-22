@@ -942,3 +942,6 @@ fn x_apps2_2_a_deleted_flag_on_one_copy_is_not_on_its_twin_and_expunging_the_twi
         drive.keys()
     );
 }
+
+#[path = "kept_test.rs"]
+mod kept_test;

@@ -1,0 +1,15 @@
+# row: W1S13A-i-pending-ignored
+# why: a grant ignores the reversal that arrived first: the refunded payment still extends the period (N5)
+# killers: azlin-entitle:n5_a_reversal_before_the_paid_event_blocks_the_period
+diff --git a/iso/crates/azlin-entitle/src/ledger.rs b/iso/crates/azlin-entitle/src/ledger.rs
+--- a/iso/crates/azlin-entitle/src/ledger.rs
++++ b/iso/crates/azlin-entitle/src/ledger.rs
+@@ -369,7 +369,7 @@
+             let mut state = old.cloned().unwrap_or_default();
+             state.seen.insert(source.id);
+             let net = match state.pending.take(&source.id) {
+-                Some(held) => days.get().saturating_sub(held.get()),
++                Some(_) => days.get(),
+                 None => days.get(),
+             };
+             if net == 0 {

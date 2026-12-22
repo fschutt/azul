@@ -41,6 +41,9 @@ pub fn add(variables: &mut Vec<(String, String)>, checkout: &Path) {
             given("GITHUB_REF").or_else(|| git(&["symbolic-ref", "-q", "HEAD"])),
         ),
         ("GITHUB_EVENT_NAME", given("GITHUB_EVENT_NAME")),
+        ("GITHUB_REF_TYPE", given("GITHUB_REF_TYPE")),
+        ("GITHUB_BASE_REF", given("GITHUB_BASE_REF")),
+        ("GITHUB_HEAD_REF", given("GITHUB_HEAD_REF")),
         (
             "GITHUB_REF_NAME",
             given("GITHUB_REF_NAME")
@@ -56,6 +59,24 @@ pub fn add(variables: &mut Vec<(String, String)>, checkout: &Path) {
         if !variables.iter().any(|(there, _)| there == name) {
             variables.push((name.to_string(), value));
         }
+    }
+}
+
+/// Set by `azci run` for the jobs that it starts: the `GITHUB_*` variables are those of its run. Without it they can be those of a runner of
+/// GitHub that carries this one job (`azci job --forge`), whose event and branch are not those of the workflow file.
+pub static OF_A_RUN: &str = "AZCI_CI_FACTS";
+
+/// What the run that this process belongs to says of itself (`azci run` starts its jobs with it), as the names of the `github` context: the
+/// `if` of a step reads it.
+pub fn put_given(facts: &mut crate::expr::Context, variable: &dyn Fn(&str) -> Option<String>) {
+    if variable(OF_A_RUN).is_none() {
+        return;
+    }
+    if let Some(at) = crate::ci_ref::given(variable) {
+        at.put(facts);
+    }
+    if let Some(event) = variable("GITHUB_EVENT_NAME").filter(|name| !name.is_empty()) {
+        facts.set("github.event_name", crate::expr::Value::Text(event));
     }
 }
 

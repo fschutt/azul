@@ -1,0 +1,21 @@
+# W1-SCAF skeleton (OWNERSHIP.md section 5, COMMON-W1R.md R2): the FINAL manifest. Lanes never edit it: a missing dependency is a drift row.
+# AzWorkspace (an azul app) will reuse it: it moves to azul when W2 starts (C-23).
+
+[package]
+name = "azlin-cfdeploy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "Deploying Workers through Cloudflare's API from data: settings, bundle, multipart upload, secrets, schedules, domains, status, behind a release gate"
+
+[dependencies]
+azlin-proto = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+azlin-proto = { workspace = true, features = ["pins"] }

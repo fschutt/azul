@@ -95,7 +95,8 @@ pub(crate) fn links_of(note: &Note) -> Vec<String> {
 
 /// The window's place now.
 fn place(s: &AppState) -> Place {
-    let open = s.open_note().map(|n| (n.display_title(), n.home_notebook()));
+    let title = s.open_note().map(model::Note::shown_title);
+    let open = title.as_deref().zip(s.open_note().map(model::Note::home_notebook));
     place_of(open, &s.query.scope, &s.query.scope.label())
 }
 

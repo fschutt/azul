@@ -39,6 +39,7 @@ fn everything() -> MapEnv {
         .with("AZ_DOC_TG_CHAT_ID", "42")
         .with("TELEGRAM_CHAT_ID", "43")
         .with("AZ_REQUIRE_SITE_SCREENS", "1")
+        .with("AZLIN_IMPRINT_TOML", "name = \"imprint-name-value\"")
 }
 
 #[test]
@@ -70,6 +71,7 @@ fn an_empty_environment_is_the_default_of_every_field() {
     assert_eq!(none.telegram_token, None);
     assert_eq!(none.telegram_chat_id, None);
     assert!(!none.require_site_screens);
+    assert_eq!(none.imprint_toml, None);
 }
 
 #[test]
@@ -97,6 +99,7 @@ fn every_variable_reaches_its_field() {
     assert_eq!(s.telegram_token.as_deref(), Some("doc-token"));
     assert_eq!(s.telegram_chat_id.as_deref(), Some("42"));
     assert!(s.require_site_screens);
+    assert_eq!(s.imprint_toml, Some(OsString::from("name = \"imprint-name-value\"")));
 }
 
 #[test]
@@ -198,6 +201,8 @@ fn the_debug_output_hides_the_bot_token() {
     let shown = format!("{:?}", ToolSettings::from_lookup(&everything()));
     assert!(!shown.contains("doc-token"), "{shown}");
     assert!(!shown.contains("an-api-key-value"), "{shown}");
+    assert!(!shown.contains("imprint-name-value"), "{shown}");
+    assert!(shown.contains("imprint_toml: Some(\"<set>\")"), "{shown}");
     assert!(shown.contains("<set>"), "{shown}");
 }
 

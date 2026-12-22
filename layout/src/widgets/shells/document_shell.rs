@@ -136,21 +136,21 @@ impl DocumentShell {
             shell.add_pane(
                 ShellPane::create(AzString::from_const_str(NAVIGATION_ID), nav)
                     .with_kind(ShellPaneKind::Navigation)
-                    .with_label(AzString::from_const_str("Navigation"))
+                    .with_label(AzString::tr("azul-shell-navigation"))
                     .with_ratio(navigation_ratio),
             );
         }
         shell.add_pane(
             ShellPane::create(AzString::from_const_str(DOCUMENT_ID), document)
                 .with_kind(ShellPaneKind::Main)
-                .with_label(AzString::from_const_str("Document"))
+                .with_label(AzString::tr("azul-shell-document"))
                 .with_ratio(document_ratio),
         );
         if let Some(side) = side_pane.into_option() {
             shell.add_pane(
                 ShellPane::create(AzString::from_const_str(SIDE_ID), side)
                     .with_kind(ShellPaneKind::Side)
-                    .with_label(AzString::from_const_str("Side pane")),
+                    .with_label(AzString::tr("azul-shell-side-pane")),
             );
         }
         shell

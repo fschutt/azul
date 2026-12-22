@@ -1,0 +1,8 @@
+{"contract":1,"command":"reports add","env":"dev","at":1759900030,
+ "action":"reports add","dry_run":false,
+ "summary":"Report #3 entered: copyright, https://dl.azlin.io/l/new777",
+ "steps":["reports: a new open report"],
+ "warnings":[],
+ "costs_money":false,"destructive":false,"done":true,
+ "details":{},
+ "result":{"id":3}}

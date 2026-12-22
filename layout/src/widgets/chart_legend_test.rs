@@ -46,7 +46,7 @@ fn struck(node: &Dom) -> bool {
 fn spoken(node: &Dom) -> Option<String> {
     node.root
         .get_accessibility_info()
-        .and_then(|a| a.accessibility_name.as_ref().map(|s| s.as_str().to_string()))
+        .and_then(|a| a.accessibility_name.as_ref().map(crate::engine_words::in_english))
 }
 
 type Log = Arc<Mutex<Vec<ChartSelection>>>;

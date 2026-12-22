@@ -265,7 +265,7 @@ impl BrowserShell {
         .with_pane(
             ShellPane::create(AzString::from_const_str(TREE_ID), tree)
                 .with_kind(ShellPaneKind::Navigation)
-                .with_label(AzString::from_const_str("Navigation"))
+                .with_label(AzString::tr("azul-shell-navigation"))
                 .with_ratio(tree_ratio)
                 .with_size(tree_width)
                 .with_visible(tree_visible),
@@ -273,7 +273,7 @@ impl BrowserShell {
         .with_pane(
             ShellPane::create(AzString::from_const_str(CONTENT_ID), content)
                 .with_kind(ShellPaneKind::Main)
-                .with_label(AzString::from_const_str("Content"))
+                .with_label(AzString::tr("azul-shell-content"))
                 .with_ratio(content_ratio),
         );
         if let Some(p) = preview.into_option() {
@@ -281,13 +281,13 @@ impl BrowserShell {
                 ShellPane::create(AzString::from_const_str(PREVIEW_ID), p)
                     .with_kind(ShellPaneKind::Side)
                     .with_size(preview_width)
-                    .with_label(AzString::from_const_str("Preview")),
+                    .with_label(AzString::tr("azul-shell-preview")),
             );
         }
         if let Some(d) = details.into_option() {
             shell.set_bottom(
                 ShellPane::create(AzString::from_const_str(DETAILS_ID), d)
-                    .with_label(AzString::from_const_str("Details"))
+                    .with_label(AzString::tr("azul-shell-details"))
                     .with_ratio(details_ratio),
             );
         }

@@ -44,6 +44,9 @@ pub struct SaveJob {
     pub id: String,
     pub key: String,
     pub text: String,
+    /// The file as the app last read or wrote it: another text on the drive was written elsewhere and
+    /// is kept as a version before it is written over.
+    pub base: String,
     /// The note's generation when the text was taken.
     pub generation: u64,
     /// The key it was written under before it moved (deleted after the
@@ -115,6 +118,10 @@ pub enum Outcome {
         text: String,
         generation: u64,
         modified: u64,
+        /// The file had a text written elsewhere, which is a version of the note now.
+        other_kept: bool,
+        /// The file has `text`, whatever failed after it was written (its version, the old file of a move).
+        written: bool,
         result: Result<(), String>,
     },
     Deleted {
@@ -363,13 +370,18 @@ pub fn run_job(drive: &dyn Drive, job: Job) -> Outcome {
         },
         Job::Save(save) => {
             let result = save_note(drive, &save);
+            let other_kept = matches!(result, Ok(true));
+            let result = result.map(|_| ());
             let modified = drive.head(&save.key).ok().and_then(|i| i.modified).unwrap_or(0);
+            let written = result.is_ok() || drive.get(&save.key).is_ok_and(|bytes| bytes == save.text.as_bytes());
             Outcome::Saved {
                 id: save.id,
                 key: save.key,
                 text: save.text,
                 generation: save.generation,
                 modified,
+                other_kept,
+                written,
                 result,
             }
         }
@@ -515,7 +527,9 @@ pub fn run_job(drive: &dyn Drive, job: Job) -> Outcome {
 
 /// Writes a note: the file, then (when it moved) the old file away and its
 /// images along, then its version.
-fn save_note(drive: &dyn Drive, save: &SaveJob) -> Result<(), String> {
+/// Whether a text written elsewhere was kept as a version (see [`SaveJob::base`]).
+fn save_note(drive: &dyn Drive, save: &SaveJob) -> Result<bool, String> {
+    let other_kept = keep_other_text(drive, save)?;
     drive.put(&save.key, save.text.as_bytes()).map_err(|e| e.to_string())?;
     if let Some(old) = save.old_key.as_deref().filter(|old| *old != save.key) {
         drive.delete(old).map_err(|e| e.to_string())?;
@@ -534,7 +548,47 @@ fn save_note(drive: &dyn Drive, save: &SaveJob) -> Result<(), String> {
     if let Some(version) = &save.version {
         drive.put(version, save.text.as_bytes()).map_err(|e| e.to_string())?;
     }
-    Ok(())
+    Ok(other_kept)
+}
+
+/// Keeps the file on the drive as a version when it is neither what the app last knew nor what it is
+/// about to write: another device's (or program's) edit is in the history, not lost.
+fn keep_other_text(drive: &dyn Drive, save: &SaveJob) -> Result<bool, String> {
+    let at = save.old_key.as_deref().unwrap_or(&save.key);
+    let bytes = match drive.get(at) {
+        Ok(bytes) => bytes,
+        Err(DriveError::NotFound { .. }) => return Ok(false),
+        Err(e) => return Err(e.to_string()),
+    };
+    // (A file that is not UTF-8 was read with its odd bytes replaced: compared the same way.)
+    if bytes == save.text.as_bytes() || String::from_utf8_lossy(&bytes) == save.base {
+        return Ok(false);
+    }
+    let modified = drive.head(at).ok().and_then(|i| i.modified);
+    let time = modified.unwrap_or_else(azul_storage::time::now_unix);
+    let key = free_version_key(drive, save, time)?;
+    drive.put(&key, &bytes).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+/// How many seconds back a free version key is looked for.
+const VERSION_KEY_TRIES: u64 = 3600;
+
+/// The key of a version of `time` that no version has and that this save's own version will not take: the
+/// stamps count whole seconds, and two texts of one second must both be kept.
+fn free_version_key(drive: &dyn Drive, save: &SaveJob, time: u64) -> Result<String, String> {
+    for back in 0..VERSION_KEY_TRIES {
+        let key = model::history_key(&save.id, time.saturating_sub(back));
+        if save.version.as_deref() == Some(key.as_str()) {
+            continue;
+        }
+        match drive.head(&key) {
+            Ok(_) => {}
+            Err(DriveError::NotFound { .. }) => return Ok(key),
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err(format!("no free version of {}", save.key))
 }
 
 /// An image key as the note's Markdown names it: relative to the note's
@@ -564,6 +618,10 @@ pub fn image_key(notebook: &str, src: &str) -> Option<String> {
         format!("{}{notebook}/{src}", model::NOTES_ROOT)
     })
 }
+
+#[cfg(test)]
+#[path = "store_conflict_test.rs"]
+mod store_conflict_test;
 
 #[cfg(test)]
 mod tests {
@@ -602,6 +660,7 @@ mod tests {
             id: id.to_string(),
             key: key.to_string(),
             text: text.to_string(),
+            base: String::new(),
             generation: 3,
             old_key: None,
             move_assets: None,
@@ -727,6 +786,7 @@ mod tests {
                 id: "a".to_string(),
                 key: "notes/Home/a.md".to_string(),
                 text: "two".to_string(),
+                base: "one".to_string(),
                 generation: 4,
                 old_key: Some("notes/Work/a.md".to_string()),
                 move_assets: Some(("notes/Work/a/assets/".to_string(), "notes/Home/a/assets/".to_string())),

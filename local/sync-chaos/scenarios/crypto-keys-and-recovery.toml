@@ -1,0 +1,12 @@
+id = "crypto-keys-and-recovery"
+class = "security"
+title = "Keys: a forgotten passphrase, an e-mail-only reset, a key rotation, a trusted device offline mid-handshake, wrong passcodes"
+rules = ["I1", "D5"]
+sources = ["FILEN-030", "TERABOX-002", "TERABOX-012", "DEGOO-011", "KOOFR-014", "ICLOUD-025", "MAGENTA-001"]
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "pending"
+pending = "needs the encrypted engine and the recovery flow (recovery code, device approvals); see the key vault decisions"
+adapters = ["engine"]
+# The safe outcome, for the client that will run it:
+outcome = "A password reset without the recovery code keeps the old encrypted data (inaccessible, never deleted); files and trash from before a key rotation still decrypt; repeated wrong passcodes rate-limit, never delete; a migration carries trash, versions and encrypted files."

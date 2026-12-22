@@ -134,7 +134,7 @@ fn mode_of(word: &str) -> Result<Mode, Failure> {
 }
 
 #[cfg(not(feature = "install"))]
-fn no_ssh() -> Failure {
+pub(crate) fn no_ssh() -> Failure {
     Failure::new(exit::REFUSED, "no-ssh", "this build of azproxy runs on a server and has no ssh part. Use the full program on your own computer (the default build)")
 }
 
@@ -664,6 +664,10 @@ fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dy
             let aims = aims_of("deploy", scoped, job.home)?;
             result = send_records_each(scoped, job.env, &aims, job.home, &[Body::Rollout { host: host.to_string(), new: job.build, old, percent: share }], false, out, err)?;
             let (new_name, old_name) = (format!("v{version}"), version_word(old_number));
+            if result != exit::OK {
+                remember(job, target, standing, err);
+                return not_everywhere(host, &format!("azproxy deploy --percent {share} --site {host} --version {version}"), scoped, out).map(|()| result);
+            }
             say(
                 out,
                 &match share {
@@ -774,7 +778,7 @@ fn bundle_of(parsed: &Parsed, limits: &Limits) -> Result<Vec<u8>, Failure> {
 }
 
 /// The flags that only mean something with `--acme`.
-static ACME_ONLY_FLAGS: [&str; 14] = ["name", "staging", "acme-directory", "accept-terms", "email", "new-account", "renew", "wait", "dns-hook", "dns-hook-env", "dns-wait", "dns-01", "token", "network"];
+static ACME_ONLY_FLAGS: [&str; 13] = ["name", "staging", "acme-directory", "accept-terms", "email", "new-account", "renew", "wait", "dns-hook", "dns-hook-env", "dns-wait", "dns-01", "token"];
 
 /// Where a certificate goes.
 enum CertTarget<'a> {
@@ -981,10 +985,20 @@ fn cert_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn W
     let site = cert_host(parsed)?;
     let mut limits = Limits::default();
     limits.set_all(&parsed.values("limit"))?;
+    if [parsed.has("proxy"), parsed.has("network"), parsed.has("root")].iter().filter(|given| **given).count() > 1 {
+        return Err(Failure::usage("cert: give --proxy, --network or --root, only one of them"));
+    }
+    // One certificate for every server of the network: a visitor meets any of them under the same name.
+    if let Some(network) = parsed.value("network") {
+        let net = networks::members_of(&home_of(env)?, network)?;
+        let bytes = bundle_of(parsed, &limits)?;
+        let loaded = certs::check(&bytes, &limits, Policy::Hybrid, env.now, site)?;
+        return Ok(networks::for_each(&net, "proxies have the certificate", out, err, &mut |name, out, err| cert_proxy(name, site, &bytes, &loaded, env, out, err)));
+    }
     let bytes = bundle_of(parsed, &limits)?;
     match (parsed.value("proxy"), parsed.value("root")) {
-        (Some(_), Some(_)) => Err(Failure::usage("cert: give --proxy or --root, not both")),
-        (None, None) => Err(Failure::usage("cert: say which proxy: --proxy NAME (installed from this computer) or --root DIR (running on this computer)")),
+        (Some(_), Some(_)) => Err(Failure::usage("cert: give --proxy, --network or --root, only one of them")),
+        (None, None) => Err(Failure::usage("cert: say which proxy: --proxy NAME (installed from this computer), --network NAME (every server of a network) or --root DIR (running on this computer)")),
         (None, Some(root)) => {
             let proxy = Store::new(std::path::absolute(root).map_err(|error| Failure::io(root, &error))?);
             // A site is only made for a certificate that names it.
@@ -1417,16 +1431,18 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
     use crate::bring::Step;
     let listing = sitelist::listing(ssh, home, &sitelist::Scope::Network(network.to_string()), None, env.now)?;
     let limits = Limits::default();
-    let kept = |host: &str| -> Option<(PathBuf, String)> {
-        let file = home.build_file(host);
+    let build = |kept_for: &str| -> Option<crate::bring::Build> {
+        let file = home.build_file(kept_for);
         if !file.is_file() {
             return None;
         }
         match look_at(&file.display().to_string(), &limits).ok()? {
-            Subject::File(opened) => Some((file, azlin_sdt::text::hex(&opened.build_id))),
+            Subject::File(opened) => Some(crate::bring::Build { file, root: azlin_sdt::text::hex(&opened.build_id), hosts: opened.meta.site.hosts.clone() }),
             Subject::Folder(..) => None,
         }
     };
+    let hosts = listing.hosts();
+    let kept = |host: &str| crate::bring::build_for(host, &hosts, &build);
     let deploy = help::find("deploy").ok_or_else(|| Failure::usage("deploy is no command of this program"))?;
     let cert = help::find("cert").ok_or_else(|| Failure::usage("cert is no command of this program"))?;
     let mut status = exit::OK;
@@ -1436,11 +1452,12 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
         let done: Result<String, Failure> = match &step {
             Step::Have { host, version } => Ok(format!("{host}: version {version} is live on {new} already")),
             Step::Skip { host, why } => Ok(format!("{host}: not brought to {new}: {why}")),
-            Step::Follow { host, link, from } => args::parse(deploy, &[link.clone(), "--proxy".to_string(), new.to_string(), "--site".to_string(), host.clone()])
+            Step::Follow { host, link, from } => crate::visitor::owner::give(ssh, home, std::slice::from_ref(from), new, host, env.now, &mut azul_crypto::rng::OsRng, err).and_then(|_| args::parse(deploy, &[link.clone(), "--proxy".to_string(), new.to_string(), "--site".to_string(), host.clone()]))
                 .and_then(|parsed| follow_link("deploy", &parsed, env, &mut quiet, err))
                 .map(|_| format!("{host}: {new} follows the link that {from} follows")),
             Step::Push { host, file, version, from, staged, acme } => {
-                let pushed = push_proxy(new, Some(host), &file.display().to_string(), &limits, &[], false, env, &mut quiet, err).and_then(|_| {
+                let given = crate::visitor::owner::give(ssh, home, std::slice::from_ref(from), new, host, env.now, &mut azul_crypto::rng::OsRng, err);
+                let pushed = given.and_then(|_| push_proxy(new, Some(host), &file.display().to_string(), &limits, &[], false, env, &mut quiet, err)).and_then(|_| {
                     if *staged {
                         let scoped = args::parse(deploy, &["--proxy".to_string(), new.to_string()])?;
                         stage_site(env, home, &scoped, host, err)?;
@@ -1493,7 +1510,7 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
 /// name of the network has to have.
 #[cfg(feature = "install")]
 #[allow(clippy::too_many_arguments)]
-fn network_changed(home: &Home, ssh: &CliSsh, env: &Env, network: &str, dns: &crate::steer::DnsAsk, token: Option<&azworkspace_core::stalwart_plan::Secret>, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+fn network_changed(home: &Home, ssh: &dyn azworkspace_core::ssh::SshTransport, env: &Env, network: &str, dns: &crate::steer::DnsAsk, token: Option<&azworkspace_core::stalwart_plan::Secret>, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let members = home.network(network)?;
     let resolve = env.resolve.unwrap_or(crate::mesh::system_resolve);
     let published = if members.members.is_empty() {
@@ -1512,6 +1529,49 @@ fn network_changed(home: &Home, ssh: &CliSsh, env: &Env, network: &str, dns: &cr
     let writer: Option<crate::steer::Writer<'_>> = if token.is_some() { Some(&mut write) } else { None };
     crate::steer::after_change(home, network, list, dns, writer, out)?;
     Ok(if published.is_some_and(|done| !done.failed.is_empty()) { exit::TRY_LATER } else { exit::OK })
+}
+
+/// `azproxy network ...`. The servers of a network know each other by the signed list, so a change of the members signs a new one and gives
+/// it to those that are in: a server that was taken out is refused by the others from then on, and one that was added is asked by them.
+#[cfg(feature = "install")]
+fn network_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    network_command_with(&CliSsh::of(env), parsed, env, out, err)
+}
+
+#[cfg(feature = "install")]
+fn network_command_with(ssh: &dyn azworkspace_core::ssh::SshTransport, parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let home = home_of(env)?;
+    let name = match parsed.positionals.as_slice() {
+        [verb, name, ..] if matches!(verb.as_str(), "create" | "add" | "remove") => Some(name),
+        _ => None,
+    };
+    let status = networks::run(parsed, &home, out)?;
+    let Some(name) = name.filter(|_| status == exit::OK) else { return Ok(status) };
+    // Compared with the list that was signed last, not with the members before: a list that could not be signed, or that a server missed, is
+    // made up for. A server is its name and its key: one that was installed anew under its old name is another one.
+    let network = home.network(name)?;
+    let mut members: Vec<(String, Option<String>)> = network.members.iter().map(|member| (member.clone(), home.record(member).ok().map(|record| records::fingerprint(&record.bridge_public)))).collect();
+    members.sort();
+    let signed: Vec<(String, Option<String>)> = crate::proxylist::saved(&home, name)?.map(|list| list.members.into_iter().map(|member| (member.name, Some(member.id))).collect()).unwrap_or_default();
+    if members == signed && crate::proxylist::undelivered(&home, name).is_empty() {
+        return Ok(status);
+    }
+    let done = network_changed(&home, ssh, env, name, &crate::steer::DnsAsk::default(), None, out, err);
+    let mut missing = crate::proxylist::undelivered(&home, name);
+    let unsigned = crate::proxylist::saved(&home, name)?.is_none_or(|list| !list.members.iter().map(|member| &member.name).eq(members.iter().map(|(name, _)| name)));
+    if unsigned {
+        missing = members.iter().map(|(name, _)| name.clone()).collect();
+    }
+    if let Some(member) = missing.first() {
+        // The members are saved already, so the same command would only say so: this one signs and gives the list that is missing.
+        let _ = writeln!(err, "azproxy: the new list of {name} is not on {}: a server that was taken out keeps its access there\nNext: azproxy network add {name} {member}   (until this command ends with 0)", missing.join(", "));
+    }
+    done
+}
+
+#[cfg(not(feature = "install"))]
+fn network_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, _err: &mut dyn Write) -> Result<i32, Failure> {
+    networks::run(parsed, &home_of(env)?, out)
 }
 
 #[cfg(not(feature = "install"))]
@@ -1674,11 +1734,17 @@ fn trust_command(parsed: &Parsed, out: &mut dyn Write) -> Result<i32, Failure> {
 
 fn apply_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failure> {
     let file = parsed.positionals.first().ok_or_else(|| Failure::usage("apply: the file of records is needed. Try: azproxy help apply"))?;
-    let (_, store) = resolve(parsed)?;
+    let (config, store) = resolve(parsed)?;
     let bundle = control::read_bundle(Path::new(file))?;
     // A signed proxy list of a network comes the same way as a bundle of records.
     if bundle.starts_with(crate::proxylist::LIST_HEADER) {
         let taken = crate::proxylist::accept(&store, &bundle, env.now)?;
+        say(out, &format!("{}\n", taken.line()))?;
+        return Ok(exit::OK);
+    }
+    // The access settings of a site come the same way too.
+    if bundle.starts_with(crate::visitor::access::HEADER) {
+        let taken = crate::visitor::access::accept(&store, &bundle, crate::visitor::access::From::Owner(&limits_of(parsed, &config)?), env.now)?;
         say(out, &format!("{}\n", taken.line()))?;
         return Ok(exit::OK);
     }
@@ -2181,6 +2247,10 @@ fn roll_out(parsed: &Parsed, env: &Env, percent: u8, out: &mut dyn Write, err: &
     }
     let aims = aims_of("deploy", parsed, &home)?;
     let status = send_records_each(parsed, env, &aims, &home, &[Body::Rollout { host: host.clone(), new, old, percent }], false, out, err)?;
+    if status != exit::OK && parsed.value("out").is_none() {
+        let version = new_number.map_or_else(String::new, |number| format!(" --version {number}"));
+        return not_everywhere(&host, &format!("azproxy deploy --percent {percent} --site {host}{version}"), parsed, out).map(|()| status);
+    }
     if parsed.value("out").is_none() {
         let version = |number: Option<u64>| number.map_or_else(|| "the other version".to_string(), |number| format!("v{number}"));
         let (new_name, old_name) = (version(new_number), version(old_number));
@@ -2201,6 +2271,18 @@ fn roll_out(parsed: &Parsed, env: &Env, percent: u8, out: &mut dyn Write, err: &
     Ok(status)
 }
 
+/// What is said when a rollout or a rollback did not reach every server. The sentence of one that did (`everybody is back on v3`) would be
+/// read in the middle of an incident, while the servers that refused still show the version that has to go. `again` is the command for one
+/// of them: the same command for the whole network is refused from now on, because its servers do not agree.
+fn not_everywhere(host: &str, again: &str, parsed: &Parsed, out: &mut dyn Write) -> Result<(), Failure> {
+    say(out, &format!("{host}: not done on every server. The ones named above show what they showed before\n"))?;
+    if parsed.value("network").is_some() {
+        next_line(out, &format!("{again} --proxy NAME   (once for each server named above)"))
+    } else {
+        next_line(out, &format!("azproxy site list{}", scope_words(parsed)))
+    }
+}
+
 fn rollback_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let home = home_of(env)?;
     let told = parsed;
@@ -2216,6 +2298,9 @@ fn rollback_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut d
     let old = azlin_sdt::text::unhex::<32>(&back.to_root).ok_or_else(|| Failure::new(exit::FAILED, "bad-root", "rollback: a server named a version with a root that is no hash"))?;
     let aims = aims_of("rollback", parsed, &home)?;
     let status = send_records_each(parsed, env, &aims, &home, &[Body::Rollout { host: host.clone(), new, old: Some(old), percent: 0 }], false, out, err)?;
+    if status != exit::OK && parsed.value("out").is_none() {
+        return not_everywhere(&host, &format!("azproxy rollback --site {host}"), parsed, out).map(|()| status);
+    }
     if parsed.value("out").is_none() {
         say(out, &format!("{}\n", back.words(&host)))?;
         let folder = folders::read(&home, &host)?.map_or_else(|| "FOLDER".to_string(), |binding| binding.folder.display().to_string());
@@ -2679,6 +2764,7 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         "rollback" => rollback_command(&parsed, env, out, err),
         "set" => set_command(&parsed, env, out, err),
         "relay" => relay_command(&parsed, env, out, err),
+        "access" => crate::visitor::command::run(&parsed, env, out, err),
         "package" => packager::package_command(&parsed, env, out, err),
         "template" => packager::template_command(&parsed, out),
         "cert" => cert_command(&parsed, env, out, err),
@@ -2690,7 +2776,7 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         "sync" => sync_command(&parsed, env, out, err),
         "status" => status_command(&parsed, env, out, err),
         "check" => check_command(&parsed, env, out),
-        "network" => networks::run(&parsed, &home_of(env)?, out),
+        "network" => network_command(&parsed, env, out, err),
         "deploy" => deploy_command(&parsed, env, out, err),
         "list" => list_command(&parsed, env, out),
         "remove" => remove_command(&parsed, env, &mut ask_on_terminal, out, err),

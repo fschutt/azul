@@ -51,7 +51,7 @@ use crate::{
     ids,
     jobs::Job,
     recovery::{drill_answer, kit_of, paper_buttons, DrillAnswer, Paper, Which},
-    recovery_health::{state_mut, state_of, HeldShare, ShareKind, TrustedContact},
+    recovery_health::{answer_order, keep_held_share, state_mut, state_of, HeldShare, ShareKind, TrustedContact},
     save_settings, spawn,
     ui_dialogs::{button, buttons, label, line, typed_button},
     with_state, DriveState, Popup,
@@ -410,7 +410,7 @@ struct FieldRef {
 }
 
 fn input(app: &RefAny, field: Field, text: &str, placeholder: &str, id: Option<AzString>) -> Dom {
-    let dom = TextInput::create()
+    let box_of = TextInput::create()
         .with_text(AzString::from(text))
         .with_placeholder(azul_appkit::l10n::label(placeholder))
         .with_on_text_input(
@@ -419,8 +419,18 @@ fn input(app: &RefAny, field: Field, text: &str, placeholder: &str, id: Option<A
                 field,
             }),
             on_field as TextInputOnTextInputCallbackType,
-        )
-        .dom();
+        );
+    // Enter goes on where a page has one thing to type; the page of the three contacts waits for
+    // its button.
+    let press = match field {
+        Field::Paste => Some(on_paste as ButtonOnClickCallbackType),
+        Field::Share(_) => Some(on_recover as ButtonOnClickCallbackType),
+        Field::Code | Field::Name(_) | Field::Key(_) => None,
+    };
+    let dom = match press {
+        Some(press) => crate::ui_dialogs::enter_presses(box_of, app.clone(), press).dom(),
+        None => box_of.dom(),
+    };
     match id {
         Some(id) => dom.with_id(id),
         None => dom,
@@ -849,18 +859,21 @@ pub(crate) fn dialog_parts(page: &Page, s: &DriveState, app: &RefAny) -> (String
                 None => {
                     let mut row =
                         vec![button("kit-button-cancel", app, crate::ui_dialogs::on_cancel_popup)];
-                    for (index, held) in s.settings.recovery.held.iter().enumerate() {
-                        if held.sealed.is_empty() {
-                            continue;
-                        }
+                    for (index, newest) in answer_order(&s.settings.recovery.held) {
+                        let held = &s.settings.recovery.held[index];
+                        let day = held.received.map(azul_storage::time::iso8601);
+                        let day = day.as_deref().and_then(|day| day.get(..10)).unwrap_or("");
+                        let args = [
+                            ("label", Arg::from(held.label.as_str())),
+                            ("day", Arg::from(day)),
+                        ];
+                        let (kind, words) = if newest {
+                            (ButtonType::Primary, "azdrive-contacts-numbers-match")
+                        } else {
+                            (ButtonType::Default, "azdrive-contacts-numbers-match-older")
+                        };
                         row.push(
-                            Button::with_type(
-                                AzString::from(t_args(
-                                    "azdrive-contacts-numbers-match",
-                                    &[("label", Arg::from(held.label.as_str()))],
-                                )),
-                                ButtonType::Primary,
-                            )
+                            Button::with_type(AzString::from(t_args(words, &args)), kind)
                             .with_on_click(
                                 RefAny::new(HeldRef {
                                     app: app.clone(),
@@ -1220,9 +1233,10 @@ pub(crate) enum ContactsJob {
 pub(crate) enum ContactsDone {
     /// The key's id, the file's name and the file.
     NewKey(Result<(String, String, Vec<u8>), String>),
+    /// The key's id, the owner's words, the split's id and which share it is.
     Taken {
         text: String,
-        result: Result<(String, String, u8), String>,
+        result: Result<(String, String, String, u8), String>,
     },
     Answered(Result<String, String>),
     Request {
@@ -1282,13 +1296,13 @@ pub(crate) fn run(job: ContactsJob, keyrings: &crate::keyrings::Keyrings) -> Con
                 }),
         ),
         ContactsJob::Take { text } => {
-            let result = (|| -> Result<(String, String, u8), String> {
+            let result = (|| -> Result<(String, String, String, u8), String> {
                 let key = share_recipient(&text).ok_or("azdrive-contacts-err-not-a-share")?;
                 let secret = load_contact_key(&keyring, &key)
                     .map_err(|e| e.to_string())?
                     .ok_or("azdrive-contacts-err-other-key")?;
                 let (share, label) = open_share(&text, &secret).map_err(|e| e.to_string())?;
-                Ok((key, label, share.index()))
+                Ok((key, label, share.set_hex(), share.index()))
             })();
             ContactsDone::Taken { text, result }
         }
@@ -1384,29 +1398,18 @@ pub(crate) fn on_done(
             s.error(Phrase::new("azdrive-contacts-no-key").arg("why", t_label(&why)));
         }
         ContactsDone::Taken { text, result } => match result {
-            Ok((key_id, label, index)) => {
+            Ok((key_id, label, split, index)) => {
                 println!("AZDRIVE_SHARE_TAKEN {index}");
-                let held = match s
-                    .settings
-                    .recovery
-                    .held
-                    .iter()
-                    .position(|h| h.key_id == key_id)
-                {
-                    Some(at) => &mut s.settings.recovery.held[at],
-                    None => {
-                        s.settings.recovery.held.push(HeldShare {
-                            key_id,
-                            made: now_unix(),
-                            ..HeldShare::default()
-                        });
-                        let last = s.settings.recovery.held.len() - 1;
-                        &mut s.settings.recovery.held[last]
-                    }
+                let now = now_unix();
+                let share = HeldShare {
+                    key_id,
+                    label: label.clone(),
+                    sealed: text,
+                    split,
+                    made: now,
+                    received: Some(now),
                 };
-                held.label = label.clone();
-                held.sealed = text;
-                held.received = Some(now_unix());
+                keep_held_share(&mut s.settings.recovery.held, share);
                 s.popup.close();
                 s.success(
                     Phrase::new("azdrive-contacts-taken")

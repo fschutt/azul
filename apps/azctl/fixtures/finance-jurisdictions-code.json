@@ -1,0 +1,161 @@
+{
+ "contract": 1,
+ "command": "finance jurisdictions",
+ "env": "dev",
+ "at": 1791590400,
+ "today": "2026-10-10",
+ "table": "built into azlin-tax",
+ "schema_version": 1,
+ "fx": {
+  "GBP": 0.849,
+  "NOK": 11.52,
+  "CHF": 0.938,
+  "USD": 1.0812,
+  "JPY": 162.4
+ },
+ "fx_source": "finance.toml",
+ "registered": [],
+ "statuses": [
+  {
+   "code": "GB",
+   "name": "United Kingdom",
+   "level": "register",
+   "share": 0.0,
+   "sales_cents": 1199,
+   "transactions": 1,
+   "counted": 0.0,
+   "threshold": 0.0,
+   "currency": "GBP",
+   "from": 20376,
+   "to": 20741,
+   "policy": "register_before_first_sale",
+   "note": "the law wants registration from the first sale: HMRC VAT registration (VAT1) online"
+  },
+  {
+   "code": "NO",
+   "name": "Norway",
+   "level": "ok",
+   "share": 0.0473,
+   "sales_cents": 20376,
+   "transactions": 17,
+   "counted": 2365.6,
+   "threshold": 50000.0,
+   "currency": "NOK",
+   "from": 20376,
+   "to": 20741,
+   "policy": "register_before_first_sale",
+   "note": "5 % of the threshold (50000 NOK rolling 12 months)"
+  },
+  {
+   "code": "CH",
+   "name": "Switzerland",
+   "level": "ok",
+   "share": 0.0,
+   "sales_cents": 0,
+   "transactions": 0,
+   "counted": 0.0,
+   "threshold": 100000.0,
+   "currency": "CHF",
+   "from": 20376,
+   "to": 20741,
+   "policy": "register_at_threshold",
+   "note": "0 % of the threshold (100000 CHF past or next 12 months)"
+  },
+  {
+   "code": "US-DC",
+   "name": "District of Columbia",
+   "level": "ok",
+   "share": 0.025,
+   "sales_cents": 0,
+   "transactions": 0,
+   "counted": 0.0,
+   "threshold": 100000.0,
+   "currency": "USD",
+   "from": 20376,
+   "to": 20741,
+   "policy": "register_at_threshold",
+   "note": "at most 2 % of the threshold: 5 sale(s) into US without a recorded state counted as if here"
+  },
+  {
+   "code": "US",
+   "name": "United States (federal)",
+   "level": "not_taxable",
+   "share": 0.0,
+   "sales_cents": 0,
+   "transactions": 0,
+   "counted": 0.0,
+   "threshold": 0.0,
+   "currency": "",
+   "from": 20376,
+   "to": 20741,
+   "policy": "not_taxable",
+   "note": "our service is not taxed there"
+  },
+  {
+   "code": "JP",
+   "name": "Japan",
+   "level": "ok",
+   "share": 0.0,
+   "sales_cents": 0,
+   "transactions": 0,
+   "counted": 0.0,
+   "threshold": 10000000.0,
+   "currency": "JPY",
+   "from": 20376,
+   "to": 20741,
+   "policy": "register_at_threshold",
+   "note": "0 % of the threshold (10000000 JPY base period 2y)"
+  },
+  {
+   "code": "RU",
+   "name": "Russia",
+   "level": "blocked",
+   "share": 0.0,
+   "sales_cents": 0,
+   "transactions": 0,
+   "counted": 0.0,
+   "threshold": 0.0,
+   "currency": "",
+   "from": 20376,
+   "to": 20741,
+   "policy": "block_sanctions",
+   "note": "sanctions: Reg (EU) 833/2014 Art. 2a(1) + Annex VII: mass-market encryption"
+  },
+  {
+   "code": "KP",
+   "name": "North Korea",
+   "level": "blocked",
+   "share": 0.0,
+   "sales_cents": 0,
+   "transactions": 0,
+   "counted": 0.0,
+   "threshold": 0.0,
+   "currency": "",
+   "from": 20376,
+   "to": 20741,
+   "policy": "block_sanctions",
+   "note": "sanctions: Reg (EU) 2017/1509 Art. 21(1)"
+  }
+ ],
+ "alerts": [
+  {
+   "code": "GB",
+   "text": "United Kingdom: register now (the law wants registration from the first sale: HMRC VAT registration (VAT1) online)"
+  }
+ ],
+ "code": "GB",
+ "checklist": [
+  "register: HMRC VAT registration (VAT1) online",
+  "charge vat 20 % at checkout once registered",
+  "file quarterly in GBP through the API: HMRC VAT (MTD) API 1.0",
+  "pay: bank transfer to HMRC by the 7th of the second month after the quarter",
+  "evidence: two non contradictory two of billing address, IP, card country",
+  "verify: production credentials for the MTD API need HMRC's sign-off"
+ ],
+ "checkout_rate_permille": 200,
+ "evidence_fields": [],
+ "notes": [
+  "Checkout sells everywhere; only sanctioned destinations are blocked (the table's `blocked`: Russia, Belarus, North Korea, Crimea, Sevastopol). Register where an alert says so, then `finance settings --register CC:rate` makes the checkout charge that tax.",
+  "A US state or a Canadian province counts the sales into it, but the checkout records the buyer's country only: a region's counter is an upper bound (all of the country's sales) until the region is recorded, an optional field the operator has not decided on (`--code` names what a jurisdiction would need). Crimea and Sevastopol can only be refused once the region is known."
+ ]
+}

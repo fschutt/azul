@@ -26,7 +26,7 @@ mod drive_chaos;
 mod encryption;
 mod endpoints;
 mod failover;
-mod fake_s3;
+pub(crate) mod fake_s3;
 /// The entry points of the fuzz targets (`fuzz/`), run on inputs that need no fuzzer.
 mod fuzz_entry;
 /// Grants whose answer was lost: the lockdown and a pick-up's claim asked again.
@@ -47,6 +47,9 @@ mod paid;
 mod pending;
 mod plan_action;
 mod period;
+/// The orders this client sends and the answers it reads, as the contract's fixture has them: the token
+/// server is tested against the same one.
+mod purchase;
 /// The receipt of a paid checkout: awaited on the list past its grant, until an answer names it.
 mod receipt_wait;
 /// A payment taken back is not the end of an unclaimed checkout: its claim secret stays until the

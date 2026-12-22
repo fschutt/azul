@@ -103,6 +103,17 @@ fn a_name_in_a_value_is_written_as_a_term() {
 }
 
 #[test]
+fn the_words_of_a_prepared_page_may_be_missing_and_those_of_the_shell_may_not() {
+    // the key of a `pages-*` file is the hash of its English
+    let files = [("shell", "shell-a = Some text\n"), ("pages-ci", "t-dbf3b8a128 = Cache\n"), ("apppages-drive", "app-drive-s1-title = Some text\n")]
+        .map(|(area, text)| (area.to_string(), text.to_string()));
+    let english = Catalog::from_sources("en", &files);
+    assert!(english.problems.is_empty(), "{:?}", english.problems);
+    assert!(is_prepared_key(&english, "t-dbf3b8a128") && is_prepared_key(&english, "app-drive-s1-title"));
+    assert!(!is_prepared_key(&english, "shell-a"));
+}
+
+#[test]
 fn a_language_holds_the_stale_keys_it_has_a_value_for() {
     let stale: BTreeSet<String> = ["shell-c", "shell-d", "shell-zz"].iter().map(|k| k.to_string()).collect();
     let fr = catalog("fr", "shell-c = Telecharger\nshell-b = { $n } choses\n");

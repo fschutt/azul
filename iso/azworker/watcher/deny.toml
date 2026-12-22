@@ -1,0 +1,139 @@
+# cargo-deny for the storage node, the operator CLI and the token server (iso/): advisories,
+# licenses, duplicate versions and sources. Run locally with `cargo deny check` from iso/; CI runs
+# it in iso-weekly.yml and (blocking) in iso.yml's supply-chain job. The Workers and the fuzz
+# crate have their own lockfiles: `cargo deny --manifest-path azworker/token/Cargo.toml check`.
+#
+# The policy, in one line each:
+# - every RUSTSEC advisory is a build failure until a human writes down why it does not reach us;
+# - only crates.io, never a git source (the whole tree is reproducible from the lockfile);
+# - permissive licenses only (the image ships as one static binary);
+# - a wildcard version requirement is an error (a pin is the point).
+
+[graph]
+# The image binaries (musl) and the host CLI; the wasm Workers are separate workspaces.
+targets = [
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+# Every id here carries the reason it does not reach the node, the token server or azctl, and
+# the version that fixes it. An entry without a fix version is reviewed at every weekly run.
+#
+# The trust store and its verifier are pinned at or above the releases that drop the distrusted
+# emSign intermediates (webpki-roots / webpki-root-certs 1.0.10, rustls-webpki 0.103.16). Those
+# three advisories are never ignored: a trust-store update is data, not new code.
+ignore = [
+    # Unmaintained, no vulnerability and no fixed release. Each is reviewed at the weekly run; the
+    # way out is named.
+    { id = "RUSTSEC-2026-0374", reason = "basic-toml unmaintained (archived). Only azctl, through age -> i18n-embed-fl -> i18n-config, which reads age's own embedded i18n.toml at build time; no input of ours is parsed by it. Goes when age moves off i18n-embed-fl." },
+    { id = "RUSTSEC-2024-0384", reason = "instant unmaintained. Pulled by parking_lot 0.11: azctl through age -> i18n-embed, azinit only as a dev-dependency (reed-solomon-erasure, the EC test's independent witness). On native targets instant is std::time::Instant. Goes with parking_lot 0.12 upstream." },
+    { id = "RUSTSEC-2024-0436", reason = "paste unmaintained (archived): a proc-macro used at compile time by netlink-packet-core (netdev, netwatch; the iroh feature's network monitor). Runs no code in the image beyond its expansion. Goes when netlink-packet-core moves to pastey." },
+
+    # rsa 0.9.10 (via jsonwebtoken) and 0.10.0 (via blind-rsa-signatures and azul-crypto). No fixed release
+    # exists for either. The two paths are NOT equivalent and the second is the one to watch:
+    #
+    #  - jsonwebtoken: azctl's, verification only (ctl/control.rs reads the control-plane JWT), a
+    #    public-key operation, so the Marvin timing side channel has no private key to recover.
+    #    The node (azinit) has no rsa in its graph at all: it declared jsonwebtoken without using
+    #    it, and no longer declares it.
+    #  - blind-rsa-signatures: the issuer SIGNS client-supplied blinded messages with the private
+    #    key (azlin-token/src/blind.rs:246). That is the operation Marvin targets. It is mitigated
+    #    by construction rather than by luck: the key is `SecretKey<Sha384, PSS, Randomized>`
+    #    (blind.rs:16), i.e. the randomised variant, and blinding is the standard defence against
+    #    exactly this class of attack. Remote exploitation would also have to extract per-operation
+    #    timing through Cloudflare's edge and a Worker's scheduling.
+    #
+    # Kept as an ignore rather than a blocker because no upgrade exists, and recorded as audit
+    # N-19 so it is re-read at every weekly run. Two things would change the verdict: the crate
+    # moving off the Randomized variant, or `rsa` publishing a constant-time release.
+    { id = "RUSTSEC-2023-0071", reason = "Marvin timing side channel in RSA private-key operations. Not in the node's graph. azctl's jsonwebtoken verifies only (public key). The token server's blind-rsa-signatures signs with the Randomized (blinded) variant, which is the standard mitigation for this attack; no fixed rsa release exists. Audit N-19: re-read weekly." },
+
+    # crypto-bigint 0.5.5 (RUSTSEC-2026-0387: secret-dependent branches in subtraction, division,
+    # Montgomery multiplication). Fixed only in 0.7.6; the tree's 0.7 line is 0.7.10. 0.5.5 comes in
+    # only through elliptic-curve 0.13 (p256 0.13, p384 0.13), and nothing here does P-256/P-384
+    # arithmetic on a secret in production:
+    #
+    #  - azlin-proto / azlin-pair (approvals): the phone's approval key is ECDSA P-256 in the Secure
+    #    Enclave or the Android Keystore, which signs; azctl and the node only VERIFY those
+    #    signatures (public data). SoftwareKey, the tests' phone, is compiled into tests only
+    #    (azlin-pair's `software-key` feature, turned on by dev-dependencies alone).
+    #  - jsonwebtoken 11.1.0: its ES256/ES384 are unused; azctl signs its control-plane JWT with
+    #    EdDSA (Ed25519).
+    #  - age 0.12.1 / hpke 0.12.0: the P-256 recipient types are unused; the secrets repo is X25519.
+    #
+    # The way out is p256 0.14 (crypto-bigint 0.7), released 2026-07-03, once age and jsonwebtoken
+    # move to it (0.12.1 and 11.1.0 are their newest, both on p256 0.13). Review on 2026-11-28 or
+    # when either releases.
+    # Two that cargo-deny's graph does not hold and `cargo audit` (the whole lockfile) lists. They
+    # are written here because this is the one list of ignores: run_all.sh gives cargo audit these
+    # ids (ARCH27 C34). cargo-deny may say it did not meet them; that is expected.
+    { id = "RUSTSEC-2023-0089", reason = "atomic-polyfill unmaintained. Only through heapless 0.7 <- postcard, and only on targets without native atomics, none of which is built here (outside deny's graph). Goes when postcard's heapless moves past 0.7." },
+    { id = "RUSTSEC-2026-0253", reason = "lru 0.7.8 unsound. Only through reed-solomon-erasure 6.0.0, azinit's dev-dependency (the EC test's independent witness): no shipped binary links it. Goes when the witness moves off reed-solomon-erasure 6 or it drops lru 0.7." },
+
+    { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5.5 timing branches. Only via elliptic-curve 0.13 (p256/p384 0.13): no secret P-256/P-384 arithmetic here - phone keys sign in the Secure Enclave/Keystore, azctl and the node verify; JWTs are EdDSA; age uses X25519. Fixed in 0.7.6 (the tree has 0.7.10); goes with p256 0.14 once age and jsonwebtoken move. Review 2026-11-28." },
+]
+
+[licenses]
+version = 2
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "MPL-2.0",
+    "BSL-1.0",
+    "CC0-1.0",
+    "Unicode-DFS-2016",
+    "Unicode-3.0",
+    "OpenSSL",
+    "MIT-0",
+    "0BSD",
+    "CDLA-Permissive-2.0",
+]
+confidence-threshold = 0.8
+exceptions = []
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# The workspace's own crates depend on each other by path with no version (they are never
+# published: `publish = false` in the workspace). A path is pinned by the commit; the wildcard
+# rule is about registry versions, which stay denied.
+allow-wildcard-paths = true
+highlight = "all"
+allow = []
+deny = [
+    # Never in a server image: these pull OpenSSL, a dynamic C TLS stack the musl build cannot
+    # audit the way it audits rustls + aws-lc-rs (the one provider the workspace pins).
+    { crate = "openssl", reason = "the node and the CLI use rustls with aws-lc-rs only" },
+    { crate = "openssl-sys", reason = "the node and the CLI use rustls with aws-lc-rs only" },
+    { crate = "native-tls", reason = "the node and the CLI use rustls with aws-lc-rs only" },
+    # One TLS provider per process: two rustls providers in one process is how
+    # `install_default()` races. iroh runs on aws-lc-rs (azinit's and azlin-client's
+    # `tls-aws-lc-rs`), so no build compiles ring; it stays in Cargo.lock only as rustls-webpki's
+    # optional dependency, which cargo-deny's feature-resolved graph does not count. A dependency
+    # that brings a second provider back fails here.
+    { crate = "ring", reason = "one TLS provider per process: aws-lc-rs" },
+    # AzDrive's compression rebuilds deflate streams with the vendored azlin-preflate (azul examples/, used here by the fuzz targets)
+    # (preflate-rs 0.7.6 with its own range coder). Every published preflate-rs version depends on
+    # cabac, and every cabac release is LGPL-3.0-or-later, which this project does not link.
+    { crate = "cabac", reason = "LGPL-3.0-or-later; azlin-compress uses the vendored azlin-preflate, which does not need it" },
+    { crate = "preflate-rs", reason = "every published version depends on cabac (LGPL-3.0-or-later); azlin-compress uses the vendored azlin-preflate instead" },
+]
+
+[sources]
+unknown-registry = "deny"
+# No git dependencies in iso: every crate comes from crates.io with its checksum in Cargo.lock.
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

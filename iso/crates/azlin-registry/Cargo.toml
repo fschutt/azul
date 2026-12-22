@@ -1,0 +1,29 @@
+# W1-SCAF skeleton (OWNERSHIP.md section 5, COMMON-W1R.md R2): the FINAL manifest. Lanes never edit it: a missing dependency is a drift row.
+# Public API exposes regbase and seams types only (R3). Never `use azlin_contract::*`: its old MemberId, FamilyId and DriveId clash with azlin-keys.
+
+[package]
+name = "azlin-registry"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "The registry's tables, apply plumbing and family rules, and the session, devices, account, keys, check and dispatch units of the metadata group"
+
+[dependencies]
+azlin-regbase = { workspace = true }
+azlin-keys = { workspace = true }
+azlin-seams = { workspace = true }
+azlin-creds = { workspace = true }
+azlin-proto = { workspace = true }
+azlin-contract = { workspace = true }
+blake3 = { workspace = true }
+subtle = { workspace = true }
+thiserror = { workspace = true }
+zeroize = { workspace = true }
+
+[features]
+testkit = []
+
+[dev-dependencies]
+azlin-proto = { workspace = true, features = ["pins"] }

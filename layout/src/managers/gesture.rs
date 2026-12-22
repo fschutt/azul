@@ -969,6 +969,9 @@ pub struct GestureAndDragManager {
     pub tablet_devices: Vec<TabletDeviceInfo>,
     /// Session IDs where long press callback has been invoked
     long_press_callbacks_invoked: Vec<u64>,
+    /// The touch-and-hold delay the user chose in the system's accessibility settings
+    /// ([`Self::set_system_long_press`]), `None` where the system says none.
+    system_long_press_ms: Option<u64>,
     /// Counter for generating unique session IDs
     next_session_id: u64,
     /// The event id of the next input sample this manager records
@@ -1085,6 +1088,7 @@ impl GestureAndDragManager {
             pad_state: None,
             tablet_devices: Vec::new(),
             long_press_callbacks_invoked: Vec::new(),
+            system_long_press_ms: None,
             native_gesture: None,
             touch_sessions: alloc::collections::btree_map::BTreeMap::new(),
             seat_sessions: alloc::collections::btree_map::BTreeMap::new(),
@@ -2041,6 +2045,19 @@ impl GestureAndDragManager {
         }
     }
 
+    /// Takes the touch-and-hold delay the user chose in the system's accessibility settings
+    /// (`AccessibilityPreferences::long_press_ms`): it wins over the configuration's time for as long as the system says one.
+    /// Cheap and the same for the same value, so it may be handed over with every system style the window takes.
+    pub fn set_system_long_press(&mut self, ms: azul_css::OptionU32) {
+        self.system_long_press_ms = ms.into_option().filter(|ms| *ms > 0).map(|ms| u64::from(ms).min(MAX_CONFIG_MS));
+    }
+
+    /// How long a still press is held before it is a long press, in milliseconds: the user's delay, else the configuration's.
+    #[must_use]
+    pub fn long_press_after_ms(&self) -> u64 {
+        self.system_long_press_ms.unwrap_or(self.config.long_press_time_threshold_ms)
+    }
+
     /// Detect if current input represents a long press
     ///
     /// Returns Some(DetectedLongPress) if button has been held long enough
@@ -2064,7 +2081,7 @@ impl GestureAndDragManager {
 
         let duration_ms = session.duration_ms()?;
 
-        if duration_ms < self.config.long_press_time_threshold_ms {
+        if duration_ms < self.long_press_after_ms() {
             return None;
         }
 
@@ -3107,6 +3124,30 @@ mod touch_session_tests {
     }
 
     /// USER RULING 2026-09-30 ("ready for 120fps"): gesture thresholds are
+    #[test]
+    fn a_long_press_takes_the_time_the_user_chose_in_the_system() {
+        let is_long_press_after = |system: azul_css::OptionU32, held_ms: u64| {
+            let mut m = GestureAndDragManager::new();
+            m.set_system_long_press(system);
+            let at = pos(10.0, 10.0);
+            m.start_input_session(at, ts_us(0), 0x01, WindowPosition::Uninitialized, at);
+            let _ = m.record_hold_sample(ts_us(held_ms * 1000));
+            m.detect_long_press().is_some()
+        };
+        use azul_css::OptionU32;
+        assert!(is_long_press_after(OptionU32::None, 520), "the configuration's 500 ms");
+        assert!(!is_long_press_after(OptionU32::Some(1500), 520), "the user holds longer");
+        assert!(is_long_press_after(OptionU32::Some(1500), 1520));
+        assert!(is_long_press_after(OptionU32::Some(300), 320), "or shorter");
+        assert!(!is_long_press_after(OptionU32::Some(0), 320), "0 is no delay the user chose");
+
+        let mut m = GestureAndDragManager::new();
+        m.set_system_long_press(OptionU32::Some(u32::MAX));
+        assert_eq!(m.long_press_after_ms(), MAX_CONFIG_MS, "a unit mixed up is held at a minute");
+        m.set_system_long_press(OptionU32::None);
+        assert_eq!(m.long_press_after_ms(), 500, "a system that says none any more: the configuration again");
+    }
+
     /// TIME, never frames. A motionless hold sampled once per frame becomes a
     /// long press on the first frame at or past the 500 ms threshold, at
     /// 60 Hz and at 120 Hz alike.

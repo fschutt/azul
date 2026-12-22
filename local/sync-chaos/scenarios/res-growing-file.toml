@@ -1,0 +1,29 @@
+id = "res-growing-file"
+class = "resilience"
+title = "A file is written over seconds (an export, a download in progress) while passes run: it goes up once, complete, after it is quiet; nothing half-written is sent"
+rules = ["A6", "E2", "D6"]
+sources = ["FILEN-010", "KOOFR-001", "KOOFR-015", "PCLOUD-009", "JOTTA-016", "TERABOX-005"]
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+catches = ["no-settle"]
+devices = [{ name = "a", settle_ms = 800 }, { name = "b" }]
+steps = [
+  { do = "write", device = "a", path = "other.txt", text = "other" },
+  { do = "sync", device = "a" },
+  { do = "grow", device = "a", path = "export.mov", seconds = 2.5, interval = 0.05, text = "frame of video\n" },
+  { do = "repeat", times = 4, steps = [
+    { do = "sync", device = "a" },
+    { do = "sleep", seconds = 0.5 },
+  ] },
+  { do = "wait_growers" },
+  { do = "sleep", seconds = 1.0 },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "problem", device = "a", code = "settling", key = "export.mov" },
+  { check = "remote_file", key = "export.mov", same_as = "export.mov" },
+  { check = "file", device = "b", path = "export.mov", same_as = "{root:a}/export.mov" },
+  { check = "remote_puts", device = "a", max = 2 },
+]

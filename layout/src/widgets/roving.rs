@@ -835,7 +835,7 @@ pub(crate) mod test_support {
             .iter()
             .filter_map(|c| match c {
                 CallbackChange::ChangeNodeAccessibilityValue { node_id, value } => {
-                    Some((*node_id, value.as_str().to_string()))
+                    Some((*node_id, crate::engine_words::in_english(value)))
                 }
                 _ => None,
             })

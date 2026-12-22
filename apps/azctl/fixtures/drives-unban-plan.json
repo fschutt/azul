@@ -1,0 +1,11 @@
+{"contract":1,"command":"drives unban","env":"dev","at":1759900000,
+ "action":"drives unban","dry_run":true,
+ "summary":"Lift the ban of drive d_7f3a",
+ "steps":["the ban is cleared: the drive's next refresh gives read-write credentials again",
+   "the link blocks of its share manifests are lifted (signed)",
+   "revoked public links and long-lived keys stay revoked: the customer makes new ones"],
+ "warnings":[],
+ "costs_money":false,"destructive":false,"done":false,
+ "details":{"drive":"d_7f3a","bucket":"d-7f3a","ban_reason":"repeated uploads of films reported as infringing",
+   "ban_until":"2025-10-10T05:06:40Z","locked":false,"bucket_restored":false},
+ "result":null}

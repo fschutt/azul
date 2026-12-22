@@ -2173,6 +2173,9 @@ fn main() -> anyhow::Result<()> {
                 println!("Starting Azul Deploy (production - inline CSS)...");
             }
 
+            // An imprint of the environment that is not complete stops here, before the long part of the build.
+            docgen::imprint::load(&project_root, settings.imprint_toml.as_deref()).map_err(anyhow::Error::msg)?;
+
             let api_data = load_api_json(&api_path)?;
             let config = Config::from_args();
             println!("CONFIG={}", config.print());

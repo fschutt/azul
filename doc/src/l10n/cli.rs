@@ -286,13 +286,15 @@ fn sync_mirrors(project_root: &Path) -> anyhow::Result<()> {
         &suite,
         &english.terms,
     )?;
-    write_area(
-        &doc_dir,
-        "apppages",
-        "The sections of the pages of the apps, from the copy of the apps in api.json.",
-        &crate::docgen::app_copy::page_entries(&map, &|package: &str| copies.get(package)),
-        &english.terms,
-    )?;
+    for (slug, entries) in crate::docgen::app_copy::page_entries(&map, &|package: &str| copies.get(package)) {
+        write_area(
+            &doc_dir,
+            &format!("{}{slug}", super::catalog::APP_PAGES),
+            &format!("The sections of the page /apps/{slug}, from the copy of the app in api.json."),
+            &entries,
+            &english.terms,
+        )?;
+    }
     write_area(
         &doc_dir,
         "products",

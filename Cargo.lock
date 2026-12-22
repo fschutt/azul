@@ -923,6 +923,7 @@ dependencies = [
  "iroh-mdns-address-lookup",
  "libc",
  "n0-future",
+ "security-framework",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -945,10 +946,12 @@ dependencies = [
  "azlin-azrun",
  "azlin-crypto",
  "azlin-drive-cli",
+ "azlin-idtoken",
  "azlin-keyfind",
  "azlin-sdt",
  "azlin-storage",
  "azlin-storage-azul",
+ "azlin-webauthn",
  "azlin-workspace-core",
  "azul-dll",
  "mimalloc",
@@ -1223,6 +1226,9 @@ name = "azlin-credits"
 version = "0.1.0"
 dependencies = [
  "azlin-contract",
+ "azlin-crypto",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1245,6 +1251,7 @@ dependencies = [
  "aes-gcm 0.10.3",
  "argon2",
  "blake3",
+ "blowfish",
  "chacha20poly1305 0.10.1",
  "ed25519-dalek 2.2.0",
  "frodo-kem",
@@ -1252,6 +1259,7 @@ dependencies = [
  "getrandom 0.4.3",
  "hkdf 0.12.4",
  "hmac 0.12.1",
+ "md-5 0.10.6",
  "ml-dsa",
  "ml-kem",
  "p256",
@@ -1538,6 +1546,24 @@ dependencies = [
  "serde_json",
  "subtle",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "azlin-importer"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit",
+ "azlin-calendar-core",
+ "azlin-contacts-core",
+ "azlin-crypto",
+ "azlin-pim",
+ "azlin-storage",
+ "azul-dll",
+ "chrono",
+ "crc32fast",
+ "serde",
+ "serde_json",
+ "zip 9.8.2",
 ]
 
 [[package]]
@@ -1841,6 +1867,7 @@ dependencies = [
  "azlin-pay-methods",
  "hmac 0.12.1",
  "rsa 0.9.10",
+ "serde",
  "serde_json",
  "sha1 0.10.7",
  "sha2 0.10.9",

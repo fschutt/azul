@@ -1,0 +1,22 @@
+# W1-SCAF skeleton (OWNERSHIP.md section 5, COMMON-W1R.md R2): the FINAL manifest. Lanes never edit it: a missing dependency is a drift row.
+# Keeps its own 8-byte KeyId and Role {Operator, Payments} (iso-local vocabulary: never imported next to azlin_keys::KeyId unqualified).
+
+[package]
+name = "azlin-keycert"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "Keys the map key vouches for: operator and payments key statements, revocations, the directory that checks them"
+
+[dependencies]
+azlin-proto = { workspace = true }
+# DEP-3 (D-W1S45A): S45-INT replaces the local `signing_input` by `azlin_keys::sign::signing_input` and keeps a test
+# that the two are equal. Same form as the sibling crates (the workspace line has default-features = false).
+azlin-keys = { workspace = true }
+ed25519-dalek = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+azlin-proto = { workspace = true, features = ["pins"] }

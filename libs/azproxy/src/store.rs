@@ -168,6 +168,12 @@ impl Store {
         self.state_dir().join("relay.txt")
     }
 
+    /// How the sign-in of the site stands, and the mark that it has one ([`crate::visitor::access::mark`]).
+    #[must_use]
+    pub fn access_state_file(&self) -> PathBuf {
+        self.state_dir().join("access.txt")
+    }
+
     /// The path of the site's relay Unix domain socket under `<proxy_root>/relay/<host>.sock`.
     #[must_use]
     pub fn relay_socket(&self, host: &str) -> PathBuf {

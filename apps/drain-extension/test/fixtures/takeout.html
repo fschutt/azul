@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<!-- Simplified stand-in for an export page, written for drain's tests (no copied markup).
+     Hash flags: #renamed drops the data-drain hooks (text fallback), #reauth shows a password
+     box after "Create export" (the machine waits for the user), #slow delays step 2. -->
+<html lang="en"><head><meta charset="utf-8"><title>Export fixture</title>
+<style>[hidden]{display:none} .cb{display:inline-block;border:1px solid #888;padding:2px 6px;cursor:pointer}</style></head>
+<body>
+<section id="s1">
+  <h2>Select data to include</h2>
+  <button id="toggle" data-drain="select-all">Select all</button>
+  <ul>
+    <li><label><input type="checkbox" class="prod" checked> Mail</label></li>
+    <li><label><input type="checkbox" class="prod"> Drive</label></li>
+    <li><label><input type="checkbox" class="prod"> Contacts</label></li>
+  </ul>
+  <button data-drain="next-step" id="next">Next step</button>
+</section>
+<section id="s2" hidden>
+  <h2>Choose file type, frequency &amp; destination</h2>
+  <select aria-label="Transfer to" data-drain="destination" id="dest">
+    <option value="drive" selected>Add to Drive</option>
+    <option value="email">Send download link via email</option>
+    <option value="dropbox">Add to Dropbox</option>
+  </select>
+  <fieldset><legend>Frequency</legend>
+    <label><input type="radio" name="freq" value="once" data-drain="once"> Export once</label>
+    <label><input type="radio" name="freq" value="every2" checked> Export every 2 months for 1 year</label>
+  </fieldset>
+  <h3>File type</h3>
+  <select aria-label="File type" data-drain="file-type" id="ftype"><option selected>.tgz</option><option>.zip</option></select>
+  <h3>File size</h3>
+  <div role="combobox" aria-label="File size" data-drain="file-size" id="fsize" class="cb" tabindex="0">2 GB</div>
+  <div role="listbox" id="fsize-list" hidden>
+    <div role="option">1 GB</div><div role="option">2 GB</div><div role="option">10 GB</div><div role="option">50 GB</div>
+  </div>
+  <button data-drain="create" id="create">Create export</button>
+</section>
+<section id="s3" hidden><h2>Export progress</h2><p>A copy of 3 products is being prepared.</p></section>
+<div id="reauth" hidden><p>Confirm it is you</p><input type="password" id="pw"><button id="pwok">Next</button></div>
+<script>
+const flags = new Set(location.hash.slice(1).split(","));
+window.__clicks = [];
+document.addEventListener("click", (e) => { const b = e.target.closest("button,[role=option],[role=combobox],input"); if (b) __clicks.push(b.id || b.textContent.trim() || b.value); }, true);
+if (flags.has("renamed")) document.querySelectorAll("[data-drain]").forEach((e) => e.removeAttribute("data-drain"));
+const $ = (id) => document.getElementById(id);
+$("toggle").onclick = () => {
+  const all = [...document.querySelectorAll(".prod")].every((c) => c.checked);
+  document.querySelectorAll(".prod").forEach((c) => (c.checked = !all));
+  $("toggle").textContent = all ? "Select all" : "Deselect all";
+};
+$("next").onclick = () => setTimeout(() => { $("s1").hidden = true; $("s2").hidden = false; }, flags.has("slow") ? 400 : 30);
+$("fsize").onclick = () => { $("fsize-list").hidden = false; };
+document.querySelectorAll("#fsize-list [role=option]").forEach((o) => o.onclick = () => { $("fsize").textContent = o.textContent; $("fsize-list").hidden = true; });
+function progress() { $("s2").hidden = true; $("s3").hidden = false; }
+$("create").onclick = () => { if (flags.has("reauth")) { $("s2").hidden = true; $("reauth").hidden = false; } else progress(); };
+$("pwok").onclick = () => { $("reauth").hidden = true; progress(); };
+window.__state = () => ({
+  products: [...document.querySelectorAll(".prod")].map((c) => c.checked),
+  dest: $("dest").value, freq: document.querySelector("input[name=freq]:checked").value,
+  ftype: $("ftype").value, fsize: $("fsize").textContent, progress: !$("s3").hidden, clicks: __clicks,
+});
+</script></body></html>

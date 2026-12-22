@@ -1,0 +1,12 @@
+id = "port-xattrs-policy"
+class = "portability"
+title = "Extended attributes, resource forks, Finder info and BSD flags: v1 does not sync them, and says so once per folder, not silently"
+rules = ["P6", "O1"]
+sources = ["ICLOUD-005", "MAGENTA-004"]
+platforms = ["macos", "linux"]
+mode = "host"
+status = "pending"
+pending = "the reference cannot list xattrs on macOS (Python has no listxattr there); the v1 engine reads them"
+adapters = ["engine"]
+# The safe outcome, for the client that will run it:
+outcome = "A file with xattrs, a resource fork and flags syncs its content and executable bit; the folder's status says 'extended attributes are not synced' once; a later version that syncs them must round-trip each one."

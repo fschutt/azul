@@ -1,0 +1,39 @@
+# W1-SCAF skeleton (OWNERSHIP.md section 5, COMMON-W1R.md R2): the FINAL manifest. Lanes never edit it: a missing dependency is a drift row.
+# The one new binary of wave 1: src/main.rs is a few lines calling lib::run.
+
+[package]
+name = "azlin-pay-service"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "The payments service's native host: HTTPS front, route allow-list, tick, WireGuard-bound admin listener, GeoIP port, start-up refusals"
+
+[dependencies]
+azlin-pay-router = { workspace = true }
+azlin-payadmin = { workspace = true }
+azlin-keycert = { workspace = true }
+azlin-token = { workspace = true }
+azlin-proto = { workspace = true }
+azlin-tax = { workspace = true }
+tokio = { workspace = true }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
+http-body-util = { workspace = true }
+bytes = { workspace = true }
+reqwest = { workspace = true }
+rustls = { workspace = true }
+tokio-rustls = { workspace = true }
+aws-lc-rs = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+log = { workspace = true }
+
+[dev-dependencies]
+azlin-proto = { workspace = true, features = ["pins"] }
+rcgen = { workspace = true }
+
+[[bin]]
+name = "azlin-pay"
+path = "src/main.rs"

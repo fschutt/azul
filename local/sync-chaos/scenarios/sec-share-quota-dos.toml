@@ -1,0 +1,30 @@
+id = "sec-share-quota-dos"
+class = "security"
+title = "A share participant drops 30 MiB into a shared folder on a small disk: downloads stop at the disk's reserve, the victim's own work still syncs"
+rules = ["S14", "E3", "O1"]
+sources = ["MAGENTA-009"]
+platforms = ["macos", "linux"]
+mode = "host"
+status = "runnable"
+needs = ["tamper", "reserve"]
+catches = ["no-reserve"]
+# The server side of this attack (whose quota pays for the participant's bytes) is in the plan;
+# this is the client side: a disk filled by someone else's files.
+devices = [{ name = "b", fs = "apfs:32m", reserve = 4194304 }]
+steps = [
+  { do = "write", device = "b", path = "mine.txt", text = "my own work" },
+  { do = "tamper", op = "put", key = "shared/dump1.bin", size = 5242880, seed = 1, writer = "mallory" },
+  { do = "tamper", op = "put", key = "shared/dump2.bin", size = 5242880, seed = 2, writer = "mallory" },
+  { do = "tamper", op = "put", key = "shared/dump3.bin", size = 5242880, seed = 3, writer = "mallory" },
+  { do = "tamper", op = "put", key = "shared/dump4.bin", size = 5242880, seed = 4, writer = "mallory" },
+  { do = "tamper", op = "put", key = "shared/dump5.bin", size = 5242880, seed = 5, writer = "mallory" },
+  { do = "tamper", op = "put", key = "shared/dump6.bin", size = 5242880, seed = 6, writer = "mallory" },
+  { do = "sync", device = "b", expect_exit = "any" },
+  { do = "sync", device = "b", expect_exit = "any" },
+]
+expect = [
+  { check = "problem", device = "b", code = "disk-reserve" },
+  { check = "free_at_least", device = "b", bytes = 4194304 },
+  { check = "remote_file", key = "mine.txt", text = "my own work" },
+  { check = "no_temp_files", device = "b" },
+]

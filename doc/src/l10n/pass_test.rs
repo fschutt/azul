@@ -258,3 +258,37 @@ fn a_long_document_of_an_offered_page_is_english_and_needs_no_key() {
     assert!(api.contains(&format!("<p data-i18n=\"{chrome}\">Chrome of the API.</p>")), "{api}");
     assert!(api.contains("<div class=\"x doc-block\" data-i18n-en><p>Docs of a field.</p>"), "{api}");
 }
+
+#[test]
+fn a_page_below_the_code_of_a_language_has_its_menu_in_that_language() {
+    let skip = make_token("shell-skip", &[], &[], None);
+    let known = make_token("shell-name", &[], &[], Some("Name"));
+    let unknown = make_token("nav-x", &[], &[], Some("Only English"));
+    let html = page(&format!("<a>{skip}</a><b>{known}</b><i>{unknown}</i><u>{}</u>", make_token("shell-extra", &[], &[], None)));
+    let (_dir, l10n, site) = site(&html, &format!("{DE_SHELL}shell-name = Bezeichnung\n"));
+    std::fs::create_dir_all(site.join("de/legal")).unwrap();
+    std::fs::write(site.join("de/legal/x.html"), &html).unwrap();
+    run_with(&site, &l10n, false, &inputs(&[], &format!("{EN_SHELL}shell-name = Name\n"))).unwrap();
+    let german = std::fs::read_to_string(site.join("de/legal/x.html")).unwrap();
+    for text in [">Zum Hauptinhalt springen</a>", ">Bezeichnung</b>", ">Only English</i>", ">Never used</u>"] {
+        assert!(german.contains(text), "{text}: {german}");
+    }
+    let english = std::fs::read_to_string(site.join("index.html")).unwrap();
+    assert!(english.contains(">Skip to main content</a>") && english.contains(">Name</b>"), "{english}");
+}
+
+/// The summary goes to the public log of a build, and a legal page holds the imprint.
+#[test]
+fn the_summary_shows_no_text_of_a_legal_page() {
+    let html = page(&format!("<a>{}</a><p>Zirkonweg 1</p>", make_token("shell-skip", &[], &[], None)));
+    let (_dir, l10n, site) = site(&html, DE_SHELL);
+    for folder in ["legal", "de/legal"] {
+        std::fs::create_dir_all(site.join(folder)).unwrap();
+        std::fs::write(site.join(folder).join("imprint.html"), &html).unwrap();
+    }
+    let lines = run_with(&site, &l10n, false, &inputs(&[], EN_SHELL)).unwrap().lines;
+    let line = |rel: &str| lines.iter().find(|l| l.contains(&format!("not offered, {rel}:"))).cloned().unwrap_or_default();
+    assert!(line("index.html").contains("Zirkonweg"), "a page of another kind shows its texts: {lines:?}");
+    assert!(line("legal/imprint.html").contains("text(s) that are no key"), "{lines:?}");
+    assert!(!line("legal/imprint.html").contains("Zirkonweg") && !line("de/legal/imprint.html").contains("Zirkonweg"), "{lines:?}");
+}

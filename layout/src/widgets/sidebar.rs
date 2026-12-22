@@ -1787,12 +1787,7 @@ struct Tip(AzString);
 
 extern "C" fn on_tip_show(mut data: RefAny, mut info: CallbackInfo) -> Update {
     if let Some(tip) = data.downcast_ref::<Tip>().map(|t| t.0.clone()) {
-        // a tooltip that is a KEY of the engine's words (`AzString::tr`) is said in the window's language, the app's own message first
-        let text = if tip.is_localizable() {
-            info.translate(tip, azul_core::dom::FluentArgKVVec::from_vec(Vec::new()))
-        } else {
-            tip
-        };
+        let text = crate::widgets::said_by(&info, tip);
         info.show_tooltip(text);
     }
     Update::DoNothing
@@ -2914,7 +2909,7 @@ fn tools_zone(ctx: &Ctx, tools: &[(usize, &SidebarQuickAction)], closed: u64) ->
         ),
     )
     .with_ids_and_classes(classes(SIDEBAR_TOOLS_CLASS, &[]))
-    .with_accessibility_info(AccessibilityInfo::named("Tools", AccessibilityRole::Toolbar))
+    .with_accessibility_info(AccessibilityInfo::named(AzString::tr("azul-sidebar-tools"), AccessibilityRole::Toolbar))
 }
 
 /// A hairline across the column (between the sections of the rail, over the foot).

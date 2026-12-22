@@ -1,0 +1,12 @@
+id = "port-local-bitrot"
+class = "portability"
+title = "A local file's bytes rot while its size and times stay (a failing disk): a verify pass finds it and restores the drive's copy instead of uploading the damage"
+rules = ["A1", "S15"]
+sources = ["PCLOUD-005", "ICEDRIVE-010", "TERABOX-004"]
+platforms = ["macos", "linux"]
+mode = "host"
+status = "pending"
+pending = "needs a raw-image byte patch of an unmounted volume (to change bytes without changing ctime) and the engine's periodic verify pass"
+adapters = ["engine"]
+# The safe outcome, for the client that will run it:
+outcome = "A file whose bytes changed while size, mtime and ctime did not is listed as damaged here; the drive's version replaces it (the damaged one goes to the trash); it is never uploaded as an edit."

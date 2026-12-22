@@ -1,0 +1,34 @@
+id = "merge-edit-vs-delete"
+class = "merge"
+title = "One device edits a file while the other deletes it, in either order: the edit wins and nothing is lost"
+rules = ["C2", "A3"]
+sources = ["FILEN-007"]
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+catches = ["delete-wins"]
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "write", device = "a", path = "first.txt", text = "v1" },
+  { do = "write", device = "a", path = "second.txt", text = "v1" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  # The edit commits first, the delete second.
+  { do = "write", device = "a", path = "first.txt", text = "first edited on a" },
+  { do = "rm", device = "b", path = "first.txt" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  # The delete commits first, the edit second.
+  { do = "rm", device = "b", path = "second.txt" },
+  { do = "sync", device = "b" },
+  { do = "write", device = "a", path = "second.txt", text = "second edited on a" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "file", device = "b", path = "first.txt", text = "first edited on a" },
+  { check = "file", device = "b", path = "second.txt", text = "second edited on a" },
+  { check = "remote_file", key = "first.txt", text = "first edited on a" },
+  { check = "remote_file", key = "second.txt", text = "second edited on a" },
+  { check = "kept_live", texts = ["first edited on a", "second edited on a"] },
+]

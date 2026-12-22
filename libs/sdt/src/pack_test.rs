@@ -327,6 +327,8 @@ fn links_of_html_files_that_lead_nowhere_are_warnings_and_the_first_twenty_are_l
     for number in 0..25 {
         page.push_str(&format!("<img src=\"/img/{number}.png\">\n"));
     }
+    // What the proxy answers itself is no link that leads nowhere.
+    page.push_str("<script src=\"/_azl/azl.js\"></script>\n");
     put(dir.path(), "index.html", &page);
     put(dir.path(), "about/index.html", "x");
     put(dir.path(), "style.css", "x");

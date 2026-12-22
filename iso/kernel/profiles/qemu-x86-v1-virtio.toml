@@ -1,0 +1,31 @@
+# The x86 test VM on Linux: QEMU q35 with KVM, or TCG elsewhere (azctl dev up --vms on an x86 host).
+# Written from the QEMU command line of iso/crates/azctl/src/ctl/vm.rs, not captured: a virtual machine has
+# exactly the devices that command line gives it. QEMU's transitional virtio ids on the root bus.
+slug = "qemu-x86-v1-virtio"
+arch = "x86"
+cpu_level = "v1"                     # QEMU gives "max" (TCG) or the host CPU (KVM): only the baseline is promised
+cpu_model = "QEMU max (TCG) or the host CPU (KVM)"
+watchdog = "i6300ESB timer"
+boot_args = "console=ttyS0,115200"
+captured_from = "the QEMU command line of azctl vm.rs"
+
+[[device]]                           # -drive if=virtio: the data disks (virtio-blk)
+pci = "1af4:1001"
+subsys = "1af4:0002"
+class = "0100"
+driver = "virtio-pci"
+role = "data-hba"
+
+[[device]]                           # -device virtio-scsi-pci: the drill disks
+pci = "1af4:1004"
+subsys = "1af4:0008"
+class = "0100"
+driver = "virtio-pci"
+role = "data-hba"
+
+[[device]]                           # -device virtio-net-pci: slirp user networking
+pci = "1af4:1000"
+subsys = "1af4:0001"
+class = "0200"
+driver = "virtio-pci"
+role = "nic-uplink"

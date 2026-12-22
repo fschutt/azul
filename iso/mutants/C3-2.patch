@@ -1,0 +1,29 @@
+# row: C3-2
+# why: the write trickle is turned off: a PUT roll past the write budget is a read again (op_roll ignores the trickle flag) and the chaos scenarios start their load without it (Ctx::load): every fault window after the first 21 s runs with no PUT or DELETE in flight
+# killers: azctl:ctl::testing::load::op_tests::c3_2_past_the_budget_a_trickle_load_still_puts
+#   azctl:ctl::testing::load::stub_tests::c3_2_a_trickle_load_acknowledges_puts_past_its_budget_and_the_soak_load_does_not
+#   azctl:ctl::testing::chaos::catalogue_tests::c3_2_the_chaos_load_trickles_past_its_budget
+# note: replayed 2026-11-14 on 6031cc84f (the Mac, one cg hold): KILLED - all 3 killers red with the patch (first failures: load.rs:978 'roll 0: a PUT' left 40 right 0; the stub-S3 LoadGen test: no PUT after the budget with the trickle off; chaos.rs:5616 'assertion failed: opts.trickle_after_budget'), green without it
+# replay: iso/scripts/mutants.sh --patch iso/mutants/C3-2.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azctl/src/ctl/testing/load.rs
++++ b/iso/crates/azctl/src/ctl/testing/load.rs
+@@ -170,7 +170,7 @@
+         (true, false) => roll % 40,
+         (false, false) if trickle => roll % 40,
+         (false, false) => 60 + roll % 10,
+-        (false, true) if roll < 40 && !trickle => 40 + roll % 20,
++        (false, true) if roll < 40 => 40 + roll % 20,
+         (false, true) if (70..80).contains(&roll) => 40 + roll % 20,
+         _ => roll,
+     }
+--- a/iso/crates/azctl/src/ctl/testing/chaos.rs
++++ b/iso/crates/azctl/src/ctl/testing/chaos.rs
+@@ -53,7 +53,7 @@
+         // the write budget is spent in about 21 s: past it the load keeps a trickle of tiny PUTs
+         // going, so the fault windows of the minutes after it still have writes in flight, and
+         // writes to repair (REVIEW28 C3-2; the soak's load keeps "writes stop")
+-        opts.trickle_after_budget = true;
++        opts.trickle_after_budget = false;
+         opts
+     }
+ }

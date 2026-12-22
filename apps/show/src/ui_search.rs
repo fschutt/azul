@@ -21,9 +21,9 @@ pub(crate) static COMMANDS: [BarCommand; 22] = [
     BarCommand::new("redo", 6),
     BarCommand::new("notes", 7),
     BarCommand::new("thumbnails", 8),
-    BarCommand::new("normal", 9),
+    BarCommand::new("slides", 9),
     BarCommand::new("sorter", 10),
-    BarCommand::new("outline", 11),
+    BarCommand::new("flow", 11),
     BarCommand::new("save", 12),
     BarCommand::new("bold", 13),
     BarCommand::new("italic", 14),
@@ -49,9 +49,9 @@ pub(crate) fn command_of(tag: usize) -> Option<Command> {
         6 => Command::Redo,
         7 => Command::ToggleNotes,
         8 => Command::ToggleThumbs,
-        9 => Command::View(View::Normal),
+        9 => Command::View(View::Slides),
         10 => Command::View(View::Sorter),
-        11 => Command::View(View::Outline),
+        11 => Command::View(View::Flow),
         12 => Command::Save,
         13 => Command::Bold,
         14 => Command::Italic,
@@ -108,7 +108,7 @@ impl BarHost for AppState {
         self.phone
     }
 
-    fn search(&mut self, _info: &mut CallbackInfo, _app: &RefAny, needle: &str) -> SearchStatus {
+    fn search(&mut self, info: &mut CallbackInfo, app: &RefAny, needle: &str) -> SearchStatus {
         // while the File pages are shown the line narrows their list, which reads the bar's text itself
         if crate::backstage::shown(self) {
             return SearchStatus::default();
@@ -118,14 +118,19 @@ impl BarHost for AppState {
         if needle.trim().is_empty() {
             return SearchStatus::default();
         }
-        find(self, false)
+        let status = find(self, false);
+        crate::flow_ui::show_found(self, info, app, needle);
+        status
     }
 
-    fn step(&mut self, _info: &mut CallbackInfo, _app: &RefAny, forward: bool) -> SearchStatus {
+    fn step(&mut self, info: &mut CallbackInfo, app: &RefAny, forward: bool) -> SearchStatus {
         if crate::backstage::shown(self) {
             return SearchStatus::default();
         }
-        find(self, !forward)
+        let status = find(self, !forward);
+        let needle = self.search.text.clone();
+        crate::flow_ui::show_found(self, info, app, &needle);
+        status
     }
 
     fn run(&mut self, info: &mut CallbackInfo, app: &RefAny, command: &BarCommand, _args: &str) -> Reply {

@@ -2051,14 +2051,15 @@ pub fn button(mut btn: Button) -> Dom {
     let btn_icon_style = btn.drawn_icon_style();
     let btn_trailing_icon_style = btn.drawn_trailing_icon_style();
 
-    let a11y_name_src: String = if btn.label.as_str().is_empty() {
+    // the label itself, not its characters: a key of the engine's words stays one
+    let a11y_name_src: AzString = if btn.label.as_str().is_empty() {
         if has_icon {
-            btn.icon.as_str().to_string()
+            btn.icon.clone()
         } else {
-            String::new()
+            AzString::from_const_str("")
         }
     } else {
-        btn.label.as_str().to_string()
+        btn.label.clone()
     };
 
     if has_icon {
@@ -2094,8 +2095,8 @@ pub fn button(mut btn: Button) -> Dom {
         role: AccessibilityRole::PushButton,
         ..AccessibilityInfo::default()
     };
-    if !a11y_name.is_empty() {
-        a11y.accessibility_name = Some(AzString::from(a11y_name)).into();
+    if !a11y_name.as_str().is_empty() {
+        a11y.accessibility_name = Some(a11y_name).into();
     }
 
     let mut container_style: Vec<CssPropertyWithConditions> =

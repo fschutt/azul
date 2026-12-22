@@ -470,8 +470,9 @@ pub fn section_entries(slug: &str, copy: &AppCopy) -> Vec<(String, String)> {
     out
 }
 
-/// The sections of the pages of the apps (the section of the suite is in `front_entries`).
-pub fn page_entries<'a>(map: &SiteMap, copy_of: &dyn Fn(&str) -> Option<&'a AppCopy>) -> Vec<(String, String)> {
+/// The sections of the pages of the apps, by the slug of the app (the section of the suite is in `front_entries`). An app with no
+/// section is left out.
+pub fn page_entries<'a>(map: &SiteMap, copy_of: &dyn Fn(&str) -> Option<&'a AppCopy>) -> Vec<(String, Vec<(String, String)>)> {
     let suite = map.suite_app().map(|s| s.package.clone());
     let packages = map
         .front_apps
@@ -485,7 +486,11 @@ pub fn page_entries<'a>(map: &SiteMap, copy_of: &dyn Fn(&str) -> Option<&'a AppC
             continue;
         }
         if let Some(copy) = copy_of(package) {
-            out.extend(section_entries(&map.app_slug(package), copy));
+            let slug = map.app_slug(package);
+            let entries = section_entries(&slug, copy);
+            if !entries.is_empty() {
+                out.push((slug.to_string(), entries));
+            }
         }
     }
     out

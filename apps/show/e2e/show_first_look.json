@@ -6,7 +6,7 @@
       "windows",
       "macos"
     ],
-    "description": "AzShow, the first look on a desktop at rest (a CPU render of the window), in this order: 1 Flora light 1280 x 800, 2 Flora dark, 3 Flat light, 4 Flora light 800 x 600.",
+    "description": "AzShow, the first look on a desktop at rest (a CPU render of the window), in this order: 1 Flora light 1280 x 800, 2 Flora dark, 3 Flat light, 4 Flora light 800 x 600. Every one of them is the flow, the view a deck opens in. 5 the slides, which the view switch shows.",
     "steps": [
       {
         "op": "set_display_preset",
@@ -127,6 +127,41 @@
       },
       {
         "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-native-sidebar-tool-button:first-child"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azshow_slide"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-native-sidebar-tool-button:first-child"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
       }
     ]
   },
@@ -137,7 +172,7 @@
       "windows",
       "macos"
     ],
-    "description": "AzShow on a simulated phone: 1 Pixel 8 portrait light (411 x 914), 2 dark, 3 landscape (914 x 411), 4 iPhone SE (375 x 667), 5 iPhone 16 Pro (402 x 874).",
+    "description": "AzShow on a simulated phone: 1 Pixel 8 portrait light (411 x 914), 2 dark, 3 landscape (914 x 411), 4 iPhone SE (375 x 667), 5 iPhone 16 Pro (402 x 874). Every one of them is the flow. 6 the slides on the last of them.",
     "steps": [
       {
         "op": "set_display_preset",
@@ -297,6 +332,41 @@
         "op": "resize",
         "width": 1280,
         "height": 800
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-native-sidebar-quick-button:first-child"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azshow_slide"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-native-sidebar-quick-button:first-child"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
       }
     ]
   }

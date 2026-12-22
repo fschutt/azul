@@ -209,20 +209,30 @@ pub struct Applied {
 /// # Errors
 /// The drive fails.
 pub fn apply_to_deck(drive: &dyn Drive, deck: &mut Deck, file: &TemplateFile) -> Result<Applied, String> {
+    let (copy, applied) = store_for_deck(drive, &deck.id, file)?;
+    deck.apply_template(&copy);
+    Ok(applied)
+}
+
+/// The first half of [`apply_to_deck`]: the pictures of the template are written to the folder of deck `deck`. Returns the copy of the
+/// template the deck takes ([`Deck::apply_template`]).
+///
+/// # Errors
+/// The drive fails.
+pub fn store_for_deck(drive: &dyn Drive, deck: &str, file: &TemplateFile) -> Result<(Template, Applied), String> {
     let (copy, changed) = file.template.for_deck();
     let mut pictures = Vec::new();
     let mut missing = 0;
     for (old, new) in changed {
         match file.media.get(&old) {
-            Some(bytes) if good_media_key(&deck.id, &new) => {
-                drive.put(&media_key(&deck.id, &new), bytes).map_err(why)?;
+            Some(bytes) if good_media_key(deck, &new) => {
+                drive.put(&media_key(deck, &new), bytes).map_err(why)?;
                 pictures.push((new, bytes.clone()));
             }
             _ => missing += 1,
         }
     }
-    deck.apply_template(&copy);
-    Ok(Applied { missing, pictures })
+    Ok((copy, Applied { missing, pictures }))
 }
 
 #[cfg(test)]

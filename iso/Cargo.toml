@@ -1,0 +1,212 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/azlin-proto",
+    "crates/azlin-token",
+    "crates/azlin-tax",
+    "crates/azinit",
+    "crates/azctl",
+    "crates/azlin-client",
+    "crates/azlin-pair",
+    "crates/azlin-registry",
+    "crates/azlin-metabatch",
+    "crates/azlin-metasafety",
+    "crates/azlin-timeguard",
+    "crates/azlin-clusterkeys",
+    "crates/azlin-keycert",
+    "crates/azlin-oprows",
+    "crates/azlin-activate",
+    "crates/azlin-fairshare",
+    "crates/azlin-drr",
+    "crates/azlin-erasure",
+    "crates/azlin-entitle",
+    "crates/azlin-iap",
+    "crates/azlin-payadmin",
+    "crates/azlin-pay-router",
+    "crates/azlin-pay-service",
+    "crates/azlin-cfdeploy",
+    "crates/azlin-priceview",
+    "crates/azlin-idp-groups",
+]
+# The Workers are built with `worker-build` from their own directories (wasm32); they are excluded so a
+# plain `cargo build` here never needs the wasm target.
+exclude = ["azworker/token", "azworker/watcher", "fuzz"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+rust-version = "1.100"
+
+[workspace.dependencies]
+azlin-proto = { path = "crates/azlin-proto" }
+azlin-token = { path = "crates/azlin-token" }
+azlin-tax = { path = "crates/azlin-tax" }
+azinit = { path = "crates/azinit" }
+# W1-SCAF: the crates of the new-engine wave W1 (OWNERSHIP.md section 3: only the scaffold and the coordinator edit these lines)
+azlin-registry = { path = "crates/azlin-registry" }
+azlin-metabatch = { path = "crates/azlin-metabatch" }
+azlin-metasafety = { path = "crates/azlin-metasafety" }
+azlin-timeguard = { path = "crates/azlin-timeguard" }
+azlin-clusterkeys = { path = "crates/azlin-clusterkeys" }
+azlin-keycert = { path = "crates/azlin-keycert" }
+azlin-oprows = { path = "crates/azlin-oprows" }
+azlin-activate = { path = "crates/azlin-activate" }
+azlin-fairshare = { path = "crates/azlin-fairshare" }
+azlin-drr = { path = "crates/azlin-drr" }
+azlin-erasure = { path = "crates/azlin-erasure" }
+azlin-entitle = { path = "crates/azlin-entitle" }
+azlin-iap = { path = "crates/azlin-iap" }
+azlin-payadmin = { path = "crates/azlin-payadmin" }
+azlin-pay-router = { path = "crates/azlin-pay-router" }
+azlin-pay-service = { path = "crates/azlin-pay-service" }
+azlin-cfdeploy = { path = "crates/azlin-cfdeploy" }
+azlin-priceview = { path = "crates/azlin-priceview" }
+azlin-idp-groups = { path = "crates/azlin-idp-groups" }
+# W1-SCAF: the shared engine crates of wave W1 live in the sibling azul checkout (public); iso/AZUL_CONTRACT's commit must contain
+# them before an iso lane that uses them is pushed. EVERY dependent uses azlin-keys with default-features = false (R3).
+azlin-cbor = { path = "../../azul/examples/azlin-cbor" }
+azlin-keys = { path = "../../azul/examples/azlin-keys", default-features = false }
+azlin-seams = { path = "../../azul/examples/azlin-seams" }
+azlin-regbase = { path = "../../azul/examples/azlin-regbase" }
+azlin-creds = { path = "../../azul/examples/azlin-creds" }
+# W1-SCAF: azlin-registry and others write `zeroize = { workspace = true }` (azlin-proto still names its own line)
+zeroize = "1"
+# What the apps and the services say to each other, from the sibling azul checkout (public, serde
+# only); iso/AZUL_CONTRACT names the revision these services are built for.
+azlin-contract = { path = "../../azul/examples/azlin-contract" }
+# The payment methods registry and the payment sandbox (public, test data only), from the same
+# sibling checkout.
+azul-pay-methods = { path = "../../azul/examples/azul-pay-methods" }
+azul-pay-sandbox = { path = "../../azul/examples/azul-pay-sandbox" }
+# the app's half of a checkout: its bridge parser reads what the pay site's pages send
+azul-pay = { path = "../../azul/examples/azul-pay" }
+
+# async + http
+tokio = { version = "=1.53.3", features = ["rt-multi-thread", "net", "fs", "io-util", "sync", "time", "macros", "signal", "process"] }
+hyper = { version = "=1.11.1", features = ["http1", "http2", "server", "client"] }
+hyper-util = { version = "=0.1.21", features = ["tokio", "server", "server-auto", "server-graceful", "http1", "http2", "client", "client-legacy"] }
+http = "1.3"
+http-body = "1.0"
+http-body-util = "0.1"
+bytes = "1.10"
+futures = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots-no-provider", "json", "stream", "http2", "charset"] }
+
+# S3 and consensus
+s3s = "=0.17.0"
+openraft = { version = "=0.9.25", features = ["serde", "storage-v2"] }
+reed-solomon-simd = "=3.1.0"
+
+# TLS
+rustls = { version = "=0.23.46", default-features = false, features = ["aws-lc-rs", "std", "tls12", "logging"] }
+aws-lc-rs = "=1.18.1"
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws-lc-rs", "tls12", "logging"] }
+rcgen = { version = "=0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
+webpki-roots = "=1.0.10"
+
+# storage
+rusqlite = { version = "=0.40.2", features = ["bundled", "hooks"] }
+
+# crypto
+crypto_box = { version = "=0.9.1", features = ["seal", "std"] }
+ed25519-dalek = { version = "=3.0.0", features = ["rand_core", "pkcs8"] }
+x25519-dalek = { version = "=3.0.0", features = ["static_secrets"] }
+blake3 = "=1.8.7"
+sha2 = "=0.11.0"
+hmac = "=0.13.0"
+md-5 = "=0.11.0"
+jsonwebtoken = { version = "=11.1.0", default-features = false, features = ["rust_crypto", "use_pem"] }
+subtle = "2"
+getrandom = "0.3"
+blind-rsa-signatures = "=0.19.0"
+
+# misc
+mimalloc = "=0.1.52"
+toml = "=1.1.6"
+libc = "=0.2.190"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+postcard = { version = "1", features = ["use-std"] }
+base64 = "0.22"
+hex = "0.4"
+data-encoding = "2"
+anyhow = "1"
+thiserror = "2"
+clap = { version = "4.5", features = ["derive", "env"] }
+log = "0.4"
+brotli = "8"
+age = { version = "=0.12.1", default-features = false, features = ["armor"] }
+qrcode = { version = "0.14", default-features = false }
+tempfile = "3"
+async-trait = "0.1"
+time = "0.3"
+argon2 = "0.5"
+crypto_secretbox = "0.1"
+turmoil = "=0.7.2"
+reed-solomon-erasure = "=6.0.0"
+s3s-fs = "=0.17.0"
+s3s-aws = "=0.17.0"
+# azctl's secrets store is a git repository: its local work (init, commit, the history of a file,
+# the remotes) without a git program. SHA-1 repositories, and the index, so that the git program
+# that still talks to a remote (clone, pull, push) finds the work tree clean.
+gix = { version = "=0.89.0", default-features = false, features = ["sha1", "index"] }
+# `image import-ci`: GitHub hands a CI run's artifact over as a ZIP file; deflate only.
+zip = { version = "=9.0.3", default-features = false, features = ["deflate-flate2"] }
+
+# The image binary: fat LTO, stripped. It unwinds, so a panic in one s3d request answers 500 and
+# leaves the others running (ENTERPRISE27 M05); init and every other role still abort on a panic,
+# through the hook `azinit::util::panics::install` puts first (init's own hook re-executes PID 1,
+# then aborts). One binary has one panic strategy, so the roles cannot differ in the profile.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "unwind"
+strip = true
+opt-level = 3
+
+# The image binary (`azctl build` builds azinit with it): release, optimised for size, because the
+# boot file every upgrade transfers is mostly azinit. The crates whose loops set the node's
+# throughput stay at full speed: s3d itself, hashing, erasure coding, the TLS/AEAD provider, the
+# allocator, SQLite and the HTTP server stack. The C crates take their -O level from these too
+# (through the cc crate). azctl and the host tools keep `release`.
+[profile.image]
+inherits = "release"
+opt-level = "s"
+
+[profile.image.package.azinit]
+opt-level = 3
+[profile.image.package.blake3]
+opt-level = 3
+[profile.image.package.sha2]
+opt-level = 3
+[profile.image.package.md-5]
+opt-level = 3
+[profile.image.package.crc-fast]
+opt-level = 3
+[profile.image.package.reed-solomon-simd]
+opt-level = 3
+[profile.image.package.aws-lc-sys]
+opt-level = 3
+[profile.image.package.aws-lc-rs]
+opt-level = 3
+[profile.image.package.rustls]
+opt-level = 3
+[profile.image.package.libmimalloc-sys]
+opt-level = 3
+[profile.image.package.libsqlite3-sys]
+opt-level = 3
+[profile.image.package.hyper]
+opt-level = 3
+[profile.image.package.h2]
+opt-level = 3
+[profile.image.package.tokio]
+opt-level = 3
+
+# as release (M05): unwinding, the hook aborting outside a guarded s3d request
+[profile.dev]
+panic = "unwind"
+
+[profile.dev.package."*"]
+opt-level = 1

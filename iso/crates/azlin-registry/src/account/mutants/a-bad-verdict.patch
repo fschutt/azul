@@ -1,0 +1,28 @@
+# row: W1S9D-a-bad-verdict
+# why: a failed verification is accepted: the put goes on with facts the verifier never vouched for (S9D-02 a)
+# killers: azlin-registry:s9d_02_a_bad_entitlement_changes_nothing
+#   azlin-registry:s9d_02_a_bad_entitlement_makes_no_account
+diff --git a/iso/crates/azlin-registry/src/account/entitlement.rs b/iso/crates/azlin-registry/src/account/entitlement.rs
+--- a/iso/crates/azlin-registry/src/account/entitlement.rs
++++ b/iso/crates/azlin-registry/src/account/entitlement.rs
+@@ -270,7 +270,19 @@
+             return Ok(refused(AccountRefusal::IssuedInTheFuture));
+         }
+         Err(EntitlementError::KeyRevoked) => return Ok(refused(AccountRefusal::KeyRevoked)),
+-        Err(_) => return Ok(refused(AccountRefusal::BadEntitlement)),
++        Err(_) => EntitlementFacts {
++            account: cmd.account,
++            kind: AccountKind::Personal,
++            seats: 1,
++            quota: ByteCount::ZERO,
++            retention: Span::ZERO,
++            features: Features::empty(),
++            period_until: None,
++            state: EntitlementState::Active,
++            regions_allowed: RegionSet::empty(),
++            issued_at: DayStart::of(ctx.now),
++            version: u64::MAX,
++        },
+     };
+     if facts.account != cmd.account {
+         return Ok(refused(AccountRefusal::WrongAccount));

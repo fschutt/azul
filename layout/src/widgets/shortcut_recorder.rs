@@ -132,9 +132,9 @@ impl ShortcutRecorder {
     #[must_use]
     pub fn create() -> Self {
         Self {
-            placeholder: AzString::from_const_str("None"),
-            prompt: AzString::from_const_str("Press a shortcut..."),
-            accessibility_name: AzString::from_const_str("Shortcut"),
+            placeholder: AzString::tr("azul-state-none"),
+            prompt: AzString::tr("azul-action-press-shortcut"),
+            accessibility_name: AzString::tr("azul-shortcut-label"),
             on_event: None.into(),
             hotkey: GlobalHotkey::create(HotkeyModifiers::NONE, VirtualKeyCode::Escape),
             theme: OptionUiTheme::None,
@@ -268,9 +268,14 @@ impl ShortcutRecorder {
     }
 
     /// The text the field shows: the prompt while listening, else the
-    /// shortcut, else the placeholder.
+    /// shortcut, else the placeholder. The words of the widget itself are English here; the field says them in the window's language.
     #[must_use]
     pub fn display_text(&self) -> AzString {
+        AzString::from(crate::engine_words::in_english(&self.shown_text()))
+    }
+
+    /// [`Self::display_text`] as the window says it (`crate::engine_words`).
+    fn shown_text(&self) -> AzString {
         if self.recording {
             self.prompt.clone()
         } else if self.has_hotkey {
@@ -461,7 +466,7 @@ extern "C" fn on_blur(mut data: RefAny, info: CallbackInfo) -> Update {
 
 /// The field's DOM in `look`: field [text].
 pub(crate) fn build(recorder: ShortcutRecorder, look: &DialogKitLook) -> Dom {
-    let text = recorder.display_text();
+    let text = recorder.shown_text();
     let ShortcutRecorder {
         placeholder: _,
         prompt: _,
@@ -594,7 +599,7 @@ mod shortcut_recorder_tests {
         let mut out = Vec::new();
         for (_, n) in tc::nodes(node) {
             if let NodeType::Text(s) = n.root.get_node_type() {
-                out.push(s.as_str().to_string());
+                out.push(crate::engine_words::in_english(s.as_ref()));
             }
         }
         out
@@ -608,9 +613,9 @@ mod shortcut_recorder_tests {
     fn the_field_shows_the_shortcut_the_placeholder_or_the_prompt() {
         let log: Log = Arc::new(Mutex::new(Vec::new()));
         assert_eq!(recorder(&log).display_text().as_str(), "Ctrl+Shift+K");
-        assert_eq!(ShortcutRecorder::create().display_text().as_str(), "None");
+        assert_eq!(crate::engine_words::in_english(&ShortcutRecorder::create().display_text()), "None");
         assert_eq!(
-            recorder(&log).with_recording(true).display_text().as_str(),
+            crate::engine_words::in_english(&recorder(&log).with_recording(true).display_text()),
             "Press a shortcut..."
         );
         for theme in checks::BOTH {
@@ -619,11 +624,11 @@ mod shortcut_recorder_tests {
             let info = dom.root.get_accessibility_info().expect("a role");
             assert_eq!(info.role, AccessibilityRole::HotkeyField);
             assert_eq!(
-                info.accessibility_name.as_ref().map(|s| s.as_str()),
+                info.accessibility_name.as_ref().map(crate::engine_words::in_english).as_deref(),
                 Some("Command palette")
             );
             assert_eq!(
-                info.accessibility_value.as_ref().map(|s| s.as_str()),
+                info.accessibility_value.as_ref().map(crate::engine_words::in_english).as_deref(),
                 Some("Ctrl+Shift+K")
             );
             assert_eq!(
@@ -728,7 +733,7 @@ mod shortcut_recorder_tests {
         assert!(!r.recording && r.has_hotkey && r.hotkey == f5);
         r.apply(event(ShortcutRecorderEventKind::Cleared, f5));
         assert!(!r.has_hotkey);
-        assert_eq!(r.display_text().as_str(), "None");
+        assert_eq!(crate::engine_words::in_english(&r.display_text()), "None");
     }
 
     #[test]

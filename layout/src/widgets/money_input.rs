@@ -1510,10 +1510,13 @@ impl MoneyInput {
             self.text_input.set_placeholder(AzString::from(zero));
         }
         let name = match self.accessibility_name.as_ref() {
-            Some(n) => alloc::format!("{} ({})", n.as_str(), self.currency.code.as_str()),
-            None => alloc::format!("Amount ({})", self.currency.code.as_str()),
+            Some(n) => AzString::from(alloc::format!("{} ({})", n.as_str(), self.currency.code.as_str())),
+            None => crate::engine_words::say(&crate::engine_words::word_with(
+                "azul-money-amount",
+                &[("currency", crate::engine_words::WordArg::Text(self.currency.code.as_str()))],
+            )),
         };
-        self.text_input.accessibility_name = OptionString::Some(AzString::from(name));
+        self.text_input.accessibility_name = OptionString::Some(name);
         if let Some(theme) = self.theme.into_option() {
             self.text_input.set_theme(theme);
         }
@@ -2142,7 +2145,7 @@ mod dom_tests {
         tc::nodes(dom)
             .into_iter()
             .filter_map(|(_, n)| match n.root.get_node_type() {
-                NodeType::Text(s) => Some(s.as_str().to_string()),
+                NodeType::Text(s) => Some(crate::engine_words::in_english(s.as_ref())),
                 _ => None,
             })
             .collect()
@@ -2191,7 +2194,7 @@ mod dom_tests {
         let name = field.root.get_accessibility_info().and_then(|a| {
             a.accessibility_name
                 .as_ref()
-                .map(|n| n.as_str().to_string())
+                .map(crate::engine_words::in_english)
         });
         assert_eq!(name.as_deref(), Some("Amount (EUR)"));
     }

@@ -6,7 +6,7 @@
       "windows",
       "macos"
     ],
-    "description": "AzShow with the text of the first object of the slide in edit on a simulated phone: 1 Pixel 8 portrait 411 x 914, 2 iPhone 16 Pro (402 x 874). The engine's soft keyboard is not simulated by any e2e op, so the frame stands without its lift: what keeps the text box clear of the keyboard (the shell's pads) is the unit test of azul-appkit's shell.",
+    "description": "The deck opens in the flow: the view switch goes to the slides. AzShow with the text of the first object of the slide in edit on a simulated phone: 1 Pixel 8 portrait 411 x 914, 2 iPhone 16 Pro (402 x 874). The engine's soft keyboard is not simulated by any e2e op, so the frame stands without its lift: what keeps the text box clear of the keyboard (the shell's pads) is the unit test of azul-appkit's shell.",
     "steps": [
       {
         "op": "set_system_language",
@@ -41,6 +41,24 @@
       {
         "op": "wait_settled",
         "timeout_ms": 3000
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-native-sidebar-quick-button:first-child"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azshow_slide"
       },
       {
         "op": "click",

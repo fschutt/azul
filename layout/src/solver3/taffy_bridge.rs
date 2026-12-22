@@ -12,7 +12,7 @@ use azul_css::{
     css::CssPropertyValue,
     props::{
         basic::{
-            pixel::{DEFAULT_FONT_SIZE, PT_TO_PX},
+            pixel::{capped_length_px, DEFAULT_FONT_SIZE, MAX_LENGTH_PX, PT_TO_PX},
             PixelValue, SizeMetric,
         },
         layout::{
@@ -43,6 +43,39 @@ use crate::solver3::{
 /// CSS reference pixels per inch (96 dpi per CSS Values spec).
 const CSS_PX_PER_INCH: f32 = 96.0;
 
+/// The largest percentage that goes to taffy, as a factor (204,800 %).
+///
+/// taffy multiplies it with the box by itself, so the product cannot be held at the longest length
+/// ([`MAX_LENGTH_PX`]) as block layout holds it. Of a box of 16,384 px, larger than
+/// any screen, this one is just that length.
+const MAX_PERCENT_FACTOR: f32 = MAX_LENGTH_PX / 16_384.0;
+
+/// The factor of a percentage for taffy (`0.5` for `50%`), within [`MAX_PERCENT_FACTOR`]; `None` for every other unit.
+fn percent_factor(pv: &PixelValue) -> Option<f32> {
+    pv.to_percent().map(|p| p.get().clamp(-MAX_PERCENT_FACTOR, MAX_PERCENT_FACTOR))
+}
+
+/// From this factor on (1,600 %) the percentage of a width or a height goes to taffy as a `calc()`.
+const LARGE_PERCENT_FACTOR: f32 = 16.0;
+
+/// The width or the height a large percentage asks for: a `calc()`, whose product with the box is held at [`MAX_LENGTH_PX`]
+/// ([`crate::solver3::calc::evaluate_calc`]). As a plain percentage the grid multiplies it twice, once for the row and once more for the
+/// item in the row it made that tall. `None` for the percentages that pages use, and for every other unit.
+#[allow(clippy::vec_box)] // calc_storage Box gives stable addresses for taffy calc() pointers
+fn large_percent(
+    pv: &PixelValue,
+    calc_storage: &std::cell::RefCell<Vec<Box<CalcResolveContext>>>,
+    em_size: f32,
+    rem_size: f32,
+) -> Option<Dimension> {
+    let factor = pv.to_percent()?.get();
+    if factor.abs() <= LARGE_PERCENT_FACTOR {
+        return None;
+    }
+    let percentage = CalcAstItemVec::from_vec(vec![azul_css::props::layout::dimensions::CalcAstItem::Value(*pv)]);
+    Some(store_calc_and_make_dimension(percentage, calc_storage, em_size, rem_size))
+}
+
 /// Convert `PixelValue` to pixels, only for absolute units (no %, and em/rem use fallback)
 /// Used where proper resolution context is not available (grid tracks, etc.)
 #[allow(clippy::match_same_arms)] // enum/value mapping/dispatch table: one arm per input variant
@@ -55,7 +88,10 @@ fn pixel_value_to_pixels_fallback(pv: &PixelValue) -> Option<f32> {
         SizeMetric::Cm => Some(pv.number.get() * CSS_PX_PER_INCH / 2.54),
         SizeMetric::Mm => Some(pv.number.get() * CSS_PX_PER_INCH / 25.4),
         // For em/rem, use DEFAULT_FONT_SIZE as fallback (not ideal but needed without context)
-        SizeMetric::Em | SizeMetric::Rem => Some(pv.number.get() * DEFAULT_FONT_SIZE),
+        SizeMetric::Em | SizeMetric::Rem => Some(capped_length_px(
+            pv.number.get() * DEFAULT_FONT_SIZE,
+            DEFAULT_FONT_SIZE,
+        )),
         SizeMetric::Percent => None, // Cannot resolve without containing block
         // Viewport units: Cannot resolve without viewport context
         SizeMetric::Vw | SizeMetric::Vh | SizeMetric::Vmin | SizeMetric::Vmax => None,
@@ -612,8 +648,7 @@ fn multi_value_to_lpa(mv: MultiValue<PixelValue>) -> LengthPercentageAuto {
         MultiValue::Exact(pv) => pixel_value_to_pixels_fallback(&pv)
             .map(LengthPercentageAuto::length)
             .or_else(|| {
-                pv.to_percent()
-                    .map(|p| LengthPercentageAuto::percent(p.get()))
+                percent_factor(&pv).map(LengthPercentageAuto::percent)
             })
             .unwrap_or_else(LengthPercentageAuto::auto),
     }
@@ -633,8 +668,7 @@ fn multi_value_to_lpa_margin(mv: MultiValue<PixelValue>) -> LengthPercentageAuto
             pixel_value_to_pixels_fallback(&pv)
                 .map(LengthPercentageAuto::length)
                 .or_else(|| {
-                    pv.to_percent()
-                        .map(|p| LengthPercentageAuto::percent(p.get()))
+                    percent_factor(&pv).map(LengthPercentageAuto::percent)
                 })
                 .unwrap_or_else(|| LengthPercentageAuto::length(0.0)) // Fallback to 0 for
                                                                       // margins
@@ -652,8 +686,8 @@ fn multi_value_to_lpa_margin(mv: MultiValue<PixelValue>) -> LengthPercentageAuto
 /// size is known.
 fn pixel_value_to_pixels_ctx(pv: &PixelValue, em_size: f32, rem_size: f32) -> Option<f32> {
     match pv.metric {
-        SizeMetric::Em => Some(pv.number.get() * em_size),
-        SizeMetric::Rem => Some(pv.number.get() * rem_size),
+        SizeMetric::Em => Some(capped_length_px(pv.number.get() * em_size, em_size)),
+        SizeMetric::Rem => Some(capped_length_px(pv.number.get() * rem_size, rem_size)),
         _ => pixel_value_to_pixels_fallback(pv),
     }
 }
@@ -696,7 +730,7 @@ fn multi_value_to_lp(mv: MultiValue<PixelValue>) -> LengthPercentage {
         MultiValue::Auto | MultiValue::Initial | MultiValue::Inherit => LengthPercentage::ZERO,
         MultiValue::Exact(pv) => pixel_value_to_pixels_fallback(&pv)
             .map(LengthPercentage::length)
-            .or_else(|| pv.to_percent().map(|p| LengthPercentage::percent(p.get())))
+            .or_else(|| percent_factor(&pv).map(LengthPercentage::percent))
             .unwrap_or(LengthPercentage::ZERO),
     }
 }
@@ -726,7 +760,7 @@ const fn azul_overflow_to_taffy(
 fn pixel_to_lp(pv: PixelValue) -> LengthPercentage {
     pixel_value_to_pixels_fallback(&pv)
         .map(LengthPercentage::length)
-        .or_else(|| pv.to_percent().map(|p| LengthPercentage::percent(p.get())))
+        .or_else(|| percent_factor(&pv).map(LengthPercentage::percent))
         .unwrap_or(LengthPercentage::ZERO)
 }
 
@@ -734,7 +768,7 @@ fn pixel_to_lp(pv: PixelValue) -> LengthPercentage {
 fn pixel_to_lp_ctx(pv: PixelValue, em_size: f32, rem_size: f32) -> LengthPercentage {
     pixel_value_to_pixels_ctx(&pv, em_size, rem_size)
         .map(LengthPercentage::length)
-        .or_else(|| pv.to_percent().map(|p| LengthPercentage::percent(p.get())))
+        .or_else(|| percent_factor(&pv).map(LengthPercentage::percent))
         .unwrap_or(LengthPercentage::ZERO)
 }
 
@@ -829,7 +863,7 @@ fn flex_basis_slow_path(
                     LayoutFlexBasis::Auto => Dimension::auto(),
                     LayoutFlexBasis::Exact(pv) => pixel_value_to_pixels_fallback(&pv)
                         .map(Dimension::length)
-                        .or_else(|| pv.to_percent().map(|p| Dimension::percent(p.get())))
+                        .or_else(|| percent_factor(&pv).map(Dimension::percent))
                         .unwrap_or_else(Dimension::auto),
                 };
                 definite_basis_takes_the_width(styled_dom, *id, basis, taffy_style);
@@ -1338,15 +1372,20 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
         // their content size. We must map Auto to Dimension::Auto, NOT to 0px.
         let min_width_css = get_css_min_width(styled_dom, id, node_state);
         let min_height_css = get_css_min_height(styled_dom, id, node_state);
+        let calc_storage = &self.ctx.pass_memo.taffy.calc_storage;
+        let limit = |pv: PixelValue| {
+            large_percent(&pv, calc_storage, em_size, rem_size)
+                .unwrap_or_else(|| pixel_to_lp_ctx(pv, em_size, rem_size).into())
+        };
 
         taffy_style.min_size = Size {
             width: match min_width_css {
                 MultiValue::Auto | MultiValue::Initial | MultiValue::Inherit => Dimension::auto(),
-                MultiValue::Exact(v) => pixel_to_lp_ctx(v.inner, em_size, rem_size).into(),
+                MultiValue::Exact(v) => limit(v.inner),
             },
             height: match min_height_css {
                 MultiValue::Auto | MultiValue::Initial | MultiValue::Inherit => Dimension::auto(),
-                MultiValue::Exact(v) => pixel_to_lp_ctx(v.inner, em_size, rem_size).into(),
+                MultiValue::Exact(v) => limit(v.inner),
             },
         };
 
@@ -1359,11 +1398,11 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
         taffy_style.max_size = Size {
             width: match max_width_css {
                 MultiValue::Auto | MultiValue::Initial | MultiValue::Inherit => Dimension::auto(),
-                MultiValue::Exact(v) => pixel_to_lp_ctx(v.inner, em_size, rem_size).into(),
+                MultiValue::Exact(v) => limit(v.inner),
             },
             height: match max_height_css {
                 MultiValue::Auto | MultiValue::Initial | MultiValue::Inherit => Dimension::auto(),
-                MultiValue::Exact(v) => pixel_to_lp_ctx(v.inner, em_size, rem_size).into(),
+                MultiValue::Exact(v) => limit(v.inner),
             },
         };
 
@@ -1870,7 +1909,7 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
                                 let basis = pixel_value_to_pixels_fallback(&pv)
                                     .map(Dimension::length)
                                     .or_else(|| {
-                                        pv.to_percent().map(|p| Dimension::percent(p.get()))
+                                        percent_factor(&pv).map(Dimension::percent)
                                     })
                                     .unwrap_or_else(Dimension::auto);
                                 definite_basis_takes_the_width(styled_dom, id, basis, &mut taffy_style);
@@ -4429,8 +4468,9 @@ fn from_layout_width(
         LayoutWidth::Auto => Dimension::auto(),
         LayoutWidth::Px(px) => pixel_value_to_pixels_ctx(&px, em_size, rem_size).map_or_else(
             || {
-                px.to_percent()
-                    .map_or_else(Dimension::auto, |p| Dimension::percent(p.get()))
+                large_percent(&px, calc_storage, em_size, rem_size)
+                    .or_else(|| percent_factor(&px).map(Dimension::percent))
+                    .unwrap_or_else(Dimension::auto)
             },
             Dimension::length,
         ),
@@ -4457,8 +4497,9 @@ fn from_layout_height(
         LayoutHeight::Auto => Dimension::auto(),
         LayoutHeight::Px(px) => pixel_value_to_pixels_ctx(&px, em_size, rem_size).map_or_else(
             || {
-                px.to_percent()
-                    .map_or_else(Dimension::auto, |p| Dimension::percent(p.get()))
+                large_percent(&px, calc_storage, em_size, rem_size)
+                    .or_else(|| percent_factor(&px).map(Dimension::percent))
+                    .unwrap_or_else(Dimension::auto)
             },
             Dimension::length,
         ),
@@ -5944,6 +5985,24 @@ mod autotest_generated {
             16.0,
         );
         assert!(huge.value().is_finite(), "an infinite height reached taffy");
+    }
+
+    #[test]
+    fn a_large_percentage_is_a_calc_that_is_held_at_the_longest_length() {
+        let storage = empty_calc_storage();
+        let of = |percent: f32| from_layout_height(LayoutHeight::Px(PixelValue::percent(percent)), &storage, 16.0, 16.0);
+        assert_eq!(of(1_600.0), Dimension::percent(16.0), "what pages use stays a percentage");
+        assert!(storage.borrow().is_empty());
+
+        for (percent, of_300_px) in [(2_000.0, 6_000.0), (1e20, MAX_LENGTH_PX), (-1e20, -MAX_LENGTH_PX)] {
+            let raw = of(percent).into_raw();
+            assert!(raw.is_calc(), "{percent} %");
+            // SAFETY: the Box is still owned by `storage`, exactly as during a layout pass.
+            let ctx = unsafe { &*raw.calc_value().cast::<CalcResolveContext>() };
+            assert_eq!(crate::solver3::calc::evaluate_calc(ctx, 300.0), of_300_px, "{percent} %");
+            // the grid asks again with the row that the first answer made: the same limit
+            assert!(crate::solver3::calc::evaluate_calc(ctx, of_300_px).abs() <= MAX_LENGTH_PX, "{percent} %");
+        }
     }
 
     #[test]

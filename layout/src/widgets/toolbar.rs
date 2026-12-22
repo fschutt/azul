@@ -681,7 +681,7 @@ impl Toolbar {
 
 impl Default for Toolbar {
     fn default() -> Self {
-        Self::create(AzString::from_const_str("Toolbar"))
+        Self::create(AzString::tr("azul-toolbar-label"))
     }
 }
 
@@ -1681,7 +1681,7 @@ mod toolbar_tests {
     }
 
     fn name_of(node: &Dom) -> Option<String> {
-        a11y(node).accessibility_name.as_ref().map(|n| n.as_str().to_string())
+        a11y(node).accessibility_name.as_ref().map(crate::engine_words::in_english)
     }
 
     // ---- the overflow estimate ----
@@ -1868,7 +1868,7 @@ mod toolbar_tests {
         let delete = a11y(&kids[5]);
         assert!(delete.states.as_ref().contains(&AccessibilityState::Unavailable));
         assert_eq!(
-            delete.description.as_ref().map(|d| d.as_str().to_string()),
+            delete.description.as_ref().map(crate::engine_words::in_english),
             Some(String::from("Select a file first"))
         );
     }

@@ -61,7 +61,7 @@ impl Default for FileInput {
         let default_button = Button::create(AzString::from_const_str(""));
         Self {
             file_input_state: FileInputStateWrapper::default(),
-            default_text: "Select File...".into(),
+            default_text: AzString::tr("azul-file-select"),
             image: None.into(),
             // Still copied from a default Button rather than written as
             // `None`: it keeps the two in step by construction, and a Button
@@ -159,7 +159,7 @@ impl Default for FileInputStateWrapper {
         Self {
             inner: FileInputState::default(),
             on_path_change: None.into(),
-            file_dialog_title: "Select File".into(),
+            file_dialog_title: AzString::tr("azul-file-select-title"),
             default_dir: None.into(),
             accept: StringVec::from_const_slice(&[]),
             multiple: false,
@@ -394,14 +394,13 @@ impl FileInput {
         // extension, or - several files picked - how many (HTML's "2 files")
         let picked = self.file_input_state.inner.paths.as_ref().len();
         let button_label = match self.file_input_state.inner.path.as_ref() {
-            Some(_) if picked > 1 => AzString::from(alloc::format!("{picked} files")),
+            Some(_) if picked > 1 => crate::engine_words::say(&crate::engine_words::word_with(
+                "azul-file-count",
+                &[("count", crate::engine_words::WordArg::Number(i64::try_from(picked).unwrap_or(i64::MAX)))],
+            )),
             Some(path) => std::path::Path::new(path.as_str())
                 .file_name()
-                .map_or_else(
-                    || self.default_text.as_str().to_string(),
-                    |s| s.to_string_lossy().to_string(),
-                )
-                .into(),
+                .map_or_else(|| self.default_text.clone(), |s| AzString::from(s.to_string_lossy().to_string())),
             None => self.default_text.clone(),
         };
 
@@ -462,7 +461,7 @@ extern "C" fn fileinput_on_click(mut refany: RefAny, mut info: CallbackInfo) -> 
                 state.multiple,
             )
         };
-        let _ = info;
+        let title = crate::widgets::said_by(&info, title);
         let _request = if multiple {
             FileDialog::open_multiple_files(
                 title,
@@ -694,12 +693,12 @@ mod autotest_generated {
 
     /// The label a path-less file input renders, per the doc comment on
     /// `FileInput::default_text`.
-    const DEFAULT_TEXT: &str = "Select File...";
+    const DEFAULT_TEXT: &str = "azul-file-select";
 
     /// The title `FileInputStateWrapper::default` puts on the native dialog. Note it is
     /// *not* the same string as `DEFAULT_TEXT` (no ellipsis) — a "cleanup" that unified
     /// the two would silently retitle every file dialog.
-    const DEFAULT_DIALOG_TITLE: &str = "Select File";
+    const DEFAULT_DIALOG_TITLE: &str = "azul-file-select-title";
 
     /// Paths whose *last* component is a real file name, paired with the label
     /// `dom()` must render for them. Only shapes that mean the same thing on every

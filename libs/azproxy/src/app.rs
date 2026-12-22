@@ -28,6 +28,7 @@ use std::{
 use azdrive_cli::tools::perm;
 use azrun::{
     bridge::{self, Link, Visit as Passed},
+    forward::runs_as_code,
     http as raw,
     plan::{Announce, Mode as AppMode},
     unit::Names,
@@ -186,13 +187,25 @@ struct Known {
     seconds: u64,
     /// Why it failed, for a version that did.
     reason: String,
+    /// Whether it works on folders that are thrown away with it (a preview beside a live version). `None` for an app that keeps no files, and
+    /// from a runner of an earlier version.
+    own_folders: Option<bool>,
 }
 
-/// The versions the runner has for a site, and the live one.
-fn known(link: &Link, host: &str) -> Result<(Vec<Known>, Option<u64>), String> {
+/// What the runner has for a site.
+#[derive(Default)]
+struct Has {
+    versions: Vec<Known>,
+    live: Option<u64>,
+    /// The version that goes live by itself as soon as it is ready.
+    next: Option<u64>,
+}
+
+/// Asks the runner what it has for `host`.
+fn known(link: &Link, host: &str) -> Result<Has, String> {
     let value = match link.state(Some(host)) {
         Ok(value) => value,
-        Err(note) if note.contains("answered 404") => return Ok((Vec::new(), None)),
+        Err(note) if note.contains("answered 404") => return Ok(Has::default()),
         Err(note) => return Err(format!("app runner: {note}")),
     };
     let site = &value["sites"][host];
@@ -202,10 +215,11 @@ fn known(link: &Link, host: &str) -> Result<(Vec<Known>, Option<u64>), String> {
             state: entry["state"].as_str()?.to_string(),
             seconds: entry["seconds_in_state"].as_u64().unwrap_or(0),
             reason: entry["reason"].as_str().unwrap_or("the runner gave it up").to_string(),
+            own_folders: entry["own_folders"].as_bool(),
         })
     };
     let versions: Vec<Known> = site["versions"].as_array().map(|list| list.iter().filter_map(read).collect()).unwrap_or_default();
-    Ok((versions, site["live"].as_u64()))
+    Ok(Has { versions, live: site["live"].as_u64(), next: site["wanted_live"].as_u64() })
 }
 
 /// Lets the group of the runner walk from the folder of the proxy down to the folder of the versions that holds `version_dir`: the folder
@@ -245,18 +259,20 @@ struct Done {
     live_ready: Option<u64>,
     /// The live version that the runner gave up, and why.
     failed: Option<(u64, String)>,
+    /// The versions that were announced in this look: their apps start.
+    started: Vec<u64>,
 }
 
 impl Done {
     fn new() -> Done {
-        Done { lines: Vec::new(), starting: false, live_ready: None, failed: None }
+        Done { lines: Vec::new(), starting: false, live_ready: None, failed: None, started: Vec::new() }
     }
 }
 
 fn pass(store: &Store, link: &Link, wanted: &[(Arc<Site>, AppMode)]) -> Result<Done, String> {
     let mut done = Done::new();
     let Some(host) = wanted.first().and_then(|(site, _)| host_of(site)) else { return Ok(done) };
-    let (running, live) = known(link, &host)?;
+    let Has { versions: running, live, next } = known(link, &host)?;
     let group = names_of(store.proxy_root()).and_then(|names| bridge::group_id(&names.user()));
     if let (Some(group), Some((first, _))) = (group, wanted.first()) {
         open_the_way(store.proxy_root(), first.dir(), group)?;
@@ -264,7 +280,17 @@ fn pass(store: &Store, link: &Link, wanted: &[(Arc<Site>, AppMode)]) -> Result<D
     for (site, mode) in wanted {
         let version = site.version;
         let have = running.iter().find(|known| known.version == version);
-        match have.map(|known| known.state.as_str()) {
+        // A preview that goes live or gets a share worked on a copy, and a version that is a preview again worked on the folders of the site:
+        // announced again, it starts anew on the folders that go with what it is now.
+        let beside_live = wanted.iter().any(|(other, mode)| *mode == AppMode::Live && other.version != version);
+        let moves = match have.and_then(|known| known.own_folders) {
+            Some(true) => *mode != AppMode::Preview,
+            Some(false) => *mode == AppMode::Preview && beside_live,
+            None => false,
+        };
+        // It was called live, and before it was ready the owner took that back: announced again, it does not go live by itself.
+        let moves = moves || (*mode != AppMode::Live && next == Some(version));
+        match have.filter(|known| !(moves && matches!(known.state.as_str(), "starting" | "ready"))).map(|known| known.state.as_str()) {
             Some("starting") => {
                 done.starting = true;
                 continue;
@@ -298,9 +324,14 @@ fn pass(store: &Store, link: &Link, wanted: &[(Arc<Site>, AppMode)]) -> Result<D
         let call = Announce { site: host.clone(), version, dir: site.dir().to_path_buf(), mode: *mode, secrets, relay_socket };
         link.announce(&call).map_err(|note| format!("app runner: {note}"))?;
         done.starting = true;
+        done.started.push(version);
         done.lines.push(format!("app: version {version} of {host} announced to the runner as {}", mode.word()));
     }
-    let shown: BTreeSet<u64> = wanted.iter().map(|(site, _)| site.version).collect();
+    let mut shown: BTreeSet<u64> = wanted.iter().map(|(site, _)| site.version).collect();
+    // The version that is live in the runner answers for the site until the wanted one is ready.
+    if done.live_ready.is_none() && wanted.iter().any(|(_, mode)| *mode == AppMode::Live) {
+        shown.extend(live);
+    }
     stop_unshown(link, &host, &running, &shown, &mut done.lines)?;
     Ok(done)
 }
@@ -325,7 +356,7 @@ fn release(store: &Store, shared: &Shared) -> Result<Done, String> {
     if fs::metadata(&socket).is_err() {
         return Ok(done);
     }
-    let (running, _) = known(&Link::new(socket.clone()), &host)?;
+    let running = known(&Link::new(socket.clone()), &host)?.versions;
     stop_unshown(&Link::new(socket), &host, &running, &BTreeSet::new(), &mut done.lines)?;
     Ok(done)
 }
@@ -368,6 +399,9 @@ pub fn sync(store: &Store, shared: &Shared, now: u64, last: &mut String, log: &m
             last.clear();
             for line in done.lines {
                 log(&line);
+            }
+            for version in &done.started {
+                shared.traffic.starts(*version);
             }
             if let Some(version) = done.live_ready {
                 warm(store, shared, version, now);
@@ -466,7 +500,7 @@ fn warm_paths(cache: &appcache::Cache, socket: &Path, site: &Site, host: &str, r
         let passed = Passed { site: host, version: None, peer: IpAddr::V4(Ipv4Addr::LOCALHOST), https: secure, body_cap: 0, wait: wait_of(site), add_headers: &added, error_page: None };
         let mut keep = appcache::Keep::new(None, cap);
         let relayed = bridge::relay(&Link::new(socket.to_path_buf()), &request, &mut io::empty(), &mut keep, &passed);
-        if relayed.status == 200 && !relayed.refused && !keep.over && cache.store_live(rule, &key, keep.copy, clock()) {
+        if relayed.status == 200 && !relayed.refused && !keep.over && is_of(&relayed, version) && cache.store_live(rule, &key, keep.copy, clock()) {
             kept += 1;
         } else {
             failed.push(format!("{path} answered {} and was not kept", relayed.status));
@@ -483,8 +517,14 @@ pub struct Claim {
     /// The socket of the runner of this proxy.
     socket: PathBuf,
     request: raw::Request,
-    /// The same request as a `GET`, in the form the rollout and the files of the version read it.
+    /// The request as the gate of the sign-in reads it, and the headers it looks at.
     probe: http::Request,
+    extras: http::Extras,
+    /// The version this visitor is given (the live one, the new one of a share, the one of a preview link), the `Set-Cookie` lines that go
+    /// with it, and whether the answer is private to the visitor.
+    site: Arc<Site>,
+    cookies: Vec<String>,
+    between: bool,
 }
 
 /// Whether the request in `head` is for the app of a site: the site is the one the host (or, over TLS, the name of the handshake) names,
@@ -492,7 +532,7 @@ pub struct Claim {
 /// redirected; a path of `preview_only` is one for a visitor with a preview link only). `None` for everything else, which the proxy
 /// answers as it always did.
 #[must_use]
-pub fn claims(head: &[u8], mode: &Mode, sites: &Sites, server_name: Option<&str>, now: u64) -> Option<Claim> {
+pub fn claims(head: &[u8], mode: &Mode, sites: &Sites, server_name: Option<&str>, address: Option<IpAddr>, now: u64) -> Option<Claim> {
     if matches!(mode, Mode::Redirect { .. }) {
         return None;
     }
@@ -500,9 +540,15 @@ pub fn claims(head: &[u8], mode: &Mode, sites: &Sites, server_name: Option<&str>
     let mut text = head.to_vec();
     text.extend_from_slice(b"\r\n\r\n");
     let mut request = raw::read_request(&mut Cursor::new(text), head.len().saturating_add(4)).ok()?;
+    // The address is judged up to a `#`, which no browser sends, so nothing behind one is passed on: a router may read it as part of the path.
+    let hash = request.target.find('#');
+    if let Some(at) = hash {
+        request.target.truncate(at);
+    }
     // The path is judged with one slash at its start, so it is passed on with one: a router that takes the address apart reads `//x/members`
     // as the host x.
-    if request.target.starts_with("//") {
+    let doubled = request.target.starts_with("//");
+    if doubled {
         request.target = format!("/{}", request.target.trim_start_matches('/'));
     }
     let host = request.header("Host")?.split(':').next()?.to_ascii_lowercase();
@@ -519,18 +565,31 @@ pub fn claims(head: &[u8], mode: &Mode, sites: &Sites, server_name: Option<&str>
             _ => return None,
         },
     };
-    let live = shared.get().or_else(|| shared.picture().previews.first().map(|preview| Arc::clone(&preview.site)))?;
-    let meta = live.meta.as_ref()?;
-    meta.run.as_ref()?;
     // The path as the proxy reads it for a file, decoded and made plain: the request is asked as a GET for that (a head, as `read_head`
     // keeps it, ends before its blank line).
-    let probe = http::parse(format!("GET {} HTTP/1.1\r\nHost: {host}", request.target).as_bytes()).ok()?;
+    let mut probe = http::parse(format!("GET {} HTTP/1.1\r\nHost: {host}", request.target).as_bytes()).ok()?;
+    if doubled {
+        // The gate of the sign-in is asked about the path as the visitor sent it.
+        probe.sent.insert(0, '/');
+    }
+    if hash.is_some() {
+        probe.sent.push('#');
+    }
+    // The version comes first, as `serve` answers with it: a share or a preview may have an app while the live version is plain pages, and rules
+    // of its own.
+    let extras = http::extras(head);
+    let visit = Visit { address, extras: &extras, secure: mode.is_tls() };
+    let Chosen::Serve { site: Some(site), cookies, between, .. } = rollout::choose(&shared, &probe, &visit, now) else { return None };
+    site.meta.as_ref()?.run.as_ref()?;
     let file_method = matches!(request.method.as_str(), "GET" | "HEAD");
-    if !for_the_app(&live, &probe, file_method, || rollout::holds_preview(&shared, request.header("Cookie"), now)) {
+    // The cookies are read as `choose` reads them: all headers together.
+    if !for_the_app(&site, &probe, file_method, || rollout::holds_preview(&shared, extras.cookie.as_deref(), now)) {
         return None;
     }
+    // The session is between the visitor and the proxy: the app does not get it.
+    crate::visitor::front::without_own_cookies(&mut request.headers);
     let socket = sites.runner().map_or_else(|| socket_for(Path::new(DEFAULT_ROOT)), Path::to_path_buf);
-    Some(Claim { shared, socket, request, probe })
+    Some(Claim { shared, socket, request, probe, extras, site, cookies, between })
 }
 
 /// Whether `probe` goes to the app of `live`: no path that is denied or redirected, and for a `GET` or `HEAD` (`file_method`) no file that
@@ -577,8 +636,14 @@ impl Write for WireWriter<'_, '_> {
 /// The page that the site shows when its app cannot answer (`error_503` of its routes), when the version keeps it in memory.
 fn error_page(site: &Site) -> Option<Arc<[u8]>> {
     let meta = site.meta.as_ref()?;
-    let file = site.get(meta.routes.error_503.as_deref()?.trim_start_matches('/'))?;
+    let file = site.get(meta.routes.error_503.as_deref()?.trim_start_matches('/')).filter(|file| !runs_as_code(&file.path))?;
     site.pinned(file).identity.clone()
+}
+
+/// Whether the answer comes from `version`. While a new version starts, the one before answers for the live site, and its page is not kept as one of
+/// the new version. A runner of an earlier version does not say.
+fn is_of(relayed: &bridge::Relayed, version: u64) -> bool {
+    relayed.version.is_none_or(|from| from == version)
 }
 
 /// Whose failure an answer of the runner is. A request whose body did not come to its end was broken off by the visitor, or never reached
@@ -592,64 +657,41 @@ fn fault_of(relayed: &bridge::Relayed) -> Fault {
 }
 
 /// Passes the request of a claim to the runner and writes the answer. `rest` is what the client sent after the head (the start of its body),
-/// `read_seconds` how long the proxy waits for the client for each part of the body. The version that answers is the one the rollout picks
-/// for this visitor, as it is for a file.
-pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, address: Option<IpAddr>, secure: bool, read_seconds: u64, now: u64) {
+/// `read_seconds` how long the proxy waits for the client for each part of the body. The version that answers is the one of the claim.
+pub(crate) fn serve(claim: &Claim, rest: Vec<u8>, wire: &mut Wire, address: Option<IpAddr>, secure: bool, read_seconds: u64, now: u64) {
     claim.shared.touch(now);
     let started = Instant::now();
-    let extras = http::extras(head);
-    let visit = Visit { address, extras: &extras, secure };
-    let (site, cookies, between) = match rollout::choose(&claim.shared, &claim.probe, &visit, now) {
-        Chosen::Answer(response) => {
+    // Who may see it is asked here, where the request is passed on, about the very request that the app gets.
+    let private = match crate::visitor::front::guard(&claim.shared, &claim.probe, &claim.request.method, &claim.extras, now) {
+        crate::visitor::front::Guard::Open => false,
+        crate::visitor::front::Guard::Private => true,
+        crate::visitor::front::Guard::Refused(mut response) => {
+            if secure {
+                http::add_hsts(&mut response);
+            }
             let _ = http::write_response(wire, &response, None);
             return;
         }
-        Chosen::Serve { site: Some(site), cookies, between, .. } => (site, cookies, between),
-        Chosen::Serve { site: None, .. } => {
-            let _ = http::write_response(wire, &http::plain(503, "this site has no version that can answer yet", now), None);
-            return;
-        }
     };
-    let Some(run) = site.meta.as_ref().and_then(|meta| meta.run.as_ref()) else {
-        let response = http::respond(Some(&*site), &claim.probe, now);
-        let _ = http::write_response(wire, &response, Some(&*site));
-        return;
-    };
-    // [`claims`] asked the rules of the live version. A share of the visitors and the holder of a preview link get another one, with rules of its own.
-    let file_method = matches!(claim.request.method.as_str(), "GET" | "HEAD");
-    if !for_the_app(&site, &claim.probe, file_method, || rollout::holds_preview(&claim.shared, claim.request.header("Cookie"), now)) {
-        let mut probe = claim.probe.clone();
-        if claim.request.method == "HEAD" {
-            probe.method = http::Method::Head;
-        }
-        let mut response = http::respond(Some(&*site), &probe, now);
-        if between {
-            http::make_private(&mut response);
-        }
-        response.headers.extend(cookies.into_iter().map(|cookie| ("Set-Cookie", cookie)));
-        if secure {
-            http::add_hsts(&mut response);
-        }
-        http::set_connection(&mut response, false);
-        let _ = http::write_response(wire, &response, Some(&*site));
-        return;
-    }
+    // [`claims`] chose the version and asked its rules, so nothing here chooses again: a share that moves between the two is no way round them.
+    let (site, cookies, between) = (Arc::clone(&claim.site), claim.cookies.clone(), claim.between);
+    let Some(run) = site.meta.as_ref().and_then(|meta| meta.run.as_ref()) else { return };
     let Some(host) = claim.shared.app_name().or_else(|| host_of(&site)) else { return };
-    let count = |status: u16, way: Way, fault: Fault| claim.shared.traffic.count(site.version, status, started.elapsed(), way, fault, address);
+    let count = |version: u64, status: u16, way: Way, fault: Fault| claim.shared.traffic.count(version, status, started.elapsed(), way, fault, address);
     let live = claim.shared.get().map(|live| live.version);
     // A page that the proxy keeps answers at once; a stale one starts one request in the background for a new one.
-    let rule = site.meta.as_ref().and_then(|meta| meta.app_cache.as_ref()).filter(|_| !between && cookies.is_empty());
+    let rule = site.meta.as_ref().and_then(|meta| meta.app_cache.as_ref()).filter(|_| !between && !private && cookies.is_empty());
     let kept = rule.and_then(|rule| appcache::key(rule, &claim.request, site.version, secure).map(|key| (rule, key)));
     if let Some((rule, key)) = &kept {
         let cache = &claim.shared.app_cache;
         match cache.look(rule, key, now) {
             Look::Fresh { bytes, age } => {
-                count(200, Way::Cache, Fault::None);
+                count(site.version, 200, Way::Cache, Fault::None);
                 let _ = wire.write_all(&appcache::with_age(&bytes, age));
                 return;
             }
             Look::Stale { bytes, age, refresh } => {
-                count(200, Way::Cache, Fault::None);
+                count(site.version, 200, Way::Cache, Fault::None);
                 if refresh {
                     refresh_in_background(claim, &site, &host, (*rule).clone(), key.clone(), address, secure, live, now);
                 }
@@ -661,8 +703,11 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
     }
     let mut added: Vec<(String, String)> = site.always().to_vec();
     added.extend(cookies.into_iter().map(|cookie| ("Set-Cookie".to_string(), cookie)));
-    if between {
+    if between || private {
         added.push(("Vary".to_string(), "Cookie".to_string()));
+    }
+    if private {
+        added.push(("Cache-Control".to_string(), "private, no-cache".to_string()));
     }
     if secure {
         added.push(("Strict-Transport-Security".to_string(), format!("max-age={}", http::HSTS_SECONDS)));
@@ -686,9 +731,10 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
     let mut keep = appcache::Keep::new(Some(&mut writer as &mut dyn Write), cap);
     let relayed = bridge::relay(&link, &claim.request, &mut reader, &mut keep, &passed);
     // What the proxy refused by itself (a body that is too large, an app that starts) is no answer of the app.
-    count(relayed.status, if relayed.refused { Way::File } else { Way::App { asked: kept.is_some() } }, fault_of(&relayed));
+    let way = if relayed.refused { Way::File } else { Way::App { asked: kept.is_some() } };
+    count(relayed.version.unwrap_or(site.version), relayed.status, way, fault_of(&relayed));
     if let Some((rule, key)) = &kept {
-        if relayed.status == 200 && !relayed.refused && !keep.over {
+        if relayed.status == 200 && !relayed.refused && !keep.over && is_of(&relayed, site.version) {
             let copy = std::mem::take(&mut keep.copy);
             claim.shared.app_cache.store(rule, key, copy, now);
         } else {
@@ -710,13 +756,13 @@ fn refresh_in_background(claim: &Claim, site: &Site, host: &str, rule: azlin_sdt
     let version = (live != Some(site.version)).then_some(site.version);
     let wait = wait_of(site);
     let added = kept_headers(site, secure);
-    let kept_key = key.clone();
+    let (kept_key, wanted) = (key.clone(), site.version);
     let spawned = std::thread::Builder::new().name("app-cache-refresh".to_string()).spawn(move || {
         let passed = Passed { site: &host, version, peer: address.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)), https: secure, body_cap: 0, wait, add_headers: &added, error_page: None };
         let cap = usize::try_from(rule.max_entry_kb.saturating_mul(1024)).unwrap_or(usize::MAX);
         let mut keep = appcache::Keep::new(None, cap);
         let relayed = bridge::relay(&Link::new(socket), &request, &mut io::empty(), &mut keep, &passed);
-        if relayed.status == 200 && !relayed.refused && !keep.over {
+        if relayed.status == 200 && !relayed.refused && !keep.over && is_of(&relayed, wanted) {
             shared.app_cache.store(&rule, &key, keep.copy, now);
         } else {
             shared.app_cache.release(&key);

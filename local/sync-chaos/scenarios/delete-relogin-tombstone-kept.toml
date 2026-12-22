@@ -1,0 +1,30 @@
+id = "delete-relogin-tombstone-kept"
+class = "delete"
+title = "A file deleted on the drive while this device was logged out is kept at the next login, listed, and not sent back up"
+rules = ["D5", "O1"]
+sources = ["FILEN-024"]
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+catches = ["relogin-deletes", "silent-skip"]
+# The existing azcloud-kit merge deletes such a file ("a stale copy of a file deleted
+# elsewhere"); the go-live rule is that no login path removes local files.
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "write", device = "a", path = "old-plan.txt", text = "the old plan" },
+  { do = "write", device = "a", path = "current.txt", text = "current" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "unpair", device = "a" },
+  { do = "rm", device = "b", path = "old-plan.txt" },
+  { do = "sync", device = "b" },
+  { do = "pair", device = "a" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "a" },
+]
+expect = [
+  { check = "file", device = "a", path = "old-plan.txt", text = "the old plan" },
+  { check = "problem", device = "a", code = "deleted-elsewhere-kept", key = "old-plan.txt" },
+  { check = "remote_file", key = "old-plan.txt", absent = true },
+  { check = "file", device = "a", path = "current.txt", text = "current" },
+]

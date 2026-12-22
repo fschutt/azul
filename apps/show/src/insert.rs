@@ -15,8 +15,16 @@
 
 use crate::{
     app::Command,
-    model::{ChartKind, ShapeKind},
+    model::{ChartKind, ObjectKind, ShapeKind},
 };
+
+/// The kinds an object can be made into, with their icons and names.
+pub static OBJECT_KINDS: [(ObjectKind, &str, &str); 4] = [
+    (ObjectKind::Image, "image", "azshow-picture"),
+    (ObjectKind::Chart, "bar_chart", "azshow-name-chart"),
+    (ObjectKind::Table, "table_chart", "azshow-table"),
+    (ObjectKind::Video, "movie", "azshow-video"),
+];
 
 /// The words of an entry: a key of the resources, or the name of a shape (the shapes' words are `word("shape", ..)`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,6 +121,10 @@ pub enum Overflow {
     Shapes,
     /// What changes the selected text (the text button of the band).
     Text,
+    /// The options of an object chosen in the flow: what kind of object it is, its slide, away with it.
+    Object,
+    /// The same for a shape, a text box and a group, which are no other kind of object.
+    Drawing,
 }
 
 /// A row of a list: an action, or a group that opens its own list.
@@ -131,6 +143,7 @@ impl Overflow {
             Self::Group(group) => group.key(),
             Self::Shapes => "azshow-shapes",
             Self::Text => "azshow-quick-text",
+            Self::Object | Self::Drawing => "azshow-object",
         }
     }
 
@@ -168,6 +181,15 @@ impl Overflow {
                 Entry::key("text_increase", "azshow-increase-font-size", Command::Grow(1)),
                 Entry::key("text_decrease", "azshow-decrease-font-size", Command::Grow(-1)),
                 Entry::key("format_list_bulleted", "azshow-bullets", Command::Bullets),
+            ],
+            Self::Object => OBJECT_KINDS
+                .iter()
+                .map(|(kind, icon, key)| Entry::key(icon, key, Command::ObjectKind(*kind)))
+                .chain(Self::Drawing.entries())
+                .collect(),
+            Self::Drawing => vec![
+                Entry::key("view_compact", "azshow-object-show", Command::ShowOnSlide),
+                Entry::key("delete", "azshow-delete", Command::Delete),
             ],
         }
     }

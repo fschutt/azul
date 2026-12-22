@@ -1,0 +1,16 @@
+# row: W1S9D-p-ban-forgotten
+# why: the derivation ignores a ban that is over: the account is not locked at its end (S9D-10)
+# killers: azlin-registry:s9d_10_a_ban_with_a_grace
+#   azlin-registry:s9d_16_derive_state_is_total_and_consistent
+diff --git a/iso/crates/azlin-registry/src/account/lifecycle.rs b/iso/crates/azlin-registry/src/account/lifecycle.rs
+--- a/iso/crates/azlin-registry/src/account/lifecycle.rs
++++ b/iso/crates/azlin-registry/src/account/lifecycle.rs
+@@ -268,7 +268,7 @@
+ /// Caller: `settle`, `operator::apply_operator` (`ArchiveMark`), the checks of S9b and S9g (through
+ /// the stored state the tick keeps equal to it).
+ pub fn derive_state(a: &AccountRow, now: LeaderTime) -> Derived {
+-    let ban_over = ban::is_over(a.ban_until, now);
++    let ban_over = false;
+     let archive_mark = marked(a);
+     let mut holds = kept(a.holds);
+     if archive_mark {

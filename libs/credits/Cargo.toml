@@ -18,6 +18,17 @@ publish = false
 name = "azlin_credits"
 path = "src/lib.rs"
 
+[features]
+# What the token server and its stand-in in the payment sandbox share: the check of a signed
+# request, the member list of a network, the hold ticket, the stored form of a ledger, the server's
+# settings and the answers. azci builds without it.
+server = ["dep:azlin-crypto", "dep:serde", "dep:serde_json"]
+# The list of cases both of them run in their tests (src/testlist.rs).
+testlist = ["server"]
+
 [dependencies]
 # The currency of an account and the amounts of a checkout (serde only; already in the tree).
 azlin-contract = { path = "../contract" }
+azlin-crypto = { path = "../crypto", default-features = false, features = ["os-rng"], optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }

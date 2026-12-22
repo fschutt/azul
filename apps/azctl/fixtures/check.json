@@ -1,0 +1,1093 @@
+{
+ "contract": 1,
+ "command": "check",
+ "env": "dev",
+ "at": 1760500000,
+ "cluster": "eu1",
+ "epoch": 3,
+ "verdict": "amber",
+ "rows": [
+  {
+   "id": "nodes",
+   "level": "green",
+   "title": "1 nodes answered",
+   "detail": "Every server of the map took part in the check.",
+   "fix": ""
+  },
+  {
+   "id": "chunks",
+   "level": "green",
+   "title": "20 sampled chunks verified: all 6 shards, parity and hashes match",
+   "detail": "Each node read every shard of its samples, recomputed the parity and checked the chunk's hash.",
+   "fix": ""
+  },
+  {
+   "id": "redundancy",
+   "level": "amber",
+   "title": "3 placement groups at 5 of 6 (6/6: 16381, 5/6: 3, 4/6: 0, below: 0)",
+   "detail": "Each can still lose one more shard; they are being rebuilt.",
+   "fix": "Nothing to do unless it stays: `azctl repair status` shows the backlog."
+  },
+  {
+   "id": "epochs",
+   "level": "green",
+   "title": "Every node holds map epoch 3",
+   "detail": "All nodes place shards by the same map.",
+   "fix": ""
+  },
+  {
+   "id": "repair",
+   "level": "amber",
+   "title": "3 MB to copy or rebuild, done in 1 min",
+   "detail": "Repair and backfill run in the background within the disks' budgets.",
+   "fix": "Nothing to do; `azctl repair status` shows the progress."
+  },
+  {
+   "id": "scrub",
+   "level": "amber",
+   "title": "0 disks without a deep scrub in 5 weeks, 2 bad shards found and repaired",
+   "detail": "Every disk is read end to end every 4 weeks.",
+   "fix": "`azctl scrub start --disk <id> --deep`; many findings on one disk: look at its SMART values."
+  },
+  {
+   "id": "maintenance",
+   "level": "amber",
+   "title": "ams1-s1/azlin-data3 compacting: 42 % - temporarily read via parity",
+   "detail": "A disk under compaction is out of service on purpose.",
+   "fix": "Nothing to do; `azctl disk compact <disk> --abort` returns it at once."
+  },
+  {
+   "id": "offsite",
+   "level": "amber",
+   "title": "The off-site copy reports nothing",
+   "detail": "On one server the off-site copy is required; nothing reported its lag.",
+   "fix": "`azctl offsite status`"
+  },
+  {
+   "id": "smart",
+   "level": "green",
+   "title": "No SMART warnings",
+   "detail": "The hourly SMART snapshots show no growing defects.",
+   "fix": ""
+  },
+  {
+   "id": "ams1-s1/link",
+   "level": "green",
+   "title": "10 Gbit/s negotiated",
+   "detail": "Uploads and rebuilds get the link the design assumes.",
+   "fix": ""
+  }
+ ],
+ "histogram": {
+  "pgs": [
+   0,
+   0,
+   0,
+   0,
+   0,
+   3,
+   16381
+  ]
+ },
+ "nodes": [
+  {
+   "node": 1,
+   "name": "ams1-s1",
+   "epoch": 3,
+   "chunks": [
+    {
+     "pg": 7,
+     "chunk": "0000000000000000000000000000abc0",
+     "shards": [
+      {
+       "pos": 0,
+       "disk": 1,
+       "state": "ok"
+      },
+      {
+       "pos": 1,
+       "disk": 2,
+       "state": "ok"
+      },
+      {
+       "pos": 2,
+       "disk": 3,
+       "state": "ok"
+      },
+      {
+       "pos": 3,
+       "disk": 4,
+       "state": "ok"
+      },
+      {
+       "pos": 4,
+       "disk": 5,
+       "state": "ok"
+      },
+      {
+       "pos": 5,
+       "disk": 6,
+       "state": "ok"
+      }
+     ],
+     "parity_ok": true,
+     "chunk_hash_ok": true,
+     "catalog_ok": null,
+     "receipts_ok": null,
+     "fixed": []
+    },
+    {
+     "pg": 8,
+     "chunk": "0000000000000000000000000000abc1",
+     "shards": [
+      {
+       "pos": 0,
+       "disk": 1,
+       "state": "ok"
+      },
+      {
+       "pos": 1,
+       "disk": 2,
+       "state": "ok"
+      },
+      {
+       "pos": 2,
+       "disk": 3,
+       "state": "ok"
+      },
+      {
+       "pos": 3,
+       "disk": 4,
+       "state": "ok"
+      },
+      {
+       "pos": 4,
+       "disk": 5,
+       "state": "ok"
+      },
+      {
+       "pos": 5,
+       "disk": 6,
+       "state": "ok"
+      }
+     ],
+     "parity_ok": true,
+     "chunk_hash_ok": true,
+     "catalog_ok": null,
+     "receipts_ok": null,
+     "fixed": []
+    },
+    {
+     "pg": 9,
+     "chunk": "0000000000000000000000000000abc2",
+     "shards": [
+      {
+       "pos": 0,
+       "disk": 1,
+       "state": "ok"
+      },
+      {
+       "pos": 1,
+       "disk": 2,
+       "state": "ok"
+      },
+      {
+       "pos": 2,
+       "disk": 3,
+       "state": "ok"
+      },
+      {
+       "pos": 3,
+       "disk": 4,
+       "state": "ok"
+      },
+      {
+       "pos": 4,
+       "disk": 5,
+       "state": "ok"
+      },
+      {
+       "pos": 5,
+       "disk": 6,
+       "state": "ok"
+      }
+     ],
+     "parity_ok": true,
+     "chunk_hash_ok": true,
+     "catalog_ok": null,
+     "receipts_ok": null,
+     "fixed": []
+    },
+    {
+     "pg": 10,
+     "chunk": "0000000000000000000000000000abc3",
+     "shards": [
+      {
+       "pos": 0,
+       "disk": 1,
+       "state": "ok"
+      },
+      {
+       "pos": 1,
+       "disk": 2,
+       "state": "ok"
+      },
+      {
+       "pos": 2,
+       "disk": 3,
+       "state": "ok"
+      },
+      {
+       "pos": 3,
+       "disk": 4,
+       "state": "ok"
+      },
+      {
+       "pos": 4,
+       "disk": 5,
+       "state": "ok"
+      },
+      {
+       "pos": 5,
+       "disk": 6,
+       "state": "ok"
+      }
+     ],
+     "parity_ok": true,
+     "chunk_hash_ok": true,
+     "catalog_ok": null,
+     "receipts_ok": null,
+     "fixed": []
+    },
+    {
+     "pg": 11,
+     "chunk": "0000000000000000000000000000abc4",
+     "shards": [
+      {
+       "pos": 0,
+       "disk": 1,
+       "state": "ok"
+      },
+      {
+       "pos": 1,
+       "disk": 2,
+       "state": "ok"
+      },
+      {
+       "pos": 2,
+       "disk": 3,
+       "state": "ok"
+      },
+      {
+       "pos": 3,
+       "disk": 4,
+       "state": "ok"
+      },
+      {
+       "pos": 4,
+       "disk": 5,
+       "state": "ok"
+      },
+      {
+       "pos": 5,
+       "disk": 6,
+       "state": "ok"
+      }
+     ],
+     "parity_ok": true,
+     "chunk_hash_ok": true,
+     "catalog_ok": null,
+     "receipts_ok": null,
+     "fixed": []
+    },
+    {
+     "pg": 12,
+     "chunk": "0000000000000000000000000000abc5",
+     "shards": [
+      {
+       "pos": 0,
+       "disk": 1,
+       "state": "ok"
+      },
+      {
+       "pos": 1,
+       "disk": 2,
+       "state": "ok"
+      },
+      {
+       "pos": 2,
+       "disk": 3,
+       "state": "ok"
+      },
+      {
+       "pos": 3,
+       "disk": 4,
+       "state": "ok"
+      },
+      {
+       "pos": 4,
+       "disk": 5,
+       "state": "ok"
+      },
+      {
+       "pos": 5,
+       "disk": 6,
+       "state": "ok"
+      }
+     ],
+     "parity_ok": true,
+     "chunk_hash_ok": true,
+     "catalog_ok": null,
+     "receipts_ok": null,
+     "fixed": []
+    },
+    {
+     "pg": 13,
+     "chunk": "0000000000000000000000000000abc6",
+     "shards": [
+      {
+       "pos": 0,
+       "disk": 1,
+       "state": "ok"
+      },
+      {
+       "pos": 1,
+       "disk": 2,
+       "state": "ok"
+      },
+      {
+       "pos": 2,
+       "disk": 3,
+       "state": "ok"
+      },
+      {
+       "pos": 3,
+       "disk": 4,
+       "state": "ok"
+      },
+      {
+       "pos": 4,
+       "disk": 5,
+       "state": "ok"
+      },
+      {
+       "pos": 5,
+       "disk": 6,
+       "state": "ok"
+      }
+     ],
+     "parity_ok": true,
+     "chunk_hash_ok": true,
+     "catalog_ok": null,
+     "receipts_ok": null,
+     "fixed": []
+    },
+    {
+     "pg": 14,
+     "chunk": "0000000000000000000000000000abc7",
+     "shards": [
+      {
+       "pos": 0,
+       "disk": 1,
+       "state": "ok"
+      },
+      {
+       "pos": 1,
+       "disk": 2,
+       "state": "ok"
+      },
+      {
+       "pos": 2,
+       "disk": 3,
+       "state": "ok"
+      },
+      {
+       "pos": 3,
+       "disk": 4,
+       "state": "ok"
+      },
+      {
+       "pos": 4,
+       "disk": 5,
+       "state": "ok"
+      },
+      {
+       "pos": 5,
+       "disk": 6,
+       "state": "ok"
+      }
+     ],
+     "parity_ok": true,
+     "chunk_hash_ok": true,
+     "catalog_ok": null,
+     "receipts_ok": null,
+     "fixed": []
+    },
+    {
+     "pg": 15,
+     "chunk": "0000000000000000000000000000abc8",
+     "shards": [
+      {
+       "pos": 0,
+       "disk": 1,
+       "state": "ok"
+      },
+      {
+       "pos": 1,
+       "disk": 2,
+       "state": "ok"
+      },
+      {
+       "pos": 2,
+       "disk": 3,
+       "state": "ok"
+      },
+      {
+       "pos": 3,
+       "disk": 4,
+       "state": "ok"
+      },
+      {
+       "pos": 4,
+       "disk": 5,
+       "state": "ok"
+      },
+      {
+       "pos": 5,
+       "disk": 6,
+       "state": "ok"
+      }
+     ],
+     "parity_ok": true,
+     "chunk_hash_ok": true,
+     "catalog_ok": null,
+     "receipts_ok": null,
+     "fixed": []
+    },
+    {
+     "pg": 16,
+     "chunk": "0000000000000000000000000000abc9",
+     "shards": [
+      {
+       "pos": 0,
+       "disk": 1,
+       "state": "ok"
+      },
+      {
+       "pos": 1,
+       "disk": 2,
+       "state": "ok"
+      },
+      {
+       "pos": 2,
+       "disk": 3,
+       "state": "ok"
+      },
+      {
+       "pos": 3,
+       "disk": 4,
+       "state": "ok"
+      },
+      {
+       "pos": 4,
+       "disk": 5,
+       "state": "ok"
+      },
+      {
+       "pos": 5,
+       "disk": 6,
+       "state": "ok"
+      }
+     ],
+     "parity_ok": true,
+     "chunk_hash_ok": true,
+     "catalog_ok": null,
+     "receipts_ok": null,
+     "fixed": []
+    },
+    {
+     "pg": 17,
+     "chunk": "0000000000000000000000000000abca",
+     "shards": [
+      {
+       "pos": 0,
+       "disk": 1,
+       "state": "ok"
+      },
+      {
+       "pos": 1,
+       "disk": 2,
+       "state": "ok"
+      },
+      {
+       "pos": 2,
+       "disk": 3,
+       "state": "ok"
+      },
+      {
+       "pos": 3,
+       "disk": 4,
+       "state": "ok"
+      },
+      {
+       "pos": 4,
+       "disk": 5,
+       "state": "ok"
+      },
+      {
+       "pos": 5,
+       "disk": 6,
+       "state": "ok"
+      }
+     ],
+     "parity_ok": true,
+     "chunk_hash_ok": true,
+     "catalog_ok": null,
+     "receipts_ok": null,
+     "fixed": []
+    },
+    {
+     "pg": 18,
+     "chunk": "0000000000000000000000000000abcb",
+     "shards": [
+      {
+       "pos": 0,
+       "disk": 1,
+       "state": "ok"
+      },
+      {
+       "pos": 1,
+       "disk": 2,
+       "state": "ok"
+      },
+      {
+       "pos": 2,
+       "disk": 3,
+       "state": "ok"
+      },
+      {
+       "pos": 3,
+       "disk": 4,
+       "state": "ok"
+      },
+      {
+       "pos": 4,
+       "disk": 5,
+       "state": "ok"
+      },
+      {
+       "pos": 5,
+       "disk": 6,
+       "state": "ok"
+      }
+     ],
+     "parity_ok": true,
+     "chunk_hash_ok": true,
+     "catalog_ok": null,
+     "receipts_ok": null,
+     "fixed": []
+    },
+    {
+     "pg": 19,
+     "chunk": "0000000000000000000000000000abcc",
+     "shards": [
+      {
+       "pos": 0,
+       "disk": 1,
+       "state": "ok"
+      },
+      {
+       "pos": 1,
+       "disk": 2,
+       "state": "ok"
+      },
+      {
+       "pos": 2,
+       "disk": 3,
+       "state": "ok"
+      },
+      {
+       "pos": 3,
+       "disk": 4,
+       "state": "ok"
+      },
+      {
+       "pos": 4,
+       "disk": 5,
+       "state": "ok"
+      },
+      {
+       "pos": 5,
+       "disk": 6,
+       "state": "ok"
+      }
+     ],
+     "parity_ok": true,
+     "chunk_hash_ok": true,
+     "catalog_ok": null,
+     "receipts_ok": null,
+     "fixed": []
+    },
+    {
+     "pg": 20,
+     "chunk": "0000000000000000000000000000abcd",
+     "shards": [
+      {
+       "pos": 0,
+       "disk": 1,
+       "state": "ok"
+      },
+      {
+       "pos": 1,
+       "disk": 2,
+       "state": "ok"
+      },
+      {
+       "pos": 2,
+       "disk": 3,
+       "state": "ok"
+      },
+      {
+       "pos": 3,
+       "disk": 4,
+       "state": "ok"
+      },
+      {
+       "pos": 4,
+       "disk": 5,
+       "state": "ok"
+      },
+      {
+       "pos": 5,
+       "disk": 6,
+       "state": "ok"
+      }
+     ],
+     "parity_ok": true,
+     "chunk_hash_ok": true,
+     "catalog_ok": null,
+     "receipts_ok": null,
+     "fixed": []
+    },
+    {
+     "pg": 21,
+     "chunk": "0000000000000000000000000000abce",
+     "shards": [
+      {
+       "pos": 0,
+       "disk": 1,
+       "state": "ok"
+      },
+      {
+       "pos": 1,
+       "disk": 2,
+       "state": "ok"
+      },
+      {
+       "pos": 2,
+       "disk": 3,
+       "state": "ok"
+      },
+      {
+       "pos": 3,
+       "disk": 4,
+       "state": "ok"
+      },
+      {
+       "pos": 4,
+       "disk": 5,
+       "state": "ok"
+      },
+      {
+       "pos": 5,
+       "disk": 6,
+       "state": "ok"
+      }
+     ],
+     "parity_ok": true,
+     "chunk_hash_ok": true,
+     "catalog_ok": null,
+     "receipts_ok": null,
+     "fixed": []
+    },
+    {
+     "pg": 22,
+     "chunk": "0000000000000000000000000000abcf",
+     "shards": [
+      {
+       "pos": 0,
+       "disk": 1,
+       "state": "ok"
+      },
+      {
+       "pos": 1,
+       "disk": 2,
+       "state": "ok"
+      },
+      {
+       "pos": 2,
+       "disk": 3,
+       "state": "ok"
+      },
+      {
+       "pos": 3,
+       "disk": 4,
+       "state": "ok"
+      },
+      {
+       "pos": 4,
+       "disk": 5,
+       "state": "ok"
+      },
+      {
+       "pos": 5,
+       "disk": 6,
+       "state": "ok"
+      }
+     ],
+     "parity_ok": true,
+     "chunk_hash_ok": true,
+     "catalog_ok": null,
+     "receipts_ok": null,
+     "fixed": []
+    },
+    {
+     "pg": 23,
+     "chunk": "0000000000000000000000000000abd0",
+     "shards": [
+      {
+       "pos": 0,
+       "disk": 1,
+       "state": "ok"
+      },
+      {
+       "pos": 1,
+       "disk": 2,
+       "state": "ok"
+      },
+      {
+       "pos": 2,
+       "disk": 3,
+       "state": "ok"
+      },
+      {
+       "pos": 3,
+       "disk": 4,
+       "state": "ok"
+      },
+      {
+       "pos": 4,
+       "disk": 5,
+       "state": "ok"
+      },
+      {
+       "pos": 5,
+       "disk": 6,
+       "state": "ok"
+      }
+     ],
+     "parity_ok": true,
+     "chunk_hash_ok": true,
+     "catalog_ok": null,
+     "receipts_ok": null,
+     "fixed": []
+    },
+    {
+     "pg": 24,
+     "chunk": "0000000000000000000000000000abd1",
+     "shards": [
+      {
+       "pos": 0,
+       "disk": 1,
+       "state": "ok"
+      },
+      {
+       "pos": 1,
+       "disk": 2,
+       "state": "ok"
+      },
+      {
+       "pos": 2,
+       "disk": 3,
+       "state": "ok"
+      },
+      {
+       "pos": 3,
+       "disk": 4,
+       "state": "ok"
+      },
+      {
+       "pos": 4,
+       "disk": 5,
+       "state": "ok"
+      },
+      {
+       "pos": 5,
+       "disk": 6,
+       "state": "ok"
+      }
+     ],
+     "parity_ok": true,
+     "chunk_hash_ok": true,
+     "catalog_ok": null,
+     "receipts_ok": null,
+     "fixed": []
+    },
+    {
+     "pg": 25,
+     "chunk": "0000000000000000000000000000abd2",
+     "shards": [
+      {
+       "pos": 0,
+       "disk": 1,
+       "state": "ok"
+      },
+      {
+       "pos": 1,
+       "disk": 2,
+       "state": "ok"
+      },
+      {
+       "pos": 2,
+       "disk": 3,
+       "state": "ok"
+      },
+      {
+       "pos": 3,
+       "disk": 4,
+       "state": "ok"
+      },
+      {
+       "pos": 4,
+       "disk": 5,
+       "state": "ok"
+      },
+      {
+       "pos": 5,
+       "disk": 6,
+       "state": "ok"
+      }
+     ],
+     "parity_ok": true,
+     "chunk_hash_ok": true,
+     "catalog_ok": null,
+     "receipts_ok": null,
+     "fixed": []
+    },
+    {
+     "pg": 26,
+     "chunk": "0000000000000000000000000000abd3",
+     "shards": [
+      {
+       "pos": 0,
+       "disk": 1,
+       "state": "ok"
+      },
+      {
+       "pos": 1,
+       "disk": 2,
+       "state": "ok"
+      },
+      {
+       "pos": 2,
+       "disk": 3,
+       "state": "ok"
+      },
+      {
+       "pos": 3,
+       "disk": 4,
+       "state": "ok"
+      },
+      {
+       "pos": 4,
+       "disk": 5,
+       "state": "ok"
+      },
+      {
+       "pos": 5,
+       "disk": 6,
+       "state": "ok"
+      }
+     ],
+     "parity_ok": true,
+     "chunk_hash_ok": true,
+     "catalog_ok": null,
+     "receipts_ok": null,
+     "fixed": []
+    }
+   ],
+   "health": {
+    "at": 1760499990,
+    "epoch": 3,
+    "acting_pgs": 16384,
+    "histogram": {
+     "pgs": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      3,
+      16381
+     ]
+    },
+    "at_risk_since": null,
+    "lost_chunks": 0,
+    "backlog": {
+     "degraded": 3,
+     "backfill": 12
+    },
+    "bytes_left": 3145728,
+    "rate": 52428,
+    "eta_secs": 60,
+    "repaired": 12,
+    "paused": false,
+    "survey_at": 1760499990,
+    "settled": false,
+    "disks": [
+     {
+      "disk": 1,
+      "label": "azlin-data1",
+      "condition": "in",
+      "light_scrub_at": 1760499000,
+      "deep_scrub_at": 1760400000,
+      "deep_permille": 0,
+      "findings": 0,
+      "rebuilding_pgs": 0,
+      "compaction": null
+     },
+     {
+      "disk": 2,
+      "label": "azlin-data2",
+      "condition": "in",
+      "light_scrub_at": 1760499000,
+      "deep_scrub_at": 1760400000,
+      "deep_permille": 0,
+      "findings": 0,
+      "rebuilding_pgs": 0,
+      "compaction": null
+     },
+     {
+      "disk": 3,
+      "label": "azlin-data3",
+      "condition": "compacting",
+      "light_scrub_at": 1760499000,
+      "deep_scrub_at": 1760400000,
+      "deep_permille": 0,
+      "findings": 0,
+      "rebuilding_pgs": 0,
+      "compaction": {
+       "permille": 420,
+       "started_at": 1760496000,
+       "status": "running"
+      }
+     },
+     {
+      "disk": 4,
+      "label": "azlin-data4",
+      "condition": "in",
+      "light_scrub_at": 1760499000,
+      "deep_scrub_at": 1760400000,
+      "deep_permille": 0,
+      "findings": 0,
+      "rebuilding_pgs": 0,
+      "compaction": null
+     },
+     {
+      "disk": 5,
+      "label": "azlin-data5",
+      "condition": "in",
+      "light_scrub_at": 1760499000,
+      "deep_scrub_at": 1760400000,
+      "deep_permille": 0,
+      "findings": 0,
+      "rebuilding_pgs": 0,
+      "compaction": null
+     },
+     {
+      "disk": 6,
+      "label": "azlin-data6",
+      "condition": "in",
+      "light_scrub_at": 1760499000,
+      "deep_scrub_at": 1760400000,
+      "deep_permille": 0,
+      "findings": 0,
+      "rebuilding_pgs": 0,
+      "compaction": null
+     },
+     {
+      "disk": 7,
+      "label": "azlin-data7",
+      "condition": "in",
+      "light_scrub_at": 1760499000,
+      "deep_scrub_at": 1760400000,
+      "deep_permille": 0,
+      "findings": 2,
+      "rebuilding_pgs": 3,
+      "compaction": null
+     },
+     {
+      "disk": 8,
+      "label": "azlin-data8",
+      "condition": "in",
+      "light_scrub_at": 1760499000,
+      "deep_scrub_at": 1760400000,
+      "deep_permille": 0,
+      "findings": 0,
+      "rebuilding_pgs": 0,
+      "compaction": null
+     },
+     {
+      "disk": 9,
+      "label": "azlin-data9",
+      "condition": "in",
+      "light_scrub_at": 1760499000,
+      "deep_scrub_at": 1760400000,
+      "deep_permille": 0,
+      "findings": 0,
+      "rebuilding_pgs": 0,
+      "compaction": null
+     },
+     {
+      "disk": 10,
+      "label": "azlin-data10",
+      "condition": "in",
+      "light_scrub_at": 1760499000,
+      "deep_scrub_at": 1760400000,
+      "deep_permille": 0,
+      "findings": 0,
+      "rebuilding_pgs": 0,
+      "compaction": null
+     },
+     {
+      "disk": 11,
+      "label": "azlin-data11",
+      "condition": "in",
+      "light_scrub_at": 1760499000,
+      "deep_scrub_at": 1760400000,
+      "deep_permille": 0,
+      "findings": 0,
+      "rebuilding_pgs": 0,
+      "compaction": null
+     },
+     {
+      "disk": 12,
+      "label": "azlin-data12",
+      "condition": "in",
+      "light_scrub_at": 1760499000,
+      "deep_scrub_at": 1760400000,
+      "deep_permille": 0,
+      "findings": 0,
+      "rebuilding_pgs": 0,
+      "compaction": null
+     }
+    ]
+   },
+   "errors": []
+  }
+ ],
+ "unreachable": [],
+ "sample": 20,
+ "pg": null,
+ "deep": false
+}

@@ -1,0 +1,25 @@
+id = "sec-wrong-bytes"
+class = "security"
+title = "The server sends bytes that do not match the file's hash: nothing is written, the old version stays"
+rules = ["S15", "M2", "A5"]
+sources = ["KDRIVE-012", "ICLOUD-011"]
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+needs = ["tamper"]
+catches = ["no-verify"]
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "write", device = "a", path = "doc.txt", text = "v1" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "write", device = "a", path = "doc.txt", text = "v2, the genuine one" },
+  { do = "sync", device = "a" },
+  { do = "tamper", op = "corrupt_blob", key = "doc.txt" },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "problem", device = "b", code = "hash-mismatch", key = "doc.txt" },
+  { check = "file", device = "b", path = "doc.txt", text = "v1" },
+  { check = "no_temp_files", device = "b" },
+]

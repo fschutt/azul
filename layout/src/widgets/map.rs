@@ -834,7 +834,7 @@ impl MapWidget {
             // The widget as a whole; the tile grid inside it is the part a
             // screen reader describes (see map_widget_render).
             .with_accessibility_info(azul_core::a11y::AccessibilityInfo::named(
-                "Map",
+                AzString::tr("azul-map-label"),
                 azul_core::a11y::AccessibilityRole::Grouping,
             ))
             .with_dataset(OptionRefAny::Some(dataset.clone()))
@@ -4097,17 +4097,20 @@ impl WantedTiles {
 
 /// What the map shows, for the accessibility value of the tile grid:
 /// "48.21 N, 16.37 E, zoom 6.0".
-fn map_viewport_description(viewport: &MapViewport) -> String {
+fn map_viewport_description(viewport: &MapViewport) -> AzString {
+    use crate::engine_words::{say, word, word_with, WordArg};
+
     let lat = viewport.centre_lat_deg;
     let lon = viewport.centre_lon_deg;
-    alloc::format!(
-        "{:.2} {}, {:.2} {}, zoom {:.1}",
+    // north, south and west begin with the same letter in every language of the table
+    say(&alloc::format!(
+        "{:.2} {}, {:.2} {}, {}",
         lat.abs(),
         if lat < 0.0 { "S" } else { "N" },
         lon.abs(),
-        if lon < 0.0 { "W" } else { "E" },
-        viewport.zoom
-    )
+        if lon < 0.0 { "W".to_string() } else { word("azul-map-east") },
+        word_with("azul-map-zoom-level", &[("zoom", WordArg::Text(&alloc::format!("{:.1}", viewport.zoom)))]),
+    ))
 }
 
 // ────────── VirtualView callback — visible-tile rendering ─────────────
@@ -4359,7 +4362,7 @@ extern "C" fn map_widget_render(data: RefAny, info: VirtualViewCallbackInfo) -> 
         .with_css(grid_css.as_str())
         .with_accessibility_info(
             azul_core::a11y::AccessibilityInfo::named(
-                "Map",
+                AzString::tr("azul-map-label"),
                 azul_core::a11y::AccessibilityRole::Graphic,
             )
             .with_value(map_viewport_description(&viewport)),
@@ -4388,7 +4391,7 @@ extern "C" fn map_widget_render(data: RefAny, info: VirtualViewCallbackInfo) -> 
             .as_str(),
         )
         .with_accessibility_info(azul_core::a11y::AccessibilityInfo::named(
-            "Map",
+            AzString::tr("azul-map-label"),
             azul_core::a11y::AccessibilityRole::Grouping,
         ));
     {

@@ -1,0 +1,30 @@
+{
+ "contract": 1,
+ "command": "map progress",
+ "env": "dev",
+ "at": 1760500000,
+ "cluster": "eu1",
+ "epoch": 3,
+ "current": 2,
+ "nodes": [
+  {
+   "node_id": 1,
+   "name": "n1",
+   "epoch": 3,
+   "reported_at": 1760499990
+  },
+  {
+   "node_id": 2,
+   "name": "n2",
+   "epoch": 3,
+   "reported_at": 1760499988
+  },
+  {
+   "node_id": 4,
+   "name": "ams1-s2",
+   "epoch": null,
+   "reported_at": null
+  }
+ ],
+ "moves_left": null
+}

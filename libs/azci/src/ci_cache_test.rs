@@ -66,15 +66,15 @@ fn a_workflow_name_is_the_path_below_the_checkout() {
 }
 
 fn print_of(entries: &[Entry], at: usize, tree: &Tree, engine: &str) -> Option<String> {
-    prints(entries, tree, Path::new("/r"), engine).remove(at)
+    prints(entries, tree, Path::new("/r"), engine, "push --as refs/heads/main").remove(at)
 }
 
 #[test]
 fn the_print_changes_with_the_files_the_tools_the_engine_and_the_jobs_it_needs() {
     let entries = vec![entry("build", &[]), entry("test", &["build"])];
-    let base = prints(&entries, &tree(), Path::new("/r"), "azci 1 wasmer 6");
+    let base = prints(&entries, &tree(), Path::new("/r"), "azci 1 wasmer 6", "push --as refs/heads/main");
     assert!(base.iter().all(Option::is_some));
-    assert_eq!(base, prints(&entries, &tree(), Path::new("/r"), "azci 1 wasmer 6"), "the same input, the same print");
+    assert_eq!(base, prints(&entries, &tree(), Path::new("/r"), "azci 1 wasmer 6", "push --as refs/heads/main"), "the same input, the same print");
     assert_ne!(base[0], base[1]);
     // the engine
     assert_ne!(print_of(&entries, 0, &tree(), "azci 2 wasmer 6"), base[0]);
@@ -84,13 +84,33 @@ fn the_print_changes_with_the_files_the_tools_the_engine_and_the_jobs_it_needs()
     // a tool of another version or state
     let mut tooled = entries.clone();
     tooled[0].tool_marks = vec!["jq 1.8 patched".to_string()];
-    let after = prints(&tooled, &tree(), Path::new("/r"), "azci 1 wasmer 6");
+    let after = prints(&tooled, &tree(), Path::new("/r"), "azci 1 wasmer 6", "push --as refs/heads/main");
     assert_ne!(after[0], base[0]);
     assert_ne!(after[1], base[1], "a job that needs a changed job is changed too");
     // the jobs of the same file that are not needed do not matter
     let mut more = entries.clone();
     more.push(entry("lint", &[]));
-    assert_eq!(prints(&more, &tree(), Path::new("/r"), "azci 1 wasmer 6")[..2], base[..]);
+    assert_eq!(prints(&more, &tree(), Path::new("/r"), "azci 1 wasmer 6", "push --as refs/heads/main")[..2], base[..]);
+}
+
+#[test]
+fn a_job_that_passed_for_a_branch_is_another_job_for_a_tag_and_for_another_event() {
+    let entries = vec![entry("build", &[])];
+    let of = |event: Option<&str>, at: Option<RunRef>| prints(&entries, &tree(), Path::new("/r"), "e", &about(event, at.as_ref())).remove(0).unwrap();
+    let at = |full: &str| Some(RunRef::parse(full).unwrap());
+    let pull = |base: &str| Some(at("refs/pull/7/merge").unwrap().between(Some(base), Some("topic")).unwrap());
+    let all = [
+        of(Some("push"), at("refs/heads/topic")),
+        of(Some("push"), at("refs/heads/master")),
+        of(Some("push"), at("refs/tags/master")),
+        of(Some("workflow_dispatch"), at("refs/heads/master")),
+        of(Some("push"), None),
+        of(None, None),
+        of(Some("pull_request"), pull("master")),
+        of(Some("pull_request"), pull("other")),
+    ];
+    assert_eq!(all.iter().collect::<std::collections::BTreeSet<_>>().len(), all.len());
+    assert_eq!(all[1], of(Some("push"), at("refs/heads/master")), "the same commit on the same branch is the same job");
 }
 
 #[test]
@@ -98,14 +118,14 @@ fn a_job_that_may_not_be_left_out_has_no_print_and_neither_has_a_job_that_needs_
     let mut publish = entry("publish", &[]);
     publish.cacheable = false;
     let entries = vec![publish, entry("after", &["publish"]), entry("test", &[])];
-    let out = prints(&entries, &tree(), Path::new("/r"), "e");
+    let out = prints(&entries, &tree(), Path::new("/r"), "e", "push --as refs/heads/main");
     assert_eq!((out[0].is_some(), out[1].is_some(), out[2].is_some()), (false, false, true));
     // a job that does not run has none
     let mut skipped = entry("s", &[]);
     skipped.fate = Fate::Skip("it publishes".to_string());
-    assert!(prints(&[skipped], &tree(), Path::new("/r"), "e")[0].is_none());
+    assert!(prints(&[skipped], &tree(), Path::new("/r"), "e", "push --as refs/heads/main")[0].is_none());
     // a job that needs one that is not in the run has none
-    assert!(prints(&[entry("t", &["missing"])], &tree(), Path::new("/r"), "e")[0].is_none());
+    assert!(prints(&[entry("t", &["missing"])], &tree(), Path::new("/r"), "e", "push --as refs/heads/main")[0].is_none());
 }
 
 #[test]
@@ -113,7 +133,7 @@ fn the_print_of_a_job_after_an_unread_call_is_absent() {
     let mut call = entry("call", &[]);
     call.fate = Fate::Block("it calls x.yml, whose jobs are not in this run: that file is not read".to_string());
     let entries = vec![call, entry("after", &["call"])];
-    let out = prints(&entries, &tree(), Path::new("/r"), "e");
+    let out = prints(&entries, &tree(), Path::new("/r"), "e", "push --as refs/heads/main");
     assert!(out[0].is_none() && out[1].is_none());
 }
 
@@ -392,9 +412,9 @@ fn the_print_of_a_job_follows_the_files_it_reads() {
     aggregate.reads = Reads::NoFile;
     build.reads = Reads::Whole;
     let entries = vec![build, aggregate];
-    let before = prints(&entries, &tree(), Path::new("/r"), "e");
+    let before = prints(&entries, &tree(), Path::new("/r"), "e", "push --as refs/heads/main");
     let changed = Tree::of(files(&[("src/main.rs", "b:CHANGED"), ("Cargo.lock", "b:2"), (".github/workflows/a.yml", "b:3"), (".github/workflows/b.yml", "b:4")]));
-    let after = prints(&entries, &changed, Path::new("/r"), "e");
+    let after = prints(&entries, &changed, Path::new("/r"), "e", "push --as refs/heads/main");
     assert_ne!(before[0], after[0], "the job that reads the checkout is changed");
     assert_eq!(before[1], after[1], "the job that reads no file is not");
 }

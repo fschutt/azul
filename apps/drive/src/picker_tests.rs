@@ -406,3 +406,46 @@ fn x_delta_sync2_4_an_object_with_no_file_name_is_not_handed_out() {
     );
     assert!(staged.exists());
 }
+
+/// Saving under the name of a file that is there answered at once, and the app that asked wrote
+/// over it: FILE_PICKER.md promises the question.
+#[test]
+fn saving_over_a_file_that_is_there_asks_and_a_new_name_does_not() {
+    let tmp = azul_storage::testing::TempDir::new("pick-replace");
+    let s = crate::scene::DriveScene {
+        sandbox: Some(tmp.path().join("sandbox").to_string_lossy().into_owned()),
+        place: crate::scene::ScenePlace::Folder {
+            drive: String::from("home"),
+            prefix: String::from("docs/"),
+        },
+        ..crate::scene::DriveScene::default()
+    }
+    .into_state()
+    .expect("a scene of a folder makes a state");
+    let root = s
+        .slot_index("home")
+        .and_then(|index| s.local_root(index))
+        .expect("home is a folder on this computer");
+    std::fs::create_dir_all(root.join("docs")).unwrap();
+    std::fs::write(root.join("docs/report.pdf"), b"old").unwrap();
+    let key = |name: &str| vec![format!("docs/{name}")];
+
+    let taken = file_to_replace(&s, PickOp::Save, &key("report.pdf"));
+    assert_eq!(taken.as_deref(), Some("docs/report.pdf"));
+    assert_eq!(file_to_replace(&s, PickOp::Save, &key("new.pdf")), None);
+    assert_eq!(file_to_replace(&s, PickOp::Open, &key("report.pdf")), None, "opening replaces nothing");
+
+    // A double-click and Enter in the list went to the answer without the question. Both go through
+    // `pick` now, as the strip's button does: the answer itself cannot be called from outside this file.
+    let mut s = s;
+    s.picker = Some(Picker::new(parse_request(r#"{"v":1,"op":"save"}"#).unwrap()));
+    assert_eq!(picked(&mut s, key("report.pdf")), None, "nothing is answered yet");
+    match s.popup.take() {
+        Some(Popup::PickReplace { key }) => assert_eq!(key, "docs/report.pdf"),
+        _ => panic!("the question is not there"),
+    }
+    assert_eq!(picked(&mut s, key("new.pdf")), Some(key("new.pdf")));
+    assert!(s.popup.take().is_none(), "a new name asks nothing");
+    s.picker = Some(Picker::new(parse_request(r#"{"v":1,"op":"open"}"#).unwrap()));
+    assert_eq!(picked(&mut s, key("report.pdf")), Some(key("report.pdf")));
+}

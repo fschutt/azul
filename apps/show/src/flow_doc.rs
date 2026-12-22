@@ -12,9 +12,11 @@
 //!   keeps the block as one unit (undo, copy and paste move it).
 //! - What the editor can make that a slide has no place for comes back as text: a numbered or check item is a
 //!   bullet, a block of code a paragraph; a table, a page break and a picture that is none of the deck's
-//!   are left out. A paragraph that is only `---` (or `***`, `___`) is a rule: typing it splits the slide.
+//!   are left out. A paragraph that is only `---` (or `***`, `___`) is a rule: typing it splits the slide. One that is text of the deck
+//!   already stays text ([`mark_of`]).
 
 use azul::{
+    option::OptionString,
     str::String as AzString,
     widgets::{RichAlign, RichBlock, RichBlockKind, RichFont, RichFormats, RichImage, RichRun, RichTextDoc},
 };
@@ -30,6 +32,55 @@ pub const OBJECT_SCHEME: &str = "azshow:";
 
 /// What the paragraph that starts the second column says.
 pub const COLUMN_TEXT: &str = "<!-- column -->";
+
+/// The font a paragraph of the deck carries in the document when its text only looks like a mark (a line of `___` to sign on): it is the
+/// document's own font, so nothing shows, and it says that the line is text. A line typed in the flow has no font of its own.
+const LITERAL_FONT: &str = "Calmet UI";
+
+/// What a paragraph of the document stands for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mark {
+    /// The line between two slides.
+    Rule,
+    /// The start of the second column.
+    Column,
+    /// A line of the slide's settings.
+    Setting(String, String),
+    /// Text of the slide.
+    Text,
+}
+
+/// Reads the text of a paragraph.
+fn mark_of_text(text: &str) -> Mark {
+    if is_rule_text(text) {
+        Mark::Rule
+    } else if text.trim() == COLUMN_TEXT {
+        Mark::Column
+    } else if let Some((key, value)) = parse_directive_text(text) {
+        Mark::Setting(key, value)
+    } else {
+        Mark::Text
+    }
+}
+
+/// Reads a block: a rule the editor holds as one, a paragraph typed as a mark, text.
+#[must_use]
+pub fn mark_of(block: &RichBlock) -> Mark {
+    match block.kind {
+        RichBlockKind::Rule => Mark::Rule,
+        RichBlockKind::Paragraph | RichBlockKind::Code(_) => {
+            let literal = block.runs.as_ref().iter().any(|r| {
+                !r.text.as_str().is_empty() && matches!(&r.font.family, OptionString::Some(family) if family.as_str() == LITERAL_FONT)
+            });
+            if literal {
+                Mark::Text
+            } else {
+                mark_of_text(&text_of(block))
+            }
+        }
+        _ => Mark::Text,
+    }
+}
 
 /// The `src` of the block of element `element`.
 #[must_use]
@@ -93,6 +144,16 @@ fn paragraph_block(kind: RichBlockKind, paragraph: &Paragraph) -> RichBlock {
     }
 }
 
+/// Marks the text of `block` as the deck's own ([`LITERAL_FONT`]).
+fn literal(mut block: RichBlock) -> RichBlock {
+    let mut runs: Vec<RichRun> = block.runs.as_ref().to_vec();
+    for run in &mut runs {
+        run.font.family = OptionString::Some(AzString::from(LITERAL_FONT));
+    }
+    block.runs = runs.into();
+    block
+}
+
 /// The flow blocks as the editor's document. `words` says the kind of an object in the window's language.
 #[must_use]
 pub fn to_rich(blocks: &[FlowBlock], words: &dyn Fn(Option<ObjectKind>) -> String) -> RichTextDoc {
@@ -108,6 +169,9 @@ pub fn to_rich(blocks: &[FlowBlock], words: &dyn Fn(Option<ObjectKind>) -> Strin
             FlowBlock::Directive { key, value } => italic_paragraph(&directive_text(key, value)),
             FlowBlock::Column => italic_paragraph(COLUMN_TEXT),
             FlowBlock::Heading { level, paragraph } => paragraph_block(RichBlockKind::Heading((*level).clamp(1, 2)), paragraph),
+            FlowBlock::Text(paragraph) if !paragraph.bullet && mark_of_text(&paragraph.text()) != Mark::Text => {
+                literal(paragraph_block(RichBlockKind::Paragraph, paragraph))
+            }
             FlowBlock::Text(paragraph) => paragraph_block(
                 if paragraph.bullet {
                     RichBlockKind::Bullet(paragraph.level.min(MAX_LEVEL))
@@ -161,18 +225,12 @@ pub fn from_rich(doc: &RichTextDoc) -> Vec<FlowBlock> {
                 out.push(FlowBlock::Text(paragraph_of(block, true, *level)));
             }
             RichBlockKind::Check(check) => out.push(FlowBlock::Text(paragraph_of(block, true, check.indent))),
-            RichBlockKind::Paragraph | RichBlockKind::Code(_) => {
-                let text = text_of(block);
-                if is_rule_text(&text) {
-                    out.push(FlowBlock::Rule);
-                } else if text.trim() == COLUMN_TEXT {
-                    out.push(FlowBlock::Column);
-                } else if let Some((key, value)) = parse_directive_text(&text) {
-                    out.push(FlowBlock::Directive { key, value });
-                } else {
-                    out.push(FlowBlock::Text(paragraph_of(block, false, 0)));
-                }
-            }
+            RichBlockKind::Paragraph | RichBlockKind::Code(_) => out.push(match mark_of(block) {
+                Mark::Rule => FlowBlock::Rule,
+                Mark::Column => FlowBlock::Column,
+                Mark::Setting(key, value) => FlowBlock::Directive { key, value },
+                Mark::Text => FlowBlock::Text(paragraph_of(block, false, 0)),
+            }),
             RichBlockKind::Image(image) => {
                 if let Some((element, free)) = parse_object_src(image.src.as_str()) {
                     out.push(FlowBlock::Object {

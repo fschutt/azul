@@ -1,0 +1,31 @@
+id = "res-sleep-mid-commit"
+class = "resilience"
+title = "A pass sleeps between its plan and its commit while another device commits the same file: compare-and-swap fails, the pass merges again, both versions stay"
+rules = ["A7", "E2", "C1"]
+sources = ["JOTTA-002", "MAGENTA-005"]
+platforms = ["macos", "linux"]
+mode = "host"
+status = "runnable"
+needs = ["pause"]
+catches = ["no-cas"]
+# No server-side locks to go stale (MagentaCLOUD's WebDAV locks): the index is written by
+# compare-and-swap, and the loser merges again.
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "write", device = "a", path = "shared.txt", text = "v1" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "write", device = "a", path = "shared.txt", text = "a's version" },
+  { do = "sync_bg", device = "a", pause_at = "before-upload" },
+  { do = "write", device = "b", path = "shared.txt", text = "b's version" },
+  { do = "sync", device = "b" },
+  { do = "cont", device = "a" },
+  { do = "wait", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "sync", device = "a" },
+]
+expect = [
+  { check = "kept_live", texts = ["a's version", "b's version"] },
+  { check = "conflict_copies", device = "a", path = "shared.txt", count = 1 },
+  { check = "converged" },
+]

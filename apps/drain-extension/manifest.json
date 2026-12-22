@@ -1,0 +1,24 @@
+{
+  "manifest_version": 3,
+  "name": "Azlin Drain",
+  "version": "0.2.1",
+  "description": "Copies your own data out of other services into a folder on this computer, for the Azlin apps.",
+  "minimum_chrome_version": "116",
+  "permissions": ["storage", "downloads", "scripting", "offscreen"],
+  "optional_host_permissions": [
+    "https://takeout.google.com/*",
+    "https://www.icloud.com/*",
+    "https://outlook.live.com/*",
+    "https://outlook.office.com/*",
+    "https://outlook.office365.com/*"
+  ],
+  "content_security_policy": {
+    "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+  },
+  "background": { "service_worker": "src/background.js", "scripts": ["src/background.js"] },
+  "action": { "default_title": "Azlin Drain" },
+  "incognito": "not_allowed",
+  "browser_specific_settings": {
+    "gecko": { "id": "drain@azlin.io", "strict_min_version": "128.0", "data_collection_permissions": { "required": ["none"] } }
+  }
+}

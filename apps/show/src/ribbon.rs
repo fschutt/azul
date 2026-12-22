@@ -30,6 +30,8 @@ use crate::{
     },
     commands::on_command,
     editor::Editor,
+    flow_ui,
+    insert::OBJECT_KINDS,
     l10n::word,
     model::{
         Align, AnimationEffect, Background, ChartKind, Color, ElementKind, FontScheme, ImageFit, LayoutKind,
@@ -184,7 +186,8 @@ fn swatch_cell(color: &str, label: &str) -> RibbonGalleryCell {
     )
 }
 
-fn home_tab(app: &RefAny, ed: Option<&Editor>) -> RibbonTab {
+fn home_tab(app: &RefAny, st: &AppState) -> RibbonTab {
+    let ed = st.editor();
     let body = ed.and_then(|e| {
         e.selection
             .keys
@@ -197,9 +200,10 @@ fn home_tab(app: &RefAny, ed: Option<&Editor>) -> RibbonTab {
     // In the text being edited: the format at the caret or over the
     // selection (the shared editor's); else the whole selected text's.
     let edited = ed.and_then(|e| e.editing.and(e.text.as_ref()));
-    let has = |format: F| match edited {
-        Some(state) => state.is_current_format(format),
-        None => body.is_some_and(|b| text::all_have(b, format)),
+    let has = |format: F| match (flow_ui::has_format(st, format), edited) {
+        (Some(on), _) => on,
+        (None, Some(state)) => state.is_current_format(format),
+        (None, None) => body.is_some_and(|b| text::all_have(b, format)),
     };
     let align = body
         .and_then(|b| b.paragraphs.first())
@@ -650,6 +654,19 @@ fn format_tab(app: &RefAny, ed: &Editor) -> RibbonTab {
             ]),
         ],
     ));
+    // A selected object of the text: what kind of object it is.
+    let kind = ed.selection.keys.as_ref().iter().filter_map(|id| ed.slide().element(*id)).find_map(|e| e.object_kind());
+    if let Some(now) = kind {
+        tab = tab.with_group(group(
+            "azshow-object-kind",
+            vec![column(
+                OBJECT_KINDS
+                    .chunks(2)
+                    .map(|two| row(two.iter().map(|(kind, icon, key)| toggle(app, icon, key, Command::ObjectKind(*kind), *kind == now)).collect()))
+                    .collect(),
+            )],
+        ));
+    }
     // A selected picture: how it fills its frame (PowerPoint's Crop > Fit /
     // Fill).
     let picture_fit = ed
@@ -706,7 +723,7 @@ fn tabs(app: &RefAny, st: &AppState, monitors: &[(u32, String)], phone: bool, wi
     let home = if phone {
         RibbonTab::create(s(TABS[1])).with_icon(TAB_ICONS[1])
     } else {
-        home_tab(app, ed)
+        home_tab(app, st)
     };
     let mut tabs = vec![
         file,

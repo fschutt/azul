@@ -1,0 +1,15 @@
+# row: W1S9B-d2-the-app-key-signature-is-not-checked
+# why: the signature of an app principal's key proof is not checked: anybody who names an app principal gets its scoped credentials
+# killers: azlin-registry:s9b_15_who_may_refresh_as_an_app
+diff --git a/iso/crates/azlin-registry/src/session/refresh.rs b/iso/crates/azlin-registry/src/session/refresh.rs
+--- a/iso/crates/azlin-registry/src/session/refresh.rs
++++ b/iso/crates/azlin-registry/src/session/refresh.rs
+@@ -483,7 +483,7 @@
+         &member.sign_pub,
+         proof,
+     )
+-    .map_err(|_| RefreshRefusal::Unauthorized)?;
++    .unwrap_or(());
+     let app = member
+         .app
+         .as_ref()

@@ -87,14 +87,15 @@ Phase `crypto` (three devices in one encrypted chat room; CRYPTO.md):
        `AZMEET_VERIFIED`, the badge, and `meet/rooms.json` keeps it);
     6. Ben clicks "Leave room" (`AZMEET_LEFT_ROOM`): Ada and Cleo see him leave, Ada's next
        message is under key 3 for the two of them (`members=2`), Cleo reads it, Ben does not;
-    7. the database (the dev server's file, --db-file, or the sqld at --sqld-url): the
-       messages are under keys 1, 1, 2, 3; key 1 is sealed to Ada and Ben, key 2 to the three,
+    7. the database (the dev server's file, --db-file, or the sqld at --sqld-url): of the four
+       messages, written under keys 1, 1, 2, 3, only those a member did not confirm to their
+       author in time; key 1 is sealed to Ada and Ben, key 2 to the three,
        key 3 to Ada and Cleo only; Ben's record says left, Cleo's name is sealed now; and no
        text value of any table - nor what it decodes to as base64 or hex - holds a message, a
        name, the invite secret or a device seed. Each device's rooms.json holds its invite
        secret sealed only;
     8. Cleo restarts on the same identity file and data tree: the same device, the room in
-       "Your rooms" (`#__azmeet_room_<room>`), and its history read back from the ciphertext
+       "Your rooms" (`#__azmeet_room_<room>`), and its history read back from her own file
        (`AZMEET_HISTORY`): the two messages sealed to her, not the two before her;
     9. a meeting with times: Ada goes Back and fills "Schedule" (a start in two hours, local
        time; the form's 60 minutes): her waiting room prints `AZMEET_TIMES <start> <end>` (UTC) and shows
@@ -105,7 +106,8 @@ Phase `crypto` (three devices in one encrypted chat room; CRYPTO.md):
 
 Every chat message of a call also travels over the call's connections (kind 8): the receiver
 prints AZMEET_PEER_CHAT for it before the meetings service brings it (ARCHITECTURE.md, "Chat
-over the peers").
+over the peers"). Not for a room's first message: its key is made with it and comes from the
+service.
 
 Phase `dial` (a direct call: no meetings service at any point, ARCHITECTURE.md "Direct calls"):
     1. starts Ada and Ben with a meetings service address nothing answers at and no relay;
@@ -604,6 +606,12 @@ def check_files(app, data, other, deadline, procs):
 SETTINGS_CATEGORIES = ("Audio & Video", "Meetings", "Recording")
 
 
+def named(app, name):
+    """Whether a control of the window is named `name`, as a screen reader says it (a round button shows an icon and no word)."""
+    answer = app.op("get_node_layout", accessible_name=name)
+    return isinstance(answer, dict) and answer.get("status") != "error"
+
+
 def waiting_room(app, width, height, deadline, procs, here="Ada is in this meeting"):
     """`app` (started with `--join <link> --waiting-room`) stops in the meeting's waiting room:
     its preview is laid out, it says who is in the meeting already (`here`: the meeting server's
@@ -631,14 +639,13 @@ def waiting_room(app, width, height, deadline, procs, here="Ada is in this meeti
     # The test tone and the test pattern start on: each switch says what a click does, and says
     # the opposite after one.
     for short, on, off in (("mic", "Mute", "Unmute"), ("cam", "Stop video", "Start video")):
-        if on not in app.texts():
-            raise Failure("%s's %s switch does not say %r: %s" % (app.tag, short, on, app.texts()))
+        until("%s's %s switch saying %r" % (app.tag, short, on), lambda on=on: named(app, on), deadline, procs)
         app.click(selector="#" + app.id(short))
         until("%s's %s switch saying %r" % (app.tag, short, off),
-              lambda off=off: off in app.texts(), deadline, procs)
+              lambda off=off: named(app, off), deadline, procs)
         app.click(selector="#" + app.id(short))
         until("%s's %s switch saying %r again" % (app.tag, short, on),
-              lambda on=on: on in app.texts(), deadline, procs)
+              lambda on=on: named(app, on), deadline, procs)
         log("%s's waiting room: %s %r -> %r -> %r" % (app.tag, short, on, off, on))
     # The gear at the top right: azul-appkit's settings page, AzMeet's categories first.
     app.click(selector="#" + app.id("settings"))
@@ -655,13 +662,14 @@ def waiting_room(app, width, height, deadline, procs, here="Ada is in this meeti
     log("%s joined from the waiting room" % app.tag)
 
 
-def chat(sender, receiver, sender_name, text, use_enter, deadline, procs):
-    """`sender` opens the chat and sends `text`; `receiver` prints it, counts it, shows it.
+def chat(sender, receiver, sender_name, text, use_enter, deadline, procs, first=False):
+    """`sender` opens the chat and sends `text`; `receiver` prints it, counts it, shows it. `first`: the room's first message;
+    its key is made with it and comes from the meetings service, so what the peers brought waits for that.
 
     Every click goes through the shared `click`, which waits for the animations first: a
     rebuild (a tile coming in, the rejoin) slides the side panel's nodes, and a click at their
     layout rects missed the Chat tab (2026-10-06)."""
-    # the call's chat is the Preview: the panel is chosen by the op (the View tab's button has no id)
+    # the chat is a panel at the side of the call
     sender.op("azmeet_panel", panel="chat")
     sender.frame()
     sender.click(selector="#" + sender.id("chat-field"))
@@ -679,13 +687,12 @@ def chat(sender, receiver, sender_name, text, use_enter, deadline, procs):
           deadline, procs)
     log("%s printed AZMEET_CHAT %s: %s" % (receiver.tag, sender_name, text))
     # It came over the call's connections, before the meetings service brought it.
-    until("%s's message from the peers (AZMEET_PEER_CHAT) on %s's stdout" % (sender_name, receiver.tag),
-          lambda: "%s: %s" % (sender_name, text) in receiver.printed("AZMEET_PEER_CHAT"),
-          deadline, procs)
-    # the unread count is on the View tab's Chat button: that tab is shown to read it
-    receiver.op("azmeet_tab", index=3)
-    receiver.frame()
-    if not any(t.startswith("Chat (") for t in receiver.texts()):
+    if not first:
+        until("%s's message from the peers (AZMEET_PEER_CHAT) on %s's stdout" % (sender_name, receiver.tag),
+              lambda: "%s: %s" % (sender_name, text) in receiver.printed("AZMEET_PEER_CHAT"),
+              deadline, procs)
+    # the unread count is the mark on the Chat button beside the bar
+    if not any(t.strip().isdigit() for t in receiver.texts_within("#" + receiver.id("chat-button"))):
         # The receiver's chat may already be open (the answer goes to Ada, whose chat is open).
         if not any(text in t for t in receiver.texts()):
             raise Failure("%s's window neither counts the message unread nor shows it" % receiver.tag)
@@ -751,6 +758,27 @@ def see_each_other(ada, ben, args, deadline, procs):
             raise Failure("%s gets %s's camera as %s, not H.264" % (app.tag, other, got[0]))
 
 
+def wave(sender, receiver, sender_name, deadline, procs):
+    """`sender` raises the hand and sends a heart: `receiver` hears of the hand and shows the heart; the hand goes down again."""
+    def hand():
+        answer = receiver.value("azmeet_call_report")
+        answer = answer.get("result", answer) if isinstance(answer, dict) else {}
+        return [p.get("hand") for p in (answer.get("report") or {}).get("peers", []) if p.get("name") == sender_name]
+
+    def flying():
+        # the first reaction this window shows
+        return sender_name in receiver.texts_within("#" + receiver.id("reaction-1"))
+
+    sender.click(selector="#" + sender.id("hand"))
+    until("%s's raised hand at %s" % (sender_name, receiver.tag), lambda: hand() == [True], deadline, procs)
+    sender.click(selector="#" + sender.id("react"))
+    sender.click(selector="#" + sender.id("react-1"))
+    until("%s's heart in %s's window" % (sender_name, receiver.tag), flying, deadline, procs, 0.2)
+    sender.click(selector="#" + sender.id("hand"))
+    until("%s's hand down again" % sender_name, lambda: hand() == [False], deadline, procs)
+    log("%s saw %s's hand and heart" % (receiver.tag, sender_name))
+
+
 def check_announcements(db, ada, names):
     """The room's iroh announcements in the database are signed by a device and carry none of
     `names` (an announcement names nobody: the members' names are sealed, CRYPTO.md 10)."""
@@ -795,7 +823,7 @@ def direct_phase(args, binary, worker, logs, out, capped, skip, procs):
     check_announcements(args.db, ada, ("Ada", "Ben"))
 
     # Chat: Ada sends with Enter, Ben answers with the Send button.
-    chat(ada, ben, "Ada", MESSAGE, True, deadline, procs)
+    chat(ada, ben, "Ada", MESSAGE, True, deadline, procs, first=True)
     chat(ben, ada, "Ben", ANSWER, False, deadline, procs)
 
     # The invite link is behind the Preview's (?) in a call since the app frame (it was a column
@@ -827,6 +855,8 @@ def direct_phase(args, binary, worker, logs, out, capped, skip, procs):
         until("the first visit's chat in Ada's panel",
               lambda: MESSAGE in ada.texts() and ANSWER in ada.texts(), deadline, procs)
         log("Ada rejoined: the chat of her first visit is back")
+        # the connection to Ben is up again: without one the message goes by the service alone
+        until("Ada's path to Ben after the rejoin", lambda: ada.printed("AZMEET_PATH"), deadline, procs)
         chat(ada, ben, "Ada", AGAIN, True, deadline, procs)
 
         def all_three():
@@ -953,7 +983,7 @@ def relay_phase(args, binary, worker, logs, out, capped, skip, procs):
             raise Failure("%s's statistics do not say %r" % (app.tag, "Transport: %s" % expected))
         log("%s reaches %s through the relay (%s)" % (app.tag, other, "; ".join(app.printed("AZMEET_PATH"))))
 
-    chat(ada, ben, "Ada", RELAYED_MESSAGE, True, deadline, procs)
+    chat(ada, ben, "Ada", RELAYED_MESSAGE, True, deadline, procs, first=True)
     chat(ben, ada, "Ben", RELAYED_ANSWER, False, deadline, procs)
 
     for app in (ada, ben):
@@ -1099,6 +1129,16 @@ def envelopes_of(db, room, key):
         "SELECT recipient FROM key_envelope WHERE room_id = ? AND key_id = ?", (room, key))}
 
 
+def kept_under(db, room, keys):
+    """How many messages of `room` the database holds. The devices send them to each other, and the service gets one only for a member
+    who does not confirm it in time: so any of the messages written under `keys` may be there, in their order, and no other."""
+    rows = [r["key_id"] for r in db.query("SELECT key_id FROM message WHERE room_id = ? ORDER BY seq", (room,))]
+    left = iter(keys)
+    if not all(any(key == written for written in left) for key in rows):
+        raise Failure("the database's messages are under keys %s, the room's were written under %s" % (rows, keys))
+    return len(rows)
+
+
 def utc_iso(moment):
     return moment.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -1177,12 +1217,7 @@ def crypto_phase(args, binary, worker, logs, out, capped, procs):
     if any(k["by"] == "me" for k in keys_of(ben, room)):
         raise Failure("Ben made a room key although key 1 holds the same members")
     if db is not None:
-        def two_sealed():
-            rows = db.query("SELECT key_id FROM message WHERE room_id = ? ORDER BY seq", (room,))
-            return rows if len(rows) >= 2 else None
-        rows = until("the two messages in the database", two_sealed, deadline, procs)
-        if [r["key_id"] for r in rows] != [key1, key1]:
-            raise Failure("the database's messages are under keys %s, not key 1 twice" % [r["key_id"] for r in rows])
+        kept_under(db, room, [key1, key1])
         if envelopes_of(db, room, key1) != {who["ada"]["device"], who["ben"]["device"]}:
             raise Failure("key 1 is sealed to %s, not to Ada and Ben" % envelopes_of(db, room, key1))
 
@@ -1229,6 +1264,8 @@ def crypto_phase(args, binary, worker, logs, out, capped, procs):
 
     # 6. Ben leaves the room: the next message is under key 3 for the two who stay.
     ben.click(selector="#__azmeet_room_leave")
+    until("Ben asked whether he leaves for good", lambda: ben.has("#__azmeet_room_leave_now"), deadline, procs)
+    ben.click(selector="#__azmeet_room_leave_now")
     until("Ben's AZMEET_LEFT_ROOM", lambda: room in ben.printed("AZMEET_LEFT_ROOM"), deadline, procs)
     wait_member(ada, room, "left", ben_name, deadline, procs)
     wait_member(cleo, room, "left", ben_name, deadline, procs)
@@ -1248,10 +1285,7 @@ def crypto_phase(args, binary, worker, logs, out, capped, procs):
         log("crypto phase: no database to read (--worker-url without --sqld-url / --db-file): "
             "its checks are skipped")
     else:
-        rows = db.query("SELECT key_id FROM message WHERE room_id = ? ORDER BY seq", (room,))
-        if [r["key_id"] for r in rows] != [key1, key1, key2, key3]:
-            raise Failure("the database's messages are under keys %s, not 1, 1, 2, 3 (%s)"
-                          % ([r["key_id"] for r in rows], [key1, key2, key3]))
+        kept = kept_under(db, room, [key1, key1, key2, key3])
         devices = {tag: who[tag]["device"] for tag in ("ada", "ben", "cleo")}
         expected = {key1: {"ada", "ben"}, key2: {"ada", "ben", "cleo"}, key3: {"ada", "cleo"}}
         for key, tags in expected.items():
@@ -1282,8 +1316,8 @@ def crypto_phase(args, binary, worker, logs, out, capped, procs):
             if computed != who[tag]["code"]:
                 raise Failure("%s's safety code from the database's keys is %s, the app printed %s"
                               % (tag, computed, who[tag]["code"]))
-        log("database: messages under keys 1, 1, 2, 3; key 3 sealed to Ada and Cleo only; Ben's "
-            "record left; every name sealed; every safety code matches the public keys")
+        log("database: %d of the 4 messages, under their keys; key 3 sealed to Ada and Cleo only; Ben's "
+            "record left; every name sealed; every safety code matches the public keys" % kept)
         needles = {"message %d" % (i + 1): text.encode("utf-8") for i, text in enumerate(SEALED)}
         needles.update({"the name %r" % n: n.encode("utf-8") for n in CRYPTO_NAMES})
         needles["the invite secret"] = secret.encode("utf-8")
@@ -1298,7 +1332,7 @@ def crypto_phase(args, binary, worker, logs, out, capped, procs):
                                                    else "does not list the room"))
     log("each device's rooms.json lists the room with its invite secret sealed")
 
-    # 8. Cleo restarts on the same identity file and data tree: the history from the ciphertext.
+    # 8. Cleo restarts on the same identity file and data tree: the history from her own file.
     stop(procs, cleo, ben)
     cleo_device = who["cleo"]["device"]
     cleo = start("cleo-again", cleo_name, ports[2], [], files="cleo")
@@ -1319,7 +1353,9 @@ def crypto_phase(args, binary, worker, logs, out, capped, procs):
 
     # 9. A meeting with times: Ada's "Schedule"; Cleo joins its link from the start screen.
     ada.op("azmeet_open_room", room="none", live=True)
-    until("Ada's start screen", lambda: ada.has("#__azmeet_schedule_start"), deadline, procs)
+    until("Ada's start screen", lambda: ada.has("#__azmeet_scheduling"), deadline, procs)
+    ada.click(selector="#__azmeet_scheduling")
+    until("the form of a meeting at a set time", lambda: ada.has("#__azmeet_schedule_start"), deadline, procs)
     # Two hours from now, this computer's time (the offset of that hour, summer time or not); the
     # minutes field starts at 60 (typing into it would add to that).
     local = (datetime.datetime.now() + datetime.timedelta(hours=2)).replace(second=0, microsecond=0)
@@ -1380,19 +1416,17 @@ def dial_phase(args, binary, logs, out, capped, procs):
         until("%s's debug server" % app.tag, lambda app=app: app.op("wait_frame") is not None, deadline, procs)
         app.must("resize", width=args.width, height=args.height)
         app.frame()
-    # Ada: the Home tab, "Direct call": nothing is bound at launch, the endpoint binds here and its address is what the screen
+    # Ada: "Direct call" on the start page: nothing is bound at launch, the endpoint binds here and its address is what the screen
     # shows. Then Back: the call comes in on the start screen.
-    ada.click_exact("Home")
-    ada.click_exact("Direct call")
+    ada.click(selector="#" + ada.id("direct-open"))
     until("Ada's direct call screen", lambda: ada.node_rect(ada.id("direct-field"))[0] is not None, deadline, procs)
     address = until("Ada's address (AZMEET_DIRECT_ADDRESS)",
                     lambda: (ada.printed("AZMEET_DIRECT_ADDRESS") or [None])[-1], deadline, procs)
     log("Ada's address: %s..." % address[:24])
     ada.click(selector="#" + ada.id("direct-back"))
 
-    # Ben: the Home tab, "Direct call", Ada's address, Call.
-    ben.click_exact("Home")
-    ben.click_exact("Direct call")
+    # Ben: "Direct call", Ada's address, Call.
+    ben.click(selector="#" + ben.id("direct-open"))
     until("Ben's direct call screen", lambda: ben.node_rect(ben.id("direct-field"))[0] is not None,
           deadline, procs)
     ben.text_input("#" + ben.id("direct-field"), address)
@@ -1424,6 +1458,7 @@ def dial_phase(args, binary, logs, out, capped, procs):
         if not got.endswith(" " + other) or " ".join(got.split()[:WORDS_SHOWN]) != ada_words:
             raise Failure("%s's call line %r does not name %s with the words %r" % (app.tag, got, other, ada_words))
     see_each_other(ada, ben, args, deadline, procs)
+    wave(ben, ada, "Ben", deadline, procs)
     for app in apps:
         app.screenshot(os.path.join(out, "azmeet-%s.png" % app.tag))
     if ada.printed("AZMEET_ROOM") or ben.printed("AZMEET_ROOM"):

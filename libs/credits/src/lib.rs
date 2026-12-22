@@ -16,24 +16,39 @@
 //! - **Spend limits** ([`Limit`]): 5.00 a calendar month (UTC) by default, switched on, for
 //!   the account and for every project. Only an owner raises a limit or switches it off; an
 //!   app grant (an agent, a pipeline) may lower it.
-//! - **Storage**: one charge per namespace and day. While the account has nothing available,
-//!   or a limit is used up, writes stop and reads go on; [`Ledger::storage_notice`] names the
-//!   notices at 30 and 75 days and the deletion at 90 days.
+//!   A member of the network has a limit of its own; an owner device has none.
+//! - **Storage**: one charge per project and day. While the account has nothing available,
+//!   or a limit is used up, writes stop and reads go on. Storage without credit goes to one
+//!   offline copy after the days of [`rule::STORAGE_RULE`]; nothing is deleted.
+//! - **Reversals**: money the payment provider took back leaves the balance again; what is not
+//!   there any more is owed.
+//! - **Automatic top-up** ([`AutoRule`]): off by default, with a monthly maximum; one failed
+//!   charge switches it off.
 //!
 //! The ledger is pure: the day is a parameter, the caller does the I/O, and the state is a
-//! value the caller owns. The payer is outside of it: deposits are redeemed blind tokens.
+//! value the caller owns. The payer is outside of it.
+//!
+//! With the feature `server`, the module [`server`] holds what the token server and its stand-in
+//! in the payment sandbox share.
 
 pub mod amount;
+pub mod audit;
 pub mod day;
 pub mod ledger;
 pub mod price;
 pub mod refusal;
+pub mod rule;
+#[cfg(feature = "server")]
+pub mod server;
+#[cfg(feature = "testlist")]
+pub mod testlist;
 
 pub use amount::{Micros, Round};
 pub use day::{Day, Month};
 pub use ledger::{
-    Actor, Event, Hold, HoldId, Ledger, Limit, LimitView, Notice, NoticeKind, Outcome, Row, RowKind, Scope,
-    Source, Status, DEFAULT_LIMIT, DELETE_DAYS, NOTICE_FIRST_DAYS, NOTICE_SECOND_DAYS, HOLD_FACTOR_KNOWN, HOLD_FACTOR_UNKNOWN, MAX_LIMIT, MAX_SEEN,
+    Actor, Auto, AutoCharge, AutoRule, AutoStop, ChargeEnd, Event, Hold, HoldId, Ledger, Limit, LimitView, Outcome, Row, RowKind, Scope, Source,
+    Status, StorageDue, StorageMode, DEFAULT_LIMIT, HOLD_FACTOR_KNOWN, HOLD_FACTOR_UNKNOWN, MAX_LIMIT, MAX_SEEN,
 };
 pub use price::{ClassPrice, Prices};
 pub use refusal::{Bound, Refusal};
+pub use rule::{StorageRule, STORAGE_RULE};

@@ -1,0 +1,31 @@
+{
+ "contract": 1,
+ "command": "prices draft compute",
+ "env": "dev",
+ "at": 1791590400,
+ "action": "prices draft compute",
+ "dry_run": true,
+ "summary": "the draft computed from the ladder function",
+ "steps": [
+  "50GB: 0.99 a month, 7.49 a year",
+  "100GB: 1.49 a month, 14.99 a year",
+  "200GB: 2.49 a month, 29.49 a year",
+  "500GB: 4.49 a month, 44.99 a year",
+  "1TB: 8.99 a month, 86.49 a year",
+  "2TB: 8.99 a month, 89.99 a year",
+  "3TB: 13.49 a month, 134.99 a year",
+  "5TB: 21.99 a month, 219.99 a year",
+  "6TB: 26.49 a month, 241.99 a year",
+  "10TB: 29.99 a month, 299.99 a year",
+  "12TB: 35.99 a month, 359.99 a year",
+  "20TB: 59.99 a month, 599.99 a year"
+ ],
+ "warnings": [],
+ "costs_money": false,
+ "destructive": false,
+ "done": false,
+ "details": {
+  "competitors_version": 1
+ },
+ "result": null
+}

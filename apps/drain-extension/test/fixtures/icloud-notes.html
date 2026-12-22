@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<!-- Simplified stand-in for a notes web app, written for drain's tests (no copied markup).
+     Clicking a note opens it in the pane; the list loads 3 notes at a time on scroll.
+     #plain: no drain hooks and no note id on the pane, as on a page drain has never seen;
+     the folder name sits in a sidebar outside the pane. -->
+<html lang="en"><head><meta charset="utf-8"><title>Notes fixture</title>
+<style>#nl{height:90px;overflow:auto;border:1px solid #999}.n{height:30px}</style></head>
+<body>
+<div id="nl" data-drain="notes-list" role="list"></div>
+<article data-drain="note-pane" id="pane"></article>
+<script>
+const NOTES = [
+  { id: "n-001", title: "Einkauf", folder: "Notes", c: "2025-03-01T08:00:00Z", m: "2026-11-02T09:30:00Z", body: "<div><b>Einkauf</b></div><ul><li>Milch</li><li>Brot</li></ul>" },
+  { id: "n-002", title: "Ideen", folder: "Projekte", c: "2025-04-11T10:00:00Z", m: "2026-10-01T12:00:00Z", body: "<div>Ideen</div><div>Ein Bild: <img src=\"data:image/png;base64,iVBORw0KGgo=\" alt=\"skizze\"></div>" },
+  { id: "n-003", title: "Leer bis auf Titel", folder: "Notes", c: "2025-05-01T00:00:00Z", m: "2025-05-01T00:00:00Z", body: "<div>Leer bis auf Titel</div>" },
+  { id: "n-004", title: "Reise", folder: "Projekte/2026", c: "2026-01-05T07:00:00Z", m: "2026-12-18T20:00:00Z", body: "<div>Reise</div><p>Zug 08:12 &amp; Hotel</p><a download=\"plan.pdf\" href=\"data:application/pdf;base64,JVBERi0=\">plan.pdf</a>" },
+  { id: "n-005", title: "Zitat", folder: "Notes", c: "2026-02-02T02:02:00Z", m: "2026-02-02T02:02:00Z", body: "<div>Zitat</div><blockquote>„Ordnung ist das halbe Leben.“</blockquote>" },
+];
+const PLAIN = location.hash.includes("plain");
+// #files: notes that show files: one from the page's own site, one from the page's memory, one from another site; and a locked note.
+if (location.hash.includes("files")) {
+  const memory = URL.createObjectURL(new Blob(["IN MEMORY"], { type: "image/png" }));
+  NOTES.push({ id: "n-006", title: "Bilder", folder: "Notes", c: "2026-03-03T03:03:00Z", m: "2026-03-03T03:03:00Z",
+    body: `<div>Bilder</div><img src="/pic.png" alt="lake.png"><img src="${memory}" alt=""><img src="https://other.example/x.png" alt="far.png"><img src="/slow.png" alt="slow.png">` });
+  NOTES.push({ id: "n-007", title: "Geheim", folder: "Notes", c: "2026-03-03T03:03:00Z", m: "2026-03-03T03:03:00Z", body: '<div class="locked">Locked</div>' });
+}
+const nl = document.getElementById("nl"), pane = document.getElementById("pane");
+if (PLAIN) {
+  nl.removeAttribute("data-drain"); nl.className = "list"; nl.removeAttribute("id");
+  pane.removeAttribute("data-drain"); pane.className = "editor"; pane.removeAttribute("id");
+  document.body.insertAdjacentHTML("afterbegin", '<nav class="sidebar"><span class="folder current"></span></nav>');
+}
+window.__opened = 0;
+let shown = 0;
+function more() {
+  NOTES.slice(shown, shown + 3).forEach((n) => {
+    const li = document.createElement("div");
+    li.className = "n"; li.setAttribute("role", "listitem"); li.setAttribute(PLAIN ? "data-rid" : "data-note-id", n.id); li.textContent = n.title;
+    li.onclick = () => setTimeout(() => open(n), 30);
+    nl.appendChild(li);
+  });
+  shown = Math.min(NOTES.length, shown + 3);
+}
+function open(n) {
+  window.__opened++;
+  if (PLAIN) {
+    document.querySelector(".sidebar .folder").textContent = n.folder;
+    pane.innerHTML = `<h1 class="ttl"></h1><time class="cr" datetime="${n.c}">${n.c.slice(0, 10)}</time><time class="md" datetime="${n.m}">${n.m.slice(0, 10)}</time><div class="content">${n.body}</div>`;
+    pane.querySelector(".ttl").textContent = n.title;
+    return;
+  }
+  pane.setAttribute("data-note-id", n.id);
+  pane.innerHTML = `<h1 data-drain="note-title"></h1><span data-drain="note-folder"></span>
+    <time data-drain="note-created" datetime="${n.c}"></time><time data-drain="note-modified" datetime="${n.m}"></time>
+    <div data-drain="note-body">${n.body}</div>`;
+  pane.querySelector("[data-drain=note-title]").textContent = n.title;
+  pane.querySelector("[data-drain=note-folder]").textContent = n.folder;
+}
+more();
+nl.addEventListener("scroll", () => setTimeout(more, 20));
+window.__NOTES = NOTES;
+</script></body></html>

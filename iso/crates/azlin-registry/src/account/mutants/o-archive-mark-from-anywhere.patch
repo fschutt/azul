@@ -1,0 +1,15 @@
+# row: W1S9D-o-archive-mark-from-anywhere
+# why: an archive mark on an account that is not locked (S9D-14)
+# killers: azlin-registry:s9d_14_archive_marks
+diff --git a/iso/crates/azlin-registry/src/account/operator.rs b/iso/crates/azlin-registry/src/account/operator.rs
+--- a/iso/crates/azlin-registry/src/account/operator.rs
++++ b/iso/crates/azlin-registry/src/account/operator.rs
+@@ -230,7 +230,7 @@
+     if row.state == AccountState::Archived {
+         return Ok(None);
+     }
+-    if derive_state(row, now).state != AccountState::Locked {
++    if false && derive_state(row, now).state != AccountState::Locked {
+         return Err(AccountRefusal::NotLocked);
+     }
+     let mut edited = row.clone();

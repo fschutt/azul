@@ -74,15 +74,34 @@ pub(super) fn cmd_up(settings: &Settings, net: &Net, args: &Args) -> Result<Outp
     }
 }
 
+/// A download goes over nothing: a file that is there stays unless `replace` (`--yes`) says so,
+/// and a folder is never the name of a file. Asked before the drive is.
+pub(super) fn refuse_a_file_that_is_there(file: &std::path::Path, replace: bool) -> Result<()> {
+    if file.is_dir() {
+        bail!(
+            "{} is a folder: name the file, too. Nothing was downloaded",
+            file.display()
+        );
+    }
+    if !replace && std::fs::symlink_metadata(file).is_ok() {
+        bail!(
+            "{} is there already. Nothing was downloaded. --yes replaces it",
+            file.display()
+        );
+    }
+    Ok(())
+}
+
 pub(super) fn cmd_down(settings: &Settings, net: &Net, args: &Args) -> Result<Output> {
     let (key, file) = match args.rest() {
         [key, file, ..] => (key.clone(), PathBuf::from(file)),
         _ => bail!("azdrive cloud down <key> <file>"),
     };
+    refuse_a_file_that_is_there(&file, args.on("--yes"))?;
     #[cfg(feature = "encryption")]
     {
         let encrypted = encrypted_drive(settings, net, args)?;
-        let bytes = save_encrypted(&encrypted, &key, &file)?;
+        let bytes = save_encrypted(&encrypted, &key, &file, args.on("--yes"))?;
         let blake3 = hash_file(&file).with_context(|| format!("{}", file.display()))?;
         let value = json!({"ok": true, "key": key, "bytes": bytes, "blake3": blake3,
                            "file": file.display().to_string(), "transport": "https",
@@ -200,12 +219,14 @@ pub(super) fn announced_restore(
 /// renamed when the whole file is there. A big file comes a segment at a time (its BLAKE3
 /// checked by the reader at the end); a small one shares a pack with others and has no
 /// segments of its own, so it comes whole, in one ranged GET checked against its BLAKE3. The
-/// bytes written.
+/// bytes written. Without `replace` a file that another program made meanwhile stays, and the download is
+/// an error.
 #[cfg(feature = "encryption")]
 pub(super) fn save_encrypted<D: azul_storage::Drive>(
     drive: &azul_storage::encrypted::EncryptedDrive<D>,
     key: &str,
     file: &Path,
+    replace: bool,
 ) -> Result<u64> {
     let missing = |e: azul_storage::DriveError| match e {
         azul_storage::DriveError::NotFound { .. } => anyhow!("the drive has no {key}"),
@@ -227,12 +248,34 @@ pub(super) fn save_encrypted<D: azul_storage::Drive>(
     ));
     let mut out =
         std::fs::File::create(&partial).with_context(|| format!("{}", partial.display()))?;
-    let bytes = std::io::copy(&mut source, &mut out)
-        .with_context(|| format!("{key} into {}", partial.display()))?;
-    out.sync_all()?;
+    let saved = std::io::copy(&mut source, &mut out)
+        .and_then(|bytes| out.sync_all().map(|()| bytes))
+        .with_context(|| format!("{key} into {}", partial.display()));
     drop(out);
-    std::fs::rename(&partial, file).with_context(|| format!("{}", file.display()))?;
-    Ok(bytes)
+    let saved = saved.and_then(|bytes| {
+        put_in_place(&partial, file, replace).with_context(|| format!("{}", file.display()))?;
+        Ok(bytes)
+    });
+    if saved.is_err() {
+        // Half a file of the drive in the clear, under a hidden name, helps nobody.
+        let _ = std::fs::remove_file(&partial);
+    }
+    saved
+}
+
+/// Gives the finished file its name. Without `replace` a name that is taken is an error in the step that
+/// makes the file visible (a second link to a taken name fails); a disk without links is asked first.
+#[cfg(feature = "encryption")]
+pub(super) fn put_in_place(partial: &Path, file: &Path, replace: bool) -> std::io::Result<()> {
+    if replace {
+        return std::fs::rename(partial, file);
+    }
+    match std::fs::hard_link(partial, file) {
+        Ok(()) => std::fs::remove_file(partial),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
+        Err(_) if std::fs::symlink_metadata(file).is_ok() => Err(std::io::ErrorKind::AlreadyExists.into()),
+        Err(_) => std::fs::rename(partial, file),
+    }
 }
 
 /// The drive's files through the encryption and the drive index (HTTPS). There is no other way to

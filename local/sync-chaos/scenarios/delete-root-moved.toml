@@ -1,0 +1,29 @@
+id = "delete-root-moved"
+class = "delete"
+title = "The user moves the synced folder elsewhere: the old place is missing (nothing deleted), and pointing the pairing at the new place sends nothing again"
+rules = ["D3", "D5"]
+sources = ["JOTTA-005"]
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+catches = ["no-root-check+no-mass-delete"]
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "many", device = "a", dir = "music", count = 5, text_prefix = "song" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "move_root", device = "a" },
+  { do = "sync", device = "a", expect_exit = "any" },
+  { do = "check", check = "remote_count", count = 5 },
+  { do = "pair", device = "a" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "problem", device = "a", code = "root-missing" },
+  { check = "last_pass_quiet", device = "a" },
+  { check = "remote_puts", device = "a", max = 5 },
+  { check = "files_count", device = "a", count = 5 },
+  { check = "files_count", device = "b", count = 5 },
+  { check = "trash_empty", device = "b" },
+]

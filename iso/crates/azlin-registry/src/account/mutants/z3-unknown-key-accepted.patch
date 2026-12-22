@@ -1,0 +1,16 @@
+# row: W1S9D-z3-unknown-key-accepted
+# why: a row for a key that no payments window names is answered as a repeat, not refused (S9D-23)
+# killers: azlin-registry:s9d_23_a_row_that_does_not_verify_or_names_no_key_changes_nothing
+diff --git a/iso/crates/azlin-registry/src/account/keyrev.rs b/iso/crates/azlin-registry/src/account/keyrev.rs
+--- a/iso/crates/azlin-registry/src/account/keyrev.rs
++++ b/iso/crates/azlin-registry/src/account/keyrev.rs
+@@ -160,9 +160,6 @@
+             changed = true;
+         }
+     }
+-    if !named {
+-        return Ok(refused(AccountRefusal::NoSuchKey));
+-    }
+     let write = if changed {
+         AccountWrite::Updated
+     } else {

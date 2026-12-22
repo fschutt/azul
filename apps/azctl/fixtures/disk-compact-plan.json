@@ -1,0 +1,27 @@
+{
+ "contract": 1,
+ "command": "disk compact",
+ "env": "dev",
+ "at": 1760500000,
+ "action": "disk compact",
+ "dry_run": true,
+ "summary": "Disk 5 on ams1-s1 leaves service for a compaction and comes back when it is done",
+ "steps": [
+  "ams1-s1 puts disk 5 into maintenance: its placement groups are read from their other shards, new shards go to substitutes; no repair starts for it",
+  "its sealed volumes are rewritten oldest first, the live shards in group order, each checked against its hashes (a deep scrub for free)",
+  "the old volumes go once the index points at the new copies: the dead space is free",
+  "the disk comes back and the substitutes' shards move home"
+ ],
+ "warnings": [
+  "while it runs, the disk's placement groups have 5 of 6 shards",
+  "another disk failing stops it at once and brings this disk back as it was"
+ ],
+ "costs_money": false,
+ "destructive": false,
+ "done": false,
+ "details": {
+  "disk": 5,
+  "node": "ams1-s1"
+ },
+ "result": null
+}

@@ -1,0 +1,27 @@
+id = "delete-unpair-keeps-files"
+class = "delete"
+title = "Logging out (unpairing) and logging in again never removes a local file and never duplicates one"
+rules = ["D5"]
+sources = ["ICEDRIVE-008", "TERABOX-016", "JOTTA-023", "ICLOUD-016"]
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+catches = ["unpair-wipes"]
+# Internxt reportedly deleted the sync folder at logout. Unpairing forgets the state only.
+devices = [{ name = "a" }]
+steps = [
+  { do = "write", device = "a", path = "thesis/ch1.tex", text = "chapter 1" },
+  { do = "write", device = "a", path = "thesis/ch2.tex", text = "chapter 2" },
+  { do = "sync", device = "a" },
+  { do = "unpair", device = "a" },
+  { do = "check", check = "files_count", device = "a", count = 2 },
+  { do = "write", device = "a", path = "thesis/ch3.tex", text = "written while logged out" },
+  { do = "pair", device = "a" },
+  { do = "sync", device = "a" },
+]
+expect = [
+  { check = "files_count", device = "a", count = 3 },
+  { check = "remote_count", count = 3 },
+  { check = "conflict_copies", device = "a", path = "thesis/ch1.tex", count = 0 },
+  { check = "kept_live", texts = ["chapter 1", "chapter 2", "written while logged out"] },
+]

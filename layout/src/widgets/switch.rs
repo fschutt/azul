@@ -42,6 +42,10 @@ pub static SWITCH_TRACK_CLASS: &[IdOrClass] =
     &[Class(AzString::from_const_str("__azul-native-switch"))];
 pub static SWITCH_KNOB_CLASS: &[IdOrClass] =
     &[Class(AzString::from_const_str("__azul-native-switch-knob"))];
+/// The marks of a switch while the system asks for on and off labels ([`state_marks`]).
+const SWITCH_OFF_MARK_CLASS: &str = "__azul-native-switch-off-mark";
+/// See [`SWITCH_OFF_MARK_CLASS`].
+const SWITCH_ON_MARK_CLASS: &str = "__azul-native-switch-on-mark";
 
 /// Callback function type invoked when the switch is toggled.
 ///
@@ -314,6 +318,48 @@ pub fn build_knob_style(checked: bool) -> CssPropertyWithConditionsVec {
     ])
 }
 
+/// The off mark (a ring) and the on mark (a bar) of a switch, for a user who set the system to show them
+/// (`on-off-labels: active`): the position of the knob and the colour of the track are not the only signs of the state then.
+///
+/// Both are there in either state, each in the half of the track the knob leaves free in its own: the knob covers the other
+/// one, so a click has no mark to change. They come after the knob, which the click handler finds as the first child, and lie
+/// under it (the knob has a `transform`, they are in the flow). Dark with a light edge: they stand out on the green, the grey, a
+/// spin's stone and a trough by night alike. Off by default: `display: none`, no box.
+fn state_marks() -> [Dom; 2] {
+    // the free half beside the knob, and what brings a mark back to the half under it
+    const SIDE: isize = (KNOB_SIZE - MARK_HEIGHT) / 2;
+    const BAR_SIDE: isize = (KNOB_SIZE - BAR_WIDTH) / 2;
+    const MARK_HEIGHT: isize = 8;
+    const BAR_WIDTH: isize = 2;
+    let mark = |class: &'static str, shape: &str| {
+        Dom::create_div()
+            .with_class(AzString::from_const_str(class))
+            .with_css(&alloc::format!(
+                "display: none; flex-grow: 0; flex-shrink: 0; box-sizing: border-box; height: {MARK_HEIGHT}px; {shape} \
+                 box-shadow: 0px 0px 0px 1px rgba(255, 255, 255, 0.85); \
+                 @media (on-off-labels: active) {{ display: block; }}"
+            ))
+    };
+    [
+        // after the knob: in the right half, on the resting track
+        mark(
+            SWITCH_OFF_MARK_CLASS,
+            &alloc::format!(
+                "width: {MARK_HEIGHT}px; margin-left: {SIDE}px; border: 2px solid #1b1b1b; border-radius: {}px;",
+                MARK_HEIGHT / 2
+            ),
+        ),
+        // back over the knob and the ring: in the left half, on the lit track
+        mark(
+            SWITCH_ON_MARK_CLASS,
+            &alloc::format!(
+                "width: {BAR_WIDTH}px; margin-left: {}px; background: #1b1b1b;",
+                BAR_SIDE - KNOB_SIZE - SIDE - MARK_HEIGHT
+            ),
+        ),
+    ]
+}
+
 impl Switch {
     /// Creates a new switch in the given on/off state with default styling.
     /// Name this control for assistive technology.
@@ -441,11 +487,20 @@ impl Switch {
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::{flat, flora, theme_blocks};
-        crate::widgets::ua_layout::defaults_below_the_apps_css(match self.theme.into_option() {
+        // The marks stand where the widget's own track and knob leave room for them: a track or a knob of the app's own
+        // has a size this widget does not know.
+        let own_shape = self.track_style.as_ref().is_none() && self.knob_style.as_ref().is_none();
+        let mut dom = match self.theme.into_option() {
             Some(UiTheme::Flat) => flat::switch(self),
             Some(UiTheme::Flora) => flora::switch(self),
             None => theme_blocks::follow_app_theme(self, flat::switch, flora::switch),
-        })
+        };
+        if own_shape {
+            for mark in state_marks() {
+                dom.add_child(mark);
+            }
+        }
+        crate::widgets::ua_layout::defaults_below_the_apps_css(dom)
     }
 }
 
@@ -1765,7 +1820,7 @@ mod autotest_generated {
     // ==================================================================
 
     #[test]
-    fn dom_builds_a_focusable_track_with_exactly_one_knob_child() {
+    fn dom_builds_a_focusable_track_with_the_knob_as_its_first_child() {
         for checked in [false, true] {
             let dom = Switch::create(checked).dom();
 
@@ -1780,9 +1835,11 @@ mod autotest_generated {
             let children = dom.children.as_ref();
             assert_eq!(
                 children.len(),
-                1,
-                "checked={checked}: the switch must have exactly one knob"
+                3,
+                "checked={checked}: the switch must have exactly one knob, and the marks of its two states after it"
             );
+            assert_eq!(classes(&children[1]), vec![SWITCH_OFF_MARK_CLASS.to_string()]);
+            assert_eq!(classes(&children[2]), vec![SWITCH_ON_MARK_CLASS.to_string()]);
             assert_eq!(
                 classes(&children[0]),
                 vec!["__azul-native-switch-knob".to_string()],
@@ -1927,15 +1984,15 @@ mod autotest_generated {
     }
 
     #[test]
-    fn the_rendered_dom_flattens_to_exactly_two_nodes() {
+    fn the_rendered_dom_flattens_to_the_track_the_knob_and_the_marks() {
         // `Dom::estimated_total_children` is a *cached* count; if it under-reports, the
-        // flatten under-allocates its arenas. Two nodes: track (0), knob (1).
+        // flatten under-allocates its arenas. Four nodes: track (0), knob (1), off mark (2), on mark (3).
         for checked in [false, true] {
             let styled = StyledDom::create_from_dom(Switch::create(checked).dom());
             assert_eq!(
                 styled.node_data.as_ref().len(),
-                2,
-                "checked={checked}: the switch no longer flattens to a track + a knob",
+                4,
+                "checked={checked}: the switch no longer flattens to a track, a knob and its marks",
             );
         }
     }

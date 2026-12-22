@@ -34,13 +34,13 @@ fn the_pages_are_the_body_only_while_file_is_asked_for() {
 }
 
 #[test]
-fn a_desktop_lists_the_eight_pages_in_order() {
+fn a_desktop_lists_the_nine_pages_in_order() {
     let _words = crate::l10n::in_english();
     let mut st = state();
     st.screen = Screen::Backstage;
     let mut all = Vec::new();
     texts(&backstage(&RefAny::new(()), &st, false), &mut all);
-    let order = ["Info", "New", "Open", "Save", "Export", "Close", "Options", "About"];
+    let order = ["Info", "New", "Open", "Save", "Export", "Template", "Close", "Options", "About"];
     let mut at = 0;
     for name in order {
         let found = all[at..].iter().position(|t| t == name).unwrap_or_else(|| panic!("{name} missing or out of order: {all:?}"));
@@ -75,8 +75,8 @@ fn the_page_ids_are_the_names_in_lower_case() {
 fn a_page_has_a_glyph_and_the_settings_stand_apart_after_close() {
     let glyphs: Vec<&str> = BackstagePage::NAV.iter().map(|p| p.icon()).collect();
     assert!(glyphs.iter().all(|g| !g.is_empty()));
-    assert_eq!(BackstagePage::NAV[5], BackstagePage::Close);
-    assert_eq!(BackstagePage::NAV[6], BackstagePage::Options);
+    assert_eq!(BackstagePage::NAV[6], BackstagePage::Close);
+    assert_eq!(BackstagePage::NAV[7], BackstagePage::Options);
 }
 
 #[test]
