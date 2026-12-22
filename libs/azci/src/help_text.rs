@@ -1335,7 +1335,7 @@ pub static COMMANDS: &[Cmd] = &[
             "AZCI_UPDATE_HINT=off: the line after the job code about nodes that run another azci is left out (also [update] hint = false in ci.toml).",
             "AZCI_SERVICE=off: install, network create and join leave the service to you (a test bed, units written by hand).",
             "AZCI_LAN=off (or [lan] off = true in ci.toml): the announcement, the hint and the discovery of the local network are off.",
-            "AZCI_JOB_MEMORY=8G: the most memory of each job on this machine; without it 4 GB or a quarter of the machine, the smaller one. A job asks for more with AZCI_MEMORY=8G in its env, up to three quarters of the machine. 0 on the machine takes the limit away.",
+            "AZCI_JOB_MEMORY=8G: the most memory of each job on this machine; the default is 4 GB or a quarter of the machine, the smaller one. A job asks for more with AZCI_MEMORY=8G in its env, up to three quarters of the machine. 0 on the machine takes the limit away.",
             "AZCI_METRICS=off: the measuring of steps is off. AZCI_TRACE_MOST_BYTES: the most bytes of the raw trace of a step (256 MiB by default).",
             "AZCI_RUSTC_CACHE=off: the compile cache is off; it is on otherwise (RUSTC_WRAPPER=azci, AZCI_CACHE_DIR, AZCI_CACHE_PEERS).",
         ],

@@ -453,15 +453,19 @@ fn a_withdrawn_tool_is_refused_with_its_reason_in_the_store_in_the_cache_and_fro
 #[test]
 fn a_tool_that_another_machine_hands_over_is_judged_by_the_list_of_this_one() {
     let release = Signing::generate().unwrap();
-    let (cache, guard) = kept_guard("handed", &release, &list(7, 100), 200, 30);
+    // the folder stays for the guards that read the same list later
+    let held = folder("handed");
+    let cache = held.join("tools.sqlite.db");
+    keep_signed(&cache, &release, &list(7, 100)).unwrap();
+    let guard = Guard::kept(&cache, Ok(release.verify_keys()), 200, 30);
     assert!(guard.handed("bash", D1).is_ok());
     assert!(guard.handed("sed", D3).unwrap_err().contains("the signed list (serial 7) lacks this tool"));
     // the setting of the user, and a store of the user's own, take a tool on its digest
     let loose = Guard::kept_by(&cache, Ok(release.verify_keys()), 200, Rules { list_days: 30, tool_days: None, require: false });
     assert!(loose.handed("sed", D3).is_ok() && Guard::off().handed("sed", D3).is_ok());
     // no list, and a list that is too old for the setting, take none
-    let held = folder("handed-none");
-    let none = Guard::kept(&held.join("tools.sqlite.db"), Ok(release.verify_keys()), 200, 30);
+    let empty = folder("handed-none");
+    let none = Guard::kept(&empty.join("tools.sqlite.db"), Ok(release.verify_keys()), 200, 30);
     assert!(none.handed("bash", D1).unwrap_err().contains("require_list is on"));
     assert_eq!(none.refusal(&tool_row("sed", D3, Value::Null)), None, "a report without a list says what the store has");
     let old = Guard::kept_by(&cache, Ok(release.verify_keys()), 100 + 31 * DAY, required(Some(30)));
