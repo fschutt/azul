@@ -140,6 +140,7 @@ const BOOK_RULES: Rules = Rules {
     reads: shared::reads,
     merged: shared::reads,
     merge: shared::merge_file,
+    kind: records::kind::<Contact>,
 };
 /// How often the window looks whether something outside changed, and starts waiting writes, ms.
 const TICK_MS: u64 = 1000;
@@ -1910,18 +1911,19 @@ extern "C" fn on_folder_done(mut app: RefAny, mut msg: RefAny, mut info: Callbac
     })
 }
 
-/// Whether the file of a contact, or of a sync tool's copy of one, reads; what does not is named.
-fn readable(file: &azul_pim::shared_files::Found, unread: &std::cell::Cell<usize>) -> bool {
-    let reads = Contact::read(&file.key, &file.bytes).is_some() || Contact::read_copy(&file.key, &file.bytes).is_some();
-    if !reads {
-        unread.set(unread.get() + 1);
-        eprintln!("[azcontacts] {} is not read: no vCard, or not a contact's file name", file.key);
-    }
-    reads
+/// The two contacts the merge screen shows, by their UIDs (a change moves the places in the book).
+fn shown_pair(s: &ContactsApp) -> Option<(String, String)> {
+    let Reading::Merge(st) = &s.reading else {
+        return None;
+    };
+    let pair = st.pairs.get(st.index)?;
+    Some((s.book.get(pair.a)?.uid.clone(), s.book.get(pair.b)?.uid.clone()))
 }
 
-/// Takes in what another device changed; whether the window shows something else now.
+/// Takes in what another device changed; whether the window shows something else now. Called after every
+/// batch and look, also without a change ([`records::apply`]).
 pub(crate) fn take_changes(s: &mut ContactsApp, changes: &[azul_pim::shared_files::Change]) -> bool {
+    let pair = shown_pair(s);
     let news = records::apply(&mut s.book, &mut s.queue, &mut s.folder.known, changes);
     if !news.changed {
         return false;
@@ -1936,8 +1938,16 @@ pub(crate) fn take_changes(s: &mut ContactsApp, changes: &[azul_pim::shared_file
     }
     // The merge screen names its pairs by their places in the book.
     if let Reading::Merge(st) = &s.reading {
-        let index = st.index;
+        let (index, plan) = (st.index, st.plan);
         refresh_pairs(s, index);
+        // The pair the user looks at stays, with the choices made for it.
+        let book = &s.book;
+        if let Reading::Merge(st) = &mut s.reading {
+            let uids = |p: &Pair| Some((book.get(p.a)?.uid.clone(), book.get(p.b)?.uid.clone()));
+            if let Some(at) = st.pairs.iter().position(|p| pair.is_some() && uids(p) == pair) {
+                (st.index, st.plan) = (at, plan);
+            }
+        }
     }
     if s.loaded && s.selected_index().is_none() {
         s.confirm_delete = false;
@@ -1948,14 +1958,19 @@ pub(crate) fn take_changes(s: &mut ContactsApp, changes: &[azul_pim::shared_file
 }
 
 fn folder_answered(s: &mut ContactsApp, info: &mut CallbackInfo, app: &RefAny, answer: Answer) -> bool {
-    let unread = std::cell::Cell::new(0);
-    let taken = s.folder.take(&mut s.queue, answer, |file| readable(file, &unread));
+    let taken = s.folder.take(&mut s.queue, answer);
+    let unread = s.folder.known.unread().len();
+    if !taken.of_batch {
+        for key in s.folder.known.unread() {
+            eprintln!("[azcontacts] {key} is not read: no vCard, or not a contact's file name");
+        }
+    }
     for (key, why) in &taken.errors {
         eprintln!("[azcontacts] {key}: {why}");
     }
     let mut changed = take_changes(s, &taken.changes);
     if !s.loaded {
-        let problems = unread.get() + taken.errors.len();
+        let problems = unread + taken.errors.len();
         if problems > 0 {
             s.notice = t_args("azcontacts-files-not-read", &[("count", Arg::from(problems))]);
         }
