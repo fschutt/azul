@@ -23,6 +23,7 @@ use azul_room_core::{
     chatroom::{Changes, ChatHave, ChatRecord, Membership},
     crypto::Identity,
     delivery::ChatGot,
+    find::{plan_dials, Dialed, Verified},
     routing,
 };
 
@@ -40,14 +41,10 @@ pub(crate) const POLL_OPEN_MS: u64 = 3_000;
 pub(crate) const POLL_IDLE_MS: u64 = 15_000;
 /// How often a conversation is read from the service once every member is connected (ms): a safety net.
 pub(crate) const LINKED_SYNC_MS: u64 = 30_000;
-/// How long a dial may go unanswered before the same device is dialed again (ms).
-pub(crate) const REDIAL_MS: u64 = 15_000;
 /// How long a connection may wait for its device's announcement to be read (ms).
 pub(crate) const PENDING_MS: u64 = 30_000;
 /// The most connections that wait for an announcement at one time.
 const MAX_PENDING: usize = 16;
-/// How long a listed device with a lower node id has to dial before this one does (ms).
-const LET_DIAL_MS: u64 = 3_000;
 /// How long a connection that waits may say who it is before the service is asked (ms).
 const HELLO_MS: u64 = 2_000;
 /// The kind and the version byte of a [`Hello`].
@@ -144,15 +141,6 @@ impl Hello {
     }
 }
 
-/// A listed device whose announcement a member of the conversation signed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Verified {
-    pub node_id: String,
-    pub ticket: String,
-    /// The member's device key.
-    pub device: String,
-}
-
 /// The devices of an answer of `GET /rooms/<room>/peers`: `{"peers":[{"node_id","ticket","device","sig","chat_only"}]}`.
 pub(crate) fn parse_peers(body: &str) -> Vec<Listed> {
     let Ok(json) = serde_json::from_str::<serde_json::Value>(body) else {
@@ -178,48 +166,6 @@ pub(crate) fn parse_peers(body: &str) -> Vec<Listed> {
                 .collect()
         })
         .unwrap_or_default()
-}
-
-/// A device that was dialed.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Dialed {
-    pub ticket: String,
-    pub at: u64,
-    /// How often in a row it did not answer.
-    pub tries: u32,
-}
-
-/// Whether the device `me` dials `other` at once: the lower node id does, the higher one waits a moment.
-pub(crate) fn dials(me: &str, other: &str) -> bool {
-    !me.is_empty() && me < other
-}
-
-/// The devices to dial now: those that are not connected, and that were never dialed, moved to a new ticket since, or have not answered
-/// for [`REDIAL_MS`] (twice as long after every try). `listed_at`: since when a device is listed and not connected.
-pub(crate) fn plan_dials(
-    me: &str,
-    peers: &[Verified],
-    connected: &BTreeSet<String>,
-    dialed: &BTreeMap<String, Dialed>,
-    listed_at: &BTreeMap<String, u64>,
-    now: u64,
-) -> Vec<Verified> {
-    let mut seen: BTreeSet<&str> = BTreeSet::new();
-    let mut plan = Vec::new();
-    for p in peers {
-        let mine = dials(me, &p.node_id) || listed_at.get(&p.node_id).is_some_and(|at| now.saturating_sub(*at) >= LET_DIAL_MS);
-        if me.is_empty() || p.node_id == me || !mine || !seen.insert(p.node_id.as_str()) || connected.contains(&p.node_id) {
-            continue;
-        }
-        let due = match dialed.get(&p.node_id) {
-            None => true,
-            Some(d) => d.ticket != p.ticket || now.saturating_sub(d.at) >= REDIAL_MS << d.tries.min(6),
-        };
-        if due {
-            plan.push(p.clone());
-        }
-    }
-    plan
 }
 
 /// A conversation a connection carries. Two people who share several conversations (the channels of a team) have one connection and an

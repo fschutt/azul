@@ -151,6 +151,7 @@ impl Space {
                         ChainOp::Revoke { member } => format!("removed {}", name(member)?),
                         ChainOp::Rekey { epoch, .. } => format!("changed the key (key {epoch})"),
                         ChainOp::LinkEnd { link, .. } => format!("ended the link {link}"),
+                        ChainOp::Link { right, .. } => format!("made a link to a document ({right})"),
                         ChainOp::Sealed { .. } | ChainOp::Seen | ChainOp::Arrived { .. } | ChainOp::Taken { .. } => String::new(),
                     };
                     last = done.at.min(now).max(last);

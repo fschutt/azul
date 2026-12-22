@@ -1,0 +1,1218 @@
+//! A document that is open on this device, with the others who have it open.
+
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    sync::{
+        mpsc::{channel, Receiver, Sender},
+        Arc,
+    },
+};
+
+use azlin_doc_sync::{
+    Actor, Cursor, Device, Entry, Journal, LinkError, Links, Log, Message, Pace, Peers, Person, Replica, Rights, Role,
+    Session, Spot, Standing, Store,
+};
+use azlin_space_kit::{
+    documents::{Document, DocumentLine, FrameKeys, Right, State, Writer},
+    Answer, FarFolder,
+};
+use azul_room_core::find::{plan_dials, Dialed, Finder, Place, Verified};
+use azul_storage::DriveError;
+
+use crate::{
+    files::Files,
+    frame::{decode, Frame, Inner, Moment, View},
+    limits::{self, Bucket},
+    phone::Phone,
+    worker::{Job, News, Open, Prove, Table, Worker, HERE_SECS},
+};
+
+/// How often the folder is looked at when nobody says that there is something new (ms): with others, and alone.
+const LOOK_WITH_MS: u64 = 15_000;
+const LOOK_ALONE_MS: u64 = 5_000;
+/// How often the words of the others are read (ms).
+const OTHERS_EVERY_MS: u64 = 10_000;
+/// Momentary messages without news: now and then, so that the others see that this one is there (ms).
+const MOMENT_IDLE_MS: u64 = 4_000;
+/// The name goes with so many momentary messages.
+const NAME_EVERY: u64 = 20;
+/// Somebody who did not type for so long is not typing.
+const TYPING_MS: u64 = 3_000;
+const FILE_STATE: &str = "state";
+const FILE_STEPS: &str = "steps";
+const FILE_WHO: &str = "who";
+
+pub(crate) fn wall_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// Where the document lies.
+pub enum Setup {
+    /// In a folder this device reads itself: a shared drive, or the disk of this device, which then serves its
+    /// guests. The function opens it, on another thread, and is called again when that fails.
+    Drive(Box<dyn FnMut() -> Result<Document, DriveError> + std::marker::Send>),
+    /// On the device of somebody who sent an invitation: the secret of the link, the places of that device, and a
+    /// number this program drew for the person and keeps.
+    Invited { secret: String, places: Vec<Place>, guest: [u8; 16] },
+}
+
+/// A message for a connection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Send {
+    pub handle: u64,
+    pub bytes: Arc<[u8]>,
+    /// A lasting one, in order (a message of the endpoint); else the newest is enough (a frame).
+    pub lasting: bool,
+}
+
+/// Somebody who has the document open.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Other {
+    pub person: Person,
+    /// The session: one person may have it open on two devices.
+    pub session: u64,
+    /// The name; of a guest it is what they typed.
+    pub name: String,
+    pub guest: bool,
+    pub right: Right,
+    pub cursor: Cursor,
+    pub pointer: Option<(i32, i32)>,
+    pub view: Option<View>,
+    pub typing: bool,
+}
+
+/// What a tick did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Report {
+    /// The document or somebody's caret changed: draw again.
+    pub changed: bool,
+    pub standing: Standing,
+    /// What the person may do. `None`: nothing yet, or nothing any more.
+    pub right: Option<Right>,
+    /// Nobody can be reached now: what is written waits on this device.
+    pub alone: bool,
+}
+
+/// What was refused, for a log and for tests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    /// Messages that were none, or too large, or not sealed for us.
+    pub bad: u64,
+    /// Over the limits.
+    pub dropped: u64,
+    /// Steps of somebody who may not write.
+    pub not_allowed: u64,
+    /// Connections that ended because of who was there.
+    pub put_out: u64,
+    /// Lines of the log that say nothing.
+    pub passed_over: u64,
+}
+
+struct Peer {
+    handle: u64,
+    node: [u8; 32],
+    since: u64,
+    who: Option<(Writer, Person, Right)>,
+    asked: bool,
+    frames: Bucket,
+    bytes: Bucket,
+    bad: u32,
+    /// The newest momentary message.
+    last: Moment,
+    heard: u64,
+    typed: Option<u64>,
+    name: Option<String>,
+}
+
+/// The roles by the state that lines name, and now.
+#[derive(Default)]
+struct Roles {
+    number: u64,
+    now: BTreeMap<Person, Role>,
+    /// Of whom wrote a line, with the state it named.
+    then: BTreeMap<(Person, u64), Role>,
+}
+
+fn role_of(right: Right) -> Role {
+    match right {
+        Right::Read => Role::View,
+        Right::Comment => Role::Comment,
+        Right::Edit => Role::Edit,
+        Right::Manage => Role::Manage,
+    }
+}
+
+impl Rights for Roles {
+    fn latest(&self) -> u64 {
+        self.number
+    }
+
+    fn role(&self, who: Person, at: u64) -> Option<Role> {
+        // The role stands beside each line that was read: what the list says of the state the line names.
+        match self.then.get(&(who, at)) {
+            Some(role) => Some(*role),
+            None if at == self.number => Some(self.now.get(&who).copied().unwrap_or(Role::None)),
+            None if at < self.number => Some(Role::None),
+            None => None,
+        }
+    }
+}
+
+impl Roles {
+    fn encode(&self, me: Person) -> Vec<u8> {
+        let mut out = Vec::from(me.0);
+        out.extend_from_slice(&self.number.to_le_bytes());
+        let all = self.now.iter().map(|(who, role)| (who, u64::MAX, role));
+        for (who, at, role) in all.chain(self.then.iter().map(|((who, at), role)| (who, *at, role))) {
+            out.extend_from_slice(&who.0);
+            out.extend_from_slice(&at.to_le_bytes());
+            out.push(match role {
+                Role::None => 0,
+                Role::View => 1,
+                Role::Comment => 2,
+                Role::Edit => 3,
+                Role::Manage => 4,
+            });
+        }
+        out
+    }
+
+    fn decode(bytes: &[u8]) -> Option<(Person, Roles)> {
+        let (me, rest) = bytes.split_first_chunk::<16>()?;
+        let (number, mut rest) = rest.split_first_chunk::<8>()?;
+        let mut roles = Roles { number: u64::from_le_bytes(*number), ..Roles::default() };
+        while let Some((who, tail)) = rest.split_first_chunk::<16>() {
+            let (at, tail) = tail.split_first_chunk::<8>()?;
+            let (role, tail) = tail.split_first()?;
+            let role = [Role::None, Role::View, Role::Comment, Role::Edit, Role::Manage].get(usize::from(*role)).copied()?;
+            match u64::from_le_bytes(*at) {
+                u64::MAX => roles.now.insert(Person(*who), role),
+                at => roles.then.insert((Person(*who), at), role),
+            };
+            rest = tail;
+        }
+        Some((Person(*me), roles))
+    }
+}
+
+/// The lines of the log as far as they were read.
+#[derive(Default)]
+struct Window {
+    lines: BTreeMap<u64, Entry>,
+    /// The next line that is not here.
+    next: u64,
+    /// Everything there was at the last look is here.
+    whole: bool,
+    trouble: Option<String>,
+    looking: bool,
+    look_at: u64,
+    /// The next look reads the signed lists, too.
+    all: bool,
+    adding: bool,
+    /// The last line the newest snapshot covers.
+    newest: u64,
+}
+
+/// The snapshots, as far as they were fetched.
+#[derive(Default)]
+struct Shelf {
+    names: Option<Vec<String>>,
+    kept: BTreeMap<String, Option<Vec<u8>>>,
+    fetching: BTreeSet<String>,
+}
+
+impl Window {
+    fn entry(line: DocumentLine, then: &mut BTreeMap<(Person, u64), Role>) -> Entry {
+        match line.said {
+            Some(said) => {
+                then.insert((Person(said.person), said.state.chain), role_of(said.right));
+                Entry { number: line.number, by: Person(said.person), rights: said.state.chain, body: said.text }
+            }
+            // It has a number and says nothing: the merge counts it and goes on.
+            None => Entry { number: line.number, by: Person::default(), rights: 0, body: Vec::new() },
+        }
+    }
+
+    fn unreachable(&self) -> LinkError {
+        LinkError(self.trouble.clone().unwrap_or_else(|| String::from("the document is on its way")))
+    }
+
+    fn take(&mut self, from: u64, lines: Vec<DocumentLine>, more: bool, then: &mut BTreeMap<(Person, u64), Role>) -> u64 {
+        self.looking = false;
+        self.trouble = None;
+        if from != self.next {
+            return 0;
+        }
+        let over = lines.iter().filter(|l| l.said.is_none()).count() as u64;
+        for line in lines {
+            self.next = line.number + 1;
+            self.lines.insert(line.number, Self::entry(line, then));
+        }
+        self.whole = !more;
+        if more {
+            self.look_at = 0;
+        }
+        over
+    }
+}
+
+struct LogSide<'a> {
+    window: &'a mut Window,
+    jobs: &'a Sender<Job>,
+}
+
+impl Log for LogSide<'_> {
+    fn read(&mut self, from: u64, most: usize) -> Result<Vec<Entry>, LinkError> {
+        let w = &mut *self.window;
+        if w.lines.keys().next().is_some_and(|first| from < *first) || from > w.next {
+            // Another place: behind a snapshot, or back to the first line.
+            w.lines.clear();
+            (w.next, w.whole, w.look_at) = (from, false, 0);
+        }
+        if w.trouble.is_some() {
+            return Err(w.unreachable());
+        }
+        let page: Vec<Entry> = w.lines.range(from..).take(most).map(|(_, e)| e.clone()).collect();
+        if page.len() < most && !w.whole {
+            return Err(w.unreachable());
+        }
+        // What the session has read it does not read again, but for a little.
+        while w.lines.keys().next().is_some_and(|first| first + 1_024 < from) {
+            w.lines.pop_first();
+        }
+        Ok(page)
+    }
+
+    fn add(&mut self, line: &[u8]) -> Result<(), LinkError> {
+        if self.window.trouble.is_some() {
+            return Err(self.window.unreachable());
+        }
+        if !self.window.adding {
+            self.window.adding = true;
+            let _ = self.jobs.send(Job::Add { known: self.window.next.saturating_sub(1), text: line.to_vec() });
+        }
+        // It is on its way. The steps count as saved when the line is read.
+        Ok(())
+    }
+
+    fn is_far(&mut self, from: u64) -> bool {
+        !self.window.whole && self.window.newest >= from + limits::PAGE as u64 / 2
+    }
+}
+
+struct StoreSide<'a> {
+    shelf: &'a mut Shelf,
+    jobs: &'a Sender<Job>,
+}
+
+impl Store for StoreSide<'_> {
+    fn list(&mut self) -> Result<Vec<String>, LinkError> {
+        self.shelf.names.clone().ok_or_else(|| LinkError(String::from("the document is on its way")))
+    }
+
+    fn get(&mut self, name: &str) -> Result<Option<Vec<u8>>, LinkError> {
+        if let Some(there) = self.shelf.kept.get(name) {
+            return Ok(there.clone());
+        }
+        if self.shelf.fetching.insert(name.to_string()) {
+            let _ = self.jobs.send(Job::Snapshot(name.to_string()));
+        }
+        Err(LinkError(String::from("the document is on its way")))
+    }
+
+    fn put(&mut self, name: &str, bytes: &[u8]) -> Result<(), LinkError> {
+        // Before the line that names it: the jobs are done in order.
+        let _ = self.jobs.send(Job::PutSnapshot(name.to_string(), bytes.to_vec()));
+        if let Some(names) = &mut self.shelf.names {
+            names.push(name.to_string());
+        }
+        Ok(())
+    }
+
+    fn remove(&mut self, name: &str) -> Result<(), LinkError> {
+        let _ = self.jobs.send(Job::RemoveSnapshot(name.to_string()));
+        if let Some(names) = &mut self.shelf.names {
+            names.retain(|n| n != name);
+        }
+        Ok(())
+    }
+}
+
+/// What the session says to the others in this tick.
+#[derive(Default)]
+struct Mouth {
+    inbox: VecDeque<(Person, Vec<u8>)>,
+    /// Steps for everybody.
+    steps: Vec<Vec<u8>>,
+    /// Questions for one session.
+    asks: Vec<(Actor, Vec<u8>)>,
+    /// Where this person is; it goes with the next momentary message.
+    here: Option<Vec<u8>>,
+}
+
+impl Peers for Mouth {
+    fn send(&mut self, message: &[u8]) {
+        match Message::decode(message) {
+            Ok(Message::Here { .. }) => self.here = Some(message.to_vec()),
+            Ok(Message::Ask { actor, .. }) => self.asks.push((actor, message.to_vec())),
+            _ => self.steps.push(message.to_vec()),
+        }
+    }
+
+    fn next(&mut self) -> Option<(Person, Vec<u8>)> {
+        self.inbox.pop_front()
+    }
+}
+
+struct JournalSide<'a>(&'a mut dyn Files);
+
+impl Journal for JournalSide<'_> {
+    fn load(&mut self) -> Result<(Option<Vec<u8>>, Option<Vec<u8>>), LinkError> {
+        let mut load = |name| self.0.load(name).map_err(|e| LinkError(e.to_string()));
+        Ok((load(FILE_STATE)?, load(FILE_STEPS)?))
+    }
+
+    fn save_state(&mut self, bytes: &[u8]) -> Result<(), LinkError> {
+        self.0.save(FILE_STATE, bytes).map_err(|e| LinkError(e.to_string()))
+    }
+
+    fn save_steps(&mut self, bytes: &[u8]) -> Result<(), LinkError> {
+        self.0.save(FILE_STEPS, bytes).map_err(|e| LinkError(e.to_string()))
+    }
+}
+
+/// The outside of a session that is only opened: everything but its files comes later.
+struct Nothing;
+
+impl Log for Nothing {
+    fn read(&mut self, _from: u64, _most: usize) -> Result<Vec<Entry>, LinkError> {
+        Err(LinkError(String::new()))
+    }
+
+    fn add(&mut self, _line: &[u8]) -> Result<(), LinkError> {
+        Err(LinkError(String::new()))
+    }
+}
+
+impl Store for Nothing {
+    fn list(&mut self) -> Result<Vec<String>, LinkError> {
+        Err(LinkError(String::new()))
+    }
+
+    fn get(&mut self, _name: &str) -> Result<Option<Vec<u8>>, LinkError> {
+        Err(LinkError(String::new()))
+    }
+
+    fn put(&mut self, _name: &str, _bytes: &[u8]) -> Result<(), LinkError> {
+        Err(LinkError(String::new()))
+    }
+
+    fn remove(&mut self, _name: &str) -> Result<(), LinkError> {
+        Err(LinkError(String::new()))
+    }
+}
+
+impl Peers for Nothing {
+    fn send(&mut self, _message: &[u8]) {}
+
+    fn next(&mut self) -> Option<(Person, Vec<u8>)> {
+        None
+    }
+}
+
+struct Clock;
+
+impl Device for Clock {
+    fn now(&self) -> u64 {
+        wall_ms()
+    }
+
+    fn random(&mut self) -> u64 {
+        use std::hash::{BuildHasher as _, Hasher as _};
+        // The keys of a new hasher are random; the clock makes two calls different.
+        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+        hasher.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
+        hasher.finish()
+    }
+}
+
+/// The words of the devices beside the document's log, or the places of an invitation.
+struct Beside {
+    jobs: Sender<Job>,
+    me: [u8; 32],
+    said_at: Option<u64>,
+    /// The places of an invitation come first and stay.
+    first: Vec<Place>,
+    listed: Vec<Verified>,
+}
+
+impl Finder for Beside {
+    fn announce(&mut self, place: &Place, now: u64) {
+        if self.said_at.is_none_or(|at| now.saturating_sub(at) >= HERE_SECS * 1000 / 2) {
+            self.said_at = Some(now);
+            let _ = self.jobs.send(Job::Here { me: self.me, word: place.word() });
+        }
+    }
+
+    fn others(&mut self, _now: u64) -> Vec<Verified> {
+        let first = self.first.iter().map(|p| Verified { node_id: p.node.clone(), ticket: p.word(), device: String::new() });
+        let mut all: Vec<Verified> = first.collect();
+        all.extend(self.listed.iter().filter(|l| !self.first.iter().any(|p| p.node == l.node_id)).cloned());
+        all
+    }
+}
+
+fn hex(bytes: &[u8; 32]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A document that is open, with the others.
+pub struct Together {
+    jobs: Sender<Job>,
+    news: Receiver<News>,
+    files: Box<dyn Files>,
+    phone: Option<Phone>,
+    /// The device the document lies on, for a guest.
+    host: Option<BTreeSet<[u8; 32]>>,
+    doc: [u8; 16],
+    session: Option<Session>,
+    me: Option<Writer>,
+    person: Option<Person>,
+    name: String,
+    roles: Roles,
+    table: Table,
+    keys: FrameKeys,
+    window: Window,
+    shelf: Shelf,
+    mouth: Mouth,
+    beside: Beside,
+    place: Option<Place>,
+    peers: Vec<Peer>,
+    dialed: BTreeMap<String, Dialed>,
+    listed_at: BTreeMap<String, u64>,
+    barred: BTreeMap<[u8; 32], u64>,
+    others_at: u64,
+    rounds: u64,
+    count: u64,
+    names: u64,
+    said_at: u64,
+    said: Option<Moment>,
+    typed_at: Option<u64>,
+    /// Where the pointer is, for the others.
+    pub pointer: Option<(i32, i32)>,
+    /// What part of the document this person sees.
+    pub view: Option<View>,
+    out: Vec<Send>,
+    dials: Vec<String>,
+    hangups: Vec<u64>,
+    open_questions: usize,
+    counts: Counts,
+    who_saved: Vec<u8>,
+}
+
+impl std::fmt::Debug for Together {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Together({:?}, {} connections)", self.me, self.peers.len())
+    }
+}
+
+impl Together {
+    /// Opens a document. With a copy on this device it can be read and written at once, also without a network.
+    ///
+    /// # Errors
+    ///
+    /// The invitation is none, or the device's own copy cannot be read.
+    pub fn open(setup: Setup, name: &str, files: Box<dyn Files>) -> Result<Together, String> {
+        let (jobs, inbox) = channel();
+        let (news, from_worker) = channel();
+        let mut doc = [0u8; 16];
+        let mut phone = None;
+        let mut host = None;
+        let mut first = Vec::new();
+        let (open, prove): (Open, Option<Prove>) = match setup {
+            Setup::Drive(open) => (open, None),
+            Setup::Invited { secret, places, guest } => {
+                doc = Document::id_of_link(&secret).map_err(|e| e.to_string())?;
+                let line = Phone::default();
+                phone = Some(line.clone());
+                host = Some(places.iter().filter_map(|p| key_of(&p.node)).collect());
+                first = places;
+                let proof_secret = secret.clone();
+                let prove: Prove = Box::new(move |from, to| Document::prove_link(&proof_secret, guest, from, to));
+                let open: Open = Box::new(move || {
+                    let line = line.clone();
+                    let far = FarFolder::of_link(&secret, Arc::new(move |q: &_, from| line.ask(q, from)))?;
+                    Document::open_link(Arc::new(far), &secret, guest)
+                });
+                (open, Some(prove))
+            }
+        };
+        let worker =
+            Worker { jobs: inbox, news, open, prove, guests: BTreeMap::new(), checks: Bucket::new((10.0, 1.0), wall_ms()) };
+        std::thread::Builder::new()
+            .name(String::from("together"))
+            .spawn(move || worker.run())
+            .map_err(|e| format!("no thread: {e}"))?;
+        let _ = jobs.send(Job::Snapshots);
+        let mut out = Together {
+            beside: Beside { jobs: jobs.clone(), me: [0; 32], said_at: None, first, listed: Vec::new() },
+            jobs,
+            news: from_worker,
+            phone,
+            host,
+            doc,
+            session: None,
+            me: None,
+            person: None,
+            name: name.trim().chars().filter(|c| !c.is_control()).take(limits::NAME_MAX).collect(),
+            roles: Roles::default(),
+            table: Table::default(),
+            keys: FrameKeys::default(),
+            window: Window { next: 1, all: true, ..Window::default() },
+            shelf: Shelf::default(),
+            mouth: Mouth::default(),
+            place: None,
+            peers: Vec::new(),
+            dialed: BTreeMap::new(),
+            listed_at: BTreeMap::new(),
+            barred: BTreeMap::new(),
+            others_at: 0,
+            rounds: 0,
+            count: 0,
+            names: 0,
+            said_at: 0,
+            said: None,
+            typed_at: None,
+            pointer: None,
+            view: None,
+            out: Vec::new(),
+            dials: Vec::new(),
+            hangups: Vec::new(),
+            open_questions: 0,
+            counts: Counts::default(),
+            files,
+            who_saved: Vec::new(),
+        };
+        // The person's own copy: what they wrote last may be in it and nowhere else.
+        if let Some(bytes) = out.files.load(FILE_WHO).map_err(|e| e.to_string())? {
+            if let Some((person, roles)) = Roles::decode(&bytes) {
+                (out.roles, out.person) = (roles, Some(person));
+            }
+        }
+        if let Some(person) = out.person {
+            out.begin(person)?;
+        }
+        Ok(out)
+    }
+
+    fn begin(&mut self, person: Person) -> Result<(), String> {
+        let mut links = Links {
+            log: &mut Nothing,
+            rights: &self.roles,
+            peers: &mut Nothing,
+            store: &mut Nothing,
+            journal: &mut JournalSide(self.files.as_mut()),
+            device: &mut Clock,
+        };
+        let session = Session::open(person, &mut links).map_err(|e| e.0)?;
+        // The log is read on from where this device was.
+        self.window.next = session.replica.line() + 1;
+        (self.session, self.person) = (Some(session), Some(person));
+        Ok(())
+    }
+
+    // ==== the document ====
+
+    /// The document, to read it and to change it. `None` until it was opened for the first time.
+    pub fn replica(&mut self) -> Option<&mut Replica> {
+        self.session.as_mut().map(|s| &mut s.replica)
+    }
+
+    /// The document, to read it.
+    #[must_use]
+    pub fn document(&self) -> Option<&Replica> {
+        self.session.as_ref().map(|s| &s.replica)
+    }
+
+    /// Where this person is, for the others. Say `typing` after each key.
+    pub fn set_spot(&mut self, spot: Spot, typing: bool) {
+        if let Some(session) = &mut self.session {
+            session.spot = spot;
+        }
+        if typing {
+            self.typed_at = Some(wall_ms());
+        }
+    }
+
+    /// Where this person said to be.
+    #[must_use]
+    pub fn spot(&self) -> Option<&Spot> {
+        self.session.as_ref().map(|s| &s.spot)
+    }
+
+    /// Everybody else who has it open and is connected.
+    #[must_use]
+    pub fn others(&self) -> Vec<Other> {
+        let Some(session) = &self.session else { return Vec::new() };
+        let now = wall_ms();
+        let mut out = Vec::new();
+        for (actor, cursor) in session.roster.cursors(&session.replica) {
+            // (A person may be there twice: the connection heard last is the one that counts.)
+            let theirs = self.peers.iter().filter(|p| p.who.is_some_and(|w| w.1 == actor.person));
+            let Some(peer) = theirs.max_by_key(|p| p.heard) else { continue };
+            let Some((by, person, right)) = peer.who else { continue };
+            let listed = self.table.names.get(&person.0).cloned();
+            out.push(Other {
+                person,
+                session: actor.session,
+                name: listed.or_else(|| peer.name.clone()).unwrap_or_default(),
+                guest: matches!(by, Writer::Link { .. }),
+                right,
+                cursor,
+                pointer: peer.last.pointer,
+                view: peer.last.view.map(|(from, to)| View { from, to }),
+                typing: peer.typed.is_some_and(|at| now.saturating_sub(at) < TYPING_MS),
+            });
+        }
+        out
+    }
+
+    /// Whom this device is connected to, by what their connections prove.
+    #[must_use]
+    pub fn connected_to(&self) -> Vec<(u64, Person)> {
+        self.peers.iter().filter_map(|p| Some((p.handle, p.who?.1))).collect()
+    }
+
+    #[must_use]
+    pub fn me(&self) -> Option<Person> {
+        self.person
+    }
+
+    #[must_use]
+    pub fn counts(&self) -> Counts {
+        self.counts
+    }
+
+    /// Does something with the rights, on the thread of the folder: `Document::make_link`, `Document::stop_link`. The
+    /// others hear of it at once.
+    pub fn change_rights(&self, change: impl FnOnce(&mut Document) -> Result<(), DriveError> + std::marker::Send + 'static) {
+        let _ = self.jobs.send(Job::Change(Box::new(change)));
+    }
+
+    // ==== the endpoint ====
+
+    /// The endpoint of this device can be reached at `place`.
+    pub fn ready(&mut self, place: Place) {
+        if let Some(me) = key_of(&place.node) {
+            self.beside.me = me;
+            self.place = Some(place);
+        }
+    }
+
+    /// A connection came up, dialed or accepted: `node` is the key it proves.
+    pub fn connected(&mut self, handle: u64, node: [u8; 32], now: u64) {
+        let strangers = self.peers.iter().filter(|p| p.who.is_none()).count();
+        let barred = self.barred.get(&node).is_some_and(|until| now < *until);
+        let is_host = self.host.as_ref().is_some_and(|h| h.contains(&node));
+        let full = self.peers.len() >= limits::PEERS_MAX || strangers >= limits::STRANGERS_MAX;
+        if (full && !is_host) || barred || self.place.is_none() {
+            self.counts.put_out += u64::from(barred);
+            self.hangups.push(handle);
+            return;
+        }
+        self.peers.push(Peer {
+            handle,
+            node,
+            since: now,
+            who: None,
+            asked: false,
+            frames: Bucket::new(limits::FRAMES, now),
+            bytes: Bucket::new(limits::STEP_BYTES, now),
+            bad: 0,
+            last: Moment::default(),
+            heard: now,
+            typed: None,
+            name: None,
+        });
+        let _ = self.jobs.send(Job::Prove { handle, me: self.beside.me, to: node });
+    }
+
+    /// A connection went.
+    pub fn disconnected(&mut self, handle: u64) {
+        self.peers.retain(|p| p.handle != handle);
+        self.phone_up();
+    }
+
+    fn phone_up(&mut self) {
+        if let (Some(phone), Some(host)) = (&self.phone, &self.host) {
+            phone.set_up(self.peers.iter().any(|p| host.contains(&p.node)));
+        }
+    }
+
+    /// A message or a frame came over a connection.
+    pub fn message(&mut self, handle: u64, bytes: &[u8], now: u64) {
+        let Some(at) = self.peers.iter().position(|p| p.handle == handle) else { return };
+        let is_host = |node: &[u8; 32]| self.host.as_ref().is_some_and(|h| h.contains(node));
+        let Some(peer) = self.peers.get_mut(at) else { return };
+        // The host answers what this device asked for: that is as much as it asked for.
+        let from_host = is_host(&peer.node);
+        if !from_host && !(peer.frames.take(1.0, now) && peer.bytes.take(bytes.len() as f64, now)) {
+            self.counts.dropped += 1;
+            return;
+        }
+        let frame = if bytes.len() <= limits::FRAME_MAX { decode(bytes) } else { None };
+        let Some((doc, frame)) = frame.filter(|(doc, _)| self.doc == [0; 16] || *doc == self.doc) else {
+            self.bad(at, now);
+            return;
+        };
+        match (frame, peer.who) {
+            (Frame::Hello(proof), None) if !peer.asked && proof.len() <= limits::HELLO_MAX => {
+                peer.asked = true;
+                let _ = doc;
+                let job = Job::Check { handle, me: self.beside.me, from: peer.node, bytes: proof.to_vec() };
+                let _ = self.jobs.send(job);
+            }
+            (Frame::Sealed(sealed), Some((_, person, right))) => match self.keys.open(&peer.node, sealed) {
+                Ok(plain) => match Inner::decode(&plain) {
+                    Some(Inner::Moment(moment)) => self.heard_moment(at, moment, person, now),
+                    Some(Inner::Step(step)) => {
+                        let changes = !matches!(Message::decode(&step), Ok(Message::Ask { .. }));
+                        if changes && right < Right::Comment {
+                            self.counts.not_allowed += 1;
+                            self.bad(at, now);
+                        } else if self.mouth.inbox.len() < limits::INBOX_MAX {
+                            self.mouth.inbox.push_back((person, step));
+                        } else {
+                            self.counts.dropped += 1;
+                        }
+                    }
+                    None => self.bad(at, now),
+                },
+                // A key this device does not have yet: the others have looked before it did.
+                Err(DriveError::Denied { .. }) => {
+                    self.counts.dropped += 1;
+                    self.window.all = true;
+                    self.window.look_at = self.window.look_at.min(now + 500);
+                }
+                Err(_) => self.bad(at, now),
+            },
+            // Before the other end has said who it is there is nothing to hear from it. (Its first word may be late.)
+            (Frame::Sealed(_), None) => self.counts.dropped += 1,
+            (Frame::Question(id, question), Some((by, ..))) if self.host.is_none() => {
+                if self.open_questions >= limits::QUESTIONS_MAX {
+                    let bytes = Frame::Answer(id, &Answer::Later.encode()).encode(&self.doc);
+                    self.out.push(Send { handle, bytes: bytes.into(), lasting: true });
+                    return;
+                }
+                self.open_questions += 1;
+                let job = Job::Question { handle, by, device: peer.node, id, bytes: question.to_vec(), now };
+                let _ = self.jobs.send(job);
+            }
+            // The question came with the first word, which is still looked at: it is asked again.
+            (Frame::Question(..), None) => self.counts.dropped += 1,
+            (Frame::Answer(id, answer), _) if from_host => match (&self.phone, Answer::decode(answer)) {
+                (Some(phone), Some(answer)) => phone.answered(id, answer),
+                _ => self.bad(at, now),
+            },
+            _ => self.bad(at, now),
+        }
+    }
+
+    fn bad(&mut self, at: usize, now: u64) {
+        self.counts.bad += 1;
+        if let Some(peer) = self.peers.get_mut(at) {
+            peer.bad += 1;
+            if peer.bad >= limits::BAD_MAX {
+                let handle = peer.handle;
+                self.barred.insert(peer.node, now + limits::BAD_MS);
+                self.put_out(handle);
+            }
+        }
+    }
+
+    fn put_out(&mut self, handle: u64) {
+        self.counts.put_out += 1;
+        self.hangups.push(handle);
+        self.disconnected(handle);
+    }
+
+    fn heard_moment(&mut self, at: usize, moment: Moment, person: Person, now: u64) {
+        let Some(peer) = self.peers.get_mut(at) else { return };
+        if moment.count <= peer.last.count {
+            return;
+        }
+        peer.heard = now;
+        if moment.typing {
+            peer.typed = Some(now);
+        }
+        if let Some(name) = &moment.name {
+            let name: String = name.chars().filter(|c| !c.is_control()).take(limits::NAME_MAX).collect();
+            peer.name = Some(name);
+        }
+        // Whoever knows more says so, and this device looks. (What they say is only a reason to look.)
+        let state = self.table.state.unwrap_or(State { people: 0, chain: 0 });
+        let theirs = moment.state();
+        if theirs.people > state.people || theirs.chain > state.chain {
+            self.window.all = true;
+            self.window.look_at = self.window.look_at.min(now + 300);
+        } else if moment.lines >= self.window.next {
+            self.window.look_at = self.window.look_at.min(now + 300);
+        }
+        if !moment.here.is_empty() && self.mouth.inbox.len() < limits::INBOX_MAX {
+            self.mouth.inbox.push_back((person, moment.here.clone()));
+        }
+        peer.last = moment;
+    }
+
+    /// The messages to send now.
+    pub fn take_out(&mut self) -> Vec<Send> {
+        std::mem::take(&mut self.out)
+    }
+
+    /// The places to dial now.
+    pub fn take_dials(&mut self) -> Vec<Place> {
+        std::mem::take(&mut self.dials).iter().filter_map(|word| Place::read(word)).collect()
+    }
+
+    /// The connections to end now.
+    pub fn take_hangups(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.hangups)
+    }
+
+    // ==== the clock ====
+
+    /// Reads what came, saves, sends, looks at the folder. Call it a few times a second, and at once after a
+    /// message or a key.
+    pub fn tick(&mut self, now: u64) -> Report {
+        let mut changed = self.hear_worker(now);
+        self.keep_peers(now);
+        let standing = self.tick_session(now, &mut changed);
+        self.look(now);
+        self.speak(now);
+        if let Some(phone) = &self.phone {
+            let host = self.peers.iter().find(|p| self.host.as_ref().is_some_and(|h| h.contains(&p.node)));
+            if let Some(host) = host.map(|p| p.handle) {
+                for (id, question) in phone.take_out() {
+                    let bytes = Frame::Question(id, &question).encode(&self.doc);
+                    self.out.push(Send { handle: host, bytes: bytes.into(), lasting: true });
+                }
+            }
+        }
+        let right = self.me.and_then(|me| self.table.writers.get(&me)).map(|w| w.1);
+        let alone = !self.peers.iter().any(|p| p.who.is_some());
+        Report { changed, standing, right, alone }
+    }
+
+    fn tick_session(&mut self, now: u64, changed: &mut bool) -> Standing {
+        let who = self.person.map(|me| self.roles.encode(me));
+        if let Some(who) = who.filter(|who| *who != self.who_saved) {
+            if let Err(e) = self.files.save(FILE_WHO, &who) {
+                return Standing::NotSaved(e.to_string());
+            }
+            self.who_saved = who;
+        }
+        let connected = self.peers.iter().filter(|p| p.who.is_some()).count() as u64;
+        let is_guest = matches!(self.me, Some(Writer::Link { .. }));
+        let Some(session) = &mut self.session else {
+            return Standing::Offline(self.window.unreachable().0);
+        };
+        session.pace = Pace {
+            // A line costs a signature of a few kilobytes that everybody reads: the more write, the fewer lines each.
+            line_every: 3_000.max(750 * connected),
+            // Guests make none: the device a document lies on takes lines from them and nothing else.
+            snapshot_every: if is_guest { u64::MAX / 2 } else { Pace::default().snapshot_every },
+            page: limits::PAGE,
+            ..Pace::default()
+        };
+        let mut links = Links {
+            log: &mut LogSide { window: &mut self.window, jobs: &self.jobs },
+            rights: &self.roles,
+            peers: &mut self.mouth,
+            store: &mut StoreSide { shelf: &mut self.shelf, jobs: &self.jobs },
+            journal: &mut JournalSide(self.files.as_mut()),
+            device: &mut Clock,
+        };
+        let report = session.tick(&mut links);
+        *changed |= report.changed;
+        let _ = now;
+        report.standing
+    }
+
+    /// The next step to the end: everything goes into the log now. Tick until `Standing::Saved`, then
+    /// [`Together::close`].
+    pub fn hurry(&mut self) {
+        if let Some(session) = &mut self.session {
+            session.hurry = true;
+        }
+    }
+
+    /// The document is closed. What is not in the log yet is on this device and goes there the next time.
+    pub fn close(self) {
+        drop(self);
+    }
+
+    fn hear_worker(&mut self, now: u64) -> bool {
+        let mut changed = false;
+        while let Ok(news) = self.news.try_recv() {
+            match news {
+                News::Opened { me, person } => {
+                    self.me = Some(me);
+                    if self.person != Some(Person(person)) || self.session.is_none() {
+                        if let Err(why) = self.begin(Person(person)) {
+                            self.window.trouble = Some(why);
+                        }
+                    }
+                    (self.window.all, self.window.look_at) = (true, 0);
+                    changed = true;
+                }
+                News::Table(table) => {
+                    self.take_table(table);
+                    changed = true;
+                }
+                News::Keys(keys) => {
+                    self.doc = keys.document();
+                    self.keys = keys;
+                }
+                News::Lines { from, lines, more } => {
+                    self.counts.passed_over += self.window.take(from, lines, more, &mut self.roles.then);
+                }
+                News::Added(added) => {
+                    self.window.adding = false;
+                    if added.is_ok() {
+                        self.window.look_at = 0;
+                    }
+                }
+                News::Snapshots(names) => {
+                    let covers = |name: &String| name.split('-').next().and_then(|n| n.parse::<u64>().ok());
+                    self.window.newest = names.iter().filter_map(covers).max().unwrap_or(0);
+                    self.shelf.names = Some(names);
+                }
+                News::Snapshot(name, bytes) => {
+                    self.shelf.fetching.remove(&name);
+                    // One at a time: they are large.
+                    self.shelf.kept.retain(|_, bytes| bytes.is_none());
+                    self.shelf.kept.insert(name, bytes);
+                }
+                News::Others(others) => {
+                    let me = self.place.as_ref().map(|p| p.node.clone()).unwrap_or_default();
+                    let verified = others.into_iter().filter_map(|here| {
+                        let place = Place::read(&here.word).filter(|p| p.node != me)?;
+                        Some(Verified { node_id: place.node, ticket: here.word, device: String::new() })
+                    });
+                    self.beside.listed = verified.collect();
+                }
+                News::Proof { handle, bytes } => {
+                    if self.peers.iter().any(|p| p.handle == handle) {
+                        let bytes = Frame::Hello(&bytes).encode(&self.doc);
+                        self.out.push(Send { handle, bytes: bytes.into(), lasting: true });
+                        self.phone_up();
+                    }
+                }
+                News::Checked { handle, who } => match who {
+                    Some((by, person, right)) => {
+                        if let Some(peer) = self.peers.iter_mut().find(|p| p.handle == handle) {
+                            peer.who = Some((by, Person(person), right));
+                            self.dialed.remove(&hex(&peer.node));
+                            // The newcomer hears at once who is here.
+                            self.said = None;
+                        }
+                    }
+                    None => {
+                        if let Some(peer) = self.peers.iter().find(|p| p.handle == handle) {
+                            self.barred.insert(peer.node, now + limits::BAD_MS / 4);
+                            self.put_out(handle);
+                        }
+                    }
+                },
+                News::Answer { handle, id, answer } => {
+                    self.open_questions = self.open_questions.saturating_sub(1);
+                    if self.peers.iter().any(|p| p.handle == handle) {
+                        let bytes = Frame::Answer(id, &answer.encode()).encode(&self.doc);
+                        self.out.push(Send { handle, bytes: bytes.into(), lasting: true });
+                    }
+                }
+                News::Trouble(why) => {
+                    if why.is_some() {
+                        // It is looked at again in a moment.
+                        (self.window.looking, self.window.adding) = (false, false);
+                        self.window.look_at = now + 2_000;
+                        self.shelf.fetching.clear();
+                    }
+                    if why.is_none() && self.window.trouble.is_some() {
+                        // The device was away: there may be a newer snapshot.
+                        let _ = self.jobs.send(Job::Snapshots);
+                    }
+                    self.window.trouble = why;
+                }
+            }
+        }
+        changed
+    }
+
+    /// The signed lists say something else: whoever may nothing any more is put out, here and now.
+    fn take_table(&mut self, table: Table) {
+        self.roles.number = table.state.map_or(0, |s| s.chain);
+        self.roles.now = table.writers.values().map(|(person, right)| (Person(*person), role_of(*right))).collect();
+        let mut gone = Vec::new();
+        for peer in &mut self.peers {
+            if let Some((by, person, _)) = peer.who {
+                match table.writers.get(&by) {
+                    Some((_, right)) => peer.who = Some((by, person, *right)),
+                    None => gone.push(peer.handle),
+                }
+            }
+        }
+        self.table = table;
+        for handle in gone {
+            self.put_out(handle);
+        }
+    }
+
+    /// Dials those who are there, and lets those go who do not say who they are.
+    fn keep_peers(&mut self, now: u64) {
+        let late: Vec<u64> = self
+            .peers
+            .iter()
+            .filter(|p| p.who.is_none() && now.saturating_sub(p.since) > limits::STRANGER_MS)
+            // A guest whose document is not open yet cannot check who the host is; the connection says it.
+            .filter(|p| self.session.is_some() || !self.host.as_ref().is_some_and(|h| h.contains(&p.node)))
+            .map(|p| p.handle)
+            .collect();
+        for handle in late {
+            self.put_out(handle);
+        }
+        self.barred.retain(|_, until| now < *until);
+        let Some(place) = self.place.clone() else { return };
+        if self.me.is_some() && self.table.state.is_some() {
+            self.beside.announce(&place, now);
+            let alone = !self.peers.iter().any(|p| p.who.is_some());
+            if now.saturating_sub(self.others_at) >= if alone { OTHERS_EVERY_MS / 4 } else { OTHERS_EVERY_MS } {
+                self.others_at = now;
+                let _ = self.jobs.send(Job::Others);
+                self.rounds += 1;
+                if self.rounds % 60 == 0 {
+                    // Which snapshots there are, so that old ones of others are let go, too.
+                    let _ = self.jobs.send(Job::Snapshots);
+                }
+            }
+        }
+        let connected: BTreeSet<String> = self.peers.iter().map(|p| hex(&p.node)).collect();
+        let others = self.beside.others(now);
+        self.listed_at.retain(|node, _| !connected.contains(node) && others.iter().any(|o| o.node_id == *node));
+        for other in others.iter().filter(|o| !connected.contains(&o.node_id)) {
+            self.listed_at.entry(other.node_id.clone()).or_insert(now);
+        }
+        // A guest dials the device the document lies on at once; for the rest the lower id dials.
+        let mut plan = plan_dials(&place.node, &others, &connected, &self.dialed, &self.listed_at, now);
+        for first in &self.beside.first {
+            let due = self.dialed.get(&first.node).is_none_or(|d| now.saturating_sub(d.at) >= 5_000);
+            if due && !connected.contains(&first.node) && !plan.iter().any(|p| p.node_id == first.node) {
+                plan.push(Verified { node_id: first.node.clone(), ticket: first.word(), device: String::new() });
+            }
+        }
+        let free = limits::PEERS_MAX.saturating_sub(self.peers.len());
+        for to in plan.into_iter().take(free) {
+            let tries = self.dialed.get(&to.node_id).filter(|d| d.ticket == to.ticket).map_or(0, |d| d.tries + 1);
+            self.dialed.insert(to.node_id, Dialed { ticket: to.ticket.clone(), at: now, tries: tries.min(3) });
+            self.dials.push(to.ticket);
+        }
+    }
+
+    fn look(&mut self, now: u64) {
+        let alone = !self.peers.iter().any(|p| p.who.is_some());
+        let w = &mut self.window;
+        if self.me.is_some() && !w.looking && now >= w.look_at {
+            let all = w.all || w.whole;
+            (w.looking, w.all) = (true, false);
+            // (While pages come one after the other the lists are read once.)
+            let _ = self.jobs.send(Job::Look { from: w.next, all: all && w.next > 0 });
+            w.look_at = now + if alone { LOOK_ALONE_MS } else { LOOK_WITH_MS };
+        }
+    }
+
+    fn seal(&mut self, inner: &Inner) -> Option<Arc<[u8]>> {
+        let sealed = self.keys.seal(&self.beside.me, &inner.encode()).ok()?;
+        Some(Frame::Sealed(&sealed).encode(&self.doc).into())
+    }
+
+    /// One connection for each device, the oldest: two devices may have dialed each other at the same moment.
+    fn handles(&self) -> Vec<(u64, Person)> {
+        let mut seen = BTreeSet::new();
+        self.peers.iter().filter(|p| p.who.is_some() && seen.insert(p.node)).filter_map(|p| Some((p.handle, p.who?.1))).collect()
+    }
+
+    fn speak(&mut self, now: u64) {
+        let handles = self.handles();
+        for step in std::mem::take(&mut self.mouth.steps) {
+            let Some(bytes) = self.seal(&Inner::Step(step)) else { continue };
+            self.out.extend(handles.iter().map(|(handle, _)| Send { handle: *handle, bytes: Arc::clone(&bytes), lasting: true }));
+        }
+        for (actor, ask) in std::mem::take(&mut self.mouth.asks) {
+            let Some(bytes) = self.seal(&Inner::Step(ask)) else { continue };
+            for (handle, _) in handles.iter().filter(|(_, person)| *person == actor.person) {
+                self.out.push(Send { handle: *handle, bytes: Arc::clone(&bytes), lasting: true });
+            }
+        }
+        if handles.is_empty() || now.saturating_sub(self.said_at) < limits::MOMENT_EVERY_MS {
+            return;
+        }
+        let state = self.table.state.unwrap_or(State { people: 0, chain: 0 });
+        let mut moment = Moment {
+            count: 0,
+            lines: self.window.next.saturating_sub(1),
+            people: state.people,
+            chain: state.chain,
+            typing: self.typed_at.is_some_and(|at| now.saturating_sub(at) < TYPING_MS / 2),
+            pointer: self.pointer,
+            view: self.view.map(|v| (v.from, v.to)),
+            name: None,
+            here: Vec::new(),
+        };
+        let new = self.mouth.here.is_some() || self.said.as_ref() != Some(&moment);
+        if !new && now.saturating_sub(self.said_at) < MOMENT_IDLE_MS {
+            return;
+        }
+        self.said = Some(moment.clone());
+        // Up also when the program starts again: the clock is part of it.
+        self.count = now.max(self.count + 1);
+        moment.count = self.count;
+        moment.here = self.mouth.here.take().unwrap_or_default();
+        self.said_at = now;
+        self.names += 1;
+        if self.names % NAME_EVERY == 1 || self.names < 5 {
+            moment.name = Some(self.name.clone());
+        }
+        if let Some(bytes) = self.seal(&Inner::Moment(moment)) {
+            self.out.extend(handles.iter().map(|(handle, _)| Send { handle: *handle, bytes: Arc::clone(&bytes), lasting: false }));
+        }
+    }
+}
+
+impl Drop for Together {
+    fn drop(&mut self) {
+        if let Some(phone) = &self.phone {
+            phone.close();
+        }
+        if self.place.is_some() {
+            let _ = self.jobs.send(Job::Gone(self.beside.me));
+        }
+        let _ = self.jobs.send(Job::Stop);
+    }
+}
+
+fn key_of(node: &str) -> Option<[u8; 32]> {
+    let mut out = [0u8; 32];
+    if node.len() != 64 {
+        return None;
+    }
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(node.get(2 * i..2 * i + 2)?, 16).ok()?;
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+#[path = "together_test.rs"]
+mod together_test;
