@@ -2524,7 +2524,9 @@ fn run_with_step_cache(
     let record = action_fetch::record_of_run(std::env::var_os("AZCI_CI_CODE_FILE").map(PathBuf::from).as_deref());
     let shelf = action_fetch::Shelf { root: action_js::shelf_root(&store.root), source: &source, record, names_hold: None };
     let actions: Option<&dyn action_live::Actions> = (exec.place() == Place::Guest).then_some(&shelf);
-    if step_plan::restores_of(plan0).is_empty() && !plan0.steps.iter().any(|s| matches!(s.act, Act::SaveStep { .. })) {
+    // the files of a step are listed by git, and in a place of a native job the settings of git are what the job made of them: git on this machine
+    // would start the programs that they name. The compile cache is the one of that lane
+    if exec.has_own_place() || (step_plan::restores_of(plan0).is_empty() && !plan0.steps.iter().any(|s| matches!(s.act, Act::SaveStep { .. }))) {
         return Ok(run_with(plan0, job0, uploads, exec, options, found, actions));
     }
     let mut run_info = step_plan::Run::of(ask.root, busted);

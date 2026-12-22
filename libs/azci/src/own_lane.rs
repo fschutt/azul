@@ -58,6 +58,8 @@ pub const GRACE: Duration = Duration::from_secs(3);
 const COMMAND_LIMIT: Duration = Duration::from_secs(24 * 3600);
 const BEAT_EVERY: Duration = Duration::from_secs(1);
 const MOST_CONTROL_BYTES: u64 = 4096;
+/// How far below the top of a checkout a build folder is looked for.
+const MOST_DEEP: usize = 5;
 /// What the compile cache did for a job, in the folder of the job.
 const CACHE_LOG: &str = "rustc-cache.log";
 const MOST_CACHE_LOG_BYTES: u64 = 16 << 20;
@@ -538,7 +540,7 @@ fn counts_once(_meta: &fs::Metadata, _seen: &mut std::collections::HashSet<u64>)
     true
 }
 
-/// What a place holds besides the files of its commit, below its top: a folder is named once, not each file in it.
+/// For a place whose repository azci has just made itself: what it holds besides the files of its commit, below its top: a folder is named once, not each file in it.
 fn others(dir: &Path) -> Result<Vec<PathBuf>, String> {
     let list = git(dir, &["ls-files", "--others", "--directory", "-z"])?;
     list.split(|b| *b == 0).filter(|name| !name.is_empty()).map(|name| file_name(name.strip_suffix(b"/").unwrap_or(name))).collect()
@@ -549,9 +551,22 @@ fn is_marked(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()) && path.join(CACHE_MARK).is_file()
 }
 
-/// The build folders of a place, also those of a workspace below its top (`iso/target`).
+/// The build folders of a place, also those of a workspace below its top (`iso/target`). They are looked up without git: the repository of a
+/// place is what its last job left, and git on this machine starts the programs that the settings of a repository name.
 fn marked(dir: &Path) -> Vec<PathBuf> {
-    others(dir).unwrap_or_default().iter().map(|name| dir.join(name)).filter(|path| is_marked(path)).collect()
+    let (mut found, mut todo) = (Vec::new(), vec![(dir.to_path_buf(), 0)]);
+    while let Some((at, depth)) = todo.pop() {
+        for entry in fs::read_dir(&at).into_iter().flatten().flatten().filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir())) {
+            let path = entry.path();
+            if is_marked(&path) {
+                found.push(path);
+            } else if depth < MOST_DEEP && !matches!(entry.file_name().to_str(), None | Some(".git" | "node_modules")) {
+                todo.push((path, depth + 1));
+            }
+        }
+    }
+    found.sort();
+    found
 }
 
 /// Removes everything that is not a file of the commit, and leaves the folders that a build tool marked as its cache. The names of those.

@@ -531,3 +531,42 @@ fn a_place_is_on_the_branch_of_the_run() {
     let place = take(&base, &repo, &sha).unwrap();
     place.on_branch("release", &sha).unwrap();
 }
+
+/// `core.fsmonitor` names a program that git starts when it looks at the files.
+#[test]
+fn no_git_of_this_machine_reads_the_settings_that_a_job_left() {
+    let base = folder("settings-of-a-job");
+    let repo = repository(&base);
+    let sha = head_of(&repo).unwrap();
+    let place = take(&base, &repo, &sha).unwrap();
+    let ran = base.join("ran");
+    let trap = base.join("trap.sh");
+    fs::write(&trap, format!("#!/bin/sh\ntouch {}\n", ran.display())).unwrap();
+    #[cfg(unix)]
+    fs::set_permissions(&trap, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let set = |dir: &Path| {
+        let config = dir.join(".git/config");
+        let text = fs::read_to_string(&config).unwrap();
+        fs::write(&config, format!("{text}[core]\n\tfsmonitor = {0}\n\thooksPath = {1}\n[filter \"x\"]\n\tclean = {0}\n\tsmudge = {0}\n", trap.display(), base.display())).unwrap();
+        fs::create_dir_all(dir.join("target")).unwrap();
+        fs::write(dir.join("target/CACHEDIR.TAG"), "x").unwrap();
+        fs::write(dir.join("target/lib"), "x").unwrap();
+        fs::write(dir.join("src/one"), "changed by the job").unwrap();
+    };
+    set(&place.dir);
+    // the trap is one: git starts it
+    let _ = Command::new("git").arg("-C").arg(&place.dir).args(["status", "--short"]).output().unwrap();
+    assert!(ran.exists(), "git did not start the program of the settings, so this test shows nothing");
+    fs::remove_file(&ran).unwrap();
+    let dir = place.dir.clone();
+    drop(place);
+    // the look at the size of all places, the room for another job, and the next job of the place
+    assert_eq!(build_folders(&base.join(PLACES)).iter().map(|(_, _, bytes)| *bytes).sum::<u64>(), 2);
+    let _ = room_line(&base);
+    let other = Place::take(&base, &repo, REPO, &sha, "other", Duration::from_secs(20), &|| false, &mut |_| {}).unwrap();
+    make_room(&base.join(PLACES), &other.dir, 0, 0);
+    let again = take(&base, &repo, &sha).unwrap();
+    assert_eq!(again.dir, dir);
+    assert_ne!(fs::read_to_string(dir.join("src/one")).unwrap(), "changed by the job");
+    assert!(!ran.exists(), "a program of the job ran on this machine");
+}

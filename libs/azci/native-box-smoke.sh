@@ -48,7 +48,7 @@ jobs:
           ./try.sh "the disk of the machine by /proc/1/root" refused "ls /proc/1/root$HOME/.bashrc"
           ./try.sh "a server on the machine" refused "exec 3<>/dev/tcp/127.0.0.1/$PORT"
           ./try.sh "the internet past the door" refused "exec 3<>/dev/tcp/1.1.1.1/443"
-          ./try.sh "a server on the machine by the door" refused "curl -fsS -m 10 --proxy \"\$HTTPS_PROXY\" --proxytunnel http://127.0.0.1:$PORT/"
+          ./try.sh "a server on the machine by the door" refused "curl -fsS -m 10 --noproxy '' --proxy \"\$HTTPS_PROXY\" --proxytunnel http://127.0.0.1:$PORT/"
           ./try.sh "the internet by the door" works "curl -fsS -m 30 -o /dev/null https://static.crates.io/crates/libc/libc-0.2.0.crate"
           ./try.sh "a mount" refused "mount -t tmpfs none /mnt"
           ./try.sh "namespaces of its own" refused "unshare --user --map-root-user true"

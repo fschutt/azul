@@ -439,9 +439,11 @@ impl Sealed {
         let rustup = home("RUSTUP_HOME", ".rustup").filter(|folder| folder.is_dir());
         let proxy = home("CARGO_HOME", ".cargo").map(|folder| folder.join("bin/rustup")).filter(|file| file.is_file());
         own_programs(&own, proxy.as_deref())?;
-        // what cargo of this repository fetched and installed, from job to job: jobs write there, azci never does
+        // what cargo of this repository fetched, from job to job: jobs write there, azci never does. Its settings and programs go with the box
         let cargo = folder.join("cargo").join(outside.repo.replace('/', "--"));
-        private::make_folder(&cargo).map_err(|e| fsio::io_error(&cargo, &e))?;
+        for name in ["registry", "git"] {
+            private::make_folder(&cargo.join(name)).map_err(|e| fsio::io_error(&cargo, &e))?;
+        }
         let mut mounts: Vec<(PathBuf, String, &str)> = vec![
             (outside.files.to_path_buf(), checkout.clone(), "rw"),
             (outside.temporary.to_path_buf(), TEMPORARY.to_string(), "rw"),
@@ -449,7 +451,8 @@ impl Sealed {
             (own.clone(), PROGRAMS.to_string(), "ro"),
             (own.join("sudo"), "/usr/bin/sudo".to_string(), "ro"),
             (own.join("sudo"), "/usr/local/bin/sudo".to_string(), "ro"),
-            (cargo, format!("{HOME}/.cargo"), "rw"),
+            (cargo.join("registry"), format!("{HOME}/.cargo/registry"), "rw"),
+            (cargo.join("git"), format!("{HOME}/.cargo/git"), "rw"),
         ];
         // a place reads the objects of the clone, and a worktree the repository it belongs to: by their full paths, and never written
         mounts.extend(repository_of(outside.files).into_iter().map(|path| (path.clone(), path.display().to_string(), "ro")));
