@@ -32,6 +32,7 @@ fn made(package: &str, platforms: &[Platform]) -> App {
         known_failing: BTreeMap::new(),
         mobile_lib: None,
         qa_only: false,
+        cut: false,
         status: None,
     }
 }
@@ -368,7 +369,7 @@ fn a_phone_app_builds_both_files_of_each_phone_platform() {
     );
     assert_eq!(columns_of(&made("AzAll", &PLATFORMS)), COLUMNS.to_vec());
     // and in the real manifest the files of an app are what its platforms say: one for a desktop
-    // platform, two for a phone platform
+    // platform, two for a phone platform, and none for an app that is cut from the release
     for app in &manifest().apps {
         let platforms: BTreeSet<Platform> = app.platforms.iter().copied().collect();
         let want: usize = platforms
@@ -378,7 +379,7 @@ fn a_phone_app_builds_both_files_of_each_phone_platform() {
                 _ => 1,
             })
             .sum();
-        assert_eq!(columns_of(app).len(), want, "{}", app.package);
+        assert_eq!(columns_of(app).len(), if app.cut { 0 } else { want }, "{}", app.package);
     }
 }
 

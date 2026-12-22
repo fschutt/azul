@@ -44,8 +44,6 @@ pub const USAGE: &str = "\
                                      connect a store and make it the active one;
                                      `-` reads the token from stdin, and a token
                                      on the command line shows in the process list
-  azci secret to-password-manager    copy the secrets into a new AzPasswordManager vault,
-                                     its master password read from stdin
 SCOPE is --repo R, --env E or --runner R; without one, the organization.";
 
 /// The secrets of a job, by name.
@@ -87,7 +85,8 @@ fn words(error: SecretsError) -> String {
             "there is no system keyring here, and AzCI keeps no keys in files"
         }
         SecretsError::NoKeyring => {
-            "this AzCI was built without a system keyring (the headless build): use the desktop one"
+            "this AzCI has no system keyring: manage the secrets in AzWorkspace (Runners, Stores). \
+             `azci run --secret NAME` gets them from there"
         }
         SecretsError::KeyringDenied => {
             "the keyring did not hand over the key. A new build of AzCI has to be allowed once: \
@@ -246,10 +245,22 @@ pub fn for_job(wanted: &Wanted, runner: &str) -> Result<Values, String> {
     if wanted.names.is_empty() && wanted.store.is_none() {
         return Ok(Values::new());
     }
-    // an agent gets a secret only when the person at the terminal types yes
-    person_is_here(crate::agent::strict_caller().is_agent(), wanted, &mut ask_on_the_terminal)?;
+    // a build without the window has no keyring: AzWorkspace has one and makes the same checks
+    #[cfg(not(any(feature = "gui", test)))]
+    {
+        crate::keeper::ask(&root()?, wanted, runner)
+    }
     // a job's keyring never opens the gate and never shows a dialog
-    for_job_in(&root()?, keychain::keyring(Dialogs::Never), wanted, runner)
+    #[cfg(any(feature = "gui", test))]
+    {
+        for_job_with(&root()?, keychain::keyring(Dialogs::Never), wanted, runner)
+    }
+}
+
+/// [`for_job_in`] after the check of who asks: an agent gets a secret only when the person at the terminal types yes.
+pub fn for_job_with(root: &Path, keyring: Box<dyn Keyring>, wanted: &Wanted, runner: &str) -> Result<Values, String> {
+    person_is_here(crate::agent::strict_caller().is_agent(), wanted, &mut ask_on_the_terminal)?;
+    for_job_in(root, keyring, wanted, runner)
 }
 
 /// The check before a job takes secrets from the keyring: a person starts it, or one types yes
@@ -725,34 +736,8 @@ pub fn command(args: &[String]) -> Result<(), String> {
         ["store"] => show_stores(),
         ["store", "use", name] => use_store(name),
         ["store", "delete", name] => delete_store(name),
-        #[cfg(feature = "gui")]
-        ["to-password-manager"] => crate::password_vault::command(),
         _ => Err(say_usage()),
     }
-}
-
-/// For the password manager export: every secret of the active store, with its value.
-#[cfg(feature = "gui")]
-pub fn everything() -> Result<Vec<(String, Zeroizing<String>)>, String> {
-    let secrets = open(Dialogs::Allowed)?;
-    let store = active(&secrets)?;
-    let mut all = Vec::new();
-    for secret in secrets.list(&store).map_err(words)? {
-        let (_, value) = secrets
-            .get(&store, &secret.scope, &secret.name)
-            .map_err(words)?;
-        let title = match secret.scope {
-            Scope::Org => secret.name.clone(),
-            _ => format!("{} ({})", secret.name, place(&secret.scope)),
-        };
-        all.push((title, value));
-    }
-    Ok(all)
-}
-
-#[cfg(feature = "gui")]
-pub fn input(what: &str) -> Result<Zeroizing<String>, String> {
-    read_input(what)
 }
 
 #[cfg(test)]

@@ -51,6 +51,8 @@ pub(crate) enum View {
     Groups,
     Permissions,
     Runners,
+    /// The runs of AzCI: their jobs, steps and logs.
+    Runs,
     Secrets,
     Agents,
     Compute,
@@ -132,7 +134,7 @@ pub(crate) static SECTIONS: [SectionDef; SECTION_COUNT] = [
         name: "azworkspace-section-runners",
         icon: "memory",
         id: "workspace-nav-runners",
-        views: &[View::Runners, View::Secrets, View::Agents, View::Compute, View::Stores],
+        views: &[View::Runners, View::Runs, View::Secrets, View::Agents, View::Compute, View::Stores],
     },
     SectionDef {
         section: Section::Pages,
@@ -237,6 +239,7 @@ impl View {
             View::Groups => "azworkspace-view-groups",
             View::Permissions => "azworkspace-view-permissions",
             View::Runners => "azworkspace-view-runners",
+            View::Runs => "azworkspace-view-runs",
             View::Secrets => "azworkspace-view-secrets",
             View::Agents => "azworkspace-view-agents",
             View::Compute => "azworkspace-view-compute",

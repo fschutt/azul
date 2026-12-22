@@ -21,11 +21,12 @@ use crate::{
 };
 
 /// The scenes this file makes.
-const SCENES: [&str; 21] = [
+const SCENES: [&str; 22] = [
     "runners",
     "runners-empty",
     "runners-limited",
     "runner-detail",
+    "runs",
     "secrets",
     "agents",
     "compute",
@@ -108,43 +109,47 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             ws.runners_ui.runner = Some(first.clone());
             ws.sheet = Sheet::Runners(RunnerSheet::Runner { id: first });
         }
-        "secrets" => start(ws, 1),
-        "agents" => start(ws, 2),
-        "compute" => start(ws, 3),
-        "sheet-secret-new" => {
+        "runs" => {
             start(ws, 1);
+            crate::ws_runs::look_now(ws);
+        }
+        "secrets" => start(ws, 2),
+        "agents" => start(ws, 3),
+        "compute" => start(ws, 4),
+        "sheet-secret-new" => {
+            start(ws, 2);
             open(ws, RunnerSheet::Secret { rename: None });
             ws.runners_ui.drafts.secret = "Release signing key".to_string();
         }
         "sheet-secret-refused" => {
-            start(ws, 1);
+            start(ws, 2);
             open(ws, RunnerSheet::Secret { rename: None });
             // a made-up token: the model refuses it and the draft is cleared at once
             ws.runners_ui.drafts.secret = "ghp_ExampleOnlyNotARealToken0123456789".to_string();
             press(ws, Act::Runners(RunnersAct::SaveSecret));
         }
         "sheet-secret-remove" => {
-            start(ws, 1);
+            start(ws, 2);
             let id = secret(ws, "Package registry token");
             open(ws, RunnerSheet::RemoveSecret { id });
         }
         "sheet-agent-new" => {
-            start(ws, 2);
+            start(ws, 3);
             open(ws, RunnerSheet::Agent);
             ws.runners_ui.drafts.agent = "Changelog agent".to_string();
         }
         "sheet-agent-remove" => {
-            start(ws, 2);
+            start(ws, 3);
             let id = agent(ws, "Release agent");
             open(ws, RunnerSheet::RemoveAgent { id });
         }
         "sheet-compute-on" => {
-            start(ws, 3);
+            start(ws, 4);
             let id = runner(ws, "Build runner 1");
             open(ws, RunnerSheet::Compute { runner: id });
         }
         "sheet-compute-understood" => {
-            start(ws, 3);
+            start(ws, 4);
             let id = runner(ws, "Build runner 1");
             open(ws, RunnerSheet::Compute { runner: id });
             press(ws, Act::Runners(RunnersAct::Understood(true)));
