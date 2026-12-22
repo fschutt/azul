@@ -1,0 +1,547 @@
+//! The owner's side of the deploy keys, for `azproxy deploy-key` and for AzWorkspace. The list of a site is on its servers. A change reads the
+//! newest one, makes the next, signs it with the control key and gives it to each of them; a server that misses it takes it from another one of
+//! the site. This computer remembers the last list that it signed, and every server the keys that it saw stopped: a change that finds only a
+//! server that is behind does not sign a stopped key again. The secret half of a new key is made here, handed to whoever asked once, and kept nowhere.
+
+use azdrive_cli::tools::exit::{self, Failure};
+use azlin_sdt::text::hex;
+use azul_crypto::{sig::SigningKeys, Rng};
+use serde_json::{json, Value};
+
+use super::{
+    list::{self, Key, Keys, May, Yes, MAX_KEYS, MAX_STOPPED, MAX_YES, MOST_DAYS, MOST_MB_DAY, MOST_PREVIEWS},
+    take,
+    ticket::Do,
+    Secret,
+};
+use crate::{control, limits::Limits, records::Refusal, store::Store};
+
+/// What a new key is to be.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Wish {
+    pub name: String,
+    pub may: May,
+    pub days: u64,
+    pub previews: u64,
+    pub mb_day: u64,
+}
+
+impl Wish {
+    /// A key with the usual limits.
+    #[must_use]
+    pub fn new(name: &str, may: May) -> Wish {
+        Wish { name: name.to_string(), may, days: list::DEFAULT_DAYS, previews: list::DEFAULT_PREVIEWS, mb_day: list::DEFAULT_MB_DAY }
+    }
+
+    fn check(&self) -> Result<(), Failure> {
+        let bad = |words: String| Err(Failure::usage(words));
+        if !list::valid_name(&self.name) {
+            return bad(format!("the name of a deploy key is one line of at most {} characters", list::MAX_NAME));
+        }
+        if !(1..=MOST_DAYS).contains(&self.days) {
+            return bad(format!("a deploy key is good for 1 to {MOST_DAYS} days"));
+        }
+        if self.previews > MOST_PREVIEWS {
+            return bad(format!("a deploy key has at most {MOST_PREVIEWS} previews open"));
+        }
+        if !(1..=MOST_MB_DAY).contains(&self.mb_day) {
+            return bad(format!("a deploy key uploads 1 to {MOST_MB_DAY} MiB a day"));
+        }
+        Ok(())
+    }
+}
+
+/// What is changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// A new key. Its secret half stays with the caller ([`Secret`]).
+    Add { id: [u8; 32], wish: Wish },
+    /// The key with this name or id is over.
+    Stop(String),
+    /// This build, which waits for a person, goes live.
+    Yes(Yes),
+    /// The same keys, for the servers that have the site now.
+    Servers,
+}
+
+fn empty(site: &str) -> Keys {
+    Keys { site: site.to_string(), servers: Vec::new(), serial: 0, issued: 0, keys: Vec::new(), yes: Vec::new(), stopped: Vec::new() }
+}
+
+/// The list that a change of `site` starts from: the newest of `lists`, without a key that one of them, or `stopped`, says is over. Without a
+/// list, one that has only the stopped ids; `None` when there are none either.
+#[must_use]
+pub fn base(site: &str, lists: &[Keys], stopped: &[[u8; 32]]) -> Option<Keys> {
+    let newest = lists.iter().fold(None, |best: Option<&Keys>, keys| if best.is_none_or(|best| keys.replaces(best)) { Some(keys) } else { best });
+    if newest.is_none() && stopped.is_empty() {
+        return None;
+    }
+    let mut newest = newest.cloned().unwrap_or_else(|| empty(site));
+    // The ones of the newest list last: they are the ones that stay when there are too many.
+    let mut over: Vec<[u8; 32]> = Vec::new();
+    for id in stopped.iter().chain(lists.iter().flat_map(|keys| &keys.stopped)).chain(&newest.stopped) {
+        over.retain(|known| known != id);
+        over.push(*id);
+    }
+    newest.keys.retain(|key| !over.contains(&key.id));
+    over.drain(..over.len().saturating_sub(MAX_STOPPED));
+    newest.stopped = over;
+    Some(newest)
+}
+
+fn refused(refusal: Refusal) -> Failure {
+    Failure::new(exit::REFUSED, refusal.code, refusal.text)
+}
+
+/// The list that follows `held` (or the first one of `site`) with `change`, for the servers with the fingerprints `servers`.
+///
+/// # Errors
+///
+/// A usage failure for a wish out of range; `deploy-name` for a name that is taken, `deploy-many` over the most keys, `deploy-no-key`.
+pub fn next(site: &str, servers: &[String], held: Option<&Keys>, change: &Change, now: u64) -> Result<Keys, Failure> {
+    let refuse = |code: &'static str, words: String| Failure::new(exit::REFUSED, code, words);
+    let mut keys = held.cloned().unwrap_or_else(|| empty(site));
+    match change {
+        Change::Add { id, wish } => {
+            wish.check()?;
+            if keys.keys.iter().any(|key| key.name == wish.name) {
+                return Err(refuse("deploy-name", format!("{site} has a deploy key {} already: another name, or stop that one first", wish.name)));
+            }
+            // The ones that have ended make room.
+            if keys.keys.len() >= MAX_KEYS {
+                keys.keys.retain(|key| key.until > now);
+            }
+            if keys.keys.len() >= MAX_KEYS {
+                return Err(refuse("deploy-many", format!("{site} has {MAX_KEYS} deploy keys, and that is the most: stop one first")));
+            }
+            keys.keys.push(Key { id: *id, name: wish.name.clone(), may: wish.may, made: now, until: now + wish.days * 86_400, previews: wish.previews, mb_day: wish.mb_day });
+        }
+        Change::Stop(word) => {
+            let id = keys.find(word).map_err(refused)?.id;
+            keys.keys.retain(|key| key.id != id);
+            keys.stopped.push(id);
+            let from = keys.stopped.len().saturating_sub(MAX_STOPPED);
+            keys.stopped.drain(..from);
+        }
+        Change::Yes(yes) => {
+            keys.yes.retain(|other| other.build != yes.build);
+            keys.yes.push(*yes);
+            let from = keys.yes.len().saturating_sub(MAX_YES);
+            keys.yes.drain(..from);
+        }
+        Change::Servers => {}
+    }
+    // The time as the number: a list that a server holds which did not answer is older than this one, whatever its number is.
+    Ok(Keys { servers: servers.to_vec(), serial: keys.serial.saturating_add(1).max(now), issued: now, ..keys })
+}
+
+/// What one server says about the keys of a site: who used them, what waits with the ticket of its key and all that it asks for, what the owner
+/// let there last, what is open, and which keys it saw stopped. The tickets are signed by the keys; nothing else of it is signed.
+#[must_use]
+pub fn state(site: &Store, now: u64) -> Value {
+    let uses = take::uses(site);
+    let last = |id: &[u8; 32]| uses.iter().rev().find(|used| used.key == *id);
+    let mut seen: Vec<[u8; 32]> = Vec::new();
+    for used in uses.iter().rev() {
+        if !seen.contains(&used.key) {
+            seen.push(used.key);
+        }
+    }
+    let last_uses: Vec<Value> = seen
+        .iter()
+        .filter_map(last)
+        .map(|used| json!({"key": hex(&used.key), "at": used.at, "did": used.what.word(), "version": used.version, "commit": used.commit, "from": used.from.map(|ip| ip.to_string())}))
+        .collect();
+    let live = site.current().ok().flatten().and_then(|dir| crate::site::Live::read(&dir).ok());
+    let tickets = take::tickets(site);
+    let of = |what: Do| tickets.iter().filter(move |signed| signed.ticket.what == what).filter(|signed| site.version_dir(&signed.ticket.build).is_some());
+    // What waits was written by whoever has a key: all of it together has one share of the answer, whatever is in it.
+    let mut left = MOST_ASKS;
+    let mut fits = |text: String| {
+        let printed = json!(text).to_string().len();
+        let fits = printed <= left;
+        left -= if fits { printed } else { 0 };
+        fits.then_some(text)
+    };
+    let waiting: Vec<Value> = of(Do::Ask)
+        .filter(|signed| live.as_ref().is_none_or(|live| signed.ticket.version > live.version))
+        .take(take::MOST_WAITING)
+        .map(|signed| json!({"ticket": signed.text, "asks": take::asks_of(site, signed).and_then(|asks| fits(asks.to_text()))}))
+        .collect();
+    let keys = list::held(site, now).ok().flatten();
+    let let_last = keys.as_ref().and_then(|keys| take::let_by_owner(site, keys, &azlin_sdt::Limits::default()).ok().flatten()).map(|asks| asks.to_text()).filter(|text| json!(text).to_string().len() <= MOST_ASKS);
+    let previews: Vec<Value> = of(Do::Preview)
+        .filter_map(|signed| Some((signed, signed.ticket.link.as_ref().filter(|link| link.until > now)?)))
+        .map(|(signed, link)| json!({"key": hex(&signed.key), "version": signed.ticket.version, "at": signed.ticket.issued, "until": link.until, "commit": signed.ticket.commit}))
+        .collect();
+    let by_key = live.as_ref().and_then(|live| tickets.iter().find(|signed| signed.ticket.build == live.root)).map(|signed| hex(&signed.key));
+    json!({"live": live.map(|live| live.version), "live_by": by_key, "uses": last_uses, "waiting": waiting, "previews": previews, "let": let_last, "serial": keys.map_or(0, |keys| keys.serial)})
+}
+
+/// The most bytes, as they are printed, of what all waiting versions together ask for, and of what the owner let last. A page with more has to be
+/// put live by the owner himself. The ssh of the owner reads 1 MiB.
+const MOST_ASKS: usize = 200 * 1024;
+
+/// What a server answers to `azproxy deploy-key raw`: what a stop needs comes first, and what a key can fill comes last.
+///
+/// ```text
+/// azproxy-deploy-keys-raw 1 held
+/// stopped HEX HEX
+/// the signed list, three lines
+/// state
+/// {...}
+/// ```
+#[must_use]
+pub fn raw(site: Option<&Store>, now: u64) -> String {
+    let header = super::command::RAW_HEADER;
+    let Some(site) = site else { return format!("{header} no-site\nstopped\nstate\nnull\n") };
+    let (word, text) = match list::held_text(site) {
+        Ok(None) => ("none", String::new()),
+        // Only what this server has checked itself.
+        Ok(Some(text)) if list::held(site, now).is_ok() => ("held", text),
+        _ => ("damaged", String::new()),
+    };
+    let stopped: String = list::stopped_here(site).unwrap_or_default().iter().rev().take(MAX_STOPPED).map(|id| format!(" {}", hex(id))).collect();
+    format!("{header} {word}\nstopped{stopped}\n{text}state\n{}\n", state(site, now))
+}
+
+/// Reads [`raw`]: the word, the stopped ids, the signed list, and the state. When the end was cut off, the state is only that it was.
+#[must_use]
+pub fn parse_raw(answer: &str) -> Option<(&str, Vec<[u8; 32]>, &str, Value)> {
+    let (first, rest) = answer.split_once('\n')?;
+    let word = first.strip_prefix(super::command::RAW_HEADER)?.trim();
+    let (stopped, rest) = rest.split_once('\n')?;
+    let stopped = stopped.strip_prefix("stopped")?.split_whitespace().filter_map(azlin_sdt::text::unhex::<32>).collect();
+    let at = if rest.starts_with("state\n") { 0 } else { rest.find("\nstate\n")? + 1 };
+    let state = serde_json::from_str(rest[at + 6..].trim_end()).unwrap_or_else(|_| json!({"cut": true}));
+    Some((word, stopped, &rest[..at], state))
+}
+
+/// Makes the next list of the site on this computer's own proxy, for `--root`.
+///
+/// # Errors
+///
+/// As [`next`] and [`list::accept`].
+pub fn change_here(proxy: &Store, site: &str, change: &Change, control_key: &SigningKeys, limits: &Limits, now: u64, rng: &mut dyn Rng) -> Result<Keys, Failure> {
+    let folder = proxy.site(site)?;
+    let held = list::held(&folder, now)?;
+    let mut servers = held.as_ref().map(|held| held.servers.clone()).unwrap_or_default();
+    let own = control::proxy_fingerprint(proxy)?;
+    if !servers.contains(&own) {
+        servers.push(own);
+    }
+    let held = base(site, held.as_slice(), &list::stopped_here(&folder).unwrap_or_default());
+    let keys = next(site, &servers, held.as_ref(), change, now)?;
+    let text = list::sign(&keys, control_key, now, rng).map_err(refused)?;
+    list::accept(proxy, &text, now)?;
+    take::settle(&folder, limits, now);
+    Ok(keys)
+}
+
+/// A new key: its secret half and the change that puts it on the list.
+///
+/// # Errors
+///
+/// `deploy-key` when the random source or the signature role fails.
+pub fn new_key(site: &str, wish: Wish, rng: &mut dyn Rng) -> Result<(Secret, Change), Failure> {
+    wish.check()?;
+    let secret = Secret::generate(site, rng).map_err(refused)?;
+    let id = secret.id().map_err(refused)?;
+    Ok((secret, Change::Add { id, wish }))
+}
+
+#[cfg(feature = "install")]
+pub use remote::{change, gone, give, read, Read, Report};
+
+#[cfg(feature = "install")]
+mod remote {
+    use std::io::Write;
+
+    use azdrive_cli::tools::{
+        exit::{self, Failure},
+        perm,
+    };
+    use azlin_sdt::text::{hex, unhex};
+    use azul_crypto::Rng;
+    use azworkspace_core::ssh::SshTransport;
+    use serde_json::Value;
+
+    use super::{base, next, parse_raw, refused, Change};
+    use crate::{
+        deploykey::list::{self, Keys},
+        home::Home,
+        visitor::owner::{hand_out, id_of, run_command},
+    };
+
+    /// What one server holds.
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct Holding {
+        /// The keys that it saw stopped.
+        pub stopped: Vec<[u8; 32]>,
+        /// Whether the server has the site.
+        pub site: bool,
+        /// Its list, checked.
+        pub keys: Option<Keys>,
+        /// What [`super::state`] said there.
+        pub state: Value,
+    }
+
+    impl Holding {
+        /// The serial of its list, 0 for none.
+        #[must_use]
+        pub fn serial(&self) -> u64 {
+            self.keys.as_ref().map_or(0, |keys| keys.serial)
+        }
+    }
+
+    /// What the servers of a site hold.
+    #[derive(Debug)]
+    pub struct Read {
+        /// The list that a change starts from ([`base`]): of the servers that answered and of what this computer signed last.
+        pub held: Option<Keys>,
+        /// Each server with what it holds, or why it did not say.
+        pub servers: Vec<(String, Result<Holding, String>)>,
+        /// The keys that the newest signed list still has and that are over: the name, and who says so. The next change signs them off.
+        pub over: Vec<(String, String)>,
+        /// The servers of the list that this computer does not know, by their ids. They stay on it.
+        pub unknown: Vec<String>,
+    }
+
+    /// What a change did.
+    #[derive(Debug)]
+    pub struct Report {
+        pub keys: Keys,
+        /// The servers that took the list.
+        pub given: Vec<String>,
+        /// The servers that did not, with the reason. They take it from another server of the site; until then an old key works there.
+        pub failed: Vec<(String, String)>,
+    }
+
+    fn note_file(home: &Home, site: &str) -> std::path::PathBuf {
+        home.dir().join("deploy-keys").join(format!("{site}.txt"))
+    }
+
+    /// The keys of a site that was taken away: over, also when the site is made again.
+    fn over_file(home: &Home, site: &str) -> std::path::PathBuf {
+        home.dir().join("deploy-keys").join(format!("{site}.over"))
+    }
+
+    fn is_missing(path: &std::path::Path) -> bool {
+        std::fs::symlink_metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    }
+
+    /// A file that is there and cannot be read is an error, as with [`remembered`]: a key that is over would be signed again.
+    fn over_before(home: &Home, site: &str) -> Result<Vec<[u8; 32]>, Failure> {
+        let path = over_file(home, site);
+        if is_missing(&path) {
+            return Ok(Vec::new());
+        }
+        let odd = || Failure::config("deploy-note", format!("{} is not a list of keys", path.display()));
+        let text = String::from_utf8(perm::read_capped(&path, 1024 * 1024)?).map_err(|_| odd())?;
+        text.lines().map(|line| unhex::<32>(line).ok_or_else(odd)).collect()
+    }
+
+    /// The site was taken away from the servers with the fingerprints `from`. Is it nowhere else, this computer forgets the list and remembers
+    /// its keys as over. Else the servers that still have it get a list without the ones that do not; the lines say which did not take it.
+    ///
+    /// # Errors
+    ///
+    /// An IO failure (74), a note that cannot be read (78): then it stays. The failures of [`change`].
+    pub fn gone(ssh: &dyn SshTransport, home: &Home, from: &[String], site: &str, now: u64, rng: &mut dyn Rng, err: &mut dyn Write) -> Result<(), Failure> {
+        let Some(keys) = remembered(home, site, now)? else { return Ok(()) };
+        if keys.servers.iter().all(|id| from.contains(id)) {
+            return forget(home, site, now);
+        }
+        let mut left: Vec<String> = home.names().into_iter().filter(|name| id_of(home, name).is_ok_and(|id| keys.servers.contains(&id) && !from.contains(&id))).collect();
+        left.sort();
+        if left.is_empty() {
+            // Only servers that this computer does not know: its keys go on there.
+            return Ok(());
+        }
+        let report = change(ssh, home, &left, site, &Change::Servers, now, rng, err)?;
+        for (name, why) in &report.failed {
+            let _ = writeln!(err, "azproxy: {name} still counts the server that is gone, until it hears from another one: {why}");
+        }
+        Ok(())
+    }
+
+    fn forget(home: &Home, site: &str, now: u64) -> Result<(), Failure> {
+        let _alone = alone(home, site)?;
+        let Some(keys) = remembered(home, site, now)? else { return Ok(()) };
+        let mut over = over_before(home, site)?;
+        over.extend(keys.keys.iter().map(|key| key.id).chain(keys.stopped));
+        over.sort_unstable();
+        over.dedup();
+        perm::write_file(&over_file(home, site), over.iter().map(|id| format!("{}\n", hex(id))).collect::<String>().as_bytes(), 0o600, true)?;
+        let path = note_file(home, site);
+        std::fs::remove_file(&path).map_err(|error| Failure::io(&path.display().to_string(), &error))
+    }
+
+    fn alone(home: &Home, site: &str) -> Result<std::fs::File, Failure> {
+        perm::make_private_dir(&home.dir().join("deploy-keys"))?;
+        azlin_sdt::filelock::hold(&azlin_sdt::filelock::beside(&note_file(home, site))).map_err(|error| Failure::new(exit::IO, "io", error.detail.clone()))
+    }
+
+    /// The list that this computer signed last. One that cannot be read is an error: it may be the one that knows of a stop.
+    fn remembered(home: &Home, site: &str, now: u64) -> Result<Option<Keys>, Failure> {
+        let path = note_file(home, site);
+        if is_missing(&path) {
+            return Ok(None);
+        }
+        let text = String::from_utf8(perm::read_capped(&path, list::MAX_BYTES as u64)?).map_err(|_| Failure::config("deploy-note", format!("{} is no text", path.display())))?;
+        match list::open(&home.control_keys(false)?.keys.verify_keys(), &text, now) {
+            Ok(keys) => Ok(Some(keys).filter(|keys| keys.site == site)),
+            // Signed with the control key of before: the servers do not count it either.
+            Err(refusal) if refusal.code == "deploy-signature" => Ok(None),
+            Err(refusal) => Err(refused(refusal)),
+        }
+    }
+
+    fn on_server(ssh: &dyn SshTransport, home: &Home, name: &str, site: &str, now: u64) -> Result<Holding, Failure> {
+        let answer = run_command(ssh, home, name, "deploy-key", site, "raw")?.stdout;
+        let odd = || Failure::new(exit::FAILED, "deploy-raw", format!("{name} did not say which deploy keys it holds"));
+        let (word, stopped, text, state) = parse_raw(&answer).ok_or_else(odd)?;
+        let keys = match word {
+            "no-site" => return Ok(Holding { stopped, site: false, keys: None, state }),
+            // A list that this server cannot read any more opens nothing there, and the next one takes its place.
+            "none" | "damaged" => None,
+            "held" => Some(list::open(&home.control_keys(false)?.keys.verify_keys(), text, now).map_err(refused)?).filter(|keys| keys.site == site),
+            _ => return Err(odd()),
+        };
+        Ok(Holding { stopped, site: true, keys, state })
+    }
+
+    /// The servers of this computer that a list names and that are not among `asked`: the site is there too, whatever network was named.
+    fn others(home: &Home, held: Option<&Keys>, asked: &[String]) -> Vec<String> {
+        let Some(held) = held else { return Vec::new() };
+        let mut names: Vec<String> = home.names().into_iter().filter(|name| !asked.contains(name)).filter(|name| id_of(home, name).is_ok_and(|id| held.servers.contains(&id))).collect();
+        names.sort();
+        names
+    }
+
+    /// Reads the keys of `site` on each of `servers`, and on the servers that the list of one of them names besides.
+    ///
+    /// # Errors
+    ///
+    /// A usage failure for a name that is no host; the failure of the last server when none of them answered.
+    pub fn read(ssh: &dyn SshTransport, home: &Home, servers: &[String], site: &str, now: u64) -> Result<Read, Failure> {
+        if !crate::store::valid_site_name(site) {
+            return Err(Failure::usage(format!("{site:?} is not a host name")));
+        }
+        let mut ours = remembered(home, site, now)?;
+        let mut stopped = over_before(home, site)?;
+        let mut asked: Vec<(String, Result<Holding, Failure>)> = servers.iter().map(|name| (name.clone(), on_server(ssh, home, name, site, now))).collect();
+        let lists = |asked: &[(String, Result<Holding, Failure>)], ours: &Option<Keys>| -> Vec<Keys> { asked.iter().filter_map(|(_, holding)| holding.as_ref().ok()?.keys.clone()).chain(ours.clone()).collect() };
+        // Each answer may bring a newer list, and that one another server.
+        loop {
+            let names: Vec<String> = asked.iter().map(|(name, _)| name.clone()).collect();
+            let more = others(home, base(site, &lists(&asked, &ours), &[]).as_ref(), &names);
+            if more.is_empty() {
+                break;
+            }
+            for name in more {
+                let holding = on_server(ssh, home, &name, site, now);
+                asked.push((name, holding));
+            }
+        }
+        // The site is there and none of the servers has a list: it was made again. What this computer remembers of the site of before is over.
+        let holdings = || asked.iter().filter_map(|(_, holding)| holding.as_ref().ok()).filter(|holding| holding.site);
+        if holdings().next().is_some() && holdings().all(|holding| holding.keys.is_none()) {
+            if let Some(before) = ours.take() {
+                stopped.extend(before.keys.iter().map(|key| key.id).chain(before.stopped));
+            }
+        }
+        if asked.iter().all(|(_, holding)| holding.is_err()) {
+            if let Some((_, Err(failure))) = asked.pop() {
+                return Err(failure);
+            }
+        }
+        stopped.extend(asked.iter().filter_map(|(_, holding)| holding.as_ref().ok()).flat_map(|holding| holding.stopped.iter().copied()));
+        let lists = lists(&asked, &ours);
+        let held = base(site, &lists, &stopped);
+        let newest = lists.iter().fold(None, |best: Option<&Keys>, keys| if best.is_none_or(|best| keys.replaces(best)) { Some(keys) } else { best });
+        let over = newest
+            .iter()
+            .flat_map(|newest| &newest.keys)
+            .filter(|key| held.as_ref().is_none_or(|held| held.key(&key.id).is_none()))
+            .map(|key| {
+                let who: Vec<&str> = asked.iter().filter(|(_, holding)| holding.as_ref().is_ok_and(|holding| holding.stopped.contains(&key.id))).map(|(name, _)| name.as_str()).collect();
+                (key.name.clone(), if who.is_empty() { "this computer".to_string() } else { who.join(", ") })
+            })
+            .collect();
+        // Not "all that this computer knows": one that was not asked would drop out without a word.
+        let known: Vec<String> = asked.iter().filter_map(|(name, _)| id_of(home, name).ok()).collect();
+        let unknown = held.iter().flat_map(|held| &held.servers).filter(|id| !known.contains(id)).cloned().collect();
+        Ok(Read { held, servers: asked.into_iter().map(|(name, holding)| (name, holding.map_err(|failure| failure.message))).collect(), over, unknown })
+    }
+
+    /// Changes the keys of `site` on `servers`: the members of a network, or the one server that has it. The ones that say that they do not have
+    /// the site are passed by; one that does not answer is on the list and is named in the report.
+    ///
+    /// # Errors
+    ///
+    /// The failures of [`read`] and of [`next`]; `deploy-no-site` when no server that answered has the site; `deploy-not-given`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn change(ssh: &dyn SshTransport, home: &Home, servers: &[String], site: &str, change: &Change, now: u64, rng: &mut dyn Rng, err: &mut dyn Write) -> Result<Report, Failure> {
+        let _alone = alone(home, site)?;
+        let read = read(ssh, home, servers, site, now)?;
+        if !read.servers.iter().any(|(_, holding)| holding.as_ref().is_ok_and(|holding| holding.site)) {
+            return Err(Failure::new(exit::REFUSED, "deploy-no-site", format!("no server that answered has the site {site}: put its first version there (azproxy deploy FOLDER)")));
+        }
+        let names: Vec<String> = read.servers.iter().filter(|(_, holding)| holding.as_ref().map_or(true, |holding| holding.site)).map(|(name, _)| name.clone()).collect();
+        let mut ids = names.iter().map(|name| id_of(home, name)).collect::<Result<Vec<_>, _>>()?;
+        // A server that another computer of the owner put there: it stays on the list, and takes the new one from the others.
+        ids.extend(read.unknown.iter().take(list::MAX_SERVERS.saturating_sub(ids.len())).cloned());
+        if !read.unknown.is_empty() {
+            let digits: Vec<&str> = read.unknown.iter().map(|id| &id[..12]).collect();
+            let _ = writeln!(err, "azproxy: the list of {site} names servers that this computer does not know ({}): they get the new list from the others", digits.join(", "));
+        }
+        for (name, who) in &read.over {
+            let _ = writeln!(err, "azproxy: the deploy key {name} is off the list now: it was stopped, says {who}");
+        }
+        // A key that is over and still on a list is signed off by any change, and that is what was asked for.
+        let signs_off = matches!(change, Change::Stop(word) if read.over.iter().any(|(name, _)| name == word));
+        let keys = next(site, &ids, read.held.as_ref(), if signs_off { &Change::Servers } else { change }, now)?;
+        let text = list::sign(&keys, &home.control_keys(false)?.keys, now, rng).map_err(refused)?;
+        // Before it goes out: a stop that reaches no server is still what the next change starts from.
+        let path = note_file(home, site);
+        let before = std::fs::read(&path).ok();
+        perm::write_file(&path, text.as_bytes(), 0o600, true)?;
+        let (given, failed) = hand_out(ssh, home, &names, &text, rng, err);
+        match failed.first() {
+            Some((name, why)) if given.is_empty() => {
+                // A new key that nobody took is not remembered: its other half is thrown away.
+                if matches!(change, Change::Add { .. }) {
+                    match before {
+                        Some(before) => perm::write_file(&path, &before, 0o600, true)?,
+                        None => std::fs::remove_file(&path).map_err(|error| Failure::io(&path.display().to_string(), &error))?,
+                    }
+                }
+                Err(Failure::new(exit::FAILED, "deploy-not-given", format!("no server took the deploy keys; {name}: {why}")))
+            }
+            _ => Ok(Report { keys, given, failed }),
+        }
+    }
+
+    /// Tells the servers of the site that `new` has it too, so that they share the keys and their versions. `false` when the site has no deploy
+    /// keys. The servers `from` are asked, and every one that the list names stays on it.
+    ///
+    /// # Errors
+    ///
+    /// As [`change`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn give(ssh: &dyn SshTransport, home: &Home, from: &[String], new: &str, site: &str, now: u64, rng: &mut dyn Rng, err: &mut dyn Write) -> Result<bool, Failure> {
+        // A server whose program does not know deploy keys has none.
+        let Ok(held) = read(ssh, home, from, site, now) else { return Ok(false) };
+        if held.held.is_none_or(|held| held.keys.is_empty()) {
+            return Ok(false);
+        }
+        let mut servers = from.to_vec();
+        servers.push(new.to_string());
+        change(ssh, home, &servers, site, &Change::Servers, now, rng, err).map(|_| true)
+    }
+}
+
+#[cfg(all(test, unix))]
+#[path = "owner_test.rs"]
+mod tests;

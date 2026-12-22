@@ -296,7 +296,7 @@ static SITE_CHECK_FLAGS: [Flag; 2] = [
     Flag { name: "network", value: Some("NAME"), help: "the network of the site (default: the network the site was deployed to, else the only network there is)" },
 ];
 
-static DEPLOY_FLAGS: [Flag; 18] = [
+static DEPLOY_FLAGS: [Flag; 27] = [
     Flag { name: "percent", value: Some("N"), help: "the share of the visitors that get the new version: a whole number from 0 to 100, with or without % (default: deploy.percent of azproxy.json, else 100)" },
     Flag { name: "site", value: Some("HOST"), help: "the site, by its host: one of the hosts of the file, or with no file the site to give a share to (default: all the hosts of the file; the site this folder was deployed as before)" },
     Flag { name: "network", value: Some("NAME"), help: "every server of this network, one after the other over ssh (default: the network the site was deployed to, else the only network there is)" },
@@ -315,6 +315,29 @@ static DEPLOY_FLAGS: [Flag; 18] = [
     Flag { name: "email", value: Some("ADDRESS"), help: "with --acme: an address for the authority to write to (optional, typed here only)" },
     Flag { name: "staging", value: None, help: "with --acme: the staging service of Let's Encrypt, whose certificates are for trying" },
     Flag { name: "new-account", value: None, help: "with --acme: make a new account key (see azproxy help cert)" },
+    Flag { name: "key-env", value: Some("NAME"), help: "upload the folder over HTTPS with the deploy key in this variable of the environment (azproxy help deploy-key), for a CI job: no login on a server and no key of yours is needed. NAME is the name of the variable, never the key" },
+    Flag { name: "key-file", value: Some("FILE"), help: "the same, with the deploy key in this file" },
+    Flag { name: "key-stdin", value: None, help: "the same, with the deploy key on the standard input" },
+    Flag { name: "preview", value: None, help: "with a deploy key: only who has the link sees the version. The link is printed" },
+    Flag { name: "ask", value: None, help: "with a deploy key: the version waits until a person lets it live (azproxy deploy-key approve)" },
+    Flag { name: "minutes", value: Some("N"), help: "with --preview: how long the link works (default 10080, 7 days, which is the most)" },
+    Flag { name: "commit", value: Some("ID"), help: "with a deploy key: the commit, for the list of the owner (default: what GitHub, Forgejo, GitLab or azci say in the environment)" },
+    Flag { name: "at", value: Some("ADDRESS"), help: "with a deploy key: ask this server and not the addresses of the site's name, ADDRESS or ADDRESS:PORT; can be given more than once. http://127.0.0.1:PORT is a proxy on this computer" },
+    Flag { name: "json", value: None, help: "with a deploy key: print what was done as one line of JSON, with the link of a preview" },
+];
+
+static DEPLOY_KEY_FLAGS: [Flag; 11] = [
+    Flag { name: "site", value: Some("HOST"), help: "the site" },
+    Flag { name: "proxy", value: Some("NAME"), help: "the proxy that serves the site (a name of this computer)" },
+    Flag { name: "network", value: Some("NAME"), help: "every proxy of this network: they hold the same keys, and a key that is stopped is over on each of them" },
+    Flag { name: "root", value: Some("DIR"), help: "the state folder of a proxy that runs on this computer (run as the user the proxy runs as)" },
+    Flag { name: "may", value: Some("WORD"), help: "create: what the key may do. preview: versions that only who has their link sees. ask: these, and versions that wait until you let them live. live: all of it, and versions that are live at once" },
+    Flag { name: "days", value: Some("N"), help: "create: the key ends after N days, 1 to 366 (default 90)" },
+    Flag { name: "previews", value: Some("N"), help: "create: at most N previews are open at the same moment, 0 to 8 (default 4); a new one closes the oldest" },
+    Flag { name: "mb-day", value: Some("N"), help: "create: at most N MiB in 24 hours (default 1024)" },
+    Flag { name: "key-file", value: Some("FILE"), help: "create: write the key into this new file, which only you can read, and do not show it" },
+    Flag { name: "yes", value: None, help: "approve: also when the version asks for something new" },
+    JSON_FLAG,
 ];
 
 static ROOT_ONLY: [Flag; 1] = [ROOT_FLAG];
@@ -368,7 +391,7 @@ static ANNOUNCE_FLAGS: [Flag; 4] = [
 ];
 
 /// Every command, in the order the help prints them.
-pub static COMMANDS: [Command; 41] = [
+pub static COMMANDS: [Command; 42] = [
     Command {
         name: "install",
         summary: "put azproxy on a server over ssh and start it, or bring it to this version",
@@ -399,7 +422,7 @@ pub static COMMANDS: [Command; 41] = [
     Command {
         name: "deploy",
         summary: "put a folder, a .sdt file or a public link of a page on the servers and say who sees it (signed)",
-        usage: "deploy [FOLDER | FILE.sdt | LINK] [--percent N] [--site HOST] [--network NAME | --proxy NAME | --root DIR] [--version N] [--old N] [--allow PATH] [--valid-days N] [--php-runtime DIR] [--secret-ok PLACE] [--public-code CODE] [--acme --accept-terms [--email ADDRESS] [--staging] [--new-account]] [--limit NAME=VALUE]",
+        usage: "deploy [FOLDER | FILE.sdt | LINK] [--percent N] [--site HOST] [--network NAME | --proxy NAME | --root DIR] [--version N] [--old N] [--allow PATH] [--valid-days N] [--php-runtime DIR] [--secret-ok PLACE] [--public-code CODE] [--acme --accept-terms [--email ADDRESS] [--staging] [--new-account]] [--limit NAME=VALUE] | deploy FOLDER (--key-env NAME | --key-file FILE | --key-stdin) [--site HOST] [--preview | --ask] [--minutes N] [--commit ID] [--at ADDRESS] [--json]",
         details: "deploy puts one version of a site on the servers and says who sees it. FOLDER is packaged first, with the checks of azproxy help package; FILE.sdt is read back on this computer before anything is sent. The file goes over ssh (the host key is checked first) to every server of the network (--network, else the network this site was deployed to, else the only network there is), to the one server of --proxy, or to the proxy of this computer with --root. Each server checks the file against the key that signed the first one, and that the version is not older than the live one (refuse-older). A file that names several hosts goes to every server once for each host; --site picks one of them. The first time give the folder; azproxy remembers the site and the network for it, so the next time azproxy deploy FOLDER is enough.\n\nLINK is the whole link of a public page, with the part after the #, as azproxy help follow shows it: https://drive.azlin.io/l/abcdefghijkl#pk=<64 hexadecimal digits>. Quote it in your shell. The proxy of --proxy NAME, every proxy of --network NAME (with --site HOST) or the proxy of this computer with --root DIR follows the link and takes each new file that the publisher of the link signed; the file comes from the link, and the proxy asks the link every poll-seconds.\n\nThen the control key signs a record that gives the new version its share. --percent N is a whole number from 0 to 100, with or without the %; without it the share is deploy.percent of azproxy.json, else 100. At 100 everybody gets the new version. Below 100, N of every 100 visitors get it and the rest keep the version that is live (or the old one of the share that is on). At 0 the version is on the servers and nobody sees it; azproxy preview shows it to one browser.\n\nThe first version of a site is live for everybody at once. After it the site is in the mode staged: a new version is put on the servers, the version that is live keeps answering, and the share says who sees the new one. With \"first\": \"staged\" under deploy in azproxy.json the first version is kept too, and so is each next one until a version has been live: nobody sees the site until azproxy deploy --percent 100. A site in the mode auto (azproxy site mode) goes live with each file at once, so a share below 100 is refused with the command that switches the mode. A site of the kind wasix is taken by a proxy that has the app runner (azproxy install --runner): the runner answers the requests for the app, and the proxy answers the files that the site names in [[routes.static]] from its tree.\n\nWith no FOLDER and no file, azproxy deploy --percent N gives the share to the version that is on the servers already: the version of the share that is on, else the newest staged one. --version N names another: the number of a build that this computer made or any number the servers name (also a build of CI); --old N names the version that the rest of the visitors keep. azproxy deploy alone is --percent 100. Run in the folder that was deployed, it has all it needs: the site is the one of the folder and the servers are its network. The servers are asked only for what was not named.\n\nA visitor stays on one version. The first request picks a bucket from 0 to 9999 and sets it in a cookie for a day. A client that sends no cookie gets its bucket from a hash of the site, the version, the address of its connection and its User-Agent. It gets the same version every time, from every proxy of the network. Visitors behind one address with one browser share a bucket, so for them the share is uneven; a CDN in front makes it uneven for every visitor of one edge. When the share rises, nobody goes back to the old version.\n\nWhile a share is on, the answers of the site are private to one visitor in a cache (Vary: Cookie, Cache-Control: private).\n\nProxies switch one after the other. A proxy that has not read the record yet answers by the old rule: the time is the next look at the control link (poll-seconds), or the loop of ssh over the members of a network. A proxy that does not have the version yet keeps serving what it served until the version is there and verified. azproxy status says what each proxy does.\n\nA server that fails is said, the others go on, and the exit status is the one of the first failure; run the same deploy again and a server that has the file takes it as it is. The file is kept in the folder of azproxy as the newest build of the site (builds/HOST.sdt); azproxy package FOLDER FILE.sdt makes the file that you publish at a link or keep.\n\n--acme asks Let's Encrypt for the certificate of the site once the file is on the servers, as azproxy help cert tells (one server of a network orders it and the others take it). The name of the site must already have an address of one of the servers: when it has none, the line names the addresses of the servers and the command that orders the certificate after the record is made. A site that has a certificate in place keeps it.",
         flags: &DEPLOY_FLAGS,
         positionals: 1,
@@ -494,6 +517,15 @@ pub static COMMANDS: [Command; 41] = [
         flags: &ACCESS_FLAGS,
         positionals: 1,
         examples: &["azproxy access show --site shop.example.org --network main", "azproxy access set --site shop.example.org --network main < access.json", "azproxy access invite --site intern.example.org --member anna@example.org --proxy pages"],
+    },
+    Command {
+        name: "deploy-key",
+        summary: "keys that let a CI job put versions on one site: create, list, stop",
+        usage: "deploy-key (create NAME --may (preview | ask | live) | list | revoke NAME | approve VERSION) --site HOST (--proxy NAME | --network NAME | --root DIR) [--days N] [--previews N] [--mb-day N] [--key-file FILE] [--yes] [--json]",
+        details: "A deploy key is for a program that has no account on your servers, a CI job for one. It puts versions of one site on every server of the site, over HTTPS: azproxy deploy FOLDER --key-env NAME. create makes a key, signs the list of the site's keys with your control key and shows the key once. list shows the keys, when each was used last, from where and for which commit, and the versions that wait for you. revoke stops a key on every server; its previews close, and what is live stays. approve lets a version live that waits.\n\nA version of a key never asks for more than the last version that you put on the site yourself: no new host, secret, database, file or program. So the site needs a first version from you (azproxy deploy FOLDER). A key with ask may send such a version; it waits, and approve shows what is new.\n\nWhoever has the key can change what the site shows. For a site with an app that is its program too, which reads the secrets and the database of the site. A preview is on the address of the site, so a site with an app, server functions or a sign-in takes previews from a key that may go live only.",
+        flags: &DEPLOY_KEY_FLAGS,
+        positionals: 2,
+        examples: &["azproxy deploy-key create GitHub --may preview --site docs.example.org --network main", "azproxy deploy-key list --site docs.example.org --network main", "azproxy deploy-key approve 14 --site docs.example.org --network main", "azproxy deploy-key revoke GitHub --site docs.example.org --network main"],
     },
     Command {
         name: "line",

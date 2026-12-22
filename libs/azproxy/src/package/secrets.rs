@@ -11,7 +11,7 @@
 //!
 //! What it looks for:
 //! - private keys (keyfind): OpenSSH, PEM, PKCS#8, PuTTY, PGP, also inside a JSON string; `id_rsa`-style names, `.ppk` and keystores;
-//! - tokens by their known prefixes: Stripe, AWS, GitHub, GitLab, Slack, Google, SendGrid, Anthropic, OpenAI;
+//! - tokens by their known prefixes: Stripe, AWS, GitHub, GitLab, Slack, Google, SendGrid, Anthropic, OpenAI, and the deploy keys of azproxy;
 //! - assignments of a literal to a name that says password, secret, token or key (`.env`, PHP arrays and `define`, JSON, YAML, URLs);
 //! - `IDENTIFIED BY '...'` and a literal password in `new PDO(...)`, `mysqli_connect(...)`;
 //! - `.env` files (not `.env.example`).
@@ -387,7 +387,7 @@ const fn prefix(text: &'static [u8], kind: &'static str, class: Class, min: usiz
     Prefix { text, kind, class, min, exact: None, upper: false, extra }
 }
 
-static PREFIXES: [Prefix; 24] = [
+static PREFIXES: [Prefix; 25] = [
     prefix(b"sk_live_", "stripe-secret-key", Class::Live, 16, b""),
     prefix(b"sk_test_", "stripe-secret-key", Class::Live, 16, b""),
     prefix(b"rk_live_", "stripe-restricted-key", Class::Live, 16, b""),
@@ -412,6 +412,8 @@ static PREFIXES: [Prefix; 24] = [
     prefix(b"sk-ant-", "anthropic-key", Class::Live, 32, b"_-"),
     prefix(b"sk-proj-", "openai-key", Class::Live, 32, b"_-"),
     prefix(b"SG.", "sendgrid-key", Class::Live, 60, b"_-."),
+    // The host, the suite and 64 digits.
+    prefix(b"azlin-deploy-1:", "azlin-deploy-key", Class::Live, 68, b":.-"),
 ];
 
 fn prefixed(line: &[u8], out: &mut Hits) {

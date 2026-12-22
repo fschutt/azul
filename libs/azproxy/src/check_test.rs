@@ -17,7 +17,7 @@ fn info(version: u64, byte: char) -> SiteInfo {
         mode: "auto".to_string(),
         live: Some(VersionRef { version, root: root(byte) }),
         staged: Vec::new(),
-        older: Vec::new(),
+        older: Vec::new(), highest: 0,
         rollout: None,
         previews: PreviewInfo::default(),
         bytes: 0,

@@ -421,6 +421,25 @@ fn a_version_that_the_runner_gave_up_is_announced_again_after_a_while() {
     assert!(fake.seen().last().unwrap().starts_with("POST /v1/version"), "{:?}", fake.seen());
 }
 
+/// A preview of a deploy key had the number of the version that the owner put live after it: its program never answers for the site.
+#[test]
+fn a_program_with_the_same_number_and_other_files_is_stopped_and_not_switched_to() {
+    let dir = TempDir::new("app");
+    let shared = Shared::new(Some(version(&dir, 6)));
+    let store = store_of(&dir);
+    let fake = fake_runner(&socket_for(proxy_of(&dir).root()));
+    let own = shared.get().unwrap().dir().display().to_string();
+    let state = |dir: &str| format!(r#"{{"sites":{{"{HOST}":{{"live":5,"versions":[{{"version":6,"state":"ready","dir":"{dir}"}}]}}}}}}"#);
+    let mut last = String::new();
+    fake.says(200, &state("/somewhere/versions/6-of-the-preview"));
+    assert!(sync(&store, &shared, 100, &mut last, &mut |_| {}), "it looks again soon");
+    let seen = fake.seen();
+    assert!(seen.iter().any(|line| line.contains("stop")) && !seen.iter().any(|line| line.contains("switch")), "{seen:?}");
+    fake.says(200, &state(&own));
+    sync(&store, &shared, 101, &mut last, &mut |_| {});
+    assert!(fake.seen().iter().any(|line| line.contains("switch")), "{:?}", fake.seen());
+}
+
 /// A version that ran as a preview worked on a copy of the database. When it goes live it is announced again, so that the runner starts it on
 /// the folders of the site, and it is not switched to as it is.
 #[test]
@@ -481,7 +500,7 @@ fn a_version_that_is_to_go_live_by_itself_and_is_a_preview_now_is_announced_agai
     let store = store_of(&dir);
     let fake = fake_runner(&socket_for(proxy_of(&dir).root()));
     let shared = Shared::new(Some(version(&dir, 1)));
-    let preview = crate::rollout::Preview { token: crate::plan::token_hash(HOST, "tok1"), until: 1_000, site: Arc::new(version(&dir, 2)) };
+    let preview = crate::rollout::Preview { token: crate::plan::token_hash(HOST, "tok1"), until: 1_000, site: Arc::new(version(&dir, 2)), of_key: false };
     shared.set_picture(crate::rollout::Picture { host: HOST.to_string(), previews: vec![preview], ..crate::rollout::Picture::default() });
     let mut last = String::new();
     for (next, asks) in [("2", 1), ("null", 0)] {
@@ -753,7 +772,7 @@ fn a_preview_only_path_reaches_the_app_with_an_active_preview_link_only() {
     let shared = Arc::new(Shared::new(None));
     shared.set_arc(Arc::clone(&site));
     let until = 1_800_000_100;
-    shared.set_picture(crate::rollout::Picture { host: HOST.to_string(), previews: vec![crate::rollout::Preview { token: crate::plan::token_hash(HOST, "tok1"), until, site: Arc::clone(&site) }], ..crate::rollout::Picture::default() });
+    shared.set_picture(crate::rollout::Picture { host: HOST.to_string(), previews: vec![crate::rollout::Preview { token: crate::plan::token_hash(HOST, "tok1"), until, site: Arc::clone(&site), of_key: false }], ..crate::rollout::Picture::default() });
     let sites = Arc::new(Sites::with_runner(socket));
     sites.add(HOST, Arc::clone(&shared));
     let time = Arc::new(std::sync::atomic::AtomicU64::new(1_800_000_000));
@@ -965,7 +984,7 @@ fn an_app_behind_plain_pages_is_reached_by_its_share_and_by_a_preview_link() {
 
     let shared = Shared::new(None);
     shared.set_arc(Arc::clone(&plain));
-    let preview = crate::rollout::Preview { token: crate::plan::token_hash(HOST, "tok1"), until: 1_800_000_100, site: Arc::clone(&app) };
+    let preview = crate::rollout::Preview { token: crate::plan::token_hash(HOST, "tok1"), until: 1_800_000_100, site: Arc::clone(&app), of_key: false };
     shared.set_picture(crate::rollout::Picture { host: HOST.to_string(), previews: vec![preview], ..crate::rollout::Picture::default() });
     with_server(&dir, shared, |ask, fake| {
         let owner = "Cookie: azp-preview=tok1\r\n";

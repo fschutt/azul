@@ -37,7 +37,7 @@ use crate::{
 pub const REFILL_HIT_SECONDS: u64 = 300;
 
 /// See [`Runner::stamp`].
-type Stamp = (Option<std::ffi::OsString>, Option<std::time::SystemTime>, usize, Option<std::time::SystemTime>, (bool, u64), Option<std::time::SystemTime>);
+type Stamp = (Option<std::ffi::OsString>, Option<std::time::SystemTime>, usize, Option<std::time::SystemTime>, (bool, u64), [Option<std::time::SystemTime>; 2]);
 
 /// What a look needs besides the store.
 pub struct Runner<'a> {
@@ -218,7 +218,9 @@ impl Runner<'_> {
         let certificate = std::fs::metadata(self.store.bundle_file()).and_then(|meta| meta.modified()).ok();
         // The owner's word to the browsers is for the moment when something is broken.
         let switch = std::fs::metadata(crate::webclient::switch::file_of(self.store)).and_then(|meta| meta.modified()).ok();
-        (self.current_name(), planned, self.store.versions().len(), certificate, (self.shared.is_pinned(), self.shared.kept.steps().wrapping_add(self.shared.nudges())), switch)
+        // The previews of the deploy keys: open within a second of the upload, and closed within one of the stop of the key.
+        let previews = std::fs::metadata(crate::deploykey::take::previews_file(self.store)).and_then(|meta| meta.modified()).ok();
+        (self.current_name(), planned, self.store.versions().len(), certificate, (self.shared.is_pinned(), self.shared.kept.steps().wrapping_add(self.shared.nudges())), [switch, previews])
     }
 
     /// The seconds to wait after `failures` looks in a row that could not reach the place.
@@ -271,6 +273,9 @@ impl Runner<'_> {
                 continue;
             }
             let before = self.stamp();
+            for line in crate::deploykey::take::settle(self.store, self.limits, clock()) {
+                log(&line);
+            }
             let planned = self.take_plan();
             if planned != last_plan {
                 if let Some(note) = &planned {

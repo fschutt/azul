@@ -62,6 +62,7 @@ azproxy status
 - [Who may visit](/pages/proxy/docs/access): sign-in modes (anonymous, identity provider, passkeys, team only, key as account), preview links, denied paths, rate limits.
 - [A database for a page](/pages/proxy/docs/database): backends and approved statements.
 - [Send a page for approval](/pages/proxy/docs/approval): what the admin reads before a page goes live.
+- [Deploy keys](/pages/proxy/docs/deploy-keys): a CI job puts versions of one site on the servers without a login.
 - [A log that can be checked](/pages/proxy/docs/audit-log): every write and refusal, with a chain check.
 - [Limits](/pages/proxy/docs/limits): every cap of the proxy and of the `.sdt` file, and how to change it.
 - [AzWorkspace](/pages/proxy/docs/workspace): what AzWorkspace shows and does for pages.

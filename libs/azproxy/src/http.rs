@@ -235,6 +235,8 @@ pub struct Extras {
     pub page: bool,
     /// The page the visitor came from ([`crate::numbers`] keeps its host at most).
     pub referrer: Option<String>,
+    /// Whether a browser fetches the script of a service worker (`Service-Worker: script`).
+    pub service_worker: bool,
     /// The version that the tab of a kept site shows (`Azl-Version`, [`crate::webclient`]).
     pub azl_version: Option<String>,
 }
@@ -260,6 +262,8 @@ pub fn extras(head: &[u8]) -> Extras {
             extras.page |= value.contains("text/html");
         } else if name.eq_ignore_ascii_case("referer") && extras.referrer.is_none() {
             extras.referrer = Some(value.trim().chars().take(MAX_USER_AGENT_CHARS).collect());
+        } else if name.eq_ignore_ascii_case("service-worker") {
+            extras.service_worker = true;
         } else if name.eq_ignore_ascii_case("azl-version") {
             extras.azl_version = crate::webclient::version_of(value);
         }
@@ -584,6 +588,14 @@ pub fn make_private(response: &mut Response) {
         }
     }
     response.headers.push(("Vary", "Cookie".to_string()));
+}
+
+/// Makes an answer one that nobody keeps, whatever the rules of the site say.
+pub fn never_stored(response: &mut Response) {
+    let cached = |name: &str| ["cache-control", "expires", "surrogate-control"].iter().any(|known| name.eq_ignore_ascii_case(known)) || name.to_ascii_lowercase().ends_with("-cache-control");
+    response.headers.retain(|(name, _)| !cached(name));
+    response.extra.retain(|(name, _)| !cached(name));
+    response.headers.push(("Cache-Control", "no-store".to_string()));
 }
 
 /// Makes an answer the one of a visitor who has signed in: `Cache-Control` says `private`, whatever the rules of the site say, and no shared

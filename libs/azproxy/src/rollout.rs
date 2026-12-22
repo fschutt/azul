@@ -17,7 +17,7 @@
 //! While a site is in between (a share is on, or a grant has not run out) its answers are private to one visitor for every
 //! cache: `Vary: Cookie`, and `private` in `Cache-Control`.
 
-use std::{net::IpAddr, sync::Arc};
+use std::{net::IpAddr, path::PathBuf, sync::Arc};
 
 use azdrive_cli::tools::exit::Failure;
 use azlin_sdt::text::hex;
@@ -53,6 +53,8 @@ pub struct Preview {
     pub token: [u8; HASH_BYTES],
     pub until: u64,
     pub site: Arc<Site>,
+    /// Whether a deploy key made it and not the owner.
+    pub of_key: bool,
 }
 
 /// A share of the visitors that gets `new`; the rest gets `old`.
@@ -176,6 +178,14 @@ pub fn holds_preview(shared: &Shared, cookie: Option<&str>, now: u64) -> bool {
     find_grant(&picture.host, &active, token).is_some()
 }
 
+/// Whether the `Cookie` header holds the token of a preview that a deploy key made and that is still on.
+#[must_use]
+pub fn holds_preview_of_key(shared: &Shared, cookie: Option<&str>, now: u64) -> bool {
+    let picture = shared.picture();
+    let active: Vec<&Preview> = picture.previews.iter().filter(|preview| preview.until > now && preview.of_key).collect();
+    !active.is_empty() && cookie.and_then(|header| cookie_value(header, PREVIEW_COOKIE)).is_some_and(|token| find_grant(&picture.host, &active, token).is_some())
+}
+
 /// Which version answers this request, and what goes with the answer.
 #[must_use]
 pub fn choose(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now: u64) -> Chosen {
@@ -244,12 +254,44 @@ pub fn take(store: &Store, limits: &Limits, shared: &Shared) -> Option<String> {
     take_with_memory(store, limits, shared, None)
 }
 
+/// Puts the previews of the deploy keys behind what the owner wants, as far as there is memory: they never keep a plan of his from being
+/// applied. Gives their tokens.
+fn add_previews_of_keys(store: &Store, limits: &Limits, plan: &mut Plan) -> Vec<[u8; HASH_BYTES]> {
+    let grants = crate::deploykey::take::grants(store);
+    if grants.is_empty() {
+        return Vec::new();
+    }
+    let host = store.site_name().unwrap_or_default();
+    let proxy = Store::new(store.proxy_root());
+    let pinned = crate::memory::PinnedList::load(&proxy).unwrap_or_default();
+    let is_pinned = pinned.contains(&host);
+    let needs = |dir: PathBuf| {
+        let (index, bodies) = crate::memory::measure_version_memory(&dir);
+        if is_pinned { index.saturating_add(bodies) } else { index }
+    };
+    let all = if is_pinned { limits.pin_budget_bytes().saturating_sub(crate::memory::other_pinned_bytes(&proxy, &pinned, Some(&host))) } else { limits.site_memory_bytes() };
+    let live = store.current().ok().flatten();
+    let own = plan.roots().iter().filter_map(|root| store.version_dir(root)).filter(|dir| Some(dir) != live.as_ref()).chain(live.clone()).fold(0u64, |sum, dir| sum.saturating_add(needs(dir)));
+    let mut room = all.saturating_sub(own);
+    let mut tokens = Vec::new();
+    for grant in grants {
+        let more = if plan.names(&grant.root) { 0 } else { store.version_dir(&grant.root).map_or(u64::MAX, needs) };
+        if more <= room {
+            room -= more;
+            tokens.push(grant.token);
+            plan.grants.push(grant);
+        }
+    }
+    tokens
+}
+
 /// [`take`], enforcing the pinned memory budget for pinned sites and coordinating with `memory` when present.
 pub fn take_with_memory(store: &Store, limits: &Limits, shared: &Shared, memory: Option<&crate::memory::MemoryPool>) -> Option<String> {
-    let plan = match Plan::load(store) {
+    let mut plan = match Plan::load(store) {
         Ok(plan) => plan,
         Err(failure) => return Some(format!("the plan of this site is damaged and is not applied: {}", failure.message)),
     };
+    let of_keys = add_previews_of_keys(store, limits, &mut plan);
     let before = shared.picture();
     if before.complete && before.plan == plan {
         return None;
@@ -337,7 +379,7 @@ pub fn take_with_memory(store: &Store, limits: &Limits, shared: &Shared, memory:
             return Some(format!("the rollout cannot make version {} live: {}", site.version, failure.message));
         }
     }
-    let previews: Vec<Preview> = plan.grants.iter().filter_map(|grant| find(&grant.root).map(|site| Preview { token: grant.token, until: grant.until, site })).collect();
+    let previews: Vec<Preview> = plan.grants.iter().filter_map(|grant| find(&grant.root).map(|site| Preview { token: grant.token, until: grant.until, site, of_key: of_keys.contains(&grant.token) })).collect();
     let complete = missing.is_empty();
     // Before the first visitor gets the new version: from here on the two are compared.
     match (&split, &plan.rollout) {

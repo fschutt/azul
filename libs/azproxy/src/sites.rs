@@ -49,6 +49,8 @@ pub struct Sites {
     http2: Arc<crate::http2::Switch>,
     /// The key the visitors of today are counted with, once `azproxy serve` counts ([`crate::numbers`]).
     count_keys: OnceLock<Arc<crate::numbers::key::Keys>>,
+    /// The way in of the deploy keys.
+    uploads: Arc<crate::deploykey::door::Uploads>,
 }
 
 /// What the plain listener does with a request.
@@ -134,6 +136,12 @@ impl Sites {
     #[must_use]
     pub fn http2(&self) -> &Arc<crate::http2::Switch> {
         &self.http2
+    }
+
+    /// The way in of the deploy keys of all sites.
+    #[must_use]
+    pub fn uploads(&self) -> &Arc<crate::deploykey::door::Uploads> {
+        &self.uploads
     }
 
     /// The WebSockets of the pages of all sites.

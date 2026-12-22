@@ -25,7 +25,7 @@ use std::{fs, path::PathBuf};
 
 use azdrive_cli::tools::{exit::Failure, perm};
 use azlin_sdt::{
-    asks::{self, Asks, Group},
+    asks::{self, Ask, Asks, Group},
     sdtfile::{self, OpenOptions, SdtFile},
     source::ReadAt,
     text::{hex, unhex},
@@ -242,9 +242,7 @@ impl Approval {
         if new.is_empty() {
             return Ok(Ok(()));
         }
-        let names: Vec<String> = new.iter().take(NAMED).map(|ask| if ask.group == Group::Closed { format!("no longer {}", asks::short(&ask.to_string())) } else { asks::short(&ask.to_string()) }).collect();
-        let more = if new.len() > NAMED { format!(" and {} more", new.len() - NAMED) } else { String::new() };
-        refuse(format!("it asks for something new: {}{more}", names.join(", ")))
+        refuse(format!("it asks for something new: {}", self::named(&new)))
     }
 
     /// What the approved build asks for; `None` before the proxy took it.
@@ -261,6 +259,13 @@ impl Approval {
         }
         Asks::from_text(rest).map(Some).map_err(|_| damaged())
     }
+}
+
+/// The first few of the asks `new`, for a refusal.
+pub(crate) fn named(new: &[&Ask]) -> String {
+    let names: Vec<String> = new.iter().take(NAMED).map(|ask| if ask.group == Group::Closed { format!("no longer {}", asks::short(&ask.to_string())) } else { asks::short(&ask.to_string()) }).collect();
+    let more = if new.len() > NAMED { format!(" and {} more", new.len() - NAMED) } else { String::new() };
+    format!("{}{more}", names.join(", "))
 }
 
 /// Notes that the proxy took `file` for the site `host`: when it is the approved build, what it asks for is kept, and the builds after it

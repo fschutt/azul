@@ -130,6 +130,8 @@ pub fn change_here(proxy: &Store, site: &str, change: &Change, keys: &SigningKey
 }
 
 #[cfg(feature = "install")]
+pub(crate) use remote::{hand_out, id_of, run_command};
+#[cfg(feature = "install")]
 pub use remote::{before_push, change, check_on, give, read, Holding, Read, Report, Trust};
 
 #[cfg(feature = "install")]
@@ -209,6 +211,15 @@ mod remote {
 
     /// Runs `azproxy access WORDS --site SITE` on the server `name`.
     fn run_on(ssh: &dyn SshTransport, home: &Home, name: &str, site: &str, words: &str) -> Result<Output, Failure> {
+        run_command(ssh, home, name, "access", site, words).map_err(|failure| if failure.code == "command-old" { too_old(name) } else { failure })
+    }
+
+    /// Runs `azproxy COMMAND WORDS --site SITE` on the server `name`. The words are the ones of this program and of no person.
+    ///
+    /// # Errors
+    ///
+    /// `command-old` for a server whose program has no such command, and the failures of ssh and of the command.
+    pub(crate) fn run_command(ssh: &dyn SshTransport, home: &Home, name: &str, command: &str, site: &str, words: &str) -> Result<Output, Failure> {
         let record = home.record(name)?;
         let instance = record.server()?;
         let (user, host) = split_login(&record.login)?;
@@ -217,21 +228,21 @@ mod remote {
         remote.validate()?;
         trust_host(ssh, home, host, record.ssh_port, None, &mut |_| false)?;
         let script = format!(
-            "set -eu\n{}ROOT={}\nBIN={}\nif [ ! -x \"$BIN\" ] || [ ! -d \"$ROOT\" ]; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi\n$AS \"$BIN\" access {words} --site {} --root \"$ROOT\" </dev/null\n",
+            "set -eu\n{}ROOT={}\nBIN={}\nif [ ! -x \"$BIN\" ] || [ ! -d \"$ROOT\" ]; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi\n$AS \"$BIN\" {command} {words} --site {} --root \"$ROOT\" </dev/null\n",
             instance.privilege(),
             instance.root_word(),
             instance.binary(),
             sh_quote(site),
         );
         let output = remote.run(&script, SCRIPT_SECONDS)?;
-        // A program from before the sign-in ends like this: it has no such command.
-        if output.code == exit::USAGE && output.stderr.contains("there is no command \"access\"") {
-            return Err(too_old(name));
+        // A program from before the command ends like this.
+        if output.code == exit::USAGE && output.stderr.contains(&format!("there is no command {command:?}")) {
+            return Err(Failure::new(exit::REFUSED, "command-old", format!("{name} does not know azproxy {command}: bring its program up to date first (azproxy update {name})")));
         }
         if output.code == 0 {
             Ok(output)
         } else {
-            Err(script_failure(&output, "access"))
+            Err(script_failure(&output, command))
         }
     }
 
@@ -247,7 +258,7 @@ mod remote {
     }
 
     /// The fingerprint of the server `name`.
-    fn id_of(home: &Home, name: &str) -> Result<String, Failure> {
+    pub(crate) fn id_of(home: &Home, name: &str) -> Result<String, Failure> {
         Ok(fingerprint(&home.record(name)?.bridge_public))
     }
 
@@ -338,8 +349,8 @@ mod remote {
         }
     }
 
-    /// Signs `access` and gives it to `names`, one after the other.
-    fn hand_out(ssh: &dyn SshTransport, home: &Home, names: &[String], text: &str, rng: &mut dyn Rng, err: &mut dyn Write) -> (Vec<String>, Vec<(String, String)>) {
+    /// Gives the signed `text` to `names`, one after the other: who took it, and who did not with the reason.
+    pub(crate) fn hand_out(ssh: &dyn SshTransport, home: &Home, names: &[String], text: &str, rng: &mut dyn Rng, err: &mut dyn Write) -> (Vec<String>, Vec<(String, String)>) {
         let (mut given, mut failed) = (Vec::new(), Vec::new());
         for name in names {
             // The sentence of a server that refuses is in the lines that it said.

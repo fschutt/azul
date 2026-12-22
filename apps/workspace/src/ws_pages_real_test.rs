@@ -132,6 +132,7 @@ fn site(host: &str, live: u64, staged: &[u64]) -> SiteInfo {
         live: Some(version(live)),
         staged: staged.iter().copied().map(version).collect(),
         older: Vec::new(),
+        highest: live,
         rollout: None,
         previews: PreviewInfo::default(),
         bytes: 2048,

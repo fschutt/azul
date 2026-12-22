@@ -70,6 +70,7 @@ pub fn rotation(kind: &str) -> &'static str {
         "aws-access-key-id" => "in AWS IAM, Security credentials of the user: make a new access key, then deactivate and delete this one",
         "github-token" => "on GitHub, Settings > Developer settings > tokens: delete it and make a new one",
         "gitlab-token" => "on GitLab, User settings > Access tokens: revoke it and make a new one",
+        "azlin-deploy-key" => "with azproxy deploy-key revoke on the computer of the owner, and azproxy deploy-key create for a new one",
         "slack-token" => "in the Slack app settings, OAuth & Permissions: rotate the token",
         "anthropic-key" | "openai-key" | "sendgrid-key" | "google-api-key" => "in the console of the provider: delete the key and make a new one",
         "password" | "db-password" | "sql-password" => "in the database: ALTER USER 'USER'@'HOST' IDENTIFIED BY 'NEW PASSWORD'; (MySQL, MariaDB)",
