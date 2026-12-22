@@ -40,6 +40,8 @@ pub(crate) const REDIAL_MS: u64 = 15_000;
 pub(crate) const PENDING_MS: u64 = 30_000;
 /// The most connections that wait for an announcement at one time.
 const MAX_PENDING: usize = 16;
+/// How long it is remembered when a device was last listed (ms).
+const SEEN_FOR_MS: u64 = 600_000;
 /// The most devices one answer of the service lists that are looked at.
 const MAX_LISTED: usize = 200;
 
@@ -169,7 +171,8 @@ pub(crate) fn plan_dials(
     plan
 }
 
-/// A connection that carries one conversation's chat.
+/// A conversation a connection carries. Two people who share several conversations (the channels of a team) have one connection and an
+/// entry here for each conversation: for each of them a member signed that the device is theirs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Conn {
     pub handle: u64,
@@ -180,6 +183,8 @@ pub(crate) struct Conn {
     pub device: String,
     /// The device was told which records of the conversation this one holds.
     pub have_sent: bool,
+    /// It was told a second time: the first list came before it knew this device for the conversation.
+    pub have_again: bool,
 }
 
 /// What a conversation's rendezvous needs next.
@@ -245,6 +250,8 @@ pub(crate) struct Incoming {
     pub took: usize,
     /// What goes out in answer or is passed on.
     pub out: Vec<Out>,
+    /// A person writes just now: the conversation and their device.
+    pub typing: Option<(String, String)>,
 }
 
 /// The connections of this device, by conversation.
@@ -255,8 +262,10 @@ pub(crate) struct Links {
     ticket: String,
     rooms: BTreeMap<String, RoomLink>,
     conns: Vec<Conn>,
-    /// The devices that announced themselves for a conversation: node id to (conversation, device key).
-    known: BTreeMap<String, (String, String)>,
+    /// The devices that announced themselves: node id to the device key by conversation.
+    known: BTreeMap<String, BTreeMap<String, String>>,
+    /// When a device was last listed on a rendezvous, by its device key.
+    seen: BTreeMap<String, u64>,
     pending: Vec<Pending>,
     /// Announcements to take off a rendezvous: (conversation, its room id, time to sign).
     leaving: Vec<(String, String, u64)>,
@@ -337,13 +346,23 @@ impl Links {
     }
 
     /// The rendezvous was read (`verified`: the devices a member of the conversation signed): they may connect for it, the connections
-    /// that waited for them are taken, and the ones this device dials are dialed.
+    /// that waited for them are taken, and the ones this device dials are dialed. A device that is no longer listed and not connected
+    /// is not expected any more.
     pub(crate) fn listed(&mut self, room: &str, verified: &[Verified], now: u64) {
         if let Some(link) = self.rooms.get_mut(room) {
             link.busy = false;
         }
+        let conns = &self.conns;
+        self.known.retain(|node, rooms| {
+            if !verified.iter().any(|p| p.node_id == *node) && !conns.iter().any(|c| c.node_id == *node && c.room == room) {
+                rooms.remove(room);
+            }
+            !rooms.is_empty()
+        });
+        self.seen.retain(|_, at| now.saturating_sub(*at) < SEEN_FOR_MS);
         for p in verified.iter().filter(|p| p.node_id != self.node) {
-            self.known.insert(p.node_id.clone(), (room.to_string(), p.device.clone()));
+            self.known.entry(p.node_id.clone()).or_default().insert(room.to_string(), p.device.clone());
+            self.seen.insert(p.device.clone(), now);
         }
         let waiting: Vec<Pending> = self.pending.iter().filter(|p| self.known.contains_key(&p.node_id)).cloned().collect();
         self.pending.retain(|p| !self.known.contains_key(&p.node_id));
@@ -352,14 +371,23 @@ impl Links {
                 self.hangups.push(p.handle);
             }
         }
+        // a device that is connected for another conversation carries this one too from now on
+        let linked: BTreeMap<String, u64> = self.conns.iter().map(|c| (c.node_id.clone(), c.handle)).collect();
+        for p in verified {
+            if let Some(handle) = linked.get(&p.node_id) {
+                self.take(*handle, &p.node_id);
+            }
+        }
         let connected: BTreeSet<String> = self.conns.iter().map(|c| c.node_id.clone()).collect();
+        let mut free = MAX_PEER_CONNECTIONS.saturating_sub(self.count());
         let Some(link) = self.rooms.get_mut(room) else { return };
         let plan = plan_dials(&self.node, verified, &connected, &link.dialed, now);
         for p in plan {
-            if self.conns.len() >= MAX_PEER_CONNECTIONS {
+            if free == 0 {
                 self.capped = true;
                 break;
             }
+            free -= 1;
             link.dialed.insert(p.node_id.clone(), (p.ticket.clone(), now));
             self.dials.push(Dial { node_id: p.node_id, ticket: p.ticket });
         }
@@ -372,25 +400,26 @@ impl Links {
         }
     }
 
-    /// A device that announced itself is a connection of its conversation (once). False: the limit.
+    /// A device that announced itself is a connection of every conversation it did so for (once each). False: the limit.
     fn take(&mut self, handle: u64, node_id: &str) -> bool {
-        let Some((room, device)) = self.known.get(node_id).cloned() else {
+        let Some(rooms) = self.known.get(node_id).filter(|rooms| !rooms.is_empty()).cloned() else {
             return false;
         };
-        if self.conns.iter().any(|c| c.handle == handle) {
-            return true;
-        }
-        if self.conns.len() >= MAX_PEER_CONNECTIONS {
+        if !self.conns.iter().any(|c| c.handle == handle) && self.count() >= MAX_PEER_CONNECTIONS {
             self.capped = true;
             return false;
         }
-        self.conns.push(Conn { handle, node_id: node_id.to_string(), room, device, have_sent: false });
+        for (room, device) in rooms {
+            if !self.conns.iter().any(|c| c.handle == handle && c.room == room) {
+                self.conns.push(Conn { handle, node_id: node_id.to_string(), room, device, have_sent: false, have_again: false });
+            }
+        }
         true
     }
 
     /// A connection came up (dialed or accepted).
     pub(crate) fn connected(&mut self, handle: u64, node_id: &str, now: u64) -> Arrived {
-        if let Some((room, _)) = self.known.get(node_id).cloned() {
+        if let Some(room) = self.known.get(node_id).and_then(|rooms| rooms.keys().next().cloned()) {
             return if self.take(handle, node_id) { Arrived::Chat(room) } else { Arrived::Refused };
         }
         if self.rooms.is_empty() || self.pending.len() >= MAX_PENDING {
@@ -402,16 +431,18 @@ impl Links {
         Arrived::Waiting
     }
 
-    /// A connection went. The conversation it carried, if it carried one.
+    /// A connection went. The (first) conversation it carried, if it carried one.
     pub(crate) fn disconnected(&mut self, handle: u64) -> Option<Conn> {
         self.pending.retain(|p| p.handle != handle);
-        let pos = self.conns.iter().position(|c| c.handle == handle)?;
-        let gone = self.conns.remove(pos);
+        let (gone, left): (Vec<Conn>, Vec<Conn>) = std::mem::take(&mut self.conns).into_iter().partition(|c| c.handle == handle);
+        self.conns = left;
         // Dialed again on the next read if it is still listed.
-        if let Some(link) = self.rooms.get_mut(&gone.room) {
-            link.dialed.remove(&gone.node_id);
+        for conn in &gone {
+            if let Some(link) = self.rooms.get_mut(&conn.room) {
+                link.dialed.remove(&conn.node_id);
+            }
         }
-        Some(gone)
+        gone.into_iter().next()
     }
 
     /// The connections that waited too long for their announcement are let go.
@@ -421,12 +452,34 @@ impl Links {
         self.hangups.extend(late);
     }
 
-    /// The conversation is no longer kept up to date: its connections end and nobody connects for it.
+    /// The conversation is no longer kept up to date: nobody connects for it, and the connections that carried nothing else end.
     pub(crate) fn forget(&mut self, room: &str) {
         self.rooms.remove(room);
-        self.hangups.extend(self.conns.iter().filter(|c| c.room == room).map(|c| c.handle));
+        let carried: Vec<u64> = self.conns.iter().filter(|c| c.room == room).map(|c| c.handle).collect();
         self.conns.retain(|c| c.room != room);
-        self.known.retain(|_, (r, _)| r != room);
+        self.hangups.extend(carried.into_iter().filter(|handle| !self.conns.iter().any(|c| c.handle == *handle)));
+        for rooms in self.known.values_mut() {
+            rooms.remove(room);
+        }
+        self.known.retain(|_, rooms| !rooms.is_empty());
+    }
+
+    /// Only `members` (device keys) take part in the conversation: the connection of any other device no longer carries it, and ends when
+    /// it carried nothing else.
+    pub(crate) fn only_members(&mut self, room: &str, members: &BTreeSet<&str>) {
+        let out: Vec<u64> =
+            self.conns.iter().filter(|c| c.room == room && !members.contains(c.device.as_str())).map(|c| c.handle).collect();
+        if out.is_empty() {
+            return;
+        }
+        self.conns.retain(|c| c.room != room || !out.contains(&c.handle));
+        self.known.retain(|_, rooms| {
+            if rooms.get(room).is_some_and(|device| !members.contains(device.as_str())) {
+                rooms.remove(room);
+            }
+            !rooms.is_empty()
+        });
+        self.hangups.extend(out.into_iter().filter(|handle| !self.conns.iter().any(|c| c.handle == *handle)));
     }
 
     /// The announcement of the conversation is to be taken off its rendezvous (signed at `ts`).
@@ -448,9 +501,15 @@ impl Links {
         self.conns.iter().filter(|c| c.room == room).map(|c| c.device.as_str()).collect()
     }
 
+    /// The devices that are connected, or were listed less than `span` ms ago.
+    pub(super) fn present(&self, now: u64, span: u64) -> BTreeSet<String> {
+        let listed = self.seen.iter().filter(|(_, at)| now.saturating_sub(**at) < span).map(|(device, _)| device.clone());
+        self.conns.iter().map(|c| c.device.clone()).chain(listed).collect()
+    }
+
     /// How many connections carry chat.
     pub(crate) fn count(&self) -> usize {
-        self.conns.len()
+        self.conns.iter().map(|c| c.handle).collect::<BTreeSet<u64>>().len()
     }
 
     /// The dials to make now.
@@ -610,6 +669,7 @@ impl Net {
                     return;
                 }
                 let verified = verified_peers(&slot.chat, parse_peers(body), self.links.node());
+                self.links.only_members(room, &slot.chat.members().map(|m| m.device.as_str()).collect());
                 self.links.listed(room, &verified, now);
             }
             _ => {}
@@ -648,35 +708,57 @@ impl Net {
         out
     }
 
-    /// A message from the device behind connection `handle`: a record of the conversation it carries (taken in; passed on to the other
-    /// devices of the conversation when it was new here), or the list of records the device holds (it gets the ones it lacks). A
-    /// connection that carries no conversation, a record of another conversation, or anything else is not taken.
+    /// The word that this device's person writes in `room`, for every device connected for it.
+    pub(crate) fn typing_out(&self, room: &str) -> Vec<Out> {
+        let Some(slot) = self.slots.get(room) else { return Vec::new() };
+        let bytes = super::typing_bytes(&slot.chat.room);
+        self.links.conns.iter().filter(|c| c.room == room).map(|c| Out { handle: c.handle, bytes: bytes.clone() }).collect()
+    }
+
+    /// The conversation of a message that names room `room` and came over connection `handle`: one the connection carries. None for any
+    /// other: a device is heard only in the conversations a member signed for it.
+    fn carried(&self, handle: u64, room: &str) -> Option<String> {
+        self.links
+            .conns
+            .iter()
+            .filter(|c| c.handle == handle)
+            .find(|c| self.slots.get(&c.room).is_some_and(|slot| slot.chat.room == room))
+            .map(|c| c.room.clone())
+    }
+
+    /// A message from the device behind connection `handle`: a record of a conversation it carries (taken in; passed on to the other
+    /// devices of the conversation when it was new here), the list of records the device holds (it gets the ones it lacks), or the word
+    /// that its person writes. A record of a conversation the connection does not carry, or anything else, is not taken.
     pub(crate) fn peer_message(&mut self, me: &Identity, handle: u64, bytes: &[u8]) -> Incoming {
         let mut incoming = Incoming::default();
-        let routes = self.links.routes();
-        let Some(key) = routing::room_of_conn(None, &[], &routes, handle).map(str::to_string) else {
-            return incoming;
-        };
-        let Some(slot) = self.slots.get_mut(&key) else {
-            return incoming;
-        };
-        if let Some(record) = ChatRecord::decode(bytes) {
-            if record.room != slot.chat.room {
-                return incoming;
-            }
+        if let Some(room) = super::here::read_typing(bytes) {
+            let device = |key: &str| self.links.conns.iter().find(|c| c.handle == handle && c.room == key).map(|c| c.device.clone());
+            incoming.typing = self.carried(handle, room).and_then(|key| device(&key).map(|device| (key, device)));
+        } else if let Some(record) = ChatRecord::decode(bytes) {
+            let Some(key) = self.carried(handle, &record.room) else { return incoming };
+            let Some(slot) = self.slots.get_mut(&key) else { return incoming };
             let (changes, new) = slot.chat.take_record(me, record.clone());
             if new {
                 incoming.took = 1;
                 let bytes = record.encode();
-                let targets = routing::targets_of(None, &[], &routes, &key, Some(handle));
+                let targets = routing::targets_of(None, &[], &self.links.routes(), &key, Some(handle));
                 incoming.out.extend(targets.into_iter().map(|h| Out { handle: h, bytes: bytes.clone() }));
             }
             if changes != Changes::default() {
                 incoming.changed = Some((key, changes));
             }
         } else if let Some(have) = ChatHave::decode(bytes) {
-            if have.room == slot.chat.room {
-                incoming.out.extend(slot.chat.missing_for(&have).into_iter().map(|r| Out { handle, bytes: r.encode() }));
+            let Some(key) = self.carried(handle, &have.room) else { return incoming };
+            let Some(slot) = self.slots.get(&key) else { return incoming };
+            incoming.out.extend(slot.chat.missing_for(&have).into_iter().map(|r| Out { handle, bytes: r.encode() }));
+            // The device holds what this one lacks. The list this one sent may have come before the device knew it for the conversation,
+            // and was not heard: it is sent once more.
+            let mine: BTreeSet<String> = slot.chat.have().ids.into_iter().collect();
+            if have.ids.iter().any(|id| !mine.contains(id)) {
+                if let Some(conn) = self.links.conns.iter_mut().find(|c| c.handle == handle && c.room == key && c.have_sent && !c.have_again) {
+                    conn.have_sent = false;
+                    conn.have_again = true;
+                }
             }
         }
         incoming

@@ -1,34 +1,15 @@
 # AzChat's words in German (src/l10n.rs). Every key the source names is here and in the other language's file.
 
-
 ## Names and places
 
-azchat-app-name = AzChat
 azchat-chat = Chat
 azchat-conversations = Unterhaltungen
 azchat-section-requests = Anfragen
 azchat-section-channels = Kanäle
 azchat-section-direct = Direktnachrichten
-azchat-kind-channel = Kanal
-azchat-kind-direct = Direktnachricht
-azchat-kind-group = Gruppe
 azchat-kind-request = Nachrichtenanfrage
 azchat-people = Personen
-azchat-people-count = { $count ->
-    [one] 1 Person
-   *[other] { $count } Personen
- }
 azchat-help = Tastenkürzel
-azchat-tab-file = Datei
-azchat-tab-home = Start
-azchat-tab-view = Ansicht
-azchat-group-new = Neu
-azchat-group-conversation = Unterhaltung
-azchat-group-messages = Nachrichten
-azchat-group-data = Speicher
-azchat-group-layout = Anordnung
-azchat-cmd-sidebar = Seitenleiste
-azchat-cmd-thread-pane = Thread
 azchat-today = Heute
 azchat-yesterday = Gestern
 azchat-you = Ich
@@ -37,13 +18,10 @@ azchat-default-name = Jemand
 
 ## Commands
 
-azchat-new-conversation = Neue Unterhaltung
 azchat-join-by-link = Per Link beitreten
 azchat-call = Anrufen
 azchat-mute = Stummschalten
-azchat-pin = Anheften
 azchat-mark-read = Als gelesen markieren
-azchat-needs-conversation = Zuerst eine Unterhaltung öffnen.
 azchat-back = Zurück
 azchat-cancel = Abbrechen
 azchat-create = Erstellen
@@ -52,31 +30,28 @@ azchat-send = Senden
 azchat-attach = Datei anhängen
 azchat-attach-title = Datei anhängen
 azchat-attach-failed = Die Datei konnte nicht gelesen werden: { $why }
+azchat-file-save = { $name } speichern
+azchat-file-saved = Gespeichert als { $name }.
+azchat-file-save-failed = Die Datei konnte nicht gespeichert werden: { $why }
+azchat-file-not-sent = Diese Datei kam nicht mit der Nachricht an.
+azchat-file-in-drive = Die Datei liegt im Team-Laufwerk: { $name }
 azchat-delete = Löschen
-azchat-keep = Behalten
-azchat-load-earlier = Frühere Nachrichten zeigen
 
 ## The message list
 
-azchat-message-placeholder = Nachricht schreiben
 azchat-none-open = Keine Unterhaltung geöffnet
-azchat-none-open-detail = Eine in der Seitenleiste wählen oder eine beginnen.
-azchat-no-messages = Noch keine Nachrichten
-azchat-no-messages-detail = Unten die erste Nachricht schreiben.
 azchat-new-messages = { $count ->
     [one] 1 neue Nachricht
    *[other] { $count } neue Nachrichten
  }
 azchat-deleted = Diese Nachricht wurde gelöscht
 azchat-edited = (bearbeitet)
+azchat-sending = Noch nicht gesendet
 azchat-editing = Nachricht wird bearbeitet
-azchat-edit-cancel = Bearbeiten abbrechen
 azchat-replies = { $count ->
     [one] 1 Antwort
    *[other] { $count } Antworten
  }
-azchat-last-reply = letzte Antwort { $time }
-azchat-call-started = { $name } hat einen Anruf gestartet
 azchat-join-call = Beitreten
 azchat-reaction-chip = { $reaction }: { $count }
 azchat-react-thumb = Daumen hoch
@@ -96,24 +71,20 @@ azchat-tool-copy = Text kopieren
 azchat-tool-report = Melden
 azchat-delete-ask = Diese Nachricht für alle löschen?
 azchat-thread-title = Thread
-azchat-thread-close = Thread schließen
 azchat-thread-placeholder = Im Thread antworten
-azchat-thread-no-answers = Noch keine Antworten
 
 ## Search
 
-azchat-search-placeholder = Nachrichten suchen
+azchat-search-placeholder = Suchen
 azchat-search-count = { $count ->
     [one] 1 Nachricht gefunden
    *[other] { $count } Nachrichten gefunden
  }
-azchat-search-none = Keine Nachricht passt
-azchat-search-none-detail = Gesucht wird nur in den Nachrichten, die auf diesem Gerät geladen sind.
+azchat-search-none = Nichts gefunden
 
 ## Requests
 
 azchat-request-from = { $name } möchte schreiben
-azchat-request-note = Die Person sieht erst nach dem Annehmen, dass die Nachricht gelesen wurde.
 azchat-request-accept = Annehmen
 azchat-request-delete = Löschen
 azchat-request-block = Blockieren
@@ -121,17 +92,12 @@ azchat-request-block = Blockieren
 ## New conversation and join
 
 azchat-new-name = Name
-azchat-new-name-placeholder = allgemein
-azchat-new-channel-note = Jede Person mit dem Link kann beitreten.
-azchat-new-needs-name = Ein Kanal braucht einen Namen.
-azchat-new-needs-one-person = Eine Direktnachricht braucht eine Person.
-azchat-new-needs-people = Eine Gruppe braucht mindestens eine Person.
-azchat-pick-people = Personen
+azchat-new-needs-name = Ein Name ist nötig.
+azchat-new-needs-people = Mindestens eine Person auswählen.
 azchat-pick-search = Personen suchen
 azchat-by-link = per Link
 azchat-no-directory = Kein Firmenverzeichnis verbunden. Die Unterhaltung erstellen und den Link an die Personen senden.
 azchat-join-link = Link
-azchat-join-note = Den Link einfügen
 azchat-join-placeholder = azlin://chat/...
 azchat-link-invalid = Das ist kein Link zu einer Unterhaltung.
 azchat-service-down = Der Meeting-Dienst antwortet nicht. Nachrichten bleiben auf diesem Gerät und werden gesendet, sobald er erreichbar ist.
@@ -141,20 +107,19 @@ azchat-no-server = Kein Meeting-Dienst eingestellt. Die Unterhaltung bleibt auf 
 azchat-joined-link = Der Unterhaltung beigetreten.
 azchat-no-random = Es gibt keine Zufallszahlen, um einen Schlüssel zu erzeugen.
 azchat-call-needs-connection = Ein Anruf braucht einen Meeting-Dienst. Einen in den Azlin-Einstellungen einstellen.
+azchat-call-not-opened = AzMeet konnte nicht geöffnet werden. AzMeet installieren, um am Anruf teilzunehmen.
 
 ## People of a conversation
 
-azchat-invite-link = Einladungslink
 azchat-invite-note = Jede Person mit diesem Link kann beitreten.
 azchat-copy-link = Link kopieren
 azchat-link-copied = Link kopiert
 azchat-leave = Unterhaltung verlassen
-azchat-leave-note = Beim Verlassen verschwindet die Unterhaltung von diesem Gerät. Kopien in der Sicherung des Team-Laufwerks bleiben.
+azchat-leave-ask = Verlassen? Die Nachrichten werden von diesem Gerät entfernt.
 
 ## Report
 
 azchat-report-title = Nachricht melden
-azchat-report-why = Warum melden Sie sie?
 azchat-reason-0 = Spam oder Werbung
 azchat-reason-1 = Belästigung oder Beleidigung
 azchat-reason-2 = Etwas Rechtswidriges
@@ -178,7 +143,6 @@ azchat-backup-choose = Eine Sicherung braucht einen Schlüssel. Eine Sicherung s
 azchat-backup-start-new = Sicherung starten
 azchat-backup-have-key = Ich habe einen Sicherungsschlüssel
 azchat-backup-key-field = Sicherungsschlüssel
-azchat-backup-key-placeholder = 3f9a12bc-0d4e5f60-...
 azchat-backup-use-key = Diesen Schlüssel verwenden
 azchat-backup-key-note = Diesen Schlüssel aufschreiben. Ein neues Gerät braucht ihn, um die Sicherung zu lesen.
 azchat-backup-copy-key = Schlüssel kopieren
@@ -203,11 +167,8 @@ azchat-backup-waiting = { $count ->
 azchat-backup-last = Letzte Kopie um { $time }
 azchat-backup-never = Noch nicht kopiert
 azchat-status-local = Nur auf diesem Gerät
-azchat-status-backup-label = Sicherung
 azchat-status-backup-off = Sicherung ist aus
-azchat-status-backup-ok = OK
 azchat-status-backup-ok-words = Gesichert
-azchat-status-unread-label = Ungelesen
 azchat-status-unread = { $count ->
     [one] 1 ungelesene Nachricht
    *[other] { $count } ungelesene Nachrichten
@@ -222,7 +183,7 @@ azchat-name-placeholder = Der Name, den andere sehen
 azchat-set-notifications = Benachrichtigungen
 azchat-set-backup = Auf dem Team-Laufwerk sichern
 azchat-shortcut-send = Nachricht senden
-azchat-shortcut-cancel = Dialog, Thread oder Ansicht schließen
+azchat-shortcut-cancel = Offenes schließen oder zu den neuesten
 azchat-shortcut-next-conversation = Nächste oder vorige Unterhaltung
 azchat-shortcut-mute = Unterhaltung stummschalten
 azchat-shortcut-panes = Bereiche
@@ -230,7 +191,7 @@ azchat-shortcut-panes-next = Nächster oder voriger Bereich
 
 ## Limits and problems
 
-azchat-limit-message = Eine Nachricht darf höchstens { $limit } Bytes lang sein. Der Text wurde gekürzt.
+azchat-limit-message = Eine Nachricht darf höchstens { $limit } Bytes lang sein. Diese wurde nicht gesendet.
 azchat-limit-file = Eine Datei in einer Nachricht darf höchstens { $limit } groß sein. Größere Dateien über das Team-Laufwerk teilen.
 azchat-limit-name = Ein Name darf höchstens { $limit } Bytes lang sein. Er wurde gekürzt.
 azchat-limit-group-people = Eine Gruppe fasst höchstens { $limit } Personen.
@@ -249,8 +210,97 @@ azchat-identity-file-unused = Die Identitätsdatei konnte nicht benutzt werden: 
 azchat-identity-session = { $why } Diese Sitzung benutzt eine vorläufige Identität.
 azchat-keyring-unavailable = Der Schlüsselspeicher ist nicht verfügbar.
 azchat-locked = Ihre Nachrichten sind gesperrt
-azchat-locked-detail = Der Schlüssel dieses Geräts liegt im Schlüsselspeicher des Systems. Er wird gelesen, wenn Sie entsperren.
 azchat-unlock = Nachrichten entsperren
 azchat-keyring-unreadable = Der Schlüssel im Schlüsselspeicher konnte nicht gelesen werden: { $why }
 azchat-keyring-not-kept = Der Schlüssel konnte nicht im Schlüsselspeicher gespeichert werden. Er gilt nur für diese Sitzung.
 azchat-no-device-key = Es konnte kein Geräteschlüssel erstellt werden: { $why }
+
+## Teams, voice, pictures, signs
+
+azchat-close = Schließen
+azchat-add = Hinzufügen
+azchat-more = Mehr
+azchat-open = Öffnen
+azchat-new = Neu
+azchat-jump = Springen zu …
+azchat-jump-none = Nichts gefunden
+azchat-text-channels = Textkanäle
+azchat-voice-channels = Sprachkanäle
+azchat-kind-text = Text
+azchat-kind-voice = Sprache
+azchat-no-name = ohne Namen
+azchat-first-channel = allgemein
+azchat-new-team = Team erstellen
+azchat-new-channel = Kanal erstellen
+azchat-new-voice = Sprachkanal erstellen
+azchat-new-message = Neue Nachricht
+azchat-invite = Personen einladen
+azchat-invite-none = Diese Unterhaltung hat keinen Einladungslink.
+azchat-leave-team = Team verlassen
+azchat-remove-channel = Kanal löschen
+azchat-remove-channel-ask = Diesen Kanal für das Team löschen?
+azchat-channel-out = { $name } gehört nicht mehr zum Team. Die Nachrichten behalten Sie.
+azchat-call-video = Videoanruf
+azchat-pins = Angeheftete Nachrichten
+azchat-pins-none = Nichts ist angeheftet
+azchat-pin-row = Oben halten
+azchat-unpin-row = Nicht mehr oben halten
+azchat-unmute = Stummschaltung aufheben
+azchat-online = Online
+azchat-mic-on = Mikrofon einschalten
+azchat-mic-off = Mikrofon ausschalten
+azchat-sound-on = Ton einschalten
+azchat-sound-off = Ton ausschalten
+azchat-search-close = Suche schließen
+azchat-messages = Nachrichten
+azchat-latest = Zu den neuesten
+azchat-to-new = Zur ersten neuen Nachricht
+azchat-message-to = Nachricht an { $name }
+azchat-answering = Antwort an
+azchat-quote-gone = Die Nachricht ist nicht hier
+azchat-signs = Zeichen
+azchat-tool-quote = Antworten
+azchat-tool-pin = Anheften
+azchat-tool-unpin = Nicht mehr anheften
+azchat-here = Online
+azchat-away = Offline
+azchat-people-more = { $count } weitere
+azchat-write-to = Nachricht schreiben
+azchat-block = Blockieren
+azchat-unblock = Nicht mehr blockieren
+azchat-blocked = Blockiert
+azchat-types-one = { $name } schreibt …
+azchat-types-two = { $name } und { $other } schreiben …
+azchat-types-many = Mehrere Personen schreiben …
+azchat-voice-message = Sprachnachricht
+azchat-voice-record = Sprachnachricht aufnehmen
+azchat-voice-drop = Aufnahme verwerfen
+azchat-voice-play = Abspielen
+azchat-voice-stop = Anhalten
+azchat-voice-refused = Das Mikrofon ist nicht erlaubt. In den Systemeinstellungen erlauben.
+azchat-voice-longest = Eine Sprachnachricht dauert höchstens eine Minute.
+azchat-set-face = Bild
+azchat-face-pick = Auswählen
+azchat-face-drop = Entfernen
+azchat-face-unreadable = Diese Datei ist kein verwendbares Bild.
+azchat-limit-teams = Dieses Gerät führt höchstens { $limit } Teams.
+azchat-limit-team-channels = Ein Team kann höchstens { $limit } Kanäle haben.
+azchat-shortcut-line = Neue Zeile
+azchat-shortcut-edit-last = Letzte Nachricht bearbeiten
+azchat-shortcut-next-unread = Nächste oder vorige ungelesene
+azchat-react-laugh = Lachen
+azchat-react-sad = Traurig
+azchat-react-wave = Winken
+azchat-react-down = Daumen runter
+azchat-react-star = Stern
+azchat-react-rocket = Rakete
+azchat-react-trophy = Pokal
+azchat-react-idea = Idee
+azchat-react-bolt = Blitz
+azchat-react-coffee = Kaffee
+azchat-react-cake = Kuchen
+azchat-react-music = Musik
+azchat-react-game = Spiel
+azchat-react-sun = Sonne
+azchat-react-leaf = Blatt
+azchat-react-paw = Pfote
