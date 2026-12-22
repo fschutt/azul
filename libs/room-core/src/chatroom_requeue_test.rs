@@ -42,6 +42,7 @@ fn a_message_the_service_refuses_is_not_sent_until_a_device_has_it() {
     let me = Identity::from_seed_v2(seed_of(1)).unwrap();
     let mut room = room_with(&me, &[]);
     let big = room.send_entry(&me, Entry::message("too large for the service", None, 0), NOW).expect("a message");
+    room.in_flight = Some((CallKind::PostMessage(big.id.clone()), NOW));
     room.on_answer(&me, &CallKind::PostMessage(big.id.clone()), Some(413), "{}", NOW);
     assert!(room.outbox.is_empty());
     assert!(room.is_waiting(&big.id), "no device has it");
@@ -70,7 +71,9 @@ fn a_refused_message_counts_as_sent_once_a_connected_device_says_that_it_has_it(
     let big = room.send_entry(&me, Entry::message("a picture", None, 0), NOW).expect("a message");
     room.sealed.insert(big.id.clone(), ChatRecord { room: room.room.clone(), id: big.id.clone(), sender: me.device().to_string(), key_id: String::new(), body: String::new(), sig: String::new() });
     assert_eq!(room.peer_records(&me).len(), 1);
+    room.in_flight = Some((CallKind::PostMessage(big.id.clone()), NOW));
     room.on_answer(&me, &CallKind::PostMessage(big.id.clone()), Some(413), "{}", NOW);
+    assert!(room.outbox.is_empty(), "the service does not get it again");
     assert!(room.is_waiting(&big.id), "handed out, and nobody said that it arrived");
     room.confirm(&me, "a stranger", &[big.id.clone()]);
     assert!(room.is_waiting(&big.id));
