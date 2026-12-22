@@ -569,13 +569,71 @@
     },
     {
       "name": "curl",
-      "version": "8.4.0+build.05",
-      "needed_by": "downloads in scripts (43 calls); jobs have no network by default",
-      "get": "package",
-      "package": "curl/curl",
-      "url": "https://cdn.wasmer.io/webcimages/e06f26011fcc52b8ddee87a9fec7b476f30876c8af26e5540ceca79a1d58da55.webc",
-      "sha256": "e06f26011fcc52b8ddee87a9fec7b476f30876c8af26e5540ceca79a1d58da55",
-      "smoke": {"entrypoint": "curl", "args": ["--version"], "expect": "curl 8"}
+      "version": "8.24.0",
+      "license": {
+        "spdx": "curl AND Apache-2.0 AND Zlib AND MIT",
+        "files": "COPYING of the release; the tree holds the licences of OpenSSL, zlib and nghttp2",
+        "sha256": {
+          "COPYING": "82f2f4427d6545ee5aaac4f0b80428da6cc8ba41c2cf5da3a03680ec327b9681"
+        }
+      },
+      "needed_by": "downloads in scripts (43 calls); jobs have no network by default. curl 8.24.0 (curl.se, released 2026-12-09) built by libs/azci-tools/curl-wasix/build.sh with OpenSSL 3.5.10, nghttp2 1.71.0 and zlib 1.4. It takes the place of the package curl/curl of the Wasmer registry, a debug build of 8.4.0 from 2023: that one does not know the current directory (`curl -o file` wrote to /file and ended with 0) and has a list of certificate authorities of its own",
+      "get": "build",
+      "source": {
+        "url": "https://curl.se/download/curl-8.24.0.tar.gz",
+        "sha256": "879678355aba249bff88332d297dae28c606dbd435720faa52d166c2abf15ef4"
+      },
+      "deps": [
+        {
+          "url": "https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz",
+          "sha256": "02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584"
+        },
+        {
+          "url": "https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz",
+          "sha256": "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03"
+        },
+        {
+          "url": "https://github.com/nghttp2/nghttp2/releases/download/v1.71.0/nghttp2-1.71.0.tar.gz",
+          "sha256": "0cdd35ecec77919b4b7b245f87fe8d2216e3d62da854eb0838c594ff058042fc"
+        }
+      ],
+      "build": [
+        "bash \"$AZCI_TOOLS_DIR/curl-wasix/build.sh\" libs",
+        "bash \"$AZCI_TOOLS_DIR/curl-wasix/build.sh\" curl"
+      ],
+      "build_timeout": 3600,
+      "wasixcc_pin": "azlin9",
+      "tree": {
+        "top": "curl"
+      },
+      "manifest": [
+        "[package]",
+        "name = \"azci/curl\"",
+        "version = \"8.24.0\"",
+        "description = \"curl 8.24.0 as WebAssembly (WASIX), built from the release of curl.se with wasixcc 0.4.7, with OpenSSL 3.5.10, nghttp2 1.71.0 and zlib 1.4\"",
+        "",
+        "[fs]",
+        "\"/curl\" = \"curl\"",
+        "",
+        "[[module]]",
+        "name = \"curl\"",
+        "source = \"curl/bin/curl\"",
+        "",
+        "[[command]]",
+        "name = \"curl\"",
+        "module = \"curl\"",
+        "runner = \"wasi\""
+      ],
+      "commands": [
+        "curl"
+      ],
+      "smoke": {
+        "entrypoint": "curl",
+        "args": [
+          "--version"
+        ],
+        "expect": "HTTP2"
+      }
     },
     {
       "name": "awk",
@@ -1969,7 +2027,6 @@
         }
       },
       "needed_by": "jobs that need a Redis-compatible server (caches, job queues with Lua scripts such as BullMQ and Sidekiq): valkey-server in the engine with --net; ticket VALKEYWASM9: PING, SET/GET, INCR x1000 and EVAL under Wasmer 7.6.0. Built by libs/azci-tools/valkey-wasix/build.sh with wasixcc 0.4.7 (epoll, MALLOC=libc, no TLS)",
-      "why": "flock is a no-op until the azlin wasix-libc series with patch 0009 is the pinned sysroot: the build links a flock stub that returns 0 and holds no lock, so two servers on one nodes.conf are not kept apart (ledger L-FLOCK-NOOP).",
       "get": "build",
       "wasixcc_pin": "azlin9",
       "source": {

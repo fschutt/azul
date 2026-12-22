@@ -9130,6 +9130,21 @@
    "timeout": 400
   },
   {
+   "id": "curl-relative-names",
+   "judged": [
+    "curl"
+   ],
+   "tools": [
+    "curl"
+   ],
+   "script": "mkdir d; cd d; echo hi > a.txt; curl -s -o b.txt file:///work/d/a.txt; cat b.txt; curl -s -T a.txt file:///work/d/c.txt; cat c.txt",
+   "want": 0,
+   "stdout": "hi\nhi\n",
+   "programs": [
+    "curl"
+   ]
+  },
+  {
    "id": "curl-ca-known",
    "judged": [
     "curl",
