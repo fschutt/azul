@@ -4671,7 +4671,7 @@
         "args": [
           "-rsocket",
           "-ropenssl",
-          "-rpsych",
+          "-ryaml",
           "-rzlib",
           "-e",
           "t = Thread.new { 6 * 7 }; f = Fiber.new { Fiber.yield 1; 2 }; GC.start; puts \"#{RUBY_VERSION} #{t.value} #{f.resume}#{f.resume} #{YAML.load('a: [1, 2]')}\""
