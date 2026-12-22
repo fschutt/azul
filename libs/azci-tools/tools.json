@@ -1243,9 +1243,9 @@
     {
       "name": "perl",
       "version": "5.44.0",
+      "revision": 2,
       "needs_engine": "7.6.0-p64",
-      "needed_by": "perl -c on the Perl binding (rust.yml, bindings_syntax_linux), cpanm of that job, the Perl scripts of dpkg-dev",
-      "why": "flock is a no-op lock: it checks its arguments and succeeds, but holds no lock, because the engine has no advisory locks (ledger L-FLOCK-NOOP). Two processes that lock one file are not kept apart; run autoreconf and cpanm on one cache at a time.",
+      "needed_by": "perl -c on the Perl binding (rust.yml, bindings_syntax_linux), cpanm of that job, the Perl scripts of dpkg-dev; shasum (52 of 7624 surveyed workflows), prove and json_pp, which come with perl. flock holds between the programs of a job",
       "get": "build",
       "artifact": "built with the sysroot line azlin8, so the digest of the tree of 2026-12-19 (e9c4d3ff2baf744d) does not hold any more; the digest of the package is in the store index",
       "perl_tree": {
@@ -1284,11 +1284,38 @@
         "runner = \"wasi\"",
         "",
         "[command.annotations.wasi]",
-        "main-args = [\"/perl/bin/cpanm\"]"
+        "main-args = [\"/perl/bin/cpanm\"]",
+        "",
+        "[[command]]",
+        "name = \"shasum\"",
+        "module = \"perl\"",
+        "runner = \"wasi\"",
+        "",
+        "[command.annotations.wasi]",
+        "main-args = [\"/perl/bin/shasum\"]",
+        "",
+        "[[command]]",
+        "name = \"prove\"",
+        "module = \"perl\"",
+        "runner = \"wasi\"",
+        "",
+        "[command.annotations.wasi]",
+        "main-args = [\"/perl/bin/prove\"]",
+        "",
+        "[[command]]",
+        "name = \"json_pp\"",
+        "module = \"perl\"",
+        "runner = \"wasi\"",
+        "",
+        "[command.annotations.wasi]",
+        "main-args = [\"/perl/bin/json_pp\"]"
       ],
       "commands": [
         "perl",
-        "cpanm"
+        "cpanm",
+        "shasum",
+        "prove",
+        "json_pp"
       ],
       "smoke": {
         "entrypoint": "perl",

@@ -79,7 +79,7 @@ static PROVIDES: [(&str, &[&str]); 63] = [
     ("diffutils", &["diff", "cmp", "diff3", "sdiff"]),
     ("gzip", &["gzip", "gunzip", "zcat"]),
     ("python", &["python", "python3", "pip"]),
-    ("perl", &["perl", "cpanm"]),
+    ("perl", &["perl", "cpanm", "shasum", "prove", "json_pp"]),
     ("node", &["node", "npm", "pnpm"]),
     ("php", &["php"]),
     ("git", &["git"]),
