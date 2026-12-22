@@ -29,6 +29,7 @@ import app_bundle  # noqa: E402
 import app_icons  # noqa: E402
 import app_meta  # noqa: E402
 import appx_manifest  # noqa: E402
+import demo_apps  # noqa: E402
 import demo_publish  # noqa: E402
 import desktop_packages  # noqa: E402
 import ds_store  # noqa: E402
@@ -41,6 +42,8 @@ import windows_schemas  # noqa: E402
 import winget_manifest  # noqa: E402
 
 PUBLISHER = "CN=Felix Schütt, O=Azlin, C=DE"
+# What a signature holds of the name in its certificate: the identifier of CN, UTF-8, the length, the name.
+P7X = b"PKCX..\x06\x03\x55\x04\x03\x0c\x0d" + "Felix Schütt".encode()
 IDENTITY = "Developer ID Application: Felix Schütt (ABCDE12345)"
 SCHEMAS = None
 FOUNDATION, UAP = "{http://schemas.microsoft.com/appx/manifest/foundation/windows10}", "{http://schemas.microsoft.com/appx/manifest/uap/windows10}"
@@ -73,6 +76,8 @@ if name == "hdiutil" and args[0] == "create":
     pathlib.Path(args[-1]).write_text("dmg")
 if name == "hdiutil" and args[0] == "attach":
     shutil.copytree(args[-1] + ".content", args[args.index("-mountpoint") + 1], symlinks=True, dirs_exist_ok=True)
+if fail == name == "codesign":
+    print("no such certificate", file=sys.stderr)
 sys.exit(1 if fail == name else 0)
 """
 
@@ -357,10 +362,11 @@ class Windows(WindowsBase):
 
     def test_signed_by_a_command(self):
         out = self.dir / "signed.msix"
-        good = "shutil.copyfile(sys.argv[1], sys.argv[2])\nwith zipfile.ZipFile(sys.argv[2], 'a') as z: z.writestr('AppxSignature.p7x', 'PKCX')\n"
+        good = "shutil.copyfile(sys.argv[1], sys.argv[2])\nwith zipfile.ZipFile(sys.argv[2], 'a') as z: z.writestr('AppxSignature.p7x', " + repr(P7X) + ")\n"
         msix_pack.write(out, self.package(), self.signer(good))
         self.assertIn("AppxSignature.p7x", zipfile.ZipFile(out).namelist())
-        for body, words in (("sys.exit(1)", "did not sign"), ("shutil.copyfile(sys.argv[1], sys.argv[2])", "without a signature")):
+        other = good.replace(repr(P7X), repr(P7X.replace(b"Felix", b"Fritz")))
+        for body, words in (("sys.exit(1)", "did not sign"), (other, "is not the one of CN=Felix"), ("shutil.copyfile(sys.argv[1], sys.argv[2])", "without a signature")):
             self.refused(msix_pack.PackError, words, msix_pack.write, self.dir / "no.msix", self.package(), self.signer(body))
             self.assertFalse((self.dir / "no.msix").exists())
 
@@ -415,6 +421,7 @@ class Winget(WindowsBase):
         text = next(v for k, v in found.items() if k.endswith("installer.yaml"))
         self.assertIn(f"SignatureSha256: {json.dumps(hashlib.sha256(b'PKCX').hexdigest().upper())}".replace('"', ""), text.replace('"', ""))
         self.assertIn(winget_manifest.family_name("Azlin.Notes", PUBLISHER), text)
+        self.refused(app_meta.MetaError, "has the version 0.3.0.0, not 0.4.0", winget_manifest.files, meta, "0.4.0", msix=path, msix_url=url)
         self.refused(app_meta.MetaError, "is the package of Azlin.Notes", winget_manifest.files, app_of("AzMail"), "0.3.0", msix=path, msix_url=url)
         if SCHEMAS:
             for name, content in found.items():
@@ -444,13 +451,14 @@ class Release(MacBase):
             rows.append((f"{package}-windows.exe.tar.gz", package, "windows"))
             if package != "AzClock":
                 app = self.app(package, sign=False)
-                app_bundle.pack_app(app, self.release / f"{package}-macos.tar.gz")
-                rows.append((f"{package}-macos.tar.gz", package, "macos-arm64"))
+                for name, column in (("macos", "macos-arm64"), ("macos-intel", "macos-intel")):
+                    app_bundle.pack_app(app, self.release / f"{package}-{name}.tar.gz")
+                    rows.append((f"{package}-{name}.tar.gz", package, column))
         self.rows = [{"name": n, "app": a, "column": c, "sha256": demo_publish.sha256_of(self.release / n), "size": 1} for n, a, c in rows]
         (self.release / "release-assets.json").write_text(json.dumps(self.rows))
-        change = mock.patch.object(offered, "desktop", return_value=["AzNotes", "AzMeet"])
-        change.start()
-        self.addCleanup(change.stop)
+        for change in (mock.patch.object(offered, "desktop", return_value=["AzNotes", "AzMeet"]), mock.patch.object(app_bundle, "release_version", return_value="0.3.0")):
+            change.start()
+            self.addCleanup(change.stop)
 
     def archive(self, name, files):
         with tarfile.open(self.release / name, "w:gz") as tar:
@@ -477,18 +485,60 @@ class Release(MacBase):
         desktop_packages.winget(self.release, "0.3.0", "https://azlin.io/dl/0.3.0/", self.dir / "winget", say=self.quiet)
         text = (self.dir / "winget/a/Azlin/Notes/0.3.0/Azlin.Notes.installer.yaml").read_text(encoding="utf-8")
         self.assertIn("InstallerUrl: https://azlin.io/dl/0.3.0/AzNotes-windows.zip", text)
+        self.assertIn("ArchiveBinariesDependOnPath: true", text)       # a library lies beside the program
+        self.refused(desktop_packages.PackagesError, "not 0.9.0", desktop_packages.winget, self.release, "0.9.0", "https://azlin.io/x", self.dir / "w", say=self.quiet)
 
     def test_the_images_and_the_signed_app_in_the_update(self):
         old = demo_publish.sha256_of(self.release / "AzMeet-macos.tar.gz")
         with mock.patch.dict(os.environ, {"FAKE_FAIL": "mark"}):
             desktop_packages.mac(self.release, IDENTITY, "azlin", say=self.quiet)
-        self.assertLessEqual({"AzNotes-macos.dmg", "AzMeet-macos.dmg"}, self.listed())
+        self.assertLessEqual({"AzNotes-macos.dmg", "AzMeet-macos.dmg", "AzNotes-macos-intel.dmg", "AzMeet-macos-intel.dmg"}, self.listed())
         self.assertNotEqual(old, demo_publish.sha256_of(self.release / "AzMeet-macos.tar.gz"))
         with tarfile.open(self.release / "AzMeet-macos.tar.gz") as tar:
             self.assertIn("Azlin Meet.app/Contents/CodeResources", tar.getnames())
         calls = len(self.calls())
         desktop_packages.mac(self.release, IDENTITY, "azlin", say=self.quiet)
         self.assertEqual(len(self.calls()), calls, "what is there is not made again")
+
+    def test_a_new_build_and_a_stop_make_the_packages_again(self):
+        desktop_packages.zips(self.release, say=self.quiet)
+        desktop_packages.mac(self.release, IDENTITY, "azlin", say=self.quiet)
+        # stopped between the image and its row
+        rows = [r for r in json.loads((self.release / "release-assets.json").read_text()) if r["name"] != "AzNotes-macos.dmg"]
+        (self.release / "release-assets.json").write_text(json.dumps(rows))
+        said = []
+        desktop_packages.mac(self.release, IDENTITY, "azlin", say=said.append)
+        self.assertEqual(said, ["AzNotes-macos.dmg"])
+        self.assertIn("AzNotes-macos.dmg", self.listed())
+        # another build into the same folder: assemble writes a fresh list, the old packages lie there
+        self.archive("AzNotes-windows.exe.tar.gz", {"AzNotes-windows.exe": b"MZ new"})
+        for row in self.rows:
+            row["sha256"] = demo_publish.sha256_of(self.release / row["name"])
+        (self.release / "release-assets.json").write_text(json.dumps(self.rows))
+        self.refused(desktop_packages.PackagesError, "neither .zip nor .msix", desktop_packages.winget, self.release, "0.3.0", "https://azlin.io/x", self.dir / "w", say=self.quiet)
+        desktop_packages.zips(self.release, say=self.quiet)
+        with zipfile.ZipFile(self.release / "AzNotes-windows.zip") as z:
+            self.assertEqual(z.read("AzNotes.exe"), b"MZ new")
+
+    def test_one_app_alone_and_half_of_the_macs(self):
+        desktop_packages.zips(self.release, ["AzNotes"], say=self.quiet)
+        self.assertNotIn("AzMeet-windows.zip", self.listed())
+        rows = [r for r in self.rows if r["name"] != "AzMeet-macos-intel.tar.gz"]
+        (self.release / "release-assets.json").write_text(json.dumps(rows))
+        self.refused(desktop_packages.PackagesError, "no file of AzMeet for macos-intel", desktop_packages.mac, self.release, IDENTITY, "azlin", say=self.quiet)
+        desktop_packages.mac(self.release, IDENTITY, "azlin", ["AzNotes"], say=self.quiet)
+        self.refused(desktop_packages.PackagesError, "not in apps/offered.toml", desktop_packages.zips, self.release, ["AzClock"], say=self.quiet)
+        # what cannot be built today is said, and is no error
+        apps = json.loads(json.dumps(demo_apps.load(), default=lambda _: None))
+        next(a for a in apps["app"] if a["package"] == "AzMeet")["known_failing"] = {"macos-intel": "a reason"}
+        said = []
+        with mock.patch.object(demo_apps, "load", return_value=apps):
+            desktop_packages.mac(self.release, IDENTITY, "azlin", say=said.append)
+        self.assertIn("AzMeet for macos-intel: not in this release (a reason)", said)
+
+    def test_the_reason_of_codesign_is_said(self):
+        with mock.patch.dict(os.environ, {"FAKE_FAIL": "codesign"}):
+            self.refused(app_meta.MetaError, "no such certificate", desktop_packages.mac, self.release, IDENTITY, "azlin")
 
     def test_a_refused_app_leaves_the_release_as_it_was(self):
         before, files = self.listed(), sorted(p.name for p in self.release.iterdir())
@@ -500,7 +550,7 @@ class Release(MacBase):
         with mock.patch.dict(os.environ, {"AZ_APP_ICONS": self.icons}):
             self.refused(msix_pack.PackError, "did not sign", desktop_packages.windows, self.release, "0.3.0", PUBLISHER, f'"{sys.executable}" -c "import sys; sys.exit(1)"')
             signer = self.dir / "sign.py"
-            signer.write_text("import shutil, sys, zipfile\nshutil.copyfile(sys.argv[1], sys.argv[2])\nwith zipfile.ZipFile(sys.argv[2], 'a') as z: z.writestr('AppxSignature.p7x', 'PKCX')\n")
+            signer.write_text("import shutil, sys, zipfile\nshutil.copyfile(sys.argv[1], sys.argv[2])\nwith zipfile.ZipFile(sys.argv[2], 'a') as z: z.writestr('AppxSignature.p7x', " + repr(P7X) + ")\n")
             desktop_packages.windows(self.release, "0.3.0", PUBLISHER, f'"{sys.executable}" "{signer}" {{in}} {{out}}', say=self.quiet)
         self.assertLessEqual({"AzNotes-windows.msix", "AzMeet-windows.msix"}, self.listed())
         with zipfile.ZipFile(self.release / "AzNotes-windows.msix") as z:
@@ -509,8 +559,8 @@ class Release(MacBase):
         self.assertIn("InstallerType: msix", (self.dir / "winget/a/Azlin/Notes/0.3.0/Azlin.Notes.installer.yaml").read_text(encoding="utf-8"))
         (self.release / "AzNotes-windows.exe.tar.gz").write_bytes(b"other")
         self.refused(desktop_packages.PackagesError, "is not the file of the list", desktop_packages.zips, self.release)
-        with mock.patch.object(offered, "desktop", return_value=["AzNotes", "AzMail"]):
-            self.refused(desktop_packages.PackagesError, "no file for windows of AzMail", desktop_packages.zips, self.release)
+        with mock.patch.object(offered, "desktop", return_value=["AzNotes", "AzTasks"]):
+            self.refused(desktop_packages.PackagesError, "no file of AzTasks for windows", desktop_packages.zips, self.release)
 
 
 class Schemas(Base):

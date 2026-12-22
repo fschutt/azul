@@ -61,9 +61,11 @@ def is_macho(path):
 def notarize(path, profile):
     """Sends a file to Apple and waits for the answer."""
     try:
-        said = json.loads(run(["xcrun", "notarytool", "submit", path, "--keychain-profile", profile, "--wait", "--output-format", "json"]))
+        said = json.loads(run(["xcrun", "notarytool", "submit", path, "--keychain-profile", profile, "--wait", "--timeout", "2h", "--output-format", "json"]))
     except ValueError as e:
         raise SignError("notarytool gave no answer that can be read") from e
+    if not isinstance(said, dict):
+        raise SignError("notarytool gave no answer that can be read")
     if said.get("status") != "Accepted":
         why = ""
         if said.get("id"):
@@ -128,7 +130,7 @@ def main(argv):
     args = ap.parse_args(argv)
     try:
         (dry_run if args.dry_run else sign)(app_meta.find(args.app), args.bundle, args.dmg, args.identity, args.profile)
-    except (SignError, mac_dmg.DmgError, app_meta.MetaError, OSError, subprocess.CalledProcessError) as e:
+    except (SignError, mac_dmg.DmgError, app_meta.MetaError, OSError) as e:
         print(f"mac_sign: {e}", file=sys.stderr)
         return 1
     if not args.dry_run:

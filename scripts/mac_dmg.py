@@ -65,7 +65,7 @@ def make(app, out):
         stage.mkdir()
         lay_out(app, stage)
         try:
-            run(["hdiutil", "create", "-quiet", "-volname", app.stem, "-srcfolder", str(stage), "-fs", "HFS+", "-format", "UDZO", "-imagekey", "zlib-level=9", str(out)])
+            run(["hdiutil", "create", "-volname", app.stem, "-srcfolder", str(stage), "-fs", "HFS+", "-format", "UDZO", "-imagekey", "zlib-level=9", str(out)])
             check(app, out)
         except DmgError:
             out.unlink(missing_ok=True)
@@ -75,13 +75,13 @@ def make(app, out):
 def check(app, image):
     """The image verifies, and holds the app as it is, the link, and nothing else."""
     app = pathlib.Path(app)
-    run(["hdiutil", "verify", "-quiet", str(image)])
+    run(["hdiutil", "verify", str(image)])
     with tempfile.TemporaryDirectory(prefix="dmg-check-") as work:
-        run(["hdiutil", "attach", "-quiet", "-nobrowse", "-noautoopen", "-readonly", "-mountpoint", work, str(image)])
+        run(["hdiutil", "attach", "-nobrowse", "-noautoopen", "-readonly", "-mountpoint", work, str(image)])
         try:
             found = {n: v for n, v in content(work).items() if not n.startswith((".Trashes", ".fseventsd", ".HFS+"))}
         finally:
-            run(["hdiutil", "detach", "-quiet", work])
+            run(["hdiutil", "detach", work, "-force"])     # it is mounted for reading only
     wanted = {f"{app.name}/{name}": value for name, value in content(app).items()} | {LINK: f"-> /{LINK}"}
     found.pop(".DS_Store", None)
     wrong = sorted(set(found.items()) ^ set(wanted.items()))

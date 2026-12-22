@@ -2,12 +2,12 @@
 """desktop_packages.py: the packages for macOS and Windows of a release, one command for all apps.
 
     desktop_packages.py zip     --dir FOLDER                                                 <Name>-windows.zip, any computer
-    desktop_packages.py mac     --dir FOLDER --identity "Developer ID Application: ..." --profile azlin [--app NAME]...      <Name>-macos-arm64.dmg, a Mac
-    desktop_packages.py windows --dir FOLDER --version 0.3.0 --publisher "CN=..." --sign "osslsigncode ... {in} ... {out}"   <Name>-windows.msix
+    desktop_packages.py mac     --dir FOLDER --identity "Developer ID Application: ..." --profile azlin         <Name>-macos.dmg, <Name>-macos-intel.dmg, a Mac
+    desktop_packages.py windows --dir FOLDER --version 0.3.0 --publisher "CN=..." --sign "osslsigncode sign ... -in {in} -out {out}"   <Name>-windows.msix
     desktop_packages.py winget  --dir FOLDER --version 0.3.0 --url https://azlin.io/dl/0.3.0 --out FOLDER [--date 2026-12-22]
 
 FOLDER is what scripts/demo_publish.py assemble wrote: the .tar.gz of every app and release-assets.json. The new files go beside them and into that
-list, and only the apps of apps/offered.toml get any. A file that is there already is not made again.
+list, and only the apps of apps/offered.toml get any; `--app NAME`, once or more, takes these alone. A file of the list is not made again.
 
 `mac` signs the app, has Apple check it, makes the disk image, and puts the signed app back into the .tar.gz, which is what an update installs. So the
 order of a release is: assemble, zip, mac, windows, winget, then `scripts/sign-release.sh apps`, which signs the list of the files as they are.
@@ -20,12 +20,14 @@ import sys
 import tarfile
 import tempfile
 import zipfile
+from xml.etree import ElementTree
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import app_bundle  # noqa: E402
 import app_icons  # noqa: E402
 import app_meta  # noqa: E402
+import demo_apps  # noqa: E402
 import demo_publish  # noqa: E402
 import mac_dmg  # noqa: E402
 import mac_sign  # noqa: E402
@@ -60,20 +62,43 @@ def add(folder, name, app, column):
     os.replace(fresh, folder / LISTING)
 
 
-def archives(folder, columns, only=()):
-    """The .tar.gz of the offered apps for the systems `columns`. An app without one is an error: a release has every app or says so."""
+def archives(folder, system, only=(), say=print):
+    """The .tar.gz of the offered apps (or of `only`) for `system`, `macos` or `windows`: one for each column of scripts/demo_apps.toml. A missing
+    one is an error, unless the manifest says that it cannot be built today."""
     wanted = [p for p in offered.desktop() if not only or p in only]
     unknown = set(only) - set(wanted)
     if unknown:
         raise PackagesError(f"{', '.join(sorted(unknown))}: not in apps/offered.toml")
-    rows = [r for r in read_listing(folder) if r["column"].startswith(columns) and r["name"].endswith(".tar.gz") and r["app"] in wanted]
-    missing = [p for p in wanted if p not in {r["app"] for r in rows}]
+    listed = {(r["app"], r["column"]): r for r in read_listing(folder) if r["name"].endswith(".tar.gz")}
+    apps = {a["package"]: a for a in demo_apps.load()["app"]}
+    rows, missing = [], []
+    for package in wanted:
+        for column in [c for c in demo_apps.columns_of(apps[package]) if c.startswith(system)]:
+            known = apps[package]["known_failing"].get(column)
+            if (package, column) in listed:
+                rows.append(listed[package, column])
+            elif known:
+                say(f"{package} for {column}: not in this release ({known})")
+            else:
+                missing.append(f"{package} for {column}")
     if missing:
-        raise PackagesError(f"no file for {columns} of {', '.join(missing)}")
+        raise PackagesError(f"no file of {', '.join(missing)}")
     for row in rows:
         if demo_publish.sha256_of(folder / row["name"]) != row["sha256"]:
-            raise PackagesError(f"{row['name']} is not the file of the list")
+            raise PackagesError(f"{row['name']} is not the file of the list: run demo_publish.py assemble again")
     return rows
+
+
+def is_made(folder, name):
+    """Whether the package is there and is the one of the list. After another `assemble`, or a stop before its row was written, it is made again."""
+    row = next((r for r in read_listing(folder) if r["name"] == name), None)
+    return row is not None and (folder / name).is_file() and demo_publish.sha256_of(folder / name) == row["sha256"]
+
+
+def check_version(version):
+    """The programs carry one version, the one of the release."""
+    if version != app_bundle.release_version():
+        raise PackagesError(f"the programs are {app_bundle.release_version()} (AZUL_VERSION in rust.yml), not {version}")
 
 
 def unpacked(path, folder):
@@ -81,11 +106,11 @@ def unpacked(path, folder):
         tar.extractall(folder, filter="tar")
 
 
-def zips(folder, say=print):
+def zips(folder, only=(), say=print):
     """The Windows program (and what lies beside it) as a .zip, which every Windows opens with a double click."""
-    for row in archives(folder, "windows"):
+    for row in archives(folder, "windows", only, say):
         name = package_name(row, "zip")
-        if (folder / name).exists():
+        if is_made(folder, name):
             continue
         with tarfile.open(folder / row["name"], mode="r:gz") as tar, zipfile.ZipFile(folder / f"{name}.new", "w", zipfile.ZIP_DEFLATED, compresslevel=9) as out:
             for info in sorted(tar.getmembers(), key=lambda i: i.name):
@@ -102,9 +127,9 @@ def zips(folder, say=print):
 
 def mac(folder, identity, profile, only=(), say=print):
     """Signs, has Apple check, makes the image, and puts the signed app into the .tar.gz of the updates."""
-    for row in archives(folder, "macos", only):
+    for row in archives(folder, "macos", only, say):
         name = package_name(row, "mac")
-        if (folder / name).exists():
+        if is_made(folder, name):
             continue
         meta = app_meta.of(row["app"])
         with tempfile.TemporaryDirectory(prefix="mac-package-", dir=folder) as work:
@@ -116,7 +141,7 @@ def mac(folder, identity, profile, only=(), say=print):
                 raise PackagesError(f"{row['name']} has no {app.name}")
             mac_sign.sign(meta, app, work / name, identity, profile)
             app_bundle.pack_app(app, work / row["name"])
-            # the archive first: a run that stops here has no image yet, and makes both again
+            # the archive and its row first: a run that stops after them has no image in the list yet, and makes both again
             os.replace(work / row["name"], folder / row["name"])
             add(folder, row["name"], row["app"], row["column"])
             os.replace(work / name, folder / name)
@@ -124,11 +149,12 @@ def mac(folder, identity, profile, only=(), say=print):
         say(name)
 
 
-def windows(folder, version, publisher, sign, say=print):
+def windows(folder, version, publisher, sign, only=(), say=print):
     """The .msix of every app. Without a signature there is none: no Windows installs it."""
-    for row in archives(folder, "windows"):
+    check_version(version)
+    for row in archives(folder, "windows", only, say):
         name = package_name(row, "windows")
-        if (folder / name).exists():
+        if is_made(folder, name):
             continue
         with tempfile.TemporaryDirectory(prefix="windows-package-", dir=folder) as work:
             unpacked(folder / row["name"], work)
@@ -139,13 +165,14 @@ def windows(folder, version, publisher, sign, say=print):
         say(name)
 
 
-def winget(folder, version, url, out, date=None, say=print):
+def winget(folder, version, url, out, date=None, only=(), say=print):
     """The files for winget-pkgs: with the .msix where there is one, else with the .zip."""
-    for row in archives(folder, "windows"):
+    check_version(version)
+    for row in archives(folder, "windows", only, say):
         packages = {}
         for kind in ("zip", "windows"):
             path = folder / package_name(row, kind)
-            packages[kind] = (path, f"{url.rstrip('/')}/{path.name}") if path.is_file() else (None, None)
+            packages[kind] = (path, f"{url.rstrip('/')}/{path.name}") if is_made(folder, path.name) else (None, None)
         if not packages["zip"][0] and not packages["windows"][0]:
             raise PackagesError(f"{row['app']} has neither .zip nor .msix here")
         app_meta.write(out, winget_manifest.files(app_meta.of(row["app"]), version, *packages["zip"], *packages["windows"], date=date))
@@ -166,14 +193,15 @@ def main(argv):
         ap.error(f"{args.what} needs {' and '.join(missing)}")
     try:
         if args.what == "zip":
-            zips(args.dir)
+            zips(args.dir, args.app)
         elif args.what == "mac":
             mac(args.dir, args.identity, args.profile, args.app)
         elif args.what == "windows":
-            windows(args.dir, args.version, args.publisher, args.sign)
+            windows(args.dir, args.version, args.publisher, args.sign, args.app)
         else:
-            winget(args.dir, args.version, args.url, args.out, args.date)
-    except (PackagesError, mac_sign.SignError, mac_dmg.DmgError, msix_pack.PackError, app_meta.MetaError, app_icons.IconError, OSError, tarfile.TarError) as e:
+            winget(args.dir, args.version, args.url, args.out, args.date, args.app)
+    except (PackagesError, mac_sign.SignError, mac_dmg.DmgError, msix_pack.PackError, app_meta.MetaError, app_icons.IconError, OSError, tarfile.TarError,
+            zipfile.BadZipFile, ElementTree.ParseError, KeyError, ValueError) as e:
         print(f"desktop_packages: {e}", file=sys.stderr)
         return 1
     return 0

@@ -28,7 +28,8 @@ def window(icons, size=(560, 360), icon=112, colour=(0.96, 0.96, 0.97)):
     view = {"viewOptionsVersion": 1, "arrangeBy": "none", "iconSize": float(icon), "textSize": 12.0, "gridSpacing": 100.0, "gridOffsetX": 0.0, "gridOffsetY": 0.0,
             "labelOnBottom": True, "showItemInfo": False, "showIconPreview": True, "backgroundType": 1, "backgroundColorRed": colour[0],
             "backgroundColorGreen": colour[1], "backgroundColorBlue": colour[2]}
-    rows = [(".", "bwsp", plistlib.dumps(look, fmt=plistlib.FMT_BINARY)), (".", "icvp", plistlib.dumps(view, fmt=plistlib.FMT_BINARY)), (".", "vSrn", 1)]
+    rows = [(".", "bwsp", plistlib.dumps(look, fmt=plistlib.FMT_BINARY)), (".", "icvp", plistlib.dumps(view, fmt=plistlib.FMT_BINARY)), (".", "vSrn", 1),
+            (".", "icvl", "icnv")]      # icons, also for somebody whose Finder shows lists
     rows += [(name, "Iloc", struct.pack(">IIIHH", x, y, 0xFFFFFFFF, 0xFFFF, 0)) for name, (x, y) in icons.items()]
     return store(rows)
 

@@ -72,18 +72,23 @@ def macos_entitlements(meta):
 def codesign_app(codesign, app, libs, meta, identity=None):
     """Signs the .app inside out: the signature of the bundle seals the ones of the libraries. Without `identity` ad hoc, which is enough on the
     Mac that made it. With one ("Developer ID Application: ...") under the hardened runtime, with the time of Apple and the entitlements of the app."""
+    def run(*command):
+        done = subprocess.run([codesign, *command], capture_output=True, text=True)
+        if done.returncode:
+            raise app_meta.MetaError(f"codesign {command[-1]}: {done.stderr.strip()[:500] or f'exit {done.returncode}'}")
+
     if not identity:
         for target in [*libs, app]:
-            subprocess.run([codesign, "--force", "--sign", "-", str(target)], check=True, capture_output=True)
+            run("--force", "--sign", "-", str(target))
     else:
-        sign = [codesign, "--force", "--options", "runtime", "--timestamp", "--sign", identity]
+        sign = ["--force", "--options", "runtime", "--timestamp", "--sign", identity]
         for target in libs:
-            subprocess.run([*sign, str(target)], check=True, capture_output=True)
+            run(*sign, str(target))
         with tempfile.TemporaryDirectory(prefix="entitlements-") as work:
             wanted = pathlib.Path(work) / "entitlements.plist"
             wanted.write_bytes(plistlib.dumps(macos_entitlements(meta)))
-            subprocess.run([*sign, "--entitlements", str(wanted), str(app)], check=True, capture_output=True)
-    subprocess.run([codesign, "--verify", "--strict", str(app)], check=True, capture_output=True)
+            run(*sign, "--entitlements", str(wanted), str(app))
+    run("--verify", "--strict", str(app))
 
 
 def macos_app(meta, program, out, libs=(), version="", build="1", deployment_target="", icons=None, sign=True, identity=None):

@@ -2,7 +2,7 @@
 """msix_pack.py: a Windows package (.msix) without the tools of Windows.
 
     msix_pack.py <app> <program.exe> <out.msix> --publisher "CN=..." [--version 0.3.0] [--build 0] [--arch x64] [--pri resources.pri]
-                 [--sign "osslsigncode sign -pkcs12 cert.p12 -in {in} -out {out}"]
+                 [--sign "osslsigncode sign -pkcs12 cert.p12 -h sha256 -ts http://TIME_SERVER -in {in} -out {out}"]
     msix_pack.py check <file.msix>          reads the package again and recomputes every hash
 
 An MSIX is a zip (Open Packaging Conventions) with three files of its own: AppxManifest.xml (scripts/appx_manifest.py), [Content_Types].xml, and
@@ -17,6 +17,7 @@ import base64
 import hashlib
 import os
 import pathlib
+import re
 import shlex
 import struct
 import subprocess
@@ -201,6 +202,15 @@ def make(meta, program, publisher, version, build="0", arch="x64", icons=None, p
     return pack({**files, **(beside or {})})
 
 
+def signed_by(signature, publisher):
+    """Whether the signature carries a certificate with the name (CN) of `publisher`. Windows installs no package with another one."""
+    name = re.search(r'(?:^|, )CN=("[^"]+"|[^,]+)', publisher)
+    name = name.group(1).strip('"') if name else ""
+    # the name in a certificate: the identifier 2.5.4.3, the kind of the text, its length, the text
+    texts = [(kind, name.encode(code, "replace")) for kind, code in ((0x0c, "utf-8"), (0x13, "ascii"), (0x14, "latin-1"), (0x1e, "utf-16-be"))]
+    return any(len(text) < 128 and b"\x06\x03\x55\x04\x03" + bytes((kind, len(text))) + text in signature for kind, text in texts)
+
+
 def write(path, data, sign=None):
     """Writes the package, signed when there is a command for it, and reads it again. Nothing stays when one of the two fails."""
     path = pathlib.Path(path)
@@ -216,6 +226,9 @@ def write(path, data, sign=None):
             with zipfile.ZipFile(signed) as z:
                 if "AppxSignature.p7x" not in z.namelist():
                     raise PackError(f"{command[0]} left the package without a signature")
+                publisher = next(e for e in ElementTree.fromstring(z.read("AppxManifest.xml")) if e.tag.endswith("}Identity")).get("Publisher")
+                if not signed_by(z.read("AppxSignature.p7x"), publisher):
+                    raise PackError(f"the certificate that signed is not the one of {publisher}: Windows would refuse the package")
             done = signed
         check(done)
         os.replace(done, path)

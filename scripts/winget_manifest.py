@@ -65,7 +65,7 @@ def yaml(data, indent=""):
 
 
 def signed_msix(path):
-    """(name, publisher, minimum version, hash of the signature) of a signed package."""
+    """(name, publisher, minimum version, hash of the signature, version) of a signed package."""
     with zipfile.ZipFile(path) as z:
         if "AppxSignature.p7x" not in z.namelist():
             raise app_meta.MetaError(f"{path} is not signed: winget installs no package without a signature")
@@ -73,13 +73,15 @@ def signed_msix(path):
         signature = sha256_of(z.read("AppxSignature.p7x"))
     identity = next(e for e in root if e.tag.endswith("}Identity"))
     target = next(e for e in root.iter() if e.tag.endswith("}TargetDeviceFamily"))
-    return identity.get("Name"), identity.get("Publisher"), target.get("MinVersion"), signature
+    return identity.get("Name"), identity.get("Publisher"), target.get("MinVersion"), signature, identity.get("Version")
 
 
-def installer(meta, zip_file, zip_url, msix=None, msix_url=None):
+def installer(meta, version, zip_file, zip_url, msix=None, msix_url=None):
     """The part of the installer file that depends on the kind of the download."""
     if msix:
-        name, publisher, minimum, signature = signed_msix(msix)
+        name, publisher, minimum, signature, packed = signed_msix(msix)
+        if packed.rsplit(".", 1)[0] != appx_manifest.four_parts(version).rsplit(".", 1)[0]:
+            raise app_meta.MetaError(f"{msix} has the version {packed}, not {version}")
         if name != appx_manifest.identity_name(meta):
             raise app_meta.MetaError(f"{msix} is the package of {name}")
         return {
@@ -87,10 +89,13 @@ def installer(meta, zip_file, zip_url, msix=None, msix_url=None):
             "Installers": [{"Architecture": "x64", "InstallerUrl": msix_url, "InstallerSha256": sha256_of(pathlib.Path(msix).read_bytes()), "SignatureSha256": signature}],
         }
     with zipfile.ZipFile(zip_file) as z:
-        if f"{meta.package}.exe" not in z.namelist():
+        inside = z.namelist()
+        if f"{meta.package}.exe" not in inside:
             raise app_meta.MetaError(f"{zip_file} has no {meta.package}.exe")
     return {
         "InstallerType": "zip", "NestedInstallerType": "portable", "MinimumOSVersion": appx_manifest.MIN_VERSION,
+        # winget starts a program through a link in another folder; one with a library beside it has to be started where it lies
+        **({"ArchiveBinariesDependOnPath": True} if len(inside) > 1 else {}),
         "NestedInstallerFiles": [{"RelativeFilePath": f"{meta.package}.exe", "PortableCommandAlias": meta.package.lower()}],
         "Installers": [{"Architecture": "x64", "InstallerUrl": zip_url, "InstallerSha256": sha256_of(pathlib.Path(zip_file).read_bytes())}],
     }
@@ -121,7 +126,7 @@ def files(meta, version, zip_file=None, zip_url=None, msix=None, msix_url=None, 
     base = {"PackageIdentifier": package, "PackageVersion": version}
     data = {
         "": ("version", {**base, "DefaultLocale": default, "ManifestType": "version"}),
-        ".installer": ("installer", {**base, **({"ReleaseDate": date} if date else {}), **installer(meta, zip_file, zip_url, msix, msix_url), "ManifestType": "installer"}),
+        ".installer": ("installer", {**base, **({"ReleaseDate": date} if date else {}), **installer(meta, version, zip_file, zip_url, msix, msix_url), "ManifestType": "installer"}),
     }
     for lang in meta.langs:
         data[f".locale.{appx_manifest.WINDOWS_LANG[lang]}"] = ("defaultLocale" if lang == meta.default_lang else "locale", texts(meta, lang, package, version))
