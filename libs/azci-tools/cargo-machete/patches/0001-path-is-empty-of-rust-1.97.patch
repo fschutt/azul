@@ -1,0 +1,12 @@
+diff --git a/src/discover_manifest.rs b/src/discover_manifest.rs
+--- a/src/discover_manifest.rs
++++ b/src/discover_manifest.rs
+@@ -19,7 +19,7 @@ pub struct ResolveSkipPaths<'a> {
+ pub fn resolve_skip_paths(cwd: &Path, args: ResolveSkipPaths<'_>) -> anyhow::Result<()> {
+     // Handle skip patterns.
+     for path in &*args.skip_patterns {
+-        if path.is_empty() {
++        if path.as_os_str().is_empty() {
+             // This would lead to skipping everything, so let's make it a hard error instead.
+             bail!("empty skip pattern");
+         }

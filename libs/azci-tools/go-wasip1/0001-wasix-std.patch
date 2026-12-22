@@ -1,0 +1,2154 @@
+diff --git a/src/internal/poll/sockopt.go b/src/internal/poll/sockopt.go
+--- a/src/internal/poll/sockopt.go
++++ b/src/internal/poll/sockopt.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build unix || windows
++//go:build unix || windows || wasip1
+ 
+ package poll
+ 
+diff --git a/src/net/fd_fake.go b/src/net/fd_fake.go
+--- a/src/net/fd_fake.go
++++ b/src/net/fd_fake.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build js || wasip1
++//go:build js
+ 
+ package net
+ 
+diff --git a/src/net/fd_posix.go b/src/net/fd_posix.go
+--- a/src/net/fd_posix.go
++++ b/src/net/fd_posix.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build unix || windows
++//go:build unix || windows || wasip1
+ 
+ package net
+ 
+diff --git a/src/net/fd_unix.go b/src/net/fd_unix.go
+--- a/src/net/fd_unix.go
++++ b/src/net/fd_unix.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build unix
++//go:build unix || wasip1
+ 
+ package net
+ 
+diff --git a/src/net/fd_wasip1.go b/src/net/fd_wasip1.go
+--- a/src/net/fd_wasip1.go
++++ b/src/net/fd_wasip1.go
+@@ -7,19 +7,39 @@
+ package net
+ 
+ import (
+-	"syscall"
++	"internal/poll"
+ )
+ 
+-func (fd *netFD) closeRead() error {
+-	if fd.fakeNetFD != nil {
+-		return fd.fakeNetFD.closeRead()
++func newPollFD(net string, pfd poll.FD) *netFD {
++	var laddr Addr
++	var raddr Addr
++	// WASI preview 1 does not have functions like getsockname/getpeername,
++	// so we cannot get access to the underlying IP address used by connections.
++	//
++	// However, listeners created by FileListener are of type *TCPListener,
++	// which can be asserted by a Go program. The (*TCPListener).Addr method
++	// documents that the returned value will be of type *TCPAddr, we satisfy
++	// the documented behavior by creating addresses of the expected type here.
++	switch net {
++	case "tcp":
++		laddr = new(TCPAddr)
++		raddr = new(TCPAddr)
++	case "udp":
++		laddr = new(UDPAddr)
++		raddr = new(UDPAddr)
++	default:
++		laddr = unknownAddr{}
++		raddr = unknownAddr{}
+ 	}
+-	return fd.shutdown(syscall.SHUT_RD)
+-}
+-
+-func (fd *netFD) closeWrite() error {
+-	if fd.fakeNetFD != nil {
+-		return fd.fakeNetFD.closeWrite()
++	return &netFD{
++		pfd:   pfd,
++		net:   net,
++		laddr: laddr,
++		raddr: raddr,
+ 	}
+-	return fd.shutdown(syscall.SHUT_WR)
+ }
++
++type unknownAddr struct{}
++
++func (unknownAddr) Network() string { return "unknown" }
++func (unknownAddr) String() string  { return "unknown" }
+diff --git a/src/net/net_fake.go b/src/net/net_fake.go
+--- a/src/net/net_fake.go
++++ b/src/net/net_fake.go
+@@ -5,7 +5,7 @@
+ // Fake networking for js/wasm and wasip1/wasm.
+ // It is intended to allow tests of other package to pass.
+ 
+-//go:build js || wasip1
++//go:build js
+ 
+ package net
+ 
+diff --git a/src/net/sock_cloexec.go b/src/net/sock_cloexec.go
+--- a/src/net/sock_cloexec.go
++++ b/src/net/sock_cloexec.go
+@@ -5,7 +5,7 @@
+ // This file implements sysSocket for platforms that provide a fast path for
+ // setting SetNonblock and CloseOnExec.
+ 
+-//go:build dragonfly || freebsd || linux || netbsd || openbsd
++//go:build dragonfly || freebsd || linux || netbsd || openbsd || wasip1
+ 
+ package net
+ 
+diff --git a/src/net/sock_posix.go b/src/net/sock_posix.go
+--- a/src/net/sock_posix.go
++++ b/src/net/sock_posix.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build unix || windows
++//go:build unix || windows || wasip1
+ 
+ package net
+ 
+diff --git a/src/net/sockopt_fake.go b/src/net/sockopt_fake.go
+--- a/src/net/sockopt_fake.go
++++ b/src/net/sockopt_fake.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build js || wasip1
++//go:build js
+ 
+ package net
+ 
+diff --git a/src/net/sockopt_posix.go b/src/net/sockopt_posix.go
+--- a/src/net/sockopt_posix.go
++++ b/src/net/sockopt_posix.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build unix || windows
++//go:build unix || windows || wasip1
+ 
+ package net
+ 
+diff --git a/src/net/sockopt_wasip1.go b/src/net/sockopt_wasip1.go
+new file mode 100644
+--- /dev/null
++++ b/src/net/sockopt_wasip1.go
+@@ -0,0 +1,19 @@
++// Copyright 2011 The Go Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++//go:build wasip1
++
++package net
++
++func setDefaultSockopts(s, family, sotype int, ipv6only bool) error {
++	return nil
++}
++
++func setDefaultListenerSockopts(s int) error {
++	return nil
++}
++
++func setDefaultMulticastSockopts(s int) error {
++	return nil
++}
+diff --git a/src/net/tcpsockopt_posix.go b/src/net/tcpsockopt_posix.go
+--- a/src/net/tcpsockopt_posix.go
++++ b/src/net/tcpsockopt_posix.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build unix || windows
++//go:build unix || windows || wasip1
+ 
+ package net
+ 
+diff --git a/src/net/tcpsockopt_stub.go b/src/net/tcpsockopt_stub.go
+--- a/src/net/tcpsockopt_stub.go
++++ b/src/net/tcpsockopt_stub.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build js || wasip1
++//go:build js
+ 
+ package net
+ 
+diff --git a/src/net/tcpsockopt_unix.go b/src/net/tcpsockopt_unix.go
+--- a/src/net/tcpsockopt_unix.go
++++ b/src/net/tcpsockopt_unix.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build aix || dragonfly || freebsd || illumos || linux || netbsd
++//go:build aix || dragonfly || freebsd || illumos || linux || netbsd || wasip1
+ 
+ package net
+ 
+diff --git a/src/os/exec/lookpath.go b/src/os/exec/lookpath.go
+--- a/src/os/exec/lookpath.go
++++ b/src/os/exec/lookpath.go
+@@ -24,7 +24,7 @@ package exec
+ //   - On Plan 9, LookPath consults the path environment variable.
+ //     If file begins with "/", "#", "./", or "../", it is tried
+ //     directly and the path is not consulted.
+-//   - On Wasm, LookPath always returns an error.
++//   - On js/wasm, LookPath always returns an error.
+ func LookPath(file string) (string, error) {
+ 	return lookPath(file)
+ }
+diff --git a/src/os/exec/lp_wasip1.go b/src/os/exec/lp_wasip1.go
+new file mode 100644
+--- /dev/null
++++ b/src/os/exec/lp_wasip1.go
+@@ -0,0 +1,74 @@
++// Copyright 2010 The Go Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++//go:build wasip1
++
++package exec
++
++import (
++	"errors"
++	"os"
++	"path/filepath"
++	"strings"
++	"syscall"
++)
++
++// ErrNotFound is the error resulting if a path search failed to find an executable file.
++var ErrNotFound = errors.New("executable file not found in $PATH")
++
++func findExecutable(file string) error {
++	d, err := os.Stat(file)
++	if err != nil {
++		return err
++	}
++	if d.IsDir() {
++		return syscall.EISDIR
++	}
++	return nil // WASI has no permission bits
++}
++
++func lookPath(file string) (string, error) {
++	// NOTE(rsc): I wish we could use the Plan 9 behavior here
++	// (only bypass the path if file begins with / or ./ or ../)
++	// but that would not match all the Unix shells.
++
++	if err := validateLookPath(file); err != nil {
++		return "", &Error{file, err}
++	}
++
++	if strings.Contains(file, "/") {
++		err := findExecutable(file)
++		if err == nil {
++			return file, nil
++		}
++		return "", &Error{file, err}
++	}
++	path, ok := os.LookupEnv("PATH")
++	if !ok {
++		path = "/usr/local/bin:/bin:/usr/bin" // where the host looks for a program
++	}
++	for _, dir := range filepath.SplitList(path) {
++		if dir == "" {
++			// Unix shell semantics: path element "" means "."
++			dir = "."
++		}
++		path := filepath.Join(dir, file)
++		if err := findExecutable(path); err == nil {
++			if !filepath.IsAbs(path) {
++				if execerrdot.Value() != "0" {
++					return path, &Error{file, ErrDot}
++				}
++				execerrdot.IncNonDefault()
++			}
++			return path, nil
++		}
++	}
++	return "", &Error{file, ErrNotFound}
++}
++
++// lookExtensions is a no-op on non-Windows platforms, since
++// they do not restrict executables to specific extensions.
++func lookExtensions(path, dir string) (string, error) {
++	return path, nil
++}
+diff --git a/src/os/exec/lp_wasm.go b/src/os/exec/lp_wasm.go
+--- a/src/os/exec/lp_wasm.go
++++ b/src/os/exec/lp_wasm.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build wasm
++//go:build js && wasm
+ 
+ package exec
+ 
+diff --git a/src/os/exec_unix.go b/src/os/exec_unix.go
+--- a/src/os/exec_unix.go
++++ b/src/os/exec_unix.go
+@@ -61,7 +61,7 @@ func (p *Process) pidWait() (*ProcessState, error) {
+ 		rusage syscall.Rusage
+ 	)
+ 	pid1, err := ignoringEINTR2(func() (int, error) {
+-		return syscall.Wait4(p.Pid, &status, 0, &rusage)
++		return wait4(p.Pid, &status, &rusage)
+ 	})
+ 	if err != nil {
+ 		return nil, NewSyscallError("wait", err)
+diff --git a/src/os/executable_wasip1.go b/src/os/executable_wasip1.go
+new file mode 100644
+--- /dev/null
++++ b/src/os/executable_wasip1.go
+@@ -0,0 +1,21 @@
++// Copyright 2025 The Go Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++package os
++
++import "errors"
++
++// executable asks the host first. A host without /proc/self/exe leaves the
++// name that the program was started by: a child process gets it as a path.
++func executable() (string, error) {
++	if path, err := Readlink("/proc/self/exe"); err == nil {
++		return path, nil
++	}
++	if len(Args) > 0 && len(Args[0]) > 0 && Args[0][0] == '/' {
++		if info, err := Stat(Args[0]); err == nil && info.Mode().IsRegular() {
++			return Args[0], nil
++		}
++	}
++	return "", errors.New("the host does not tell the path of the executable")
++}
+diff --git a/src/os/executable_wasm.go b/src/os/executable_wasm.go
+--- a/src/os/executable_wasm.go
++++ b/src/os/executable_wasm.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build wasm
++//go:build js && wasm
+ 
+ package os
+ 
+diff --git a/src/os/pipe_unix.go b/src/os/pipe_unix.go
+--- a/src/os/pipe_unix.go
++++ b/src/os/pipe_unix.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build aix || darwin
++//go:build aix || darwin || wasip1
+ 
+ package os
+ 
+diff --git a/src/os/pipe_wasm.go b/src/os/pipe_wasm.go
+--- a/src/os/pipe_wasm.go
++++ b/src/os/pipe_wasm.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build wasm
++//go:build js && wasm
+ 
+ package os
+ 
+diff --git a/src/os/wait4_other.go b/src/os/wait4_other.go
+new file mode 100644
+--- /dev/null
++++ b/src/os/wait4_other.go
+@@ -0,0 +1,13 @@
++// Copyright 2025 The Go Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++//go:build unix || (js && wasm)
++
++package os
++
++import "syscall"
++
++func wait4(pid int, status *syscall.WaitStatus, rusage *syscall.Rusage) (int, error) {
++	return syscall.Wait4(pid, status, 0, rusage)
++}
+diff --git a/src/os/wait4_wasip1.go b/src/os/wait4_wasip1.go
+new file mode 100644
+--- /dev/null
++++ b/src/os/wait4_wasip1.go
+@@ -0,0 +1,26 @@
++// Copyright 2025 The Go Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++package os
++
++import (
++	"syscall"
++	"time"
++)
++
++// wait4 waits until the process pid ends. A program has one thread here, so a
++// call that blocks in the host would stop every goroutine, also the ones that
++// read the output of the child, and the child would block on a full pipe. The
++// host is asked without blocking instead, with a pause that grows to 5 ms.
++func wait4(pid int, status *syscall.WaitStatus, rusage *syscall.Rusage) (int, error) {
++	pause := 100 * time.Microsecond
++	for {
++		pid1, err := syscall.Wait4(pid, status, syscall.WNOHANG, rusage)
++		if pid1 != 0 || err != nil {
++			return pid1, err
++		}
++		time.Sleep(pause)
++		pause = min(2*pause, 5*time.Millisecond)
++	}
++}
+diff --git a/src/runtime/lock_wasip1.go b/src/runtime/lock_wasip1.go
+--- a/src/runtime/lock_wasip1.go
++++ b/src/runtime/lock_wasip1.go
+@@ -92,18 +92,24 @@ func notetsleepg(n *note, ns int64) bool {
+ 		throw("notetsleepg on g0")
+ 	}
+ 
++	// The goroutine sleeps between two looks. If it only yielded, there would
++	// always be a goroutine to run, the scheduler would never poll the network,
++	// and a program that waits for signals (os/signal) would read no pipe.
+ 	deadline := nanotime() + ns
++	pause := int64(100 * 1000)
+ 	for {
+ 		if n.key != 0 {
+ 			return true
+ 		}
+-		if sched_yield() != 0 {
+-			throw("sched_yield failed")
+-		}
+-		Gosched()
+-		if ns >= 0 && nanotime() >= deadline {
+-			return false
++		if ns >= 0 {
++			left := deadline - nanotime()
++			if left <= 0 {
++				return false
++			}
++			pause = min(pause, left)
+ 		}
++		timeSleep(pause)
++		pause = min(2*pause, 20*1000*1000)
+ 	}
+ }
+ 
+@@ -112,6 +118,3 @@ func beforeIdle(int64, int64) (*g, bool) {
+ }
+ 
+ func checkTimeouts() {}
+-
+-//go:wasmimport wasi_snapshot_preview1 sched_yield
+-func sched_yield() errno
+diff --git a/src/runtime/netpoll_wasip1.go b/src/runtime/netpoll_wasip1.go
+--- a/src/runtime/netpoll_wasip1.go
++++ b/src/runtime/netpoll_wasip1.go
+@@ -58,6 +58,7 @@ func netpollinit() {
+ 	clock := timeout.u.subscriptionClock()
+ 	clock.id = clockMonotonic
+ 	clock.precision = 1e3
++	clock.timeout = 1
+ }
+ 
+ func netpollIsPollDescriptor(fd uintptr) bool {
+@@ -194,6 +195,9 @@ func netpoll(delay int64) (gList, int32) {
+ 	if delay >= 0 {
+ 		timeout := &subs[0]
+ 		clock := timeout.u.subscriptionClock()
++		if delay == 0 {
++			delay = 1
++		}
+ 		clock.timeout = uint64(delay)
+ 	} else {
+ 		pollsubs = subs[1:]
+diff --git a/src/syscall/exec_wasip1.go b/src/syscall/exec_wasip1.go
+new file mode 100644
+--- /dev/null
++++ b/src/syscall/exec_wasip1.go
+@@ -0,0 +1,276 @@
++// Copyright 2009 The Go Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++//go:build wasip1
++
++// Fork, exec, wait, etc.
++
++package syscall
++
++import (
++	"internal/bytealg"
++	"sync"
++	"unsafe"
++)
++
++// ForkLock is used to synchronize creation of new file descriptors
++// with fork.
++//
++// We want the child in a fork/exec sequence to inherit only the
++// file descriptors we intend. To do that, we mark all file
++// descriptors close-on-exec and then, in the child, explicitly
++// unmark the ones we want the exec'ed program to keep.
++// Unix doesn't make this easy: there is, in general, no way to
++// allocate a new file descriptor close-on-exec. Instead you
++// have to allocate the descriptor and then mark it close-on-exec.
++// If a fork happens between those two events, the child's exec
++// will inherit an unwanted file descriptor.
++//
++// This lock solves that race: the create new fd/mark close-on-exec
++// operation is done holding ForkLock for reading, and the fork itself
++// is done holding ForkLock for writing. At least, that's the idea.
++// There are some complications.
++//
++// Some system calls that create new file descriptors can block
++// for arbitrarily long times: open on a hung NFS server or named
++// pipe, accept on a socket, and so on. We can't reasonably grab
++// the lock across those operations.
++//
++// It is worse to inherit some file descriptors than others.
++// If a non-malicious child accidentally inherits an open ordinary file,
++// that's not a big deal. On the other hand, if a long-lived child
++// accidentally inherits the write end of a pipe, then the reader
++// of that pipe will not see EOF until that child exits, potentially
++// causing the parent program to hang. This is a common problem
++// in threaded C programs that use popen.
++//
++// Luckily, the file descriptors that are most important not to
++// inherit are not the ones that can take an arbitrarily long time
++// to create: pipe returns instantly, and the net package uses
++// non-blocking I/O to accept on a listening socket.
++// The rules for which file descriptor-creating operations use the
++// ForkLock are as follows:
++//
++//   - [Pipe]. Use pipe2 if available. Otherwise, does not block,
++//     so use ForkLock.
++//   - [Socket]. Use SOCK_CLOEXEC if available. Otherwise, does not
++//     block, so use ForkLock.
++//   - [Open]. Use [O_CLOEXEC] if available. Otherwise, may block,
++//     so live with the race.
++//   - [Dup]. Use [F_DUPFD_CLOEXEC] or dup3 if available. Otherwise,
++//     does not block, so use ForkLock.
++var ForkLock sync.RWMutex
++
++// StringSlicePtr converts a slice of strings to a slice of pointers
++// to NUL-terminated byte arrays. If any string contains a NUL byte
++// this function panics instead of returning an error.
++//
++// Deprecated: Use [SlicePtrFromStrings] instead.
++func StringSlicePtr(ss []string) []*byte {
++	bb := make([]*byte, len(ss)+1)
++	for i := 0; i < len(ss); i++ {
++		bb[i] = StringBytePtr(ss[i])
++	}
++	bb[len(ss)] = nil
++	return bb
++}
++
++// SlicePtrFromStrings converts a slice of strings to a slice of
++// pointers to NUL-terminated byte arrays. If any string contains
++// a NUL byte, it returns (nil, [EINVAL]).
++func SlicePtrFromStrings(ss []string) ([]*byte, error) {
++	n := 0
++	for _, s := range ss {
++		if bytealg.IndexByteString(s, 0) != -1 {
++			return nil, EINVAL
++		}
++		n += len(s) + 1 // +1 for NUL
++	}
++	bb := make([]*byte, len(ss)+1)
++	b := make([]byte, n)
++	n = 0
++	for i, s := range ss {
++		bb[i] = &b[n]
++		copy(b[n:], s)
++		n += len(s) + 1
++	}
++	return bb, nil
++}
++
++// Credential holds user and group identities to be assumed
++// by a child process started by [StartProcess].
++type Credential struct {
++	Uid         uint32   // User ID.
++	Gid         uint32   // Group ID.
++	Groups      []uint32 // Supplementary group IDs.
++	NoSetGroups bool     // If true, don't set supplementary groups
++}
++
++var zeroProcAttr ProcAttr
++
++// Implemented in runtime package.
++func runtime_BeforeExec()
++func runtime_AfterExec()
++
++// StartProcess wraps [ForkExec] for package os.
++func StartProcess(argv0 string, argv []string, attr *ProcAttr) (pid int, handle uintptr, err error) {
++	pid, err = ForkExec(argv0, argv, attr)
++	return pid, 0, err
++}
++
++//go:wasmimport wasix_32v1 proc_spawn3
++//go:noescape
++func proc_spawn3(
++	name *byte, nameLen int32,
++	args unsafe.Pointer, argsLen int32,
++	envs unsafe.Pointer, envsLen int32,
++	fdOps unsafe.Pointer, fdOpsLen int32,
++	signalActions unsafe.Pointer, signalActionsLen int32,
++	searchPath int32,
++	path unsafe.Pointer, pathLen int32,
++	ret *int32,
++) Errno
++
++// spawnFdOp is __wasi_proc_spawn_fd_op_t of wasm32.
++type spawnFdOp struct {
++	cmd              uint8
++	fd               int32
++	srcFd            int32
++	name             uint32
++	nameLen          uint32
++	dirflags         uint32
++	oflags           uint16
++	rightsBase       uint64
++	rightsInheriting uint64
++	fdflags          uint16
++	fdflagsext       uint16
++}
++
++const (
++	spawnFdOpClose = 0 // __WASI_PROC_SPAWN_FD_OP_NAME_CLOSE
++	spawnFdOpDup2  = 1 // __WASI_PROC_SPAWN_FD_OP_NAME_DUP2
++	spawnFdOpChdir = 3 // __WASI_PROC_SPAWN_FD_OP_NAME_CHDIR
++)
++
++// pointer32 is the address of p as the host reads it from memory: a pointer
++// of Go takes 64 bits there. The caller keeps the object of p alive.
++func pointer32(p unsafe.Pointer) uint32 { return uint32(uintptr(p)) }
++
++// pointers32 is the array of the addresses of ss.
++func pointers32(ss []*byte) []uint32 {
++	list := make([]uint32, len(ss)+1)
++	for i, s := range ss {
++		list[i] = pointer32(unsafe.Pointer(s))
++	}
++	return list
++}
++
++// spawnFdOps gives the child the descriptors of attr.Files as 0, 1, 2 and so
++// on, and its working directory. Everything else that must not reach the
++// child is close-on-exec.
++func spawnFdOps(attr *ProcAttr, dir *byte) []spawnFdOp {
++	var ops []spawnFdOp
++	files := make([]int32, len(attr.Files))
++	for i, f := range attr.Files {
++		files[i] = int32(f)
++	}
++	// A source below the number of files could be overwritten by an earlier
++	// dup2: it is first duplicated to a number above every descriptor used.
++	// Numbers 3 to 5 are the preopened directories of the host.
++	next := int32(16)
++	for _, f := range files {
++		if f >= next {
++			next = f + 1
++		}
++	}
++	first := next
++	for i, f := range files {
++		if f >= 0 && int(f) < i {
++			ops = append(ops, spawnFdOp{cmd: spawnFdOpDup2, fd: next, srcFd: f})
++			files[i] = next
++			next++
++		}
++	}
++	for i, f := range files {
++		if f < 0 {
++			ops = append(ops, spawnFdOp{cmd: spawnFdOpClose, fd: int32(i)})
++		} else {
++			ops = append(ops, spawnFdOp{cmd: spawnFdOpDup2, fd: int32(i), srcFd: f})
++		}
++	}
++	for fd := first; fd < next; fd++ {
++		ops = append(ops, spawnFdOp{cmd: spawnFdOpClose, fd: fd})
++	}
++	if attr.Dir != "" {
++		ops = append(ops, spawnFdOp{cmd: spawnFdOpChdir, name: pointer32(unsafe.Pointer(dir)), nameLen: uint32(len(attr.Dir))})
++	}
++	return ops
++}
++
++//go:noinline
++func keepAlive(...any) {}
++
++// Combination of fork and exec, careful to be thread safe.
++func ForkExec(argv0 string, argv []string, attr *ProcAttr) (pid int, err error) {
++	if attr == nil {
++		attr = &zeroProcAttr
++	}
++	// The host resolves a relative name against the directory of the parent,
++	// and exec resolves it against the one of the child.
++	if !isAbs(argv0) {
++		dir := cwd
++		if attr.Dir != "" {
++			dir = joinPath(cwd, attr.Dir)
++			if isAbs(attr.Dir) {
++				dir = attr.Dir
++			}
++		}
++		argv0 = joinPath(dir, argv0)
++	}
++	argv0p, err := BytePtrFromString(argv0)
++	if err != nil {
++		return 0, err
++	}
++	argvp, err := SlicePtrFromStrings(argv)
++	if err != nil {
++		return 0, err
++	}
++	envvp, err := SlicePtrFromStrings(attr.Env)
++	if err != nil {
++		return 0, err
++	}
++	dirp, err := BytePtrFromString(attr.Dir)
++	if err != nil {
++		return 0, err
++	}
++	args, envs := pointers32(argvp[:len(argv)]), pointers32(envvp[:len(attr.Env)])
++	ops := spawnFdOps(attr, dirp)
++	ops = append(ops, spawnFdOp{})[:len(ops)] // an address for an empty list
++	ret := new(int32)
++
++	ForkLock.Lock()
++	runtime_BeforeExec()
++	errno := proc_spawn3(
++		argv0p, int32(len(argv0)),
++		unsafe.Pointer(&args[0]), int32(len(argv)),
++		unsafe.Pointer(&envs[0]), int32(len(attr.Env)),
++		unsafe.Pointer(unsafe.SliceData(ops)), int32(len(ops)),
++		nil, 0,
++		0,
++		nil, 0,
++		ret,
++	)
++	runtime_AfterExec()
++	ForkLock.Unlock()
++	keepAlive(argvp, envvp, dirp)
++	if errno != 0 {
++		return 0, errnoErr(errno)
++	}
++	return int(*ret), nil
++}
++
++// Exec is not implemented: a program starts a child and waits for it.
++func Exec(argv0 string, argv []string, envv []string) (err error) {
++	return ENOSYS
++}
+diff --git a/src/syscall/fs_wasip1.go b/src/syscall/fs_wasip1.go
+--- a/src/syscall/fs_wasip1.go
++++ b/src/syscall/fs_wasip1.go
+@@ -297,7 +297,11 @@ func fd_fdstat_set_flags(fd int32, flags fdflags) Errno
+ func fd_fdstat_get_flags(fd int) (uint32, error) {
+ 	var stat fdstat
+ 	errno := fd_fdstat_get(int32(fd), &stat)
+-	return uint32(stat.fdflags), errnoErr(errno)
++	flags := uint32(stat.fdflags)
++	if uint(fd) < uint(len(stdioNonblock)) && stdioNonblock[fd] {
++		flags |= FDFLAG_NONBLOCK
++	}
++	return flags, errnoErr(errno)
+ }
+ 
+ // fd_fdstat_get_type is accessed from net
+@@ -352,6 +356,19 @@ var preopens []opendir
+ // from the current directory to its parent.
+ var cwd string
+ 
++// removes the \0 at the end from C-like string
++func removeNullByte(s string) string {
++	return stringslite.TrimSuffix(s, "\x00")
++}
++
++func registerPreopenedFd(fd int32, prefix string) {
++	prefix = removeNullByte(prefix)
++	preopens = append(preopens, opendir{
++		fd:   fd,
++		name: prefix,
++	})
++}
++
+ func init() {
+ 	dirNameBuf := make([]byte, 256)
+ 	// We start looking for preopens at fd=3 because 0, 1, and 2 are reserved
+@@ -378,17 +395,43 @@ func init() {
+ 			panic("fd_prestat_dir_name: " + errno.Error())
+ 		}
+ 
+-		preopens = append(preopens, opendir{
+-			fd:   preopenFd,
+-			name: string(dirNameBuf[:prestat.dir.prNameLen]),
+-		})
++		registerPreopenedFd(preopenFd, string(dirNameBuf[:prestat.dir.prNameLen]))
+ 	}
+ 
+-	if cwd, _ = Getenv("PWD"); cwd != "" {
+-		cwd = joinPath("/", cwd)
+-	} else if len(preopens) > 0 {
+-		cwd = preopens[0].name
++	// WASIX: `cwd` is otherwise left empty. preparePath then finds no preopen
++	// whose name prefixes a relative path, so path resolution is handed to
++	// path_open with fd -1 and fails with EBADF ("Bad file number"). os.Getwd
++	// stats "." *before* it ever calls getcwd, which is why retrying inside
++	// Getwd was not enough: the working directory has to be known up front.
++	initCwd()
++}
++
++// initCwd seeds cwd from the runtime.
++//
++// wasmer's getcwd returns ERANGE on the first call of a process and succeeds
++// from the second onwards, so it is retried once. "/" is the fallback because a
++// wasm runtime has no inherited working directory.
++func initCwd() {
++	buf := make([]byte, 4096)
++	errno := getcwd(&buf[0], uint32(len(buf)))
++	if errno != 0 {
++		errno = getcwd(&buf[0], uint32(len(buf)))
++	}
++	if errno != 0 {
++		cwd = "/"
++		return
+ 	}
++	for i, c := range buf {
++		if c == 0 {
++			buf = buf[:i]
++			break
++		}
++	}
++	if len(buf) == 0 || buf[0] != '/' {
++		cwd = "/"
++		return
++	}
++	cwd = string(buf)
+ }
+ 
+ // Provided by package runtime.
+@@ -617,8 +660,13 @@ func Close(fd int) error {
+ 	return errnoErr(errno)
+ }
+ 
++//go:wasmimport wasix_32v1 fd_fdflags_set
++//go:noescape
++func fd_fdflags_set(fd int32, flags int32) Errno
++
+ func CloseOnExec(fd int) {
+-	// nothing to do - no exec
++	const cloexec = 1 << 0 // __WASI_FDFLAGSEXT_CLOEXEC
++	fd_fdflags_set(int32(fd), cloexec)
+ }
+ 
+ func Mkdir(path string, perm uint32) error {
+@@ -799,10 +847,18 @@ func Ftruncate(fd int, length int64) error {
+ 
+ const ImplementsGetwd = true
+ 
++//go:wasmimport wasix_32v1 getcwd
++//go:noescape
++func getcwd(buf *byte, size uint32) Errno
++
+ func Getwd() (string, error) {
+ 	return cwd, nil
+ }
+ 
++//go:wasmimport wasix_32v1 chdir
++//go:noescape
++func chdir(path *byte, path_len size) Errno
++
+ func Chdir(path string) error {
+ 	if path == "" {
+ 		return EINVAL
+@@ -823,6 +879,10 @@ func Chdir(path string) error {
+ 	if stat.Filetype != FILETYPE_DIRECTORY {
+ 		return ENOTDIR
+ 	}
++	// The host has a working directory too, and a child process starts in it.
++	if errno := chdir(unsafe.StringData(path), size(len(path))); errno != 0 {
++		return errnoErr(errno)
++	}
+ 	cwd = path
+ 	return nil
+ }
+@@ -931,16 +991,53 @@ func Seek(fd int, offset int64, whence int) (int64, error) {
+ 	return int64(newoffset), errnoErr(errno)
+ }
+ 
++//go:wasmimport wasix_32v1 fd_dup
++//go:noescape
++func fd_dup(fd int32, newfd *int32) Errno
++
+ func Dup(fd int) (int, error) {
+-	return 0, ENOSYS
++	var newfd int32
++	if errno := fd_dup(int32(fd), &newfd); errno != 0 {
++		return 0, errnoErr(errno)
++	}
++	return int(newfd), nil
+ }
+ 
++//go:wasmimport wasi_snapshot_preview1 fd_renumber
++//go:noescape
++func fd_renumber(fd int32, newfd int32) Errno
++
++// Dup2 makes newfd a duplicate of fd. fd_renumber moves a descriptor, so it
++// gets a duplicate of fd.
+ func Dup2(fd, newfd int) error {
+-	return ENOSYS
++	if fd == newfd {
++		return nil
++	}
++	copied, err := Dup(fd)
++	if err != nil {
++		return err
++	}
++	if errno := fd_renumber(int32(copied), int32(newfd)); errno != 0 {
++		Close(copied)
++		return errnoErr(errno)
++	}
++	return nil
+ }
+ 
++//go:wasmimport wasix_32v1 fd_pipe
++//go:noescape
++func pipe(read *int32, write *int32) Errno
++
+ func Pipe(fd []int) error {
+-	return ENOSYS
++	var read int32
++	var write int32
++	errno := pipe(&read, &write)
++	if errno != 0 {
++		return errnoErr(errno)
++	}
++	fd[0] = int(read)
++	fd[1] = int(write)
++	return nil
+ }
+ 
+ func RandomGet(b []byte) error {
+diff --git a/src/syscall/net_fake.go b/src/syscall/net_fake.go
+--- a/src/syscall/net_fake.go
++++ b/src/syscall/net_fake.go
+@@ -4,7 +4,7 @@
+ 
+ // Fake networking for js/wasm and wasip1/wasm.
+ 
+-//go:build js || wasip1
++//go:build js
+ 
+ package syscall
+ 
+diff --git a/src/syscall/net_wasip1.go b/src/syscall/net_wasip1.go
+--- a/src/syscall/net_wasip1.go
++++ b/src/syscall/net_wasip1.go
+@@ -6,70 +6,796 @@
+ 
+ package syscall
+ 
++import (
++	"unsafe"
++)
++
++// Constants retrieved from `api_wasix.h`
++// https://github.com/wasix-org/wasix-libc/blob/3d89efe7529311a58ccd21a170d8667f3d182896/libc-bottom-half/headers/public/wasi/api_wasix.h#L1831
+ const (
+ 	SHUT_RD   = 0x1
+ 	SHUT_WR   = 0x2
+ 	SHUT_RDWR = SHUT_RD | SHUT_WR
+ )
+ 
++// Address families
++const (
++	AF_UNSPEC = 0
++	AF_INET   = 1
++	AF_INET6  = 2
++	AF_UNIX   = 3
++)
++
++// Socket types / flags (note: octal literals preserved)
++const (
++	SOCK_NONBLOCK = 0o200
++	SOCK_CLOEXEC  = 0o20000000
++)
++
++const (
++	MSG_DONTWAIT = 0x0040
++)
++
++// Protocol families
++const (
++	IPPROTO_IP   = 0
++	IPPROTO_TCP  = 6
++	IPPROTO_IPV4 = 4
++	IPPROTO_IPV6 = 41
++	IPPROTO_UDP  = 0x11
++)
++
++// Miscellaneous constants
++const (
++	SOMAXCONN = 0x80
++)
++
++const (
++	// TCP socket options
++	TCP_NODELAY              = 1
++	TCP_MAXSEG               = 2
++	TCP_CORK                 = 3
++	TCP_KEEPIDLE             = 4
++	TCP_KEEPINTVL            = 5
++	TCP_KEEPCNT              = 6
++	TCP_SYNCNT               = 7
++	TCP_LINGER2              = 8
++	TCP_DEFER_ACCEPT         = 9
++	TCP_WINDOW_CLAMP         = 10
++	TCP_INFO                 = 11
++	TCP_QUICKACK             = 12
++	TCP_CONGESTION           = 13
++	TCP_MD5SIG               = 14
++	TCP_THIN_LINEAR_TIMEOUTS = 16
++	TCP_THIN_DUPACK          = 17
++	TCP_USER_TIMEOUT         = 18
++	TCP_REPAIR               = 19
++	TCP_REPAIR_QUEUE         = 20
++	TCP_QUEUE_SEQ            = 21
++	TCP_REPAIR_OPTIONS       = 22
++	TCP_FASTOPEN             = 23
++	TCP_TIMESTAMP            = 24
++	TCP_NOTSENT_LOWAT        = 25
++	TCP_CC_INFO              = 26
++	TCP_SAVE_SYN             = 27
++	TCP_SAVED_SYN            = 28
++	TCP_REPAIR_WINDOW        = 29
++	TCP_FASTOPEN_CONNECT     = 30
++	TCP_ULP                  = 31
++	TCP_MD5SIG_EXT           = 32
++	TCP_FASTOPEN_KEY         = 33
++	TCP_FASTOPEN_NO_COOKIE   = 34
++	TCP_ZEROCOPY_RECEIVE     = 35
++	TCP_INQ                  = 36
++	TCP_TX_DELAY             = 37
++
++	// Aliases
++	TCP_CM_INQ = TCP_INQ
++)
++
++const (
++	// TCP connection states
++	TCP_ESTABLISHED = 1
++	TCP_SYN_SENT    = 2
++	TCP_SYN_RECV    = 3
++	TCP_FIN_WAIT1   = 4
++	TCP_FIN_WAIT2   = 5
++	TCP_TIME_WAIT   = 6
++	TCP_CLOSE       = 7
++	TCP_CLOSE_WAIT  = 8
++	TCP_LAST_ACK    = 9
++	TCP_LISTEN      = 10
++	TCP_CLOSING     = 11
++)
++
++const TCP_KEEPALIVE = 0x103 // Check
++
++const (
++	SOCK_UNUSED    = 0
++	SOCK_STREAM    = 1
++	SOCK_DGRAM     = 2
++	SOCK_RAW       = 3
++	SOCK_SEQPACKET = 4
++
++	// Socket level
++	SOL_SOCKET = 65535
++
++	// Socket options
++	SO_DEBUG      = 1
++	SO_KEEPALIVE  = 12
++	SO_BROADCAST  = 6
++	SO_LINGER     = 13
++	SO_OOBINLINE  = 14
++	SO_REUSEPORT  = 1
++	SO_SNDBUF     = 16
++	SO_RCVBUF     = 15
++	SO_SNDLOWAT   = 18
++	SO_RCVLOWAT   = 17
++	SO_ERROR      = 0x1007
++	SO_TYPE       = 0x1008
++	SO_ACCEPTCONN = 0x1009
++	SO_PROTOCOL   = 26
++	SO_DOMAIN     = 0x1029
++
++	SO_RCVTIMEO  = 19
++	SO_SNDTIMEO  = 20
++	SO_CONNTIMEO = 21
++	SO_ACCPTIMEO = 22
++
++	SO_REUSE_PORT        = 1
++	SO_REUSE_ADDR        = 2
++	SO_TTL               = 23
++	SO_MULTICAST_TTL_V4  = 24
++	SO_NODELAY           = 3
++	SO_DONTROUTE         = 4
++	SO_V6ONLY            = 5
++	SO_MULTICAST_LOOP_V4 = 7
++	SO_MULTICAST_LOOP_V6 = 8
++	SO_NO_CHECK          = 11
++	SO_PRIORITY          = 12
++	SO_BSDCOMPAT         = 14
++	SO_PASSCRED          = 17
++	SO_PEERCRED          = 18
++	SO_PEERSEC           = 30
++	SO_SNDBUFFORCE       = 31
++	SO_RCVBUFFORCE       = 33
++)
++
++const (
++	_           = iota
++	IPV6_V6ONLY = 26
++)
++
++// Misc constants expected by package net but not supported.
++const (
++	F_DUPFD_CLOEXEC = 6
++	SYS_FCNTL       = 500 // unsupported
++)
++
++type Sockaddr any
++
++type SockaddrInet4 struct {
++	Port int
++	Addr [4]byte
++}
++
++type SockaddrInet6 struct {
++	Port   int
++	ZoneId uint32
++	Addr   [16]byte
++}
++
++type SockaddrUnix struct {
++	Name string
++}
++
++type AddressFamily uint8
++
++type RawSockaddrWithPortAny struct {
++	Tag    AddressFamily
++	_      byte // padding
++	Octets [18]byte
++}
++
+ type sdflags = uint32
+ 
+-//go:wasmimport wasi_snapshot_preview1 sock_accept
++//go:wasmimport wasix_32v1 sock_recv
+ //go:noescape
+-func sock_accept(fd int32, flags fdflags, newfd *int32) Errno
++func sock_recv(fd int32,
++	ri_data unsafe.Pointer,
++	ri_data_len int32,
++	ri_flags int32,
++	ro_data_len unsafe.Pointer,
++	ro_flags unsafe.Pointer) Errno
+ 
+-//go:wasmimport wasi_snapshot_preview1 sock_shutdown
++//go:wasmimport wasix_32v1 sock_send
++//go:noescape
++func sock_send(fd int32,
++	si_data unsafe.Pointer,
++	si_data_len int32,
++	si_flags int32,
++	ret_data_len unsafe.Pointer) Errno
++
++//go:wasmimport wasix_32v1 sock_status
++//go:noescape
++func sock_status(fd int32, status unsafe.Pointer) Errno
++
++//go:wasmimport wasix_32v1 sock_addr_local
++//go:noescape
++func sock_addr_local(fd int32,
++	ret_addr unsafe.Pointer) Errno
++
++//go:wasmimport wasix_32v1 sock_addr_peer
++//go:noescape
++func sock_addr_peer(fd int32,
++	ro_addr unsafe.Pointer) Errno
++
++//go:wasmimport wasix_32v1 sock_open
++//go:noescape
++func sock_open(family int32,
++	sotype int32,
++	proto int32,
++	ret_fd unsafe.Pointer) Errno
++
++//go:wasmimport wasix_32v1 sock_pair
++//go:noescape
++func sock_pair(fd1 int32,
++	sotype int32,
++	proto int32,
++	ret_fd1 unsafe.Pointer,
++	ret_fd2 unsafe.Pointer) Errno
++
++//go:wasmimport wasix_32v1 sock_set_opt_flag
++//go:noescape
++func sock_set_opt_flag(fd int32,
++	opt int32,
++	flag int32) Errno
++
++//go:wasmimport wasix_32v1 sock_get_opt_flag
++//go:noescape
++func sock_get_opt_flag(fd int32,
++	opt int32,
++	flag unsafe.Pointer) Errno
++
++//go:wasmimport wasix_32v1 sock_set_opt_time
++//go:noescape
++func sock_set_opt_time(fd int32,
++	opt int32,
++	time unsafe.Pointer) Errno
++
++//go:wasmimport wasix_32v1 sock_get_opt_time
++//go:noescape
++func sock_get_opt_time(fd int32,
++	opt int32,
++	ret_time unsafe.Pointer) Errno
++
++//go:wasmimport wasix_32v1 sock_set_opt_size
++//go:noescape
++func sock_set_opt_size(fd int32,
++	opt int32,
++	size int64) Errno
++
++//go:wasmimport wasix_32v1 sock_get_opt_size
++//go:noescape
++func sock_get_opt_size(fd int32,
++	opt int32,
++	ret_size unsafe.Pointer) Errno
++
++//go:wasmimport wasix_32v1 sock_join_multicast_v4
++//go:noescape
++func sock_join_multicast_v4(fd int32,
++	multiaddr unsafe.Pointer,
++	interface_ unsafe.Pointer) Errno
++
++//go:wasmimport wasix_32v1 sock_leave_multicast_v4
++//go:noescape
++func sock_leave_multicast_v4(fd int32,
++	group unsafe.Pointer,
++	interface_ unsafe.Pointer) Errno
++
++//go:wasmimport wasix_32v1 sock_join_multicast_v6
++//go:noescape
++func sock_join_multicast_v6(fd int32,
++	multiaddr unsafe.Pointer,
++	interface_ unsafe.Pointer) Errno
++
++//go:wasmimport wasix_32v1 sock_leave_multicast_v6
++//go:noescape
++func sock_leave_multicast_v6(fd int32,
++	multiaddr unsafe.Pointer,
++	interface_ unsafe.Pointer) Errno
++
++//go:wasmimport wasix_32v1 sock_bind
++//go:noescape
++func sock_bind(fd int32,
++	addr unsafe.Pointer) Errno
++
++//go:wasmimport wasix_32v1 sock_listen
++//go:noescape
++func sock_listen(fd int32,
++	backlog int32) Errno
++
++//go:wasmimport wasix_32v1 sock_accept_v2
++//go:noescape
++func sock_accept_v2(fd int32, flags fdflags, newfd unsafe.Pointer, ret_addr unsafe.Pointer) Errno
++
++//go:wasmimport wasix_32v1 sock_connect
++//go:noescape
++func sock_connect(fd int32,
++	addr unsafe.Pointer) Errno
++
++//go:wasmimport wasix_32v1 sock_recv_from
++//go:noescape
++func sock_recv_from(fd int32,
++	ri_data unsafe.Pointer,
++	ri_data_len int32,
++	ri_flags int32,
++	ro_data_len unsafe.Pointer,
++	ro_flags unsafe.Pointer,
++	ro_addr unsafe.Pointer) Errno
++
++//go:wasmimport wasix_32v1 sock_send_to
++//go:noescape
++func sock_send_to(fd int32,
++	si_data unsafe.Pointer,
++	si_data_len int32,
++	si_flags int32,
++	ret_data_len unsafe.Pointer,
++	to unsafe.Pointer) Errno
++
++//go:wasmimport wasix_32v1 sock_send_file
++//go:noescape
++func sock_send_file(fd int32,
++	in_fd int32,
++	offset int64,
++	count int64,
++	ret_sent unsafe.Pointer) Errno
++
++//go:wasmimport wasix_32v1 sock_shutdown
+ //go:noescape
+ func sock_shutdown(fd int32, flags sdflags) Errno
+ 
+-func Socket(proto, sotype, unused int) (fd int, err error) {
+-	return 0, ENOSYS
++func sockaddrInet4ToRawWithPort(rsa *RawSockaddrWithPortAny, sa *SockaddrInet4) int32 {
++	rsa.Tag = AF_INET
++
++	// Port (native endian, matches Rust from_ne_bytes)
++	rsa.Octets[0] = byte(sa.Port)
++	rsa.Octets[1] = byte(sa.Port >> 8)
++
++	// IPv4 address
++	copy(rsa.Octets[2:6], sa.Addr[:])
++
++	return int32(unsafe.Sizeof(*rsa))
+ }
+ 
+-func Bind(fd int, sa Sockaddr) error {
++func sockaddrInet6ToRawWithPort(rsa *RawSockaddrWithPortAny, sa *SockaddrInet6) int32 {
++	*rsa = RawSockaddrWithPortAny{} // zero everything
++
++	rsa.Tag = AF_INET6
++
++	// Port (native endian)
++	rsa.Octets[0] = byte(sa.Port)
++	rsa.Octets[1] = byte(sa.Port >> 8)
++
++	// IPv6 address
++	copy(rsa.Octets[2:18], sa.Addr[:])
++
++	return int32(unsafe.Sizeof(*rsa))
++}
++
++func rawWithPortToSockaddrInet4(rsa *RawSockaddrWithPortAny, sa *SockaddrInet4) error {
++	if rsa.Tag != AF_INET {
++		return EAFNOSUPPORT
++	}
++
++	sa.Port = int(uint16(rsa.Octets[0]) | uint16(rsa.Octets[1])<<8)
++	copy(sa.Addr[:], rsa.Octets[2:6])
++	return nil
++}
++
++func rawWithPortToSockaddrInet6(rsa *RawSockaddrWithPortAny, sa *SockaddrInet6) error {
++	if rsa.Tag != AF_INET6 {
++		return EAFNOSUPPORT
++	}
++
++	sa.Port = int(uint16(rsa.Octets[0]) | uint16(rsa.Octets[1])<<8)
++	copy(sa.Addr[:], rsa.Octets[2:18])
++	return nil
++}
++
++func sockaddrToRawWithPort(sa Sockaddr) (*RawSockaddrWithPortAny, error) {
++	switch sa := sa.(type) {
++	case *SockaddrInet4:
++		raw_sa := new(RawSockaddrWithPortAny) // zero everything
++		sockaddrInet4ToRawWithPort(raw_sa, sa)
++		return raw_sa, nil
++	case *SockaddrInet6:
++		raw_sa := new(RawSockaddrWithPortAny) // zero everything
++		sockaddrInet6ToRawWithPort(raw_sa, sa)
++		return raw_sa, nil
++	default:
++		return nil, EAFNOSUPPORT
++	}
++}
++
++func rawWithPortToSockaddr(rsa *RawSockaddrWithPortAny) (Sockaddr, error) {
++	switch rsa.Tag {
++	case AF_INET:
++		var sa SockaddrInet4
++
++		// Port: native endian (matches Rust u16::from_ne_bytes)
++		sa.Port = int(uint16(rsa.Octets[0]) | uint16(rsa.Octets[1])<<8)
++		// IPv4 address: octs[2..6)
++		copy(sa.Addr[:], rsa.Octets[2:6])
++
++		return &sa, nil
++
++	case AF_INET6:
++		var sa SockaddrInet6
++
++		// Port: native endian
++		sa.Port = int(uint16(rsa.Octets[0]) | uint16(rsa.Octets[1])<<8)
++
++		// IPv6 address: octs[2..18)
++		copy(sa.Addr[:], rsa.Octets[2:18])
++
++		// ZoneId is not encoded in __wasi_addr_port_t
++		sa.ZoneId = 0
++
++		return &sa, nil
++
++	default:
++		return nil, EAFNOSUPPORT
++	}
++}
++
++func Socket(domain, typ, proto int) (ret_fd int, err error) {
++	type_ := typ & 0xF // WASIX only supports 8-bit socket types (so we remove everything else)
++	if proto != IPPROTO_TCP && proto != IPPROTO_UDP {
++		if type_ == SOCK_STREAM {
++			proto = IPPROTO_TCP
++		} else if type_ == SOCK_DGRAM {
++			proto = IPPROTO_UDP
++		}
++	}
++	// Get the 8-bit representation of the socket type
++
++	var fd int32
++	errno := sock_open(int32(domain), int32(type_), int32(proto), unsafe.Pointer(&fd))
++	if errno != Errno(0) {
++		return 0, errnoErr(errno)
++	}
++	// The mask above drops SOCK_NONBLOCK, which net.sysSocket always asks for.
++	// Without it a read blocks the only thread of the program, and no other
++	// goroutine runs until the host gives up.
++	if typ&SOCK_NONBLOCK != 0 {
++		if err := SetNonblock(int(fd), true); err != nil {
++			Close(int(fd))
++			return 0, err
++		}
++	}
++	return int(fd), nil
++}
++
++func setDefaultSockopts(s, family, sotype int, ipv6only bool) error {
+ 	return ENOSYS
+ }
+ 
++func patchPort(rsa *RawSockaddrWithPortAny) {
++	port_low, port_high := rsa.Octets[0], rsa.Octets[1]
++	rsa.Octets[0] = port_high
++	rsa.Octets[1] = port_low
++}
++
++func Getsockname(fd int) (Sockaddr, error) {
++	raw_sa := new(RawSockaddrWithPortAny) // zero everything
++	err := sock_addr_local(int32(fd), unsafe.Pointer(raw_sa))
++	if err != Errno(0) {
++		return nil, err
++	}
++	// HACK: WASIX returns the port in little-endian order for this call, so we need to patch it
++	patchPort(raw_sa)
++	sock_addr, err2 := rawWithPortToSockaddr(raw_sa)
++	if err2 != nil {
++		return nil, err2
++	}
++	return sock_addr, nil
++}
++
++func setDefaultMulticastSockopts(s int) error {
++	return nil
++}
++
++func setDefaultListenerSockopts(s int) error {
++	return nil
++}
++
++func Getpeername(fd int) (Sockaddr, error) {
++	raw_sa := new(RawSockaddrWithPortAny) // zero everything
++	err := sock_addr_peer(int32(fd), unsafe.Pointer(raw_sa))
++	if err != Errno(0) {
++		return nil, err
++	}
++	patchPort(raw_sa)
++	return rawWithPortToSockaddr(raw_sa)
++}
++
++func Bind(fd int, sa Sockaddr) error {
++	raw_sa, err := sockaddrToRawWithPort(sa)
++	if err != nil {
++		return err
++	}
++	if errno := sock_bind(int32(fd), unsafe.Pointer(raw_sa)); errno != 0 {
++		return errnoErr(errno)
++	}
++	return nil
++}
++
+ func StopIO(fd int) error {
+ 	return ENOSYS
+ }
+ 
+ func Listen(fd int, backlog int) error {
+-	return ENOSYS
++	errno := sock_listen(int32(fd), int32(backlog))
++	if errno != Errno(0) {
++		return errnoErr(errno)
++	}
++	return nil
+ }
+ 
+ func Accept(fd int) (int, Sockaddr, error) {
+-	var newfd int32
+-	errno := sock_accept(int32(fd), 0, &newfd)
+-	return int(newfd), nil, errnoErr(errno)
++	var newfd int32 = -1
++	sock_addr := new(RawSockaddrWithPortAny)
++
++	errno := sock_accept_v2(int32(fd), FDFLAG_NONBLOCK, unsafe.Pointer(&newfd), unsafe.Pointer(sock_addr))
++	if errno != Errno(0) {
++		return 0, nil, errnoErr(errno)
++	}
++	// patchPort(sock_addr)
++	from_addr, err := rawWithPortToSockaddr(sock_addr)
++	if err != nil {
++		return -1, nil, err
++	}
++	return int(newfd), from_addr, nil
+ }
+ 
+ func Connect(fd int, sa Sockaddr) error {
+-	return ENOSYS
++	sz, err := sockaddrToRawWithPort(sa)
++	if err != nil {
++		return err
++	}
++	err = sock_connect(int32(fd), unsafe.Pointer(sz))
++	if err != Errno(0) {
++		return err
++	}
++	return nil
+ }
+ 
+ func Recvfrom(fd int, p []byte, flags int) (n int, from Sockaddr, err error) {
+-	return 0, nil, ENOSYS
++	raw_sa := new(RawSockaddrWithPortAny) // zero everything
++	var n_int32 int32
++	var flags_int32 int32
++	err = sock_recv_from(int32(fd), unsafe.Pointer(&p[0]), int32(len(p)), int32(flags), unsafe.Pointer(&n_int32), unsafe.Pointer(&flags_int32), unsafe.Pointer(raw_sa))
++	if err != Errno(0) {
++		return 0, nil, err
++	}
++	patchPort(raw_sa)
++	from_addr, err := rawWithPortToSockaddr(raw_sa)
++	if err != nil {
++		return 0, nil, err
++	}
++	return int(n_int32), from_addr, nil
+ }
+ 
+ func Sendto(fd int, p []byte, flags int, to Sockaddr) error {
+-	return ENOSYS
++	raw_sa, err := sockaddrToRawWithPort(to)
++	if err != nil {
++		return err
++	}
++	var n_int32 int32
++	err = sock_send_to(int32(fd), unsafe.Pointer(&p[0]), int32(len(p)), int32(flags), unsafe.Pointer(&n_int32), unsafe.Pointer(raw_sa))
++	if err != Errno(0) {
++		return err
++	}
++	return nil
+ }
+ 
+ func Recvmsg(fd int, p, oob []byte, flags int) (n, oobn, recvflags int, from Sockaddr, err error) {
+-	return 0, 0, 0, nil, ENOSYS
++	raw_sa := new(RawSockaddrWithPortAny) // zero everything
++	var n_int32 int32
++	var recvflags_int32 int32
++	err = sock_recv_from(int32(fd), unsafe.Pointer(&p[0]), int32(len(p)), int32(flags), unsafe.Pointer(&n_int32), unsafe.Pointer(&recvflags_int32), unsafe.Pointer(raw_sa))
++	if err != Errno(0) {
++		return 0, 0, 0, nil, err
++	}
++	from_addr, err := rawWithPortToSockaddr(raw_sa)
++	if err != nil {
++		return 0, 0, 0, nil, err
++	}
++	return int(n_int32), int(recvflags_int32), int(recvflags_int32), from_addr, nil
+ }
+ 
+ func SendmsgN(fd int, p, oob []byte, to Sockaddr, flags int) (n int, err error) {
+-	return 0, ENOSYS
++
++	// Equivalent to: if (msg->msg_iov == NULL)
++	if len(p) == 0 {
++		return 0, EINVAL
++	}
++
++	// WASIX send flags
++	var siFlags int32 = 0
++	if (flags & MSG_DONTWAIT) != 0 {
++		siFlags |= 1 // __WASI_SIFLAGS_SEND_DONT_WAIT
++	}
++
++	var sent int32
++	var errno Errno
++
++	if to == nil {
++		// Connected socket → sock_send
++		errno = sock_send(
++			int32(fd),
++			unsafe.Pointer(&p[0]),
++			int32(len(p)),
++			siFlags,
++			unsafe.Pointer(&sent),
++		)
++	} else {
++		// Send-to variant
++		rawSA, err := sockaddrToRawWithPort(to)
++		if err != nil {
++			return 0, err
++		}
++
++		errno = sock_send_to(
++			int32(fd),
++			unsafe.Pointer(&p[0]),
++			int32(len(p)),
++			siFlags,
++			unsafe.Pointer(&sent),
++			unsafe.Pointer(rawSA),
++		)
++	}
++
++	if errno != Errno(0) {
++		return 0, errnoErr(errno)
++	}
++
++	return int(sent), nil
+ }
+ 
+ func GetsockoptInt(fd, level, opt int) (value int, err error) {
+-	return 0, ENOSYS
++
++	// Apply protocol → SOL_SOCKET normalization
++	level, opt = normalizeSockopt(level, opt)
++
++	if level != SOL_SOCKET {
++		return 0, ENOPROTOOPT
++	}
++
++	switch opt {
++
++	// ---------- Boolean options ----------
++	case SO_ACCEPTCONN,
++		SO_BROADCAST,
++		SO_DONTROUTE,
++		SO_NODELAY,
++		SO_OOBINLINE,
++		SO_V6ONLY,
++		SO_REUSEPORT,
++		SO_REUSE_ADDR,
++		SO_MULTICAST_LOOP_V4,
++		SO_MULTICAST_LOOP_V6,
++		SO_KEEPALIVE:
++
++		var on int32
++		errno := sock_get_opt_flag(
++			int32(fd),
++			int32(opt),
++			unsafe.Pointer(&on),
++		)
++		if errno != Errno(0) {
++			return 0, errnoErr(errno)
++		}
++
++		if on != 0 {
++			return 1, nil
++		}
++		return 0, nil
++
++	// ---------- Size-based options ----------
++	case SO_RCVBUF,
++		SO_SNDBUF,
++		SO_TTL,
++		SO_MULTICAST_TTL_V4:
++
++		var sz int64
++		errno := sock_get_opt_size(
++			int32(fd),
++			int32(opt),
++			unsafe.Pointer(&sz),
++		)
++		if errno != Errno(0) {
++			return 0, errnoErr(errno)
++		}
++
++		return int(sz), nil
++
++	// ---------- Always-zero options ----------
++	case SO_ERROR,
++		SO_PROTOCOL:
++		return 0, nil
++	}
++
++	return 0, ENOPROTOOPT
++}
++
++func normalizeSockopt(level, opt int) (int, int) {
++	// Protocol → socket-level remapping
++	if level == IPPROTO_IPV6 && opt == IPV6_V6ONLY {
++		return SOL_SOCKET, SO_V6ONLY
++	}
++	if level == IPPROTO_TCP && opt == TCP_NODELAY {
++		return SOL_SOCKET, SO_NODELAY
++	}
++	return level, opt
+ }
+ 
+ func SetsockoptInt(fd, level, opt int, value int) error {
+-	return ENOSYS
++	level, opt = normalizeSockopt(level, opt)
++
++	if level != SOL_SOCKET {
++		return ENOSYS
++	}
++
++	switch opt {
++
++	// ---------- Boolean options ----------
++	case SO_ACCEPTCONN,
++		SO_BROADCAST,
++		SO_DONTROUTE,
++		SO_NODELAY,
++		SO_OOBINLINE,
++		SO_V6ONLY,
++		SO_REUSEPORT,
++		SO_REUSE_ADDR,
++		SO_MULTICAST_LOOP_V4,
++		SO_MULTICAST_LOOP_V6,
++		SO_KEEPALIVE:
++
++		var on int32 = 0
++		if value > 0 {
++			on = 1
++		}
++
++		errno := sock_set_opt_flag(
++			int32(fd),
++			int32(opt),
++			on,
++		)
++		if errno != Errno(0) {
++			return errnoErr(errno)
++		}
++		return nil
++
++	// ---------- Size-based options ----------
++	case SO_RCVBUF,
++		SO_SNDBUF,
++		SO_TTL,
++		SO_MULTICAST_TTL_V4:
++
++		errno := sock_set_opt_size(
++			int32(fd),
++			int32(opt),
++			int64(value),
++		)
++		if errno != Errno(0) {
++			return errnoErr(errno)
++		}
++		return nil
++	}
++
++	return ENOPROTOOPT
+ }
+ 
+ func SetReadDeadline(fd int, t int64) error {
+@@ -82,5 +808,100 @@ func SetWriteDeadline(fd int, t int64) error {
+ 
+ func Shutdown(fd int, how int) error {
+ 	errno := sock_shutdown(int32(fd), sdflags(how))
+-	return errnoErr(errno)
++	if errno != Errno(0) {
++		return errnoErr(errno)
++	}
++	return nil
++}
++
++type Linger struct {
++	Onoff  int32
++	Linger int32
++}
++
++type wasiOptionTimestamp struct {
++	Tag       wasiOptionTag
++	_         byte
++	Timestamp uint64
++}
++
++func SetsockoptLinger(fd, level, opt int, l *Linger) (err error) {
++
++	level, opt = normalizeSockopt(level, opt)
++
++	if level != SOL_SOCKET || opt != SO_LINGER {
++		return ENOPROTOOPT
++	}
++	if l == nil {
++		return EINVAL
++	}
++	var tm wasiOptionTimestamp
++
++	if l.Onoff > 0 {
++		tm.Tag = wasiOptionSome
++		tm.Timestamp = uint64(l.Linger) * 1_000_000_000
++	} else {
++		tm.Tag = wasiOptionNone
++		tm.Timestamp = 0
++	}
++
++	errno := sock_set_opt_time(
++		int32(fd),
++		int32(opt),
++		unsafe.Pointer(&tm),
++	)
++	if errno != Errno(0) {
++		return errnoErr(errno)
++	}
++	return nil
++}
++
++func SetsockoptTimeval(fd, level, opt int, tv *Timeval) (err error) {
++
++	level, opt = normalizeSockopt(level, opt)
++
++	if level != SOL_SOCKET {
++		return ENOPROTOOPT
++	}
++
++	switch opt {
++	case SO_RCVTIMEO,
++		SO_SNDTIMEO,
++		SO_CONNTIMEO,
++		SO_ACCPTIMEO:
++		// allowed
++	default:
++		return ENOPROTOOPT
++	}
++
++	if tv == nil {
++		return EINVAL
++	}
++
++	var tm wasiOptionTimestamp
++
++	if tv.Sec > 0 || tv.Usec > 0 {
++		tm.Tag = wasiOptionSome
++		tm.Timestamp =
++			uint64(tv.Sec)*1_000_000_000 +
++				uint64(tv.Usec)*1_000
++	} else {
++		tm.Tag = wasiOptionNone
++		tm.Timestamp = 0
++	}
++
++	errno := sock_set_opt_time(
++		int32(fd),
++		int32(opt),
++		unsafe.Pointer(&tm),
++	)
++	if errno != Errno(0) {
++		return errnoErr(errno)
++	}
++
++	return nil
++}
++
++func SetsockoptInet4Addr(fd, level, opt int, value [4]byte) (err error) {
++	return SetsockoptInt(fd, level, opt, int(value[0])<<24|int(value[1])<<16|int(value[2])<<8|int(value[3]))
+ }
+diff --git a/src/syscall/syscall_wasip1.go b/src/syscall/syscall_wasip1.go
+--- a/src/syscall/syscall_wasip1.go
++++ b/src/syscall/syscall_wasip1.go
+@@ -297,15 +297,39 @@ const (
+ 
+ type WaitStatus uint32
+ 
+-func (w WaitStatus) Exited() bool       { return false }
+-func (w WaitStatus) ExitStatus() int    { return 0 }
+-func (w WaitStatus) Signaled() bool     { return false }
+-func (w WaitStatus) Signal() Signal     { return 0 }
+-func (w WaitStatus) CoreDump() bool     { return false }
+-func (w WaitStatus) Stopped() bool      { return false }
+-func (w WaitStatus) Continued() bool    { return false }
+-func (w WaitStatus) StopSignal() Signal { return 0 }
+-func (w WaitStatus) TrapCause() int     { return 0 }
++// The encoding is the one of Linux: the signal in the low 7 bits, 0x7f for a
++// stopped process, and the exit status (or the stop signal) above bit 8.
++func (w WaitStatus) Exited() bool { return w&0x7f == 0 }
++
++func (w WaitStatus) ExitStatus() int {
++	if !w.Exited() {
++		return -1
++	}
++	return int(w>>8) & 0xff
++}
++
++func (w WaitStatus) Signaled() bool { return w&0x7f != 0 && w&0x7f != 0x7f }
++
++func (w WaitStatus) Signal() Signal {
++	if !w.Signaled() {
++		return SIGNONE
++	}
++	return Signal(w & 0x7f)
++}
++
++func (w WaitStatus) CoreDump() bool { return false }
++func (w WaitStatus) Stopped() bool  { return w&0xff == 0x7f }
++
++func (w WaitStatus) Continued() bool { return false }
++
++func (w WaitStatus) StopSignal() Signal {
++	if !w.Stopped() {
++		return SIGNONE
++	}
++	return Signal(w>>8) & 0xff
++}
++
++func (w WaitStatus) TrapCause() int { return -1 }
+ 
+ // Rusage is a placeholder to allow compilation of the [os/exec] package
+ // because we need Go programs to be portable across platforms. WASI does
+@@ -350,6 +374,16 @@ func Sysctl(key string) (string, error) {
+ 	if key == "kern.hostname" {
+ 		return "wasip1", nil
+ 	}
++	if key == "kern.osrelease" {
++		return "1.0.0", nil
++	}
++	if key == "kern.version" {
++		return "1.0.0", nil
++	}
++	if key == "hw.machine" {
++		return "WebAssembly", nil
++	}
++
+ 	return "", ENOSYS
+ }
+ 
+@@ -390,13 +424,18 @@ func Gettimeofday(tv *Timeval) error {
+ 	return nil
+ }
+ 
++//go:wasmimport wasix_32v1 proc_signal
++//go:noescape
++func proc_signal(pid int32, sig int32) Errno
++
+ func Kill(pid int, signum Signal) error {
+ 	// WASI does not have the notion of processes nor signal handlers.
+ 	//
+ 	// Any signal that the application raises to the process itself will
+-	// be interpreted as being cause for termination.
++	// be interpreted as being cause for termination. A child process
++	// gets the signal from the WASIX host.
+ 	if pid > 0 && pid != Getpid() {
+-		return ESRCH
++		return errnoErr(proc_signal(int32(pid), int32(signum)))
+ 	}
+ 	ProcExit(128 + int32(signum))
+ 	return nil
+@@ -406,12 +445,126 @@ func Sendfile(outfd int, infd int, offset *int64, count int) (written int, err e
+ 	return 0, ENOSYS
+ }
+ 
+-func StartProcess(argv0 string, argv []string, attr *ProcAttr) (pid int, handle uintptr, err error) {
+-	return 0, 0, ENOSYS
++type wasiJoinFlags uint32
++
++const (
++	wasiJoinFlagsNonBlocking wasiJoinFlags = 1 << 0
++	wasiJoinFlagsWakeStopped wasiJoinFlags = 1 << 1
++)
++
++type wasiJoinStatusType uint8
++
++const (
++	wasiJoinStatusNothing    wasiJoinStatusType = 0
++	wasiJoinStatusExitNormal wasiJoinStatusType = 1
++	wasiJoinStatusExitSignal wasiJoinStatusType = 2
++	wasiJoinStatusStopped    wasiJoinStatusType = 3
++)
++
++type wasiErrno uint16
++type wasiSignal uint8
++
++type wasiErrnoSignal struct {
++	ExitCode wasiErrno
++	Signal   wasiSignal
++}
++
++// union __wasi_join_status_u_t
++type wasiJoinStatusUnion struct {
++	_ [4]byte
++}
++
++// struct __wasi_join_status_t
++type wasiJoinStatus struct {
++	Tag wasiJoinStatusType
++	_   byte // padding to align union
++	U   wasiJoinStatusUnion
++}
++
++// option<pid>
++type wasiOptionTag uint8
++
++const (
++	wasiOptionNone wasiOptionTag = 0
++	wasiOptionSome wasiOptionTag = 1
++)
++
++type wasiOptionPid struct {
++	Tag wasiOptionTag
++	_   byte
++	Pid int32
+ }
+ 
++const WNOHANG = 1
++const WUNTRACED = 2
++
++func W_EXITCODE(ret, sig int) int {
++	return (ret << 8) | (sig & 0xff)
++}
++
++func W_STOPCODE(sig int) int {
++	return (sig << 8) | 0x7f
++}
++
++//go:wasmimport wasix_32v1 proc_join
++//go:noescape
++func proc_join(pid unsafe.Pointer, flags int32, status unsafe.Pointer) Errno
++
+ func Wait4(pid int, wstatus *WaitStatus, options int, rusage *Rusage) (wpid int, err error) {
+-	return 0, ENOSYS
++	var flags wasiJoinFlags
++
++	if options&WNOHANG != 0 {
++		flags |= wasiJoinFlagsNonBlocking
++	}
++	if options&WUNTRACED != 0 {
++		flags |= wasiJoinFlagsWakeStopped
++	}
++
++	var opid wasiOptionPid
++	if pid == -1 {
++		opid.Tag = wasiOptionNone
++	} else {
++		opid.Tag = wasiOptionSome
++		if pid < 0 {
++			pid = -pid
++		}
++		opid.Pid = int32(pid)
++	}
++
++	var status wasiJoinStatus
++	ret := proc_join(unsafe.Pointer(&opid), int32(flags), unsafe.Pointer(&status))
++	if ret != Errno(0) {
++		return -1, ret
++	}
++
++	// Read PID
++	if opid.Tag != wasiOptionSome {
++		return -1, ECHILD
++	}
++	wpid = int(opid.Pid)
++
++	// Decode status
++	switch status.Tag {
++	case wasiJoinStatusNothing: // still running (WNOHANG)
++		return 0, nil
++
++	case wasiJoinStatusExitNormal:
++		code := *(*wasiErrno)(unsafe.Pointer(&status.U))
++		*wstatus = WaitStatus(W_EXITCODE(int(code), 0))
++
++	case wasiJoinStatusExitSignal:
++		es := *(*wasiErrnoSignal)(unsafe.Pointer(&status.U))
++		*wstatus = WaitStatus(W_EXITCODE(int(es.ExitCode), int(es.Signal)))
++
++	case wasiJoinStatusStopped:
++		sig := *(*wasiSignal)(unsafe.Pointer(&status.U))
++		*wstatus = WaitStatus(W_STOPCODE(int(sig)))
++
++	default:
++		return -1, ENOSYS
++	}
++
++	return wpid, nil
+ }
+ 
+ func Umask(mask int) int {
+@@ -467,6 +620,11 @@ const (
+ //go:noescape
+ func clock_time_get(id clockid, precision timestamp, time *timestamp) Errno
+ 
++// stdioNonblock says which of the descriptors 0 to 2 are non-blocking. The host
++// answers fd_fdstat_get for them with fixed flags, without the ones that were
++// set, and the os package would take them for blocking and fail with EAGAIN.
++var stdioNonblock [3]bool
++
+ func SetNonblock(fd int, nonblocking bool) error {
+ 	flags, err := fd_fdstat_get_flags(fd)
+ 	if err != nil {
+@@ -478,6 +636,9 @@ func SetNonblock(fd int, nonblocking bool) error {
+ 		flags &^= FDFLAG_NONBLOCK
+ 	}
+ 	errno := fd_fdstat_set_flags(int32(fd), flags)
++	if errno == 0 && uint(fd) < uint(len(stdioNonblock)) {
++		stdioNonblock[fd] = nonblocking
++	}
+ 	return errnoErr(errno)
+ }
+ 

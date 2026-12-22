@@ -1,0 +1,31 @@
+diff --git a/lintcmd/lint.go b/lintcmd/lint.go
+--- a/lintcmd/lint.go
++++ b/lintcmd/lint.go
+@@ -9,6 +9,7 @@ import (
+ 	"os/signal"
+ 	"path/filepath"
+ 	"regexp"
++	"runtime"
+ 	"strconv"
+ 	"strings"
+ 	"time"
+@@ -20,6 +21,7 @@ import (
+ 	"honnef.co/go/tools/go/loader"
+ 	"honnef.co/go/tools/lintcmd/cache"
+ 	"honnef.co/go/tools/lintcmd/runner"
++	"honnef.co/go/tools/lintcmd/version"
+ 	"honnef.co/go/tools/unused"
+ 
+ 	"golang.org/x/tools/go/analysis"
+@@ -36,6 +38,11 @@ type linter struct {
+ func computeSalt() ([]byte, error) {
+ 	p, err := os.Executable()
+ 	if err != nil {
++		if runtime.GOOS == "wasip1" {
++			// The host does not have the program as a file. Its release and the Go that built it
++			// tell two programs apart.
++			return []byte("staticcheck " + version.Version + " " + runtime.Version()), nil
++		}
+ 		return nil, err
+ 	}
+ 

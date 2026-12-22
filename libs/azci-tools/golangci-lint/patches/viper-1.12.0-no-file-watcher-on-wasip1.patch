@@ -1,0 +1,21 @@
+diff --git a/watch.go b/watch.go
+--- a/watch.go
++++ b/watch.go
+@@ -1,5 +1,5 @@
+-//go:build !js
+-// +build !js
++//go:build !js && !wasip1
++// +build !js,!wasip1
+ 
+ package viper
+ 
+diff --git a/watch_wasm.go b/watch_wasm.go
+--- a/watch_wasm.go
++++ b/watch_wasm.go
+@@ -1,4 +1,5 @@
+-// +build js,wasm
++//go:build js || wasip1
++// +build js wasip1
+ 
+ package viper
+ 

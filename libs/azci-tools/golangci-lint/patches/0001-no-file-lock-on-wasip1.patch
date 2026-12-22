@@ -1,0 +1,25 @@
+diff --git a/pkg/commands/run.go b/pkg/commands/run.go
+--- a/pkg/commands/run.go
++++ b/pkg/commands/run.go
+@@ -483,8 +483,11 @@ func (c *runCommand) setupExitCode(ctx context.Context) {
+ 	}
+ }
+ 
++// hasFileLocks: WASI has no file locks. Two runs at the same time need a cache each (GOLANGCI_LINT_CACHE).
++const hasFileLocks = runtime.GOOS != "wasip1"
++
+ func (c *runCommand) acquireFileLock() bool {
+-	if c.cfg.Run.AllowParallelRunners {
++	if c.cfg.Run.AllowParallelRunners || !hasFileLocks {
+ 		c.debugf("Parallel runners are allowed, no locking")
+ 		return true
+ 	}
+@@ -510,7 +513,7 @@ func (c *runCommand) acquireFileLock() bool {
+ }
+ 
+ func (c *runCommand) releaseFileLock() {
+-	if c.cfg.Run.AllowParallelRunners {
++	if c.cfg.Run.AllowParallelRunners || !hasFileLocks {
+ 		return
+ 	}
+ 

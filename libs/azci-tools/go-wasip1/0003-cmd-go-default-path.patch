@@ -1,0 +1,13 @@
+diff --git a/src/cmd/go/internal/base/env.go b/src/cmd/go/internal/base/env.go
+--- a/src/cmd/go/internal/base/env.go
++++ b/src/cmd/go/internal/base/env.go
+@@ -39,6 +39,9 @@ func AppendPATH(base []string) []string {
+ 	}
+ 
+ 	path := os.Getenv(pathVar)
++	if _, ok := os.LookupEnv(pathVar); !ok && runtime.GOOS == "wasip1" {
++		path = "/usr/local/bin:/bin:/usr/bin" // where the host looks for a program
++	}
+ 	if path == "" {
+ 		return append(base, pathVar+"="+cfg.GOROOTbin)
+ 	}

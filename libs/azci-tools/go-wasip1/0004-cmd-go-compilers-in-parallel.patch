@@ -1,0 +1,52 @@
+diff --git a/src/cmd/go/internal/cfg/buildp_other.go b/src/cmd/go/internal/cfg/buildp_other.go
+new file mode 100644
+--- /dev/null
++++ b/src/cmd/go/internal/cfg/buildp_other.go
+@@ -0,0 +1,11 @@
++// Copyright 2025 The Go Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++//go:build !wasip1
++
++package cfg
++
++import "runtime"
++
++func buildP() int { return runtime.GOMAXPROCS(0) }
+diff --git a/src/cmd/go/internal/cfg/buildp_wasip1.go b/src/cmd/go/internal/cfg/buildp_wasip1.go
+new file mode 100644
+--- /dev/null
++++ b/src/cmd/go/internal/cfg/buildp_wasip1.go
+@@ -0,0 +1,19 @@
++// Copyright 2025 The Go Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++package cfg
++
++//go:wasmimport wasix_32v1 thread_parallelism
++//go:noescape
++func thread_parallelism(n *uint32) uint32
++
++// buildP is the number of processors of the host, at most 8. This program has
++// one thread (GOMAXPROCS is 1), but each compiler it starts runs on its own.
++func buildP() int {
++	var n uint32
++	if thread_parallelism(&n) != 0 || n == 0 {
++		return 1
++	}
++	return min(int(n), 8)
++}
+diff --git a/src/cmd/go/internal/cfg/cfg.go b/src/cmd/go/internal/cfg/cfg.go
+--- a/src/cmd/go/internal/cfg/cfg.go
++++ b/src/cmd/go/internal/cfg/cfg.go
+@@ -84,7 +84,7 @@ var (
+ 	BuildJSON              bool                    // -json flag
+ 	BuildN                 bool                    // -n flag
+ 	BuildO                 string                  // -o flag
+-	BuildP                 = runtime.GOMAXPROCS(0) // -p flag
++	BuildP                 = buildP()                // -p flag
+ 	BuildPGO               string                  // -pgo flag
+ 	BuildPkgdir            string                  // -pkgdir flag
+ 	BuildRace              bool                    // -race flag

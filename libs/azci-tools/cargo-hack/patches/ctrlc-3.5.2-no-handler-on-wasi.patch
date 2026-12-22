@@ -1,0 +1,70 @@
+diff --git a/src/error.rs b/src/error.rs
+--- a/src/error.rs
++++ b/src/error.rs
+@@ -24,7 +24,7 @@ impl Error {
+ 
+ impl From<platform::Error> for Error {
+     fn from(e: platform::Error) -> Error {
+-        #[cfg(not(windows))]
++        #[cfg(unix)]
+         if e == platform::Error::EEXIST {
+             return Error::MultipleHandlers;
+         }
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -57,6 +57,7 @@ pub use signal::*;
+ pub use error::Error;
+ use std::sync::atomic::{AtomicBool, Ordering};
+ use std::sync::Mutex;
++#[cfg(not(target_os = "wasi"))]
+ use std::thread;
+ 
+ static INIT: AtomicBool = AtomicBool::new(false);
+@@ -126,6 +127,16 @@ where
+     Err(Error::MultipleHandlers)
+ }
+ 
++// On WASI the host ends the program on Ctrl-C and no handler runs.
++#[cfg(target_os = "wasi")]
++fn set_handler_inner<F>(_user_handler: F, _overwrite: bool) -> Result<(), Error>
++where
++    F: FnMut() + 'static + Send,
++{
++    Ok(())
++}
++
++#[cfg(not(target_os = "wasi"))]
+ fn set_handler_inner<F>(mut user_handler: F, overwrite: bool) -> Result<(), Error>
+ where
+     F: FnMut() + 'static + Send,
+diff --git a/src/platform/mod.rs b/src/platform/mod.rs
+--- a/src/platform/mod.rs
++++ b/src/platform/mod.rs
+@@ -13,8 +13,14 @@ mod unix;
+ #[cfg(windows)]
+ mod windows;
+ 
++#[cfg(target_os = "wasi")]
++mod wasi;
++
+ #[cfg(unix)]
+ pub use self::unix::*;
+ 
+ #[cfg(windows)]
+ pub use self::windows::*;
++
++#[cfg(target_os = "wasi")]
++pub use self::wasi::*;
+diff --git a/src/platform/wasi.rs b/src/platform/wasi.rs
+new file mode 100644
+--- /dev/null
++++ b/src/platform/wasi.rs
+@@ -0,0 +1,7 @@
++use std::io;
++
++/// Platform specific error type
++pub type Error = io::Error;
++
++/// Platform specific signal type
++pub type Signal = i32;

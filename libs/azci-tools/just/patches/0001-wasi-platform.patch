@@ -1,0 +1,161 @@
+diff --git a/src/platform.rs b/src/platform.rs
+--- a/src/platform.rs
++++ b/src/platform.rs
+@@ -7,3 +7,6 @@ mod unix;
+ 
+ #[cfg(windows)]
+ mod windows;
++
++#[cfg(target_os = "wasi")]
++mod wasi;
+diff --git a/src/platform/wasi.rs b/src/platform/wasi.rs
+new file mode 100644
+--- /dev/null
++++ b/src/platform/wasi.rs
+@@ -0,0 +1,64 @@
++use super::*;
++
++impl PlatformInterface for Platform {
++  fn make_shebang_command(
++    _config: &Config,
++    path: &Utf8Path,
++    shebang: Shebang,
++    working_directory: Option<&Utf8Path>,
++  ) -> Result<Command, OutputError> {
++    // a script has no execute permission here, so its interpreter is started. the
++    // usual folders of a unix system (/usr/bin/env, /usr/bin/python3) need not
++    // exist: an interpreter that is not at its path is looked up by its name
++    let mut words = vec![shebang.interpreter];
++    words.extend(shebang.argument);
++
++    if shebang.interpreter_filename() == "env" && words.len() > 1 {
++      words = words[1].split_whitespace().collect();
++      if words.first() == Some(&"-S") {
++        words.remove(0);
++      }
++    }
++
++    let interpreter = words.first().copied().unwrap_or_default();
++
++    let interpreter = if Utf8Path::new(interpreter).is_file() {
++      interpreter
++    } else {
++      interpreter.rsplit('/').next().unwrap_or(interpreter)
++    };
++
++    let mut command = Command::resolve(interpreter);
++
++    if let Some(working_directory) = working_directory {
++      command.current_dir(working_directory);
++    }
++
++    command.args(words.iter().skip(1)).arg(path);
++
++    Ok(command)
++  }
++
++  fn set_execute_permission(_path: &Utf8Path) -> io::Result<()> {
++    // wasi has no permission bits
++    Ok(())
++  }
++
++  fn signal_from_exit_status(_exit_status: ExitStatus) -> Option<i32> {
++    // the standard library does not tell the signal of a child here
++    None
++  }
++
++  fn convert_native_path(
++    _config: &Config,
++    _working_directory: &Utf8Path,
++    path: &Utf8Path,
++  ) -> String {
++    path.as_str().into()
++  }
++
++  fn install_signal_handler<T: Fn(Signal) + Send + 'static>(_handler: T) -> RunResult<'static> {
++    // the host ends the program on a signal
++    Ok(())
++  }
++}
+diff --git a/src/request.rs b/src/request.rs
+--- a/src/request.rs
++++ b/src/request.rs
+@@ -4,14 +4,18 @@ use super::*;
+ #[serde(rename_all = "kebab-case")]
+ pub(crate) enum Request {
+   EnvironmentVariable(String),
+-  #[cfg(not(windows))]
++  #[cfg(unix)]
+   Signal,
+ }
+ 
+ #[derive(Debug, Deserialize, PartialEq, Serialize)]
+ #[serde(rename_all = "kebab-case")]
+ pub enum Response {
++  #[cfg(not(target_os = "wasi"))]
+   EnvironmentVariable(Option<OsString>),
+-  #[cfg(not(windows))]
++  // serde has no OsString for WASI
++  #[cfg(target_os = "wasi")]
++  EnvironmentVariable(Option<String>),
++  #[cfg(unix)]
+   Signal(String),
+ }
+diff --git a/src/signal.rs b/src/signal.rs
+--- a/src/signal.rs
++++ b/src/signal.rs
+@@ -19,7 +19,7 @@ pub(crate) enum Signal {
+ }
+ 
+ impl Signal {
+-  #[cfg(not(windows))]
++  #[cfg(unix)]
+   pub(crate) const ALL: &'static [Self] = &[
+     Self::Hangup,
+     #[cfg(any(
+@@ -102,7 +102,7 @@ impl Display for Signal {
+   }
+ }
+ 
+-#[cfg(not(windows))]
++#[cfg(unix)]
+ impl From<Signal> for nix::sys::signal::Signal {
+   fn from(signal: Signal) -> Self {
+     match signal {
+@@ -147,7 +147,7 @@ impl TryFrom<u8> for Signal {
+ }
+ 
+ #[cfg(test)]
+-#[cfg(not(windows))]
++#[cfg(unix)]
+ mod tests {
+   use super::*;
+ 
+diff --git a/src/signal_handler.rs b/src/signal_handler.rs
+--- a/src/signal_handler.rs
++++ b/src/signal_handler.rs
+@@ -96,7 +96,7 @@ impl SignalHandler {
+       // processes and wait for them to exit
+       Signal::Terminate =>
+       {
+-        #[cfg(not(windows))]
++        #[cfg(unix)]
+         for &child in self.children.keys() {
+           if self.verbosity.loquacious() {
+             eprintln!("just: sending SIGTERM to child process {child}");
+diff --git a/src/subcommand.rs b/src/subcommand.rs
+--- a/src/subcommand.rs
++++ b/src/subcommand.rs
+@@ -585,8 +585,11 @@ impl Subcommand {
+ 
+   fn request(request: &Request) -> RunResult<'static> {
+     let response = match request {
++      #[cfg(not(target_os = "wasi"))]
+       Request::EnvironmentVariable(key) => Response::EnvironmentVariable(env::var_os(key)),
+-      #[cfg(not(windows))]
++      #[cfg(target_os = "wasi")]
++      Request::EnvironmentVariable(key) => Response::EnvironmentVariable(env::var(key).ok()),
++      #[cfg(unix)]
+       Request::Signal => {
+         let sigset = nix::sys::signal::SigSet::all();
+ 

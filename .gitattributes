@@ -6,5 +6,6 @@
 # The patches of AzCI are known by their sha384 (libs/azci-tools/tools.json). No checkout may change their line ends:
 # a Windows checkout gave all nine Wasmer patches CRLF line ends (run 49324470522).
 libs/azci-tools/**/*.patch -text
-# The files that AzCI adds to a package (libs/azci-tools/ruby/azci-cwd.rb) are known by their sha384 as well.
+# The files that AzCI adds to a package (libs/azci-tools/ruby/azci-cwd.rb, go-wasip1/go.env) are known by their sha384 as well.
 libs/azci-tools/ruby/*.rb -text
+libs/azci-tools/go-wasip1/go.env -text

@@ -55,6 +55,28 @@
     "darwin_arm64_url": "https://github.com/wasix-org/wasixcc/releases/download/v0.4.7/wasixcc-aarch64-apple-darwin.tar.gz",
     "darwin_arm64_sha256": "23a422875195814aae5ac42036baa6a1c3d7f3a6413c7d59afa47705e62013a8"
   },
+  "go_build": {
+    "version": "1.27.5",
+    "released": "2026-12-08",
+    "license": "BSD-3-Clause",
+    "source_url": "https://go.dev/dl/go1.27.5.src.tar.gz",
+    "source_sha256": "72b8bac669666b1a72706f0703babf8936f316183afd4cdc479adb2a59b34779",
+    "linux_amd64_url": "https://go.dev/dl/go1.27.5.linux-amd64.tar.gz",
+    "linux_amd64_sha256": "174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91",
+    "linux_aarch64_url": "https://go.dev/dl/go1.27.5.linux-arm64.tar.gz",
+    "linux_aarch64_sha256": "6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb",
+    "darwin_arm64_url": "https://go.dev/dl/go1.27.5.darwin-arm64.tar.gz",
+    "darwin_arm64_sha256": "fc3e42ad253316ca380b8c79650e5949a2070035240bcba14020400eef19d2b0",
+    "checked_against": "the download list of go.dev (https://go.dev/dl/?mode=json&include=all)",
+    "patches": [
+      {
+        "file": "libs/azci-tools/go-wasip1/0001-wasix-std.patch",
+        "sha384": "95518edfe2a5ae8daa12073ec5408e8bd048dee8c2710bbf5279846179830ef5d18f658c803f38af0dfb833d19a4b2ff",
+        "upstream": null,
+        "why": "The standard library of Go has no child processes, no pipes and no outgoing sockets on wasip1. The patch adds them on the calls of WASIX. It started from the sources in the package icedcoffee/go 1.25.8 (BSD-3-Clause) and corrects them: the exit status of a child was always 0, cmd.Dir was ignored, an argument with a newline became two, a wait for a child stopped every goroutine, a program that waits for signals read no pipe, sockets were blocking and had no address, and debug text went to stdout."
+      }
+    ]
+  },
   "tools": [
     {
       "name": "wasmer",
@@ -4993,6 +5015,716 @@
       "smoke": {
         "note": "wasix-libc/smoke.sh: a C program built with wasixcc against these sysroots, exceptions off and on, runs under wasmer; a second one is its own /bin/sh and proves 0034: the children of system, execv and execl see what setenv set",
         "expect": "smoke: 2 of 2 programs ok"
+      }
+    },
+    {
+      "name": "wasix-esbuild",
+      "version": "0.28.2",
+      "license": {
+        "spdx": "MIT",
+        "files": "the licence files of the tag",
+        "sha256": {
+          "LICENSE.md": "b40ec5baec7bb34fa5b1c09521fa3cd52d5fad7adafed74932a2010d3612a681"
+        }
+      },
+      "needed_by": "JavaScript and TypeScript projects: esbuild bundles and minifies as a CI step in the engine",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/evanw/esbuild",
+        "ref": "v0.28.2",
+        "commit": "609683d892977362a0f99026cb74b96263d728a9"
+      },
+      "go": {
+        "package": "./cmd/esbuild",
+        "flags": [
+          "-ldflags=-s -w"
+        ]
+      },
+      "smoke": {
+        "args": [
+          "/src/libs/azci-tools/worker/worker.mjs",
+          "--minify-whitespace",
+          "--outfile=/tmp/worker.js"
+        ],
+        "expect": "Done in",
+        "mount_source": true
+      }
+    },
+    {
+      "name": "wasix-yq",
+      "version": "4.54.3",
+      "license": {
+        "spdx": "MIT",
+        "files": "the licence files of the tag",
+        "sha256": {
+          "LICENSE": "697db34dabb21562fe84487a2ccd031fbd45382b89c2cbdec8ef31682c486040"
+        }
+      },
+      "needed_by": "workflows that read or edit YAML, JSON, TOML and XML files in a step: yq in the engine (4.55.1 is too young for the cooldown)",
+      "why": "The engine says that a pipe is a terminal until fschutt/wasmer#20 is in it, so yq writes colour codes into piped output: a step sets NO_COLOR=1, as the smoke does (ledger L-STDIO-ISATTY).",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/mikefarah/yq",
+        "ref": "v4.54.3",
+        "commit": "f2944b823f84906a127dbd29e4c2a3e60c4e550e"
+      },
+      "go": {
+        "package": ".",
+        "flags": [
+          "-ldflags=-s -w"
+        ]
+      },
+      "smoke": {
+        "flags": [
+          "--env",
+          "NO_COLOR=1"
+        ],
+        "args": [
+          "-r",
+          ".jobs | keys | .[0]",
+          "/src/.github/workflows/ci-command.yml"
+        ],
+        "expect": "ci_run",
+        "mount_source": true
+      }
+    },
+    {
+      "name": "wasix-actionlint",
+      "version": "1.7.12",
+      "license": {
+        "spdx": "MIT",
+        "files": "the licence files of the tag",
+        "sha256": {
+          "LICENSE.txt": "03a26b06d224380a02bf100e05fff3b2dfc71b14d4e2fa685ec9963a87563c22"
+        }
+      },
+      "needed_by": "repositories that check their workflow files as a CI step: actionlint in the engine",
+      "why": "actionlint starts shellcheck and pyflakes for the scripts of a step when they are on PATH; without them it leaves those two checks out, as it does everywhere.",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/rhysd/actionlint",
+        "ref": "v1.7.12",
+        "commit": "914e7df21a07ef503a81201c76d2b11c789d3fca"
+      },
+      "go": {
+        "package": "./cmd/actionlint",
+        "flags": [
+          "-ldflags=-s -w -X github.com/rhysd/actionlint.version=1.7.12"
+        ]
+      },
+      "smoke": {
+        "args": [
+          "-verbose",
+          "/src/.github/workflows/ci-command.yml"
+        ],
+        "expect": "Found total 0 errors",
+        "mount_source": true
+      }
+    },
+    {
+      "name": "wasix-shfmt",
+      "version": "3.15.0",
+      "license": {
+        "spdx": "BSD-3-Clause",
+        "files": "the licence files of the tag",
+        "sha256": {
+          "LICENSE": "ce63850f77649f00d1394045e2794ffb09a5596beabac51c9548edd958845d7c"
+        }
+      },
+      "needed_by": "repositories that check the format of their shell scripts (shfmt -d): shfmt in the engine",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/mvdan/sh",
+        "ref": "v3.15.0",
+        "commit": "967d10da4ad3279b595dfe8cb514839b2c443314"
+      },
+      "go": {
+        "package": "./cmd/shfmt",
+        "flags": [
+          "-ldflags=-s -w -X main.version=v3.15.0"
+        ]
+      },
+      "smoke": {
+        "args": [
+          "-f",
+          "/src/libs/azci-tools/worker"
+        ],
+        "expect": "/src/libs/azci-tools/worker/deploy.sh",
+        "mount_source": true
+      }
+    },
+    {
+      "name": "wasix-gofumpt",
+      "version": "0.12.0",
+      "license": {
+        "spdx": "BSD-3-Clause",
+        "files": "the licence files of the tag",
+        "sha256": {
+          "LICENSE": "3ffd3576875cec2ca5d8e0f6ec7d871d6fba8cb87cfb2285347fddce108fc57c",
+          "LICENSE.google": "2d36597f7117c38b006835ae7f537487207d8ec407aa9d9980794b2030cbc067"
+        }
+      },
+      "needed_by": "Go projects that check their format with gofumpt as a CI step",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/mvdan/gofumpt",
+        "ref": "v0.12.0",
+        "commit": "3e07e7e70ac93761d8e79ca0083a19e3d59f753d"
+      },
+      "go": {
+        "package": ".",
+        "flags": [
+          "-ldflags=-s -w -X main.version=v0.12.0"
+        ]
+      },
+      "smoke": {
+        "args": [
+          "-version"
+        ],
+        "expect": "v0.12.0 (go1.27.5)"
+      }
+    },
+    {
+      "name": "wasix-go",
+      "version": "1.27.5",
+      "license": {
+        "spdx": "BSD-3-Clause",
+        "files": "LICENSE and PATENTS of the release, in the package as /goroot/LICENSE and /goroot/PATENTS"
+      },
+      "needed_by": "every Go project: go build, vet and test in the engine; the linters of Go start it. It replaces the row go (icedcoffee/go), which gives exit 0 for a failing test",
+      "why": "Built from the source release with a standard library that starts processes on WASIX. The programs it builds by default are for wasip1 and run in the engine; GOOS=linux GOARCH=amd64 builds native ones (cgo is off). Two go commands at the same time need a GOPATH and a GOCACHE each, since the engine has no file locks. A child status above 78 arrives as 79 (Wasmer 7.6.0).",
+      "get": "build",
+      "go_toolchain": {
+        "tools": [
+          "asm",
+          "buildid",
+          "cgo",
+          "compile",
+          "covdata",
+          "cover",
+          "link",
+          "pack",
+          "preprofile",
+          "test2json",
+          "vet"
+        ]
+      },
+      "patches": [
+        {
+          "file": "libs/azci-tools/go-wasip1/0002-cmd-go-no-file-locks.patch",
+          "sha384": "48df67e827df617d7c73dd49a5e850fb2b003e1431762c8b2c479bbe2360ddd3080ba8cd3d0d7ee6e5e6ef0c3ffe50f2",
+          "upstream": null,
+          "why": "cmd/go refuses to read go.mod where the system has no file locks (RLock: unsupported operation). On wasip1 a lock is taken as given."
+        },
+        {
+          "file": "libs/azci-tools/go-wasip1/0003-cmd-go-default-path.patch",
+          "sha384": "caae4cb0018065441c9abc3b72f20be190aad82dadc2eacecbc1857a75e70141ead71632c5e8f363a623ec60d5a4351e",
+          "upstream": null,
+          "why": "The engine gives a program no PATH unless the step sets one. cmd/go then gave its children a PATH with only its own folder, and go generate did not find sh. It adds the folders where the engine looks for a program."
+        },
+        {
+          "file": "libs/azci-tools/go-wasip1/0004-cmd-go-compilers-in-parallel.patch",
+          "sha384": "ca1330ca06ce6b061be2d1f01d188b6d2542b1f214de50cd789dc3217dba1ee0a3175691485734f9182533ea816043bb",
+          "upstream": null,
+          "why": "The go command starts as many compilers at once as it has threads, which is one on wasip1. Each compiler is a process of its own in the engine, so it asks the host for the number of processors and takes at most 8."
+        }
+      ],
+      "added": [
+        {
+          "file": "libs/azci-tools/go-wasip1/go.env",
+          "sha384": "5899b592a8e376bdf05524bfc4e6e31fd805d7c06b654c760190a69f98bd721bf304d9a08354ba2989e4ec50611c2410",
+          "to": "go.env",
+          "why": "the caches go to /tmp, the folder that a guest can write, and no other toolchain is fetched"
+        }
+      ],
+      "manifest": [
+        "[package]",
+        "name = \"azlin/go\"",
+        "version = \"1.27.5\"",
+        "description = \"Go\"",
+        "license = \"BSD-3-Clause\"",
+        "entrypoint = \"go\"",
+        "",
+        "[fs]",
+        "\"/goroot\" = \"goroot\"",
+        "",
+        "[[module]]",
+        "name = \"go\"",
+        "source = \"goroot/bin/go\"",
+        "",
+        "[[command]]",
+        "name = \"go\"",
+        "module = \"go\"",
+        "runner = \"wasi\"",
+        "",
+        "[[module]]",
+        "name = \"gofmt\"",
+        "source = \"goroot/bin/gofmt\"",
+        "",
+        "[[command]]",
+        "name = \"gofmt\"",
+        "module = \"gofmt\"",
+        "runner = \"wasi\""
+      ],
+      "commands": [
+        "go",
+        "gofmt"
+      ],
+      "smoke": {
+        "cases": "go-wasip1/exit-cases.json",
+        "expect": " cases, 0 failed"
+      }
+    },
+    {
+      "name": "wasix-gotestsum",
+      "version": "1.13.0",
+      "license": {
+        "spdx": "Apache-2.0",
+        "files": "the licence files of the tag",
+        "sha256": {
+          "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        }
+      },
+      "needed_by": "Go projects that run their tests through gotestsum (JUnit XML reports, reruns of failed tests)",
+      "why": "--watch is not there: WASI has no file events and no terminal modes. A step gives it the store go on PATH (--use) and writable GOCACHE and GOPATH folders.",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/gotestyourself/gotestsum",
+        "ref": "v1.13.0",
+        "commit": "c4a0df2e75a225d979a444342dd3db752b53619f"
+      },
+      "patches": [
+        {
+          "file": "libs/azci-tools/gotestsum/patches/0001-no-file-watcher-on-wasip1.patch",
+          "sha384": "c0f25e7780f7e46c1f049ad60152f1aa7b71f90e7c761ac992835ea14c3ca61dee1dc8faab5048b14bb527f33f5ce29c",
+          "upstream": null,
+          "why": "The file watcher of --watch needs termios and file events, which WASI does not have: the program uses the stub that it has for AIX."
+        }
+      ],
+      "go": {
+        "package": ".",
+        "flags": [
+          "-ldflags=-s -w"
+        ]
+      },
+      "smoke": {
+        "args": [
+          "--version"
+        ],
+        "expect": "gotestsum version "
+      }
+    },
+    {
+      "name": "wasix-staticcheck",
+      "version": "2026.2.2",
+      "license": {
+        "spdx": "MIT",
+        "files": "the licence files of the tag",
+        "sha256": {
+          "LICENSE": "f221780eca6d16dc9dce29ce46cd089ce1ca1178998b31ebbcc89ff822c6072b",
+          "LICENSE-THIRD-PARTY": "3e7ed5dc00f1b3518b99284123bfc3e3c65b82c62988c0dcda5c86c13d913f7c"
+        }
+      },
+      "needed_by": "Go projects that run staticcheck as a CI step",
+      "why": "It starts `go list` to load the packages. A step gives it the store go on PATH (--use) and writable GOCACHE and GOPATH folders.",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/dominikh/go-tools",
+        "ref": "2026.2.2",
+        "commit": "54455593555daf6bfcf3c480faaada7de3145357"
+      },
+      "patches": [
+        {
+          "file": "libs/azci-tools/staticcheck/patches/0001-cache-salt-without-an-executable.patch",
+          "sha384": "bcf0049dd1892ad91a1967e231851bd7fa95466344ee6332a10444e2f45a76fdce1da1dc050a996e1a6ccccd85f436a4",
+          "upstream": null,
+          "why": "staticcheck hashes its own executable to key its cache. In the engine the program is not a file of the guest, so the key is its release and the Go that built it."
+        }
+      ],
+      "go": {
+        "package": "./cmd/staticcheck",
+        "flags": [
+          "-ldflags=-s -w"
+        ]
+      },
+      "smoke": {
+        "args": [
+          "-version"
+        ],
+        "expect": "2026.2.2 (0.8.2)"
+      }
+    },
+    {
+      "name": "wasix-govulncheck",
+      "version": "1.10.0",
+      "license": {
+        "spdx": "BSD-3-Clause",
+        "files": "the licence files of the tag",
+        "sha256": {
+          "LICENSE": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad"
+        }
+      },
+      "needed_by": "Go projects that check their dependencies against the Go vulnerability database as a CI step (1.11.0 is too young for the cooldown)",
+      "why": "It starts `go list` and reads https://vuln.go.dev, or a copy of the database with -db=file://<folder>. A step gives it the store go on PATH (--use) and writable GOCACHE and GOPATH folders.",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/golang/vuln",
+        "ref": "v1.10.0",
+        "commit": "ef4cb2f7cae47fe3e21fc596455f694951867b29"
+      },
+      "go": {
+        "package": "./cmd/govulncheck",
+        "flags": [
+          "-ldflags=-s -w"
+        ]
+      },
+      "smoke": {
+        "args": [
+          "-version"
+        ],
+        "expect": "Scanner: govulncheck"
+      }
+    },
+    {
+      "name": "wasix-goimports",
+      "version": "0.53.0",
+      "license": {
+        "spdx": "BSD-3-Clause",
+        "files": "the licence files of the tag",
+        "sha256": {
+          "LICENSE": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad"
+        }
+      },
+      "needed_by": "Go projects that check their imports and format with goimports as a CI step (0.54.0 is too young for the cooldown)",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/golang/tools",
+        "ref": "v0.53.0",
+        "commit": "611c7a41af35fc968bbb59e3b70933d90a04624c"
+      },
+      "go": {
+        "package": "./cmd/goimports",
+        "flags": [
+          "-ldflags=-s -w"
+        ]
+      },
+      "smoke": {
+        "args": [
+          "-l",
+          "/src/libs/azci-tools/LANGUAGES.md"
+        ],
+        "expect": "illegal character U+0023",
+        "exit": 2,
+        "mount_source": true
+      }
+    },
+    {
+      "name": "wasix-gitleaks",
+      "version": "8.30.1",
+      "license": {
+        "spdx": "MIT",
+        "files": "the licence files of the tag",
+        "sha256": {
+          "LICENSE": "e3884b252b3bfc045e55be43a34d1e80da070bc6f804ac95bf4660e97d62ebc6"
+        }
+      },
+      "needed_by": "repositories that scan for committed secrets as a CI step: gitleaks in the engine",
+      "why": "`gitleaks dir` and `gitleaks stdin` need nothing else; `gitleaks git` starts git and needs the store git on PATH.",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/gitleaks/gitleaks",
+        "ref": "v8.30.1",
+        "commit": "83d9cd684c87d95d656c1458ef04895a7f1cbd8e"
+      },
+      "module_patches": [
+        {
+          "module": "github.com/muesli/termenv",
+          "version": "v0.15.1",
+          "file": "libs/azci-tools/gitleaks/patches/termenv-0.15.1-no-terminal-on-wasip1.patch",
+          "sha384": "df9206702aabda3e46c5d8cbaf12405544c6c1a97612f7a52039cd7fb985645c9fb10135e11f9dc762f3b85c19b3074e",
+          "upstream": null,
+          "why": "it has no code for wasip1 (foregroundColor undefined); it uses the one for systems without a terminal query, as on AIX and js."
+        }
+      ],
+      "go": {
+        "package": ".",
+        "flags": [
+          "-ldflags=-s -w -X github.com/zricethezav/gitleaks/v8/version.Version=8.30.1"
+        ]
+      },
+      "smoke": {
+        "args": [
+          "dir",
+          "--no-banner",
+          "--no-color",
+          "/src/libs/azci-tools/worker"
+        ],
+        "expect": "no leaks found",
+        "mount_source": true
+      }
+    },
+    {
+      "name": "wasix-golangci-lint",
+      "version": "2.15.0",
+      "license": {
+        "spdx": "GPL-3.0-or-later",
+        "files": "the licence files of the tag",
+        "sha256": {
+          "LICENSE": "8b1ba204bb69a0ade2bfcf65ef294a920f6bb361b317dba43c7ef29d96332b9b"
+        }
+      },
+      "needed_by": "Go projects that run golangci-lint as a CI step (2.16.0 is too young for the cooldown)",
+      "why": "It starts `go list` to load the packages. A step gives it the store go on PATH (--use) and writable GOCACHE and GOPATH folders. Two runs at the same time need a GOLANGCI_LINT_CACHE each: the engine has no file locks.",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/golangci/golangci-lint",
+        "ref": "v2.15.0",
+        "commit": "25c5369a93aacb8cccea0d46e1569ca4a194564d"
+      },
+      "module_patches": [
+        {
+          "module": "github.com/spf13/viper",
+          "version": "v1.12.0",
+          "file": "libs/azci-tools/golangci-lint/patches/viper-1.12.0-no-file-watcher-on-wasip1.patch",
+          "sha384": "5c2b562b143edfb61a5bae267755770b996385c1754bb635ef825293403d3ff0ad5dd837b4ff74340945174e10e764a9",
+          "upstream": null,
+          "why": "its file watcher needs file events, which WASI does not have; it uses the stub that it has for js."
+        },
+        {
+          "module": "github.com/rogpeppe/go-internal",
+          "version": "v1.16.0",
+          "file": "libs/azci-tools/golangci-lint/patches/go-internal-1.16.0-no-file-locks-on-wasip1.patch",
+          "sha384": "92b7057a727d0db7aec8abcbfd54477192e6e8e866046540e3a4f14ba54f41ff37f64353b3d95f8695ae337602c92065",
+          "upstream": null,
+          "why": "it returns an error where the system has no file locks, and golangci-lint then ended a run without findings with exit 7 (cache close: Lock trim.txt). A lock is taken as given, as in the go command."
+        }
+      ],
+      "patches": [
+        {
+          "file": "libs/azci-tools/golangci-lint/patches/0001-no-file-lock-on-wasip1.patch",
+          "sha384": "d79668f7947664107287db794e7f12f7563e0767d921a6474b125b0ca540785ff63066a8a8bae69de165acc9bc6faf0c",
+          "upstream": null,
+          "why": "golangci-lint takes a file lock so that one run waits for another. WASI has no file locks, and every run ended with \"parallel golangci-lint is running\" and exit 3. On wasip1 it takes no lock."
+        }
+      ],
+      "go": {
+        "package": "./cmd/golangci-lint",
+        "flags": [
+          "-ldflags=-s -w -X main.version=2.15.0 -X main.commit=25c5369a -X main.date=2026-10-16"
+        ]
+      },
+      "smoke": {
+        "args": [
+          "--version"
+        ],
+        "expect": "golangci-lint has version 2.15.0"
+      }
+    },
+    {
+      "name": "wasix-just",
+      "version": "1.59.0",
+      "license": {
+        "spdx": "CC0-1.0",
+        "files": "the licence files of the tag",
+        "sha256": {
+          "LICENSE": "a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499"
+        }
+      },
+      "needed_by": "repositories whose steps are recipes of a justfile: just in the engine",
+      "why": "just starts sh for each line of a recipe and the interpreter of a script recipe: a step has bash and coreutils on PATH. An interpreter that is not at the path of its #! line (/usr/bin/env, /usr/bin/python3) is looked up by its name.",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/casey/just",
+        "ref": "1.59.0",
+        "commit": "2638e9c0941edb1f409da7426fa7842887656973"
+      },
+      "patches": [
+        {
+          "file": "libs/azci-tools/just/patches/0001-wasi-platform.patch",
+          "sha384": "5457b30ec8f0eccaa060514f81c03444845a88e37d6d5904aa1576a5518a1e468cfe31dcbda3f0262a3017e6a0aea570",
+          "upstream": null,
+          "why": "just has code for unix and windows only. The patch adds a WASI platform: the interpreter of a script is started by its name, since a file has no execute permission; signals end the program without a handler; the test request for a variable gives a String, as serde has no OsString there."
+        }
+      ],
+      "cargo": {
+        "args": [
+          "--bin",
+          "just"
+        ],
+        "bin": "just",
+        "rustflags": [
+          "-C",
+          "link-arg=-lc"
+        ]
+      },
+      "smoke": {
+        "args": [
+          "--version"
+        ],
+        "expect": "just 1.59.0"
+      }
+    },
+    {
+      "name": "wasix-cargo-machete",
+      "version": "0.10.1",
+      "license": {
+        "spdx": "MIT",
+        "files": "the licence files of the tag",
+        "sha256": {
+          "LICENSE.md": "ad3e20ec34bdea16d997bb9a32f667d04f32010e333652b332fc19d14b14998f"
+        }
+      },
+      "needed_by": "Rust projects that look for unused dependencies as a CI step: cargo machete in the engine",
+      "why": "It reads the sources itself; only --with-metadata starts cargo.",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/bnjbvr/cargo-machete",
+        "ref": "v0.10.1",
+        "commit": "431e75731b681a69a4cfdeb1315b505778bb5c70"
+      },
+      "patches": [
+        {
+          "file": "libs/azci-tools/cargo-machete/patches/0001-path-is-empty-of-rust-1.97.patch",
+          "sha384": "bdee9d025c338caf2f9ffffec225e10fc420a2198ab6cf822da23888faa6d6c4e35b7a0122923767d988c8181b36cacd",
+          "upstream": null,
+          "why": "Path::is_empty is new in Rust 1.98 and the WASIX Rust is 1.97: the patch asks the same of the OsStr of the path."
+        }
+      ],
+      "cargo": {
+        "args": [
+          "--bin",
+          "cargo-machete"
+        ],
+        "bin": "cargo-machete",
+        "rustflags": [
+          "-C",
+          "link-arg=-lc"
+        ]
+      },
+      "smoke": {
+        "args": [
+          "--version"
+        ],
+        "expect": "0.10.1"
+      }
+    },
+    {
+      "name": "wasix-cargo-sort",
+      "version": "2.1.5",
+      "license": {
+        "spdx": "MIT OR Apache-2.0",
+        "files": "the tag has no licence file: its Cargo.toml names MIT/Apache-2.0",
+        "sha256": {
+          "Cargo.toml": "af45f37a7dabdc32a58606d751df4ecc250aefdf9c1dfd086f69ef99e36f560c"
+        }
+      },
+      "needed_by": "Rust projects that check the order of the entries of Cargo.toml as a CI step: cargo sort --check in the engine",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/DevinR528/cargo-sort",
+        "ref": "v2.1.5",
+        "commit": "600bf7d9a56f07d1ba7ef8b032400fae0f666261"
+      },
+      "cargo": {
+        "args": [
+          "--bin",
+          "cargo-sort"
+        ],
+        "bin": "cargo-sort",
+        "rustflags": [
+          "-C",
+          "link-arg=-lc"
+        ]
+      },
+      "smoke": {
+        "args": [
+          "--version"
+        ],
+        "expect": "2.1.5"
+      }
+    },
+    {
+      "name": "wasix-cargo-hack",
+      "version": "0.6.47",
+      "license": {
+        "spdx": "Apache-2.0 OR MIT",
+        "files": "the licence files of the tag",
+        "sha256": {
+          "LICENSE-APACHE": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+          "LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      },
+      "needed_by": "Rust projects that check their features one by one or their minimum Rust as a CI step: cargo hack in the engine",
+      "why": "It starts cargo for each combination: a step gives it the store cargo and rustc on PATH. --rust-version and --version-range start rustup, which the engine does not have.",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/taiki-e/cargo-hack",
+        "ref": "v0.6.47",
+        "commit": "6fd5ec8ee7091d052f73a6ce893aacbc6ffa7bed"
+      },
+      "crate_patches": [
+        {
+          "crate": "ctrlc",
+          "version": "3.5.2",
+          "file": "libs/azci-tools/cargo-hack/patches/ctrlc-3.5.2-no-handler-on-wasi.patch",
+          "sha384": "f2db29cd307c387ab200489659fbd1a6f5ec1fb7471b66c7c77e4fae57ab9895487ca4727b4bf2fe085ca84fafc3ad63",
+          "upstream": null,
+          "why": "ctrlc has code for unix and windows only. On WASI the host ends the program on Ctrl-C, so the handler is taken and never runs."
+        }
+      ],
+      "cargo": {
+        "args": [
+          "--bin",
+          "cargo-hack"
+        ],
+        "bin": "cargo-hack",
+        "rustflags": [
+          "-C",
+          "link-arg=-lc"
+        ]
+      },
+      "smoke": {
+        "args": [
+          "hack",
+          "--version"
+        ],
+        "expect": "cargo-hack 0.6.47"
+      }
+    },
+    {
+      "name": "wasix-cbindgen",
+      "version": "0.29.4",
+      "license": {
+        "spdx": "MPL-2.0",
+        "files": "the licence files of the tag",
+        "sha256": {
+          "LICENSE": "1f256ecad192880510e84ad60474eab7589218784b9a50bc7ceee34c2b91f1d5"
+        }
+      },
+      "needed_by": "Rust libraries that write or check their C header as a CI step: cbindgen in the engine",
+      "why": "A single file or a crate with parse.expand off needs nothing else; for a whole crate it starts cargo metadata.",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/mozilla/cbindgen",
+        "ref": "v0.29.4",
+        "commit": "b826cb8911488fe8a209d2b693492c0c673e8cca"
+      },
+      "cargo": {
+        "args": [
+          "--bin",
+          "cbindgen"
+        ],
+        "bin": "cbindgen",
+        "rustflags": [
+          "-C",
+          "link-arg=-lc"
+        ]
+      },
+      "smoke": {
+        "args": [
+          "--version"
+        ],
+        "expect": "cbindgen 0.29.4"
       }
     }
   ]

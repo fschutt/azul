@@ -38,9 +38,9 @@ print(d)' "$HERE/tools.json" "$1"; }
 . "$HERE/pins.sh" # the Wasmer and the wasixcc of this machine: azci_platform, azci_has_pin, azci_pin, azci_check_sha
 
 # engine [name ...]: does the selection hold a tool that runs under wasmer? (A tool with a
-# "base" is a native program and does not, unless it has "cargo": a Rust program for WASIX.)
+# "base" is a native program and does not, unless it has "cargo" or "go": a Rust or Go program for WASIX.)
 engine() { python3 -c 'import json,sys; n = sys.argv[2:]
-sys.exit(not any(t["get"]!="no" and ("base" not in t or "cargo" in t) and (not n or t["name"] in n) for t in json.load(open(sys.argv[1]))["tools"]))' "$HERE/tools.json" "$@"; }
+sys.exit(not any(t["get"]!="no" and ("base" not in t or "cargo" in t or "go" in t) and (not n or t["name"] in n) for t in json.load(open(sys.argv[1]))["tools"]))' "$HERE/tools.json" "$@"; }
 
 if [ -z "${WASMER:-}" ] && engine "$@"; then
   if command -v wasmer >/dev/null; then
@@ -80,7 +80,7 @@ if [ "$(uname -sm)" != "Linux x86_64" ] && needs wasix_program "$@"; then
   export AZCI_SKIP_WASIX_PROGRAM=1
 fi
 
-if needs crate "$@" || needs source "$@" || needs cargo "$@" || needs perl_tree "$@" || needs sysroot "$@"; then
+if needs crate "$@" || needs source "$@" || needs cargo "$@" || needs perl_tree "$@" || needs sysroot "$@" || needs go "$@" || needs go_toolchain "$@"; then
   export AZCI_WORK="${AZCI_WORK:-/work}"
   [ -w "$AZCI_WORK" ] || { sudo mkdir -p "$AZCI_WORK" && sudo chown "$(id -u)" "$AZCI_WORK"; }
 fi
@@ -123,6 +123,18 @@ if needs wasix_program "$@"; then
   [ -n "$AZCI_WASIX_RUSTC" ] || { echo "the WASIX toolchain archive holds no bin/rustc" >&2; exit 2; }
   export AZCI_WASIX_RUSTC
   "$AZCI_WASIX_RUSTC" --version
+fi
+
+# A Go program for WASIX is built with the official Go of "go_build" (the archive of go.dev for this machine, by its sha256). Its standard library
+# has no child processes and no outgoing sockets on wasip1; the patches of "go_build" (go-wasip1/) add them on the calls of WASIX. The build of the
+# first row applies them (build_go).
+if needs go "$@" || needs go_toolchain "$@"; then
+  azci_has_pin go_build || { echo "no Go is pinned for this machine ($(uname -sm)): the tools that are written in Go cannot be built here" >&2; exit 2; }
+  rm -rf "${OUT:?}/go"
+  mkdir -p "$OUT/go"
+  curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "$OUT/go.tar.gz" "$(azci_pin go_build url)"
+  azci_check_sha "$(azci_pin go_build sha256)" "$OUT/go.tar.gz"
+  tar -xzf "$OUT/go.tar.gz" -C "$OUT/go"
 fi
 
 # A C program needs wasixcc, which brings its own clang and sysroot. The patched Wasmer's
@@ -272,7 +284,13 @@ def sysroot_row(t):
 
 def provenance(t):
     """Where the tool comes from and what we changed on it. No patches means the original."""
-    if "base" in t:
+    if "go" in t:  # the pinned commit, built with the standard library of the pinned Go release, which has patches of ours too
+        pins = spec["go_build"]
+        base = dict(t["base"], overlay={"repo": pins["source_url"], "ref": "go" + pins["version"], "commit": None})
+    elif "go_toolchain" in t:
+        pins = spec["go_build"]
+        base = {"repo": pins["source_url"], "ref": "go" + pins["version"], "commit": None}
+    elif "base" in t:
         base = t["base"]
     elif "crate" in t or "program" in t or "wasix_program" in t:  # our own crate, built from this checkout
         if os.environ.get("AZCI_REPO_COMMIT"):
@@ -297,7 +315,12 @@ def provenance(t):
     else:  # a release archive, or a ready package, as pinned by its sha256
         base = {"repo": (t.get("source") or t.get("archive") or t)["url"], "ref": t["version"], "commit": None}
     patches = t.get("patches", [])
-    if patches and not ("base" in t or "source" in t or "perl_tree" in t or sysroot_row(t)):
+    if "go" in t:  # the modules and the standard library are compiled into the program: their patches change it as its own do
+        of_modules = [{**{k: m[k] for k in ("file", "sha384", "upstream")}, "why": f"{m['module']} {m['version']}: {m['why']}"} for m in t.get("module_patches", [])]
+        patches = patches + of_modules + spec["go_build"]["patches"]
+    if "go_toolchain" in t:
+        patches = spec["go_build"]["patches"] + patches
+    if patches and not ("go_toolchain" in t or "base" in t or "source" in t or "perl_tree" in t or sysroot_row(t)):
         raise RuntimeError("tools.json gives patches to a tool that is not built from source")
     # a file of ours that goes into a package built from an archive has its own list: it is a file of this project, and a patch changes a program of somebody else
     record = {"base": base, "patches": patches}
@@ -460,6 +483,156 @@ def build_cargo(t):
         if not ok:
             raise RuntimeError(f"wasmer package build failed: {log[-1500:]}")
     return path
+
+
+def go_root():
+    """The folder of the pinned Go with the patches of "go_build" in its standard library. ingest.sh unpacks it anew for each run; the first row that
+    needs it applies the patches."""
+    root, done = OUT / "go" / "go", OUT / "go" / "patched"
+    if not done.exists():
+        pins = spec["go_build"]
+        have = (root / "VERSION").read_text().split()[0]
+        if have != "go" + pins["version"]:
+            raise RuntimeError(f"the Go archive holds {have}, tools.json says go{pins['version']}")
+        apply_patches({"name": "go_build", "version": pins["version"]}, root, pins["patches"])
+        done.touch()
+    return root
+
+
+def patch_modules(t, folder, work, go, env):
+    """"module_patches": [{"module", "version", "file", "sha384", "upstream", "why"}], one module of the program's go.mod per entry, changed by our patch.
+    `go mod download` has checked the module against go.sum. A copy of it gets the patch, and a copy of go.mod outside the checkout names that copy, so
+    go.mod stays as upstream has it. Returns the arguments of go build for it."""
+    entries = t.get("module_patches", [])
+    if not entries:
+        return []
+    top = work / "modules" / t["name"]
+    shutil.rmtree(top, ignore_errors=True)
+    top.mkdir(parents=True)
+    modfile = top / "go.mod"  # go takes the go.sum next to it
+    shutil.copyfile(folder / "go.mod", modfile)
+    shutil.copyfile(folder / "go.sum", top / "go.sum")
+    for i, m in enumerate(entries):
+        def ask(*args):
+            p = subprocess.run([go, *args], cwd=folder, env=dict(env, GOPROXY="off"), capture_output=True, text=True, timeout=600)
+            if p.returncode:
+                raise RuntimeError(f"module_patches {m['module']}: go {args[0]}: {(p.stdout + p.stderr)[-600:]}")
+            return p.stdout.strip()
+        used, _, source = ask("list", "-m", "-f", "{{.Version}} {{.Dir}}", m["module"]).partition(" ")
+        if used != m["version"] or not source:
+            raise RuntimeError(f"module_patches {m['module']} {m['version']}: go.mod selects {used or 'no version'}")
+        copy = top / str(i)
+        shutil.copytree(source, copy)
+        for root, _, files in os.walk(copy):  # the module cache is read-only
+            os.chmod(root, 0o755)
+            for name in files:
+                os.chmod(os.path.join(root, name), 0o644)
+        apply_patches(t, copy, [m])
+        # the program carries this path: a relative one gives the same bytes on every machine
+        ask("mod", "edit", f"-replace={m['module']}@{m['version']}={os.path.relpath(copy, folder)}", str(modfile))
+    return [f"-modfile={modfile}"]
+
+
+def build_go(t):
+    """A Go program for WASIX: the pinned commit, our patches, then `go build` for wasip1 with the Go of "go_build". "go": {"package": the folder of the
+    program, "flags": [more flags of go build] (optional; check.py knows the ones allowed), "dir": the folder of its go.mod (optional)};
+    "module_patches" (optional): see patch_modules.
+    go.sum of the commit pins every module; one that it lacks stops the build (-mod=readonly), and the build itself reads nothing from the network.
+    The environment is a fixed one (go_env)."""
+    base, work = t["base"], pathlib.Path(os.environ["AZCI_WORK"]) / "go"
+    src = work / "src" / t["name"]
+    root = go_root()
+    if not src.exists():
+        src.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "clone", "-q", "--filter=blob:none", base["repo"], str(src)], check=True)
+    git = lambda *a: subprocess.run(["git", "-C", str(src), *a], capture_output=True, text=True, check=True).stdout.strip()
+    git("checkout", "-q", "--force", base["commit"])
+    if git("rev-parse", "HEAD") != base["commit"]:
+        raise RuntimeError(f"{src} is not at the pinned commit {base['commit']}")
+    git("clean", "-q", "-fdx")
+    apply_patches(t, src)
+    env = go_env(root, work)
+    go, folder = str(root / "bin" / "go"), src / t["go"].get("dir", ".")
+    path = OUT / "files" / f"{t['name']}-{t['version']}.wasm"
+
+    def step(what, *args, **more):
+        p = subprocess.run([go, *args], cwd=folder, env=dict(env, **more), capture_output=True, timeout=3600)
+        if p.returncode:
+            print((p.stdout + p.stderr).decode("utf-8", "replace")[-4000:], flush=True)
+            raise RuntimeError(f"{what} failed")
+
+    step("go mod download", "mod", "download")
+    step("go mod verify", "mod", "verify")
+    step("go build", "build", "-trimpath", "-buildvcs=false", *patch_modules(t, folder, work, go, env), *t["go"].get("flags", []), "-o", str(path), t["go"]["package"],
+         GOOS="wasip1", GOARCH="wasm", GOPROXY="off")
+    return path
+
+
+def go_env(root, work):
+    """The fixed environment of a Go build: no setting of the machine (GOFLAGS, GOPRIVATE, a go.work, another toolchain) and no token reaches it."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GO", "CGO_")) and k not in ("GH_TOKEN", "GITHUB_TOKEN")}
+    env.update(GOROOT=str(root), GOPATH=str(work / "path"), GOCACHE=str(work / "cache"), GOENV="off", GOWORK="off", GOTOOLCHAIN="local", GOFLAGS="-mod=readonly",
+               GOPROXY="https://proxy.golang.org", GOSUMDB="sum.golang.org", CGO_ENABLED="0")
+    return env
+
+
+def build_go_toolchain(t):
+    """The Go toolchain for WASIX: the source release of go.dev with the patches of "go_build" and of the row, and its commands built for wasip1 by the Go
+    of "go_build". "go_toolchain": {"tools": [the commands of pkg/tool]}. The folder src of the package is the one of the source archive, without test files; the
+    files that only the release archive has (written by the build of Go) come from there, and a file that both have must be the same in both."""
+    pins, work = spec["go_build"], pathlib.Path(os.environ["AZCI_WORK"]) / "go"
+    own = work / "toolchain"
+    shutil.rmtree(own, ignore_errors=True)
+    own.mkdir(parents=True)
+    with tarfile.open(download(pins["source_url"], own / "source.tar.gz", pins["source_sha256"])) as tar:
+        tar.extractall(own, filter="data")
+    source, root = own / "go", own / "goroot"
+    apply_patches({"name": t["name"], "version": t["version"]}, source, pins["patches"])
+    apply_patches(t, source)
+    shutil.copytree(go_root(), root)
+    apply_patches(t, root)
+    for f in (p for p in (source / "src").rglob("*") if p.is_file()):
+        twin = root / f.relative_to(source)
+        if twin.exists() and sha256(twin) != sha256(f):
+            raise RuntimeError(f"{f.relative_to(source)}: the source archive and the release archive of Go differ")
+        if not twin.exists() and "testdata" not in f.parts:
+            raise RuntimeError(f"{f.relative_to(source)}: the release archive of Go does not have it")
+    tree = own / "tree"
+    tools = tree / "pkg" / "tool" / "wasip1_wasm"
+    tools.mkdir(parents=True)
+    (tree / "bin").mkdir()
+    env = dict(go_env(root, work), GOOS="wasip1", GOARCH="wasm", GOPROXY="off", GOFLAGS="")
+    for out, link, names in ((tree / "bin", "-s -w -X runtime.defaultGOROOT=/goroot", ["go", "gofmt"]), (tools, "-s -w", t["go_toolchain"]["tools"])):
+        p = subprocess.run([str(root / "bin" / "go"), "build", "-trimpath", "-buildvcs=false", f"-ldflags={link}", "-o", str(out) + "/", *("cmd/" + n for n in names)],
+                           cwd=root / "src", env=env, capture_output=True, timeout=3600)
+        if p.returncode:
+            print((p.stdout + p.stderr).decode("utf-8", "replace")[-4000:], flush=True)
+            raise RuntimeError("go build of the toolchain failed")
+    for name in ("src", "lib"):
+        shutil.copytree(root / name, tree / name, ignore=shutil.ignore_patterns("testdata", "*_test.go"))
+    shutil.copytree(root / "pkg" / "include", tree / "pkg" / "include")
+    for name in ("VERSION", "LICENSE", "PATENTS"):
+        shutil.copyfile(root / name, tree / name)
+    for a in t["added"]:
+        data = (REPO / a["file"]).read_bytes()
+        if hashlib.sha384(data).hexdigest() != a["sha384"]:
+            raise RuntimeError(f"{a['file']}: its sha384 is not the one of tools.json")
+        (tree / a["to"]).write_bytes(data)
+    path = pack_tree(t, own, tree, "goroot")
+    shutil.rmtree(own)
+    return path
+
+
+def smoke_go_toolchain(t, path):
+    """A go command must fail when the work it started failed: "smoke": {"cases": <file>}, run by go-wasip1/prove-exit.py, in the engine only."""
+    s, scratch = t["smoke"], OUT / "tmp" / t["name"]
+    shutil.rmtree(scratch, ignore_errors=True)
+    scratch.mkdir(parents=True)
+    engine = ["run", "--volume", "{work}:/w", "--volume", "{tmp}:/tmp", "--cwd", "/w"]
+    ok, out = run([sys.executable, "-I", str(HERE / "go-wasip1" / "prove-exit.py"), str(HERE / s["cases"]), str(scratch), "--engine", WASMER, *engine, str(path), "--"], timeout=1800)
+    print(out[-4000:], flush=True)
+    shutil.rmtree(scratch, ignore_errors=True)
+    return ok and s["expect"] in out, {"smoke": f"libs/azci-tools/go-wasip1/prove-exit.py libs/azci-tools/{s['cases']} <scratch> --engine wasmer {shlex.join(engine)} {path.name} --"}
 
 
 def build_program(t):
@@ -858,6 +1031,10 @@ for t in spec["tools"]:
             make, smoke = fetch, smoke_file
         elif "cargo" in t:
             make, smoke = build_cargo, smoke_file
+        elif "go" in t:
+            make, smoke = build_go, smoke_file
+        elif "go_toolchain" in t:
+            make, smoke = build_go_toolchain, smoke_go_toolchain
         elif "program" in t:
             make, smoke = build_program, smoke_file
         elif "wasix_program" in t:
