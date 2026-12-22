@@ -303045,28 +303045,6 @@
                                 },
                                 "fn_body": "object.restore_version(path, version_id).into()"
                             },
-                            "revoke_link": {
-                                "doc": [
-                                    "Ends the link `id` at once.",
-                                    "",
-                                    "# Errors",
-                                    "",
-                                    "`NotFound` for an id that is no link of this space, `Denied` for a member that neither made it",
-                                    "nor manages the space."
-                                ],
-                                "fn_args": [
-                                    {
-                                        "self": "ref"
-                                    },
-                                    {
-                                        "id": "String"
-                                    }
-                                ],
-                                "returns": {
-                                    "type": "ResultVoidSyncError"
-                                },
-                                "fn_body": "object.revoke_link(id).into()"
-                            },
                             "versions": {
                                 "doc": [
                                     "The stored versions of the file at `path`, newest first, and its deletes. The file need not",
@@ -303208,12 +303186,15 @@
                             },
                             "revoke": {
                                 "doc": [
-                                    "Takes the role of the member `principal` away. The space gets a new key: the member reads",
-                                    "nothing that is written from now on. The links it made here end.",
+                                    "Takes the role of the member `principal` away. What it sent is taken in, then the space gets a new",
+                                    "key: the member reads nothing that is written from now on. The links it made here end. When this",
+                                    "device has no key of the space yet, or a member leaves by itself, nobody writes until a manager",
+                                    "has opened the space.",
                                     "",
                                     "# Errors",
                                     "",
-                                    "`NotFound` for a member without a role here, and as `grant`."
+                                    "`NotFound` for a member without a role here, `Denied` when nobody who stays has the key of the",
+                                    "space, and as `grant`."
                                 ],
                                 "fn_args": [
                                     {
@@ -303227,6 +303208,28 @@
                                     "type": "ResultVoidSyncError"
                                 },
                                 "fn_body": "object.revoke(principal).into()"
+                            },
+                            "revoke_link": {
+                                "doc": [
+                                    "Ends the link `id` at once. Files that visitors sent before are taken in.",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "`NotFound` for an id that is no link of this space, `Denied` for a member that neither made it",
+                                    "nor manages the space."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "id": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ResultVoidSyncError"
+                                },
+                                "fn_body": "object.revoke_link(id).into()"
                             }
                         },
                         "repr": "C"
@@ -304691,33 +304694,6 @@
                                 },
                                 "fn_body": "object.open_link(url, password, agree_to_log).into()"
                             },
-                            "confirm_recovery_code": {
-                                "doc": [
-                                    "Makes `code` the recovery code of the account. `old_code` is the code the account has, to replace",
-                                    "it: then every space gets a new key, which the old code does not open. Answers as",
-                                    "`remove_member`. Call it again with the same code to go on after an error.",
-                                    "",
-                                    "# Errors",
-                                    "",
-                                    "`Conflict` when the account has another code and `old_code` is none, `Denied` for a wrong one and for",
-                                    "a member that is no owner, `InvalidConfig` for a text that is no recovery code."
-                                ],
-                                "fn_args": [
-                                    {
-                                        "self": "ref"
-                                    },
-                                    {
-                                        "code": "String"
-                                    },
-                                    {
-                                        "old_code": "OptionString"
-                                    }
-                                ],
-                                "returns": {
-                                    "type": "ResultStringVecSyncError"
-                                },
-                                "fn_body": "object.confirm_recovery_code(code, old_code).into()"
-                            },
                             "invitations": {
                                 "doc": [
                                     "The join codes that nobody has used and that can still be used.",
@@ -304796,75 +304772,6 @@
                                 },
                                 "fn_body": "object.invite().into()"
                             },
-                            "lockdown": {
-                                "doc": [
-                                    "Locks the account down: every device but this one is refused until the lockdown is",
-                                    "cancelled with the recovery code, every open join code ends, and every space this member manages",
-                                    "gets a new key. Answers as `remove_member`. Call it again on the same device to go on after an",
-                                    "error.",
-                                    "",
-                                    "# Errors",
-                                    "",
-                                    "`Denied` for an account without a recovery code and for a member that is no owner."
-                                ],
-                                "fn_args": [
-                                    {
-                                        "self": "ref"
-                                    }
-                                ],
-                                "returns": {
-                                    "type": "ResultStringVecSyncError"
-                                },
-                                "fn_body": "object.lockdown().into()"
-                            },
-                            "lockdown_cancel": {
-                                "doc": [
-                                    "Cancels a lockdown with the recovery code. Works on a device the lockdown refuses. Call it again to go",
-                                    "on after an error.",
-                                    "",
-                                    "# Errors",
-                                    "",
-                                    "`InvalidConfig` for a text that is no recovery code, `Denied` for another account's."
-                                ],
-                                "fn_args": [
-                                    {
-                                        "self": "ref"
-                                    },
-                                    {
-                                        "recovery_code": "String"
-                                    }
-                                ],
-                                "returns": {
-                                    "type": "ResultVoidSyncError"
-                                },
-                                "fn_body": "object.lockdown_cancel(recovery_code).into()"
-                            },
-                            "remove_member": {
-                                "doc": [
-                                    "Takes the member called `name` out of the account. Its devices are refused, its links and join",
-                                    "codes end, and every space it could read gets a new key.",
-                                    "",
-                                    "The answer names the spaces that wait for their new key, because this member does not manage them.",
-                                    "Nobody writes there until one of their managers has opened the space. Call it again for the same",
-                                    "name to go on after an error, or to ask what still waits.",
-                                    "",
-                                    "# Errors",
-                                    "",
-                                    "`NotFound` for a name that never was a member, `Denied` for a member that is no owner."
-                                ],
-                                "fn_args": [
-                                    {
-                                        "self": "ref"
-                                    },
-                                    {
-                                        "name": "String"
-                                    }
-                                ],
-                                "returns": {
-                                    "type": "ResultStringVecSyncError"
-                                },
-                                "fn_body": "object.remove_member(name).into()"
-                            },
                             "devices": {
                                 "doc": [
                                     "The devices of the account, the oldest first.",
@@ -304883,15 +304790,91 @@
                                 },
                                 "fn_body": "object.devices().into()"
                             },
-                            "remove_device": {
+                            "confirm_recovery_code": {
                                 "doc": [
-                                    "Takes one device out of the account, by its id (`StorageAccountDevice.id`): it is refused, the join",
-                                    "codes it made end, and every space it could read gets a new key. Answers as `remove_member`. An",
-                                    "owner removes any device, a member its own.",
+                                    "Makes `code` the recovery code of the account. `old_code` is the code the account has, to replace",
+                                    "it: then every space gets a new key, which the old code does not open. The answer names the spaces",
+                                    "the code does not open yet, because this device has no key of them. Call it again with the same",
+                                    "code to go on after an error, or to ask what is left.",
                                     "",
                                     "# Errors",
                                     "",
-                                    "`NotFound` for an id that is no device, `Denied` for a device this member may not remove."
+                                    "`Conflict` when the account has another code and `old_code` is none, `Denied` for a wrong one and for",
+                                    "a member that is no owner, `InvalidConfig` for a text that is no recovery code."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "code": "String"
+                                    },
+                                    {
+                                        "old_code": "OptionString"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ResultStringVecSyncError"
+                                },
+                                "fn_body": "object.confirm_recovery_code(code, old_code).into()"
+                            },
+                            "lockdown": {
+                                "doc": [
+                                    "Locks the account down: every device but this one is refused until the lockdown is",
+                                    "cancelled with the recovery code, every open join code ends, and every space this member manages",
+                                    "gets a new key. The answer names the other spaces: nobody writes there during the lockdown. Call it",
+                                    "again on the same device to go on after an error.",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "`Denied` for an account without a recovery code and for a member that is no owner."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ResultStringVecSyncError"
+                                },
+                                "fn_body": "object.lockdown().into()"
+                            },
+                            "lockdown_cancel": {
+                                "doc": [
+                                    "Cancels a lockdown with the recovery code. Works on a device the lockdown refuses. Take a lost device",
+                                    "out first (`remove_device`): every other one may act again.",
+                                    "",
+                                    "Then the code gives the devices the keys they do not have. Without a lockdown it does that alone:",
+                                    "it finishes a cancel that stopped, and opens a space whose last device with a key is lost. The",
+                                    "answer names the spaces where a device goes without, because the code does not open them.",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "`InvalidConfig` for a text that is no recovery code, `Denied` for another account's."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "recovery_code": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ResultStringVecSyncError"
+                                },
+                                "fn_body": "object.lockdown_cancel(recovery_code).into()"
+                            },
+                            "remove_device": {
+                                "doc": [
+                                    "Takes one device out of the account, by its id (`StorageAccountDevice.id`): it is refused, the join",
+                                    "codes it made end, and every space it could read gets a new key. Answers and refuses as",
+                                    "`remove_member`. An owner removes any device, a member its own.",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "`NotFound` for an id that is no device, `Denied` for a device this member may not remove and for the",
+                                    "only device of a member, who could not come back."
                                 ],
                                 "fn_args": [
                                     {
@@ -304899,12 +304882,46 @@
                                     },
                                     {
                                         "id": "String"
+                                    },
+                                    {
+                                        "lose_files": "bool"
                                     }
                                 ],
                                 "returns": {
                                     "type": "ResultStringVecSyncError"
                                 },
-                                "fn_body": "object.remove_device(id).into()"
+                                "fn_body": "object.remove_device(id, lose_files).into()"
+                            },
+                            "remove_member": {
+                                "doc": [
+                                    "Takes the member called `name` out of the account. What it sent is taken in, then its devices are",
+                                    "refused, its links and join codes end, and every space it could read gets a new key.",
+                                    "",
+                                    "The answer names the spaces that wait for their new key, because this member does not manage them",
+                                    "or has no key of them. Nobody writes there until one of their managers has opened the space. Call it",
+                                    "again for the same name to go on after an error, or to ask what still waits.",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "`NotFound` for a name that never was a member, `Denied` for a member that is no owner, and when",
+                                    "nobody who stays has the key of some spaces: the message names them, and nothing was done.",
+                                    "`lose_files` says to go on all the same."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "name": "String"
+                                    },
+                                    {
+                                        "lose_files": "bool"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ResultStringVecSyncError"
+                                },
+                                "fn_body": "object.remove_member(name, lose_files).into()"
                             }
                         },
                         "repr": "C"

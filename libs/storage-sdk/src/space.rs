@@ -616,7 +616,7 @@ impl StorageSpace {
         Ok(links.into_iter().map(link_of).collect::<Vec<_>>().into())
     }
 
-    /// Ends the link `id` at once.
+    /// Ends the link `id` at once. Files that visitors sent before are taken in.
     ///
     /// # Errors
     ///
@@ -689,16 +689,19 @@ impl StorageSpace {
         parts.on_kit("a role", |space| space.grant(principal.as_str(), role_of(role)))
     }
 
-    /// Takes the role of the member `principal` away. The space gets a new key: the member reads
-    /// nothing that is written from now on. The links it made here end.
+    /// Takes the role of the member `principal` away. What it sent is taken in, then the space gets a new
+    /// key: the member reads nothing that is written from now on. The links it made here end. When this
+    /// device has no key of the space yet, or a member leaves by itself, nobody writes until a manager
+    /// has opened the space.
     ///
     /// # Errors
     ///
-    /// `NotFound` for a member without a role here, and as `grant`.
+    /// `NotFound` for a member without a role here, `Denied` when nobody who stays has the key of the
+    /// space, and as `grant`.
     pub fn revoke(&self, principal: AzString) -> Result<(), SyncError> {
         let parts = self.parts()?;
         limits::text("the member", principal.as_str(), limits::PATH_BYTES_MAX)?;
-        parts.on_kit("ending a role", |space| space.revoke(principal.as_str()))
+        parts.on_kit("ending a role", |space| space.revoke(principal.as_str()).map(|_| ()))
     }
 
     /// Pairs the folder `local_path` of this device with `path` in the space. In a space of an

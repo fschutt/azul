@@ -1,6 +1,9 @@
 //! `SyncClient`: the connection to an account, its members and its spaces.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use azlin_space_kit::{Host, LinkDesk, Service, ServiceFolder, SharedLink, Visitor};
 use azul_core::json::OptionI64;
@@ -159,19 +162,21 @@ impl SyncClient {
         inner.service.invite_member(name.as_str()).map(|code| string(&code)).map_err(|e| of_service(&inner.service, e))
     }
 
-    /// Takes the member called `name` out of the account. Its devices are refused, its links and join
-    /// codes end, and every space it could read gets a new key.
+    /// Takes the member called `name` out of the account. What it sent is taken in, then its devices are
+    /// refused, its links and join codes end, and every space it could read gets a new key.
     ///
-    /// The answer names the spaces that wait for their new key, because this member does not manage them.
-    /// Nobody writes there until one of their managers has opened the space. Call it again for the same
-    /// name to go on after an error, or to ask what still waits.
+    /// The answer names the spaces that wait for their new key, because this member does not manage them
+    /// or has no key of them. Nobody writes there until one of their managers has opened the space. Call it
+    /// again for the same name to go on after an error, or to ask what still waits.
     ///
     /// # Errors
     ///
-    /// `NotFound` for a name that never was a member, `Denied` for a member that is no owner.
-    pub fn remove_member(&self, name: AzString) -> Result<StringVec, SyncError> {
+    /// `NotFound` for a name that never was a member, `Denied` for a member that is no owner, and when
+    /// nobody who stays has the key of some spaces: the message names them, and nothing was done.
+    /// `lose_files` says to go on all the same.
+    pub fn remove_member(&self, name: AzString, lose_files: bool) -> Result<StringVec, SyncError> {
         let inner = self.parts()?;
-        inner.service.remove_member(name.as_str()).map(strings).map_err(|e| of_service(&inner.service, e))
+        inner.service.remove_member(name.as_str(), lose_files).map(strings).map_err(|e| of_service(&inner.service, e))
     }
 
     /// The devices of the account, the oldest first.
@@ -195,16 +200,17 @@ impl SyncClient {
     }
 
     /// Takes one device out of the account, by its id (`StorageAccountDevice.id`): it is refused, the join
-    /// codes it made end, and every space it could read gets a new key. Answers as `remove_member`. An
-    /// owner removes any device, a member its own.
+    /// codes it made end, and every space it could read gets a new key. Answers and refuses as
+    /// `remove_member`. An owner removes any device, a member its own.
     ///
     /// # Errors
     ///
-    /// `NotFound` for an id that is no device, `Denied` for a device this member may not remove.
-    pub fn remove_device(&self, id: AzString) -> Result<StringVec, SyncError> {
+    /// `NotFound` for an id that is no device, `Denied` for a device this member may not remove and for the
+    /// only device of a member, who could not come back.
+    pub fn remove_device(&self, id: AzString, lose_files: bool) -> Result<StringVec, SyncError> {
         let inner = self.parts()?;
         limits::text("the id of the device", id.as_str(), limits::PATH_BYTES_MAX)?;
-        inner.service.remove_device(id.as_str()).map(strings).map_err(|e| of_service(&inner.service, e))
+        inner.service.remove_device(id.as_str(), lose_files).map(strings).map_err(|e| of_service(&inner.service, e))
     }
 
     /// The join codes that nobody has used and that can still be used.
@@ -271,8 +277,9 @@ impl SyncClient {
     }
 
     /// Makes `code` the recovery code of the account. `old_code` is the code the account has, to replace
-    /// it: then every space gets a new key, which the old code does not open. Answers as
-    /// `remove_member`. Call it again with the same code to go on after an error.
+    /// it: then every space gets a new key, which the old code does not open. The answer names the spaces
+    /// the code does not open yet, because this device has no key of them. Call it again with the same
+    /// code to go on after an error, or to ask what is left.
     ///
     /// # Errors
     ///
@@ -293,8 +300,8 @@ impl SyncClient {
 
     /// Locks the account down: every device but this one is refused until the lockdown is
     /// cancelled with the recovery code, every open join code ends, and every space this member manages
-    /// gets a new key. Answers as `remove_member`. Call it again on the same device to go on after an
-    /// error.
+    /// gets a new key. The answer names the other spaces: nobody writes there during the lockdown. Call it
+    /// again on the same device to go on after an error.
     ///
     /// # Errors
     ///
@@ -304,15 +311,19 @@ impl SyncClient {
         inner.service.lockdown().map(strings).map_err(|e| of_service(&inner.service, e))
     }
 
-    /// Cancels a lockdown with the recovery code. Works on a device the lockdown refuses. Call it again to go
-    /// on after an error.
+    /// Cancels a lockdown with the recovery code. Works on a device the lockdown refuses. Take a lost device
+    /// out first (`remove_device`): every other one may act again.
+    ///
+    /// Then the code gives the devices the keys they do not have. Without a lockdown it does that alone:
+    /// it finishes a cancel that stopped, and opens a space whose last device with a key is lost. The
+    /// answer names the spaces where a device goes without, because the code does not open them.
     ///
     /// # Errors
     ///
     /// `InvalidConfig` for a text that is no recovery code, `Denied` for another account's.
-    pub fn lockdown_cancel(&self, recovery_code: AzString) -> Result<(), SyncError> {
+    pub fn lockdown_cancel(&self, recovery_code: AzString) -> Result<StringVec, SyncError> {
         limits::text("the recovery code", recovery_code.as_str(), limits::LOGIN_BYTES_MAX)?;
-        Ok(self.parts()?.service.lockdown_cancel(recovery_code.as_str())?)
+        Ok(strings(self.parts()?.service.lockdown_cancel(recovery_code.as_str())?))
     }
 
     /// Opens a link as this member. `password` is the one the link asks for. `agree_to_log` says
@@ -324,7 +335,7 @@ impl SyncClient {
     /// with the reason for a link that does not open for this member.
     pub fn open_link(&self, url: AzString, password: OptionString, agree_to_log: bool) -> Result<StorageSharedLink, SyncError> {
         let inner = self.parts()?;
-        open_link(&inner.seams, Some(&inner.service), &url, &password, agree_to_log)
+        open_link(&inner.seams, Some((&inner.service, &inner.root)), &url, &password, agree_to_log)
     }
 
     /// Asks the maker of a link with the audience `Approval` for access. When it approved,
@@ -335,7 +346,7 @@ impl SyncClient {
     /// `Conflict` for a link of another audience, `NotFound` for a link that is not there.
     pub fn ask_for_link(&self, url: AzString) -> Result<(), SyncError> {
         let inner = self.parts()?;
-        let desk = desk_of(&url)?;
+        let desk = desk_of(&url, Some(&inner.root))?;
         SharedLink::ask(&desk, url.as_str(), &inner.service).map_err(|e| of_service(&inner.service, e))
     }
 
@@ -349,12 +360,26 @@ impl SyncClient {
     }
 }
 
-/// The service that serves a link.
-fn desk_of(url: &AzString) -> Result<LinkDesk, SyncError> {
+/// Whether `path` is on another computer: Windows signs in there as soon as somebody asks for it.
+fn is_remote(path: &Path) -> bool {
+    let text = path.to_string_lossy().replace('/', "\\");
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) => rest.get(..4).is_some_and(|head| head.eq_ignore_ascii_case(r"UNC\")),
+        None => text.starts_with(r"\\"),
+    }
+}
+
+/// The service that serves a link. A link comes from somebody else, so it does not make this computer
+/// sign in to another one: a folder over there is opened by a client that is connected to it (`own`).
+fn desk_of(url: &AzString, own: Option<&Path>) -> Result<LinkDesk, SyncError> {
     limits::text("the link", url.as_str(), limits::LINK_BYTES_MAX)?;
     let address = url.as_str().trim().split('#').next().unwrap_or_default();
     let base = address.rsplit_once("/l/").map_or("", |(base, _)| base);
     match folder_of(base) {
+        Some(root) if is_remote(&root) && own.is_none_or(|own| own != root) => Err(SyncError::new(
+            SyncErrorKind::Denied,
+            "this link is in a folder of another computer: connect to that folder first and open the link as a member",
+        )),
         Some(root) if root.is_dir() => Ok(LinkDesk::new(Arc::new(ServiceFolder::new(root)))),
         Some(_) => Err(SyncError::new(SyncErrorKind::NotFound, "the folder of this link is not there")),
         None if base.is_empty() => Err(SyncError::new(SyncErrorKind::InvalidConfig, "this is not a link")),
@@ -364,12 +389,13 @@ fn desk_of(url: &AzString) -> Result<LinkDesk, SyncError> {
 
 pub(crate) fn open_link(
     seams: &Seams,
-    service: Option<&Service>,
+    member: Option<(&Service, &Path)>,
     url: &AzString,
     password: &OptionString,
     agree_to_log: bool,
 ) -> Result<StorageSharedLink, SyncError> {
-    let desk = desk_of(url)?;
+    let desk = desk_of(url, member.map(|(_, root)| root))?;
+    let service = member.map(|(service, _)| service);
     let password = match password {
         OptionString::Some(text) => {
             limits::text("the password", text.as_str(), limits::LOGIN_BYTES_MAX)?;
@@ -390,3 +416,7 @@ pub(crate) fn seconds(what: &str, time: &OptionI64) -> Result<Option<u64>, SyncE
             .map_err(|_| SyncError::new(SyncErrorKind::InvalidConfig, format!("{what} is before 1970"))),
     }
 }
+
+#[cfg(test)]
+#[path = "client_test.rs"]
+mod client_test;

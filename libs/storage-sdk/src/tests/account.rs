@@ -159,7 +159,7 @@ fn a_member_gets_a_role_and_loses_it_with_the_key() {
     assert_eq!(kind(space.revoke(az("anna"))), SyncErrorKind::NotFound);
 
     // Out of the account: she has to join again.
-    assert_eq!(me.remove_member(az("anna")).unwrap().as_ref().len(), 0, "no space waits");
+    assert_eq!(me.remove_member(az("anna"), false).unwrap().as_ref().len(), 0, "no space waits");
     assert_eq!(kind(anna.list_spaces()), SyncErrorKind::SignInAgain);
     let log = space.open_log(az("audit")).unwrap().read(1, 100).unwrap();
     let texts: Vec<_> = log.as_ref().iter().map(|l| l.text.as_str().to_string()).collect();
@@ -203,9 +203,11 @@ fn a_lost_device_is_taken_out_and_the_others_go_on() {
     let devices = me.devices().unwrap();
     assert_eq!(devices.as_ref().iter().map(|d| (d.member.as_str(), d.this_device)).filter(|d| d.1).count(), 1);
     let lost = devices.as_ref().iter().find(|d| !d.this_device).unwrap().id.clone();
-    assert_eq!(kind(me.remove_device(az(&"0".repeat(32)))), SyncErrorKind::NotFound);
-    assert_eq!(me.remove_device(lost).unwrap().as_ref().len(), 0);
-    assert_eq!(me.devices().unwrap().as_ref().len(), 1);
+    assert_eq!(kind(me.remove_device(az(&"0".repeat(32)), false)), SyncErrorKind::NotFound);
+    assert_eq!(me.remove_device(lost, false).unwrap().as_ref().len(), 0);
+    let left = me.devices().unwrap();
+    assert_eq!(left.as_ref().len(), 1);
+    assert_eq!(kind(me.remove_device(left.as_ref()[0].id.clone(), true)), SyncErrorKind::Denied, "the only one stays");
     assert_eq!(kind(get(&there, "a.txt")), SyncErrorKind::SignInAgain);
     assert_eq!(get(&space, "a.txt").unwrap(), "one");
 }

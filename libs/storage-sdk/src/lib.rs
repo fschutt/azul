@@ -85,9 +85,9 @@ mod stub {
         pub fn list_spaces(&self) -> Result<StringVec, SyncError> { no_engine() }
         pub fn invite(&self) -> Result<AzString, SyncError> { no_engine() }
         pub fn invite_member(&self, _name: AzString) -> Result<AzString, SyncError> { no_engine() }
-        pub fn remove_member(&self, _name: AzString) -> Result<StringVec, SyncError> { no_engine() }
+        pub fn remove_member(&self, _name: AzString, _lose_files: bool) -> Result<StringVec, SyncError> { no_engine() }
         pub fn devices(&self) -> Result<StorageAccountDeviceVec, SyncError> { no_engine() }
-        pub fn remove_device(&self, _id: AzString) -> Result<StringVec, SyncError> { no_engine() }
+        pub fn remove_device(&self, _id: AzString, _lose_files: bool) -> Result<StringVec, SyncError> { no_engine() }
         pub fn invitations(&self) -> Result<StorageInvitationVec, SyncError> { no_engine() }
         pub fn withdraw_invitation(&self, _id: AzString) -> Result<StringVec, SyncError> { no_engine() }
         pub fn create_recovery_code(&self) -> Result<AzString, SyncError> { no_engine() }
@@ -96,7 +96,7 @@ mod stub {
         pub fn ask_for_link(&self, _url: AzString) -> Result<(), SyncError> { no_engine() }
         pub fn info(&self) -> Result<StorageAccountInfo, SyncError> { no_engine() }
         pub fn lockdown(&self) -> Result<StringVec, SyncError> { no_engine() }
-        pub fn lockdown_cancel(&self, _recovery_code: AzString) -> Result<(), SyncError> { no_engine() }
+        pub fn lockdown_cancel(&self, _recovery_code: AzString) -> Result<StringVec, SyncError> { no_engine() }
     }
 
     impl StorageDrive {
