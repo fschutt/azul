@@ -38,9 +38,9 @@ function line(what, name, port) {
     return (bytes, answer) => answer(JSON.stringify(JSON.parse(bytes).to === "self" ? { ok: true } : { ok: false, code: "AZ_DENIED", message: "not this address" }));
   }
   const far = { "tcp echo.test:7": (bytes, answer) => answer(bytes), "udp echo.test:7": (bytes, answer) => answer(bytes), "tcp silent.test:7": () => {}, "tcp half.test:7": (bytes, answer) => {
-    answer("half an ans");
+    answer("half an");
     setTimeout(() => {
-      answer("end".slice(1));
+      answer(" end");
       answer(null);
     }, 50);
   } }[`${what} ${name}:${port}`];
@@ -49,16 +49,17 @@ function line(what, name, port) {
 }
 
 let result = null;
+const stdio = process.env.SHOW ? "inherit" : "ignore"; // SHOW=1: what the browser says
 const site = await serve({ files, line, onResult: (json) => result?.(json) });
 let runs = 0;
 
 function start(profile, url) {
   fs.mkdirSync(profile, { recursive: true });
   if (kind === "chrome") {
-    return spawn(program, ["--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--no-first-run", "--disable-background-networking", `--user-data-dir=${profile}`, url], { stdio: "ignore" });
+    return spawn(program, ["--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--no-first-run", "--disable-background-networking", `--user-data-dir=${profile}`, ...(process.env.SHOW ? ["--enable-logging=stderr"] : []), url], { stdio });
   }
   fs.writeFileSync(path.join(profile, "user.js"), ["browser.shell.checkDefaultBrowser", "browser.aboutwelcome.enabled", "datareporting.policy.dataSubmissionEnabled", "toolkit.telemetry.enabled", "app.update.enabled", "browser.newtabpage.enabled", "extensions.getAddons.cache.enabled"].map((name) => `user_pref("${name}", false);\n`).join("") + 'user_pref("browser.startup.homepage_override.mstone", "ignore");\nuser_pref("browser.startup.page", 0);\n');
-  return spawn(program, ["--headless", "--no-remote", "--profile", profile, url], { stdio: "ignore", env: { ...process.env, HOME: profile, LD_LIBRARY_PATH: `${path.dirname(program)}:${process.env.LD_LIBRARY_PATH ?? ""}` } });
+  return spawn(program, ["--headless", "--no-remote", "--profile", profile, url], { stdio, env: { ...process.env, HOME: profile, LD_LIBRARY_PATH: `${path.dirname(program)}:${process.env.LD_LIBRARY_PATH ?? ""}` } });
 }
 
 async function run(suite, where, more = {}, profile = path.join(folder, `${kind}-${process.pid}-${++runs}`)) {

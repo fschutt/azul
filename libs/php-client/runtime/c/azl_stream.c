@@ -2,8 +2,6 @@
 // function of the page that takes a kind, a name and a port and gives a stream, or refuses. No socket of the system is behind it.
 #include "azl.h"
 
-#include <errno.h>
-
 #include "php.h"
 #include "ext/json/php_json.h"
 #include "ext/standard/file.h"
@@ -12,6 +10,11 @@
 #include "zend_smart_str.h"
 
 #define MAX_SEND (64 * 1024)
+
+// PHP code sees these numbers and compares them with the ones of Linux; this libc counts otherwise.
+#define LINUX_EINVAL 22
+#define LINUX_EPIPE 32
+#define LINUX_ECONNREFUSED 111
 
 typedef struct {
 	int kind;
@@ -46,7 +49,7 @@ static ssize_t line_write(php_stream *stream, const char *from, size_t n) {
 	if (l->stream < 0) return -1;
 	if (!page_send(l, from, n)) {
 		if (!(stream->flags & PHP_STREAM_FLAG_SUPPRESS_ERRORS)) {
-			php_error_docref(NULL, E_NOTICE, "Send of " ZEND_LONG_FMT " bytes failed with errno=%d Broken pipe", (zend_long)n, EPIPE);
+			php_error_docref(NULL, E_NOTICE, "Send of " ZEND_LONG_FMT " bytes failed with errno=%d Broken pipe", (zend_long)n, LINUX_EPIPE);
 		}
 		return -1;
 	}
@@ -127,7 +130,7 @@ static int line_connect(line *l, php_stream_xport_param *x) {
 	}
 	if (port < 1 || port > 65535 || !host || host > 255) {
 		if (x->want_errortext) x->outputs.error_text = strpprintf(0, "Failed to parse address \"%.*s\"", (int)n, name);
-		x->outputs.error_code = EINVAL;
+		x->outputs.error_code = LINUX_EINVAL;
 		return -1;
 	}
 	if (host > 2 && *name == '[' && name[host - 1] == ']') {
@@ -138,7 +141,7 @@ static int line_connect(line *l, php_stream_xport_param *x) {
 	l->stream = azl_host_open(l->kind, name, host, port, in_ms(x->inputs.timeout));
 	azl_wait_end(begin);
 	if (l->stream >= 0) return 0;
-	x->outputs.error_code = ECONNREFUSED;
+	x->outputs.error_code = LINUX_ECONNREFUSED;
 	if (x->want_errortext) x->outputs.error_text = reason();
 	return -1;
 }

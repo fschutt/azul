@@ -55,7 +55,8 @@ export const suites = {
       check(what, answer.status, 500);
       await fine(what);
     };
-    await stops("endless recursion in C", "class A { function __toString() { return (string)$this->b; } } $a = new A; $a->b = $a; ini_set('zend.max_allowed_stack_size', -1); $x = []; for ($i = 0; $i < 200000; $i++) $x = [$x]; echo strlen(serialize($x)), json_encode($x, 0, 500000);", "crash");
+    await stops("too deep for the browser's own stack", `class Node { public $next; } $first = $node = new Node; for ($i = 0; $i < 60000; $i++) { $node->next = new Node; $node = $node->next; }
+      ini_set('memory_limit', -1); echo strlen(serialize($first)), strlen(var_export($first, true));`, "crash");
     await stops("time", "ini_set('max_execution_time', 0); while (true);", "time");
     await stops("too much output", "while (true) { echo str_repeat('x', 65536); flush(); }", "body");
     const limit = await run(php, "ini_set('memory_limit', '16M'); $a = str_repeat('x', 40000000);");
@@ -113,7 +114,7 @@ export const suites = {
     };
     await expect("echo", `$f = fsockopen('echo.test', 7, $no, $text, 5); fwrite($f, "one\\ntwo\\n"); echo fgets($f), fgets($f); fwrite($f, str_repeat('x', 200000)); $n = 0; while ($n < 200000) $n += strlen(fread($f, 65536)); echo $n; fclose($f);`, "one\ntwo\n200000");
     await expect("two at once", `$a = stream_socket_client('tcp://echo.test:7'); $b = stream_socket_client('tcp://echo.test:7'); fwrite($a, "A\\n"); fwrite($b, "B\\n"); echo fgets($b), fgets($a);`, "B\nA\n");
-    await expect("closes in the middle", `$f = fsockopen('half.test', 7); fwrite($f, "x"); echo stream_get_contents($f), feof($f) ? 'end' : 'open';`, "half an ansend");
+    await expect("closes in the middle", `$f = fsockopen('half.test', 7); fwrite($f, "x"); echo stream_get_contents($f), feof($f) ? 'end' : 'open';`, "half an endend");
     await expect("silent", `$f = fsockopen('silent.test', 7); fwrite($f, "x"); stream_set_timeout($f, 0, 200000); var_dump(fgets($f)); echo stream_get_meta_data($f)['timed_out'] ? 'late' : 'no';`, "bool(false)\nlate");
     await expect("refused", `var_dump(@fsockopen('other.test', 80, $no, $text), $no, $text);`, "bool(false)\nint(111)\nstring(34) \"other.test:80 is not in the list\"\n".replace("string(34)", `string(${"other.test:80 is not in the list".length})`));
     await expect("no TLS and no unix socket", `var_dump(@stream_socket_client('ssl://echo.test:7'), @stream_socket_client('unix:///tmp/s'));`, "bool(false)\nbool(false)\n");

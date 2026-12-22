@@ -15,6 +15,7 @@ export function serve({ files, line, onResult, isolated = false }) {
   const server = http.createServer((request, response) => {
     const { pathname } = new URL(request.url, "http://x");
     requests.push(pathname);
+    if (process.env.SHOW) console.error(request.method, request.url);
     if (request.method === "POST" && pathname === "/result") {
       let text = "";
       request.on("data", (part) => (text += part)).on("end", () => {
@@ -25,7 +26,7 @@ export function serve({ files, line, onResult, isolated = false }) {
     }
     const file = files[pathname];
     if (file === undefined) return void response.writeHead(404).end();
-    const headers = { "content-type": TYPES[path.extname(pathname)] ?? "application/octet-stream", "content-security-policy": POLICY, "x-content-type-options": "nosniff" };
+    const headers = { "content-type": TYPES[pathname.endsWith("/") ? ".html" : path.extname(pathname)] ?? "application/octet-stream", "content-security-policy": POLICY, "x-content-type-options": "nosniff" };
     if (isolated) Object.assign(headers, { "cross-origin-opener-policy": "same-origin", "cross-origin-embedder-policy": "require-corp" });
     headers["cache-control"] = /\.(wasm|pak)$/.test(pathname) ? "public, max-age=31536000, immutable" : "no-cache";
     if (typeof file === "string" && file.endsWith(".br")) headers["content-encoding"] = "br";
