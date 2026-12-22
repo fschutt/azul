@@ -42,7 +42,7 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 330] = [
+pub(crate) static SCENES: [&str; 336] = [
     "overview",
     "servers",
     "server-detail",
@@ -215,6 +215,12 @@ pub(crate) static SCENES: [&str; 330] = [
     "sheet-page-connect-served",
     "sheet-page-connect-no-owner-key",
     "sheet-page-connect-ask-token",
+    "requests-off",
+    "requests",
+    "sheet-request-first",
+    "sheet-request-update",
+    "sheet-request-refuse",
+    "sheet-request-failed",
     "mail-sending",
     "mail-sending-open",
     "mail-sending-shut",
@@ -407,6 +413,7 @@ fn sheet_name(sheet: &Sheet) -> &'static str {
         Sheet::Deploy(sheet) => crate::ws_deploy::name(sheet),
         Sheet::Mesh(sheet) => crate::ws_mesh::name(sheet),
         Sheet::PageConnect(sheet) => crate::ws_connect::name(sheet),
+        Sheet::Requests(_) => "page-request",
     }
 }
 
@@ -472,6 +479,7 @@ pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
     ws.deploy_ui = crate::ws_deploy::DeployUi::default();
     ws.mesh_ui = crate::ws_mesh::MeshUi::default();
     ws.connect_ui = crate::ws_connect::ConnectUi::default();
+    ws.requests_ui = crate::ws_requests::RequestsUi::default();
     ws.outbox.clear();
     ws.onboarding_open = false;
     ws.unreadable = None;
@@ -1314,6 +1322,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         }
         other if crate::ws_e2e_groups::is_scene(other) => crate::ws_e2e_groups::scene(ws, other)?,
         other if crate::ws_e2e_runners::is_scene(other) => crate::ws_e2e_runners::scene(ws, other)?,
+        other if crate::ws_e2e_requests::is_scene(other) => crate::ws_e2e_requests::scene(ws, other)?,
         other if crate::ws_e2e_pages::is_scene(other) => crate::ws_e2e_pages::scene(ws, other)?,
         other if crate::ws_e2e_mail::is_scene(other) => crate::ws_e2e_mail::scene(ws, other)?,
         other if crate::ws_e2e_vm::is_scene(other) => crate::ws_e2e_vm::scene(ws, other)?,
@@ -1439,6 +1448,7 @@ pub(crate) fn state_json(ws: &Ws) -> String {
     crate::ws_e2e_vm::add_state(&mut state, ws);
     crate::ws_drive::add_state(&mut state, ws);
     crate::ws_publish::add_state(&mut state, ws);
+    crate::ws_host_requests::add_state(&mut state, ws);
     state["guests_up"] = serde_json::json!(ws.workspace.groups.guest_membership_goes_up);
     let guide: Vec<&str> = crate::ws_guide::left(&crate::ws_guide::Has::of(&ws.workspace, ws.pending_key.is_some())).iter().map(|step| step.name()).collect();
     state["guide"] = serde_json::json!(guide.join(" "));

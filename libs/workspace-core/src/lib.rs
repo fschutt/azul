@@ -141,6 +141,7 @@ pub mod networks;
 pub mod networks_sample;
 pub mod page_file;
 pub mod pages;
+pub mod pages_approve;
 pub mod pages_backend;
 pub mod pages_backend_fake;
 pub mod pages_net;

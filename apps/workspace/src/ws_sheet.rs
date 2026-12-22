@@ -53,6 +53,7 @@ fn content(ws: &Ws, app: &RefAny) -> Option<(&'static str, Dom)> {
         Sheet::Fleet(sheet) => Some(crate::ws_host_fleet::sheet(ws, app, sheet)),
         Sheet::Mesh(sheet) => Some(crate::ws_host_mesh::sheet(ws, app, sheet)),
         Sheet::PageConnect(sheet) => Some(crate::ws_host_connect::sheet(ws, app, sheet)),
+        Sheet::Requests(_) => Some(crate::ws_host_requests::sheet(ws, app)),
     }
 }
 

@@ -157,6 +157,8 @@ pub(crate) enum WsJob {
     /// One step of "Connect" of a page: the provider, the token, the records, DNS, the site, the certificate. A token is in
     /// this job and nowhere else.
     PageConnect(Box<crate::ws_connect::Job>),
+    /// The requests of the people who send a page: the look at the drive, the check of a page, the answer.
+    Requests(Box<crate::ws_host_requests::Job>),
     /// Calls to the SQL relay for databases: bind, set secret, check, statements, audit.
     Databases(Box<crate::ws_databases::Job>),
     /// The numbers of a site, and the servers of its database.
@@ -228,6 +230,7 @@ impl WsJob {
             WsJob::Login(_) => "login",
             WsJob::Ssh(_) => "ssh-keys",
             WsJob::PageConnect(_) => "page-connect",
+            WsJob::Requests(_) => "requests",
             WsJob::Databases(_) => "databases",
             WsJob::Site(_) => "site",
             WsJob::Access(_) => "access",
@@ -328,6 +331,8 @@ pub(crate) enum WsResult {
     Ssh(Box<crate::ws_sshkeys::SshAnswer>),
     /// What one step of "Connect" of a page found.
     PageConnect { flow: u64, answer: Box<crate::ws_connect::Answer> },
+    /// What the work on the requests found.
+    Requests(Box<crate::ws_requests_work::Answer>),
     /// What the SQL relay backend answered.
     Databases(Box<crate::ws_databases::Answer>),
     Site(Box<crate::ws_site::Answer>),
@@ -775,6 +780,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::Ssh(job) => WsResult::Ssh(Box::new(crate::ws_sshkeys::run(*job, limits, &mut |a| emit(WsResult::Ssh(Box::new(a)))))),
         WsJob::Site(job) => WsResult::Site(Box::new(crate::ws_site::run(*job))),
         WsJob::PageConnect(job) => WsResult::PageConnect { flow: job.flow, answer: Box::new(crate::ws_connect::run(*job)) },
+        WsJob::Requests(job) => WsResult::Requests(Box::new(crate::ws_host_requests::run(*job))),
         WsJob::Databases(job) => WsResult::Databases(Box::new(crate::ws_databases::run(*job))),
         WsJob::Access(job) => WsResult::Access(Box::new(crate::ws_access::run(*job, &mut |answer| emit(WsResult::Access(Box::new(answer)))))),
         WsJob::LookInstall { server, target, domain, services } => {
@@ -1079,6 +1085,7 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
         WsResult::Ssh(answer) => crate::ws_sshkeys::apply(ws, *answer),
         WsResult::Site(answer) => crate::ws_host_site::apply(ws, *answer),
         WsResult::PageConnect { flow, answer } => crate::ws_host_connect::apply(ws, flow, *answer),
+        WsResult::Requests(answer) => crate::ws_host_requests::apply(ws, *answer),
         WsResult::Databases(answer) => crate::ws_host_databases::apply(ws, *answer),
         WsResult::Access(answer) => crate::ws_access::apply(ws, *answer),
         WsResult::InstallLooked { server, result, at, .. } => {

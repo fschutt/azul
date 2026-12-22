@@ -77,6 +77,7 @@ mod ws_e2e_mail;
 mod ws_e2e_net;
 mod ws_e2e_site;
 mod ws_e2e_move_dns;
+mod ws_e2e_requests;
 mod ws_e2e_runners;
 mod ws_e2e_upgrade;
 mod ws_e2e_vm;
@@ -105,6 +106,7 @@ mod ws_host_networks;
 mod ws_host_openfile;
 mod ws_host_pages;
 mod ws_host_programs;
+mod ws_host_requests;
 mod ws_host_runners;
 mod ws_jobs;
 mod ws_keyssh;
@@ -157,6 +159,10 @@ mod ws_question;
 mod ws_programs_ui;
 mod ws_publish;
 mod ws_publish_ui;
+mod ws_requests;
+mod ws_requests_sql;
+mod ws_requests_ui;
+mod ws_requests_work;
 mod ws_runner_sheets;
 mod ws_runners;
 mod ws_runners_ui;
@@ -263,6 +269,7 @@ pub(crate) fn start_place(name: Option<&str>, applying: bool) -> (ws_nav::Sectio
     match name {
         Some("apps" | "updates") => updates(View::Apps),
         Some("settings") => updates(View::Channel),
+        Some("requests") => (Section::Pages, Section::Pages.views().iter().position(|view| *view == ws_nav::View::Requests).unwrap_or(0)),
         _ if applying => updates(View::Apps),
         _ => (Section::Overview, 0),
     }

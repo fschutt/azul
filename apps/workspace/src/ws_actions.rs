@@ -172,6 +172,8 @@ pub(crate) enum Act {
     Login(crate::ws_login::LoginAct),
     /// A button of "Connect" of a page.
     PageConnect(crate::ws_connect::ConnectAct),
+    /// A button of the requests of the people who send a page.
+    Requests(crate::ws_requests::RequestsAct),
     // ---- the first setup ----
     Next,
     Back,
@@ -623,7 +625,7 @@ fn show_view(ws: &mut Ws, index: usize) {
 pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
     let mut out = Vec::new();
     // the timer of the monitor is no act of the user: it leaves what was last said where it is
-    let by_timer = matches!(act, Act::Monitor(crate::ws_monitor::MonitorAct::Tick) | Act::Deploy(crate::ws_deploy::DeployAct::Look) | Act::Site(crate::ws_site::SiteAct::Look) | Act::Mesh(crate::ws_mesh::MeshAct::Look) | Act::Runs(crate::ws_runs::RunsAct::Look) | Act::PageConnect(crate::ws_connect::ConnectAct::Poll));
+    let by_timer = matches!(act, Act::Monitor(crate::ws_monitor::MonitorAct::Tick) | Act::Deploy(crate::ws_deploy::DeployAct::Look) | Act::Site(crate::ws_site::SiteAct::Look) | Act::Mesh(crate::ws_mesh::MeshAct::Look) | Act::Runs(crate::ws_runs::RunsAct::Look) | Act::PageConnect(crate::ws_connect::ConnectAct::Poll) | Act::Requests(crate::ws_requests::RequestsAct::LookAgain));
     if !by_timer && !matches!(&act, Act::Buy(buy) if buy.by_timer()) {
         ws.notice = None;
     }
@@ -708,6 +710,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Fleet(act) => crate::ws_host_fleet::reduce(ws, act, &mut out),
         Act::Login(act) => crate::ws_host_login::reduce(ws, act, &mut out),
         Act::PageConnect(act) => crate::ws_host_connect::reduce(ws, act, &mut out),
+        Act::Requests(act) => crate::ws_host_requests::reduce(ws, act, &mut out),
         Act::AddDomain => {
             let typed = ws.drafts.domain.trim().to_string();
             match ws.workspace.add_domain(&typed, &ws.limits) {
@@ -1118,6 +1121,8 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
         Field::PageConnect(crate::ws_connect::ConnectField::OwnerKey) => Some(Act::PageConnect(crate::ws_connect::ConnectAct::ImportKey)),
         Field::PageConnect(_) => Some(Act::PageConnect(crate::ws_connect::ConnectAct::Enter)),
         Field::Adv(_) => None,
+        Field::Requests(crate::ws_requests::RequestField::Reason) => Some(Act::Requests(crate::ws_requests::RequestsAct::Refuse)),
+        Field::Requests(_) => Some(Act::Requests(crate::ws_requests::RequestsAct::Take)),
         Field::Databases(_) => Some(Act::Databases(crate::ws_databases::DatabasesAct::Enter)),
         _ => None,
     };
@@ -1390,6 +1395,10 @@ pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCa
     }
     if app.downcast_ref::<Manager>().is_some_and(|m| crate::ws_access::due(&m.ws, now())) {
         let _updated = run_timed(app, &mut info.callback_info, Act::Access(crate::ws_access::AccessAct::Tick));
+        return TimerCallbackReturn::continue_and_refresh_dom();
+    }
+    if let Some(act) = app.downcast_ref::<Manager>().and_then(|m| crate::ws_host_requests::due(&m.ws, now())) {
+        let _updated = run_timed(app, &mut info.callback_info, Act::Requests(act));
         return TimerCallbackReturn::continue_and_refresh_dom();
     }
     if redraw {

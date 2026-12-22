@@ -14,6 +14,7 @@ use std::{collections::BTreeSet, path::Path};
 use azworkspace_core::{
     networks::{NetworkKind, NetworkSync},
     page_file::{PageFile, PushPlan, PushStep},
+    pages_approve::ApprovePlan,
     pages_backend::{Delivery, PagesBackend, PagesError, PreviewLink, ProxySite, SiteReport},
     pages_net::{DeployPlan, DeploySource, MemoryPlan, ModePlan, PinPlan, PreviewPlan, RolloutPlan, SitePlan},
     secret_stores::Zeroizing,
@@ -162,6 +163,45 @@ pub(crate) fn link_of(out: &[u8], version: u64) -> Option<Zeroizing<String>> {
     found.filter(|link| link.starts_with("https://") && link.contains("?azp-preview="))
 }
 
+/// Sends the approvals of `plan` to `members` and then its file. `run` runs one call of azproxy. A server that missed an approval would take
+/// any version from then on, so the page does not go there.
+fn approve_with(plan: &ApprovePlan, members: &[String], run: &mut dyn FnMut(&[String]) -> Result<Ran, PagesError>) -> Result<Delivery, PagesError> {
+    let mut parts = Vec::with_capacity(plan.hosts.len() * 2);
+    for args in plan.approve_args() {
+        let ran = run(&args)?;
+        // a server of an older azproxy does not know the record
+        if String::from_utf8_lossy(&ran.out).contains("record-unsupported") {
+            return Err(PagesError::Refused(Words::new("azworkspace-requests-old-server")));
+        }
+        parts.push(delivery_of(&ran, members)?);
+    }
+    let approved = Delivery::merged(&parts);
+    if approved.complete() {
+        for args in plan.deploy_args() {
+            parts.push(delivery_of(&run(&args)?, members)?);
+        }
+        return Ok(Delivery::merged(&parts));
+    }
+    let mut last = PagesError::Unreachable;
+    for proxy in &approved.done {
+        for args in plan.deploy_args_to(proxy) {
+            match delivery_of(&run(&args)?, std::slice::from_ref(proxy)) {
+                Ok(delivery) => parts.push(delivery),
+                Err(error) => {
+                    parts.push(Delivery { done: Vec::new(), missed: vec![proxy.clone()] });
+                    last = error;
+                }
+            }
+        }
+    }
+    let all = Delivery::merged(&parts);
+    if all.done.is_empty() {
+        Err(last)
+    } else {
+        Ok(all)
+    }
+}
+
 impl PagesBackend for AzproxyPages {
     fn is_sample(&self) -> bool {
         false
@@ -272,6 +312,10 @@ impl PagesBackend for AzproxyPages {
             DeploySource::Sdt(_) => self.keychain()?,
         };
         self.for_network(&plan.site.network, &plan.args(source), keychain).map(|(delivery, _)| delivery)
+    }
+
+    fn approve(&self, plan: &ApprovePlan) -> Result<Delivery, PagesError> {
+        approve_with(plan, &self.members(&plan.network)?, &mut |args| Ok(self.azproxy.run(self.keychain()?, args, None)))
     }
 
     fn set_mode(&self, plan: &ModePlan) -> Result<Delivery, PagesError> {
