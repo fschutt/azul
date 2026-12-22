@@ -117,13 +117,9 @@ struct protoent *getprotobyname(const char *name) { return NULL; }
 struct protoent *getprotobynumber(int number) { return NULL; }
 int initgroups(const char *user, gid_t group) { return -1; }
 
-// Fibers need a second stack of the machine, which a page does not have: `new Fiber` fails with PHP's own error.
+// Fibers would call these; `new Fiber` throws before (patched Zend/zend_fibers.c).
 #include <ucontext.h>
-int getcontext(ucontext_t *context) {
-	errno = ENOSYS;
-	return -1;
-}
-int setcontext(const ucontext_t *context) { return -1; }
+int getcontext(ucontext_t *context) { return -1; }
 int swapcontext(ucontext_t *from, const ucontext_t *to) { return -1; }
 void makecontext(ucontext_t *context, void (*start)(void), int argc, ...) {}
 
@@ -218,24 +214,13 @@ static sapi_module_struct module = {
 __attribute__((export_name("azl_alloc"))) void *azl_alloc(size_t n) { return malloc(n ? n : 1); }
 __attribute__((export_name("azl_free"))) void azl_free(void *at) { free(at); }
 
-// An extension of a side module, before the start.
-static zend_module_entry *more[8];
-static int more_n;
+// The opcode cache is linked in, not loaded: this is what zend_load_extension() does with it.
 static zend_result (*own_extensions)(void);
 static zend_result all_extensions(void) {
-	if (own_extensions() == FAILURE) return FAILURE;
-	// The opcode cache is linked in, not loaded: this is what zend_load_extension() does with it.
 	extern zend_extension zend_extension_entry;
+	if (own_extensions() == FAILURE) return FAILURE;
 	zend_register_extension(&zend_extension_entry, NULL);
-	for (int i = 0; i < more_n; i++) {
-		if (!zend_register_internal_module(more[i])) return FAILURE;
-	}
 	return SUCCESS;
-}
-__attribute__((export_name("azl_extension"))) int azl_extension(zend_module_entry *entry) {
-	if (more_n == 8) return -1;
-	more[more_n++] = entry;
-	return 0;
 }
 
 // Starts PHP with the lines of a php.ini, once for each instance.

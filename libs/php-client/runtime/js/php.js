@@ -6,16 +6,13 @@
 //
 // Works in a page, a worker and a service worker. No eval: a Content-Security-Policy needs 'wasm-unsafe-eval' and nothing else.
 //
-// Waiting. PHP waits for an answer of the database in the middle of its C code. Three ways, one php.wasm:
+// Waiting. PHP waits for an answer of the database in the middle of its C code. Two ways, one php.wasm:
 //   "jspi"   the browser puts the whole call aside (WebAssembly.Suspending) until the answer is there.
-//   "block"  the worker of PHP sleeps in Atomics.wait() and another thread talks to the network (serveBlocking below). Needs a page that is
-//            isolated (COOP and COEP), and no service worker.
-//   "again"  works everywhere: the run ends at the wait, and when the answer is there the request starts again from the clean copy, with all
-//            it was told before (answers, time, random numbers) told again. What PHP sent is compared, not sent twice.
-// Left to itself, start() takes "jspi", then "block" when options.block is given, then "again".
+//   "again"  works without that: the run ends at the wait, and when the answer is there the request starts again from the clean copy, with
+//            all it was told before (answers, time, random numbers) told again. What PHP sent is compared, not sent twice.
+// Left to itself, start() takes "jspi" where the browser has it, else "again".
 
 export const KINDS = ["mysql", "tcp", "udp", "mail"];
-const NEED_EXTENSION = 2;
 const RECV_END = 0, RECV_BROKEN = -1, RECV_TIMEOUT = -2;
 const PAGE = 65536;
 
@@ -260,103 +257,6 @@ class Desk {
   }
 }
 
-// ---- waiting "block": the desk is in another thread --------------------------------------------------------------------------------------
-
-const AREA = 1 << 20; // bytes of one answer; the four numbers before it: state, code, length, bytes that follow
-
-/** The memory that both threads share. Only an isolated page may make one. */
-export const blockMemory = () => new SharedArrayBuffer(16 + AREA);
-
-/** Runs on the thread that stays awake: answers what the PHP worker at the other end of `port` asks. options: open, file, limits. */
-export function serveBlocking(port, memory, options) {
-  const numbers = new Int32Array(memory, 0, 4);
-  const area = new Uint8Array(memory, 16);
-  const limits = { ...LIMITS, ...options.limits };
-  let desk = new Desk(options, limits);
-  let rest = null;
-  const answer = (code, data = new Uint8Array(0)) => {
-    const part = data.subarray(0, AREA);
-    rest = data.length > AREA ? data.subarray(AREA) : null;
-    area.set(part);
-    numbers[1] = code;
-    numbers[2] = part.length;
-    numbers[3] = data.length - part.length;
-    Atomics.store(numbers, 0, 1);
-    Atomics.notify(numbers, 0);
-  };
-  const work = {
-    async open(...args) {
-      const { id, why } = await desk.open(...args);
-      return id === undefined ? [-1, encoder.encode(why)] : [id];
-    },
-    async recv(id, n, ms) {
-      const got = await desk.recv(id, Math.min(n, AREA), ms);
-      return typeof got === "number" ? [got] : [got.length, got];
-    },
-    send: (id, data) => [desk.send(id, data)],
-    close: (id) => void desk.close(id),
-    async file(path) {
-      const data = await desk.file(path);
-      return data ? [data.length, data] : [-1];
-    },
-    rest: () => [0, rest],
-    async sleep(ms) {
-      await desk.sleep(ms);
-      return [0];
-    },
-    end() {
-      desk.end();
-      desk = new Desk(options, limits);
-    },
-  };
-  port.onmessage = async ({ data: [name, ...args] }) => {
-    if (!Object.hasOwn(work, name)) return;
-    const result = await work[name](...args);
-    if (result) answer(...result);
-  };
-}
-
-/** The desk as the PHP worker sees it: every call sleeps until the other thread has answered. */
-class FarDesk {
-  constructor({ port, memory }) {
-    this.port = port;
-    this.numbers = new Int32Array(memory, 0, 4);
-    this.area = new Uint8Array(memory, 16);
-  }
-  ask(...message) {
-    Atomics.store(this.numbers, 0, 0);
-    this.port.postMessage(message);
-    Atomics.wait(this.numbers, 0, 0);
-    const [, code, n, more] = this.numbers;
-    const data = this.area.slice(0, n);
-    return { code, data: more ? join([data, this.ask("rest").data]) : data };
-  }
-  open(...args) {
-    const { code, data } = this.ask("open", ...args);
-    return code < 0 ? { why: decoder.decode(data) } : { id: code };
-  }
-  recv(id, n, ms) {
-    const { code, data } = this.ask("recv", id, n, ms);
-    return code > 0 ? data : code;
-  }
-  send(id, data) {
-    return this.ask("send", id, data).code;
-  }
-  close(id) {
-    this.port.postMessage(["close", id]);
-  }
-  file(path) {
-    const { code, data } = this.ask("file", path);
-    return code < 0 ? null : data;
-  }
-  sleep(ms) {
-    this.ask("sleep", ms);
-  }
-  end() {
-    this.port.postMessage(["end"]);
-  }
-}
-
 // ---- waiting "again": what a request was told, for the next run of the same request ---------------------------------------------------------
 
 /** The way "again" ends a run with this; `until` settles when the next one can start. */
@@ -422,16 +322,15 @@ class Run {
   }
 }
 
-/** One instance of php.wasm with its side modules. */
+/** One instance of php.wasm. */
 class Machine {
-  constructor(php, sides) {
+  constructor(php) {
     this.php = php;
     this.run = null;
     const e = new WebAssembly.Instance(php.module, { azl: this.imports() }).exports;
     this.e = e;
     this.memory = e.memory;
     e._initialize?.();
-    this.entries = sides.map((side) => loadSide(this, side));
     this.start = php.waiting === "jspi" ? WebAssembly.promising(e.azl_run) : e.azl_run;
   }
 
@@ -474,7 +373,6 @@ class Machine {
     // A call that can wait. work() gives a value or a promise of one, use() writes it into the memory of PHP when PHP goes on.
     const waits = (work, use = (run, value) => value) => {
       if (php.waiting === "again") return (...args) => use(m.run, m.run.journal.tell(() => work(m.run, ...args)), ...args);
-      if (php.waiting === "block") return (...args) => use(m.run, work(m.run, ...args), ...args);
       return new WebAssembly.Suspending((...args) => {
         const { run } = m;
         const value = work(run, ...args);
@@ -531,12 +429,11 @@ class Machine {
       pak: (pak, offset, to, n) => m.bytes(to, n).set(php.paks[pak].subarray(offset, offset + n)),
       file: (at, n, data, size) => void m.run?.files.set(m.text(at, n), m.bytes(data, size).slice()),
       need: waits(
-        (run, what, at, n) => {
+        (run, at, n) => {
           const name = m.text(at, n);
-          if (what === NEED_EXTENSION) throw new Stop("extension", name);
           return php.fetched.get(name) ?? run.desk.file(name);
         },
-        (run, data, what, at, n) => {
+        (run, data, at, n) => {
           if (typeof data === "number") return data;
           return data ? php.keep(m.text(at, n), data) : -1;
         },
@@ -573,122 +470,42 @@ class Machine {
   }
 }
 
-// ---- side modules (gd, intl) ------------------------------------------------------------------------------------------------------------
-
-/** Loads an extension that was linked as a side module (dylink.0). The main module is an ordinary one: its exports are what a side module may
- *  use, functions as they are and data as globals that hold the address. */
-function loadSide(machine, { name, module }) {
-  const [section] = WebAssembly.Module.customSections(module, "dylink.0");
-  if (!section) throw new Error(`${name} is no side module.`);
-  const info = readDylink(new Uint8Array(section));
-  const { e } = machine;
-  const table = e.__indirect_function_table;
-  const align = 1 << info.memoryAlign;
-  const block = info.memorySize ? e.azl_alloc(info.memorySize + align) >>> 0 : 0;
-  if (info.memorySize && !block) throw new Error(`No memory for ${name}.`);
-  const memoryBase = Math.ceil(block / align) * align;
-  machine.bytes(memoryBase, info.memorySize).fill(0);
-  const tableBase = table.grow(info.tableSize);
-  const global = (value) => new WebAssembly.Global({ value: "i32", mutable: true }, value);
-  const inTable = new Map();
-  let exports;
-  const lookup = (symbol) => exports?.[symbol] ?? e[symbol];
-  const indexOf = (symbol) => {
-    const f = lookup(symbol);
-    if (typeof f !== "function") throw new Error(`${name} needs ${symbol}.`);
-    if (!inTable.size) for (let i = 0; i < table.length; i++) if (table.get(i)) inTable.set(table.get(i), i);
-    if (!inTable.has(f)) {
-      const at = table.grow(1);
-      table.set(at, f);
-      inTable.set(f, at);
-    }
-    return inTable.get(f);
-  };
-  const env = { memory: e.memory, __indirect_function_table: table, __stack_pointer: e.__stack_pointer, __memory_base: memoryBase, __table_base: tableBase };
-  const got = { "GOT.mem": {}, "GOT.func": {} };
-  const own = [];
-  for (const { module: from, name: symbol, kind } of WebAssembly.Module.imports(module)) {
-    if (from in got) {
-      got[from][symbol] = global(0);
-      own.push([from, symbol]);
-    } else if (from === "env" && !(symbol in env)) {
-      const value = lookup(symbol);
-      if (kind === "tag" ? !(value instanceof WebAssembly.Tag) : typeof value !== "function") throw new Error(`${name} needs ${symbol}.`);
-      env[symbol] = value;
-    }
-  }
-  exports = new WebAssembly.Instance(module, { env, ...got }).exports;
-  for (const [from, symbol] of own) {
-    if (from === "GOT.func") {
-      got[from][symbol].value = indexOf(symbol);
-    } else {
-      const mine = exports[symbol];
-      const address = mine instanceof WebAssembly.Global ? memoryBase + mine.value : e[symbol]?.value;
-      if (address === undefined) throw new Error(`${name} needs ${symbol}.`);
-      got[from][symbol].value = address;
-    }
-  }
-  exports.__wasm_apply_data_relocs?.();
-  exports.__wasm_call_ctors?.();
-  return exports.get_module();
-}
-
-function readDylink(bytes) {
-  let at = 0;
-  const number = () => {
-    let value = 0;
-    for (let shift = 0; ; shift += 7) {
-      const byte = bytes[at++];
-      value |= (byte & 127) << shift;
-      if (byte < 128) return value >>> 0;
-    }
-  };
-  while (at < bytes.length) {
-    const kind = bytes[at++];
-    const size = number();
-    if (kind === 1) return { memorySize: number(), memoryAlign: number(), tableSize: number(), tableAlign: number() };
-    at += size;
-  }
-  return { memorySize: 0, memoryAlign: 0, tableSize: 0, tableAlign: 0 };
-}
-
 // ---- PHP --------------------------------------------------------------------------------------------------------------------------------
 
 export class Php {
-  /** options: module; mounts [{ at, pak }]; writable ["/tmp"]; ini {}; compile [paths]; instances 1; limits {}; waiting; block { port, memory };
-   *  open(kind, name, port); file(path); extension(name). */
+  /** options: module; mounts [{ at, pak }]; writable ["/tmp"]; files { path: bytes }; ini {}; compile [paths]; instances 1; limits {}; waiting;
+   *  open(kind, name, port); file(path). */
   static async start(options) {
     const php = new Php();
     php.options = options;
     php.limits = { ...LIMITS, ...options.limits };
-    php.waiting = options.waiting ?? (typeof WebAssembly.Suspending === "function" ? "jspi" : options.block ? "block" : "again");
+    php.waiting = options.waiting ?? (typeof WebAssembly.Suspending === "function" ? "jspi" : "again");
     php.module = await compile(options.module);
     php.mounts = (options.mounts ?? []).map(({ at, pak }) => ({ at, ...readPak(pak) }));
     php.paks = php.mounts.map((mount) => mount.data);
     php.fetched = new Map();
     php.queue = [];
     php.stopped = false;
-    php.prepare([]);
+    php.prepare();
     return php;
   }
 
   /** Starts PHP, mounts the site, compiles the files of options.compile, and keeps the state from which every request starts. */
-  prepare(sides) {
+  prepare() {
     const { options } = this;
     this.startLog = "";
-    const m = new Machine(this, sides);
+    const m = new Machine(this);
     const check = (what, ok) => {
       if (!ok) throw new Error(`PHP did not start (${what}). ${this.startLog}`.trim());
     };
-    for (const entry of m.entries) check("extension", m.e.azl_extension(entry) === 0);
     const ini = Object.entries({ ...INI, ...options.ini }).map(([key, value]) => `${key}="${String(value).replace(/["\n\0]/g, "")}"\n`);
     check("settings", m.e.azl_start(...m.put(ini.join(""))) === 0);
     m.e.azl_writable_limit(this.limits.writableBytes);
     for (const path of options.writable ?? ["/tmp"]) check(path, m.e.azl_writable(...m.put(path)) === 0);
+    for (const [path, data] of Object.entries(options.files ?? {})) check(path, m.e.azl_put(...m.put(path), ...m.put(data)) === 0);
     this.mounts.forEach(({ at, list }, pak) => check(`the archive at ${at}`, m.e.azl_mount(...m.put(at), pak, ...m.put(list)) >= 0));
     this.compiled = options.compile?.length ? m.e.azl_compile(...m.put(options.compile.join("\n"))) : 0;
-    this.base = { sides, state: m.copy() };
-    m.base = this.base;
+    this.state = m.copy();
     m.clean = true;
     this.free = [m];
     this.count = 1;
@@ -700,20 +517,16 @@ export class Php {
     const vars = variables(request);
     const body = bytesOf(request.body);
     const begin = performance.now();
-    let m = await this.take();
-    const desk = this.waiting === "block" ? new FarDesk(this.options.block) : new Desk(this.options, this.limits);
-    let journal = this.waiting === "again" ? new Journal(desk) : null;
+    const m = await this.take();
+    const desk = new Desk(this.options, this.limits);
+    const journal = this.waiting === "again" ? new Journal(desk) : null;
     let run, stopped, exit;
     let runs = 0;
     for (;;) {
       runs++;
       let error;
       try {
-        if (m.base !== this.base) {
-          m = new Machine(this, this.base.sides);
-          m.base = this.base;
-        }
-        if (!m.clean) m.restore(this.base.state);
+        if (!m.clean) m.restore(this.state);
         m.clean = false;
         run = m.run = new Run(this.limits, desk, journal);
         for (const [path, data] of Object.entries(request.files ?? {})) {
@@ -731,13 +544,6 @@ export class Php {
           continue;
         }
         error = new Stop("runs", "The request waited too often.");
-      } else if (error instanceof Stop && error.code === "extension") {
-        // The page brings the extension, PHP starts anew with it, and so does the request. What it sent stays sent: a write before the first
-        // use of an extension is refused rather than done twice.
-        const failed = journal || !run.desk.lines?.length ? await this.extend(error.message) : new Stop("extension", `${error.message} was needed too late.`);
-        journal?.rewind();
-        if (!failed) continue;
-        error = failed;
       }
       if (error) stopped = { code: error instanceof Stop ? error.code : "crash", message: String(error?.message ?? error) };
       break;
@@ -754,9 +560,7 @@ export class Php {
     if (this.free.length) return this.free.pop();
     if (this.count < (this.options.instances ?? 1)) {
       this.count++;
-      const m = new Machine(this, this.base.sides);
-      m.base = this.base;
-      return m;
+      return new Machine(this);
     }
     return new Promise((done) => this.queue.push(done));
   }
@@ -775,28 +579,10 @@ export class Php {
     return pak;
   }
 
-  /** Adds an extension; what went wrong, or nothing. */
-  async extend(name) {
-    try {
-      if (this.base.sides.some((side) => side.name === name)) return undefined;
-      if (!this.options.extension) throw new Error(`The extension ${name} is not here.`);
-      const module = await compile(this.options.extension(name));
-      const { count, free } = this;
-      if (!this.base.sides.some((side) => side.name === name)) {
-        this.prepare([...this.base.sides, { name, module }]);
-        this.count = count; // the machines of before are replaced when they are used next
-        this.free = free;
-      }
-      return undefined;
-    } catch (error) {
-      return error instanceof Stop ? error : new Stop("extension", String(error?.message ?? error));
-    }
-  }
-
   stop() {
     this.stopped = true;
     this.free = [];
-    this.base = null;
+    this.state = null;
     for (const next of this.queue) next(Promise.reject(new Error("PHP was stopped.")));
   }
 }

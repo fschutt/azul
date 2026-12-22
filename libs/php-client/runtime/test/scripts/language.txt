@@ -1,0 +1,105 @@
+=== int-size
+var_dump(PHP_INT_SIZE, PHP_INT_MAX, PHP_INT_MIN, PHP_INT_MAX + 1, 0x7fffffff + 1, 1 << 40, 5000000000 % 7, intdiv(-7, 2), -7 % 3);
+=== int-overflow
+var_dump(9223372036854775807 * 2, 3037000500 * 3037000500, -PHP_INT_MAX - 2, 4611686018427387904 + 4611686018427387904);
+=== int-parse
+var_dump((int)"9999999999", (int)"1e3", "10" + "5.5", "0x1A" == 26, 0b101, 0o17, 1_000_000, (int)12345678901.9, (int)"  42abc");
+=== int-bits
+var_dump(~5, 6 & 3, 6 | 3, 6 ^ 3, -8 >> 1, 1 << 63, -1 >> 63); try { 1 << -1; } catch (ArithmeticError $e) { echo $e->getMessage(), "\n"; }
+=== float-print
+var_dump(0.1 + 0.2, 1e100, 1.0, -0.0, 1/3, NAN, INF, 1e15, 1e14, 123456789012345678.0, 2.5e-7, round(2.5), round(-3.5), round(1.955, 2), floor(-1.5));
+=== float-cast
+foreach ([1e18, 1e19, -1e19, NAN, INF] as $f) var_dump((int)$f);
+=== division
+try { echo 1 % 0; } catch (DivisionByZeroError $e) { echo get_class($e), $e->getMessage(), "\n"; } echo fdiv(1, 0), "\n"; echo 7 <=> 3, 2 ** 10, 2 ** -1, 2 ** 63, "\n";
+=== compare
+var_dump(0 == "a", "1" == "01", "10" == "1e1", 100 == "1e2", null == false, [] == false, "abc" == 0, [1,2] == [2=>1], "a" <=> "b", [1,2,3] <=> [1,2,4], 1.5 <=> 1.5);
+=== strings
+$a = "x"; $b = ['k' => ['n' => 5]]; $o = new stdClass; $o->p = new stdClass; $o->p->q = "Q"; echo "$a {$b['k']['n']} $b[k] {$o->p->q} \x41\u{1F600}\101\t|\n";
+=== heredoc
+$n = "N"; echo <<<A
+  eins $n
+    zwei {$n}s
+  A . "\n"; echo <<<'B'
+raw $n \n
+B;
+=== match
+$f = fn($x) => match(true) { $x < 0 => "neg", $x === 0 => "zero", default => "pos" }; echo $f(-1), $f(0), $f(5), "\n"; try { echo match(5) { 1 => 2 }; } catch (\UnhandledMatchError $e) { echo $e->getMessage(); }
+=== switch-loop
+for ($i = 0; $i < 10; $i++) { switch ($i) { case 2: continue 2; case 7: break 2; default: echo $i; } } echo "\n"; $i = 0; while (true) { if (++$i > 3) break; echo $i; } do { echo $i--; } while ($i > 0);
+=== goto
+$i = 0; a: echo $i++; if ($i < 3) goto a; echo "end";
+=== references
+$a = [1,2,3]; foreach ($a as &$v) $v *= 2; unset($v); print_r($a); function &r(array &$x) { return $x[0]; } $q = &r($a); $q = 99; echo $a[0]; $b = &$a[1]; $c = $a; $b = 7; echo $c[1];
+=== static-vars
+function c() { static $n = 0; return ++$n; } c(); c(); echo c(), "\n"; class A { static $x = 1; static function up() { return ++static::$x; } } class B extends A { static $x = 10; } echo A::up(), B::up(), A::$x, B::$x;
+=== closures
+$x = 1; $f = function() use (&$x) { return ++$x; }; $f(); echo $x; $g = fn($y) => $x + $y; echo $g(5); class T { private $v = 42; } echo (function() { return $this->v; })->call(new T); $h = strlen(...); echo $h("four"); echo implode(",", array_map(intval(...), ["1", "2x"]));
+=== generators
+function g($n) { try { for ($i = 0; $i < $n; $i++) { $r = yield $i => $i * $i; if ($r) echo "[got $r]"; } return "done"; } finally { echo "(fin)"; } } $g = g(3); foreach ($g as $k => $v) echo "$k=>$v "; echo $g->getReturn(), "\n"; $g = g(5); $g->current(); echo $g->send("hi"); unset($g); function h() { yield 1; yield from [2, 3]; $x = yield from g(2); yield $x; } foreach (h() as $v) echo $v, " ";
+=== exceptions
+function f() { try { throw new RuntimeException("a", 5, new LogicException("prev")); } catch (InvalidArgumentException $e) { echo "no"; } finally { echo "fin "; } } try { f(); } catch (Exception $e) { echo get_class($e), $e->getMessage(), $e->getCode(), get_class($e->getPrevious()), $e->getLine(), "\n"; } function r() { try { return "try"; } finally { return "finally"; } } echo r();
+=== uncaught
+function deep($n) { if ($n == 0) throw new DomainException("too deep"); deep($n - 1); } deep(3);
+=== warnings
+echo $undefined; $a = []; echo $a["x"]; echo $a[0]; $s = "abc"; echo $s[10]; echo "5 apples" + 3; echo 10 / 4;
+=== type-errors
+function t(int $x): string { return $x; } echo t("5"), "\n"; try { t("abc"); } catch (TypeError $e) { echo preg_replace('/, called.*/', '', $e->getMessage()), "\n"; } try { strlen([]); } catch (TypeError $e) { echo $e->getMessage(), "\n"; } try { array_chunk([1], 0); } catch (ValueError $e) { echo $e->getMessage(); }
+=== strict
+declare(strict_types=1); function f(float $x) { return $x; } var_dump(f(5)); try { echo strlen(5); } catch (TypeError $e) { echo $e->getMessage(); }
+=== classes
+abstract class Shape { public function __construct(protected string $name = "s") {} abstract function area(): float; function __toString(): string { return sprintf("%s:%.2f", $this->name, $this->area()); } } final class Circle extends Shape { function __construct(private float $r) { parent::__construct("circle"); } function area(): float { return M_PI * $this->r ** 2; } } echo new Circle(2), "\n"; var_dump(new Circle(1) instanceof Shape, (new Circle(1)) == (new Circle(1)));
+=== interfaces-traits
+interface HasName { const X = 5; function name(); } trait Hello { private $n = 0; function hi() { $this->n++; return "hi" . $this->n . $this->name() . self::class . static::class; } static function make() { return new static; } abstract function name(); } trait Bye { function hi() { return "bye"; } } class P implements HasName { use Hello, Bye { Hello::hi insteadof Bye; Bye::hi as protected bye; } function name() { return "P" . self::X . $this->bye(); } } $p = P::make(); echo $p->hi(), $p->hi(), "\n"; print_r(class_uses($p)); print_r(class_implements($p));
+=== magic
+class M { private $d = []; function __get($n) { echo "get $n;"; return $this->d[$n] ?? null; } function __set($n, $v) { echo "set $n;"; $this->d[$n] = $v; } function __isset($n) { return isset($this->d[$n]); } function __unset($n) { unset($this->d[$n]); } function __call($n, $a) { return "$n(" . implode(",", $a) . ")"; } static function __callStatic($n, $a) { return "static $n"; } function __invoke($x) { return $x * 2; } } $m = new M; $m->a = 5; echo $m->a, isset($m->a) ? "Y" : "N"; unset($m->a); echo isset($m->a) ? "Y" : "N", $m->foo(1, 2), M::bar(), $m(21), implode(",", array_map($m, [1, 2]));
+=== enums
+enum Suit: string { case Hearts = 'H'; case Spades = 'S'; const Wild = self::Spades; public static function rnd(): self { return self::Hearts; } public function label(): string { return ucfirst(strtolower($this->name)); } } echo Suit::from('H')->label(), Suit::tryFrom('X')?->label() ?? "none", Suit::Wild->value, count(Suit::cases()), "\n"; var_dump(Suit::Hearts === Suit::rnd(), Suit::Hearts instanceof UnitEnum); try { Suit::from('Q'); } catch (ValueError $e) { echo $e->getMessage(); }
+=== readonly
+final readonly class Pt { public function __construct(public int $x, public int $y = 2) {} function with(int $x): static { return new static($x, $this->y); } } $p = new Pt(y: 5, x: 1); echo $p->x, $p->y, $p->with(9)->x; try { $p->x = 3; } catch (Error $e) { echo $e->getMessage(); }
+=== clone
+class N { public $o; public $l = [1]; function __construct() { $this->o = new stdClass; $this->o->v = 1; } function __clone() { $this->o = clone $this->o; } } $a = new N; $b = clone $a; $b->o->v = 2; $b->l[] = 2; echo $a->o->v, count($a->l), $b->o->v, count($b->l);
+=== destructors
+class D { function __construct(public $n) {} function __destruct() { echo "~{$this->n} "; } } function f() { $a = new D("local"); echo "in "; } f(); $x = new D("a"); $x = null; $y = new D("b"); $z = new D("end"); unset($y); echo "last ";
+=== gc
+class Node { public $r; public $big; } for ($i = 0; $i < 30000; $i++) { $a = new Node; $b = new Node; $a->r = $b; $b->r = $a; $a->big = str_repeat("x", 100); } unset($a, $b); echo gc_collect_cycles() > 0 ? "collected" : "none", memory_get_usage() < 20000000 ? " small" : " large";
+=== weak
+$o = new stdClass; $w = WeakReference::create($o); var_dump($w->get() === $o); unset($o); var_dump($w->get()); $m = new WeakMap; $k = new stdClass; $m[$k] = 5; echo count($m); unset($k); echo count($m);
+=== nullsafe-spread
+$o = null; var_dump($o?->a?->b(), $o->x ?? "d"); function s(...$a) { return array_sum($a); } echo s(...[1, 2], ...[3]), "\n"; print_r([...["a" => 1, "b" => 2], ...["b" => 3], 4]); function named(int $a, int $b = 2, int ...$r) { return "$a $b " . json_encode($r); } echo named(b: 5, a: 1), named(1, 2, 3, x: 4);
+=== destructure
+[$a, [, $b]] = [1, [2, 3]]; ['x' => $x, 'y' => ['z' => $z]] = ['x' => 5, 'y' => ['z' => 6]]; [$a, $b] = [$b, $a]; echo $a, $b, $x, $z; foreach ([[1, 2], [3, 4]] as [$p, $q]) echo $p + $q;
+=== first-class-new
+class L { function __construct(public $i = new ArrayObject([1, 2])) {} } echo count((new L)->i); $c = new class(5) { function __construct(public int $v) {} }; echo $c->v, str_contains(get_class($c), "class@anonymous") ? "anon" : "";
+=== attributes
+#[Attribute] class Route { function __construct(public string $p, public array $m = []) {} } class Ctl { #[Route("/a", m: ["GET"])] function a() {} } $r = (new ReflectionMethod('Ctl', 'a'))->getAttributes()[0]; echo $r->getName(), $r->newInstance()->p, json_encode($r->getArguments());
+=== eval
+echo eval('return 5 + 5;'); try { eval('this is wrong'); } catch (ParseError $e) { echo $e->getMessage(), $e->getLine(); } eval('function made() { return "made"; }'); echo made();
+=== namespaces
+namespace A\B { const C = 5; function f() { return __FUNCTION__; } class K { const N = __CLASS__; } } namespace { use A\B\{K, K as K2}; use function A\B\f; use const A\B\C; echo f(), K::N, K2::class, C, namespace\strlen("abc"); }
+=== autoload
+spl_autoload_register(function ($c) { echo "[$c]"; if ($c == "Lazy\\X") { eval('namespace Lazy; class X { static function hi() { return "hi"; } }'); } }); echo Lazy\X::hi(); var_dump(class_exists("Nope"), class_exists("Nope2", false));
+=== constants
+define('MY', [1, 2]); const Z = MY[1] * 5; echo MY[0], Z, defined('NOPE') ? 1 : 0, constant('Z'); class Q { public const A = 'a'; final public const B = self::A . 'b'; } echo Q::B, constant('Q::A'); try { echo NOPE; } catch (Error $e) { echo $e->getMessage(); }
+=== iterators-foreach
+class C implements IteratorAggregate { function getIterator(): Iterator { return new ArrayIterator([3, 4]); } } foreach (new C as $k => $v) echo $k, $v; class I implements Iterator { private $i = 0; function current(): mixed { return $this->i; } function key(): mixed { return "k$this->i"; } function next(): void { $this->i++; } function rewind(): void { $this->i = 0; } function valid(): bool { return $this->i < 3; } } foreach (new I as $k => $v) echo "$k=$v "; echo implode(",", iterator_to_array(new I));
+=== arrayaccess
+class AA implements ArrayAccess, Countable { private $d = []; function offsetExists($o): bool { return isset($this->d[$o]); } function offsetGet($o): mixed { return $this->d[$o] ?? "none"; } function offsetSet($o, $v): void { if ($o === null) $this->d[] = $v; else $this->d[$o] = $v; } function offsetUnset($o): void { unset($this->d[$o]); } function count(): int { return count($this->d); } } $a = new AA; $a[] = "x"; $a["k"] = "y"; unset($a[0]); echo $a["k"], $a["q"], count($a), isset($a["k"]) ? 1 : 0, empty($a["zz"]) ? 1 : 0;
+=== recursion
+function fib($n) { return $n < 2 ? $n : fib($n - 1) + fib($n - 2); } echo fib(20); function depth($n) { return $n ? depth($n - 1) + 1 : 0; } echo depth(20000);
+=== sort-recursion
+function qs($a) { if (count($a) < 2) return $a; $p = array_shift($a); return [...qs(array_filter($a, fn($x) => $x < $p)), $p, ...qs(array_filter($a, fn($x) => $x >= $p))]; } mt_srand(3); $l = []; for ($i = 0; $i < 200; $i++) $l[] = mt_rand(0, 999); $s = qs($l); sort($l); var_dump($s === $l);
+=== nested-callbacks
+function n($d) { return $d == 0 ? 0 : array_sum(array_map(fn($x) => n($x), [$d - 1])) + 1; } echo n(300);
+=== stringable
+class S { function __toString() { return "S!"; } } echo str_replace("!", "?", new S), strlen(new S), (string)new S . "x", new S instanceof Stringable ? "Y" : "N", in_array("S!", [new S]) ? "in" : "out";
+=== errors-handler
+set_error_handler(function ($no, $msg, $f, $line) { echo "[$no $msg $line]"; return true; }); echo $x; trigger_error("own", E_USER_WARNING); restore_error_handler(); set_exception_handler(function ($e) { echo "EH:", $e->getMessage(); }); throw new Exception("final");
+=== shutdown
+register_shutdown_function(function () { echo "shutdown ", error_get_last()['type'] ?? "none"; }); echo "a"; exit("bye ");
+=== fatal
+register_shutdown_function(function () { echo "after: ", substr(error_get_last()['message'], 0, 30); }); nofunction();
+=== memory-limit
+ini_set('memory_limit', '8M'); $a = []; while (true) $a[] = str_repeat("x", 100000);
+=== debug-backtrace
+function a() { return b(1); } function b($x) { return array_map(fn($f) => $f['function'] . count($f['args'] ?? []), debug_backtrace()); } echo implode(",", a()); function c() { debug_print_backtrace(); } c();

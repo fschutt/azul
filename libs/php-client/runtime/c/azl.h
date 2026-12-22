@@ -16,9 +16,7 @@ AZL_IMPORT(log) void azl_host_log(const char *text, size_t n);
 AZL_IMPORT(pak) void azl_host_pak(int pak, uint32_t offset, void *to, size_t n);  // bytes of a mounted archive
 AZL_IMPORT(file) void azl_host_file(const char *path, size_t path_n, const char *bytes, size_t n);  // a file PHP wrote
 
-AZL_IMPORT(need) int azl_host_need(int what, const char *name, size_t n);  // waits
-#define AZL_NEED_FILE 1       // the content of a file that the archive only names: the number of its pak, or -1
-#define AZL_NEED_EXTENSION 2  // a side module: does not come back, the run starts again with it
+AZL_IMPORT(need) int azl_host_need(const char *path, size_t n);  // waits; a file that the archive only names: the number of its pak, or -1
 
 AZL_IMPORT(open) int azl_host_open(int kind, const char *name, size_t n, int port, double timeout_ms);  // waits; -1 refused
 #define AZL_KIND_MYSQL 0

@@ -2,7 +2,7 @@
 # Builds php.wasm (PHP 8.3 for browsers) from the pinned sources of sources.txt. Linux x86-64, bash, make, cc, perl, pkg-config,
 # python3, curl, xz. Same input, same bytes.
 #
-#   WORK=/dir/of/its/own bash build.sh [STAGE...]     stages: fetch tools zlib xml php link
+#   WORK=/dir/of/its/own bash build.sh [STAGE...]     stages: fetch tools zlib xml php link pack
 #   JOBS=4 compilers at once, NICE="chrt -i 0 nice -n 19" the prefix of every compiler run.
 #
 # WORK/dl downloads, WORK/tc tools, WORK/src sources, WORK/obj build folders, WORK/out the result.
@@ -22,7 +22,8 @@ node=$WORK/tc/node-v22.24.0-linux-x64/bin/node
 
 # -Oz: the download counts more than the run time (numbers in STATE). The new wasm exceptions carry setjmp/longjmp, because a
 # JavaScript frame between PHP and its caller would forbid to suspend (JSPI).
-CFLAGS_ALL="${OPT:--Oz} -sSUPPORT_LONGJMP=wasm -sWASM_LEGACY_EXCEPTIONS=0 -fno-ident -ffile-prefix-map=$WORK=. -Wno-everything"
+# Integers of 64 bits, as on every server: PHP has them for x32, where pointers are small as well.
+CFLAGS_ALL="${OPT:--Oz} -DZEND_ENABLE_ZVAL_LONG64=1 -sSUPPORT_LONGJMP=wasm -sWASM_LEGACY_EXCEPTIONS=0 -fno-ident -ffile-prefix-map=$WORK=. -Wno-everything"
 
 say() { echo "[build] $*"; }
 
@@ -163,14 +164,16 @@ link() {
   glue
   $NICE "$em/emcc" $CFLAGS_ALL "$WORK"/obj/glue/*.o "$WORK"/obj/opcache/*.o "$WORK/obj/php/libs/libphp.a" "$WORK/lib/libxml2.a" "$WORK/lib/libz.a" -o "$WORK/out/${OUT:-php.wasm}" \
     -sSTANDALONE_WASM --no-entry -sALLOW_MEMORY_GROWTH -sINITIAL_MEMORY=8MB -sMAXIMUM_MEMORY=1GB -sSTACK_SIZE=2MB -sERROR_ON_UNDEFINED_SYMBOLS=1 \
-    -Wl,--export=__stack_pointer -Wl,--export-table -Wl,--growable-table ${LINK:-}
+    -Wl,--export=__stack_pointer ${LINK:-}
   ls -l "$WORK/out/${OUT:-php.wasm}"
 }
 
+pack() { "$node" --experimental-wasm-exnref "$here/pack.mjs" "$WORK/out" "$WORK"; }
+
 for stage in "${@:-all}"; do
   case $stage in
-    all) fetch; tools; zlib; xml; php; link ;;
-    fetch|tools|zlib|xml|php_source|php_configure|php|glue|link) "$stage" ;;
+    all) fetch; tools; zlib; xml; php; link; pack ;;
+    fetch|tools|zlib|xml|php_source|php_configure|php|glue|link|pack) "$stage" ;;
     *) echo "no stage $stage" >&2; exit 2 ;;
   esac
 done

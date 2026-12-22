@@ -69,6 +69,31 @@ random numbers, and the opcode cache without a lock file.
  	if (zend_call_stack_get_linux(stack)) {
  		return true;
  	}
+--- a/Zend/zend_fibers.c
++++ b/Zend/zend_fibers.c
+@@ -410,6 +410,11 @@
+ 
+ ZEND_API zend_result zend_fiber_init_context(zend_fiber_context *context, void *kind, zend_fiber_coroutine coroutine, size_t stack_size)
+ {
++#ifdef __EMSCRIPTEN__
++	/* A fiber needs a second stack of the machine, which a page cannot give. */
++	zend_throw_error(NULL, "Fibers do not work in the browser");
++	return FAILURE;
++#endif
+ 	context->stack = zend_fiber_stack_allocate(stack_size);
+ 
+ 	if (UNEXPECTED(!context->stack)) {
+--- a/main/php.h
++++ b/main/php.h
+@@ -45,7 +45,7 @@
+ # define PHP_OS_FAMILY			"Darwin"
+ #elif defined(__sun__)
+ # define PHP_OS_FAMILY			"Solaris"
+-#elif defined(__linux__)
++#elif defined(__linux__) || defined(__EMSCRIPTEN__) /* PHP_OS is Linux as well */
+ # define PHP_OS_FAMILY			"Linux"
+ #else
+ # define PHP_OS_FAMILY			"Unknown"
 --- a/Zend/zend_alloc.c
 +++ b/Zend/zend_alloc.c
 @@ -867,6 +867,11 @@
@@ -144,6 +169,17 @@ random numbers, and the opcode cache without a lock file.
  
  		net_stream->chunk_size = vio->data->options.net_read_buffer_size;
  		net_stream->flags |= PHP_STREAM_FLAG_SUPPRESS_ERRORS;
+--- a/ext/mysqlnd/mysqlnd_wireprotocol.c
++++ b/ext/mysqlnd/mysqlnd_wireprotocol.c
+@@ -1195,7 +1195,7 @@
+ 			len = php_mysqlnd_net_field_length(&p, packet->header.size - (p - begin));
+ 
+ 			/* Check for additional textual data */
+-			if (len && len != MYSQLND_INVALID_NET_FIELD_LENGTH) {
++			if (len && len != (size_t) MYSQLND_INVALID_NET_FIELD_LENGTH) { /* size_t is smaller than zend_ulong here */
+ 				/* This checks both whether reading the len was successful
+ 				 * and that the len is not greater than the packet size */
+ 				if (packet->header.size - (p - buf) < len) {
 --- a/ext/standard/mail.c
 +++ b/ext/standard/mail.c
 @@ -490,6 +490,15 @@

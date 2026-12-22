@@ -238,7 +238,7 @@ static int fetch(node *n) {
 		path[--at] = '/';
 	}
 	double begin = azl_wait_begin();
-	int pak = azl_host_need(AZL_NEED_FILE, path + at, sizeof path - at);
+	int pak = azl_host_need(path + at, sizeof path - at);
 	azl_wait_end(begin);
 	if (pak < 0) return -EIO;
 	n->pak = pak;
