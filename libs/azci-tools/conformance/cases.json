@@ -6757,6 +6757,48 @@
    "programs": []
   },
   {
+   "id": "gh-without-a-login",
+   "judged": [
+    "gh"
+   ],
+   "tools": [
+    "gh"
+   ],
+   "script": "gh api user",
+   "want": 4,
+   "programs": [
+    "gh"
+   ]
+  },
+  {
+   "id": "gh-unknown-command",
+   "judged": [
+    "gh"
+   ],
+   "tools": [
+    "gh"
+   ],
+   "script": "gh nosuchcommand",
+   "want": 1,
+   "programs": [
+    "gh"
+   ]
+  },
+  {
+   "id": "gh-control",
+   "judged": [
+    "gh"
+   ],
+   "tools": [
+    "gh"
+   ],
+   "script": "gh --version",
+   "want": 0,
+   "programs": [
+    "gh"
+   ]
+  },
+  {
    "id": "net-via-reaches-only-the-door",
    "judged": [
     "bash"
