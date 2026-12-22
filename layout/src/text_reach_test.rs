@@ -446,3 +446,57 @@ fn a_no_is_right_where_the_text_is_not_all_there_is() {
         assert!(rect(&lw, "form").size.width > 0.0, "{name}");
     }
 }
+
+/// The page of the text apps (AzNotes, AzWriter): the engine's rich text on a paper as wide as the canvas, or as wide as
+/// it may be and centred there, beside a sidebar. The boxes are those of azlin-appkit's canvas.
+#[test]
+fn a_letter_on_the_paper_of_a_text_app_lays_nothing_out() {
+    use crate::widgets::{
+        rich_text::doc::{RichBlock, RichTextDoc},
+        rich_text_editor::{RichTextEditor, RichTextEditorState},
+    };
+    for paper in [
+        "display: flex; flex-direction: column; position: relative; flex-grow: 1; flex-shrink: 0; box-sizing: border-box; \
+         width: 100%; padding: 6px 6px 40px;",
+        "display: flex; flex-direction: column; position: relative; flex-grow: 1; flex-shrink: 0; box-sizing: border-box; \
+         width: 100%; max-width: 400px; padding: 6px 6px 40px;",
+        "display: block; position: relative; flex-shrink: 0; box-sizing: border-box; width: 420px; padding: 30px;",
+    ] {
+        let words = |text: &str| RichBlock::paragraph(text);
+        let doc = RichTextDoc::from_blocks(vec![words("a first one"), words("some words"), words("a last one")]);
+        let host = RichTextEditor::create(RichTextEditorState::create(doc)).content_dom();
+        let mut dom = Dom::create_body().with_child(boxed(
+            "window",
+            vec![
+                boxed("side", vec![text("a sidebar")]),
+                boxed("pane", vec![boxed("canvas", vec![boxed("paper", vec![host])])]),
+            ],
+        ));
+        let css = format!(
+            "* {{ margin: 0; }} body {{ font-size: 14px; width: 800px; height: 600px; }} \
+             .window {{ display: flex; flex-direction: row; height: 600px; }} .side {{ width: 200px; flex-shrink: 0; }} \
+             .pane {{ display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; min-width: 0px; }} \
+             .canvas {{ display: flex; flex-direction: column; align-items: center; flex-grow: 1; flex-shrink: 1; \
+             min-height: 0px; min-width: 0px; overflow-y: auto; overflow-x: hidden; }} .paper {{ {paper} }}"
+        );
+        let (css, _) = azul_css::parser2::new_from_str(&css);
+        let mut lw = page("");
+        let _ = lw.layout_results.remove(&DomId::ROOT_ID);
+        lw.layout_cache.reset_incremental();
+        lay_out(&mut lw, StyledDom::create(&mut dom, css));
+        let host = node(&lw, crate::widgets::rich_text_editor::RICH_TEXT_HOST_CLASS);
+        let lines: Vec<NodeId> = {
+            let nodes = lw.layout_results[&DomId::ROOT_ID].styled_dom.node_data.as_container();
+            let is_line = |n: &NodeId| matches!(nodes[*n].get_node_type(), azul_core::dom::NodeType::P);
+            (0..nodes.len()).map(NodeId::new).filter(is_line).collect()
+        };
+        lw.focus_manager.set_focused_node(Some(host));
+        let end = azul_core::selection::TextCursor {
+            cluster_id: azul_core::selection::GraphemeClusterId { source_run: 0, start_byte_in_run: 9 },
+            affinity: azul_core::selection::CursorAffinity::Trailing,
+        };
+        assert!(lw.start_editing_at(end, DomId::ROOT_ID, lines[1], 0), "premise: a caret in the second paragraph");
+        let laid_out = (0..120).filter(|i| types(&mut lw, ["a", "W", "i", " "][i % 4])).count();
+        assert!((1..=6).contains(&laid_out), "{paper:?}: {laid_out} layouts for 120 letters, one for each new line");
+    }
+}

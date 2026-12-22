@@ -143,7 +143,7 @@ fn a_width_follows_the_text(styled_dom: &StyledDom, tree: &LayoutTree, ifc: usiz
                     && !(needed - less + SAME >= used && has_the_width_it_says(styled_dom, tree, at, used));
             }
             Width::OfItsContent => return true,
-            Width::OfWhatItStandsIn => {}
+            Width::OfWhatItStandsIn | Width::AShare => {}
         }
         if matches!(style.position, LayoutPosition::Absolute | LayoutPosition::Fixed) {
             // Its own size may follow the text (shrink-to-fit); nothing around it does.
@@ -171,10 +171,18 @@ fn a_width_follows_the_text(styled_dom: &StyledDom, tree: &LayoutTree, ifc: usiz
     true
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Width {
     Definite,
+    /// None said.
     OfWhatItStandsIn,
+    /// A percentage of what it stands in.
+    AShare,
     OfItsContent,
+}
+
+const fn is_of_the_window(unit: SizeMetric) -> bool {
+    matches!(unit, SizeMetric::Vw | SizeMetric::Vh | SizeMetric::Vmin | SizeMetric::Vmax)
 }
 
 fn own_width(style: &ComputedLayoutStyle) -> Width {
@@ -183,7 +191,10 @@ fn own_width(style: &ComputedLayoutStyle) -> Width {
     };
     match &style.width {
         Some(width) if of_its_content(width) => Width::OfItsContent,
-        Some(LayoutWidth::Px(width)) if width.to_percent().is_none() => Width::Definite,
+        Some(LayoutWidth::Px(width)) if width.to_percent().is_some() => Width::AShare,
+        // (One in a unit of the window reaches a flex box as `auto`: `taffy_bridge`, no viewport there.)
+        Some(LayoutWidth::Px(width)) if is_of_the_window(width.metric) => Width::OfItsContent,
+        Some(LayoutWidth::Px(_)) => Width::Definite,
         _ => Width::OfWhatItStandsIn,
     }
 }
@@ -262,12 +273,18 @@ fn item_is_as_wide_as_its_place(
     let Some(style) = tree.warm(LayoutNodeId::new(at)).map(|warm| &warm.computed_style) else {
         return false;
     };
-    // Which items stand on one line follows from the widths they start from: this one's is its basis, whatever is in it,
+    let a_share = own_width(style) == Width::AShare;
+    // The width it starts from in a row: its basis, or its width where it has none.
+    let has_a_start = item.has_definite_basis || a_share;
+    // Which items stand on one line follows from the widths they start from: this one's is the same whatever is in it,
     // when it may be narrower than its content. (A column that wraps places its items by their heights.)
-    if container.wraps && (container.is_column || !item.has_definite_basis || !shrinks_below_its_content(style)) {
+    if container.wraps && (container.is_column || !has_a_start || !shrinks_below_its_content(style)) {
         return false;
     }
     if container.is_column {
+        if a_share {
+            return true;
+        }
         // Stretched from edge to edge.
         let margins = tree.cold(LayoutNodeId::new(at)).map(|cold| &cold.unresolved_box_props.margin);
         let auto_margins = margins.is_none_or(|m| {
@@ -284,7 +301,7 @@ fn item_is_as_wide_as_its_place(
     if !shrinks_below_its_content(style) && (with_others || needed + SAME >= used) {
         return false;
     }
-    if item.has_definite_basis {
+    if has_a_start {
         return true;
     }
     // It starts from the width of its content. It ends as wide as the others leave it when it alone gives way: it
@@ -353,8 +370,7 @@ impl Flex {
                 // (One in a unit of the window reaches the layout as `auto`: `taffy_bridge`, no viewport there.)
                 Some(CssProperty::FlexBasis(v)) => matches!(
                     v.get_property(),
-                    Some(LayoutFlexBasis::Exact(basis))
-                        if !matches!(basis.metric, SizeMetric::Vw | SizeMetric::Vh | SizeMetric::Vmin | SizeMetric::Vmax)
+                    Some(LayoutFlexBasis::Exact(basis)) if !is_of_the_window(basis.metric)
                 ),
                 _ => false,
             },
