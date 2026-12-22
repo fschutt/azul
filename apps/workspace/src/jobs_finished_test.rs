@@ -60,15 +60,22 @@ fn the_button_in_updates_shows_a_running_install_again_and_waits_for_other_work(
 }
 
 #[test]
-fn a_second_install_starts_with_the_channel_that_was_chosen_for_every_app() {
+fn a_second_install_starts_with_the_channel_that_the_first_one_chose() {
     let _words = crate::l10n::in_english();
     let mut m = manager();
+    crate::wizard::open(&mut m);
+    assert_eq!((m.wizard.channel(), m.wizard.autoupdate()), (Channel::Stable, true), "nothing was chosen yet");
     m.updates.set_channel(None, Channel::Beta);
     m.updates.set_autoupdate(None, false);
-    crate::wizard::open(&mut m);
-    assert_eq!((m.wizard.channel(), m.wizard.autoupdate()), (Channel::Stable, true), "the first install has the usual start");
     m.install_open = false;
-    m.apps = sample_installed(1_800_000_000);
     crate::wizard::open(&mut m);
-    assert_eq!((m.wizard.channel(), m.wizard.autoupdate()), (Channel::Beta, false));
+    assert_eq!((m.wizard.channel(), m.wizard.autoupdate()), (Channel::Beta, false), "what was chosen in Updates");
+    // the install starts with these two, and the window forgets what the start had read
+    m.updates = UpdatesSection::default();
+    crate::wizard::keep_choices(&mut m);
+    let every = m.updates.policy_for("azmail");
+    assert_eq!((every.channel, every.autoupdate), (Channel::Beta, false));
+    m.install_open = false;
+    crate::wizard::open(&mut m);
+    assert_eq!((m.wizard.channel(), m.wizard.autoupdate()), (Channel::Beta, false), "the second install in the same session");
 }

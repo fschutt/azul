@@ -137,6 +137,8 @@ pub(crate) enum WsJob {
     Buy(Box<crate::ws_buy_jobs::Job>),
     /// Work of the stores of secrets: the look, the connect with its token test, a value saved, read or deleted. A token or a value is in this job and nowhere else.
     Secrets(Box<crate::ws_secrets::Job>),
+    /// A look at the runs of AzCI on this computer, after a stop when one was asked for.
+    Runs(Box<crate::ws_runs::Job>),
     /// Work of the monitor: a look at the sources, the install of the history timer.
     Monitor(Box<crate::ws_monitor::Job>),
     /// The install of a program (azproxy, azci) on a server: four counted steps.
@@ -199,6 +201,7 @@ impl WsJob {
             WsJob::Move(_) => "move",
             WsJob::Buy(_) => "buy",
             WsJob::Secrets(_) => "secrets",
+            WsJob::Runs(_) => "runs",
             WsJob::Programs(_) => "programs",
             WsJob::Pages(_) => "pages",
             WsJob::Mesh(_) => "mesh",
@@ -286,6 +289,8 @@ pub(crate) enum WsResult {
     Buy(Box<crate::ws_buy_jobs::Answer>),
     /// What the work of the stores of secrets found. A value that was read is in it and is printed as `***`.
     Secrets(Box<crate::ws_secrets::Answer>),
+    /// What a look at the runs found.
+    Runs(Box<crate::ws_runs::Answer>),
     /// What the monitor found.
     Monitor(Box<crate::ws_monitor::Answer>),
     /// A step of an install began, or the install ended.
@@ -722,6 +727,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::Upgrade(job) => WsResult::Upgrade(Box::new(crate::ws_upgrade::run(*job, limits, &mut |answer| emit(WsResult::Upgrade(Box::new(answer)))))),
         WsJob::Move(job) => WsResult::Move(Box::new(crate::ws_move_dns::run(*job, limits))),
         WsJob::Buy(job) => WsResult::Buy(Box::new(crate::ws_buy_jobs::run(*job, limits))),
+        WsJob::Runs(job) => WsResult::Runs(Box::new(crate::ws_runs::run(*job))),
         WsJob::Secrets(job) => WsResult::Secrets(Box::new(crate::ws_secrets::run(*job, limits))),
         WsJob::Monitor(job) => WsResult::Monitor(Box::new(crate::ws_monitor::run(*job))),
         WsJob::Programs(job) => WsResult::Programs(Box::new(crate::ws_programs::run(*job, &mut |answer| emit(WsResult::Programs(Box::new(answer)))))),
@@ -996,6 +1002,7 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
         WsResult::Move(answer) => crate::ws_move_dns::apply(ws, *answer),
         WsResult::Buy(answer) => crate::ws_buy::apply(ws, *answer),
         WsResult::Secrets(answer) => crate::ws_secrets::apply(ws, *answer),
+        WsResult::Runs(answer) => crate::ws_runs::apply(ws, *answer),
         WsResult::Monitor(answer) => crate::ws_monitor::apply(ws, *answer),
         WsResult::Programs(answer) => crate::ws_host_programs::apply(ws, *answer),
         WsResult::Pages(answer) => crate::ws_host_deploy::apply(ws, *answer),
@@ -1225,11 +1232,11 @@ pub(crate) extern "C" fn on_result(mut data: RefAny, mut msg: RefAny, mut info: 
         return Update::DoNothing;
     };
     let m = &mut *guard;
-    // a save is no work the window shows, and neither is the monitor's: only the other answers end a "running"
+    // a save is no work the window shows, and neither is the monitor's or a look at the runs: only the other answers end a "running"
     let progress = matches!(&result, WsResult::Upgrade(answer) if crate::ws_upgrade::is_progress(answer))
         || matches!(&result, WsResult::Programs(answer) if crate::ws_programs::is_progress(answer))
         || matches!(&result, WsResult::Ssh(answer) if crate::ws_sshkeys::is_progress(answer));
-    if !progress && !matches!(result, WsResult::Saved(_) | WsResult::InstallStep { .. } | WsResult::ShareKept { .. } | WsResult::Monitor(_)) {
+    if !progress && !matches!(result, WsResult::Saved(_) | WsResult::InstallStep { .. } | WsResult::ShareKept { .. } | WsResult::Monitor(_) | WsResult::Runs(_)) {
         m.ws.running = m.ws.running.saturating_sub(1);
     }
     let next = apply(&mut m.ws, result);

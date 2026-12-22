@@ -22,7 +22,7 @@ fn bench() -> Bench {
     let fake = Arc::new(FakeStores::sample());
     let check = Arc::new(FakeCheck::allow());
     let mut ws = Ws::with(std::path::PathBuf::from("/azworkspace-test-nothing-is-written-here"), sample_with_runners(), Limits::default(), Services::sample(), None);
-    ws.services.secrets = SecretServices { stores: fake.clone(), check: check.clone() };
+    ws.services.secrets = SecretServices { stores: fake.clone(), check: check.clone(), keeper: None };
     Bench { ws, fake, check }
 }
 
@@ -386,8 +386,8 @@ fn a_secret_of_a_scope_with_a_target_is_saved_in_that_scope() {
     type_in(&mut b.ws, SecretField::Target, "production");
     press(&mut b.ws, secrets(SecretsAct::PickScope(ScopeKind::Runner)));
     assert!(b.ws.drafts.secrets.get(SecretField::Target).is_empty());
-    press(&mut b.ws, secrets(SecretsAct::PickTarget("Build runner 1".to_string())));
-    assert_eq!(b.ws.drafts.secrets.get(SecretField::Target), "Build runner 1");
+    press(&mut b.ws, secrets(SecretsAct::PickTarget("build-runner-1".to_string())));
+    assert_eq!(b.ws.drafts.secrets.get(SecretField::Target), "build-runner-1");
 }
 
 #[test]

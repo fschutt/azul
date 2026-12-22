@@ -1248,6 +1248,8 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     let sched = crate::sched::Config::load(&store.root);
     let mut host = if sched.on { start_sched(&store.root, &sched) } else { None };
     spawner.jobserver = host.as_ref().map(|h| h.auth());
+    let names: Vec<&str> = entries.iter().map(|e| e.id.as_str()).collect();
+    crate::runs_view::note_run(dir, &label, root, branch.as_deref(), &names);
     let mut nodes = [Node { name: "here".to_string(), slots, launcher: &mut spawner }];
     let done = drive_with(&entries, &mut nodes, &choose, &memory, use_memory, &mut |running| {
         if let Some(host) = host.as_mut() {
