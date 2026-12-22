@@ -84,6 +84,7 @@ fn what_a_request_wrote_is_asked_again_when_the_page_wants_it_after_the_write() 
     assert!(visit.take(&key("before")).is_some() && visit.take(&key("options")).is_some());
     visit.writes(&posts);
     assert_eq!((visit.next().is_none(), visit.take(&key("after"))), (true, None), "nothing is asked while the write runs");
+    visit.saw(plain("after", "posts"));
     visit.wrote(&posts);
     let (ticket, again) = visit.next().unwrap();
     assert_eq!((&again.key, visit.next().is_none()), (&post.key, true), "\"before\" is over, and the app asked for \"after\" itself");

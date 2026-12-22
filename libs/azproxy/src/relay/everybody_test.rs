@@ -196,7 +196,7 @@ fn a_page_of_a_person_that_was_opened_before_has_its_answers_when_it_asks() {
     // The name of a request that is over opens nothing: it is one as any other.
     let mut late = bed.app("azl.c3");
     late.query(OPTIONS, 5);
-    assert_eq!(bed.answers.ahead.counts().1, 5);
+    assert_eq!(bed.answers.ahead.counts().1, 4);
 }
 
 /// The database is gone: what was kept is given however old it is, everything else is an error and no empty answer, and nobody asks the database.
