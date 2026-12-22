@@ -3,7 +3,7 @@
 own manifest, a stale #[expect] of a sweep lint apart from one of another lint, a config entry that names nothing), the
 baseline (its format, a count above a row fails, the file may not rise above the committed one, `--write-baseline` never raises
 one), the scratch crate of the self-test (the lines it expects are the lines of the violations and of the stale attributes),
-and the configs themselves (every entry of iso/lints, iso and azul/lints has a reason and a planted case; iso/lints stays a
+and the configs themselves (every entry of iso/lints and iso has a reason and a planted case; iso/lints stays a
 superset of iso/clippy.toml). The planted violations run through cargo in `lints.py --self-test`.
 
     python3 -m unittest scripts/test_lints.py        (from iso/)
@@ -295,9 +295,8 @@ class Configs(unittest.TestCase):
         self.assertIn("no planted case", p[2])
 
     def test_every_entry_of_the_real_configs_has_a_reason_and_a_planted_case(self):
-        for d in (lt.ISO / "lints", lt.ISO, lt.azul_dir(None) / "lints"):
-            if (d / "clippy.toml").is_file():
-                self.assertEqual(lt.config_problems(d), [], str(d))
+        for d in (lt.ISO / "lints", lt.ISO):
+            self.assertEqual(lt.config_problems(d), [], str(d))
 
     def test_the_lint_runs_config_stays_a_superset_of_the_one_cargo_clippy_reads(self):
         normal = {e["path"] for e in lt.config_entries(lt.ISO)}
@@ -308,11 +307,13 @@ class Configs(unittest.TestCase):
         iso = {e["path"] for e in lt.config_entries(lt.ISO / "lints")}
         for p in ("std::path::Path::exists", "std::path::Path::is_file", "std::path::Path::is_dir", "azlin_proto::units::UnixSecs::on"):
             self.assertIn(p, iso)
-        azul_conf = lt.azul_dir(None) / "lints"
-        if (azul_conf / "clippy.toml").is_file():
-            azul = {e["path"] for e in lt.config_entries(azul_conf)}
-            for p in ("std::path::Path::exists", "std::fs::rename", "std::fs::copy", "std::fs::write", "std::fs::File::create"):
-                self.assertIn(p, azul)
+        self.assertEqual(lt.AZUL_ONLY - iso, set())
+
+    def test_a_raw_file_verb_counts_in_an_azul_crate_and_not_in_an_iso_one(self):
+        f = lt.Findings(sites={"std::fs::write": {lt.Site("a.rs", 1, 1)}, "std::path::Path::exists": {lt.Site("a.rs", 2, 1)}})
+        iso, azul = lt.CRATES[0], lt.AZUL_CRATES_PENDING[0]
+        self.assertEqual(lt.Result(iso, 0.0, f).counts(), {"std::path::Path::exists": (1, 0)})
+        self.assertEqual(lt.Result(azul, 0.0, f).counts(), {"std::fs::write": (1, 0), "std::path::Path::exists": (1, 0)})
 
     def test_the_committed_baseline_parses_and_names_known_crates(self):
         if lt.BASELINE.exists():
@@ -760,7 +761,7 @@ class Selection(unittest.TestCase):
         self.assertEqual(len(lt.AZUL_CRATES_PENDING), 6)
         self.assertEqual(len({c.name for c in lt.CRATES + lt.AZUL_CRATES_PENDING}), len(lt.CRATES) + len(lt.AZUL_CRATES_PENDING))
         for c in lt.CRATES + lt.AZUL_CRATES_PENDING:
-            self.assertTrue(c.path.startswith("crates/" if c.repo == "iso" else "examples/"), c)
+            self.assertTrue(c.path.startswith(("crates/",) if c.repo == "iso" else ("libs/", "apps/")), c)
 
     def test_the_committed_baseline_names_only_crates_the_run_walks(self):
         # X-DELTA-STRUCT4-9: a row of a crate outside CRATES (an azul crate before its sweep) would be a number nobody compares
