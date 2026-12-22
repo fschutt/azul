@@ -1,0 +1,78 @@
+use super::*;
+use crate::scratch::Scratch;
+
+fn folder(name: &str) -> Scratch {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-limits-{name}-{}", std::process::id()));
+    fs::create_dir_all(&base).unwrap();
+    Scratch::new(fs::canonicalize(base).unwrap())
+}
+
+#[test]
+fn a_setting_names_some_limits_and_a_machine_gives_no_more_than_it_has() {
+    let small = Limits::small();
+    let more = small.with("cpus=6, memory=7168 minutes=240").unwrap();
+    assert_eq!((more.cpus, more.memory, more.minutes, more.disk), (6, 7168, 240, small.disk));
+    assert_eq!(more.text(), "cpus=6 memory=7168 disk=10240 files=500000 processes=512 open=1024 log=50 minutes=240");
+    assert_eq!(small.with(&more.text()).unwrap(), more);
+    let most = Limits::most(4, 8000);
+    assert_eq!((more.within(most).cpus, more.within(most).memory, more.within(most).minutes), (3, 4000, 240));
+    for wrong in ["cpus", "cpus=0", "cpus=x", "ram=4", "memory=-1"] {
+        assert!(small.with(wrong).is_err(), "{wrong}");
+    }
+    let line = Limits { memory: 1, cpus: 6, ..small };
+    assert_eq!((line.at_least(small).memory, line.at_least(small).cpus), (small.memory, 6));
+}
+
+#[test]
+fn the_slice_has_half_of_the_memory_and_gives_way() {
+    let text = slice_text(16_000, 8);
+    for line in ["MemoryMax=8000M", "MemorySwapMax=0", "CPUQuota=600%", "CPUWeight=20", "IOWeight=20"] {
+        assert!(text.contains(&format!("{line}\n")), "{text}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_box_waits_for_room_and_an_azci_that_is_gone_holds_none() {
+    let base = folder("room");
+    let half = memory_mb().unwrap() / 2;
+    let some = |part: u64| Limits { memory: half * part / 10, ..Limits::small() };
+    let first = room(&base, "one", some(6), &|| false, &mut |_| {}).unwrap();
+    let second = room(&base, "two", some(4), &|| false, &mut |_| {}).unwrap();
+    let mut said = Vec::new();
+    let why = room(&base, "three", some(1), &|| true, &mut |line| said.push(line.to_string())).err().unwrap();
+    assert!(why.contains("cancelled"), "{why}");
+    drop(second);
+    let third = room(&base, "three", some(1), &|| true, &mut |_| {}).unwrap();
+    drop((first, third));
+    // a file that nobody holds, of an azci that was killed
+    fs::write(base.join("gone.wants"), half.to_string()).unwrap();
+    // one box alone starts also when it wants everything
+    drop(room(&base, "four", some(10), &|| true, &mut |_| {}).unwrap());
+    assert!(!base.join("gone.wants").exists() && !base.join("four.wants").exists());
+}
+
+#[test]
+fn files_and_log_over_the_limit_are_a_reason() {
+    let base = folder("watch");
+    let log = base.join("log");
+    let files = base.join("files");
+    fs::create_dir_all(files.join("deep")).unwrap();
+    fs::write(files.join("deep/large"), vec![1u8; 3 << 20]).unwrap();
+    fs::write(&log, vec![1u8; 2 << 20]).unwrap();
+    let old = || std::time::Instant::now().checked_sub(std::time::Duration::from_secs(COUNT_S + 1)).unwrap();
+    let over = |limits: Limits| {
+        let mut watch = Watch::new(limits, vec![files.clone()], log.clone());
+        (watch.looked, watch.counted) = (old(), old());
+        watch.over()
+    };
+    let small = Limits::small();
+    // a machine whose own disk is nearly full says that first
+    if free(&base).unwrap().0 > FLOOR_MB {
+        assert_eq!(over(small), None);
+        assert!(over(small.with("log=1").unwrap()).unwrap().contains("log"));
+        assert!(over(small.with("disk=2").unwrap()).unwrap().contains("3 MB, over the 2 MB"));
+        assert!(over(small.with("files=1").unwrap()).unwrap().contains("2 files"));
+    }
+    assert!(disk_has_room(&base, small.with("disk=99999999").unwrap()).unwrap_err().contains("MB free"));
+}

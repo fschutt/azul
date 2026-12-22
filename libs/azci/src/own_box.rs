@@ -1,8 +1,8 @@
 //! The box of a native job: an empty Ubuntu in a container without rights, closed as Docker closes one.
 //!
 //! A program of this machine never runs a step on the machine itself. The step runs in a container of podman that this user starts without a
-//! right on the machine: root inside is this user outside, no program gets new rights, the filter of system calls is Docker's, and memory,
-//! processes and time have limits. In it are the checkout (always at the same path, the one GitHub has, so that a fresh copy of a commit
+//! right on the machine: root inside is this user outside and has six rights over its own files and processes, no program gets new ones, the filter
+//! of system calls is narrower than Docker's ([`filter_of`]), and memory, processes, time, disk and log have limits. In it are the checkout (always at the same path, the one GitHub has, so that a fresh copy of a commit
 //! takes its compiles from the cache), the compile cache, a cargo folder of the repository and the toolchains of rustup, which it may write
 //! over and never into. It has no network: one address inside leads through a socket to the door of azci (`door.rs`). `sudo` inside runs
 //! what follows it, so `sudo apt-get install` installs into the box and changes nothing outside.
@@ -21,7 +21,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{apt_index, fsio, private, system};
+use crate::{apt_index, fsio, own_limits::{self, Limits}, private, system};
 
 /// The folder of the images and of the files of the boxes, below the store.
 const FOLDER: &str = "box";
@@ -31,12 +31,8 @@ const IMAGE_SECONDS: u64 = 2400;
 /// How long a box may take to stand.
 const START_WAIT: Duration = Duration::from_secs(120);
 const MOST_BASE_BYTES: u64 = 256 << 20;
-/// The longest that a box stands: more than any job may take.
-const LONGEST: Duration = Duration::from_secs(25 * 3600);
 /// Connections of one box to the door at a time.
 const MOST_WAYS: usize = 512;
-/// Processes and threads of a box: a build of azul with 14 compilers has about 600.
-const MOST_PROCESSES: &str = "8192";
 /// The hidden words of azci inside a box: the process that holds it open, and the way to the door.
 pub const HOLD: &str = "__box-hold";
 
@@ -53,10 +49,17 @@ const SOCKET: &str = "door.sock";
 const FILTER: &str = "/usr/share/containers/seccomp.json";
 /// What that filter lets through and Docker's does not: namespaces and mounts of its own (a program that is root of its own namespace reaches
 /// parts of the kernel that no other user reaches), the keys of the kernel, its programs and its clock.
-static CLOSED: [&str; 32] = [
+static CLOSED: [&str; 46] = [
     "unshare", "setns", "mount", "umount", "umount2", "pivot_root", "fsopen", "fsconfig", "fsmount", "fspick", "move_mount", "open_tree", "mount_setattr", "clone", "clone3", "keyctl", "add_key", "request_key",
     "bpf", "perf_event_open", "userfaultfd", "open_by_handle_at", "quotactl", "quotactl_fd", "init_module", "finit_module", "delete_module", "kexec_load", "reboot", "swapon", "settimeofday", "acct",
+    "syslog", "pidfd_getfd", "kcmp", "process_madvise", "mbind", "set_mempolicy", "get_mempolicy", "name_to_handle_at", "fanotify_init", "io_uring_setup", "io_uring_enter", "io_uring_register",
+    "socket", "socketcall",
 ];
+/// The kinds of sockets that a job may open: of this machine, IPv4, IPv6. The others reach parts of the kernel that no job needs.
+static SOCKETS: [u64; 3] = [1, 2, 10];
+/// DAC_OVERRIDE, DAC_READ_SEARCH, NET_ADMIN, NET_RAW, SYS_MODULE, SYS_RAWIO, SYS_PTRACE, SYS_ADMIN, SYS_BOOT, SYS_TIME, MKNOD, AUDIT_WRITE,
+/// AUDIT_CONTROL, MAC_OVERRIDE, MAC_ADMIN, SYSLOG, PERFMON, BPF, CHECKPOINT_RESTORE: a bit for the number of each.
+const FORBIDDEN: u64 = 1 << 1 | 1 << 2 | 1 << 12 | 1 << 13 | 1 << 16 | 1 << 17 | 1 << 19 | 1 << 21 | 1 << 22 | 1 << 25 | 1 << 27 | 1 << 29 | 1 << 30 | 1 << 32 | 1 << 33 | 1 << 34 | 1 << 38 | 1 << 39 | 1 << 40;
 /// The flags of `clone` that ask for a namespace.
 const NAMESPACES: u64 = 0x7E02_0000;
 
@@ -130,6 +133,11 @@ pub struct Outside<'a> {
     pub temporary: &'a Path,
     /// The files are the checkout of a person: its repository is there to be read only. What a job wrote there, the next git of the person obeys.
     pub persons: bool,
+    pub limits: Limits,
+    /// Whether the job was cancelled, asked while it waits for room.
+    pub stop: &'a dyn Fn() -> bool,
+    /// What the job fetches and compiles stays for the next ones. Else it reads what is there, and what it writes goes with the box.
+    pub keeps: bool,
     /// `owner/name`
     pub repo: &'a str,
     pub cache: PathBuf,
@@ -146,6 +154,11 @@ pub struct Sealed {
     /// Where the steps begin.
     begin: String,
     node: bool,
+    limits: Limits,
+    began: Instant,
+    /// What it writes: the checkout, its folder for files that go, and the layer of the box.
+    writes: Vec<PathBuf>,
+    _room: own_limits::Room,
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -158,8 +171,11 @@ fn podman(folder: &Path) -> Command {
     let run = std::env::var_os("XDG_RUNTIME_DIR").filter(|text| !text.is_empty()).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(format!("/run/user/{}", crate::native_linux::current_uid())));
     // podman notes the path of its folder and refuses the same folder by another one
     let folder = &fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
-    command.arg("--root").arg(folder.join("images")).arg("--runroot").arg(run.join("azci-box"));
+    command.arg("--runtime=crun").arg("--root").arg(folder.join("images")).arg("--runroot").arg(run.join("azci-box"));
     command.env("XDG_RUNTIME_DIR", run).env("CONTAINERS_CONF", folder.join("containers.conf"));
+    for name in ["CONTAINERS_CONF_OVERRIDE", "CONTAINERS_STORAGE_CONF", "CONTAINERS_REGISTRIES_CONF", "CONTAINER_HOST", "CONTAINER_CONNECTION"] {
+        command.env_remove(name);
+    }
     command
 }
 
@@ -173,6 +189,20 @@ fn ask(mut command: Command) -> Result<String, String> {
     Err(said.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or("podman failed").trim().to_string())
 }
 
+/// The oldest podman and crun that azci has been tried with (Ubuntu 24.04).
+static FLOOR: [(&str, [u32; 3]); 2] = [("podman", [4, 9, 3]), ("crun", [1, 14, 1])];
+
+/// The first `1.14.1` in what a program says of itself; a part that it leaves out is 0.
+fn version_in(said: &str) -> Option<[u32; 3]> {
+    let word = said.split_whitespace().find(|word| word.starts_with(|c: char| c.is_ascii_digit()) && word.contains('.'))?;
+    let mut parts = word.split('.').map(|part| part.chars().take_while(char::is_ascii_digit).collect::<String>().parse().unwrap_or(0));
+    Some([parts.next()?, parts.next()?, parts.next().unwrap_or(0)])
+}
+
+fn dotted(version: [u32; 3]) -> String {
+    version.map(|part| part.to_string()).join(".")
+}
+
 /// Whether this machine can make the box of a native job, else why not. Without one it runs no native job.
 pub fn possible(store: &Path) -> Result<(), String> {
     if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
@@ -181,10 +211,23 @@ pub fn possible(store: &Path) -> Result<(), String> {
     let folder = store.join(FOLDER);
     private::make_folder(&folder).map_err(|e| fsio::io_error(&folder, &e))?;
     let settings = folder.join("containers.conf");
-    private::write(&settings, "[engine]\nlock_type=\"file\"\n").map_err(|e| fsio::io_error(&settings, &e))?;
+    private::write(&settings, "[engine]\nlock_type=\"file\"\n[containers]\nbase_hosts_file=\"none\"\n").map_err(|e| fsio::io_error(&settings, &e))?;
     let filter = fsio::read_text_capped(Path::new(FILTER), 4 << 20).and_then(|text| filter_of(&text)).map_err(|why| format!("a native job runs in a closed box, and the filter of podman is not here: {why}"))?;
     let file = folder.join("filter.json");
     private::write(&file, filter).map_err(|e| fsio::io_error(&file, &e))?;
+    for (program, least) in FLOOR {
+        let said = Command::new(program).arg("--version").stdin(Stdio::null()).stderr(Stdio::null()).output().map(|out| String::from_utf8_lossy(&out.stdout).into_owned()).unwrap_or_default();
+        match version_in(&said) {
+            Some(version) if version >= least => {}
+            found => return Err(format!("a native job runs in a closed box, and that needs {program} {} or newer: here is {}", dotted(least), found.map_or("none".to_string(), dotted))),
+        }
+    }
+    // podman puts the folders of these files into every box, whatever its command says
+    let own = crate::nodehome::home_folder().map(|home| home.join(".config/containers/mounts.conf"));
+    if let Some(file) = own.into_iter().chain(["/etc/containers/mounts.conf", "/usr/share/containers/mounts.conf"].map(PathBuf::from)).find(|file| fs::read_to_string(file).is_ok_and(|text| text.lines().any(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#')))) {
+        return Err(format!("a native job runs in a closed box, and {} puts folders of this machine into every box", file.display()));
+    }
+    own_limits::slice().map_err(|why| format!("a native job runs in a closed box with hard limits: {why}"))?;
     let mut command = podman(&folder);
     command.args(["unshare", "true"]);
     ask(command).map(drop).map_err(|why| format!("a native job runs in a closed box, and this machine makes none: {why} (it needs podman, which runs without rights)"))
@@ -205,14 +248,16 @@ fn filter_of(text: &str) -> Result<String, String> {
     }
     rules.retain(|rule| rule["names"].as_array().is_some_and(|names| !names.is_empty()));
     rules.push(serde_json::json!({"names": ["clone"], "action": "SCMP_ACT_ALLOW", "args": [{"index": 0, "value": NAMESPACES, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"}], "comment": "", "includes": {}, "excludes": {}}));
+    let equal = |index: u32, value: u64| serde_json::json!({"index": index, "value": value, "valueTwo": 0, "op": "SCMP_CMP_EQ"});
+    // and the list of the interfaces, which a program asks the kernel for by a socket of kind 16 with protocol 0
+    for args in SOCKETS.iter().map(|kind| vec![equal(0, *kind)]).chain([vec![equal(0, 16), equal(2, 0)]]) {
+        rules.push(serde_json::json!({"names": ["socket"], "action": "SCMP_ACT_ALLOW", "args": args, "comment": "", "includes": {}, "excludes": {}}));
+    }
+    // the older ways into the kernel, for programs of 32 bits, go past these rules
+    if let Some(ways) = filter["archMap"].as_array_mut() {
+        ways.iter_mut().for_each(|way| way["subArchitectures"] = serde_json::json!([]));
+    }
     Ok(filter.to_string())
-}
-
-/// The memory of this machine in bytes.
-fn memory() -> Option<u64> {
-    let text = fs::read_to_string("/proc/meminfo").ok()?;
-    let kilobytes: u64 = text.lines().find_map(|line| line.strip_prefix("MemTotal:"))?.split_whitespace().next()?.parse().ok()?;
-    Some(kilobytes.saturating_mul(1024))
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -245,7 +290,8 @@ fn image(folder: &Path, name: &str, context: &Path, text: &str, network: &str) -
         let out = private::create(&log).map_err(|e| fsio::io_error(&log, &e))?;
         let errors = out.try_clone().map_err(|e| fsio::io_error(&log, &e))?;
         let mut command = podman(folder);
-        command.args(["build", "--pull=never", "--layers=false", "--http-proxy=false", &format!("--network={network}"), "--tag", name, "--file"]).arg(&recipe).arg(context);
+        command.arg("build").arg(format!("--security-opt=seccomp={}", folder.join("filter.json").display()));
+        command.args(["--security-opt=no-new-privileges", "--cap-drop=NET_RAW,MKNOD,AUDIT_WRITE", "--pull=never", "--layers=false", "--http-proxy=false", &format!("--network={network}"), "--tag", name, "--file"]).arg(&recipe).arg(context);
         command.stdin(Stdio::null()).stdout(out).stderr(errors);
         match system::run_limited_how(&mut command, Duration::from_secs(IMAGE_SECONDS), Duration::from_secs(10)).map_err(|e| format!("podman: {e}"))? {
             system::Ended::Code(0) => Ok(()),
@@ -427,6 +473,9 @@ impl Sealed {
         let runs = folder.join("run");
         private::make_folder(&runs).map_err(|e| fsio::io_error(&runs, &e))?;
         sweep(&folder);
+        own_limits::disk_has_room(&folder, outside.limits)?;
+        let waits = format!("azci-{}", outside.job.file_name().map_or_else(|| std::process::id().to_string(), |name| name.to_string_lossy().into_owned()));
+        let room = own_limits::room(&folder.join("room"), &waits, outside.limits, outside.stop, say)?;
         let began = Instant::now();
         let image = image_for(&folder, needs, say)?;
         let name = format!("azci-{}", outside.job.file_name().map_or_else(|| std::process::id().to_string(), |name| name.to_string_lossy().into_owned()));
@@ -451,32 +500,39 @@ impl Sealed {
             (own.clone(), PROGRAMS.to_string(), "ro"),
             (own.join("sudo"), "/usr/bin/sudo".to_string(), "ro"),
             (own.join("sudo"), "/usr/local/bin/sudo".to_string(), "ro"),
-            (cargo.join("registry"), format!("{HOME}/.cargo/registry"), "rw"),
-            (cargo.join("git"), format!("{HOME}/.cargo/git"), "rw"),
+            (cargo.join("registry"), format!("{HOME}/.cargo/registry"), if outside.keeps { "rw" } else { "O" }),
+            (cargo.join("git"), format!("{HOME}/.cargo/git"), if outside.keeps { "rw" } else { "O" }),
         ];
         // a place reads the objects of the clone, and a worktree the repository it belongs to: by their full paths, and never written
         mounts.extend(repository_of(outside.files).into_iter().map(|path| (path.clone(), path.display().to_string(), "ro")));
         if outside.persons {
-            let git = outside.files.join(".git");
+            // the settings of the repository can hold a login: the box gets some that say how it is stored and nothing else
+            let (git, config) = (outside.files.join(".git"), runs.join(format!("{name}.gitconfig")));
+            private::write(&config, crate::own_lane::plain_settings(outside.files)).map_err(|e| fsio::io_error(&config, &e))?;
+            let common = if git.is_dir() { format!("{checkout}/.git") } else { repository_of(outside.files).first().map(|folder| folder.display().to_string()).unwrap_or_default() };
             mounts.push((git, format!("{checkout}/.git"), "ro"));
+            mounts.push((config, format!("{common}/config"), "ro"));
         }
         mounts.extend(rustup.map(|folder| (folder, format!("{HOME}/.rustup"), "O")));
         mounts.extend(needs.node.clone().map(|folder| (folder, NODE.to_string(), "ro")));
         private::make_folder(&outside.cache).map_err(|e| fsio::io_error(&outside.cache, &e))?;
-        mounts.push((outside.cache.clone(), CACHE.to_string(), "rw"));
+        mounts.push((outside.cache.clone(), CACHE.to_string(), if outside.keeps { "rw" } else { "O" }));
         let mut command = podman(&folder);
-        command.args(["run", "--rm", "--interactive", "--pull=never", "--network=none", "--http-proxy=false", "--security-opt=no-new-privileges", "--cap-drop=DAC_OVERRIDE,NET_RAW,MKNOD,AUDIT_WRITE", "--hostname=runner"]);
+        command.args(["run", "--rm", "--interactive", "--pull=never", "--log-driver=none", "--network=none", "--http-proxy=false", "--security-opt=no-new-privileges", "--cap-drop=ALL", "--cap-add=CHOWN,FOWNER,FSETID,KILL,SETGID,SETUID", "--hostname=runner"]);
         // what ends a box that nobody ends
-        command.arg(format!("--timeout={}", LONGEST.as_secs()));
-        command.args(["--init", "--pids-limit", MOST_PROCESSES, "--ulimit=nofile=65536:65536", "--shm-size=1g", "--name", &name]);
+        let limits = outside.limits;
+        command.arg(format!("--timeout={}", limits.minutes * 60 + 300));
+        command.args([format!("--cgroup-parent={}", own_limits::SLICE), format!("--cpus={}", limits.cpus), format!("--memory={}m", limits.memory), format!("--memory-swap={}m", limits.memory)]);
+        command.args([format!("--pids-limit={}", limits.processes), format!("--ulimit=nofile={0}:{0}", limits.open), format!("--shm-size={}m", (limits.memory / 64).max(64))]);
+        // when the memory of the machine runs out, the kernel ends a job before anything else
+        command.args(["--oom-score-adj=1000", "--init", "--name", &name]);
         command.arg(format!("--security-opt=seccomp={}", folder.join("filter.json").display()));
-        let most = memory().ok_or("the memory of this machine is not known, so a job gets no limit")? / 5 * 4;
-        command.args([format!("--memory={most}"), format!("--memory-swap={most}")]);
         for (from, to, how) in &mounts {
             let from = from.to_str().filter(|path| !path.contains([':', ','])).ok_or_else(|| format!("{}: a path with a colon or a comma cannot be in a box", from.display()))?;
-            command.args(["--volume", &format!("{from}:{to}:{how}")]);
+            // nothing in a folder of the machine gives other rights, and nothing there is a device
+            command.args(["--volume", &format!("{from}:{to}:{how}{}", if *how == "O" { "" } else { ",nosuid,nodev" })]);
         }
-        command.args([&image, &format!("{PROGRAMS}/rustc"), HOLD]);
+        command.args([&image, &format!("{PROGRAMS}/rustc"), HOLD, &limits.text()]);
         command.args(door.and_then(|door| door.rsplit(':').next()).map(|port| [format!("{SEEN}/{SOCKET}"), port.to_string()]).into_iter().flatten());
         if let Some(door) = door {
             pass_on(&seen.join(SOCKET), door)?;
@@ -484,16 +540,39 @@ impl Sealed {
         let first = stand(command).inspect_err(|_| drop(gone(&folder, &name)))?;
         // the lock is the box's: a sweep of another job leaves its files alone
         std::mem::forget(held);
-        let made = Sealed { first, name, folder, seen, names: Vec::new(), begin: String::new(), node: needs.node.is_some() };
+        let made = Sealed { first, name, folder, seen, names: Vec::new(), begin: String::new(), node: needs.node.is_some(), limits, began: Instant::now(), writes: Vec::new(), _room: room };
         made.rest()?;
         say(&format!("the job runs in an empty Ubuntu {} of its own, made in {} s", release_of(&needs.label).folder, began.elapsed().as_secs()));
         let names = [(outside.files, checkout.as_str()), (outside.temporary, TEMPORARY), (made.seen.as_path(), SEEN)].iter().map(|(from, to)| (from.display().to_string(), (*to).to_string())).collect();
-        Ok(made.with(names, Path::new(&checkout).join(outside.below).display().to_string()))
+        let layer = made.layer();
+        let writes = [outside.files.to_path_buf(), outside.temporary.to_path_buf(), made.seen.clone()].into_iter().chain(layer).collect();
+        Ok(made.with(writes, names, Path::new(&checkout).join(outside.below).display().to_string()))
     }
 
-    fn with(mut self, names: Vec<(String, String)>, begin: String) -> Sealed {
-        (self.names, self.begin) = (names, begin);
+    fn with(mut self, writes: Vec<PathBuf>, names: Vec<(String, String)>, begin: String) -> Sealed {
+        (self.writes, self.names, self.begin) = (writes, names, begin);
         self
+    }
+
+    /// The folder with what the job writes over the image.
+    fn layer(&self) -> Option<PathBuf> {
+        let mut command = podman(&self.folder);
+        command.args(["inspect", "--format", "{{.GraphDriver.Data.UpperDir}}", &self.name]);
+        ask(command).ok().map(PathBuf::from).filter(|path| path.is_dir())
+    }
+
+    /// Looks while a step runs whether the job is over its limits. `log`: where it prints.
+    pub fn watch(&self, log: PathBuf) -> own_limits::Watch {
+        own_limits::Watch::new(self.limits, self.writes.clone(), log)
+    }
+
+    /// The time that the job still has.
+    pub fn left(&self) -> Duration {
+        Duration::from_secs(self.limits.minutes * 60).saturating_sub(self.began.elapsed())
+    }
+
+    pub fn limits(&self) -> Limits {
+        self.limits
     }
 
     /// The command that runs `script` in bash in the folder where the steps begin. The box has to be awake.
@@ -574,6 +653,7 @@ impl Drop for Sealed {
             let own = self.folder.join("run").join(&self.name);
             let _ = fs::remove_dir_all(&own);
             let _ = fs::remove_file(own.with_extension("lock"));
+            let _ = fs::remove_file(own.with_extension("gitconfig"));
         } else {
             eprintln!("AzCI: the box {} is still ending: the next job takes it away", self.name);
         }
@@ -697,11 +777,42 @@ fn both<A: Read + Send + 'static, B: Write + Send + 'static, C: Read, D: Write>(
     let _ = there.join();
 }
 
-/// `azci __box-hold [SOCKET PORT]`, the first process of a box: it says `ready`, passes the port on to the socket of the door, and ends when
+/// Whether the box became what was asked for, seen from inside: a podman that leaves out a wall says nothing of it.
+#[cfg(unix)]
+fn closed(limits: Limits) -> Result<(), String> {
+    let read = |file: &str| fs::read_to_string(file).unwrap_or_default();
+    let status = read("/proc/self/status");
+    let says = |name: &str| status.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(':')).map(|text| text.trim().to_string()).unwrap_or_default();
+    let is = |file: &str, asked: u64| read(file).trim().parse::<u64>().is_ok_and(|number| number <= asked);
+    // the time of the processors in a stretch of time: `200000 100000` is two of them
+    let cpus = read("/sys/fs/cgroup/cpu.max");
+    let cpus = cpus.split_whitespace().map(str::parse::<u64>).collect::<Result<Vec<_>, _>>().is_ok_and(|parts| matches!(parts[..], [quota, period] if quota <= limits.cpus * period));
+    let rights = u64::from_str_radix(&says("CapBnd"), 16).unwrap_or(u64::MAX);
+    let networks: Vec<String> = fs::read_dir("/sys/class/net").into_iter().flatten().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).filter(|name| name != "lo").collect();
+    let walls = [
+        (says("Seccomp") == "2", "the filter of system calls"),
+        (says("NoNewPrivs") == "1", "the lock on new rights"),
+        // what no job has: rights over the network, the disks, the clock, the modules, the processes and the log of the machine
+        (rights & FORBIDDEN == 0, "the bound of its rights"),
+        (is("/sys/fs/cgroup/memory.max", limits.memory << 20), "the limit of memory"),
+        (is("/sys/fs/cgroup/memory.swap.max", 0), "the limit of swap"),
+        (is("/sys/fs/cgroup/pids.max", limits.processes), "the limit of processes"),
+        (cpus, "the limit of processors"),
+        (networks.is_empty(), "the closed network"),
+        (fs::OpenOptions::new().write(true).open("/proc/sys/kernel/domainname").is_err(), "the lock on /proc/sys"),
+    ];
+    match walls.iter().find(|(stands, _)| !stands) {
+        Some((_, wall)) => Err(format!("the box has not got {wall}")),
+        None => Ok(()),
+    }
+}
+
+/// `azci __box-hold LIMITS [SOCKET PORT]`, the first process of a box: it says `ready`, passes the port on to the socket of the door, and ends when
 /// its input closes, which is when azci outside ends.
 #[cfg(unix)]
 pub fn hold(args: &[String]) -> Result<u8, String> {
-    if let [socket, port] = args {
+    let limits = Limits::small().with(args.first().map_or("", String::as_str))?;
+    if let [_, socket, port] = args {
         let port: u16 = port.parse().map_err(|_| "the port of the door is no number")?;
         let listener = std::net::TcpListener::bind(("127.0.0.1", port)).map_err(|e| format!("the way to the door: {e}"))?;
         let socket = socket.clone();
@@ -718,6 +829,7 @@ pub fn hold(args: &[String]) -> Result<u8, String> {
             }
         });
     }
+    closed(limits)?;
     println!("ready");
     std::io::stdout().flush().map_err(|e| e.to_string())?;
     let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());

@@ -30,7 +30,7 @@ use crate::{
     follow::{self, StepLine},
     job::{Job, Spec, State, Status, Store},
     job_run::{self, StepReport},
-    native_linux, nodejs, own_box, private, runner,
+    native_linux, nodejs, own_box, own_limits, private, runner,
     system::{self, Ended},
     verdict::{JobVerdict, Lane},
     workflow::{self, Workflow},
@@ -204,6 +204,20 @@ fn checkout_with(folder: &Path) -> Result<(PathBuf, PathBuf), String> {
     Ok((PathBuf::from(git_line(folder, &["rev-parse", "--show-toplevel"])?), PathBuf::from(prefix.trim_end_matches('/'))))
 }
 
+/// How the repository of a person is stored, as settings without a login, a program or an address with a token.
+pub fn plain_settings(files: &Path) -> String {
+    let asked = git_line(files, &["config", "--local", "--get-regexp", "^(extensions\\..*|core\\.(repositoryformatversion|filemode|bare|ignorecase|symlinks|precomposeunicode|sparsecheckout|sparsecheckoutcone))$"]).unwrap_or_default();
+    let mut out = String::new();
+    for (name, value) in asked.lines().filter_map(|line| line.split_once(' ')) {
+        let plain = |text: &str| text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+        if let Some((part, key)) = name.split_once('.').filter(|(part, key)| plain(part) && plain(key) && plain(value)) {
+            out.push_str(&format!("[{part}]\n\t{key} = {value}\n"));
+        }
+    }
+    let url = address_of(files).ok().filter(|url| url.starts_with("https://github.com/")).unwrap_or_default();
+    out + &format!("[remote \"origin\"]\n\turl = {url}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n")
+}
+
 /// The folder of the repository that a worktree belongs to.
 pub fn common_folder(files: &Path) -> Option<PathBuf> {
     git_line(files, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).ok().map(PathBuf::from)
@@ -212,6 +226,8 @@ pub fn common_folder(files: &Path) -> Option<PathBuf> {
 pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let mut command = Command::new("git");
     OF_A_REPOSITORY.iter().for_each(|name| drop(command.env_remove(name)));
+    // the settings of the person name hooks and filters of theirs: none of them starts over the files of a job
+    command.env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").args(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]);
     let out = command.arg("-C").arg(dir).args(args).stdin(Stdio::null()).output().map_err(|e| format!("git: {e}"))?;
     if out.status.success() {
         Ok(out.stdout)
@@ -309,10 +325,16 @@ struct Source {
     url: String,
 }
 
+/// The address of the repository without a login that the address of the clone can hold: it is written where a job reads it.
+fn address_of(clone: &Path) -> Result<String, String> {
+    let url = git_line(clone, &["remote", "get-url", "origin"])?;
+    Ok(crate::github::repository(&url).map_or(url, |name| format!("https://github.com/{name}")))
+}
+
 impl Source {
     fn of(from: &Path, sha: &str) -> Result<Source, String> {
         git(from, &["cat-file", "-e", &format!("{sha}^{{commit}}")]).map_err(|_| format!("the clone {} has no commit {sha}", from.display()))?;
-        Ok(Source { common: PathBuf::from(git_line(from, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?), url: git_line(from, &["remote", "get-url", "origin"])? })
+        Ok(Source { common: PathBuf::from(git_line(from, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?), url: address_of(from)? })
     }
 }
 
@@ -325,12 +347,11 @@ fn prepare(dir: &Path, source: &Source, sha: &str, say: &mut dyn FnMut(&str)) ->
     if there.as_ref().is_ok_and(|meta| !meta.is_dir()) {
         return Err("its .git is no folder".to_string());
     }
-    // the repository of the place is made anew: nothing that a job wrote there is obeyed, and no link of it is followed. Only the list of the files
-    // with their times stays, so that what is the same is not written again
+    // the repository of the place is made anew: nothing that a job wrote there is obeyed, and no link of it is followed. The list of the files with
+    // their times is the one that azci kept beside the place, so that what is the same is not written again
     let mut index = None;
     if there.is_ok() {
-        let file = own.join("index");
-        index = fs::symlink_metadata(&file).is_ok_and(|meta| meta.is_file()).then(|| fs::read(&file).ok()).flatten();
+        index = fs::read(index_file(dir)).ok();
         remove_tree(&own)?;
     }
     private::make_folder(dir).map_err(|e| e.to_string())?;
@@ -356,6 +377,7 @@ fn prepare(dir: &Path, source: &Source, sha: &str, say: &mut dyn FnMut(&str)) ->
     }
     git(dir, &["checkout", "-q", "--force", "--detach", sha])?;
     let kept = sweep(dir)?;
+    fs::copy(own.join("index"), index_file(dir)).map_err(|e| crate::fsio::io_error(&own, &e))?;
     if head_of(dir)? != sha {
         return Err(format!("it is not at {sha}"));
     }
@@ -463,6 +485,11 @@ fn used_file(dir: &Path) -> PathBuf {
     dir.with_extension("used")
 }
 
+/// git's list of the files of a place as azci left them for the last job.
+fn index_file(dir: &Path) -> PathBuf {
+    dir.with_extension("index")
+}
+
 /// The bytes that are missing to a twentieth of the disk (at most 10 GB) that stays free: the total and the free kilobytes of it.
 fn short_of(disk: Option<(u64, u64)>) -> u64 {
     disk.map_or(0, |(total, free)| (total / 20).min(10 << 20).saturating_sub(free).saturating_mul(1024))
@@ -510,7 +537,7 @@ pub fn room_line(root: &Path) -> Option<String> {
 /// The folder of the compile cache of this lane. It is not the one of the person: jobs write there, and what they write goes into no program that
 /// the person builds.
 fn cache_folder(root: &Path) -> PathBuf {
-    std::env::var_os("AZCI_CACHE_DIR").filter(|name| !name.is_empty()).map_or_else(|| root.join("box/cache"), PathBuf::from)
+    root.join("box/cache")
 }
 
 /// The bytes that a folder takes on the disk. A file with two names (cargo links its results) counts once, and a link is not followed.
@@ -546,9 +573,10 @@ fn others(dir: &Path) -> Result<Vec<PathBuf>, String> {
     list.split(|b| *b == 0).filter(|name| !name.is_empty()).map(|name| file_name(name.strip_suffix(b"/").unwrap_or(name))).collect()
 }
 
-/// Whether a build tool marked this folder as its cache. A link to one is none.
+/// Whether this is a `target` that cargo marked as its cache. A link to one is none, and a folder of another name that a job marked goes: the next
+/// job would find it in its checkout (`.cargo`).
 fn is_marked(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()) && path.join(CACHE_MARK).is_file()
+    path.file_name().is_some_and(|name| name == "target") && fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()) && path.join(CACHE_MARK).is_file()
 }
 
 /// The build folders of a place, also those of a workspace below its top (`iso/target`). They are looked up without git: the repository of a
@@ -668,9 +696,20 @@ pub fn cache_variables(root: &Path, log: &Path) -> Vec<(String, String)> {
 }
 
 /// Runs `command` for a job: its process group is noted while it runs, so that a cancelled run ends it, and what it leaves running ends with it.
-pub fn run_noted(job: &Job, command: &mut Command, limit: Duration) -> std::io::Result<Ended> {
+/// `watch` ends it when it takes too much of the machine.
+pub fn run_noted(job: &Job, command: &mut Command, limit: Duration, watch: Option<own_limits::Watch>) -> std::io::Result<Ended> {
     let file = job.dir.join(GROUP_FILE);
-    let ended = system::run_watched(command, limit, GRACE, &mut |group| drop(private::write(&file, group.to_string())), &|| job.cancel_requested());
+    let watch = std::cell::RefCell::new(watch);
+    let said = std::cell::Cell::new(false);
+    let too_much = || {
+        said.get()
+            || watch.borrow_mut().as_mut().and_then(own_limits::Watch::over).is_some_and(|why| {
+                crate::ci_log::line(job, &format!("the job was ended: {why}"));
+                said.set(true);
+                true
+            })
+    };
+    let ended = system::run_watched(command, limit, GRACE, &mut |group| drop(private::write(&file, group.to_string())), &|| job.cancel_requested() || too_much());
     let _ = fs::remove_file(&file);
     ended
 }
@@ -679,8 +718,8 @@ pub fn run_noted(job: &Job, command: &mut Command, limit: Duration) -> std::io::
 // the variables of the steps
 
 /// The settings of a machine for its native jobs. A service has none of the variables of the person who installs it: it keeps these.
-static OF_THE_MACHINE: [&str; 10] = [
-    "AZCI_NATIVE_NICE", "AZCI_DISK_MAX_MB", "AZCI_CACHE_DIR", "AZCI_CACHE_MAX_MB", "AZCI_CACHE_REMOTE", "AZCI_RUSTC_CACHE", "AZCI_RUSTC_THROUGH", "AZCI_STEP_KEEP", "CARGO_HOME", "RUSTUP_HOME",
+static OF_THE_MACHINE: [&str; 11] = [
+    "AZCI_NATIVE_NICE", "AZCI_NATIVE_LIMITS", "AZCI_NATIVE_MOST", "AZCI_DISK_MAX_MB", "AZCI_CACHE_MAX_MB", "AZCI_CACHE_REMOTE", "AZCI_RUSTC_CACHE", "AZCI_RUSTC_THROUGH", "AZCI_STEP_KEEP", "CARGO_HOME", "RUSTUP_HOME",
 ];
 
 /// The variables that a service of native jobs is installed with: the settings of the machine that are set now, and the variables that
@@ -816,12 +855,26 @@ fn needs(store: &Path, of: &workflow::Job, plan: &job_run::Plan) -> Result<own_b
     Ok(own_box::Needs { label: of.runs_on.clone(), packages: own_box::packages_in(scripts), node: asked.map(|asked| node(store, asked)).transpose()? })
 }
 
+/// The limits of the line `native` of azci.json, when the owner of this machine has approved it.
+fn approved(store: &Path, checkout: &Path) -> Result<Option<own_limits::Limits>, String> {
+    let loaded = crate::azci_approve::load(store, checkout, None)?;
+    Ok(loaded.rules.asks.iter().find_map(|ask| if let crate::azci_json::Ask::Native(limits) = ask { Some(*limits) } else { None }))
+}
+
+/// The branch that origin names as its own, else master or main, whichever is there.
+fn default_branch(clone: &Path) -> String {
+    let named = git_line(clone, &["symbolic-ref", "-q", "refs/remotes/origin/HEAD"]).ok().and_then(|full| full.strip_prefix("refs/remotes/origin/").map(str::to_string));
+    named.unwrap_or_else(|| if git(clone, &["rev-parse", "-q", "--verify", "refs/remotes/origin/main"]).is_ok() { "main" } else { "master" }.to_string())
+}
+
 impl Own {
     /// `branch`: the run is for this one. `door`: the address of the door of the job, the only way out of its box.
     #[allow(clippy::too_many_arguments)]
     pub fn enter(store: &Store, checkout: &Path, sha: &str, branch: Option<&str>, of: &workflow::Job, plan: &job_run::Plan, door: Option<&str>) -> Result<Own, String> {
         let repo = admitted(&store.root, checkout)?;
-        let name = place_of(&plan.job_env)?;
+        // what a run of another branch leaves is not what the runs of the default branch begin with: a place of its own, and of the caches it reads only
+        let keeps = branch.is_none_or(|branch| branch == default_branch(checkout));
+        let name = place_of(&plan.job_env)? + if keeps { "" } else { "-other" };
         let record = Record::start(store, &of.id, checkout)?;
         let job = record.job.clone();
         let entered = Place::take(&store.root, checkout, &repo, sha, &name, MOST_WAIT, &|| job.cancel_requested(), &mut |text| crate::ci_log::line(&job, text)).and_then(|place| {
@@ -830,7 +883,8 @@ impl Own {
             if let Some(branch) = branch {
                 place.on_branch(branch, sha)?;
             }
-            let outside = own_box::Outside { store: &store.root, job: &job.dir, files: &place.dir, below: Path::new(""), temporary: &temporary, persons: false, repo: &repo, cache: cache_folder(&store.root) };
+            let limits = own_limits::Limits::here(approved(&store.root, checkout)?)?;
+            let outside = own_box::Outside { store: &store.root, limits, stop: &|| job.cancel_requested(), job: &job.dir, files: &place.dir, below: Path::new(""), temporary: &temporary, persons: false, keeps, repo: &repo, cache: cache_folder(&store.root).join(repo.replace('/', "--")) };
             let sealed = own_box::Sealed::start(&outside, &needs(&store.root, of, plan)?, door, &mut |text| crate::ci_log::line(&job, text))?;
             Ok((place, temporary, sealed))
         });
@@ -891,7 +945,8 @@ pub fn supervise(store: &Store, job: &Job) -> (Status, Option<i32>, Option<i32>)
         private::make_folder(&temporary).map_err(|e| format!("{}: {e}", temporary.display()))?;
         let keeper = crate::door_guest::Keeper::for_a_command(store, &folder, job, COMMAND_LIMIT.as_secs())?;
         let (top, below) = checkout_with(&folder)?;
-        let outside = own_box::Outside { store: &store.root, job: &job.dir, files: &top, below: &below, temporary: &temporary, persons: true, repo: &repo, cache: cache_folder(&store.root) };
+        let limits = own_limits::Limits::here(approved(&store.root, &folder)?)?;
+        let outside = own_box::Outside { store: &store.root, limits, stop: &|| job.cancel_requested(), job: &job.dir, files: &top, below: &below, temporary: &temporary, persons: true, keeps: true, repo: &repo, cache: cache_folder(&store.root).join(repo.replace('/', "--")) };
         keeper.notes.iter().for_each(|line| crate::ci_log::line(job, line));
         let wanted = own_box::Needs { label: "ubuntu-24.04".to_string(), packages: own_box::packages_in(std::iter::once(job.spec().command.as_str())), node: None };
         let sealed = own_box::Sealed::start(&outside, &wanted, keeper.address().as_deref(), &mut |text| crate::ci_log::line(job, text))?;
@@ -910,7 +965,7 @@ pub fn supervise(store: &Store, job: &Job) -> (Status, Option<i32>, Option<i32>)
         command.stdin(Stdio::null()).stdout(open()?).stderr(open()?);
         private::like_the_user(&mut command);
         sealed.wake()?;
-        let ended = run_noted(job, &mut command, COMMAND_LIMIT).map_err(|e| format!("podman: {e}"));
+        let ended = run_noted(job, &mut command, COMMAND_LIMIT.min(sealed.left()), Some(sealed.watch(job.log_path()))).map_err(|e| format!("podman: {e}"));
         if let Some((_, pass)) = &pass {
             keeper.end(pass).refused.iter().for_each(|line| crate::ci_log::line(job, &format!("closed: {line}")));
         }

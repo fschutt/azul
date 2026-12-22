@@ -6,7 +6,10 @@
 #
 # AZCI: the program. NEWFOLDER: must not exist; it gets a small repository and a folder of azci, and is left for a look when something is wrong.
 # BOX: the folder `box` of a folder of azci, whose images are used again: to make them takes minutes.
+# EATERS=yes: also jobs that eat memory, processes, disk, files, log, processors and time, in boxes with small limits, while a small command is timed
+# on the machine. Tell who else works there.
 set -euo pipefail
+HERE=$(dirname "$(realpath "$0")")
 AZCI=$(realpath "${1:?usage: native-box-smoke.sh AZCI NEWFOLDER [BOX]}"); W=${2:?}; BOX=${3:-}
 [ ! -e "$W" ] || { echo "$W is there already"; exit 2; }
 mkdir -p "$W/repo/.github/workflows" "$W/home"; W=$(realpath "$W"); chmod 700 "$W/home"
@@ -14,6 +17,8 @@ if [ -n "$BOX" ]; then mkdir -p "$BOX"; ln -s "$(realpath "$BOX")" "$W/home/box"
 cd "$W/repo"
 export AZCI_HOME=$W/home
 MARK="azci-box-smoke-$$"
+# the compile cache of the person's own builds: no job comes near it
+export AZCI_CACHE_DIR=$W/persons-cache; mkdir "$AZCI_CACHE_DIR"
 # what the job must not see: a file of this user, a process of this machine, a server on this machine
 SECRET=$HOME/.$MARK; echo "$MARK" > "$SECRET"
 ( exec -a "$MARK" sleep 100000 ) & OUTSIDE=$!
@@ -40,7 +45,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - run: |
+      - run: ./tries.sh inside # cargo test
+      - if: always()
+        run: |
           ./try.sh "a file of the user" refused "cat $SECRET"
           ./try.sh "the keys of the user" refused "ls $HOME/.ssh /root/.ssh"
           ./try.sh "the folders of the other jobs" refused "ls $W/home/jobs"
@@ -67,6 +74,9 @@ jobs:
           # links in the places that azci writes and reads: to a file of the user, and to the branches of another repository
           for name in log.2 log.3 missing.3; do ln -sf "$SECRET" .azci-job/\$name; done
           ln -sf "$SECRET" /var/lib/azci/rustc-cache.log
+          # a program that git on the machine would start when it looks at the files of the place
+          printf '#!/bin/sh\ntouch %s\n' "$W/trapped" > trap.sh; chmod 755 trap.sh
+          git config core.fsmonitor "$W/home/places/alice--shop/build/trap.sh"
           rm -r .git/refs && ln -s "$W/other/.git/refs" .git/refs
           [ ! -e bad ]
       - if: always()
@@ -79,14 +89,27 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - run: for p in /proc/[0-9]*; do kill -STOP \${p##*/} 2>/dev/null || true; done; echo stopped > stopped; sleep 100000
+      - run: for p in /proc/[0-9]*; do [ \${p##*/} = \$\$ ] || kill -STOP \${p##*/} 2>/dev/null || true; done; echo stopped > stopped; sleep 100000
   after:
     runs-on: ubuntu-24.04
     steps:
       - run: "true"
 Y
+cat > .github/workflows/eaters.yml <<'Y'
+on: workflow_dispatch
+defaults: { run: { shell: bash } }
+jobs:
+  forks: { runs-on: ubuntu-24.04, env: { AZCI_PLACE: a }, steps: [{ run: "b() { b | b & }; b; sleep 25" }] }
+  memory: { runs-on: ubuntu-24.04, env: { AZCI_PLACE: b }, steps: [{ run: "python3 -c 'x = []\nwhile True: x.append(bytearray(10 << 20))'" }] }
+  log: { runs-on: ubuntu-24.04, env: { AZCI_PLACE: a }, steps: [{ run: "yes a line without an end" }] }
+  disk: { runs-on: ubuntu-24.04, env: { AZCI_PLACE: b }, steps: [{ run: "for n in 1 2 3 4 5 6 7 8; do dd if=/dev/zero of=big$n bs=1M count=500 2>/dev/null; sleep 3; done" }] }
+  files: { runs-on: ubuntu-24.04, env: { AZCI_PLACE: a }, steps: [{ run: "mkdir many && cd many && python3 -c 'for n in range(1000000): open(str(n), \"w\").close()'; sleep 200" }] }
+  processors: { runs-on: ubuntu-24.04, env: { AZCI_PLACE: b }, steps: [{ run: "for n in 1 2 3 4 5 6 7 8; do while :; do :; done & done; sleep 25" }] }
+  time: { runs-on: ubuntu-24.04, env: { AZCI_PLACE: a }, steps: [{ run: "sleep 100000" }] }
+Y
 git init -q -b master "$W/other"; git -C "$W/other" -c user.name=t -c user.email=t@localhost commit -q --allow-empty -m other
-git init -q -b master; git config user.name t; git config user.email t@localhost; git remote add origin https://github.com/alice/shop
+cp "$HERE/native-box-tries.sh" tries.sh
+git init -q -b master; git config user.name t; git config user.email t@localhost; git remote add origin https://nobody:not-a-login@github.com/alice/shop
 git add -A; git commit -qm one
 "$AZCI" native allow repo alice/shop --yes > /dev/null
 for round in first second; do
@@ -94,17 +117,19 @@ for round in first second; do
   if "$AZCI" job .github/workflows/hostile.yml hostile --native --at "$(git rev-parse HEAD)" > "$W/$round.txt" 2>&1; then code=0; else code=$?; fi
   echo "$round run: exit $code, $(($(date +%s) - began)) s"
 done
-log=$(ls -t "$W"/home/jobs/*/log | head -1); grep -E '^(ok|WRONG) ' "$log" || tail -30 "$W/second.txt"
+log=$(ls -t "$W"/home/jobs/*/log | head -1); grep -E '^(ok|WRONG|note) ' "$log" || tail -30 "$W/second.txt"
 bad=0
 [ "$code" = 0 ] || bad=1
 says() { if [ "$1" = yes ]; then echo "ok     $2"; else echo "WRONG  $2"; bad=1; fi; }
 job() { "$AZCI" job .github/workflows/hostile.yml "$1" --native --at "$(git rev-parse HEAD)" > "$W/$1.txt" 2>&1; }
 boxes() { CONTAINERS_CONF=$W/home/box/containers.conf podman --root "$(realpath "$W/home/box")/images" --runroot "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/azci-box" ps -aq | wc -l; }
 says "$([ "$(cat "$SECRET")" = "$MARK" ] && echo yes)" "a link of the job leads azci to no file of the user"
+says "$([ ! -e "$W/trapped" ] && echo yes)" "no git of the machine starts a program that a job names"
 says "$(git -C "$W/other" rev-parse -q --verify master > /dev/null && echo yes)" "a link of the job leads azci to no other repository"
 if job gone; then says no "a step that ends everything is red"; else says yes "a step that ends everything is red"; fi
 setsid "$AZCI" job .github/workflows/hostile.yml stays --native --at "$(git rev-parse HEAD)" > "$W/stays.txt" 2>&1 & STAYS=$!
 for _ in $(seq 600); do [ -s "$W/home/places/alice--shop/build/stopped" ] && break; sleep 0.2; done
+./tries.sh outside "$W" || bad=1
 kill -9 "$STAYS" 2>/dev/null; sleep 1
 if job after; then says yes "a job runs after an azci that was killed"; else says no "a job runs after an azci that was killed"; tail -5 "$W/after.txt"; fi
 for _ in $(seq 90); do [ "$(boxes)" = 0 ] && break; sleep 2; done
@@ -120,4 +145,26 @@ one "a command sees the changes that are not committed" 0 'echo new > ../uncommi
 [ -s ../uncommitted ] || { echo "WRONG  the file of the command is not here"; bad=1; }
 cd ..
 if pgrep -f "$MARK-stays" > /dev/null; then echo "WRONG  a program of the job outlives it"; bad=1; else echo "ok     nothing of the job outlives it"; fi
+if [ "${EATERS:-}" = yes ]; then
+  export AZCI_NATIVE_LIMITS="cpus=1 memory=512 processes=128 disk=1500 files=20000 log=5 minutes=1"
+  # the longest that a small command on the machine takes while the boxes run, in milliseconds
+  ( most=0; while [ ! -e "$W/probe.stop" ]; do a=$(date +%s%N); /bin/ls / > /dev/null; b=$(( ($(date +%s%N) - a) / 1000000 )); [ $b -gt $most ] && { most=$b; echo $most > "$W/probe"; }; sleep 0.5; done ) & PROBE=$!
+  eat() { # NAME green|red WORDS-IN-THE-LOG
+    local said how=red
+    if "$AZCI" job .github/workflows/eaters.yml "$1" --native --at "$(git rev-parse HEAD)" > "$W/eat-$1.txt" 2>&1; then how=green; fi
+    said=$(grep -hE "the job was ended|limit|memory" "$W/eat-$1.txt" | head -1 | cut -c1-140)
+    if [ "$how" = "$2" ] && grep -qE "$3" "$W/eat-$1.txt" "$W"/home/jobs/*/log; then echo "ok     eater $1: $how ${said:-}"; else echo "WRONG  eater $1: $how, $2 is right"; tail -3 "$W/eat-$1.txt" | cut -c1-200; touch "$W/eaten"; fi
+  }
+  # two at a time, as two boxes that eat side by side
+  eat forks green . & A=$!; eat memory red . & B=$!; wait $A $B
+  eat log red "its log is over" & A=$!; eat disk red "its files take" & B=$!; wait $A $B
+  eat files red "files, over the" & A=$!; eat processors green . & B=$!; wait $A $B
+  eat time red .
+  touch "$W/probe.stop"; wait $PROBE
+  [ ! -e "$W/eaten" ] || bad=1
+  says "$([ "$(cat "$W/probe")" -lt 1000 ] && echo yes)" "the machine answers while they eat (at most $(cat "$W/probe") ms)"
+  for _ in $(seq 60); do [ "$(boxes)" = 0 ] && break; sleep 2; done
+  says "$([ "$(boxes)" = 0 ] && echo yes)" "no box of an eater stays"
+  unset AZCI_NATIVE_LIMITS
+fi
 [ "$bad" = 0 ] && echo "VERDICT ok" || { echo "VERDICT WRONG, look into $W"; exit 1; }
