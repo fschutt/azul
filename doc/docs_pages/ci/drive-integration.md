@@ -26,7 +26,7 @@ export AZCI_TOOLS=./my-tools
 
 ## Use it
 
-Send the logs and the files of a run to a folder or a drive:
+Send the logs and the files of a run to a folder or a drive. On a drive they are sealed to the public key that `azdrive` was logged in with (`azdrive login --recipient FILE`):
 
 ```bash
 azci run ci:push --logs-to drive:ci/logs --artifacts-to drive:ci/files
@@ -36,7 +36,10 @@ Fetch the outputs of a run to a place:
 
 ```bash
 azci artifacts RUN --to ./out
+azci artifacts RUN --from drive:ci/files --to ./out
 ```
+
+The second line works on every machine that is logged in to the drive. Each file is compared with the digest that the run noted.
 
 Keep the numbers of a run on the Drive:
 
@@ -64,15 +67,17 @@ Then put the files on your Drive with `azdrive`.
 - `drive:FOLDER` in `azci tool replicate --to|--from`.
 - `AZCI_AZDRIVE`: the `azdrive` program to start.
 - `--logs-to PLACE` and `--artifacts-to PLACE`: a folder or a drive (`drive:FOLDER`) that gets the logs and the files of a run.
-- `azci artifacts RUN [--to PLACE]`: fetch the outputs of a run.
+- `azci artifacts`: the runs that have files. `azci artifacts RUN [--to PLACE]`: fetch the outputs of a run, into the folder RUN when no place is named. `--from PLACE`, `--job ID`, `--name ARTIFACT`, `--logs`, `--list`, `--json`.
+- `AZDRIVE_SECRET_FILE`: the secret key that `azdrive` opens the files with.
 - `--metrics-to drive:FOLDER`: a Drive place for the numbers of a run.
 - `azci run --node NAME --out DIR`, `azci files CODE`, `azci get CODE PATH [DEST]` (`-` writes the file to stdout).
 
 ## Limits
 
-- Logs stream to this machine by default.
-- A failed run keeps its logs, up to 1 GB for each place.
-- Files over 100 MB in all stay on their node until they are asked for. Fetch them with `azci artifacts` or `azci get`.
+- The logs and the files of a run stay 14 days on this machine (`azci set runs-days N`). All runs together hold at most the size of `[jobs] max_mb`, and the oldest go first.
+- azci's files stay in a place until you remove them, or for N days with `azci set storage-keep-days N`.
+- On a full drive the oldest files that azci put there go first. With `azci set storage-when-full fail` they stay, and the new files stay on this machine. `azci status` says when a drive was full.
+- An artifact with more than 100 files is one `.tar` file on the drive.
 
 ## Works with
 

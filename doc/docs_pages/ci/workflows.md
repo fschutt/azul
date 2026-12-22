@@ -12,7 +12,7 @@ Every job whose `needs` are done starts at the same time, up to the free slots. 
 
 A job that passed on the node with the same workflow, the same files, tools and engine starts once. The line says `unchanged since run CODE`. A job that publishes or deploys always runs.
 
-A job goes to the node that holds a directory cache for it, else to the node that ran it last, else to any free node.
+A job goes to the node that holds a directory cache for it, else to the node that ran it last, else to the node with the most room. The job with the longest chain of jobs behind it starts first. A job whose machine goes away runs once more on another machine. A job that is lost twice has failed, and so has the run.
 
 A job is skipped, and the summary at the end says why, when it publishes, reads what only GitHub has, needs a tool the store lacks, or needs a machine of another system.
 
@@ -68,6 +68,24 @@ See the plan of a push without running it:
 azci run ci:push --dry --json
 ```
 
+Run every job on one machine:
+
+```bash
+azci run ci:push --node box
+```
+
+Hand a secret to the jobs that read it in their `env:`:
+
+```bash
+azci run ci:push --secret DEPLOY_TOKEN
+```
+
+Deploy the pages of the workflow to your own servers. The folder of `actions/upload-pages-artifact` goes to the network of [azproxy](/pages/proxy/docs) in place of `actions/deploy-pages`:
+
+```bash
+azci run ci:push --pages-to home/www.example.org
+```
+
 Run the steps of one job:
 
 ```bash
@@ -90,12 +108,12 @@ azci export .github/workflows/ci.yml --dir scripts --job test
 
 - `azci check [FILE.yml | ci:EVENT]`: `--json`, `--plan`, `--event NAME`, `--input NAME=VALUE`, `--manifest FILE`, `--no-called`, `--bust-cache NAMES`. Exit 0, or 3 when a job fits none of the nodes.
 - `azci plan [FILE.yml]`: `--steps`, `--explain`, `--json`, `--all`, `--network none|fake:FILE.toml`, `--costs FILE`, `--like JOB`, `--seconds N`, `--event`, `--input`. A made-up network is a file of `[[node]]` entries with `name`, `count`, `os`, `arch`, `cores`, `memory_gb`, `speed`, `link_mbps`, `tier`, `native`, `tools`, `pool`, `start_delay_s`, `queue_delay_s` and `same_os`.
-- `azci run ci:EVENT | FILE.yml`: `--ref REF`, `--as FULLREF` (run the commit as what was pushed to `refs/heads/main` or `refs/tags/v1`), `--base BRANCH` with `--as refs/pull/7/merge`, `--parallel N`, `--dry`, `--no-cache`, `--bust-cache NAMES`, `--manifest FILE`.
+- `azci run ci:EVENT | FILE.yml`: `--ref REF`, `--as FULLREF` (run the commit as what was pushed to `refs/heads/main` or `refs/tags/v1`), `--base BRANCH` with `--as refs/pull/7/merge`, `--node NAME|here`, `--parallel N`, `--secret NAME`, `--logs-to PLACE`, `--artifacts-to PLACE`, `--pages-to NETWORK[/HOST]`, `--pages-percent N`, `--dry`, `--no-cache`, `--bust-cache NAMES`, `--manifest FILE`.
 - `azci job FILE.yml JOB`: `--assume JOB=DIR`, `--collect DIR`, `--native`, `--forge NODE`, `--keep-going`, `--cell VALUE`, `--unknown run|skip`, `--json`.
 - `azci inventory FILE.yml`: jobs, longest chain, programs, actions.
 - `azci export FILE.yml --dir D --job ID`: scripts of the Linux cells, and `D/steps.txt` with a line for each job.
 
-Exit codes of `azci run ci:push`: 0 when every job passed, 1 when a job failed, 3 when a job is left unrun.
+Exit codes of `azci run ci:push` and of `azci watch RUN`: 0 when every job passed, 1 when a job failed, a result was lost or a file you asked for did not arrive, 3 when a job is left unrun, 130 when the run was cancelled.
 
 ## Limits
 

@@ -155,7 +155,8 @@ azci watch CODE --hook ./on-end.sh
 
 ## Limits
 
-- Logs stream to this machine by default. A failed run keeps its logs, up to 1 GB for each place. Files over 100 MB in all stay on their node until they are asked for.
+- The log of a job on another machine comes to this machine while the job runs, once a second and compressed.
+- azci keeps 4 GiB of the disk free, at most a tenth of it (`azci set disk-keep-free SIZE`). Below that the files of finished jobs go, and a new job waits for a machine with room.
 - The watcher service runs at most 2 runs at once. A commit that finds both places taken runs at a later look.
 - A look asks `gh` for the author of at most 10 new pull request heads.
 - A job runs offline. Put what it needs into the files git tracks, or into tools, see [Tools](/ci/docs/tools).

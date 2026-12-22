@@ -8,6 +8,8 @@ A job gets only the secrets it names. You store secrets with `azci secret`, and 
 
 A secret has a scope: a runner, an environment, a repository or the organization. When two scopes hold the same name, the narrowest wins: runner, environment, repository, organization. A job on this machine is the runner `local`. A job on a node is the runner with the name of the node.
 
+A secret goes to another machine of your network sealed to a key that the machine makes for that one job. It stays in memory there and reaches the step over its standard input. The log shows `***` in its place.
+
 With `--store NAME`, the secrets come from that store for this run only. A tool also gets the variables it reads from that store, such as `GH_TOKEN` for `gh`.
 
 ## Set up
@@ -36,6 +38,12 @@ Add the secrets of a repository or an environment:
 
 ```bash
 azci run --secret GH_TOKEN --repo me/ci --env release -- 'gh run list'
+```
+
+Hand it to the jobs of a workflow that read it in their `env:`, such as `TOKEN: ${{ secrets.GH_TOKEN }}`:
+
+```bash
+azci run ci:push --secret GH_TOKEN
 ```
 
 Replace a value with a new random one, or exchange it:
@@ -71,7 +79,8 @@ azci secret to-password-manager
 
 ## Limits
 
-- `azci job` leaves a job that names a secret where it is, and the message says which rule.
+- A workflow job that reads a secret in a script or in the `with:` of an action is left to GitHub. Put the secret in the `env:` of the step.
+- `azci job --forge` leaves a job that names a secret where it is, and the message says which rule.
 
 ## Works with
 
