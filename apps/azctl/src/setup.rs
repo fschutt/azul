@@ -1211,7 +1211,7 @@ pub enum Shape {
 
 /// One secret a screen offers: stored, never shown back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Secret {
+pub struct SecretField {
     /// Its name in the secrets store (`file.key`).
     pub key: &'static str,
     /// Its name on screen (a key of the resources).
@@ -1227,13 +1227,13 @@ pub struct Secret {
 
 /// A secret of a screen's list.
 #[must_use]
-pub const fn secret(key: &'static str, label: &'static str, tip: &'static str, hidden: bool, required: bool, shape: Shape) -> Secret {
-    Secret { key, label, tip, hidden, required, shape }
+pub const fn secret(key: &'static str, label: &'static str, tip: &'static str, hidden: bool, required: bool, shape: Shape) -> SecretField {
+    SecretField { key, label, tip, hidden, required, shape }
 }
 
 /// Why `value` cannot be stored as `x`; none when it can.
 #[must_use]
-pub fn refusal(x: &Secret, value: &str) -> Option<String> {
+pub fn refusal(x: &SecretField, value: &str) -> Option<String> {
     let v = value.trim();
     if v.is_empty() {
         return Some(t_args("azctl-form-missing", &[("what", Arg::from(t(x.label)))]));
@@ -1270,7 +1270,7 @@ pub fn state_note(st: &StepStatus) -> Dom {
 /// A secret's row of `screen`'s list: its name with its tooltip, stored or not, and Change (or
 /// Enter); while its editor is open, the field for the new value with Save and Cancel.
 #[must_use]
-pub fn secret_row(s: &AzCtl, app: &RefAny, screen: &'static str, x: &Secret) -> Row {
+pub fn secret_row(s: &AzCtl, app: &RefAny, screen: &'static str, x: &SecretField) -> Row {
     let set = secret_set(s, x.key) == Some(true);
     let editing = s.setup.open.as_deref() == Some(&format!("{screen}.{}", x.key)[..]);
     let mut cells = vec![tip_words(text(t(x.label)), t(x.tip)), stored_badge(set)];
@@ -1313,7 +1313,7 @@ pub fn secret_act(
     info: &mut CallbackInfo,
     screen: &'static str,
     a: &SetupAct,
-    find: fn(&str) -> Option<Secret>,
+    find: fn(&str) -> Option<SecretField>,
 ) -> bool {
     match a.action {
         "edit" => {

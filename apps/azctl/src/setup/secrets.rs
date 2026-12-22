@@ -10,7 +10,7 @@ use azul::prelude::*;
 use super::calls::{body, SetupBody, SetupCall};
 use super::{
     no_fetches, open_screen, screen_button, secret, secret_act, secret_row, secret_set, status_doc, status_fetch,
-    step_help, step_title, Opens, Secret, SetupAct, SetupAction, SetupScreen, SetupStep, Shape, StepStatus,
+    step_help, step_title, Opens, SecretField, SetupAct, SetupAction, SetupScreen, SetupStep, Shape, StepStatus,
     SECRET_VALUE,
 };
 use crate::l10n::{t, t_args, tr, Arg};
@@ -61,16 +61,16 @@ pub struct Group {
     pub tip: &'static str,
     /// Whether the environment uses the service (a provider's group shows only then).
     pub shown: fn(&AzCtl) -> bool,
-    pub secrets: &'static [Secret],
+    pub secrets: &'static [SecretField],
 }
 
-static DNS: [Secret; 3] = [
+static DNS: [SecretField; 3] = [
     secret("cloudflare.token", "azctl-setup-secret-cf-token", "azctl-setup-secret-cf-token-tip", true, true, Shape::Text),
     secret("cloudflare.zone_id", "azctl-setup-secret-cf-zone", "azctl-setup-secret-cf-zone-tip", false, true, Shape::Text),
     secret("cloudflare.account_id", "azctl-setup-secret-cf-account", "azctl-setup-secret-cf-account-tip", false, true, Shape::Text),
 ];
 
-static OFFSITE: [Secret; 3] = [
+static OFFSITE: [SecretField; 3] = [
     secret("offsite.url", "azctl-setup-secret-offsite-url", "azctl-setup-secret-offsite-url-tip", false, true, Shape::Https),
     secret("offsite.user", "azctl-setup-secret-offsite-user", "azctl-setup-secret-offsite-user-tip", false, true, Shape::Text),
     secret("offsite.password", "azctl-setup-secret-offsite-password", "azctl-setup-secret-offsite-password-tip", true, true, Shape::Text),
@@ -104,7 +104,7 @@ pub fn groups() -> [Group; 2] {
 
 /// The secret `key` of the screen.
 #[must_use]
-pub fn find(key: &str) -> Option<Secret> {
+pub fn find(key: &str) -> Option<SecretField> {
     groups().iter().flat_map(|g| g.secrets.iter()).find(|x| x.key == key).copied()
 }
 

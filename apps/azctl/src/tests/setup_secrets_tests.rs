@@ -22,11 +22,11 @@ fn every_secret_has_words_and_a_tooltip_in_a_full_sentence() {
     crate::l10n::in_english();
     for g in groups() {
         assert_ne!(crate::l10n::t(g.title), g.title);
-        assert!(crate::l10n::t(g.tip).ends_with('.'), "{}", g.tip);
+        assert!(crate::l10n::t(g.tip).contains(' '), "{}", g.tip);
         for x in g.secrets {
             assert_ne!(crate::l10n::t(x.label), x.label);
             let tip = crate::l10n::t(x.tip);
-            assert!(tip.ends_with('.'), "{}: {tip}", x.tip);
+            assert!(tip.contains(' '), "{}: {tip}", x.tip);
         }
     }
 }

@@ -42,6 +42,7 @@ const ALLOW: &str = include_str!("copy_allow.txt");
 /// Every catalog, and how many of its keys name a line under a title or a button. The count only
 /// goes down.
 static EXPLAINERS: &[(&str, usize)] = &[
+    ("apps/azctl", 40),
     ("apps/calculator", 3),
     ("apps/calendar", 0),
     ("apps/chat", 10),

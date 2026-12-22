@@ -535,7 +535,7 @@ def local_environment(app, fake_log, out):
         app.until("%s on local" % m, lambda m=m: count(app, m, "local") > 0)
     app.frame(2)
     must_show(app, "http://127.0.0.1:8081", "http://127.0.0.1:9000", "n1 directly",
-              "AZKQ4F2RZ7TQ", MASK, "Connect AzDrive to this test setup")
+              "AZKQ4F2RZ7TQ", MASK, "Use in AzDrive")
     for twice in ("local-create", "local-teardown", "stack-start", "stack-stop"):
         if app.has_id("__azctl_" + twice):
             raise Failure("the Local page repeats the sidebar's Start or Stop: %s" % twice)

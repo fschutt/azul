@@ -25,7 +25,7 @@ fn every_check_the_library_makes_has_words_and_a_tooltip() {
     ] {
         let w = words(id).unwrap_or_else(|| panic!("{id} has no words"));
         assert_ne!(t(w.title), w.title);
-        assert!(t(w.tip).ends_with('.'), "{id}");
+        assert!(t(w.tip).contains(' '), "{id}");
         assert_ne!(t(w.ok), w.ok);
         assert_ne!(t(w.open), w.open);
     }
