@@ -115,9 +115,10 @@ pub fn pages_view(mut pages: Vec<Page>, selected: usize, phone: bool) -> Dom {
         for page in pages {
             column.add_child(
                 Dom::create_h2_with_text(label(&page.name))
-                    .with_css("margin: 16px 0px 8px 0px; font-size: 20px; font-weight: 400; color: system:text;"),
+                    .with_css("margin: 16px 0px 8px 0px; font-size: 20px; font-weight: 400; flex-shrink: 0; color: system:text;"),
             );
-            column.add_child(page.content.with_css("flex-grow: 0; padding: 0px; overflow-y: visible;"));
+            // each page as tall as it is: the column scrolls, a page that gave way would lie over the next one
+            column.add_child(page.content.with_css("flex-grow: 0; flex-shrink: 0; padding: 0px; overflow-y: visible;"));
         }
         return column;
     }

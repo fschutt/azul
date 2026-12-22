@@ -263,7 +263,7 @@ fn form_view<S: Host>(dav: &DavUi, form: &Form, app: &RefAny) -> Dom {
     if form.busy {
         children.push(note("azdav-searching"));
     } else if let Some(trouble) = &form.trouble {
-        children.push(note(&t_text(&trouble.words())).with_id("dav-trouble"));
+        children.push(note(&t_text(&trouble.words())).with_id("dav-trouble").with_css("color: system:danger; opacity: 1;"));
     }
     let go = match &form.trouble {
         Some(Trouble::OtherHost(_)) => "azdav-send-there",

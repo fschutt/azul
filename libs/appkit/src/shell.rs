@@ -285,6 +285,25 @@ pub fn dress_ribbon(ribbon: Ribbon, strip: &Strip) -> Ribbon {
     }
 }
 
+/// [`dress_ribbon`] for an app whose commands no icon tells apart (five orders of a list, a card and a list to print): a phone's buttons
+/// are words. A desktop shows both as ever.
+#[must_use]
+pub fn dress_ribbon_in_words(ribbon: Ribbon, strip: &Strip) -> Ribbon {
+    let dressed = dress_ribbon(ribbon, strip);
+    if strip.phone { dressed.with_button_face(RibbonButtonFace::Text) } else { dressed }
+}
+
+/// The most buttons a phone's pane has beside its title.
+const BUTTONS_BESIDE_A_TITLE: usize = 3;
+
+/// `preview` with `title` over it. With more than three buttons beside it a phone would cut the title to a letter or two: it is not
+/// drawn then, and a screen reader still says it. `buttons` are the ones of the header: the details and what stands at its end.
+#[must_use]
+pub fn titled_pane(preview: Preview, title: &str, buttons: usize, phone: bool) -> Preview {
+    let shown = if phone && buttons > BUTTONS_BESIDE_A_TITLE { "" } else { title };
+    preview.with_title(shown).with_accessibility_name(title)
+}
+
 /// The layout of one frame: what the app's pieces (the ribbon, the document) are built against, and the frame they go into.
 pub struct Shell {
     /// The strip the ribbon is laid out in.

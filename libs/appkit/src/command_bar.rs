@@ -134,7 +134,7 @@ pub trait BarHost: 'static {
     fn show_shortcuts(&mut self, _info: &mut CallbackInfo, _app: &RefAny) -> bool {
         false
     }
-    /// Whether the app has a page of keys. Without one `/shortcuts` is not listed.
+    /// Whether the app has a page of keys. Without one `/shortcuts` is not listed, and on a phone it never is: it has no keys to name.
     fn has_shortcuts(&self) -> bool {
         false
     }
@@ -180,7 +180,7 @@ fn say_in(info: &CallbackInfo, text: &str) -> String {
 
 /// The commands with their words and reasons, said by `say`.
 fn context<S: BarHost>(host: &S, say: &dyn Fn(&str) -> String) -> Ctx<'static> {
-    let registry = Registry::new(host.commands(), host.has_shortcuts(), host.bar().limits().max_commands);
+    let registry = Registry::new(host.commands(), host.has_shortcuts() && !host.phone(), host.bar().limits().max_commands);
     let mut titles = Vec::with_capacity(registry.count());
     let mut reasons = Vec::with_capacity(registry.count());
     for index in 0..registry.count() {
