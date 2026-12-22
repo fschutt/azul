@@ -337,6 +337,7 @@ pub mod recovery_health;
 mod jobs;
 /// "New folder from template", "Package as page" and `/deploy`: a folder of this computer as one page for a proxy of azproxy.
 mod page_deploy;
+mod page_send;
 /// The templates of "New folder from template": plain data, capped.
 mod page_templates;
 pub mod keys;
@@ -1211,6 +1212,8 @@ pub(crate) enum Popup {
         error: azul_appkit::l10n::Text,
         busy: bool,
     },
+    /// "Send to admin": the form, and what became of the pages that were sent (`page_send`).
+    PageSend(Box<page_send::Dialog>),
     /// Options > Drives > "Receipts": everything this computer paid, newest first, for any
     /// drive - one still in the list or not - each page saved as a PDF (ENT27-B06).
     Receipts {
@@ -3805,6 +3808,11 @@ pub(crate) extern "C" fn on_job_done(
                 changed_here(&mut info, &handle, s);
             }
             PageDone::Template(Err(e)) => s.error(failed("azdrive-page-template-failed", &e)),
+            PageDone::Send(done) => {
+                if page_send::done(s, *done) {
+                    changed_here(&mut info, &handle, s);
+                }
+            }
             PageDone::Page(made) => match *made {
                 Ok(made) => {
                     println!("AZDRIVE_DONE page {}", made.plan.out.display());

@@ -88,7 +88,7 @@ fn a_local_file_has_a_share_row_after_open_where_the_platform_shares() {
     assert!(!with[2].danger);
     assert!(labels.contains(&"azdrive-sheet-share"));
     assert_eq!(item_rows(&file("a.pdf"), true, true).len(), 7, "a cloud file: no Share");
-    assert_eq!(item_rows(&folder("src"), false, true).len(), 8, "a folder: no Share, but Package as page");
+    assert_eq!(item_rows(&folder("src"), false, true).len(), 9, "a folder: no Share, but Package as page and Send to admin");
     assert_eq!(item_rows(&file("a.pdf"), false, false).len(), 7, "no share sheet: no Share");
     assert_eq!(with.len(), 8);
 }
@@ -99,11 +99,14 @@ fn a_local_folder_has_a_package_as_page_row_before_properties() {
     let rows = item_rows(&folder("site"), false, false);
     let names = labels(&rows);
     let at = names.iter().position(|label| *label == "azdrive-menu-package-page").expect("the row of a local folder");
-    assert_eq!(names[at + 1], "azdrive-menu-properties");
+    assert_eq!(names[at + 1], "azdrive-menu-send-page");
+    assert_eq!(names[at + 2], "azdrive-menu-properties");
     assert_eq!(rows[at].act, ItemAct::Do(Action::PackageAsPage));
     assert_eq!(rows[at].icon, "web");
     assert!(!labels(&item_rows(&folder("site"), true, false)).contains(&"azdrive-menu-package-page"), "a cloud folder: none");
     assert!(!labels(&item_rows(&file("site.html"), false, false)).contains(&"azdrive-menu-package-page"), "a file: none");
+    assert!(labels(&item_rows(&file("site.sdt"), false, false)).contains(&"azdrive-menu-send-page"), "a page is sent as it is");
+    assert!(!labels(&item_rows(&file("site.sdt"), true, false)).contains(&"azdrive-menu-send-page"), "not from a cloud drive");
 }
 
 /// A phone has no context menu: an item in the trash is put back from its sheet, and nothing

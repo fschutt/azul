@@ -424,7 +424,11 @@ fn share_tab(s: &DriveState, app: &RefAny) -> RibbonTab {
         ))
         .with_group(group(
             "azdrive-group-pages",
-            vec![large(button(s, app, "web", "azdrive-ribbon-package-page", Action::PackageAsPage))],
+            vec![
+                large(button(s, app, "web", "azdrive-ribbon-package-page", Action::PackageAsPage)),
+                large(button(s, app, "how_to_reg", "azdrive-ribbon-send-page", Action::SendPage)),
+                small(button(s, app, "outbox", "azdrive-ribbon-sent-pages", Action::SentPages)),
+            ],
         ))
         .with_group(group(
             "azdrive-group-cloud",

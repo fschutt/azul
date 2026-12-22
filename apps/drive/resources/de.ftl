@@ -2876,3 +2876,45 @@ azdrive-hosts-folder-there = In diesem Ordner gibt es schon einen Ordner mit dem
 azdrive-hosts-not-written = Die Dateien konnten nicht geschrieben werden.
 azdrive-hosts-key-left = Der neue Schlüssel steht noch in der Liste. Entfernen Sie ihn.
 azdrive-hosts-failed = Backup-Server:
+
+# "An Admin senden": eine Seite geht an den Admin, der sie freigibt
+azdrive-menu-send-page = An Admin senden
+azdrive-ribbon-send-page = An Admin senden
+azdrive-ribbon-sent-pages = Gesendete Seiten
+azdrive-why-send-page = Wählen Sie einen Ordner oder eine .sdt-Datei aus.
+azdrive-send-title = An Admin senden
+azdrive-send-looking = Ihre Laufwerke werden durchsucht ...
+azdrive-send-statements = Texte der Datenbankanweisungen: { $file }
+azdrive-send-no-admin = Auf Ihren offenen Laufwerken nimmt kein Admin Seiten an. Öffnen Sie das Laufwerk, das Sie mit Ihrem Admin teilen, und versuchen Sie es erneut.
+azdrive-send-admin = Admin
+azdrive-send-admin-code = Code des Admins: { $code }
+azdrive-send-name = Ihr Name
+azdrive-send-message = Notiz
+azdrive-send-expires = Läuft ab nach
+azdrive-send-days = { $count ->
+    [one] 1 Tag
+   *[other] { $count } Tagen
+}
+azdrive-send-go = Senden
+azdrive-send-sending = Wird gesendet ...
+azdrive-send-done = Die Seite wurde an { $name } gesendet.
+azdrive-send-err-name = Geben Sie Ihren Namen ein.
+azdrive-send-err-other-key = Diese Seite wurde auf einem anderen Computer verpackt. Verpacken Sie den Ordner auf diesem Computer und senden Sie ihn erneut.
+azdrive-send-err-package = Die Seite kann nicht gesendet werden: { $detail }
+azdrive-send-err-statements = Die Datenbankanweisungen sind nicht lesbar: { $detail }
+azdrive-send-err-answered = Die Anfrage ist bereits beantwortet.
+azdrive-send-err-drive = Das Laufwerk hat nicht geantwortet: { $detail }
+azdrive-send-err-drive-closed = Das Laufwerk ist nicht offen. Öffnen Sie es und versuchen Sie es erneut.
+azdrive-send-err-other = Die Seite wurde nicht gesendet: { $detail }
+azdrive-sent-title = Gesendete Seiten
+azdrive-sent-none = Es wurde noch keine Seite gesendet.
+azdrive-sent-code = Ihr Code: { $code }
+azdrive-sent-head = { $host }, Version { $version }
+azdrive-sent-waiting = Wartet auf { $name }, bis { $date }
+azdrive-sent-approved = Freigegeben von { $name }, { $date }
+azdrive-sent-approved-later = Freigegeben von { $name }, { $date }. Spätere Versionen, die nichts Neues verlangen, gehen ebenfalls live.
+azdrive-sent-refused = Abgelehnt von { $name }, { $date }: { $reason }
+azdrive-sent-withdrawn = Zurückgezogen
+azdrive-sent-expired = Abgelaufen
+azdrive-sent-withdraw = Zurückziehen
+azdrive-sent-check = Jetzt prüfen

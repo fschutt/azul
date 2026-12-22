@@ -1403,6 +1403,7 @@ dependencies = [
  "azlin-cloud-kit",
  "azlin-forge",
  "azlin-forge-ui",
+ "azlin-page-approval",
  "azlin-pay",
  "azlin-sdt",
  "azlin-search",
@@ -1894,6 +1895,17 @@ dependencies = [
  "roxmltree 0.21.2",
  "sha1 0.10.7",
  "zip 9.8.2",
+]
+
+[[package]]
+name = "azlin-page-approval"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-sdt",
+ "azlin-storage",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2521,6 +2533,8 @@ dependencies = [
  "azlin-deliver",
  "azlin-mail-core",
  "azlin-mesh-requests",
+ "azlin-page-approval",
+ "azlin-sdt",
  "azlin-start-mode",
  "azlin-storage",
  "azlin-storage-azul",

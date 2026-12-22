@@ -27,7 +27,7 @@
 use std::{
     any::Any,
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
 };
 
@@ -36,7 +36,7 @@ use azlin_sdt::{
     custody::{self, Custody, KeyShelf, ShelfError, Zeroizing, OWNER_ITEM},
     pack::{self, Packaged, AZPROXY_VERSION},
     proxy::{self, Target},
-    Kind, Limits, SdtError,
+    Kind, Limits, OwnerKeys, SdtError,
 };
 use azul_appkit::l10n::{Phrase, Text};
 use azlin_sdt::rng::{OsRng, Rng};
@@ -362,32 +362,51 @@ fn error_words(error: &SdtError) -> Text {
 /// The words for what could not be done: the keyring, an owner key of an earlier azproxy that is still a file, a
 /// folder the packager refuses (no `azproxy.json`, a cap, a link, a name that looks like a secret), the disk.
 pub(crate) fn package(plan: &Plan, owner: &dyn KeyringStore, now: u64, rng: &mut dyn Rng) -> Result<Made, Text> {
+    let (packaged, notes) = package_folder(&plan.home, &plan.folder, &plan.out, owner, now, rng)?;
+    Ok(Made { packaged, plan: plan.clone(), notes })
+}
+
+/// The owner keys of this computer, made when there are none.
+///
+/// # Errors
+///
+/// The words for what the keyring says, and for an owner key of an earlier azproxy that is still a file in `home`.
+pub(crate) fn owner_keys(home: &Path, owner: &dyn KeyringStore, rng: &mut dyn Rng) -> Result<OwnerKeys, Text> {
     let shelf = Ring(owner);
     match shelf.get() {
         Ok(Some(_)) => {}
-        Ok(None) if plan.home.join(LEGACY_KEY_FILE).is_file() => {
-            return Err(Phrase::new("azdrive-page-old-key-file").arg("file", plan.home.join(LEGACY_KEY_FILE).display().to_string()).into());
+        Ok(None) if home.join(LEGACY_KEY_FILE).is_file() => {
+            return Err(Phrase::new("azdrive-page-old-key-file").arg("file", home.join(LEGACY_KEY_FILE).display().to_string()).into());
         }
         // azproxy put the key into the keyring, and the keyring shows none: a second key would make pages that the proxies refuse
-        Ok(None) if plan.home.join(KEY_NOTE_FILE).is_file() => return Err(Phrase::new("azdrive-page-key-not-shown").into()),
+        Ok(None) if home.join(KEY_NOTE_FILE).is_file() => return Err(Phrase::new("azdrive-page-key-not-shown").into()),
         Ok(None) => {}
         Err(error) => return Err(key_words(&Custody::Shelf(error))),
     }
-    let keys = custody::owner_keys(&shelf, true, rng).map_err(|error| key_words(&error))?;
-    if let Some(parent) = plan.out.parent() {
+    custody::owner_keys(&shelf, true, rng).map_err(|error| key_words(&error))
+}
+
+/// Packages `folder` into the file `out` and notes the build; what could not be noted is said in the phrases.
+///
+/// # Errors
+///
+/// As [`package`].
+pub(crate) fn package_folder(home: &Path, folder: &Path, out: &Path, owner: &dyn KeyringStore, now: u64, rng: &mut dyn Rng) -> Result<(Packaged, Vec<Phrase>), Text> {
+    let keys = owner_keys(home, owner, rng)?;
+    if let Some(parent) = out.parent() {
         fs::create_dir_all(parent).map_err(|error| Phrase::new("azdrive-page-err-io").arg("detail", format!("{}: {error}", parent.display())))?;
     }
     let generator = format!("azdrive {}", env!("CARGO_PKG_VERSION"));
-    let request = pack::Request { folder: &plan.folder, out: &plan.out, version: None, allow: &[], now, until: None, generator: &generator, program_version: AZPROXY_VERSION };
-    let packaged = pack::pack(&request, &mut LocalLedger { home: &plan.home }, &keys, &Limits::default(), rng).map_err(|error| error_words(&error))?;
+    let request = pack::Request { folder, out, version: None, allow: &[], now, until: None, generator: &generator, program_version: AZPROXY_VERSION };
+    let packaged = pack::pack(&request, &mut LocalLedger { home }, &keys, &Limits::default(), rng).map_err(|error| error_words(&error))?;
     let mut notes = Vec::new();
     for host in &packaged.hosts {
         let build = Build { version: packaged.version, root: packaged.build_id, time: now };
-        if let Err(error) = builds::record(&plan.home, host, build) {
+        if let Err(error) = builds::record(home, host, build) {
             notes.push(Phrase::new("azdrive-page-builds-not-kept").arg("host", host.clone()).arg("why", error.detail));
         }
     }
-    Ok(Made { packaged, plan: plan.clone(), notes })
+    Ok((packaged, notes))
 }
 
 /// Puts the file of an [`Delivery::Upload`] into its bucket, at its object. Any other delivery has nothing to send.
@@ -444,6 +463,8 @@ pub(crate) enum PageDone {
     Template(Result<String, DriveError>),
     /// A page: what was made, or the words for what failed.
     Page(Box<Result<Made, Text>>),
+    /// "Send to admin" ([`crate::page_send`]).
+    Send(Box<crate::page_send::Done>),
 }
 
 /// The work of "New folder from template", "Package as page" and `/deploy`, for a worker thread.
@@ -452,6 +473,8 @@ pub(crate) enum PageJob {
     Template { drive: Arc<dyn Drive>, index: usize, key: String },
     /// A page by a plan, at the time `now`. `upload` is the drive of a plan that puts the file into a bucket.
     Package { plan: Box<Plan>, upload: Option<Arc<dyn Drive>>, now: u64 },
+    /// A step of "Send to admin".
+    Send(Box<crate::page_send::Work>),
 }
 
 impl PageJob {
@@ -460,9 +483,13 @@ impl PageJob {
         true
     }
 
-    /// Whether the job asks the keyring: only the page does, for the owner key.
-    pub(crate) const fn needs_owner_key(&self) -> bool {
-        matches!(self, PageJob::Package { .. })
+    /// Whether the job asks the keyring: only what signs does, for the owner key.
+    pub(crate) fn needs_owner_key(&self) -> bool {
+        match self {
+            PageJob::Package { .. } => true,
+            PageJob::Send(work) => work.signs(),
+            PageJob::Template { .. } => false,
+        }
     }
 
     /// Does the work. `owner` is the keyring of the owner key.
@@ -473,6 +500,7 @@ impl PageJob {
                 let made = package(&plan, owner, now, &mut OsRng).and_then(|made| send(&made, upload.as_deref()).map(|()| made));
                 PageDone::Page(Box::new(made))
             }
+            PageJob::Send(work) => PageDone::Send(Box::new(crate::page_send::run(*work, owner))),
         }
     }
 }

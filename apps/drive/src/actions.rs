@@ -105,6 +105,10 @@ pub(crate) enum Action {
     NewFromTemplate(usize),
     /// The selected folder (else the open one) as one page for a proxy of azproxy, next to the folder.
     PackageAsPage,
+    /// The page (a folder, or a `.sdt` file) goes to an admin who approves it ("Send to admin").
+    SendPage,
+    /// What became of the pages that were sent.
+    SentPages,
     /// `/deploy [proxy]`: the same, and the file goes where the proxy follows.
     Deploy(String),
     Download,
@@ -309,6 +313,8 @@ pub(crate) fn refused_while_picking(action: &Action) -> bool {
             | Action::Zip
             | Action::NewFromTemplate(_)
             | Action::PackageAsPage
+            | Action::SendPage
+            | Action::SentPages
             | Action::Deploy(_)
             | Action::Download
             | Action::Upload
@@ -344,6 +350,7 @@ pub(crate) fn refused_read_only(action: &Action) -> bool {
             | Action::Zip
             | Action::NewFromTemplate(_)
             | Action::PackageAsPage
+            | Action::SendPage
             | Action::Deploy(_)
     )
 }
@@ -410,6 +417,7 @@ pub(crate) fn why_not(s: &DriveState, action: &Action) -> Option<String> {
         Action::NewFolder | Action::NewItemMenu | Action::NewTextDocument
         | Action::NewEmptyFile | Action::NewFromTemplate(_) | Action::Upload | Action::SelectAll
         | Action::InvertSelection => need_folder(),
+        Action::SendPage => need_folder().or_else(|| crate::page_send::source(s).err().map(String::from)),
         Action::PackageAsPage | Action::Deploy(_) => need_folder().or_else(|| page_source(s).err().map(String::from)),
         Action::SelectNone => need_selection(),
         Action::Download => need_selection(),
@@ -607,6 +615,8 @@ pub(crate) fn run_action(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveSta
         Action::Zip => zip_selected(info, app, s),
         Action::NewFromTemplate(index) => new_from_template(info, app, s, index),
         Action::PackageAsPage => package_as_page(info, app, s, false, ""),
+        Action::SendPage => crate::page_send::open_form(info, app, s),
+        Action::SentPages => crate::page_send::open_sent(info, app, s),
         Action::Deploy(args) => package_as_page(info, app, s, true, &args),
         Action::Download => download_selected(info, app, s),
         Action::Upload => {
@@ -3558,7 +3568,7 @@ fn new_from_template(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, 
 /// # Errors
 ///
 /// The key of the words that say why not.
-fn page_source(s: &DriveState) -> Result<(PathBuf, PathBuf), &'static str> {
+pub(crate) fn page_source(s: &DriveState) -> Result<(PathBuf, PathBuf), &'static str> {
     let index = s.current_drive().ok_or("azdrive-why-open-folder")?;
     let root = s.local_root(index).ok_or("azdrive-why-page-local")?;
     let selected = s.single_selected().filter(|entry| entry.is_folder && s.selection.len() == 1).map(|entry| entry.key.as_str());
@@ -4074,6 +4084,9 @@ pub(crate) fn context_menu(app: &RefAny, s: &DriveState) -> Menu {
         ]);
         if one_folder {
             items.push(item("azdrive-menu-package-page", Action::PackageAsPage));
+        }
+        if crate::page_send::source(s).is_ok() {
+            items.push(item("azdrive-menu-send-page", Action::SendPage));
         }
         items.extend([
             item("azdrive-menu-copy-path", Action::CopyPath),

@@ -2878,3 +2878,45 @@ azdrive-hosts-folder-there = This folder already has a folder with the name of t
 azdrive-hosts-not-written = The files could not be written.
 azdrive-hosts-key-left = The new key is still in the list. Remove it.
 azdrive-hosts-failed = Backup servers:
+
+# "Send to admin": a page goes to the admin who approves it
+azdrive-menu-send-page = Send to admin
+azdrive-ribbon-send-page = Send to admin
+azdrive-ribbon-sent-pages = Sent pages
+azdrive-why-send-page = Select a folder or a .sdt file.
+azdrive-send-title = Send to admin
+azdrive-send-looking = Looking at your drives ...
+azdrive-send-statements = Texts of the database statements: { $file }
+azdrive-send-no-admin = No admin takes pages on your open drives. Open the drive you share with your admin and try again.
+azdrive-send-admin = Admin
+azdrive-send-admin-code = Code of the admin: { $code }
+azdrive-send-name = Your name
+azdrive-send-message = Note
+azdrive-send-expires = Expires after
+azdrive-send-days = { $count ->
+    [one] 1 day
+   *[other] { $count } days
+}
+azdrive-send-go = Send
+azdrive-send-sending = Sending ...
+azdrive-send-done = The page was sent to { $name }.
+azdrive-send-err-name = Enter your name
+azdrive-send-err-other-key = Another computer packaged this page. Package the folder on this computer and send it again.
+azdrive-send-err-package = The page cannot be sent: { $detail }
+azdrive-send-err-statements = The database statements cannot be read: { $detail }
+azdrive-send-err-answered = The request is answered already.
+azdrive-send-err-drive = The drive did not answer: { $detail }
+azdrive-send-err-drive-closed = The drive is not open. Open it and try again.
+azdrive-send-err-other = The page was not sent: { $detail }
+azdrive-sent-title = Sent pages
+azdrive-sent-none = No page was sent yet.
+azdrive-sent-code = Your code: { $code }
+azdrive-sent-head = { $host }, version { $version }
+azdrive-sent-waiting = Waits for { $name }, until { $date }
+azdrive-sent-approved = Approved by { $name }, { $date }
+azdrive-sent-approved-later = Approved by { $name }, { $date }. Later versions that ask for nothing new go live too.
+azdrive-sent-refused = Refused by { $name }, { $date }: { $reason }
+azdrive-sent-withdrawn = Withdrawn
+azdrive-sent-expired = Expired
+azdrive-sent-withdraw = Withdraw
+azdrive-sent-check = Check now
