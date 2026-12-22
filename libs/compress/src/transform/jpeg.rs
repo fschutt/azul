@@ -8,6 +8,7 @@ use std::time::Instant;
 use zeroize::Zeroizing;
 
 use super::{
+    allowance::takes_picture,
     lepton,
     records::{verified, Allowed, Piece},
     scan::find_jpegs,
@@ -40,7 +41,7 @@ pub(crate) fn pieces<'a>(data: &'a [u8], min_len: usize, work: &mut Work<'_>) ->
         }
         at = span.end;
         let jpeg = &data[span.start..span.end];
-        if !work.has_time(Job::Lepton, span.len() as u64) {
+        if !work.has_time(Job::Lepton, span.len() as u64) || !takes_picture(&span) {
             work.jpeg.over_budget += 1;
             pieces.push(Piece::Literal(jpeg));
             continue;

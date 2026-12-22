@@ -35,15 +35,16 @@
 //! of the stream's hash too, with a count: the first try that does not come back leaves `1`, and
 //! a read that finds the marker counts up and goes on - an app that was only quit or killed
 //! meanwhile reads the file all the same, and removes the marker - until a stream has ended the
-//! program [`DECODE_TRIES`] times: then it is refused by name instead of looped on. The first abort
-//! is not prevented: that needs a process of its own for the decoder, with a time limit - AR4's
-//! option 2, which ARCH28 Q24 leaves unbuilt ("not now: process isolation is a product-sized
-//! change; panics are removed first"). That residual risk stands: ONE crash per malformed stream
-//! (and a stream is as many streams as a member cares to vary its bytes), then at most
-//! [`DECODE_TRIES`] in all for each of them.
+//! program [`DECODE_TRIES`] times: then it is refused by name instead of looped on.
+//!
+//! Since the wall ([`super::wall`]) a panic is no abort any more: it is an error of that file, and
+//! the program goes on. The pill stays for the ends no wall inside the process holds (a stack that
+//! overflows, memory that cannot be had, a system that kills the program for its memory), and it
+//! remembers the content of a panic: [`stopped`] writes that all its tries are over, because a panic
+//! is no guess as a kill is.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -52,6 +53,8 @@ use std::{
 };
 
 use azul_crypto::hash::blake3_256;
+
+use crate::error::{damaged, Error};
 
 /// What entering the analysis of a file came to.
 pub(crate) enum Entered {
@@ -71,6 +74,11 @@ pub(crate) const DECODE_TRIES: u32 = 3;
 /// How many analyses of the same content may begin without having come back before the next is
 /// refused ([`Marker::enter`]): one that was only quit or killed is one try, not a verdict.
 pub(crate) const ANALYSIS_TRIES: u32 = 3;
+
+/// The version of the decoders behind the wall (Lepton, preflate, brotli). A record of a panic holds
+/// for this version only, so a good file that one of them could not read is read after the update that
+/// mends it. Add one with every change of theirs.
+const DECODERS: u32 = 1;
 
 /// How long a record of aborted tries stands: an abort of a month ago was a kill, a shutdown or an
 /// update and not a pattern, so the count begins again. Bounds a crash loop to [`ANALYSIS_TRIES`]
@@ -116,6 +124,7 @@ impl Kind {
 
 /// The marker of an analysis (or a decode) under way; the record goes when the last one of this
 /// process for its content is dropped (it came back).
+#[derive(Debug)]
 pub(crate) struct Marker {
     path: PathBuf,
 }
@@ -127,6 +136,53 @@ static HELD: Mutex<BTreeMap<PathBuf, u32>> = Mutex::new(BTreeMap::new());
 
 fn held_markers() -> MutexGuard<'static, BTreeMap<PathBuf, u32>> {
     HELD.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The contents whose decode or analysis panicked behind the wall ([`super::wall`]) in this process.
+/// A thread that stopped keeps its memory, and a sync that reads the same file again every minute
+/// would stop one a minute.
+static STOPPED: Mutex<BTreeSet<[u8; 32]>> = Mutex::new(BTreeSet::new());
+
+/// How many contents [`STOPPED`] holds at most; the wall itself takes far fewer in a shipped build.
+const STOPPED_LIMIT: usize = 4096;
+
+fn stopped_contents() -> MutexGuard<'static, BTreeSet<[u8; 32]>> {
+    STOPPED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether `input` has stopped a decoder of this process. Nothing is hashed while none has.
+pub(crate) fn has_stopped(input: &[u8]) -> bool {
+    let any = !stopped_contents().is_empty();
+    any && stopped_contents().contains(&blake3_256(input))
+}
+
+/// `input` has stopped a decoder: this process does not try it again, and neither does the next
+/// start (`marker`'s record says so) until the record is old or the decoders are others
+/// ([`DECODERS`]).
+pub(crate) fn stopped(input: &[u8], marker: Option<Marker>) {
+    let mut contents = stopped_contents();
+    if contents.len() < STOPPED_LIMIT {
+        contents.insert(blake3_256(input));
+    }
+    drop(contents);
+    if let Some(marker) = marker {
+        marker.condemn();
+    }
+}
+
+/// The marker for the decode of `input` with the folder `dir` (none without one), or why the
+/// content is not decoded.
+pub(crate) fn enter_decode(dir: Option<&Path>, input: &[u8]) -> Result<Option<Marker>, Error> {
+    if has_stopped(input) {
+        return Err(damaged("a stored transform that has stopped the decoder before"));
+    }
+    match dir.map(|dir| Marker::enter_decoding(dir, input)) {
+        None | Some(Entered::Unavailable) => Ok(None),
+        Some(Entered::Clear(marker)) => Ok(Some(marker)),
+        Some(Entered::Left) => Err(Error::Unsupported(format!(
+            "a stored transform that has ended the program {DECODE_TRIES} times is not decoded again"
+        ))),
+    }
 }
 
 /// The BLAKE3 of `input` as 64 lowercase hex digits: the name of the record of a content. The
@@ -172,14 +228,37 @@ fn recorded_tries(path: &Path, kind: Kind, now: SystemTime) -> std::io::Result<u
     file.take(RECORD_LIMIT).read_to_end(&mut bytes)?;
     // collapse-ok: bytes that are not a count (a stray file of the same name, the record of the
     // first build, which held the file's name) are one try on record, never "no record".
-    Ok(std::str::from_utf8(&bytes)
-        .ok()
-        .and_then(|text| text.trim().strip_prefix(kind.suffix()))
-        .and_then(|n| n.trim().parse::<u32>().ok())
-        .unwrap_or(1))
+    let said = std::str::from_utf8(&bytes).unwrap_or_default();
+    let mut words = said
+        .trim()
+        .strip_prefix(kind.suffix())
+        .unwrap_or_default()
+        .split_whitespace();
+    let tries = words.next().and_then(|n| n.parse::<u32>().ok()).unwrap_or(1);
+    match (words.next(), words.next()) {
+        // The verdict of other decoders than these.
+        (Some("by"), Some(version)) if version.parse() != Ok(DECODERS) => Ok(0),
+        _ => Ok(tries),
+    }
 }
 
 impl Marker {
+    /// Leaves a record on disk that says all tries are over: the content made a decoder panic, and it
+    /// would do so again. A quit or a kill leaves one try behind; this is no guess.
+    fn condemn(self) {
+        held_markers().remove(&self.path);
+        let kind = if self.path.extension().is_some_and(|e| e == Kind::Decoding.suffix()) {
+            Kind::Decoding
+        } else {
+            Kind::Analysing
+        };
+        let record = format!("{} {} by {DECODERS}\n", kind.suffix(), kind.tries());
+        // collapse-ok: a record that cannot be written keeps the one try it holds already.
+        let _ = private_options()
+            .open(&self.path)
+            .and_then(|mut file| file.write_all(record.as_bytes()));
+    }
+
     /// Writes (or counts up) the marker of the analysis of `input` into `dir` before it runs.
     pub(crate) fn enter(dir: &Path, input: &[u8]) -> Entered {
         Marker::enter_kind(dir, marker_name(input), Kind::Analysing)

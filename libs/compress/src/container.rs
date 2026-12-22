@@ -456,7 +456,17 @@ impl<W: Write> Write for HashingWriter<W> {
 
 /// Decodes the container of `reader` into `writer`; returns the file's length. On an error the
 /// writer may have received part of the file: throw it away.
-pub fn decode_to<R: Read, W: Write>(mut reader: R, writer: W, options: &Options) -> Result<u64, Error> {
+pub fn decode_to<R: Read, W: Write>(reader: R, writer: W, options: &Options) -> Result<u64, Error> {
+    decode_and_tell(reader, writer, options, &mut false)
+}
+
+/// [`decode_to`]; `stopped` says afterwards whether the content made a decoder panic.
+fn decode_and_tell<R: Read, W: Write>(
+    mut reader: R,
+    writer: W,
+    options: &Options,
+    stopped: &mut bool,
+) -> Result<u64, Error> {
     let limits = &options.limits;
     let header = read_header(&mut reader)?;
     let mut segments = SegmentReader {
@@ -476,7 +486,24 @@ pub fn decode_to<R: Read, W: Write>(mut reader: R, writer: W, options: &Options)
         written: 0,
         max: limits.max_decoded_len,
     };
-    let result = transform::inverse(header.transform, &mut segments, &mut out, limits, options.threads);
+    let result = if header.transform == TransformId::None {
+        transform::inverse(header.transform, &mut segments, &mut out, limits, options.threads)
+    } else {
+        // The decoders of others run behind the wall: a panic in them ends in `Fault::Panicked`.
+        match transform::wall::inverse_contained(
+            header.transform,
+            &mut segments,
+            &mut out,
+            limits,
+            options.threads,
+        ) {
+            Ok(result) => result,
+            Err(fault) => {
+                *stopped = matches!(fault, azlin_contain::Fault::Panicked(_));
+                Err(transform::wall::error_of(fault))
+            }
+        }
+    };
     if let Some(e) = segments.error.take() {
         return Err(e);
     }
@@ -508,31 +535,24 @@ pub fn decode_to<R: Read, W: Write>(mut reader: R, writer: W, options: &Options)
     Ok(written)
 }
 
-/// Decodes a container held in memory. With [`Options::poison_dir`] a container with a transform
-/// is decoded under the poison pill of the read path ([`transform::inverse_guarded`]): one whose
-/// decode has ended the program [`transform::marker::DECODE_TRIES`] times is refused.
+/// Decodes a container held in memory. One with a transform is decoded as
+/// [`transform::inverse_guarded`] does it: behind the wall, not again when it made a decoder panic,
+/// and with [`Options::poison_dir`] under the poison pill of the read path.
 pub fn decode(container: &[u8], options: &Options) -> Result<Zeroizing<Vec<u8>>, Error> {
     let mut out = Zeroizing::new(Vec::with_capacity(container.len().saturating_mul(2).min(64 << 20)));
     // Held until the decode is over; the header is read once more to know whether a decoder runs.
-    let _marker = match (
-        options.poison_dir.as_deref(),
-        read_header(&mut Cursor::new(container)),
-    ) {
-        (Some(dir), Ok(Header { transform, .. })) if transform != TransformId::None => {
-            match transform::marker::Marker::enter_decoding(dir, container) {
-                transform::marker::Entered::Clear(marker) => Some(marker),
-                transform::marker::Entered::Left => {
-                    return Err(Error::Unsupported(format!(
-                        "a stored transform that has ended the program {} times is not decoded again",
-                        transform::marker::DECODE_TRIES
-                    )))
-                }
-                transform::marker::Entered::Unavailable => None,
-            }
+    let marker = match read_header(&mut Cursor::new(container)) {
+        Ok(Header { transform, .. }) if transform != TransformId::None => {
+            transform::marker::enter_decode(options.poison_dir.as_deref(), container)?
         }
-        // No folder, no transform, or a header the decode below names.
+        // No transform, or a header the decode below names.
         _ => None,
     };
-    decode_to(Cursor::new(container), &mut *out, options)?;
+    let mut stopped = false;
+    let decoded = decode_and_tell(Cursor::new(container), &mut *out, options, &mut stopped);
+    if stopped {
+        transform::marker::stopped(container, marker);
+    }
+    decoded?;
     Ok(out)
 }

@@ -25,7 +25,12 @@ use std::{
 
 use zeroize::Zeroizing;
 
-use super::{lepton, scan::JpegSpan};
+use super::{
+    allowance::{too_much_work, Allowance},
+    lepton,
+    scan::JpegSpan,
+    wall::hold,
+};
 use crate::{
     error::{damaged, Error},
     options::Limits,
@@ -36,6 +41,9 @@ pub(crate) const TAG_LEPTON: u8 = 0x01;
 pub(crate) const TAG_DEFLATE: u8 = 0x02;
 pub(crate) const TAG_PNG_IDAT: u8 = 0x03;
 pub(crate) const TAG_END: u8 = 0xFF;
+/// In the unit tests a record that makes the decoder panic, to see what the wall does with it. In
+/// every other build it is refused like any unknown type.
+const TAG_PANICS: u8 = 0xEE;
 
 /// The largest plain text one deflate record may hold. A decoder holds it whole while it
 /// rebuilds the stream, so this bounds a decode's memory whatever the record claims.
@@ -365,16 +373,18 @@ fn decode_nested(
     max: u64,
     limits: &Limits,
     threads: usize,
+    allowance: &mut Allowance,
 ) -> Result<Zeroizing<Vec<u8>>, Error> {
     let mut out = Zeroizing::new(Vec::new());
     let mut nested_limits = *limits;
     nested_limits.max_decoded_len = max;
-    decode_records(
+    decode_records_within(
         &mut Cursor::new(bytes),
         &mut BufferSink { out: &mut out, max },
         allowed,
         &nested_limits,
         threads,
+        allowance,
     )?;
     Ok(out)
 }
@@ -387,25 +397,43 @@ fn rebuild_deflate(
     plain_records: &[u8],
     limits: &Limits,
     threads: usize,
+    allowance: &mut Allowance,
 ) -> Result<Zeroizing<Vec<u8>>, Error> {
     // The format's cap, not the caller's memory option: a file written with a larger memory
     // cap must still open on a device with a smaller one.
-    let plain = decode_nested(plain_records, Allowed::Jpeg, MAX_DEFLATE_PLAIN, limits, threads)?;
+    let plain = decode_nested(
+        plain_records,
+        Allowed::Jpeg,
+        MAX_DEFLATE_PLAIN,
+        limits,
+        threads,
+        allowance,
+    )?;
     // Deflate never needs more than about twice its plain text (a 15-bit code per byte, plus
     // block headers): a longer claim is damage, refused before the rebuild sizes its output.
     if u64::from(stream_len) > MAX_STREAM_PER_PLAIN * plain.len() as u64 + MAX_STREAM_SLACK {
         return Err(damaged("a deflate record longer than its plain text allows"));
     }
+    allowance.deflate(plain.len() as u64)?;
+    // The plain text, its tokens (6 bytes for one of at least a byte), the hash chains.
+    hold(plain.len() as u64 * 8 + (1 << 20))?;
     // The rebuild runs vendored code over bytes that any member of the drive wrote ("authenticated"
     // means only that the writer holds the file key). With unwinding a panic there means "this
-    // record does not decode"; the shipped profile is `panic = "abort"` and this catch does
-    // nothing: the stream ends the program. `inverse_guarded` brackets the call with the poison
-    // pill and the lib doc states the residual risk (X-DELTA-AZDRIVE-KEYS-15).
+    // record does not decode"; the shipped profile is `panic = "abort"`, and there the wall around
+    // the whole decode holds it (`super::wall`).
     let rebuilt = catch_unwind(AssertUnwindSafe(|| {
-        azlin_preflate::recreate_whole_deflate_stream(&plain, reconstruction, stream_len as usize)
+        azlin_preflate::recreate_whole_deflate_stream_within(
+            &plain,
+            reconstruction,
+            stream_len as usize,
+            allowance.left(),
+        )
     }));
     let stream = match rebuilt {
         Ok(Ok(stream)) => Zeroizing::new(stream),
+        Ok(Err(e)) if e.exit_code() == azlin_preflate::ExitCode::TooMuchWork => {
+            return Err(too_much_work())
+        }
         Ok(Err(e)) => return Err(damaged(format!("a deflate record does not rebuild: {e}"))),
         Err(_) => return Err(damaged("a deflate record does not rebuild (it panicked)")),
     };
@@ -419,12 +447,18 @@ fn rebuild_deflate(
 
 /// A PNG record's chunks: the joined data decoded from its records, cut by the chunk lengths,
 /// each chunk written with its length, type and CRC-32.
-fn rebuild_idat(chunk_lens: &[u32], joined_records: &[u8], limits: &Limits, threads: usize) -> Result<Zeroizing<Vec<u8>>, Error> {
+fn rebuild_idat(
+    chunk_lens: &[u32],
+    joined_records: &[u8],
+    limits: &Limits,
+    threads: usize,
+    allowance: &mut Allowance,
+) -> Result<Zeroizing<Vec<u8>>, Error> {
     let total: u64 = chunk_lens.iter().map(|&l| u64::from(l)).sum();
     if total > MAX_DEFLATE_PLAIN {
         return Err(Error::Limit(String::from("IDAT data over the cap")));
     }
-    let joined = decode_nested(joined_records, Allowed::Idat, total, limits, threads)?;
+    let joined = decode_nested(joined_records, Allowed::Idat, total, limits, threads, allowance)?;
     if joined.len() as u64 != total {
         return Err(damaged("a PNG record's data does not fill its chunks"));
     }
@@ -452,6 +486,19 @@ pub(crate) fn decode_records<R: Read>(
     limits: &Limits,
     threads: usize,
 ) -> Result<u64, Error> {
+    let mut allowance = Allowance::of_a_file();
+    decode_records_within(reader, sink, allowed, limits, threads, &mut allowance)
+}
+
+/// [`decode_records`] with what the whole file has left.
+fn decode_records_within<R: Read>(
+    reader: &mut R,
+    sink: &mut dyn RecordSink,
+    allowed: Allowed,
+    limits: &Limits,
+    threads: usize,
+    allowance: &mut Allowance,
+) -> Result<u64, Error> {
     let mut written = 0u64;
     let mut index = 0usize;
     let mut buffer = Zeroizing::new(vec![0u8; COPY_CHUNK]);
@@ -460,7 +507,7 @@ pub(crate) fn decode_records<R: Read>(
             .map_err(|_| damaged("the transform has no end record"))?;
         let refused = !matches!(
             (allowed, tag),
-            (_, TAG_END | TAG_LITERAL)
+            (_, TAG_END | TAG_LITERAL | TAG_PANICS)
                 | (Allowed::Jpeg | Allowed::Containers, TAG_LEPTON)
                 | (Allowed::Containers | Allowed::Idat, TAG_DEFLATE)
                 | (Allowed::Containers, TAG_PNG_IDAT)
@@ -474,6 +521,8 @@ pub(crate) fn decode_records<R: Read>(
             });
         }
         match tag {
+            #[cfg(test)]
+            TAG_PANICS => panic!("the decoder of a test stops here"),
             TAG_END => {
                 let mut more = [0u8; 1];
                 if reader.read(&mut more).map_err(Error::from)? != 0 {
@@ -506,7 +555,7 @@ pub(crate) fn decode_records<R: Read>(
                     )));
                 }
                 let data = read_exactly(reader, lepton_len)?;
-                let decoded = lepton::decode(&data, jpeg_len, width, height, threads);
+                let decoded = lepton::decode(&data, jpeg_len, width, height, threads, allowance);
                 sink.rebuilt(index, jpeg_len as u64, decoded)?;
                 index += 1;
             }
@@ -517,7 +566,14 @@ pub(crate) fn decode_records<R: Read>(
                 let reconstruction = read_exactly(reader, reconstruction_len)?;
                 let plain_len = nested_len(read_u32(reader)?)?;
                 let plain_records = read_exactly(reader, plain_len)?;
-                let decoded = rebuild_deflate(stream_len, &reconstruction, &plain_records, limits, threads);
+                let decoded = rebuild_deflate(
+                    stream_len,
+                    &reconstruction,
+                    &plain_records,
+                    limits,
+                    threads,
+                    allowance,
+                );
                 sink.rebuilt(index, u64::from(stream_len), decoded)?;
                 index += 1;
             }
@@ -534,7 +590,7 @@ pub(crate) fn decode_records<R: Read>(
                 written = check_len(written, file_len, limits)?;
                 let joined_len = nested_len(read_u32(reader)?)?;
                 let joined_records = read_exactly(reader, joined_len)?;
-                let decoded = rebuild_idat(&chunk_lens, &joined_records, limits, threads);
+                let decoded = rebuild_idat(&chunk_lens, &joined_records, limits, threads, allowance);
                 sink.rebuilt(index, file_len, decoded)?;
                 index += 1;
             }
