@@ -375,6 +375,7 @@ fn a_whole_secret_before_something_else_and_the_start_of_one() {
         assert_eq!(classes("lib/open.php", &format!("<?php\n{line}\n")), [Class::Listed], "{line}");
     }
     assert_eq!(classes("config.php", "<?php\n$a = ['password' => 'geheim'];\n"), [Class::Listed], "a weak one is shown");
+    assert_eq!(classes("config.php", &format!("<?php\n$a = ['password' => '{} {}'];\n", body(4), body(6))), [Class::Listed], "two words may be a password");
     for value in [joined(&["Mein", ".Pass.Wort"]), joined(&["shop-", "geheim-key"])] {
         assert!(is_live("lib/open.php", &format!("<?php\n$webhook_secret = '{value}';\n")), "{value}");
     }

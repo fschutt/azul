@@ -847,6 +847,11 @@ fn secret_name(key: &str, after_query: bool) -> Option<(&'static str, usize)> {
     }
 }
 
+/// Whether a value has small letters, capitals and digits, as a password that a person has to make for a site.
+fn is_mixed(value: &[u8]) -> bool {
+    value.len() >= 8 && value.iter().any(u8::is_ascii_digit) && value.iter().any(u8::is_ascii_uppercase) && value.iter().any(u8::is_ascii_lowercase)
+}
+
 /// Whether a value is nothing but variables and signs between them: `$password`, `$PREFIX-$SUFFIX`.
 fn is_all_variables(text: &str) -> bool {
     let mut parts = text.split('$');
@@ -866,8 +871,7 @@ fn literal_value(value: &[u8], quote: Quote, dollar: bool) -> bool {
         return false;
     }
     // A template, a list, a sentence, a class. A password may start with `%` or `*`: then it has more in it than a form for a number.
-    let is_mixed = text.len() >= 8 && text.bytes().any(|byte| byte.is_ascii_digit()) && text.bytes().any(|byte| byte.is_ascii_uppercase()) && text.bytes().any(|byte| byte.is_ascii_lowercase());
-    if ["{", "<", "["].iter().any(|start| text.starts_with(start)) || (!is_mixed && text.starts_with(['%', '*'])) || ["{{", "::", "${", " "].iter().any(|part| text.contains(part)) {
+    if ["{", "<", "["].iter().any(|start| text.starts_with(start)) || (!is_mixed(value) && text.starts_with(['%', '*'])) || ["{{", "::", "${", " "].iter().any(|part| text.contains(part)) {
         return false;
     }
     let bytes = text.as_bytes();
@@ -978,7 +982,9 @@ fn assignments(line: &[u8], lang: Lang, dollar: bool, out: &mut Hits) {
             continue;
         }
         // A word that says itself, the start of a longer text, and words that stand for a password as often as they are one: shown.
-        let weak = quoted != Quote::Bare && ["geheim", "passwort", "passwd", "pass"].contains(&String::from_utf8_lossy(value).to_ascii_lowercase().as_str());
+        // So are two or three words that look like a password.
+        let spaces = value.iter().filter(|&&byte| byte == b' ').count();
+        let weak = quoted != Quote::Bare && (["geheim", "passwort", "passwd", "pass"].contains(&String::from_utf8_lossy(value).to_ascii_lowercase().as_str()) || ((1..=2).contains(&spaces) && is_mixed(value)));
         if weak || (quoted != Quote::Bare && literal_value(value, quoted, dollar) && (repeats(&key, value) || goes_on(line, value))) {
             out.push((kind, Class::Listed, Some(span_of(line, value))));
             continue;
