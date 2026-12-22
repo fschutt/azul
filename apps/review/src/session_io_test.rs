@@ -193,6 +193,7 @@ fn an_archive_the_disk_does_not_give_is_not_written_over() {
 /// it comes once.
 #[test]
 fn marks_made_while_the_disk_refused_the_archive_come_back() {
+    let _words = crate::l10n::in_english();
     let root = scratch_folder("session-io-second", &[]);
     let data = scratch_folder("session-io-second-data", &[]);
     let (_, own) = keys_of(&root, "a.rs");
@@ -249,9 +250,43 @@ fn marks_made_while_the_disk_refused_the_archive_come_back() {
         let found = pick_read(&root, "a.rs", plain, refused(), refused());
         assert!(found.key != own && found.key != second_key(&own), "{}", found.key);
     }
-    // the second one is damaged: it stays, and is told of
-    let found = pick_read(&root, "a.rs", Ok(None), Ok(Some(archive_with(&[1]))), Ok(Some(b"no zip".to_vec())));
-    assert!(found.loaded.is_some() && found.meanwhile.is_none() && found.damaged.is_some());
+    // the second one is damaged: it is put aside under its own name (an older damaged archive of the file is not written over), and goes when
+    // that is on the disk
+    let (s, came) = come(Ok(Some(archive_with(&[1]))), Ok(Some(b"no zip".to_vec())));
+    assert_eq!(s.strokes.len(), 1);
+    assert_eq!(came.writes, vec![Write { key: format!("{}.damaged", second_key(&own)), bytes: b"no zip".to_vec(), holds: vec![second_key(&own)] }]);
+    assert!(s.problem.is_some());
+}
+
+/// The disk was full for a moment and nothing was drawn since: a window that closes writes what is not on the disk.
+#[test]
+fn a_write_that_failed_is_made_up_for_when_the_window_closes() {
+    let root = scratch_folder("session-io-failed", &[]);
+    let data = scratch_folder("session-io-failed-data", &[]);
+    let mut s = app(&root, &data);
+    let (plain, _) = keys_of(&root, "a.rs");
+    assert!(s.shelf.opened("a.rs") && s.shelf.was_read("a.rs", &plain));
+    s.keep(stroke(1));
+    let write = s.open_write(false);
+    assert!(s.shelf.put(write).is_some());
+    assert_eq!(s.shelf.wrote(false), Next::Nothing, "a full disk is not asked again at once");
+    assert!(!s.shelf.wants_save() && s.shelf.is_unsaved());
+    write_before_close(&mut s);
+    let mut again = app(&root, &data);
+    assert!(again.shelf.opened("a.rs"));
+    assert_eq!(read(&mut again), 1);
+    // written since: nothing is missing
+    let mut shelf = Shelf::default();
+    assert!(shelf.opened("a") && shelf.was_read("a", "a.zip"));
+    shelf.put(write_of("a.zip"));
+    shelf.wrote(false);
+    shelf.put(write_of("a.zip"));
+    shelf.wrote(true);
+    assert!(!shelf.is_unsaved());
+}
+
+fn write_of(key: &str) -> Write {
+    Write { key: key.to_string(), bytes: b"x".to_vec(), holds: Vec::new() }
 }
 
 fn wait_for(path: &Path, bytes: usize) -> Vec<u8> {
