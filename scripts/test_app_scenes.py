@@ -48,6 +48,8 @@ class AppScenes(unittest.TestCase):
         self.assertEqual(self.run_it(line, "test result: ok. 2 passed; 0 failed; 0 skipped")[:3], ("ok", 2, 0))
         self.assertEqual(self.run_it(line, "test result: ok. 0 passed; 0 failed; 1 skipped")[:3], ("skipped", 0, 0))
         self.assertEqual(self.run_it(line, "test result: ok. 2 passed; 0 failed; 0 skipped", 139)[0], "RED")
+        self.assertEqual(self.run_it(line, "test result: ok. 0 passed; 0 failed; 1 skipped", 139)[0], "RED")
+        self.assertEqual(self.run_it(line, "test result: FAILED. 0 passed; 0 failed; 0 xfailed; 1 xpassed; 0 skipped", 1)[0], "RED")
         self.assertEqual(self.run_it(line, "the program says nothing")[0], "RED")
         word, passed, failed, _, why = self.run_it(line, "\x1b[31m  step 3: click → FAILED: no node\ntest result: \x1b[31mFAILED\x1b[0m. 1 passed; 1 failed;", 1)
         self.assertEqual((word, passed, failed, why), ("RED", 1, 1, ["step 3: click → FAILED: no node"]))
@@ -65,6 +67,11 @@ class AppScenes(unittest.TestCase):
         self.assertIn("linux", test["only_on"])
         self.assertEqual([step["op"] for step in test["steps"]], ["resize", "set_display_preset", "open"])
         self.assertEqual(test["steps"][2]["file"], f"{self.dir}/a")
+
+    def test_a_program_without_test_hooks_is_told_apart(self):
+        (self.dir / "a").write_bytes(b"x" * 100 + b"AZLIN-BUILD-MARKER:test-hooks")
+        (self.dir / "b").write_bytes(b"x" * 100)
+        self.assertEqual([scenes.has_test_hooks(self.dir / name) for name in "ab"], [True, False])
 
     def test_a_star_stays_in_its_folder(self):
         self.assertTrue(scenes.fits("apps/x/e2e/*_phone.json", "apps/x/e2e/a_phone.json"))

@@ -20,6 +20,7 @@ import pathlib
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -76,7 +77,7 @@ def verdict(said, code):
     if not counts:
         return "RED", 0, 0
     passed, failed = map(int, counts[-1])
-    if failed or (passed and code != 0):
+    if failed or code != 0:
         return "RED", passed, failed
     return ("ok" if passed else "skipped"), passed, failed
 
@@ -123,9 +124,12 @@ def run(row, scene, bins, out, root=ROOT):
     log = out / "logs" / f"{name}.txt"
     try:
         with open(log, "wb") as file:
-            code = subprocess.run(command, cwd=root if row.how.startswith("sh=") else data / "here", env=environment, stdin=subprocess.DEVNULL, stdout=file, stderr=subprocess.STDOUT, timeout=limit).returncode
-        end = ""
+            here = root if row.how.startswith("sh=") else data / "here"
+            going = subprocess.Popen(command, cwd=here, env=environment, stdin=subprocess.DEVNULL, stdout=file, stderr=subprocess.STDOUT, start_new_session=True)
+            code, end = going.wait(limit), ""
     except subprocess.TimeoutExpired:
+        os.killpg(going.pid, signal.SIGKILL)  # the script and the app it started
+        going.wait()
         code, end = 124, f"\napp_scenes: ended after {limit} s\n"
     said = log.read_text(encoding="utf-8", errors="replace")
     if row.how.startswith("sh="):
@@ -133,9 +137,12 @@ def run(row, scene, bins, out, root=ROOT):
     said = COLOUR.sub("", said) + end
     log.write_text(said, encoding="utf-8")
     word, passed, failed = verdict(said, code)
-    if word == "ok" and code != 0:
-        word = "RED"
     return word, passed, failed, round(time.monotonic() - began), why(said) if word == "RED" else []
+
+
+def has_test_hooks(file):
+    """A build without them asks the keyring of the system whatever AZ_KEYRING says (the marker of dll/build.rs, as scripts/check_no_test_hooks.py)."""
+    return b"AZLIN-BUILD-MARKER:test-hooks" in pathlib.Path(file).read_bytes()
 
 
 def build(row, bins):
@@ -155,12 +162,14 @@ def main():
     parser.add_argument("names", nargs="*")
     options = parser.parse_args()
     table = rows(LIST.read_text(encoding="utf-8"))
-    work, lost = [], []
+    work, lost, others = [], [], 0
     for scene in scenes(ROOT):
         row = next((row for row in table if fits(row.files, scene)), None)
         if row is None:
             lost.append(scene)
-        elif row.program != "-" and (not options.names or any(name == row.program or name in scene for name in options.names)):
+        elif row.program == "-":
+            others += 1
+        elif (not options.names or any(name == row.program or name in scene for name in options.names)):
             work.append((row, scene))
     out = options.out.resolve()
     for folder in (out / "logs", options.bins):
@@ -175,6 +184,11 @@ def main():
                     del unbuilt[row.program]
                 except subprocess.CalledProcessError:
                     unbuilt[row.program] = "it does not build"
+    link = pathlib.Path(os.environ.get("AZ_LINK_PATH") or "/nowhere")
+    engines = [file for file in (link / "libazul.so", link / "libazul.dylib") if file.is_file()]
+    for program in {row.program for row, _ in work if row.program not in unbuilt}:
+        if not any(has_test_hooks(file) for file in engines or [options.bins / program]):
+            unbuilt[program] = "its engine has no test hooks: it would ask the keyring of this computer"
     lines, reasons, lock = [], [], threading.Lock()
 
     def note(scene, word, passed, failed, seconds, steps):
@@ -196,7 +210,7 @@ def main():
     for scene in lost:
         note(scene, "RED", 0, 0, 0, ["no row of scripts/ci/app_scenes.txt says how it is started"])
     count = {word: sum(f"| {word} |" in line for line in lines) for word in ("ok", "RED", "skipped")}
-    last = f"{len(lines)} files: {count['ok']} ok, {count['RED']} red, {count['skipped']} skipped (for another system)"
+    last = f"{len(lines)} files: {count['ok']} ok, {count['RED']} red, {count['skipped']} skipped (for another system); {others} more have a runner of their own"
     (out / "results.txt").write_text("\n".join([*sorted(lines), last, ""]), encoding="utf-8")
     (out / "why.txt").write_text("\n".join([*sorted(reasons), ""]), encoding="utf-8")
     print(last)
