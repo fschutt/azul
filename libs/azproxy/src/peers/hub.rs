@@ -95,7 +95,7 @@ impl Roster {
         self.lists.len() <= 1
     }
 
-    fn read(store: &Store, own: &str) -> Roster {
+    pub(super) fn read(store: &Store, own: &str) -> Roster {
         let lists = proxylist::networks(store.root()).iter().filter_map(|network| proxylist::held(store.root(), network).ok().flatten()).filter(|list| list.member(own).is_some()).collect();
         Roster { lists }
     }
@@ -271,6 +271,8 @@ pub struct Hub {
     waits: Mutex<BTreeMap<String, Instant>>,
     /// Handshakes of callers that run now.
     pub(super) handshakes: Places,
+    /// Connections of other servers to the databases here ([`super::pipe`]).
+    pub(super) lent: Places,
 }
 
 impl std::fmt::Debug for Hub {
@@ -315,6 +317,7 @@ impl Hub {
             seats: Mutex::default(),
             waits: Mutex::default(),
             handshakes: Places::default(),
+            lent: Places::default(),
         };
         hub.match_peers();
         Ok(hub)

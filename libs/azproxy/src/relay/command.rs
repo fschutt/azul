@@ -196,6 +196,8 @@ fn tls_of(parsed: &Parsed, env: &Env, relay_dir: &Path, engine: BackendKind) -> 
         (None, None) => Ok(None),
         (Some("system"), None) => Ok(Some((TlsMode::VerifySystem, None))),
         (Some("plaintext"), None) => Ok(Some((TlsMode::Plaintext, None))),
+        (Some("loopback"), None) => Ok(Some((TlsMode::Disabled, None))),
+        (Some(word), None) if word.starts_with("link:") => TlsMode::parse(word).map(|mode| Some((mode, None))).map_err(|error| Failure::usage(format!("relay bind: {error}"))),
         (None | Some("ca"), Some(_)) if engine == BackendKind::LibSql => Err(Failure::usage("relay bind: --ca is for mysql; a libSQL database is checked by the public authorities")),
         (None | Some("ca"), Some(file)) => {
             let pem = if file == "-" {
@@ -206,7 +208,7 @@ fn tls_of(parsed: &Parsed, env: &Env, relay_dir: &Path, engine: BackendKind) -> 
             super::mysql::check_ca(&pem).map_err(|error| refused(format!("--ca: {error}")))?;
             Ok(Some((TlsMode::VerifyCa(relay_dir.join(CA_FILE)), Some(pem))))
         }
-        _ => Err(Failure::usage("relay bind: --tls is system (the authorities of the server, the default), ca (with --ca FILE) or plaintext (the password and every row cross the network unprotected)")),
+        _ => Err(Failure::usage("relay bind: --tls is system (the authorities of the server, the default), ca (with --ca FILE), loopback (the database runs on this server), link:SERVER (it runs on that server of the network) or plaintext (the password and every row cross the network unprotected)")),
     }
 }
 
@@ -276,6 +278,19 @@ fn bind(parsed: &Parsed, env: &Env, relay_dir: &Path, host: &str) -> Result<(Rel
         (cfg.tls, authority) = (tls, pem);
     } else if cfg.engine == BackendKind::LibSql && matches!(cfg.tls, TlsMode::VerifyCa(_)) {
         cfg.tls = TlsMode::VerifySystem;
+    }
+    match parsed.value("lend") {
+        Some("on") if cfg.tls == TlsMode::Disabled => cfg.lend = true,
+        Some("on") => return Err(Failure::usage("relay bind: --lend on is for a database on this server: --tls loopback")),
+        Some("off") => cfg.lend = false,
+        Some(other) => return Err(Failure::usage(format!("relay bind: --lend is on or off, not {other:?}"))),
+        None => cfg.lend &= cfg.tls == TlsMode::Disabled,
+    }
+    if matches!(cfg.tls, TlsMode::Disabled | TlsMode::Link(_)) {
+        let there = cfg.address.as_deref().and_then(|text| DbAddress::parse(cfg.engine, text).ok()).is_some_and(|address| super::backend::is_loopback_host(&address.host));
+        if cfg.engine != BackendKind::MySql || !there {
+            return Err(Failure::usage("relay bind: --tls loopback and link:SERVER are for a MySQL or MariaDB at 127.0.0.1 of its server"));
+        }
     }
     cfg.site = host.to_string();
     cfg.alias = alias;
@@ -615,7 +630,7 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
             if let Some(single) = single {
                 single.save(&relay_dir).map_err(refused)?;
             }
-            note(changes::what::DATABASE, &cfg.alias, &format!("{}, {}, TLS {}", cfg.engine.word(), cfg.who_may_write.word(), cfg.tls.word()));
+            note(changes::what::DATABASE, &cfg.alias, &format!("{}, {}, TLS {}{}", cfg.engine.word(), cfg.who_may_write.word(), cfg.tls.word(), if cfg.lend { ", lent to the network" } else { "" }));
             let changes = if first && cfg.mode == RelayMode::Text { format!(". {FIRST_BIND}") } else { String::new() };
             done(out, format!("{host} uses {} ({}, TLS {}){changes}", cfg.address.as_deref().unwrap_or("the address in its secret"), cfg.who_may_write.word(), cfg.tls.word()))
         }

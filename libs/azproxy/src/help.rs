@@ -179,7 +179,7 @@ static LINE_FLAGS: [Flag; 5] = [
     JSON_FLAG,
 ];
 
-static RELAY_FLAGS: [Flag; 29] = [
+static RELAY_FLAGS: [Flag; 30] = [
     Flag { name: "site", value: Some("HOST"), help: "the site" },
     Flag { name: "proxy", value: Some("NAME"), help: "the server, installed from this computer; the command runs there over ssh" },
     Flag { name: "network", value: Some("NAME"), help: "every server of this network, one after the other" },
@@ -191,7 +191,8 @@ static RELAY_FLAGS: [Flag; 29] = [
     Flag { name: "secret", value: Some("NAME"), help: "the name of the secret that holds the password (default DB_URL)" },
     Flag { name: "browser", value: Some("MODE"), help: "what a visitor's browser may do with approved statements: off, read (the default) or write. With write a visitor may also begin a transaction (one at the same moment, 10 seconds), in which a statement that is approved as a read is held to that by its approval alone: approve no read that calls a stored function which writes. Visitors without a sign-in share the places of the site: 4, 2 for an address" },
     Flag { name: "browser-text", value: Some("on|off"), help: "whether PHP in the browser may name an approved statement by its text as well (off by default). The text is looked up and never run; whoever tries can find out whether a text is one of the approved ones" },
-    Flag { name: "tls", value: Some("MODE"), help: "system (the default: the certificate of the database is checked by the authorities of the server), ca (by the one of --ca) or plaintext (no TLS: the password and every row cross the network unprotected)" },
+    Flag { name: "tls", value: Some("MODE"), help: "system (the default: the certificate of the database is checked by the authorities of the server), ca (by the one of --ca), loopback (it runs on this server, at 127.0.0.1), link:SERVER (it runs on that server of the network, at 127.0.0.1 there, and is reached over the sealed link between the servers) or plaintext (no TLS: the password and every row cross the network unprotected)" },
+    Flag { name: "lend", value: Some("on|off"), help: "with --tls loopback: whether the relays of the other servers of the network may reach this database (off by default)" },
     Flag { name: "ca", value: Some("FILE"), help: "the certificate (PEM) of the authority that signed the one of the database" },
     Flag { name: "until", value: Some("SEQ"), help: "audit --export: up to this entry" },
     Flag { name: "part", value: Some("N"), help: "audit --export: one part of the text as JSON, for a program that reads it over ssh" },
