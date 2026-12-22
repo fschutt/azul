@@ -13,8 +13,10 @@ OPT="-O2 -g0 -pthread -ffile-prefix-map=$TOP=."
 HOST=(--host=wasm32-wasmer-wasi --build=x86_64-pc-linux-gnu)
 case "${1:-}" in
 libs)
-  mkdir -p "$L"
-  cd "$(folder zlib-)"; CFLAGS="$OPT" run zlib ./configure --static --prefix="$L"; run zlib-make make -j"$J" libz.a; run zlib-install make install
+  mkdir -p "$L" "$TOP/wbin"
+  # the configure of zlib asks for -fPIC, which wasixcc has only together with exceptions; everything is linked into one program
+  printf '%s\n' '#!/bin/bash' 'a=(); for x in "$@"; do [ "$x" = -fPIC ] || a+=("$x"); done; exec wasixcc "${a[@]}"' > "$TOP/wbin/wcc"; chmod +x "$TOP/wbin/wcc"
+  cd "$(folder zlib-)"; CC="$TOP/wbin/wcc" CFLAGS="$OPT" run zlib ./configure --static --prefix="$L"; run zlib-make make -j"$J" libz.a; run zlib-install make install
   cd "$(folder nghttp2-)"; run nghttp2 ./configure "${HOST[@]}" --prefix="$L" --enable-lib-only --disable-shared --enable-static CFLAGS="$OPT"; run nghttp2-make make -j"$J"; run nghttp2-install make install
   cd "$(folder openssl-)"
   # as for ruby-wasix: C code only; mlock, mprotect and the control messages of sockets are missing
