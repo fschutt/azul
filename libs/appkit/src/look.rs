@@ -83,7 +83,7 @@ pub fn row_with_label(label_cell: Dom, label_text: &str, control: Dom) -> Dom {
             Dom::create_div()
                 .with_css(format!(
                     "width: {LABEL_WIDTH}; flex-shrink: 1; min-width: 72px; padding-right: 8px; \
-                     font-size: 13px; {NARROW} {{ width: auto; padding-bottom: 6px; font-size: 16px; }}"
+                     font-size: 13px; {NARROW} {{ width: 100%; padding-bottom: 6px; font-size: 16px; }}"
                 ))
                 .with_child(label_cell),
         )
