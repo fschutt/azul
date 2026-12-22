@@ -8,7 +8,8 @@ use azproxy::{
     keychain::{Keychain, OWNER_ITEM},
 };
 use azul_storage::{
-    keyring::{CountingKeyring, KeyringStore},
+    key_file::CONFIRM_AFTER,
+    keyring::{CountingKeyring, KeyringError, KeyringStore, Protection},
     testing::TempDir,
 };
 use azworkspace_core::{
@@ -46,6 +47,28 @@ fn with_no_key_anywhere_the_flow_stops_and_nothing_is_made() {
     assert!(!Home::new(home.clone()).owner_key_file().exists(), "no key file");
 }
 
+/// A keyring that keeps its entries for the next run, as the one of a system does.
+struct OfTheSystem(Arc<CountingKeyring>);
+
+impl KeyringStore for OfTheSystem {
+    fn get(&self, key: &str) -> Result<Option<String>, KeyringError> {
+        self.0.get(key)
+    }
+
+    fn set(&self, key: &str, secret: &str) -> Result<(), KeyringError> {
+        self.0.set(key, secret)
+    }
+
+    fn delete(&self, key: &str) -> Result<(), KeyringError> {
+        self.0.delete(key)
+    }
+
+    fn protection(&self) -> Protection {
+        Protection::Os
+    }
+}
+
+/// The first command puts the key into the entry and leaves the file; a command a minute or more later finds the entry and removes the file.
 #[test]
 fn a_key_file_of_the_first_version_counts_and_azproxy_moves_it_into_the_keyring() {
     let dir = TempDir::new("connect-owner-key-file");
@@ -55,11 +78,21 @@ fn a_key_file_of_the_first_version_counts_and_azproxy_moves_it_into_the_keyring(
     let keyring = Arc::new(CountingKeyring::new());
     let keychain = connect(&home, &keyring).keychain_with_key(&failed).expect("there is a key");
     assert!(file.is_file(), "asking moves nothing");
-    // the command reads the key the way the command line does: the file goes into the entry, then away
+    // the command reads the key the way the command line does
     let held = Home::new(home.clone()).with_keychain(keychain).owner_keys(false).expect("the key");
     assert_eq!(held.publisher(), made.publisher(), "the same key, not a new one");
     assert_eq!(keyring.names(), [OWNER_ITEM]);
+    assert!(file.is_file(), "the file stays with the first command");
+
+    let mut note = file.clone().into_os_string();
+    note.push(".ref");
+    let before = std::time::SystemTime::now() - 2 * CONFIRM_AFTER;
+    std::fs::File::options().write(true).open(note).unwrap().set_modified(before).unwrap();
+    let later = Keychain::in_keyring(Arc::new(OfTheSystem(keyring.clone())));
+    let held = Home::new(home.clone()).with_keychain(later).owner_keys(false).expect("the key");
+    assert_eq!(held.publisher(), made.publisher(), "still the same key");
     assert!(!file.exists(), "the file is gone");
+    assert_eq!(keyring.names(), [OWNER_ITEM]);
 }
 
 #[test]
