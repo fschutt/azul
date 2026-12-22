@@ -3,28 +3,17 @@
 // place of a PHP site needs no database; both have the same worker. Requests are counted on the server's side (front.mjs). Every round prints one
 // line of JSON; the exit code is the number of rounds that failed. Everything is written below FOLDER, which has to be empty or new.
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
-import net from "node:net";
 import path from "node:path";
 import { start } from "./driver.mjs";
 import { front } from "./front.mjs";
+import { pause, Proxy, until } from "./proxy.mjs";
 
 const [azproxy, kind, program, folder, ...only] = process.argv.slice(2);
 const HOST = "site.localhost";
 const at = (...parts) => path.join(folder, ...parts);
-const env = { ...process.env, AZPROXY_HOME: at("home") };
-const pause = (ms) => new Promise((done) => setTimeout(done, ms));
-fs.mkdirSync(at("state"), { recursive: true, mode: 0o700 });
-
-const run = (...words) => execFileSync(azproxy, words, { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-const freePort = () => new Promise((done) => {
-  const server = net.createServer().listen(0, "127.0.0.1", () => {
-    const { port } = server.address();
-    server.close(() => done(port));
-  });
-});
+const proxy = new Proxy(azproxy, folder, HOST);
 
 const ENGINE = 3 << 20;
 const engines = new Map();
@@ -45,48 +34,20 @@ function deploy({ css = "one", about = "one", engine = "a", bytes = ENGINE } = {
   put("app.css", `body { --css: ${css}; }`);
   put("app.js", `self.engine = fetch("/az/fw/${name}").then((answer) => answer.arrayBuffer()).then((bytes) => bytes.byteLength);`);
   put(`az/fw/${name}`, wasm);
-  run("deploy", at("site"), "--root", at("state"), "--site", HOST);
+  proxy.deploy(at("site"));
   return `/az/fw/${name}`;
 }
 
-const plain = await freePort();
-run("keygen", "--root", at("state"));
-fs.writeFileSync(at("control.pub"), run("control-key"));
-run("trust", at("control.pub"), "--root", at("state"));
 const firstEngine = deploy();
-fs.writeFileSync(at("azproxy.conf"), `azproxy-config 1\nroot ${at("state")}\nbind 127.0.0.1\nport ${plain}\npoll 1\n`);
-const out = fs.openSync(at("serve.log"), "a");
-const proxy = spawn(azproxy, ["serve", "--config", at("azproxy.conf")], { env, stdio: ["ignore", out, out] });
-proxy.on("exit", (code) => code && console.log(JSON.stringify({ error: `azproxy ended (${code})`, log: fs.readFileSync(at("serve.log"), "utf8").slice(-2000) })));
-const server = await front(plain);
+await proxy.serve();
+const said = () => proxy.said();
+const server = await front(proxy.port);
 const ORIGIN = `http://${HOST}:${server.port}`;
 
-/** What the proxy says now, past the browser and past the count. */
-const said = async () => {
-  try {
-    return await (await fetch(`http://127.0.0.1:${plain}/_azl/version`, { headers: { Host: HOST }, signal: AbortSignal.timeout(2000) })).json();
-  } catch {
-    return {};
-  }
-};
-async function until(what, test, ms = 30000) {
-  const end = Date.now() + ms;
-  for (;;) {
-    const got = await test().catch((error) => ({ error: String(error) }));
-    if (got && !got.error) return got;
-    if (Date.now() > end) throw new Error(`${what}: not in ${ms} ms (${JSON.stringify(got)})`);
-    await pause(150);
-  }
-}
 /** Deploys and waits until the proxy serves it. */
 async function release(site) {
-  const before = (await said()).v;
-  const engine = deploy(site);
-  const { v } = await until("the new version", async () => {
-    const now = await said();
-    return now.v && now.v !== before && now;
-  });
-  return { engine, v };
+  const { made, v } = await proxy.change(() => deploy(site));
+  return { engine: made, v };
 }
 
 const STATE = `caches.open("azl-state").then((cache) => cache.match("/_azl/state")).then((found) => found ? found.json() : null)`;
@@ -162,7 +123,7 @@ const rounds = {
   },
   async rollback(tab) {
     const before = (await browser.run(tab, STATE)).prev;
-    run("rollback", "--site", HOST, "--root", at("state"));
+    proxy.run("rollback", "--site", HOST, "--root", proxy.root);
     await until("the version of before", async () => (await said()).v === before);
     asked();
     await visit(tab, "/", before);
@@ -238,8 +199,7 @@ const rounds = {
     await browser.go(tab, `${ORIGIN}/`);
     await browser.run(tab, "void (self.stays = true)");
     const good = await release({ css: "good" });
-    run("site", "client", HOST, "reload", "--root", at("state"), "--yes");
-    await until("the word of the owner", async () => (await said()).kill?.do === "reload");
+    await proxy.switch("reload");
     await browser.run(tab, FORGET);
     // The person opens a second tab: it asks for the version. The first one hears of it when it is seen again; here it loads by the second one's word.
     const other = await browser.tab();
@@ -249,8 +209,7 @@ const rounds = {
     await pause(3000);
     assert.equal(await browser.run(other, CSS), "good", "and it does not go on loading");
     await browser.close(other);
-    run("site", "client", HOST, "on", "--root", at("state"), "--yes");
-    await until("the switch is back", async () => !(await said()).kill);
+    await proxy.switch("on");
     return {};
   },
   async broken(tab) {
@@ -262,8 +221,7 @@ const rounds = {
     await pause(1500);
     await browser.go(tab, `${ORIGIN}/`);
     assert.equal(await browser.run(tab, "document.body.textContent"), "", "the site is a white page now");
-    run("site", "client", HOST, "off", "--root", at("state"), "--yes");
-    await until("the word of the owner", async () => (await said()).kill?.do === "off");
+    await proxy.switch("off");
     server.instead = () => null;
     // Nothing of ours runs in the page any more. The person tries again; the browser looks for a new worker by itself.
     const tries = await until("the page of the server", async () => {
@@ -277,21 +235,18 @@ const rounds = {
     asked();
     await browser.go(tab, `${ORIGIN}/`);
     assert.ok(paths(asked()).includes("/"), "the server gives the pages");
-    run("site", "client", HOST, "on", "--root", at("state"), "--yes");
-    await until("the switch is back", async () => !(await said()).kill);
+    await proxy.switch("on");
     return {};
   },
   async off(tab) {
     const { v } = await said();
     await visit(tab, "/", v);
     await until("the worker", () => browser.run(tab, WORKER));
-    run("site", "client", HOST, "off", "--root", at("state"), "--yes");
-    await until("the word of the owner", async () => (await said()).kill?.do === "off");
+    await proxy.switch("off");
     await visit(tab, "/");
     await until("no worker", async () => !(await browser.run(tab, WORKER)));
     await until("no cache", async () => (await browser.run(tab, "caches.keys()")).length === 0);
-    run("site", "client", HOST, "on", "--root", at("state"), "--yes");
-    await until("the switch is back", async () => !(await said()).kill);
+    await proxy.switch("on");
     await visit(tab, "/", v);
     return {};
   },
@@ -316,7 +271,6 @@ const rounds = {
 
 let bad = 0;
 try {
-  await until("azproxy", async () => (await said()).v);
   browser = await start(kind, program, at(`profile-${++profiles}`));
   const tab = await browser.tab();
   for (const [name, round] of Object.entries(rounds)) {
@@ -334,7 +288,7 @@ try {
 } finally {
   await browser?.quit();
   server.close();
-  proxy.kill();
+  proxy.stop();
   await pause(500);
 }
 console.log(bad ? `${bad} rounds failed` : "all rounds good");
