@@ -359,6 +359,7 @@ def build_native(t):
                         "--branch", base["ref"], base["repo"], str(src)], check=True)
     git = lambda *a: subprocess.run(["git", "-C", str(src), *a], capture_output=True, text=True, check=True).stdout.strip()
     git("checkout", "-q", "--force", base["commit"])  # undoes the patches of an earlier run
+    git("clean", "-fdq")  # and takes away the files they made
     git("submodule", "update", "-q", "--init", "--recursive", "--force")  # and those in a submodule (lib/napi of Wasmer)
     if git("rev-parse", "HEAD") != base["commit"]:
         raise RuntimeError(f"{src} is not at the pinned commit {base['commit']}")
