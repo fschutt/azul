@@ -274,11 +274,11 @@
       },
       {
         "op": "assert_response",
-        "contains": "\"start_byte\":4"
+        "contains": "start_byte: 4"
       },
       {
         "op": "assert_response",
-        "contains": "\"end_byte\":13"
+        "contains": "end_byte: 13"
       },
       {
         "op": "print",

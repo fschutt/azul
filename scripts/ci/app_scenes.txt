@@ -47,7 +47,7 @@ AzMeet | azlin-meet | apps/meet/e2e/*.json | --data-dir {data}/meet --name Ada -
 AzERP | azlin-erp | apps/erp/e2e/*.json | --data-dir {data}/erp --language en | AZERP_TODAY=2026-10-03 | -
 AzMaps | azlin-maps | apps/maps/e2e/*.json | | | -
 AzReader | azlin-reader | apps/reader/e2e/*.json | | | -
-AzClock | azlin-clock | apps/clock/e2e/*.json | --sample | | -
+AzClock | azlin-clock | apps/clock/e2e/*.json | | | -
 AzCalculator | azlin-calculator | apps/calculator/e2e/*.json | --sample | | -
 AzWidgets | azlin-widgets | examples/azul-widgets/e2e/*.json | | | -
 

@@ -56,7 +56,8 @@ def fits(pattern, path):
 
 def scenes(root):
     found = [path for top in ("apps", "examples") for path in (root / top).glob("*/e2e*/**/*.json")]
-    return sorted(str(path.relative_to(root)) for path in found)
+    names = (path.relative_to(root) for path in found)
+    return sorted(str(name) for name in names if not name.parts[2].endswith("_files"))
 
 
 def for_a_desktop(text, root):
