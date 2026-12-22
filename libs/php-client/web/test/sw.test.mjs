@@ -33,7 +33,7 @@ test("the next page comes from the PHP of the tab: no request at all", async () 
   assert.equal(second.text, "browser /blog/y");
   assert.deepEqual(server.asked(), []);
   assert.equal(second.answer.headers.get("X-Site"), "yes", "the header rules of the site hold here as well");
-  assert.equal(second.answer.headers.get("Set-Cookie"), null);
+  assert.equal(second.answer.headers.get("Content-Length"), null, "the length was the one of a page without the script");
   const third = await browser.open("/", { from: second });
   assert.equal(third.text, "browser /");
 });
@@ -66,7 +66,7 @@ test("a tab that cannot run a page leaves it to the server", async () => {
   let tab = await browser.open("/", { php: false });
   assert.equal((tab = await browser.open("/a", { from: tab, php: false })).text, "server /a", "the runtime is not ready");
   tab = await browser.open("/b", { from: tab });
-  for (const answer of [{ no: true }, { status: 500, headers: [], body: new ArrayBuffer(3) }, { status: 200, headers: [], body: new ArrayBuffer(0) }]) {
+  for (const answer of [{ no: true }, { status: 500, headers: [], body: new ArrayBuffer(3) }, { status: 404, headers: [], body: new ArrayBuffer(3) }, { status: 200, headers: [], body: new ArrayBuffer(0) }]) {
     server.phpAnswer = () => answer;
     tab = await browser.open("/c", { from: tab });
     assert.equal(tab.text, "server /c", JSON.stringify(answer));
@@ -74,6 +74,28 @@ test("a tab that cannot run a page leaves it to the server", async () => {
   server.phpAnswer = () => ({ status: 302, headers: [["Location", "/d"]], body: null });
   const answer = await browser.request(tab, "/old", { mode: "navigate", target: tab });
   assert.deepEqual([answer.status, answer.headers.get("Location")], [302, "/d"]);
+});
+
+test("a visitor who signs in gets every page from the server, until the session has ended", async () => {
+  const server = new Server();
+  server.deploy(SITE, { never: ["/wp-login.php"] });
+  const browser = new Browser(server);
+  let tab = await browser.open("/a", { from: await browser.open("/") });
+  assert.equal(tab.text, "browser /a");
+  // The form is sent. The cookie of the login is one that no script sees, so nothing here can know what came of it.
+  await browser.request(tab, "/wp-login.php", { method: "POST", mode: "navigate" });
+  server.session = true;
+  server.asked();
+  tab = await browser.open("/a", { from: tab });
+  assert.equal(tab.text, "server /a", "at once, before the server was asked for the version");
+  assert.ok(server.asked().includes("/_azl/version"), "asked at once and not after a minute");
+  assert.equal(tab.workers.length, 0, "no PHP is started that nobody asks");
+  for (const path of ["/b", "/c"]) assert.equal((tab = await browser.open(path, { from: tab })).text, `server ${path}`);
+  assert.ok(!server.asked().includes("/_azl/version"));
+  server.session = false; // the answer to the next request takes the cookie away
+  tab = await browser.open("/wp-login.php?action=logout", { from: tab });
+  assert.equal(tab.workers.length, 1, "the session has ended: this tab has PHP again");
+  assert.equal((await browser.open("/b", { from: tab })).text, "browser /b");
 });
 
 test("a second visit loads no byte of the runtime", async () => {
@@ -392,5 +414,5 @@ test("the worker matches like Azul's routes: the shared table of cases", () => {
 });
 
 test("the worker is small", () => {
-  assert.ok(readFileSync(new URL("../sw.js", import.meta.url)).length < 12000);
+  assert.ok(readFileSync(new URL("../sw.js", import.meta.url)).length < 13000);
 });

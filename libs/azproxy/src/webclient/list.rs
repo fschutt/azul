@@ -56,8 +56,7 @@ pub fn of(site: &Site) -> Option<String> {
     let web = &meta.web;
     let plans = PagePlans::new(web);
     let runs = web.php.map(|php| php.runs);
-    let in_browser = runs == Some(Runs::Browser) || (runs.is_some() && web.pages.iter().any(|page| page.runs == Some(Runs::Browser)));
-    if !web.app && !in_browser {
+    if !web.app && !web.php_in_browser() {
         return None;
     }
     let digests: HashMap<&str, &str> = meta.generated.as_ref()?.files.iter().filter_map(|(name, digest)| Some((name.strip_prefix("files")?, digest.strip_prefix("sha256-")?))).collect();
