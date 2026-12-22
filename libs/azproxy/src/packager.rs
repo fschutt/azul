@@ -17,6 +17,7 @@ use azlin_sdt::{
     limits::{bytes_text, Limits as SdtLimits},
     pack,
     partfile::PartFile,
+    sitefile, siteschema,
     templates::{self, Template},
     text::hex,
     Container, FileSource, OpenOptions, SdtError,
@@ -103,7 +104,7 @@ pub(crate) fn made_text(from: &str, to: &str, made: &pack::Packaged, next: bool)
 /// What to package.
 #[derive(Clone, Debug)]
 pub struct FolderRequest<'a> {
-    /// The folder that holds `sdt.toml`.
+    /// The folder that holds `azproxy.json`.
     pub folder: &'a Path,
     /// The file to write.
     pub out: &'a Path,
@@ -137,7 +138,7 @@ pub fn file_valid_days(parsed: &Parsed) -> Result<Option<u64>, Failure> {
 #[derive(Debug)]
 pub struct Built {
     pub made: pack::Packaged,
-    /// What was done to the keys that the person should read (the owner key moved into the keyring).
+    /// What was done that the person should read (the owner key moved into the keyring, an `azproxy.json` was made of the `sdt.toml`).
     pub notes: Vec<String>,
 }
 
@@ -149,8 +150,8 @@ pub struct Built {
 /// A refusal (2) for the first check that the folder fails (the sentence names the file and the way out), (74) for the disk,
 /// (78) for a damaged key file.
 pub fn package_folder(home: &Home, request: &FolderRequest<'_>, limits: &SdtLimits, rng: &mut dyn Rng) -> Result<Built, Failure> {
-    // The folder is looked at before the owner's keys are asked for: a folder that has no sdt.toml needs no key.
-    pack::read_authored(request.folder, limits).map_err(|error| failure(&error))?;
+    // The folder is looked at before the owner's keys are asked for: a folder that has no azproxy.json needs no key.
+    sitefile::read(request.folder, PROGRAM_VERSION, limits).map_err(|error| failure(&error))?;
     let until = match request.valid_days {
         Some(days) if (1..=MAX_VALID_DAYS).contains(&days) => Some(request.now.saturating_add(days * 86_400)),
         Some(_) => return Err(Failure::usage(format!("--valid-days is a number of days from 1 to {MAX_VALID_DAYS}"))),
@@ -161,6 +162,7 @@ pub fn package_folder(home: &Home, request: &FolderRequest<'_>, limits: &SdtLimi
     let asked = pack::Request { folder: request.folder, out: request.out, version: request.version, allow: request.allow, now: request.now, until, generator: &generator, program_version: PROGRAM_VERSION };
     let made = pack::pack(&asked, &mut LocalLedger { home: home.dir() }, &owner.keys, limits, rng).map_err(|error| failure(&error))?;
     let mut notes = owner.notes;
+    notes.extend(made.made.as_deref().map(sitefile::made_text));
     for host in &made.hosts {
         if let Err(failure) = builds::record(home, host, Build { version: made.version, root: made.build_id, time: request.now }) {
             notes.push(format!("the build is not in the list of builds of {host} ({}): azproxy deploy cannot name it", failure.message));
@@ -176,29 +178,29 @@ pub fn package_folder(home: &Home, request: &FolderRequest<'_>, limits: &SdtLimi
 /// A usage failure (64) for words that do not fit, a refusal (2) for the first check that the folder fails (the sentence names the file
 /// and the way out), (74) for the disk, (78) for a damaged key file.
 pub fn package_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
-    // A folder without sdt.toml is a repository: the site is detected (package::repo_command), and FILE.sdt may wait.
+    // A folder without a site file is a repository: the site is detected (package::repo_command), and FILE.sdt may wait.
     let (from, to) = match parsed.positionals.as_slice() {
         [from, to] => (from, Some(to)),
-        [from] if Path::new(from).is_dir() && !Path::new(from).join("sdt.toml").exists() => (from, None),
-        _ => return Err(Failure::usage("package: give the folder and the file to write: azproxy package FOLDER FILE.sdt (a folder without sdt.toml: azproxy package REPO --site HOST). Try: azproxy help package")),
+        [from] if Path::new(from).is_dir() && !sitefile::present(Path::new(from)) => (from, None),
+        _ => return Err(Failure::usage("package: give the folder and the file to write: azproxy package FOLDER FILE.sdt (a folder without azproxy.json: azproxy package REPO --site HOST). Try: azproxy help package")),
     };
     let mut limits = Limits::default();
     limits.set_all(&parsed.values("limit"))?;
     let home = home_of(env)?;
-    if Path::new(from).is_dir() && !Path::new(from).join("sdt.toml").exists() {
+    if Path::new(from).is_dir() && !sitefile::present(Path::new(from)) {
         return crate::package::repo_command(parsed, env, &home, &limits, (from.as_str(), to.map(String::as_str)), out, err);
     }
     let Some(to) = to else { return Err(Failure::usage("package: give the file to write: azproxy package FOLDER FILE.sdt")) };
     for flag in ["overlay", "sql", "secret-ok", "dry-run", "no-history", "fix-history"] {
         if parsed.has(flag) {
-            return Err(Failure::usage(format!("package: --{flag} goes with a folder that has no sdt.toml (azproxy package REPO --site HOST)")));
+            return Err(Failure::usage(format!("package: --{flag} goes with a folder that has no azproxy.json (azproxy package REPO --site HOST)")));
         }
     }
     if Path::new(from).is_file() {
         return migrate(parsed, env, &home, &limits, (from.as_str(), to.as_str()), out, err);
     }
     if parsed.has("site") {
-        return Err(Failure::usage("package: --site goes with a file of an earlier version (azproxy package OLD.sdt NEW.sdt --site HOST); the host of a folder is in its sdt.toml"));
+        return Err(Failure::usage("package: --site goes with a file of an earlier version (azproxy package OLD.sdt NEW.sdt --site HOST); the host of a folder is in its azproxy.json"));
     }
     let version = parsed.value("version").map(|text| text.parse::<u64>().map_err(|_| Failure::usage("--version is a whole number"))).transpose()?;
     let allow: Vec<String> = parsed.values("allow").iter().map(|path| (*path).to_string()).collect();
@@ -264,7 +266,7 @@ fn migrate(parsed: &Parsed, env: &Env, home: &Home, limits: &Limits, (from, to):
     Ok(exit::OK)
 }
 
-/// `azproxy template list` and `azproxy template init NAME [DIR]`.
+/// `azproxy template list`, `azproxy template init NAME [DIR]` and `azproxy template schema`.
 ///
 /// # Errors
 ///
@@ -279,6 +281,10 @@ pub fn template_command(parsed: &Parsed, out: &mut dyn Write) -> Result<i32, Fai
             say(out, "Next: azproxy template init NAME writes the folder of a template\n")?;
             Ok(exit::OK)
         }
+        ["schema"] => {
+            say(out, &siteschema::text_of_schema())?;
+            Ok(exit::OK)
+        }
         ["init"] => Err(Failure::usage(format!("template init: name the template: azproxy template init NAME [DIR]. The names: {}", templates::names().join(", ")))),
         ["init", name] | ["init", name, _] => {
             let template = templates::find(name).ok_or_else(|| Failure::usage(format!("template init: there is no template {name:?}. The names: {}", templates::names().join(", "))))?;
@@ -286,7 +292,7 @@ pub fn template_command(parsed: &Parsed, out: &mut dyn Write) -> Result<i32, Fai
             init(template, dir, out)?;
             Ok(exit::OK)
         }
-        _ => Err(Failure::usage("template: the words are list, or init NAME [DIR]. Try: azproxy help template")),
+        _ => Err(Failure::usage("template: the words are list, init NAME [DIR] and schema. Try: azproxy help template")),
     }
 }
 
