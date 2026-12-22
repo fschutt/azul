@@ -6718,6 +6718,45 @@
    ]
   },
   {
+   "id": "bash-a-moved-file-has-the-name",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "echo old > b; exec 3< b; echo new > a; mv a b; cat b; cat <&3; printf 'a\\nb\\nc\\n' > f; while read l; do { read x; echo \"X$x\"; cat; } < f > g; mv g f; done < f; tr '\\n' ' ' < f",
+   "want": 0,
+   "stdout": "new\nold\nXXXa b c ",
+   "programs": []
+  },
+  {
+   "id": "bash-rm-of-a-moved-open-file",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "echo A > a; exec 3< a; mv a b; echo NEW > a; rm b; cat a; ls; cat <&3; mkdir x; echo f > x/f; exec 4< x/f; mv x y; rm y/f && rmdir y && echo gone",
+   "want": 0,
+   "stdout": "NEW\na\nA\ngone\n",
+   "programs": []
+  },
+  {
+   "id": "bash-links-to-paths-of-the-guest",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "mkdir d; echo x > d/f; ln -s d/f r; ln -s \"$PWD/d/f\" a; ln -s /tmp t; echo y > /tmp/z; cat r a t/z; readlink r t; mv r s; cat s; rm s a t; ls",
+   "want": 0,
+   "stdout": "x\nx\ny\nd/f\n/tmp\nx\nd\n",
+   "programs": []
+  },
+  {
    "id": "net-via-reaches-only-the-door",
    "judged": [
     "bash"
