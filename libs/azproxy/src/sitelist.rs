@@ -198,12 +198,13 @@ pub struct SiteInfo {
     pub monitor: Monitor,
 }
 
-/// What the visitors of a site met on this proxy, as [`crate::traffic::Report::to_json`] and [`crate::autoback::Back::to_json`] write it. A list that names one site
-/// has the 288 steps of the day too. Nothing from a proxy of an earlier version.
+/// What the visitors of a site met on this proxy, as [`crate::traffic::Report::to_json`] and [`crate::autoback::Back::to_json`] write it, and whether they are offered
+/// HTTP/2. A list that names one site has the 288 steps of the day too. Nothing from a proxy of an earlier version.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Monitor {
     pub traffic: Option<Value>,
     pub rolled_back: Option<Value>,
+    pub http2: crate::http2::Said,
 }
 
 /// Live proxy-wide memory accounting reported alongside a proxy's site listing.
@@ -396,7 +397,7 @@ fn collect_site(store: &Store, host: &str, now: u64, pinned: bool, mem: Option<&
         memory_body_bytes,
         app_cache_bytes,
         services,
-        monitor: Monitor { traffic: None, rolled_back },
+        monitor: Monitor { traffic: None, rolled_back, http2: crate::http2::said(store) },
     }
 }
 
@@ -443,6 +444,7 @@ impl SiteInfo {
             "services": self.services.to_json(),
             "traffic": self.monitor.traffic,
             "rolled_back": self.monitor.rolled_back,
+            "http2": self.monitor.http2.word(),
         })
     }
 
@@ -476,7 +478,7 @@ impl SiteInfo {
             memory_body_bytes: value.get("memory_body_bytes").and_then(Value::as_u64).unwrap_or(0),
             app_cache_bytes: value.get("app_cache_bytes").and_then(Value::as_u64).unwrap_or(0),
             services: crate::service_state::Services::from_json(value.get("services")),
-            monitor: Monitor { traffic: value.get("traffic").filter(|row| row.is_object()).cloned(), rolled_back: value.get("rolled_back").filter(|row| row.is_object()).cloned() },
+            monitor: Monitor { traffic: value.get("traffic").filter(|row| row.is_object()).cloned(), rolled_back: value.get("rolled_back").filter(|row| row.is_object()).cloned(), http2: crate::http2::Said::of_word(value.get("http2").and_then(Value::as_str)) },
         })
     }
 
@@ -985,7 +987,8 @@ impl Listing {
             let (state, what) = match &proxy.sites {
                 Err(why) => ("DOWN", cut(why, 100)),
                 Ok(sites) => {
-                    let said: Vec<String> = sites.iter().map(|info| format!("{} {}", info.host, info.live.as_ref().map_or_else(|| "(nothing live)".to_string(), |live| format!("v{}", live.version)))).collect();
+                    let less = |info: &SiteInfo| if info.monitor.http2 == crate::http2::Said::On { "" } else { " (HTTP/2 off)" };
+                    let said: Vec<String> = sites.iter().map(|info| format!("{} {}{}", info.host, info.live.as_ref().map_or_else(|| "(nothing live)".to_string(), |live| format!("v{}", live.version)), less(info))).collect();
                     let state = if sites.iter().any(needs_a_look) || !self.bare(proxy).is_empty() { "PROBLEM" } else { "ok" };
                     (state, if said.is_empty() { "no site yet".to_string() } else { said.join(", ") })
                 }

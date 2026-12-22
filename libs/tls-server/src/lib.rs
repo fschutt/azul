@@ -387,7 +387,11 @@ pub type TlsConfig = Arc<Servers>;
 pub struct Servers {
     hybrid: Arc<ServerConfig>,
     classical: Option<Arc<ServerConfig>>,
+    others: Option<(Picks, TlsConfig)>,
 }
+
+/// Says of the name that a client asks for (SNI, in lower case; `None` for a client that names none) whether other settings serve it.
+pub type Picks = Arc<dyn Fn(Option<&str>) -> bool + Send + Sync>;
 
 fn server_for(provider: CryptoProvider, certificates: &Arc<Certificates>) -> Result<Arc<ServerConfig>, Refused> {
     let builder = ServerConfig::builder_with_provider(Arc::new(provider)).with_protocol_versions(&[&rustls::version::TLS13]).map_err(|error| refused("tls-setup", format!("the TLS provider does not take TLS 1.3: {error}")))?;
@@ -414,7 +418,7 @@ pub fn server_config(certificates: Arc<Certificates>, policy: Policy) -> Result<
         Policy::Hybrid => Some(server_for(rustls_rustcrypto::provider(), &certificates)?),
         Policy::PostQuantumOnly => None,
     };
-    Ok(Arc::new(Servers { hybrid, classical }))
+    Ok(Arc::new(Servers { hybrid, classical, others: None }))
 }
 
 impl Servers {
@@ -424,7 +428,7 @@ impl Servers {
             change(&mut config);
             Arc::new(config)
         };
-        Servers { hybrid: changed(&self.hybrid), classical: self.classical.as_ref().map(changed) }
+        Servers { hybrid: changed(&self.hybrid), classical: self.classical.as_ref().map(changed), others: self.others.clone() }
     }
 
     /// The same servers offering these application protocols, the one they like best first ([`TlsStream::protocol`] says which it became).
@@ -442,6 +446,23 @@ impl Servers {
             config.ticketer = Arc::clone(ticketer);
             config.max_early_data_size = 0;
         })
+    }
+
+    /// The same servers, and `others` for each client whose name `picks` says yes to. It is asked in every handshake, so a change holds for the
+    /// next connection.
+    #[must_use]
+    pub fn or(&self, picks: Picks, others: TlsConfig) -> Servers {
+        Servers { others: Some((picks, others)), ..self.with(|_| {}) }
+    }
+
+    /// The config that serves the client that said `hello`.
+    fn choose_for(&self, hello: &ClientHello<'_>) -> Arc<ServerConfig> {
+        let groups: Vec<u16> = hello.named_groups().unwrap_or_default().iter().map(|group| u16::from(*group)).collect();
+        let name = hello.server_name().map(str::to_ascii_lowercase);
+        match &self.others {
+            Some((picks, others)) if picks(name.as_deref()) => others.choose(&groups),
+            _ => self.choose(&groups),
+        }
     }
 
     /// The config that serves a client with these groups.
@@ -544,8 +565,8 @@ impl TlsStream {
             match acceptor.accept() {
                 Ok(None) => {}
                 Ok(Some(accepted)) => {
-                    let groups: Vec<u16> = accepted.client_hello().named_groups().unwrap_or_default().iter().map(|group| u16::from(*group)).collect();
-                    return match accepted.into_connection(config.choose(&groups)) {
+                    let chosen = config.choose_for(&accepted.client_hello());
+                    return match accepted.into_connection(chosen) {
                         Ok(conn) => Ok(conn),
                         Err((error, alert)) => Err(refuse(sock, alert, error)),
                     };

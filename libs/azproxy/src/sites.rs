@@ -46,6 +46,7 @@ pub struct Sites {
     hub: OnceLock<Arc<Hub>>,
     /// The WebSockets of the pages of all sites.
     line: Arc<crate::line::Line>,
+    http2: Arc<crate::http2::Switch>,
     /// The key the visitors of today are counted with, once `azproxy serve` counts ([`crate::numbers`]).
     count_keys: OnceLock<Arc<crate::numbers::key::Keys>>,
 }
@@ -127,6 +128,12 @@ impl Sites {
     #[must_use]
     pub fn runner(&self) -> Option<&Path> {
         self.runner.as_deref()
+    }
+
+    /// Which sites are offered with HTTP/2.
+    #[must_use]
+    pub fn http2(&self) -> &Arc<crate::http2::Switch> {
+        &self.http2
     }
 
     /// The WebSockets of the pages of all sites.

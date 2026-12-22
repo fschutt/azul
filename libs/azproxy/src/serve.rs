@@ -219,6 +219,7 @@ impl Fleet {
         for (host, run) in &self.runs {
             self.sites.line().switch(host, line::command::is_on(&run.store));
         }
+        self.sites.http2().look(self.proxy.root(), self.runs.iter().map(|(host, run)| (host.as_str(), &run.store)));
         (added, gone)
     }
 

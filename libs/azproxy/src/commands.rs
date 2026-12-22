@@ -199,6 +199,14 @@ fn site_lines(store: &Store, config: &Config, limits: &Limits, host: &str, now: 
         say(out, &format!("taken back    {}, {}", back.sentence(), ago(now, back.at)))?;
     }
     certificate_lines(store, config, limits, now, out)?;
+    if config.https.is_some() {
+        let line = match crate::http2::said(store) {
+            crate::http2::Said::On => "on".to_string(),
+            crate::http2::Said::Off => format!("off for this site (azproxy http2 on {host} turns it on)"),
+            crate::http2::Said::OffForServer => "off for every site of this server (azproxy http2 on turns it on)".to_string(),
+        };
+        say(out, &format!("http/2        {line}"))?;
+    }
     match store.place() {
         Ok(place) => {
             match &place.source {
