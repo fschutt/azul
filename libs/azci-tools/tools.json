@@ -4819,7 +4819,7 @@
     {
       "name": "wasix-dash",
       "version": "0.5.13.6",
-      "revision": 2,
+      "revision": 3,
       "needs_engine": "7.6.0-p64",
       "license": {
         "spdx": "BSD-3-Clause AND GPL-2.0-or-later",
@@ -4828,7 +4828,7 @@
           "COPYING": "254a7894923ff62e69184a991dcbccae97edee58a1105e8efbe78caf10595d72"
         }
       },
-      "needed_by": "scripts that call #!/bin/sh and run on Debian-style dash (portability checks of CI shell scripts, faster sh for build steps): dash 0.5.13.6 (gondor.apana.org.au, 2026-11-11; the sha512sum next to it is PGP-signed) built by libs/azci-tools/dash-wasix/build.sh into a tree (bin/dash) that the package mounts at /dash",
+      "needed_by": "every job: the base has it as sh (tool_use.rs BASE), because the sh of a runner of GitHub (Ubuntu) is dash. With bash as sh `[ a == b ]`, `[[`, `source` and arrays worked in a `shell: sh` step, a recipe of make, a script of npm and a system() of Python, and fail on GitHub. dash 0.5.13.6 (gondor.apana.org.au, 2026-11-11; the sha512sum next to it is PGP-signed) built by libs/azci-tools/dash-wasix/build.sh into a tree (bin/dash) that the package mounts at /dash",
       "get": "build",
       "wasixcc_pin": "azlin9",
       "source": {
@@ -4857,10 +4857,16 @@
         "[[command]]",
         "name = \"dash\"",
         "module = \"dash\"",
+        "runner = \"wasi\"",
+        "",
+        "[[command]]",
+        "name = \"sh\"",
+        "module = \"dash\"",
         "runner = \"wasi\""
       ],
       "commands": [
-        "dash"
+        "dash",
+        "sh"
       ],
       "smoke": {
         "entrypoint": "dash",

@@ -191,7 +191,7 @@ fn pinned(tool: &str) -> Used {
 #[test]
 fn the_base_is_every_pinned_file_or_none() {
     let store = store("base");
-    for name in ["azci-bash", "coreutils", "wasix-coreutils"] {
+    for name in ["azci-bash", "coreutils", "wasix-coreutils", "wasix-dash"] {
         // the test lays the blobs down itself: the files of the pins are not here
         let blob = tool_use::blob(&store, &pinned(name));
         fs::create_dir_all(blob.parent().unwrap()).unwrap();

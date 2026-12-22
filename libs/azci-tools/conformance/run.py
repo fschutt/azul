@@ -13,7 +13,7 @@ name, the files of the case in /work. Its exit code has to be the documented one
   GAP CHANGED  another failure than the known one. It fails the run
   NOT RUN      the guest did not start, or a program of the case is not in it. It fails the run: a case that wants 1 or 127 would count this as ok
   SKIP         a tool of the case is not among the files; never silent
-DIR holds the tools as NAME.webc or NAME.wasm. --base holds bash.webc, coreutils.webc and wasix-coreutils.webc, the base of a job of azci (default: DIR). --strict: a WRONG CODE fails the run too.
+DIR holds the tools as NAME.webc or NAME.wasm. --base holds bash.webc, coreutils.webc, wasix-coreutils.webc and wasix-dash.webc, the base of a job of azci (default: DIR). --strict: a WRONG CODE fails the run too.
 FILE gets one record for each tool: its sha384, the cases and whether it is proven, and one for the engine: its sha384, whether the run was complete
 and how it ended. upload.py takes no tool and no engine without it: put FILE as conformance.json beside ingest.json.
 A case with "ca" is about the certificate authorities of the guest. It has the network and two https servers of this program, $TLS_IN and $TLS_OUT, each under
@@ -238,7 +238,8 @@ class Suite:
             place.mkdir(parents=True)
             shutil.copyfile(base / f"{name}.webc", place / f"{version}.webc")
         self.packages = {}
-        self.gnu = base.resolve() / "wasix-coreutils.webc"
+        # what azci gives a job besides the shell and its coreutils: dash as sh, and the GNU coreutils
+        self.besides = [f for f in (base.resolve() / "wasix-dash.webc", base.resolve() / "wasix-coreutils.webc") if f.is_file()]
         self.authorities = None
 
     def file_of(self, tool):
@@ -301,8 +302,8 @@ class Suite:
                    "--env", PATH, "--env", "HOME=/tmp", "--env", "PWD=/work", *[w for e in case.get("env", []) for w in ("--env", e)]]
         for tool in tools:
             command += ["--use", str(self.packages[tool])]
-        if self.gnu.is_file() and "entry" not in case:  # in front of the coreutils that the shell brings, as azci gives a job its base
-            command += ["--use", str(self.gnu)]
+        if "entry" not in case:  # in front of the sh and the coreutils that the shell brings, as azci gives a job its base
+            command += [word for file in self.besides for word in ("--use", str(file))]
         if "ca" in case:
             (folder / "ca-out.pem").write_bytes(self.authorities.root("out"))
             command += self.authorities.words(case["ca"], tools)

@@ -95,10 +95,10 @@ pub struct BasePackage {
     pub digest: &'static str,
 }
 
-/// bash, the coreutils that it depends on (`use: wasmer/coreutils@^1.0.19`), and the GNU coreutils, which every runner of GitHub has:
-/// the first ones (uutils, with an old libc) have no chmod, lose the mode of a file they copy, and differ in what they print. They stay
-/// behind the GNU ones for `nice`.
-pub static BASE: [BasePackage; 3] = [
+/// What every runner of GitHub has: bash, the coreutils that its package depends on (`use: wasmer/coreutils@^1.0.19`), in front of them the GNU
+/// coreutils (the first ones are uutils with an old libc: no chmod, a file they copy loses its mode, and `nice` always ends with 0), and dash as
+/// `sh`. With them come the time zones and /etc/passwd.
+pub static BASE: [BasePackage; 4] = [
     BasePackage {
         // its own name in the store: an azci from before takes the highest version of `bash` and refuses one that is not its pin
         tool: "azci-bash",
@@ -120,6 +120,14 @@ pub static BASE: [BasePackage; 3] = [
         version: "9.12-r2",
         target: "wasm32-wasix-e64",
         digest: "sha384:ccf2a01e9db31e87a369bda41430ca890d0cbc0b97e909fcfe6632631e615be6a41b164b68d78b6f73462a8e288ac96b",
+    },
+    BasePackage {
+        // sh is dash, as on a runner of GitHub; it stands in front of the sh of bash
+        tool: "wasix-dash",
+        package: None,
+        version: "0.5.13.6-r3",
+        target: "wasm32-wasix-e64",
+        digest: "sha384:000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
     },
 ];
 
