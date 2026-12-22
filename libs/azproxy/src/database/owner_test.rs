@@ -466,3 +466,28 @@ fn every_error_of_the_scripts_has_a_sentence() {
     }
     assert!(seen > 25, "{seen}");
 }
+
+/// A server that misses two restores one after the other still writes to the database from before the first one.
+#[test]
+fn a_server_that_misses_two_restores_keeps_the_database_it_writes_to() {
+    let (bench, backup) = with_database();
+    bench.away("two", true);
+    assert_eq!(restore(&bench, &backup).unwrap().missed.len(), 1);
+    bench.write("two", "an order");
+    assert_eq!(restore(&bench, &backup).unwrap().missed.len(), 1);
+    bench.write("two", "an order after the second");
+    assert!(bench.read("two").contains("an order"));
+}
+
+/// The database from before a restore has rows that no backup has: a removal that keeps the backups saves them too.
+#[test]
+fn a_removal_saves_the_database_from_before_a_restore_too() {
+    let (bench, backup) = with_database();
+    bench.away("two", true);
+    restore(&bench, &backup).unwrap();
+    bench.write("two", "an order");
+    bench.away("two", false);
+    bench.set_up(&on("one")).unwrap();
+    bench.owner().remove(&on("one"), Leave::WithLast, &mut |_| {}).unwrap();
+    assert!(bench.backups("one").into_values().any(|rows| rows.contains("an order")));
+}
