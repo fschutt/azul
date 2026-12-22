@@ -15,7 +15,9 @@ Every run and every refusal goes into the [audit log](/pages/proxy/docs/audit-lo
 1. Start from the Vite app template with the Azlin client, which has a database and sign-in. See [Start a site from a template](/pages/proxy/docs/templates).
 2. In AzWorkspace open Databases, choose Add database, and enter the address without the password. Choose Bind site and enter the host of the page. Choose Rotate secret and enter the password. Choose Check to test it.
 3. Choose Statements. Approve the statements the page uses.
-4. In the app, type the placeholder address `libsql://localhost`.
+4. In the app, type the placeholder address `libsql://localhost`. A program on the server, such as WordPress, needs no address: Page Proxy gives it one.
+
+The database has to be empty. What a WordPress has in its own file does not move into it.
 
 ```text
 Databases                      shop
@@ -37,6 +39,36 @@ Statements                     shop
 ```
 
 <!-- scene: pages-database-statements -->
+
+## On your own server
+
+AzWorkspace can set the database up on one of your servers: Databases, On my servers, Set up a database. You pick the page and the server, and see everything that is installed and changed before you say yes.
+
+- The server gets MariaDB from the packages of its own system. Security updates come with those of the system.
+- It listens on the server itself and on no other address. Your other servers reach it over the sealed link between them. No port is opened.
+- Each page has a database and a user of its own. The password is made for you, lies on the servers and is shown to nobody.
+- One server has the database. The others keep copies of its last seven backups. They do not take over by themselves.
+- Every night there is a backup. It is loaded into an empty server as a test, and only then an old one goes. Seven days and four weeks are kept.
+- Restore puts the page on the state of a backup. The state from before stays until the next restore.
+- Remove asks twice. A last backup stays on the server unless you delete the backups too.
+
+The same with azproxy:
+
+```bash
+azproxy database plan --site wp.example.org --proxy vps1 --network main
+azproxy database install --site wp.example.org --proxy vps1 --network main
+azproxy database status --proxy vps1
+```
+
+If the server with the database is lost, install one on another server and restore it there from a copy:
+
+```bash
+azproxy database install --site wp.example.org --proxy vps2 --network main
+azproxy database backups --site wp.example.org --proxy vps2
+azproxy database restore --site wp.example.org --proxy vps2 --network main --from copy:2026-12-22T023000Z.sql.gz
+```
+
+It needs a server with systemd and apt or dnf, and a login that is root or has sudo without a password. A MariaDB or MySQL that somebody else set up is left alone: make a database in it and add its address.
 
 ## Use it
 
