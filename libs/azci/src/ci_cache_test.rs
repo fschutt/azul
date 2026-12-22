@@ -119,6 +119,18 @@ fn a_pass_of_another_build_of_the_shell_or_the_engine_is_not_remembered() {
     assert_ne!(mark, mark_of(Some("sha384:aaaaaaaaaaaaaaaa0000"), &["sha384:bbbbbbbbbbbbbbb0bbbb", "sha384:cccccccccccccccccccc"], "file"), "the shell");
     assert_ne!(mark, mark_of(Some("sha384:aaaaaaaaaaaaaaa0aaaa"), &["sha384:bbbbbbbbbbbbbbbbbbbb", "sha384:cccccccccccccccccccc"], "file"), "the engine");
     assert_ne!(mark, mark_of(None, &["sha384:bbbbbbbbbbbbbbbbbbbb", "sha384:cccccccccccccccccccc"], "file"), "no engine is pinned");
+    // a Wasmer of one's own: another file or another build is another engine, and one that is not there is never the same
+    let dir = crate::scratch::Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-own-engine-{}", std::process::id())));
+    fs::create_dir_all(&dir).unwrap();
+    let (one, two) = (dir.join("one"), dir.join("two"));
+    fs::write(&one, "a build").unwrap();
+    fs::write(&two, "a build").unwrap();
+    let before = own_engine(&one);
+    assert_eq!(before, own_engine(&one));
+    assert_ne!(before, own_engine(&two));
+    fs::write(&one, "another build").unwrap();
+    assert_ne!(before, own_engine(&one));
+    assert_ne!(own_engine(&dir.join("none")), own_engine(&dir.join("none")));
     // what a job runs with is in the mark of this program
     for base in &crate::tool_use::BASE {
         assert!(engine_mark().contains(&base.digest["sha384:".len()..][..16]), "{}", engine_mark());

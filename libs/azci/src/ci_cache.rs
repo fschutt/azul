@@ -164,12 +164,22 @@ pub fn workflow_name(file: &Path, root: &Path) -> String {
 /// two builds of one version can judge a job differently: a pass of a shell that lost failures must not be remembered under the next one.
 pub fn engine_mark() -> String {
     let choice = crate::engine::Choice::in_effect().name();
+    let own = std::env::var_os("AZCI_WASMER").filter(|named| !named.is_empty()).map(|named| own_engine(Path::new(&named)));
     let base: Vec<&str> = crate::tool_use::BASE.iter().map(|base| base.digest).collect();
-    mark_of(crate::runtime::pin_here().as_deref(), &base, choice)
+    mark_of(own.or_else(crate::runtime::pin_here).as_deref(), &base, choice)
+}
+
+/// The Wasmer that `AZCI_WASMER` names: its place, length and time. One that cannot be looked at is another one each time, so nothing is remembered.
+fn own_engine(file: &Path) -> String {
+    let id = match fs::metadata(file) {
+        Ok(meta) => format!("{} {:?}", meta.len(), meta.modified().ok()),
+        Err(_) => format!("unseen {}", crate::clock::now_ns()),
+    };
+    crate::cache::id_of(crate::cache::HashRole::Id, &[file.as_os_str().as_encoded_bytes(), b"\0", id.as_bytes()])
 }
 
 fn mark_of(engine: Option<&str>, base: &[&str], choice: &str) -> String {
-    let short = |digest: &str| crate::textfmt::head(digest.trim_start_matches("sha384:"), 16).to_string();
+    let short = |digest: &str| crate::textfmt::head(digest.split_once([':', '-']).map_or(digest, |(_, hex)| hex), 16).to_string();
     let base: Vec<String> = base.iter().map(|digest| short(digest)).collect();
     format!(
         "azci {} wasmer {} {choice} {} base {}",
