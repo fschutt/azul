@@ -261,11 +261,13 @@ fn serve_loop(store: &Store, how: Serve) -> Result<u8, String> {
             });
         }
         let watching = tokio::spawn(server.clone().watch());
+        let sums = tokio::spawn(super::stats_net::watch(server.clone(), bound.endpoint.clone()));
         tokio::select! {
             _ = server.clone().run(bound.endpoint.clone()) => {}
             _ = stop.notified() => {}
         }
         watching.abort();
+        sums.abort();
         if let Some(beating) = beating {
             beating.abort();
             listener::clear_beat(&server.home);

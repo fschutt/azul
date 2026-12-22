@@ -48,6 +48,7 @@ pub mod remote;
 pub mod seal;
 pub mod serve;
 pub mod signed;
+pub mod stats_net;
 pub mod util;
 pub mod wire;
 

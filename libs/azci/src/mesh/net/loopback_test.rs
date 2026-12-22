@@ -1264,3 +1264,57 @@ async fn a_workflow_job_gets_the_files_of_the_run_and_a_box_that_is_gone_is_told
     assert_eq!(orphan.state().status, Status::Lost);
     assert!(fault_file(&orphan).starts_with("lost no answer for"), "{}", fault_file(&orphan));
 }
+
+/// A serving machine with a store: its jobs are counted there.
+async fn serve_with_store(home: Home, name: &str, exec: Arc<dyn Executor>) -> Node {
+    let identity = keys::load_or_create(&home).unwrap();
+    let bound = endpoint::bind(&identity, None, Lan::Off).await.unwrap();
+    let (owner, id) = (keys::load_owner(&home).unwrap(), identity.id());
+    let store = Store::open_at(home.dir.join("store")).unwrap();
+    let server = Server::new(Config { home: home.clone(), identity, owner, name: name.to_string(), exec, store: Some(store), limit_bytes: 1 << 30, request_lifetime: Duration::from_secs(60), quiet: true }).unwrap();
+    let port = endpoint::port_of(&bound.endpoint).unwrap();
+    tokio::spawn(server.clone().run(bound.endpoint.clone()));
+    Node { home, server, id, addr: SocketAddr::from(([127, 0, 0, 1], port)), _endpoint: bound.endpoint }
+}
+
+/// Two machines that count jobs of their own show the jobs of both, also those one counted before it was in the network.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_machines_of_a_network_hand_each_other_the_sums_of_their_jobs() {
+    use azlin_metrics::tally::{cell::{day_of, hour_of, ServerId}, jobs::{self, Jobs, Which}};
+    let kept = founder_home("stats-box");
+    let box_node = serve_with_store(kept.clone(), "box", ShellExecutor::new("stats-box-exec")).await;
+    let (home, _, _, _keep) = join_and_accept(&box_node, "lap").await;
+    let lap = serve_with_store(home, "lap", ShellExecutor::new("stats-lap-exec")).await;
+    client::remember(&box_node.home, &lap.id.to_string(), &[lap.addr]).unwrap();
+    let dir = |node: &Node| crate::stats::folder(node.server.store.as_ref().unwrap());
+    let day = day_of(hour_of(now_s()));
+    let ran = |node: &Node, job: &str| crate::stats::add(&dir(node), day, &format!("acme/shop ci.yml {job}"), &jobs::begin).unwrap();
+    ran(&lap, "before");
+    for node in [&box_node, &lap] {
+        let own = crate::stats::Machine { id: ServerId::parse(&node.id.to_string()).unwrap(), name: node.server.name.clone(), network: node.server.list().unwrap().list.id() };
+        crate::stats::name_machine(&dir(node), &own).unwrap();
+    }
+    ran(&lap, "lap");
+    ran(&box_node, "box");
+    let shown = |node: &Node| {
+        let found = Jobs::of(&crate::stats::read(&dir(node), 0).unwrap(), &Which::default(), 2, hour_of(now_s()));
+        let mut names: Vec<String> = found.jobs.iter().map(|(name, _)| name.job.clone()).collect();
+        names.sort();
+        names
+    };
+    for (node, want) in [(&box_node, 2), (&lap, 1)] {
+        let done = super::stats_net::round(&node.server, &node._endpoint).await;
+        assert_eq!(done.iter().map(|(_, result)| result.clone()).collect::<Vec<_>>(), [Ok(want)], "{:?}", node.server.said());
+    }
+    assert_eq!(shown(&box_node), ["before", "box", "lap"]);
+    assert_eq!(shown(&lap), ["before", "box", "lap"]);
+    // A stranger gets nothing.
+    let keep = scratch("stats-stranger");
+    let stranger = keys::load_or_create(&Home::at(keep.to_path_buf())).unwrap();
+    let (_endpoint, conn) = dial(&stranger, &box_node).await;
+    let (mut send, mut recv) = conn.open_bi().await.unwrap();
+    send_json(&mut send, &json!({"t": "stats", "ask": "list"})).await.unwrap();
+    let _ = send.finish();
+    let answer = recv_json(&mut recv).await;
+    assert!(answer.as_ref().map_or(true, |answer| text(answer, "t") != Ok("stats")), "{answer:?}");
+}

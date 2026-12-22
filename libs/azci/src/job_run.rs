@@ -2277,6 +2277,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     let facts = workaround::Facts::new(Some(root.clone()));
     let found = workaround::scan(&workflow, &set, &facts);
     let uploads = ready::uploads(&workflow);
+    let mut counting = crate::stats::begin(store, &root, &file, &job.id);
     let report = if native {
         // the pool of `ci run` with `[sched] on`: the machine's ci.toml is read only when a run handed one
         let jobserver = std::env::var(crate::sched::JOBSERVER_VARIABLE)
@@ -2333,8 +2334,10 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         let report = run_with_step_cache(store, &asked, &plan, job, &uploads, &mut exec, &mut options, &found, busted)?;
         // a job that did not run completely did not pass, for `azci wait CODE` too
         exec.workspace.finish(report.exit_code() == 0);
+        counting.measured(crate::stats::usage(store, &exec.workspace.job));
         report
     };
+    counting.end(&report);
     record_workarounds(store, &root, metrics_to.as_deref(), &used_workarounds(&report, &plan, job, &found))?;
     if let Some(file) = &json_to {
         let text = serde_json::to_string_pretty(&json(&report)).map_err(|e| e.to_string())?;

@@ -137,6 +137,8 @@ pub struct Server {
     /// The places of the jobs of workflow runs, counted apart from the single jobs.
     ci_jobs: Arc<Semaphore>,
     ci_slots: usize,
+    /// The one place of an answer about the sums of the jobs ([`super::stats_net`]).
+    pub(super) sums: Semaphore,
     /// The keys that wait for the secrets of a job.
     seal_keys: Mutex<seal::Keys>,
     /// Connections on their way up: one place each until the handshake is done.
@@ -226,6 +228,7 @@ impl Server {
             jobs: Arc::new(Semaphore::new(MAX_JOBS)),
             ci_jobs: Arc::new(Semaphore::new(crate::ci_box::slots())),
             ci_slots: crate::ci_box::slots(),
+            sums: Semaphore::new(1),
             seal_keys: Mutex::new(seal::Keys::default()),
             handshakes: Arc::new(Semaphore::new(MAX_HANDSHAKES)),
             connections: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
@@ -827,6 +830,7 @@ impl Server {
                 "release" => self.release_stream(&session, &mut send, &first).await,
                 "join-relay" => self.relay_stream(&conn, &session, &mut send, &first).await,
                 "leave" => self.leave_stream(&session, &mut send, &first).await,
+                "stats" => super::stats_net::answer(&self, &session.remote, &mut send, &first).await,
                 "job" => self.job_stream(&conn, &session, &mut send, &mut recv, &first).await,
                 "seal-key" => self.seal_key_stream(&session, &mut send, &first).await,
                 "control" => self.control_stream(&conn, &session, &mut send, &mut recv, &first).await,

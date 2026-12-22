@@ -925,6 +925,7 @@ dependencies = [
  "azlin-crypto",
  "azlin-fonts-calmet",
  "azlin-mesh-requests",
+ "azlin-metrics",
  "azlin-pay-sandbox",
  "azlin-readcode",
  "azlin-secrets",

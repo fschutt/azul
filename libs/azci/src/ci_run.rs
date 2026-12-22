@@ -1298,6 +1298,7 @@ impl Launcher for Spawner {
         }
         command
             .env("AZCI_CI_CODE_FILE", &code)
+            .env(crate::stats::READY_VARIABLE, crate::stats::ready_text(&self.dir, &needed.iter().map(|need| self.dir.join(format!("{}.json", slug(need)))).collect::<Vec<_>>()))
             .current_dir(&self.root)
             .stdin(if secrets.is_empty() { Stdio::null() } else { Stdio::piped() })
             .stdout(Stdio::from(report))

@@ -182,6 +182,8 @@ mod system;
 pub mod terminal;
 mod verdict;
 mod static_reading;
+pub mod stats;
+pub mod stats_cmd;
 mod step_class;
 mod step_adapter;
 mod step_place;
@@ -360,6 +362,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         "workaround" | "workarounds" => return workaround_cmd::command(&store, rest),
         "explain" => return workaround_cmd::explain(&store, rest),
         "report" => return metrics_cmd::report(rest),
+        "stats" => return stats_cmd::command(&store, rest),
         // what the cache of another machine calls over ssh: the request on stdin, the answer on stdout
         "__cache" => cache_cmd::serve_stdio(rest)?,
         "__facts" => say(plan::facts_text().trim_end()),
