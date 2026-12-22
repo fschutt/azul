@@ -36,10 +36,6 @@ static OPTION: &str = "--net-via";
 static WORD_VARIABLE: &str = "WASMER_NET_VIA_AUTH";
 /// Beside the folder of the job.
 static FILE: &str = "door";
-/// In the folder of the job: the certificate that its programs have to trust.
-static CERTIFICATE: &str = ".azci-job/run-ca.pem";
-/// The variables by which programs find that certificate: OpenSSL and Go, node, curl, git, Python, pip, cargo, the AWS tools, Deno.
-static TRUST: [&str; 9] = ["SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO", "REQUESTS_CA_BUNDLE", "PIP_CERT", "CARGO_HTTP_CAINFO", "AWS_CA_BUNDLE", "DENO_CERT"];
 /// How often one job may start another run, and how deep a run started by a job may start others.
 const MOST_STARTS: usize = 10;
 const DEEPEST: usize = 3;
@@ -51,24 +47,27 @@ pub static DEPTH: &str = "AZCI_CI_DEPTH";
 pub struct Via {
     pub address: String,
     pub word: String,
+    /// The certificate of the door, as PEM: the one authority that the guest trusts (`guest_ca::trust`).
+    pub authority: String,
 }
 
 /// Writes it for the job whose folder is `work`, before the job starts.
 pub fn note(work: &Path, via: Option<&Via>) -> Result<(), String> {
     let (Some(via), Some(folder)) = (via, work.parent()) else { return Ok(()) };
     let file = folder.join(FILE);
-    crate::private::write(&file, json!({"address": via.address, "word": via.word}).to_string()).map_err(|e| crate::fsio::io_error(&file, &e))
+    crate::private::write(&file, json!({"address": via.address, "word": via.word, "authority": via.authority}).to_string()).map_err(|e| crate::fsio::io_error(&file, &e))
 }
 
 /// Takes it: the file is gone when the engine starts.
 pub fn take(work: &Path) -> Option<Via> {
     let file = work.parent()?.join(FILE);
-    let text = crate::fsio::read_text_capped(&file, 4096).ok()?;
+    let text = crate::fsio::read_text_capped(&file, 16 << 10).ok()?;
     let _ = std::fs::remove_file(&file);
     let value: Value = serde_json::from_str(&text).ok()?;
     let address: std::net::SocketAddr = value["address"].as_str()?.parse().ok()?;
     let word = value["word"].as_str()?.to_string();
-    (address.ip().is_loopback() && word.bytes().all(|b| (b' '..0x7f).contains(&b))).then(|| Via { address: address.to_string(), word })
+    let authority = value["authority"].as_str().filter(|pem| pem.contains("-----BEGIN CERTIFICATE-----"))?.to_string();
+    (address.ip().is_loopback() && word.bytes().all(|b| (b' '..0x7f).contains(&b))).then(|| Via { address: address.to_string(), word, authority })
 }
 
 /// Leads the guest of these arguments to the door: they are those of `wasmer run ...`.
@@ -78,11 +77,7 @@ pub fn lead(args: &mut Vec<String>, via: &Via) {
     }
     // the older way for an action that was handed the token
     args.retain(|arg| !arg.starts_with("--net="));
-    let mut own = vec![format!("{OPTION}={}", via.address)];
-    for name in TRUST {
-        own.extend(["--env".to_string(), format!("{name}={}", crate::action_js::in_guest(CERTIFICATE))]);
-    }
-    args.splice(1..1, own);
+    args.insert(1, format!("{OPTION}={}", via.address));
 }
 
 /// The variable for the engine.
@@ -237,12 +232,11 @@ impl Keeper {
     }
 
     /// Lets a step in, unless it holds the value of a secret. `action`: it is an action and not a script of the workflow.
-    pub fn let_in(&self, work: &Path, number: usize, label: &str, action: bool, names: &BTreeSet<String>) -> Result<Option<(Via, Pass)>, String> {
+    pub fn let_in(&self, number: usize, label: &str, action: bool, names: &BTreeSet<String>) -> Result<Option<(Via, Pass)>, String> {
         let Some(door) = self.door.as_ref().filter(|_| !self.vault.is_sealed(names)) else { return Ok(None) };
-        crate::step_place::stream_below(work, CERTIFICATE, &mut door.certificate().as_bytes(), 0o644)?;
         // a step that holds a value reaches GitHub, as it always did, and nothing else
         let pass = door.step(number, label, action, self.vault.holds(names))?;
-        Ok(Some((Via { address: door.address().to_string(), word: pass.word.clone() }, pass)))
+        Ok(Some((Via { address: door.address().to_string(), word: pass.word.clone(), authority: door.certificate() }, pass)))
     }
 
     pub fn end(&self, pass: &Pass) -> Said {

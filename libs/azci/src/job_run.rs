@@ -651,7 +651,7 @@ impl Exec for GuestExec<'_> {
             held.iter().for_each(|text| secrets::add_blank(&mut values, text));
             let own: Vec<(String, azlin_secrets::Zeroizing<String>)> = values.iter().filter(|(name, _)| keeper.vault.is_in_job(name)).map(|(name, value)| (name.clone(), value.clone())).collect();
             own.iter().for_each(|(name, value)| secrets::add_search(&mut values, name, value));
-            if let Some((via, let_in)) = keeper.let_in(&self.workspace.work(), *number, label, *action, &self.named)? {
+            if let Some((via, let_in)) = keeper.let_in(*number, label, *action, &self.named)? {
                 (self.workspace.via, pass) = (Some(via), Some(let_in));
             }
         }

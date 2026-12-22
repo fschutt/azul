@@ -604,7 +604,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
         }
         // the engine of the store has mounts that a guest only reads; one that AZCI_WASMER names is asked
         let read_only = engine.patch_set(store).is_some() || engine.has("volume-ro").unwrap_or(false);
-        spec.trust = Some(guest_ca::trust(store, &spec.tools, &job.dir, None, read_only)?);
+        spec.trust = Some(guest_ca::trust(store, &spec.tools, &job.dir, via.as_ref().map(|via| via.authority.as_str()), read_only)?);
         if let (Some(channel), false) = (&channel, spec.tools.is_empty()) {
             channel.event(Kind::ToolEnd, 0);
         }
