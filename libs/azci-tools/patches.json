@@ -42,13 +42,6 @@
       "warning": "azci builds rust-fontconfig without its C library."
     },
     {
-      "id": "wasm-rustc-sysroot",
-      "applies_to": "homescoop wasi-rustc 1.98.1, any engine",
-      "change": { "env": { "RUSTC_SYSROOT": "<the package folder>", "RUST_MIN_STACK": "16777216" } },
-      "why": "Without RUSTC_SYSROOT rustc panics, even with --sysroot: current_dll_path is not supported on WASI.",
-      "warning": "azci tells the WebAssembly compiler where its standard library is."
-    },
-    {
       "id": "wasm-rustc-on-wasmtime",
       "applies_to": "homescoop wasi-rustc on wasmtime",
       "change": { "engine": "wasmtime 36 with -S threads=y", "merge_stubs_with_wasm_merge": ["wasix_32v1.fd_pipe", "wasix_32v1.proc_spawn3"] },
@@ -180,49 +173,6 @@
       },
       "why": "A read, write or seek of a regular host file handed off twice to the blocking pool of tokio (seek, then read), so every small read paid two thread switches. A regular file now uses the std handle that the type already holds, on the calling thread. A FIFO, a device and a socket keep the tokio path.",
       "warning": "azci runs programs that read many small pieces on its own patched build of Wasmer."
-    },
-    {
-      "id": "cargo-wasm-environment",
-      "applies_to": "the WebAssembly cargo (homescoop wasi-cargo 0.99.0)",
-      "change": {
-        "env": {
-          "CARGO_BUILD_JOBS": "1",
-          "CARGO_INCREMENTAL": "0",
-          "CARGO_BUILD_TARGET": "wasm32-wasip1",
-          "RUSTC": "/rust/bin/rustc.wasm",
-          "RUSTC_SYSROOT": "/rust",
-          "RUSTC_BOOTSTRAP": "1"
-        }
-      },
-      "why": "WASI cannot count processors, the filesystem has no file locks, and the compiler cannot find its own library.",
-      "warning": "azci builds with one job and without incremental compilation."
-    },
-    {
-      "id": "cargo-wasm-full-source-paths",
-      "applies_to": "the WebAssembly cargo building local packages",
-      "change": {
-        "cargo_flags": [
-          "-Zroot-dir=/azci-none"
-        ]
-      },
-      "why": "The compiler it starts begins in \"/\", not in the folder cargo asks for, so relative source paths do not exist for it.",
-      "warning": "azci passes full source paths to the compiler. A build script that opens a relative path will still fail."
-    },
-    {
-      "id": "cargo-wasm-build-scripts-for-wasip1",
-      "applies_to": "the WebAssembly cargo with build scripts or proc macros",
-      "change": {
-        "cargo_flags": [
-          "-Zhost-config",
-          "-Ztarget-applies-to-host",
-          "--config",
-          "target-applies-to-host=false",
-          "--config",
-          "host.rustflags=[\"--target\",\"wasm32-wasip1\"]"
-        ]
-      },
-      "why": "The compiler's own platform, wasm32-wasip1-threads, has no standard library in the package.",
-      "warning": "azci builds your build scripts and proc macros for wasm32-wasip1."
     },
     {
       "id": "cross-compile-macos",

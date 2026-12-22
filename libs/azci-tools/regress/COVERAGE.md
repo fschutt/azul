@@ -15,7 +15,7 @@ files had one number (`diff` and `cmp` called them equal, `tar` stored one for t
 are in `conformance/cases.json`, each with what Linux gives; `conformance/run.py` runs them with an engine, and a store entry of an engine or a tool
 needs that record. A job that ran natively is not concerned, but for `shell:`: its flags were dropped there as well.
 
-## 1. The 25 entries of patches.json
+## 1. The 21 entries of patches.json
 
 | Entry | Case | Note |
 |---|---|---|
@@ -24,7 +24,6 @@ needs that record. A job that ran natively is not concerned, but for `shell:`: i
 | unstable-map-or-default | unstable-map-or-default | notes whether the build works without the workaround: that is the day it can go |
 | open-crate-on-wasi | open-crate-on-wasi | edits the crate of the registry in place, as the workaround does; open 5.4.5 needs a second edit in spawn_detached (patches.json) |
 | rust-fontconfig-rlib-only | rust-fontconfig-rlib-only | edits the Cargo.toml of the crate in place |
-| wasm-rustc-sysroot | rustc-mini-workspace | RUSTC_SYSROOT and RUST_MIN_STACK are in its environment; tool-rustc runs the module alone |
 | wasm-rustc-on-wasmtime | none | Cannot be tested: wasmtime is not a tool of the store, and the build it ran is Higan's, which stays out of the store and the repositories by rule. Wasmtime 47 and later also lack `-Sthreads` |
 | cogwasm-browser-imports | none | Cannot be tested: the CogWasm compiler is a third-party web release outside the store, and the wasm-merge and wild.wasm steps have no tool |
 | node-napi | node-hello | the engine flag; also every other node case |
@@ -38,9 +37,6 @@ needs that record. A job that ran natively is not concerned, but for `shell:`: i
 | wasmer-readdir-cache | readdir-large | 20000 files, limit 8 s |
 | wasmer-exec-cache | exec-cache | a 60 MB child spawned 40 times: median under 30 ms (stock 67 to 73 ms, patched 0.5 ms; runs 49002300953, 49003285939); a file changed under the same path in four ways runs the bytes on disk |
 | wasmer-host-fs-direct-io | none | No case in this suite: the effect is a time, not a behavior. The guard is the micro-benchmark wasmer-perf/progs/sys.c, cases read4k and write4k: a read of 4 KiB takes about 41 us on stock Wasmer 7.6.0 and 2.7 us with the patch (measured, run 49316001862) |
-| cargo-wasm-environment | rustc-mini-workspace | the environment of every call of the wasm cargo |
-| cargo-wasm-full-source-paths | rustc-mini-workspace | the build fails with a relative source path without it |
-| cargo-wasm-build-scripts-for-wasip1 | rustc-mini-workspace | the workspace has a build script and a proc macro |
 | cross-compile-macos | none | Cannot be tested: the link step runs on a Mac, and the compiler (oligamiq rust_wasm) is a third-party release outside the store. The case would need a macOS runner and that compiler |
 | path-from-store | path-from-store | make, timeout and which, with `--use wasmer/coreutils` and PATH |
 | cxx-link-line | cxx-link-line | links and runs, and notes what the link does without the words and with -lunwind |
@@ -63,7 +59,6 @@ needs that record. A job that ran natively is not concerned, but for `shell:`: i
 | rustc-wrapper-cache | app | fixture rustc-wrapper-cache.yml | azci itself is the wrapper; nothing of the tools |
 | rustc-readonly-check | app | fixture rustc-readonly-check.yml | `available = false`. The store rustc has the fix; rustc-mini-workspace writes and links its outputs, which fails without it |
 | proc-macro-process | app and tools | fixture proc-macro-process.yml (app), rustc-mini-workspace and proc-macros-registry (tools) | |
-| lto-refusal | app and tools | fixture lto-refusal.yml (app), rustc-lto-false and rustc-lto-thin (tools) | rustc-lto-thin passes the day a rustc accepts lto = thin: NEWS |
 | codegen-units-native-lane | app | none | Cannot be tested here: it is a measurement on a full build of azul-layout and azul-dll (4 cores, 25 minutes, 4 to 5 GB), not a behaviour that passes or fails. `status = "to confirm"` in the file |
 | path-from-store | app and tools | fixture path-from-store.yml (app), path-from-store (tools) | |
 | cxx-link-line | app and tools | fixture cxx-link-line.yml (app), cxx-link-line (tools) | |
@@ -92,7 +87,7 @@ The reference is `learnings:<section>.<point>` in the `guards` of a case.
 | 17 loading a module again in one process adds 730 MB | Cannot be tested: it shows only in an embedder that keeps loading modules; the command line loads once |
 | 17 Cranelift on AArch64 crashes on rustc.wasm | cranelift-arm-rustc, arm64-far-call |
 | 17.1 Singlepass on AArch64 panics (Relocation to big) | singlepass-arm-rustc (known gap; no patch exists) |
-| 18.1 LTO is refused by the store rustc (LLVM 21 against 22) | rustc-lto-thin (known gap), rustc-lto-false (the workaround) |
+| 18.1 LTO was refused by rustc 1.98.1 (LLVM 21 against 22) | rustc-lto-thin, rustc-lto-false: 1.100.1 has one LLVM for itself and its std |
 | 18.2 to 18.5 wasm rustc is 3 times slower, 13 times more memory | the baseline of rustc-mini-workspace holds build_seconds and peak_rss_mb. The comparison with a native rustc stays an experiment (`rustc-speed.sh`, `rustc-phases.sh`): it needs both side by side and is a ratio, not a pass or fail |
 | 19 the plan model | owner app: no tool bug in it |
 | 20 `wasixcc` refuses -fPIC with -fno-exceptions | wasixcc-pic-needs-exceptions (known gap) |

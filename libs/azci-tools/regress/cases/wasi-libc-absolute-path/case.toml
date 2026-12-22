@@ -1,0 +1,21 @@
+id = "wasi-libc-absolute-path"
+title = "a program with wasi-libc that also calls WASIX reaches an absolute path from a folder other than /"
+guards = ["rustc", "cargo"]
+kind = "engine"
+owner = "tools"
+engine_patch = false
+
+[needs]
+
+[run]
+setup = 'mkdir -p w/sub && echo a > w/sub/a.txt'
+command = '"{wasmer}" run --cranelift --volume "{work}/w:/w" --cwd /w/sub "{case}/stat.wat"'
+timeout = 120
+
+[pass]
+exit = 0
+
+[stock]
+result = "passes"
+seen = "stock Wasmer 7.6.0, 2026-12-22, azbuild-vps3"
+note = "an engine of 22 December 2026 (f43c7bc5e2a8, never released) joined the path to the current directory: errno 44 for every absolute path, so rustc and cargo found nothing"

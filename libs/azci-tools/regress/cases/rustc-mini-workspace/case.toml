@@ -1,6 +1,6 @@
 id = "rustc-mini-workspace"
 title = "the rustc and cargo of the store build and run a workspace with a build script, a path dependency and a proc macro"
-guards = ["rustc", "cargo", "wasm-rustc-sysroot", "cargo-wasm-environment", "cargo-wasm-full-source-paths", "cargo-wasm-build-scripts-for-wasip1", "proc-macro-process", "rustc-readonly-check", "wasmer-spawn-open-fd", "wasmer-host-hard-link", "learnings:12.3", "learnings:15.3"]
+guards = ["rustc", "cargo", "proc-macro-process", "rustc-readonly-check", "wasmer-spawn-open-fd", "wasmer-host-hard-link", "learnings:12.3", "learnings:15.3"]
 kind = "tool"
 owner = "tools"
 engine_patch = true
@@ -8,7 +8,7 @@ engine_patch = true
 [needs]
 arch = ["x86_64"]
 tools = ["rustc", "cargo"]
-network = true
+network = false
 
 [run]
 command = 'python3 -I "{case}/run.py"'
