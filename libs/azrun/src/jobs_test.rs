@@ -103,6 +103,67 @@ fn a_job_on_an_exclusive_folder_holds_every_place_of_the_gate() {
     instance.stop();
 }
 
+/// On the test servers of 22 December a WordPress on SQLite answered every request with 500 from the end of the first wp-cron on that made the
+/// database longer, and its health check, which opens no database, called it healthy.
+#[test]
+fn a_job_that_makes_the_database_longer_has_the_app_started_anew_before_the_next_request() {
+    let rig = rig(test_limits());
+    let dir = job_dir(&rig, "grow");
+    let instance = with_jobs(&rig, &dir, vec![job("grow", "grow", When::AfterStart, 20), job("ok", "ok", When::AfterStart, 20), job("before", "grow", When::BeforeSwitch, 20)]);
+    let folder = instance.mounts().iter().find(|mount| mount.persist.as_ref().is_some_and(|persist| persist.exclusive)).unwrap().host.clone();
+    std::fs::write(folder.join("site.sqlite"), [&b"SQLite format 3\0"[..], &[0u8; 4080]].concat()).unwrap();
+    std::fs::write(dir.join("where.txt"), folder.join("site.sqlite").display().to_string()).unwrap();
+    let run = |at: usize| assert!(run_job(&instance, &instance.plan.run.jobs[at], Duration::from_secs(1), &never).ok());
+    let old = instance.port().unwrap();
+    run(1);
+    run(2);
+    assert_eq!(instance.port(), Some(old), "a job that leaves the length alone, and one before a switch, start nothing");
+    let asked = Arc::clone(&instance);
+    let waits = thread::spawn(move || {
+        while asked.state() != State::Starting {
+            thread::sleep(Duration::from_millis(1));
+        }
+        let _request = asked.admit().expect("it is not sent away while the process is exchanged");
+        let _place = asked.gate().acquire(1, 10, Duration::from_secs(30)).unwrap();
+        asked.port()
+    });
+    run(0);
+    let new = instance.port().expect("the new process is ready when the job gives its places back");
+    assert_ne!(new, old);
+    assert_eq!(waits.join().unwrap(), Some(new), "a request that waited for the job goes to the new process");
+    assert!(instance.logs().tail(20).iter().any(|line| line.contains("the job grow changed the length of a database")), "{:?}", instance.logs().tail(20));
+    instance.stop();
+}
+
+/// A job may run every 30 seconds, and one that makes the database longer each time must not count as an app that does not come up.
+#[test]
+fn an_app_that_is_started_anew_again_and_again_stays_ready_and_one_that_drains_is_left_alone() {
+    let rig = rig(test_limits());
+    let dir = job_dir(&rig, "often");
+    let instance = with_jobs(&rig, &dir, vec![job("grow", "grow", When::AfterStart, 20)]);
+    let folder = instance.mounts().iter().find(|mount| mount.persist.as_ref().is_some_and(|persist| persist.exclusive)).unwrap().host.clone();
+    std::fs::write(folder.join("site.sqlite"), [&b"SQLite format 3\0"[..], &[0u8; 4080]].concat()).unwrap();
+    std::fs::write(dir.join("where.txt"), folder.join("site.sqlite").display().to_string()).unwrap();
+    // What a job leaves that is ended in the middle of a write: the new process would wait for it.
+    let lock = folder.join("site.sqlite.lock");
+    let began = Instant::now();
+    for round in 0..6 {
+        std::fs::create_dir(&lock).unwrap();
+        instance.start_anew("a test", Duration::from_secs(20));
+        assert!(instance.state() == State::Ready && !lock.exists(), "round {round}: {:?}", instance.logs().tail(20));
+        assert!(run_job(&instance, &instance.plan.run.jobs[0], Duration::from_secs(1), &never).ok());
+        assert_eq!(instance.state(), State::Ready, "round {round}: {:?}", instance.logs().tail(20));
+    }
+    assert!(began.elapsed() < Duration::from_secs(60), "twelve new starts within a minute");
+    let request = instance.admit().unwrap();
+    instance.drain(20);
+    let pid = instance.view()["pid"].clone();
+    instance.start_anew("a test", Duration::from_secs(5));
+    assert_eq!((instance.state(), instance.view()["pid"].clone()), (State::Draining, pid), "the process that ends the last request goes on");
+    drop(request);
+    instance.stop();
+}
+
 #[test]
 fn a_job_that_finds_the_gate_taken_is_skipped_with_a_note() {
     let rig = rig(test_limits());

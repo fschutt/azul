@@ -15,6 +15,9 @@ use azlin_sdt::sitemeta_run::{Job, When};
 
 use crate::{child, host_panic, instance::Instance, logs::redact, mounts};
 
+/// The time a new process has to be ready while the requests wait at the gate.
+const NEW_START: Duration = Duration::from_secs(30);
+
 /// How a job ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JobResult {
@@ -70,6 +73,8 @@ pub fn run_job(instance: &Arc<Instance>, job: &Job, kill_after: Duration, cancel
     };
     let started = Instant::now();
     let secrets = instance.plan.secret_values();
+    // A job before a switch works for a version that has answered nobody yet.
+    let databases = (job.when != When::BeforeSwitch).then(|| mounts::databases(instance.mounts()));
     let mut spawned = match child::spawn(&line, logs, &secrets, 8192) {
         Ok(spawned) => spawned.noted_in(instance.run_dir()),
         Err(error) => {
@@ -96,8 +101,11 @@ pub fn run_job(instance: &Arc<Instance>, job: &Job, kill_after: Duration, cancel
         }
         thread::sleep(Duration::from_millis(20));
     };
-    drop(permit);
     logs.line("job", &format!("{name}: {} after {:.1} seconds", result.note, started.elapsed().as_secs_f32()));
+    if databases.is_some_and(|before| before != mounts::databases(instance.mounts())) {
+        instance.start_anew(&format!("the job {name} changed the length of a database, and the engine goes on with the old one"), NEW_START);
+    }
+    drop(permit);
     result
 }
 

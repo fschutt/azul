@@ -85,6 +85,8 @@ struct Live {
     port: Option<u16>,
     pid: Option<u32>,
     restarts: u64,
+    /// [`Instance::start_anew`] is on: the process is about to be another one, and its caller holds the gate until that one is ready.
+    anew: bool,
     last_end: String,
     since: Instant,
     last_request: Instant,
@@ -164,7 +166,7 @@ impl Instance {
         mounts::make_private_dir(&run_dir.join("tmp")).map_err(|error| format!("{}: {error}", run_dir.display()))?;
         let secrets_dir = mounts::write_secrets(&run_dir, &plan)?;
         let now = Instant::now();
-        let live = Live { state: State::Starting, port: None, pid: None, restarts: 0, last_end: String::new(), since: now, last_request: now, health_misses: 0, restart_wanted: None, stopping: false };
+        let live = Live { state: State::Starting, port: None, pid: None, restarts: 0, anew: false, last_end: String::new(), since: now, last_request: now, health_misses: 0, restart_wanted: None, stopping: false };
         let instance = Arc::new(Instance {
             plan,
             ctx: Arc::clone(ctx),
@@ -289,13 +291,14 @@ impl Instance {
     pub fn admit(self: &Arc<Instance>) -> Result<Inflight, Refusal> {
         let mut live = self.lock();
         match &live.state {
-            State::Ready => {
+            State::Starting if !live.anew => Err(Refusal { status: 503, retry_after: Some(5), text: "the app is starting: try again in a moment".to_string() }),
+            // One that comes while the process is exchanged waits at the gate.
+            State::Ready | State::Starting => {
                 live.last_request = Instant::now();
                 let mut count = self.inflight.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 *count += 1;
                 Ok(Inflight { instance: Arc::clone(self) })
             }
-            State::Starting => Err(Refusal { status: 503, retry_after: Some(5), text: "the app is starting: try again in a moment".to_string() }),
             State::Draining | State::Stopped => Err(Refusal { status: 503, retry_after: Some(5), text: "this version of the app is not serving".to_string() }),
             State::Failed(why) => Err(Refusal { status: 503, retry_after: Some(30), text: format!("the app failed to start: {why}") }),
         }
@@ -315,6 +318,28 @@ impl Instance {
         }
         drop(live);
         self.changed.notify_all();
+    }
+
+    /// Has the process started again, and waits until the new one is ready or `timeout` is over. For a caller that holds every place of the gate:
+    /// no request meets the old process then, and one that waits at the gate goes to the new one. It counts as no failed start, and a version that
+    /// is on its way out stays so.
+    pub fn start_anew(&self, why: &str, timeout: Duration) {
+        let before = {
+            let mut live = self.lock();
+            if !matches!(live.state, State::Ready | State::Starting) {
+                return;
+            }
+            live.anew = true;
+            live.restarts
+        };
+        self.restart(why);
+        let deadline = Instant::now() + timeout;
+        let mut live = self.lock();
+        while !live.stopping && !matches!(live.state, State::Stopped | State::Failed(_)) && (live.restarts == before || live.state == State::Starting) {
+            let Some(left) = deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()) else { break };
+            live = self.changed.wait_timeout(live, left).unwrap_or_else(std::sync::PoisonError::into_inner).0;
+        }
+        live.anew = false;
     }
 
     /// Ends the process now (TERM, KILL after the grace) and stops the supervisor.
@@ -418,7 +443,10 @@ impl Instance {
         if crate::jobs::places_of(self) != self.site.gate.total() {
             return;
         }
-        if let Ok(permit) = self.site.gate.acquire(self.site.gate.total(), 1000, Duration::from_secs(2)) {
+        // Whoever asked for a new start holds every place already.
+        let held = self.lock().anew;
+        let permit = if held { None } else { self.site.gate.acquire(self.site.gate.total(), 1000, Duration::from_secs(2)).ok() };
+        if held || permit.is_some() {
             let cleared = mounts::clear_stale_locks(&self.mounts);
             drop(permit);
             if cleared > 0 {
@@ -477,7 +505,7 @@ impl Instance {
             drop(lease);
             let was_ready_long = started.elapsed() > Duration::from_secs(60);
             self.note(&format!("ended: {outcome}"));
-            {
+            let anew = {
                 let mut live = self.lock();
                 live.port = None;
                 live.pid = None;
@@ -486,8 +514,13 @@ impl Instance {
                 live.restart_wanted = None;
                 live.state = State::Starting;
                 live.since = Instant::now();
-            }
+                live.anew
+            };
             self.changed.notify_all();
+            if anew {
+                // The app did nothing wrong, and somebody waits for it.
+                continue;
+            }
             let now = Instant::now();
             // Only a start that did not come to run for a while counts as a failed start; an app that ran well and was restarted once
             // (a request over its time, a memory limit) begins again with a clean list.
