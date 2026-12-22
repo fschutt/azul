@@ -734,8 +734,16 @@ impl Reader<'_> {
 fn services_of(yaml: Option<&Yaml>, context: &Context) -> Vec<crate::services::Service> {
     let mut next = crate::services::first_port();
     let mut out = Vec::new();
+    let odd = |why: &str| crate::services::Service { odd: Some(why.to_string()), ..Default::default() };
+    if yaml.is_some_and(|yaml| !yaml.is_mapping() && !yaml.is_null()) {
+        return vec![odd("its services: are known when GitHub runs the job")];
+    }
     for (key, one) in yaml.and_then(Yaml::as_mapping).into_iter().flatten().take(MOST_ENV) {
-        let Some(key) = key.as_str() else { continue };
+        let is_name = |key: &&str| key.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+        let Some(key) = key.as_str().filter(is_name) else {
+            out.push(odd("a service has a name of letters, digits, - and _"));
+            continue;
+        };
         let Some(Image { name, .. }) = image_of(one, context) else { continue };
         let fill = |yaml: &Yaml| text_of(yaml).map(|text| expr::fill(&text, context));
         let env = get(one, "env").and_then(Yaml::as_mapping).into_iter().flatten().take(MOST_ENV);
@@ -746,6 +754,7 @@ fn services_of(yaml: Option<&Yaml>, context: &Context) -> Vec<crate::services::S
             env: env.filter_map(|(name, value)| Some((name.as_str()?.to_string(), fill(value)?))).collect(),
             ports: crate::services::Service::ports_of(&texts, &mut next),
             options: get(one, "options").and_then(fill).unwrap_or_default(),
+            odd: None,
         });
     }
     out

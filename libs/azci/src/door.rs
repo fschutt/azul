@@ -183,6 +183,7 @@ struct Shared {
     ended: AtomicBool,
     /// The services of a job in a container by their names, each with the folder of its ports.
     services: Mutex<BTreeMap<String, std::path::PathBuf>>,
+    has_services: AtomicBool,
 }
 
 pub struct Door {
@@ -208,7 +209,7 @@ impl Door {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|e| format!("the door of the job: {e}"))?;
         let address = listener.local_addr().map_err(|e| format!("the door of the job: {e}"))?;
         let ca = RunCa::new(name, azlin_tls::unix_now(), seconds)?;
-        let shared = Arc::new(Shared { setup, ca, steps: Mutex::default(), open: AtomicUsize::new(0), ended: AtomicBool::new(false), services: Mutex::default() });
+        let shared = Arc::new(Shared { setup, ca, steps: Mutex::default(), open: AtomicUsize::new(0), ended: AtomicBool::new(false), services: Mutex::default(), has_services: AtomicBool::new(false) });
         let inside = shared.clone();
         thread::Builder::new().name("door".to_string()).spawn(move || listen(&listener, &inside)).map_err(|e| format!("the door of the job: {e}"))?;
         Ok(Door { shared, address })
@@ -220,6 +221,7 @@ impl Door {
 
     /// The services that the steps reach by name.
     pub fn serves(&self, services: BTreeMap<String, std::path::PathBuf>) {
+        self.shared.has_services.store(!services.is_empty(), Ordering::Release);
         *self.shared.services.lock().unwrap_or_else(PoisonError::into_inner) = services;
     }
 
@@ -277,7 +279,7 @@ fn listen(listener: &TcpListener, shared: &Arc<Shared>) {
             thread::sleep(Duration::from_millis(50));
             continue;
         };
-        if shared.open.load(Ordering::Acquire) >= if shared.setup.straight { MOST_STRAIGHT } else { MOST_CONNECTIONS } {
+        if shared.open.load(Ordering::Acquire) >= if shared.setup.straight || shared.has_services.load(Ordering::Acquire) { MOST_STRAIGHT } else { MOST_CONNECTIONS } {
             continue;
         }
         let inside = shared.clone();

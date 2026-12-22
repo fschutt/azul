@@ -135,6 +135,7 @@ pub struct Keeper {
     waiting: BTreeSet<String>,
     /// The network inside of the job.
     loopback: Option<PathBuf>,
+    has_services: bool,
 }
 
 /// The work behind a door.
@@ -274,7 +275,7 @@ impl Keeper {
             if !loaded.rules.asks.is_empty() {
                 notes.push("this engine has no way to the hosts of azci.json: every step is closed (azci update brings a newer one)".to_string());
             }
-            return Ok((Keeper { vault, door: None, notes, strict, answers: false, own: Default::default(), waiting, loopback: None }, packed, names));
+            return Ok((Keeper { vault, door: None, notes, strict, answers: false, own: Default::default(), waiting, loopback: None, has_services: false }, packed, names));
         }
         let answers = !ask.away && (!real || answer == Answer::GitHub);
         let provider: Option<Box<dyn Provider>> = match (ask.away, real) {
@@ -295,7 +296,7 @@ impl Keeper {
         let by = (ask.facts.field("repository").unwrap_or("").to_string(), token.clone());
         let setup = Setup { rules: loaded.rules, vault: vault.clone(), own, provider, world: Box::new(Web::new(&classical)?), log: Some(Log::open(&ask.store.root, about)?), token, straight: ask.native, public_only: true };
         let door = Door::open("azci run", ask.seconds.saturating_add(3600), setup)?;
-        Ok((Keeper { vault, door: Some(door), notes, strict, answers, own: by, waiting, loopback: None }, packed, names))
+        Ok((Keeper { vault, door: Some(door), notes, strict, answers, own: by, waiting, loopback: None, has_services: false }, packed, names))
     }
 
     /// The door of a command of the native lane, which has no workflow and no secret.
@@ -347,8 +348,18 @@ impl Keeper {
         Ok(Via { address: door.address().to_string(), word: pass.word, loopback: None })
     }
 
+    /// What a step has to know of the network inside of the job, after it has ended.
+    pub fn told_of_the_loopback(&self, names: &BTreeSet<String>) -> Option<String> {
+        let folder = self.loopback.as_ref()?;
+        let ports: Vec<String> = crate::services::ended_with_the_step(folder).iter().map(u16::to_string).collect();
+        let is_plural = ports.len() > 1;
+        let ended = (!ports.is_empty()).then(|| format!("the server{} on port {} ended with the step that started it", if is_plural { "s" } else { "" }, ports.join(", ")));
+        ended.or_else(|| (self.has_services && self.vault.is_sealed(names)).then(|| "it holds a secret of in_job, so it had no network and reached no service of the job".to_string()))
+    }
+
     /// Gives the steps the network inside of the job; in a container they reach the services by their names.
-    pub fn join(&mut self, loopback: PathBuf, services: BTreeMap<String, PathBuf>) {
+    pub fn join(&mut self, loopback: PathBuf, services: BTreeMap<String, PathBuf>, has_services: bool) {
+        self.has_services = has_services;
         self.loopback = Some(loopback);
         if let Some(door) = &self.door {
             door.serves(services);

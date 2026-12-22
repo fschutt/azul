@@ -1819,13 +1819,11 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
         });
         let verdicts = verdict::judge(&workflow, &report, &table, &catalogue, None);
         uploads |= workflow.jobs.iter().any(ci_pages::uploads);
-        if loopback {
-            for job in workflow.jobs.iter().filter(|job| job.condition != crate::expr::Tri::False) {
-                crate::services::told(&job.services).iter().for_each(|line| eprintln!("AzCI: {}: {}", job.id, plain(line)));
-            }
-        }
         let from = entries.len();
         entries.extend(entries_of(file, &workflow, &report, &verdicts, &catalogue, &listing));
+        for (_, job) in entries[from..].iter().zip(&workflow.jobs).filter(|(entry, _)| loopback && entry.fate == Fate::Run) {
+            crate::services::told(&job.services).iter().for_each(|line| eprintln!("AzCI: {}: {}", job.id, plain(line)));
+        }
         if native.is_some() {
             for (entry, job) in entries[from..].iter_mut().zip(&workflow.jobs) {
                 entry.fate = own_lane::fate(&workflow, job, verdicts.jobs.iter().find(|v| v.job == job.key), &listing);

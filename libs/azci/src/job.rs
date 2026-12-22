@@ -658,6 +658,10 @@ impl Job {
         crate::private::write(&self.dir.join(OWNER), lock.as_os_str().as_encoded_bytes())
     }
 
+    pub fn is_for_another(&self) -> bool {
+        self.dir.join(OWNER).is_file()
+    }
+
     fn has_lost_its_owner(&self) -> bool {
         let Ok(lock) = crate::fsio::read_text_capped(&self.dir.join(OWNER), 4096) else { return false };
         let lock = Path::new(&lock);

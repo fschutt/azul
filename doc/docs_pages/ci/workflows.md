@@ -117,7 +117,7 @@ A tag that asks for another version than the store has is told in the result, fo
 
 ## Services
 
-`services:` starts the servers of a job in WASM. `redis` and `valkey/valkey` run as Valkey 9.2, and the run says so when the workflow names another version. A job on a runner reaches a service at `localhost` by its `ports:`, a job with `container:` by its name. The ports are open to this job only, and nothing of them is a port of your machine. A server that a step starts itself listens on `localhost` too, and the steps of the job reach it.
+`services:` starts the servers of a job in WASM. `redis` and `valkey/valkey` run as Valkey 9.2, and the run says so when the workflow names another version. A job on a runner reaches a service at `localhost` by its `ports:`, a job with `container:` by its name. The ports are open to this job only, and nothing of them is a port of your machine. A server that a step starts itself listens on `localhost` for the commands of that step, and ends with it.
 
 ## The network of a job
 
