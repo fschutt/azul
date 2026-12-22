@@ -1911,19 +1911,10 @@ extern "C" fn on_folder_done(mut app: RefAny, mut msg: RefAny, mut info: Callbac
     })
 }
 
-/// The two contacts the merge screen shows, by their UIDs (a change moves the places in the book).
-fn shown_pair(s: &ContactsApp) -> Option<(String, String)> {
-    let Reading::Merge(st) = &s.reading else {
-        return None;
-    };
-    let pair = st.pairs.get(st.index)?;
-    Some((s.book.get(pair.a)?.uid.clone(), s.book.get(pair.b)?.uid.clone()))
-}
-
 /// Takes in what another device changed; whether the window shows something else now. Called after every
 /// batch and look, also without a change ([`records::apply`]).
 pub(crate) fn take_changes(s: &mut ContactsApp, changes: &[azul_pim::shared_files::Change]) -> bool {
-    let pair = shown_pair(s);
+    let place = merge_place(s);
     let news = records::apply(&mut s.book, &mut s.queue, &mut s.folder.known, changes);
     if !news.changed {
         return false;
@@ -1937,17 +1928,8 @@ pub(crate) fn take_changes(s: &mut ContactsApp, changes: &[azul_pim::shared_file
         s.notice = t_args("azcontacts-both-kept", &[("name", Arg::from(name))]);
     }
     // The merge screen names its pairs by their places in the book.
-    if let Reading::Merge(st) = &s.reading {
-        let (index, plan) = (st.index, st.plan);
-        refresh_pairs(s, index);
-        // The pair the user looks at stays, with the choices made for it.
-        let book = &s.book;
-        if let Reading::Merge(st) = &mut s.reading {
-            let uids = |p: &Pair| Some((book.get(p.a)?.uid.clone(), book.get(p.b)?.uid.clone()));
-            if let Some(at) = st.pairs.iter().position(|p| pair.is_some() && uids(p) == pair) {
-                (st.index, st.plan) = (at, plan);
-            }
-        }
+    if let Some(place) = place {
+        merge_goes_on(s, place);
     }
     if s.loaded && s.selected_index().is_none() {
         s.confirm_delete = false;
