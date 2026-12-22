@@ -396,6 +396,7 @@ pub fn sync(store: &Store, shared: &Shared, now: u64, last: &mut String, log: &m
 /// The headers that the proxy adds to a page that it may keep: the ones every answer of the site has, and HSTS over https.
 fn kept_headers(site: &Site, secure: bool) -> Vec<(String, String)> {
     let mut added: Vec<(String, String)> = site.always().to_vec();
+    added.extend(crate::webclient::head_lines(site).into_iter().map(|(name, value)| (name.to_string(), value)));
     if secure {
         added.push(("Strict-Transport-Security".to_string(), format!("max-age={}", http::HSTS_SECONDS)));
     }
@@ -537,7 +538,7 @@ pub fn claims(head: &[u8], mode: &Mode, sites: &Sites, server_name: Option<&str>
 /// the proxy gives itself ([`Site::gives`]). A path of `preview_only` goes to the app for a visitor who holds a preview
 /// link that is still on (`preview`); everybody else gets the 403.
 fn for_the_app(live: &Site, probe: &http::Request, file_method: bool, preview: impl FnOnce() -> bool) -> bool {
-    if live.meta.is_none() {
+    if live.meta.is_none() || crate::webclient::is_own(&probe.path) {
         return false;
     }
     match live.route(&probe.path, probe.query.as_deref()) {
@@ -660,6 +661,7 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
         }
     }
     let mut added: Vec<(String, String)> = site.always().to_vec();
+    added.extend(crate::webclient::head_lines(&site).into_iter().map(|(name, value)| (name.to_string(), value)));
     added.extend(cookies.into_iter().map(|cookie| ("Set-Cookie".to_string(), cookie)));
     if between {
         added.push(("Vary".to_string(), "Cookie".to_string()));

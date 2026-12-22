@@ -37,7 +37,7 @@ use crate::{
 pub const REFILL_HIT_SECONDS: u64 = 300;
 
 /// See [`Runner::stamp`].
-type Stamp = (Option<std::ffi::OsString>, Option<std::time::SystemTime>, usize, Option<std::time::SystemTime>, bool);
+type Stamp = (Option<std::ffi::OsString>, Option<std::time::SystemTime>, usize, Option<std::time::SystemTime>, bool, Option<std::time::SystemTime>);
 
 /// What a look needs besides the store.
 pub struct Runner<'a> {
@@ -174,6 +174,7 @@ impl Runner<'_> {
     #[must_use]
     pub fn take_plan(&self) -> Option<String> {
         let note = rollout::take_with_memory(self.store, self.limits, self.shared, self.memory);
+        self.shared.desk.set_switch(crate::webclient::switch::load(self.store));
         self.note_memory();
         note
     }
@@ -184,7 +185,9 @@ impl Runner<'_> {
         let planned = std::fs::metadata(self.store.plan_file()).and_then(|meta| meta.modified()).ok();
         // A certificate that was put in place (by `cert`, or by the loop of ACME) is taken at once, like a version that was pushed.
         let certificate = std::fs::metadata(self.store.bundle_file()).and_then(|meta| meta.modified()).ok();
-        (self.current_name(), planned, self.store.versions().len(), certificate, self.shared.is_pinned())
+        // The owner's word to the browsers is for the moment when something is broken.
+        let switch = std::fs::metadata(crate::webclient::switch::file_of(self.store)).and_then(|meta| meta.modified()).ok();
+        (self.current_name(), planned, self.store.versions().len(), certificate, self.shared.is_pinned(), switch)
     }
 
     /// The seconds to wait after `failures` looks in a row that could not reach the place.

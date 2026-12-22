@@ -111,6 +111,7 @@ pub mod tls;
 pub mod traffic;
 pub mod unit;
 pub mod unknown;
+pub mod webclient;
 
 #[cfg(test)]
 #[path = "ca_test.rs"]
