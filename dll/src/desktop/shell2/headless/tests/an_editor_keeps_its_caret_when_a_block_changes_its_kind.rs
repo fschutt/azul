@@ -422,3 +422,14 @@ fn an_editor_keeps_the_keyboard_when_something_in_front_of_it_goes() {
     let heard = Editor::open_in(page_with_a_hint, empty, 0, 0, 0).typed("a").typed("b").typed("c").heard();
     assert_eq!(heard, [(RichBlockKind::Paragraph, "abc".to_string())]);
 }
+
+/// The editor has the focus and nobody put a caret into it: the letters stand in its first block, in the
+/// order they were typed.
+#[test]
+fn letters_typed_into_an_editor_without_a_caret_stand_in_its_first_block() {
+    let mut editor = Editor::open(vec![RichBlock::paragraph("One"), RichBlock::paragraph("Two")], 1, 0, 0);
+    editor.window.common.layout_window.as_mut().expect("laid out").text_edit_manager.multi_cursor = None;
+    let heard = editor.typed("a").typed("b").heard();
+    let texts: Vec<&str> = heard.iter().map(|(_, text)| text.as_str()).collect();
+    assert_eq!(texts, ["abOne", "Two"]);
+}

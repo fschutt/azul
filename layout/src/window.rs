@@ -30136,6 +30136,10 @@ impl LayoutWindow {
             return affected_nodes;
         };
 
+        if seat_id == azul_core::window::PRIMARY_POINTER_SEAT {
+            self.give_a_host_of_blocks_a_caret(focused_node);
+        }
+
         // Get the OLD text before any changes
         let old_inline_content = self.get_text_before_textinput(focused_node.dom, node_id);
         let old_text = self.extract_text_from_inline_content(&old_inline_content);
@@ -30155,6 +30159,42 @@ impl LayoutWindow {
         affected_nodes.insert(focused_node, (text_input_event, false)); // false = no re-layout yet
 
         affected_nodes
+    }
+
+    /// An editing host that holds blocks (paragraphs, list items) has the focus and no caret in it: the
+    /// caret goes to the start of its first block. Typed text was laid over the host itself as if that
+    /// were one text, letter by letter in front of each other, with the document painted under it.
+    ///
+    /// A host whose text is its own (a field) is edited as before.
+    fn give_a_host_of_blocks_a_caret(&mut self, host: DomNodeId) {
+        let Some(host_node) = host.node.into_crate_internal() else {
+            return;
+        };
+        let is_editable = self.layout_results.get(&host.dom).is_some_and(|lr| {
+            solver3::getters::is_node_contenteditable_inherited(&lr.styled_dom, host_node)
+        });
+        if !is_editable {
+            return;
+        }
+        let has_caret = self.text_edit_manager.get_editing_block().is_some_and(|block| {
+            block.dom() == host.dom
+                && block
+                    .element()
+                    .is_none_or(|element| self.node_is_self_or_descendant(host.dom, element, host_node))
+        });
+        if has_caret {
+            return;
+        }
+        let Some(first) = self.text_blocks_within(host).first().copied() else {
+            return;
+        };
+        if first.element().is_none_or(|element| element == host_node) {
+            return;
+        }
+        if let Some(caret) = self.block_edge_caret(first, false) {
+            let caret = self.caret_past_markers(first, caret);
+            self.open_session(first, SelectionRange { start: caret, end: caret });
+        }
     }
 
     /// Drains and applies all queued text changesets in FIFO order after user callbacks finish.
