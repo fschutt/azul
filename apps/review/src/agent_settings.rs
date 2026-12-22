@@ -397,6 +397,12 @@ impl Problem {
         }
     }
 
+    /// A setting of all agents that is no number.
+    #[must_use]
+    pub fn not_a_number(field: &'static str, word: &str) -> Self {
+        Self::new(None, field, Severity::Error, ProblemKind::NotANumber { word: agent_limits::cap_chars(word, 80).0 })
+    }
+
     /// `editing.model`, or the global setting's word.
     #[must_use]
     pub fn path(&self) -> String {
