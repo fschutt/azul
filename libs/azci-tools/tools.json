@@ -6039,7 +6039,7 @@
       "name": "wasix-sysroot-azlin9",
       "version": "2026-10-02.1-azlin9",
       "needs_engine": "7.6.0-p64",
-      "needed_by": "every guest program that we build for our engine: the fixes of wasix-sysroot-azlin8, what the engine can do and stock Wasmer cannot (real modes, owners and ids, access, an end by a signal, EINTR, sessions and process groups, file locks, statfs, AF_UNIX names, fchdir), and libc faults of getcwd, poll, select, sigsuspend, epoll and terminal calls. The five sysroots of wasixcc 0.4.7, built from the wasix-libc tag v2026-10-02.1 with our 60 patches. The pin line azlin9 in pin_wasixcc.sh reads this row",
+      "needed_by": "every guest program that we build for our engine: the fixes of wasix-sysroot-azlin8, what the engine can do and stock Wasmer cannot (real modes, owners and ids, access, an end by a signal, EINTR, sessions and process groups, file locks, statfs, AF_UNIX names, fchdir), and libc faults of getcwd, poll, select, sigsuspend, epoll and terminal calls. The five sysroots of wasixcc 0.4.7, built from the wasix-libc tag v2026-10-02.1 with our 62 patches. The pin line azlin9 in pin_wasixcc.sh reads this row",
       "engine": "the Wasmer of the row wasmer from fschutt/wasmer azci-engine-16 on; an older engine refuses every program built with this line when it starts: unknown import wasix_32v1.<call>",
       "get": "build",
       "sysroot": {
@@ -6424,6 +6424,18 @@
           "sha384": "b27c8805a056c9676e4cfcce8fd1bd29a706b631f736968dd49e8188e6c805cea2234e7f108761c115a394e720e627c0",
           "upstream": null,
           "why": "linkat with two relative names expanded both into one buffer and linked the new name to itself (ENOENT): ln, cp -l and the hard links of a tar archive. link had the second buffer already."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0061-umask-it-belongs-to-the-process-engine-only.patch",
+          "sha384": "1ac70a7ea3ea969e524525d0cc77bc66e68d406a522517120f7910dfd397e94e0b524e1f806e14ea46b0084336c8abab",
+          "upstream": null,
+          "why": "The umask was a variable of each program: after `umask 077` in a shell, mkdir made a folder with 755. The engine holds it for the process now (proc_umask)."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0062-main-the-name-of-the-program-is-known.patch",
+          "sha384": "8c3f0a57a2b6132c0437460dd6425c811c7616a3df81069a7d7a254ec5881420a5d0f2f393ce2bfcc9f0ab41f34c3482",
+          "upstream": null,
+          "why": "program_invocation_name and __progname stayed null: the messages of err(), warn() and of grep began with (null)."
         }
       ],
       "smoke": {
