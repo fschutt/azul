@@ -9750,7 +9750,7 @@
     "php"
    ],
    "ca": "bundle",
-   "script": "php -r '$c = curl_init($argv[1]); curl_setopt($c, C$TLS_IN/hello.txtOPT_RETURNTRANSFER, true); curl_exec($c); exit(curl_errno($c));' $TLS_IN/hello.txt",
+   "script": "php -r '$c = curl_init($argv[1]); curl_setopt($c, CURLOPT_RETURNTRANSFER, true); curl_exec($c); exit(curl_errno($c));' $TLS_IN/hello.txt",
    "want": 0,
    "programs": [
     "php"
@@ -9765,7 +9765,7 @@
     "php"
    ],
    "ca": "bundle",
-   "script": "php -r '$c = curl_init($argv[1]); curl_setopt($c, C$TLS_OUT/hello.txtOPT_RETURNTRANSFER, true); curl_exec($c); exit(curl_errno($c));' $TLS_OUT/hello.txt",
+   "script": "php -r '$c = curl_init($argv[1]); curl_setopt($c, CURLOPT_RETURNTRANSFER, true); curl_exec($c); exit(curl_errno($c));' $TLS_OUT/hello.txt",
    "want": 60,
    "programs": [
     "php"
@@ -9780,7 +9780,7 @@
     "php"
    ],
    "ca": "test",
-   "script": "php -r '$c = curl_init($argv[1]); curl_setopt($c, Chttps://curl.se/ca/cacert.pem.sha256OPT_RETURNTRANSFER, true); curl_exec($c); exit(curl_errno($c));' https://curl.se/ca/cacert.pem.sha256",
+   "script": "php -r '$c = curl_init($argv[1]); curl_setopt($c, CURLOPT_RETURNTRANSFER, true); curl_exec($c); exit(curl_errno($c));' https://curl.se/ca/cacert.pem.sha256",
    "want": 60,
    "online": true,
    "programs": [
@@ -9842,7 +9842,7 @@
     "wasix-php"
    ],
    "ca": "bundle",
-   "script": "php -r '$c = curl_init($argv[1]); curl_setopt($c, C$TLS_IN/hello.txtOPT_RETURNTRANSFER, true); curl_exec($c); exit(curl_errno($c));' $TLS_IN/hello.txt",
+   "script": "php -r '$c = curl_init($argv[1]); curl_setopt($c, CURLOPT_RETURNTRANSFER, true); curl_exec($c); exit(curl_errno($c));' $TLS_IN/hello.txt",
    "want": 0,
    "programs": [
     "php"
@@ -9857,7 +9857,7 @@
     "wasix-php"
    ],
    "ca": "bundle",
-   "script": "php -r '$c = curl_init($argv[1]); curl_setopt($c, C$TLS_OUT/hello.txtOPT_RETURNTRANSFER, true); curl_exec($c); exit(curl_errno($c));' $TLS_OUT/hello.txt",
+   "script": "php -r '$c = curl_init($argv[1]); curl_setopt($c, CURLOPT_RETURNTRANSFER, true); curl_exec($c); exit(curl_errno($c));' $TLS_OUT/hello.txt",
    "want": 60,
    "programs": [
     "php"
@@ -9872,7 +9872,7 @@
     "wasix-php"
    ],
    "ca": "test",
-   "script": "php -r '$c = curl_init($argv[1]); curl_setopt($c, Chttps://curl.se/ca/cacert.pem.sha256OPT_RETURNTRANSFER, true); curl_exec($c); exit(curl_errno($c));' https://curl.se/ca/cacert.pem.sha256",
+   "script": "php -r '$c = curl_init($argv[1]); curl_setopt($c, CURLOPT_RETURNTRANSFER, true); curl_exec($c); exit(curl_errno($c));' https://curl.se/ca/cacert.pem.sha256",
    "want": 60,
    "online": true,
    "programs": [
