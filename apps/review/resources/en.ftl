@@ -549,3 +549,16 @@ azreview-review-stop = Stop
 azreview-review-stop-name = Stop the review session and close the microphone ({ $keys })
 azreview-shortcut-review-toggle = Start or stop the review session (microphone stays off until started)
 azreview-shortcut-review-pause = Pause or resume the review session
+
+# Settings > Agents
+azreview-category-agents = Agents
+azreview-agent-all = All agents
+azreview-agent-more = More settings
+azreview-agent-less = Fewer settings
+azreview-agent-model-default = default
+azreview-agent-effort-default = default
+azreview-agent-test = Test
+azreview-agent-test-name = Test: { $task }
+azreview-agent-test-asked = Asking...
+azreview-agent-test-ok = { $who } answered in { $seconds } s: { $words }
+azreview-whiteboard-sheet-words = Keep what was said in the recording (it goes out with the board)
