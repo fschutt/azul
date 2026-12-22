@@ -182,7 +182,7 @@ fn flat_editable(content: &str) -> LayoutWindow {
 
 fn start_editing(lw: &mut LayoutWindow, node: usize, at: u32) {
     lw.focus_manager.set_focused_node(Some(dnid(node)));
-    lw.start_editing_at(cursor(at), DomId::ROOT_ID, NodeId::new(node), 0);
+    lw.start_editing_at(cursor(at), DomId::ROOT_ID, NodeId::new(node));
 }
 
 #[test]
@@ -502,7 +502,7 @@ fn the_caret_rect_answers_for_the_session_node_not_the_focused_node() {
     );
     let at_start = first_cluster_cursor(&lw, IFC_ROOT);
 
-    lw.start_editing_at(at_start, DomId::ROOT_ID, NodeId::new(3), 0);
+    lw.start_editing_at(at_start, DomId::ROOT_ID, NodeId::new(3));
     assert!(
         lw.focus_manager.get_focused_node().is_none(),
         "premise: nothing is focused, only a session exists"
@@ -513,7 +513,7 @@ fn the_caret_rect_answers_for_the_session_node_not_the_focused_node() {
         .expect("the session's text node resolves through the IFC root above it");
     assert!(from_text_node.size.height > 0.0);
 
-    lw.start_editing_at(at_start, DomId::ROOT_ID, NodeId::new(IFC_ROOT), 0);
+    lw.start_editing_at(at_start, DomId::ROOT_ID, NodeId::new(IFC_ROOT));
     assert_eq!(
         lw.get_focused_cursor_rect(),
         Some(from_text_node),
@@ -534,7 +534,7 @@ fn a_caret_two_levels_below_the_ifc_root_is_painted() {
     const DEEP_TEXT: usize = 4;
 
     let at_start = first_cluster_cursor(&lw, IFC_ROOT);
-    lw.start_editing_at(at_start, DomId::ROOT_ID, NodeId::new(DEEP_TEXT), 0);
+    lw.start_editing_at(at_start, DomId::ROOT_ID, NodeId::new(DEEP_TEXT));
     lw.regenerate_display_list_for_dom(DomId::ROOT_ID);
 
     assert!(
@@ -763,7 +763,7 @@ fn an_ime_composition_in_a_deeply_nested_editable_is_shaped() {
     let editable = 1;
     let leaf = 4;
     lw.focus_manager.set_focused_node(Some(dnid(leaf)));
-    lw.start_editing_at(cursor(0), DomId::ROOT_ID, NodeId::new(leaf), 0);
+    lw.start_editing_at(cursor(0), DomId::ROOT_ID, NodeId::new(leaf));
 
     let before = glyph_count(&lw);
     lw.text_edit_manager.set_preedit("xy".to_string(), -1, -1);

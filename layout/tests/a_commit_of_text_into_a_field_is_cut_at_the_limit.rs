@@ -68,7 +68,6 @@ fn start_editing(lw: &mut LayoutWindow) {
             },
             DomId::ROOT_ID,
             NodeId::new(IFC_ROOT),
-            0,
         ),
         "premise: an editing session opens in the field"
     );

@@ -85,7 +85,6 @@ fn session_at(lw: &mut LayoutWindow, byte: u32) {
         },
         DomId::ROOT_ID,
         TEXT,
-        0,
     );
 }
 

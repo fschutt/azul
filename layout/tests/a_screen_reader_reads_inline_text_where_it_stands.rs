@@ -109,7 +109,7 @@ fn a_caret_in_an_inline_host_is_read_in_its_own_text() {
     let caret = lw
         .caret_at_node_byte(block, NodeId::new(BOB), 1)
         .expect("premise: \"Bob\" is laid out in the paragraph");
-    assert!(lw.start_editing_at(caret, DomId::ROOT_ID, NodeId::new(PARAGRAPH), 0));
+    assert!(lw.start_editing_at(caret, DomId::ROOT_ID, NodeId::new(PARAGRAPH)));
 
     let read = lw.accessible_selection().expect("a session is open");
     assert_eq!(read.node, dnid(SPAN), "read on its editing host - the span, not the paragraph");

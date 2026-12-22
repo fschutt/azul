@@ -725,21 +725,15 @@ impl LayoutWindow {
     /// `node` names ([`Self::text_block_named_by`]) - the node-level entry to
     /// `TextEditManager::initialize_editing`, which takes the block itself.
     /// `false` (and nothing changes) when `node` names no laid-out block.
-    pub fn start_editing_at(
-        &mut self,
-        cursor: TextCursor,
-        dom: DomId,
-        node: NodeId,
-        contenteditable_key: u64,
-    ) -> bool {
+    pub fn start_editing_at(&mut self, cursor: TextCursor, dom: DomId, node: NodeId) -> bool {
         let Some(block) = self.text_block_named_by(DomNodeId {
             dom,
             node: NodeHierarchyItemId::from_crate_internal(Some(node)),
         }) else {
             return false;
         };
-        self.text_edit_manager
-            .initialize_editing(cursor, block, contenteditable_key);
+        let key = self.contenteditable_session_key(dom, block.container());
+        self.text_edit_manager.initialize_editing(cursor, block, key);
         true
     }
 

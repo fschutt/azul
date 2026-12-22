@@ -9809,7 +9809,6 @@ mod tests {
                     },
                     dom,
                     field,
-                    0,
                 ),
                 "premise: a session opens in the field"
             );
@@ -9921,7 +9920,6 @@ mod tests {
                     },
                     dom,
                     empty_item,
-                    0,
                 ),
                 "premise: a caret in the empty item"
             );

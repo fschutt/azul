@@ -326,12 +326,7 @@ fn open_next(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, id: &str) 
         .map(|i| s.library.notes[i].id.clone());
     match next {
         Some(next) => jobs::open_note(info, app, s, &next),
-        None => {
-            if let Some(host) = editor::host_node(info, editor::root_dom()) {
-                info.reset_editor_content(host, false);
-            }
-            s.open = None;
-        }
+        None => s.open = None,
     }
 }
 

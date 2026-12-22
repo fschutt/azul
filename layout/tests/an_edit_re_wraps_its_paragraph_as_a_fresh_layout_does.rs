@@ -68,7 +68,7 @@ pub(crate) fn type_in_front(lw: &mut LayoutWindow, letter: &str) {
         },
         affinity: CursorAffinity::Leading,
     };
-    lw.start_editing_at(at_start, DomId::ROOT_ID, NodeId::new(PARAGRAPH), 0);
+    lw.start_editing_at(at_start, DomId::ROOT_ID, NodeId::new(PARAGRAPH));
     let _ = lw.record_text_input(letter);
     let _ = lw.apply_text_changeset();
 }

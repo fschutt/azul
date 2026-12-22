@@ -307,15 +307,13 @@ pub fn after_change(before: &RichTextEditorState, after: &RichTextEditorState) -
 }
 
 /// Applies `commands` to the document in `editor`. `true` when the document changed: the app then asks for a new page. The editor works
-/// on the caret and the selection as they were before the button took the focus, and puts all three back by itself; a text that had no caret yet
-/// (a document that was just opened) gets the keyboard here. The caller must have folded what was typed and not reported yet into `editor` first
-/// (`RichTextEditorState::sync`).
+/// on the caret and the selection as they were before the button took the focus, and puts all three back by itself. The caller must have folded
+/// what was typed and not reported yet into `editor` first (`RichTextEditorState::sync`).
 pub fn run(editor: &mut RichTextEditorState, info: &mut CallbackInfo, commands: Vec<RichTextCommand>) -> bool {
     let before = editor.revision;
     for command in commands {
         let _ = editor.apply_command(*info, command);
     }
-    editor.focus(*info);
     editor.revision != before
 }
 

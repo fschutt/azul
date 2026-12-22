@@ -192,7 +192,6 @@ fn typing_window(rows: usize) -> HeadlessWindow {
             },
             dom,
             field,
-            0,
         ),
         "premise: a session opens in the editor"
     );

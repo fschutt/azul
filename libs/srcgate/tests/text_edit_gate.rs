@@ -47,11 +47,7 @@ fn tools(t: &[Located]) -> Vec<usize> {
 }
 
 const ALLOWED: &[Allow] = &[
-    Allow::exactly("apps/mail/src/ui_compose.rs", EDIT, 1, "a message window starts with a text of its own; goes when the editor's state names its document"),
-    Allow::exactly("apps/notes/src/jobs.rs", EDIT, 2, "another page is shown, or its file changed on the disk; goes when the editor's state names its document"),
-    Allow::exactly("apps/notes/src/ui.rs", EDIT, 1, "no page is open any more; goes when the editor's state names its document"),
-    Allow::exactly("apps/notes/src/ui_history.rs", EDIT, 1, "an older version takes the place of the page; goes when the editor's state names its document"),
-    Allow::exactly("apps/show/src/flow_ui.rs", EDIT, 3, "another presentation is shown, or a command changed the deck: goes when the editor's state names its document; and /delete takes the selected text away"),
+    Allow::exactly("apps/show/src/flow_ui.rs", EDIT, 1, "/delete takes the selected text away; goes when the editor has a command for it"),
     Allow::exactly("apps/show/src/views.rs", EDIT, 2, "a cell of a table on a slide is a contenteditable of AzShow's own; goes with a shared text field for cells"),
     Allow::exactly("apps/mail/src/ui_main.rs", EDIT, 1, "the search line is a contenteditable of AzMail's own; goes with the kit's text field"),
     Allow::exactly("apps/maps/src/lib.rs", EDIT, 1, "the search line is a contenteditable of AzMaps' own; goes with the kit's text field"),

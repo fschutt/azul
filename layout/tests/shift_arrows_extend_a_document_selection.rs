@@ -93,7 +93,7 @@ fn at(byte: u32, affinity: CursorAffinity) -> TextCursor {
 /// A caret in `n`'s paragraph, as a click puts one there.
 fn caret_in(lw: &mut LayoutWindow, n: usize, cursor: TextCursor) {
     assert!(
-        lw.start_editing_at(cursor, DomId::ROOT_ID, NodeId::new(n), 0),
+        lw.start_editing_at(cursor, DomId::ROOT_ID, NodeId::new(n)),
         "premise: a session opens in node {n}'s paragraph"
     );
 }

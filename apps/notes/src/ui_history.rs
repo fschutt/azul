@@ -276,9 +276,6 @@ extern "C" fn on_restore(mut data: RefAny, mut info: CallbackInfo) -> Update {
             s.last_version.insert(id.clone(), now);
         }
         let (meta, doc) = crate::markdown::parse_note(&text, now);
-        if let Some(host) = editor::host_node(info, editor::root_dom()) {
-            info.reset_editor_content(host, false);
-        }
         s.editor = editor::state_for(&doc);
         azul_appkit::spelling::opened(&s.spelling, info, 0, &s.editor);
         if let Some(note) = s.library.get_mut(&id) {

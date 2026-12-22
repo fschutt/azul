@@ -84,7 +84,7 @@ fn at(byte: u32) -> TextCursor {
 /// The primary focuses `index` with its caret at byte `byte`.
 fn primary_edits(lw: &mut LayoutWindow, index: usize, byte: u32) {
     lw.focus_manager.set_focused_node(Some(node(index)));
-    lw.start_editing_at(at(byte), DomId::ROOT_ID, NodeId::new(index), 0);
+    lw.start_editing_at(at(byte), DomId::ROOT_ID, NodeId::new(index));
 }
 
 fn text_of(lw: &LayoutWindow, index: usize) -> String {

@@ -595,31 +595,35 @@ fn another_key_does_not_close_the_open_drawer() {
 }
 
 /// The drawer with a text field in its header: the field has the keyboard.
-fn drawer_with_a_field(told: &RefAny) -> StyledDom {
-    page_of(
-        told,
-        FormFactor::Phone,
-        SidebarState::Expanded,
-        (411.0, 700.0),
-        0,
-        Some(TextInput::create().with_text(AzString::from("abc")).dom()),
-    )
+fn drawer_with(told: &RefAny, field: TextInput) -> StyledDom {
+    let field = field.with_text(AzString::from("abc")).dom();
+    page_of(told, FormFactor::Phone, SidebarState::Expanded, (411.0, 700.0), 0, Some(field))
 }
 
-#[test]
-fn a_text_field_in_the_drawer_keeps_its_first_escape_and_the_second_closes_the_drawer() {
-    let mut once = focus_field();
-    once.extend(press("Escape"));
-    let (result, told) = run_page("drawer_field_escape_once", (411, 700), &once, drawer_with_a_field);
-    assert_passes(&result, &told);
-    assert!(asked_states(&told).is_empty(), "the field's own Escape: {}", told_text(&told));
+fn drawer_with_a_field(told: &RefAny) -> StyledDom {
+    drawer_with(told, TextInput::create())
+}
 
-    let mut twice = focus_field();
-    twice.extend(press("Escape"));
-    twice.extend(press("Escape"));
-    let (result, told) = run_page("drawer_field_escape_twice", (411, 700), &twice, drawer_with_a_field);
-    assert_passes(&result, &told);
-    assert_eq!(asked_states(&told), vec![SidebarState::Rail], "the second Escape: {}", told_text(&told));
+fn drawer_with_a_search(told: &RefAny) -> StyledDom {
+    drawer_with(told, TextInput::create_search())
+}
+
+/// Escape closes the drawer, whatever field in it has the keyboard; a search with words in it is emptied first.
+#[test]
+fn escape_closes_the_drawer_from_a_field_in_it_and_empties_a_search_first() {
+    let closed: &[SidebarState] = &[SidebarState::Rail];
+    let pages: [(&str, fn(&RefAny) -> StyledDom, usize, &[SidebarState]); 3] = [
+        ("drawer_field_escape", drawer_with_a_field, 1, closed),
+        ("drawer_search_escape_once", drawer_with_a_search, 1, &[]),
+        ("drawer_search_escape_twice", drawer_with_a_search, 2, closed),
+    ];
+    for (name, page, times, asked) in pages {
+        let mut steps = focus_field();
+        (0..times).for_each(|_| steps.extend(press("Escape")));
+        let (result, told) = run_page(name, (411, 700), &steps, page);
+        assert_passes(&result, &told);
+        assert_eq!(asked_states(&told), asked, "{name}: {}", told_text(&told));
+    }
 }
 
 #[test]

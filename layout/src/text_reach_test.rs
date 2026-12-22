@@ -93,7 +93,7 @@ fn types_only(lw: &mut LayoutWindow, content: &str) -> bool {
             cluster_id: azul_core::selection::GraphemeClusterId { source_run: 0, start_byte_in_run: 9 },
             affinity: azul_core::selection::CursorAffinity::Trailing,
         };
-        assert!(lw.start_editing_at(end, DomId::ROOT_ID, line, 0), "premise: a caret at the end of the line");
+        assert!(lw.start_editing_at(end, DomId::ROOT_ID, line), "premise: a caret at the end of the line");
     }
     assert!(!lw.process_text_input(content).is_empty(), "premise: the text goes to the field");
     let landed = lw.apply_pending_text_and_reveal();

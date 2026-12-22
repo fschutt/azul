@@ -112,7 +112,6 @@ fn type_into_field(lw: &mut LayoutWindow, s: &str) {
         },
         DomId::ROOT_ID,
         TEXT_WITH_JUNK,
-        0,
     );
     let _ = lw.record_text_input(s);
     let _ = lw.apply_text_changeset();

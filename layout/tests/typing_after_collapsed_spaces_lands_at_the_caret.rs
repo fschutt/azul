@@ -91,7 +91,7 @@ fn caret_after_c(lw: &mut LayoutWindow) -> TextCursor {
         (4, CursorAffinity::Trailing),
         "premise: the layout shapes the collapsed \"a b c\", whose 'c' is byte 4"
     );
-    assert!(lw.start_editing_at(end, DomId::ROOT_ID, NodeId::new(P), 0));
+    assert!(lw.start_editing_at(end, DomId::ROOT_ID, NodeId::new(P)));
     end
 }
 

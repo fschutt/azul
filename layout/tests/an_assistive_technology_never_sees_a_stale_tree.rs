@@ -195,7 +195,7 @@ fn a_keystroke_republishes_the_edited_field_the_way_the_full_tree_builds_it() {
 
     let cursor = end_of_text_cursor(&lw);
     lw.focus_manager.set_focused_node(Some(dnid(0, CONTAINER)));
-    lw.start_editing_at(cursor, DomId::ROOT_ID, NodeId::new(LABEL_P), 0);
+    lw.start_editing_at(cursor, DomId::ROOT_ID, NodeId::new(LABEL_P));
     lw.text_edit_manager.blink.set_visibility(true);
     let affected = lw.record_text_input("x");
     assert!(!affected.is_empty(), "the keystroke reached the field");

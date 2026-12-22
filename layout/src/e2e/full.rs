@@ -30006,7 +30006,7 @@ mod selection_state_tests {
         let (one, two) = (block(2), block(4));
         // "o|ne" to "tw|o", the session at the anchor - what a drag leaves.
         let anchor = at(1, CursorAffinity::Leading);
-        assert!(lw.start_editing_at(anchor, DomId::ROOT_ID, NodeId::new(2), 0));
+        assert!(lw.start_editing_at(anchor, DomId::ROOT_ID, NodeId::new(2)));
         assert!(
             lw.set_cross_block_selection(one, anchor, two, at(2, CursorAffinity::Leading)),
             "premise: the selection spans the two paragraphs"

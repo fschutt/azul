@@ -12085,7 +12085,7 @@ mod autotest_generated {
             affinity: azul_core::selection::CursorAffinity::Leading,
         };
         assert!(
-            lw.start_editing_at(start, DomId::ROOT_ID, NodeId::new(session_node), 0),
+            lw.start_editing_at(start, DomId::ROOT_ID, NodeId::new(session_node)),
             "premise: a session opens in node {session_node}'s block"
         );
         lw

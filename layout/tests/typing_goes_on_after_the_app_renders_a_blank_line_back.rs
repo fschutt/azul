@@ -79,7 +79,7 @@ fn put_caret(lw: &mut LayoutWindow, at: usize) {
         .element_content(DomId::ROOT_ID, NodeId::new(P))
         .caret_at(FlatByte(at))
         .expect("a place in the text");
-    assert!(lw.start_editing_at(caret, DomId::ROOT_ID, NodeId::new(P), 0));
+    assert!(lw.start_editing_at(caret, DomId::ROOT_ID, NodeId::new(P)));
 }
 
 fn typed(lw: &mut LayoutWindow, letters: &str) {

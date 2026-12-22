@@ -115,7 +115,6 @@ fn type_at_start(lw: &mut LayoutWindow, s: &str) {
         },
         DomId::ROOT_ID,
         TEXT,
-        0,
     );
     let _ = lw.record_text_input(s);
     let _ = lw.apply_text_changeset();

@@ -229,7 +229,7 @@ impl ContentEditableHarness {
                 },
                 affinity: azul_core::selection::CursorAffinity::Trailing,
             });
-        lw.start_editing_at(cursor, dom_id, text_child_id, 0);
+        lw.start_editing_at(cursor, dom_id, text_child_id);
         lw.text_edit_manager.blink.set_visibility(true);
     }
 
