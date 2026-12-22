@@ -45,28 +45,48 @@ fn mark(device: &str, time: &str) -> String {
     }
 }
 
-/// `title` with `mark` behind it. A mark that is there already, from a time before, is replaced.
+/// `title` with `mark` behind it. A mark with a device that is there already, from a time before, is replaced.
 #[must_use]
 pub fn titled(title: &str, mark: &str) -> String {
     format!("{} ({mark})", without_mark(title))
 }
 
-/// `title` without the mark of an own version: a bracket at its end with a time, or with words, a comma and a time. An export has this one: the
-/// name of the device is for the person's own lists, not for whoever gets the file.
+/// How a mark with a device begins, in every language of the kit (`kit-own-version`): a title may come from a device with another one.
+const FROM: [&str; 2] = ["from ", "von "];
+
+/// The mark at the end of `title` when it names a device: "from Laptop, 14:05". A bracket of the person's own is none, not one with a time either.
 #[must_use]
-pub fn without_mark(title: &str) -> &str {
+pub fn mark_of(title: &str) -> Option<&str> {
     let is_time = |word: &str| {
         let bytes = word.as_bytes();
         bytes.len() == 5 && bytes[2] == b':' && [0, 1, 3, 4].iter().all(|&i| bytes[i].is_ascii_digit())
     };
-    let marked = title.strip_suffix(')').and_then(|t| t.rsplit_once(" (")).filter(|(_, inside)| is_time(inside.rsplit_once(", ").map_or(inside, |(_, time)| time)));
-    marked.map_or(title, |(before, _)| before)
+    let (_, inside) = title.strip_suffix(')')?.rsplit_once(" (")?;
+    let (from, time) = inside.rsplit_once(", ")?;
+    (is_time(time) && FROM.iter().any(|word| from.starts_with(word))).then_some(inside)
 }
 
-/// Whether `own` is the title of an own version of the document `title`. When it is not, the person gave the document another title since.
+/// `title` without the mark that names a device. An export has this one, and everything else that goes to other people: the name of the
+/// device is for the person's own lists.
+#[must_use]
+pub fn without_mark(title: &str) -> &str {
+    mark_of(title).map_or(title, |mark| &title[..title.len() - mark.len() - " ()".len()])
+}
+
+/// What the person typed over a title with `mark`, as the title they mean: the mark is no part of it, wherever they wrote.
+#[must_use]
+pub fn typed(text: &str, mark: &str) -> String {
+    match text.split_once(format!("({mark})").as_str()) {
+        Some((before, after)) => format!("{} {}", before.trim(), after.trim()).trim().to_string(),
+        None => text.trim().to_string(),
+    }
+}
+
+/// Whether `own` ([`titled`]) is the title of an own version of the document `title`. When it is not, the person gave the document another
+/// title since.
 #[must_use]
 pub fn is_of(own: &str, title: &str) -> bool {
-    without_mark(own) == without_mark(title)
+    own == title || own.rsplit_once(" (").is_some_and(|(before, _)| before == without_mark(title))
 }
 
 /// The title the own version of the document `title` gets now.

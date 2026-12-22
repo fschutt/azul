@@ -1059,8 +1059,13 @@ impl Editor {
         if self.deck.title == title {
             return false;
         }
+        // the name of the device is no part of a title the person gives
+        let title = azul_appkit::own_version::mark_of(&self.deck.title).map_or_else(|| title.to_string(), |mark| azul_appkit::own_version::typed(title, mark));
+        if title.is_empty() {
+            return false;
+        }
         self.checkpoint();
-        self.deck.title = title.to_string();
+        self.deck.title = title;
         self.parted = None;
         true
     }

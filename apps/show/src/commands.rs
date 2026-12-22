@@ -940,8 +940,9 @@ pub fn export_deck(s: &mut AppState, app: &RefAny, info: &mut CallbackInfo) -> U
     let Some(ed) = s.editor() else {
         return Update::DoNothing;
     };
-    let name = export_name(without_mark(&ed.deck.title), "show");
-    let deck = Box::new(ed.deck.clone());
+    let mut deck = Box::new(ed.deck.clone());
+    deck.title = without_mark(&deck.title).to_string();
+    let name = export_name(&deck.title, "show");
     if !azul_appkit::form::touch_platform() {
         match crate::storage::show_copy(&*s.drive, &deck) {
             Ok(bytes) => hand_out(s, app, info, name, "application/octet-stream", bytes),

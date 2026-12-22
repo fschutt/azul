@@ -29,6 +29,9 @@ fn a_version_of_its_own_keeps_its_title_through_undo_until_the_person_names_it()
     assert_eq!((ed.deck.id.as_str(), ed.deck.title.as_str()), ("own", "Plan (14:05)"), "a step from before says the title without the mark");
     assert!(ed.rename("Plan") && ed.rename("Plan C") && ed.undo());
     assert_eq!(ed.deck.title, "Plan", "the person took the mark away");
+    ed.deck.title = String::from("Plan (from Laptop, 14:05)");
+    assert!(!ed.rename("(from Laptop, 14:05)") && ed.rename("Plan (from Laptop, 14:05) final"));
+    assert_eq!(ed.deck.title, "Plan final", "the device is no part of a title");
 }
 
 #[test]

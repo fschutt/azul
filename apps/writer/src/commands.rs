@@ -715,20 +715,17 @@ fn set_title(st: &mut AppState, info: &mut CallbackInfo, handle: &RefAny, text: 
     let Some(doc) = st.doc_mut() else {
         return Update::DoNothing;
     };
-    let mut text = text.trim();
-    if let Some(mark) = doc.own_mark().map(|mark| format!(" ({mark})")) {
-        match text.strip_suffix(mark.as_str()) {
-            // the line shows the mark, and it is no part of the title
-            Some(title) => text = title,
+    let mut text = text.trim().to_string();
+    if let Some(typed) = doc.own_mark().map(|mark| azul_appkit::own_version::typed(&text, mark)) {
+        if typed == text && text == doc.title() {
             // the mark alone was taken away: the file still has it
-            None if text == doc.title() => {
-                doc.own = None;
-                doc.saved = String::from("\n");
-            }
-            None => {}
+            doc.own = None;
+            doc.saved = String::from("\n");
         }
+        // the line shows the mark, and it is no part of the title
+        text = typed;
     }
-    if let Some(next) = model::retitled(doc.doc(), text) {
+    if let Some(next) = model::retitled(doc.doc(), &text) {
         let _ = doc.editor.replace_doc(*info, next);
         doc.touch();
         st.quiet_ticks = 0;

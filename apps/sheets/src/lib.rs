@@ -2412,7 +2412,7 @@ fn open_external(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, path: 
 /// The ONE function of AzSheets for a file that goes out: what the person is told once the export is written into the data tree's
 /// exports folder (`path`); the platform's share sheet takes the place of the sentence in `azul_appkit::share::share_out`.
 fn share_out(info: &mut CallbackInfo, s: &AppState, path: &str) -> String {
-    azul_appkit::share::share_out(info, path, &s.doc.title)
+    azul_appkit::share::share_out(info, path, without_mark(&s.doc.title))
 }
 
 // ==== The grid's data and looks ====

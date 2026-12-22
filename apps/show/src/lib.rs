@@ -449,7 +449,13 @@ extern "C" fn on_storage_done(mut app: RefAny, mut msg: RefAny, mut info: Callba
     let (outcome, parted) = match outcome {
         Outcome::Parted { from, to, title } => {
             // said once: a save that was sent before the window knew comes back the same way
-            let before = st.open.iter_mut().find(|d| d.editor.deck.id == from).map(|d| d.editor.part_as(&to, &title));
+            let known = st.open.iter().any(|d| d.editor.deck.id == to);
+            let before = match st.open.iter_mut().find(|d| d.editor.deck.id == from) {
+                Some(d) => Some(d.editor.part_as(&to, &title)),
+                // it was closed meanwhile: the person hears that there are two now
+                None if !known => Some(azul_appkit::own_version::without_mark(&title).to_string()),
+                None => None,
+            };
             if st.flow_at.as_deref() == Some(from.as_str()) {
                 st.flow_at = Some(to.clone());
             }
