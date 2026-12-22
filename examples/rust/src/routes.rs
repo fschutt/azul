@@ -33,7 +33,7 @@ extern "C" fn on_link(mut data: RefAny, mut info: CallbackInfo) -> Update {
     match goto.to.strip_prefix("/team/") {
         Some(id) => {
             let id = StringPair { key: "id".into(), value: id.into() };
-            info.switch_route("/team/:id", vec![id].into());
+            info.switch_route("/team/:id", StringPairVec::from_vec(vec![id]));
         }
         None => info.switch_route(goto.to.as_str(), StringPairVec::create()),
     }
