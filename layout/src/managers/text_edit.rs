@@ -1701,6 +1701,13 @@ impl crate::managers::NodeIdRemap for TextEditManager {
             }
         }
 
+        // A format chosen at the caret is for what is typed next, also when the page is built again in
+        // between (a ribbon that shows the button pressed).
+        self.typing_style = self.typing_style.and_then(|style| {
+            let block = if style.block.dom() == dom { style.block.remap(|n| map.resolve(n))? } else { style.block };
+            Some(TypingStyle { block, ..style })
+        });
+
         // The tween follows its node, and dies with it: `last_caret` /
         // `last_selection` describe a rectangle that belonged to a node which
         // is now gone, and the next display-list pass would glide the caret
@@ -3347,6 +3354,29 @@ mod autotest_generated {
             m.get_cross_block_selection().is_none(),
             "a band with no focus root has nothing to paint between"
         );
+    }
+
+    /// Bold pressed at a caret, and the page is built again with a line more in front of it, before the next
+    /// letter: the letter is still bold.
+    #[test]
+    fn a_format_chosen_at_the_caret_follows_its_block() {
+        let chosen = |dom| TypingStyle {
+            block: blk(dom, NodeId::new(3)),
+            caret: TextCursor {
+                cluster_id: azul_core::selection::GraphemeClusterId { source_run: 0, start_byte_in_run: 1 },
+                affinity: azul_core::selection::CursorAffinity::Leading,
+            },
+            formats: crate::text3::edit::FormatOverrides::default(),
+        };
+        let mut m = TextEditManager::new();
+        m.typing_style = Some(chosen(DOM0));
+        m.remap_node_ids(DOM0, &NodeIdMap::from_pairs([(NodeId::new(3), NodeId::new(5))]));
+        assert_eq!(m.typing_style.map(|style| style.block), Some(blk(DOM0, NodeId::new(5))));
+        m.remap_node_ids(DOM0, &NodeIdMap::default());
+        assert_eq!(m.typing_style, None, "its block is gone");
+        m.typing_style = Some(chosen(DOM1));
+        m.remap_node_ids(DOM0, &NodeIdMap::default());
+        assert_eq!(m.typing_style, Some(chosen(DOM1)), "another page's");
     }
 
     #[test]
