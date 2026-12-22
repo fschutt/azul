@@ -63,6 +63,17 @@ pub enum Says {
     Live,
 }
 
+/// What became of a change of the person.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Taken {
+    /// It goes to the others.
+    Yes,
+    /// Not now: say it again.
+    Later,
+    /// They may only read.
+    No,
+}
+
 /// A document that is open with others.
 #[derive(Debug)]
 pub struct LiveDoc {
@@ -75,6 +86,8 @@ pub struct LiveDoc {
     report: Option<Report>,
     /// The state of the editor that was heard last (`editor`).
     pub(crate) revision: u64,
+    /// The editor has something of the person that could not be taken yet.
+    pub(crate) unsaid: bool,
     /// The links that were made here, by what they allow.
     links: Vec<(Right, String)>,
     /// What the window's own copy of the editor holds: the document before others changed it, until the window is
@@ -89,7 +102,7 @@ impl LiveDoc {
     /// `own`: the document this program has, for one that lies on this device; `None` for a guest, who has none yet.
     #[must_use]
     pub fn new(live: Live, own: Option<RichTextDoc>) -> LiveDoc {
-        LiveDoc { live, own, shown: None, people: Vec::new(), report: None, revision: 0, links: Vec::new(), behind: RefCell::new(None), wanted: None, made: channel() }
+        LiveDoc { live, own, shown: None, people: Vec::new(), report: None, revision: 0, unsaid: false, links: Vec::new(), behind: RefCell::new(None), wanted: None, made: channel() }
     }
 
     fn write(replica: &mut Replica, now: u64, doc: &RichTextDoc, attributes: &[&str]) -> Result<(), Refused> {
@@ -134,18 +147,27 @@ impl LiveDoc {
         });
     }
 
-    /// The person changed the document: this is it now. `false`: it was not taken, because they may only read, or
-    /// the document is not here yet.
-    pub fn mine(&mut self, doc: &RichTextDoc, now: u64) -> bool {
-        if self.shown.is_none() || !self.may_write() {
-            return false;
+    /// The person changed the document: this is it now.
+    pub fn mine(&mut self, doc: &RichTextDoc, now: u64) -> Taken {
+        if !self.may_write() {
+            return Taken::No;
         }
-        let Some(replica) = self.live.together.replica() else { return false };
-        if Self::write(replica, now, doc, &ATTRIBUTES).is_err() {
-            return false;
+        let Some(replica) = self.live.together.replica().filter(|_| self.shown.is_some()) else { return Taken::Later };
+        match Self::write(replica, now, doc, &ATTRIBUTES) {
+            Ok(()) => {
+                self.shown = Some(from_node(&replica.read()));
+                Taken::Yes
+            }
+            // (What this device had before is not all read yet, or the rights are not.)
+            Err(Refused::Stopped | Refused::NotAllowed) => Taken::Later,
+            Err(_) => Taken::No,
         }
-        self.shown = Some(from_node(&replica.read()));
-        true
+    }
+
+    /// `mine` and `theirs`, both made from `base`, as one document.
+    pub(crate) fn merged(base: &RichTextDoc, mine: &RichTextDoc, theirs: &RichTextDoc) -> Option<RichTextDoc> {
+        let both = merge3(&to_node(base), &to_node(mine), &to_node(theirs)).ok()?;
+        Some(from_node(&both.node).doc)
     }
 
     /// The person's caret, and where their selection began. `typing`: they are writing.
@@ -188,6 +210,8 @@ impl LiveDoc {
             Standing::NotSaved(_) => Says::NotKept,
             Standing::Offline(_) => Says::Offline,
             _ if report.right.is_some_and(|r| r < Right::Edit) => Says::ReadOnly,
+            // Somebody wrote it with a newer version of the program.
+            Standing::NeedsNewerApp(_) => Says::ReadOnly,
             _ => Says::Live,
         }
     }
@@ -206,9 +230,9 @@ impl LiveDoc {
     /// copy was behind: both changes as one document.
     pub(crate) fn both(&self, mine: &RichTextDoc, ours: &RichTextDoc) -> Option<RichTextDoc> {
         let base = self.behind.replace(None)?;
-        let both = merge3(&to_node(&base), &to_node(mine), &to_node(ours)).ok()?;
+        let both = Self::merged(&base, mine, ours)?;
         self.behind.replace(Some(mine.clone()));
-        Some(from_node(&both.node).doc)
+        Some(both)
     }
 
     /// Whether the document is here.

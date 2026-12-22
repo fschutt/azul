@@ -8,7 +8,7 @@ use azul::{
     widgets::{RichPerson, RichTextEditorState},
 };
 
-use crate::doc::{LiveDoc, PersonHere};
+use crate::doc::{LiveDoc, PersonHere, Taken};
 
 /// What a look did, for the app.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,9 +75,13 @@ impl LiveDoc {
         let said = self.says();
         let typed = is_shown && editor.sync(*info);
         let mut looked = Looked { update: Update::DoNothing, changed: typed, people: false };
-        let is_mine = editor.revision != self.revision;
+        let is_mine = editor.revision != self.revision || self.unsaid;
         // What this person wrote goes in first, so that the others' document that comes back has it.
-        let refused = is_mine && self.is_open() && !self.mine(&editor.doc, now);
+        let taken = if is_mine && self.is_open() { self.mine(&editor.doc, now) } else { Taken::Yes };
+        let refused = taken == Taken::No;
+        self.unsaid = taken == Taken::Later;
+        // What could not be taken now stays in the editor, whatever the others write meanwhile.
+        let base = self.unsaid.then(|| self.shown_doc()).flatten();
         if refused || typed {
             trace(if refused { "REFUSED" } else { "typed" }, &[&editor.doc]);
         }
@@ -98,6 +102,11 @@ impl LiveDoc {
         if refused && news.doc.is_none() {
             // They may only read: the document is what the others have.
             news.doc = self.shown_doc();
+        }
+        if let (Some(base), Some(doc)) = (base, news.doc.as_mut()) {
+            if let Some(both) = LiveDoc::merged(&base, &editor.doc, doc) {
+                *doc = both;
+            }
         }
         looked.people = news.people.is_some() || self.says() != said;
         let people = everybody(self.people());
