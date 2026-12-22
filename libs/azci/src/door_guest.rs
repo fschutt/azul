@@ -134,6 +134,27 @@ pub struct Opening<'a> {
     pub away: bool,
     /// The longest that the job goes on.
     pub seconds: u64,
+    /// The job runs on the machine itself: its door answers for GitHub and closes nothing.
+    pub native: bool,
+}
+
+/// The variables by which a program goes over a proxy, as it may be spelled.
+static PROXIES: [&str; 4] = ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"];
+/// The variables by which the programs that ask GitHub find the certificate of the door, and no other program loses one that its owner has set: git,
+/// cargo and pip never ask it.
+static TRUST_OF_NATIVE: [&str; 5] = ["SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "DENO_CERT"];
+/// Where the systems keep the roots that their programs trust.
+static ROOTS: [&str; 4] = ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem", "/etc/ssl/cert.pem"];
+
+fn roots_of_the_machine() -> Option<String> {
+    let given = std::env::var("SSL_CERT_FILE").ok().filter(|file| !file.is_empty());
+    given.into_iter().chain(ROOTS.iter().map(|file| (*file).to_string())).find_map(|file| crate::fsio::read_text_capped(Path::new(&file), 8 << 20).ok()).filter(|text| text.contains("-----BEGIN CERTIFICATE-----"))
+}
+
+/// Whether a native job of this machine can have a door. Its programs have to take a certificate from a file, which those of a Mac and of Windows do
+/// not all do, and a machine that reaches the internet over a proxy of its own keeps that one.
+pub fn native_has_one() -> bool {
+    cfg!(target_os = "linux") && !PROXIES.iter().any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty())) && roots_of_the_machine().is_some()
 }
 
 /// For a job of another machine: the runs and the releases are there.
@@ -201,14 +222,14 @@ impl Keeper {
         let classical: Vec<String> = loaded.rules.asks.iter().filter_map(|rule| if let Ask::Allow { host, classical: true } = rule { Some(host.clone()) } else { None }).collect();
         let about = json!({
             "repository": loaded.repository, "commit": ask.facts.field("sha"), "ref": ask.facts.field("ref"), "event": ask.facts.event_name(),
-            "run": run_of_this(), "workflow": ask.workflow, "job": ask.job,
+            "run": run_of_this(), "workflow": ask.workflow, "job": ask.job, "native": ask.native,
         });
         let mut own = if vault.is_empty() && loaded.rules.asks.is_empty() { Own::default() } else { Own::of(ask.root) };
         if pull {
             // the names of the packages came with the pull request
             own = Own { github: own.github, ..Own::default() };
         }
-        let setup = Setup { rules: loaded.rules, vault: vault.clone(), own, provider, world: Box::new(Web::new(&classical)?), log: Some(Log::open(&ask.store.root, about)?), token };
+        let setup = Setup { rules: loaded.rules, vault: vault.clone(), own, provider, world: Box::new(Web::new(&classical)?), log: Some(Log::open(&ask.store.root, about)?), token, straight: ask.native };
         let door = Door::open("azci run", ask.seconds.saturating_add(3600), setup)?;
         Ok((Keeper { vault, door: Some(door), notes, strict, answers, waiting }, packed, names))
     }
@@ -240,6 +261,32 @@ impl Keeper {
         // a step that holds a value reaches GitHub, as it always did, and nothing else
         let pass = door.step(number, label, action, self.vault.holds(names))?;
         Ok(Some((Via { address: door.address().to_string(), word: pass.word.clone() }, pass)))
+    }
+
+    /// Lets a step of a native job in: the variables by which its programs find the door. `folder` is one of the job, outside of its files.
+    pub fn let_native_in(&self, folder: &Path, number: usize, label: &str) -> Result<Option<(Vec<(String, String)>, Pass)>, String> {
+        let Some(door) = &self.door else { return Ok(None) };
+        let trusted = folder.join("trusted.pem");
+        if !trusted.exists() {
+            let roots = roots_of_the_machine().ok_or("the roots that this machine trusts are not found")?;
+            crate::fsio::write_whole(&trusted, format!("{}\n{}", roots.trim_end(), door.certificate()).as_bytes())?;
+        }
+        let pass = door.step(number, label, false, false)?;
+        let proxy = format!("http://azci:{}@{}", pass.word.trim_start_matches("Bearer "), door.address());
+        let trusted = trusted.display().to_string();
+        let mut out: Vec<(String, String)> = PROXIES[..2].iter().map(|name| ((*name).to_string(), proxy.clone())).collect();
+        out.extend(["NO_PROXY", "no_proxy"].map(|name| (name.to_string(), "localhost,127.0.0.1,::1".to_string())));
+        out.extend(TRUST_OF_NATIVE.iter().map(|name| ((*name).to_string(), trusted.clone())));
+        out.push(("GH_TELEMETRY".to_string(), "false".to_string()));
+        // `gh auth login` and `gh auth setup-git` write down who the job is: beside the job, and not where the owner has his own
+        let settings = folder.join("gitconfig");
+        if !settings.exists() {
+            let own = std::env::var("HOME").map(|home| format!("[include]\n\tpath = {home}/.config/git/config\n[include]\n\tpath = {home}/.gitconfig\n")).unwrap_or_default();
+            crate::fsio::write_whole(&settings, own.as_bytes())?;
+        }
+        out.push(("GIT_CONFIG_GLOBAL".to_string(), settings.display().to_string()));
+        out.push(("GH_CONFIG_DIR".to_string(), folder.join("gh").display().to_string()));
+        Ok(Some((out, pass)))
     }
 
     pub fn end(&self, pass: &Pass) -> Said {

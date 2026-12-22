@@ -38,7 +38,7 @@ fn opened(root: &Scratch, secrets: &[(&str, &str)], json: &str, has_engine: bool
     let store = Store::open_at(root.join("store")).unwrap();
     let mut facts = Facts::default();
     facts.set("repository", "acme/site".to_string());
-    let ask = Opening { store: &store, root: root, facts: &facts, workflow: "ci.yml", job: "build", permissions: crate::github_rights::Rights::Unsaid, has_engine, away: false, seconds: 60 };
+    let ask = Opening { store: &store, root: root, facts: &facts, workflow: "ci.yml", job: "build", permissions: crate::github_rights::Rights::Unsaid, has_engine, away: false, seconds: 60, native: false };
     let file = crate::azci_json::read(json).unwrap();
     let rules = Rules::of(Some(&file), &file.asks.iter().map(Ask::to_string).collect());
     let mut values: Values = secrets.iter().map(|(name, value)| ((*name).to_string(), Zeroizing::new((*value).to_string()))).collect();
@@ -90,7 +90,7 @@ fn a_step_with_a_secret_that_waits_for_approval_does_not_run_with_its_stand_in()
     let store = Store::open_at(root.join("store")).unwrap();
     let mut facts = Facts::default();
     facts.set("repository", "acme/site".to_string());
-    let ask = Opening { store: &store, root: &root, facts: &facts, workflow: "ci.yml", job: "build", permissions: crate::github_rights::Rights::Unsaid, has_engine: true, away: false, seconds: 60 };
+    let ask = Opening { store: &store, root: &root, facts: &facts, workflow: "ci.yml", job: "build", permissions: crate::github_rights::Rights::Unsaid, has_engine: true, away: false, seconds: 60, native: false };
     let file = crate::azci_json::read(r#"{"version": 1, "secrets": {"may_go_to": {"A": ["a.example"], "NOWHERE": []}, "in_job": ["KEY"]}}"#).unwrap();
     let mut values: Values = ["A", "NOWHERE", "KEY"].iter().map(|name| ((*name).to_string(), Zeroizing::new("0123456789abcdef".to_string()))).collect();
     let rules = Rules::of(Some(&file), &BTreeSet::new());
@@ -114,4 +114,42 @@ fn an_ordinary_word_of_the_repository_is_not_searched_for() {
     git(&["add", "."]);
     let values: Values = [("REGION", "us-east-1"), ("OWNER", "acme"), ("PASSWORD", "correct-horse"), ("TOKEN", "Us-East-1")].iter().map(|(name, value)| ((*name).to_string(), Zeroizing::new((*value).to_string()))).collect();
     assert_eq!(words_of_the_repository(&repo, "github.com/acme/site", &values).into_iter().collect::<Vec<_>>(), ["OWNER", "REGION"]);
+}
+
+#[test]
+fn a_native_step_finds_the_door_in_its_variables() {
+    // a machine without a list of roots has no door for a native job
+    if roots_of_the_machine().is_none() {
+        assert!(!native_has_one());
+        return;
+    }
+    let root = scratch("native");
+    let (store, mut facts) = (Store::open_at(root.join("store")).unwrap(), Facts::default());
+    facts.set("repository", "acme/site".to_string());
+    let ask = Opening { store: &store, root: &root, facts: &facts, workflow: "ci.yml", job: "build", permissions: crate::github_rights::Rights::Unsaid, has_engine: true, away: false, seconds: 60, native: true };
+    let (keeper, packed, names) = Keeper::with(&ask, &mut Values::new(), Loaded::default(), false).unwrap();
+    assert!(keeper.answers() && names == ["GITHUB_TOKEN"] && !packed.is_empty());
+    let folder = root.join("job");
+    fs::create_dir_all(&folder).unwrap();
+    let (variables, pass) = keeper.let_native_in(&folder, 2, "a step").unwrap().unwrap();
+    let of = |name: &str| variables.iter().find(|(there, _)| there == name).map(|(_, value)| value.clone()).unwrap();
+    assert!(of("https_proxy").starts_with("http://azci:") && of("https_proxy").contains("@127.0.0.1:") && of("NO_PROXY").contains("localhost"));
+    let trusted = fs::read_to_string(of("SSL_CERT_FILE")).unwrap();
+    assert!(trusted.matches("BEGIN CERTIFICATE").count() > 1, "the roots of the machine and the one of the run");
+    assert!(Path::new(&of("GH_CONFIG_DIR")).starts_with(&folder) && Path::new(&of("GIT_CONFIG_GLOBAL")).starts_with(&folder), "a login of the job is not one of the owner");
+    assert!(!variables.iter().any(|(name, _)| name == "GIT_SSL_CAINFO"));
+    assert!(keeper.end(&pass).is_empty());
+}
+
+#[test]
+fn a_job_without_a_line_about_github_has_the_door_that_it_had() {
+    // no azci.json, and one that says nothing about GitHub, and one that says what is so without it
+    let root = scratch("default");
+    let of = |json: &str| {
+        let (keeper, job, names) = opened(&root, &[("NPM_TOKEN", "npm_0123456789abcdefghij")], json, true).unwrap();
+        (keeper.answers(), keeper.has_a_door(), keeper.notes.clone(), names, job["GITHUB_TOKEN"].len(), *job["NPM_TOKEN"] == "npm_0123456789abcdefghij")
+    };
+    let plain = of(r#"{"version": 1}"#);
+    assert!(plain.0 && plain.1);
+    assert_eq!((of(r#"{"version": 1, "network": {"allow": []}}"#), of(r#"{"version": 1, "network": {"github": "local"}}"#), of(r#"{"version": 1, "network": {"github": {"comments": "local"}}}"#)), (plain.clone(), plain.clone(), plain));
 }

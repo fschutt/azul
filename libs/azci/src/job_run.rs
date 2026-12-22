@@ -244,6 +244,19 @@ fn publishers_in(root: &Path, script: &str, kind: Shell, depth: usize) -> Option
     first.map(|why| Sends { why, github: true, gh })
 }
 
+/// Whether a step of the plan calls GitHub, itself or in a script of the checkout that it starts.
+fn asks_github(root: &Path, plan: &Plan) -> bool {
+    plan.steps.iter().any(|step| matches!(step.act, Act::Asks(..)) || step.act.script().is_some_and(|(script, interpreter)| calls_github(root, script, kind_of(interpreter), 0)))
+}
+
+fn calls_github(root: &Path, script: &str, kind: Shell, depth: usize) -> bool {
+    shell::commands(script, kind).iter().any(|command| {
+        let word = if matches!(command.program.as_str(), "bash" | "sh") { command.args.iter().find(|a| !a.starts_with('-')) } else { Some(&command.program) };
+        let started = word.filter(|w| depth < DEEPEST_SCRIPT && plain_relative(w)).and_then(|path| crate::fsio::read_text_capped(&root.join(path), 1 << 20).ok());
+        crate::door_reach::is_github_call(command) || started.is_some_and(|text| calls_github(root, &text, kind, depth + 1))
+    })
+}
+
 /// The shell command that installs the toolchain a `rust-toolchain` step names, or why it cannot be said.
 fn toolchain_command(version: &str, with: &std::collections::BTreeMap<String, String>) -> Result<String, String> {
     let plain = |t: &str| !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ','));
@@ -787,11 +800,15 @@ pub struct NativeExec {
     own: Option<own_lane::Own>,
     /// The exit code of the last step, for the line about it.
     last_exit: Option<i32>,
+    /// The door of a job of the own lane whose steps ask GitHub, with what it is to say about the next step and what it said about the last one.
+    keeper: Option<crate::door_guest::Keeper>,
+    step: Option<(usize, String, bool)>,
+    said: crate::door::Said,
 }
 
 impl NativeExec {
     pub fn new(work: PathBuf) -> NativeExec {
-        NativeExec { work, count: 0, told: false, jobserver: None, owner: crate::landlock::JobOwner::Own, logs: None, own: None, last_exit: None }
+        NativeExec { work, count: 0, told: false, jobserver: None, owner: crate::landlock::JobOwner::Own, logs: None, own: None, last_exit: None, keeper: None, step: None, said: crate::door::Said::default() }
     }
 
     /// In the place of the own lane, with a job of the store that shows the log while the steps run.
@@ -940,8 +957,16 @@ impl Exec for NativeExec {
             eprintln!("{}", left_out_text(&left));
         }
         self.told = true;
+        let mut pass = None;
         if let Some(own) = &self.own {
-            kept = own_lane::merged(kept, &own.variables, &own.programs);
+            let mut variables = own.variables.clone();
+            if let (Some(keeper), Some((number, label, _))) = (&self.keeper, &self.step) {
+                if let Some((more, let_in)) = keeper.let_native_in(&own.record.job.dir, *number, label)? {
+                    variables.extend(more);
+                    pass = Some(let_in);
+                }
+            }
+            kept = own_lane::merged(kept, &variables, &own.programs);
         }
         let mut process = Command::new("bash");
         process.arg("-c").arg(command).env_clear().envs(kept).env(step_plan::IN_A_STEP, "1");
@@ -950,9 +975,13 @@ impl Exec for NativeExec {
         process.current_dir(&self.work).stdin(Stdio::null()).stdout(file).stderr(errors);
         crate::private::like_the_user(&mut process);
         let ended = match &self.own {
-            Some(own) => NativeExec::run_own(own, &mut process, &log, limit_s)?,
-            None => crate::system::run_limited_how(&mut process, Duration::from_secs(limit_s), Duration::from_secs(10)).map_err(|e| format!("starting bash: {e}"))?,
+            Some(own) => NativeExec::run_own(own, &mut process, &log, limit_s),
+            None => crate::system::run_limited_how(&mut process, Duration::from_secs(limit_s), Duration::from_secs(10)).map_err(|e| format!("starting bash: {e}")),
         };
+        if let (Some(keeper), Some(pass)) = (&self.keeper, &pass) {
+            self.said = keeper.end(pass);
+        }
+        let ended = ended?;
         let ms = began.elapsed().as_millis() as u64;
         let tail = tail_of(&log);
         let said = said::read(&log);
@@ -981,6 +1010,18 @@ impl Exec for NativeExec {
         };
         let log = log.or_else(|| self.own.as_ref().map(|own| own.record.job.code));
         Ok(Ran { exit, stopped, ms, tail, log, said })
+    }
+
+    fn grant(&mut self, grant: action_js::Grant) {
+        self.step = grant.step;
+    }
+
+    fn answers(&self) -> bool {
+        self.keeper.as_ref().is_some_and(crate::door_guest::Keeper::answers)
+    }
+
+    fn at_the_door(&mut self) -> crate::door::Said {
+        std::mem::take(&mut self.said)
     }
 
     fn stands_in(&mut self, tools: &[&str], asked: &str) -> Option<Result<String, String>> {
@@ -1432,6 +1473,8 @@ pub struct Options {
     pub facts: crate::github::Facts,
     /// The names of the secrets that the job was given.
     pub secret_names: Vec<String>,
+    /// The word that counts as the token for GitHub at the door of a native job.
+    pub own_token: Option<String>,
 }
 
 /// What a step that failed says about why: the program that is not there, a binary of another machine, no network, a file.
@@ -2370,6 +2413,8 @@ struct ReadAsk<'a> {
     root: &'a Path,
     /// The names of the secrets that the job is given.
     secrets: &'a [String],
+    /// The word that a native job has as its token for GitHub.
+    token: Option<&'a str>,
 }
 
 /// Reads the file and plans the job. `facts` are what is known about the run besides the file: the outputs of the restore steps
@@ -2379,6 +2424,9 @@ fn read_plan(ask: &ReadAsk<'_>, facts: &[(String, String)], say_cells: bool) -> 
     crate::github::put_given(&mut options_file.facts, &|name| std::env::var(name).ok());
     for (name, value) in facts {
         options_file.facts.set(name, crate::expr::Value::Text(value.clone()));
+    }
+    for name in ask.token.iter().flat_map(|_| crate::action_context::TOKEN_NAMES) {
+        options_file.facts.set(name, crate::expr::Value::Text(ask.token.unwrap_or("").to_string()));
     }
     let mut workflow = workflow::read_file(Path::new(ask.file), &options_file)?;
     workflow.include_called(&options_file);
@@ -2592,16 +2640,30 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     }
     // the door of the job is there before the workflow is read: the job has a token for GitHub by it
     let mut keeper = None;
-    if !native && forge.is_none() {
-        let engine = crate::engine::select_from_env(like.engine, runner::announced(store)?, store)?;
+    let native_door = own_at.is_some() && crate::door_guest::native_has_one();
+    if forge.is_none() && (!native || native_door) {
+        let has_engine = native || crate::door_guest::engine_has_one(&*crate::engine::select_from_env(like.engine, runner::announced(store)?, store)?);
         let workflow = options.facts.field("workflow").unwrap_or(&file).to_string();
-        let opening = crate::door_guest::Opening { store, root: &root, facts: &options.facts, workflow: &workflow, job: &job_name, permissions: crate::github_rights::Rights::of(&file, &job_name), has_engine: crate::door_guest::engine_has_one(&*engine), away: sender.is_some(), seconds: 4 * DEFAULT_LIMIT_S };
-        let (opened, packed, names) = crate::door_guest::Keeper::open(&opening, &secrets)?;
-        opened.notes.iter().for_each(|line| eprintln!("AzCI: {line}"));
-        (keeper, secrets, secret_names) = (Some(opened), packed, names);
+        let opening = crate::door_guest::Opening { store, root: &root, facts: &options.facts, workflow: &workflow, job: &job_name, permissions: crate::github_rights::Rights::of(&file, &job_name), has_engine, away: sender.is_some(), seconds: 4 * DEFAULT_LIMIT_S, native };
+        match crate::door_guest::Keeper::open(&opening, &secrets) {
+            Ok((opened, packed, names)) => {
+                opened.notes.iter().for_each(|line| eprintln!("AzCI: {line}"));
+                (keeper, secrets, secret_names) = (Some(opened), packed, names);
+            }
+            // a native job goes its straight way without one
+            Err(why) if native => eprintln!("AzCI: {why}"),
+            Err(why) => return Err(why),
+        }
+    }
+    if native {
+        // the word for the door of this job is no secret: it is worth nothing elsewhere, and it is in the texts of the steps
+        options.own_token = crate::secrets::unpack(&secrets)?.get(crate::action_context::TOKEN).map(|value| value.to_string());
+        secrets = azlin_secrets::Zeroizing::new(Vec::new());
+        secret_names.clear();
     }
     options.secret_names.clone_from(&secret_names);
-    let asked = ReadAsk { file: &file, job_name: &job_name, cell: cell.as_deref(), unknown, root: &root, secrets: &secret_names };
+    let own_token = options.own_token.clone();
+    let asked = ReadAsk { file: &file, job_name: &job_name, cell: cell.as_deref(), unknown, root: &root, secrets: &secret_names, token: own_token.as_deref() };
     let (mut workflow, mut at, mut plan) = read_plan(&asked, &[], true)?;
     // a job with restore steps is planned as if every restore missed: the packages and the tools of the steps that a hit leaves out
     // are made ready too
@@ -2660,6 +2722,13 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
             None => NativeExec::new(checkout),
         };
         let mut exec = exec.with_owner(owner).with_jobserver(jobserver).with_logs(store.clone());
+        // the programs of a job that never asks GitHub keep their straight way to the internet
+        // one that reads the token means to, whatever program asks: its texts hold the word
+        let reads_token = crate::ci_secrets::read_by(job).contains(crate::action_context::TOKEN) || own_token.as_deref().is_some_and(|token| format!("{plan:?}").contains(token));
+        if own_at.is_some() && (reads_token || asks_github(&root, &plan)) {
+            exec.keeper = keeper.take();
+            options.tools.extend(own_lane::folder_of("gh").map(|_| "gh".to_string()));
+        }
         options.seed_out = Some(store.root.join("seed-out"));
         let report = run_with_step_cache(store, &asked, &plan, job, &uploads, &mut exec, &mut options, &found, busted);
         if let Some(own) = &exec.own {

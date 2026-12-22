@@ -201,6 +201,9 @@ impl<'a> Live<'a> {
         let places = Places { root };
         let facts = options.facts.clone();
         let mut base = ctx::of_job(job, &facts, &places, &options.secret_names);
+        for name in options.own_token.iter().flat_map(|_| ctx::TOKEN_NAMES) {
+            base.set(name, expr::Value::Text(options.own_token.clone().unwrap_or_default()));
+        }
         let needs: Vec<(String, Option<Json>)> = options.assume.iter().map(|(job, folder)| (job.clone(), ctx::report_beside(folder))).collect();
         ctx::put_needs(&mut base, &needs);
         let mut live = Live {

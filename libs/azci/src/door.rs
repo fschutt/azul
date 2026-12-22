@@ -34,6 +34,10 @@ use crate::{
 
 /// How many connections of one job are open at one time.
 const MOST_CONNECTIONS: usize = 128;
+/// The same for a native job: they are those of all its programs, and most of them go straight on.
+const MOST_STRAIGHT: usize = 2_000;
+/// A connection that goes straight on ends when neither side has said anything for so long.
+const STILL: Duration = Duration::from_secs(2 * 3600);
 /// A guest that says nothing for so long is not waited for.
 const SILENCE: Duration = Duration::from_secs(600);
 /// A connection that has not said where it goes.
@@ -154,7 +158,13 @@ pub struct Setup {
     pub log: Option<Log>,
     /// The word that a guest shows as its token for GitHub.
     pub token: String,
+    /// The door of a native job: what azci does not answer goes straight on, and nobody reads it. Such a job has the network of its machine, and the
+    /// door closes nothing.
+    pub straight: bool,
 }
+
+/// The hosts that a native job is answered for here.
+static ANSWERED: [&str; 2] = ["api.github.com", "uploads.github.com"];
 
 struct Shared {
     setup: Setup,
@@ -251,7 +261,7 @@ fn listen(listener: &TcpListener, shared: &Arc<Shared>) {
             thread::sleep(Duration::from_millis(50));
             continue;
         };
-        if shared.open.load(Ordering::Acquire) >= MOST_CONNECTIONS {
+        if shared.open.load(Ordering::Acquire) >= if shared.setup.straight { MOST_STRAIGHT } else { MOST_CONNECTIONS } {
             continue;
         }
         let inside = shared.clone();
@@ -269,6 +279,15 @@ fn listen(listener: &TcpListener, shared: &Arc<Shared>) {
     }
 }
 
+/// The word of a step: as the engine says it, or as a program does that has the door for its proxy (`http://azci:WORD@127.0.0.1:PORT`).
+fn word_of(said: &str) -> String {
+    let basic = said.split_once(' ').filter(|(kind, _)| kind.eq_ignore_ascii_case("basic")).and_then(|(_, code)| crate::cache_goprog::base64_decode(code.trim())).and_then(|bytes| String::from_utf8(bytes).ok());
+    match basic.as_deref().and_then(|text| text.split_once(':')) {
+        Some(("azci", word)) => format!("Bearer {word}"),
+        _ => said.to_string(),
+    }
+}
+
 /// The words that the engine says for the guest: `CONNECT host:port` with the word of the step.
 fn greet(shared: &Shared, stream: TcpStream) {
     let _ = (stream.set_read_timeout(Some(GREETING)), stream.set_write_timeout(Some(SILENCE)), stream.set_nodelay(true));
@@ -280,7 +299,7 @@ fn greet(shared: &Shared, stream: TcpStream) {
         Ok(None) => return,
         Err(fault) => return refuse_greeting(&mut writer, if fault.0 == 0 { 400 } else { fault.0 }, fault.1),
     };
-    let word = head.header("proxy-authorization").unwrap_or("");
+    let word = word_of(head.header("proxy-authorization").unwrap_or(""));
     let step = {
         let steps = shared.steps.lock().unwrap_or_else(PoisonError::into_inner);
         steps.iter().find(|(there, _)| azul_crypto::ct::ct_eq(there.as_bytes(), word.as_bytes())).map(|(_, step)| {
@@ -295,7 +314,10 @@ fn greet(shared: &Shared, stream: TcpStream) {
 }
 
 fn refuse_greeting(writer: &mut TcpStream, status: u16, why: &str) {
-    let _ = http::write_answer(writer, "CONNECT", &Answer::error(status, why), false);
+    let answer = Answer::error(status, why);
+    // curl and git say the word of a proxy only when they are asked for it
+    let answer = if status == 407 { answer.with("Proxy-Authenticate", "Basic realm=\"azci\"") } else { answer };
+    let _ = http::write_answer(writer, "CONNECT", &answer, false);
 }
 
 fn serve(shared: &Shared, step: &Arc<Step>, head: &Head, stream: TcpStream, writer: &mut TcpStream) {
@@ -313,6 +335,9 @@ fn serve(shared: &Shared, step: &Arc<Step>, head: &Head, stream: TcpStream, writ
         return refuse_greeting(writer, 403, "azci stopped this");
     }
     let bare = host.trim_start_matches('[').trim_end_matches(']');
+    if shared.setup.straight && !(port == 443 && ANSWERED.contains(&bare)) {
+        return straight_on(shared, bare, port, &stream, writer);
+    }
     if bare.parse::<IpAddr>().is_ok() || !azci_json::is_host(&host) {
         visit.refused(&host, "CONNECT", "", "only a public name is reached, no address and no name of this machine or this network");
         return refuse_greeting(writer, 403, "azci: only a public name is reached");
@@ -342,6 +367,46 @@ fn serve(shared: &Shared, step: &Arc<Step>, head: &Head, stream: TcpStream, writ
     let mut inside = BufReader::new(inside);
     while visit.one(&host, true, &mut inside) {}
     inside.into_inner().finish();
+}
+
+/// Takes the bytes of a connection to where it goes and back, as a proxy does.
+fn straight_on(shared: &Shared, host: &str, port: u16, near: &TcpStream, writer: &mut TcpStream) {
+    let found = std::net::ToSocketAddrs::to_socket_addrs(&(host, port)).map(Iterator::collect::<Vec<_>>).unwrap_or_default();
+    let Some(far) = found.iter().find_map(|at| TcpStream::connect_timeout(at, GREETING).ok()) else {
+        return refuse_greeting(writer, 502, "azci: the host is not reached");
+    };
+    let look = Some(Duration::from_secs(20));
+    let _ = (far.set_read_timeout(look), far.set_nodelay(true), near.set_read_timeout(look), near.set_write_timeout(None));
+    if writer.write_all(b"HTTP/1.1 200 OK\r\n\r\n").is_err() {
+        return;
+    }
+    // the server is silent while a long file goes up: only the silence of both ends it
+    let (began, heard) = (Instant::now(), std::sync::atomic::AtomicU64::new(0));
+    let is_still = || began.elapsed().as_secs().saturating_sub(heard.load(Ordering::Relaxed)) > STILL.as_secs() || shared.ended.load(Ordering::Acquire);
+    let carry = |mut from: &TcpStream, mut to: &TcpStream| {
+        let mut part = [0u8; 16 << 10];
+        loop {
+            match from.read(&mut part) {
+                Ok(0) => break,
+                Ok(some) => {
+                    heard.store(began.elapsed().as_secs(), Ordering::Relaxed);
+                    if to.write_all(&part[..some]).is_err() {
+                        break;
+                    }
+                }
+                Err(why) if matches!(why.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted) && !is_still() => {}
+                Err(_) => break,
+            }
+        }
+        // one side has said all: the other hears it, and answers still
+        let _ = to.shutdown(std::net::Shutdown::Write);
+    };
+    thread::scope(|scope| {
+        let there = thread::Builder::new().name("door-there".to_string()).stack_size(1 << 18).spawn_scoped(scope, || carry(near, &far));
+        if there.is_ok() {
+            carry(&far, near);
+        }
+    });
 }
 
 /// One connection of a step.
@@ -392,7 +457,7 @@ impl Visit<'_> {
             Ask::Open => setup.vault.is_empty(),
             _ => false,
         });
-        if allowed || setup.vault.hosts().any(|pattern| azci_json::fits(pattern, host)) {
+        if allowed || setup.straight || setup.vault.hosts().any(|pattern| azci_json::fits(pattern, host)) {
             Way::Out { to: Target { host: host.to_string(), port: 443, path: String::new() }, redirected: false }
         } else {
             Way::Closed

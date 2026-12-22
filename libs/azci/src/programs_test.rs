@@ -3,7 +3,7 @@ use std::{collections::BTreeSet, fs, path::Path};
 /// Every program of the host that the source starts by its name, and what it does there. A program that is started by a variable
 /// (the compiler, the engine, the program of a step) is read from its own configuration. A new name is a decision, so it is added here
 /// with its reason.
-static PROGRAMS: [(&str, &str); 29] = [
+static PROGRAMS: [(&str, &str); 30] = [
     ("bash", "runs the script of a step and of a regress case"),
     ("cmd", "runs a hook command on a Windows node"),
     ("curl", "downloads the Release and index files of an apt mirror"),
@@ -18,6 +18,7 @@ static PROGRAMS: [(&str, &str); 29] = [
     ("memory_pressure", "reads the free memory of a Mac node"),
     ("net", "asks a Windows node whether it runs with administrator rights"),
     ("netsh", "removes the firewall rules of azci on a Windows node"),
+    ("nice", "starts a native job behind everything else on the machine"),
     ("node", "reads the version of the Node on the path of a Linux node"),
     ("notify-send", "shows a desktop notice on Linux"),
     ("osascript", "shows a desktop notice on macOS"),

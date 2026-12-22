@@ -1752,15 +1752,17 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     check::require_tool_list(&catalogue)?;
     let table = apt::Table::builtin();
     // the door of a job answers for GitHub and reaches what azci.json opens, when the engine of this machine has a way to it
-    // a native job has no door: what only GitHub answers stays with GitHub
     let doors = native.is_none() && crate::door_guest::machine_has_one(store, !options.dry);
     let listing = Listing::new(root);
     let pull = is_pull(event.as_ref().map(|event| event.name.as_str()), at);
     let opened = crate::azci_approve::load(&store.root, root, pull.then_some(at))?;
     opened.notes.iter().for_each(|line| eprintln!("AzCI: {}", plain(line)));
+    // a native job has a door for the calls to GitHub, and no other line of azci.json is for it. It has no token of GitHub itself
+    let own_door = native.is_some() && crate::door_guest::native_has_one() && opened.rules.github() == crate::azci_json::Answer::Local;
     // with the token of the user the calls go to GitHub, and a script writes there only when azci.json says so
-    let answers = doors && (!options.wanted.names.iter().any(|name| name == crate::action_context::TOKEN) || opened.rules.github() == crate::azci_json::Answer::GitHub);
-    let listing = listing.answering(answers, catalogue.get("gh").is_some_and(|tool| tool.state == crate::catalogue::State::Built));
+    let answers = (doors || own_door) && (!options.wanted.names.iter().any(|name| name == crate::action_context::TOKEN) || opened.rules.github() == crate::azci_json::Answer::GitHub);
+    let has_gh = if native.is_some() { own_lane::folder_of("gh").is_some() } else { catalogue.get("gh").is_some_and(|tool| tool.state == crate::catalogue::State::Built) };
+    let listing = listing.answering(answers, has_gh);
     // nobody knows who wrote a pull request: it gets the secrets that the command line names and no other
     let from_stores = if pull { Vec::new() } else { opened.rules.from_stores() };
     let mut entries: Vec<Entry> = Vec::new();
@@ -1777,7 +1779,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
         let mut report = check::check_reaching(&workflow, &catalogue, Some(root), if doors { crate::door_reach::Reach::new(opened.rules.clone()) } else { crate::door_reach::Reach::none() });
         // a secret that is handed over is no reason to leave the job to GitHub, where the job reads it in a way that works here
         report.demands.retain(|d| {
-            let given = d.kind == crate::ready::Ask::Secret && (options.wanted.names.contains(&d.what) || from_stores.iter().any(|(name, ..)| *name == d.what));
+            let given = d.kind == crate::ready::Ask::Secret && ((own_door && d.what == crate::action_context::TOKEN) || options.wanted.names.contains(&d.what) || from_stores.iter().any(|(name, ..)| *name == d.what));
             !(given && workflow.jobs.iter().filter(|j| j.key == d.job).all(|j| ci_secrets::read_by(j).contains(&d.what)))
         });
         // with a place for the pages, the actions that prepare them are served here

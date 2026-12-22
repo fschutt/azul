@@ -18,6 +18,8 @@ use crate::{
 
 /// The name of the secret that GitHub makes for every job, and that nobody makes here.
 pub static TOKEN: &str = "GITHUB_TOKEN";
+/// The ways an expression asks for it.
+pub static TOKEN_NAMES: [&str; 2] = ["github.token", "secrets.GITHUB_TOKEN"];
 /// The report of a job that others need is not larger than this.
 const LARGEST_REPORT: u64 = 64 << 20;
 
