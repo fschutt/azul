@@ -1365,7 +1365,7 @@ fn own_secret(name: &str, repository: Option<&str>) -> Result<Zeroizing<String>,
         }
     }
     let wanted = crate::secrets::Wanted { names: vec![name.to_string()], repository: repository.map(str::to_string), ..crate::secrets::Wanted::default() };
-    let mut values = crate::secrets::for_job(&wanted, "local")?;
+    let mut values = crate::secrets::for_here(&wanted)?;
     values.remove(name).filter(|value| !value.is_empty()).ok_or_else(|| format!("there is no secret {name}"))
 }
 

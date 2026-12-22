@@ -24,7 +24,7 @@ use azworkspace_core::{
     secret_stores::{Access, Caps, CheckFor, ScopeKind, SecretKey, SecretStores, StoreError, StoreKind, UserCheck, Zeroizing},
     secret_stores_fake::{FakeCheck, FakeStores, NoCheck, NoStores},
     secret_stores_library::{LibraryStores, StorageKeyring},
-    secrets_flow::{self, ConnectInput, DeletePlan, DeleteTicket, Deleted, Edited, Overview, PutInput, Saved, Shown},
+    secrets_flow::{self, ConnectInput, DeletePlan, DeleteTicket, Deleted, Edited, Overview, PutInput, Saved, Shown, Unseen},
     words::{Outcome, Words},
 };
 
@@ -397,7 +397,10 @@ fn refusal(dir: &Path, runner: &str, name: &str) -> Option<String> {
     match azworkspace_core::admin_model::look(dir, &azworkspace_core::limits::Limits::default()) {
         Ok(workspace) => workspace
             .runner_refused(runner, name)
-            .map(|server| format!("{server} may not see {name}. Allow it in AzWorkspace: open Runners, the runner, Secrets it may see")),
+            .map(|why| match why {
+                Unseen::NotTicked(server) => format!("{server} may not see the secret {name}. Allow it in AzWorkspace: open Runners, the runner, Secrets it may see"),
+                Unseen::NoRunner => format!("{runner} is no runner in AzWorkspace, so it may not see the secret {name}. Add it there under Runners"),
+            }),
         Err(why) => Some(format!("the workspace cannot be read, so {runner} gets no secret. Open AzWorkspace: {why}")),
     }
 }
@@ -416,7 +419,7 @@ pub(crate) fn answer_azci() -> i32 {
     match answered {
         Ok(()) => 0,
         Err(why) => {
-            eprintln!("AzWorkspace: {why}");
+            eprintln!("{}{why}", azci::keeper::SAYS);
             1
         }
     }

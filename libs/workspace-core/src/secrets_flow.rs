@@ -114,6 +114,15 @@ pub fn job_line(store: &str, active: bool, info: &SecretInfo) -> String {
 
 // ---- who may ----
 
+/// Why a machine does not get a secret.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unseen {
+    /// The runner of this name may see others, but not this one.
+    NotTicked(String),
+    /// The workspace has no runner that AzCI calls so.
+    NoRunner,
+}
+
 impl Workspace {
     /// Whether the person who acts may change stores and secrets, and see a value: the same
     /// people who may change the runners.
@@ -137,14 +146,21 @@ impl Workspace {
         self.runner_servers().into_iter().map(|server| (server.name.clone(), self.program_name(&server.id, Program::Azci))).collect()
     }
 
-    /// Whether a job on the runner that AzCI calls `runner` is refused the secret `name`: the name of the server when it is a runner
-    /// of this workspace that may not see it. A machine the workspace does not know is not its to refuse, and neither is this
-    /// computer.
+    /// Why a job on the machine that AzCI calls `runner` does not get the secret `name`; `None`: it does. This computer is asked for no
+    /// tick. A machine that is no runner here has no list, so it gets nothing of what the workspace decides about: no secret that is in
+    /// its list of names, and none at all once there are runners (a runner that goes by another name in the network is such a machine).
     #[must_use]
-    pub fn runner_refused(&self, runner: &str, name: &str) -> Option<String> {
-        let server = self.runner_servers().into_iter().find(|server| self.program_name(&server.id, Program::Azci) == runner)?;
-        let seen = self.runners.secrets.iter().any(|s| same_name(&s.name, name) && self.runners.setting(&server.id).secrets.contains(&s.id));
-        (!seen).then(|| server.name.clone())
+    pub fn runner_refused(&self, runner: &str, name: &str) -> Option<Unseen> {
+        if runner == LOCAL_RUNNER {
+            return None;
+        }
+        let runners = self.runner_servers();
+        let listed = self.runners.secrets.iter().find(|s| same_name(&s.name, name));
+        let Some(server) = runners.iter().find(|server| self.program_name(&server.id, Program::Azci) == runner) else {
+            return (listed.is_some() || !runners.is_empty()).then_some(Unseen::NoRunner);
+        };
+        let seen = listed.is_some_and(|s| self.runners.setting(&server.id).secrets.contains(&s.id));
+        (!seen).then(|| Unseen::NotTicked(server.name.clone()))
     }
 
     /// The names of the runners that may see the secret with this name, in the order of the
