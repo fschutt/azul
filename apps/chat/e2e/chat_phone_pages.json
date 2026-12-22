@@ -112,6 +112,182 @@
         "op": "take_screenshot"
       },
       {
+        "op": "mouse_move",
+        "x": 200,
+        "y": 375
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "long_press",
+        "x": 200,
+        "y": 375,
+        "duration_ms": 700
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_item-tool-edit"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_item-tool-edit"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 300,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.editing",
+        "equals": true
+      },
+      {
+        "op": "assert_response",
+        "path": "result.thread",
+        "equals": ""
+      },
+      {
+        "op": "assert_response",
+        "path": "result.draft",
+        "equals": "I will add the inset to the frame today."
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azchat_thread"
+      },
+      {
+        "op": "print",
+        "text": "SHOT An answer is edited: the thread gives way to the field"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "key_down",
+        "key": "Escape"
+      },
+      {
+        "op": "key_up",
+        "key": "Escape"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.editing",
+        "equals": false
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_head-drawer"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_nested-0"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 300,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
         "op": "click",
         "selector": "#__azchat_thread-close"
       },

@@ -87,6 +87,16 @@ pub(crate) fn request_bar(s: &ChatApp, app: &RefAny, space: &Space) -> Dom {
     .with_id(ids::REQUEST_BAR)
 }
 
+/// Under a direct message with a blocked person, in the composer's place.
+pub(crate) fn blocked_bar(s: &ChatApp, app: &RefAny, space: &Space) -> Dom {
+    let mut inside = vec![words("c-asktitle", t("azchat-blocked"))];
+    if let Some(person) = space.people.iter().find(|p| p.device != s.me) {
+        let undo = button(app, "azchat-unblock", "", ids::UNBLOCK_NOW, Action::Unblock(person.device.clone()));
+        inside.push(div("c-buttons", vec![undo]));
+    }
+    div("c-ask", inside).with_id(ids::BLOCKED_BAR)
+}
+
 // ==== The list ====
 
 /// How tall a row that is not built may be, px: its lines at the width of the list, and what hangs on it.

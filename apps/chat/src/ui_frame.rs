@@ -117,11 +117,13 @@ fn main(s: &ChatApp, app: &RefAny) -> Dom {
         return div("c-main", vec![ui_messages::nothing_open(s, app)]);
     };
     let mut talk = vec![ui_messages::list(s, app)];
-    if space.state == SpaceState::Active {
-        talk.push(ui_composer::composer(s, app, space));
-    } else {
-        talk.insert(0, ui_messages::request_bar(s, app, space));
-        talk.push(ui_composer::notice(s));
+    match space.state {
+        SpaceState::Active => talk.push(ui_composer::composer(s, app, space)),
+        SpaceState::Request => {
+            talk.insert(0, ui_messages::request_bar(s, app, space));
+            talk.push(ui_composer::notice(s));
+        }
+        SpaceState::Blocked => talk.push(ui_messages::blocked_bar(s, app, space)),
     }
     let mut body = vec![div("c-talk", talk).with_id(ids::CONVERSATION)];
     if !s.phone {

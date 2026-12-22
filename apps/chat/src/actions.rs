@@ -68,6 +68,8 @@ pub(crate) enum Action {
     RunJoin,
     /// The dialog with the invite link.
     ShowMembers,
+    /// The invite link of this conversation: it opens for it.
+    InviteTo(String),
     CopyLink,
     /// A call in the open conversation, with the camera on or off.
     Call(bool),
@@ -315,7 +317,7 @@ pub(crate) fn run_on(s: &mut ChatApp, info: &mut CallbackInfo, app: &RefAny, act
         Action::Team(team) => show_team(s, team),
         Action::Open(id) => {
             put_away(s);
-            s.mark_read();
+            s.leave_behind();
             s.open(&id);
         }
         Action::StepConversation(forward) => step(s, forward, false),
@@ -337,7 +339,7 @@ pub(crate) fn run_on(s: &mut ChatApp, info: &mut CallbackInfo, app: &RefAny, act
                 let facts = ui::Facts::of(s);
                 let id = nav::matching(&facts.rows, &query).get(row).map(|r| r.id.clone());
                 if let Some(id) = id {
-                    s.mark_read();
+                    s.leave_behind();
                     s.open(&id);
                 }
             }
@@ -385,12 +387,13 @@ pub(crate) fn run_on(s: &mut ChatApp, info: &mut CallbackInfo, app: &RefAny, act
             s.focus = Some(ids::JOIN_FIELD);
         }
         Action::RunJoin => join_by_link(s),
-        Action::ShowMembers => {
-            if s.current.is_some() {
-                put_away(s);
-                s.reading = Reading::Members;
-                s.link_copied = false;
+        Action::ShowMembers => show_link(s),
+        Action::InviteTo(id) => {
+            if s.current.as_ref() != Some(&id) {
+                s.leave_behind();
+                s.open(&id);
             }
+            show_link(s);
         }
         Action::CopyLink => {
             if let Some(link) = invite_link(s) {
@@ -451,9 +454,16 @@ pub(crate) fn run_on(s: &mut ChatApp, info: &mut CallbackInfo, app: &RefAny, act
         Action::TogglePeople => {
             if s.phone {
                 s.people_over = !s.people_over;
-            } else if s.side == Side::Pins {
+            } else if s.side == Side::Pins || s.thread.is_some() || !s.query.trim().is_empty() {
+                // something else stands in their place: it goes, and they come
                 s.side = Side::People;
+                s.show_thread(None);
+                s.fields_changed |= !s.query.is_empty();
+                s.query.clear();
                 s.people_open = true;
+                s.people_narrow = true;
+            } else if s.window.0 < 1_000.0 {
+                s.people_narrow = !s.people_narrow;
             } else {
                 s.people_open = !s.people_open;
                 let word = if s.people_open { "on" } else { "off" };
@@ -463,6 +473,8 @@ pub(crate) fn run_on(s: &mut ChatApp, info: &mut CallbackInfo, app: &RefAny, act
         Action::TogglePins => {
             s.over = Over::Nothing;
             s.show_thread(None);
+            s.fields_changed |= !s.query.is_empty();
+            s.query.clear();
             s.side = if s.side == Side::Pins { Side::People } else { Side::Pins };
             s.people_over = s.phone && s.side == Side::Pins;
         }
@@ -478,8 +490,10 @@ pub(crate) fn run_on(s: &mut ChatApp, info: &mut CallbackInfo, app: &RefAny, act
         }
         Action::ToggleSound => {
             s.sound_on = !s.sound_on;
-            s.mic_on = s.sound_on;
-            if !s.sound_on {
+            if s.sound_on {
+                s.mic_on = s.mic_before;
+            } else {
+                s.mic_before = std::mem::replace(&mut s.mic_on, false);
                 s.voice.stop();
             }
             keep_devices(s, info);
@@ -525,7 +539,7 @@ pub(crate) fn run_on(s: &mut ChatApp, info: &mut CallbackInfo, app: &RefAny, act
             }
         }
         Action::AcceptRequest => {
-            if let Some(id) = s.current.clone() {
+            if let Some(id) = open_request(s) {
                 s.index.accept(&id);
                 save_index(s);
                 crate::face::tell(s, &id);
@@ -533,10 +547,11 @@ pub(crate) fn run_on(s: &mut ChatApp, info: &mut CallbackInfo, app: &RefAny, act
             }
         }
         Action::DeleteRequest => {
-            if let Some(id) = s.current.clone() {
+            if let Some(id) = open_request(s) {
                 leave(s, &id);
             }
         }
+        Action::BlockRequest if open_request(s).is_none() => {}
         Action::BlockRequest => {
             let people: Vec<String> = s
                 .current_space()
@@ -622,13 +637,14 @@ fn show_team(s: &mut ChatApp, team: Option<String>) {
     let team = team.filter(|id| s.index.team(id).is_some());
     let key = team.clone().unwrap_or_default();
     let facts = ui::Facts::of(s);
-    let last = s.last_open.get(&key).filter(|id| s.index.find(id).is_some()).cloned();
+    let last = s.last_open.get(&key).filter(|id| s.index.find(id).is_some_and(|sp| sp.state != SpaceState::Blocked)).cloned();
     let id = last.or_else(|| facts.column(team.as_deref()).next().map(|r| r.id.clone()));
     s.over = Over::Nothing;
     match id {
-        // a phone keeps the drawer open: the person is on the way to a channel of the team
+        // a phone keeps the drawer open: the person is on the way to a channel of the team, and nothing under the drawer is read
+        _ if s.phone => {}
         Some(id) if s.current.as_ref() != Some(&id) => {
-            s.mark_read();
+            s.leave_behind();
             s.open(&id);
         }
         _ => {}
@@ -700,7 +716,7 @@ pub(crate) fn unblock(s: &mut ChatApp, device: &str) {
 }
 
 /// The direct message with `device` opens; it is made when there is none.
-fn write_to(s: &mut ChatApp, device: &str) {
+pub(crate) fn write_to(s: &mut ChatApp, device: &str) {
     put_away(s);
     let known = s
         .index
@@ -709,7 +725,7 @@ fn write_to(s: &mut ChatApp, device: &str) {
         .find(|sp| sp.kind == SpaceKind::Direct && sp.state == SpaceState::Active && sp.people.iter().any(|p| p.device == device))
         .map(|sp| sp.id.clone());
     if let Some(id) = known {
-        s.mark_read();
+        s.leave_behind();
         s.open(&id);
         return;
     }
@@ -719,9 +735,9 @@ fn write_to(s: &mut ChatApp, device: &str) {
     create(s);
 }
 
-/// What Escape closes first: what lies over the window, the recording, the edit, the quote, a dialog, the search, the thread, the pinned
+/// What Escape closes first: what lies over the window, the recording, a dialog, the search, the edit, the quote, the thread, the pinned
 /// messages. With nothing open the list goes to its end and is read.
-fn escape(s: &mut ChatApp) {
+pub(crate) fn escape(s: &mut ChatApp) {
     if s.over.is_open() {
         s.over = Over::Nothing;
         return;
@@ -730,13 +746,7 @@ fn escape(s: &mut ChatApp) {
         s.voice.drop_recording();
         return;
     }
-    if s.editing.is_some() {
-        s.end_edit();
-        return;
-    }
-    if s.quote.take().is_some() {
-        return;
-    }
+    // a dialog lies over the field with the edit and the quote
     if !matches!(s.reading, Reading::Conversation) {
         s.reading = Reading::Conversation;
         return;
@@ -749,6 +759,13 @@ fn escape(s: &mut ChatApp) {
         s.query.clear();
         s.search_open = false;
         s.fields_changed = true;
+        return;
+    }
+    if s.editing.is_some() {
+        s.end_edit();
+        return;
+    }
+    if s.quote.take().is_some() {
         return;
     }
     if s.thread.is_some() {
@@ -784,7 +801,7 @@ fn step(s: &mut ChatApp, forward: bool, new: bool) {
     if at == Some(next) {
         return;
     }
-    s.mark_read();
+    s.leave_behind();
     let id = ids[next].clone();
     s.open(&id);
 }
@@ -908,7 +925,23 @@ fn create_message(s: &mut ChatApp, form: &NewForm) {
     let kind = if picked.len() > 1 { SpaceKind::Group } else { SpaceKind::Direct };
     if let Some(room) = add_space(s, kind, "", "", picked) {
         s.open(&room);
+        // nobody hears of it by itself: the link is what brings them in
+        show_link(s);
     }
+}
+
+/// The invite link of the open conversation.
+fn show_link(s: &mut ChatApp) {
+    if s.current.is_some() {
+        put_away(s);
+        s.reading = Reading::Members;
+        s.link_copied = false;
+    }
+}
+
+/// The open conversation, when it is a stranger's request: only that is accepted or thrown away by the bar over it.
+pub(crate) fn open_request(s: &ChatApp) -> Option<String> {
+    s.current_space().filter(|sp| sp.state == SpaceState::Request).map(|sp| sp.id.clone())
 }
 
 /// The team that is shown no longer has the channel of `room`: everybody in the team is told, and it goes from here.
@@ -1075,6 +1108,7 @@ pub(crate) fn send_thread(s: &mut ChatApp) {
         println!("AZCHAT_SENT {id}");
         s.thread_draft.clear();
         s.fields_changed = true;
+        s.thread_to_end = true;
     }
 }
 
@@ -1091,6 +1125,7 @@ fn run_message(s: &mut ChatApp, info: &mut CallbackInfo, app: &RefAny, id: &str,
         }
         MsgAction::Quote => {
             s.over = Over::Nothing;
+            to_composer(s);
             s.end_edit();
             s.quote = Some(id.to_string());
             s.focus = Some(ids::COMPOSER_FIELD);
@@ -1126,6 +1161,7 @@ fn run_message(s: &mut ChatApp, info: &mut CallbackInfo, app: &RefAny, id: &str,
         MsgAction::Edit => {
             if mine && !message.deleted && message.call.is_none() {
                 s.over = Over::Nothing;
+                to_composer(s);
                 begin_edit(s, id, &message.text);
             }
         }
@@ -1182,6 +1218,13 @@ fn run_message(s: &mut ChatApp, info: &mut CallbackInfo, app: &RefAny, id: &str,
                 crate::voice_run::play(s, info, app, id, i, file);
             }
         }
+    }
+}
+
+/// The composer is written in next: a phone's thread is a page over it.
+fn to_composer(s: &mut ChatApp) {
+    if s.phone {
+        s.show_thread(None);
     }
 }
 
