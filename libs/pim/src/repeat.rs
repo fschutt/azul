@@ -1,6 +1,6 @@
 //! A to-do's repeat: when a repeating task is completed, the next occurrence is a new task with
 //! the next due date (`next_occurrence`), the way Microsoft To Do and Apple Reminders do it.
-//! Moved here from AzTasks' `recur.rs` (scripts/DEDUP_EDITORS_2026_10_02.md, B6).
+//! Moved here from AzTasks' `recur.rs`.
 //!
 //! A rule is "every N days / weeks / months / years", a week rule may name its days
 //! ("weekly on Mon, Wed", "weekdays" = Mon to Fri), a month or year rule keeps the day of the

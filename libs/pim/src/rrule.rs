@@ -1,6 +1,6 @@
 //! Repeat rules: the part of iCalendar's RRULE (RFC 5545, 3.3.10) that AzCalendar writes and
-//! reads, and the dates a rule makes. Moved here from AzCalendar's `rrule.rs`
-//! (scripts/DEDUP_EDITORS_2026_10_02.md, B6); a to-do's repeat ([`crate::repeat`]) turns into one.
+//! reads, and the dates a rule makes. Moved here from AzCalendar's `rrule.rs`;
+//! a to-do's repeat ([`crate::repeat`]) turns into one.
 //!
 //! An event file keeps its rule as RRULE text (`"repeat": "FREQ=WEEKLY;BYDAY=WE"`), so the file,
 //! an .ics export and an .ics import all say the same thing. The subset:

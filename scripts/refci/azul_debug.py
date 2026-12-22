@@ -10,8 +10,8 @@
 The app is any prebuilt azul binary whose dylib has the debug server
 (`AZ_DEBUG=<port>`), started with `AZ_BACKEND=headless` so no window opens. The
 `mount` op replaces the app's own DOM with the given markup, parsed by azul's
-XML loader (layout/src/e2e/full.rs `DebugEvent::Mount`). The ops are documented
-in scripts/ideas/DEBUG_API.md.
+XML loader (layout/src/e2e/full.rs `DebugEvent::Mount`). The ops are the
+variants of `DebugEvent` in that file.
 
 Defaults: AZUL_APP (else target/release/AzPaint - a small app with no <video>)
 and AZUL_LIB_DIR (else target/azul-lib), both relative to the repo root that
@@ -161,7 +161,7 @@ class AzulHeadless:
 
     def mount(self, html, css=""):
         # A document mounted over another lays out with the first one's
-        # leftovers (scripts/REFCI_2026_09_30.md): always start from the app's DOM.
+        # leftovers: always start from the app's DOM.
         self.op("unmount")
         self.op("wait_frame")
         self.op("mount", html=html, css=css)

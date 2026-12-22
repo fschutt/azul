@@ -1,6 +1,5 @@
 //! Dates and month math: the helpers AzCalendar's repeat rules (`rrule.rs`), AzTasks' repeats
-//! (`recur.rs`) and AzMail's date groups (`listing.rs`) each had a copy of
-//! (scripts/DEDUP_EDITORS_2026_10_02.md, B5).
+//! (`recur.rs`) and AzMail's date groups (`listing.rs`) each had a copy of.
 //!
 //! Two month steps on purpose: an RRULE skips a day a month does not have ([`shift_month`] steps
 //! whole months and the rule asks for its days), a to-do clamps it ([`add_months_clamped`]:

@@ -1,5 +1,5 @@
 //! An avatar's initials. AzContacts' book.rs, AzMail's reading pane and AzMeet each worked them
-//! out (scripts/DEDUP_EDITORS_2026_10_02.md, B24); this is AzContacts' rule, the most complete.
+//! out; this is AzContacts' rule, the most complete.
 
 /// The upper-case first character of `word` (`ß` would be `SS`, as `char::to_uppercase` says).
 fn first_upper(word: &str) -> Option<String> {

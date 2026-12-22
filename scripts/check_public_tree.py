@@ -2,10 +2,9 @@
 """This repository is public: nothing secret may be committed to it.
 
 Checks every tracked text file for credentials (private keys, JWTs, cloud and GitHub tokens, a
-password or API key written into a file), and the scripts/ folder for agent notes that belong in
-the private repository (prompts and progress logs: `scripts/*.PROGRESS.md`,
-`scripts/*_YYYY_MM_DD.md`), apart from the design notes the code refers to (KEPT_NOTES, which
-predate the rule). Exit code 1 lists every finding.
+password or API key written into a file), and for notes that belong in the private repository
+(prompts, progress logs, dated plans, audit papers: `scripts/*.PROGRESS.md`,
+`scripts/*_YYYY_MM_DD.md`, `audit/`, `scripts/ideas/`). Exit code 1 lists every finding.
 
     python3 scripts/check_public_tree.py            the tracked tree
     python3 scripts/check_public_tree.py --self-test
@@ -41,34 +40,12 @@ CREDENTIALS = [
     ),
 ]
 
-# Agent prompts and progress logs: the private repository keeps them (notes/azul-scripts/).
-AGENT_NOTE = re.compile(r"^scripts/[^/]+(?:\.PROGRESS|_20[0-9]{2}_[0-9]{2}_[0-9]{2})\.md$")
-
-# Design notes the code cites by path; they stay where the comments point.
-KEPT_NOTES = {
-    "scripts/B3_BUILDER_EXPORT.PROGRESS.md",
-    "scripts/DEDUP_EDITORS_2026_10_02.md",
-    "scripts/DRIVE1_AZDRIVE_2026_09_30.md",
-    "scripts/GLOBAL_HOTKEYS_2026_09_28.md",
-    "scripts/GLOBAL_HOTKEYS_DECLARATIVE_DESIGN_2026_09_28.md",
-    "scripts/KEYS9_2026_10_03.md",
-    "scripts/LAYOUTPERF8_2026_10_03.md",
-    "scripts/MAILVIEW_2026_09_30.md",
-    "scripts/NATIVE_WIDGET_LOOK_REFERENCE_2026_09_28.md",
-    "scripts/NOTIFICATIONS_RESEARCH_2026_09_28.md",
-    "scripts/PDF9_2026_10_03.md",
-    "scripts/R1_MAIL_RENDER_2026_09_30.md",
-    "scripts/REFCI_2026_09_30.md",
-    "scripts/SELECTION_WHEN_CLIPPED_ARCHITECTURE_2026_09_26.md",
-    "scripts/SYSUI8.PROGRESS.md",
-    "scripts/SYSUI8_2026_10_03.md",
-    "scripts/T1_APP_THEME_2026_09_29.md",
-    "scripts/TABLE_A_2026_10_01.md",
-    "scripts/TERM9_2026_10_03.md",
-    "scripts/TEXT_SCROLL_VS_CARET_REVEAL_ARCHITECTURE_2026_09_26.md",
-    "scripts/VIDEO_PATH_2026_09_30.md",
-    "scripts/W1_INPUT_TYPES_2026_09_29.md",
-}
+# Prompts, progress logs, dated plans and audit papers: the private repository keeps them. What a
+# reader of the code needs stands in the code.
+AGENT_NOTE = re.compile(
+    r"^(?:audit/|scripts/(?:audits|ideas|waves)/"
+    r"|(?:scripts|docs?)/[^/]+(?:\.PROGRESS|_20[0-9]{2}_[0-9]{2}_[0-9]{2})\.md$)"
+)
 
 # Test data that looks like a secret and opens nothing: file -> (what it is, the first 12 digits of the SHA-256 of each text that is found). Each one
 # was read before it came into this list; another text in the same file is a finding.
@@ -109,7 +86,7 @@ def findings_in(path, text, made_up=()):
 
 
 def note_finding(path):
-    if AGENT_NOTE.match(path) and path not in KEPT_NOTES:
+    if AGENT_NOTE.match(path):
         return [f"{path}: an agent prompt or progress log (keep it in the private repository's notes/)"]
     return []
 
@@ -148,10 +125,12 @@ def self_test():
         "scripts/NEW_AGENT_2026_10_09.md": b"notes\n",
         "scripts/X.PROGRESS.md": b"notes\n",
         "scripts/run_e2e.py": b"print('ok')\n",
-        "scripts/REFCI_2026_09_30.md": b"design\n",
+        "audit/A1.md": b"findings\n",
+        "docs/python_native_types.md": b"design\n",
     }
     got = check(list(fake), lambda p: fake[p])
-    want = {"a.py", "b.md", "c.rs", "e.txt", "scripts/NEW_AGENT_2026_10_09.md", "scripts/X.PROGRESS.md"}
+    want = {"a.py", "b.md", "c.rs", "e.txt", "scripts/NEW_AGENT_2026_10_09.md", "scripts/X.PROGRESS.md",
+            "audit/A1.md"}
     hit = {f.split(":")[0] for f in got}
     assert hit == want, f"self-test: flagged {sorted(hit)}, want {sorted(want)}"
     # a text that is known is no finding, another one in the same file is

@@ -1,6 +1,6 @@
 //! The To-Do bar's tasks: the task store every Azlin app shares (`azul_pim::task`), one file per
 //! task, `tasks/<list>/<task-uuid>.json` in AzTasks' format, so a task added here is a task in
-//! AzTasks and the other way round (scripts/DEDUP_EDITORS_2026_10_02.md, B12).
+//! AzTasks and the other way round.
 //!
 //! The store is AzTasks' data root ([`tasks_root`]: `AZTASKS_DATA`, else `AZLIN_DATA`, else
 //! `<user data>/Azlin`) unless the calendar was given a data folder (`--data`, `AZCAL_DATA`):

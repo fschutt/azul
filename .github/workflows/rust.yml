@@ -3170,7 +3170,7 @@ jobs:
     # page, both rendered by azul's CPU renderer - no browser) and the editing
     # cases, from tests/wpt/. Red only on a REGRESSION (a case that fails and is
     # not in tests/wpt/*_expectations.txt) or an UNEXPECTED PASS (a listed case
-    # that passes: take it off the list). See scripts/REFCI_2026_09_30.md.
+    # that passes: take it off the list).
     name: WPT Reference Comparisons (reftests + editing)
     needs: [content_state_lint, documentation_paths, clippy, check_crates]
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'

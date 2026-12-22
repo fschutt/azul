@@ -4,7 +4,7 @@
 //! between `BEGIN:VCARD` and `END:VCARD`. The line format - folding at 75
 //! octets, TEXT escaping, parameters in every spelling, groups, structured
 //! and list values - is the one iCalendar has too and lives in
-//! `azul_pim::content_line` (scripts/DEDUP_EDITORS_2026_10_02.md, B15); a
+//! `azul_pim::content_line`; a
 //! [`Property`] is its `ContentLine`. This module reads and writes the cards.
 //!
 //! What a property MEANS (a phone, a birthday) is `contact.rs`'s business.

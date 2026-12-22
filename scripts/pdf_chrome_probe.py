@@ -24,7 +24,7 @@ of the dark pixels, 1.0 = the same places are inked):
   azpdf vs svg_in_chrome       azul's SVG renderer
 
 The numbers are bad today (no <text> / <image> in azul's SVG renderer yet,
-printpdf's cubic curves and CTMs - scripts/PDF9_2026_10_03.md); the probe
+printpdf's cubic curves and CTMs); the probe
 exists so they can only go up.
 
     python3 scripts/pdf_chrome_probe.py [--out DIR] [--width 816] [FILE.pdf ...]

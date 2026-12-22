@@ -17,8 +17,9 @@ publish = false
 [dependencies]
 azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"] }
 # The VT state machine (grid, scrollback, modes, selection) AND the PTY (tty: forkpty-equivalent on
-# Unix, ConPTY on Windows, TIOCSWINSZ on resize) with its reader thread (event_loop). See
-# scripts/TERM9_2026_10_03.md for why not vt100 / termwiz / vte alone / portable-pty.
+# Unix, ConPTY on Windows, TIOCSWINSZ on resize) with its reader thread (event_loop).
+# Not vt100 (no selection, scrollback only by changing its state), not termwiz
+# (its terminal model is not on crates.io), not vte alone (only a parser).
 alacritty_terminal = "0.26"
 
 [lib]
