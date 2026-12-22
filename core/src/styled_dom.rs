@@ -2771,6 +2771,8 @@ impl StyledDom {
         // Keep the stylesheet for later structural restyles (inserted nodes).
         self.css_property_cache.downcast_mut().retained_author_css = css;
 
+        // (Before the rows, which are built for the states of the nodes.)
+        self.sync_backdrop_state();
         self.recascade_ua_inheritance_and_compact();
         // `content` and the counters may have moved with the cascade.
         self.refill_generated_text();
@@ -2798,8 +2800,8 @@ impl StyledDom {
     }
 
     /// Synchronizes per-node `:backdrop` flags from `DynamicSelectorContext::window_focused` on
-    /// nodes that declare or inherit `:backdrop` styles.
-    pub fn sync_backdrop_state(&mut self) {
+    /// nodes that declare or inherit `:backdrop` styles. Whether a flag changed.
+    pub fn sync_backdrop_state(&mut self) -> bool {
         use azul_css::dynamic_selector::{DynamicSelector, PseudoStateType};
 
         let flags: Vec<bool> = {
@@ -2837,11 +2839,14 @@ impl StyledDom {
                 })
                 .collect()
         };
+        let mut changed = false;
         for (i, backdrop) in flags.into_iter().enumerate() {
             if let Some(styled) = self.styled_nodes.as_container_mut().get_mut(NodeId::new(i)) {
+                changed |= styled.styled_node_state.backdrop != backdrop;
                 styled.styled_node_state.backdrop = backdrop;
             }
         }
+        changed
     }
 
     /// Re-runs the context-dependent cascade tail (UA defaults, inheritance, compact cache,
@@ -3914,7 +3919,11 @@ impl StyledDom {
             self.restyle(css);
             return;
         }
-        let needs_recascade = theme_changed
+        // Sync `:backdrop` from `dynamic_context.window_focused` without re-running earlier stages. FIRST: the rows are
+        // built for the states of the nodes. The ink of a title that came back to the front was built for the window
+        // behind, and stayed grey until the next build of all rows.
+        let needs_recascade = self.sync_backdrop_state()
+            || theme_changed
             || self
                 .get_css_property_cache()
                 .compact_cache
@@ -3922,9 +3931,9 @@ impl StyledDom {
                 .is_none_or(|cc| cc.has_dynamic_conditions);
         if needs_recascade {
             self.recascade_ua_inheritance_and_compact();
+            // (The cascade may hand a `:backdrop` value to more nodes.)
+            self.sync_backdrop_state();
         }
-        // Sync `:backdrop` from `dynamic_context.window_focused` without re-running earlier stages.
-        self.sync_backdrop_state();
     }
 
     /// Returns `true` if applying `context` could alter cascade selection.
