@@ -82,6 +82,9 @@ pub struct News {
     pub gone: Vec<String>,
     /// The records both sides changed one field of: the other version is a record of its own.
     pub both: Vec<String>,
+    /// The records made of two versions on a device that does not have the one both came from: what one side took
+    /// away may be back.
+    pub unsure: Vec<String>,
 }
 
 impl News {
@@ -91,6 +94,7 @@ impl News {
         self.arrived.extend(other.arrived);
         self.gone.extend(other.gone);
         self.both.extend(other.both);
+        self.unsure.extend(other.unsure);
     }
 }
 
@@ -112,8 +116,12 @@ pub fn apply<T: Record>(records: &mut Vec<T>, queue: &mut WriteQueue, known: &mu
             continue;
         };
         let key = theirs.key();
+        let window = known.window_of(&key, &[]);
         let Some(&i) = places.get(&key) else {
-            // New, or deleted here while it was edited there: the edit stays.
+            // New, or deleted here while it was edited there: the edit stays. What was merged into the one that went is
+            // not in this one.
+            known.starts_anew(&key);
+            known.taken(&change.key);
             places.insert(key.clone(), records.len());
             news.arrived.push(key.clone());
             news.changed = true;
@@ -126,6 +134,7 @@ pub fn apply<T: Record>(records: &mut Vec<T>, queue: &mut WriteQueue, known: &mu
             records.push(theirs);
             continue;
         };
+        known.taken(&change.key);
         if change.old {
             // It has nothing to add. What is shown was made from it, and has its place again.
             if change.copy_of.is_none() {
@@ -146,23 +155,28 @@ pub fn apply<T: Record>(records: &mut Vec<T>, queue: &mut WriteQueue, known: &mu
         if conflict {
             news.both.push(key.clone());
             let other = theirs.as_other();
+            // What the file says it holds has to be on the drive before.
+            known.write_first(other.key(), &key);
             if !places.contains_key(&other.key()) {
                 queue.put(other.key(), other.bytes());
                 places.insert(other.key(), records.len());
                 records.push(other.clone());
                 news.changed = true;
             }
-            if change.copy_of.is_some() {
-                // The copy goes only when its version has a file of its own.
-                known.delete_after(change.key.clone(), other.key());
-            }
+        } else if change.is_told(!same(&mine, &theirs)) {
+            news.unsure.push(key.clone());
+            news.changed = true;
         }
         news.changed |= !same(&one, &mine);
+        known.shows(&key, &one.bytes());
+        if let Some((_, line)) = window.filter(|(was, _)| !T::read(&key, was).is_some_and(|was| same(&was, &mine))) {
+            known.name_edits(&key, &line, &mine.bytes(), &one.bytes());
+        }
         if change.copy_of.is_some() {
             // Written in any case: the file says then that the copy is in it.
             known.merged_in(&key, now);
             queue.put(key, one.bytes());
-        } else if same(&one, &theirs) {
+        } else if same(&one, &theirs) && known.says_all(&key) {
             queue.forget(&key);
         } else {
             queue.put(key, one.bytes());
@@ -188,6 +202,7 @@ pub fn apply<T: Record>(records: &mut Vec<T>, queue: &mut WriteQueue, known: &mu
     }
     if !news.gone.is_empty() {
         records.retain(|r| !news.gone.contains(&r.key()));
+        news.gone.iter().for_each(|key| known.let_go(key));
     }
     for key in known.silent(|key| records.iter().any(|r| r.key() == key)) {
         if let Some(record) = records.iter().find(|r| r.key() == key) {
@@ -198,6 +213,7 @@ pub fn apply<T: Record>(records: &mut Vec<T>, queue: &mut WriteQueue, known: &mu
         // Of this kind of record only: the folder may hold others.
         let ours = known.bytes(&copy).is_some_and(|bytes| T::read_copy(&copy, bytes).is_some());
         if ours && queue.waiting(&copy).is_none() {
+            known.delete_copy(&copy);
             queue.delete(copy);
         }
     }
@@ -207,3 +223,19 @@ pub fn apply<T: Record>(records: &mut Vec<T>, queue: &mut WriteQueue, known: &mu
 #[cfg(test)]
 #[path = "records_test.rs"]
 mod records_test;
+
+#[cfg(test)]
+#[path = "records_many_test.rs"]
+mod records_many_test;
+
+#[cfg(test)]
+#[path = "records_guard_test.rs"]
+mod records_guard_test;
+
+#[cfg(test)]
+#[path = "records_wild_test.rs"]
+mod records_wild_test;
+
+#[cfg(test)]
+#[path = "records_later_test.rs"]
+mod records_later_test;

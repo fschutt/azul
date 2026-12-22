@@ -90,18 +90,21 @@ fn a_file_changed_outside_is_not_deleted_and_a_deleted_one_is_written_again() {
     assert!(changes.is_empty() && drive.get(KEY).is_err());
 }
 
+/// A file with a line.
+const ONE: &[u8] = b"{\n  \"a\": 1\n}\n";
+
 #[test]
 fn a_delete_waits_for_the_write_it_follows() {
     let dir = TempDir::create();
     let drive = LocalDrive::new(&dir.0);
     let mut known = Known::new();
-    run(&drive, &mut known, vec![put(KEY, b"1")]);
-    known.delete_after(KEY.into(), "../bad".into());
-    let (saved, _) = run(&drive, &mut known, vec![delete(KEY), put("../bad", b"1")]);
+    run(&drive, &mut known, vec![put(KEY, ONE)]);
+    known.delete_for(KEY.into(), "../bad".into());
+    let (saved, _) = run(&drive, &mut known, vec![delete(KEY), put("../bad", ONE)]);
     assert_eq!(saved.failed.len(), 2, "the write failed, so the old file stays");
-    assert_eq!(drive.get(KEY).unwrap(), b"1");
-    known.delete_after(KEY.into(), "d/b.json".into());
-    let (saved, _) = run(&drive, &mut known, vec![delete(KEY), put("d/b.json", b"1")]);
+    assert_eq!(lineage::text_of(&drive.get(KEY).unwrap()), ONE);
+    known.delete_for(KEY.into(), "d/b.json".into());
+    let (saved, _) = run(&drive, &mut known, vec![delete(KEY), put("d/b.json", ONE)]);
     assert!(saved.failed.is_empty() && drive.get(KEY).is_err());
 }
 
@@ -112,17 +115,17 @@ fn a_delete_waits_for_a_write_that_failed_in_an_earlier_batch() {
     let dir = TempDir::create();
     let drive = LocalDrive::new(&dir.0);
     let mut known = Known::new();
-    run(&drive, &mut known, vec![put(KEY, b"1")]);
+    run(&drive, &mut known, vec![put(KEY, ONE)]);
     let mut queue = WriteQueue::new();
-    queue.put("d/b.json".into(), b"1".to_vec());
+    queue.put("d/b.json".into(), ONE.to_vec());
     let batch = queue.take().expect("the write");
     queue.finish(vec![(batch[0].clone(), "the disk is full".into())]);
-    known.delete_after(KEY.into(), "d/b.json".into());
+    known.delete_for(KEY.into(), "d/b.json".into());
     queue.delete(KEY.into());
     let batch = queue.take().expect("the delete");
     let saved = save(&drive, known.checked(batch, &queue, all), join);
     assert_eq!(saved.failed.len(), 1);
-    assert_eq!(drive.get(KEY).unwrap(), b"1");
+    assert_eq!(lineage::text_of(&drive.get(KEY).unwrap()), ONE);
     queue.finish(saved.failed);
     queue.retry();
     let batch = queue.take().expect("both");

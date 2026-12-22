@@ -177,11 +177,14 @@ pub struct News {
     pub arrived: Vec<String>,
     /// The tasks deleted elsewhere.
     pub gone: Vec<String>,
-    /// The tasks with a field both sides changed: the other value is in [`Task::kept`].
+    /// The tasks with a field both sides changed: the other value is in [`Task::kept`]. Also those made of two versions
+    /// on a device that does not have the one both came from: what one side took away may be back.
     pub conflicts: Vec<String>,
     /// The lists (their names now) with a name or group both sides changed: the other is in
-    /// [`TaskList::kept`].
+    /// [`TaskList::kept`]. Also those made of two versions as in [`News::conflicts`].
     pub lists: Vec<String>,
+    /// The settings were made of two versions in the same way.
+    pub settings: bool,
     /// Attachments that are not in the folder of their task's list: `(from, to)`, for the app to move.
     pub moves: Vec<(String, String)>,
 }
@@ -239,6 +242,13 @@ impl TaskFiles {
         TaskFiles::default()
     }
 
+    /// As [`Known::in_window`].
+    #[cfg(test)]
+    #[must_use]
+    pub fn in_window(number: u64) -> TaskFiles {
+        TaskFiles { known: Known::in_window(number), ..TaskFiles::default() }
+    }
+
     /// What [`read`] compares with.
     #[must_use]
     pub fn stamps(&self) -> HashMap<String, Stamp> {
@@ -262,19 +272,30 @@ impl TaskFiles {
     /// written, so a failure between the two leaves one file too many and not none.
     pub fn moved(&mut self, queue: &mut WriteQueue, t: &Task, from: &str) {
         let old = task_key(from, &t.id);
+        self.known.delete_at_once(&t.key());
         queue.put(t.key(), task_to_json(t).into_bytes());
         if old != t.key() {
+            self.known.pass_on(&old, &t.key());
             queue.delete(old.clone());
-            self.known.delete_after(old, t.key());
+            self.known.delete_for(old, t.key());
         }
     }
 
-    /// Queues the delete of the task file `key`, and of a sync tool's copies that hold no more than it does.
-    pub fn delete(&self, queue: &mut WriteQueue, key: &str) {
-        for copy in self.known.held_copies(key) {
-            queue.delete(copy);
+    /// Queues the delete of the task with the file `key`: of every file it has, and of a sync tool's copies that
+    /// hold no more than they do.
+    pub fn delete(&mut self, queue: &mut WriteQueue, key: &str) {
+        let id = id_in(key);
+        let mut files: Vec<String> =
+            self.known.keys().filter(|k| *k != key && id.is_some() && id_in(k) == id).map(str::to_string).collect();
+        files.push(key.to_string());
+        for file in files {
+            for copy in self.known.held_copies(&file) {
+                self.known.delete_at_once(&copy);
+                queue.delete(copy);
+            }
+            self.known.delete_at_once(&file);
+            queue.delete(file);
         }
-        queue.delete(key.to_string());
     }
 
     /// Queues the file of `list` when another device deleted it and a task of it is saved here.
@@ -367,10 +388,14 @@ impl TaskFiles {
                     } else {
                         merge_settings(base.as_ref(), book.settings, &theirs)
                     };
-                    if merged == theirs {
+                    if merged == theirs && self.known.says_all(key) {
                         book.queue.forget(key);
                     } else {
                         book.queue.put(key.clone(), settings_to_json(&merged).into_bytes());
+                    }
+                    if change.is_told(*book.settings != theirs) {
+                        news.settings = true;
+                        news.changed = true;
                     }
                     news.changed |= *book.settings != merged;
                     *book.settings = merged;
@@ -416,15 +441,14 @@ impl TaskFiles {
             let Content::TaskCopy(mut theirs) = content(&copy, &bytes, now) else {
                 continue;
             };
-            let (old, base) = match self.known.follow(&copy, &key) {
-                Against::Nothing => (true, None),
-                Against::Base(base) => (false, base),
-            };
-            if base.is_none() {
+            let files = at.files.get(&book.tasks[i].id).cloned().unwrap_or_default();
+            let against = self.known.against_record(&bytes, &copy, &key, &files, true);
+            self.known.follow(&copy, &key);
+            if against.base().is_none() {
                 // The folder is only where the tool put it.
                 theirs.list.clone_from(&book.tasks[i].list);
             }
-            let change = Change { key: copy, base, now: Some(bytes), old, copy_of: Some(key) };
+            let change = Change::of(&copy, &bytes, against, Some(key));
             self.take_task(book, news, &mut at, &change, theirs, now);
         }
     }
@@ -447,19 +471,15 @@ impl TaskFiles {
         for copy in self.known.finished_copies() {
             // Only copies of this store's files: the app may keep others in the same books.
             if reads(&copy) && book.queue.waiting(&copy).is_none() {
+                self.known.delete_copy(&copy);
                 book.queue.delete(copy);
             }
         }
     }
 
-    /// Queues the delete of `key` after the write of `first`, when that is waiting.
-    fn drop_after(&mut self, queue: &mut WriteQueue, key: String, first: String) {
-        if queue.waiting(&first).is_some() {
-            self.known.delete_after(key.clone(), first);
-        } else {
-            // What it waited for may be a move that the merge took back.
-            self.known.delete_at_once(&key);
-        }
+    /// Queues the delete of `key`, whose task is in the file `stays` now.
+    fn drop_for(&mut self, queue: &mut WriteQueue, key: String, stays: String) {
+        self.known.delete_for(key.clone(), stays);
         queue.delete(key);
     }
 
@@ -492,14 +512,18 @@ impl TaskFiles {
         } else {
             merge_lists(base.as_ref(), &book.lists[i], &theirs)
         };
-        if merged.kept.len() > book.lists[i].kept.len() {
+        let told = |l: &TaskList| (l.name.clone(), l.group.clone(), l.color);
+        let differ = told(&book.lists[i]) != told(&theirs);
+        if merged.kept.len() > book.lists[i].kept.len() || !made_up && change.is_told(differ) {
             news.lists.push(merged.name.clone());
+            news.changed = true;
         }
+        self.known.shows(&key, list_to_json(&merged).as_bytes());
         if is_copy {
             // Written in any case: the file says then that the copy is in it.
             self.known.merged_in(&key, now);
             book.queue.put(key, list_to_json(&merged).into_bytes());
-        } else if merged == theirs {
+        } else if merged == theirs && self.known.says_all(&key) {
             book.queue.forget(&key);
         } else {
             book.queue.put(key, list_to_json(&merged).into_bytes());
@@ -524,6 +548,14 @@ impl TaskFiles {
         let Some(&i) = at.tasks.get(&id) else {
             // New here, or deleted here while it was edited there: the edit stays.
             at.tasks.insert(id.clone(), book.tasks.len());
+            // What was merged into the one that went is not in this one.
+            self.known.starts_anew(&theirs.key());
+            let known = self.known.keys().chain(self.known.former_keys()).chain(self.known.deleted_keys());
+            let had: Vec<String> = known.filter(|k| id_in(k).as_deref() == Some(id.as_str())).map(str::to_string).collect();
+            for file in had {
+                self.known.starts_anew(&file);
+            }
+            self.known.taken(&change.key);
             news.arrived.push(id);
             news.changed = true;
             let target = theirs.key();
@@ -537,40 +569,46 @@ impl TaskFiles {
             return;
         };
         let their_bytes = change.now.as_deref().unwrap_or_default();
-        // What it is merged against. The file of another list was made from the one the task has here.
-        let (mut against, mut own) = match (&change.base, change.old) {
-            (_, true) => (Against::Nothing, None),
-            (base, false) => (Against::Base(base.clone()), None),
-        };
+        let shown = book.tasks[i].key();
+        let files = at.files.get(&id).cloned().unwrap_or_default();
         if let Some(main) = change.copy_of.as_ref().filter(|main| self.known.bytes(main).is_none()) {
             // A copy of the file the task had before it was moved.
-            let shown = book.tasks[i].key();
-            let files = at.files.get(&id).into_iter().flatten();
-            let here = std::iter::once(&shown).chain(files).find(|k| *k != main && self.known.bytes(k).is_some());
-            if let Some(here) = here.cloned() {
-                against = self.known.follow(&change.key, &here);
+            let here = std::iter::once(&shown).chain(&files).find(|k| *k != main && self.known.bytes(k).is_some());
+            if let Some(here) = here {
+                self.known.follow(&change.key, here);
             }
         }
-        if !is_copy && self.known.turned_up(&change.key) {
-            own = self.other_file(at, &id, &change.key, &book.tasks[i].key());
-            if let Some(own) = &own {
-                against = self.known.against(their_bytes, own);
-            }
-        }
+        // What it is merged against: what is shown was made from every file the task has here.
+        let against = if change.saved {
+            change.against()
+        } else if is_copy || self.known.has_file(&shown, &files) {
+            self.known.against_record(their_bytes, &change.key, &shown, &files, is_copy)
+        } else if let Some(former) = at.former.get(&id).and_then(|keys| self.known.former_of(keys)).map(<[u8]>::to_vec) {
+            // Every file of it was deleted elsewhere: what is shown was made from the last one.
+            self.known.merged_in(&shown, &former);
+            self.known.against(their_bytes, &shown, &former)
+        } else {
+            change.against()
+        };
+        let window = self.known.window_of(&shown, &files);
+        self.known.taken(&change.key);
         let before = book.tasks[i].clone();
         let merged = match &against {
             Against::Nothing => before.clone(),
-            Against::Base(base) => {
+            Against::Base(_) | Against::Unsure(_) => {
                 let typing = book.typing == Some(id.as_str());
-                let base = base.as_ref().and_then(|b| read_task_where_it_says(b, &theirs.list, now));
+                let base = against.base().and_then(|b| read_task_where_it_says(b, &theirs.list, now));
                 merge_tasks(base.as_ref(), &before, &theirs, typing).0
             }
         };
-        // Kept here now, or by the save that found the other version. When nobody has the version both were
-        // made from, a value that one side took away may be back: that is said too.
-        let unsure = against == Against::Base(None) && !same(&merged, &before) && !same(&merged, &theirs);
+        // Kept here now, or by the save that found the other version. When this device does not have the version
+        // both were made from, what one side took away is back, or stays although the other side took it away:
+        // that is said too.
+        let unsure = change.is_told(false) || against.is_unsure() && !same(&before, &theirs);
         if (unsure || merged.kept.len() > before.kept.len()) && !news.conflicts.contains(&id) {
             news.conflicts.push(id.clone());
+            // Also when what is shown stays: the window has a word to say.
+            news.changed = true;
         }
         news.changed |= merged != before;
         let target = merged.key();
@@ -580,26 +618,41 @@ impl TaskFiles {
             book.queue.forget(&before.key());
         }
         book.tasks[i] = merged;
-        if let Some(own) = &own {
-            self.known.merged_in(&target, own);
-        }
         if is_copy && against != Against::Nothing || target != change.key && !is_copy {
             // The next write of its file says that this version is in it.
             self.known.merged_in(&target, their_bytes);
         }
-        if is_copy {
-            if against != Against::Nothing {
-                book.queue.put(target, task_to_json(&book.tasks[i]).into_bytes());
+        let json = |t: &Task| task_to_json(t).into_bytes();
+        let shown_now = json(&book.tasks[i]);
+        self.known.shows(&target, &shown_now);
+        if let Some((bytes, line)) = window {
+            let was = read_task_where_it_says(&bytes, &before.list, now);
+            if !was.is_some_and(|was| same(&was, &before)) {
+                self.known.name_edits(&target, &line, &json(&before), &shown_now);
             }
+        }
+        self.known.pass_on(&before.key(), &target);
+        if let Some(main) = &change.copy_of {
+            self.known.pass_on(main, &target);
+        }
+        if is_copy && against == Against::Nothing {
             return;
         }
-        // Its other files: the one in the list it was moved from, or this one. They go only when the file that
-        // stays says that it was made from them: another device may choose the other list, and two deletes
-        // would leave none.
+        // Its other files: the one in the list it was moved from (by the user, by the version that came, or by a
+        // copy), or this one. They go only when the file that stays says that it was made from them: another
+        // device may choose the other list, and two deletes would leave none.
         let mut others = at.files.get(&id).cloned().unwrap_or_default();
-        others.push(change.key.clone());
-        others.retain(|other| *other != target);
+        if !is_copy {
+            others.push(change.key.clone());
+        }
+        // The ones that are still to be merged come later.
+        others.retain(|other| *other != target && !self.known.is_open(other));
+        others.sort();
         others.dedup();
+        for other in &others {
+            self.known.pass_on(other, &target);
+        }
+        self.known.delete_at_once(&target);
         let mut open = !as_there;
         for other in &others {
             if !self.known.is_made_from(&target, other) {
@@ -609,25 +662,14 @@ impl TaskFiles {
                 }
             }
         }
-        if open {
+        if open || !self.known.says_all(&target) {
             book.queue.put(target.clone(), task_to_json(&book.tasks[i]).into_bytes());
         } else {
             book.queue.forget(&target);
         }
         for other in others {
-            self.drop_after(book.queue, other, target.clone());
+            self.drop_for(book.queue, other, target.clone());
         }
-    }
-
-    /// The file of the task `id` that what is shown was made from, when a version of it turned up as
-    /// `key`: `shown` (the key it has here), else another one that is known, else the one it had before it
-    /// was deleted elsewhere.
-    fn other_file(&self, at: &Places, id: &str, key: &str, shown: &str) -> Option<Vec<u8>> {
-        let known = |k: &str| self.known.bytes(k).filter(|_| k != key);
-        known(shown)
-            .or_else(|| at.files.get(id)?.iter().find_map(|k| known(k)))
-            .or_else(|| self.known.former(at.former.get(id).filter(|k| *k != key)?))
-            .map(<[u8]>::to_vec)
     }
 
     fn take_gone(
@@ -651,24 +693,18 @@ impl TaskFiles {
         let other = at.files.get(&id).into_iter().flatten().find(|k| *k != key && self.is_there(k)).cloned();
         if let Some((other, bytes)) = other.and_then(|k| Some((k.clone(), self.known.bytes(&k)?.to_vec()))) {
             if let Content::Task(theirs) = content(&other, &bytes, now) {
-                let typing = book.typing == Some(id.as_str());
-                let mut merged = match base.map(|own| self.known.against(&bytes, own)) {
-                    Some(Against::Nothing) => book.tasks[i].clone(),
-                    Some(Against::Base(base)) => {
-                        let base = base.and_then(|b| read_task_where_it_says(&b, &theirs.list, now));
-                        merge_tasks(base.as_ref(), &book.tasks[i], &theirs, typing).0
-                    }
-                    None => merge_tasks(None, &book.tasks[i], &theirs, typing).0,
-                };
+                // What is shown holds that one already: every file of a task is merged when it turns up.
+                let mut merged = book.tasks[i].clone();
                 merged.list.clone_from(&theirs.list);
                 // Neither the write of the file that is gone nor the delete of this one that may wait for it.
                 book.queue.forget(key);
                 book.queue.forget(&other);
                 self.known.delete_at_once(&other);
+                self.known.pass_on(key, &other);
                 if let Some(own) = base {
                     self.known.merged_in(&other, own);
                 }
-                if !same(&merged, &theirs) {
+                if !same(&merged, &theirs) || !self.known.says_all(&other) {
                     book.queue.put(other, task_to_json(&merged).into_bytes());
                 }
                 news.changed |= merged != book.tasks[i];
@@ -682,6 +718,7 @@ impl TaskFiles {
         // A sync tool may have put it aside, under another name, for a version that did not come.
         if as_it_was && book.typing != Some(id.as_str()) && !self.known.has_copy(key) {
             book.queue.forget(key);
+            self.known.let_go(key);
             book.tasks.remove(i);
             news.gone.push(id);
             news.changed = true;
@@ -808,26 +845,25 @@ fn thrown_away(key: &str) -> Option<(&str, &str)> {
 struct Places {
     tasks: HashMap<String, usize>,
     files: HashMap<String, Vec<String>>,
-    /// The file each had before it was deleted elsewhere.
-    former: HashMap<String, String>,
+    /// The files each had before they were deleted elsewhere.
+    former: HashMap<String, Vec<String>>,
 }
 
 impl Places {
     fn of(files: &TaskFiles, book: &Book<'_>) -> Places {
-        let mut by_id: HashMap<String, Vec<String>> = HashMap::new();
-        for key in files.known.keys() {
-            if let Some(id) = id_in(key) {
-                by_id.entry(id).or_default().push(key.to_string());
+        fn by_id<'a>(keys: impl Iterator<Item = &'a str>) -> HashMap<String, Vec<String>> {
+            let mut all: HashMap<String, Vec<String>> = HashMap::new();
+            for key in keys {
+                if let Some(id) = id_in(key) {
+                    all.entry(id).or_default().push(key.to_string());
+                }
             }
+            all
         }
         Places {
             tasks: book.tasks.iter().enumerate().map(|(i, t)| (t.id.clone(), i)).collect(),
-            files: by_id,
-            former: files
-                .known
-                .former_keys()
-                .filter_map(|key| Some((id_in(key)?, key.to_string())))
-                .collect(),
+            files: by_id(files.known.keys()),
+            former: by_id(files.known.former_keys()),
         }
     }
 }
@@ -843,3 +879,19 @@ mod task_sync_past_test;
 #[cfg(test)]
 #[path = "task_sync_many_test.rs"]
 mod task_sync_many_test;
+
+#[cfg(test)]
+#[path = "sim_test.rs"]
+pub(crate) mod sim;
+
+#[cfg(test)]
+#[path = "task_sync_guard_test.rs"]
+mod task_sync_guard_test;
+
+#[cfg(test)]
+#[path = "task_sync_wild_test.rs"]
+mod task_sync_wild_test;
+
+#[cfg(test)]
+#[path = "task_sync_later_test.rs"]
+mod task_sync_later_test;

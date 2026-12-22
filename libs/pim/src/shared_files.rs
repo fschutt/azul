@@ -26,7 +26,7 @@ use std::{
 };
 
 use azul_storage::{
-    ops, sigv4::sha256_hex, time::now_unix, BatchDelete, Drive, DriveError, ListRequest, ObjectInfo,
+    ids::random_seed, ops, sigv4::sha256_hex, time::now_unix, BatchDelete, Drive, DriveError, ListRequest, ObjectInfo,
     Precondition,
 };
 
@@ -143,10 +143,10 @@ impl Past {
             .map(|(_, bytes)| bytes.as_slice())
     }
 
-    /// The newest version both were made from.
-    fn common<'a>(&'a self, seen: &'a Files, x: &Version, y: &Version) -> Option<&'a [u8]> {
-        self.newest(seen, |v| v.is_named_by(x) && v.is_named_by(y))
-            .or_else(|| self.newest(seen, |v| v.is_before(x) && v.is_before(y)))
+    /// The newest version `theirs` was made from that is in what the app shows, `own`.
+    fn common<'a>(&'a self, seen: &'a Files, theirs: &Version, own: &Own<'a>) -> Option<&'a [u8]> {
+        self.newest(seen, |v| v.is_named_by(theirs) && own.line.holds(&v.line))
+            .or_else(|| self.newest(seen, |v| v.is_before(theirs) && v.is_before(own.version)))
     }
 
     /// The newest version `v` was made from.
@@ -155,42 +155,128 @@ impl Past {
     }
 }
 
+/// What an app shows of a record: the file it was last, and the line of all versions that are in it.
+struct Own<'a> {
+    version: &'a Version,
+    bytes: &'a [u8],
+    line: Line,
+}
+
+impl<'a> Own<'a> {
+    /// `also`: the versions that were merged into it since.
+    fn of(version: &'a Version, bytes: &'a [u8], also: Option<&Line>) -> Own<'a> {
+        let line = also.map_or_else(|| version.line.clone(), |also| version.line.join(also));
+        Own { version, bytes, line }
+    }
+
+    /// `theirs` has the text of the app's file, and was made from nothing that was merged into the record since: else
+    /// somebody may have taken away what came with that.
+    fn has_text_of(&self, theirs: &Version) -> bool {
+        theirs.text == self.version.text && self.version.line.holds_all_of_both(&self.line, &theirs.line)
+    }
+}
+
+/// The line of `mine`, edits of versions with the line `made_of`, as if it were a file; `None`: it has no place for one.
+fn line_of_edits(mine: &[u8], made_of: &Line) -> Option<Line> {
+    let version = lineage::version_of(&lineage::made_from(mine, made_of));
+    version.says.then_some(version.line)
+}
+
 /// What a version is merged against.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Against {
-    /// Nothing: the app's version was made from it.
+    /// Nothing: it is in the app's version already.
     Nothing,
-    /// The version both were made from; `None`: nobody has it any more.
-    Base(Option<Vec<u8>>),
+    /// The version both were made from.
+    Base(Vec<u8>),
+    /// This device does not have that one: an older one, or none. What one side took away may be back then, so the
+    /// app says that there were two versions.
+    Unsure(Option<Vec<u8>>),
 }
 
-/// Whether the version `known` gives way to `theirs` although nothing says that that one was made from it:
-/// one of the two has no line. What is made of both does not name `known` then, so that a sync tool's copy of
-/// it that arrives later is merged and not deleted. `aside`: as in [`against`].
-fn gives_way(theirs: &Version, known: &Version, aside: bool) -> bool {
-    !aside
-        && match lineage::relate(theirs, known) {
-            Relation::Unsaid => true,
-            Relation::Beside => !known.says,
-            Relation::Same | Relation::Newer | Relation::Older => false,
+impl Against {
+    #[must_use]
+    pub fn base(&self) -> Option<&[u8]> {
+        match self {
+            Against::Nothing | Against::Unsure(None) => None,
+            Against::Base(base) | Against::Unsure(Some(base)) => Some(base),
         }
+    }
+
+    #[must_use]
+    pub fn is_unsure(&self) -> bool {
+        matches!(self, Against::Unsure(_))
+    }
 }
 
-/// What `theirs` is merged against in an app that knows `known`; `past` and `seen` hold the other versions it
-/// has. `aside`: a sync tool keeps `known` as a copy, so whatever has its place was not made from it.
-fn against(theirs: &Version, known: Option<(&Version, &[u8])>, past: &Past, seen: &Files, aside: bool) -> Against {
-    let Some((version, bytes)) = known else {
-        return Against::Base(None);
+/// Whether the version `known` of the app gives way to `theirs`, which is merged against it (`met`) although nothing
+/// says that it was made from it: one of the two has no line, or a line that was cut. What is made of both does not
+/// name `known` then, so that a sync tool's copy of it that arrives later is merged and not deleted.
+fn gives_way(theirs: &Version, known: &Version, bytes: &[u8], met: &Against) -> bool {
+    matches!(met, Against::Base(base) if base == bytes) && theirs.text != known.text && !known.is_before(theirs)
+}
+
+/// Where a version is that the app meets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// Where the app's own file was: who wrote it there had that one, as far as anybody knows.
+    Over,
+    /// In another file of the record.
+    Beside,
+    /// A sync tool kept one of the two as a copy: neither was made from the other.
+    Copied,
+}
+
+/// What `theirs` is merged against in an app that shows `own`; `past` and `seen` hold the other versions it has.
+fn against(theirs: &Version, own: Option<&Own<'_>>, past: &Past, seen: &Files, place: Place) -> Against {
+    let Some(own) = own else {
+        return Against::Unsure(None);
     };
-    Against::Base(match lineage::relate(theirs, version) {
+    if own.has_text_of(theirs) {
+        return Against::Base(own.bytes.to_vec());
+    }
+    if theirs.is_twin_of(own.version) {
+        // Every device takes the same one of the two: else each goes on with its own, and with its own list.
+        return if theirs.id > own.version.id { Against::Unsure(Some(own.bytes.to_vec())) } else { Against::Nothing };
+    }
+    let relation = lineage::relate(theirs, own.version);
+    match relation {
         Relation::Older => return Against::Nothing,
-        // The known version has no line, so none can name it (an app that reads a task and writes it later):
+        Relation::Unsaid if place != Place::Over => return Against::Unsure(past.before(seen, own.version).map(<[u8]>::to_vec)),
+        Relation::Unsaid => return Against::Base(own.bytes.to_vec()),
+        // The app's version has no line, so none can name it (an app that reads a task and writes it later):
         // what is there was made from it, as far as anybody knows.
-        Relation::Beside if !version.says && !aside => Some(bytes.to_vec()),
-        Relation::Beside => past.common(seen, theirs, version).map(<[u8]>::to_vec),
-        Relation::Unsaid if aside => past.before(seen, version).map(<[u8]>::to_vec),
-        Relation::Same | Relation::Newer | Relation::Unsaid => Some(bytes.to_vec()),
-    })
+        Relation::Beside if !own.version.says && place == Place::Over => return Against::Base(own.bytes.to_vec()),
+        _ if own.line.holds(&theirs.line) => return Against::Nothing,
+        Relation::Same | Relation::Newer | Relation::Beside => {}
+    }
+    let mut base = past.common(seen, theirs, own);
+    if relation == Relation::Newer && base.is_none_or(|b| lineage::version_of(b).at() < own.version.at()) {
+        base = Some(own.bytes);
+    }
+    match base {
+        Some(base) if lineage::version_of(base).line.holds_all_of_both(&own.line, &theirs.line) => {
+            Against::Base(base.to_vec())
+        }
+        // The line was cut, and what the app knows is older than all it still names (the device slept for long).
+        // The file was written over, and no copy was made of the app's version: it is in there.
+        _ if relation == Relation::Beside && place == Place::Over && theirs.line.says(&own.version.line) => {
+            Against::Base(own.bytes.to_vec())
+        }
+        base => Against::Unsure(base.map(<[u8]>::to_vec)),
+    }
+}
+
+/// What a sync tool's copy is merged against in an app that shows `own` of its file.
+fn against_copy(copy: &Version, own: &Own<'_>, past: &Past, seen: &Files) -> Against {
+    if own.has_text_of(copy) || copy.says && own.line.holds(&copy.line) {
+        Against::Nothing
+    } else if copy.says {
+        against(copy, Some(own), past, seen, Place::Copied)
+    } else {
+        // It does not say what it was made from, and it lost its place: from what is unknown.
+        Against::Unsure(None)
+    }
 }
 
 /// What a write replaces.
@@ -204,21 +290,49 @@ pub enum Base {
     Bytes(Vec<u8>),
 }
 
+/// The file that stays when another one goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Holder {
+    key: String,
+    /// It has to be newer, not just hold the same: another device may do it the other way round, and then two
+    /// deletes would leave no file. An edited file comes back from any of them.
+    newer: bool,
+    /// The version this app has written, by the id of the one it holds ([`Known::absorbed`]).
+    absorbed: Option<(String, Version)>,
+}
+
+impl Holder {
+    fn holds(&self, drive: &dyn Drive, version: &Version) -> Result<bool, DriveError> {
+        Ok(look(drive, &self.key)?.is_some_and(|(bytes, _)| {
+            let stays = lineage::version_of(&bytes);
+            let is_absorbed = |(id, by): &(String, Version)| *id == version.id && by.goes_on_in(&stays);
+            self.absorbed.as_ref().is_some_and(is_absorbed)
+                || if self.newer { version.is_named_by(&stays) } else { version.is_held_by(&stays) }
+        }))
+    }
+}
+
 /// A write with what [`save`] checks before it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Checked {
     pub write: Write,
     pub base: Base,
-    /// A delete that goes only once the write of this key landed (a file that moved).
-    after: Option<String>,
-    /// That write is not in this batch: it failed before, or came after. The delete waits.
+    /// The writes that have to land first: of the file a moved one has now, or of the record another version became.
+    after: Vec<String>,
+    /// One of them is not in this batch: it failed before, or came after. This one waits.
     waits: bool,
+    /// The file that stays in its place: a delete that nobody asked for goes only when this one, as it is on the
+    /// drive then, says that it holds the deleted one.
+    holder: Option<Holder>,
+    /// The other files of the record, which this write takes the place of: it was made from them, the file has to
+    /// say that it came after each, and one of them may be what the version on the drive was made from.
+    sources: Files,
     /// The unreadable bytes that are there for good: they are put aside.
     damaged: Option<Vec<u8>>,
-    /// The file this one's record had before it moved here.
-    moved_from: Option<Vec<u8>>,
     /// The versions that were merged into this one in the window.
     also: Line,
+    /// It is a version of its own, even with the text of the file that is there ([`Known::shows`]).
+    changed: bool,
     /// What this window wrote of the file last.
     chain: Chain,
     /// A sync tool keeps the base as a copy.
@@ -235,11 +349,13 @@ impl Checked {
         Checked {
             write,
             base,
-            after: None,
+            after: Vec::new(),
             waits: false,
+            holder: None,
+            sources: Files::new(),
             damaged: None,
-            moved_from: None,
             also: Line::default(),
+            changed: false,
             chain: Chain::default(),
             aside: false,
             company: false,
@@ -264,6 +380,14 @@ pub struct Landed {
     made_again: bool,
     /// What this window has written of the file now, when it wrote.
     chain: Option<Chain>,
+    /// Another version was merged in without the one both were made from.
+    unsure: bool,
+    /// The versions that were there and went into this one.
+    met: Vec<Vec<u8>>,
+    /// The app's version gave way to the one that was there: the file does not name it.
+    gave_way: bool,
+    /// The versions that are in this one.
+    also: Line,
 }
 
 /// What a batch did.
@@ -291,6 +415,45 @@ pub struct Change {
     pub old: bool,
     /// The file is a sync tool's copy of this one.
     pub copy_of: Option<String>,
+    /// This device does not have the version both were made from (`base` is an older one, or none): when the two
+    /// differ, the app says that there were two.
+    pub unsure: bool,
+    /// A save found the other version and has merged it already.
+    pub saved: bool,
+}
+
+impl Change {
+    pub(crate) fn of(key: &str, now: &[u8], against: Against, copy_of: Option<String>) -> Change {
+        Change {
+            key: key.to_string(),
+            now: Some(now.to_vec()),
+            old: against == Against::Nothing,
+            unsure: against.is_unsure(),
+            saved: false,
+            base: match against {
+                Against::Nothing => None,
+                Against::Base(base) => Some(base),
+                Against::Unsure(base) => base,
+            },
+            copy_of,
+        }
+    }
+
+    /// What it is merged against.
+    #[must_use]
+    pub fn against(&self) -> Against {
+        match &self.base {
+            _ if self.old => Against::Nothing,
+            Some(base) if !self.unsure => Against::Base(base.clone()),
+            base => Against::Unsure(base.clone()),
+        }
+    }
+
+    /// Whether the app has to say that there were two versions; `differ`: the one it shows and the other one do.
+    #[must_use]
+    pub fn is_told(&self, differ: bool) -> bool {
+        self.unsure && (self.saved || differ)
+    }
 }
 
 /// What a file is to the app.
@@ -332,13 +495,29 @@ impl Scan {
     }
 }
 
+/// The number of a window (one run of an app): a random one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WindowNumber(u64);
+
+impl Default for WindowNumber {
+    fn default() -> WindowNumber {
+        WindowNumber(random_seed())
+    }
+}
+
 /// Every file of the app as it last read or wrote it.
 #[derive(Debug, Clone, Default)]
 pub struct Known {
+    window: WindowNumber,
     seen: Files,
     past: Arc<Past>,
     /// A delete that waits for the write of another key.
-    after: HashMap<String, String>,
+    after: BTreeMap<String, String>,
+    /// A write that waits for those of other keys: records made of a version that this one says it holds.
+    first: BTreeMap<String, BTreeSet<String>>,
+    /// The deletes nobody asked for: a file whose record has another one now (`None`: the one of `after`), or a
+    /// sync tool's copy of the file named.
+    held: BTreeMap<String, Option<String>>,
     /// Unreadable files: their bytes and when a save found them so first.
     stuck: HashMap<String, (Vec<u8>, Instant)>,
     /// Files the last scan did not find: gone when the next one does not find them either (a sync
@@ -347,19 +526,34 @@ pub struct Known {
     /// The files that were deleted elsewhere, as they were: what a version of the record that turns
     /// up under another name was made from.
     former: BTreeMap<String, Vec<u8>>,
+    /// The files that somebody deleted here, as they were: "Undo" goes on from them.
+    deleted: BTreeMap<String, Seen>,
     /// A sync tool's copies, and the file each is a copy of.
     copies: BTreeMap<String, String>,
     /// Versions that were merged in the window and that the next write of a file has to name.
     also: HashMap<String, Line>,
+    /// The files that were not as the window after such a merge. The next write is a version of its own then, even
+    /// when somebody has made the text of the file again by hand since: that is an edit of the merged ones.
+    changed: BTreeSet<String>,
     /// What this window wrote of each file last.
     chains: HashMap<String, Chain>,
-    /// The versions of copies that a write was queued for, so that their files name them: once each.
-    named: BTreeSet<String>,
+    /// The versions of copies that a write of their file was queued for, so that it names them: once each, until
+    /// the file is another version.
+    named: BTreeMap<String, BTreeSet<String>>,
     /// The files the last scan could not read, and the ones the last scan or batch found for the first time.
     unread: Vec<String>,
     new: BTreeSet<String>,
     /// The files the last scan found again after they were deleted elsewhere.
     back: BTreeSet<String>,
+    /// The files of the last scan or batch that the app has not taken into its window yet: what each was before
+    /// (`None`: nothing), which is what the window still shows of it.
+    was: BTreeMap<String, Option<Seen>>,
+    /// What a file holds and cannot say, since its line was cut: the id of that version (of a copy, or of another file of
+    /// the record), and the one this window wrote with it.
+    absorbed: BTreeMap<String, Version>,
+    /// The ids of the app's versions that gave way ([`gives_way`]): nothing names them, and what comes of them as a copy
+    /// may be older than what was done here since.
+    given: BTreeSet<String>,
 }
 
 /// The most steps of a file that moved again and again before its first move was written.
@@ -369,6 +563,13 @@ impl Known {
     #[must_use]
     pub fn new() -> Known {
         Known::default()
+    }
+
+    /// As [`Known::new`], in a window with a number of the test's own: a run at random can be repeated.
+    #[cfg(test)]
+    #[must_use]
+    pub fn in_window(number: u64) -> Known {
+        Known { window: WindowNumber(number), ..Known::default() }
     }
 
     /// The file `key` was read as `bytes` some other way than by a scan; the next scan reads it again.
@@ -388,6 +589,7 @@ impl Known {
         };
         if let Some(old) = old {
             if self.seen.get(key).is_none_or(|now| now.version != old.version) {
+                self.named.remove(key);
                 Arc::make_mut(&mut self.past).push(old.version, old.bytes);
             }
         }
@@ -416,9 +618,21 @@ impl Known {
         self.former.get(key).map(Vec::as_slice)
     }
 
+    /// The file a record had last, before it was deleted elsewhere: the newest of `keys`. The one of the list it is shown
+    /// in now may be from days ago.
+    #[must_use]
+    pub fn former_of(&self, keys: &[String]) -> Option<&[u8]> {
+        keys.iter().filter_map(|key| self.former(key)).max_by_key(|bytes| lineage::version_of(bytes).at())
+    }
+
     /// The keys of the files that were deleted elsewhere.
     pub fn former_keys(&self) -> impl Iterator<Item = &str> {
         self.former.keys().map(String::as_str)
+    }
+
+    /// The keys of the files that somebody deleted here.
+    pub fn deleted_keys(&self) -> impl Iterator<Item = &str> {
+        self.deleted.keys().map(String::as_str)
     }
 
     /// The last scan did not find the file `key`.
@@ -439,53 +653,219 @@ impl Known {
         self.seen.iter().map(|(k, s)| (k.clone(), s.stamp.clone())).collect()
     }
 
-    /// The delete of `old` waits until the write of `new` landed.
-    pub fn delete_after(&mut self, old: String, new: String) {
+    /// The write of `key` waits until that of `other` landed: `key` is going to say that it holds the version `other`
+    /// was made of.
+    pub fn write_first(&mut self, other: String, key: &str) {
+        self.first.entry(key.to_string()).or_default().insert(other);
+    }
+
+    /// The file `old` goes because its record is in the file `new` now: only when that one says so, on the drive.
+    pub fn delete_for(&mut self, old: String, new: String) {
+        self.held.insert(old.clone(), None);
         self.after.insert(old, new);
     }
 
-    /// The delete of `old` waits for nothing.
-    pub fn delete_at_once(&mut self, old: &str) {
-        self.after.remove(old);
+    /// The copy `key` goes because its file holds it: only when that one says so, on the drive.
+    pub fn delete_copy(&mut self, key: &str) {
+        self.held.insert(key.to_string(), Some(self.copies.get(key).cloned().unwrap_or_default()));
     }
 
-    /// What the version `theirs` of a record is merged against, when the app's own one was last the file
-    /// `known` (its file in another list).
+    /// Somebody deletes the file `old`: that waits for nothing.
+    pub fn delete_at_once(&mut self, old: &str) {
+        self.after.remove(old);
+        self.held.remove(old);
+    }
+
+    /// What the version `theirs` of a record is merged against, when the app's own one was last the file `key`, with
+    /// the bytes `known`.
     #[must_use]
-    pub fn against(&self, theirs: &[u8], known: &[u8]) -> Against {
+    pub fn against(&self, theirs: &[u8], key: &str, known: &[u8]) -> Against {
         let version = lineage::version_of(known);
-        against(&lineage::version_of(theirs), Some((&version, known)), &self.past, &self.seen, false)
+        let own = Own::of(&version, known, self.also.get(key));
+        against(&lineage::version_of(theirs), Some(&own), &self.past, &self.seen, Place::Beside)
+    }
+
+    /// What the version `theirs`, the file `key`, is merged against, of a record that may have several files, one a
+    /// list. The app shows it as the one of the file `shown` (which may not be written yet), and `files` are all it has
+    /// or had. `is_copy`: a sync tool's copy.
+    #[must_use]
+    pub fn against_record(&self, theirs: &[u8], key: &str, shown: &str, files: &[String], is_copy: bool) -> Against {
+        let theirs = lineage::version_of(theirs);
+        let own = self.own_record(shown, files);
+        if is_copy {
+            return self.against_copy(&theirs, own.as_ref());
+        }
+        let place = match self.was.get(key) {
+            Some(Some(before)) if key == shown => self.place_of(key, &before.version),
+            _ => Place::Beside,
+        };
+        against(&theirs, own.as_ref(), &self.past, &self.seen, place)
+    }
+
+    /// Where a version is that has the place of `before`, the app's file `key`.
+    fn place_of(&self, key: &str, before: &Version) -> Place {
+        if self.aside(key, before).is_empty() { Place::Over } else { Place::Copied }
+    }
+
+    /// What a sync tool's copy is merged against in an app that shows `own`.
+    fn against_copy(&self, copy: &Version, own: Option<&Own<'_>>) -> Against {
+        let Some(own) = own else {
+            return Against::Unsure(None);
+        };
+        if self.is_in(copy, own.version) {
+            return Against::Nothing;
+        }
+        match against_copy(copy, own, &self.past, &self.seen) {
+            Against::Base(base) if self.given.contains(&copy.id) => Against::Unsure(Some(base)),
+            against => against,
+        }
+    }
+
+    /// What the app shows of a record with these files: every one of them is in it, a file that the app has not taken
+    /// into its window yet as it was before.
+    fn own_record(&self, shown: &str, files: &[String]) -> Option<Own<'_>> {
+        let in_window = |key: &str| match self.was.get(key) {
+            Some(was) => was.as_ref(),
+            None => self.seen.get(key),
+        };
+        let all: Vec<&Seen> = files.iter().map(String::as_str).chain([shown]).filter_map(in_window).collect();
+        let newest = || all.iter().copied().max_by_key(|file| (file.version.at(), &file.version.id));
+        let own = in_window(shown).or_else(newest)?;
+        let mut line = own.version.line.clone();
+        for other in &all {
+            line = line.join(&other.version.line);
+        }
+        for also in files.iter().map(String::as_str).chain([shown]).filter_map(|key| self.also.get(key)) {
+            line = line.join(also);
+        }
+        Some(Own { version: &own.version, bytes: &own.bytes, line })
+    }
+
+    /// Whether the record in the window was made from a file that is there, or was at the last look.
+    #[must_use]
+    pub fn has_file(&self, shown: &str, files: &[String]) -> bool {
+        self.own_record(shown, files).is_some()
+    }
+
+    /// The version a record in the window was made from, and the line of all that is in it; as in
+    /// [`Known::against_record`].
+    /// `None`: also when that version gave way.
+    #[must_use]
+    pub fn window_of(&self, shown: &str, files: &[String]) -> Option<(Vec<u8>, Line)> {
+        let own = self.own_record(shown, files).filter(|own| !self.given.contains(&own.version.id));
+        own.map(|own| (own.bytes.to_vec(), own.line))
+    }
+
+    /// `merged` is what the window shows of the file `key` now, after a merge.
+    pub fn shows(&mut self, key: &str, merged: &[u8]) {
+        if !self.holds(key, merged) {
+            self.changed.insert(key.to_string());
+        }
+    }
+
+    /// The window had edits in `mine` that are in no file yet, over versions with the line `made_of`, and `merged` is
+    /// what it shows now. When the file `key` has that text already, no new version is written that would hold the
+    /// edits, so the file has to name them: else somebody who has one of those versions takes it for the newer one.
+    pub fn name_edits(&mut self, key: &str, made_of: &Line, mine: &[u8], merged: &[u8]) {
+        if self.holds(key, merged) {
+            if let Some(line) = line_of_edits(mine, made_of) {
+                self.name(key, &line);
+            }
+        }
+    }
+
+    /// The app has taken the file `key` of the last scan or batch into its window.
+    pub fn taken(&mut self, key: &str) {
+        self.was.remove(key);
+    }
+
+    /// The app has not taken the file `key` of the last scan or batch into its window yet.
+    #[must_use]
+    pub fn is_open(&self, key: &str) -> bool {
+        self.was.contains_key(key)
+    }
+
+    /// What the app shows of the file `key`.
+    fn own(&self, key: &str) -> Option<Own<'_>> {
+        self.seen.get(key).map(|file| Own::of(&file.version, &file.bytes, self.also.get(key)))
     }
 
     /// Whether the file `main` says that it was made from the file `other`.
     #[must_use]
     pub fn is_made_from(&self, main: &str, other: &str) -> bool {
         let version = |key: &str| self.seen.get(key).map(|s| &s.version);
-        matches!((version(main), version(other)), (Some(main), Some(other)) if other.is_before(main))
+        let is_absorbed = |other: &Version, main| self.absorbed.get(&other.id).is_some_and(|by| by.goes_on_in(main));
+        matches!((version(main), version(other)), (Some(main), Some(other)) if other.is_before(main) || is_absorbed(other, main))
     }
 
-    /// What a sync tool's copy is merged against, when the app's own version is `main`.
-    fn against_copy(&self, copy: &Version, main: &Version, bytes: &[u8]) -> Against {
-        match lineage::relate(copy, main) {
-            Relation::Same | Relation::Older => Against::Nothing,
-            _ if copy.is_held_by(main) => Against::Nothing,
-            // It does not say what it was made from, and it lost its place: from what is unknown.
-            Relation::Unsaid => Against::Base(None),
-            Relation::Newer | Relation::Beside => against(copy, Some((main, bytes)), &self.past, &self.seen, true),
-        }
-    }
-
-    /// The copy `key` is one of a file that is somewhere else now, under `main`: what it is merged against.
-    pub fn follow(&mut self, key: &str, main: &str) -> Against {
-        let Some(own) = self.seen.get(main) else {
-            return Against::Base(None);
-        };
-        let Some(copy) = self.seen.get(key) else {
-            return Against::Base(None);
-        };
-        let base = self.against_copy(&copy.version, &own.version, &own.bytes);
+    /// The copy `key` is one of a file that is somewhere else now, under `main`.
+    pub fn follow(&mut self, key: &str, main: &str) {
         self.copies.insert(key.to_string(), main.to_string());
-        base
+    }
+
+    /// The record of the file `key` is not in the window any more: what was merged into it there, and is in no file
+    /// yet, went with it.
+    pub fn let_go(&mut self, key: &str) {
+        self.also.remove(key);
+        self.changed.remove(key);
+        self.hand_out_again(key, true);
+    }
+
+    /// A version of a record that is not in the window arrived. What is shown from now on is not made of the file `key`,
+    /// which the record had before it was deleted here or elsewhere.
+    pub fn starts_anew(&mut self, key: &str) {
+        self.let_go(key);
+        self.deleted.remove(key);
+        self.former.remove(key);
+    }
+
+    /// The version of the file `key` gave way. What only that one held is read again, as if it were new: the copies, and
+    /// the other files of the record that were to go for it.
+    fn give_way(&mut self, key: &str, version: &Version) {
+        self.given.insert(version.id.clone());
+        let file = self.seen.get(key).map(|file| &file.version);
+        let also = self.also.get(key);
+        let lost: Vec<String> = self
+            .after
+            .keys()
+            .filter(|old| self.leads_to(old, key) && !self.is_open(old))
+            .filter(|old| {
+                self.seen.get(*old).is_some_and(|old| {
+                    !file.is_some_and(|file| self.is_in(&old.version, file))
+                        && !also.is_some_and(|line| line.holds(&old.version.line))
+                })
+            })
+            .cloned()
+            .collect();
+        for old in lost {
+            self.replace(&old, None);
+        }
+        self.hand_out_again(key, false);
+    }
+
+    /// The copies of the file `key` that it does not hold are read again by the next scan, as if they were new:
+    /// what the app had merged of them is not in what it shows any more. `all`: also those it is still to name.
+    fn hand_out_again(&mut self, key: &str, all: bool) {
+        let file = self.seen.get(key).map(|file| &file.version);
+        let also = self.also.get(key).filter(|_| !all);
+        let lost: Vec<String> = self
+            .copies
+            .iter()
+            // One of this very look is on its way to the window.
+            .filter(|(copy, main)| *main == key && !self.is_open(copy))
+            .filter(|(copy, _)| {
+                self.seen.get(*copy).is_some_and(|copy| {
+                    let copy = &copy.version;
+                    !file.is_some_and(|file| copy.text == file.text || self.is_in(copy, file))
+                        && !also.is_some_and(|line| line.holds(&copy.line))
+                })
+            })
+            .map(|(copy, _)| copy.clone())
+            .collect();
+        for copy in lost {
+            self.copies.remove(&copy);
+            self.replace(&copy, None);
+        }
     }
 
     /// The copies whose file is not there: each with the key that file had.
@@ -499,6 +879,32 @@ impl Known {
     /// says so.
     pub fn merged_in(&mut self, key: &str, bytes: &[u8]) {
         self.name(key, &lineage::version_of(bytes).line);
+    }
+
+    /// Whether the file `key` names every version that was merged into it here. If not it is written once more, with the
+    /// same text: one of them may still come as a sync tool's copy, on another device too.
+    #[must_use]
+    pub fn says_all(&self, key: &str) -> bool {
+        let file = self.seen.get(key).map(|file| &file.version.line);
+        self.also.get(key).is_none_or(|also| file.is_some_and(|line| line.says(also)))
+    }
+
+    /// Whether the version `one` is in `file`.
+    fn is_in(&self, one: &Version, file: &Version) -> bool {
+        one.is_held_by(file) || self.absorbed.get(&one.id).is_some_and(|by| by.goes_on_in(file))
+    }
+
+    /// The record of the file `from` goes into the file `to`: what was merged into it in the window, and is in no
+    /// file yet, goes along.
+    pub fn pass_on(&mut self, from: &str, to: &str) {
+        if from != to {
+            if let Some(line) = self.also.remove(from) {
+                self.name(to, &line);
+            }
+            if self.changed.remove(from) {
+                self.changed.insert(to.to_string());
+            }
+        }
     }
 
     fn name(&mut self, key: &str, line: &Line) {
@@ -526,7 +932,7 @@ impl Known {
         let Some(file) = self.seen.get(key) else {
             return Vec::new();
         };
-        let held = |copy: &Seen| copy.version.text == file.version.text || copy.version.is_held_by(&file.version);
+        let held = |copy: &Seen| copy.version.text == file.version.text || self.is_in(&copy.version, &file.version);
         self.copies
             .iter()
             .filter(|(copy, main)| *main == key && self.seen.get(*copy).is_some_and(held))
@@ -549,7 +955,7 @@ impl Known {
                 !self.is_missing(copy)
                     && !self.is_missing(main)
                     && match (self.seen.get(*copy), self.seen.get(*main)) {
-                        (Some(copy), Some(main)) => copy.version.is_held_by(&main.version),
+                        (Some(copy), Some(main)) => self.is_in(&copy.version, &main.version),
                         _ => false,
                     }
             })
@@ -559,7 +965,7 @@ impl Known {
 
     /// The files that hold a copy without saying so (two devices merged the same versions, or the tool put
     /// a version in place that has the same text): each has to be written once more, as the app shows it,
-    /// and the copy can go then. Every version of a copy is handed out once. `ours` says which files the
+    /// and the copy can go then. A copy is handed out once for each version of its file. `ours` says which files the
     /// caller writes.
     pub fn silent(&mut self, ours: impl Fn(&str) -> bool) -> Vec<String> {
         let mut out = Vec::new();
@@ -569,30 +975,33 @@ impl Known {
             };
             let there = !self.missing.contains(copy) && !self.missing.contains(main);
             // The same version: the other one, for which the tool made the copy, may still come.
-            let open = theirs.version.id != own.version.id && !theirs.version.is_held_by(&own.version);
+            let open = theirs.version.id != own.version.id && !self.is_in(&theirs.version, &own.version);
             let in_window = theirs.version.text == own.version.text
                 || self.also.get(main).is_some_and(|line| line.holds(&theirs.version.line));
-            if there && open && in_window && !self.named.contains(&theirs.version.id) && ours(main) {
+            let named = self.named.get(main).is_some_and(|copies| copies.contains(&theirs.version.id));
+            if there && open && in_window && !named && ours(main) {
                 out.push((theirs.version.clone(), main.clone()));
             }
         }
-        for (version, main) in &out {
-            self.name(main, &version.line);
-            self.named.insert(version.id.clone());
+        let mut files = Vec::new();
+        for (version, main) in out {
+            self.name(&main, &version.line);
+            self.named.entry(main.clone()).or_default().insert(version.id);
+            files.push(main);
         }
-        let mut files: Vec<String> = out.into_iter().map(|(_, main)| main).collect();
         files.sort();
         files.dedup();
         files
     }
 
-    /// The copies of `key` that hold the text of `version`: the tool put that version aside.
+    /// The copies of `key` that are its version `version`: the tool put that one aside. (A copy with the same text and
+    /// another line is another version: somebody took an edit back.)
     fn aside(&self, key: &str, version: &Version) -> Vec<Version> {
         self.copies
             .iter()
             .filter(|(_, main)| *main == key)
             .filter_map(|(copy, _)| self.seen.get(copy))
-            .filter(|copy| copy.version.text == version.text)
+            .filter(|copy| copy.version.id == version.id)
             .map(|copy| copy.version.clone())
             .collect()
     }
@@ -646,17 +1055,39 @@ impl Known {
                     (true, Some(seen)) => Base::Bytes(seen.bytes.clone()),
                 };
                 let mut also = self.also.get(&key).cloned().unwrap_or_default();
-                let mut moved_from = None;
-                let mut after = None;
+                let mut after = Vec::new();
+                let mut holder = None;
+                let mut sources = Files::new();
                 match &write {
-                    Write::Delete { key } => after = last(key),
+                    Write::Delete { key } => {
+                        let stays = last(key);
+                        let goes_for = self.held.get(key).and_then(|main| match main {
+                            Some(main) => Some((main.clone(), false)),
+                            None => stays.clone().map(|key| (key, true)),
+                        });
+                        let id = seen.map(|file| file.version.id.clone());
+                        let absorbed = id.and_then(|id| Some((id.clone(), self.absorbed.get(&id)?.clone())));
+                        holder = goes_for.map(|(key, newer)| Holder { key, newer, absorbed });
+                        after.extend(stays);
+                    }
                     Write::Put { .. } => {
+                        let former = |key: &str| self.former.get(key).map(|f| Seen::new(f.clone(), Stamp::default()));
                         for old in self.after.keys().filter(|old| **old != key && self.leads_to(old, &key)) {
-                            if let Some(source) = self.seen.get(old) {
+                            // Its file, or the one it was before somebody deleted it elsewhere.
+                            if let Some(source) = self.seen.get(old).cloned().or_else(|| former(old)) {
                                 also = also.join(&source.version.line);
-                                moved_from = Some(source.bytes.clone());
+                                sources.insert(old.clone(), source);
                             }
                         }
+                        if seen.is_none() {
+                            // Deleted here and taken back, or deleted elsewhere and edited here.
+                            if let Some(before) = self.deleted.get(&key).cloned().or_else(|| former(&key)) {
+                                also = also.join(&before.version.line);
+                                sources.insert(key.clone(), before);
+                            }
+                        }
+                        let first = self.first.get(&key).into_iter().flatten();
+                        after.extend(first.filter(|other| puts.contains(*other) || waiting(other)).cloned());
                     }
                 }
                 let damaged = self
@@ -667,7 +1098,7 @@ impl Known {
                 let folder = folder_of(&key).unwrap_or_default().to_string();
                 Checked {
                     // The content of the deleted file is on the drive nowhere else until then.
-                    waits: after.as_deref().is_some_and(|first| !puts.contains(first) && waiting(first)),
+                    waits: after.iter().any(|first| !puts.contains(first) && waiting(first)),
                     aside: seen.is_some_and(|s| !self.aside(&key, &s.version).is_empty()),
                     company: !folder.is_empty()
                         && self
@@ -678,21 +1109,32 @@ impl Known {
                     write,
                     base,
                     after,
+                    holder,
+                    sources,
                     damaged,
-                    moved_from,
+                    changed: self.changed.contains(&key),
                     also,
-                    chain: self.chains.get(&key).cloned().unwrap_or_default(),
+                    chain: self.chains.get(&key).cloned().unwrap_or_default().of_window(self.window.0),
                     past: Arc::clone(&self.past),
                 }
             })
             .collect()
     }
 
+    /// Another scan or batch is taken in.
+    fn start(&mut self) {
+        self.new.clear();
+        for key in std::mem::take(&mut self.back) {
+            // Its file is there again.
+            self.former.remove(&key);
+        }
+        self.was.clear();
+    }
+
     /// Takes in what a batch did; the changes are the files that are not as the app sent them.
     pub fn landed(&mut self, saved: &Saved, kind: impl Fn(&str, &[u8]) -> Kind) -> Vec<Change> {
         let mut out = Vec::new();
-        self.new.clear();
-        self.back.clear();
+        self.start();
         for l in &saved.landed {
             if !l.tracked {
                 continue;
@@ -701,36 +1143,51 @@ impl Known {
                 // Kept from its delete, and read for the first time.
                 self.new.insert(l.key.clone());
             }
-            self.after.remove(&l.key);
             self.stuck.remove(&l.key);
             self.missing.remove(&l.key);
+            for met in &l.met {
+                Arc::make_mut(&mut self.past).push(lineage::version_of(met), met.clone());
+            }
+            // What the app shows, before the names go that are written now.
+            let copy_of = match l.now.as_ref().map(|bytes| kind(&l.key, bytes)) {
+                Some(Kind::CopyOf(main)) => {
+                    self.copies.insert(l.key.clone(), main.clone());
+                    Some(main)
+                }
+                _ => self.copies.get(&l.key).cloned(),
+            };
+            let mut deleted_by_somebody = false;
             if l.sent.is_some() {
-                self.also.remove(&l.key);
+                self.deleted.remove(&l.key);
+                self.first.remove(&l.key);
+                self.first.values_mut().for_each(|others| {
+                    others.remove(&l.key);
+                });
+            } else {
+                // Only now: a file that moved while an edit of it was written is still to go.
+                self.after.remove(&l.key);
+                deleted_by_somebody = self.held.remove(&l.key).is_none() && copy_of.is_none();
             }
             if let Some(chain) = &l.chain {
                 self.chains.insert(l.key.clone(), chain.clone());
             }
             let known = l.now.as_ref().is_none_or(|bytes| kind(&l.key, bytes) != Kind::Unreadable);
-            if l.other && known {
-                let base = match (&l.sent, &l.now) {
-                    (Some(sent), _) => Against::Base(Some(sent.clone())),
-                    // Kept from its delete.
-                    (None, Some(now)) => {
-                        let seen = self.seen.get(&l.key).map(|s| (&s.version, s.bytes.as_slice()));
-                        against(&lineage::version_of(now), seen, &self.past, &self.seen, false)
+            if (l.other || l.unsure) && known {
+                let now = l.now.as_deref().unwrap_or_default();
+                let version = lineage::version_of(now);
+                let against = match (&l.sent, &copy_of) {
+                    (Some(sent), _) if l.unsure => Against::Unsure(Some(sent.clone())),
+                    (Some(sent), _) => Against::Base(sent.clone()),
+                    // Kept from its delete: a copy is one of its file, not of itself.
+                    (None, Some(main)) => self.against_copy(&version, self.own(main).as_ref()),
+                    (None, None) => {
+                        against(&version, self.own(&l.key).as_ref(), &self.past, &self.seen, Place::Over)
                     }
-                    (None, None) => Against::Base(None),
                 };
-                out.push(Change {
-                    key: l.key.clone(),
-                    old: base == Against::Nothing,
-                    base: match base {
-                        Against::Base(base) => base,
-                        Against::Nothing => None,
-                    },
-                    now: l.now.clone(),
-                    copy_of: self.copies.get(&l.key).cloned(),
-                });
+                if l.now.is_some() {
+                    self.was.insert(l.key.clone(), self.seen.get(&l.key).cloned());
+                    out.push(Change { saved: l.sent.is_some(), ..Change::of(&l.key, now, against, copy_of) });
+                }
             }
             if l.made_again {
                 if let Some(seen) = self.seen.get(&l.key) {
@@ -741,8 +1198,23 @@ impl Known {
             let new = l.now.as_ref().filter(|_| known).map(|bytes| Seen::new(bytes.clone(), l.stamp.clone()));
             if new.is_none() {
                 self.copies.remove(&l.key);
+                if let Some(before) = self.seen.get(&l.key).filter(|_| deleted_by_somebody) {
+                    self.deleted.insert(l.key.clone(), before.clone());
+                }
             }
+            let gave = self.seen.get(&l.key).filter(|_| l.gave_way).map(|file| file.version.clone());
             self.replace(&l.key, new);
+            self.absorb(l);
+            // What was named meanwhile (the record moved here while this was written) is named by the next write.
+            if deleted_by_somebody || l.sent.is_some() && self.says_all(&l.key) {
+                self.also.remove(&l.key);
+                self.changed.remove(&l.key);
+            }
+            if let Some(gave) = gave {
+                self.give_way(&l.key, &gave);
+            } else if deleted_by_somebody || l.sent.is_some() {
+                self.hand_out_again(&l.key, deleted_by_somebody);
+            }
         }
         for (write, _) in &saved.failed {
             // It may be on the disk all the same: its event is never given to another text.
@@ -754,7 +1226,34 @@ impl Known {
                 *entry = (bytes.clone(), Instant::now());
             }
         }
+        // What a save merged already comes first: the others are merged against what it wrote.
+        out.sort_by_key(|change| !change.saved);
         out
+    }
+
+    /// What the write `l` has put into its file, and the line there has left out.
+    fn absorb(&mut self, l: &Landed) {
+        let Some(file) = self.seen.get(&l.key).filter(|_| l.sent.is_some()).map(|file| file.version.clone()) else {
+            return;
+        };
+        // Another file of the record goes only for a new version ([`Holder::newer`]).
+        let others = self.after.keys().filter(|old| l.chain.is_some() && self.leads_to(old, &l.key));
+        let copies = self.copies.iter().filter(|(_, main)| **main == l.key).map(|(copy, _)| copy);
+        let absorbed: Vec<String> = copies
+            .chain(others)
+            .filter_map(|key| self.seen.get(key))
+            .filter(|one| l.also.holds(&one.version.line) && !one.version.is_held_by(&file))
+            .map(|one| one.version.id.clone())
+            .collect();
+        for id in absorbed {
+            self.absorbed.insert(id, file.clone());
+        }
+        // The files that are gone need no writing of this one any more.
+        let is_done = |old: &String| !self.seen.contains_key(old) && self.leads_to(old, &l.key);
+        let done: Vec<String> = self.after.keys().filter(|old| is_done(old)).cloned().collect();
+        for old in done {
+            self.after.remove(&old);
+        }
     }
 
     /// Takes in a scan: the files whose text changed, then a sync tool's copies, then the files that are
@@ -763,8 +1262,7 @@ impl Known {
     pub fn take(&mut self, scan: Scan, kind: impl Fn(&str, &[u8]) -> Kind) -> Vec<Change> {
         let mut out = Vec::new();
         self.unread.clear();
-        self.new.clear();
-        self.back.clear();
+        self.start();
         let mut files = Vec::new();
         let mut copies = Vec::new();
         for file in scan.files {
@@ -792,77 +1290,61 @@ impl Known {
             let new = Seen::new(bytes, stamp);
             let Some(before) = self.seen.get(&key).cloned() else {
                 // Back after it was deleted elsewhere: the app's version was made from the one before.
-                let base = match self.former.remove(&key) {
+                let base = match self.former.get(&key).cloned() {
                     Some(former) => {
                         self.back.insert(key.clone());
-                        self.against(&new.bytes, &former)
+                        self.against(&new.bytes, &key, &former)
                     }
                     None => {
                         self.new.insert(key.clone());
-                        Against::Base(None)
+                        Against::Unsure(None)
                     }
                 };
-                out.push(Change {
-                    key: key.clone(),
-                    old: base == Against::Nothing,
-                    base: match base {
-                        Against::Base(base) => base,
-                        Against::Nothing => None,
-                    },
-                    now: Some(new.bytes.clone()),
-                    copy_of: None,
-                });
+                out.push(Change::of(&key, &new.bytes, base, None));
+                self.was.insert(key.clone(), None);
                 self.replace(&key, Some(new));
                 continue;
             };
-            if before.version.text != new.version.text {
+            let mut gave_way = false;
+            if before.version.text != new.version.text || self.own(&key).is_some_and(|own| !own.has_text_of(&new.version)) {
                 let aside = self.aside(&key, &before.version);
-                let base = against(
-                    &new.version,
-                    Some((&before.version, &before.bytes)),
-                    &self.past,
-                    &self.seen,
-                    !aside.is_empty(),
-                );
+                let place = self.place_of(&key, &before.version);
+                let base = against(&new.version, self.own(&key).as_ref(), &self.past, &self.seen, place);
                 for copy in &aside {
                     self.name(&key, &copy.line);
                 }
-                out.push(Change {
-                    key: key.clone(),
-                    old: base == Against::Nothing,
-                    base: match base {
-                        Against::Base(base) => base,
-                        Against::Nothing => None,
-                    },
-                    now: Some(new.bytes.clone()),
-                    copy_of: None,
-                });
+                gave_way = gives_way(&new.version, &before.version, &before.bytes, &base);
+                self.was.insert(key.clone(), Some(before.clone()));
+                out.push(Change::of(&key, &new.bytes, base, None));
             }
             // What the app shows was made from the version before too.
-            let gives_way = gives_way(&new.version, &before.version, !self.aside(&key, &before.version).is_empty());
-            if !gives_way && !before.version.is_before(&new.version) && before.version.id != new.version.id {
+            if !gave_way && !before.version.is_before(&new.version) && before.version.id != new.version.id {
                 self.name(&key, &before.version.line);
             }
             self.replace(&key, Some(new));
+            if gave_way {
+                self.give_way(&key, &before.version);
+            }
         }
+        // The app merges one after the other: what it shows holds the ones before, and an older copy comes before
+        // the one that was made from it.
+        copies.sort_by_key(|(key, _)| self.seen.get(key).map(|copy| (copy.version.at(), copy.version.id.clone())));
+        let mut merged: BTreeMap<String, Line> = BTreeMap::new();
         for (key, main) in copies {
             let Some(copy) = self.seen.get(&key) else {
                 continue;
             };
-            let base = match self.seen.get(&main) {
-                None => Against::Base(None),
-                Some(main) => self.against_copy(&copy.version, &main.version, &main.bytes),
+            let before = merged.entry(main.clone()).or_default();
+            let base = match self.own(&main) {
+                None => Against::Unsure(None),
+                Some(mut own) => {
+                    own.line = own.line.join(before);
+                    self.against_copy(&copy.version, Some(&own))
+                }
             };
-            out.push(Change {
-                key,
-                old: base == Against::Nothing,
-                base: match base {
-                    Against::Base(base) => base,
-                    Against::Nothing => None,
-                },
-                now: Some(copy.bytes.clone()),
-                copy_of: Some(main),
-            });
+            *before = before.join(&copy.version.line);
+            out.push(Change::of(&key, &copy.bytes, base, Some(main)));
+            self.was.insert(key, None);
         }
         let missing: BTreeSet<String> = scan.gone.into_iter().collect();
         for key in &missing {
@@ -889,6 +1371,8 @@ impl Known {
             now: None,
             old: false,
             copy_of: None,
+            unsure: false,
+            saved: false,
         })
     }
 
@@ -976,6 +1460,16 @@ struct Done {
     made_again: bool,
     /// What this window wrote, when it did.
     chain: Option<Chain>,
+    unsure: bool,
+    met: Vec<Vec<u8>>,
+    gave_way: bool,
+}
+
+impl Done {
+    /// The file is `now`, and nothing was written.
+    fn left(now: Option<Vec<u8>>) -> Done {
+        Done { other: now.is_some(), now, made_again: false, chain: None, unsure: false, met: Vec::new(), gave_way: false }
+    }
 }
 
 /// Why a write did not land.
@@ -1006,19 +1500,19 @@ pub fn save(drive: &dyn Drive, batch: Vec<Checked>, merge: MergeFn) -> Saved {
         }
     }
     // A delete that waits for a write goes after it, wherever it stands in the batch.
-    let (now, later): (Vec<Checked>, Vec<Checked>) = batch.into_iter().partition(|c| c.after.is_none());
+    let (now, mut later): (Vec<Checked>, Vec<Checked>) = batch.into_iter().partition(|c| c.after.is_empty());
+    later.sort_by_key(|c| matches!(c.write, Write::Delete { .. }));
     for item in now.into_iter().chain(later) {
         let key = item.write.key().to_string();
         if item.company && folder_of(&key).is_some_and(|folder| away.contains(folder)) {
             out.failed.push((item.write, String::from(AWAY)));
             continue;
         }
-        if let Some(first) = &item.after {
-            let failed_now = |(w, _): &(Write, String)| matches!(w, Write::Put { key, .. } if key == first);
-            if item.waits || out.failed.iter().any(failed_now) {
-                out.failed.push((item.write, format!("{first} is not written yet")));
-                continue;
-            }
+        let failed = |first: &String| out.failed.iter().any(|(w, _)| matches!(w, Write::Put { key, .. } if key == first));
+        if let Some(first) = item.after.iter().find(|first| item.waits || failed(first)) {
+            let why = format!("{first} is not written yet");
+            out.failed.push((item.write, why));
+            continue;
         }
         let tracked = item.base != Base::Untracked;
         let result = match &item.write {
@@ -1026,7 +1520,7 @@ pub fn save(drive: &dyn Drive, batch: Vec<Checked>, merge: MergeFn) -> Saved {
             Write::Delete { .. } => delete(drive, &key, &item),
         };
         match result {
-            Ok(Done { now, other, made_again, chain }) => {
+            Ok(Done { now, other, made_again, chain, unsure, met, gave_way }) => {
                 let stamp = match (&now, tracked) {
                     // Read again by the next scan when it was written just now, so a coarse date is no harm.
                     (Some(_), true) => drive.head(&key).map(|i| list_stamp(&i)).unwrap_or_default(),
@@ -1044,6 +1538,10 @@ pub fn save(drive: &dyn Drive, batch: Vec<Checked>, merge: MergeFn) -> Saved {
                     tracked,
                     made_again,
                     chain,
+                    unsure,
+                    met,
+                    gave_way,
+                    also: item.also,
                 });
             }
             Err(Stop::Failed(why)) => out.failed.push((item.write, why)),
@@ -1144,6 +1642,9 @@ fn put(
         other,
         made_again,
         chain,
+        unsure: false,
+        met: Vec::new(),
+        gave_way: false,
     };
     let base = match &item.base {
         Base::Untracked => {
@@ -1153,10 +1654,13 @@ fn put(
         Base::Absent => None,
         Base::Bytes(bytes) => Some(bytes.as_slice()),
     };
-    // What the app's version was made from: its file, or the one it had before it moved here.
-    let known = base.or(item.moved_from.as_deref()).map(|bytes| (lineage::version_of(bytes), bytes));
+    // What the app's version was made from: its file, or the newest of those it had before it moved here.
+    let newest = item.sources.values().max_by_key(|file| (file.version.at(), &file.version.id));
+    let known = base.or(newest.map(|file| file.bytes.as_slice())).map(|bytes| (lineage::version_of(bytes), bytes));
     let my_line = known.as_ref().map(|(v, _)| v.line.clone()).unwrap_or_default();
     let my_text = lineage::version_of(mine).text;
+    let own = known.as_ref().map(|(version, bytes)| Own::of(version, bytes, Some(&item.also)));
+    let mut found: Vec<Vec<u8>> = Vec::new();
     let mut looks = 0;
     for _ in 0..ROUNDS {
         let there = look(drive, key)?;
@@ -1169,16 +1673,24 @@ fn put(
             continue;
         };
         let version = lineage::version_of(theirs);
-        let gives_way = known.as_ref().is_some_and(|(v, _)| gives_way(&version, v, item.aside));
-        let line = if gives_way { version.line.clone() } else { version.line.join(&my_line) };
-        let line = line.join(&item.also);
-        let merged = match against(&version, known.as_ref().map(|(v, b)| (v, *b)), &item.past, &Files::new(), item.aside) {
-            Against::Nothing => Merged::One(mine.to_vec()),
-            // Nobody changed it since.
-            Against::Base(Some(b)) if lineage::version_of(&b).text == version.text => Merged::One(mine.to_vec()),
-            Against::Base(_) if my_text == version.text => Merged::One(mine.to_vec()),
-            Against::Base(b) => merge(key, b.as_deref(), mine, theirs),
+        // A file that moved here meets one it has never seen.
+        let place = match (item.aside, base) {
+            (true, _) => Place::Copied,
+            (false, Some(_)) => Place::Over,
+            (false, None) => Place::Beside,
         };
+        let met = against(&version, own.as_ref(), &item.past, &item.sources, place);
+        let gives_way = known.as_ref().is_some_and(|(v, bytes)| gives_way(&version, v, bytes, &met));
+        let line = if gives_way { version.line.clone() } else { version.line.join(&my_line) };
+        let mut line = line.join(&item.also);
+        // Nobody changed it since, or the same was done.
+        let is_base = |base: &[u8]| lineage::version_of(base).text == version.text;
+        let is_done = met == Against::Nothing || my_text == version.text || matches!(&met, Against::Base(b) if is_base(b));
+        let merged = if is_done { Merged::One(mine.to_vec()) } else { merge(key, met.base(), mine, theirs) };
+        if known.as_ref().is_none_or(|(v, _)| v.id != version.id) && !found.contains(theirs) {
+            // A base of later merges.
+            found.push(theirs.clone());
+        }
         let text = match merged {
             Merged::One(text) => text,
             // The version that lost first: a crash after it leaves one too many, not one too few.
@@ -1204,26 +1716,39 @@ fn put(
         let new_text = lineage::version_of(&text).text;
         let other = new_text != my_text;
         let as_there = new_text == version.text;
-        if as_there && (item.also == Line::default() || version.line.holds(&item.also)) {
-            return Ok(done(theirs.clone(), other, false, None));
+        if as_there && !gives_way && known.as_ref().is_some_and(|(v, _)| item.changed || v.text != my_text) {
+            // No new version that would hold the edits: they are named by themselves ([`Known::name_edits`]).
+            if let Some(edits) = line_of_edits(mine, &my_line.join(&item.also)) {
+                line = line.join(&edits);
+            }
+        }
+        let is_over = |line: &Line| item.sources.values().all(|old| {
+            let old = &old.version.line;
+            line.holds(old) && !old.holds(line)
+        });
+        let unsure = met.is_unsure() && !is_done;
+        // It says all that is in it: also what the app's version was made from, which may still come as a copy.
+        if as_there && version.line.says(&line) && is_over(&version.line) {
+            return Ok(Done { unsure, met: found, gave_way: gives_way, ..done(theirs.clone(), other, false, None) });
         }
         // The text that is there, with one more version it holds: no new one, so that two devices write the
         // same file.
-        let (bytes, chain) = if as_there && version.says {
-            (lineage::with_line(&text, &line), None)
+        let named = lineage::with_line(&text, &line);
+        let (bytes, chain) = if as_there && version.says && is_over(&lineage::version_of(&named).line) {
+            (named, None)
         } else {
             let (bytes, chain) = lineage::made_in(&text, &line, &item.chain);
             (bytes, Some(chain))
         };
         if put_over(drive, key, &bytes, Some(tag))? {
-            return Ok(done(bytes, other, false, chain));
+            return Ok(Done { unsure, met: found, gave_way: gives_way, ..done(bytes, other, false, chain) });
         }
     }
     Err(Stop::Failed(format!("{key} keeps changing")))
 }
 
 fn delete(drive: &dyn Drive, key: &str, item: &Checked) -> Result<Done, Stop> {
-    let gone = Done { now: None, other: false, made_again: false, chain: None };
+    let gone = Done::left(None);
     if item.base == Base::Untracked {
         drive.delete(key)?;
         return Ok(gone);
@@ -1242,7 +1767,14 @@ fn delete(drive: &dyn Drive, key: &str, item: &Checked) -> Result<Done, Stop> {
             .is_some_and(|v| matches!(lineage::relate(&version, v), Relation::Same | Relation::Older));
         if !seen {
             // Edited elsewhere since: the edit stays.
-            return Ok(Done { now: Some(theirs), other: true, made_again: false, chain: None });
+            return Ok(Done::left(Some(theirs)));
+        }
+        if let Some(holder) = &item.holder {
+            if !holder.holds(drive, &version)? {
+                // The file that stays is not there, or is another version since: this one stays too, and the app
+                // looks at both again.
+                return Ok(Done::left(Some(theirs)));
+            }
         }
         let Some(tag) = tag else {
             drive.delete(key)?;
@@ -1290,3 +1822,7 @@ pub fn derived_id(parts: &[&[u8]]) -> String {
 #[cfg(test)]
 #[path = "shared_files_test.rs"]
 mod shared_files_test;
+
+#[cfg(test)]
+#[path = "rough_test.rs"]
+pub(crate) mod rough;

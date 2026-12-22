@@ -11,14 +11,14 @@ use crate::{
 
 /// A card as the apps' records are: a JSON file.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-struct Card {
-    id: String,
-    name: String,
-    tags: Vec<String>,
+pub(super) struct Card {
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) tags: Vec<String>,
 }
 
 impl Card {
-    fn new(id: &str, name: &str, tags: &[&str]) -> Card {
+    pub(super) fn new(id: &str, name: &str, tags: &[&str]) -> Card {
         Card { id: id.into(), name: name.into(), tags: tags.iter().map(|t| (*t).to_string()).collect() }
     }
 
@@ -50,25 +50,29 @@ impl Record for Card {
     }
 }
 
-struct Device {
-    drive: LocalDrive,
-    cards: Vec<Card>,
-    queue: WriteQueue,
-    known: Known,
+pub(super) struct Device {
+    pub(super) drive: LocalDrive,
+    pub(super) cards: Vec<Card>,
+    pub(super) queue: WriteQueue,
+    pub(super) known: Known,
 }
 
 impl Device {
-    fn on(dir: &TempDir) -> Device {
+    pub(super) fn on(dir: &TempDir) -> Device {
+        Device::in_window(dir, azul_storage::ids::random_seed())
+    }
+    /// As [`Device::on`]; two devices with the same numbers do the same.
+    pub(super) fn in_window(dir: &TempDir, window: u64) -> Device {
         let mut d = Device {
             drive: LocalDrive::new(&dir.0),
             cards: Vec::new(),
             queue: WriteQueue::new(),
-            known: Known::new(),
+            known: Known::in_window(window),
         };
         d.look();
         d
     }
-    fn look(&mut self) -> News {
+    pub(super) fn look(&mut self) -> News {
         let Ok(found) = scan(&self.drive, &["c/"], |_| true, &self.known.stamps()) else {
             return News::default();
         };
@@ -77,7 +81,7 @@ impl Device {
             .take(found, kind::<Card>);
         apply(&mut self.cards, &mut self.queue, &mut self.known, &changes)
     }
-    fn save(&mut self) -> News {
+    pub(super) fn save(&mut self) -> News {
         let Some(batch) = self.queue.take() else {
             return News::default();
         };
@@ -86,14 +90,14 @@ impl Device {
         let changes = self.known.landed(&saved, kind::<Card>);
         apply(&mut self.cards, &mut self.queue, &mut self.known, &changes)
     }
-    fn put(&mut self, card: Card) {
+    pub(super) fn put(&mut self, card: Card) {
         self.queue.put(card.key(), card.bytes());
         match self.cards.iter().position(|c| c.id == card.id) {
             Some(i) => self.cards[i] = card,
             None => self.cards.push(card),
         }
     }
-    fn settle(&mut self) {
+    pub(super) fn settle(&mut self) {
         for _ in 0..4 {
             self.look();
             self.save();
@@ -310,10 +314,10 @@ fn two_merges_in_a_row_with_a_full_disk_lose_no_record() {
     // B goes into A, then A into C, in one batch.
     x.put(Card::new("a", "Ann + Bo, only here", &["home"]));
     x.queue.delete("c/b.card".into());
-    x.known.delete_after("c/b.card".into(), "c/a.card".into());
+    x.known.delete_for("c/b.card".into(), "c/a.card".into());
     x.put(Card::new("c", "Cy + Ann + Bo, only here", &["home"]));
     x.queue.delete("c/a.card".into());
-    x.known.delete_after("c/a.card".into(), "c/c.card".into());
+    x.known.delete_for("c/a.card".into(), "c/c.card".into());
     let batch = x.queue.take().expect("a batch");
     let full = Full { drive: &x.drive, refuses: "c/c.card".into() };
     let saved = save(&full, x.known.checked(batch, &x.queue, |_| true), merge_file::<Card>);

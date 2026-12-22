@@ -15,12 +15,14 @@
 
 use std::collections::BTreeMap;
 
-use azul_storage::{ids::random_seed, sigv4::sha256_hex};
+use azul_storage::sigv4::sha256_hex;
 
 use crate::content_line::fold;
 
-/// The most runs a line names: the ones with the oldest events are forgotten.
+/// The most runs the line of a file names: the ones with the oldest events are forgotten.
 const MOST: usize = 32;
+/// The end of a line that left out older runs.
+const CUT: &str = " ~";
 /// The hex digits of a run's name and of a check.
 const DIGITS: usize = 12;
 /// The key of a JSON file's line, and the property of a vCard's.
@@ -44,6 +46,8 @@ pub struct Line {
     heads: Vec<Event>,
     /// For each run its newest event; the older ones of the run are in it too.
     runs: BTreeMap<String, u32>,
+    /// Older runs were left out: a version that is not named may be in it all the same.
+    is_cut: bool,
 }
 
 /// A version of a file.
@@ -81,6 +85,16 @@ pub struct Chain {
     last: Option<Event>,
     /// The last one of its own run, which nobody else adds to.
     own: Option<Event>,
+    /// The number of the window: no other one has it.
+    window: u64,
+}
+
+impl Chain {
+    /// The same events, written by the window with this number.
+    #[must_use]
+    pub fn of_window(self, window: u64) -> Chain {
+        Chain { window, ..self }
+    }
 }
 
 fn digest(text: &str) -> String {
@@ -91,7 +105,7 @@ fn digest(text: &str) -> String {
 
 impl Line {
     fn of(event: Event) -> Line {
-        Line { runs: BTreeMap::from([(event.run.clone(), event.at)]), heads: vec![event] }
+        Line { runs: BTreeMap::from([(event.run.clone(), event.at)]), heads: vec![event], is_cut: false }
     }
 
     fn has(&self, event: &Event) -> bool {
@@ -102,6 +116,25 @@ impl Line {
     #[must_use]
     pub fn holds(&self, other: &Line) -> bool {
         !other.heads.is_empty() && other.heads.iter().all(|event| self.has(event))
+    }
+
+    /// Whether every event that `one` and `two` share is in this line: a version with it is what both were made from,
+    /// and not one before that.
+    #[must_use]
+    pub fn holds_all_of_both(&self, one: &Line, two: &Line) -> bool {
+        one.runs.iter().all(|(run, at)| {
+            let both = two.runs.get(run).map(|other| *at.min(other));
+            both.is_none_or(|both| self.runs.get(run).is_some_and(|own| *own >= both))
+        })
+    }
+
+    /// Whether the line names the newest events of `other`, or has left out such old ones: then it cannot say whether they
+    /// are in it, and writing them into it is no use.
+    #[must_use]
+    pub fn says(&self, other: &Line) -> bool {
+        let oldest = self.runs.iter().map(|(run, at)| Event { at: *at, run: run.clone() }).min();
+        let is_left_out = |event: &Event| self.is_cut && oldest.as_ref().is_some_and(|oldest| event < oldest);
+        !other.heads.is_empty() && other.heads.iter().all(|event| self.has(event) || is_left_out(event))
     }
 
     /// The highest count.
@@ -115,11 +148,10 @@ impl Line {
         let mut line = self.clone();
         line.runs.insert(event.run.clone(), event.at);
         line.heads = vec![event.clone()];
-        line.cut();
-        (line, event)
+        (line.short(), event)
     }
 
-    /// Two lines as one, the same whichever is first.
+    /// Two lines as one, the same whichever is first. It may be longer than the one of a file.
     #[must_use]
     pub fn join(&self, other: &Line) -> Line {
         let mut out = Line::default();
@@ -132,19 +164,24 @@ impl Line {
         }
         out.heads.sort();
         out.heads.dedup();
-        out.cut();
+        out.is_cut = self.is_cut || other.is_cut;
         out
     }
 
-    fn cut(&mut self) {
+    /// The line as a file says it. What is left out depends on nothing but the events: else two devices that name the
+    /// same versions would write two lines, again and again.
+    fn short(&self) -> Line {
         if self.runs.len() <= MOST {
-            return;
+            return self.clone();
         }
         let mut all: Vec<Event> = self.runs.iter().map(|(run, at)| Event { at: *at, run: run.clone() }).collect();
-        all.sort_by_key(|event| (!self.heads.contains(event), std::cmp::Reverse(event.clone())));
+        all.sort_by(|x, y| y.cmp(x));
         all.truncate(MOST);
-        self.heads.retain(|event| all.contains(event));
-        self.runs = all.into_iter().map(|event| (event.run, event.at)).collect();
+        Line {
+            heads: self.heads.iter().filter(|event| all.contains(event)).cloned().collect(),
+            runs: all.into_iter().map(|event| (event.run, event.at)).collect(),
+            is_cut: true,
+        }
     }
 
     /// The entries of the line, the newest first.
@@ -155,13 +192,21 @@ impl Line {
             let mark = if self.heads.contains(event) { "*" } else { "" };
             format!("{mark}{}.{}", event.run, event.at)
         };
-        all.iter().map(entry).collect::<Vec<_>>().join(" ")
+        let mut text = all.iter().map(entry).collect::<Vec<_>>().join(" ");
+        if self.is_cut {
+            text.push_str(CUT);
+        }
+        text
     }
 
     /// The entries `text` says; those that are none are left out.
     fn read<'a>(entries: impl Iterator<Item = &'a str>) -> Line {
         let mut line = Line::default();
-        for entry in entries.take(MOST) {
+        for entry in entries.take(MOST + 1) {
+            if entry == CUT.trim() {
+                line.is_cut = true;
+                continue;
+            }
             let (head, entry) = entry.strip_prefix('*').map_or((false, entry), |entry| (true, entry));
             let Some((run, at)) = entry.split_once('.') else {
                 continue;
@@ -267,19 +312,20 @@ pub fn version_of(bytes: &[u8]) -> Version {
 
 /// The line of the next version, `rest` made from the ones `line` names, and what this window wrote then.
 fn next(rest: &str, line: &Line, chain: &Chain) -> (Line, Chain) {
+    let line = &line.short();
     let one = line.heads.len() == 1;
     // Its own run goes on only when the last event of it is in the line: a line says that everything before
     // an event is in it too.
     let own = chain.own.as_ref().filter(|e| one && line.runs.get(&e.run) == Some(&e.at)).map(|e| e.run.clone());
     // The second save in a row starts one.
     let again = one && line.heads.first() == chain.last.as_ref();
-    let own = own.or_else(|| again.then(|| digest(&format!("{} {}", random_seed(), random_seed()))));
+    let own = own.or_else(|| again.then(|| digest(&format!("{}\n{rest}\n{}", chain.window, line.text()))));
     let is_own = own.is_some();
     // A merge, or the first save: named after what it holds.
     let run = own.unwrap_or_else(|| digest(&format!("{rest}\nmade from\n{}", line.text())));
     let (line, event) = line.then(run);
     let own = if is_own { Some(event.clone()) } else { chain.own.clone() };
-    (line, Chain { last: Some(event), own })
+    (line, Chain { last: Some(event), own, window: chain.window })
 }
 
 /// `bytes` with a line that says that it is a new version made from the ones `from` names. A file that is
@@ -306,6 +352,7 @@ pub fn with_line(bytes: &[u8], line: &Line) -> Vec<u8> {
         return bytes.to_vec();
     };
     let (rest, _) = split(text);
+    let line = &line.short();
     let said = format!("{} {}", check(&rest, line), line.text());
     if is_vcard(&rest) {
         // The last line that is the end: a note may hold the words too.
@@ -366,6 +413,19 @@ impl Version {
     #[must_use]
     pub fn is_held_by(&self, other: &Version) -> bool {
         self.id != other.id && (other.line.holds(&self.line) || self.is_before(other))
+    }
+
+    /// Whether the two hold the same events and are two texts all the same: two devices merged them, each for
+    /// itself. No edit is in one and not in the other.
+    #[must_use]
+    pub fn is_twin_of(&self, other: &Version) -> bool {
+        self.text != other.text && other.line.holds(&self.line) && self.line.holds(&other.line)
+    }
+
+    /// Whether `other` is this version or holds it.
+    #[must_use]
+    pub fn goes_on_in(&self, other: &Version) -> bool {
+        self.id == other.id || self.is_held_by(other)
     }
 
     /// As [`Version::is_before`], by the events alone.

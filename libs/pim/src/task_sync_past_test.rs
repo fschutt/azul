@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use chrono::{Duration, NaiveDate};
 
 use super::{
+    sim::{all_end_well, Rng},
     task_sync_test::{dump, noon, two, Device},
     *,
 };
@@ -219,6 +220,285 @@ fn a_copy_in_the_old_list_is_merged_and_goes() {
     assert_eq!(*z.task("a"), t);
 }
 
+/// The keys of the task `a`, a sync tool's copies left out.
+fn files_of_a(d: &Device) -> Vec<String> {
+    files(d).into_keys().filter(|k| k.ends_with("/a.json")).collect()
+}
+
+/// Seed 4 of three devices and a server, at master 4f6669e197. The tool keeps x's own version as a copy. Then x finds in
+/// one look that another version has the place of its own, and that a third device moved the task. What is merged goes into the
+/// file in the other list, which has to name the own version: else the copy counts as one nobody has seen.
+#[test]
+fn a_copy_that_was_merged_before_the_task_moved_is_not_merged_again() {
+    let (dir, x, _y) = two();
+    x.drive.put("tasks/work/list.json", &x.drive.get("tasks/home/list.json").unwrap()).unwrap();
+    let mut first = x.task("a").clone();
+    for tag in ["one", "two", "three"] {
+        first.add_tag(tag);
+    }
+    first.touch(noon() + Duration::hours(1));
+    let zero = lineage::made_from(task_to_json(&first).as_bytes(), &lineage::version_of(&x.drive.get(FILE).unwrap()).line);
+    // x's own version: it is all that x knows after its start.
+    let mut own = first.clone();
+    own.add_tag("of x");
+    own.touch(noon() + Duration::hours(2));
+    let own = lineage::made_from(task_to_json(&own).as_bytes(), &lineage::version_of(&zero).line);
+    x.drive.put(FILE, &own).unwrap();
+    let mut x = Device::on(&dir, noon());
+    // The other devices: one took a tag away, the next one made of that moved the task.
+    let mut from_y = first.clone();
+    from_y.tags.retain(|t| t != "one");
+    from_y.touch(noon() + Duration::hours(3));
+    let from_y_file = lineage::made_from(task_to_json(&from_y).as_bytes(), &lineage::version_of(&zero).line);
+    let mut from_z = from_y.clone();
+    from_z.list = "work".into();
+    from_z.touch(noon() + Duration::hours(4));
+    let from_z = lineage::made_from(task_to_json(&from_z).as_bytes(), &lineage::version_of(&from_y_file).line);
+    // The copy first, and a look before the rest: it is the version x shows, so nothing is merged yet.
+    x.drive.put(COPY, &own).unwrap();
+    x.look();
+    x.drive.put(FILE, &from_y_file).unwrap();
+    x.drive.put("tasks/work/a.json", &from_z).unwrap();
+    x.look();
+    assert_eq!(x.task("a").list, "work");
+    // What the user takes away now stays away, also after the saves.
+    x.edit("a", |t| t.tags.retain(|t| t != "two"));
+    x.save();
+    let file = lineage::version_of(&x.drive.get("tasks/work/a.json").unwrap());
+    assert!(lineage::version_of(&own).is_held_by(&file), "the file does not say that the own version is in it");
+    let news = x.settle();
+    assert!(!x.task("a").tags.contains(&"two".to_string()), "the tag is back");
+    assert!(x.task("a").tags.contains(&"of x".to_string()));
+    assert!(news.conflicts.is_empty());
+    assert_eq!(files_of_a(&x), ["tasks/work/a.json"]);
+    assert!(!dump(&dir.0).contains("conflicted"));
+}
+
+/// The other half of that seed: a copy whose device had moved the task sends it to that list. The file it had goes, once
+/// the new one says that it was made from it.
+#[test]
+fn a_copy_that_moves_the_task_leaves_no_second_file() {
+    let (dir, mut x, _y) = two();
+    x.list("work");
+    fill(&mut x);
+    x.move_to("a", "work");
+    x.settle();
+    let was = x.drive.get("tasks/work/a.json").unwrap();
+    // On x a tag goes; on y the task goes home, and the tool keeps y's version as a copy.
+    let mut from_y = x.task("a").clone();
+    from_y.list = "home".into();
+    from_y.add_tag("of y");
+    from_y.touch(noon() + Duration::hours(3));
+    x.edit("a", |t| t.tags.retain(|t| t != "urgent"));
+    x.settle();
+    let mine = lineage::version_of(&x.drive.get("tasks/work/a.json").unwrap());
+    let copy = lineage::made_from(task_to_json(&from_y).as_bytes(), &lineage::version_of(&was).line);
+    x.drive.put(COPY, &copy).unwrap();
+    x.settle();
+    let t = x.task("a").clone();
+    assert_eq!((t.list.as_str(), t.tags.clone()), ("home", vec!["of y".to_string()]));
+    assert_eq!(files_of_a(&x), [FILE]);
+    assert!(mine.is_held_by(&lineage::version_of(&x.drive.get(FILE).unwrap())));
+    // The next start reads one file, and nothing comes back.
+    let mut z = Device::on(&dir, noon());
+    let news = z.settle();
+    assert_eq!(*z.task("a"), t);
+    assert!(news.conflicts.is_empty());
+}
+
+/// x starts, takes a tag away and saves. In between another device's version came, made from one x does not have:
+/// the tag is back, and the window says that there were two versions.
+#[test]
+fn a_save_that_meets_a_version_without_a_common_one_says_so() {
+    let (dir, mut x, _y) = two();
+    fill(&mut x);
+    let was = lineage::version_of(&x.drive.get(FILE).unwrap());
+    let mut from_y = x.task("a").clone();
+    from_y.flagged = true;
+    from_y.touch(noon() + Duration::hours(3));
+    let from_y = lineage::made_from(task_to_json(&from_y).as_bytes(), &was.line);
+    x.edit("a", |t| t.notes = "typed on x".into());
+    x.save();
+    let mut z = Device::on(&dir, noon());
+    z.edit("a", |t| t.tags.clear());
+    z.drive.put(FILE, &from_y).unwrap();
+    let news = z.save();
+    assert_eq!(z.task("a").tags, ["urgent"]);
+    assert_eq!(news.conflicts, ["a"]);
+}
+
+/// The task `a` as the file `tasks/<list>/a.json` says it, made from `from`.
+fn version(task: &Task, list: &str, tags: &[&str], minutes: i64, from: &lineage::Line) -> Vec<u8> {
+    let mut t = task.clone();
+    t.list = list.into();
+    t.tags = tags.iter().map(|t| (*t).to_string()).collect();
+    t.touch(noon() + Duration::minutes(minutes));
+    lineage::made_from(task_to_json(&t).as_bytes(), from)
+}
+
+/// Seeds 281 (random ids) and 45 of three devices and a server: the task has two files that hold the same edits, one in
+/// each list, on every device. One device keeps the one, another the other one (each has seen another version both were
+/// made from, in another list), each deletes what is left over, and no file is written: after the sync both are gone.
+#[test]
+fn two_files_with_the_same_edits_do_not_delete_each_other() {
+    for (first, second) in [(1, 2), (2, 1), (1, 1)] {
+        for started in [false, true] {
+            let (dir, a, _y) = two();
+            let task = a.task("a").clone();
+            let zero = lineage::version_of(&a.drive.get(FILE).unwrap()).line;
+            let one = version(&task, "work", &["one"], 1, &zero);
+            let two = version(&task, "third", &["two"], 1, &zero);
+            let both = lineage::version_of(&one).line.join(&lineage::version_of(&two).line);
+            let work = lineage::with_line(&version(&task, "work", &["one", "two"], first, &zero), &both);
+            let third = lineage::with_line(&version(&task, "third", &["one", "two"], second, &zero), &both);
+            let there: BTreeMap<String, Vec<u8>> =
+                [("tasks/work/a.json".to_string(), work), ("tasks/third/a.json".to_string(), third)].into();
+            // Each device has shown one of the two, and one before it, when the other one comes.
+            let ends: Vec<BTreeMap<String, Vec<u8>>> = [("tasks/work/a.json", &one), ("tasks/third/a.json", &two)]
+                .into_iter()
+                .map(|(own, before)| {
+                    let dir = TempDir::create();
+                    let drive = azul_storage::LocalDrive::new(&dir.0);
+                    drive.put(own, before).unwrap();
+                    let mut d = Device::on(&dir, noon());
+                    drive.put(own, &there[own]).unwrap();
+                    d.look();
+                    there.iter().for_each(|(key, bytes)| drive.put(key, bytes).unwrap());
+                    if started {
+                        d.take_all();
+                    }
+                    for _ in 0..3 {
+                        d.look();
+                        d.save();
+                    }
+                    files(&d)
+                })
+                .collect();
+            // The server: a file one side changed or deleted is that on all sides, and an edit beats a delete.
+            let after: Vec<&String> = there
+                .iter()
+                .filter(|(key, was)| {
+                    let now: Vec<Option<&Vec<u8>>> = ends.iter().map(|end| end.get(*key)).collect();
+                    now.iter().all(Option::is_some) || now.iter().flatten().any(|bytes| bytes != was)
+                })
+                .map(|(key, _)| key)
+                .collect();
+            assert!(!after.is_empty(), "no file of the task is left ({first}, {second}, started {started})");
+            drop(dir);
+        }
+    }
+}
+
+/// The file that stays has another version by the time the other one is to be deleted, one that does not hold it: then
+/// both stay.
+#[test]
+fn a_file_goes_only_when_the_one_that_stays_holds_it_on_the_drive() {
+    let (_dir, mut x, _y) = two();
+    x.list("work");
+    x.save();
+    let zero = lineage::version_of(&x.drive.get(FILE).unwrap()).line;
+    let task = x.task("a").clone();
+    x.edit("a", |t| {
+        t.add_tag("mine");
+    });
+    x.save();
+    x.look();
+    x.drive.put("tasks/work/a.json", &version(&task, "work", &["theirs"], 90, &zero)).unwrap();
+    x.look();
+    assert_eq!(x.task("a").list, "work");
+    // Written, and then the delete is held up; meanwhile somebody puts an old version in place.
+    let batch = x.queue.take().expect("a batch");
+    let (puts, deletes): (Vec<Write>, Vec<Write>) = batch.into_iter().partition(|w| matches!(w, Write::Put { .. }));
+    assert_eq!((puts.len(), deletes.len()), (1, 1));
+    let old = version(&task, "work", &["theirs"], 90, &zero);
+    let checked = x.files.checked(deletes, &x.queue);
+    x.drive.put("tasks/work/a.json", &old).unwrap();
+    let saved = save(&x.drive, checked, merge_file);
+    assert!(x.drive.get(FILE).is_ok(), "the only file with the tag of x is gone");
+    assert!(saved.failed.is_empty());
+    x.queue.finish(Vec::new());
+    x.take(|files, book, now| files.take_saved(book, &saved, now));
+    x.settle();
+    assert_eq!(files_of_a(&x), ["tasks/work/a.json"]);
+    let mut tags = x.task("a").tags.clone();
+    tags.sort();
+    assert_eq!(tags, ["mine", "theirs"]);
+}
+
+/// Seed 849 of three devices on one folder. x moved the task to "work" and has not saved. Others made a file there and
+/// one in "third"; x has read the second, not the first. What both were made from is the file x had at home.
+#[test]
+fn a_save_into_a_list_where_a_file_turned_up_undoes_nothing() {
+    let (_dir, mut x, _y) = two();
+    x.list("work");
+    x.list("third");
+    x.edit("a", |t| {
+        t.tags = vec!["one".into(), "two".into()];
+    });
+    x.settle();
+    let task = x.task("a").clone();
+    let zero = lineage::version_of(&x.drive.get(FILE).unwrap()).line;
+    let work = lineage::version_of(&version(&task, "work", &["one", "two"], 60, &zero)).line;
+    x.move_to("a", "work");
+    x.clock += Duration::hours(3);
+    x.edit("a", |t| {
+        t.add_tag("mine");
+    });
+    x.drive.delete(FILE).unwrap();
+    x.drive.put("tasks/third/a.json", &version(&task, "third", &["one", "two"], 70, &work)).unwrap();
+    x.look();
+    x.drive.put("tasks/work/a.json", &version(&task, "work", &["two"], 80, &work)).unwrap();
+    x.save();
+    let news = x.settle();
+    assert!(!x.task("a").tags.contains(&"one".to_string()), "the tag another device took away is back");
+    assert!(x.task("a").tags.contains(&"mine".to_string()));
+    assert!(news.conflicts.is_empty());
+    assert_eq!(files_of_a(&x).len(), 1);
+}
+
+/// Seed 11490: after a start x sees a version with a tag less, and nobody has the one both were made from. The tag stays,
+/// and the window says that there were two versions.
+#[test]
+fn a_removal_that_does_not_come_through_after_a_start_is_told() {
+    let (dir, mut x, _y) = two();
+    x.edit("a", |t| {
+        t.tags = vec!["one".into(), "two".into()];
+    });
+    x.save();
+    let task = x.task("a").clone();
+    let zero = lineage::version_of(&x.drive.get(FILE).unwrap()).line;
+    x.edit("a", |t| {
+        t.add_tag("mine");
+    });
+    x.save();
+    let mut z = Device::on(&dir, noon());
+    z.drive.put(FILE, &version(&task, "home", &["two"], 1, &zero)).unwrap();
+    let news = z.look();
+    assert_eq!(z.task("a").tags.len(), 3);
+    assert_eq!(news.conflicts, ["a"]);
+}
+
+/// A task that is moved by hand before what a look merged into it is written.
+#[test]
+fn a_task_moved_by_hand_after_a_merge_names_what_was_merged() {
+    let (_dir, mut x, _y) = two();
+    x.list("work");
+    fill(&mut x);
+    let was = lineage::version_of(&x.drive.get(FILE).unwrap());
+    let mut from_y = x.task("a").clone();
+    from_y.add_tag("of y");
+    from_y.touch(noon() + Duration::hours(3));
+    let copy = lineage::made_from(task_to_json(&from_y).as_bytes(), &was.line);
+    x.edit("a", |t| t.notes = "typed on x".into());
+    x.save();
+    x.drive.put(COPY, &copy).unwrap();
+    x.look();
+    x.move_to("a", "work");
+    x.save();
+    let file = lineage::version_of(&x.drive.get("tasks/work/a.json").unwrap());
+    assert!(lineage::version_of(&copy).is_held_by(&file));
+}
+
 /// AzMail read the task at its start and has it without a line. AzTasks clears it, `saves` times something is
 /// typed, and perhaps it is moved. Then it is ticked off in AzMail.
 fn ticked_off_in_mail(saves: usize, moved: bool) -> Task {
@@ -323,15 +603,6 @@ fn many_copies_are_all_merged_and_go() {
 
 // ==== At random ====
 
-pub(super) struct Rng(pub(super) u64);
-
-impl Rng {
-    pub(super) fn roll(&mut self, n: u64) -> u64 {
-        self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
-        (self.0 >> 33) % n
-    }
-}
-
 pub(super) fn files(d: &Device) -> BTreeMap<String, Vec<u8>> {
     azul_storage::ops::list_all(&d.drive, "tasks/")
         .unwrap()
@@ -366,13 +637,13 @@ impl World {
     /// The task `a` with twelve tags in the first of three lists, known to both.
     fn new(seed: u64, shared: bool) -> World {
         let dirs = (TempDir::create(), TempDir::create());
-        let mut x = Device::on(&dirs.0, noon());
+        let mut x = Device::in_window(&dirs.0, noon(), seed << 20 | 1 << 10);
         for l in ["home", "work", "third"] {
             x.list(l);
         }
         x.add("a", "home");
         x.save();
-        let y = Device::on(if shared { &dirs.0 } else { &dirs.1 }, noon());
+        let y = Device::in_window(if shared { &dirs.0 } else { &dirs.1 }, noon(), seed << 20 | 2 << 10);
         let mut w = World { dirs, shared, x, y, last: BTreeMap::new(), rng: Rng(seed), copies: 0, log: Vec::new() };
         w.sync();
         w.x.settle();
@@ -497,7 +768,6 @@ impl World {
                 self.note(&format!("{step}: sync"));
                 continue;
             }
-            let dir = if first || self.shared { &self.dirs.0 } else { &self.dirs.1 };
             let d = if first { &mut self.x } else { &mut self.y };
             let word = match what {
                 0 | 1 => {
@@ -519,8 +789,7 @@ impl World {
                     ["moves home", "moves to work", "moves to third"][place]
                 }
                 4 if restart && d.queue.is_idle() => {
-                    let clock = d.clock;
-                    *d = Device::on(dir, clock);
+                    d.take_all();
                     "starts"
                 }
                 5 => {
@@ -554,30 +823,13 @@ impl World {
     }
 }
 
-/// The seeds of the runs at random. `AZ_PIM_RUNS`: how many (a change of the merge wants a thousand once),
-/// `AZ_PIM_SEED`: that one alone, so many times.
-pub(super) fn runs() -> Vec<u64> {
-    let number = |name: &str| std::env::var(name).ok().and_then(|n| n.parse::<u64>().ok());
-    let only = number("AZ_PIM_SEED");
-    (1..=number("AZ_PIM_RUNS").unwrap_or(24)).map(|n| only.unwrap_or(n)).collect()
-}
-
-/// Runs of 5 to 60 steps; the shortest that ends wrong is told with every step of it.
+/// Runs of 5 to 60 steps.
 fn many(moves: bool, shared: bool, restart: bool) {
-    let mut bad = 0;
-    let mut shortest: Option<(u32, String)> = None;
-    let seeds = runs();
-    for seed in &seeds {
+    all_end_well(|seed| {
         let steps = 5 + (seed * 11 % 56) as u32;
         let mut w = World::new(seed * 7919, shared);
-        if let Err(why) = w.run(steps, moves, restart) {
-            bad += 1;
-            if shortest.as_ref().is_none_or(|(n, _)| steps < *n) {
-                shortest = Some((steps, format!("seed {seed}, {steps} steps: {why}\n{}", w.log.join("\n"))));
-            }
-        }
-    }
-    assert!(shortest.is_none(), "{bad} of {} end wrong; {}", seeds.len(), shortest.map_or(String::new(), |(_, why)| why));
+        w.run(steps, moves, restart).map_err(|why| (steps, why, w.log.join("\n")))
+    });
 }
 
 #[test]

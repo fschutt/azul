@@ -27,19 +27,27 @@ pub(super) struct Device {
     pub(super) files: TaskFiles,
     pub(super) typing: Option<String>,
     pub(super) clock: NaiveDateTime,
+    /// The number of the window; the next start has the next one.
+    window: u64,
 }
 
 impl Device {
     pub(super) fn on(dir: &TempDir, clock: NaiveDateTime) -> Device {
+        Device::in_window(dir, clock, azul_storage::ids::random_seed() >> 1)
+    }
+
+    /// As [`Device::on`]; two devices with the same numbers do the same.
+    pub(super) fn in_window(dir: &TempDir, clock: NaiveDateTime, window: u64) -> Device {
         let mut d = Device {
             drive: LocalDrive::new(&dir.0),
             lists: Vec::new(),
             tasks: Vec::new(),
             settings: Settings::default(),
             queue: WriteQueue::new(),
-            files: TaskFiles::new(),
+            files: TaskFiles::in_window(window),
             typing: None,
             clock,
+            window,
         };
         if dir.0.join(TASKS_DIR).is_dir() {
             d.look();
@@ -70,7 +78,8 @@ impl Device {
     /// Forgets the window and reads the folder as a start does.
     pub(super) fn take_all(&mut self) -> News {
         (self.lists, self.tasks) = (Vec::new(), Vec::new());
-        (self.queue, self.files) = (WriteQueue::new(), TaskFiles::new());
+        self.window += 1;
+        (self.queue, self.files) = (WriteQueue::new(), TaskFiles::in_window(self.window));
         self.look()
     }
 
@@ -908,10 +917,30 @@ fn a_move_cut_short_does_not_bring_back_a_removed_step() {
     t.list = "work".into();
     t.subtasks.clear();
     t.touch(x.clock + Duration::minutes(5));
-    x.drive.put(&t.key(), task_to_json(&t).as_bytes()).unwrap();
+    let was = lineage::version_of(&x.drive.get("tasks/home/a.json").unwrap());
+    x.drive.put(&t.key(), &lineage::made_from(task_to_json(&t).as_bytes(), &was.line)).unwrap();
     let mut z = Device::on(&dir, noon());
     z.settle();
     assert!(z.task("a").subtasks.is_empty());
+}
+
+/// The same by a program that does not say what it made the file from: the step may be new in the old file. It stays, and
+/// the window says that there were two versions.
+#[test]
+fn a_move_cut_short_without_a_line_is_told() {
+    let (dir, mut x, _) = two();
+    x.list("work");
+    x.edit("a", |t| t.subtasks.push(crate::task::Subtask { id: "s1".into(), title: "a step".into(), done: false }));
+    x.save();
+    let mut t = x.task("a").clone();
+    t.list = "work".into();
+    t.subtasks.clear();
+    t.touch(x.clock + Duration::minutes(5));
+    x.drive.put(&t.key(), task_to_json(&t).as_bytes()).unwrap();
+    let mut z = Device::on(&dir, noon());
+    let told = z.take_all().conflicts;
+    z.settle();
+    assert_eq!((z.task("a").subtasks.len(), told), (1, vec!["a".to_string()]));
 }
 
 /// y moves a task, x (which has not looked) edits it later. Both look before either writes, again and again.
