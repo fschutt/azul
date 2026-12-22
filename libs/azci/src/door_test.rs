@@ -6,7 +6,7 @@ use azlin_secrets::Zeroizing;
 use azlin_tls::run_ca::Guest;
 
 use super::*;
-use crate::{azci_json::File, door_out::Came, secrets::Values};
+use crate::{azci_json::File, door_out::Came, scratch::Scratch, secrets::Values};
 
 /// What reached the internet: the host, the method, the target, the headers, the body.
 type Sent = Arc<Mutex<Vec<(String, String, String, Vec<(String, String)>, String)>>>;

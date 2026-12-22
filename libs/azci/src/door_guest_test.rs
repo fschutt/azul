@@ -29,7 +29,7 @@ fn a_guest_is_led_to_the_door_and_told_nothing_of_the_word() {
     let via = Via { address: "127.0.0.1:4711".to_string(), word: "Bearer abc".to_string(), loopback: Some(PathBuf::from("/run/user/1/azci-x/job")) };
     let mut args: Vec<String> = ["run", "--net=dns:allow=api.github.com:443", "node", "--", "x"].map(str::to_string).to_vec();
     lead(&mut args, &via);
-    assert_eq!(&args[..4], ["run", "--net-via=127.0.0.1:4711", "--env", "SSL_CERT_FILE=/work/.azci-job/run-ca.pem"]);
+    assert_eq!(&args[..5], ["run", "--net-via=127.0.0.1:4711", "--net-loopback=/run/user/1/azci-x/job", "--env", "SSL_CERT_FILE=/work/.azci-job/run-ca.pem"]);
     assert!(args.ends_with(&["node", "--", "x"].map(str::to_string)) && !args.iter().any(|arg| arg.starts_with("--net=") || arg.contains("abc")));
     assert_eq!(word(&via), ("WASMER_NET_VIA_AUTH", "Bearer abc"));
 }
