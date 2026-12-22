@@ -14944,10 +14944,10 @@
   {
    "id": "linux-wasix-php-children-with-a-variable-of-two-lines",
    "judged": [
-    "wasix-php"
+    "php"
    ],
    "tools": [
-    "wasix-php"
+    "php"
    ],
    "script": "export TWO=$'a\\nb'; php -r 'exec(\"echo a; exit 3\", $o, $c); echo implode($o), \" \", $c, \"\\n\";'",
    "want": 0,
