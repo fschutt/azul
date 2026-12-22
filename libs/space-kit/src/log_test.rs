@@ -12,7 +12,7 @@ use crate::{
 fn ending(log: &Log<'_>) -> Reached {
     let mut at = Reached::START;
     while let Some(bytes) = place(log.space.bucket.as_ref(), &log.key_of(at.lines + 1), LINE_LIMIT).unwrap() {
-        at = at.after(Some(&bytes));
+        at = at.after(&bytes);
     }
     at
 }

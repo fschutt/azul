@@ -26,8 +26,10 @@ mod old_account;
 mod people;
 mod ranks;
 mod removal;
+mod review;
 mod spaces;
 mod stops;
+mod storm;
 
 /// A computer: its keyring outlives its connections.
 pub(crate) struct Computer {

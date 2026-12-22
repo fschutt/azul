@@ -1,7 +1,7 @@
 //! A signed log as files on a drive: numbered places, one file each. What the people log and the chains of the spaces have in common.
 //!
 //! **A place that does not hold is passed over.** Somebody who writes on the drive can put anything at the next number: bytes that are no entry, an
-//! entry that nobody may sign, one that was signed for another place. If a reader stopped there, the account would be over for everybody. So every
+//! entry that was signed for another place. If a reader stopped there, the account would be over for everybody. So every
 //! reader passes over it, by rules that need nothing but the places before it, and all come to the same answer. The hash that the next entry names
 //! holds the bytes that were passed over, too, so nobody exchanges them later.
 //!
@@ -11,17 +11,32 @@
 //! entry like this:
 //!
 //! - when an older program may go on without it (somebody more may do something): it adds the kind, signed by a device that may act, with the same
-//!   fields around `what`;
-//! - when an older program must not go on without it (a right ends, somebody else may act, the form of an entry is another one): it raises the version
-//!   of the account first (`people`, "Versions"). Then an older program stops, and says that it has to be updated.
+//!   fields around `what`, and without a second signature;
+//! - when an older program must not go on without it (a right ends, another key may sign entries of this very log, the form of an entry is another
+//!   one): it raises the version of the account first (`people`, "Versions"). Then an older program stops, and says that it has to be updated.
 //!
 //! **What lies behind the last entry that holds is not taken for certain.** It is read again each time: a damaged file can be mended. The next entry
 //! settles it.
 //!
-//! **A log that is damaged or cut.** A device keeps a copy of every place that it has read, in a folder of its own ([`Kept`]). When a place is gone
-//! from the drive, or holds other bytes that a later entry does not follow, the device puts its copy back ([`mend`]). A device without a copy sees that
-//! something is wrong when an entry was signed by a device that acts and does not follow what lies before it ([`Behind::loose`]), and refuses such a
-//! log until another device has mended it. Whoever can delete on the drive can show such a device an older log; nothing on the drive can tell it.
+//! **A log that is damaged or cut.** A device keeps a copy of every place that it has read, in a folder of its own ([`Kept`]). When the drive has
+//! something else, there are two histories from that place on, and every device that knows both has to choose the same one ([`choose`]):
+//!
+//! 1. one in which nothing holds any more is damage: the other one is put back;
+//! 2. the one with the word that weighs more: an owner's, then an administrator's; in a space that of a manager, then an editor's;
+//! 3. when both have a word of that weight, and one of them is of somebody who is out by the other history, the other one: whoever was put out has
+//!    written over the entry that says so;
+//! 4. in a space the one with the newer key: the files are sealed under it;
+//! 5. the one that has an entry at the first place where the other has only damage;
+//! 6. one that takes a right from somebody before one that does not, and then the one whose first entry has the lower hash;
+//! 7. when both have such a word only of somebody who is out by the other one, those who signed them have put each other out, and nobody can tell who was first. The device goes on with what it has read and adds nothing.
+//!
+//! What the history says that was not chosen is lost. Whoever said it says it again, when his program finds out: an end of a right, a new space, a role.
+//! Entries of that history can be left behind the end of the log. Whoever signed them takes them away when his program finds out
+//! ([`take_back`]).
+//!
+//! A device without a copy sees that something is wrong when an entry was signed by a device that acts and does not follow what lies before it
+//! ([`Behind::loose`]), and refuses such a log until another device has mended it. Whoever can delete on the drive can show such a device an older log;
+//! nothing on the drive can tell it.
 
 use std::{
     collections::BTreeMap,
@@ -39,6 +54,10 @@ const PASSED_OVER: &str = "azlin-space-kit place that is passed over v1";
 const FILE_HASH: &str = "azlin-space-kit file of a place v1";
 /// The most files of one log that are looked at behind a gap, and that one entry says about that they name what never was.
 pub(crate) const LOOKED_AT_MAX: usize = 256;
+/// The most places that were passed over and are looked at again before an entry is added.
+const PASSED_LOOKED_AT: usize = 32;
+/// More places than any log has. A file with such a number is none of a log, and what names such a state names nothing.
+pub(crate) const NUMBER_MAX: u64 = 1 << 50;
 
 /// The bytes at `key`: the first ones of a file that is longer than `limit`, one more than it allows, so that such a file has a hash too.
 pub(crate) fn place(drive: &dyn Drive, key: &str, limit: Limit) -> Result<Option<Vec<u8>>> {
@@ -61,16 +80,22 @@ pub(crate) fn file_hash(bytes: &[u8]) -> String {
     hex(hash32(FILE_HASH, &[bytes]).as_bytes())
 }
 
-/// The numbers of the files in `folder` whose names are exactly those of places from `from` on, with their sizes. Only names that begin with `prefix`
-/// are listed.
-pub(crate) fn numbers(drive: &dyn Drive, folder: &str, prefix: &str, from: u64, key: impl Fn(u64) -> String) -> Result<Vec<(u64, u64)>> {
+/// A file with the name of a place.
+#[derive(Clone, Debug)]
+pub(crate) struct There {
+    pub(crate) number: u64,
+    pub(crate) tag: Option<String>,
+}
+
+/// The files in `folder` whose names are exactly those of places from `from` on. Only names that begin with `prefix` are listed.
+pub(crate) fn numbers(drive: &dyn Drive, folder: &str, prefix: &str, from: u64, key: impl Fn(u64) -> String) -> Result<Vec<There>> {
     let number = |name: &str| {
         let digits = name.strip_prefix(folder)?.split('.').next()?;
-        digits.parse::<u64>().ok().filter(|number| *number >= from && key(*number) == name)
+        digits.parse::<u64>().ok().filter(|number| (from..NUMBER_MAX).contains(number) && key(*number) == name)
     };
     let all = azul_storage::ops::list_all_fresh(drive, prefix)?;
-    let mut out: Vec<(u64, u64)> = all.iter().filter_map(|object| Some((number(&object.key)?, object.size))).collect();
-    out.sort_unstable();
+    let mut out: Vec<There> = all.into_iter().filter_map(|object| Some(There { number: number(&object.key)?, tag: object.etag })).collect();
+    out.sort_unstable_by_key(|there| there.number);
     Ok(out)
 }
 
@@ -117,12 +142,23 @@ impl Kept {
         let Some(path) = self.folder.as_ref().map(|folder| folder.join(key)) else { return };
         let file = [blake3_256(bytes).as_slice(), bytes].concat();
         let _ = path.parent().map(std::fs::create_dir_all);
+        self.forget(key);
         let _ = std::fs::write(path, file);
     }
 
-    /// How long the bytes are, without reading them.
-    pub(crate) fn size(&self, key: &str) -> Option<u64> {
-        std::fs::metadata(self.folder.as_ref()?.join(key)).ok()?.len().checked_sub(32)
+    /// What the drive called the version of a file that had these bytes: while it says the same, they need not be read.
+    pub(crate) fn tag(&self, key: &str) -> Option<String> {
+        std::fs::read_to_string(self.folder.as_ref()?.join(format!("{key}.tag"))).ok()
+    }
+
+    pub(crate) fn put_tag(&self, key: &str, tag: &str) {
+        let _ = self.folder.as_ref().map(|folder| std::fs::write(folder.join(format!("{key}.tag")), tag));
+    }
+
+    pub(crate) fn forget(&self, key: &str) {
+        for name in [key.to_string(), format!("{key}.tag")] {
+            let _ = self.folder.as_ref().map(|folder| std::fs::remove_file(folder.join(name)));
+        }
     }
 }
 
@@ -138,6 +174,11 @@ pub(crate) fn put_back(drive: &dyn Drive, key: &str, copy: &[u8]) {
     }
 }
 
+/// Whether an error says that the account needs a newer program. Nothing may be done then.
+pub(crate) fn is_newer(e: &DriveError) -> bool {
+    matches!(e, DriveError::Unsupported(_))
+}
+
 /// A log in numbered places.
 pub(crate) trait Places: Clone {
     /// How many places it has, and the number of the next one.
@@ -145,10 +186,21 @@ pub(crate) trait Places: Clone {
     fn key(&self, place: u64) -> String;
     /// Whether an entry lies at `place`, and was not passed over.
     fn holds(&self, place: u64) -> bool;
+    fn hash_after(&self, place: u64) -> Option<Hash32>;
+    /// The newest places that were passed over, at most `most`.
+    fn passed(&self, most: usize) -> Vec<u64>;
     /// Counts a place that does not hold.
     fn pass_over(&mut self, bytes: &[u8]);
     /// Takes the last `places` back, which were passed over.
     fn back(&mut self, places: usize);
+}
+
+/// An entry that does not follow: who signed it, the hash that it names, and its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Loose {
+    pub(crate) by: DeviceId,
+    pub(crate) prev: Hash32,
+    pub(crate) hash: Hash32,
 }
 
 /// What the bytes of the next place are.
@@ -161,10 +213,13 @@ pub(crate) enum Step {
     Refused,
     /// Nothing that ever holds.
     Passed,
-    /// Signed for this place by this device, which acts, and it does not follow what lies before it.
-    Loose(DeviceId),
-    /// It names a state of another log that is not there. It could come to be there.
+    /// Signed for this place by a device that acts, and it does not follow what lies before it.
+    Loose(Loose),
+    /// It names a state of another log that is not there, and the device that is said to have signed it is not known. Both could come to be there.
     Ahead,
+    /// It names a state of another log that is not there, and this device signed it, which is known and not out: that log was cut, or the device
+    /// pretends it.
+    Cut(DeviceId),
 }
 
 /// How the bytes of the next place are judged, and applied when they hold.
@@ -177,16 +232,21 @@ pub(crate) struct Behind<L> {
     pub(crate) log: L,
     pub(crate) files: Vec<(String, Vec<u8>)>,
     /// Who signed an entry there that does not follow: a sign that a place before it was exchanged, or that these devices want it to look so. One right
-    /// behind the last entry that holds is none, because everything before that one is certain.
+    /// behind the last entry that holds is none, because everything before that one is certain. And one that follows another one of these is none: the
+    /// two are left from a history that was not the right one ([`choose`]).
     pub(crate) loose: Vec<DeviceId>,
+    /// Whether there is any that does not follow.
+    pub(crate) is_doubted: bool,
     /// The hashes of the files that name a state which is not there. The log ends before the first of them until that is settled.
     pub(crate) ahead: Vec<String>,
+    /// Who signed such a file and is known: nobody settles that by himself.
+    pub(crate) cut: Option<DeviceId>,
 }
 
 impl<L: Places> Behind<L> {
     /// Whether the drive still has this and nothing more.
     pub(crate) fn is_still_all(&self, drive: &dyn Drive) -> Result<bool> {
-        let Some((key, bytes)) = self.files.first().filter(|_| self.ahead.is_empty()) else { return Ok(false) };
+        let Some((key, bytes)) = self.files.first().filter(|_| self.ahead.is_empty() && self.cut.is_none()) else { return Ok(false) };
         Ok(place(drive, key, RECORD_LIMIT)?.as_ref() == Some(bytes) && place(drive, &self.log.key(self.log.next()), RECORD_LIMIT)?.is_none())
     }
 }
@@ -195,24 +255,34 @@ impl<L: Places> Behind<L> {
 pub(crate) fn read_on<L: Places>(log: &mut L, drive: &dyn Drive, kept: &Kept, judge: &mut Judge<'_, L>) -> Result<(bool, Option<Behind<L>>)> {
     let Some(mut bytes) = place(drive, &log.key(log.next()), RECORD_LIMIT)? else { return Ok((false, None)) };
     let mut now = log.clone();
-    let mut grew = false;
-    let (mut files, mut loose, mut ahead) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut grew, mut is_doubted) = (false, false);
+    let (mut files, mut loose, mut ahead, mut cut) = (Vec::new(), Vec::new(), Vec::new(), None);
+    // The hash after the places since the last entry that did not follow, as whoever signed that one saw it.
+    let mut left: Option<Hash32> = None;
     loop {
         let key = now.key(now.next());
         match judge(&mut now, &bytes)? {
             Step::Held | Step::Refused => {
-                grew = true;
+                (grew, is_doubted, left) = (true, false, None);
                 loose.clear();
                 files.push((key, bytes));
                 files.drain(..).for_each(|(key, bytes): (String, Vec<u8>)| kept.put(&key, &bytes));
             }
             Step::Ahead => {
-                ahead = names_ahead(&now, drive, &bytes)?;
+                (ahead, cut) = names_ahead(&now, drive, bytes, judge)?;
+                break;
+            }
+            Step::Cut(device) => {
+                cut = Some(device);
                 break;
             }
             step => {
-                if let (Step::Loose(device), false) = (step, files.is_empty()) {
-                    loose.push(device);
+                if let Step::Loose(entry) = step {
+                    is_doubted = true;
+                    loose.extend((!files.is_empty() && left != Some(entry.prev)).then_some(entry.by));
+                    left = Some(entry.hash);
+                } else {
+                    left = left.map(|left| passed_over(&left, &bytes));
                 }
                 now.pass_over(&bytes);
                 files.push((key, bytes));
@@ -223,22 +293,28 @@ pub(crate) fn read_on<L: Places>(log: &mut L, drive: &dyn Drive, kept: &Kept, ju
             None => break,
         }
     }
-    let behind = (!files.is_empty() || !ahead.is_empty()).then(|| Behind { log: now.clone(), files, loose, ahead });
+    let is_behind = !files.is_empty() || !ahead.is_empty() || cut.is_some();
+    let behind = is_behind.then(|| Behind { log: now.clone(), files, loose, is_doubted, ahead, cut });
     now.back(behind.as_ref().map_or(0, |behind| behind.files.len()));
     *log = now;
     Ok((grew, behind))
 }
 
-/// The file at the next place, and those behind it: so many can be settled at once.
-fn names_ahead<L: Places>(log: &L, drive: &dyn Drive, first: &[u8]) -> Result<Vec<String>> {
-    let mut out = vec![file_hash(first)];
+/// The file at the next place, and those behind it that are like it: so many can be settled at once. And whoever is known and signed one of them.
+fn names_ahead<L: Places>(log: &L, drive: &dyn Drive, first: Vec<u8>, judge: &mut Judge<'_, L>) -> Result<(Vec<String>, Option<DeviceId>)> {
+    let (mut far, mut out) = (log.clone(), vec![file_hash(&first)]);
+    far.pass_over(&first);
     while out.len() < LOOKED_AT_MAX {
-        match place(drive, &log.key(log.next() + out.len() as u64), RECORD_LIMIT)? {
-            Some(bytes) => out.push(file_hash(&bytes)),
-            None => break,
+        let Some(bytes) = place(drive, &far.key(far.next()), RECORD_LIMIT)? else { break };
+        match judge(&mut far, &bytes)? {
+            Step::Ahead => out.push(file_hash(&bytes)),
+            Step::Cut(device) => return Ok((out, Some(device))),
+            Step::Passed | Step::Loose(_) => {}
+            Step::Held | Step::Refused => break,
         }
+        far.pass_over(&bytes);
     }
-    Ok(out)
+    Ok((out, None))
 }
 
 /// Applies the copies that this device has kept, up to the place `to`. Answers how many places were passed over at the end.
@@ -248,7 +324,7 @@ pub(crate) fn replay<L: Places>(log: &mut L, kept: &Kept, to: u64, judge: &mut J
         let Some(bytes) = kept.get(&log.key(log.next())) else { break };
         match judge(log, &bytes)? {
             Step::Held | Step::Refused => passed = 0,
-            Step::Ahead => break,
+            Step::Ahead | Step::Cut(_) => break,
             Step::Passed | Step::Loose(_) => {
                 log.pass_over(&bytes);
                 passed += 1;
@@ -258,85 +334,233 @@ pub(crate) fn replay<L: Places>(log: &mut L, kept: &Kept, to: u64, judge: &mut J
     Ok(passed)
 }
 
-/// What lies on the drive in the place of an entry that this device has read.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Instead {
-    /// The same entry in other bytes.
-    Same,
-    /// Nothing that holds there. Or an entry of somebody who is out by what this device has read, while whoever signed the first one is still in by
-    /// what the other one says: the one who is out has put it there.
-    Less,
-    /// An entry that holds as well.
-    Other,
+/// Two histories of a log, from the first place on where they are not the same.
+pub(crate) struct Two<'a, L> {
+    pub(crate) before: &'a L,
+    pub(crate) mine: &'a L,
+    pub(crate) theirs: &'a L,
+    /// The entries of each that were not passed over.
+    pub(crate) my_entries: Vec<Vec<u8>>,
+    pub(crate) their_entries: Vec<Vec<u8>>,
+    /// The place where they part.
+    pub(crate) first: u64,
 }
 
-/// Compares the places of `log`, which this device knows from its copies, with those on the drive, and mends these. Answers the key of the place where
-/// the drive goes on with another history: an entry that holds there as well, and nothing that says which one was first.
-pub(crate) fn mend<L: Places>(
-    log: &L,
-    drive: &dyn Drive,
-    kept: &Kept,
-    instead: &mut dyn FnMut(u64, &[u8], &[u8]) -> Result<Instead>,
-) -> Result<Option<String>> {
-    let (mut other, mut follows, mut is_left) = (Vec::new(), 0, false);
-    for number in 0..log.next() {
-        let key = log.key(number);
+/// The word of whoever signed an entry of one history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Word {
+    /// What it weighs where the two histories part.
+    pub(crate) weight: u8,
+    /// Whether the other history takes it from him.
+    pub(crate) is_out: bool,
+}
+
+/// The weight of an owner, and in a space of a manager.
+pub(crate) const HEAVIEST: u8 = 2;
+
+/// The words of a history, whether it takes a right from somebody, and the newest key that it gives a space.
+pub(crate) type Says = (Vec<Word>, bool, u32);
+
+/// What one of two histories says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Side {
+    pub(crate) words: Vec<Word>,
+    /// The newest key that it gives a space.
+    pub(crate) key: u32,
+    /// Whether it has an entry at the place where the two part. The other one has only damage there, or nothing.
+    pub(crate) has_first: bool,
+    /// Whether it takes a right from somebody.
+    pub(crate) takes: bool,
+    /// The hash of what it has where the two part.
+    pub(crate) hash: Hash32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Choice {
+    Mine,
+    Theirs,
+    /// Nobody can tell.
+    Open,
+}
+
+/// Which of two histories is the right one: the rules in the header of this module. The answer for the two in the other order is always the other one.
+pub(crate) fn choose(mine: &Side, theirs: &Side) -> Choice {
+    use std::cmp::Ordering::{Equal, Greater, Less};
+    let which = |mine_first: bool| if mine_first { Choice::Mine } else { Choice::Theirs };
+    if theirs.words.is_empty() || mine.words.is_empty() {
+        return which(theirs.words.is_empty());
+    }
+    let heaviest = mine.words.iter().chain(&theirs.words).map(|word| word.weight).max().unwrap_or(0);
+    // Whether a side has a word of that weight, and whether one of them is of somebody who is in by the other history, too.
+    let has = |side: &Side| {
+        let mut heavy = side.words.iter().filter(|word| word.weight == heaviest).peekable();
+        (heavy.peek().is_some(), heavy.any(|word| !word.is_out))
+    };
+    let ((my_word, my_in), (their_word, their_in)) = (has(mine), has(theirs));
+    if my_word != their_word {
+        return which(my_word);
+    }
+    if my_in != their_in {
+        return which(my_in);
+    }
+    if !my_in {
+        return Choice::Open;
+    }
+    match mine.key.cmp(&theirs.key).then(mine.has_first.cmp(&theirs.has_first)).then(mine.takes.cmp(&theirs.takes)).then(theirs.hash.as_bytes().cmp(mine.hash.as_bytes())) {
+        Greater | Equal => Choice::Mine,
+        Less => Choice::Theirs,
+    }
+}
+
+/// What became of a log that was compared with the drive.
+pub(crate) enum Mended<L> {
+    /// The drive has what this device has read, or has it again.
+    Whole,
+    /// The drive is right. The log up to the place where the two part: read on from there. And the entries that this device has read, which are lost.
+    Theirs(L, Vec<Vec<u8>>),
+    /// Nobody can tell ([`Choice::Open`]): the key of the place where they part.
+    Open(String),
+}
+
+/// Compares the places of `mine`, which this device knows from its copies, with those on the drive. `start` is the log before the first place that is
+/// compared. Puts back what is damaged or gone, or answers that the drive is right.
+pub(crate) fn mend<L: Places>(start: &L, mine: &L, drive: &dyn Drive, kept: &Kept, judge: &mut Judge<'_, L>, says: &dyn Fn(&Two<'_, L>) -> [Says; 2]) -> Result<Mended<L>> {
+    let (mut other, mut is_left) = (BTreeMap::new(), start.next() > 0);
+    for number in start.next()..mine.next() {
+        let key = mine.key(number);
         let there = place(drive, &key, RECORD_LIMIT)?;
-        let copy = kept.get(&key);
         is_left |= there.is_some();
-        if there.is_some() && (there == copy || copy.is_none()) {
-            if log.holds(number) {
-                follows = number;
-            }
-        } else {
-            other.push((number, key, there, copy));
+        if kept.get(&key).is_some_and(|copy| there.as_ref() != Some(&copy)) {
+            other.insert(number, there);
         }
     }
     if !is_left {
         // Nothing is left: somebody took the whole log away, and it is not for this device to bring it back.
-        return Err(corrupt(&log.key(0), "it is not there any more"));
+        return Err(corrupt(&mine.key(0), "it is not there any more"));
     }
-    for (number, key, there, copy) in other {
-        if let (Some(bytes), Some(copy)) = (there.filter(|_| number > follows), &copy) {
-            match instead(number, &bytes, copy)? {
-                Instead::Same => continue,
-                Instead::Other => return Ok(Some(key)),
-                Instead::Less => {}
+    if other.is_empty() {
+        return Ok(Mended::Whole);
+    }
+    // The place where they part. The same entry in other bytes is no other one.
+    let (mut before, mut passed) = (start.clone(), 0);
+    let first = loop {
+        let number = before.next();
+        if number >= mine.next() {
+            return Ok(Mended::Whole);
+        }
+        if let Some(there) = other.get(&number) {
+            let mut trial = before.clone();
+            let held = there.as_ref().map(|bytes| judge(&mut trial, bytes));
+            if !matches!(held, Some(Ok(Step::Held | Step::Refused))) || trial.hash_after(number) != mine.hash_after(number) {
+                break number;
             }
         }
-        if let Some(copy) = copy {
-            put_back(drive, &key, &copy);
+        let Some(copy) = kept.get(&before.key(number)) else { return Ok(Mended::Whole) };
+        match judge(&mut before, &copy)? {
+            Step::Held | Step::Refused => passed = 0,
+            _ => {
+                before.pass_over(&copy);
+                passed += 1;
+            }
+        }
+    };
+    let (mut theirs, mut their_entries) = (before.clone(), Vec::new());
+    while let Some(bytes) = place(drive, &theirs.key(theirs.next()), RECORD_LIMIT)? {
+        match judge(&mut theirs, &bytes) {
+            Ok(Step::Held | Step::Refused) => their_entries.push(bytes),
+            Ok(Step::Passed | Step::Loose(_)) => theirs.pass_over(&bytes),
+            Ok(Step::Ahead | Step::Cut(_)) => break,
+            // An entry like any other: whoever signed it may be out by what this device has read.
+            Err(e) if is_newer(&e) => {
+                their_entries.push(bytes);
+                break;
+            }
+            Err(e) => return Err(e),
         }
     }
-    Ok(None)
+    let my_entries = (first..mine.next()).filter(|number| mine.holds(*number)).filter_map(|number| kept.get(&mine.key(number))).collect();
+    let first_there = other.get(&first).cloned().flatten();
+    let has_first = first_there.is_some() && first_there.as_ref() == their_entries.first();
+    let two = Two { before: &before, mine, theirs: &theirs, my_entries, their_entries, first };
+    let [mine_says, theirs_say] = says(&two);
+    let side = |(words, takes, key): Says, has_first, log: &L| Side { words, key, has_first, takes, hash: log.hash_after(first).unwrap_or(Hash32::ZERO) };
+    match choose(&side(mine_says, mine.holds(first), mine), &side(theirs_say, has_first, &theirs)) {
+        Choice::Mine => {
+            for number in first..mine.next() {
+                let key = mine.key(number);
+                if let Some(copy) = kept.get(&key).filter(|copy| other.contains_key(&number) || !matches!(place(drive, &key, RECORD_LIMIT), Ok(Some(there)) if there == *copy)) {
+                    put_back(drive, &key, &copy);
+                }
+            }
+            Ok(Mended::Whole)
+        }
+        Choice::Theirs => {
+            (first..mine.next()).for_each(|number| kept.forget(&mine.key(number)));
+            let lost = two.my_entries;
+            before.back(passed);
+            Ok(Mended::Theirs(before, lost))
+        }
+        Choice::Open => Ok(Mended::Open(mine.key(first))),
+    }
 }
 
-/// Whether the drive ends the log where this device knows it to end. Asked before an entry is added: behind a gap nobody would read it.
+/// Writes nothing over the files behind the last entry of a log that `is_mine` says this device signed, also behind a gap: they are left from a
+/// history that was not the right one, and look like a sign of damage to the others. Answers whether there were any.
+pub(crate) fn take_back<L: Places>(log: &L, behind: Option<&Behind<L>>, folder: &str, drive: &dyn Drive, is_mine: impl Fn(&[u8]) -> bool) -> Result<bool> {
+    let mut any = false;
+    for (key, bytes) in behind.iter().flat_map(|behind| &behind.files).filter(|(_, bytes)| is_mine(bytes)) {
+        any |= clear(drive, key, bytes)?;
+    }
+    let end = behind.map_or(log.next(), |behind| behind.log.next());
+    for key in behind_a_gap(drive, folder, end, true, |number| log.key(number))?.into_iter().map(|number| log.key(number)) {
+        if let Some(bytes) = place(drive, &key, RECORD_LIMIT)?.filter(|bytes| is_mine(bytes)) {
+            any |= clear(drive, &key, &bytes)?;
+        }
+    }
+    Ok(any)
+}
+
+/// Writes nothing over the file at `key` while it has these bytes.
+pub(crate) fn clear(drive: &dyn Drive, key: &str, bytes: &[u8]) -> Result<bool> {
+    // The tag before the bytes: a file that is exchanged in between is left alone.
+    let Ok(Some(tag)) = drive.head(key).map(|there| there.etag) else { return Ok(false) };
+    let limit = Limit::new("a file that was signed here", bytes.len() as u64);
+    if place(drive, key, limit)?.as_deref() != Some(bytes) {
+        return Ok(false);
+    }
+    Ok(drive.put_if(key, b"", &Precondition::Matches(tag)).is_ok())
+}
+
+/// Whether the drive ends the log where this device knows it to end, and still has the damage that this device has passed over: another one may have
+/// mended that since. Asked before an entry is added: behind a gap, or behind other places, nobody would read it.
 pub(crate) fn is_whole<L: Places>(log: &L, drive: &dyn Drive, kept: &Kept) -> Result<bool> {
     let Some(last) = log.next().checked_sub(1) else { return Ok(true) };
-    let key = log.key(last);
-    let there = place(drive, &key, RECORD_LIMIT)?;
-    Ok(there.is_some() && kept.get(&key).is_none_or(|copy| there == Some(copy)))
+    for number in log.passed(PASSED_LOOKED_AT).into_iter().chain([last]) {
+        let key = log.key(number);
+        let there = place(drive, &key, RECORD_LIMIT)?;
+        if there.is_none() || kept.get(&key).is_some_and(|copy| there != Some(copy)) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// How many places one listing asks for when only the next ones are looked at.
 pub(crate) const BLOCK: u64 = 1_000;
 
-/// Refuses a log with something behind its end that `is_signed` takes for an entry of it: then a place is missing, and nobody adds an entry in the gap.
-/// `near`: only as far as one listing goes.
-pub(crate) fn check_gap<L: Places>(log: &L, end: u64, folder: &str, near: bool, drive: &dyn Drive, is_signed: impl Fn(u64, &[u8]) -> bool) -> Result<()> {
-    let prefix = if near { format!("{folder}{:09}", end / BLOCK) } else { folder.to_string() };
-    let behind = numbers(drive, folder, &prefix, end, |number| log.key(number))?;
-    if behind.first().is_some_and(|(number, _)| *number == end) {
-        // It came just now.
-        return Ok(());
+/// The files behind the end `end` of a log, up to the most that are looked at: something that a device of the account signed there says that a place is
+/// missing. None when the next place is taken: it came just now. `near`: only this block of places and the next one.
+pub(crate) fn behind_a_gap(drive: &dyn Drive, folder: &str, end: u64, near: bool, key: impl Fn(u64) -> String) -> Result<Vec<u64>> {
+    let mut found = Vec::new();
+    let blocks = if near { vec![format!("{folder}{:09}", end / BLOCK), format!("{folder}{:09}", end / BLOCK + 1)] } else { vec![folder.to_string()] };
+    for prefix in blocks {
+        found.extend(numbers(drive, folder, &prefix, end, &key)?.into_iter().map(|there| there.number));
     }
-    for (number, _) in behind.into_iter().take(LOOKED_AT_MAX) {
-        if place(drive, &log.key(number), RECORD_LIMIT)?.is_some_and(|bytes| is_signed(number, &bytes)) {
-            return Err(damaged(&log.key(end), format!("it is missing, and there is one with the number {number}")));
-        }
+    if found.first() == Some(&end) {
+        found.clear();
     }
-    Ok(())
+    found.truncate(LOOKED_AT_MAX);
+    Ok(found)
 }
 
 pub(crate) fn damaged(key: &str, why: impl std::fmt::Display) -> DriveError {
@@ -346,9 +570,16 @@ pub(crate) fn damaged(key: &str, why: impl std::fmt::Display) -> DriveError {
 pub(crate) fn forked(key: &str) -> DriveError {
     corrupt(
         key,
-        "somebody put another entry there than this device has read. It goes on with what it has read, and adds nothing. When the others know what \
-         this device knows, delete the file, and the device puts the first one back. When they do not, join this device again with a new code",
+        "two who could do it have put each other out, and nobody can tell who was first. This device goes on with what it has read, and adds nothing. \
+         When the others know what this device knows, delete the file, and the device puts the first entry back. When they do not, join this device \
+         again with a new code",
     )
+}
+
+/// What to say when a device that is known and not out signed something `at` that names what is not there.
+pub(crate) fn cut_short(at: &str, device: &DeviceId) -> DriveError {
+    let device = hex(device.as_bytes());
+    damaged(at, format!("the device {device} signed it, and it names a state of the members that is not there: their list was cut, or that device pretends it and has to be removed"))
 }
 
 /// Writes `bytes` at `key` when nothing is there, or when they are there already: a drive that sends a write again can refuse the second one because
@@ -356,3 +587,7 @@ pub(crate) fn forked(key: &str) -> DriveError {
 pub(crate) fn add(drive: &dyn Drive, key: &str, bytes: &[u8]) -> Result<bool> {
     Ok(create(drive, key, bytes)? || read(drive, key, RECORD_LIMIT).is_ok_and(|there| there.as_deref() == Some(bytes)))
 }
+
+#[cfg(test)]
+#[path = "places_test.rs"]
+mod places_test;

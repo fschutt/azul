@@ -82,6 +82,8 @@ const READY_WAIT: Duration = Duration::from_millis(400);
 const KEY_LIMIT: Limit = Limit::new("a sealed key", 16 * 1024);
 /// The older keys: 32 bytes for each epoch. The people log is full before this is.
 const OLDER_LIMIT: Limit = Limit::new("the older keys of a space", 4 << 20);
+/// How long a manager's device waits before it tries again to close logs of which one is damaged.
+const CLOSE_AGAIN: Duration = Duration::from_secs(60);
 /// The most places of one log at which it is remembered what the lines before it reach.
 const LOG_PLACES_MAX: usize = 64;
 /// The most logs of a space of which that is remembered.
@@ -357,9 +359,9 @@ pub struct Space {
     left: Mutex<Left>,
     /// How far the lines of each log were looked at, by its folder.
     logs: Mutex<BTreeMap<String, KnownLog>>,
-    /// Whether the logs are being closed just now, and after which losses they were.
+    /// Whether the logs are being closed just now, and after which losses that was tried last, when, and whether all of them are.
     closing: AtomicBool,
-    closed: Mutex<(u64, u64)>,
+    closed: Mutex<Option<((u64, u64), Instant, bool)>>,
     /// The files that are held, as far as they were looked at.
     pub(crate) held: Mutex<Looked>,
 }
@@ -370,6 +372,8 @@ struct KnownLog {
     points: BTreeMap<u64, Reached>,
     is_looked_over: bool,
     end: Option<u64>,
+    /// The last place with something that did not follow.
+    doubt: Option<u64>,
 }
 
 #[derive(Default)]
@@ -439,11 +443,16 @@ impl Space {
             let mut people = inner.people()?;
             let record = people.spaces.get(&id).cloned().ok_or_else(|| missing("the space"))?;
             let name = inner.open_space_name(&id, &record.name)?;
-            let chain = Chain::load(drive, &mut people, id, &record.first)?
+            let mut chain = Chain::load(drive, &mut people, id, &record.first)?
                 .ok_or_else(|| corrupt("the space", format!("the chain of \"{name}\" is gone, or is another one")))?;
+            // It is no reason to show nothing when that fails.
+            let _ = chain.take_back(drive, &mut people, &inner.me.keys.id);
+            // And what this device said, and was lost with what it had read, it says again.
+            let _ = chain.append(drive, &mut people, &inner.me.keys, |_, _| Ok(None));
             (name, chain)
         };
-        if let Some(pin) = &inner.space_pin(&id)? {
+        // A device that has copies has compared them.
+        if let Some(pin) = inner.space_pin(&id)?.filter(|_| !chain.was_known).as_ref() {
             check_pin("the space", pin, chain.head_as_of(pin.0 + 1))?;
         }
         inner.remember_space(&id, chain.next - 1, &chain.head)?;
@@ -594,6 +603,22 @@ impl Space {
         self.with_log(log, |known| !std::mem::replace(&mut known.is_looked_over, true))
     }
 
+    /// Whether something that does not follow at the place `number` is new to this run.
+    pub(crate) fn is_first_doubt(&self, log: &str, number: u64) -> bool {
+        self.with_log(log, |known| known.doubt.replace(number) != Some(number))
+    }
+
+    /// The next look at the log goes over the whole of it.
+    pub(crate) fn look_over_again(&self, log: &str) {
+        self.with_log(log, |known| known.is_looked_over = false);
+    }
+
+    /// Forgets what this device has read of a log: the drive was right.
+    pub(crate) fn forget_log(&self, log: &str) -> Result<()> {
+        self.with_log(log, |known| *known = KnownLog { doubt: known.doubt, ..KnownLog::default() });
+        self.svc.forget_log(&self.id, log)
+    }
+
     /// Where this device found the end of a log, with nothing behind it.
     pub(crate) fn end_of_log(&self, log: &str) -> Option<u64> {
         self.with_log(log, |known| known.end)
@@ -649,11 +674,12 @@ impl Space {
 
     fn close_logs_once(&self) -> Result<()> {
         let me = self.svc.me.member;
-        let (may, is_unnoted, loss) = self.facts(|chain, people| {
+        let (may, is_old, is_unnoted, loss) = self.facts(|chain, people| {
             let manages = chain.role(&me) == Some(SpaceRole::Manager);
             let owner = people.members.get(&me).is_some_and(crate::people::Member::is_owner);
             let loss = (chain.lost, people.lost.map_or(0, |at| at + 1));
-            Ok((people.format > 1 && (manages || owner), manages && chain.is_old(people) && !chain.has_noted_logs(), loss))
+            let is_old = chain.is_old(people);
+            Ok((people.format > 1 && (manages || owner), is_old, manages && is_old && !chain.has_noted_logs(), loss))
         })?;
         if !may {
             return Ok(());
@@ -661,29 +687,33 @@ impl Space {
         if is_unnoted {
             self.note_old_logs()?;
         }
-        if loss == (0, 0) || *self.closed.lock().unwrap_or_else(PoisonError::into_inner) == loss {
+        // In a space from version 1 anybody who was there adds old lines until there is a new one.
+        if loss == (0, 0) && !is_old {
             return Ok(());
         }
+        let tried = *self.closed.lock().unwrap_or_else(PoisonError::into_inner);
+        if tried.is_some_and(|(of, at, are_closed)| of == loss && (are_closed || at.elapsed() < CLOSE_AGAIN)) {
+            return Ok(());
+        }
+        let note = |are_closed: bool| *self.closed.lock().unwrap_or_else(PoisonError::into_inner) = Some((loss, Instant::now(), are_closed));
         if self.svc.closed_logs(&self.id)? == Some(loss) {
-            *self.closed.lock().unwrap_or_else(PoisonError::into_inner) = loss;
+            note(true);
             return Ok(());
         }
         let moment = self.moment()?;
-        let loss = (moment.chain_loss, moment.people_loss);
         let mut are_closed = true;
         for folder in self.facts(|chain, _| Ok(chain.logs()))? {
             match self.log_in(&folder).close(&moment) {
                 Err(e) if of_the_drive(&e) => return Err(e),
-                // One that is damaged is read by nobody. The next look tries it again.
+                // One that is damaged is read by nobody. It is tried again after a while.
                 Err(_) => are_closed = false,
                 Ok(()) => {}
             }
         }
-        if !are_closed {
-            return Ok(());
+        note(are_closed);
+        if are_closed {
+            self.svc.remember_closed_logs(&self.id, loss)?;
         }
-        self.svc.remember_closed_logs(&self.id, loss)?;
-        *self.closed.lock().unwrap_or_else(PoisonError::into_inner) = loss;
         Ok(())
     }
 
@@ -864,9 +894,14 @@ impl Space {
     /// Brings the space up to date after a removal, as far as this member may. Answers whether the
     /// space still waits for one of its managers.
     pub(crate) fn settle(&self) -> Result<bool> {
-        let waits = self.again(|| self.settle_once())?;
+        let waits = self.settle_keys()?;
         self.close_logs()?;
         Ok(waits)
+    }
+
+    /// [`Space::settle`] without the logs: whoever goes over many spaces closes them when every space has its key.
+    pub(crate) fn settle_keys(&self) -> Result<bool> {
+        self.again(|| self.settle_once())
     }
 
     fn settle_once(&self) -> Result<bool> {

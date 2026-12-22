@@ -56,11 +56,6 @@ impl Office {
         format!("s/{}/c", hex(self.owner.space("books", false).unwrap().id.as_bytes()))
     }
 
-    fn goes_on_without_ben_and(&self, file: &str) {
-        assert!(names(self.annas_pc.connect().unwrap().space("books", false).unwrap().drive().unwrap().as_ref()).contains(&file.to_string()));
-        assert!(self.ben.space("books", false).is_err());
-    }
-
     /// Everybody who stays reads the files and writes one, and Ben is out.
     fn goes_on_without_ben(&self, case: &str) {
         for (pc, name) in [(&self.owners_pc, "from the owner"), (&self.annas_pc, "from anna")] {
@@ -244,10 +239,9 @@ fn an_entry_in_the_place_of_a_removal(owners: bool) {
     office.goes_on_without_ben("put back");
 }
 
-/// Ben showed the owner's new computer his own entry first, and the others the real one. That computer goes on with nothing that the others know. It
-/// joins again, and starts over.
+/// Ben showed the owner's new computer an entry of his own first, and the others the real one. That computer finds out, and takes what the others have.
 #[test]
-fn a_computer_that_was_shown_another_list_joins_again() {
+fn a_computer_that_was_shown_another_list_takes_the_right_one() {
     let office = office();
     let phone_pc = Computer::new(office.dir.path(), "phone");
     phone_pc.join(&office.owner.invite_device().unwrap()).unwrap();
@@ -256,20 +250,36 @@ fn a_computer_that_was_shown_another_list_joins_again() {
     let own = hex(office.ben.inner.me.member.as_bytes());
     let what = PeopleOp::Invite { invite: crate::keys::SecretKeys::generate().unwrap().public, member: own, name: None, until: now() + 60, with_keys: false };
     people_test::append_at(&drive, &people, &office.ben.inner.me.keys, now(), what);
-    let phone = phone_pc.connect().unwrap();
-    let old = phone.info().unwrap().device;
+    assert_eq!(phone_pc.connect().unwrap().members().unwrap().len(), 3);
     drive.delete(&format!("people/{:012}.json", people.next)).unwrap();
     office.owner.remove_member("ben", true).unwrap();
     let phone = phone_pc.connect().unwrap();
-    assert_eq!(phone.members().unwrap().len(), 3);
-    assert!(matches!(phone.invite_device(), Err(DriveError::Corrupt { .. })));
-    office.owner.remove_device(&old, true).unwrap();
-    let again = office.owner.invite_device().unwrap();
-    let phone = phone_pc.join(&again).unwrap();
     assert_eq!(phone.members().unwrap().len(), 2);
-    drop(phone);
-    phone_pc.connect().unwrap().space("books", false).unwrap().drive().unwrap().put("b.txt", b"x").unwrap();
-    office.goes_on_without_ben_and("b.txt");
+    phone.invite_member("carla").unwrap();
+    office.goes_on_without_ben("another list first");
+}
+
+/// The same, and what Ben showed to Anna's computer first is that he put the owner out, whose rank he had, too. Nobody can tell who was first. Her
+/// computer goes on with what it has read and adds nothing, until it joins again.
+#[test]
+fn a_computer_that_cannot_tell_which_list_is_right_joins_again() {
+    let office = office();
+    office.owner.set_rank("ben", Rank::Owner).unwrap();
+    let drive = office.drive();
+    let people = office.people();
+    let what = PeopleOp::RemoveMember { member: hex(office.owner.inner.me.member.as_bytes()) };
+    people_test::append_at(&drive, &people, &office.ben.inner.me.keys, now(), what);
+    office.annas_pc.connect().unwrap();
+    drive.delete(&format!("people/{:012}.json", people.next)).unwrap();
+    office.owner.remove_member("ben", true).unwrap();
+    let annas = office.annas_pc.connect().unwrap();
+    assert!(annas.members().unwrap().iter().any(|member| member.name == "ben"));
+    assert!(matches!(annas.invite_device(), Err(DriveError::Corrupt { .. })));
+    let code = office.owner.invite_member("anna again").unwrap();
+    assert_eq!(office.annas_pc.join(&code).unwrap().members().unwrap().len(), 3);
+    office.owner.space("books", false).unwrap().grant("anna again", Role::Editor).unwrap();
+    office.owner.remove_member("anna", true).unwrap();
+    office.goes_on_without_ben("she joined again");
 }
 
 /// An entry of a chain that names more of the people log than there is: it could hold one day. The chain goes on without it, and it never does.
@@ -281,13 +291,22 @@ fn an_entry_that_names_a_state_to_come_never_holds() {
     let chain = || space.with_chain(|chain, _| Ok(chain.clone())).unwrap();
     let ben = hex(office.ben.inner.me.member.as_bytes());
     let people = office.people().next;
-    // He gives himself the role again as of later: when his role has ended meanwhile, he is no manager, but he does not know that yet.
+    // He gives himself the role again as of later. He is known, and he did sign it: so perhaps the list of people was cut, and nobody adds anything to
+    // the space before that is clear. Everybody reads on.
     let grant = ChainOp::Grant { member: ben, role: "manager".into() };
-    chain_test::forge(&drive, &chain(), &office.ben.inner.me.keys, people + 3, grant);
+    chain_test::forge(&drive, &chain(), &office.ben.inner.me.keys, people + 3, grant.clone());
     assert_eq!(space.members().unwrap().len(), 3);
     assert_eq!(office.anna.space("books", false).unwrap().drive().unwrap().get("a.txt").unwrap(), b"one");
-    space.revoke("ben").unwrap();
-    for name in ["x", "y", "z"] {
+    assert!(matches!(space.revoke("ben"), Err(DriveError::Corrupt { .. })));
+    office.owner.remove_member("ben", false).unwrap();
+    // And somebody whom nobody knows does it.
+    let stranger = crate::keys::SecretKeys::generate().unwrap();
+    for _ in 0..2 {
+        chain_test::forge(&drive, &chain(), &stranger, office.people().next + 3, grant.clone());
+        space.grant("anna", Role::Manager).unwrap();
+        space.grant("anna", Role::Editor).unwrap();
+    }
+    for name in ["x", "y", "z", "u", "v"] {
         office.owner.invite_member(name).unwrap();
     }
     for service in [&office.owner, &office.anna] {
