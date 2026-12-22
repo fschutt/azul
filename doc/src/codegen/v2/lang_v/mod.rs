@@ -137,9 +137,11 @@ fn emit_header(b: &mut CodeBuilder) {
 
 /// Emit the `#flag` lines that tell V's C backend how to link `libazul`.
 fn emit_flags(b: &mut CodeBuilder) {
-    b.line("// Link against libazul. `-L.` points the linker at the current directory;");
-    b.line("// drop libazul.{so,dylib}/azul.dll there. macOS also needs the system");
-    b.line("// frameworks WebRender / the windowing backend pull in.");
+    b.line("// Link against libazul. Drop libazul.{so,dylib}/azul.dll next to the program: the");
+    b.line("// folder above this module (`@DIR/..`), whatever folder V starts the C compiler in,");
+    b.line("// or the current one. macOS also needs the system frameworks WebRender / the");
+    b.line("// windowing backend pull in.");
+    b.line("#flag -L@DIR/..");
     b.line("#flag -L.");
     b.line(&format!("#flag -l{}", LIB_NAME));
     b.line(
@@ -213,8 +215,8 @@ pub fn map_type_to_v(rust_type: &str, ir: &CodegenIR) -> String {
         "u16" | "c_ushort" => "u16".to_string(),
         "i16" | "c_short" => "i16".to_string(),
         "u32" | "c_uint" | "GLuint" | "GLenum" | "GLbitfield" => "u32".to_string(),
-        // V's 32-bit signed integer is `int`.
-        "i32" | "c_int" | "GLint" | "GLsizei" => "int".to_string(),
+        // Not `int`: that is 64 bits wide on a 64-bit system since V 0.5.3.
+        "i32" | "c_int" | "GLint" | "GLsizei" => "i32".to_string(),
         // C `long`/`unsigned long` are 8 bytes on the LP64 targets azul
         // ships (Linux/macOS) and 4 on Windows LLP64; azul's public
         // surface does not use them, so mapping to 64-bit is safe here.
