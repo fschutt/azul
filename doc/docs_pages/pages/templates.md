@@ -2,11 +2,11 @@
 
 ## What it is
 
-A template is a folder to start a site from. It holds an `sdt.toml` with a comment for each setting, and the sample files that its kind needs. `azproxy template init` writes the folder on the command line. In AzDrive, New folder from template writes the same folder from the same table.
+A template is a folder to start a site from. It holds an `azproxy.json` and the sample files that its kind needs. `azproxy template init` writes the folder on the command line. In AzDrive, New folder from template writes the same folder from the same table.
 
 ## How it works
 
-Every template has a kind: `static` (files served as they are), `client-run` (an app that runs in the visitor's browser) or `wasix` (an app that the app runner of a proxy starts). The templates for frameworks describe the folder that the framework's own build writes, such as `dist` or `build`, and the rules for its files. You make the project with the tool of the framework, build it, and package the folder.
+Every template has a kind: `static` (files served as they are), `app` (an app that runs in the visitor's browser) or `php` (a PHP app that the app runner of a proxy starts). The templates for frameworks describe the folder that the framework's own build writes, such as `dist` or `build`, and the rules for its files. You make the project with the tool of the framework, build it, and package the folder.
 
 A file that is in the folder already stays as it is, and the answer names it.
 
@@ -26,13 +26,13 @@ azproxy template init static my-site
 
 The answer lists the files it wrote and ends with a `Next:` line that says what to type next.
 
-3. Open `my-site/sdt.toml` and write your host into `hosts`, for example `hosts = ["www.example.org"]`.
+3. Open `my-site/azproxy.json` and write your host into `hosts`, for example `"hosts": ["www.example.org"]`.
 
-4. Put your pages in the folder, or build your framework project so that its output lands in the folder named under `[package] root`.
+4. Put your pages in the folder, or build your framework project so that its output lands in the folder named by `package.root`.
 
 5. [Package the folder](/pages/proxy/docs/package) and put it on a server.
 
-In AzDrive, right-click in a folder, choose New folder from template, and pick a template. The new folder is named after the template, for example My page. Open `sdt.toml`, write the host of your site there, and choose Package as page.
+In AzDrive, right-click in a folder, choose New folder from template, and pick a template. The new folder is named after the template, for example My page. Open `azproxy.json`, write the host of your site there, and choose Package as page.
 
 <!-- scene: pages-new-folder-from-template -->
 
@@ -48,12 +48,12 @@ The templates of `azproxy template`:
 - `remix`: static, a Remix static or single-page export (the build folder `build/client`).
 - `gatsby`: static, a Gatsby site (the build folder `public`).
 - `angular`: static, an Angular app (the build folder `dist/APP/browser`).
-- `az-app`: client-run, an Azul app that runs in the visitor's browser: a shell page and a wasm runtime.
-- `php`: wasix, a PHP app started by the app runner.
-- `wordpress`: wasix, a WordPress site with a SQLite database, started by the app runner.
-- `laravel`: wasix, a Laravel app with a SQLite database, started by the app runner.
+- `az-app`: app, an Azul app that runs in the visitor's browser: a shell page and a wasm runtime.
+- `php`: php, a PHP app started by the app runner.
+- `wordpress`: php, a WordPress site with a SQLite database, started by the app runner.
+- `laravel`: php, a Laravel app with a SQLite database, started by the app runner.
 
-AzDrive offers the first nine in New folder from template: Static site, Single-page app (Vite, React, Vue), Astro site, SvelteKit site, Next.js export, Remix export, Gatsby site, Angular app and Azul app in the browser. The three `wasix` templates are written with `azproxy template init`.
+AzDrive offers the first nine in New folder from template: Static site, Single-page app (Vite, React, Vue), Astro site, SvelteKit site, Next.js export, Remix export, Gatsby site, Angular app and Azul app in the browser. The three `php` templates are written with `azproxy template init`.
 
 The text of a template file may hold `@NAME@` (the title of the site), `@HOST@` (a placeholder host under example.org) and `@DIR@` (the folder the template is written to). They are filled in from the name of the folder.
 
