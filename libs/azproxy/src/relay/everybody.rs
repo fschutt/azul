@@ -152,6 +152,7 @@ impl Line {
             if target.renew(self.login, conn).is_err() {
                 return;
             }
+            self.words = Translator::new(conn.server());
             let sets = std::mem::take(&mut self.said);
             if self.ready(target, &sets).is_err() {
                 return;
