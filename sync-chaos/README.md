@@ -13,7 +13,8 @@ sync-chaos/run.sh --coverage             # every catalogue id named by some scen
 sync-chaos/run.sh --host --adapter azcloud   # against `azcloud sync` (a running stack)
 sync-chaos/run.sh --vm linux             # in a Debian guest, on ext4, xfs and btrfs (Linux, KVM)
 sync-chaos/run.sh --dc --scenario ID     # the server scenarios against a running stack
-sync-chaos/vm/power-cut.sh               # the power-cut drill (Linux, KVM)
+sync-chaos/vm/power-cut.sh               # the power-cut drill on the reference engine (Linux, KVM)
+sync-chaos/vm/power_cut_engine.py        # the same on the engine AzDrive runs, 20,000 files, cut after cut
 python3 sync-chaos/test_synchaos.py      # the harness's own tests
 ```
 
