@@ -1,6 +1,7 @@
 PostgreSQL 18.7 for WASIX. Inside __wasi__ only.
 - username.c, fe-auth.c: a guest may have no /etc/passwd; USER names the user then, else it is postgres.
 - exec.c: a command of the package lies in /bin as a file of its own; the programs look for share and lib beside the tree.
+- stack_depth.c: the call stack is one of the engine; thread_stack says how much of it is left, and max_stack_depth counts on it.
 
 diff --git a/src/common/username.c b/src/common/username.c
 index ae5f02d..3a23369 100644
@@ -65,4 +66,90 @@ diff --git a/src/common/exec.c b/src/common/exec.c
  	/*
  	 * We used to do a lot of work ourselves here, but now we just let
  	 * realpath(3) do all the heavy lifting.
+diff --git a/src/backend/utils/misc/stack_depth.c b/src/backend/utils/misc/stack_depth.c
+--- a/src/backend/utils/misc/stack_depth.c
++++ b/src/backend/utils/misc/stack_depth.c
+@@ -21,6 +21,23 @@
+ #include "miscadmin.h"
+ #include "utils/guc_hooks.h"
+ 
++#ifdef __wasi__
++#include <wasi/api_wasix.h>
++
++/*
++ * The calls and most locals are on a stack of the engine, which has no
++ * addresses.  What is left of it shrinks as an address does on a stack that
++ * grows down.
++ */
++static char *
++stack_position(void)
++{
++	uint64_t	left,
++				size;
++
++	return __wasi_thread_stack(&left, &size) == 0 ? (char *) (uintptr_t) left : NULL;
++}
++#endif
+ 
+ /* GUC variable for maximum stack depth (measured in kilobytes) */
+ int			max_stack_depth = 100;
+@@ -43,7 +60,7 @@
+ pg_stack_base_t
+ set_stack_base(void)
+ {
+-#ifndef HAVE__BUILTIN_FRAME_ADDRESS
++#if !defined(HAVE__BUILTIN_FRAME_ADDRESS) && !defined(__wasi__)
+ 	char		stack_base;
+ #endif
+ 	pg_stack_base_t old;
+@@ -56,7 +73,9 @@
+ 	 * variable's address in a long-lived variable.  This is also important
+ 	 * with address sanitizer, see comment in stack_is_too_deep().
+ 	 */
+-#ifdef HAVE__BUILTIN_FRAME_ADDRESS
++#ifdef __wasi__
++	stack_base_ptr = stack_position();
++#elif defined(HAVE__BUILTIN_FRAME_ADDRESS)
+ 	stack_base_ptr = __builtin_frame_address(0);
+ #else
+ 	stack_base_ptr = &stack_base;
+@@ -109,7 +128,7 @@
+ bool
+ stack_is_too_deep(void)
+ {
+-#ifndef HAVE__BUILTIN_FRAME_ADDRESS
++#if !defined(HAVE__BUILTIN_FRAME_ADDRESS) && !defined(__wasi__)
+ 	char		stack_top_loc;
+ #endif
+ 	ssize_t		stack_depth;
+@@ -121,7 +140,9 @@
+ 	 * memory at a later time. That would break our stack-depth check. Luckily
+ 	 * __builtin_frame_address() works correctly, even under asan.
+ 	 */
+-#ifndef HAVE__BUILTIN_FRAME_ADDRESS
++#ifdef __wasi__
++	stack_address = stack_position();
++#elif !defined(HAVE__BUILTIN_FRAME_ADDRESS)
+ 	stack_address = &stack_top_loc;
+ #else
+ 	stack_address = (char *) __builtin_frame_address(0);
+@@ -191,6 +212,12 @@
+ ssize_t
+ get_stack_depth_rlimit(void)
+ {
++#ifdef __wasi__
++	uint64_t	left,
++				size;
++
++	return __wasi_thread_stack(&left, &size) == 0 ? (ssize_t) size : -1;
++#else
+ #if defined(HAVE_GETRLIMIT)
+ 	static ssize_t val = 0;
+ 
+@@ -214,4 +241,5 @@
+ 	/* On Windows we set the backend stack size in src/backend/Makefile */
+ 	return WIN32_STACK_RLIMIT;
+ #endif
++#endif
+ }
 
