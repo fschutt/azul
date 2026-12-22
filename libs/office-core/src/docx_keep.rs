@@ -131,8 +131,8 @@ pub fn as_reopened(original: &[u8], limits: &Limits) -> Option<Document> {
         match &mut b.kind {
             Kind::Table(t) => {
                 t.rows.iter_mut().flatten().for_each(|c| *c = c.replace('\n', " ").trim().to_string());
-                // Markdown reads no empty head row
-                if t.rows.len() > 1 && t.rows[0].iter().all(String::is_empty) {
+                // Markdown reads no empty head row; a table without a head gets an empty one of its own there, and keeps its first row
+                if t.header && t.rows.len() > 1 && t.rows[0].iter().all(String::is_empty) {
                     t.rows.remove(0);
                     t.header = false;
                 }

@@ -2385,3 +2385,62 @@ fn look2_any_edits_beside_breaks() {
     wrong.sort_by_key(String::len);
     assert!(wrong.is_empty(), "{count} of 900\n{}", wrong.iter().take(12).map(|w| w.chars().take(600).collect::<String>()).collect::<Vec<_>>().join("\n"));
 }
+
+// ---- the third look ----
+
+const PIECE_TYPES: &str = r#"<Default Extension="html" ContentType="text/html"/><Default Extension="mht" ContentType="message/rfc822"/><Override PartName="/word/charts/chart1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>"#;
+
+#[test]
+fn look3_one_line_of_a_web_piece_changes_and_another_has_an_entity() {
+    // the reader decodes &nbsp; and leaves &#8217; as it is; `piece_text` does it the other way round
+    let mut wrong = Vec::new();
+    for (name, line) in [("&nbsp;", "Total:&nbsp;12 pieces"), ("&#8217;", "It&#8217;s the second"), ("&uuml;", "Zw&uuml;rich"), ("a tag in a word", "The sec<b>ond</b> line")] {
+        let html = format!("<html><body><p>First line</p><p>{line}</p></body></html>");
+        let bytes = with_parts(
+            &package_of(&format!(r#"{NOTE}<w:altChunk r:id="rId82"/>{}"#, p("After"))),
+            &[("word/piece.html", html.as_bytes())],
+            r#"<Relationship Id="rId82" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/aFChunk" Target="piece.html"/>"#,
+            PIECE_TYPES,
+        );
+        for typed in ["First line", "second one"] {
+            let (kept, main, after) = save_of(&bytes, |d| {
+                let i = find(d, "First line") + usize::from(typed != "First line");
+                d.blocks[i].runs = vec![Run::plain("Typed anew")];
+            });
+            let (got, want) = (shape(&opened(&kept.bytes)), shape(&after));
+            if kept.how != How::Changed || got != want || !main.contains("footnoteReference") {
+                wrong.push(format!("{name}, {typed} changed: {:?}, lost {:?}, got {got:?}", kept.how, kept.lost.dropped));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn look3_a_piece_the_reader_cannot_read_stays_when_a_chart_beside_it_has_words_of_it() {
+    let chart = r#"<w:p><w:r><w:drawing><wp:inline><wp:extent cx="9525" cy="9525"/><wp:docPr id="50" name="Chart"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rId70"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#;
+    let bytes = with_parts(
+        &package_of(&format!(r#"{}{chart}<w:altChunk r:id="rId83"/>{}"#, p("Before"), p("After"))),
+        &[("word/piece.mht", b"MIME-Version: 1.0\r\nContent-Type: text/html\r\n\r\n<html><body><p>The annex of 2025 with everything</p></body></html>"), ("word/charts/chart1.xml", br#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:title><c:tx><c:rich><a:p><a:r><a:t>2025</a:t></a:r></a:p></c:rich></c:tx></c:title></c:chart></c:chartSpace>"#)],
+        r#"<Relationship Id="rId83" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/aFChunk" Target="piece.mht"/><Relationship Id="rId70" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="charts/chart1.xml"/>"#,
+        PIECE_TYPES,
+    );
+    let shown = shape(&opened(&bytes));
+    let i = shown.iter().position(|l| l.contains("2025")).expect("the title of the chart is shown");
+    assert!(!shown.iter().any(|l| l.contains("annex")), "the piece is not shown: {shown:?}");
+    let (kept, main, _) = save_of(&bytes, |d| drop(d.blocks.remove(i)));
+    assert!(main.contains("rId83"), "{:?}, the annex is gone, lost {:?}", kept.how, kept.lost.dropped);
+    let own = Parts::of(&bytes, patch::listing(&bytes).expect("a package"), "word/document.xml").piece_text("rId83");
+    assert_eq!(own, None, "a piece without blocks has no text: the chart shows {:?}", shown[i]);
+}
+
+#[test]
+fn look3_a_table_without_a_head_whose_first_row_is_empty() {
+    // Markdown writes an empty head of its own for a table without one, so this empty row is still there when it is read back
+    let bytes = package_of(&format!("{}{}{}", p("Start"), tbl("", 2, &[tr(&[tc("", "<w:p/>"), tc("", "<w:p/>")]), tr(&[tc("", &p("a")), tc("", &p("b"))])]), p("End")));
+    let before = as_reopened(&bytes, &STANDARD).expect("read");
+    let mut after = as_markdown_has_it(opened(&bytes));
+    retype(&mut after, "End", "The end");
+    let kept = save(&bytes, &before, &after, &STANDARD).expect("a save");
+    assert_eq!(main_of(&kept.bytes).matches("<w:tr>").count(), 2, "{:?}", table_of(&mut opened(&kept.bytes)).rows);
+}

@@ -219,14 +219,30 @@ impl<'a> Parts<'a> {
         read_part(self.original, &resolve(self.folder(), &rel.target), 128 << 20)
     }
 
-    /// The text of the piece of another document that the relationship `id` names, without its tags: what the reader takes it for. `None` for a piece
-    /// that is a package or no text.
+    /// The text of the piece of another document that the relationship `id` names, as the reader takes it: by the name of the part, a web page without
+    /// its tags and with these six entities read, a text as it stands. `None` for every other piece: the reader shows nothing of it.
     pub(crate) fn piece_text(&self, id: &str) -> Option<String> {
-        let bytes = self.picture(id)?;
-        if bytes.starts_with(b"PK") {
+        let rel = self.list.iter().find(|r| r.id == id && !r.external)?;
+        let name = resolve(self.folder(), &rel.target);
+        let ending = name.rsplit_once('.')?.1.to_ascii_lowercase();
+        let web = matches!(ending.as_str(), "html" | "htm" | "xhtml");
+        if !web && ending != "txt" {
             return None;
         }
-        Some(crate::xml_lite::plain(&String::from_utf8_lossy(&bytes)))
+        let bytes = read_part(self.original, &name, 128 << 20)?;
+        let text = String::from_utf8_lossy(&bytes);
+        if !web {
+            return Some(text.into_owned());
+        }
+        let mut out = String::new();
+        let mut rest = &*text;
+        while let Some((before, tag)) = rest.split_once('<') {
+            out.push_str(before);
+            rest = tag.split_once('>').map_or("", |(_, after)| after);
+        }
+        out.push_str(rest);
+        let entities = [("&nbsp;", " "), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"), ("&amp;", "&")];
+        Some(entities.iter().fold(out, |text, (entity, sign)| text.replace(entity, sign)))
     }
 
     fn free_id(&self) -> String {
