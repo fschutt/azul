@@ -30,7 +30,7 @@ FOSSGIS' Valhalla (valhalla1.openstreetmap.de) under its own User-Agent
 typed text only. This script sends nothing. `takeout` needs no network (without it the
 looked-up place waits in the review unfound).
 
-    scripts/waves/tools/run_capped.sh --cap-mb 1500 --seconds 600 --log /tmp/azmaps-nav.log -- \\
+    scripts/run_capped.sh --cap-mb 1500 --seconds 600 --log /tmp/azmaps-nav.log -- \\
       python3 scripts/azmaps_nav_e2e.py --bin target/release/AzMaps [--only transit,simulate,...]
 
 The debug-server client is the shared one (scripts/azlin_e2e.py).

@@ -47,7 +47,7 @@
 
 Run ONE app at a time, through the capped runner:
 
-    scripts/waves/tools/run_capped.sh --cap-mb 1500 --seconds 240 --log /tmp/azreview.log -- \\
+    scripts/run_capped.sh --cap-mb 1500 --seconds 240 --log /tmp/azreview.log -- \\
       python3 scripts/azreview_e2e.py --bin target/release/AzReview --out /tmp/azreview-shots
 
 The debug-server client is the shared one (scripts/azlin_e2e.py).

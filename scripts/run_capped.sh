@@ -1,7 +1,7 @@
 #!/bin/bash
 # Run a prebuilt azul app (or a script that starts one) under a memory cap.
 #
-#   scripts/waves/tools/run_capped.sh [--cap-mb 1500] [--seconds 120] [--log FILE] -- CMD ARGS...
+#   scripts/run_capped.sh [--cap-mb 1500] [--seconds 120] [--log FILE] -- CMD ARGS...
 #
 # - The whole PROCESS TREE counts (a python harness + the app it starts): killed
 #   the moment the tree's RSS passes the cap (default 1500 MB) -> "CAPPED <MB>", exit 137;
@@ -10,7 +10,7 @@
 #   Mac kernel-panicked on 2026-09-30 when an app reached 17.7 GB, and with a dozen
 #   agents in parallel "one at a time" needs a lock, not a promise. A stale lock (its
 #   holder pid gone) is taken over.
-# - DYLD_LIBRARY_PATH defaults to the main checkout's target/azul-lib.
+# - DYLD_LIBRARY_PATH defaults to target/azul-lib of the checkout this script is in.
 cap=1500; secs=120; log=/dev/null
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -32,7 +32,7 @@ until mkdir "$lock" 2>/dev/null; do
   sleep 2; waited=$((waited + 2))
 done
 echo $$ > "$lock/pid"
-export DYLD_LIBRARY_PATH=${DYLD_LIBRARY_PATH:-/Users/fschutt/Development/azul/target/azul-lib}
+export DYLD_LIBRARY_PATH=${DYLD_LIBRARY_PATH:-$(cd "$(dirname "$0")/.." && pwd)/target/azul-lib}
 # A leading `env VAR=VALUE ...` is applied HERE, and the program after it is started directly.
 # SIP strips every DYLD_* variable when it starts a protected binary - /usr/bin/env, /bin/sh,
 # /bin/bash - so `-- env AZ_BACKEND=headless App` started App WITHOUT DYLD_LIBRARY_PATH, and App

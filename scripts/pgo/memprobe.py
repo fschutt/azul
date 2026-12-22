@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Memory of every azul app, headless: each app alone, then all at once (the shared libazul.dylib).
 
-    scripts/waves/tools/run_capped.sh --cap-mb 2500 --seconds 1500 -- python3 scripts/waves/tools/memprobe.py alone
-    scripts/waves/tools/run_capped.sh --cap-mb 5000 --seconds 900  -- python3 scripts/waves/tools/memprobe.py together
+    scripts/run_capped.sh --cap-mb 2500 --seconds 1500 -- python3 scripts/pgo/memprobe.py alone
+    scripts/run_capped.sh --cap-mb 5000 --seconds 900  -- python3 scripts/pgo/memprobe.py together
 
 AZ_MEASURE_LIBDIR = the dylib's directory (default target/azul-lib), AZ_MEASURE_OUT = where results.json
 goes (default $AZ_WORK/memprobe). Per app: RSS, `footprint` (private memory), and per-segment resident /
@@ -14,7 +14,7 @@ app of 47.9 MB; 20 apps together: 249 MB of dylib text mapped vs 16.1 MB residen
 private heap ~2 GB in total, about half of it malloc "reclaimable" (freed after startup, kept)."""
 import ctypes, json, os, re, subprocess, sys, tempfile, time, urllib.request
 
-ROOT = "/Users/fschutt/Development/azul"
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 LIBDIR = os.environ.get("AZ_MEASURE_LIBDIR", ROOT + "/target/azul-lib")
 DYLIB = LIBDIR + "/libazul.dylib"
 OUT = os.environ.get("AZ_MEASURE_OUT", os.path.join(os.environ.get("AZ_WORK", os.path.expanduser("~/Development/azul-work")), "memprobe"))

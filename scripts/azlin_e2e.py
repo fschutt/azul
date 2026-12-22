@@ -346,7 +346,7 @@ def tail(path, lines=40):
 class App:
     """One app under its debug server.
 
-    `capped` (scripts/waves/tools/run_capped.sh) runs the app under its own memory cap
+    `capped` (scripts/run_capped.sh) runs the app under its own memory cap
     (`cap_mb`, `cap_seconds`) - where no outer runner caps the whole script (two apps at once);
     the runner holds a machine-wide lock, so never inside an outer one. The app's stdout and
     stderr then share `out_path` (the runner's log), and `stop` stops the runner's whole

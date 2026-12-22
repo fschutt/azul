@@ -32,7 +32,7 @@ Screenshots after each step (flat dark first): 1-library, 2-playing, 3-next-trac
 12-flora-album.
 
 Usage (after building libazul with the debug server and AzMusic; ONE app at a time, through
-scripts/waves/tools/run_capped.sh on the 8 GB Mac):
+scripts/run_capped.sh on the 8 GB Mac):
 
     python3 scripts/azmusic_e2e.py [--bin target/release/AzMusic] [--debug-port 8791]
         [--timeout 180] [--out <dir>] [--keep]

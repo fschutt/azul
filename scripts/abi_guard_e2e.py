@@ -24,7 +24,7 @@ Tests (each prints PASS / FAIL; the exit code is 1 when any fails):
 The C / C++ tests need only a C / C++ compiler and target/codegen (no
 libazul, no cargo). The Rust tests need a prebuilt app and its libazul; on
 macOS the patched copy is re-signed ad hoc (`codesign -f -s -`). Apps run
-through scripts/waves/tools/run_capped.sh when it exists (memory cap, one
+through scripts/run_capped.sh when it exists (memory cap, one
 run at a time), one at a time.
 
 Usage:
@@ -366,7 +366,7 @@ def run_app(app, lib_dir, seconds, log):
     """Start the app against the libazul in lib_dir. Returns (exit code, output,
     aborted, still running when stopped)."""
     cmd = ["env", f"{lib_path_var()}={lib_dir}", "AZ_BACKEND=headless", app]
-    capped = REPO / "scripts/waves/tools/run_capped.sh"
+    capped = REPO / "scripts/run_capped.sh"
     if capped.exists():
         # `env` sets the variable for the app itself: macOS strips DYLD_*
         # from the environment of the protected /bin/bash the runner is.

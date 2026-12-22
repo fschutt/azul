@@ -27,7 +27,7 @@ Network: only step 1 with `--download`, one GET to download.geofabrik.de naming
 `azul-supply-chain-gate (+https://github.com/fschutt/azul)` and nothing else. Run ONE app at a
 time, through the capped runner:
 
-    scripts/waves/tools/run_capped.sh --cap-mb 1500 --seconds 300 --log /tmp/azmaps-routing.log -- \\
+    scripts/run_capped.sh --cap-mb 1500 --seconds 300 --log /tmp/azmaps-routing.log -- \\
       python3 scripts/azmaps_routing_e2e.py --bin target/release/AzMaps \\
         --routing-tiles-bin target/release/routing-tiles --download
 

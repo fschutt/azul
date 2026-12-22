@@ -31,7 +31,7 @@ Usage (from the azul repository, after building libazul with the debug server an
 
 Run it through the capped runner on the 8 GB Mac (one app at a time):
 
-    scripts/waves/tools/run_capped.sh --cap-mb 1500 --seconds 300 --log /tmp/azsheets.log -- \\
+    scripts/run_capped.sh --cap-mb 1500 --seconds 300 --log /tmp/azsheets.log -- \\
         python3 scripts/azsheets_e2e.py --bin target/release/AzSheets
 """
 

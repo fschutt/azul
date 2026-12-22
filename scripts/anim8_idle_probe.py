@@ -6,7 +6,7 @@ counters, idles `--idle` seconds and reports: frames rendered, display-list
 rebuilds, layout passes, and what `get_animations` still holds (FLIP slides,
 CSS transitions, keyframe tracks, zombies). An idle app renders 0 frames. App arguments: `ANIM8_ARGS="..."`.
 
-    scripts/waves/tools/run_capped.sh --cap-mb 1500 --seconds 120 --log /tmp/idle.log -- \\
+    scripts/run_capped.sh --cap-mb 1500 --seconds 120 --log /tmp/idle.log -- \\
       python3 scripts/anim8_idle_probe.py --bin target/release/AzWidgets
 """
 

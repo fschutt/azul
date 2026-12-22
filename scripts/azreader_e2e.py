@@ -20,7 +20,7 @@ Usage (from the azul repository, after building libazul with the debug server an
     python3 scripts/azreader_e2e.py [--bin target/release/AzReader] [--debug-port 8796]
         [--timeout 180] [--out <dir>] [--keep]
 
-Run it through the capped runner (scripts/waves/tools/run_capped.sh) on a small machine.
+Run it through the capped runner (scripts/run_capped.sh) on a small machine.
 """
 
 import json

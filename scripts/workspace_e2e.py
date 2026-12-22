@@ -41,7 +41,7 @@ server (`build-dll`, not the shipped `dist`):
 
 Screenshots go to --out. Run ONE app at a time, through the capped runner:
 
-    scripts/waves/tools/run_capped.sh --cap-mb 1500 --seconds 420 --log /tmp/workspace.log -- \\
+    scripts/run_capped.sh --cap-mb 1500 --seconds 420 --log /tmp/workspace.log -- \\
       python3 scripts/workspace_e2e.py --bin target/release/AzWorkspace \\
         --writer-bin target/release/AzWriter --out /tmp/workspace-shots
 

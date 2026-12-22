@@ -29,7 +29,7 @@ scripts/demo_apps.toml, written by scripts/azerp_scenarios.py).
        (9-flora-dark.png, 10-flora-light.png).
 
 Usage (after building libazul with the debug server and AzERP; ONE app at a time, through
-scripts/waves/tools/run_capped.sh on the 8 GB Mac):
+scripts/run_capped.sh on the 8 GB Mac):
 
     python3 scripts/azerp_e2e.py [--bin target/release/AzERP] [--debug-port 8791]
         [--timeout 240] [--out <dir>] [--keep]

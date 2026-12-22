@@ -19,8 +19,8 @@ DYLD_* through /usr/bin/env, see run_capped.sh):
 
     python3 scripts/animframe8_tick_probe_gen.py /tmp/af8/tick.json 900 1300 6
     AZ_BACKEND=headless AZ_E2E=/tmp/af8/tick.json \\
-      scripts/waves/tools/run_capped.sh --cap-mb 1500 --seconds 150 --log /tmp/af8/tick.log -- \\
-      /Users/fschutt/Development/azul/target/release/AzWidgets
+      scripts/run_capped.sh --cap-mb 1500 --seconds 150 --log /tmp/af8/tick.log -- \\
+      target/release/AzWidgets
     grep -n "incremental_relayout\\] START\\|regenerate_layout (\\|layout_passes" /tmp/af8/tick.log
 
 usage: animframe8_tick_probe_gen.py <out.json> [width] [height] [ticks]

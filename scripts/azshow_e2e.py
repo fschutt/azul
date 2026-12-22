@@ -39,7 +39,7 @@ Usage (from the azul repository, after building libazul with the debug server an
 
 AZSHOW_E2E_PRESENTER=1 also opens the presenter window. Run it through the capped runner:
 
-    scripts/waves/tools/run_capped.sh --cap-mb 1500 --seconds 300 --log /tmp/azshow.log -- \\
+    scripts/run_capped.sh --cap-mb 1500 --seconds 300 --log /tmp/azshow.log -- \\
         python3 scripts/azshow_e2e.py --bin target/release/AzShow
 """
 

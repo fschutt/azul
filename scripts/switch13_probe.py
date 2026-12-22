@@ -15,11 +15,11 @@ Three modes, ONE app at a time (inside the machine-wide lock, under the memory c
    for a DOM rebuild, `incremental_relayout (... ms)` for a relayout. `--selector` clicks another
    node of the app, e.g. AzWidgets' accordion: `--selector .__azul-native-accordion-header`.
 
-       scripts/waves/tools/run_capped.sh --cap-mb 1500 --seconds 150 --log /tmp/s13/w.log -- \
+       scripts/run_capped.sh --cap-mb 1500 --seconds 150 --log /tmp/s13/w.log -- \
          python3 scripts/switch13_probe.py --app widgets --phases --toggles 5 --out /tmp/s13/w
 
        until mkdir /tmp/az_app_run.lock 2>/dev/null; do sleep 10; done
-       scripts/waves/tools/run_capped.sh --cap-mb 1500 --seconds 150 --log /tmp/s13/c.log -- \\
+       scripts/run_capped.sh --cap-mb 1500 --seconds 150 --log /tmp/s13/c.log -- \\
          python3 scripts/switch13_probe.py --app calc --theme flora:green --mode dark --poll \\
          --out /tmp/s13/calc-flora
        rmdir /tmp/az_app_run.lock
@@ -29,7 +29,7 @@ Three modes, ONE app at a time (inside the machine-wide lock, under the memory c
    and the frame report after each. Run it with the app itself:
 
        AZ_BACKEND=headless AZ_E2E=OUT.json AZLIN_CONFIG=<tmp config> \\
-         scripts/waves/tools/run_capped.sh ... -- target/release/AzCalculator --data-dir <tmp>
+         scripts/run_capped.sh ... -- target/release/AzCalculator --data-dir <tmp>
 
 3. `--parse-log LOG`: that run's log as one line per frame (knob x, transitions, regenerations,
    layout passes, display-list rebuilds, paint damage). A glide whose display-list rebuild count
@@ -51,8 +51,9 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-LIB = "/Users/fschutt/Development/azul/target/azul-lib"
-BIN = "/Users/fschutt/Development/azul/target/release"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+LIB = os.path.join(ROOT, "target", "azul-lib")
+BIN = os.path.join(ROOT, "target", "release")
 
 # app -> (binary, extra args, how to reach the switch, the switch's selector)
 APPS = {

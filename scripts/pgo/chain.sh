@@ -1,8 +1,7 @@
 #!/bin/zsh
 # The whole PGO + order-file chain. Needs ~10 GB free (two extra target dirs) - check `df -h /` first.
 set -u
-ROOT=/Users/fschutt/Development/azul
-T=$ROOT/scripts/waves/tools
+ROOT=${0:A:h:h:h}
 W=${AZ_WORK:-$HOME/Development/azul-work}; mkdir -p $W/logs
 P=~/.rustup/toolchains/1.100.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/llvm-profdata
 J=${AZ_JOBS:-4}
@@ -25,7 +24,7 @@ H=$(mktemp -d /tmp/azopt-home.XXXX)
 for name lib in baseline $ROOT/target/azul-lib pgo+order $ROOT/target/pgo-use/release; do
   for i in 1 2 3; do t0=$(python3 -c "import time; print(time.time())"); env HOME=$H AZ_BACKEND=headless AZ_E2E=$ROOT/e2e DYLD_LIBRARY_PATH=$lib $ROOT/target/release/AzPaint > /dev/null 2>&1; echo "$name run $i: $(python3 -c "import time; print(round(time.time()-$t0,2))")s"; done
 done
-bash $T/run_capped.sh --cap-mb 2500 --seconds 1500 --log $W/logs/pgo_opt_alone.log -- env AZ_MEASURE_LIBDIR=$ROOT/target/pgo-use/release AZ_MEASURE_OUT=$W/pgo_opt python3 $T/memprobe.py alone
-bash $T/run_capped.sh --cap-mb 5000 --seconds 900 --log $W/logs/pgo_opt_together.log -- env AZ_MEASURE_LIBDIR=$ROOT/target/pgo-use/release AZ_MEASURE_OUT=$W/pgo_opt python3 $T/memprobe.py together
+bash $ROOT/scripts/run_capped.sh --cap-mb 2500 --seconds 1500 --log $W/logs/pgo_opt_alone.log -- env AZ_MEASURE_LIBDIR=$ROOT/target/pgo-use/release AZ_MEASURE_OUT=$W/pgo_opt python3 $ROOT/scripts/pgo/memprobe.py alone
+bash $ROOT/scripts/run_capped.sh --cap-mb 5000 --seconds 900 --log $W/logs/pgo_opt_together.log -- env AZ_MEASURE_LIBDIR=$ROOT/target/pgo-use/release AZ_MEASURE_OUT=$W/pgo_opt python3 $ROOT/scripts/pgo/memprobe.py together
 grep together: $W/logs/pgo_opt_together.log
 echo CHAIN DONE
