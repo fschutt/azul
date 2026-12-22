@@ -200,6 +200,29 @@ fn a_spinner_scrolled_back_into_view_requests_a_frame_on_the_next_tick_at_its_wa
     );
 }
 
+/// A window that polls its threads turns its loop sixty times a second, and every turn asks which
+/// animations are hidden: with nothing changed, the answer of the last time stands. (It was a walk of
+/// the display list each time: two thirds of what AzWidgets used at rest.)
+#[test]
+fn a_window_at_rest_looks_for_hidden_animations_once() {
+    let mut window = spinner_window();
+    scroll_box_to(&mut window, 600.0);
+    let _ = frames_requested_over(&mut window, 2);
+    let walks = |window: &HeadlessWindow| {
+        window.common.layout_window.as_ref().expect("a layout window").work.culling_walks()
+    };
+    let before = walks(&window);
+    assert!(before > 0, "harness: the spinner is live and was looked for");
+    let _ = frames_requested_over(&mut window, 60);
+    let at_rest = walks(&window) - before;
+    scroll_box_to(&mut window, 0.0);
+    window.arm_animation_drivers_if_needed();
+    let after_a_scroll = walks(&window) - before;
+    azul_core::task::reset_test_clock();
+    assert_eq!(at_rest, 0, "nothing changed in 60 turns");
+    assert!(after_a_scroll > 0, "a scroll moves the spinner: it is looked for again");
+}
+
 #[test]
 fn a_spinner_in_a_minimized_window_requests_no_frames() {
     let mut window = spinner_window();

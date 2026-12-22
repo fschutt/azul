@@ -997,6 +997,23 @@ impl ScrollManager {
         map
     }
 
+    /// A number that changes when a box of `dom_id` is scrolled, comes or goes. Only equality means
+    /// something: it is what a caller compares to know that no offset moved.
+    #[must_use]
+    pub fn offsets_stamp(&self, dom_id: DomId) -> u64 {
+        const STEP: u64 = 0x9E37_79B9_7F4A_7C15;
+        self.states
+            .iter()
+            .filter(|((dom, _), _)| *dom == dom_id)
+            .fold(0u64, |acc, ((_, node), state)| {
+                let offset = (u64::from(state.current_offset.x.to_bits()) << 32)
+                    | u64::from(state.current_offset.y.to_bits());
+                ((acc ^ node.index() as u64).wrapping_mul(STEP) ^ offset)
+                    .wrapping_mul(STEP)
+                    .rotate_left(29)
+            })
+    }
+
     // ========================================================================
     // THE LAST ACTION WINS - who owns the view right now
     // ========================================================================
