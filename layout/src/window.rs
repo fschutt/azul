@@ -23217,6 +23217,8 @@ impl LayoutWindow {
                 azul_css::props::basic::color::ColorU,
                 solver3::display_list::PaintColorSlot,
             )> = Vec::new();
+            // The nodes whose fade ended in this step and wrote its steps into their style rows.
+            let mut handed_back: Vec<NodeId> = Vec::new();
             // (node, the layers the list shows, the frame's layers): the
             // background fades patched layer by layer, after the loop like
             // the colours.
@@ -23371,6 +23373,9 @@ impl LayoutWindow {
                                         );
                                     }
                                 }
+                                if tr.t >= 1.0 && !tr.keeps_target {
+                                    handed_back.push(tr.node);
+                                }
                                 gpu_values_moved = true;
                                 continue;
                             }
@@ -23481,6 +23486,9 @@ impl LayoutWindow {
                         // (a caret blink, a relayout) or after it paints the
                         // colour on screen, not the last full restyle's.
                         patch_compact_border_color(&mut result.styled_dom, tr.node, slot, to_c);
+                        if tr.t >= 1.0 && !tr.keeps_target {
+                            handed_back.push(tr.node);
+                        }
                         if from_c != to_c {
                             patch_jobs.push((tr.node, from_c, to_c, slot));
                             tr.last_color = Some(to_c);
@@ -23635,9 +23643,14 @@ impl LayoutWindow {
                             .get_css_property_cache_mut()
                             .invalidate_resolved_font_sizes();
                     }
-                } else if compact_patched {
-                    let cache = result.styled_dom.get_css_property_cache_mut();
-                    cache.cascade_epoch = cache.cascade_epoch.wrapping_add(1);
+                } else {
+                    // A node's row is the one it has at rest, and the last step wrote the end of the fade into it:
+                    // a card that faded into its hover colour kept it when the pointer went on.
+                    result.styled_dom.hand_rows_back_to_the_cascade(&handed_back);
+                    if compact_patched {
+                        let cache = result.styled_dom.get_css_property_cache_mut();
+                        cache.cascade_epoch = cache.cascade_epoch.wrapping_add(1);
+                    }
                 }
             }
             if !patch_jobs.is_empty() || !layer_jobs.is_empty() || !bind_jobs.is_empty() {
