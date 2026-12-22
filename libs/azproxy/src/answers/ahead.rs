@@ -3,7 +3,8 @@
 //! Such a person gets no kept answer ([`super`]): each question of a page goes to the database, one after the other, and with a way of 200 ms a page of
 //! the admin area takes ten seconds. So the proxy remembers which questions a page asked, and when the same person opens it again, it asks all of them
 //! at once ([`crate::relay::everybody`]). An answer is given to that one request, which began before it was asked, and is thrown away with it: it is
-//! what the database would have said to the request itself. What the request writes takes the answers of those tables away, for itself too.
+//! what the database would have said to the request itself. What the request writes takes the answers of those tables away, for itself too. They are
+//! asked again after the write where a server gives every connection what another one has written ([`Visit::wrote`]).
 //!
 //! The list of questions holds personal values. It is in memory alone, for a person and a page, with a cap of size and age, and no log names a text.
 //! Only what [`super::judge`] calls a plain read is on it, and never a statement whose rows are counted for the next one.
@@ -34,6 +35,8 @@ const POOR_FOR: Duration = Duration::from_secs(600);
 const MOST_RUNNING: usize = 64;
 /// The longest wait for an answer that is on its way: then the app asks itself.
 const MOST_WAIT: Duration = Duration::from_secs(3);
+/// How often one question is asked ahead for one request that writes.
+const MOST_TIMES: u8 = 4;
 
 /// One question of a page.
 #[derive(Debug, PartialEq, Eq)]
@@ -43,11 +46,19 @@ pub struct Plain {
     pub tables: Vec<String>,
 }
 
+/// A question on the list of a page.
+#[derive(Clone)]
+struct Asked {
+    plain: Arc<Plain>,
+    /// The page asked it once more after it had written.
+    again: bool,
+}
+
 struct Page {
     at: Instant,
     /// The path without its query: another post in the same editor asks much of the same.
     path: Key,
-    asks: Vec<Arc<Plain>>,
+    asks: Vec<Asked>,
     bytes: usize,
     /// How often in a row most of what was asked ahead was not used.
     poor: u32,
@@ -76,22 +87,28 @@ pub struct Ahead {
     used: AtomicU64,
 }
 
-enum Slot {
-    /// It is asked now.
-    On(Arc<Plain>),
-    Here(Arc<Plain>, Arc<[u8]>),
+/// An answer, and the number of the asking it belongs to.
+struct Slot {
+    ticket: u32,
+    plain: Arc<Plain>,
+    /// None while it is on its way.
+    rows: Option<Arc<[u8]>>,
+    is_used: bool,
 }
 
 #[derive(Default)]
 struct State {
-    queue: VecDeque<Arc<Plain>>,
+    /// The questions of the last time, and how often each was asked now.
+    list: Vec<(Asked, u8)>,
+    /// What waits to be asked, as places in the list.
+    queue: VecDeque<usize>,
     slots: HashMap<Key, Slot>,
-    /// What the request itself wrote.
+    /// What the request itself writes: nothing is asked of these tables.
     wrote: BTreeSet<String>,
     wrote_all: bool,
-    /// What the app asked, in its order: the list for the next time.
-    seen: Vec<Arc<Plain>>,
-    known: HashSet<Key>,
+    /// What the app asked, in its order: the list for the next time. True when a table of it was written since.
+    seen: Vec<(Asked, bool)>,
+    known: HashMap<Key, usize>,
     over: bool,
     asked: u32,
     used: u32,
@@ -100,6 +117,15 @@ struct State {
 impl State {
     fn is_written(&self, plain: &Plain) -> bool {
         self.wrote_all || plain.tables.iter().any(|table| self.wrote.contains(table))
+    }
+
+    fn note(&mut self, plain: Arc<Plain>) {
+        if let Some((asked, is_old)) = self.known.get(&plain.key).and_then(|at| self.seen.get_mut(*at)) {
+            asked.again |= std::mem::take(is_old);
+        } else if self.seen.len() < MOST_ASKS && plain.question.text.len() <= MOST_TEXT {
+            self.known.insert(plain.key, self.seen.len());
+            self.seen.push((Asked { plain, again: false }, false));
+        }
     }
 }
 
@@ -123,28 +149,30 @@ impl Visit {
         self.lock().queue.len()
     }
 
-    /// The next question to ask ahead; the caller ends it with [`Visit::came`]. `None` when there is none, or the request is over.
+    /// The next question to ask ahead, and the number of the asking; the caller ends it with [`Visit::came`]. `None` when there is none, or the request
+    /// is over.
     #[must_use]
-    pub fn next(&self) -> Option<Arc<Plain>> {
+    pub fn next(&self) -> Option<(u32, Arc<Plain>)> {
         let mut state = self.lock();
-        while !state.over {
-            let plain = state.queue.pop_front()?;
-            if !state.is_written(&plain) {
-                state.slots.insert(plain.key, Slot::On(Arc::clone(&plain)));
-                state.asked += 1;
-                return Some(plain);
-            }
-        }
-        None
+        let next = state.queue.iter().position(|at| state.list.get(*at).is_some_and(|(one, _)| !state.is_written(&one.plain)))?;
+        let at = state.queue.remove(next)?;
+        let (one, times) = state.list.get_mut(at)?;
+        *times += 1;
+        let plain = Arc::clone(&one.plain);
+        state.asked += 1;
+        let ticket = state.asked;
+        state.slots.insert(plain.key, Slot { ticket, plain: Arc::clone(&plain), rows: None, is_used: false });
+        Some((ticket, plain))
     }
 
     /// The answer to a question that [`Visit::next`] gave, `None` when there is none.
-    pub fn came(&self, key: &Key, rows: Option<Arc<[u8]>>) {
+    pub fn came(&self, ticket: u32, key: &Key, rows: Option<Arc<[u8]>>) {
         let mut state = self.lock();
-        // One that was written meanwhile is not there any more.
-        if let Some(Slot::On(plain)) = state.slots.remove(key) {
-            if let Some(rows) = rows {
-                state.slots.insert(*key, Slot::Here(plain, rows));
+        // One that was written meanwhile is not there any more, or is asked again under another number.
+        if state.slots.get(key).is_some_and(|slot| slot.ticket == ticket) {
+            match (rows, state.slots.get_mut(key)) {
+                (Some(rows), Some(slot)) => slot.rows = Some(rows),
+                _ => drop(state.slots.remove(key)),
             }
         }
         drop(state);
@@ -157,51 +185,65 @@ impl Visit {
         let mut state = self.lock();
         let until = Instant::now() + MOST_WAIT;
         loop {
-            match state.slots.get(key) {
-                Some(Slot::Here(plain, rows)) => {
+            match state.slots.get_mut(key) {
+                Some(Slot { plain, rows: Some(rows), is_used, .. }) => {
                     let (plain, rows) = (Arc::clone(plain), Arc::clone(rows));
-                    state.used += 1;
-                    Self::note(&mut state, plain);
+                    let is_first = !std::mem::replace(is_used, true);
+                    state.used += u32::from(is_first);
+                    state.note(plain);
                     return Some(rows);
                 }
-                Some(Slot::On(_)) => {
+                Some(_) => {
                     let left = until.checked_duration_since(Instant::now()).filter(|left| !left.is_zero())?;
                     state = self.turned.wait_timeout(state, left).unwrap_or_else(PoisonError::into_inner).0;
                 }
                 None => {
                     // The app asks it itself.
-                    state.queue.retain(|plain| plain.key != *key);
+                    let State { queue, list, .. } = &mut *state;
+                    queue.retain(|at| list.get(*at).is_some_and(|(one, _)| one.plain.key != *key));
                     return None;
                 }
             }
         }
     }
 
-    fn note(state: &mut State, plain: Arc<Plain>) {
-        if state.seen.len() < MOST_ASKS && plain.question.text.len() <= MOST_TEXT && state.known.insert(plain.key) {
-            state.seen.push(plain);
-        }
-    }
-
     /// The app asked this of the database itself.
     pub fn saw(&self, plain: Plain) {
-        Self::note(&mut self.lock(), Arc::new(plain));
+        self.lock().note(Arc::new(plain));
     }
 
-    /// The request writes these tables, or did: the database is asked for them from now on. It is told before and after.
-    pub fn wrote(&self, tables: &Tables) {
+    /// The request is about to write these tables: their answers are gone, and nothing is asked of them until [`Visit::wrote`].
+    pub fn writes(&self, tables: &Tables) {
         let mut state = self.lock();
         match tables {
             Tables::Known(names) => state.wrote.extend(names.iter().cloned()),
             Tables::Unknown => state.wrote_all = true,
         }
-        let State { slots, wrote, wrote_all, .. } = &mut *state;
-        slots.retain(|_, slot| {
-            let (Slot::On(plain) | Slot::Here(plain, _)) = slot;
-            !*wrote_all && !plain.tables.iter().any(|table| wrote.contains(table))
-        });
+        let State { slots, wrote, wrote_all, seen, .. } = &mut *state;
+        let is_written = |plain: &Plain| *wrote_all || plain.tables.iter().any(|table| wrote.contains(table));
+        slots.retain(|_, slot| !is_written(&slot.plain));
+        seen.iter_mut().filter(|(one, _)| is_written(&one.plain)).for_each(|(_, is_old)| *is_old = true);
         drop(state);
         self.turned.notify_all();
+    }
+
+    /// The request has written these tables, and any connection sees it: what the app is going to ask of them waits to be asked again. It asks the rest
+    /// itself: what it asked before the write and not after it, and every question when nobody knows what was written.
+    pub fn wrote(&self, tables: &Tables) {
+        self.writes(tables);
+        let mut state = self.lock();
+        let Tables::Known(names) = tables else { return };
+        if state.wrote_all || state.over {
+            return;
+        }
+        names.iter().for_each(|name| drop(state.wrote.remove(name)));
+        let State { list, queue, slots, known, .. } = &mut *state;
+        let waits: HashSet<usize> = queue.iter().copied().collect();
+        let is_due = |at: usize, (one, times): &(Asked, u8)| {
+            let key = &one.plain.key;
+            waits.contains(&at) || (one.plain.tables.iter().any(|table| names.contains(table)) && !slots.contains_key(key) && (one.again || !known.contains_key(key)) && *times < MOST_TIMES)
+        };
+        *queue = list.iter().enumerate().filter(|(at, one)| is_due(*at, one)).map(|(at, _)| at).collect();
     }
 }
 
@@ -249,7 +291,7 @@ impl Ahead {
 
     /// The questions for a page: the ones of the last time; of a page that is new, the ones of the last page at the same path; else the ones that more
     /// than one page of this person asks.
-    fn list(person: &Person, page: &Key, path: &Key) -> Vec<Arc<Plain>> {
+    fn list(person: &Person, page: &Key, path: &Key) -> Vec<Asked> {
         let good = |page: &&Page| page.at.elapsed() < AGE;
         if let Some(own) = person.pages.get(page).filter(good) {
             return if own.poor >= 2 && own.at.elapsed() < POOR_FOR { Vec::new() } else { own.asks.clone() };
@@ -258,9 +300,9 @@ impl Ahead {
             return like.asks.clone();
         }
         let mut count: HashMap<Key, usize> = HashMap::new();
-        person.pages.values().filter(good).flat_map(|page| &page.asks).for_each(|plain| *count.entry(plain.key).or_default() += 1);
+        person.pages.values().filter(good).flat_map(|page| &page.asks).for_each(|one| *count.entry(one.plain.key).or_default() += 1);
         let newest = person.pages.values().filter(good).max_by_key(|page| page.at);
-        newest.map(|page| page.asks.iter().filter(|plain| count.get(&plain.key).is_some_and(|count| *count > 1)).cloned().collect()).unwrap_or_default()
+        newest.map(|page| page.asks.iter().filter(|one| count.get(&one.plain.key).is_some_and(|count| *count > 1)).cloned().collect()).unwrap_or_default()
     }
 
     /// A request of the person `who` for `page` begins, whose path alone is `path`: what it asked the last time is asked now. `None` when too many run.
@@ -271,9 +313,9 @@ impl Ahead {
         if inner.running.len() >= MOST_RUNNING {
             return None;
         }
-        let queue: VecDeque<Arc<Plain>> = inner.persons.get(&who).map(|person| Ahead::list(person, &page, &path)).unwrap_or_default().into();
-        let has_work = !queue.is_empty();
-        let visit = Arc::new(Visit { who, page, path, state: Mutex::new(State { queue, ..State::default() }), turned: Condvar::new() });
+        let list: Vec<(Asked, u8)> = inner.persons.get(&who).map(|person| Ahead::list(person, &page, &path)).unwrap_or_default().into_iter().map(|one| (one, 0)).collect();
+        let has_work = !list.is_empty();
+        let visit = Arc::new(Visit { who, page, path, state: Mutex::new(State { queue: (0..list.len()).collect(), list, ..State::default() }), turned: Condvar::new() });
         inner.running.insert(id.clone(), Arc::clone(&visit));
         drop(inner);
         if let Some(asker) = ahead.asker.get().filter(|_| has_work) {
@@ -290,6 +332,7 @@ impl Ahead {
         state.queue.clear();
         state.slots.clear();
         let (seen, asked, used) = (std::mem::take(&mut state.seen), state.asked, state.used);
+        let seen: Vec<Asked> = seen.into_iter().map(|(one, _)| one).collect();
         drop(state);
         visit.turned.notify_all();
         self.asked.fetch_add(u64::from(asked), Ordering::Relaxed);
@@ -308,7 +351,7 @@ impl Ahead {
                 page.poor = poor;
             }
         } else {
-            let bytes = seen.iter().map(|plain| plain.question.text.len() + 200).sum();
+            let bytes = seen.iter().map(|one| one.plain.question.text.len() + 200).sum();
             grown = bytes;
             freed = person.pages.insert(visit.page, Page { at: now, path: visit.path, asks: seen, bytes, poor }).map_or(0, |old| old.bytes);
         }

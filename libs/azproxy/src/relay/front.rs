@@ -91,6 +91,8 @@ const REST_MOST: Duration = Duration::from_secs(30);
 const REST_UNASKED: Duration = Duration::from_secs(5);
 /// A packet of this length goes on in the next one.
 pub(super) const WHOLE_PACKET: usize = 0x00FF_FFFF;
+/// How many connections ask ahead at a TiDB, beside the ones of the app.
+const AHEAD_AT_TIDB: usize = 14;
 
 const CLIENT_FOUND_ROWS: u32 = 1 << 1;
 const CLIENT_CONNECT_WITH_DB: u32 = 1 << 3;
@@ -147,6 +149,8 @@ struct Resting {
 struct Pool {
     resting: Vec<Resting>,
     in_use: usize,
+    /// The ones beside `in_use` that ask ahead ([`Target::take_spare`]).
+    ahead: usize,
 }
 
 /// The database behind the door.
@@ -175,13 +179,15 @@ pub struct Target {
 pub(super) struct InUse {
     target: Arc<Target>,
     pub(super) conn: Option<MySqlConn>,
+    is_ahead: bool,
 }
 
 impl Drop for InUse {
     fn drop(&mut self) {
         self.conn = None;
         let mut pool = self.target.pool.lock().unwrap_or_else(PoisonError::into_inner);
-        pool.in_use = pool.in_use.saturating_sub(1);
+        let count = if self.is_ahead { &mut pool.ahead } else { &mut pool.in_use };
+        *count = count.saturating_sub(1);
         drop(pool);
         self.target.free.notify_one();
     }
@@ -340,7 +346,7 @@ impl Target {
         }
         pool.in_use += 1;
         drop(pool);
-        let mut used = InUse { target: Arc::clone(self), conn: None };
+        let mut used = InUse { target: Arc::clone(self), conn: None, is_ahead: false };
         while let Some(mut one) = self.wake(login, sets) {
             if one.since.elapsed() < REST_UNASKED || one.conn.ping().is_ok() {
                 used.conn = Some(one.conn);
@@ -359,15 +365,29 @@ impl Target {
         Some(pool.resting.remove(at))
     }
 
-    /// A connection for questions that are asked ahead: none is waited for, and one place stays free. The connection may have ended while it rested.
+    /// How many connections ask ahead at the same time. TiDB takes hundreds from everybody, so there they are beside the ones of the app. The places
+    /// at a MySQL server are few, and hosters count them: there they are of the app's, and one stays free.
+    pub(super) fn most_ahead(&self) -> usize {
+        if self.is_tidb() { AHEAD_AT_TIDB } else { self.most.saturating_sub(1) }
+    }
+
+    /// Whether the server calls itself TiDB; not before the first connection. There every connection sees what another one has written as soon as that
+    /// one was told so.
+    pub(super) fn is_tidb(&self) -> bool {
+        self.version.lock().unwrap_or_else(PoisonError::into_inner).as_deref().map(Server::of) == Some(Server::TiDb)
+    }
+
+    /// A connection for questions that are asked ahead; none is waited for. It may have ended while it rested.
     pub(super) fn take_spare(self: &Arc<Target>, login: Login, sets: &[String]) -> Option<(InUse, usize)> {
+        let (is_ahead, most) = (self.is_tidb(), self.most_ahead());
         let mut pool = self.pool.lock().unwrap_or_else(PoisonError::into_inner);
-        if pool.in_use + 1 >= self.most {
+        let count = if is_ahead { &mut pool.ahead } else { &mut pool.in_use };
+        if *count >= most {
             return None;
         }
-        pool.in_use += 1;
+        *count += 1;
         drop(pool);
-        let mut used = InUse { target: Arc::clone(self), conn: None };
+        let mut used = InUse { target: Arc::clone(self), conn: None, is_ahead };
         let said = match self.wake(login, sets) {
             Some(one) => {
                 used.conn = Some(one.conn);
@@ -425,8 +445,9 @@ impl Target {
 
     /// Keeps a connection on which only questions were asked and `sets` were said, as it is.
     pub(super) fn rest_as(&self, login: Login, sets: Vec<String>, conn: MySqlConn, most: Duration) {
+        let most = if self.is_tidb() { self.most + AHEAD_AT_TIDB } else { self.most };
         let mut pool = self.pool.lock().unwrap_or_else(PoisonError::into_inner);
-        if pool.resting.len() < self.most {
+        if pool.resting.len() < most {
             pool.resting.push(Resting { login, sets, conn, since: Instant::now(), most });
         }
     }
@@ -860,7 +881,7 @@ fn serve(stream: &UnixStream, shared: &Arc<Shared>, number: u32) -> io::Result<(
     if (hello.user == EVERYBODY || visit.is_some()) && target.answers.is_some() {
         send(&mut out, seq, &ok_packet())?;
         stream.set_read_timeout(Some(SILENT_MOST))?;
-        return super::everybody::serve(&mut input, &mut out, &target, login, (shared, stream), visit.as_deref());
+        return super::everybody::serve(&mut input, &mut out, &target, login, (shared, stream), visit.as_ref());
     }
     let mut used = match target.take(login) {
         Ok(used) => used,

@@ -19,8 +19,8 @@ fn begin(answers: &Arc<Answers>, id: &str, who: &str, page: &str) -> (Running, A
 /// Asks everything that waits, and says each text back.
 fn ask_all(visit: &Visit) -> Vec<String> {
     let mut asked = Vec::new();
-    while let Some(plain) = visit.next() {
-        visit.came(&plain.key, Some(Arc::from(plain.question.text.as_bytes())));
+    while let Some((ticket, plain)) = visit.next() {
+        visit.came(ticket, &plain.key, Some(Arc::from(plain.question.text.as_bytes())));
         asked.push(plain.question.text.clone());
     }
     asked
@@ -56,15 +56,51 @@ fn what_a_request_writes_is_asked_of_the_database_after_that() {
     let answers = Arc::new(Answers::new(1 << 20));
     see(&answers, "ann", "/save", &[("options", "options"), ("post", "posts"), ("posts", "posts"), ("terms", "terms")]);
     let (_running, visit) = begin(&answers, "second", "ann", "/save");
-    let (options, post) = (visit.next().unwrap(), visit.next().unwrap());
-    visit.came(&options.key, Some(Arc::from(&b"o"[..])));
-    visit.wrote(&Tables::Known(vec!["posts".to_string()]));
+    let ((one, options), (two, post)) = (visit.next().unwrap(), visit.next().unwrap());
+    visit.came(one, &options.key, Some(Arc::from(&b"o"[..])));
+    visit.writes(&Tables::Known(vec!["posts".to_string()]));
     // The answer to this one was on its way when the request wrote.
-    visit.came(&post.key, Some(Arc::from(&b"before the write"[..])));
+    visit.came(two, &post.key, Some(Arc::from(&b"before the write"[..])));
     assert_eq!((visit.take(&post.key), visit.take(&options.key).is_some()), (None, true));
     assert_eq!(ask_all(&visit), ["terms"], "nothing of the table that was written is asked ahead any more");
-    visit.wrote(&Tables::Unknown);
+    visit.writes(&Tables::Unknown);
     assert_eq!((visit.take(&options.key), visit.take(&key("terms"))), (None, None));
+}
+
+/// Where every connection sees a write at once, what the page asks after it is asked again.
+#[test]
+fn what_a_request_wrote_is_asked_again_when_the_page_wants_it_after_the_write() {
+    let answers = Arc::new(Answers::new(1 << 20));
+    let posts = Tables::Known(vec!["posts".to_string()]);
+    let (running, visit) = begin(&answers, "first", "ann", "/save");
+    ["post", "before", "options"].iter().for_each(|text| visit.saw(plain(text, if *text == "options" { "options" } else { "posts" })));
+    visit.writes(&posts);
+    visit.wrote(&posts);
+    ["post", "after", "options"].iter().for_each(|text| visit.saw(plain(text, if *text == "options" { "options" } else { "posts" })));
+    drop(running);
+    let (_running, visit) = begin(&answers, "second", "ann", "/save");
+    let (late, post) = visit.next().unwrap();
+    assert_eq!(ask_all(&visit), ["before", "options", "after"]);
+    assert!(visit.take(&key("before")).is_some() && visit.take(&key("options")).is_some());
+    visit.writes(&posts);
+    assert_eq!((visit.next().is_none(), visit.take(&key("after"))), (true, None), "nothing is asked while the write runs");
+    visit.wrote(&posts);
+    let (ticket, again) = visit.next().unwrap();
+    assert_eq!((&again.key, visit.next().is_none()), (&post.key, true), "\"before\" is over, and the app asked for \"after\" itself");
+    // The answer from before the write comes last, and is not taken for the one after it.
+    visit.came(ticket, &post.key, Some(Arc::from(&b"new"[..])));
+    visit.came(late, &post.key, Some(Arc::from(&b"old"[..])));
+    assert_eq!(visit.take(&post.key).as_deref(), Some(&b"new"[..]));
+    visit.wrote(&Tables::Unknown);
+    assert_eq!((visit.take(&post.key), visit.next().is_none()), (None, true));
+    // A page that writes the same table again and again does not ask without an end.
+    let (_running, visit) = begin(&answers, "third", "ann", "/save");
+    let mut asked = 0;
+    for _ in 0..10 {
+        asked += ask_all(&visit).iter().filter(|text| *text == "post").count();
+        visit.wrote(&posts);
+    }
+    assert_eq!(asked, usize::from(MOST_TIMES));
 }
 
 #[test]
@@ -72,13 +108,13 @@ fn an_answer_on_its_way_is_waited_for() {
     let answers = Arc::new(Answers::new(1 << 20));
     see(&answers, "ann", "/list", &[("options", "options"), ("posts", "posts")]);
     let (_running, visit) = begin(&answers, "second", "ann", "/list");
-    let (first, second) = (visit.next().unwrap(), visit.next().unwrap());
+    let ((one, first), (two, second)) = (visit.next().unwrap(), visit.next().unwrap());
     std::thread::scope(|scope| {
-        let (one, two) = (scope.spawn(|| visit.take(&key("options"))), scope.spawn(|| visit.take(&key("posts"))));
+        let (options, posts) = (scope.spawn(|| visit.take(&key("options"))), scope.spawn(|| visit.take(&key("posts"))));
         std::thread::sleep(Duration::from_millis(30));
-        visit.came(&first.key, Some(Arc::from(&b"yes"[..])));
-        visit.came(&second.key, None);
-        assert_eq!((one.join().unwrap().as_deref(), two.join().unwrap()), (Some(&b"yes"[..]), None), "one without an answer is asked by the app");
+        visit.came(one, &first.key, Some(Arc::from(&b"yes"[..])));
+        visit.came(two, &second.key, None);
+        assert_eq!((options.join().unwrap().as_deref(), posts.join().unwrap()), (Some(&b"yes"[..]), None), "one without an answer is asked by the app");
     });
 }
 

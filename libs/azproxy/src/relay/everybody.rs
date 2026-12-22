@@ -42,8 +42,7 @@ const MOST_NAMES: usize = 20_000;
 /// How long an answer in the background is waited for, and when a database that did not say what stands behind its tables is asked again.
 const PATIENCE: Duration = Duration::from_secs(20);
 const LOOK_AGAIN: Duration = Duration::from_secs(10);
-/// How many connections ask ahead for one request, and how long they rest for the next one of a person, who reads a page before he opens another.
-const MOST_AHEAD: usize = 7;
+/// How long the connections that asked ahead rest for the next request of a person, who reads a page before he opens another.
 const REST_FOR_PERSONS: Duration = Duration::from_secs(240);
 const REST_AS_IT_IS: Duration = Duration::from_secs(30);
 static COUNT: &str = "SELECT FOUND_ROWS()";
@@ -179,16 +178,23 @@ fn asks(text: &str) -> bool {
 }
 
 /// Serves a connection until the app leaves: for a page of everybody, or for the request `visit` of a person.
-pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&UnixStream>, target: &Arc<Target>, login: Login, (shared, stream): (&Shared, &UnixStream), visit: Option<&Visit>) -> io::Result<()> {
+pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&UnixStream>, target: &Arc<Target>, login: Login, (shared, stream): (&Shared, &UnixStream), visit: Option<&Arc<Visit>>) -> io::Result<()> {
     use std::sync::atomic::Ordering::Relaxed;
     let Some(answers) = target.answers().cloned() else { return Ok(()) };
     let answers: &Answers = &answers;
     let mut line = Line::new(login, if visit.is_some() { REST_FOR_PERSONS } else { REST_AS_IT_IS });
     let mut sets: Vec<String> = Vec::new();
-    // What a person writes takes the answers of these tables from his own request.
-    let writes_now = |text: &str| {
+    // What a person writes takes the answers of these tables from his own request. After the write they are asked again, where another connection is
+    // sure to see it.
+    let writes_now = |text: &str, is_done: bool| {
         if let Some(visit) = visit {
-            visit.wrote(&answers.counted(&tables_of(text)).map_or(Tables::Unknown, Tables::Known));
+            let tables = answers.counted(&tables_of(text)).map_or(Tables::Unknown, Tables::Known);
+            if is_done && target.is_tidb() {
+                visit.wrote(&tables);
+                ask_ahead(target, visit);
+            } else {
+                visit.writes(&tables);
+            }
         }
         target.wrote(text);
     };
@@ -326,7 +332,7 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
         let writes = matches!(does, Does::Passes) && Kind::guess(&text) == Kind::Write;
         if writes {
             line.is_plain = false;
-            writes_now(&text);
+            writes_now(&text, false);
         }
         let (tick, started) = (answers.written.now(), Instant::now());
         let copy = match line.ask(target, &text, out, &mut |conn| target.wait_for(conn, input)) {
@@ -334,7 +340,7 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
             Err(passed) => {
                 // The answer is lost, and the write may be done.
                 if writes {
-                    writes_now(&text);
+                    writes_now(&text, false);
                 }
                 return fail(out, if let Passed::Nothing(why) = passed { Some(why) } else { None });
             }
@@ -342,7 +348,7 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
         let took = started.elapsed();
         // Before the app knows that it is done: what it asks next is asked after the write.
         if writes {
-            writes_now(&text);
+            writes_now(&text, true);
         }
         out.flush()?;
         let is_ok = copy.as_ref().is_some_and(|copy| copy.get(4) == Some(&0));
@@ -380,7 +386,7 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
     // The rest goes through one connection, and nobody looks at what it writes for this request.
     line.is_plain = false;
     if let Some(visit) = visit {
-        visit.wrote(&Tables::Unknown);
+        visit.writes(&Tables::Unknown);
     }
     if let Err(why) = line.ready(target, &sets) {
         shared.failed.fetch_add(1, Relaxed);
@@ -431,16 +437,16 @@ pub(super) fn attend(target: &Arc<Target>) {
 
 /// Asks what waits for the request `visit`, all at the same time as far as there are connections. It does not wait for them.
 fn ask_ahead(target: &Arc<Target>, visit: &Arc<Visit>) {
-    for _ in 0..visit.waiting().div_ceil(2).min(MOST_AHEAD) {
+    for _ in 0..visit.waiting().min(target.most_ahead()) {
         let (target, visit) = (Arc::clone(target), Arc::clone(visit));
         let started = thread::Builder::new().name("azl-ahead".to_string()).spawn(move || {
             let mut line: Option<Line> = None;
-            while let Some(plain) = visit.next() {
+            while let Some((ticket, plain)) = visit.next() {
                 match ahead(&target, &plain.question, &mut line) {
-                    Some(rows) => visit.came(&plain.key, rows),
+                    Some(rows) => visit.came(ticket, &plain.key, rows),
                     // The app asks the rest itself.
                     None => {
-                        visit.came(&plain.key, None);
+                        visit.came(ticket, &plain.key, None);
                         return;
                     }
                 }
