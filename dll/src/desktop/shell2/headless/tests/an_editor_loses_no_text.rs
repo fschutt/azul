@@ -5,7 +5,10 @@
 //! typed until then went into the old text, and after an input method's commit it heard nothing.
 
 use azul_core::window::VirtualKeyCode;
-use azul_layout::widgets::rich_text::{RichBlock, RichBlockKind, RichFormat};
+use azul_layout::widgets::{
+    rich_text::{RichBlock, RichBlockKind, RichFormat, RichTextDoc},
+    rich_text_editor::RichTextEditorState,
+};
 
 use super::{an_editor_keeps_its_caret_when_a_block_changes_its_kind::Editor, *};
 
@@ -43,6 +46,18 @@ impl Editor {
         let mut editor = self.key_down(held).key_down(key).key_up(key).key_up(held);
         editor.settle();
         editor
+    }
+
+    /// The app shows the document of `state` in the same place, as after a key of its own.
+    fn show(mut self, state: &RichTextEditorState) -> Self {
+        self.app.borrow_mut().downcast_mut::<NotesEditor>().expect("the app's state").editor = state.clone();
+        self.window.regenerate_layout().expect("the page with the other document");
+        self.settle();
+        self
+    }
+
+    fn state(&self) -> RichTextEditorState {
+        self.app.borrow_mut().downcast_ref::<NotesEditor>().expect("the app's state").editor.clone()
     }
 
     fn copied(&self) -> Option<String> {
@@ -171,4 +186,51 @@ fn escape_keeps_the_keyboard_in_the_text() {
     assert_eq!(editor.heard()[0].0, RichBlockKind::Bullet(0));
     let lw = editor.window.common.layout_window.as_ref().expect("laid out");
     assert!(!lw.focus_is_editable(), "Tab went on to the next control");
+}
+
+/// Two documents with the same text, one after the other in the same place: each has its own caret, its own
+/// letters and its own undo.
+#[test]
+fn two_documents_with_the_same_text_are_two() {
+    let editor = Editor::open(lines(&["same", "end"]), 0, 0, 4).typed("X");
+    let first = editor.state();
+    let other = RichTextEditorState::create(RichTextDoc::from_blocks(lines(&["sameX", "end"])));
+    let editor = editor.show(&other);
+    assert_eq!(editor.texts(), ["sameX", "end"]);
+    assert_eq!(editor.clicked(UNDO).texts(), ["sameX", "end"], "nothing was done in this one yet");
+
+    // Who wrote in the one before goes on in this one, from its top.
+    let editor = Editor::open(lines(&["same", "end"]), 0, 0, 4).typed("X").show(&other).typed("Y");
+    assert_eq!(editor.texts(), ["YsameX", "end"]);
+    let second = editor.state();
+    let editor = editor.show(&first).command(VirtualKeyCode::Z);
+    assert_eq!(editor.texts(), ["same", "end"], "the undo of the first one");
+    assert_eq!(second.doc.plain_text().as_str(), "YsameX\nend", "and the other one stays as it was");
+}
+
+/// A state that comes back late, about the document before, changes nothing in the one that is shown.
+#[test]
+fn a_change_of_another_document_is_not_taken_over() {
+    let mut shown = RichTextEditorState::create(RichTextDoc::from_blocks(lines(&["same"])));
+    let late = RichTextEditorState::create(RichTextDoc::from_blocks(lines(&["same, and more"])));
+    let before = shown.clone();
+    assert!(!shown.adopt(late));
+    assert_eq!(shown, before);
+    let mut newer = shown.clone();
+    newer.doc = RichTextDoc::from_blocks(lines(&["same and newer"]));
+    assert!(shown.adopt(newer.clone()));
+    assert_eq!(shown, newer);
+}
+
+/// What was typed and then taken away again letter by letter is there after one undo.
+#[test]
+fn a_word_that_was_deleted_comes_back_by_itself() {
+    let mut editor = Editor::open(lines(&["One"]), 0, 0, 3).typed(" two");
+    for _ in 0..4 {
+        editor = editor.pressed(VirtualKeyCode::Back);
+    }
+    assert_eq!(editor.texts(), ["One"], "premise");
+    let editor = editor.clicked(UNDO);
+    assert_eq!(editor.texts(), ["One two"]);
+    assert_eq!(editor.clicked(UNDO).texts(), ["One"]);
 }
