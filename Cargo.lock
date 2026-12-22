@@ -883,7 +883,6 @@ name = "azlin-app-identity"
 version = "0.1.0"
 dependencies = [
  "azlin-appkit-config",
- "azlin-contain",
  "azlin-storage",
  "azul-dll",
 ]
@@ -936,6 +935,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-crypto",
  "azlin-storage",
+ "azlin-trust",
  "azul-core",
  "azul-css",
  "base64 0.22.1",
@@ -965,6 +965,7 @@ dependencies = [
  "azlin-storage",
  "azlin-storage-azul",
  "azlin-tls",
+ "azlin-trust",
  "azlin-workspace-core",
  "azul-dll",
  "flate2",
@@ -1003,6 +1004,7 @@ dependencies = [
  "azlin-storage-azul",
  "azlin-tls",
  "azlin-tls-server",
+ "azlin-trust",
  "azlin-webauthn",
  "azlin-workspace-core",
  "azul-dll",
@@ -1050,6 +1052,7 @@ dependencies = [
  "azlin-storage",
  "azlin-storage-azul",
  "azlin-tls",
+ "azlin-trust",
  "azul-core",
  "azul-dll",
  "base64 0.22.1",
@@ -1388,6 +1391,8 @@ dependencies = [
  "azlin-pim",
  "azlin-storage",
  "azlin-tls",
+ "azlin-trust",
+ "azul-core",
  "base64 0.22.1",
  "chrono",
  "chrono-tz",
@@ -1476,6 +1481,7 @@ dependencies = [
  "azlin-metrics",
  "azlin-storage",
  "azlin-tls",
+ "azlin-trust",
  "azul-core",
  "dirs 6.0.0",
  "libc",
@@ -1817,6 +1823,7 @@ dependencies = [
  "azlin-pim",
  "azlin-storage",
  "azlin-tls",
+ "azlin-trust",
  "azlin-workspace-core",
  "azul-core",
  "base64 0.22.1",
@@ -2232,6 +2239,7 @@ name = "azlin-routing"
 version = "0.1.0"
 dependencies = [
  "azlin-tls",
+ "azlin-trust",
  "azul-core",
  "chrono",
  "flate2",
@@ -2290,6 +2298,7 @@ dependencies = [
  "aegis",
  "azlin-crypto",
  "azlin-tls",
+ "azlin-trust",
  "serde_json",
  "turso-azul",
  "ureq",
@@ -2554,9 +2563,11 @@ name = "azlin-tls"
 version = "0.1.0"
 dependencies = [
  "azlin-crypto",
+ "azlin-trust",
  "azul-core",
  "rustls",
  "rustls-rustcrypto-azul",
+ "rustls-webpki",
  "ureq",
 ]
 
@@ -2567,6 +2578,15 @@ dependencies = [
  "azlin-crypto",
  "rustls",
  "rustls-rustcrypto-azul",
+]
+
+[[package]]
+name = "azlin-trust"
+version = "0.1.0"
+dependencies = [
+ "azul-core",
+ "azul-css",
+ "serde_json",
 ]
 
 [[package]]

@@ -86,46 +86,16 @@ use serde_json::{Map, Value};
 
 use crate::args::{ModePref, Theme};
 
-/// The environment variable that names another config file (`off` or empty:
-/// none).
-pub const CONFIG_VAR: &str = "AZLIN_CONFIG";
-/// The folder in the home directory.
-pub const CONFIG_DIR: &str = ".azlin";
-/// The file in it.
-pub const CONFIG_FILE: &str = "config.json";
+// Where the file is, and its `trust` section: a crate of its own, which the programs with a TLS client and without the
+// app kit read too.
+pub use azlin_trust::{
+    config_path, shared_trust, TrustPems, TrustSection, CONFIG_DIR, CONFIG_FILE, CONFIG_VAR, TRUST_KEY,
+};
+
 /// The key of the app theme.
 pub const THEME_KEY: &str = "currentTheme";
 /// The key of the light / dark mode.
 pub const MODE_KEY: &str = "mode";
-
-/// Where the shared config lives: `$AZLIN_CONFIG` if it is set (`None` when
-/// it says `off` or nothing), else `<home>/.azlin/config.json`; `None`
-/// without a home directory.
-#[must_use]
-pub fn config_path(var: Option<&str>, home: Option<&Path>) -> Option<PathBuf> {
-    match var.map(str::trim) {
-        Some(v) if v.is_empty() || v.eq_ignore_ascii_case("off") => None,
-        Some(v) => Some(PathBuf::from(v)),
-        None => home
-            .filter(|h| !h.as_os_str().is_empty())
-            .map(|h| h.join(CONFIG_DIR).join(CONFIG_FILE)),
-    }
-}
-
-/// What the shared config at [`config_path`] says about certificates: the word every connection of every Azlin app
-/// follows. No file: the public roots.
-///
-/// # Errors
-///
-/// The file is no config, or a root it names cannot be read: nothing is trusted then, rather than more than the
-/// person asked for.
-pub fn shared_trust(var: Option<&str>, home: Option<&Path>) -> Result<TrustPems, String> {
-    let Some(path) = config_path(var, home) else {
-        return Ok(TrustPems::default());
-    };
-    let (shared, _problem) = AzlinConfig::read(&path).into_loaded();
-    shared.trust.pems(path.parent(), home)
-}
 
 /// The shared config.
 ///
@@ -230,23 +200,10 @@ impl AzlinConfig {
     /// not an object).
     #[must_use]
     pub fn read_text(json: &str) -> ConfigState {
-        // Windows' Notepad puts a byte order mark in front of what it saves; it is not a typo.
-        let json = json.strip_prefix('\u{feff}').unwrap_or(json);
-        if json.trim().is_empty() {
-            return ConfigState::Absent;
-        }
-        let mut rest = match serde_json::from_str::<Value>(json) {
-            Ok(Value::Object(map)) => map,
-            Ok(_) => {
-                return ConfigState::Broken {
-                    why: "not a config: the top level is not an object".to_string(),
-                }
-            }
-            Err(e) => {
-                return ConfigState::Broken {
-                    why: format!("not a config: {e}"),
-                }
-            }
+        let mut rest = match azlin_trust::object_of(json) {
+            Ok(Some(map)) => map,
+            Ok(None) => return ConfigState::Absent,
+            Err(why) => return ConfigState::Broken { why },
         };
         let mut problems = Vec::new();
         let theme = match rest.remove(THEME_KEY) {
@@ -290,16 +247,7 @@ impl AzlinConfig {
             }
             None => UpdatesSection::default(),
         };
-        let trust = match rest.remove(TRUST_KEY) {
-            Some(Value::Object(map)) => TrustSection::parse(map, &mut problems),
-            Some(other) => {
-                problems.push(format!("{TRUST_KEY} is not an object: {other}"));
-                let section = TrustSection::not_an_object(&other);
-                rest.insert(TRUST_KEY.to_string(), other);
-                section
-            }
-            None => TrustSection::default(),
-        };
+        let trust = TrustSection::take(&mut rest, &mut problems);
         let problem = (!problems.is_empty()).then(|| problems.join("; "));
         ConfigState::Ok {
             config: AzlinConfig {
@@ -1488,229 +1436,6 @@ pub fn resolve_layers(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Trust: which certificate authorities the apps' TLS connections trust
-// ---------------------------------------------------------------------------
-
-/// The key of the trust section.
-pub const TRUST_KEY: &str = "trust";
-/// The key of the pinned roots in the section.
-const PINNED_ROOTS_KEY: &str = "pinned_roots";
-/// The key of the distrusted roots in the section.
-const DISTRUSTED_ROOTS_KEY: &str = "distrusted_roots";
-
-/// The `trust` section: which certificate authorities every TLS connection of the Azlin apps
-/// trusts - azul's (S3 servers, a sync with one) and each app's own (AzMail's IMAP and SMTP) -
-/// except to Azlin's own hosts, whose roots are compiled in (`azul_storage::roots`): whoever
-/// writes this file would read the drive tokens otherwise. Each entry is a PEM file's path (`~/` for the home folder, else
-/// relative to the config's folder) or PEM text itself.
-///
-/// ```json
-/// "trust": {
-///   "pinned_roots": ["~/.azlin/roots/company-ca.pem"],
-///   "distrusted_roots": ["~/.azlin/roots/emsign-root-ca-g1.pem"]
-/// }
-/// ```
-///
-/// `pinned_roots`: only these roots (none: the public roots). `distrusted_roots`: roots taken
-/// out of that set, matched by their key - the usual hardening when a public authority lost
-/// the browsers' trust before the apps' compiled-in roots caught up. Machine-local like the
-/// endpoints: the paths are this computer's.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct TrustSection {
-    /// `pinned_roots`: PEM files or PEM text; empty: the public roots. A connection to a storage operator takes only
-    /// the public ones of them (`azul_storage::trust::public_among`).
-    pub pinned_roots: Vec<String>,
-    /// `distrusted_roots`: PEM files or PEM text taken out of the set.
-    pub distrusted_roots: Vec<String>,
-    /// Every other key of the section, as it was read.
-    rest: Map<String, Value>,
-    /// Why the section cannot be taken as the user meant it (a list that is a text, a root that is
-    /// a number, a section that is no object, a config file that is broken): every connection is
-    /// refused ([`TrustSection::pems`]) - an unreadable policy is not an empty one, which would
-    /// trust the public roots (AZ-CN1). The value itself stays in `rest`, so a write keeps it.
-    invalid: Option<String>,
-}
-
-/// The `trust` section read into PEM text: what an app makes its `TrustRoots` of.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct TrustPems {
-    /// The pinned roots; `None`: the public roots.
-    pub pinned: Option<Vec<String>>,
-    /// The distrusted roots.
-    pub distrusted: Vec<String>,
-}
-
-#[cfg(feature = "trust")]
-impl TrustPems {
-    /// The roots a connection trusts under this section, PEM, one certificate each: the
-    /// pinned roots (else the public ones) without the distrusted ones. azul's
-    /// `TrustRoots::certificates`, for a process without libazul (the Bridge, the command
-    /// line); an app with libazul hands the same set to `AppConfig::trust_roots`.
-    ///
-    /// # Errors
-    ///
-    /// A root that does not parse.
-    pub fn certificates_pem(&self) -> Result<Vec<String>, String> {
-        use azul_core::tls::TrustRoots;
-        let texts = |pems: &[String]| {
-            azul_css::StringVec::from_vec(
-                pems.iter().map(|pem| azul_css::AzString::from(pem.clone())).collect(),
-            )
-        };
-        let roots = match &self.pinned {
-            Some(pinned) => TrustRoots::pinned(texts(pinned)),
-            None => TrustRoots::public_roots(),
-        }
-        .with_distrusted(texts(&self.distrusted));
-        let certs = roots.certificates()?;
-        Ok(certs
-            .iter()
-            .map(|cert| azul_core::tls::pem_certificate(cert.as_ref()))
-            .collect())
-    }
-}
-
-impl TrustSection {
-    /// The trust section of a config file that is no config: it refuses every root.
-    fn broken(why: &str) -> TrustSection {
-        TrustSection {
-            invalid: Some(format!(
-                "the shared config cannot be read ({why}); every TLS connection is refused until \
-                 it is fixed"
-            )),
-            ..TrustSection::default()
-        }
-    }
-
-    /// The trust section of a `trust` key that is no object.
-    fn not_an_object(found: &Value) -> TrustSection {
-        TrustSection {
-            invalid: Some(format!(
-                "{TRUST_KEY} in the shared config is not an object ({found}); every TLS \
-                 connection is refused until it is fixed"
-            )),
-            ..TrustSection::default()
-        }
-    }
-
-    /// Whether the file says nothing about trust.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.pinned_roots.is_empty() && self.distrusted_roots.is_empty() && self.rest.is_empty()
-    }
-
-    /// Why the section is unreadable as the user meant it (every connection is refused then);
-    /// `None` for a section that reads.
-    #[must_use]
-    pub fn invalid(&self) -> Option<&str> {
-        self.invalid.as_deref()
-    }
-
-    fn parse(mut map: Map<String, Value>, problems: &mut Vec<String>) -> TrustSection {
-        let mut invalid: Option<String> = None;
-        let mut list = |key: &str, map: &mut Map<String, Value>, rest: &mut Map<String, Value>| {
-            match map.remove(key) {
-                Some(Value::Array(items)) => {
-                    let names: Option<Vec<String>> = items
-                        .iter()
-                        .map(|item| item.as_str().map(str::to_string))
-                        .collect();
-                    names.unwrap_or_else(|| {
-                        let why = format!("{TRUST_KEY}.{key} holds something not a text");
-                        problems.push(why.clone());
-                        invalid.get_or_insert(why);
-                        rest.insert(key.to_string(), Value::Array(items));
-                        Vec::new()
-                    })
-                }
-                Some(Value::Null) | None => Vec::new(),
-                Some(other) => {
-                    let why = format!("{TRUST_KEY}.{key} is not a list: {other}");
-                    problems.push(why.clone());
-                    invalid.get_or_insert(why);
-                    rest.insert(key.to_string(), other);
-                    Vec::new()
-                }
-            }
-        };
-        let mut rest = Map::new();
-        let pinned_roots = list(PINNED_ROOTS_KEY, &mut map, &mut rest);
-        let distrusted_roots = list(DISTRUSTED_ROOTS_KEY, &mut map, &mut rest);
-        rest.extend(map);
-        TrustSection {
-            pinned_roots,
-            distrusted_roots,
-            rest,
-            invalid: invalid.map(|why| {
-                format!(
-                    "the shared config's {why}; every TLS connection is refused until it is fixed"
-                )
-            }),
-        }
-    }
-
-    fn to_value(&self) -> Option<Value> {
-        if self.is_empty() {
-            return None;
-        }
-        let mut map = self.rest.clone();
-        let texts = |items: &[String]| {
-            Value::Array(items.iter().map(|item| Value::String(item.clone())).collect())
-        };
-        if !self.pinned_roots.is_empty() {
-            map.insert(PINNED_ROOTS_KEY.to_string(), texts(&self.pinned_roots));
-        }
-        if !self.distrusted_roots.is_empty() {
-            map.insert(DISTRUSTED_ROOTS_KEY.to_string(), texts(&self.distrusted_roots));
-        }
-        Some(Value::Object(map))
-    }
-
-    /// The section's roots as PEM text: each entry's file read (`~/` from `home`, a relative
-    /// path from `base`, the config's folder), PEM text taken as it is.
-    ///
-    /// # Errors
-    ///
-    /// A file that cannot be read or holds no PEM certificate, named. The app then trusts
-    /// nothing rather than more than the user asked for.
-    pub fn pems(&self, base: Option<&Path>, home: Option<&Path>) -> Result<TrustPems, String> {
-        // A policy nobody could read is not an empty one: refuse before looking at a root.
-        if let Some(why) = &self.invalid {
-            return Err(why.clone());
-        }
-        let read = |entry: &String| -> Result<String, String> {
-            if entry.contains("-----BEGIN") {
-                return Ok(entry.clone());
-            }
-            let path = match entry.strip_prefix("~/") {
-                Some(tail) => home.map_or_else(|| PathBuf::from(entry), |h| h.join(tail)),
-                None => {
-                    let path = PathBuf::from(entry);
-                    match base {
-                        Some(base) if path.is_relative() => base.join(path),
-                        _ => path,
-                    }
-                }
-            };
-            let text = std::fs::read_to_string(&path)
-                .map_err(|e| format!("{TRUST_KEY}: {}: {e}", path.display()))?;
-            if text.contains("-----BEGIN CERTIFICATE-----") {
-                Ok(text)
-            } else {
-                Err(format!("{TRUST_KEY}: {} holds no PEM certificate", path.display()))
-            }
-        };
-        let pinned = if self.pinned_roots.is_empty() {
-            None
-        } else {
-            Some(self.pinned_roots.iter().map(read).collect::<Result<Vec<_>, _>>()?)
-        };
-        let distrusted = self.distrusted_roots.iter().map(read).collect::<Result<_, _>>()?;
-        Ok(TrustPems { pinned, distrusted })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2115,7 +1840,8 @@ mod tests {
             inline = pem.replace("AAAA", "CCCC")
         );
         let (c, problem) = AzlinConfig::parse(&json);
-        assert_eq!(problem, None);
+        // A key of a later version stays in the file and is said: a misspelt one looks the same and blocks nothing.
+        assert!(problem.is_some_and(|why| why.contains("trust.future is no key")));
         assert_eq!(c.trust.pinned_roots.len(), 2);
         let home = dir.path().join("roots");
         let pems = c.trust.pems(Some(dir.path()), Some(&home)).expect("readable");

@@ -28,6 +28,7 @@ members = [
     "libs/forge-ui", # azlin-forge-ui: the views of the forge layer (repository pages, the source strip, the accounts section), Dom builders over azlin-forge
     "libs/srcgate", # azlin-srcgate: the source-gate kit (a lexer that blanks comments and test items, the files a build compiles, finders, a Budget of counted allowances) and the gates of the apps' code; dev only, nothing depends on it
     "libs/crypto", # azlin-crypto: the one crypto crate (numbered suites, AZX header, hybrid seal_to/open, signature sets, AEAD, KDF, hashes, Argon2id, policy with per-peer rules, known-answer tests); callers name a role, never a primitive crate; no azul types
+    "libs/trust", # azlin-trust: the `trust` section of the shared config (which certificate authorities count on this computer), for every program with a TLS client; serde_json only
     "libs/tls", # azlin-tls: the TLS client policy of the Azlin programs (the hybrid groups for every host, a classical group only through a named, logged, expiring allowance of the caller, a refusal that names the host and the groups); the one place of the libs and apps that builds the TLS provider
     "libs/azlin-secrets", # azlin-secrets: the secret stores of AzCI and AzWorkspace (a local SQLite file, libsql, Vault), keys in the system keyring, sealing through azlin-crypto; no azul types
     "libs/qr-read", # azlin-qr-read: QR codes in the camera's picture (rqrr 0.11.0, MIT or Apache-2.0 and ISC, vendored with a bound on its work and without its panics) for AzCompanion; no dependencies

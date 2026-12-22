@@ -751,13 +751,6 @@ const ALLOWED: &[Allow] = &[
          synced folder's bookkeeping",
     ),
     Allow::exactly(
-        "libs/appkit-config/src/azlin_config.rs",
-        BOOKKEEPING_NAME,
-        1,
-        "CONFIG_DIR: the user's `~/.azlin` config folder, a different thing from a synced \
-         folder's bookkeeping",
-    ),
-    Allow::exactly(
         "libs/cloud-kit/src/sync/local.rs",
         ON_DISK_KEY,
         2,

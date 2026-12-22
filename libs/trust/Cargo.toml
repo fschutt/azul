@@ -1,0 +1,31 @@
+[package]
+name = "azlin-trust"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    The `trust` section of the shared config of the Azlin apps: which certificate authorities count on
+    this computer. A crate of its own, so that every program with a TLS client can follow it without the
+    app kit.
+"""
+publish = false
+
+[lib]
+name = "azlin_trust"
+path = "src/lib.rs"
+
+[dependencies]
+serde_json = "1"
+# The roots as certificates (feature `roots`): azul's own TrustRoots, for a process without libazul.
+azul-core = { path = "../../core", default-features = false, features = ["std", "tls-roots"], optional = true }
+# The PEM lists TrustRoots takes (azul-css's StringVec, under azul-core already).
+azul-css = { path = "../../css", default-features = false, optional = true }
+
+[features]
+default = []
+# `TrustPems::certificates_pem`: the section's roots for a TLS client of a process that links no libazul (an app with
+# libazul asks azul's `TrustRoots` itself).
+roots = ["dep:azul-core", "dep:azul-css"]
+# `testing::follows_the_shared_config`, for the tests of the clients.
+testing = []

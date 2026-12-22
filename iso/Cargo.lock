@@ -489,6 +489,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-crypto",
  "azlin-storage",
+ "azlin-trust",
  "base64 0.22.1",
  "serde",
  "serde_json",
@@ -986,6 +987,13 @@ dependencies = [
  "sha2 0.11.0",
  "thiserror 2.0.21",
  "zeroize",
+]
+
+[[package]]
+name = "azlin-trust"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

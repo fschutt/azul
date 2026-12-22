@@ -112,6 +112,7 @@ tested: azlin-qr-read         # app_tests (codes through a camera's eyes, and pi
 tested: azlin-readcode        # app_tests (the alphabet and the generator of the codes)
 tested: azlin-start-mode      # app_tests (window, help or command line)
 tested: azlin-tls             # app_tests (the TLS policy)
+tested: azlin-trust           # app_tests, the libraries of the programs (the trust section of the shared config: read, broken, misspelt)
 tested: azlin-webauthn        # app_tests
 tested: azlin-termkit         # dll_tests (the VT parser, panes, sessions, the sample screens)
 tested: azlin-builder            # dll_tests (its lib; its page is also tested by scripts/debugger-ui/builder-dnd-*.mjs)
