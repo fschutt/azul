@@ -1,0 +1,68 @@
+[package]
+name = "azlin-proto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "Azlin Storage: types shared by the node, the token server, ctl and the Workers"
+
+[dependencies]
+# the error codes (errors.rs re-exports them) and the ids the apps and the services share
+azlin-contract = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+postcard = { workspace = true }
+toml = { workspace = true }
+# prices in other currencies are frozen with its converter (serde and toml only, both here already)
+azul-pay-methods = { workspace = true }
+base64 = { workspace = true }
+hex = { workspace = true }
+data-encoding = { workspace = true }
+thiserror = { workspace = true }
+crypto_box = { workspace = true }
+ed25519-dalek = { workspace = true }
+x25519-dalek = { workspace = true }
+blake3 = { workspace = true }
+sha2 = { workspace = true }
+hmac = { workspace = true }
+subtle = { workspace = true }
+# MD5 for S3 (Content-MD5, ETags): the one implementation, pure Rust (already in Cargo.lock)
+md-5 = { workspace = true }
+getrandom = { workspace = true }
+# The claim seal of a paid checkout (CLAIM CONTRACT v1, src/claim.rs): the crates the apps seal and
+# open with, as `age` requests them (already in Cargo.lock; nothing new is resolved)
+x25519-dalek-v2 = { package = "x25519-dalek", version = "=2.0.1" }
+hkdf = "=0.12.4"
+sha2-v010 = { package = "sha2", version = "=0.10.9" }
+chacha20poly1305 = { version = "=0.10.1", default-features = false, features = ["alloc"] }
+# A node's check 7 (src/approval.rs): the phones' approvals are ECDSA P-256 (the Secure Enclave's only
+# curve). Already in Cargo.lock (age and hpke pull it in) and exempted in supply-chain/config.toml.
+# Optional, so the Workers, which never verify an approval, do not build it and their lock files keep
+# without it; azinit and azctl turn it on.
+p256 = { version = "=0.13.2", default-features = false, features = ["ecdsa", "pkcs8"], optional = true }
+# `Secret` (src/secret.rs) and the release key's 2-of-3 shares (src/shamir.rs) wipe what they held.
+# Already in every Cargo.lock (ed25519-dalek depends on it).
+zeroize = "1"
+
+[features]
+approvals = ["dep:p256"]
+shares = []
+# the tests' pins (src/pins.rs, ARCH27 RF12): the crates turn it on in their dev-dependencies only
+pins = []
+# The admin documents (src/admin_doc.rs) refuse a field their type does not have: azctl's `dev`
+# (the harness) and the tests, so a node and a type that drifted apart show; a shipped azctl passes
+# such a field over, so it reads the nodes of the release before and after it during a rollout.
+strict-docs = []
+# The mutation standard (src/mutants.rs, RF16): `mutant!("id")` at a guard turns the guard off when
+# AZLIN_MUTANT names it, so the test that must fail without the guard is seen to. Turned on by the
+# `dev` features of azinit and azctl and by nothing that ships; `ar3_4_no_shipped_build_has_mutants`
+# reads every manifest and every image command line.
+mutants = []
+
+# wasm32-unknown-unknown (the Workers): both getrandom generations need the JavaScript backend; 0.3 also
+# needs `--cfg getrandom_backend="wasm_js"`, set in workers/*/.cargo/config.toml.
+[target.'cfg(target_family = "wasm")'.dependencies]
+getrandom02 = { package = "getrandom", version = "0.2", features = ["js"] }
+getrandom = { workspace = true, features = ["wasm_js"] }
+getrandom04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }

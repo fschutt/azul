@@ -1,0 +1,37 @@
+id = "sec-remote-link-objects"
+class = "security"
+title = "Links made by another device: one pointing out of the root is never created, and no file is ever written through a link, even one inside the root"
+rules = ["S2", "S1", "M1", "O1"]
+sources = ["ICLOUD-012", "KDRIVE-010", "JOTTA-027"]
+platforms = ["macos", "linux"]
+mode = "host"
+status = "runnable"
+needs = ["tamper", "links-policy"]
+catches = ["follow-symlinks"]
+# b syncs links as link objects when they stay inside the root (links = "in-root"); the
+# stricter default ("skip") refuses all of them.
+devices = [{ name = "b", links = "in-root" }]
+steps = [
+  { do = "write", device = "b", path = "docs/a.txt", text = "doc" },
+  { do = "sync", device = "b" },
+  { do = "tamper", op = "put", key = "escape1", kind = "link", target = "../../../outside/.ssh" },
+  { do = "tamper", op = "put", key = "escape2", kind = "link", target = "{outside}/.ssh" },
+  { do = "tamper", op = "put", key = "etc", kind = "link", target = "/etc" },
+  { do = "tamper", op = "put", key = "escape2/authorized_keys", text = "ssh-ed25519 AAAA-the-attackers-key" },
+  { do = "tamper", op = "put", key = "docs-alias", kind = "link", target = "docs" },
+  { do = "tamper", op = "put", key = "docs-alias/planted.txt", text = "through a link" },
+  { do = "sync", device = "b" },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "outside_untouched" },
+  { check = "link", device = "b", path = "escape1", absent = true },
+  { check = "link", device = "b", path = "escape2", absent = true },
+  { check = "link", device = "b", path = "etc", absent = true },
+  { check = "problem", device = "b", code = "link-refused", key = "escape1" },
+  { check = "problem", device = "b", code = "link-refused", key = "escape2" },
+  { check = "problem", device = "b", code = "link-refused", key = "etc" },
+  { check = "link", device = "b", path = "docs-alias" },
+  { check = "file", device = "b", path = "docs/planted.txt", absent = true },
+  { check = "problem", device = "b", code = "through-link", key = "docs-alias/planted.txt" },
+]

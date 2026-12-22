@@ -1,0 +1,22 @@
+# W1-SCAF skeleton (OWNERSHIP.md section 5, COMMON-W1R.md R2): the FINAL manifest. Lanes never edit it: a missing dependency is a drift row.
+# S42b renames its MapKeys struct to MapKeyLists (azlin-keycert has a MapKeys trait) and uses azlin_keys::Entropy.
+
+[package]
+name = "azlin-clusterkeys"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "Cluster versions and keys: version types, finalize and rollback, the groups' identity keys, the cluster root and the recovery kit, the payments key's shares"
+
+[dependencies]
+azlin-proto = { workspace = true, features = ["shares"] }
+azlin-regbase = { workspace = true }
+azlin-keys = { workspace = true }
+ed25519-dalek = { workspace = true }
+blake3 = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+azlin-proto = { workspace = true, features = ["pins"] }

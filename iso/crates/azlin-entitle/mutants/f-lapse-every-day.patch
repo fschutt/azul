@@ -1,0 +1,15 @@
+# row: W1S13A-f-lapse-every-day
+# why: the 'latest entitlement already says Lapsed' check is removed: the daily pass lapses the account again every day (N8)
+# killers: azlin-entitle:n8_the_daily_pass_lapses_an_unpaid_account_once
+diff --git a/iso/crates/azlin-entitle/src/store.rs b/iso/crates/azlin-entitle/src/store.rs
+--- a/iso/crates/azlin-entitle/src/store.rs
++++ b/iso/crates/azlin-entitle/src/store.rs
+@@ -318,7 +318,7 @@
+     pub fn lapse_due(&self, day: Day) -> bool {
+         self.version > 0
+             && matches!(self.period_until, Some(end) if end < day)
+-            && self.registry_state() == EntState::Active
++            && true
+     }
+ 
+     /// Whether the daily pass on `day` has something to issue for the account: a draft that is owed, or a lapse.

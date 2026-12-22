@@ -1,0 +1,14 @@
+id = "srv-dc-partition"
+class = "server"
+title = "Two datacenters partitioned while the client writes (stage 1', three servers in three datacenters): writes wait and retry, nothing acknowledged is lost, the client never sees a deleted file"
+rules = ["V2", "E6"]
+sources = []
+platforms = ["linux"]
+mode = "dc"
+status = "pending"
+pending = "stage 1' needs `azctl dev add-server` and P8 (multi-server placement); the drills exist (local/drills/growth.sh, net.sh cut, dc-loss.sh)"
+linux_round = "local/drills/growth.sh --to 1 && local/sync-chaos/run.sh --dc --scenario srv-dc-partition"
+adapters = ["azcloud", "engine"]
+needs = ["stack"]
+# The safe outcome, for the client that will run it:
+outcome = "During `net.sh cut dc1 dc3` the client's uploads wait and retry (no error shown as data loss), after `net.sh heal` every PG is at 6 of 6 and the verify pass reads every file back."

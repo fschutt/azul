@@ -1,0 +1,26 @@
+{
+ "contract": 1,
+ "command": "dev stack check",
+ "env": "dev",
+ "at": 1759900600,
+ "action": "dev stack check",
+ "dry_run": false,
+ "summary": "It works: 3 steps passed",
+ "steps": [],
+ "warnings": [],
+ "costs_money": false,
+ "destructive": false,
+ "done": true,
+ "details": {},
+ "result": {
+  "check": {
+   "ok": true,
+   "at": 1759900600,
+   "steps": [
+    {"name": "a signed price ladder", "ok": true, "detail": "version 1", "ms": 40},
+    {"name": "a card paid on the sandbox's page", "ok": true, "detail": "4242 4242 4242 4242", "ms": 900},
+    {"name": "a file on the new drive", "ok": true, "detail": "1 MiB in and out", "ms": 120}
+   ]
+  }
+ }
+}

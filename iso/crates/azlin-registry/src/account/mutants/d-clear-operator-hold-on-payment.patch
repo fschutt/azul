@@ -1,0 +1,16 @@
+# row: W1S9D-d-clear-operator-hold-on-payment
+# why: a payment clears the operator hold with the lapse (S9D-07 d)
+# killers: azlin-registry:s9d_07_and_only_the_lapse
+diff --git a/iso/crates/azlin-registry/src/account/entitlement.rs b/iso/crates/azlin-registry/src/account/entitlement.rs
+--- a/iso/crates/azlin-registry/src/account/entitlement.rs
++++ b/iso/crates/azlin-registry/src/account/entitlement.rs
+@@ -377,7 +377,8 @@
+         KindMove::Same => {}
+     }
+     write_plan(&mut edited, facts, &cmd.signed);
+-    let after = settle(&edited, ctx.now);
++    let mut after = settle(&edited, ctx.now);
++    after.holds = after.holds.without(azlin_contract::ReadOnlyWhy::Operator);
+     let lines = step_lines(row, &after, ctx.now, LogActor::System)?;
+     let reply = AccountReply::of(&after, AccountWrite::Updated);
+     let mut changes = vec![Change::PutAccount(after)];

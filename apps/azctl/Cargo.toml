@@ -1,0 +1,50 @@
+[package]
+name = "AzCtl"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+# azctl's own floor (iso/Cargo.toml): the linked library is built with this toolchain
+rust-version = "1.100"
+description = """
+    AzCtl - the Azlin operator console: every azctl workflow in a window, a
+    sidebar of pages (Overview, Connections, Capacity & orders, Logs, Disks,
+    Network, Self-test, Keys & secrets, Customers, Releases, Local
+    environment, Finance, Settings) beside the page, and the local test
+    environment's status light with Start / Stop on every page. azctl stays
+    the one implementation, linked: AzCtl and the azctl CLI share the azctl
+    library, AzCtl runs each command in-process on an azul Thread
+    (iso/docs/AZCTL-JSON.md is the contract of its documents), renders the
+    documents, and asks before every paid or destructive action (the plan
+    with --dry-run, then --yes after the operator's confirm). Flora, through
+    azul-appkit.
+"""
+
+[features]
+# What is shipped has no `dev`: a dev build trusts the local dev release key and the run key as
+# release keys (azctl's ctl/release.rs), so `cargo build -r -p AzCtl` must never include it (K10-1).
+default = []
+# The local test environment's commands (`dev up` and the servers it starts as `AzCtl --cli`:
+# the load balancer, the fault proxy, the mock CA, the payment sandbox), named on every build that
+# runs the local stack: `cargo build -p AzCtl --features dev` (docs/BUILDING.md).
+dev = ["azctl/dev"]
+# A release that loads libazul.dylib at run time instead of linking it in (build.rs): quick to
+# relink while working on AzCtl, never what is signed and shipped.
+dynamic-dev = []
+
+[dependencies]
+azul.workspace = true
+azul-appkit.workspace = true
+# azctl itself, as a library (iso/ is its own workspace; cargo resolves azctl's `workspace = true`
+# entries against iso/Cargo.toml, and this workspace's Cargo.lock records its whole tree).
+azctl = { path = "../../iso/crates/azctl", default-features = false, features = ["host"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[lib]
+name = "azctl_gui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "AzCtl"
+path = "src/main.rs"

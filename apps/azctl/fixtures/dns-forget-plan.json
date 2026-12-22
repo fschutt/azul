@@ -1,0 +1,7 @@
+{"contract":1,"command":"dns forget","env":"dev","at":1760100000,
+ "action":"dns forget","dry_run":true,
+ "summary":"n9.s3-trial.azlin.io: this name really doesn't exist any more - forget it (on n1)",
+ "steps":["node_config dns_forget:n9.s3-trial.azlin.io = \"1760100000 1\", signed: at the next poll (30 s) n1 drops n9.s3-trial.azlin.io from its resolver's cache and dns-cache.json and logs a dns_forget event; the next lookup asks the resolvers"],
+ "warnings":["while the resolvers answer NXDOMAIN for n9.s3-trial.azlin.io, nothing reaches it any more: only for a name that really does not exist any more"],
+ "costs_money":false,"destructive":true,"done":false,
+ "details":{"name":"n9.s3-trial.azlin.io","key":"dns_forget:n9.s3-trial.azlin.io","value":"1760100000 1","nodes":[1]},"result":null}

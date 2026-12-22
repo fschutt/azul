@@ -1,0 +1,26 @@
+{
+ "contract": 1,
+ "command": "finance ebilanz",
+ "env": "dev",
+ "at": 1791590400,
+ "year": 2026,
+ "files": [
+  {
+   "name": "ebilanz-2026.xml",
+   "path": "/Users/me/Documents/Azlin/finance/ebilanz-2026.xml",
+   "bytes": 48211,
+   "what": "the E-Bilanz: XBRL, taxonomy 6.9 (MicroBilG), Bilanz, GuV, Kontennachweis"
+  }
+ ],
+ "checks": [
+  {
+   "level": "warn",
+   "text": "the balance sheet shows a deficit not covered by equity: the E-Bilanz carries it as such"
+  },
+  {
+   "level": "info",
+   "text": "upload it in Mein ELSTER (E-Bilanz) or send it with `finance submit ebilanz` once ERiC is set up"
+  }
+ ],
+ "notes": []
+}

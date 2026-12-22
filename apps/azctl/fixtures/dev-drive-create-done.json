@@ -1,0 +1,41 @@
+{
+ "contract": 1,
+ "command": "dev drive create",
+ "env": "dev",
+ "at": 1759900100,
+ "action": "dev drive create",
+ "dry_run": false,
+ "summary": "Create the test drive \"Test drive\" (100GB) at the local token server",
+ "steps": [
+  "POST http://127.0.0.1:8081/v1/drives: the development sign-up, no payment",
+  "a long-lived S3 key for its bucket (read-write, 365 days): S3 tools take it",
+  "keep the drive in /Users/me/azul-apps/iso/dev/state/drives.json: dev keys lists it"
+ ],
+ "warnings": [],
+ "costs_money": false,
+ "destructive": false,
+ "done": true,
+ "details": {
+  "tier": "100GB",
+  "name": "Test drive",
+  "token_url": "http://127.0.0.1:8081"
+ },
+ "result": {
+  "drive": {
+   "id": "d_9c41",
+   "name": "Test drive",
+   "tier": "100GB",
+   "bucket": "d-9c41",
+   "endpoint": "http://127.0.0.1:9000",
+   "region": "us-east-1",
+   "path_style": true,
+   "access_key_id": "AZKM8W3XK2PD",
+   "secret_access_key": "********",
+   "key_expires_at": 1791436100,
+   "drive_token": "********",
+   "quota_bytes": 100000000000,
+   "created_at": 1759900100
+  },
+  "secrets_shown": false
+ }
+}

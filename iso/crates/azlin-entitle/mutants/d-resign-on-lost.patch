@@ -1,0 +1,17 @@
+# row: W1S13A-d-resign-on-lost
+# why: a lost answer asks the ledger for a new version (a re-signing) instead of resubmitting the same bytes (N14)
+# killers: azlin-entitle:n14_a_lost_ack_resubmits_the_same_bytes
+diff --git a/iso/crates/azlin-entitle/src/outbox.rs b/iso/crates/azlin-entitle/src/outbox.rs
+--- a/iso/crates/azlin-entitle/src/outbox.rs
++++ b/iso/crates/azlin-entitle/src/outbox.rs
+@@ -640,6 +640,10 @@
+                 // pass by itself: a person looks, and the item stays
+                 self.reschedule(now, queued, jitter)?;
+                 Ok(Next::Page(*account))
++            }
++            Err(SinkError::Lost) => {
++                self.reschedule(now, queued, jitter)?;
++                Ok(Next::FastForward(version))
+             }
+             Err(_) => {
+                 let (attempts, at) = self.reschedule(now, queued, jitter)?;

@@ -1,0 +1,20 @@
+{
+ "contract": 1,
+ "command": "finance zm",
+ "env": "dev",
+ "at": 1791590400,
+ "quarter": "2026-Q3",
+ "lines": [
+  {
+   "vat_id": "ATU12345678",
+   "net_cents": 11988,
+   "entries": 2
+  }
+ ],
+ "csv": "#v3.0\n#ve3.2.1\nLaenderkennzeichen,USt-IdNr.,Betrag(EUR),Art der Leistung\nAT,U12345678,120,S\n",
+ "csv_path": null,
+ "csv_error": null,
+ "notes": [
+  "Upload the CSV in Mein ELSTER (Zusammenfassende Meldung, CSV import) by the 25th after the quarter."
+ ]
+}

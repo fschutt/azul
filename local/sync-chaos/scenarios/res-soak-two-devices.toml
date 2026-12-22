@@ -1,0 +1,23 @@
+id = "res-soak-two-devices"
+class = "resilience"
+title = "Two devices, 200 random steps: edits of the same files, passes, passes killed at random, devices cut off and back; nothing that was ever synced disappears"
+rules = ["E8", "E1", "C1", "D1"]
+sources = ["FILEN-003", "ICEDRIVE-006", "SYNCCOM-002", "SYNCCOM-017"]
+platforms = ["macos", "linux"]
+mode = "host"
+status = "runnable"
+needs = ["faults"]
+# Random kill timing makes it nondeterministic, so it names no mutant; seeds are fixed so a
+# failure can be replayed closely.
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "soak", devices = ["a", "b"], ops = 200, seed = 7, files = 10 },
+]
+expect = [
+  { check = "kept_soak" },
+  { check = "trash_empty", device = "a" },
+  { check = "trash_empty", device = "b" },
+  { check = "no_temp_files", device = "a" },
+  { check = "no_temp_files", device = "b" },
+  { check = "converged" },
+]

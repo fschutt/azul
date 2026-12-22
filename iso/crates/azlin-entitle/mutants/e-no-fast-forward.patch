@@ -1,0 +1,15 @@
+# row: W1S13A-e-no-fast-forward
+# why: the fast-forward ignores the registry's version: the new version is the ledger's own + 1 and the registry stays ahead (N15)
+# killers: azlin-entitle:n15_stale_fast_forwards_the_version
+diff --git a/iso/crates/azlin-entitle/src/ledger.rs b/iso/crates/azlin-entitle/src/ledger.rs
+--- a/iso/crates/azlin-entitle/src/ledger.rs
++++ b/iso/crates/azlin-entitle/src/ledger.rs
+@@ -615,7 +615,7 @@
+                     Ok(None)
+                 };
+             }
+-            let version = current.checked_add(1).ok_or(LedgerError::VersionOverflow)?;
++            let version = old.version.checked_add(1).ok_or(LedgerError::VersionOverflow)?;
+             let mut new = old.clone();
+             new.version = version;
+             let tier = new.tier.as_ref().ok_or(LedgerError::Corrupt)?;

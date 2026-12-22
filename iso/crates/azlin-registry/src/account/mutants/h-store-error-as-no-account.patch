@@ -1,0 +1,15 @@
+# row: W1S9D-h-store-error-as-no-account
+# why: a failed read of the account is an account that is not there: the put creates it again (S9D-20 h)
+# killers: azlin-registry:s9d_20_a_store_failure_is_an_error
+diff --git a/iso/crates/azlin-registry/src/account/entitlement.rs b/iso/crates/azlin-registry/src/account/entitlement.rs
+--- a/iso/crates/azlin-registry/src/account/entitlement.rs
++++ b/iso/crates/azlin-registry/src/account/entitlement.rs
+@@ -278,7 +278,7 @@
+     if issued_too_late(facts.issued_at, ctx.now) {
+         return Ok(refused(AccountRefusal::IssuedInTheFuture));
+     }
+-    match view.account(&cmd.account)? {
++    match view.account(&cmd.account).ok().flatten() {
+         None => create(defaults, ctx, cmd, &facts),
+         Some(row) => update(defaults, ctx, cmd, &facts, &row),
+     }

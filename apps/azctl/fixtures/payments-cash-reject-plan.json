@@ -1,0 +1,10 @@
+{"contract":1,"command":"payments cash reject","env":"dev","at":1759900000,
+ "action":"payments cash reject","dry_run":true,
+ "summary":"Reject cash checkout ck_aaaqeayeaudaocajbifqydiob4",
+ "steps":["mark checkout ck_aaaqeayeaudaocajbifqydiob4 rejected; the customer's app shows at its next poll: \"the envelope was empty\"",
+   "record a `cash_rejected` payment event with the reason; the books get nothing",
+   "send back whatever cash arrived yourself"],
+ "warnings":[],
+ "costs_money":false,"destructive":true,"done":false,
+ "details":{"checkout_id":"ck_aaaqeayeaudaocajbifqydiob4","reason":"the envelope was empty","status":"awaiting_cash"},
+ "result":null}

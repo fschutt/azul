@@ -1,0 +1,20 @@
+[package]
+name = "azlin-tax"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "Azlin's own VAT: evidence, rates, the journal, returns, the DATEV export, projections (iso/docs/PRICES.md)"
+
+# Pure: no I/O, no clock, no network. Callers pass the day in. Builds for the Worker (wasm32) too.
+[dependencies]
+serde = { workspace = true }
+sha2 = { workspace = true }
+# the jurisdictions table (data/jurisdictions.toml) is TOML; the crate builds for wasm32 with it
+toml = { workspace = true }
+# the one currency conversion and the ECB's rate files (serde and toml only, both here already)
+azul-pay-methods = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

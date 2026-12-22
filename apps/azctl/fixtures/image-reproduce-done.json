@@ -1,0 +1,25 @@
+{
+ "contract": 1,
+ "command": "image reproduce",
+ "env": "dev",
+ "at": 1759900000,
+ "action": "image reproduce",
+ "dry_run": false,
+ "summary": "Reproduced generic-x86-v1 v0.6.0: every artifact's SHA-256 equals the CI's",
+ "steps": [
+  "azctl build --image generic-x86-v1 --offline at tag v0.6.0",
+  "kernel, iso, disk.img.zst and manifest.json compared"
+ ],
+ "warnings": [],
+ "costs_money": false,
+ "destructive": false,
+ "done": true,
+ "details": {
+  "slug": "generic-x86-v1",
+  "version": "v0.6.0"
+ },
+ "result": {
+  "ok": true,
+  "reproduced": true
+ }
+}

@@ -1,0 +1,25 @@
+{
+ "contract": 1,
+ "command": "finance yearend",
+ "env": "dev",
+ "at": 1791590400,
+ "action": "finance yearend",
+ "dry_run": true,
+ "summary": "Close 2026: the closing bookings and the year's figures frozen",
+ "steps": [
+  "book the provisions for the year's taxes and for the closing costs (none: a loss)",
+  "record the closing of 2026 in the books journal with its result, EUR -1989.00; the year's records stay as they are and a later change shows as a finding",
+  "then `finance ebilanz` and `finance deposit` write the filings"
+ ],
+ "warnings": [
+  "half the share capital is lost: the managing director must call a shareholders' meeting at once (§ 49 (3) GmbHG)"
+ ],
+ "costs_money": false,
+ "destructive": false,
+ "done": false,
+ "details": {
+  "net_income_cents": -198900,
+  "closing": []
+ },
+ "result": null
+}

@@ -1,0 +1,25 @@
+id = "delete-root-remounted"
+class = "delete"
+title = "The root's disk is ejected and plugged in again (a new device id): the same folder is recognised, nothing is sent again or deleted"
+rules = ["D3", "A1"]
+sources = ["SYNCCOM-011", "KDRIVE-020"]
+platforms = ["macos", "linux"]
+mode = "host"
+status = "runnable"
+devices = [{ name = "a", fs = "apfs:16m" }, { name = "b" }]
+steps = [
+  { do = "many", device = "a", dir = "docs", count = 8, text_prefix = "doc" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "detach", device = "a" },
+  { do = "attach", device = "a" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "last_pass_quiet", device = "a" },
+  { check = "remote_puts", device = "a", max = 8 },
+  { check = "problem", device = "a", code = "root-replaced", absent = true },
+  { check = "files_count", device = "b", count = 8 },
+  { check = "trash_empty", device = "b" },
+]

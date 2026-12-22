@@ -1,0 +1,15 @@
+# row: W1S9D-b2-equal-version-conflict
+# why: the same version with other bytes is applied instead of a conflict (S9D-03)
+# killers: azlin-registry:s9d_03_the_higher_version_wins
+diff --git a/iso/crates/azlin-registry/src/account/entitlement.rs b/iso/crates/azlin-registry/src/account/entitlement.rs
+--- a/iso/crates/azlin-registry/src/account/entitlement.rs
++++ b/iso/crates/azlin-registry/src/account/entitlement.rs
+@@ -358,7 +358,7 @@
+     if facts.version == current {
+         match &row.entitlement {
+             Some(held) if *held == cmd.signed => return Ok(unchanged(row)),
+-            Some(_) => return Ok(refused(AccountRefusal::EntitlementConflict)),
++            Some(_) => {}
+             // an account with no entitlement yet (made by another unit) takes its first one
+             None => {}
+         }

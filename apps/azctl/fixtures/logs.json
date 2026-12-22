@@ -1,0 +1,8 @@
+{"contract":1,"command":"logs","env":"dev","at":1759900000,
+ "since_secs":86400,"node":null,"level":null,
+ "rollups":[],
+ "events":[
+  {"id":15,"at":1759898000,"node":"n2","level":"warn","kind":"disk_failed","message":"azlin-data1: 3 read errors in a row; marked failed","count":1,"source":"events"},
+  {"id":16,"at":1759898100,"node":"n2","level":"info","kind":"repair_started","message":"3 pieces missing on slot 1","count":1,"source":"events"},
+  {"id":17,"at":1759899000,"node":"n1","level":"error","kind":"s3_error","message":"PUT d-devtest/a.bin: 503 (request n1-4711)","count":2,"source":"events"}],
+ "ring":null,"truncated":false}

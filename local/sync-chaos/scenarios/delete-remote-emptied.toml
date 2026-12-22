@@ -1,0 +1,22 @@
+id = "delete-remote-emptied"
+class = "delete"
+title = "The drive suddenly lists nothing (an empty listing, an external store offline, a cache gone wrong): the folder here is not emptied"
+rules = ["D1", "D6"]
+sources = ["MBOX-003", "ICEDRIVE-016", "MAGENTA-012", "PCLOUD-011"]
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+needs = ["tamper"]
+catches = ["no-mass-delete"]
+devices = [{ name = "a" }]
+steps = [
+  { do = "many", device = "a", dir = "docs", count = 12, text_prefix = "doc" },
+  { do = "sync", device = "a" },
+  { do = "tamper", op = "delete_all" },
+  { do = "sync", device = "a", expect_exit = "any" },
+]
+expect = [
+  { check = "problem", device = "a", code = "mass-delete-held" },
+  { check = "files_count", device = "a", count = 12 },
+  { check = "trash_empty", device = "a" },
+]

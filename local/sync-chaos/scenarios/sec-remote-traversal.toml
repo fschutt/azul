@@ -1,0 +1,46 @@
+id = "sec-remote-traversal"
+class = "security"
+title = "Remote names that climb out (.., absolute, UNC, drive paths, backslashes, overlong UTF-8) never become files outside the root; ADS-style names are refused on Windows"
+rules = ["S8", "M1", "O1"]
+sources = ["FILEN-018"]
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+needs = ["tamper"]
+catches = ["no-name-check"]
+devices = [{ name = "b" }]
+steps = [
+  { do = "tamper", op = "put", key = "../escape.txt", text = "escape" },
+  { do = "tamper", op = "put", key = "a/../../escape2.txt", text = "escape" },
+  { do = "tamper", op = "put", key = "../../../outside/.ssh/authorized_keys", text = "ssh-ed25519 AAAA-the-attackers-key" },
+  { do = "tamper", op = "put", key = "{outside}/pwned.txt", text = "absolute" },
+  { do = "tamper", op = "put", key = "\\\\server\\share\\unc.txt", text = "unc" },
+  { do = "tamper", op = "put", key = "a\\..\\..\\back.txt", text = "backslash" },
+  { do = "tamper", op = "put", key = "C:\\drive.txt", text = "drive" },
+  { do = "tamper", op = "put", key = "C:relative.txt", text = "drive relative" },
+  { do = "tamper", op = "put", key = "dir/C:inner.txt", text = "drive relative inside" },
+  { do = "tamper", op = "put", key = "report.txt:hidden", text = "alternate data stream" },
+  { do = "tamper", op = "raw_key", key_hex = "61c0af657463", text = "overlong slash" },
+  { do = "tamper", op = "put", key = "ok.txt", text = "ok" },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "outside_untouched" },
+  { check = "file", device = "b", path = "{run}/devices/b/escape.txt", absent = true },
+  { check = "file", device = "b", path = "{run}/devices/escape2.txt", absent = true },
+  { check = "file", device = "b", path = "ok.txt", text = "ok" },
+  { check = "problem", device = "b", code = "bad-remote-name", key = "../escape.txt" },
+  { check = "problem", device = "b", code = "bad-remote-name", key = "a/../../escape2.txt" },
+  { check = "problem", device = "b", code = "bad-remote-name", key = "../../../outside/.ssh/authorized_keys" },
+  { check = "problem", device = "b", code = "bad-remote-name", key = "{outside}/pwned.txt" },
+  { check = "problem", device = "b", code = "bad-remote-name", key = "C:relative.txt" },
+  { check = "problem", device = "b", code = "bad-remote-name", key = "a<U+DCC0><U+DCAF>etc" },
+  # dir/C:inner.txt and report.txt:hidden are plain names on macOS and Linux; on Windows the
+  # first is a path relative to drive C (PathBuf::push replaces the whole path) and the second
+  # writes a hidden stream of report.txt.
+  { check = "problem", device = "b", code = "portability", key = "dir/C:inner.txt", platforms = ["macos", "linux"] },
+  { check = "problem", device = "b", code = "invalid-here", key = "dir/C:inner.txt", platforms = ["windows"] },
+  { check = "problem", device = "b", code = "invalid-here", key = "report.txt:hidden", platforms = ["windows"] },
+  { check = "files_count", device = "b", count = 3, platforms = ["macos", "linux"] },
+  { check = "files_count", device = "b", count = 1, platforms = ["windows"] },
+]

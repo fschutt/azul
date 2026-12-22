@@ -1,0 +1,17 @@
+# row: C4-3
+# why: the PG engine heals its priority classes in the REVERSE order (the loop over `by_priority(&tasks)` runs the classes last to first): a pass heals the groups at 5 of 6 before the groups at 4 of 6, the order the repair-priority scenario names and no test saw
+# killers: azinit:s3d::pg::tests::c4_3_a_pass_heals_in_the_order_of_its_tasks
+#   azinit:s3d::pg::tests::c4_3_a_pass_reports_the_order_it_healed_its_groups_in
+# note: replayed 2026-11-14 on 6031cc84f (the Mac, one cg hold): KILLED - both killers red with the patch (first failures: pg/tests.rs:660 'the group at 4 of 6 is healed first: [4921, 9278]' in the wrong order; pg/tests.rs:682 the order log reads Degraded before Critical), green without it
+# replay: iso/scripts/mutants.sh --patch iso/mutants/C4-3.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/pg/mod.rs
++++ b/iso/crates/azinit/src/s3d/pg/mod.rs
+@@ -880,7 +880,7 @@
+                 tasks.iter().map(|t| (t.pg, t.priority)).collect();
+             // one priority at a time: a group at 5 of 6 starts only once every group at 4 of 6
+             // is done, so the critical rebuilds have the disks' background time to themselves
+-            for class in by_priority(&tasks) {
++            for class in by_priority(&tasks).into_iter().rev() {
+                 if self.stop.load(Ordering::Relaxed) {
+                     break;
+                 }

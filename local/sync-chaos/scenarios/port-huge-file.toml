@@ -1,0 +1,24 @@
+id = "port-huge-file"
+class = "portability"
+title = "A 6 GiB file is streamed both ways, never held in memory, and a FAT32 device lists it instead of failing half way"
+rules = ["P8", "P14"]
+sources = ["TERABOX-005", "TERABOX-007", "KDRIVE-019", "KOOFR-020"]
+platforms = ["macos", "linux"]
+mode = "host"
+status = "runnable"
+slow = true
+# Needs about 13 GB free (a sparse source, the drive's copy, b's copy). run.sh --full only.
+# c's FAT32 volume cannot hold a file over 4 GiB - 1: the file is listed, never truncated.
+devices = [{ name = "a" }, { name = "b" }, { name = "c", fs = "fat32:64m", max_file = 4294967295 }]
+steps = [
+  { do = "sparse", device = "a", path = "backup.tar", size = 6442450944, data_at = 5368709120, text = "past four gibibytes" },
+  { do = "sync", device = "a", timeout = 1800 },
+  { do = "sync", device = "b", timeout = 1800 },
+  { do = "sync", device = "c", timeout = 600 },
+]
+expect = [
+  { check = "file", device = "b", path = "backup.tar", same_as = "{root:a}/backup.tar" },
+  { check = "problem", device = "c", code = "too-large", key = "backup.tar" },
+  { check = "file", device = "c", path = "backup.tar", absent = true },
+  { check = "no_temp_files", device = "c" },
+]

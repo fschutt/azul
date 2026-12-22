@@ -1,0 +1,16 @@
+# row: W1S9D-w-anchors-not-passed
+# why: the verifier gets an empty anchor set, not the group's replicated anchors: the revoked_from they carry never reaches it (note 0C)
+# killers: azlin-registry:s9d_01_the_verifier_gets_the_groups_anchors_and_the_leaders_stamp
+#   azlin-registry:s9d_02_a_revoked_key_reaches_the_verifier_through_the_anchors
+diff --git a/iso/crates/azlin-registry/src/account/entitlement.rs b/iso/crates/azlin-registry/src/account/entitlement.rs
+--- a/iso/crates/azlin-registry/src/account/entitlement.rs
++++ b/iso/crates/azlin-registry/src/account/entitlement.rs
+@@ -263,7 +263,7 @@
+     V: EntitlementVerifier + ?Sized,
+     D: PolicyDefaults + ?Sized,
+ {
+-    let anchors = view.anchors()?;
++    let anchors = AnchorSet::empty();
+     let facts = match ver.verify(&cmd.signed, &anchors, ctx.now) {
+         Ok(facts) => facts,
+         Err(EntitlementError::NotYetIssued) => {

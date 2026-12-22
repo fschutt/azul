@@ -1,0 +1,17 @@
+# row: W1S9B-b-the-lost-answer-is-refused
+# why: the lost-answer branch is dropped: the token of a refresh whose answer was lost is refused, and the device that never got its new token is locked out
+# killers: azlin-registry:s9b_03_a_lost_answer_is_answered_again
+#   azlin-registry:s9b_18_two_identical_refreshes_in_one_batch
+#   azlin-registry:s9b_03_a_lost_answer_end_to_end_through_the_wire_types
+diff --git a/iso/crates/azlin-registry/src/session/refresh.rs b/iso/crates/azlin-registry/src/session/refresh.rs
+--- a/iso/crates/azlin-registry/src/session/refresh.rs
++++ b/iso/crates/azlin-registry/src/session/refresh.rs
+@@ -286,7 +286,7 @@
+     // the classification: a reuse is found and cut before anything else about the account is read
+     let matched = match family::classify(&family, presented) {
+         Match::Current => Match::Current,
+-        Match::LostAnswer => Match::LostAnswer,
++        Match::LostAnswer => return Err(RefreshRefusal::Unauthorized.into()),
+         // an old token again, or the previous one once the current one was presented: the token
+         // leaked (the token server accepted the previous one only for a read: no read presents a
+         // token any more, DRIFT X-DELTA-W1S9B-7)

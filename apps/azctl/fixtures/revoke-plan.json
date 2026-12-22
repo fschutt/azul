@@ -1,0 +1,9 @@
+{"contract":1,"command":"revoke","env":"dev","at":1759900000,
+ "action":"revoke","dry_run":true,
+ "summary":"Revoke drive d_7f3a: every device and member loses access at once",
+ "steps":["revocations: drive d_7f3a from now on",
+          "every node refuses its credentials on its next poll (within 2 s in dev, 30 s live)"],
+ "warnings":["the owner needs a new drive token (recovery code) to get back in"],
+ "costs_money":false,"destructive":true,"done":false,
+ "details":{"drive":"d_7f3a","member":null,"bucket":"d-7f3a","tier":"100GB","status":"active","members":["m_owner"]},
+ "result":null}

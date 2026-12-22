@@ -1,0 +1,202 @@
+# `cargo fuzz run <target>` from `iso/fuzz` (nightly + cargo-fuzz). Excluded from the workspace so a plain
+# `cargo build` never needs libfuzzer; the nightly job runs each target for 30 minutes (§16.4).
+[package]
+name = "azlin-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+arbitrary = { version = "1", features = ["derive"] }
+serde_json = "1"
+azlin-proto = { path = "../crates/azlin-proto" }
+# the token server's router and the payment providers' webhook parsers
+azlin-token = { path = "../crates/azlin-token" }
+azlin-contract = { path = "../../../azul/examples/azlin-contract" }
+# the S3 front (s3_config, the stub store) and the store's pure parts
+azinit = { path = "../crates/azinit", features = ["fuzzing"] }
+# s3s and tokio: a compatible range only. azinit, which this crate depends on by path, takes both from the
+# workspace with an exact pin, and a second exact pin here (tokio =1.53.2 beside the workspace's =1.53.3)
+# made the whole manifest unresolvable and none of the targets built (REVIEW28 T2-2): one owner per version.
+s3s = "0.17"
+http = "1.3"
+tokio = { version = "1", features = ["rt"] }
+# AzDrive's client-side compression: the container, the segments, the transforms (Lepton and
+# deflate reconstruction), and the vendored preflate on its own
+azlin-compress = { path = "../../../azul/examples/azlin-compress" }
+azlin-preflate = { path = "../../../azul/examples/azlin-preflate" }
+# real deflate streams and PNG chunk CRCs for the compression targets' inputs
+flate2 = "1"
+crc32fast = "1"
+
+[[bin]]
+name = "compress_decode"
+path = "fuzz_targets/compress_decode.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "compress_roundtrip"
+path = "fuzz_targets/compress_roundtrip.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "compress_records"
+path = "fuzz_targets/compress_records.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "preflate_recreate"
+path = "fuzz_targets/preflate_recreate.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "preflate_analyze"
+path = "fuzz_targets/preflate_analyze.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "sigv4"
+path = "fuzz_targets/sigv4.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "s3_xml"
+path = "fuzz_targets/s3_xml.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "needle"
+path = "fuzz_targets/needle.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "shard_rpc"
+path = "fuzz_targets/shard_rpc.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "hrana"
+path = "fuzz_targets/hrana.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "node_toml"
+path = "fuzz_targets/node_toml.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "creds"
+path = "fuzz_targets/creds.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "release_sums"
+path = "fuzz_targets/release_sums.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "time_and_vouchers"
+path = "fuzz_targets/time_and_vouchers.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "s3_front"
+path = "fuzz_targets/s3_front.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "s3_dto_xml"
+path = "fuzz_targets/s3_dto_xml.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "s3_range"
+path = "fuzz_targets/s3_range.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "s3_rules"
+path = "fuzz_targets/s3_rules.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "rowsig"
+path = "fuzz_targets/rowsig.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "generations"
+path = "fuzz_targets/generations.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "claim"
+path = "fuzz_targets/claim.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "control_text"
+path = "fuzz_targets/control_text.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "init_parse"
+path = "fuzz_targets/init_parse.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "init_scrub"
+path = "fuzz_targets/init_scrub.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "disk_health"
+path = "fuzz_targets/disk_health.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "token_router"
+path = "fuzz_targets/token_router.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "token_webhooks"
+path = "fuzz_targets/token_webhooks.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "der_x509"
+path = "fuzz_targets/der_x509.rs"
+test = false
+doc = false

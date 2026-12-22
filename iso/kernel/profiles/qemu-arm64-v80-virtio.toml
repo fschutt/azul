@@ -1,0 +1,31 @@
+# The arm64 development VM on the Mac: QEMU `virt` (GICv3) with HVF, or TCG's cortex-a72 (azctl dev up --vms).
+# Written from the QEMU command line of iso/crates/azctl/src/ctl/vm.rs, not captured: a virtual machine has
+# exactly the devices that command line gives it. QEMU's transitional virtio ids on the root bus.
+slug = "qemu-arm64-v80-virtio"
+arch = "arm64"
+cpu_level = "v80"                    # cortex-a72 under TCG; HVF passes the host CPU, which is higher
+cpu_model = "QEMU cortex-a72 (TCG) or the host CPU (HVF)"
+watchdog = "i6300ESB timer"
+boot_args = "console=ttyAMA0"
+captured_from = "the QEMU command line of azctl vm.rs"
+
+[[device]]                           # -drive if=virtio: the data disks (virtio-blk)
+pci = "1af4:1001"
+subsys = "1af4:0002"
+class = "0100"
+driver = "virtio-pci"
+role = "data-hba"
+
+[[device]]                           # -device virtio-scsi-pci: the drill disks
+pci = "1af4:1004"
+subsys = "1af4:0008"
+class = "0100"
+driver = "virtio-pci"
+role = "data-hba"
+
+[[device]]                           # -device virtio-net-pci: slirp user networking
+pci = "1af4:1000"
+subsys = "1af4:0001"
+class = "0200"
+driver = "virtio-pci"
+role = "nic-uplink"

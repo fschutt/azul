@@ -1,0 +1,30 @@
+{
+ "contract": 1,
+ "command": "prices schedule",
+ "env": "dev",
+ "at": 1791590400,
+ "action": "prices schedule",
+ "dry_run": true,
+ "summary": "move the customers of version 1 to version 2's prices from 2026-12-20T00:00:00Z",
+ "steps": [
+  "sign change 1 with the operator's key",
+  "insert it into price_changes: AzDrive shows it from the announcement",
+  "from 2026-12-20T00:00:00Z renewals of version 1 pay version 2's prices"
+ ],
+ "warnings": [
+  "customers must get the notice on a durable medium (AzDrive saves it as a document); a recurring payment needs their consent: see iso/docs/PRICES.md"
+ ],
+ "costs_money": false,
+ "destructive": false,
+ "done": false,
+ "details": {
+  "id": 1,
+  "from_version": 1,
+  "to_version": 2,
+  "tiers": [],
+  "announced_at": 1791590400,
+  "effective_at": 1797292800,
+  "note": ""
+ },
+ "result": null
+}

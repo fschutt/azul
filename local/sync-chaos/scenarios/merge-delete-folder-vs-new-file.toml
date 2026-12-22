@@ -1,0 +1,29 @@
+id = "merge-delete-folder-vs-new-file"
+class = "merge"
+title = "One device deletes a folder and a file while the other, offline, adds a file to that folder and edits that file: the new work survives"
+rules = ["C2", "A3"]
+sources = ["FILEN-007", "KDRIVE-014", "SYNCCOM-005"]
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "write", device = "a", path = "d/old.txt", text = "old" },
+  { do = "write", device = "a", path = "f.txt", text = "f v1" },
+  { do = "write", device = "a", path = "stays.txt", text = "stays" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "rmtree", device = "a", path = "d" },
+  { do = "rm", device = "a", path = "f.txt" },
+  { do = "sync", device = "a" },
+  { do = "write", device = "b", path = "d/new.txt", text = "new on b" },
+  { do = "write", device = "b", path = "f.txt", text = "f edited on b" },
+  { do = "sync", device = "b" },
+  { do = "sync", device = "a" },
+]
+expect = [
+  { check = "file", device = "a", path = "d/new.txt", text = "new on b" },
+  { check = "file", device = "a", path = "f.txt", text = "f edited on b" },
+  { check = "remote_file", key = "d/old.txt", absent = true },
+  { check = "kept_live", texts = ["new on b", "f edited on b"] },
+]

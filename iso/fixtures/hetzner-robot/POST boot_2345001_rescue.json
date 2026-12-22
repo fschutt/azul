@@ -1,0 +1,1 @@
+{"rescue": {"server_ip": "203.0.113.10", "server_number": 2345001, "os": "linux", "active": true, "password": "fixture-rescue-password", "authorized_key": [], "host_key": []}}

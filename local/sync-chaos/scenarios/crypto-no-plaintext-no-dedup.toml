@@ -1,0 +1,12 @@
+id = "crypto-no-plaintext-no-dedup"
+class = "security"
+title = "The server never sees a plaintext name or byte, never deduplicates ciphertext across accounts or across a permanent delete, and refuses plaintext in an encrypted folder"
+rules = ["I1", "S15"]
+sources = ["TERABOX-013", "ICLOUD-024", "KOOFR-013", "PCLOUD-016"]
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "pending"
+pending = "needs the encrypted engine against the stack"
+adapters = ["engine"]
+# The safe outcome, for the client that will run it:
+outcome = "Uploads through every path (sync, web, S3) into an encrypted drive carry only AZL1 objects; a purged file uploaded again gets new keys and new chunks; 100,000 small files go up in packs with bounded memory."

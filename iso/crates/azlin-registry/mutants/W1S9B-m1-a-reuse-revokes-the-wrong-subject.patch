@@ -1,0 +1,15 @@
+# row: W1S9B-m1-a-reuse-revokes-the-wrong-subject
+# why: the revocation row of a reuse names the device, not the family: the credentials of the family are not cut by the family's revocation
+# killers: azlin-registry:s9b_04_once_the_new_token_was_used_the_old_one_is_a_reuse
+diff --git a/iso/crates/azlin-registry/src/session/refresh.rs b/iso/crates/azlin-registry/src/session/refresh.rs
+--- a/iso/crates/azlin-registry/src/session/refresh.rs
++++ b/iso/crates/azlin-registry/src/session/refresh.rs
+@@ -331,7 +331,7 @@
+         changes: vec![
+             Change::PutFamily(family::revoke(family, today, RevokeReason::Reuse)),
+             Change::PutRevocation(RevocationRow {
+-                subject: RevocationSubject::Family(family.family),
++                subject: RevocationSubject::Device(family.device),
+                 at: today,
+                 reason: RevokeReason::Reuse,
+                 prune_after: None,

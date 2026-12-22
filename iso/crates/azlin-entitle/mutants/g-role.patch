@@ -1,0 +1,25 @@
+# row: W1S13A-g-role
+# why: the role check is removed from the verification path: an operator key's signature verifies as a payments key's (N11)
+# killers: azlin-entitle:n11_only_the_payments_key_signs
+diff --git a/iso/crates/azlin-entitle/src/sign.rs b/iso/crates/azlin-entitle/src/sign.rs
+--- a/iso/crates/azlin-entitle/src/sign.rs
++++ b/iso/crates/azlin-entitle/src/sign.rs
+@@ -236,12 +236,9 @@
+     directory: &Directory,
+     at: UnixSecs<AnyClock>,
+ ) -> Result<Vouched, KeyRefusal> {
+-    directory.verify(
+-        Role::Payments,
+-        &entitlement.key,
+-        at,
+-        ENTITLEMENT_DOMAIN,
+-        &entitlement.bytes,
+-        &entitlement.sig,
+-    )
+-}
++    directory
++        .verify(Role::Payments, &entitlement.key, at, ENTITLEMENT_DOMAIN, &entitlement.bytes, &entitlement.sig)
++        .or_else(|_| {
++            directory.verify(Role::Operator, &entitlement.key, at, ENTITLEMENT_DOMAIN, &entitlement.bytes, &entitlement.sig)
++        })
++}

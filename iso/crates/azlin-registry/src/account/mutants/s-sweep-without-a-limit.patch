@@ -1,0 +1,17 @@
+# row: W1S9D-s-sweep-without-a-limit
+# why: the pass steps every due account, not at most the limit (S9D-08)
+# killers: azlin-registry:s9d_08_the_tick_steps_accounts_in_bounded_passes
+#   azlin-registry:s9d_08_a_pass_is_bounded_and_purges_do_not_starve_the_steps
+diff --git a/iso/crates/azlin-registry/src/account/lifecycle.rs b/iso/crates/azlin-registry/src/account/lifecycle.rs
+--- a/iso/crates/azlin-registry/src/account/lifecycle.rs
++++ b/iso/crates/azlin-registry/src/account/lifecycle.rs
+@@ -483,9 +483,6 @@
+             }
+             continue;
+         }
+-        if stepped >= limit.get() {
+-            continue;
+-        }
+         let settled = settle(&row, ctx.now);
+         if settled == row {
+             // due by the day, not yet by the second: the boundary day's first second

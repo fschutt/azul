@@ -1,0 +1,6 @@
+vm_mode	a VM run cannot reach into the guest (its files, its process, the host's fake resolver); the process run covers the scenario
+needs_linux	the limit is a Linux kernel feature (prlimit, tmpfs inodes, cgroups); the Linux chaos round covers the scenario
+unix_only	the limit is a Unix one; the Unix runs cover the scenario
+one_node	a stage with one server has no second node to agree with; the stages with more cover it
+mode_a	client-side coding (mode (a), phase P7) is not built: its scenarios wait for it
+open_review27	a known open bug holds its regression scenario (iso/docs/REVIEW27-TESTS.md)

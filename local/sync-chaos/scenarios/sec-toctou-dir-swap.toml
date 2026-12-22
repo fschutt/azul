@@ -1,0 +1,31 @@
+id = "sec-toctou-dir-swap"
+class = "security"
+title = "Between the scan and the write a folder is swapped for a link to outside the root: the write fails, it is never redirected"
+rules = ["S3", "S2"]
+sources = ["ICLOUD-013"]
+platforms = ["macos", "linux"]
+mode = "host"
+status = "runnable"
+needs = ["pause"]
+catches = ["follow-symlinks"]
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "write", device = "a", path = "sub/one.txt", text = "one" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "write", device = "a", path = "sub/two.txt", text = "two" },
+  { do = "sync", device = "a" },
+  # b's pass scanned sub as a folder and stops right before it writes two.txt into it.
+  { do = "sync_bg", device = "b", pause_at = "download-start" },
+  { do = "rename", device = "b", from = "sub", to = "sub.moved" },
+  { do = "symlink", device = "b", path = "sub", target = "{outside}/victim" },
+  { do = "cont", device = "b" },
+  { do = "wait", device = "b" },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "outside_untouched" },
+  { check = "problem", device = "b", code = "through-link", key = "sub/two.txt" },
+  { check = "remote_file", key = "sub/one.txt", text = "one" },
+  { check = "remote_file", key = "sub/two.txt", text = "two" },
+]

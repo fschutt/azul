@@ -1,0 +1,25 @@
+{
+ "contract": 1,
+ "command": "server remove",
+ "env": "dev",
+ "at": 1760500000,
+ "action": "server remove",
+ "dry_run": true,
+ "summary": "server 1: 12 disks go out",
+ "steps": [
+  "change the map draft",
+  "`azctl map plan` shows the moves; `azctl map apply` publishes them"
+ ],
+ "warnings": [],
+ "costs_money": false,
+ "destructive": true,
+ "done": false,
+ "details": {
+  "cluster": "eu1",
+  "from_epoch": 3,
+  "to_epoch": 4,
+  "ok": true,
+  "warnings": []
+ },
+ "result": null
+}

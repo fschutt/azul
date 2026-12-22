@@ -1,0 +1,4 @@
+{"contract":1,"command":"dns failover status","env":"dev","at":1759900000,
+ "domain":"azlin-dns-failover.com","zone_id":"zone-1","dns_token":true,"node_config":"","on":false,
+ "records_wanted":3,"records_present":2,
+ "certs":[{"block":"b1","not_before":null,"not_after":null,"days_left":null,"due":true}]}

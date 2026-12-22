@@ -1,0 +1,21 @@
+id = "srv-small-object-churn"
+class = "server"
+title = "A lock file created and deleted hundreds of times while a big file goes up (restic, rclone): no spurious checksum error, the big file reads back"
+rules = ["V5", "E6"]
+sources = ["JOTTA-004"]
+platforms = ["linux", "macos"]
+mode = "dc"
+status = "runnable"
+linux_round = "local/sync-chaos/dc/server.sh up stage0 && local/sync-chaos/run.sh --dc --scenario srv-small-object-churn"
+adapters = ["azcloud", "engine"]
+needs = ["stack"]
+devices = [{ name = "a" }]
+steps = [
+  { do = "write", device = "a", path = "big.bin", size = 67108864, seed = 7 },
+  { do = "sync_bg", device = "a" },
+  { do = "run", cmd = "{harness}/dc/server.sh churn {state:a} {prefix}locks/lock.txt 300", timeout = 1800 },
+  { do = "wait", device = "a", timeout = 1800 },
+]
+expect = [
+  { check = "run_ok", cmd = "{harness}/dc/server.sh verify {state:a} {root:a} {prefix}" },
+]

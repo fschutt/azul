@@ -1,0 +1,27 @@
+{
+ "contract": 1,
+ "command": "server drain",
+ "env": "dev",
+ "at": 1760500000,
+ "action": "server drain",
+ "dry_run": true,
+ "summary": "server 1: 12 disks start draining",
+ "steps": [
+  "change the map draft",
+  "`azctl map plan` shows the moves; `azctl map apply` publishes them"
+ ],
+ "warnings": [
+  "a server holds up to 6 shards of a group: losing one makes some groups unreadable"
+ ],
+ "costs_money": false,
+ "destructive": false,
+ "done": false,
+ "details": {
+  "cluster": "eu1",
+  "from_epoch": 3,
+  "to_epoch": 4,
+  "ok": true,
+  "warnings": []
+ },
+ "result": null
+}

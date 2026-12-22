@@ -1,0 +1,67 @@
+# row: X-DELTA-SCHEMA-MONEY2-2, WO-1
+# why: the unsigned columns decide again - the unpaid select (`d.deleted_at`, `d.lockdown_pending_until`), find_drive, the lock's select and the MAC sweep skip a drive whose `deleted_at` or `lockdown_pending_until` a control-database writer planted, and its bucket never takes the signed unpaid hold
+# killers: azlin-token:x_delta_schema_money2_2_a_column_a_writer_plants_on_a_signed_lapsed_drive_does_not_hide_it_from_the_unpaid_hold
+#   azlin-token:x_delta_schema_money2_2_a_column_a_writer_plants_on_a_signed_drive_past_its_read_only_time_does_not_hide_it_from_the_lock
+#   azlin-token:x_delta_schema_money2_2_a_drive_a_writer_marked_deleted_still_answers_and_a_retired_one_is_gone
+#   azlin-token:x_delta_schema_money2_2_the_sweep_reads_deleted_rows_and_a_retired_drive_is_no_failure
+#   azlin-token:x_delta_schema_money2_2_the_sweeps_slices_are_sized_by_every_row_it_reads_the_deleted_ones_too
+# replay: iso/scripts/mutants.sh --patch iso/mutants/X-DELTA-SCHEMA-MONEY2-2.patch   (apply: git apply from the repository root; undo: git apply -R)
+# guard: the token crate's four readers of a drive row that decide by the signed columns alone (drives.rs read_only_lapsed and find_drive, archive.rs lock_lapsed, entitlement.rs sweep_in);
+#   the hunks are hand mutants m96c1 + m96c2, m96a, m96e and m96g1 + m96g2 of hold B30-FIXBACK-MONEY7 h7
+diff --git a/iso/crates/azlin-token/src/archive.rs b/iso/crates/azlin-token/src/archive.rs
+index 6199c58..d0e4ce2 100644
+--- a/iso/crates/azlin-token/src/archive.rs
++++ b/iso/crates/azlin-token/src/archive.rs
+@@ -163,7 +163,7 @@ fn refused(refusal: ArchiveRefusal, why: &str) -> Response {
+ /// select only names the candidates.
+ pub async fn lock_lapsed<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), Response> {
+     let cutoff = now - LOCK_AFTER_SECS;
+-    let sql = "select d.id from drives d join buckets b on b.name = d.bucket where b.deleted_at is null and d.period_until is not null and ((d.status in ('active', 'read_only') and d.period_until < ?) or (d.status in ('archived', 'restore_pending') and coalesce(b.read_only_reason, '') != 'archived')) order by d.id limit 100";
++    let sql = "select d.id from drives d join buckets b on b.name = d.bucket where d.deleted_at is null and b.deleted_at is null and d.period_until is not null and ((d.status in ('active', 'read_only') and d.period_until < ?) or (d.status in ('archived', 'restore_pending') and coalesce(b.read_only_reason, '') != 'archived')) order by d.id limit 100";
+     let due = svc.db.query(sql, args![cutoff]).await.map_err(db_err)?;
+     // one drive that cannot be locked does not hold the others back (MONEY-APPS-14)
+     let mut sweep = drives::Sweep::default();
+diff --git a/iso/crates/azlin-token/src/drives.rs b/iso/crates/azlin-token/src/drives.rs
+index d82a027..5f82f22 100644
+--- a/iso/crates/azlin-token/src/drives.rs
++++ b/iso/crates/azlin-token/src/drives.rs
+@@ -136,7 +136,7 @@ pub(crate) async fn find_drive<H: HttpPost>(
+     id: &str,
+ ) -> Result<Option<Drive>, Response> {
+     // the rollout's knob in the same read (WO-1): whether a drive row must carry its MAC
+-    let sql = format!("select d.*, b.block_id as bucket_block_id, {} from drives d left join buckets b on b.name = d.bucket where d.id = ?2", entitlement::KNOB_COLUMNS);
++    let sql = format!("select d.*, b.block_id as bucket_block_id, {} from drives d left join buckets b on b.name = d.bucket where d.id = ?2 and d.deleted_at is null", entitlement::KNOB_COLUMNS);
+     let r = svc
+         .db
+         .query(&sql, args![rowsig::DRIVE_MAC_REQUIRED_KEY, id])
+@@ -2315,7 +2315,7 @@ const KEYS_FULL: &str = "the drive's long-lived keys are full";
+ /// a plant that moved a lapsed drive's period out hides it from the selects, not from the MAC.
+ pub async fn read_only_lapsed<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), Response> {
+     let cutoff = now - READ_ONLY_GRACE_SECS.to_i64();
+-    let sql = "select d.id from drives d join buckets b on b.name = d.bucket where b.deleted_at is null and d.period_until is not null and ((d.status = 'active' and d.period_until < ?) or (d.status = 'read_only' and b.read_only = 0)) order by d.id limit 100";
++    let sql = "select d.id from drives d join buckets b on b.name = d.bucket where d.deleted_at is null and b.deleted_at is null and d.period_until is not null and d.lockdown_pending_until is null and ((d.status = 'active' and d.period_until < ?) or (d.status = 'read_only' and b.read_only = 0)) order by d.id limit 100";
+     let due = svc.db.query(sql, args![cutoff]).await.map_err(db_err)?;
+     // one drive that cannot be written does not hold the others back (MONEY-APPS-14)
+     let mut sweep = Sweep::default();
+diff --git a/iso/crates/azlin-token/src/drives/entitlement.rs b/iso/crates/azlin-token/src/drives/entitlement.rs
+index 96e89ea..4c1df0f 100644
+--- a/iso/crates/azlin-token/src/drives/entitlement.rs
++++ b/iso/crates/azlin-token/src/drives/entitlement.rs
+@@ -319,7 +319,7 @@ pub(crate) async fn sweep_in<H: HttpPost>(
+ ) -> Result<(), Response> {
+     let total = svc
+         .db
+-        .query("select count(*) as n from drives", vec![])
++        .query("select count(*) as n from drives where deleted_at is null", vec![])
+         .await
+         .map_err(db_err)?
+         .first()
+@@ -333,7 +333,7 @@ pub(crate) async fn sweep_in<H: HttpPost>(
+         .await
+         .map_err(db_err)?;
+     // the slice's bounds are arguments, an end that is none is no bound
+-    let sql = "select * from drives where (?1 is null or id >= ?1) and (?2 is null or id < ?2) order by id limit 5000";
++    let sql = "select * from drives where deleted_at is null and (?1 is null or id >= ?1) and (?2 is null or id < ?2) order by id limit 5000";
+     let rows = svc
+         .db
+         .query(sql, azlin_proto::args![from, to])

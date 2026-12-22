@@ -1,0 +1,10 @@
+# env-exceptions.txt — forbidden-shaped environment reads that are not credentials, one per line:
+#
+#   <crate> <variable> <reason>
+#
+# azul's env_guard.py forbids every `AWS_*` name unconditionally, because AWS_ACCESS_KEY_ID and
+# friends are credentials. aws-lc-rs, the one TLS provider this tree pins, names its own build
+# knobs `AWS_LC_RS_*`. Each exception is exact (crate AND variable); any other forbidden read,
+# including a new AWS_* name in aws-lc-rs, still fails the gate.
+aws-lc-rs AWS_LC_RS_DEV_TESTS_ONLY build.rs switch for aws-lc-rs's own test build; read as a flag, no credential
+aws-lc-rs AWS_LC_RS_DISABLE_SLOW_TESTS build.rs switch that skips aws-lc-rs's slow tests; read as a flag, no credential

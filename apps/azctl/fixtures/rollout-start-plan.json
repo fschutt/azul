@@ -1,0 +1,13 @@
+{"contract":1,"command":"rollout start","env":"dev","at":1759900000,
+ "action":"rollout start","dry_run":true,
+ "summary":"Roll v0.2.0 out to 1 block, one node at a time (canary first)",
+ "steps":["b1/n3: desired_release v0.1.0 -> v0.2.0, then wait until it reports v0.2.0 and soak 600 s",
+          "b1/n2: desired_release v0.1.0 -> v0.2.0, then wait and soak",
+          "b1/n1: desired_release v0.1.0 -> v0.2.0, then wait and soak"],
+ "warnings":["the gate holds each step until every node of the block is healthy and repaired"],
+ "costs_money":false,"destructive":false,"done":false,
+ "details":{"version":"v0.2.0","blocks":["b1"],
+   "order":[{"block":"b1","node":"n3","from":"v0.1.0","to":"v0.2.0"},
+            {"block":"b1","node":"n2","from":"v0.1.0","to":"v0.2.0"},
+            {"block":"b1","node":"n1","from":"v0.1.0","to":"v0.2.0"}]},
+ "result":null}

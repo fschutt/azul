@@ -1,0 +1,16 @@
+# row: C4-4
+# why: the stage-0 exemption of the upgrade gate for a backfill is turned off (`Priority::Backfill | Balance | Scrub => !alone` becomes `true`): a lone server has to wait for a backfill that goes on after its reboot, as the scenario upgrade-during-backfill found after 90 s; the scenario never exercised it (nothing was seeded) and its unit test did
+# killers: azinit:s3d::upgrade::tests::a_lone_server_upgrades_during_a_backfill_but_not_while_a_group_is_short
+# note: replayed 2026-11-14 on 6031cc84f (the Mac, one cg hold): KILLED - the killer red with the patch (first failure: upgrade.rs left: Err("26 group(s) wait for repair (backfill 26)") right: Ok(()) - a lone server waits for a backfill), green without it. The scenario upgrade-during-backfill never exercised this line (nothing was seeded); it does now, on a stack
+# replay: iso/scripts/mutants.sh --patch iso/mutants/C4-4.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/upgrade.rs
++++ b/iso/crates/azinit/src/s3d/upgrade.rs
+@@ -235,7 +235,7 @@
+     let holds = |p: &Priority| match p {
+         Priority::Lost | Priority::Critical | Priority::Degraded => true,
+         Priority::Home => false,
+-        Priority::Backfill | Priority::Balance | Priority::Scrub => !alone,
++        Priority::Backfill | Priority::Balance | Priority::Scrub => true,
+     };
+     let held: Vec<String> = h
+         .backlog

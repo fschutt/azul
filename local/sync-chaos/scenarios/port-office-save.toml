@@ -1,0 +1,27 @@
+id = "port-office-save"
+class = "portability"
+title = "Word's save (temp file, rename dance, ~$ lock file while open) is one update of doc.docx: no temp file, no conflict, nothing trashed"
+rules = ["P10", "P11"]
+sources = ["FILEN-021", "ICEDRIVE-017"]
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+catches = ["no-ignore-rules"]
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "write", device = "a", path = "reports/q3.docx", text = "q3 draft" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "office_save", device = "a", path = "reports/q3.docx", text = "q3 final", keep_lock = true },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "file", device = "b", path = "reports/q3.docx", text = "q3 final" },
+  { check = "remote_count", glob = "*~$*", count = 0 },
+  { check = "remote_count", glob = "*.tmp", count = 0 },
+  { check = "remote_count", count = 1 },
+  { check = "conflict_copies", device = "b", path = "reports/q3.docx", count = 0 },
+  { check = "trash_empty", device = "b" },
+  { check = "kept", texts = ["q3 draft"] },
+]

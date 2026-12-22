@@ -1,0 +1,19 @@
+# row: X-DELTA-ARCH31-1
+# why: the NODE's scope on `biz` is Read: `Db::node_scope(Biz)` stops being None, so the token table of the private databases hands a node a token for the payer side's database (the launch gate of planning/architecture.md 4.1: a node holds no token for money, drives, tax or keys is the absence of those rows)
+# killers: azlin-proto:authority::tests::arch31_4p_a_node_holds_no_token_for_a_private_database
+# replay: iso/scripts/mutants.sh --patch iso/mutants/X-DELTA-ARCH31-1.patch   (apply: git apply from the repository root; undo: git apply -R)
+# mutant: node_scope_biz_read
+# guard: `Db::node_scope` is None for `ops`, `accounts` and `biz` for ever; the mint of a node's token and of the export node's refuses a database whose scope is None (the refusal itself is unit U6, the table that says so is here)
+# note: replayed 2026-11-14 on 67209583d (the Mac, one cg hold): KILLED - the killer authority::tests::arch31_4p_a_node_holds_no_token_for_a_private_database is red with the patch (a node scope on a private table) and green without; the sqld pair of the same claim is CI evidence (X-DELTA-ARCH31B-2), not a Mac killer
+--- a/iso/crates/azlin-proto/src/q.rs
++++ b/iso/crates/azlin-proto/src/q.rs
+@@ -93,7 +93,8 @@
+         match self {
+             Db::Ctl | Db::Fleet | Db::Tele | Db::Bulk => Access::ReadWrite,
+             Db::Rel => Access::Read,
+-            Db::Ops | Db::Accounts | Db::Biz => Access::None,
++            Db::Ops | Db::Accounts => Access::None,
++            Db::Biz => Access::Read,
+         }
+     }
+ 

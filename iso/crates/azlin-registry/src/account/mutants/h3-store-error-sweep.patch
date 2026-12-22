@@ -1,0 +1,15 @@
+# row: W1S9D-h3-store-error-sweep
+# why: a failed read of the due list is an empty list: the tick steps nothing and says nothing (S9D-20)
+# killers: azlin-registry:s9d_20_a_store_failure_is_an_error
+diff --git a/iso/crates/azlin-registry/src/account/lifecycle.rs b/iso/crates/azlin-registry/src/account/lifecycle.rs
+--- a/iso/crates/azlin-registry/src/account/lifecycle.rs
++++ b/iso/crates/azlin-registry/src/account/lifecycle.rs
+@@ -463,7 +463,7 @@
+     limit: PageLimit,
+ ) -> Result<Applied<AccountSweep>, ApplyError> {
+     let scan = PageLimit::new(limit.get().saturating_add(PURGE_DUE_MAX))?;
+-    let due = view.accounts_step_due(ctx.now, scan)?;
++    let due = view.accounts_step_due(ctx.now, scan).unwrap_or_default();
+     let mut changes: Vec<Change> = Vec::new();
+     let mut stepped: usize = 0;
+     let mut purge_due: Vec<AccountId> = Vec::new();

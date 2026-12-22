@@ -1,0 +1,32 @@
+id = "res-changes-while-stopped"
+class = "resilience"
+title = "Files created, edited, deleted and renamed while the client was not running (or before it could upload) are all taken at its next start"
+rules = ["A2", "E2"]
+sources = ["ICEDRIVE-002", "PCLOUD-008", "FILEN-025"]
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "write", device = "a", path = "x.txt", text = "x v1" },
+  { do = "write", device = "a", path = "y.txt", text = "y" },
+  { do = "write", device = "a", path = "z.txt", text = "z" },
+  { do = "write", device = "a", path = "w.txt", text = "w" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "write", device = "a", path = "new.txt", text = "made while stopped" },
+  { do = "write", device = "a", path = "x.txt", text = "x v2" },
+  { do = "rm", device = "a", path = "y.txt" },
+  { do = "rename", device = "a", from = "z.txt", to = "sub/z.txt" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "remote_file", key = "new.txt", text = "made while stopped" },
+  { check = "remote_file", key = "x.txt", text = "x v2" },
+  { check = "remote_file", key = "y.txt", absent = true },
+  { check = "remote_file", key = "sub/z.txt", text = "z" },
+  { check = "remote_file", key = "z.txt", absent = true },
+  { check = "trash_has", device = "b", text = "y" },
+  { check = "converged" },
+]

@@ -1,0 +1,9 @@
+{"contract":1,"command":"payments stop-mandate","env":"dev","at":1759900000,
+ "action":"payments stop-mandate","dry_run":true,
+ "summary":"Stop issuing period tokens for mandate MD0001 (3 checkouts)",
+ "steps":["payment_events #7: action \"stop issuing tokens for this mandate\"",
+          "the token server refuses period tokens for every checkout of mandate MD0001"],
+ "warnings":["tokens issued already stay valid: an unlinkable token cannot be revoked (§18.2)"],
+ "costs_money":false,"destructive":true,"done":false,
+ "details":{"id":7,"checkout_id":"ck_3f2a","mandate_ref":"MD0001","checkouts":3,"tokens_issued":2},
+ "result":null}

@@ -1,0 +1,64 @@
+{
+ "contract": 1,
+ "command": "dev down",
+ "env": "dev",
+ "at": 1759900095,
+ "action": "dev down",
+ "dry_run": false,
+ "summary": "Stop the local environment and wipe its data",
+ "steps": [
+  "stop n1 (pid 4242)",
+  "stop n2 (pid 4243)",
+  "stop n3 (pid 4244)",
+  "stop sqld (pid 4240)",
+  "stop lb (pid 4250)",
+  "stop token (pid 4251)",
+  "delete /Users/me/azul-apps/iso/dev/state: the database, the nodes' data, the test drives, the logs"
+ ],
+ "warnings": [],
+ "costs_money": false,
+ "destructive": true,
+ "done": true,
+ "details": {
+  "wipe": true,
+  "state_dir": "/Users/me/azul-apps/iso/dev/state",
+  "processes": [
+   {
+    "name": "n1",
+    "pid": 4242
+   },
+   {
+    "name": "n2",
+    "pid": 4243
+   },
+   {
+    "name": "n3",
+    "pid": 4244
+   },
+   {
+    "name": "sqld",
+    "pid": 4240
+   },
+   {
+    "name": "lb",
+    "pid": 4250
+   },
+   {
+    "name": "token",
+    "pid": 4251
+   }
+  ]
+ },
+ "result": {
+  "stopped": [
+   "n1",
+   "n2",
+   "n3",
+   "sqld",
+   "lb",
+   "token"
+  ],
+  "wiped": true,
+  "state_dir": "/Users/me/azul-apps/iso/dev/state"
+ }
+}

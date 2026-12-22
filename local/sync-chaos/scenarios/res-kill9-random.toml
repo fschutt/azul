@@ -1,0 +1,23 @@
+id = "res-kill9-random"
+class = "resilience"
+title = "A first download of 300 files killed ten times at random moments (a force-quit, a power cut of the process): two clean passes finish it, nothing doubled or lost"
+rules = ["E8", "A4", "A5"]
+sources = ["SYNCCOM-017", "MAGENTA-003", "MAGENTA-011"]
+platforms = ["macos", "linux"]
+mode = "host"
+status = "runnable"
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "many", device = "a", dir = "data", count = 300, text_prefix = "record" },
+  { do = "sync", device = "a" },
+  { do = "kill_loop", device = "b", times = 10, min_ms = 30, max_ms = 400, seed = 4 },
+  { do = "sync", device = "b" },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "files_count", device = "b", glob = "data/*", count = 300 },
+  { check = "no_temp_files", device = "b" },
+  { check = "trash_empty", device = "b" },
+  { check = "converged" },
+  { check = "last_pass_quiet", device = "b" },
+]

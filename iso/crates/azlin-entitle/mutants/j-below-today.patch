@@ -1,0 +1,15 @@
+# row: W1S13A-j-below-today
+# why: a refund may shorten the period below today: it ends in the past (N6)
+# killers: azlin-entitle:n6_a_refund_shortens_the_period_and_issues_a_new_version
+diff --git a/iso/crates/azlin-entitle/src/ledger.rs b/iso/crates/azlin-entitle/src/ledger.rs
+--- a/iso/crates/azlin-entitle/src/ledger.rs
++++ b/iso/crates/azlin-entitle/src/ledger.rs
+@@ -425,7 +425,7 @@
+             let end = match state.period_until {
+                 Some(end) if end > today => {
+                     let cut = end.saturating_minus(*days);
+-                    Some(if cut < today { today } else { cut })
++                    Some(cut)
+                 }
+                 other => other,
+             };

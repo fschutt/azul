@@ -1,0 +1,26 @@
+{
+ "contract": 1,
+ "command": "dev stack up",
+ "env": "dev",
+ "at": 1759900060,
+ "action": "dev stack up",
+ "dry_run": false,
+ "summary": "The local stack is running: 9 of 9 parts run",
+ "steps": [],
+ "warnings": [],
+ "costs_money": false,
+ "destructive": false,
+ "done": true,
+ "details": {},
+ "result": {
+  "stack": {
+   "state": "running",
+   "parts": [],
+   "plan": null,
+   "state_dir": "/Users/me/azul-apps/iso/dev/state",
+   "failure": null,
+   "started_at": 1759900000,
+   "check": null
+  }
+ }
+}

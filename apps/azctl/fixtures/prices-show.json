@@ -1,0 +1,960 @@
+{
+ "contract": 1,
+ "command": "prices show",
+ "env": "dev",
+ "at": 1791590400,
+ "active": {
+  "version": 1,
+  "name": "decided",
+  "currency": "EUR",
+  "active_from": 1789862400,
+  "active_until": null,
+  "tiers": [
+   {
+    "id": "100GB",
+    "quota_bytes": 100000000000,
+    "prices": {
+     "EUR": {
+      "month_cents": 149,
+      "year_cents": 1499
+     }
+    },
+    "methods": [],
+    "yearly_only": false,
+    "watch_fill": false
+   },
+   {
+    "id": "200GB",
+    "quota_bytes": 200000000000,
+    "prices": {
+     "EUR": {
+      "month_cents": 249,
+      "year_cents": 2499
+     }
+    },
+    "methods": [],
+    "yearly_only": false,
+    "watch_fill": false
+   },
+   {
+    "id": "500GB",
+    "quota_bytes": 500000000000,
+    "prices": {
+     "EUR": {
+      "month_cents": 549,
+      "year_cents": 5999
+     }
+    },
+    "methods": [],
+    "yearly_only": false,
+    "watch_fill": false
+   },
+   {
+    "id": "1TB",
+    "quota_bytes": 1000000000000,
+    "prices": {
+     "EUR": {
+      "month_cents": 599,
+      "year_cents": 5999
+     }
+    },
+    "methods": [],
+    "yearly_only": false,
+    "watch_fill": true
+   },
+   {
+    "id": "2TB",
+    "quota_bytes": 2000000000000,
+    "prices": {
+     "EUR": {
+      "month_cents": 1199,
+      "year_cents": 11999
+     }
+    },
+    "methods": [],
+    "yearly_only": false,
+    "watch_fill": true
+   },
+   {
+    "id": "5TB",
+    "quota_bytes": 5000000000000,
+    "prices": {
+     "EUR": {
+      "month_cents": 2899,
+      "year_cents": 28900
+     }
+    },
+    "methods": [],
+    "yearly_only": false,
+    "watch_fill": true
+   },
+   {
+    "id": "10TB",
+    "quota_bytes": 10000000000000,
+    "prices": {
+     "EUR": {
+      "month_cents": 5699,
+      "year_cents": 56900
+     }
+    },
+    "methods": [],
+    "yearly_only": false,
+    "watch_fill": true
+   },
+   {
+    "id": "20TB",
+    "quota_bytes": 20000000000000,
+    "prices": {
+     "EUR": {
+      "month_cents": 10999,
+      "year_cents": 109900
+     }
+    },
+    "methods": [],
+    "yearly_only": false,
+    "watch_fill": true
+   }
+  ],
+  "sell_limit_permille": 1000,
+  "growth_alert_permille": 700,
+  "fill_alert_permille": 500,
+  "note": ""
+ },
+ "versions": [
+  {
+   "version": 1,
+   "name": "decided",
+   "active_from": 1789862400,
+   "active_until": null,
+   "tiers": 8,
+   "state": "active"
+  }
+ ],
+ "changes": [],
+ "scheduled": [],
+ "refused": [],
+ "drafts": [
+  {
+   "name": "default",
+   "tiers": 12,
+   "computed": true,
+   "updated_at": 1791504000,
+   "draft": {
+    "ladder": {
+     "version": 0,
+     "name": "default",
+     "currency": "EUR",
+     "active_from": null,
+     "active_until": null,
+     "tiers": [
+      {
+       "id": "50GB",
+       "quota_bytes": 50000000000,
+       "prices": {
+        "EUR": {
+         "month_cents": 99,
+         "year_cents": 749
+        }
+       },
+       "methods": [],
+       "yearly_only": false,
+       "watch_fill": false
+      },
+      {
+       "id": "100GB",
+       "quota_bytes": 100000000000,
+       "prices": {
+        "EUR": {
+         "month_cents": 149,
+         "year_cents": 1499
+        }
+       },
+       "methods": [],
+       "yearly_only": false,
+       "watch_fill": false
+      },
+      {
+       "id": "200GB",
+       "quota_bytes": 200000000000,
+       "prices": {
+        "EUR": {
+         "month_cents": 249,
+         "year_cents": 2949
+        }
+       },
+       "methods": [],
+       "yearly_only": false,
+       "watch_fill": false
+      },
+      {
+       "id": "500GB",
+       "quota_bytes": 500000000000,
+       "prices": {
+        "EUR": {
+         "month_cents": 449,
+         "year_cents": 4499
+        }
+       },
+       "methods": [],
+       "yearly_only": false,
+       "watch_fill": false
+      },
+      {
+       "id": "1TB",
+       "quota_bytes": 1000000000000,
+       "prices": {
+        "EUR": {
+         "month_cents": 899,
+         "year_cents": 8649
+        }
+       },
+       "methods": [],
+       "yearly_only": false,
+       "watch_fill": true
+      },
+      {
+       "id": "2TB",
+       "quota_bytes": 2000000000000,
+       "prices": {
+        "EUR": {
+         "month_cents": 899,
+         "year_cents": 8999
+        }
+       },
+       "methods": [],
+       "yearly_only": false,
+       "watch_fill": true
+      },
+      {
+       "id": "3TB",
+       "quota_bytes": 3000000000000,
+       "prices": {
+        "EUR": {
+         "month_cents": 1349,
+         "year_cents": 13499
+        }
+       },
+       "methods": [],
+       "yearly_only": false,
+       "watch_fill": true
+      },
+      {
+       "id": "5TB",
+       "quota_bytes": 5000000000000,
+       "prices": {
+        "EUR": {
+         "month_cents": 2199,
+         "year_cents": 21999
+        }
+       },
+       "methods": [],
+       "yearly_only": false,
+       "watch_fill": true
+      },
+      {
+       "id": "6TB",
+       "quota_bytes": 6000000000000,
+       "prices": {
+        "EUR": {
+         "month_cents": 2649,
+         "year_cents": 24199
+        }
+       },
+       "methods": [],
+       "yearly_only": false,
+       "watch_fill": true
+      },
+      {
+       "id": "10TB",
+       "quota_bytes": 10000000000000,
+       "prices": {
+        "EUR": {
+         "month_cents": 2999,
+         "year_cents": 29999
+        }
+       },
+       "methods": [],
+       "yearly_only": false,
+       "watch_fill": true
+      },
+      {
+       "id": "12TB",
+       "quota_bytes": 12000000000000,
+       "prices": {
+        "EUR": {
+         "month_cents": 3599,
+         "year_cents": 35999
+        }
+       },
+       "methods": [],
+       "yearly_only": false,
+       "watch_fill": true
+      },
+      {
+       "id": "20TB",
+       "quota_bytes": 20000000000000,
+       "prices": {
+        "EUR": {
+         "month_cents": 5999,
+         "year_cents": 59999
+        }
+       },
+       "methods": [],
+       "yearly_only": false,
+       "watch_fill": true
+      }
+     ],
+     "sell_limit_permille": 1000,
+     "growth_alert_permille": 700,
+     "fill_alert_permille": 500,
+     "note": ""
+    },
+    "params": null,
+    "competitors_version": null
+   }
+  },
+  {
+   "name": "decided",
+   "tiers": 8,
+   "computed": false,
+   "updated_at": 1791504000,
+   "draft": {
+    "ladder": {
+     "version": 0,
+     "name": "decided",
+     "currency": "EUR",
+     "active_from": null,
+     "active_until": null,
+     "tiers": [
+      {
+       "id": "100GB",
+       "quota_bytes": 100000000000,
+       "prices": {
+        "EUR": {
+         "month_cents": 149,
+         "year_cents": 1499
+        }
+       },
+       "methods": [],
+       "yearly_only": false,
+       "watch_fill": false
+      },
+      {
+       "id": "200GB",
+       "quota_bytes": 200000000000,
+       "prices": {
+        "EUR": {
+         "month_cents": 249,
+         "year_cents": 2499
+        }
+       },
+       "methods": [],
+       "yearly_only": false,
+       "watch_fill": false
+      },
+      {
+       "id": "500GB",
+       "quota_bytes": 500000000000,
+       "prices": {
+        "EUR": {
+         "month_cents": 549,
+         "year_cents": 5999
+        }
+       },
+       "methods": [],
+       "yearly_only": false,
+       "watch_fill": false
+      },
+      {
+       "id": "1TB",
+       "quota_bytes": 1000000000000,
+       "prices": {
+        "EUR": {
+         "month_cents": 599,
+         "year_cents": 5999
+        }
+       },
+       "methods": [],
+       "yearly_only": false,
+       "watch_fill": true
+      },
+      {
+       "id": "2TB",
+       "quota_bytes": 2000000000000,
+       "prices": {
+        "EUR": {
+         "month_cents": 1199,
+         "year_cents": 11999
+        }
+       },
+       "methods": [],
+       "yearly_only": false,
+       "watch_fill": true
+      },
+      {
+       "id": "5TB",
+       "quota_bytes": 5000000000000,
+       "prices": {
+        "EUR": {
+         "month_cents": 2899,
+         "year_cents": 28900
+        }
+       },
+       "methods": [],
+       "yearly_only": false,
+       "watch_fill": true
+      },
+      {
+       "id": "10TB",
+       "quota_bytes": 10000000000000,
+       "prices": {
+        "EUR": {
+         "month_cents": 5699,
+         "year_cents": 56900
+        }
+       },
+       "methods": [],
+       "yearly_only": false,
+       "watch_fill": true
+      },
+      {
+       "id": "20TB",
+       "quota_bytes": 20000000000000,
+       "prices": {
+        "EUR": {
+         "month_cents": 10999,
+         "year_cents": 109900
+        }
+       },
+       "methods": [],
+       "yearly_only": false,
+       "watch_fill": true
+      }
+     ],
+     "sell_limit_permille": 1000,
+     "growth_alert_permille": 700,
+     "fill_alert_permille": 500,
+     "note": ""
+    },
+    "params": null,
+    "competitors_version": null
+   }
+  }
+ ],
+ "capacity": {
+  "at": 1791590100,
+  "ladder_version": 1,
+  "stage": "one-server",
+  "map_epoch": 3,
+  "usable_bytes": 128000000000000,
+  "limit_bytes": 128000000000000,
+  "sold_bytes": 93000000000000,
+  "free_bytes": 35000000000000,
+  "used_permille": 726,
+  "growth_alert": true,
+  "growth_alert_permille": 700,
+  "fill_alert_permille": 500,
+  "tiers": [
+   {
+    "id": "100GB",
+    "quota_bytes": 100000000000,
+    "state": {
+     "state": "open"
+    },
+    "sold_drives": 120,
+    "sold_bytes": 12000000000000,
+    "watch_fill": false
+   },
+   {
+    "id": "200GB",
+    "quota_bytes": 200000000000,
+    "state": {
+     "state": "open"
+    },
+    "sold_drives": 40,
+    "sold_bytes": 8000000000000,
+    "watch_fill": false
+   },
+   {
+    "id": "500GB",
+    "quota_bytes": 500000000000,
+    "state": {
+     "state": "open"
+    },
+    "sold_drives": 30,
+    "sold_bytes": 15000000000000,
+    "watch_fill": false
+   },
+   {
+    "id": "1TB",
+    "quota_bytes": 1000000000000,
+    "state": {
+     "state": "open"
+    },
+    "sold_drives": 25,
+    "sold_bytes": 25000000000000,
+    "watch_fill": true
+   },
+   {
+    "id": "2TB",
+    "quota_bytes": 2000000000000,
+    "state": {
+     "state": "open"
+    },
+    "sold_drives": 12,
+    "sold_bytes": 24000000000000,
+    "watch_fill": true
+   },
+   {
+    "id": "5TB",
+    "quota_bytes": 5000000000000,
+    "state": {
+     "state": "open"
+    },
+    "sold_drives": 4,
+    "sold_bytes": 20000000000000,
+    "watch_fill": true
+   },
+   {
+    "id": "10TB",
+    "quota_bytes": 10000000000000,
+    "state": {
+     "state": "open"
+    },
+    "sold_drives": 1,
+    "sold_bytes": 10000000000000,
+    "watch_fill": true
+   },
+   {
+    "id": "20TB",
+    "quota_bytes": 20000000000000,
+    "state": {
+     "state": "closed",
+     "reason": "capacity-full"
+    },
+    "sold_drives": 1,
+    "sold_bytes": 20000000000000,
+    "watch_fill": true
+   }
+  ],
+  "fills": [
+   {
+    "tier": "1TB",
+    "trend": {
+     "permille": 410,
+     "per_30_days_permille": 40,
+     "days_to_full": 442
+    },
+    "alert": false,
+    "samples": 30
+   },
+   {
+    "tier": "20TB",
+    "trend": {
+     "permille": 620,
+     "per_30_days_permille": 90,
+     "days_to_full": 126
+    },
+    "alert": true,
+    "samples": 30
+   }
+  ],
+  "refused_rows": [],
+  "map_refused": [],
+  "missing_issuer_keys": [],
+  "trusted": true,
+  "dev": false
+ },
+ "capacity_at": 1791590100,
+ "margins": [
+  {
+   "tier": "100GB",
+   "size_gb": 100,
+   "month_cents": 149,
+   "year_cents": 1499,
+   "stages": [
+    {
+     "stage": "0",
+     "label": "one server, 12 x 16 TB, with the off-site copy",
+     "cents_per_tb_month": 675,
+     "fills": [
+      {
+       "fill_permille": 300,
+       "month": {
+        "net_cents_month": 125,
+        "cents_month": 63,
+        "permille": 500
+       },
+       "year": {
+        "net_cents_month": 105,
+        "cents_month": 66,
+        "permille": 626
+       }
+      },
+      {
+       "fill_permille": 500,
+       "month": {
+        "net_cents_month": 125,
+        "cents_month": 49,
+        "permille": 393
+       },
+       "year": {
+        "net_cents_month": 105,
+        "cents_month": 52,
+        "permille": 497
+       }
+      },
+      {
+       "fill_permille": 700,
+       "month": {
+        "net_cents_month": 125,
+        "cents_month": 36,
+        "permille": 285
+       },
+       "year": {
+        "net_cents_month": 105,
+        "cents_month": 39,
+        "permille": 369
+       }
+      },
+      {
+       "fill_permille": 1000,
+       "month": {
+        "net_cents_month": 125,
+        "cents_month": 15,
+        "permille": 123
+       },
+       "year": {
+        "net_cents_month": 105,
+        "cents_month": 19,
+        "permille": 176
+       }
+      }
+     ],
+     "break_even_month_permille": null,
+     "break_even_year_permille": null
+    },
+    {
+     "stage": "1'",
+     "label": "three servers in three datacenters, 12 x 16 TB each",
+     "cents_per_tb_month": 472,
+     "fills": [
+      {
+       "fill_permille": 300,
+       "month": {
+        "net_cents_month": 125,
+        "cents_month": 69,
+        "permille": 549
+       },
+       "year": {
+        "net_cents_month": 105,
+        "cents_month": 72,
+        "permille": 684
+       }
+      },
+      {
+       "fill_permille": 500,
+       "month": {
+        "net_cents_month": 125,
+        "cents_month": 59,
+        "permille": 474
+       },
+       "year": {
+        "net_cents_month": 105,
+        "cents_month": 62,
+        "permille": 594
+       }
+      },
+      {
+       "fill_permille": 700,
+       "month": {
+        "net_cents_month": 125,
+        "cents_month": 50,
+        "permille": 398
+       },
+       "year": {
+        "net_cents_month": 105,
+        "cents_month": 53,
+        "permille": 504
+       }
+      },
+      {
+       "fill_permille": 1000,
+       "month": {
+        "net_cents_month": 125,
+        "cents_month": 36,
+        "permille": 285
+       },
+       "year": {
+        "net_cents_month": 105,
+        "cents_month": 39,
+        "permille": 369
+       }
+      }
+     ],
+     "break_even_month_permille": null,
+     "break_even_year_permille": null
+    },
+    {
+     "stage": "2",
+     "label": "three servers with 12 x 24 TB (or own hardware in colocation)",
+     "cents_per_tb_month": 320,
+     "fills": [
+      {
+       "fill_permille": 300,
+       "month": {
+        "net_cents_month": 125,
+        "cents_month": 73,
+        "permille": 586
+       },
+       "year": {
+        "net_cents_month": 105,
+        "cents_month": 76,
+        "permille": 727
+       }
+      },
+      {
+       "fill_permille": 500,
+       "month": {
+        "net_cents_month": 125,
+        "cents_month": 67,
+        "permille": 534
+       },
+       "year": {
+        "net_cents_month": 105,
+        "cents_month": 70,
+        "permille": 666
+       }
+      },
+      {
+       "fill_permille": 700,
+       "month": {
+        "net_cents_month": 125,
+        "cents_month": 61,
+        "permille": 483
+       },
+       "year": {
+        "net_cents_month": 105,
+        "cents_month": 64,
+        "permille": 606
+       }
+      },
+      {
+       "fill_permille": 1000,
+       "month": {
+        "net_cents_month": 125,
+        "cents_month": 51,
+        "permille": 407
+       },
+       "year": {
+        "net_cents_month": 105,
+        "cents_month": 54,
+        "permille": 514
+       }
+      }
+     ],
+     "break_even_month_permille": null,
+     "break_even_year_permille": null
+    }
+   ]
+  },
+  {
+   "tier": "200GB",
+   "size_gb": 200,
+   "month_cents": 249,
+   "year_cents": 2499,
+   "stages": [
+    {
+     "stage": "0",
+     "label": "one server, 12 x 16 TB, with the off-site copy",
+     "cents_per_tb_month": 675,
+     "fills": [
+      {
+       "fill_permille": 300,
+       "month": {
+        "net_cents_month": 209,
+        "cents_month": 125,
+        "permille": 597
+       },
+       "year": {
+        "net_cents_month": 175,
+        "cents_month": 114,
+        "permille": 653
+       }
+      },
+      {
+       "fill_permille": 500,
+       "month": {
+        "net_cents_month": 209,
+        "cents_month": 98,
+        "permille": 468
+       },
+       "year": {
+        "net_cents_month": 175,
+        "cents_month": 87,
+        "permille": 498
+       }
+      },
+      {
+       "fill_permille": 700,
+       "month": {
+        "net_cents_month": 209,
+        "cents_month": 71,
+        "permille": 339
+       },
+       "year": {
+        "net_cents_month": 175,
+        "cents_month": 60,
+        "permille": 344
+       }
+      },
+      {
+       "fill_permille": 1000,
+       "month": {
+        "net_cents_month": 209,
+        "cents_month": 31,
+        "permille": 145
+       },
+       "year": {
+        "net_cents_month": 175,
+        "cents_month": 20,
+        "permille": 113
+       }
+      }
+     ],
+     "break_even_month_permille": null,
+     "break_even_year_permille": null
+    },
+    {
+     "stage": "1'",
+     "label": "three servers in three datacenters, 12 x 16 TB each",
+     "cents_per_tb_month": 472,
+     "fills": [
+      {
+       "fill_permille": 300,
+       "month": {
+        "net_cents_month": 209,
+        "cents_month": 137,
+        "permille": 655
+       },
+       "year": {
+        "net_cents_month": 175,
+        "cents_month": 126,
+        "permille": 722
+       }
+      },
+      {
+       "fill_permille": 500,
+       "month": {
+        "net_cents_month": 209,
+        "cents_month": 118,
+        "permille": 565
+       },
+       "year": {
+        "net_cents_month": 175,
+        "cents_month": 108,
+        "permille": 614
+       }
+      },
+      {
+       "fill_permille": 700,
+       "month": {
+        "net_cents_month": 209,
+        "cents_month": 99,
+        "permille": 475
+       },
+       "year": {
+        "net_cents_month": 175,
+        "cents_month": 89,
+        "permille": 506
+       }
+      },
+      {
+       "fill_permille": 1000,
+       "month": {
+        "net_cents_month": 209,
+        "cents_month": 71,
+        "permille": 339
+       },
+       "year": {
+        "net_cents_month": 175,
+        "cents_month": 60,
+        "permille": 345
+       }
+      }
+     ],
+     "break_even_month_permille": null,
+     "break_even_year_permille": null
+    },
+    {
+     "stage": "2",
+     "label": "three servers with 12 x 24 TB (or own hardware in colocation)",
+     "cents_per_tb_month": 320,
+     "fills": [
+      {
+       "fill_permille": 300,
+       "month": {
+        "net_cents_month": 209,
+        "cents_month": 146,
+        "permille": 699
+       },
+       "year": {
+        "net_cents_month": 175,
+        "cents_month": 136,
+        "permille": 774
+       }
+      },
+      {
+       "fill_permille": 500,
+       "month": {
+        "net_cents_month": 209,
+        "cents_month": 134,
+        "permille": 638
+       },
+       "year": {
+        "net_cents_month": 175,
+        "cents_month": 123,
+        "permille": 701
+       }
+      },
+      {
+       "fill_permille": 700,
+       "month": {
+        "net_cents_month": 209,
+        "cents_month": 121,
+        "permille": 576
+       },
+       "year": {
+        "net_cents_month": 175,
+        "cents_month": 110,
+        "permille": 628
+       }
+      },
+      {
+       "fill_permille": 1000,
+       "month": {
+        "net_cents_month": 209,
+        "cents_month": 102,
+        "permille": 485
+       },
+       "year": {
+        "net_cents_month": 175,
+        "cents_month": 91,
+        "permille": 518
+       }
+      }
+     ],
+     "break_even_month_permille": null,
+     "break_even_year_permille": null
+    }
+   ]
+  }
+ ],
+ "missing_issuer_keys": [
+  "20TB"
+ ],
+ "year": 2026,
+ "open_decisions": [
+  "Which ladder is signed is the user's call."
+ ]
+}

@@ -1,0 +1,15 @@
+# row: W1S13A-a-seen
+# why: the seen check of a grant is switched off: the same payment twice extends the period twice (N3)
+# killers: azlin-entitle:n3_the_same_source_twice_is_one_effect
+diff --git a/iso/crates/azlin-entitle/src/ledger.rs b/iso/crates/azlin-entitle/src/ledger.rs
+--- a/iso/crates/azlin-entitle/src/ledger.rs
++++ b/iso/crates/azlin-entitle/src/ledger.rs
+@@ -359,7 +359,7 @@
+             }
+             check_days(*days)?;
+             if let Some(state) = old {
+-                if state.seen.contains(&source.id) {
++                if state.seen.contains(&source.id) && false {
+                     return repeat(plans, account, state);
+                 }
+             }

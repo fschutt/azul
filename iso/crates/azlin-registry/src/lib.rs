@@ -1,0 +1,100 @@
+//! The registry's tables, apply plumbing and family rules, and the session, devices, account, keys,
+//! check and dispatch units of the metadata group (planning/architecture.md section 2.4 "The
+//! metadata group and the session plane", section 5.3 "Registry: accounts, members, devices",
+//! section 5.10 "The account policy", section 5.11 "Access", section 5.13 "events"; build unit S9,
+//! lanes W1-S9a, S9b, S9c, S9d, S9f, S9g, S9i).
+//!
+//! This crate is the registry as ONE state machine: pure logic, no I/O, no clock, no randomness, no
+//! SQL and no Raft. Every transition is a function `(view of the registry, context of the entry,
+//! command) -> changes, events, effects and a reply`; the dispatcher (S9i) commits the changes and
+//! the SQLite adapter (the integration unit S9-int) is one implementation of the store seam.
+//!
+//! What lane W1-S9a owns (the foundation the other lanes build on):
+//!
+//! | module | what |
+//! |---|---|
+//! | [`canon`] | the canonical byte form of every row, the strict decoder, the declaration macros |
+//! | [`rows`] | one struct per table of section 5.3 (`reg_account`, `reg_member`, `reg_device`, `reg_family`, `reg_revocation`, the account log, the key epochs, the groups) |
+//! | [`columns`] | the list of every column (`REGISTRY_COLUMNS`), what the schema gate reads |
+//! | [`policy`] | `AccountPolicy`: the fields the registry reads, as data (no defaults: azlin-policy's) |
+//! | [`store`] | `RegistryRead` (bounded pages, a failed read is an error), `Change`, `RegistryStore`, `MemRegistry`, `Overlay` (the leader's dry run) |
+//! | [`apply`] | `ApplyCtx`, `Applied`, the `Refusal` trait over azlin-contract's status codes |
+//! | [`events`] | `DerivedEvent`, `Audience`, `audience_devices`, `Effect` (section 5.13) |
+//! | [`family`] | the token family rules: classify, rotate, reissue, revoke |
+//! | [`digest`] | `registry_digest` and `account_digest`: the checkpoint's "hash of the registry state" |
+//! | [`dump`] | `dump_account` and `load_dump`: an account moves between groups whole |
+//! | [`groups`] | `GroupWrite` and `group_changes`: the registry's side of the team log's group entries |
+//! | [`error`] | the typed errors |
+//! | `testkit` | the fixtures and wrappers every lane's tests use (feature `testkit`, and `cfg(test)`) |
+//!
+//! The directories `session`, `devices`, `account`, `keys`, `check` and `dispatch` belong to the
+//! lanes S9b, S9c, S9d, S9f, S9g and S9i. The vocabulary is azlin-regbase's, azlin-keys' and
+//! azlin-seams' (COMMON-W1R R3), re-exported as [`base`].
+
+#![forbid(unsafe_code)]
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
+#![allow(
+    clippy::type_complexity,
+    clippy::too_many_arguments,
+    clippy::large_enum_variant
+)]
+
+#[macro_use]
+pub mod canon;
+pub mod columns;
+pub mod error;
+pub mod policy;
+pub mod rows;
+#[macro_use]
+pub mod store;
+pub mod apply;
+pub mod digest;
+pub mod dump;
+pub mod events;
+pub mod family;
+pub mod groups;
+
+pub mod account;
+pub mod check;
+pub mod devices;
+pub mod dispatch;
+pub mod keys;
+pub mod session;
+
+#[cfg(any(test, feature = "testkit"))]
+pub mod testkit;
+
+#[cfg(test)]
+mod tests;
+
+pub use azlin_regbase as base;
+
+pub use apply::{refusal_defects, Applied, ApplyCtx, Class, Code, Refusal};
+pub use columns::{Column, ColumnKind, TimeKind, REGISTRY_COLUMNS};
+pub use digest::{account_digest, registry_digest};
+pub use dump::{dump_account, load_dump, AccountDump, DUMP_MAGIC_GROUPS};
+pub use error::{ApplyError, CanonError, DumpError, FamilyError, Invariant, StoreError};
+pub use events::{
+    audience_devices, Audience, DerivedEvent, Effect, EventKind, EventSubject, LogSubject,
+};
+pub use groups::{day_not_before, group_changes, GroupWrite};
+pub use policy::{AccountPolicy, PolicyCore, PolicyRest};
+pub use rows::{
+    AccountRow, AccountState, AppFacts, DeviceRow, DeviceState, EnrolledBy, FamilyRow, GroupKind,
+    GroupMemberRow, GroupPolicyRow, GroupRole, GroupRow, GroupState, Holds, KeyEpochRow, LogLine,
+    MemberRow, MemberState, RevocationRow, RevocationSubject, RevokeReason, VoterSet,
+};
+pub use store::{
+    Change, GroupMemberKey, LogSeq, MemRegistry, Overlay, PageLimit, RegistryRead, RegistryStore,
+    GROUPS_OF_MEMBER_MAX, PAGE_MAX,
+};

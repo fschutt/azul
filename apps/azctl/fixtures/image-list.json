@@ -1,0 +1,96 @@
+{
+ "contract": 1,
+ "command": "image list",
+ "env": "dev",
+ "at": 1759900000,
+ "images": [
+  {
+   "image_slug": "generic-x86-v1",
+   "version": "v0.5.0",
+   "arch": "x86",
+   "cpu_baseline": "v1",
+   "state": "uploaded",
+   "kernel_size": 15728640,
+   "uploaded_by": "k-dev-2026",
+   "uploaded_at": 1759896400,
+   "verified_at": null,
+   "activated_at": null,
+   "retired_at": null,
+   "approvals": 0,
+   "profiles": [
+    "qemu-x86-v1-virtio",
+    "kvm-x86-v3-virtio",
+    "t640-x86-v4-xfs12disk"
+   ]
+  },
+  {
+   "image_slug": "generic-x86-v1",
+   "version": "v0.4.0",
+   "arch": "x86",
+   "cpu_baseline": "v1",
+   "state": "verified",
+   "kernel_size": 15728640,
+   "uploaded_by": "k-dev-2026",
+   "uploaded_at": 1759810000,
+   "verified_at": 1759814000,
+   "activated_at": null,
+   "retired_at": null,
+   "approvals": 0,
+   "profiles": [
+    "qemu-x86-v1-virtio",
+    "kvm-x86-v3-virtio",
+    "t640-x86-v4-xfs12disk"
+   ]
+  },
+  {
+   "image_slug": "generic-x86-v1",
+   "version": "v0.3.0",
+   "arch": "x86",
+   "cpu_baseline": "v1",
+   "state": "active",
+   "kernel_size": 15728640,
+   "uploaded_by": "k-dev-2026",
+   "uploaded_at": 1759400000,
+   "verified_at": 1759410000,
+   "activated_at": 1759420000,
+   "retired_at": null,
+   "approvals": 1,
+   "profiles": [
+    "qemu-x86-v1-virtio",
+    "t640-x86-v4-xfs12disk"
+   ]
+  },
+  {
+   "image_slug": "generic-x86-v1",
+   "version": "v0.2.0",
+   "arch": "x86",
+   "cpu_baseline": "v1",
+   "state": "retired",
+   "kernel_size": 15204352,
+   "uploaded_by": "k-dev-2025",
+   "uploaded_at": 1750900000,
+   "verified_at": 1750910000,
+   "activated_at": 1750920000,
+   "retired_at": 1759500000,
+   "approvals": 1,
+   "profiles": [
+    "qemu-x86-v1-virtio"
+   ]
+  }
+ ],
+ "prepared": {
+  "image_slug": "generic-x86-v1",
+  "version": "v0.6.0",
+  "staging": "/Users/op/.cache/azlin/images/generic-x86-v1/v0.6.0",
+  "imported_at": 1759898200,
+  "reproduced": true,
+  "signed": false,
+  "uploaded": false,
+  "differences": [
+   "input kernel: 7.2.11 -> 7.2.12",
+   "profile kvm-x86-v3-virtio: driver added: virtio_blk",
+   "floor: v0.3.0 -> v0.4.0"
+  ],
+  "errors": []
+ }
+}

@@ -1,0 +1,25 @@
+{
+ "contract": 1,
+ "command": "approvers list",
+ "env": "dev",
+ "at": 1759900000,
+ "seq": 1,
+ "min": 1,
+ "members": [
+  {
+   "id": "ap-phone-01",
+   "name": "the owner's paired phone",
+   "kind": "phone"
+  },
+  {
+   "id": "k-dev-2026",
+   "name": "current release key",
+   "kind": "key"
+  },
+  {
+   "id": "k-dev-2027",
+   "name": "next release key",
+   "kind": "key"
+  }
+ ]
+}

@@ -1,0 +1,26 @@
+id = "merge-file-vs-folder"
+class = "merge"
+title = "A file named X on one device and a folder named X on the other: both are kept, both devices say why, no pass gets stuck"
+rules = ["C1", "O1"]
+sources = ["KOOFR-021"]
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "write", device = "a", path = "X", text = "a file named X" },
+  { do = "write", device = "b", path = "X/inner.txt", text = "a folder named X" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "kept_live", texts = ["a file named X", "a folder named X"] },
+  { check = "file", device = "a", path = "X", text = "a file named X" },
+  { check = "file", device = "b", path = "X/inner.txt", text = "a folder named X" },
+  { check = "problem", device = "a", code = "type-conflict", key = "X/inner.txt" },
+  { check = "problem", device = "b", code = "type-conflict", key = "X" },
+  { check = "last_pass_quiet", device = "a" },
+  { check = "last_pass_quiet", device = "b" },
+]

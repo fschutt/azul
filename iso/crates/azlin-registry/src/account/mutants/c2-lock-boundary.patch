@@ -1,0 +1,16 @@
+# row: W1S9D-c2-lock-boundary
+# why: off by one second at the end of the read-only time: the account is locked AT P + 104 days (S9D-06)
+# killers: azlin-registry:s9d_06_the_unpaid_timeline
+#   azlin-registry:s9d_16_derive_state_is_total_and_consistent
+diff --git a/iso/crates/azlin-registry/src/account/lifecycle.rs b/iso/crates/azlin-registry/src/account/lifecycle.rs
+--- a/iso/crates/azlin-registry/src/account/lifecycle.rs
++++ b/iso/crates/azlin-registry/src/account/lifecycle.rs
+@@ -217,7 +217,7 @@
+         return Lapse::Current;
+     };
+     if let Some(locked_from) = period.plus_days(LOCK_AFTER) {
+-        if now > locked_from.start() {
++        if now >= locked_from.start() {
+             return Lapse::Locked;
+         }
+     }

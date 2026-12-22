@@ -1,0 +1,19 @@
+id = "res-many-small-files"
+class = "resilience"
+title = "2,000 small files up from one device and down to another: everything arrives (the 20,000-file run is res-many-small-files-20k)"
+rules = ["E7"]
+sources = ["PCLOUD-016", "MBOX-005"]
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "many", device = "a", dir = "bulk", count = 2000, size = 200, seed = 3 },
+  { do = "sync", device = "a", timeout = 600 },
+  { do = "sync", device = "b", timeout = 600 },
+]
+expect = [
+  { check = "remote_count", glob = "bulk/*", count = 2000 },
+  { check = "files_count", device = "b", glob = "bulk/*", count = 2000 },
+  { check = "converged" },
+]

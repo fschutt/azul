@@ -1,0 +1,34 @@
+{
+ "contract": 1,
+ "command": "disk burnin",
+ "env": "dev",
+ "at": 1759900000,
+ "action": "disk burnin",
+ "dry_run": false,
+ "summary": "Burn in azlin-data2 (Slot 02) on ams1-s2: 3 to 4 days; it overwrites the disk's free space",
+ "steps": [
+  "ams1-s2 checks the disk: the map does not use it, nothing live is on it, admission (enterprise CMR, no SMR, SMART clean)",
+  "what the stores left on it goes (empty shard volumes, index, map id)",
+  "a short self-test; every free byte written with a pattern and read back; a long self-test; SMART before and after",
+  "on a pass the signed record reaches Turso: `azctl map plan` can then take the disk in"
+ ],
+ "warnings": [],
+ "costs_money": false,
+ "destructive": true,
+ "done": true,
+ "details": {
+  "node": "ams1-s2",
+  "label": "azlin-data2",
+  "slot": "Slot 02",
+  "tag": "a1b2c3d4e5f6000e",
+  "serial": "ZL2ABC14",
+  "lifecycle": "untested",
+  "map_state": "burn-in"
+ },
+ "result": {
+  "run_id": "br_m8v3t1c5",
+  "label": "azlin-data2",
+  "tag": "a1b2c3d4e5f6000e",
+  "slot": "Slot 02"
+ }
+}

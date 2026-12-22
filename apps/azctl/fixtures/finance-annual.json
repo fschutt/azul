@@ -1,0 +1,129 @@
+{
+ "contract": 1,
+ "command": "finance annual",
+ "env": "dev",
+ "at": 1791590400,
+ "year": 2026,
+ "vat": {
+  "year": 2026,
+  "ustva": {
+   "period": "2026",
+   "kz81_euros": 0,
+   "kz81_tax_cents": 0,
+   "other_rates": [],
+   "kz45_euros": 2400,
+   "kz21_euros": 0,
+   "kz66_cents": 68400,
+   "kz39_cents": 0,
+   "kz83_cents": 0,
+   "booked_vat_cents": 0,
+   "entries": 40
+  },
+  "prepaid_cents": 0,
+  "remaining_cents": 0
+ },
+ "corporate": {
+  "year": 2026,
+  "net_income_cents": -198900,
+  "non_deductible_taxes_cents": 0,
+  "income_cents": -198900,
+  "loss_used_cents": 0,
+  "taxable_income_euros": 0,
+  "corporate_tax_cents": 0,
+  "solidarity_cents": 0,
+  "prepaid_cents": 0,
+  "remaining_cents": 0,
+  "loss_carried_cents": 198900,
+  "lines": [
+   {
+    "label": "Jahresüberschuss / Jahresfehlbetrag",
+    "value": "-1989.00"
+   },
+   {
+    "label": "Hinzurechnung: nicht abziehbare Steuern (KSt, SolZ, GewSt)",
+    "value": "0.00"
+   },
+   {
+    "label": "Einkommen vor Verlustabzug",
+    "value": "-1989.00"
+   },
+   {
+    "label": "Verlustabzug (§ 10d EStG)",
+    "value": "0.00"
+   },
+   {
+    "label": "zu versteuerndes Einkommen (volle Euro)",
+    "value": "0"
+   },
+   {
+    "label": "Körperschaftsteuer 15 %",
+    "value": "0.00"
+   },
+   {
+    "label": "Solidaritätszuschlag 5,5 %",
+    "value": "0.00"
+   },
+   {
+    "label": "Vorauszahlungen (KSt und SolZ)",
+    "value": "0.00"
+   },
+   {
+    "label": "Abschlusszahlung / Erstattung",
+    "value": "0.00"
+   },
+   {
+    "label": "verbleibender Verlustvortrag zum Jahresende",
+    "value": "1989.00"
+   }
+  ]
+ },
+ "trade": {
+  "year": 2026,
+  "profit_cents": -198900,
+  "add_backs_cents": 0,
+  "trade_income_euros": 0,
+  "base_cents": 0,
+  "hebesatz_percent": 400,
+  "trade_tax_cents": 0,
+  "prepaid_cents": 0,
+  "remaining_cents": 0,
+  "loss_carried_cents": 198900,
+  "lines": [
+   {
+    "label": "Gewinn aus Gewerbebetrieb (vor Verlustabzug)",
+    "value": "-1989.00"
+   },
+   {
+    "label": "Hinzurechnungen (§ 8 Nr. 1 GewStG)",
+    "value": "0.00"
+   },
+   {
+    "label": "Gewerbeertrag, abgerundet auf volle 100 Euro",
+    "value": "0"
+   },
+   {
+    "label": "Steuermessbetrag (3,5 %)",
+    "value": "0.00"
+   },
+   {
+    "label": "Gewerbesteuer (Hebesatz 400 %)",
+    "value": "0.00"
+   },
+   {
+    "label": "Vorauszahlungen",
+    "value": "0.00"
+   },
+   {
+    "label": "Abschlusszahlung / Erstattung",
+    "value": "0.00"
+   },
+   {
+    "label": "vortragsfähiger Gewerbeverlust zum Jahresende",
+    "value": "1989.00"
+   }
+  ]
+ },
+ "notes": [
+  "Type these into Mein ELSTER's KSt 1, GewSt 1 A and USt 2 A forms, or let `finance submit` send them once ERiC is set up."
+ ]
+}

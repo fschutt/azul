@@ -1,0 +1,89 @@
+[package]
+name = "azinit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "Azlin Storage node: init (PID 1 of the image) and s3d; a library for azctl's tests and tools"
+
+[lib]
+name = "azinit"
+path = "src/lib.rs"
+
+[[bin]]
+name = "azinit"
+path = "src/main.rs"
+
+[features]
+# Needed for "S3 over iroh" feature: S3 HTTP/1.1 requests, but on iroh streams, ALPN azlin/s3/1.
+iroh = ["dep:iroh", "dep:n0-error"]
+default = []
+# Helper functions that azctl needs from util (MD5 hex, human sizes), no extra dependencies
+host = []
+# Test hooks (/admin/fault), short intervals, the simulation's state-machine access
+dev = ["host"]
+# The S3 front without a node (s3d::s3::stub) for iso/fuzz; no extra dependencies
+fuzzing = []
+
+[dependencies]
+azlin-proto = { workspace = true, features = ["approvals"] }
+tokio = { workspace = true }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
+http = { workspace = true }
+http-body = { workspace = true }
+http-body-util = { workspace = true }
+bytes = { workspace = true }
+futures = { workspace = true }
+reqwest = { workspace = true }
+iroh = { version = "=1.3.0", default-features = false, features = ["tls-aws-lc-rs"], optional = true }
+# The node's resolver (util/dns.rs): the stub resolver iroh resolves with (already in
+# the lock through iroh-dns); DoT and DoH, the crypto provider is ours (aws-lc-rs, passed in)
+n0-dns-resolver = { version = "=0.1.0", default-features = false, features = ["transport-tls", "transport-https"] }
+# iroh's resolver errors (util/dns.rs `for_iroh`), the version iroh 1.3.0 uses
+n0-error = { version = "=1.0.1", optional = true }
+s3s = { workspace = true }
+# The query parser s3s verifies presigned URLs with (s3s/http/ordered_qs.rs), so the auth checks read
+# the query exactly as s3s does; already in the lock through s3s
+serde_urlencoded = "=0.7.1"
+openraft = { workspace = true }
+reed-solomon-simd = { workspace = true }
+rustls = { workspace = true }
+aws-lc-rs = { workspace = true }
+tokio-rustls = { workspace = true }
+rcgen = { workspace = true }
+webpki-roots = { workspace = true }
+rusqlite = { workspace = true }
+ed25519-dalek = { workspace = true }
+blake3 = { workspace = true }
+sha2 = { workspace = true }
+getrandom = { workspace = true }
+mimalloc = { workspace = true }
+toml = { workspace = true }
+# Only the few kernel calls rustix has no wrapper for (util/sys_raw.rs): sigaction, SO_BINDTODEVICE,
+# kexec_file_load, execv
+libc = { workspace = true }
+# The kernel calls of init and s3d. On Linux it makes the system calls itself (its linux_raw
+# backend), so they do not go through libc's C bindings. Already in the lock through tempfile.
+rustix = { version = "=1.1.5", features = ["event", "fs", "mount", "net", "pipe", "process", "system", "termios", "thread", "time"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+postcard = { workspace = true }
+base64 = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+log = { workspace = true }
+brotli = { workspace = true }
+async-trait = { workspace = true }
+time = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+# the pins and source scans of the tests (ARCH27 RF12); the admin documents the node writes,
+# decoded strictly (azlin-proto src/admin_doc.rs)
+azlin-proto = { workspace = true, features = ["approvals", "pins", "strict-docs"] }
+# paused time in the tests of timed waits (no new crate: a feature of the tokio above)
+tokio = { workspace = true, features = ["test-util"] }
+# Independent Reed-Solomon witness of the EC property test
+reed-solomon-erasure = { workspace = true }

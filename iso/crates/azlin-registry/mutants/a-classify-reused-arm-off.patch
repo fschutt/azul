@@ -1,0 +1,18 @@
+# row: W1S9A-a-classify-reused-arm-off
+# why: the Reused arm of classify is off: a token that was rotated away long ago (a leaked one) reads as Unknown and no caller revokes the family
+# killers: azlin-registry:s9a_15_classify_matches_the_old_rules
+#   azlin-registry:s9a_16_rotate_spends_once
+#   azlin-registry:s9a_16_used_is_bounded_and_the_21st_back_is_unknown_not_reused
+#   azlin-registry:s9a_20_property_rotation_sequences
+diff --git a/iso/crates/azlin-registry/src/family.rs b/iso/crates/azlin-registry/src/family.rs
+--- a/iso/crates/azlin-registry/src/family.rs
++++ b/iso/crates/azlin-registry/src/family.rs
+@@ -82,7 +82,7 @@
+             Match::LostAnswer
+         }
+     } else if bool::from(is_older) {
+-        Match::Reused
++        Match::Unknown
+     } else {
+         Match::Unknown
+     }

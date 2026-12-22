@@ -1,0 +1,15 @@
+{"contract":1,"command":"authority show","env":"dev","at":1759900000,
+ "request":{"id":1,"received_at":1759800000,"authority":"LKA Berlin","legal_basis":"§ 100j StPO",
+   "scope":"d_7f3a, abc123","deadline":1760159200,"gag_order":true,"decision":null,"provided":null,
+   "responded_at":null,"notes":"letter of 2026-10-07","status":"open","days_left":3},
+ "holdings":[
+   {"id":"d_7f3a","kind":"drive","exists":true,
+    "facts":{"bucket":"d-7f3a","tier":"100GB","status":"active","created_at":1759000000,
+      "period_until":1761600000,"members":2}},
+   {"id":"abc123","kind":"link","exists":true,
+    "facts":{"bucket":"d-x","object_key":"photos/book.pdf","created_at":1759000000,"downloads":4}},
+   {"id":"d_0000","kind":"drive","exists":false,"facts":null}],
+ "notes":["Hand over only what exists (§18.2): no names, no email addresses, no IP logs (requests are logged in RAM only and evicted within 14 days), no link between a payer and a drive (D37). File contents and names are end-to-end encrypted; Azlin holds no key.",
+   "A gag order is on file: do not tell the customer.",
+   "Deletion before the retention ends happens only by court order, recorded here (§18.1, D48); azctl has no command that purges early.",
+   "Not legal advice: the process is part of the lawyer's review (§18.5, D41)."]}

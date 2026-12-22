@@ -1,0 +1,6 @@
+{"contract":1,"command":"disk status","env":"dev","at":1759900000,"node":"n2",
+ "disks":[{"label":"azlin-data0","used":41152,"total":68719476736,"failed":false,"evacuating":false},
+          {"label":"azlin-data1","used":20576,"total":68719476736,"failed":true,"evacuating":false}],
+ "evacuations":[{"label":"azlin-data1","state":"running","moved":12,"bytes":4096,"error":null}],
+ "evacuated":[],"rebalancing":false,
+ "last_rebalance":{"state":"done","moved":3,"bytes":1024}}

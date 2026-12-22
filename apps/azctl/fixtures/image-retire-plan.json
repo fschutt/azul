@@ -1,0 +1,22 @@
+{
+ "contract": 1,
+ "command": "image retire",
+ "env": "dev",
+ "at": 1759900000,
+ "action": "image retire",
+ "dry_run": true,
+ "summary": "Retire generic-x86-v1 v0.3.0 (no desired release names it; v0.4.0 stays the rollback target)",
+ "steps": [
+  "set retired_at on generic-x86-v1 v0.3.0",
+  "its chunks go at the next gc"
+ ],
+ "warnings": [],
+ "costs_money": false,
+ "destructive": true,
+ "done": false,
+ "details": {
+  "slug": "generic-x86-v1",
+  "version": "v0.3.0"
+ },
+ "result": null
+}

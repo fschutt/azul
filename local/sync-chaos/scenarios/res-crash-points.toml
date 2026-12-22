@@ -1,0 +1,42 @@
+id = "res-crash-points"
+class = "resilience"
+title = "kill -9 at every step of a pass (after a blob, after the commit, before a rename, inside a conflict, before the base is saved): the next pass converges, no temp file, one conflict copy"
+rules = ["E8", "A4", "A5", "A7"]
+sources = ["FILEN-024", "PCLOUD-015", "JOTTA-022", "ICEDRIVE-005", "MAGENTA-011"]
+platforms = ["macos", "linux"]
+mode = "host"
+status = "runnable"
+needs = ["crash"]
+catches = ["no-journal"]
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "write", device = "a", path = "f1.txt", text = "one" },
+  { do = "sync", device = "a", crash_at = "after-blob", expect_exit = -9 },
+  { do = "sync", device = "a" },
+  { do = "check", check = "remote_file", key = "f1.txt", text = "one" },
+  { do = "write", device = "a", path = "f2.txt", text = "two" },
+  { do = "sync", device = "a", crash_at = "after-commit", expect_exit = -9 },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b", crash_at = "before-rename", expect_exit = -9 },
+  { do = "sync", device = "b" },
+  { do = "check", check = "no_temp_files", device = "b" },
+  # A conflict cut between its commit (the copy is on the drive) and its local rename.
+  { do = "write", device = "a", path = "f1.txt", text = "a's one" },
+  { do = "write", device = "b", path = "f1.txt", text = "b's one" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b", crash_at = "conflict-start", expect_exit = -9 },
+  { do = "sync", device = "b" },
+  { do = "write", device = "b", path = "f3.txt", text = "three" },
+  { do = "sync", device = "b", crash_at = "before-base-save", expect_exit = -9 },
+  { do = "sync", device = "b" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "conflict_copies", device = "b", path = "f1.txt", count = 1 },
+  { check = "remote_count", glob = "f1 (conflict*", count = 1 },
+  { check = "no_temp_files", device = "a" },
+  { check = "no_temp_files", device = "b" },
+  { check = "kept_live", texts = ["a's one", "b's one", "two", "three"] },
+  { check = "converged" },
+]

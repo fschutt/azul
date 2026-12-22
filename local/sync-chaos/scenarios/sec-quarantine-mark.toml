@@ -1,0 +1,23 @@
+id = "sec-quarantine-mark"
+class = "security"
+title = "Files from someone else's device in a shared folder get the system's quarantine mark (com.apple.quarantine, Windows Mark of the Web), so Gatekeeper and SmartScreen check them"
+rules = ["S18", "M1"]
+sources = []
+platforms = ["macos", "windows"]
+mode = "host"
+status = "runnable"
+needs = ["tamper"]
+# The reference sets no attributes: the scenario is the v1 engine's.
+adapters = ["engine"]
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "tamper", op = "put", key = "shared/tool.command", text = "#!/bin/sh\necho hi\n", writer = "stranger", exec = true },
+  { do = "write", device = "b", path = "shared/mine.txt", text = "from my other computer" },
+  { do = "sync", device = "b" },
+  { do = "sync", device = "a" },
+]
+expect = [
+  { check = "file", device = "a", path = "shared/tool.command", text = "#!/bin/sh\necho hi\n" },
+  { check = "quarantined", device = "a", path = "shared/tool.command" },
+  { check = "quarantined", device = "a", path = "shared/mine.txt", absent = true },
+]

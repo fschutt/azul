@@ -1,0 +1,12 @@
+id = "perf-delta-upload"
+class = "resilience"
+title = "One byte changed in a 2 GiB file, a touch, a move: the bytes sent are about one chunk, nothing, nothing"
+rules = ["E7", "I1"]
+sources = ["DEGOO-012", "KOOFR-004", "KOOFR-005"]
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "pending"
+pending = "the v1 engine sends whole files (content-addressed per file); chunk-level deltas are later work. Moves and touches already send nothing (merge-rename-folder-is-move, port-mtime-roundtrip)"
+adapters = ["engine"]
+# The safe outcome, for the client that will run it:
+outcome = "A 1-byte change of a 2 GiB file sends at most a few 4 MiB chunks."

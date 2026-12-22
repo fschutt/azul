@@ -1,0 +1,17 @@
+{"contract":1,"command":"net","env":"dev","at":1759900000,"domain":"s3-trial.azlin.io",
+ "names":[],
+ "reverse":[],
+ "nodes":[
+  {"name":"n1","block":"b1","public_url":"http://127.0.0.1:9001","host":"127.0.0.1","port":9001,
+   "ping":{"ok":true,"ms":0.05,"error":null},
+   "tcp":{"ok":true,"ms":0.4,"error":null},
+   "health":{"ok":true,"status":200,"ms":2.1,"error":null},
+   "admin":{"ok":true,"status":200,"ms":1.0,"error":null}},
+  {"name":"n3","block":"b1","public_url":"http://127.0.0.1:9003","host":"127.0.0.1","port":9003,
+   "ping":{"ok":true,"ms":0.06,"error":null},
+   "tcp":{"ok":false,"ms":null,"error":"connection refused"},
+   "health":{"ok":false,"status":null,"ms":null,"error":"connection refused"},
+   "admin":{"ok":false,"status":null,"ms":null,"error":"connection refused"}}],
+ "endpoints":[{"block":"b1","url":"http://127.0.0.1:9000",
+   "tcp":{"ok":true,"ms":0.3,"error":null},"health":{"ok":true,"status":200,"ms":1.8,"error":null}}],
+ "ok":false}

@@ -1,0 +1,25 @@
+{
+ "contract": 1,
+ "command": "disk replace",
+ "env": "dev",
+ "at": 1760500000,
+ "action": "disk replace",
+ "dry_run": true,
+ "summary": "disk 5 (ZL2ABC05) leaves; 1 new disk(s) into burn-in, 0 refused",
+ "steps": [
+  "change the map draft",
+  "`azctl map plan` shows the moves; `azctl map apply` publishes them"
+ ],
+ "warnings": [],
+ "costs_money": false,
+ "destructive": false,
+ "done": false,
+ "details": {
+  "cluster": "eu1",
+  "from_epoch": 3,
+  "to_epoch": 4,
+  "ok": true,
+  "warnings": []
+ },
+ "result": null
+}

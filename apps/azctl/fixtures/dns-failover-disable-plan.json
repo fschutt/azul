@@ -1,0 +1,5 @@
+{"contract":1,"command":"dns failover disable","env":"dev","at":1759900000,"action":"dns failover disable","dry_run":true,
+ "summary":"Switch the failover domain azlin-dns-failover.com off (D36)",
+ "steps":["node_config failover_domain = \"\", signed: the token server stops listing failover URLs; records and certificates stay"],
+ "warnings":[],"costs_money":false,"destructive":false,"done":false,
+ "details":{"domain":"azlin-dns-failover.com","on":true},"result":null}

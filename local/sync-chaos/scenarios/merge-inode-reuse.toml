@@ -1,0 +1,27 @@
+id = "merge-inode-reuse"
+class = "merge"
+title = "A file is deleted and another created at once (ext4 hands it the freed inode): a delete and a new file, never a rename that rewrites the old file's history"
+rules = ["A3", "P12", "D2"]
+sources = ["FILEN-006"]
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+# APFS does not reuse inode numbers soon; the Linux guest runs the same scenario on ext4, where
+# the new file usually gets the old number.
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "write", device = "a", path = "a.txt", text = "the original a" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "rm", device = "a", path = "a.txt" },
+  { do = "write", device = "a", path = "c.txt", text = "a brand new c" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "remote_file", key = "a.txt", absent = true },
+  { check = "remote_file", key = "c.txt", text = "a brand new c" },
+  { check = "kept", texts = ["the original a"] },
+  { check = "trash_has", device = "b", text = "the original a" },
+  { check = "file", device = "b", path = "c.txt", text = "a brand new c" },
+]

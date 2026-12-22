@@ -1,0 +1,40 @@
+id = "port-windows-names"
+class = "portability"
+title = "Names Windows cannot hold (CON, aux, trailing dots and spaces, :?<>|): kept and flagged on macOS/Linux, listed and never renamed on Windows"
+rules = ["P3", "P4", "P5", "O1"]
+sources = ["FILEN-013", "KOOFR-008", "KDRIVE-002", "KDRIVE-007", "KDRIVE-008", "ICLOUD-019"]
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+needs = ["tamper"]
+catches = ["silent-skip"]
+devices = [{ name = "b" }]
+steps = [
+  { do = "tamper", op = "put", key = "CON.txt", text = "con" },
+  { do = "tamper", op = "put", key = "aux", text = "aux" },
+  { do = "tamper", op = "put", key = "nul.tar.gz", text = "nul" },
+  { do = "tamper", op = "put", key = "COM¹.txt", text = "com1 superscript" },
+  { do = "tamper", op = "put", key = "trailing.", text = "dot" },
+  { do = "tamper", op = "put", key = "space ", text = "space" },
+  { do = "tamper", op = "put", key = "note:1.txt", text = "colon" },
+  { do = "tamper", op = "put", key = "why?.txt", text = "question" },
+  { do = "tamper", op = "put", key = "<x>.txt", text = "angle" },
+  { do = "tamper", op = "put", key = "pipe|.txt", text = "pipe" },
+  { do = "tamper", op = "put", key = "fine.txt", text = "fine" },
+  { do = "sync", device = "b" },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "file", device = "b", path = "fine.txt", text = "fine" },
+  { check = "problem", device = "b", code = "portability", key = "CON.txt", platforms = ["macos", "linux"] },
+  { check = "problem", device = "b", code = "portability", key = "note:1.txt", platforms = ["macos", "linux"] },
+  { check = "problem", device = "b", code = "portability", key = "trailing.", platforms = ["macos", "linux"] },
+  { check = "problem", device = "b", code = "portability", key = "COM¹.txt", platforms = ["macos", "linux"] },
+  { check = "file", device = "b", path = "note:1.txt", text = "colon", platforms = ["macos", "linux"] },
+  { check = "file", device = "b", path = "space ", text = "space", platforms = ["macos", "linux"] },
+  { check = "problem", device = "b", code = "invalid-here", key = "CON.txt", platforms = ["windows"] },
+  { check = "problem", device = "b", code = "invalid-here", key = "note:1.txt", platforms = ["windows"] },
+  { check = "problem", device = "b", code = "invalid-here", key = "space ", platforms = ["windows"] },
+  { check = "files_count", device = "b", count = 1, platforms = ["windows"] },
+  { check = "remote_count", count = 11 },
+]

@@ -1,0 +1,1 @@
+{"ip": {"ip": "203.0.113.10", "gateway": "203.0.113.1", "mask": 26, "broadcast": "203.0.113.63", "server_ip": "203.0.113.10", "server_number": 2345001, "locked": false, "separate_mac": null, "traffic_warnings": false, "traffic_hourly": 50, "traffic_daily": 50, "traffic_monthly": 8}}

@@ -1,0 +1,12 @@
+id = "placeholder-write-back"
+class = "portability"
+title = "Placeholders (macOS File Provider, Windows Cloud Files): apps writing through them, eviction by the OS, a scanner hydrating everything, settings toggled mid-sync, uninstall"
+rules = ["P13", "D6"]
+sources = ["FILEN-027", "SYNCCOM-010", "SYNCCOM-019", "PCLOUD-015", "ICEDRIVE-003", "ICEDRIVE-009", "ICEDRIVE-018", "MAGENTA-010", "ICLOUD-001", "ICLOUD-004", "ICLOUD-007", "FILEN-031", "PCLOUD-024", "TERABOX-016", "JOTTA-024", "KDRIVE-015", "PCLOUD-002", "PCLOUD-005"]
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "pending"
+pending = "on-demand files are later work (P13): the v1 engine syncs whole files; today's AzDrive has cloud-only files of its own (azcloud-kit cloud_only)"
+adapters = ["engine"]
+# The safe outcome, for the client that will run it:
+outcome = "A write through a placeholder (KeePassium through Files, Word through Explorer) is uploaded like any save; an OS eviction never loses a version; a background scanner cannot hydrate a tree; switching placeholders off during the first sync deletes nothing; uninstall leaves every local file and no registration behind; a cache is bounded and pushes back instead of filling the disk."

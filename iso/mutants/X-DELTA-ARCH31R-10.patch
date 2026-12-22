@@ -1,0 +1,21 @@
+# row: X-DELTA-ARCH31R-10
+# why: the client guard accepts every table: `foreign_table` finds no table of another database, so a `Handle` of one database sends a statement of another's, in the counting mode as in the refusing one (the guard is the one reader of "which database does this statement go to", azlin_proto::hrana::tables_of)
+# killers: azlin-proto:dbs::tests::arch31_4p_a_statement_of_another_database_is_refused_before_it_is_sent
+#   azlin-proto:dbs::tests::arch31_4p_one_foreign_statement_refuses_the_whole_call
+#   azlin-proto:dbs::tests::arch31_4p_the_guard_reads_sub_selects_and_lets_the_shared_and_unknown_tables_through
+#   azlin-proto:dbs::tests::arch31_4p_in_the_counting_mode_a_foreign_statement_is_sent_and_counted
+# replay: iso/scripts/mutants.sh --patch iso/mutants/X-DELTA-ARCH31R-10.patch   (apply: git apply from the repository root; undo: git apply -R)
+# mutant: guard_accepts_every_table
+# guard: a handle of one database refuses (counts, in the counting mode) a statement whose tables live in another; with the guard off a read of `drives` through the `ctl` handle, a transaction with one foreign statement and a schema file of another database all go through
+# note: replayed 2026-11-14 on 67209583d (the Mac, one cg hold): KILLED - all 4 killers red with the patch, green without (the guard test of the refusal before the send, the whole-call refusal, the sub-select and shared-table reads, the counting mode); the control built from the sources as they are
+--- a/iso/crates/azlin-proto/src/dbs.rs
++++ b/iso/crates/azlin-proto/src/dbs.rs
+@@ -42,7 +42,7 @@
+     tables_of(sql).into_iter().find_map(|t| {
+         table(&t)?;
+         match home_of(&t) {
+-            Home::One(home) if home != here => Some((t, home)),
++            Home::One(home) if home != here && false => Some((t, home)),
+             _ => None,
+         }
+     })

@@ -1,0 +1,6 @@
+-- Version 4 (ARCH31-4R, the restore latch, ARCH29 9.11): nothing for this step to run beyond control.sql's additive apply and
+-- `MIGRATIONS` (azctl ctl/control.rs):
+--   - the two columns of restore_requests (report_node, report_sig) come from `MIGRATIONS` (alter table add column);
+--   - the table restore_outcomes, its unique index and the two indexes of restore_requests (restore_requests_stamp_id,
+--     restore_requests_bucket) come from control.sql (create ... if not exists).
+-- A reader of the previous release never selects the new columns or the new table: a database of version 4 runs it as it ran.

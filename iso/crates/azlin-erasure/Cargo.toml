@@ -1,0 +1,20 @@
+# W1-SCAF skeleton (OWNERSHIP.md section 5, COMMON-W1R.md R2): the FINAL manifest. Lanes never edit it: a missing dependency is a drift row.
+
+[package]
+name = "azlin-erasure"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "Account erasure after the cool-off: the purge plan, seal-key shredding, the deletion journal and its replay after a restore, the metadata export"
+
+[dependencies]
+azlin-proto = { workspace = true }
+azlin-keys = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+azlin-proto = { workspace = true, features = ["pins"] }

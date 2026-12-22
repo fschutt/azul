@@ -1,0 +1,35 @@
+{
+  "at": 1759900000,
+  "ci": {
+    "repo": null,
+    "source": null,
+    "token": false,
+    "workflow": ""
+  },
+  "command": "setup status",
+  "contract": 1,
+  "control": {
+    "local": false,
+    "missing_columns": [],
+    "missing_tables": [],
+    "problem": null,
+    "reachable": null,
+    "tables": null,
+    "token": false,
+    "url": null
+  },
+  "encryption": [],
+  "env": "dev",
+  "keys": {
+    "map_key": null,
+    "map_key_db": null,
+    "token_master": false
+  },
+  "secrets": {
+    "identity": false,
+    "problem": null,
+    "recipients": 0,
+    "repo": null,
+    "set": []
+  }
+}

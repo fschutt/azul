@@ -1,0 +1,80 @@
+{
+  "preset": "stage0",
+  "custom": null,
+  "vms": false,
+  "db": {
+    "engine": "sqld",
+    "storage": null
+  },
+  "token_worker": false,
+  "port_base": 8080,
+  "check": false,
+  "parts": [
+    {
+      "component": "control-db",
+      "on": true,
+      "address": "http://127.0.0.1:8080",
+      "why_not": null
+    },
+    {
+      "component": "relay",
+      "on": false,
+      "address": "http://127.0.0.1:3340",
+      "why_not": null
+    },
+    {
+      "component": "fault-proxy",
+      "on": false,
+      "address": "http://127.0.0.1:9095",
+      "why_not": null
+    },
+    {
+      "component": "storage",
+      "on": true,
+      "address": "http://127.0.0.1:9001",
+      "why_not": null
+    },
+    {
+      "component": "load-balancer",
+      "on": true,
+      "address": "http://127.0.0.1:9000",
+      "why_not": null
+    },
+    {
+      "component": "local-ca",
+      "on": true,
+      "address": "http://127.0.0.1:8785/acme/directory",
+      "why_not": null
+    },
+    {
+      "component": "payment-sandbox",
+      "on": true,
+      "address": "http://127.0.0.1:8784",
+      "why_not": null
+    },
+    {
+      "component": "token-server",
+      "on": true,
+      "address": "http://127.0.0.1:8081",
+      "why_not": null
+    },
+    {
+      "component": "apps-db",
+      "on": true,
+      "address": "http://127.0.0.1:8082",
+      "why_not": null
+    },
+    {
+      "component": "watcher",
+      "on": true,
+      "address": "http://127.0.0.1:8783",
+      "why_not": null
+    },
+    {
+      "component": "meet",
+      "on": true,
+      "address": "http://127.0.0.1:8790",
+      "why_not": null
+    }
+  ]
+}

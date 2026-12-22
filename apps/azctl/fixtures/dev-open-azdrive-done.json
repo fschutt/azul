@@ -1,0 +1,30 @@
+{
+ "contract": 1,
+ "command": "dev open-azdrive",
+ "env": "dev",
+ "at": 1759900120,
+ "action": "dev open-azdrive",
+ "dry_run": false,
+ "summary": "Open AzDrive on the local environment",
+ "steps": [
+  "start /Users/me/azul/target/release/AzDrive with AZLIN_PROFILE=local AZLIN_TOKEN_URL=http://127.0.0.1:8081 AZLIN_S3_URL=http://127.0.0.1:9000 AZLIN_DATA=/Users/me/azul-apps/iso/dev/state/apps-data",
+  "its own data folder /Users/me/azul-apps/iso/dev/state/apps-data: the drives you use every day stay out of it",
+  "AzDrive's Add drive, Buy storage, Create test drive signs up here",
+  "its Connect data source, S3-compatible storage takes a test drive's key"
+ ],
+ "warnings": [],
+ "costs_money": false,
+ "destructive": false,
+ "done": true,
+ "details": {
+  "binary": "/Users/me/azul/target/release/AzDrive",
+  "data_dir": "/Users/me/azul-apps/iso/dev/state/apps-data",
+  "variables": []
+ },
+ "result": {
+  "pid": 5120,
+  "binary": "/Users/me/azul/target/release/AzDrive",
+  "log": "/Users/me/azul-apps/iso/dev/state/azdrive.log",
+  "data_dir": "/Users/me/azul-apps/iso/dev/state/apps-data"
+ }
+}

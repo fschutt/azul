@@ -1,0 +1,64 @@
+{
+ "contract": 1,
+ "command": "map plan",
+ "env": "dev",
+ "at": 1760500000,
+ "cluster": "eu1",
+ "from_epoch": 3,
+ "to_epoch": 4,
+ "rule": "one-server",
+ "changes": [
+  "server ams1-s2 (4) joins",
+  "disk 13 on server 4 joins as in"
+ ],
+ "plan": {
+  "from_epoch": 3,
+  "to_epoch": 4,
+  "moved": 45210,
+  "optimum": 40960,
+  "groups_touched": 16100,
+  "disks": [],
+  "sample": [],
+  "survival": {
+   "max_per_disk": 1,
+   "max_per_server": 6,
+   "max_per_dc": 6,
+   "survives_disk": true,
+   "survives_server": false,
+   "survives_dc": false,
+   "relaxed_groups": 0,
+   "datacenters": 1,
+   "servers": 2
+  },
+  "warnings": [
+   "a server holds up to 6 shards of a group: losing one makes some groups unreadable"
+  ]
+ },
+ "error": null,
+ "gate": [
+  {
+   "disk": 23,
+   "server": 4,
+   "why": "it has no burn-in record from its server: run the burn-in first"
+  }
+ ],
+ "stored_bytes": 12000000000000,
+ "bytes_to_move": 5519000000000,
+ "link_bytes_per_sec": 1000000000,
+ "seconds": 5519,
+ "pending": [],
+ "refused_disks": [
+  {
+   "server": 4,
+   "tag": "f00dfeedbeef0001",
+   "dev": "sdl",
+   "model": "WDC WD40EFAX-68JH4N1",
+   "why": "sdl (WDC WD40EFAX-68JH4N1) is a known SMR model"
+  }
+ ],
+ "ok": false,
+ "warnings": [
+  "a server holds up to 6 shards of a group: losing one makes some groups unreadable",
+  "disk 23 may not become in: it has no burn-in record from its server: run the burn-in first"
+ ]
+}

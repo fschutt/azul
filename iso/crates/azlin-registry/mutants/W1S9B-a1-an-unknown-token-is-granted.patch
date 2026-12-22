@@ -1,0 +1,16 @@
+# row: W1S9B-a1-an-unknown-token-is-granted
+# why: the unknown arm of the classification grants: a token the family never had is taken for its current token, the family rotates and a credential is issued
+# killers: azlin-registry:s9b_02_a_refusal_before_the_rotation_spends_nothing
+#   azlin-registry:s9b_03_random_sessions_match_a_model_of_the_family
+diff --git a/iso/crates/azlin-registry/src/session/refresh.rs b/iso/crates/azlin-registry/src/session/refresh.rs
+--- a/iso/crates/azlin-registry/src/session/refresh.rs
++++ b/iso/crates/azlin-registry/src/session/refresh.rs
+@@ -291,7 +291,7 @@
+         // leaked (the token server accepted the previous one only for a read: no read presents a
+         // token any more, DRIFT X-DELTA-W1S9B-7)
+         Match::Reused | Match::Previous => return Ok(reuse(ctx, &family, today)),
+-        Match::Unknown => return Err(RefreshRefusal::Unauthorized.into()),
++        Match::Unknown => Match::Current,
+     };
+     let device = view
+         .device(device_id)?

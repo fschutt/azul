@@ -1,0 +1,15 @@
+# row: W1S9B-a2-another-accounts-family-is-accepted
+# why: the family of another account or device is no longer refused as unauthorized: a token of one account refreshes through the request of another
+# killers: azlin-registry:s9b_02_a_refusal_before_the_rotation_spends_nothing
+diff --git a/iso/crates/azlin-registry/src/session/refresh.rs b/iso/crates/azlin-registry/src/session/refresh.rs
+--- a/iso/crates/azlin-registry/src/session/refresh.rs
++++ b/iso/crates/azlin-registry/src/session/refresh.rs
+@@ -271,7 +271,7 @@
+     let family = view
+         .family(family_id)?
+         .ok_or(RefreshRefusal::Unauthorized)?;
+-    if family.account != cmd.account || family.device != *device_id {
++    if false && (family.account != cmd.account || family.device != *device_id) {
+         return Err(RefreshRefusal::Unauthorized.into());
+     }
+     if family.revoked_at.is_some() {

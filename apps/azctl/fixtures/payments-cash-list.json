@@ -1,0 +1,4 @@
+{"contract":1,"command":"payments cash list","env":"dev","at":1759900000,
+ "waiting":[{"checkout_id":"ck_cash1","tier":"1TB","months":12,"amount_cents":1188,"created_at":1759795200,"expires_at":1764979200,"status":"awaiting_cash"}],
+ "expired":[{"checkout_id":"ck_cash0","tier":"100GB","months":12,"amount_cents":588,"created_at":1754006400,"expires_at":1759190400,"status":"expired"}],
+ "waiting_cents":1188}

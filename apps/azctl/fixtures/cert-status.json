@@ -1,0 +1,6 @@
+{"contract":1,"command":"cert status","env":"dev","at":1759900000,
+ "domain":"s3.example","names":["*.s3.example","s3.example"],
+ "blocks":[{"block":"b1","not_before":1757000000,"not_after":1764776000,"days_left":56,"due":false}],
+ "failover":{"domain":"azlin-dns-failover.com","names":["*.azlin-dns-failover.com","azlin-dns-failover.com"],
+   "blocks":[{"block":"b1","not_before":null,"not_after":null,"days_left":null,"due":true}]},
+ "schedule":{"installed":false,"file":"/Users/op/Library/LaunchAgents/io.azlin.cert-renew.dev.plist"}}

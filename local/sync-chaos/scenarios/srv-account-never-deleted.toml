@@ -1,0 +1,35 @@
+id = "srv-account-never-deleted"
+class = "server"
+title = "Quota overage, an expired plan, a failed payment, a smaller plan, inactivity, an abuse flag: the account goes read-only with notices, never deleted without a human review"
+rules = ["V7"]
+sources = ["FILEN-001", "SYNCCOM-025", "ICEDRIVE-022", "TERABOX-001", "TERABOX-008", "TERABOX-009", "DEGOO-001", "DEGOO-002", "DEGOO-003", "DEGOO-006", "DEGOO-013", "JOTTA-026", "MBOX-007"]
+platforms = ["linux", "macos"]
+mode = "dc"
+status = "runnable"
+linux_round = "local/sync-chaos/dc/server.sh up stage0 && local/sync-chaos/run.sh --dc --scenario srv-account-never-deleted"
+adapters = ["azcloud", "engine"]
+needs = ["stack"]
+# Each path of the policy is a token-server test (azlin-token policy_tests: the unpaid notices and
+# read-only step, the drive's log entry, the bucket never marked deleted, idle devices forgotten
+# but never drives, and a scan that fails on any new deletion path). The client half here: a drive
+# turned read-only as an unpaid period leaves it keeps every file on the device and on the drive,
+# the drive's info says read-only with its notices, and once paid the waiting edit goes up.
+devices = [{ name = "a" }]
+steps = [
+  { do = "run", cmd = "{harness}/dc/server.sh policy-test", timeout = 3600 },
+  { do = "write", device = "a", path = "kept/one.txt", text = "written while paid" },
+  { do = "many", device = "a", dir = "kept/many", count = 20, size = 4096, seed = 7 },
+  { do = "sync", device = "a" },
+  { do = "run", cmd = "{harness}/dc/server.sh read-only {state:a} on" },
+  { do = "run", cmd = "{harness}/dc/server.sh drive-info {state:a} \"d.get('read_only') is True\"" },
+  { do = "write", device = "a", path = "kept/while-unpaid.txt", text = "waits for the payment" },
+  { do = "sync", device = "a", expect_exit = "any" },
+  { do = "run", cmd = "{harness}/dc/server.sh read-only {state:a} off" },
+  { do = "sync", device = "a" },
+]
+expect = [
+  { check = "file", device = "a", path = "kept/one.txt", text = "written while paid" },
+  { check = "file", device = "a", path = "kept/while-unpaid.txt", text = "waits for the payment" },
+  { check = "trash_empty", device = "a" },
+  { check = "run_ok", cmd = "{harness}/dc/server.sh verify {state:a} {root:a} {prefix}" },
+]

@@ -1,0 +1,30 @@
+{
+ "contract": 1,
+ "command": "alerts silence list",
+ "env": "dev",
+ "at": 1759900000,
+ "silences": [
+  {
+   "id": 3,
+   "matchers": [
+    "alert=offsite-missing",
+    "site=ams1"
+   ],
+   "starts_at": 1759800000,
+   "ends_at": 1761000000,
+   "reason": "the off-site target moves this week",
+   "author": "operator"
+  },
+  {
+   "id": 2,
+   "matchers": [
+    "alert=disk-hot",
+    "node=3"
+   ],
+   "starts_at": 1759700000,
+   "ends_at": 1759990000,
+   "reason": "the fan of n3's chassis is ordered",
+   "author": "operator"
+  }
+ ]
+}

@@ -1,0 +1,25 @@
+{
+ "contract": 1,
+ "command": "dev disk add",
+ "env": "dev",
+ "at": 1759900060,
+ "action": "dev disk add",
+ "dry_run": false,
+ "summary": "azlin-data2 joined n1: the node spreads its pieces over its disks",
+ "steps": [],
+ "warnings": [],
+ "costs_money": false,
+ "destructive": false,
+ "done": true,
+ "details": {},
+ "result": {
+  "node": "n1",
+  "label": "azlin-data2",
+  "bay": 2,
+  "tag": null,
+  "size_bytes": null,
+  "store": "block",
+  "rebalancing": true,
+  "map_epoch": null
+ }
+}

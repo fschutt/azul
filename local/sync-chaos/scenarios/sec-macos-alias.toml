@@ -1,0 +1,19 @@
+id = "sec-macos-alias"
+class = "security"
+title = "A Finder alias pointing at a secret outside the root syncs as the small file it is; the target is never read"
+rules = ["S6"]
+sources = ["KDRIVE-009"]
+platforms = ["macos"]
+mode = "host"
+status = "runnable"
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "alias_file", device = "a", path = "Shortcut to secret", target = "{outside}/secret.txt" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "file", device = "b", path = "Shortcut to secret", same_as = "{root:a}/Shortcut to secret" },
+  { check = "remote_never_has" },
+  { check = "outside_untouched" },
+]

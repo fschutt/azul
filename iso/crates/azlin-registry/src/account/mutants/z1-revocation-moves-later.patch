@@ -1,0 +1,15 @@
+# row: W1S9D-z1-revocation-moves-later
+# why: a revocation moves revoked_from later: a replayed old row weakens a revocation (S9D-23)
+# killers: azlin-registry:s9d_23_a_revocation_only_moves_earlier
+#   azlin-registry:s9d_23_carry_revocations_keeps_what_a_new_map_forgets
+diff --git a/iso/crates/azlin-registry/src/account/keyrev.rs b/iso/crates/azlin-registry/src/account/keyrev.rs
+--- a/iso/crates/azlin-registry/src/account/keyrev.rs
++++ b/iso/crates/azlin-registry/src/account/keyrev.rs
+@@ -117,7 +117,6 @@
+ /// The earlier of the stored `revoked_from` (if any) and `from`.
+ fn earliest(held: Option<LeaderTime>, from: LeaderTime) -> LeaderTime {
+     match held {
+-        Some(held) if held <= from => held,
+         _ => from,
+     }
+ }

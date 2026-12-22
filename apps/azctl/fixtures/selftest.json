@@ -1,0 +1,12 @@
+{"contract":1,"command":"selftest","env":"dev","at":1759900000,"bucket":"d-devtest",
+ "key":"azctl-selftest/1759900000-4f2a.bin","size":1048576,"blake3":"5d1f6c0e9a3b2e1d4c5b6a7980f1e2d3c4b5a69788796a5b4c3d2e1f0a9b8c7d",
+ "targets":[{"target":"b1","kind":"endpoint","block":"b1","node":null,"url":"http://127.0.0.1:9000",
+   "steps":[{"step":"put","ok":true,"ms":12.3,"detail":"200"},
+            {"step":"head","ok":true,"ms":1.1,"detail":"200, 1048576 bytes"},
+            {"step":"get","ok":true,"ms":8.2,"detail":"200, 1048576 bytes"},
+            {"step":"compare","ok":true,"ms":0.4,"detail":"blake3 matches"},
+            {"step":"list","ok":true,"ms":2.0,"detail":"listed"},
+            {"step":"delete","ok":true,"ms":1.5,"detail":"204"},
+            {"step":"gone","ok":true,"ms":0.9,"detail":"404 after delete"}],
+   "ok":true}],
+ "ok":true}

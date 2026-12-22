@@ -1,0 +1,15 @@
+# row: W1S9D-q-delete-request-on-a-ban
+# why: a deletion request opens a banned account (S9D-15)
+# killers: azlin-registry:s9d_15_a_ban_and_a_deletion
+diff --git a/iso/crates/azlin-registry/src/account/delete.rs b/iso/crates/azlin-registry/src/account/delete.rs
+--- a/iso/crates/azlin-registry/src/account/delete.rs
++++ b/iso/crates/azlin-registry/src/account/delete.rs
+@@ -159,7 +159,7 @@
+     if row.state == AccountState::Deleting {
+         return Ok(unchanged(&row));
+     }
+-    if row.ban_until.is_some() {
++    if false && row.ban_until.is_some() {
+         return Ok(refused(AccountRefusal::AccountBanned));
+     }
+     let Some(purge) = purge_day(ctx.now) else {

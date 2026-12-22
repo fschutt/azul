@@ -1,0 +1,22 @@
+id = "sec-bind-mount-inside-root"
+class = "security"
+title = "A bind mount of the home folder inside the root (same st_dev as the root): found through the mount table, never walked into"
+rules = ["S7"]
+sources = []
+platforms = ["linux"]
+mode = "vm"
+status = "runnable"
+linux_round = "local/sync-chaos/run.sh --vm linux --scenario sec-bind-mount-inside-root"
+catches = ["cross-mounts"]
+devices = [{ name = "a" }]
+steps = [
+  { do = "write", device = "a", path = "top.txt", text = "top" },
+  { do = "bind_inside", device = "a", path = "bound", source = "{outside}" },
+  { do = "sync", device = "a" },
+]
+expect = [
+  { check = "remote_never_has" },
+  { check = "problem", device = "a", code = "mount-point", key = "bound" },
+  { check = "remote_count", count = 1 },
+  { check = "outside_untouched" },
+]

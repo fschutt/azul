@@ -1,0 +1,15 @@
+# row: W1S9D-w2-operator-anchors-not-passed
+# why: the operator verifier gets an empty anchor set instead of the group's replicated anchors (S9D-12)
+# killers: azlin-registry:s9d_12_the_verifier_gets_the_anchors_and_the_stamp
+diff --git a/iso/crates/azlin-registry/src/account/operator.rs b/iso/crates/azlin-registry/src/account/operator.rs
+--- a/iso/crates/azlin-registry/src/account/operator.rs
++++ b/iso/crates/azlin-registry/src/account/operator.rs
+@@ -297,7 +297,7 @@
+ where
+     V: OperatorVerifier + ?Sized,
+ {
+-    let anchors = view.anchors()?;
++    let anchors = AnchorSet::empty();
+     let facts = match ver.verify(&cmd.signed, &anchors, ctx.now) {
+         Ok(facts) => facts,
+         Err(_) => return Ok(refused(AccountRefusal::BadOperatorRow)),

@@ -1,0 +1,15 @@
+# row: W1S13A-k-raise-lapsed
+# why: a refund of a lapsed account is clamped up to today: the reduction RAISES the ended period (N6)
+# killers: azlin-entitle:n6_a_refund_shortens_the_period_and_issues_a_new_version
+diff --git a/iso/crates/azlin-entitle/src/ledger.rs b/iso/crates/azlin-entitle/src/ledger.rs
+--- a/iso/crates/azlin-entitle/src/ledger.rs
++++ b/iso/crates/azlin-entitle/src/ledger.rs
+@@ -423,7 +423,7 @@
+                 });
+             }
+             let end = match state.period_until {
+-                Some(end) if end > today => {
++                Some(end) => {
+                     let cut = end.saturating_minus(*days);
+                     Some(if cut < today { today } else { cut })
+                 }

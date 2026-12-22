@@ -1,0 +1,26 @@
+{
+ "contract": 1,
+ "command": "image import-ci",
+ "env": "dev",
+ "at": 1759900000,
+ "action": "image import-ci",
+ "dry_run": false,
+ "summary": "Imported run 1234: generic-x86-v1 v0.6.0 (x86, 3 profiles) into the local staging",
+ "steps": [
+  "SHA256SUMS checked",
+  "the manifest parses; commit = tag v0.6.0; inputs = the commit's pins",
+  "3 profiles registered with equal device hashes; sizes under the caps; 45 chunk hashes recomputed"
+ ],
+ "warnings": [],
+ "costs_money": false,
+ "destructive": false,
+ "done": true,
+ "details": {
+  "slug": "generic-x86-v1",
+  "version": "v0.6.0",
+  "run": "1234"
+ },
+ "result": {
+  "ok": true
+ }
+}

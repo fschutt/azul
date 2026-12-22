@@ -1,0 +1,1 @@
+{"contract": 1, "command": "alerts unmute", "env": "dev", "at": 1760100030, "action": "alerts unmute", "dry_run": false, "summary": "node-down (node 3) unmuted", "steps": [], "warnings": [], "costs_money": false, "destructive": false, "done": true, "details": {}, "result": {"class": "node-down", "node": 3, "block": null}}

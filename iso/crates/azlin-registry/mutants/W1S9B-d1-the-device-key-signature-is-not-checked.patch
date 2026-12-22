@@ -1,0 +1,15 @@
+# row: W1S9B-d1-the-device-key-signature-is-not-checked
+# why: the signature of a device-key proof is not checked: anybody who names an active device gets its credentials and a new token
+# killers: azlin-registry:s9b_14_a_key_proof_must_be_this_devices_signature_over_this_exact_thing
+diff --git a/iso/crates/azlin-registry/src/session/refresh.rs b/iso/crates/azlin-registry/src/session/refresh.rs
+--- a/iso/crates/azlin-registry/src/session/refresh.rs
++++ b/iso/crates/azlin-registry/src/session/refresh.rs
+@@ -384,7 +384,7 @@
+         &device.sign_pub,
+         proof,
+     )
+-    .map_err(|_| RefreshRefusal::Unauthorized)?;
++    .unwrap_or(());
+     if device.state == DeviceState::Revoked {
+         return Err(RefreshRefusal::Unauthorized.into());
+     }

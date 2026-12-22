@@ -1,0 +1,22 @@
+# W1-SCAF skeleton (OWNERSHIP.md section 5, COMMON-W1R.md R2): the FINAL manifest. Lanes never edit it: a missing dependency is a drift row.
+# Round robin: S34a keeps its own queue for wave 1; equivalence with azlin-drr is checked at S37-INT-4.
+
+[package]
+name = "azlin-metabatch"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "Metadata group growth: batching into one entry and one transaction, round robin over accounts, reads from replicas, several groups, moves and the union Bloom sweep"
+
+[dependencies]
+azlin-proto = { workspace = true }
+azlin-regbase = { workspace = true }
+azlin-registry = { workspace = true }
+blake3 = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+azlin-proto = { workspace = true, features = ["pins"] }
+azlin-registry = { workspace = true, features = ["testkit"] }

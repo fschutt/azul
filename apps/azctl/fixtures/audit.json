@@ -1,0 +1,5 @@
+{"contract":1,"command":"audit","env":"dev","at":1759900000,"days":30,"action":null,
+ "entries":[{"at":1759899000,"actor":"ctl","action":"lb-sync","detail":"1 creates, 0 updates, 0 deletes"},
+   {"at":1759890000,"actor":"ctl","action":"drives-ban","detail":"d_7f3a"},
+   {"at":1759800000,"actor":"ctl","action":"secrets-rotate","detail":"token-master"}],
+ "truncated":false}

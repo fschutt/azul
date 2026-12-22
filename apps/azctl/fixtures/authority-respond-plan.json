@@ -1,0 +1,11 @@
+{"contract":1,"command":"authority respond","env":"dev","at":1759900000,
+ "action":"authority respond","dry_run":true,
+ "summary":"Record the response to request #1 (LKA Berlin): partially complied",
+ "steps":["authority_requests #1: decision \"partially complied\", provided \"tier, creation date and status of d_7f3a\", responded now"],
+ "warnings":["A gag order is on file: do not tell the customer.",
+   "Hand over only what exists (§18.2): no names, no email addresses, no IP logs, no payer-drive link (D37).",
+   "Not legal advice: the process is part of the lawyer's review (§18.5, D41)."],
+ "costs_money":false,"destructive":false,"done":false,
+ "details":{"id":1,"authority":"LKA Berlin","decision":"partially complied",
+   "provided":"tier, creation date and status of d_7f3a","gag_order":true,"deadline":1760159200,"overdue":false},
+ "result":null}

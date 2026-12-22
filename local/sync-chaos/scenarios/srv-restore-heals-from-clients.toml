@@ -1,0 +1,33 @@
+id = "srv-restore-heals-from-clients"
+class = "server"
+title = "The server is restored from a backup one commit behind, and announces it: the clients send the missing file again instead of deleting their copies; an unannounced rollback is still refused"
+rules = ["V3", "V4", "S15", "D6"]
+sources = []
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+needs = ["tamper"]
+catches = ["no-rollback-check"]
+# The client half of srv-offsite-lag-gap, against the stand-in server: the restore epoch stands
+# for the operator's signed restore announcement.
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "write", device = "a", path = "old.txt", text = "in the backup" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "write", device = "a", path = "lag.txt", text = "committed after the backup" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "tamper", op = "restore", generations = 1 },
+  { do = "sync", device = "b" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "problem", device = "b", code = "server-restored" },
+  { check = "remote_file", key = "lag.txt", text = "committed after the backup" },
+  { check = "file", device = "a", path = "lag.txt", text = "committed after the backup" },
+  { check = "file", device = "b", path = "lag.txt", text = "committed after the backup" },
+  { check = "trash_empty", device = "a" },
+  { check = "trash_empty", device = "b" },
+]

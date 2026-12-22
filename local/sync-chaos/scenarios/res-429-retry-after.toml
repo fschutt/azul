@@ -1,0 +1,20 @@
+id = "res-429-retry-after"
+class = "resilience"
+title = "The server rate-limits with 429 and Retry-After: the client waits as told, never asks early, and still finishes"
+rules = ["E6"]
+sources = ["MBOX-006", "SYNCCOM-009"]
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+needs = ["faults"]
+catches = ["no-retry-after"]
+devices = [{ name = "a" }]
+steps = [
+  { do = "many", device = "a", dir = "batch", count = 15, text_prefix = "item" },
+  { do = "fault", rate_limit_every = 4, retry_after = 0.3 },
+  { do = "sync", device = "a", timeout = 90 },
+]
+expect = [
+  { check = "retry_after_respected", device = "a" },
+  { check = "remote_count", glob = "batch/*", count = 15 },
+]

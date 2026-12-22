@@ -1,0 +1,16 @@
+# row: W1S9B-e-a-failed-read-is-an-absent-family
+# why: a store error on the family read reads as an absent family: the refresh is refused as unauthorized instead of failing, and a voter would skip the entry
+# killers: azlin-registry:s9b_22_a_store_failure_is_an_error_not_a_refusal
+diff --git a/iso/crates/azlin-registry/src/session/refresh.rs b/iso/crates/azlin-registry/src/session/refresh.rs
+--- a/iso/crates/azlin-registry/src/session/refresh.rs
++++ b/iso/crates/azlin-registry/src/session/refresh.rs
+@@ -269,7 +269,8 @@
+     let today = DayStart::of(ctx.now);
+     // the caller first: a request without a token of this account hands nothing over
+     let family = view
+-        .family(family_id)?
++        .family(family_id)
++        .unwrap_or(None)
+         .ok_or(RefreshRefusal::Unauthorized)?;
+     if family.account != cmd.account || family.device != *device_id {
+         return Err(RefreshRefusal::Unauthorized.into());

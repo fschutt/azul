@@ -1,0 +1,12 @@
+{"contract":1,"command":"finance oss","env":"dev","at":1791590400,"quarter":"2026-Q4",
+ "return":{"quarter":"2026-Q4",
+  "lines":[
+   {"country":"AT","rate_permille":200,"gross_cents":4990,"net_cents":4158,"vat_cents":832,"booked_vat_cents":832,"entries":1},
+   {"country":"FR","rate_permille":200,"gross_cents":5489,"net_cents":4574,"vat_cents":915,"booked_vat_cents":915,"entries":4},
+   {"country":"GR","rate_permille":240,"gross_cents":2990,"net_cents":2411,"vat_cents":579,"booked_vat_cents":579,"entries":1}],
+  "corrections":[{"country":"FR","period":"2026-Q3","delta_vat_cents":-832,"declared_before_cents":1664,"corrected_cents":832}],
+  "balances":[{"country":"AT","vat_cents":832},{"country":"FR","vat_cents":83},{"country":"GR","vat_cents":579}],
+  "total_vat_cents":1494,"nil":false},
+ "csv":"#v2.0\n1,AT\n2,AT,STANDARD,20.00,41.58,8.32\n1,FR\n2,FR,STANDARD,20.00,45.74,9.15\n1,EL\n2,EL,STANDARD,24.00,24.11,5.79\n6,FR,2026,3,16.64,8.32\n",
+ "csv_error":null,"csv_path":null,"due":"2027-01-31","filed":null,
+ "notes":["BZSt online portal (BOP), One-Stop-Shop EU, Steuererklärung 2026-Q4: import the CSV (--csv FILE), check it against the lines here, submit."]}

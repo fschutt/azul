@@ -1,0 +1,106 @@
+{
+ "contract": 1,
+ "command": "finance assets",
+ "env": "dev",
+ "at": 1791590400,
+ "year": 2026,
+ "lines": [
+  {
+   "id": "server:3",
+   "kind": "server",
+   "label": "Dell PowerEdge T640 (12 x 16 TB)",
+   "supplier": "private seller",
+   "invoice": "order 1",
+   "acquired": "2026-10-02",
+   "method": "straight-line",
+   "life_months": 36,
+   "installed_in": null,
+   "cost_cents": 120000,
+   "opening_cents": 0,
+   "addition_cents": 120000,
+   "depreciation_cents": 10000,
+   "disposal_cents": 0,
+   "proceeds_cents": 0,
+   "closing_cents": 110000,
+   "disposed": null,
+   "asset_account": "0690",
+   "depreciation_account": "6220"
+  },
+  {
+   "id": "disk:ZL2A0001",
+   "kind": "disk",
+   "label": "Seagate Exos X16 16 TB (spare)",
+   "supplier": "Alternate GmbH",
+   "invoice": "invoice 1",
+   "acquired": "2026-09-14",
+   "method": "immediate",
+   "life_months": 0,
+   "installed_in": null,
+   "cost_cents": 25900,
+   "opening_cents": 0,
+   "addition_cents": 25900,
+   "depreciation_cents": 25900,
+   "disposal_cents": 0,
+   "proceeds_cents": 0,
+   "closing_cents": 0,
+   "disposed": null,
+   "asset_account": "0670",
+   "depreciation_account": "6260"
+  }
+ ],
+ "expensed": [
+  {
+   "id": "part:7",
+   "kind": "part",
+   "label": "Replacement power supply for server:3",
+   "supplier": "Alternate GmbH",
+   "invoice": "invoice 2",
+   "acquired": "2026-10-09",
+   "method": "expense",
+   "life_months": 0,
+   "installed_in": "server:3",
+   "cost_cents": 8900,
+   "opening_cents": 0,
+   "addition_cents": 0,
+   "depreciation_cents": 0,
+   "disposal_cents": 0,
+   "proceeds_cents": 0,
+   "closing_cents": 0,
+   "disposed": null,
+   "asset_account": "",
+   "depreciation_account": "6485"
+  }
+ ],
+ "totals": {
+  "opening_cents": 0,
+  "additions_cents": 145900,
+  "depreciation_cents": 35900,
+  "disposals_cents": 0,
+  "proceeds_cents": 0,
+  "closing_cents": 110000,
+  "gains_cents": 0,
+  "losses_cents": 0,
+  "by_account": {
+   "6220": 10000,
+   "6260": 25900
+  }
+ },
+ "findings": [
+  {
+   "id": "disk:ZL2A0001",
+   "level": "warn",
+   "text": "a disk built into a server can only be used with it (§ 6 (2) Satz 2 EStG), so it is no low-value asset of its own: book it with its server (installed in), or as a repair when it replaces a failed disk (expense); an external disk would qualify"
+  }
+ ],
+ "closable": true,
+ "rented": [
+  {
+   "id": "server:1",
+   "supplier": "Rack Rental B.V.",
+   "monthly_cents": 49750
+  }
+ ],
+ "notes": [
+  "Straight-line from the month of purchase (§ 7 (1) Satz 4 EStG); low-value assets up to EUR 800 net written off at once (§ 6 (2) EStG)."
+ ]
+}

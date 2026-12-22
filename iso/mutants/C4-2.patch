@@ -1,0 +1,26 @@
+# row: C4-2
+# why: the ingest path waits for its slow disk: a write acknowledges only at SIX receipts instead of five (ACK_RECEIPTS -> SHARDS) and a whole-chunk read loses its early exit (it waits for every shard it asked, the hedged sixth included, instead of taking the first four): the tail the disk-latency-tail scenario judges and no unit test saw. (A threshold of five instead of four survives: the hedge after HEDGE_AFTER asks a sixth position and rescues it - that is the store that hedges, which passes)
+# killers: azinit:s3d::ingest::tests::c4_2_a_write_is_acknowledged_without_its_slow_sixth_disk
+#   azinit:s3d::ingest::tests::c4_2_a_whole_chunk_read_does_not_wait_for_the_fifth_shard
+# note: replayed 2026-11-14 on 9950646 (the Mac, one cg hold): KILLED - both killers red with the patch (first failures: ingest_tests.rs:310 'the write waited 2.046737917s for the sixth shard's disk, which waits 2 s an I/O'; ingest_tests.rs:342 'the read waited 2.016211042s for the fifth shard's disk'), green without it. A first replay with the read hunk 'DATA_SHARDS + 1' SURVIVED: the product's hedge (HEDGE_AFTER) asks a sixth position and rescues it - that is the store that hedges, which passes - so the hunk removes the early exit instead
+# replay: iso/scripts/mutants.sh --patch iso/mutants/C4-2.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/ingest.rs
++++ b/iso/crates/azinit/src/s3d/ingest.rs
+@@ -500,7 +500,7 @@
+             Ok((pos, Err(e))) => errors.push(format!("position {pos}: {e}")),
+             Err(e) => errors.push(e),
+         }
+-        if !saved && receipts.len() >= ACK_RECEIPTS {
++        if !saved && receipts.len() >= SHARDS {
+             match view.check.chunk(bucket, &chunk, &receipts) {
+                 Ok(_) => saved = true,
+                 Err(e) if receipts.len() >= SHARDS => {
+@@ -792,7 +792,7 @@
+                 }
+             }
+         }
+-        if have.len() >= DATA_SHARDS {
++        if have.len() >= SHARDS + 1 {
+             break;
+         }
+     }
