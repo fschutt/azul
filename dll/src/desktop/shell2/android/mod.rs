@@ -114,6 +114,8 @@ pub struct AndroidWindow {
     raster_since_post_us: u64,
     /// What the app has been told of the activity's coming and going (`android_core::lifecycle::AppPhase`: the pairs hold).
     app_phase: crate::desktop::shell2::android_core::lifecycle::AppPhase,
+    /// Whether the person is at the app (`FullWindowState::window_focused`).
+    in_front: crate::desktop::shell2::android_core::lifecycle::InFront,
     /// The activity was told that this window posted its first picture (`AzulActivity.firstFramePresented`: the system's starting
     /// window may go, Android 12+). Once.
     first_frame_signalled: bool,
@@ -304,6 +306,7 @@ impl AndroidWindow {
             first_frame_signalled: false,
             first_picture: crate::desktop::shell2::android_core::first_picture::FirstPicture::default(),
             app_phase: crate::desktop::shell2::android_core::lifecycle::AppPhase::default(),
+            in_front: crate::desktop::shell2::android_core::lifecycle::InFront::default(),
             is_open: true,
             icon_provider,
             font_registry,
@@ -2286,6 +2289,19 @@ fn handle_poll_event(app: &AndroidApp, window: &mut AndroidWindow, event: PollEv
                 // (the app writes what a person would lose here).
                 let tell = window.app_phase.on_pause();
                 tell_app(window, tell);
+                let in_front = window.in_front.paused(true);
+                let result = crate::desktop::lifecycle::in_front(window, in_front);
+                follow_ui_result(window, result);
+            }
+            MainEvent::LostFocus => {
+                let in_front = window.in_front.focused(false);
+                let result = crate::desktop::lifecycle::in_front(window, in_front);
+                follow_ui_result(window, result);
+            }
+            MainEvent::GainedFocus => {
+                let in_front = window.in_front.focused(true);
+                let result = crate::desktop::lifecycle::in_front(window, in_front);
+                follow_ui_result(window, result);
             }
             MainEvent::Stop => {
                 // Out of sight. (`Pause` alone is a dialog of the system over the app: the biometric sheet, a permission.)
@@ -2303,6 +2319,9 @@ fn handle_poll_event(app: &AndroidApp, window: &mut AndroidWindow, event: PollEv
                 adopt_touch_sounds(window);
                 let tell = window.app_phase.on_resume();
                 tell_app(window, tell);
+                let in_front = window.in_front.paused(false);
+                let result = crate::desktop::lifecycle::in_front(window, in_front);
+                follow_ui_result(window, result);
                 // Repost the retained CPU frame on Resume since backgrounding may discard surface
                 // buffers without sending RedrawNeeded.
                 if window.present.has_frame() && has_surface(window) {

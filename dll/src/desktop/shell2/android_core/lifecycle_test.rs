@@ -70,3 +70,27 @@ fn memory_and_the_last_word() {
     assert_eq!(phase.on_destroy(), [None, Some(Tell::WillTerminate)]);
 }
 
+
+/// Home and back, in either order of Android's two callbacks.
+#[test]
+fn an_app_is_in_front_only_while_it_is_resumed_and_has_the_focus() {
+    let mut app = InFront::default();
+    assert!(app.paused(false), "the launch's Resume");
+    assert!(app.focused(true));
+    assert!(!app.paused(true), "home");
+    assert!(!app.focused(false));
+    assert!(!app.paused(false), "back on the screen, the focus is still on its way");
+    assert!(app.focused(true));
+    assert!(!app.focused(false), "the other order");
+    assert!(!app.paused(true));
+    assert!(!app.focused(true));
+    assert!(app.paused(false));
+}
+
+/// The notification shade, a dialog of the system, the other half of a split screen: no `onPause` comes.
+#[test]
+fn an_app_under_the_notification_shade_is_not_in_front() {
+    let mut app = InFront::default();
+    assert!(!app.focused(false));
+    assert!(app.focused(true));
+}

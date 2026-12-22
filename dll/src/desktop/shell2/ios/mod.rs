@@ -1808,6 +1808,8 @@ extern "C" fn app_did_become_active(_this: &Object, _cmd: Sel, _app: *mut Object
         // A GPU window: the context is current again, the frames run, one full frame is drawn (a
         // rotation or a memory request that came while the app was away is applied first).
         window.gpu_event(gpu_lifecycle::Event::Resumed);
+        let result = crate::desktop::lifecycle::in_front(window, true);
+        window.apply_event_result(result);
         // The layer's contents are fresh after a trip to the background: the frame is drawn again from the layout the
         // window has and presented. NOT a new DOM: nothing the app's `layout()` reads changed because the app became
         // active (the language is adopted just above, the mode by the display tick's appearance probe), and the
@@ -1838,6 +1840,9 @@ extern "C" fn app_will_resign_active(_this: &Object, _cmd: Sel, _app: *mut Objec
     // Clear pressed virtual keys on deactivation (`pressesCancelled:` omits keys pressed prior to interruption).
     if let Some(window) = unsafe { azul_ios_window() } {
         release_pressed_keys(window);
+        // Another app, the lock screen, a call, the Control Centre: the person is not at this app.
+        let result = crate::desktop::lifecycle::in_front(window, false);
+        window.apply_event_result(result);
         // Flush and pause GPU rendering before entering background so no GL commands run after GPU ownership is revoked.
         window.gpu_event(gpu_lifecycle::Event::Paused);
     }

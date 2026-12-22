@@ -132,6 +132,35 @@ impl AppPhase {
     }
 }
 
+/// Is the person at this app? Its activity is resumed AND its window has the input focus: over the notification shade, a
+/// dialog of the system or beside the other app of a split screen it is resumed, and not used.
+///
+/// Android tells the two apart and in no fixed order (`onPause`, then the focus goes, or the other way round), so each is
+/// kept by itself. An activity that starts has both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct InFront {
+    paused: bool,
+    unfocused: bool,
+}
+
+impl InFront {
+    /// `onPause` (`true`) or `onResume`. Answers whether the person is at the app now.
+    pub fn paused(&mut self, paused: bool) -> bool {
+        self.paused = paused;
+        self.is()
+    }
+
+    /// `onWindowFocusChanged`. Answers whether the person is at the app now.
+    pub fn focused(&mut self, focused: bool) -> bool {
+        self.unfocused = !focused;
+        self.is()
+    }
+
+    const fn is(self) -> bool {
+        !self.paused && !self.unfocused
+    }
+}
+
 #[cfg(test)]
 #[path = "lifecycle_test.rs"]
 mod tests;

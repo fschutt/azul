@@ -10,7 +10,7 @@ use azul_layout::managers::lifecycle::{route_lifecycle_events, LifecycleDelivery
 
 use super::{
     process_app,
-    shell2::common::event::{MenuInvocation, PlatformWindow},
+    shell2::common::event::{MenuInvocation, PlatformWindow, WindowStateSource},
 };
 
 /// Tell the app of `event`: queue it and run the app's handler against `window` now. Returns the strongest result the
@@ -33,6 +33,28 @@ pub fn background<W: PlatformWindow + ?Sized>(window: &mut W, holds: bool) -> Pr
     };
     session.suspend(azul_layout::managers::suspend::SuspendCause::Background, holds);
     window.hear_session_changes()
+}
+
+/// The person is at this app (`in_front`), or at something else: another app, the notification shade, a dialog of the
+/// system. A phone's window has no title bar to lose the focus with, and its state said "focused" from the start to the
+/// end of the process: an app in the background took itself for used, announced no message and counted it as read.
+///
+/// It goes the way the activation of a desktop window goes: the state, then a pass that tells `WindowFocusReceived` /
+/// `WindowFocusLost`. Nothing when nothing changed.
+pub fn in_front<W: PlatformWindow + ?Sized>(window: &mut W, in_front: bool) -> ProcessEventResult {
+    if window.get_current_window_state().window_focused == in_front {
+        return ProcessEventResult::DoNothing;
+    }
+    window.snapshot_window_state_baseline("lifecycle.in_front");
+    let common = window.get_common_mut();
+    common.update_window_state(WindowStateSource::Os, |ws| {
+        ws.window_focused = in_front;
+        ws.flags.has_focus = in_front;
+    });
+    if in_front {
+        common.note_focus_gained();
+    }
+    window.process_window_events(0)
 }
 
 /// Queue `event` from a non-window thread and wake the loop for the next [`deliver`] pass.

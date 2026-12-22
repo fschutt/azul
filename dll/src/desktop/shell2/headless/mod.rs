@@ -12703,6 +12703,9 @@ mod tests {
     // (`tests/an_app_hears_of_a_suspension_before_its_next_frame.rs`).
     mod an_app_hears_of_a_suspension_before_its_next_frame;
 
+    // An app on a phone knows whether the person is at it (`tests/an_app_on_a_phone_knows_whether_it_is_in_front.rs`).
+    mod an_app_on_a_phone_knows_whether_it_is_in_front;
+
     // An idle page asks for no frame in ten seconds, a page with a caret only for its blinks
     // (`tests/an_idle_page_asks_for_no_frame_and_a_caret_only_for_its_blinks.rs`).
     mod an_idle_page_asks_for_no_frame_and_a_caret_only_for_its_blinks;
