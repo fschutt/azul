@@ -276,7 +276,7 @@ fn the_dialog_says_what_can_be_done_in_every_state() {
     let has = |texts: &[String], wanted: &str| assert!(texts.iter().any(|text| text.contains(wanted)), "{wanted}: {texts:?}");
 
     let (title, texts) = shown(&of_scene(Some("a/Photos/"), None, None));
-    assert_eq!(title, "Share \"Photos\"");
+    assert_eq!(title, "Share “Photos”");
     has(&texts, "Password (optional)");
     has(&texts, "Create link");
     let (_, texts) = shown(&of_scene(Some("a/Photos/"), Some(&one("a/Photos/", "")), None));

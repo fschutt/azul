@@ -45,6 +45,13 @@
         "selector": "#__azbar_input"
       },
       {
+        "op": "assert_layout",
+        "selector": "#__azbar_input",
+        "property": "y",
+        "expected": 172,
+        "tolerance": 4
+      },
+      {
         "op": "list_popups"
       },
       {

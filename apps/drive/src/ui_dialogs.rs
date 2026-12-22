@@ -387,7 +387,7 @@ pub(crate) fn popup_parts(popup: &Popup, s: &DriveState, app: &RefAny) -> (Strin
             let moves = *kind == crate::fileops::TransferKind::Move;
             let mut body = Dom::create_div()
                 .with_id(ids::CHOOSE_LOCATION)
-                .with_css("display: flex; flex-direction: column; min-width: 360px;")
+                .with_css(crate::look::dialog_column())
                 .with_child(label("azdrive-location-folder"))
                 .with_child(input(
                     app,
@@ -420,7 +420,7 @@ pub(crate) fn popup_parts(popup: &Popup, s: &DriveState, app: &RefAny) -> (Strin
             let name = s.drive_name(&browse::Place::folder(drive_id, ""));
             let mut body = Dom::create_div()
                 .with_id(ids::VOUCHER)
-                .with_css("display: flex; flex-direction: column; min-width: 380px;")
+                .with_css(crate::look::dialog_column())
                 .with_child(text_line(
                     &l10n::Phrase::new("azdrive-voucher-what")
                         .arg("name", name.as_str())
@@ -470,7 +470,7 @@ pub(crate) fn popup_parts(popup: &Popup, s: &DriveState, app: &RefAny) -> (Strin
             let name = s.drive_name(&browse::Place::folder(drive_id, ""));
             let mut body = Dom::create_div()
                 .with_id(ids::RESTORE)
-                .with_css("display: flex; flex-direction: column; min-width: 420px;")
+                .with_css(crate::look::dialog_column())
                 .with_child(text_line(
                     &l10n::Phrase::new("azdrive-restore-what")
                         .arg("name", name.as_str())
@@ -522,7 +522,7 @@ fn conflict_dialog(s: &DriveState, app: &RefAny, id: u64, apply_all: bool) -> (S
     let target = s.place_title(&browse::Place::folder(&job.target_id, &job.target_prefix));
     let mut body = Dom::create_div()
         .with_id(ids::CONFLICT)
-        .with_css("display: flex; flex-direction: column; min-width: 380px;")
+        .with_css(crate::look::dialog_column())
         .with_child(text_line(
             &l10n::Phrase::new("azdrive-conflict-transfer")
                 .arg("kind", job.kind.name())
@@ -813,7 +813,7 @@ fn properties_dialog(s: &DriveState, app: &RefAny, props: &PropertiesState) -> (
     let rows = if props.tab == 0 { general } else { details };
     let body = Dom::create_div()
         .with_id(ids::PROPERTIES)
-        .with_css("display: flex; flex-direction: column; min-width: 420px;")
+        .with_css(crate::look::dialog_column())
         .with_child(tabs)
         .with_child(property_rows(rows))
         .with_child(buttons(vec![typed_button(
@@ -837,7 +837,7 @@ extern "C" fn on_properties_tab(mut data: RefAny, mut info: CallbackInfo, state:
 fn transfers_dialog(s: &DriveState, app: &RefAny) -> (String, Dom) {
     let mut body = Dom::create_div()
         .with_id(ids::TRANSFERS)
-        .with_css("display: flex; flex-direction: column; min-width: 420px;");
+        .with_css(crate::look::dialog_column());
     if s.queue.jobs().is_empty() {
         body.add_child(line("azdrive-transfers-none"));
     }
@@ -1346,16 +1346,16 @@ fn options_of(s: &DriveState, app: &RefAny, category: usize) -> Vec<(String, Dom
                     };
                     let mut row = Dom::create_div()
                         .with_css(
-                            "display: flex; flex-direction: row; align-items: center; \
+                            "display: flex; flex-direction: row; align-items: center; flex-wrap: wrap; gap: 6px; \
                              padding: 4px 0px;",
                         )
                         .with_child(
                             Dom::create_icon(AzString::from(slot.icon()))
-                                .with_css("font-size: 20px; margin-right: 8px;"),
+                                .with_css("font-size: 20px; margin-right: 2px; flex-shrink: 0;"),
                         )
                         .with_child(
                             Dom::create_div()
-                                .with_css("display: flex; flex-direction: column; flex-grow: 1;")
+                                .with_css("display: flex; flex-direction: column; flex: 1 1 220px; min-width: 0px; overflow-wrap: anywhere;")
                                 .with_child(Dom::create_span_with_text(AzString::from(
                                     slot.name(),
                                 )))

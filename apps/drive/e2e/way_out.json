@@ -1,0 +1,214 @@
+{
+  "name": "azdrive_the_way_out_of_a_folder_ends_on_its_row",
+  "description": "The keyboard alone: Down and Enter open the first folder, Backspace leads out of it. The folder one left is the selected row, so Enter leads in again. In the folder itself nothing is selected.",
+  "steps": [
+    {
+      "op": "resize",
+      "width": 1280,
+      "height": 800
+    },
+    {
+      "op": "set_mode",
+      "mode": "light"
+    },
+    {
+      "op": "set_theme",
+      "theme": "flora"
+    },
+    {
+      "op": "wait",
+      "ms": 300,
+      "real": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "key_down",
+      "key": "Down"
+    },
+    {
+      "op": "key_up",
+      "key": "Down"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "find_node_by_text",
+      "text": "1 of "
+    },
+    {
+      "op": "assert_response",
+      "contains": "\"found\":true"
+    },
+    {
+      "op": "key_down",
+      "key": "Return"
+    },
+    {
+      "op": "key_up",
+      "key": "Return"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 300,
+      "real": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "find_node_by_text",
+      "text": "1 of "
+    },
+    {
+      "op": "assert_response",
+      "contains": "\"found\":false"
+    },
+    {
+      "op": "key_down",
+      "key": "Backspace"
+    },
+    {
+      "op": "key_up",
+      "key": "Backspace"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 300,
+      "real": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "find_node_by_text",
+      "text": "1 of "
+    },
+    {
+      "op": "assert_response",
+      "contains": "\"found\":true"
+    },
+    {
+      "op": "print",
+      "text": "SHOT back out of the folder: its row is selected"
+    },
+    {
+      "op": "take_screenshot"
+    },
+    {
+      "op": "key_down",
+      "key": "Return"
+    },
+    {
+      "op": "key_up",
+      "key": "Return"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 300,
+      "real": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "find_node_by_text",
+      "text": "1 of "
+    },
+    {
+      "op": "assert_response",
+      "contains": "\"found\":false"
+    }
+  ]
+}

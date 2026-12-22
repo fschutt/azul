@@ -549,7 +549,9 @@ fn form_parts(form: &Form, app: &RefAny) -> Dom {
     if !form.error.is_empty() {
         rows.push(text_line(&form.error).with_css("color: system:danger;").with_id(AzString::from("__azdrive_send_error")));
     }
-    let mut row = vec![button("kit-button-cancel", app, on_cancel_popup)];
+    // with no admin to send to there is nothing to cancel
+    let leave = if form.admins.is_some() && admins.is_empty() { "azdrive-button-close" } else { "kit-button-cancel" };
+    let mut row = vec![button(leave, app, on_cancel_popup)];
     if !admins.is_empty() && !form.busy {
         row.push(typed_button("azdrive-send-go", ButtonType::Primary, app, on_send).with_id(AzString::from("__azdrive_send_go")));
     }

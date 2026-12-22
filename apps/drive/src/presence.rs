@@ -283,7 +283,7 @@ pub(crate) fn dialog_parts(check: &NameCheck, s: &DriveState, app: &RefAny) -> (
     let name = name_of(s, &check.drive_id);
     let mut body = Dom::create_div()
         .with_id(ids::PRESENCE)
-        .with_css("display: flex; flex-direction: column; min-width: 420px;")
+        .with_css(crate::look::dialog_column())
         .with_child(line(&t_args(
             "azdrive-presence-name-what",
             &[("action", Arg::from(t(check.action.reason())))],

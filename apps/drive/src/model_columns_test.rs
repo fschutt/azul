@@ -187,3 +187,18 @@ fn the_cells_say_the_short_date_and_the_kind() {
     };
     assert_eq!(cell_text(&unknown, Column::Modified, true, now), "");
 }
+
+/// The column Size stood behind the preview in a window of 1100 px, and off the screen of a phone.
+#[test]
+fn columns_that_nobody_resized_fit_the_list() {
+    let shown = ColumnLayout::default().columns;
+    let all = |widths: &[f32]| widths.iter().map(|width| width + 8.0).sum::<f32>();
+    assert_eq!(fitted(&shown, 900.0, false), shown.iter().map(|c| c.width).collect::<Vec<_>>(), "with room nothing changes");
+    for (room, phone) in [(500.0, false), (364.0, true)] {
+        let widths = fitted(&shown, room, phone);
+        assert!(all(&widths) <= room && widths[0] >= 140.0, "{room}: {widths:?}");
+    }
+    let mut wide = shown.clone();
+    wide[0].width = 600.0;
+    assert_eq!(fitted(&wide, 500.0, false)[0], 600.0, "a width that a person gave stays");
+}

@@ -103,7 +103,21 @@ fn a_users_own_error_is_said_in_the_windows_language() {
     };
     assert!(t_text(&drive_error_text(&bad)).starts_with("„a/../b“ ist kein gültiger Name"));
     let _language = set_locale("en-US");
-    assert_eq!(t_text(&drive_error_text(&missing)), "\"a.txt\" does not exist.");
+    assert_eq!(t_text(&drive_error_text(&missing)), "“a.txt” does not exist.");
+}
+
+/// `text` of a library with the quotes AzDrive's own sentences have: a library writes "straight" ones.
+pub(crate) fn with_quotes(text: &str) -> String {
+    let mut open = false;
+    text.chars()
+        .map(|c| {
+            if c != '"' {
+                return c;
+            }
+            open = !open;
+            if open { '“' } else { '”' }
+        })
+        .collect()
 }
 
 /// The reasons azlin-storage and AzDrive give for a name that cannot be (`DriveError::InvalidKey`).
@@ -158,10 +172,10 @@ fn a_storage_reason_is_said_in_the_windows_language_even_from_a_worker() {
     let _language = set_locale("en-US");
     assert_eq!(
         t_text(&said),
-        "\"Fotos\" is not a valid name: a folder has this name"
+        "“Fotos” is not a valid name: a folder has this name"
     );
     for reason in REASONS {
-        assert_eq!(named("AzDrive", "reason", reason), *reason);
+        assert_eq!(named("AzDrive", "reason", reason), with_quotes(reason));
     }
 }
 

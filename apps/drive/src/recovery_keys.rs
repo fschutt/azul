@@ -295,7 +295,7 @@ fn code_input(app: &RefAny, id: AzString, press: ButtonOnClickCallbackType) -> D
 
 fn column(children: Vec<Dom>) -> Dom {
     Dom::create_div()
-        .with_css("display: flex; flex-direction: column; min-width: 440px; max-width: 540px;")
+        .with_css(crate::look::dialog_column())
         .with_children(DomVec::from(children))
 }
 
@@ -561,10 +561,10 @@ pub(crate) fn recover_block(s: &DriveState, app: &RefAny) -> Dom {
         .with_css("display: flex; flex-direction: column; padding: 6px 0px;")
         .with_child(
             Dom::create_div()
-                .with_css("display: flex; flex-direction: row; align-items: center;")
+                .with_css("display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 6px;")
                 .with_child(
                     Dom::create_span_with_text(azul_appkit::l10n::label("azdrive-keys-never-had"))
-                        .with_css("flex-grow: 1;"),
+                        .with_css("flex: 1 1 220px;"),
                 )
                 .with_child(
                     button("azdrive-keys-recover-kit", app, on_kit_open).with_id(ids::KIT_RECOVER),

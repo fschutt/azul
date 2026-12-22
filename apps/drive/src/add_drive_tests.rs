@@ -1332,11 +1332,11 @@ fn x_delta_azdrive_money_16_the_toast_of_a_renewal_says_bought_and_when_each_mon
     };
     assert_eq!(
         said(1),
-        "1 month is bought for \"Photos\". It is added a week before the paid period ends."
+        "1 month is bought for “Photos”. It is added a week before the paid period ends."
     );
     assert_eq!(
         said(12),
-        "12 months are bought for \"Photos\". Each month is added a week before the paid period ends."
+        "12 months are bought for “Photos”. Each month is added a week before the paid period ends."
     );
     for text in [said(1), said(12)] {
         for untrue in ["were added", "added now", "being added", "right away"] {
@@ -1377,14 +1377,14 @@ fn x_delta_money2_13_the_toast_of_a_renewal_follows_what_the_vault_will_do_with_
     // before the week: the sentence X-DELTA-AZDRIVE-MONEY-16 settled
     assert_eq!(
         said(12, Takes::AWeekBefore),
-        "12 months are bought for \"Photos\". Each month is added a week before the paid period ends."
+        "12 months are bought for “Photos”. Each month is added a week before the paid period ends."
     );
     // an end that has passed or is within the week: the first month at the next look, within
     // hours - not "a week before" an end that is not that far away - and the next ones a week
     // before the end that month made
     assert_eq!(
         said(1, Takes::AtTheNextLook),
-        "1 month is bought for \"Photos\". It is added at the next look at the drive, within a few \
+        "1 month is bought for “Photos”. It is added at the next look at the drive, within a few \
          hours."
     );
     let soon = said(12, Takes::AtTheNextLook);
@@ -1397,7 +1397,7 @@ fn x_delta_money2_13_the_toast_of_a_renewal_follows_what_the_vault_will_do_with_
         "{soon}"
     );
     assert!(
-        !soon.starts_with("12 months are bought for \"Photos\". Each month"),
+        !soon.starts_with("12 months are bought for “Photos”. Each month"),
         "{soon}"
     );
     // a tier change: a move, not months added; said by what the look does with it

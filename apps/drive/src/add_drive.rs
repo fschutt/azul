@@ -114,6 +114,8 @@ pub(crate) enum BuyStep {
 /// The dialog.
 pub(crate) struct AddDialog {
     pub page: AddPage,
+    /// The page for a code was opened for a join code (a drive whose keys this computer does not have): it says nothing of paid drives.
+    pub join: bool,
     /// Which opening of a dialog this is: a job's answer for an older one is dropped.
     pub serial: u64,
 
@@ -313,6 +315,7 @@ impl AddDialog {
             buy_name: DEFAULT_CLOUD_NAME.to_string(),
             step: BuyStep::Idle,
             notice: String::new(),
+            join: false,
             offer: OfferState::NotLoaded,
             pill: None,
             pill_provider: None,

@@ -239,6 +239,16 @@ pub(crate) fn open_editing(s: &mut DriveState, index: usize) {
     s.popup.open(Popup::AddDrive(d));
 }
 
+/// Opens the dialog on the page that takes a join code or a claim code.
+pub(crate) fn open_for_code(s: &mut DriveState) {
+    open(s);
+    if let Some(d) = dialog(s) {
+        d.choose_claim_code();
+        d.join = true;
+        print_page(d);
+    }
+}
+
 /// Whether this build encrypts drives. Every drive is encrypted as it is made, so a build that
 /// cannot makes none.
 const ENCRYPTS: bool = cfg!(feature = "encryption");

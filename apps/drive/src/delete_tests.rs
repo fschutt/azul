@@ -95,12 +95,12 @@ fn az_u12_the_delete_button_says_what_it_deletes_and_from_where() {
         "azdrive-delete-warning",
         &[("count", Arg::from(1usize)), ("drive", Arg::from("Photos"))],
     );
-    assert_eq!(one, "Deletes one item from \"Photos\".");
+    assert_eq!(one, "Deletes one item from “Photos”.");
     let many = t_args(
         "azdrive-delete-warning",
         &[("count", Arg::from(4usize)), ("drive", Arg::from("Photos"))],
     );
-    assert_eq!(many, "Deletes 4 items from \"Photos\".");
+    assert_eq!(many, "Deletes 4 items from “Photos”.");
     assert!(!many.contains("cannot be undone"));
     assert!(t("azdrive-delete-folders").contains("everything in it"));
 }

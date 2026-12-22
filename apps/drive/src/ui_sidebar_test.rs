@@ -299,3 +299,23 @@ fn a_pinned_folder_has_the_id_of_its_place_and_the_widget_gets_every_id() {
     assert!(specs.iter().any(|spec| spec.dom_id == "__azdrive_side_pin_0"));
     assert!(specs.iter().any(|spec| spec.dom_id == "__azdrive_side_this_pc"));
 }
+
+/// A drive that is locked has no key to ask its servers with: its menu offers nothing that would only end in a refusal.
+#[test]
+fn a_locked_drive_offers_nothing_that_needs_its_keys() {
+    let mut slot = crate::Slot::new(azul_storage::config::DriveEntry {
+        id: String::from("s3-1"),
+        name: String::from("Archive"),
+        location: azul_storage::config::DriveLocation::S3 {
+            endpoint: String::from("https://s3.example"),
+            region: String::from("eu-central-1"),
+            bucket: String::from("archive"),
+            path_style: false,
+            auth: azul_storage::config::DriveAuth::Keyring,
+        },
+    });
+    assert!(keyed_entries(&slot).is_empty());
+    slot.secret = Some(azcloud_kit::Zeroizing::new(String::from("keys")));
+    let labels: Vec<String> = keyed_entries(&slot).into_iter().map(|(label, _)| label).collect();
+    assert_eq!(labels, ["azdrive-side-backup-hosts"], "a drive of S3 keys has no history to restore");
+}

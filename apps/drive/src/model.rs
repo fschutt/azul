@@ -315,6 +315,9 @@ impl Selection {
         keep: bool,
     ) -> Option<String> {
         let keys = self.learn_order(order);
+        // with nothing focused Home and End (`keys::Step::delta`: half of all numbers) still go to their end, not to the other one
+        let far = delta.unsigned_abs() >= isize::MAX.unsigned_abs() / 2;
+        let delta = if far && self.inner.focus.into_option().is_none() { delta.saturating_neg() } else { delta };
         let focused = self
             .inner
             .step_in(keys, delta as i64, extend, keep)
@@ -655,6 +658,32 @@ pub fn default_width(column: Column) -> f32 {
         Column::Path => 220.0,
         Column::Tag => 220.0,
     }
+}
+
+/// The width of each column in a list that is `room` wide. When the columns do not fit, those that nobody has resized give way, so that
+/// the last one (Size) is not cut: on a phone the date and the size to what their short forms take, then the name to what is left.
+#[must_use]
+pub fn fitted(columns: &[ColumnWidth], room: f32, phone: bool) -> Vec<f32> {
+    const NAME_LEAST: f32 = 140.0;
+    let mut widths: Vec<f32> = columns.iter().map(|c| c.width).collect();
+    let all = |widths: &[f32]| widths.iter().map(|width| width + 8.0).sum::<f32>();
+    let free = |c: &ColumnWidth| (c.width - default_width(c.column)).abs() < 0.5;
+    if phone && all(&widths) > room {
+        for (width, c) in widths.iter_mut().zip(columns).filter(|(_, c)| free(c)) {
+            match c.column {
+                Column::Modified => *width = 104.0,
+                Column::Size => *width = 72.0,
+                _ => {}
+            }
+        }
+    }
+    let over = all(&widths) - room;
+    if over > 0.0 {
+        if let Some((width, _)) = widths.iter_mut().zip(columns).find(|(_, c)| c.column == Column::Name && free(c)) {
+            *width = (*width - over).max(NAME_LEAST);
+        }
+    }
+    widths
 }
 
 impl ColumnLayout {
@@ -1286,6 +1315,11 @@ mod tests {
         sel.step(&ORDER, isize::MAX / 2, false, false);
         assert_eq!(sel.keys(), keys(&["e"]).as_slice());
         assert_eq!(Selection::default().step(&[], 1, false, false), None);
+        // End and Home reach their end with nothing focused, too.
+        assert_eq!(Selection::default().step(&ORDER, isize::MAX / 2, false, false), Some("e".to_string()));
+        assert_eq!(Selection::default().step(&ORDER, isize::MIN / 2, false, false), Some("a".to_string()));
+        // Down in a grid with fewer items than a row has columns begins at the first one.
+        assert_eq!(Selection::default().step(&ORDER, 9, false, false), Some("a".to_string()));
     }
 
     #[test]

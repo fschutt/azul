@@ -306,6 +306,7 @@ pub(crate) fn dialog(
         AddPage::Country => (t("azdrive-add-country-title"), country(d, app)),
         AddPage::Sources => (t("azdrive-add-sources-title"), sources(app)),
         AddPage::Voucher => (t("azdrive-options-redeem-voucher"), voucher(d, app)),
+        AddPage::ClaimCode if d.join => (t("azdrive-keys-gone-enter"), claim_code(d, app)),
         AddPage::ClaimCode => (t("azdrive-add-claim-title"), claim_code(d, app)),
         AddPage::Form => {
             let title = match (&d.editing, d.spec()) {
@@ -325,7 +326,9 @@ pub(crate) fn dialog(
     // kit's, not the dialog panel's larger one.
     let content = Dom::create_div()
         .with_id(ids::ADD_DRIVE)
-        .with_css("display: flex; flex-direction: column; width: 460px; max-width: 100%;")
+        .with_css(crate::look::dialog_column())
+        // its pages follow each other: on a desktop they are all one width
+        .with_css(if azul_appkit::shell::is_phone() { "" } else { "width: 460px;" })
         .with_css(TEXT_SIZE)
         .with_child(page);
     (title, content)
@@ -380,23 +383,18 @@ fn choose(app: &RefAny) -> Dom {
 /// "Pick up a paid drive with a claim code": the code from the buyer's copy of a cash order,
 /// the drive's name, Pick up.
 fn claim_code(d: &AddDialog, app: &RefAny) -> Dom {
+    let hint = if d.join { "" } else { "AZK1-XXXX-XXXX-..." };
     let mut children = vec![
-        back(app),
-        note("azdrive-add-drive-paid-cash-by"),
-        label("azdrive-add-claim-code"),
-        text_field(
-            app,
-            &d.claim_code,
-            "AZK1-XXXX-XXXX-...",
-            true,
-            TextTarget::ClaimCode,
-        )
-        .with_id(ids::ADD_CLAIM_CODE),
+        label(if d.join { "azdrive-keys-gone-code" } else { "azdrive-add-claim-code" }),
+        text_field(app, &d.claim_code, hint, true, TextTarget::ClaimCode).with_id(ids::ADD_CLAIM_CODE),
         label("azdrive-add-name"),
         text_field(app, &d.buy_name, "Azlin Storage", false, TextTarget::BuyName)
             .with_id(ids::ADD_NAME),
-        note("azdrive-add-claim-own-key"),
     ];
+    if !d.join {
+        children.splice(0..0, [back(app), note("azdrive-add-drive-paid-cash-by")]);
+        children.push(note("azdrive-add-claim-own-key"));
+    }
     if !d.notice.is_empty() {
         children.push(line(&d.notice).with_id(ids::ADD_STATUS));
     }
@@ -411,7 +409,7 @@ fn claim_code(d: &AddDialog, app: &RefAny) -> Dom {
         ),
         button(
             app,
-            "azdrive-add-pick-up",
+            if d.join { "azdrive-keys-gone-join" } else { "azdrive-add-pick-up" },
             ButtonType::Primary,
             AddEvent::PickUp,
             ids::ADD_PICK_UP,

@@ -127,3 +127,26 @@ fn no_facts_put_nothing_at_the_crumb_line() {
     put_at_crumb_end(&mut block, "");
     assert_eq!(block.children.as_slice()[0].children.as_slice().len(), crumbs_before);
 }
+
+/// A phone's line of parents holds the nearest ones; the outer ones give way to three dots, and one parent always stays.
+#[test]
+fn a_long_trail_keeps_the_nearest_parents_on_a_phone() {
+    assert_eq!(folded_parents(&["This PC", "Home", "Documents"], 34), 0);
+    assert_eq!(folded_parents(&["This PC", "Home", "Documents", "Reports", "2026"], 34), 3, "... / Reports / 2026");
+    assert_eq!(folded_parents(&["This PC", "A folder with a name longer than the whole line"], 34), 1);
+    assert_eq!(folded_parents(&["A folder with a name longer than the whole line"], 34), 0);
+    assert_eq!(folded_parents(&[], 34), 0);
+}
+
+/// Going up, the row that leads back is the folder one came from, or the one in between.
+#[test]
+fn the_way_out_of_a_folder_ends_on_its_row() {
+    let way = |place: &str, left: &str| browse::row_towards(&Place::folder("home", place), &Place::folder("home", left));
+    assert_eq!(way("", "Documents/").as_deref(), Some("Documents/"));
+    assert_eq!(way("Documents/", "Documents/Reports/2026/").as_deref(), Some("Documents/Reports/"));
+    assert_eq!(way("Documents/", "Documents/"), None);
+    assert_eq!(way("Documents/Reports/", "Documents/"), None, "the way in has no row");
+    assert_eq!(way("Doc/", "Documents/"), None);
+    assert_eq!(browse::row_towards(&Place::folder("nas", ""), &Place::folder("home", "Documents/")), None);
+    assert_eq!(browse::row_towards(&Place::ThisPc, &Place::folder("home", "")), None);
+}

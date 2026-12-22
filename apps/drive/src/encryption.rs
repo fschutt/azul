@@ -1102,7 +1102,7 @@ fn drive_name(s: &DriveState, drive_id: &str) -> String {
 /// A dialog's column of `children`.
 fn dialog_column(children: Vec<Dom>) -> Dom {
     Dom::create_div()
-        .with_css("display: flex; flex-direction: column; min-width: 420px; max-width: 520px;")
+        .with_css(crate::look::dialog_column())
         .with_children(DomVec::from(children))
 }
 

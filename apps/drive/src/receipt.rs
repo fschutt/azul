@@ -235,7 +235,7 @@ pub(crate) fn dialog_parts(
 ) -> (String, Dom) {
     let mut body = Dom::create_div()
         .with_id(ids::RECEIPTS)
-        .with_css("display: flex; flex-direction: column; min-width: 420px;");
+        .with_css(crate::look::dialog_column());
     if !error.is_empty() {
         body.add_child(text_line(error).with_css("color: system:danger;"));
     } else if records.is_empty() {

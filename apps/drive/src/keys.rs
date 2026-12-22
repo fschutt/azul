@@ -83,6 +83,19 @@ impl Step {
             Step::Last => isize::MAX / 2,
         }
     }
+
+    /// Where the step leads in a short list of `len` rows (the drives, the pinned folders): one row on from `at`, Home and End to its ends,
+    /// onto the first row where none is chosen yet. `None` for an empty list.
+    #[must_use]
+    pub fn moved(self, at: Option<usize>, len: usize) -> Option<usize> {
+        let last = len.checked_sub(1)?;
+        Some(match (self, at) {
+            (Step::Last, _) => last,
+            (Step::First, _) | (_, None) => 0,
+            (_, Some(at)) if self.delta(1, 1) < 0 => at.saturating_sub(1).min(last),
+            (_, Some(at)) => at.saturating_add(1).min(last),
+        })
+    }
 }
 
 /// What a key does in the file view.
@@ -626,5 +639,17 @@ mod tests {
         assert_eq!(Step::PageDown.delta(1, 10), 10);
         assert!(Step::First.delta(4, 10) < -1_000_000);
         assert!(Step::Last.delta(4, 10) > 1_000_000);
+    }
+
+    #[test]
+    fn home_and_end_reach_the_ends_of_a_short_list() {
+        assert_eq!(Step::Last.moved(Some(0), 5), Some(4));
+        assert_eq!(Step::Last.moved(None, 5), Some(4));
+        assert_eq!(Step::First.moved(Some(3), 5), Some(0));
+        assert_eq!(Step::Next.moved(None, 5), Some(0));
+        assert_eq!(Step::NextRow.moved(Some(4), 5), Some(4));
+        assert_eq!(Step::PrevRow.moved(Some(1), 5), Some(0));
+        assert_eq!(Step::Prev.moved(Some(9), 5), Some(4), "a drive was taken off the list");
+        assert_eq!(Step::Next.moved(None, 0), None);
     }
 }

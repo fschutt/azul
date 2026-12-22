@@ -75,6 +75,8 @@ pub(crate) struct Unlocks {
     /// met a prompt, the user said no, the user locked it): they wait for Unlock, and no quiet
     /// round reads them.
     waiting: BTreeSet<String>,
+    /// The drives whose keys are not on this computer.
+    gone: BTreeSet<String>,
 }
 
 impl Unlocks {
@@ -110,6 +112,8 @@ impl Unlocks {
     fn begin(&mut self, drives: &[String]) {
         self.running = true;
         self.reading = drives.iter().cloned().collect();
+        // asked again: what an earlier look said counts no more
+        self.gone.retain(|drive| !self.reading.contains(drive));
     }
 
     /// The round answered.
@@ -126,6 +130,7 @@ impl Unlocks {
     /// Drive `drive_id`'s keys are handed over only after asking: it waits for the user.
     pub fn needs_user(&mut self, drive_id: &str) {
         self.wanted.remove(drive_id);
+        self.gone.remove(drive_id);
         self.waiting.insert(drive_id.to_string());
     }
 
@@ -138,6 +143,19 @@ impl Unlocks {
     pub fn unlocked(&mut self, drive_id: &str) {
         self.waiting.remove(drive_id);
         self.wanted.remove(drive_id);
+        self.gone.remove(drive_id);
+    }
+
+    /// The keyring has nothing of drive `drive_id`: Unlock would not help.
+    pub fn keys_gone(&mut self, drive_id: &str) {
+        self.waiting.remove(drive_id);
+        self.wanted.remove(drive_id);
+        self.gone.insert(drive_id.to_string());
+    }
+
+    /// Whether the keys of drive `drive_id` are not on this computer.
+    pub fn are_keys_gone(&self, drive_id: &str) -> bool {
+        self.gone.contains(drive_id)
     }
 
     /// Whether drive `drive_id` waits for the user's Unlock.
@@ -372,11 +390,26 @@ pub(crate) fn answered(
             println!("AZDRIVE_KEYS_WAIT {drive_id}");
         }
         problem => {
+            if by_user {
+                // "Reading the keys of ..." is answered.
+                s.clear_notice();
+            }
             if matches!(problem, Read::Refused) {
                 s.unlocks.needs_user(drive_id);
             }
             stopped(s, drive_id, is_current, !matches!(problem, Read::Refused));
             let azlin = s.slots[index].entry.azlin().is_some();
+            if matches!(problem, Read::Missing) {
+                s.unlocks.keys_gone(drive_id);
+                // the open folder of the drive says it, with the button that helps
+                if is_current {
+                    if !azlin {
+                        crate::actions::open_drive_form(s, Some(index));
+                    }
+                    crate::sync_view::say_status(s, drive_id);
+                    return;
+                }
+            }
             // A drive token cannot be typed in: a join code from another device of the drive
             // brings it back (Add a drive), else it is added again.
             let then = if azlin {
@@ -392,9 +425,6 @@ pub(crate) fn answered(
                     .then(" ")
                     .then(Text::key(then)),
             );
-            if !azlin && is_current && matches!(problem, Read::Missing) {
-                crate::actions::open_drive_form(s, Some(index));
-            }
         }
     }
     crate::sync_view::say_status(s, drive_id);
@@ -535,6 +565,26 @@ extern "C" fn on_unlock(mut data: RefAny, mut info: CallbackInfo) -> Update {
     with_state(&mut app, &mut info, unlock_waiting)
 }
 
+/// "Enter join code": the page of Add drive that takes one.
+extern "C" fn on_enter_code(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some(mut app) = data.downcast_ref::<UnlockRef>().map(|r| r.app.clone()) else {
+        return Update::DoNothing;
+    };
+    with_state(&mut app, &mut info, |_, _, s| crate::add_flow::open_for_code(s))
+}
+
+/// "Enter keys": the form of the drive in view.
+extern "C" fn on_enter_keys(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some(mut app) = data.downcast_ref::<UnlockRef>().map(|r| r.app.clone()) else {
+        return Update::DoNothing;
+    };
+    with_state(&mut app, &mut info, |_, _, s| {
+        if let Some(index) = s.current_drive() {
+            crate::actions::open_drive_form(s, Some(index));
+        }
+    })
+}
+
 /// The bar over the content while drives wait for the user: which, and Unlock.
 pub(crate) fn bar(s: &DriveState, app: &RefAny) -> Option<Dom> {
     let waiting: Vec<String> = s
@@ -585,6 +635,19 @@ pub(crate) fn bar(s: &DriveState, app: &RefAny) -> Option<Dom> {
 /// locked, and Unlock.
 pub(crate) fn locked_view(s: &DriveState, app: &RefAny) -> Option<Dom> {
     let index = s.current_drive()?;
+    if s.unlocks.are_keys_gone(&s.slots[index].entry.id) && s.slots[index].locked() {
+        let view = ShellEmptyState::create(label("azdrive-keys-gone")).with_icon(AzString::from("key_off"));
+        // the keys of an Azlin drive cannot be typed in: another device of it makes a join code
+        let view = if s.slots[index].entry.azlin().is_some() {
+            view.with_detail(label("azdrive-keys-gone-detail"))
+                .with_action_label(label("azdrive-keys-gone-enter"))
+                .with_on_action(unlock_ref(app), on_enter_code as ButtonOnClickCallbackType)
+        } else {
+            view.with_action_label(label("azdrive-keys-gone-form"))
+                .with_on_action(unlock_ref(app), on_enter_keys as ButtonOnClickCallbackType)
+        };
+        return Some(view.dom().with_id(ids::KEYS_GONE_VIEW));
+    }
     if !waits_for_user(s, &s.slots[index].entry.id) {
         return None;
     }

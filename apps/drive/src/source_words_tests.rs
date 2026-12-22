@@ -85,7 +85,7 @@ fn a_source_its_form_and_its_problems_are_said_in_the_windows_language() {
         FormProblem::Required(endpoint),
         FormProblem::NotAnAddress(endpoint),
     ] {
-        assert_eq!(source_words::problem(problem), problem.to_string());
+        assert_eq!(source_words::problem(problem), crate::l10n_tests::with_quotes(&problem.to_string()));
     }
     for kind in [
         DriveKind::LocalDisk,
@@ -183,7 +183,7 @@ fn the_new_form_problems_are_said_in_english_and_german() {
         }
         assert_eq!(
             source_words::problem(problem),
-            problem.to_string(),
+            crate::l10n_tests::with_quotes(&problem.to_string()),
             "{problem:?}"
         );
     }
@@ -195,11 +195,11 @@ fn the_new_form_problems_are_said_in_english_and_german() {
     let wrong = FormProblem::WrongScheme(endpoint);
     assert_eq!(
         source_words::problem(wrong),
-        "\"Server address\" must start with https:// / http://."
+        "“Server address” must start with https:// / http://."
     );
     assert_eq!(
         source_words::problem(wrong).replace(" / ", " or "),
-        wrong.to_string(),
+        crate::l10n_tests::with_quotes(&wrong.to_string()),
         "the library's sentence is AzDrive's but for the joiner of the schemes"
     );
     let _language = set_locale("de-DE");

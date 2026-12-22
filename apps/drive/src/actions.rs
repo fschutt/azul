@@ -1573,13 +1573,13 @@ pub(crate) fn run_command(
         Command::Properties => show_properties(info, app, s),
         Command::Up => {
             if let Some(place) = place_up(&s.place) {
-                go(info, app, s, place, true);
+                crate::go_out(info, app, s, place, true);
             }
         }
         Command::Back => {
             let current = s.place.clone();
             if let Some(place) = s.history.back(current) {
-                go(info, app, s, place, false);
+                crate::go_out(info, app, s, place, false);
             }
         }
         Command::Forward => {
@@ -1710,19 +1710,13 @@ fn move_focus(
             if s.slots.is_empty() {
                 return;
             }
-            let last = s.slots.len() as isize - 1;
-            let at = s.selected_drive.map_or(-1, |i| i as isize);
-            let to = (at + step.delta(columns, 10).signum()).clamp(0, last);
-            s.selected_drive = Some(to as usize);
+            s.selected_drive = step.moved(s.selected_drive, s.slots.len());
         }
         Place::QuickAccess => {
             if s.settings.pinned.is_empty() {
                 return;
             }
-            let last = s.settings.pinned.len() as isize - 1;
-            let at = s.selected_pin.map_or(-1, |i| i as isize);
-            let to = (at + step.delta(columns, 10).signum()).clamp(0, last);
-            s.selected_pin = Some(to as usize);
+            s.selected_pin = step.moved(s.selected_pin, s.settings.pinned.len());
         }
         // A folder, or a search's results (of This PC too).
         _ => {

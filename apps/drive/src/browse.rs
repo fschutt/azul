@@ -476,6 +476,20 @@ impl Place {
     }
 }
 
+/// The row of `place` that leads to `left`, a folder somewhere below it: the key of the folder in between. `None` where `left` is not below.
+#[must_use]
+pub(crate) fn row_towards(place: &Place, left: &Place) -> Option<String> {
+    let (Place::Folder { drive, prefix }, Place::Folder { drive: left_drive, prefix: left }) = (place, left) else {
+        return None;
+    };
+    if drive != left_drive {
+        return None;
+    }
+    let below = left.strip_prefix(prefix.as_str())?;
+    let end = below.find('/')?;
+    Some(format!("{prefix}{}", &below[..=end]))
+}
+
 /// The places visited, as a browser keeps them: Back walks the trail, Forward
 /// returns along it until a new place is visited.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

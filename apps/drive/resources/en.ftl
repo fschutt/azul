@@ -11,11 +11,11 @@ azdrive-list-failed = Could not list this folder:
 azdrive-transfer-failed = { $count ->
     [one] One item failed
    *[other] { $count } items failed
-    }; "{ $name }":
+    }; “{ $name }”:
 
 azdrive-transfer-left = { $count ->
-        [one] The folder "{ $name }" stays: something is still in it.
-       *[other] { $count } folders stay (for example "{ $name }"): something is still in them.
+        [one] The folder “{ $name }” stays: something is still in it.
+       *[other] { $count } folders stay (for example “{ $name }”): something is still in them.
     }
 
 ## The ribbon and the File menu
@@ -43,17 +43,13 @@ azdrive-group-refine = Refine
 azdrive-group-saved = Saved
 azdrive-group-select = Select
 azdrive-group-send = Send
-azdrive-group-share-with = Share with
 azdrive-group-show-hide = Show/hide
 azdrive-group-sync = Sync
 azdrive-group-system = System
 azdrive-ribbon-add-columns = Add columns
 azdrive-ribbon-add-drive = Add drive
 azdrive-ribbon-add-folder-drive = Add folder as drive
-azdrive-ribbon-advanced-security = Advanced security
 azdrive-ribbon-all-subfolders = All subfolders
-azdrive-ribbon-burn = Burn to disc
-azdrive-ribbon-burn-why = AzDrive cannot write discs: no usable disc burner found on this computer.
 azdrive-ribbon-close = Close
 azdrive-ribbon-close-search = Close search
 azdrive-ribbon-copy = Copy
@@ -70,15 +66,12 @@ azdrive-ribbon-easy-access = Easy access
 azdrive-ribbon-edit = Edit
 azdrive-ribbon-email = Email
 azdrive-ribbon-extensions = File name extensions
-azdrive-ribbon-fax = Fax
-azdrive-ribbon-fax-why = No fax device is set up.
 azdrive-ribbon-file-contents = File contents
 azdrive-ribbon-fit-columns = Size all columns to fit
 azdrive-ribbon-free-up-space = Free up space
 azdrive-ribbon-group-by = Group by
 azdrive-ribbon-hidden-items = Hidden items
 azdrive-ribbon-hide-selected = Hide selected items
-azdrive-ribbon-history = History
 azdrive-ribbon-index-cloud = Index files in the cloud
 azdrive-ribbon-index-drive = Index this drive
 azdrive-ribbon-invert-selection = Invert selection
@@ -93,8 +86,6 @@ azdrive-ribbon-open = Open
 azdrive-ribbon-open-file-location = Open file location
 azdrive-ribbon-options = Options
 azdrive-ribbon-paste = Paste
-azdrive-ribbon-paste-shortcut = Paste shortcut
-azdrive-ribbon-paste-shortcut-why = A shortcut is a Windows link file; a drive here holds files and folders only.
 azdrive-ribbon-pause-sync = Pause syncing
 azdrive-ribbon-preview-pane = Preview pane
 azdrive-ribbon-print = Print
@@ -121,8 +112,6 @@ azdrive-tab-search = Search
 azdrive-tab-share = Share
 azdrive-tab-view = View
 azdrive-undo = Undo
-azdrive-ribbon-history-why = Earlier versions need a versioned bucket; AzDrive keeps one version of a file.
-azdrive-ribbon-advanced-security-why = Who may read a cloud drive is set in its bucket policy; a local folder's in the system's sharing settings.
 azdrive-refine-chosen = { $name }: { $chosen }
 
 ## Commands, menus and their messages
@@ -214,10 +203,10 @@ azdrive-new-file-name = New file
 azdrive-history-cleared-all = The places visited, the recent searches and the Back and Forward history are gone.
 azdrive-history-cleared-recent = The places visited are gone (the pins stay).
 azdrive-history-cleared-back-forward = Back and Forward start from here.
-azdrive-search-saved = Saved the search "{ $name }": Saved searches runs it again.
-azdrive-saved-search-drive-gone = The drive the saved search "{ $name }" searched is not in the list any more.
+azdrive-search-saved = Saved the search “{ $name }”: Saved searches runs it again.
+azdrive-saved-search-drive-gone = The drive the saved search “{ $name }” searched is not in the list any more.
 azdrive-new-window-no-program = Could not locate the AzDrive executable to open another window.
-azdrive-new-window-opens = Another window opens at "{ $path }".
+azdrive-new-window-opens = Another window opens at “{ $path }”.
 azdrive-new-window-failed = The new window could not be opened: { $detail }
 azdrive-terminal-opens = A terminal opens in { $folder }.
 azdrive-terminal-failed = The terminal could not be opened: { $detail }
@@ -230,8 +219,8 @@ azdrive-hid-items = Hid { $count ->
         [one] one item
        *[other] { $count } items
     } (View > Hidden items shows them).
-azdrive-opening = Opening "{ $name }"…
-azdrive-opening-copy = Opening a read-only copy of "{ $name }"…
+azdrive-opening = Opening “{ $name }”…
+azdrive-opening-copy = Opening a read-only copy of “{ $name }”…
 azdrive-open-edit-kept = Your edits to the open copy of “{ $name }” were saved locally at { $path }.
 azdrive-clipboard-cut = Cut { $count ->
         [one] one item
@@ -247,19 +236,19 @@ azdrive-copied-paths = { $count ->
     }
 azdrive-transfer-label = { $kind ->
         [move] Moving { $count ->
-            [one] "{ $name }"
+            [one] “{ $name }”
            *[other] { $count } items
         } to { $target }
         [upload] Uploading { $count ->
-            [one] "{ $name }"
+            [one] “{ $name }”
            *[other] { $count } items
         } to { $target }
         [download] Downloading { $count ->
-            [one] "{ $name }"
+            [one] “{ $name }”
            *[other] { $count } items
         } to { $target }
        *[copy] Copying { $count ->
-            [one] "{ $name }"
+            [one] “{ $name }”
            *[other] { $count } items
         } to { $target }
     }
@@ -287,7 +276,7 @@ azdrive-downloaded = { $count ->
 azdrive-choose-a-folder = Choose a folder of a drive.
 azdrive-drop-on-folder = Drop the items on a folder of a drive.
 azdrive-upload-open-folder = Open a folder of a drive to upload into.
-azdrive-cannot-upload = "{ $name }" cannot be uploaded:
+azdrive-cannot-upload = “{ $name }” cannot be uploaded:
 azdrive-moving-to-trash = { $count ->
         [one] Moving one item
        *[other] Moving { $count } items
@@ -296,13 +285,13 @@ azdrive-deleting = { $count ->
         [one] Deleting one item…
        *[other] Deleting { $count } items…
     }
-azdrive-name-taken = There is already an item named "{ $name }" in this folder.
+azdrive-name-taken = There is already an item named “{ $name }” in this folder.
 azdrive-properties-select-drive = Select a drive to see its properties.
 azdrive-properties-open-pin = Open a pinned folder to see its properties.
 azdrive-link-local = Copied the items' paths (a link to share is a cloud drive's).
 azdrive-link-no-keys = The drive's keys are not read yet: open one of its folders first.
 azdrive-link-failed = Could not create share link:
-azdrive-link-failed-for = No link to "{ $name }":
+azdrive-link-failed-for = No link to “{ $name }”:
 azdrive-link-folder = A folder has no download link: copied its s3:// address.
 azdrive-links-copied = { $count ->
         [one] Copied a link: anyone holding it can download the file for 7 days. It cannot be stopped.
@@ -315,20 +304,20 @@ azdrive-compressing = { $count ->
         [one] Compressing one item…
        *[other] Compressing { $count } items…
     }
-azdrive-unpinned = "{ $name }" left Quick access.
-azdrive-pinned = "{ $name }" is pinned to Quick access.
+azdrive-unpinned = “{ $name }” left Quick access.
+azdrive-pinned = “{ $name }” is pinned to Quick access.
 azdrive-drive-not-saved = The drive could not be saved: { $detail }
-azdrive-is-a-drive = "{ $name }" is a drive now.
-azdrive-is-a-drive-already = "{ $name }" is a drive already.
+azdrive-is-a-drive = “{ $name }” is a drive now.
+azdrive-is-a-drive-already = “{ $name }” is a drive already.
 azdrive-pick-not-a-drive = This folder is on none of AzDrive's drives: add it as a drive first (This PC > Computer > Add folder as drive), or type a drive's folder.
 azdrive-drives-file-failed = The drives file could not be updated: { $detail }
-azdrive-drive-removed = "{ $name }" was removed from AzDrive. Its files stay where they are.
-azdrive-pick-not-a-folder = "{ $path }" is not a folder of a drive.
+azdrive-drive-removed = “{ $name }” was removed from AzDrive. Its files stay where they are.
+azdrive-pick-not-a-folder = “{ $path }” is not a folder of a drive.
 azdrive-preview-folder = Folder: open it to see its contents.
 azdrive-queue-waiting = { $count } waiting
 azdrive-queue-paused = { $count } paused
 azdrive-queue-progress = { $done } of { $total } ({ $percent }%)
-azdrive-undo-rename = Undo rename of "{ $name }"
+azdrive-undo-rename = Undo rename of “{ $name }”
 azdrive-close-waits = { $count ->
     [one] A transfer or sync still runs: AzDrive closes when it ends. Close again to stop it.
    *[other] { $count } transfers or syncs still run: AzDrive closes when they end. Close again to stop them.
@@ -341,7 +330,7 @@ azdrive-undo-move = Undo move of { $count ->
         [one] one item
        *[other] { $count } items
     }
-azdrive-undo-new = Undo new "{ $name }"
+azdrive-undo-new = Undo new “{ $name }”
 azdrive-preview-binary = No preview: a binary file.
 azdrive-preview-not-wav = No preview: not a WAV file.
 azdrive-preview-wav-broken = No preview: a broken format chunk.
@@ -384,18 +373,18 @@ azdrive-sync-menu-trash = Trash…
 
 azdrive-delete-title = Delete for good
 azdrive-delete-question = Are you sure you want to delete { $count ->
-        [one] "{ $name }"
+        [one] “{ $name }”
        *[other] these { $count } items
-    } from "{ $drive }" for good?
+    } from “{ $drive }” for good?
 azdrive-delete-cannot-undo = This cannot be undone.
-azdrive-delete-can-restore = The drive keeps its last { $days } days: "Restore as of…" in its menu brings the whole drive back as it was on a day (everything on it, not only these files).
+azdrive-delete-can-restore = The drive keeps its last { $days } days: “Restore as of…” in its menu brings the whole drive back as it was on a day (everything on it, not only these files).
 azdrive-delete-folders = A folder goes with everything in it.
 azdrive-delete-warning = { $count ->
         [one] Deletes one item
        *[other] Deletes { $count } items
-    } from "{ $drive }".
+    } from “{ $drive }”.
 azdrive-delete-button = Delete
-azdrive-forget-title = Remove the drive "{ $name }"?
+azdrive-forget-title = Remove the drive “{ $name }”?
 azdrive-forget-what = AzDrive signs this computer out of the drive, removes its keys from the keyring, and deletes local copies, indexes, and settings. Keys stay only if a key change is unfinished or paid months exist only locally. Other local apps using these keys (such as AzMail or the Bridge) also lose access.
 azdrive-forget-what-keys-stay = AzDrive signs this computer out of the drive and deletes local copies, indexes, and settings. The keys and paid months stay because the recovery code was never verified and may be your only access. They are removed once the code is verified, no key change is pending, and paid months are saved on the drive.
 azdrive-forget-files-stay = Its files stay where they are.
@@ -405,17 +394,17 @@ azdrive-location-move-here = Move here
 azdrive-location-copy-here = Copy here
 azdrive-location-move-title = Move the selected items to
 azdrive-location-copy-title = Copy the selected items to
-azdrive-voucher-what = A voucher adds its months (or its value) to "{ $name }"'s paid period.
+azdrive-voucher-what = A voucher adds its months (or its value) to “{ $name }”'s paid period.
 azdrive-voucher-code = The voucher's code
 azdrive-voucher-redeeming = Redeeming the voucher…
 azdrive-voucher-redeem = Redeem
-azdrive-voucher-title = Redeem a voucher for "{ $name }"
+azdrive-voucher-title = Redeem a voucher for “{ $name }”
 azdrive-restore-what = Restores “{ $name }” to its state at that time: changed or deleted files return, and newer files are removed. History covers the last { $days } days.
-azdrive-restore-when = When ("2 hours ago", or a UTC time: 2026-10-10 08:00)
+azdrive-restore-when = When (“2 hours ago”, or a UTC time: 2026-10-10 08:00)
 azdrive-restore-default-as-of = 1 hour ago
 azdrive-restore-restoring = Restoring the drive…
 azdrive-restore-button = Restore
-azdrive-restore-title = Restore "{ $name }" as of…
+azdrive-restore-title = Restore “{ $name }” as of…
 azdrive-conflict-title = Replace or Skip Files
 azdrive-button-close = Close
 azdrive-conflict-transfer = { $kind ->
@@ -426,8 +415,8 @@ azdrive-conflict-transfer = { $kind ->
     } { $count ->
         [one] one item
        *[other] { $count } items
-    } to "{ $target }"
-azdrive-conflict-taken = The destination already has a file named "{ $name }".
+    } to “{ $target }”
+azdrive-conflict-taken = The destination already has a file named “{ $name }”.
 azdrive-conflict-new-one = The new one: { $size }
 azdrive-conflict-replace = Replace the file in the destination
 azdrive-conflict-skip = Skip this file
@@ -502,7 +491,7 @@ azdrive-options-extensions = File name extensions
 azdrive-options-item-checkboxes = Item check boxes
 azdrive-options-deleting = Deleting
 azdrive-options-confirm-delete = Ask before deleting for good
-azdrive-options-delete-note = A local drive moves deleted items to its .azdrive-trash folder (Ctrl+Z restores them). A cloud drive asks first.
+azdrive-options-delete-note = A local drive moves deleted items to its .azdrive-trash folder (Undo restores them). A cloud drive asks first.
 azdrive-options-open-in = Open AzDrive in
 azdrive-this-pc = This PC
 azdrive-quick-access = Quick access
@@ -526,30 +515,30 @@ azdrive-voucher-type-code = Type the voucher's code.
 azdrive-voucher-added = The voucher added { $days ->
         [one] one day
        *[other] { $days } days
-    } to "{ $name }".
+    } to “{ $name }”.
 azdrive-voucher-added-until = The voucher added { $days ->
         [one] one day
        *[other] { $days } days
-    } to "{ $name }": it is paid until { $until }.
+    } to “{ $name }”: it is paid until { $until }.
 azdrive-voucher-failed = The voucher could not be redeemed:
 azdrive-options-device = Device { $device }
 azdrive-options-remove-device = Remove
 azdrive-device-removed-title = Device removed
 azdrive-device-removed = Removed { $device } from “{ $name }”: it can no longer sign in. It still holds the current drive key and cached files. To revoke all file access too, rotate keys via Drive menu > I was hacked: new keys.
 azdrive-device-remove-failed = The device could not be removed:
-azdrive-restore-type-time = Type the time to restore the drive to: type "2 hours ago" or a UTC time like 2026-10-10 08:00.
+azdrive-restore-type-time = Type the time to restore the drive to: type “2 hours ago” or a UTC time like 2026-10-10 08:00.
 azdrive-restore-unknown-time = “{ $text }” is not a recognized time. Try “2 hours ago” or a UTC time like 2026-10-10 08:00.
 azdrive-restore-in-future = That time is still to come.
 azdrive-restore-too-old = AzDrive can restore the last { $days } days (what the drive keeps).
-azdrive-restored-files = "{ $drive }" is as it was at { $at }: { $count ->
+azdrive-restored-files = “{ $drive }” is as it was at { $at }: { $count ->
         [one] one file came
        *[other] { $count } files came
     } back or went. The drive as it was before the restore stays in its history.
-azdrive-restored-objects = "{ $drive }" is as it was at { $at }: { $count ->
+azdrive-restored-objects = “{ $drive }” is as it was at { $at }: { $count ->
         [one] one object came
        *[other] { $count } objects came
     } back or went.
-azdrive-restore-queued = The restore of "{ $drive }" as of { $at } is queued at the token server ({ $request }): the drive's node does it later.
+azdrive-restore-queued = The restore of “{ $drive }” as of { $at } is queued at the token server ({ $request }): the drive's node does it later.
 azdrive-restore-open-first = Open the drive first: its session is read from the keyring.
 azdrive-restore-encrypt-first = This drive is not encrypted yet, so it has no history to restore from: encrypt it first (Encrypt this drive).
 azdrive-restore-out-of-range = The time is out of range.
@@ -681,8 +670,8 @@ azdrive-sync-pair-what = The files of the folder on this computer and of the dri
 azdrive-sync-pair-folder = Folder on this computer
 azdrive-sync-pair-prefix = Folder of the drive (empty: the whole drive)
 azdrive-sync-pair-ok = Sync
-azdrive-sync-pair-title = Sync "{ $name }" with a folder
-azdrive-sync-conflict-what = "{ $name }" was changed on this computer and on the drive since they were last the same.
+azdrive-sync-pair-title = Sync “{ $name }” with a folder
+azdrive-sync-conflict-what = “{ $name }” was changed on this computer and on the drive since they were last the same.
 azdrive-sync-another-device = another device
 azdrive-sync-conflict-theirs = The drive's version: { $size }, from { $device }.
 azdrive-sync-keep-mine = Keep local version: upload this computer's file to the drive
@@ -692,9 +681,9 @@ azdrive-sync-decide-later = Decide later
 azdrive-sync-conflict-title = Someone changed this file
 azdrive-sync-delete-title = Delete from the drive
 azdrive-sync-delete-what = Delete { $count ->
-        [one] "{ $one }"
+        [one] “{ $one }”
        *[other] these { $count } items
-    } from "{ $drive }"? The next sync deletes them on the drive, here and on your other devices.
+    } from “{ $drive }”? The next sync deletes them on the drive, here and on your other devices.
 azdrive-sync-burst-changed = { $count ->
         [one] One file was
        *[other] { $count } files were
@@ -703,7 +692,7 @@ azdrive-sync-burst-encrypted = { $count ->
         [one] One file turned
        *[other] { $count } files turned
     } into what looks like encrypted data.
-azdrive-sync-burst-stopped = AzDrive stopped sending changes of "{ $name }" to the drive - what the drive changes still comes here.
+azdrive-sync-burst-stopped = AzDrive stopped sending changes of “{ $name }” to the drive - what the drive changes still comes here.
 azdrive-sync-burst-changes = The changes
 azdrive-sync-i-was-hacked-button = I was hacked…
 azdrive-sync-changes-are-mine = These changes are mine
@@ -717,10 +706,10 @@ azdrive-sync-mass-keep = Keep them
 azdrive-sync-mass-delete-here-too = Delete them here too
 azdrive-sync-mass-delete-there-too = Delete them on the drive too
 azdrive-sync-mass-title = Delete most of the files?
-azdrive-sync-stop-title = Stop syncing "{ $name }"?
+azdrive-sync-stop-title = Stop syncing “{ $name }”?
 azdrive-sync-stop-what = The files stay where they are: on the drive, and in { $folder }. Changes no longer travel between them.
 azdrive-sync-stop-button = Stop syncing
-azdrive-sync-trash-title = The trash of "{ $name }"
+azdrive-sync-trash-title = The trash of “{ $name }”
 azdrive-sync-trash-what = Files the drive deleted were moved here from the synced folder. Restore puts a file back where it was - beside the file that has its name now, if there is one - and it syncs up again.
 azdrive-sync-trash-empty = This folder's trash is empty.
 azdrive-sync-trash-row = { $key } - deleted { $deleted }, kept until { $until }
@@ -822,7 +811,7 @@ azdrive-sync-freed = Freed { $count ->
         [one] one file
        *[other] { $count } files
     } on this computer; the drive keeps them.
-azdrive-sync-freed-kept = "{ $name }" stays: { $why }.
+azdrive-sync-freed-kept = “{ $name }” stays: { $why }.
 azdrive-sync-pinned = { $count ->
         [one] One item is
        *[other] { $count } items are
@@ -850,7 +839,7 @@ azdrive-sync-downloading-first = { $count ->
        *[other] Downloading { $count } files from the drive first…
     }
 azdrive-sync-folder-not-shown = The synced folder is not in a drive this window shows.
-azdrive-sync-open-failed = "{ $name }" could not be opened:
+azdrive-sync-open-failed = “{ $name }” could not be opened:
 azdrive-sync-pairing-whole = { $folder } with the whole drive
 azdrive-sync-pairing-folder = { $folder } with its folder { $prefix }
 
@@ -975,13 +964,13 @@ azdrive-status-items-so-far = { $count ->
         [one] { $n } item so far
        *[other] { $n } items so far
     }
-azdrive-no-drive-for = There is no drive for "{ $path }".
+azdrive-no-drive-for = There is no drive for “{ $path }”.
 azdrive-status-selected = { $n } selected
 azdrive-status-drives = { $count ->
         [one] one drive
        *[other] { $count } drives
     }
-azdrive-status-drive-selected = "{ $name }" selected, { $drives }
+azdrive-status-drive-selected = “{ $name }” selected, { $drives }
 azdrive-status-pins = { $count ->
         [one] one pinned folder
        *[other] { $count } pinned folders
@@ -997,7 +986,7 @@ azdrive-status-transfers-failed = { $count ->
 azdrive-audio-no-output = no audio output
 azdrive-audio-cannot-play = The sound cannot play: { $why }
 azdrive-preview-select = Select a file to preview.
-azdrive-preview-loading = Loading the preview of "{ $name }"…
+azdrive-preview-loading = Loading the preview of “{ $name }”…
 azdrive-preview-mono = mono
 azdrive-preview-stereo = stereo
 azdrive-preview-channels = { $count } channels
@@ -1081,7 +1070,7 @@ azdrive-tile-at-root = { $kind }, { $count ->
 azdrive-this-pc-devices = Devices and drives
 azdrive-this-pc-network = Network locations
 azdrive-this-pc-no-cloud = No cloud drive yet.
-azdrive-this-pc-no-cloud-detail = Buy Azlin storage, or connect S3, WebDAV, Google Drive, GitHub or a database; keys and passwords stay in the system keyring.
+azdrive-this-pc-no-cloud-detail = Buy Azlin storage, or connect S3, WebDAV, Google Drive, GitHub or a database.
 azdrive-this-pc-add-drive = Add drive
 azdrive-quick-access-none = No folders pinned yet.
 azdrive-quick-access-none-detail = Open a folder and choose See more (...) > Pin to Quick access.
@@ -1121,8 +1110,8 @@ azdrive-side-unlock = Unlock with the recovery code…
 azdrive-side-rotate = I was hacked: new keys…
 azdrive-side-lockdown = Lock down with the recovery code…
 azdrive-side-contacts-recover = Recover with trusted contacts…
-azdrive-side-remove-drive = Remove "{ $name }"…
-azdrive-side-unpinned = "{ $name }" left Favorites
+azdrive-side-remove-drive = Remove “{ $name }”…
+azdrive-side-unpinned = “{ $name }” left Favorites
 azdrive-side-drop-folders = Drop folders on Favorites to pin them.
 azdrive-side-pinned = { $count ->
         [one] One folder pinned
@@ -1140,37 +1129,43 @@ azdrive-side-sources = Sources
 
 ## Keyring, results of the file operations
 
-azdrive-keyring-reading = Reading the keys of "{ $name }" from the keyring…
+azdrive-keyring-reading = Reading the keys of “{ $name }” from the keyring…
 azdrive-keyring-not-found = The keyring has no entry for it.
 azdrive-keyring-denied = The keyring refused
 azdrive-keyring-unavailable = No keyring is available on this system.
 azdrive-keyring-failed = The keyring reported an error.
-azdrive-keyring-unreadable = The keys of "{ $name }" cannot be read: { $detail }.
-azdrive-keyring-cannot-open = "{ $name }" cannot be opened:
+azdrive-keyring-unreadable = The keys of “{ $name }” cannot be read: { $detail }.
+azdrive-keyring-cannot-open = “{ $name }” cannot be opened:
 azdrive-keyring-token-gone = Its drive token is gone: on a device that has the drive, Options > Drives > Another device > Add… makes a join code; paste it here under Add a drive > Pick up a paid drive. Or remove the drive and add it again.
+azdrive-keys-gone = The keys of this drive are not on this computer
+azdrive-keys-gone-detail = On a device that has the drive, make a join code: Options > Drives > Another device
+azdrive-keys-gone-enter = Enter join code
+azdrive-keys-gone-code = Join code
+azdrive-keys-gone-join = Join
+azdrive-keys-gone-form = Enter keys
 azdrive-keyring-enter-keys = Enter its keys again.
 azdrive-keyring-not-forgotten = A key of the removed drive could not be taken out of the keyring:
 azdrive-keyring-forget-by-hand = It stays there until you remove it in the system's keychain app.
-azdrive-forget-keys-kept = The keys of "{ $name }" and the months paid for it stay on this computer: they may be the only way into the drive. They go once its recovery code is checked and known to the token server, no key change is unfinished, and the months paid are in the drive too. Add the drive again, finish what is open, check the code, then remove the drive once more. If a key change that was never finished is what keeps them, only a new key change ends it: the drive's menu, "I was hacked: new keys".
+azdrive-forget-keys-kept = The keys of “{ $name }” and the months paid for it stay on this computer: they may be the only way into the drive. They go once its recovery code is checked and known to the token server, no key change is unfinished, and the months paid are in the drive too. Add the drive again, finish what is open, check the code, then remove the drive once more. If a key change that was never finished is what keeps them, only a new key change ends it: the drive's menu, “I was hacked: new keys”.
 azdrive-forget-busy-title = Removing the drive
-azdrive-forget-busy = Taking "{ $name }" off this computer: its keys, copies, indexes and settings.
-azdrive-forget-failed = "{ $name }" is still on the list: { $why }. Remove it again to try the rest.
+azdrive-forget-busy = Taking “{ $name }” off this computer: its keys, copies, indexes and settings.
+azdrive-forget-failed = “{ $name }” is still on the list: { $why }. Remove it again to try the rest.
 azdrive-forget-grant-kept = Another drive of yours is signed in at { $provider }, so this drive's sign-in was kept: it may be the same one. To end it, remove the app under the apps with access in your { $provider } account.
 azdrive-forget-grant-in-account = { $provider } cannot end a sign-in from here. To end this drive's, remove the app under the apps with access in your account: { $page }
 azdrive-forget-grant-not-ended = The sign-in to { $provider } could not be ended ({ $why }): it stays valid until you remove the app under the apps with access in your { $provider } account.
 azdrive-side-sign-in-again = Sign in again…
-azdrive-keyring-saved = "{ $name }" is saved; its keys are in the system keyring.
-azdrive-keyring-not-saved = The keys of "{ $name }" could not be saved:
+azdrive-keyring-saved = “{ $name }” is saved; its keys are in the system keyring.
+azdrive-keyring-not-saved = The keys of “{ $name }” could not be saved:
 azdrive-keyring-kept-until-close = They are kept until AzDrive closes.
 azdrive-keyring-bridge-unreadable = The bridge's password could not be read:
-azdrive-keyring-bridge-new = "azul-bridge password" makes a new one.
+azdrive-keyring-bridge-new = “azul-bridge password” makes a new one.
 azdrive-unlock = Unlock
 azdrive-unlock-drives = Unlock drives
-azdrive-unlock-bar-one = "{ $name }" is locked: its keys are in this computer's keychain, and AzDrive reads them when you unlock it.
+azdrive-unlock-bar-one = “{ $name }” is locked: its keys are in this computer's keychain, and AzDrive reads them when you unlock it.
 azdrive-unlock-bar-many = { $count } drives are locked: their keys are in this computer's keychain, and AzDrive reads them when you unlock them.
 azdrive-unlock-locked = This drive is locked
 azdrive-unlock-locked-detail = Its keys are in this computer's keychain. Unlock reads them; the system may ask for your password or Touch ID.
-azdrive-locked = "{ $name }" is locked: its keys left AzDrive's memory.
+azdrive-locked = “{ $name }” is locked: its keys left AzDrive's memory.
 azdrive-side-unlock-keys = Unlock
 azdrive-side-lock-keys = Lock
 azdrive-presence-forget = remove a drive and its keys
@@ -1196,17 +1191,20 @@ azdrive-deleted-for-good = { $count ->
 azdrive-deleted-with-history = Deleted { $count ->
         [one] one item
        *[other] { $count } items
-    }. "Restore as of…" in the drive's menu brings { $count ->
+    }. “Restore as of…” in the drive's menu brings { $count ->
         [one] it
        *[other] them
     } back for { $days } days.
 azdrive-trashed = { $count ->
         [one] Moved one item
        *[other] Moved { $count } items
-    } to the trash folder. Ctrl+Z brings them back.
+    } to the trash folder. Undo brings { $count ->
+        [one] it
+       *[other] them
+    } back.
 azdrive-delete-failed = Could not delete:
-azdrive-rename-failed = "{ $name }" could not be renamed:
-azdrive-create-failed = "{ $name }" could not be created:
+azdrive-rename-failed = “{ $name }” could not be renamed:
+azdrive-create-failed = “{ $name }” could not be created:
 azdrive-undone = Undone
 azdrive-restoring-from-trash = Putting back { $count ->
         [one] one item
@@ -1218,13 +1216,13 @@ azdrive-restored-from-trash = { $count ->
     }
 azdrive-restore-trash-failed = Could not put back:
 azdrive-undo-failed = Could not undo:
-azdrive-zipped = Compressed into "{ $name }" ({ $size }).
+azdrive-zipped = Compressed into “{ $name }” ({ $size }).
 azdrive-zip-failed = Could not compress:
 azdrive-settings-not-saved = The settings could not be saved:
 azdrive-index-not-removed = The index could not be removed: { $detail }
 azdrive-drives-file-unreadable = The drives file could not be read: { $detail }
 azdrive-name-empty = A name cannot be empty.
-azdrive-name-reserved = "{ $name }" is reserved
+azdrive-name-reserved = “{ $name }” is reserved
 azdrive-name-forbidden-chars = A name cannot contain any of these characters: \ / : * ? " < > |
 azdrive-name-control-chars = A name cannot contain control characters.
 azdrive-name-unusable = This computer cannot use this name: { $why }
@@ -1232,15 +1230,15 @@ azdrive-copy-word = Copy
 
 ## Periods and lockdowns
 
-azdrive-new-device = A new device was added to "{ $drive }" ({ $member }). Not you? Lock the drive down in AzDrive: the drive's menu, "I was hacked".
-azdrive-recovery-used = The recovery code of "{ $drive }" was used to lock it down. In { $hours ->
+azdrive-new-device = A new device was added to “{ $drive }” ({ $member }). Not you? Lock the drive down in AzDrive: the drive's menu, “I was hacked”.
+azdrive-recovery-used = The recovery code of “{ $drive }” was used to lock it down. In { $hours ->
         [0] less than an hour
         [one] an hour
        *[other] { $hours } hours
     } ({ $at }) that device takes the drive and every other device loses it. If that was not you, cancel it in AzDrive now.
 azdrive-lockdown-pending = A lockdown with the recovery code is pending until { $until }: then every other device loses this drive. If that was not you, cancel it now with your recovery code.
 azdrive-lockdown-cancel = Cancel lockdown
-azdrive-period-not-bought = The next month of "{ $drive }" could not be bought { $tries } times in a row: { $why }. AzDrive tries again every hour.
+azdrive-period-not-bought = The next month of “{ $drive }” could not be bought { $tries } times in a row: { $why }. AzDrive tries again every hour.
 azdrive-lockdown-cancelled = The lockdown with the recovery code was canceled. If you did not start it, someone has your recovery code: make a new one (Drive menu > I was hacked: new keys).
 
 ## Use with other programs
@@ -1286,7 +1284,7 @@ azdrive-health-new-code = make a new recovery code
 azdrive-health-older-code = make a new recovery code: this one is the older, shorter kind (128 bits, 26 characters)
 azdrive-health-not-registered = the token server does not have the recovery code yet: AzDrive sends it again at every start
 azdrive-kit-not-active-yet = The emergency kit comes once the token server has this code (AzDrive is registering it, and tries again at every start): until then the code cannot lock the drive down or find it.
-azdrive-enc-key-refused = The token server refused the recovery code of "{ $name }" ({ $why }): make a new code (the drive's menu: I was hacked: new keys) and print its kit.
+azdrive-enc-key-refused = The token server refused the recovery code of “{ $name }” ({ $why }): make a new code (the drive's menu: I was hacked: new keys) and print its kit.
 azdrive-invite-title = Add a device
 azdrive-invite-making = Making a join code…
 azdrive-invite-what = On your other device, open AzDrive > Add drive > Join with code, then paste this join code for “{ $name }” (or scan the QR code / open the file). This single-use code contains the drive key—never send it by email or to someone else.
@@ -1319,11 +1317,11 @@ azdrive-kit-title = Azlin Emergency Kit
 azdrive-kit-generic-name = your Azlin drive
 azdrive-kit-only-key = This is the only key to your files. Azlin can't reset it: without this code and without your devices nobody can open them, Azlin neither.
 azdrive-kit-keep-apart = Keep it apart from your computers and phones: in a drawer at home, in a safe, or on a USB stick kept somewhere safe. Never type it into a website and never send it to anyone.
-azdrive-kit-how-to-use = To use it, in AzDrive: the drive's menu, then "Unlock with the recovery code" on a computer the drive is on, or "Lock down with the recovery code" when your devices are lost or in someone else's hands.
+azdrive-kit-how-to-use = To use it, in AzDrive: the drive's menu, then “Unlock with the recovery code” on a computer the drive is on, or “Lock down with the recovery code” when your devices are lost or in someone else's hands.
 azdrive-kit-whoever-has-it = Whoever has this page can ask for your drive. Your devices are told at once, and a recovery with it waits 48 hours so that they can stop it.
 azdrive-kit-code-label = Recovery code
 azdrive-kit-qr-label = The same code as a QR code
-azdrive-kit-for-drive = For the drive "{ $name }", made on { $made }.
+azdrive-kit-for-drive = For the drive “{ $name }”, made on { $made }.
 azdrive-kit-for-generic = For { $name }, made on { $made }.
 azdrive-kit-no-pdf = azul's PDF writer made no file (a build without its `pdf` feature?).
 azdrive-kit-print = Print…
@@ -1338,26 +1336,26 @@ azdrive-kit-usb-title = Save it to a USB stick
 azdrive-kit-writing = Writing it to { $folder }…
 azdrive-kit-written = It is on the stick: { $path }
 azdrive-kit-not-written = It was not written: { $why }
-azdrive-drill-what = A short check that the recovery code of "{ $name }" still works: type it from your emergency kit (any case, with or without dashes). It is checked on this computer and kept nowhere.
+azdrive-drill-what = A short check that the recovery code of “{ $name }” still works: type it from your emergency kit (any case, with or without dashes). It is checked on this computer and kept nowhere.
 azdrive-drill-code = The recovery code
 azdrive-drill-later = Later
 azdrive-drill-stop = Stop the checks
 azdrive-drill-check = Check
 azdrive-drill-title = Do you still have your recovery kit?
 azdrive-drill-passed-title = Your recovery kit works
-azdrive-drill-passed-next = That is the recovery code of "{ $name }". AzDrive asks again on { $day }.
-azdrive-drill-passed = That is the recovery code of "{ $name }".
+azdrive-drill-passed-next = That is the recovery code of “{ $name }”. AzDrive asks again on { $day }.
+azdrive-drill-passed = That is the recovery code of “{ $name }”.
 azdrive-drill-not-the-code = That is not this drive's recovery code. If your kit is lost, make a new code (the drive's menu: I was hacked: new keys) and print its kit.
 azdrive-drill-not-a-code = Invalid recovery code: expected 52 letters and digits in 13 groups of four. A code of 26 letters and digits in five groups, made before 2026-12, works too.
 azdrive-drill-not-this-drives = That is not this drive's recovery code.
-azdrive-drill-wrap-of-another-key = The recovery key stored in this drive matches a different drive key than this computer holds, so this code cannot unlock it here. Rejoin from a computer with the current key, or make a new code via "I was hacked: new keys".
+azdrive-drill-wrap-of-another-key = The recovery key stored in this drive matches a different drive key than this computer holds, so this code cannot unlock it here. Rejoin from a computer with the current key, or make a new code via “I was hacked: new keys”.
 azdrive-drill-not-checked = The code could not be checked
 azdrive-drill-stopped = No more checks of the recovery code: two printed shares are a second way in.
 azdrive-method-test = Test
 azdrive-method-add = Add…
 azdrive-method-remove = Remove
 azdrive-method-count-again = Count again
-azdrive-recovery-none = No encrypted drive yet: an Azlin drive's menu in the source list offers "Encrypt this drive".
+azdrive-recovery-none = No encrypted drive yet: an Azlin drive's menu in the source list offers “Encrypt this drive”.
 azdrive-recovery-section = Recovery
 azdrive-recovery-held-section = Shares you hold for others
 
@@ -1377,13 +1375,13 @@ azdrive-contacts-file-unreadable = The file for { $name } could not be read: { $
 azdrive-contacts-key-twice = { $name } has the contact key of someone above.
 azdrive-contacts-two-shares = Two shares give the code back: paste the replies of two contacts (or type their printed shares).
 azdrive-contacts-shares-no-code = These two shares do not give a code back: one is mistyped, or of a code made before the last one.
-azdrive-contacts-label-drive = the drive "{ $name }"
+azdrive-contacts-label-drive = the drive “{ $name }”
 azdrive-contacts-label-generic = an Azlin drive
 azdrive-share-title = Azlin Recovery Share
 azdrive-share-subtitle = Share { $index } of { $of }, for { $name }, made on { $day }.
 azdrive-share-one-of-three = This is one of three recovery shares for { $drive }. One share cannot unlock it alone; any two together restore the recovery code.
 azdrive-share-keep-safe = Keep it somewhere safe. The owner of the drive may ask you for it one day, when their computers and their kit are lost. Give it only to them: meet them, or call them on a number you know - never because of an email or a message you did not expect.
-azdrive-share-how-to-use = They type the text below into AzDrive (the drive's menu, then "Recover with trusted contacts"), or scan the QR code. Their devices are told, and the recovery waits 48 hours.
+azdrive-share-how-to-use = They type the text below into AzDrive (the drive's menu, then “Recover with trusted contacts”), or scan the QR code. Their devices are told, and the recovery waits 48 hours.
 azdrive-share-label = The share
 azdrive-share-qr-label = The same share as a QR code
 azdrive-contacts-forgotten = The trusted contacts are no longer counted. The shares they hold still give back the recovery code: to make them useless, make a new code (the drive's menu: I was hacked: new keys).
@@ -1397,12 +1395,12 @@ azdrive-contacts-key-placeholder = Contact key file (empty: print it)
 azdrive-contacts-choose = Choose…
 azdrive-contacts-choose-title = Contact key file
 azdrive-contacts-make = Make the shares
-azdrive-contacts-add-title = Trusted contacts for "{ $name }"
+azdrive-contacts-add-title = Trusted contacts for “{ $name }”
 azdrive-contacts-made-what = Hand each piece to its person. A sealed one opens only in their AzDrive: send it by any message. A printed one is paper: give it to them yourself.
 azdrive-contacts-made-row = { $name } - share { $index } of { $of }
 azdrive-contacts-made-row-handed = { $name } - share { $index } of { $of } (handed over)
 azdrive-contacts-done = Done
-azdrive-contacts-made-title = The shares of "{ $name }"
+azdrive-contacts-made-title = The shares of “{ $name }”
 azdrive-contacts-key-title = Your contact key for them
 azdrive-contacts-key-what = Save this public key as a file and send the file to the person who asked you to be their trusted contact, so their AzDrive can seal a recovery share only this computer can open. Then save the share they send back under Options > Drives > Take a share.
 azdrive-contacts-key-file = { $name } ({ $size } bytes)
@@ -1425,8 +1423,8 @@ azdrive-contacts-recover-test-what = Test trusted contacts by sending this reque
 azdrive-contacts-recover-what = Send this request to two of your trusted contacts, and call them or meet them: they answer only when the safety number on their screen is this one.
 azdrive-contacts-answers = Their answers (azlin-share-reply:...), or printed shares (S1-..., S2-...)
 azdrive-contacts-recover = Recover
-azdrive-contacts-test-title = Test the trusted contacts of "{ $name }"
-azdrive-contacts-recover-title = Recover "{ $name }" with trusted contacts
+azdrive-contacts-test-title = Test the trusted contacts of “{ $name }”
+azdrive-contacts-recover-title = Recover “{ $name }”
 azdrive-contacts-rebuilt-what =
     Your trusted contacts recovered the code for “{ $name }”. The lockdown is pending{ $until ->
         [none] { "" }
@@ -1470,7 +1468,7 @@ azdrive-enc-err-code-mismatch = That recovery code does not match the drive's re
 azdrive-enc-err-no-lockdown-pending = No lockdown is pending any more. Either it was called off, or its notice ended and the drive was handed over - the token server does not say which. Look at the drive's devices before you rely on either.
 azdrive-enc-err-no-recovery-key = The drive has no recovery key at its token server (its recovery sheet was made before AzDrive registered one).
 azdrive-enc-groups-and = { $rest } and { $last }
-azdrive-enc-confirm-title = Encrypt "{ $name }"?
+azdrive-enc-confirm-title = Encrypt “{ $name }”?
 azdrive-enc-confirm-cannot-tell = This drive already has files and shows no visible key files, and this computer has no key for it. If the drive is already encrypted, stop here and use “Unlock with the recovery code…”. Encrypt only if it was never encrypted before.
 azdrive-enc-confirm-1 = Its files are encrypted on this computer before they leave it: Azlin stores ciphertext under random names, without the files' names or folders.
 azdrive-enc-confirm-2 = This computer keeps the drive's key in its keyring. Other computers get it with a join code from one that has it.
@@ -1487,10 +1485,10 @@ azdrive-enc-written-down = I have written it down
 azdrive-enc-sheet-title = Recovery code
 azdrive-enc-unlock-what = This computer has no key for this drive. Type its recovery code (any case, with or without dashes) to keep the key here.
 azdrive-enc-unlock = Unlock
-azdrive-enc-unlock-title = Unlock "{ $name }"
+azdrive-enc-unlock-title = Unlock “{ $name }”
 azdrive-enc-lock-down = Lock down
-azdrive-enc-lockdown-title = Lock "{ $name }" down with the recovery code
-azdrive-enc-rotate-title = New keys for "{ $name }"?
+azdrive-enc-lockdown-title = Lock down “{ $name }”
+azdrive-enc-rotate-title = New keys for “{ $name }”?
 azdrive-enc-rotate-when = Use this when a computer, a phone or a key of this drive may be in someone else's hands.
 azdrive-enc-rotate-1 = 1. The drive is locked down: every other computer, every key and every shared link loses access at once.
 azdrive-enc-rotate-2 = 2. The drive gets a new key, and you get a NEW RECOVERY CODE. The old code stops working, and so do the further recovery codes you made (printed kits) and the shares your trusted contacts hold of the old code.
@@ -1499,28 +1497,28 @@ azdrive-enc-rotate-then = Then re-encrypting every file is recommended: afterwar
 azdrive-enc-rotate-history = Older versions of your files and the trash stay readable after the change, so a restore to a time before it works. They also stay readable to anyone who held the old key and can reach your storage, until they expire: new keys cannot take that back.
 azdrive-enc-rotate-button = Lock down, change keys
 azdrive-enc-reencrypt-title = Re-encrypt every file?
-azdrive-enc-reencrypt-why = Recommended after a compromise. The files of "{ $name }" are under the new key now, but each file still has its own old file key: whoever copied the drive's data and its old key before the lockdown could read those copies. Older versions in the drive's history stay readable with the old key until they expire.
+azdrive-enc-reencrypt-why = Recommended after a compromise. The files of “{ $name }” are under the new key now, but each file still has its own old file key: whoever copied the drive's data and its old key before the lockdown could read those copies. Older versions in the drive's history stay readable with the old key until they expire.
 azdrive-enc-reencrypt-how = Re-encrypting writes every file anew with new keys. It runs in the background and continues where it stopped if AzDrive closes.
 azdrive-enc-reencrypt-button = Re-encrypt everything
 azdrive-enc-only-azlin = Only an Azlin drive can be encrypted.
 azdrive-enc-only-azlin-lockdown = Only an Azlin drive can be locked down.
 azdrive-enc-rotating-title = Changing the drive's keys
 azdrive-enc-rotating = Locking the drive down, then making its new key and recovery code…
-azdrive-enc-reencrypting = The files of "{ $name }" are being re-encrypted in the background.
+azdrive-enc-reencrypting = The files of “{ $name }” are being re-encrypted in the background.
 azdrive-enc-encrypting-title = Encrypting the drive
 azdrive-enc-encrypting = Making the drive's keys (the recovery code's protection takes a few seconds)…
 azdrive-enc-groups-wrong = Groups { $groups } are not all the code's. Look at what you wrote down: the setup finishes when they are.
 azdrive-enc-migrating-title = Moving the files into the encryption
-azdrive-enc-migrating = The files of "{ $name }" are being encrypted. You can hide this: it continues in the background, and where it stopped if AzDrive closes.
+azdrive-enc-migrating = The files of “{ $name }” are being encrypted. You can hide this: it continues in the background, and where it stopped if AzDrive closes.
 azdrive-enc-unlocking-title = Unlocking the drive
 azdrive-enc-unlocking = Opening the drive's key with the recovery code…
 azdrive-enc-not-encrypted = The drive was not encrypted
-azdrive-enc-unlocked = "{ $name }" is unlocked on this computer.
+azdrive-enc-unlocked = “{ $name }” is unlocked on this computer.
 azdrive-enc-not-unlocked = The drive was not unlocked
 azdrive-enc-migrated = { $count ->
         [one] One file
        *[other] { $count } files
-    } of "{ $name }" { $count ->
+    } of “{ $name }” { $count ->
         [one] is
        *[other] are
     } encrypted{ $skipped ->
@@ -1528,9 +1526,9 @@ azdrive-enc-migrated = { $count ->
         [one] ; one left as it was (other contents under its name, or a name an encrypted drive cannot take)
        *[other] ; { $skipped } left as they were (other contents under their names, or names an encrypted drive cannot take)
     }.
-azdrive-enc-migrated-changed = Some changed meanwhile: "Encrypt" again moves them.
+azdrive-enc-migrated-changed = Some changed meanwhile: “Encrypt” again moves them.
 azdrive-enc-migrate-stopped = Encrypting files for “{ $name }” paused: { $why }. It will resume from here next time.
-azdrive-enc-rotated = "{ $name }" is locked down with new encryption keys: { $members } other devices/invites removed, { $codes } recovery codes removed, and { $links } share links revoked. Previous trusted contact shares are no longer valid; re-create them.
+azdrive-enc-rotated = “{ $name }” is locked down with new encryption keys: { $members } other devices/invites removed, { $codes } recovery codes removed, and { $links } share links revoked. Previous trusted contact shares are no longer valid; re-create them.
 azdrive-enc-rotated-mail = Incoming mail has a new drop key: give it to your mail Worker (AzMail, or azdrive cloud mail-drop).
 azdrive-enc-not-rotated = The new keys are not finished
 azdrive-enc-not-rotated-why = { $why }. Try again on this computer: a rotation that stopped continues where it stopped. Until it is done, do not rely on the old recovery code; the code shown at the end is the one to keep.
@@ -1538,7 +1536,7 @@ azdrive-enc-rotated-left-over = The new keys are in place. These leftovers of th
 azdrive-enc-reencrypted = { $count ->
         [one] One file
        *[other] { $count } files
-    } of "{ $name }" { $count ->
+    } of “{ $name }” { $count ->
         [one] has
        *[other] have
     } new keys: the files as they are now no longer open with the old key. Their older versions and the trash still do, until they expire.
@@ -1547,8 +1545,8 @@ azdrive-enc-reencrypt-damaged = { $count ->
        *[other] { $count } damaged files were
     } left as they were.
 azdrive-enc-reencrypt-stopped = Re-encrypting “{ $name }” paused: { $why }. It will resume from here next time.
-azdrive-enc-key-not-registered = The recovery code of "{ $name }" is not registered yet ({ $why }): AzDrive sends it again at the next start and every day. Until then it unlocks the drive's files but cannot lock the drive down, and the drive's health is red.
-azdrive-enc-locked-title = "{ $name }" is locked down
+azdrive-enc-key-not-registered = The recovery code of “{ $name }” is not registered yet ({ $why }): AzDrive sends it again at the next start and every day. Until then it unlocks the drive's files but cannot lock the drive down, and the drive's health is red.
+azdrive-enc-locked-title = “{ $name }” is locked down
 azdrive-enc-locked = The lockdown with the recovery code is pending{ $until ->
         [none] { "" }
        *[other] { " " }until { $until }
@@ -1562,9 +1560,9 @@ azdrive-enc-locking = Signing the lockdown with the recovery code…
 
 ## A user's own errors
 
-azdrive-err-not-found = "{ $name }" does not exist.
-azdrive-err-invalid-name = "{ $name }" is not a valid name: { $reason }
-azdrive-err-range = The requested range is outside "{ $name }".
+azdrive-err-not-found = “{ $name }” does not exist.
+azdrive-err-invalid-name = “{ $name }” is not a valid name: { $reason }
+azdrive-err-range = The requested range is outside “{ $name }”.
 azdrive-err-io = File error: { $detail }
 azdrive-err-unsupported = Not supported yet: { $detail }
 
@@ -1584,19 +1582,19 @@ azdrive-enc-your-current-recovery-code = Your current recovery code, if you have
 azdrive-enc-token-server-takes-new = The token server accepts the new code only when signed by the current one. Without it, the drive still gets new keys, but the old code can keep locking down the drive and canceling lockdowns.
 azdrive-enc-sheet-title-new = Your new drive's recovery code
 azdrive-enc-code-copied = Copied: paste it into your password manager now - the clipboard is cleared in a minute.
-azdrive-enc-cancel-title = Cancel the lockdown of "{ $name }"
+azdrive-enc-cancel-title = Cancel the lockdown of “{ $name }”
 azdrive-enc-finishing-title = Finishing the drive's encryption
 azdrive-enc-finishing = Creating a new confirmed recovery code (the previous unconfirmed code is invalidated)…
 azdrive-enc-setting-up-title = Setting up the drive's encryption
 azdrive-enc-setting-up = Every file of the drive is encrypted on this computer before it leaves it. Making the drive's keys and its recovery code (a few seconds)…
-azdrive-enc-new-drive-ready = "{ $name }" is ready: encrypted on this computer, its recovery kit set up.
-azdrive-enc-err-keeps-previous-code = the token server keeps the drive's previous recovery code: it takes a new one only signed with the current one (type it under "I was hacked: new keys")
+azdrive-enc-new-drive-ready = “{ $name }” is ready: encrypted on this computer, its recovery kit set up.
+azdrive-enc-err-keeps-previous-code = the token server keeps the drive's previous recovery code: it takes a new one only signed with the current one (type it under “I was hacked: new keys”)
 azdrive-enc-not-current-code = That is not the current recovery code; older rotated codes no longer work.
 azdrive-enc-new-drive-not-encrypted = { $why }. The drive was created, but it is not encrypted yet. Choose “Encrypt this drive…” from its menu before adding files.
-azdrive-enc-new-drive-encrypted-elsewhere = { $name } was encrypted on the computer it was bought on. Open it here with an invite from that computer, or with its recovery code: "Unlock with the recovery code…" in its menu.
-azdrive-enc-new-code-old-key = The stored recovery key for "{ $name }" uses a different drive key than this computer has. Rejoin from an updated device or unlock with the recovery code; no changes were made.
-azdrive-enc-new-code-wrap-moved = The recovery key for "{ $name }" changed concurrently, so the key was not replaced. Reopen the drive and try again.
-azdrive-enc-new-code-failed = A new recovery code for "{ $name }" was not made: { $why }. The drive is encrypted and your files are not affected; AzDrive makes the code again the next time the drive is opened.
+azdrive-enc-new-drive-encrypted-elsewhere = { $name } was encrypted on the computer it was bought on. Open it here with an invite from that computer, or with its recovery code: “Unlock with the recovery code…” in its menu.
+azdrive-enc-new-code-old-key = The stored recovery key for “{ $name }” uses a different drive key than this computer has. Rejoin from an updated device or unlock with the recovery code; no changes were made.
+azdrive-enc-new-code-wrap-moved = The recovery key for “{ $name }” changed concurrently, so the key was not replaced. Reopen the drive and try again.
+azdrive-enc-new-code-failed = A new recovery code for “{ $name }” was not made: { $why }. The drive is encrypted and your files are not affected; AzDrive makes the code again the next time the drive is opened.
 azdrive-enc-no-token-server-here = The drive's token server is not known here.
 azdrive-enc-cancelling-title = Canceling the lockdown
 azdrive-enc-cancelling = Signing the cancelation with the recovery code…
@@ -1631,15 +1629,15 @@ azdrive-ban-copy-folder = Azlin drive
 azdrive-ban-copy-everything = Copy everything…
 azdrive-ban-copy-title = Copy everything to this computer
 azdrive-ban-copy-not-opened = The drive could not be opened to copy its files.
-azdrive-archive-grace = "{ $drive }" was paid until { $paid }. It stays writable until { $read_only }, then it is read-only. On { $locked } it is locked: its files are moved to one offline copy and come back only after payment, which can take some days. Renew it to keep it as it is.
-azdrive-archive-read-only = "{ $drive }" is read-only since { $read_only } because it is unpaid: its files can still be read and copied. On { $locked } it is locked: its files are moved to one offline copy and come back only after payment, which can take some days. Renew it now, or keep a copy of your files on this computer.
+azdrive-archive-grace = “{ $drive }” was paid until { $paid }. It stays writable until { $read_only }, then it is read-only. On { $locked } it is locked: its files are moved to one offline copy and come back only after payment, which can take some days. Renew it to keep it as it is.
+azdrive-archive-read-only = “{ $drive }” is read-only since { $read_only } because it is unpaid: its files can still be read and copied. On { $locked } it is locked: its files are moved to one offline copy and come back only after payment, which can take some days. Renew it now, or keep a copy of your files on this computer.
 azdrive-archive-rescue-running = AzDrive is copying this drive's files to { $folder }: { $copied } of { $total } so far.
 azdrive-archive-rescue-done = Every file of this drive is copied to { $folder }.
 azdrive-archive-rescue-missing = { $missing ->
         [one] 1 file is
        *[other] { $missing } files are
     } not copied to { $folder } yet ({ $names }). AzDrive tries again at its next look.
-azdrive-archive-rescue-no-space = This computer has too little free space to copy the drive: { $needed } needed, { $free } free. Free some space, or copy it elsewhere with "Copy everything to this computer".
+azdrive-archive-rescue-no-space = This computer has too little free space to copy the drive: { $needed } needed, { $free } free. Free some space, or copy it elsewhere with “Copy everything to this computer”.
 azdrive-archive-rescue-why-disk-space = could not read available disk space
 azdrive-archive-rescue-note-room-unknown = the free space of the disk cannot be read: the copy begins without the look at its room ({ $why })
 azdrive-archive-rescue-note-unrecorded = { $count ->
@@ -1649,28 +1647,28 @@ azdrive-archive-rescue-note-unrecorded = { $count ->
 azdrive-archive-rescue-problem-record = AzDrive tried to copy this drive's files to { $folder }, but the backup record cannot be read now: { $why }; copy skipped. AzDrive tries again at its next look.
 azdrive-archive-rescue-problem-list = AzDrive could not copy this drive's files to { $folder }: the drive's list cannot be read ({ $why }). AzDrive tries again at its next look.
 azdrive-archive-open-copy = Open the copy
-azdrive-archive-locked = "{ $drive }" was locked on { $locked } because it stayed unpaid since { $paid }: its files were moved to one offline copy. To get it back, prove that it is yours and pay for the time it was kept for you ({ $months ->
+azdrive-archive-locked = “{ $drive }” was locked on { $locked } because it stayed unpaid since { $paid }: its files were moved to one offline copy. To get it back, prove that it is yours and pay for the time it was kept for you ({ $months ->
         [one] 1 month
        *[other] { $months } months
     }). Restoring it can take some days. Files you copied to this computer stay where they are.
-azdrive-archive-locked-proven = "{ $drive }" is proven to be yours. It was locked on { $locked } after staying unpaid since { $paid }: pay at least { $months ->
+azdrive-archive-locked-proven = “{ $drive }” is proven to be yours. It was locked on { $locked } after staying unpaid since { $paid }: pay at least { $months ->
         [one] 1 month
        *[other] { $months } months
     } to get it back. Restoring it can take some days.
-azdrive-archive-restore-pending = Your payment arrived: "{ $drive }" is being brought back from its offline copy. This can take some days; AzDrive opens it as soon as it is back.
-azdrive-archive-back = "{ $drive }" is back. Its files are where you left them.
+azdrive-archive-restore-pending = Your payment arrived: “{ $drive }” is being brought back from its offline copy. This can take some days; AzDrive opens it as soon as it is back.
+azdrive-archive-back = “{ $drive }” is back. Its files are where you left them.
 azdrive-archive-get-back = Get my drive back
 azdrive-archive-pay = Pay to get it back
-azdrive-archive-proving = Proving that "{ $drive }" is yours…
-azdrive-archive-proof-failed = "{ $drive }" could not be proven yours: { $why }
-azdrive-archive-no-key-here = This computer has no key of "{ $drive }". Type the drive's recovery code to prove it is yours.
-azdrive-archive-no-key-at-all = "{ $drive }" has neither a recovery code nor a device key to verify ownership, so it cannot be restored.
-azdrive-archive-wrong-key = That key is not one of "{ $drive }": use the recovery code of this drive, or a computer that used it before it was locked.
-azdrive-archive-try-again = The proof for "{ $drive }" ran out of time. Try again.
-azdrive-archive-not-locked = "{ $drive }" is already unlocked.
-azdrive-archive-not-paid = The payment for "{ $drive }" has not arrived yet: once it is paid, AzDrive names it in the proof again.
-azdrive-archive-other-tier = This payment is for another size than "{ $drive }": a locked drive comes back in its own size; change it once the drive is back.
-azdrive-archive-code-title = Get "{ $name }" back
+azdrive-archive-proving = Proving that “{ $drive }” is yours…
+azdrive-archive-proof-failed = “{ $drive }” could not be proven yours: { $why }
+azdrive-archive-no-key-here = This computer has no key of “{ $drive }”. Type the drive's recovery code to prove it is yours.
+azdrive-archive-no-key-at-all = “{ $drive }” has neither a recovery code nor a device key to verify ownership, so it cannot be restored.
+azdrive-archive-wrong-key = That key is not one of “{ $drive }”: use the recovery code of this drive, or a computer that used it before it was locked.
+azdrive-archive-try-again = The proof for “{ $drive }” ran out of time. Try again.
+azdrive-archive-not-locked = “{ $drive }” is already unlocked.
+azdrive-archive-not-paid = The payment for “{ $drive }” has not arrived yet: once it is paid, AzDrive names it in the proof again.
+azdrive-archive-other-tier = This payment is for another size than “{ $drive }”: a locked drive comes back in its own size; change it once the drive is back.
+azdrive-archive-code-title = Get “{ $name }” back
 azdrive-archive-code-why = This drive was locked because it stayed unpaid. Azlin keeps no name or address of anyone, so only the drive's recovery code proves that it is yours. Type it, then pay to get the drive back.
 azdrive-archive-sync-locked = Locked since { $locked }: its files are in one offline copy, the ones here stay
 azdrive-archive-sync-restoring = Coming back from its offline copy
@@ -1684,14 +1682,14 @@ azdrive-usage-used = { $about ->
        *[no] { $used } used of { $quota }
     }
 azdrive-usage-original = your files are { $size } before compression
-azdrive-usage-nearly-full = "{ $name }": The drive is nearly full ({ $about ->
+azdrive-usage-nearly-full = “{ $name }”: The drive is nearly full ({ $about ->
         [yes] about { $used } of { $quota } used, counted after compression, estimated on this computer
        *[no] { $used } of { $quota } used, counted after compression
     }): free up space{ $bigger ->
         [none] .
        *[other] { " " }or move it to { $bigger } (Renew, then choose it).
     }
-azdrive-usage-full = "{ $name }": The drive is full ({ $about ->
+azdrive-usage-full = “{ $name }”: The drive is full ({ $about ->
         [yes] about { $used } of { $quota } used, counted after compression, estimated on this computer
        *[no] { $used } of { $quota } used, counted after compression
     }): new files are refused until space is freed{ $bigger ->
@@ -1717,7 +1715,7 @@ azdrive-cash-copy-subtitle = Checkout { $checkout }, made on { $made }.
 azdrive-cash-copy-bought = You bought: { $bought }. The amount: { $amount } ({ $words }).
 azdrive-cash-copy-keep = Keep this; AzDrive picks up your drive once the money arrived.
 azdrive-cash-copy-daily = Postal cash takes a few days to arrive; AzDrive checks status daily with no separate notification, so check back in a day or two.
-azdrive-cash-copy-lost = If this computer is lost: on another computer, in AzDrive, Add drive > "Pick up a paid drive", then type the code below or scan its QR code.
+azdrive-cash-copy-lost = If this computer is lost: on another computer, in AzDrive, Add drive > “Pick up a paid drive”, then type the code below or scan its QR code.
 azdrive-cash-copy-key = The claim code is the key to the drive: whoever has it can pick the drive up. Keep this page like a key, never send the code to anyone and never post it with the cash.
 azdrive-cash-copy-label = Claim code
 azdrive-cash-copy-qr = The same claim code as a QR code: a phone's camera reads it, and AzDrive takes the text it shows as it is.
@@ -1767,7 +1765,7 @@ azdrive-add-title = Add a drive
 azdrive-add-buy-title = Buy storage
 azdrive-add-sources-title = Connect a data source
 azdrive-add-claim-title = Pick up a paid drive
-azdrive-add-keys-again = Enter the keys of "{ $name }" again
+azdrive-add-keys-again = Enter the keys of “{ $name }” again
 azdrive-add-connect = Connect { $name }
 azdrive-add-buy-detail = Azlin cloud storage from 100 GB - the first month is free
 azdrive-add-connect-title = Connect data source
@@ -1820,8 +1818,8 @@ azdrive-add-sign-in-unsupported = This computer cannot run the sign-in: { $why }
 azdrive-add-sign-in-unfinished = The sign-in did not finish: { $why }.
 azdrive-add-sign-in-token-failed = The sign-in's token request failed: { $why }
 azdrive-add-no-config-folder = There is no configuration folder to save the drive in.
-azdrive-add-drive-with-session = "{ $name }" is a drive now; its session is in the system keyring.
-azdrive-add-drive-ready = "{ $name }" is ready: it is in the source list.
+azdrive-add-drive-with-session = “{ $name }” is a drive now; its session is in the system keyring.
+azdrive-add-drive-ready = “{ $name }” is ready: it is in the source list.
 azdrive-add-no-token-server = No Azlin token server is set: start AzDrive with --token-url, set AZLIN_TOKEN_URL, or name one in the endpoints of the shared Azlin config.
 azdrive-add-choose-tier = Choose a tier first.
 azdrive-add-give-name = Give the drive a name.
@@ -1907,36 +1905,36 @@ azdrive-add-move-tier-price = Move to { $quota } - { $price }
 azdrive-tier-wait = Tell me when it is back
 azdrive-add-tier-closed = { $tier } is sold out for now.
 azdrive-renew = Renew
-azdrive-renew-period-end = "{ $drive }" is paid until { $at }. Renew it to keep writing to it after that.
-azdrive-renew-read-only = "{ $drive }" turns read-only on { $at } unless it is renewed. Its files stay readable.
-azdrive-renew-closing = "{ $drive }" is locked on { $at } unless it is renewed: its files are then moved to one offline copy and come back only after payment, which can take some days. Copy what you need, or renew it now.
+azdrive-renew-period-end = “{ $drive }” is paid until { $at }. Renew it to keep writing to it after that.
+azdrive-renew-read-only = “{ $drive }” turns read-only on { $at } unless it is renewed. Its files stay readable.
+azdrive-renew-closing = “{ $drive }” is locked on { $at } unless it is renewed: its files are then moved to one offline copy and come back only after payment, which can take some days. Copy what you need, or renew it now.
 azdrive-months-renewed = { $months ->
-        [one] 1 month is bought for "{ $drive }". It is added a week before the paid period ends.
-       *[other] { $months } months are bought for "{ $drive }". Each month is added a week before the paid period ends.
+        [one] 1 month is bought for “{ $drive }”. It is added a week before the paid period ends.
+       *[other] { $months } months are bought for “{ $drive }”. Each month is added a week before the paid period ends.
     }
 azdrive-months-renewed-next-look = { $months ->
-        [one] 1 month is bought for "{ $drive }". It is added at the next look at the drive, within a few hours.
-       *[other] { $months } months are bought for "{ $drive }". The first is added at the next look at the drive, within a few hours, and each next one a week before the paid period ends.
+        [one] 1 month is bought for “{ $drive }”. It is added at the next look at the drive, within a few hours.
+       *[other] { $months } months are bought for “{ $drive }”. The first is added at the next look at the drive, within a few hours, and each next one a week before the paid period ends.
     }
 azdrive-tier-change-bought = Purchased the new tier for “{ $drive }”. Changes take effect automatically within a few hours (immediately for upgrades; at the end of the billing period for downgrades).
-azdrive-tier-change-waits = "{ $drive }" moves to its smaller tier at the end of its paid period, from { $at }.
-azdrive-tier-change-too-full = "{ $drive }" does not fit its smaller tier yet: free { $free } first. The new tier waits.
-azdrive-tier-changed = "{ $drive }" is on { $tier } now{ $days ->
+azdrive-tier-change-waits = “{ $drive }” moves to its smaller tier at the end of its paid period, from { $at }.
+azdrive-tier-change-too-full = “{ $drive }” does not fit its smaller tier yet: free { $free } first. The new tier waits.
+azdrive-tier-changed = “{ $drive }” is on { $tier } now{ $days ->
         [0] .
        *[other] ; its remaining paid time counts { $days } days of it.
     }
 azdrive-plan-cancel = Cancel the monthly plan
 azdrive-plan-cancelled = The monthly plan is canceled: no further charges will be made, and your paid months remain.
 azdrive-plan-not-cancelled = The monthly plan was not canceled: { $why }
-azdrive-confirm-notice = Your bank wants you to confirm the monthly payment for "{ $drive }". Confirm it to keep the drive paid.
-azdrive-confirm-warning = The monthly payment for "{ $drive }" is not confirmed. Your bank wants you to confirm it. The drive turns read-only on { $readonly }. It is locked on { $locked }.
-azdrive-confirm-alarm = "{ $drive }" is read-only. The monthly payment is not confirmed. Confirm it to write to the drive again. The drive is locked on { $locked }.
-azdrive-confirm-locked = "{ $drive }" is locked. The monthly payment was never confirmed. Confirm it to pay. Then you can get the drive back.
+azdrive-confirm-notice = Your bank wants you to confirm the monthly payment for “{ $drive }”. Confirm it to keep the drive paid.
+azdrive-confirm-warning = The monthly payment for “{ $drive }” is not confirmed. Your bank wants you to confirm it. The drive turns read-only on { $readonly }. It is locked on { $locked }.
+azdrive-confirm-alarm = “{ $drive }” is read-only. The monthly payment is not confirmed. Confirm it to write to the drive again. The drive is locked on { $locked }.
+azdrive-confirm-locked = “{ $drive }” is locked. The monthly payment was never confirmed. Confirm it to pay. Then you can get the drive back.
 azdrive-confirm-payment = Confirm the payment
 azdrive-confirm-opened = Your bank's page is open in the browser. Confirm the payment there, then come back.
-azdrive-confirm-not-opened = The page could not be opened. Try "Confirm the payment" again.
-azdrive-confirm-done = The payment for "{ $drive }" is confirmed.
-azdrive-confirm-notify = "{ $drive }": your bank wants you to confirm the monthly payment.
+azdrive-confirm-not-opened = The page could not be opened. Try “Confirm the payment” again.
+azdrive-confirm-done = The payment for “{ $drive }” is confirmed.
+azdrive-confirm-notify = “{ $drive }”: your bank wants you to confirm the monthly payment.
 azdrive-price-notice-new = Price notice from Azlin: from { $at } your { $tier } costs { $price } at its next renewal. You may renew before then at your current price, or end it. { $note }
 azdrive-price-notice-ends = Price notice from Azlin: the sale of { $tier } ends on { $at }. Choose another tier at your next renewal. { $note }
 azdrive-tier-back = { $tier } is on sale again.
@@ -2200,14 +2198,14 @@ azdrive-keys-kit-title = Recover a drive with its emergency kit
 azdrive-keys-found-one = The kit's code belongs to this drive. Lock it down for this computer? Its other devices are told and may stop it within 48 hours; then the drive is this computer's.
 azdrive-keys-found-several = The kit's code belongs to these drives. Lock one down for this computer?
 azdrive-keys-found-title = The kit's drive
-azdrive-keys-add-title = Another recovery code for "{ $name }"
+azdrive-keys-add-title = Another recovery code for “{ $name }”
 azdrive-keys-add-what = A second emergency kit: a new recovery code that opens the drive as the first does - for a kit kept in another place. Type a recovery code the drive has now; then the new one shows once, to write down.
 azdrive-keys-add-button = Make the code
-azdrive-keys-findable-title = Let the kit find "{ $name }"
+azdrive-keys-findable-title = Let the kit find “{ $name }”
 azdrive-keys-findable-what = On a computer that never had the drive, its kit finds it only by a findable key. Type the recovery code to register its findable key.
 azdrive-keys-findable-button = Make findable
-azdrive-keys-remove-title = Remove a recovery key of "{ $name }"
-azdrive-keys-remove-what = "{ $label }" stops locking the drive down. Type a recovery code the drive has to confirm. The drive's last key always stays.
+azdrive-keys-remove-title = Remove a recovery key of “{ $name }”
+azdrive-keys-remove-what = “{ $label }” stops locking the drive down. Type a recovery code the drive has to confirm. The drive's last key always stays.
 azdrive-keys-a-code = A recovery code of the drive
 azdrive-keys-listed = Recovery keys at the token server ({ $count }, listed on { $day })
 azdrive-keys-not-listed = Recovery keys at the token server: not listed yet
@@ -2240,14 +2238,14 @@ azdrive-keys-left-copies = { $count ->
 azdrive-keys-left-unreadable = The key is removed. Whether copies of recovery codes remain in your storage could not be checked: { $why }
 azdrive-keys-found-none = No drive has this code as a key that finds it. A kit made before AzDrive registered findable keys finds its drive only after a computer that has the drive lets it (Options > Drives > Make the kit find it).
 azdrive-keys-locked-down-title = The drive is locked down for this computer
-azdrive-keys-locked-down-until = The lockdown with the kit's code is pending until { $until }: the drive's other devices are told and may stop it. Then Options > Drives > Finish adds the drive here, and "Unlock with the recovery code" opens it.
-azdrive-keys-locked-down-what = The lockdown with the kit's code is pending: the drive's other devices are told and may stop it. Then Options > Drives > Finish adds the drive here, and "Unlock with the recovery code" opens it.
+azdrive-keys-locked-down-until = The lockdown with the kit's code is pending until { $until }: the drive's other devices are told and may stop it. Then Options > Drives > Finish adds the drive here, and “Unlock with the recovery code” opens it.
+azdrive-keys-locked-down-what = The lockdown with the kit's code is pending: the drive's other devices are told and may stop it. Then Options > Drives > Finish adds the drive here, and “Unlock with the recovery code” opens it.
 azdrive-keys-finished = { $drive } is this computer's now. Open it with the kit's code: its menu > Unlock with the recovery code.
 azdrive-keys-not-finished = The recovery of { $drive } is not finished: { $why }
 azdrive-keys-not-listed-why = The recovery keys were not listed: { $why }
 azdrive-keys-findable-now = Its kit finds the drive now, on any computer.
 azdrive-keys-second-works = The second recovery code works: keep its kit apart from the first.
-azdrive-keys-not-findable-yet = A computer that never had "{ $name }" cannot find it from its kit yet ({ $why }): Options > Drives > Make the kit find it.
+azdrive-keys-not-findable-yet = A computer that never had “{ $name }” cannot find it from its kit yet ({ $why }): Options > Drives > Make the kit find it.
 azdrive-contacts-err-finds-no-drive = The code the shares give back finds no drive: its findable key is not registered (a drive set up before findable keys). Recover from the drive's menu on a computer that lists it.
 azdrive-contacts-err-several-drives = The code the shares give back belongs to several drives: recover from the drive's menu instead.
 azdrive-contacts-recover-a-drive-title = Recover a drive with trusted contacts
@@ -2392,7 +2390,7 @@ azdrive-pay-chip-fields = payment fields by { $provider }
 azdrive-pay-chip-page = payment page of { $provider }
 azdrive-pay-notice-consent = Tick the box above to order: the service starts as soon as the payment is confirmed.
 azdrive-pay-notice-no-surface = This payment method cannot be shown on this computer. Choose another one.
-azdrive-pay-notice-blocked = The payment page tried to open { $host }; it was blocked. Use "Open in browser instead" to go on in your browser.
+azdrive-pay-notice-blocked = The payment page tried to open { $host }; it was blocked. Use “Open in browser instead” to go on in your browser.
 azdrive-pay-notice-left-for-browser = { $host } opens in your browser: finish the payment there.
 azdrive-pay-notice-browser-opened = Finish the payment in your browser ({ $host }). The drive appears here as soon as the payment is confirmed - also after a restart.
 azdrive-pay-notice-try-another = The payment was not confirmed three times. Try another payment method.
@@ -2460,8 +2458,8 @@ azdrive-reason-it-contains-a-nul-character = it contains a NUL character
 azdrive-reason-it-contains-a-backslash = it contains a backslash
 azdrive-reason-it-is-an-absolute-path = it is an absolute path
 azdrive-reason-it-has-an-empty-path-segment = it has an empty path segment
-azdrive-reason-it-has-a-segment = it has a "." segment
-azdrive-reason-it-climbs-out-of-its-folder = it climbs out of its folder ("..")
+azdrive-reason-it-has-a-segment = it has a “.” segment
+azdrive-reason-it-climbs-out-of-its-folder = it climbs out of its folder (“..”)
 
 ## Add a drive: the catalog's sources, fields and problems (by their English: l10n::named)
 
@@ -2574,16 +2572,16 @@ azdrive-group-consumer-clouds = Consumer clouds
 azdrive-group-developer = Developer
 azdrive-group-databases-key-value = Databases & key-value
 azdrive-form-optional = { $field } (optional)
-azdrive-form-required = "{ $field }" is required.
-azdrive-form-not-an-address = "{ $field }" must be an address with its scheme, such as { $scheme }://...
-azdrive-form-not-a-number = "{ $field }" must be a number.
-azdrive-form-not-on-off = "{ $field }" must be on or off.
-azdrive-form-not-one-of = "{ $field }" must be one of: { $words }.
-azdrive-form-wrong-scheme = "{ $field }" must start with { $schemes }.
-azdrive-form-address-has-login = "{ $field }" must not hold a user name or a password: type them in their own fields.
-azdrive-form-sends-in-clear = "{ $field }" would send the password over the internet unencrypted: use the secure address (https://, ftps://, rediss://). A server on your own network may use the plain one.
-azdrive-form-no-credential = "{ $field }" or another credential is needed: without one the service would use whatever credentials this computer has.
-azdrive-form-not-a-key = "{ $field }" is not the key the service hands out (its JSON text, or that text in base64).
+azdrive-form-required = “{ $field }” is required.
+azdrive-form-not-an-address = “{ $field }” must be an address with its scheme, such as { $scheme }://...
+azdrive-form-not-a-number = “{ $field }” must be a number.
+azdrive-form-not-on-off = “{ $field }” must be on or off.
+azdrive-form-not-one-of = “{ $field }” must be one of: { $words }.
+azdrive-form-wrong-scheme = “{ $field }” must start with { $schemes }.
+azdrive-form-address-has-login = “{ $field }” must not hold a user name or a password: type them in their own fields.
+azdrive-form-sends-in-clear = “{ $field }” would send the password over the internet unencrypted: use the secure address (https://, ftps://, rediss://). A server on your own network may use the plain one.
+azdrive-form-no-credential = “{ $field }” or another credential is needed: without one the service would use whatever credentials this computer has.
+azdrive-form-not-a-key = “{ $field }” is not the key the service hands out (its JSON text, or that text in base64).
 azdrive-source-row-limit = Rows shown per table (at most)
 azdrive-kind-local-disk = Local Disk
 azdrive-kind-azlin = Azlin cloud drive
@@ -2599,7 +2597,7 @@ azdrive-add-pay-cash = Pay with cash by post…
 ## The last sweep: the home folder, a session not kept, a preview's cut, a drive's metadata
 
 azdrive-home-drive = Home
-azdrive-session-not-saved = The new session of "{ $name }" could not be saved in the keyring: { $why }. AzDrive keeps it until it closes; after that the drive must be added again.
+azdrive-session-not-saved = The new session of “{ $name }” could not be saved in the keyring: { $why }. AzDrive keeps it until it closes; after that the drive must be added again.
 azdrive-meta-location = Location
 azdrive-meta-created = Created
 azdrive-meta-read-only = Read-only
@@ -2825,7 +2823,7 @@ azdrive-forge-reload = Reload
 azdrive-forge-close = Close
 azdrive-forge-why-no-folder = The repository's page needs a folder of this computer. Open one that was cloned from GitHub or GitLab.
 azdrive-forge-why-no-repository = This folder is not in a git repository.
-azdrive-forge-why-no-remote = This repository has no remote. Add one with "git remote add origin <address>" and it shows here.
+azdrive-forge-why-no-remote = This repository has no remote. Add one with “git remote add origin <address>” and it shows here.
 azdrive-forge-why-not-a-forge = The remote of this repository is not an address on a git host.
 azdrive-forge-copied = Copied
 azdrive-forge-checked-out = Pull request #{ $number } is checked out as { $branch }.
@@ -2863,25 +2861,25 @@ azdrive-template-az-app = Azul app in the browser
 azdrive-template-az-app-folder = My Azul app
 azdrive-why-page-local = A page is made from a folder on this computer.
 azdrive-why-page-root = Open or select the folder of the page. A whole drive is not a page.
-azdrive-page-template-made = The folder "{ $name }" is made. Open azproxy.json, write the host of your site there, then package the folder as a page.
+azdrive-page-template-made = The folder “{ $name }” is made. Open azproxy.json, write the host of your site there, then package the folder as a page.
 azdrive-page-template-failed = The folder could not be made:
-azdrive-page-packaging = Packaging "{ $name }" as a page ...
+azdrive-page-packaging = Packaging “{ $name }” as a page ...
 azdrive-page-made = { $files ->
-        [one] "{ $name }" is a page of one file ({ $size }), version { $version }, for proxy { $proxy }.
-       *[other] "{ $name }" is a page of { $files } files ({ $size }), version { $version }, for proxy { $proxy }.
+        [one] “{ $name }” is a page of one file ({ $size }), version { $version }, for proxy { $proxy }.
+       *[other] “{ $name }” is a page of { $files } files ({ $size }), version { $version }, for proxy { $proxy }.
     }
-azdrive-page-next-place = The page is the file { $file }, in the drive "{ $drive }". Proxy { $proxy } follows "{ $object }" in that drive and takes the page from there. It answers on { $address }.
+azdrive-page-next-place = The page is the file { $file }, in the drive “{ $drive }”. Proxy { $proxy } follows “{ $object }” in that drive and takes the page from there. It answers on { $address }.
 azdrive-page-next-link = The page is the file { $file }. Publish it at { $link }, where proxy { $proxy } follows it.
-azdrive-page-next-upload = The page was made as { $file } and uploaded to "{ $object }" in the drive "{ $drive }". Proxy { $proxy } follows it there and takes the page from there. It answers on { $address }.
-azdrive-page-next-file = The page is the file { $file }. Type /deploy to put it where proxy { $proxy } follows. To put it on the proxy directly, type: azproxy deploy "{ $file }" --proxy { $proxy }
+azdrive-page-next-upload = The page was made as { $file } and uploaded to “{ $object }” in the drive “{ $drive }”. Proxy { $proxy } follows it there and takes the page from there. It answers on { $address }.
+azdrive-page-next-file = The page is the file { $file }. Type /deploy to put it where proxy { $proxy } follows. To put it on the proxy directly, type: azproxy deploy “{ $file }” --proxy { $proxy }
 azdrive-page-no-proxy = No proxy is installed from this computer. Install one with: azproxy install --ssh USER@HOST --key FILE --name NAME
 azdrive-page-unknown-proxy = There is no proxy called { $name } here. Installed: { $names }.
 azdrive-page-many-proxies = Several proxies are installed ({ $names }). Type /deploy and the name of one.
 azdrive-page-record-bad = The record of proxy { $name } cannot be read: { $why }
 azdrive-page-not-connected = Proxy { $name } follows nothing yet. Connect it first with: azproxy connect PLACE-FILE --proxy { $name }
-azdrive-page-drive-unrecorded = Proxy { $proxy } follows "{ $object }", but its record does not say in which drive. Nothing was put anywhere. Connect it again with: azproxy connect PLACE-FILE --proxy { $proxy }
-azdrive-page-drive-unknown = Proxy { $proxy } follows "{ $object }" in the drive "{ $drive }". AzDrive has no such drive on this computer, so it stopped before it put a file on the proxy. Package the page, then put it on the proxy with: azproxy deploy FILE --proxy { $proxy }
-azdrive-page-drive-encrypted = Proxy { $proxy } follows "{ $object }" in the drive "{ $drive }". That drive is encrypted, and a proxy reads plain files only. Nothing was put there.
+azdrive-page-drive-unrecorded = Proxy { $proxy } follows “{ $object }”, but its record does not say in which drive. Nothing was put anywhere. Connect it again with: azproxy connect PLACE-FILE --proxy { $proxy }
+azdrive-page-drive-unknown = Proxy { $proxy } follows “{ $object }” in the drive “{ $drive }”. AzDrive has no such drive on this computer, so it stopped before it put a file on the proxy. Package the page, then put it on the proxy with: azproxy deploy FILE --proxy { $proxy }
+azdrive-page-drive-encrypted = Proxy { $proxy } follows “{ $object }” in the drive “{ $drive }”. That drive is encrypted, and a proxy reads plain files only. Nothing was put there.
 azdrive-page-inside = The page would be written inside the folder it packages ({ $file }). Choose another folder.
 azdrive-page-no-home = The folder of azproxy on this computer is not known: no home folder is set.
 azdrive-page-args-long = The text after /deploy is longer than { $max } characters.
@@ -2893,14 +2891,14 @@ azdrive-page-key-failed = The keyring failed: { $why }
 azdrive-page-key-damaged = The owner key in the keyring cannot be read: { $why } It is left as it is.
 azdrive-page-key-not-kept = The new owner key could not be kept in the keyring. No page was made.
 azdrive-page-key-not-shown = The keyring of this computer holds the owner key and does not show it now. It may be locked. No new key and no page were made.
-azdrive-page-old-key-file = An earlier azproxy keeps the owner key in the file { $file }. Run "azproxy package FOLDER FILE.sdt" once there: it moves the key into the keyring. Then try again.
+azdrive-page-old-key-file = An earlier azproxy keeps the owner key in the file { $file }. Run “azproxy package FOLDER FILE.sdt” once there: it moves the key into the keyring. Then try again.
 azdrive-page-err-too-large = The folder is too large for a page. { $detail } The azproxy command line can raise a cap with --limit.
 azdrive-page-err-secret = The folder holds a file that looks like a secret. Take it out of the folder, or write its path in the allow list of azproxy.json. { $detail }
 azdrive-page-err-link = The folder holds a link, which a page cannot hold: { $detail }
 azdrive-page-err-name = A name in the folder cannot be in a page: { $detail }
-azdrive-page-err-toml = The folder is not ready to be packaged: { $detail } "New folder from template" makes a folder with an azproxy.json.
+azdrive-page-err-toml = The folder is not ready to be packaged: { $detail } “New folder from template” makes a folder with an azproxy.json.
 azdrive-page-err-io = The folder could not be read or the file could not be written: { $detail }
-azdrive-page-err-upload = The page could not be put into the drive "{ $drive }" at "{ $object }": { $detail }
+azdrive-page-err-upload = The page could not be put into the drive “{ $drive }” at “{ $object }”: { $detail }
 azdrive-page-err-other = The page could not be made: { $detail }
 azdrive-page-warning = Note: { $text }
 azdrive-page-file-made = The folder has an azproxy.json now, made from its sdt.toml. Change the page there: sdt.toml is not read any more.
@@ -2912,7 +2910,7 @@ azdrive-page-builds-not-kept = The build is not in the list of builds of { $host
 
 # Backup servers of a drive (its menu)
 azdrive-side-backup-hosts = Backup servers…
-azdrive-hosts-title = Backup servers of "{ $name }"
+azdrive-hosts-title = Backup servers of “{ $name }”
 azdrive-hosts-name = Name of the server
 azdrive-hosts-term = The key works for
 azdrive-hosts-term-year = 1 year
@@ -2924,7 +2922,7 @@ azdrive-hosts-secret = Secret access key
 azdrive-hosts-save = Save in folder…
 azdrive-hosts-busy = Saving…
 azdrive-hosts-where = Folder for the files of the server
-azdrive-hosts-saved = Copy the files in { $folder } to the server, with backups.pub from "azdrive keygen backups". Then run there:
+azdrive-hosts-saved = Copy the files in { $folder } to the server, with backups.pub from “azdrive keygen backups”. Then run there:
 azdrive-hosts-until = { $name }, until { $day }
 azdrive-hosts-last = Last backup: { $when } UTC
 azdrive-hosts-no-backup = No backup yet
@@ -2982,7 +2980,7 @@ azdrive-sent-withdraw = Withdraw
 azdrive-sent-check = Check now
 
 # Links of an encrypted drive that open in a browser (links.rs)
-azdrive-weblink-title = Share "{ $name }"
+azdrive-weblink-title = Share “{ $name }”
 azdrive-weblink-title-many = Share { $count } items
 azdrive-weblink-ends = Ends
 azdrive-weblink-hour = In 1 hour

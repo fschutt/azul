@@ -41,17 +41,13 @@ azdrive-group-refine = Verfeinern
 azdrive-group-saved = Gespeichert
 azdrive-group-select = Auswählen
 azdrive-group-send = Senden
-azdrive-group-share-with = Freigeben für
 azdrive-group-show-hide = Ein-/ausblenden
 azdrive-group-sync = Synchronisieren
 azdrive-group-system = System
 azdrive-ribbon-add-columns = Spalten hinzufügen
 azdrive-ribbon-add-drive = Laufwerk hinzufügen
 azdrive-ribbon-add-folder-drive = Ordner als Laufwerk hinzufügen
-azdrive-ribbon-advanced-security = Erweiterte Sicherheit
 azdrive-ribbon-all-subfolders = Alle Unterordner
-azdrive-ribbon-burn = Auf Datenträger brennen
-azdrive-ribbon-burn-why = AzDrive kann keine Datenträger beschreiben: Kein nutzbarer Brenner auf diesem Computer gefunden.
 azdrive-ribbon-close = Schließen
 azdrive-ribbon-close-search = Suche schließen
 azdrive-ribbon-copy = Kopieren
@@ -68,15 +64,12 @@ azdrive-ribbon-easy-access = Einfacher Zugriff
 azdrive-ribbon-edit = Bearbeiten
 azdrive-ribbon-email = E-Mail
 azdrive-ribbon-extensions = Dateinamenerweiterungen
-azdrive-ribbon-fax = Faxen
-azdrive-ribbon-fax-why = Es ist kein Faxgerät eingerichtet.
 azdrive-ribbon-file-contents = Dateiinhalte
 azdrive-ribbon-fit-columns = Größe aller Spalten anpassen
 azdrive-ribbon-free-up-space = Speicherplatz freigeben
 azdrive-ribbon-group-by = Gruppieren nach
 azdrive-ribbon-hidden-items = Ausgeblendete Elemente
 azdrive-ribbon-hide-selected = Ausgewählte Elemente ausblenden
-azdrive-ribbon-history = Verlauf
 azdrive-ribbon-index-cloud = Dateien in der Cloud indizieren
 azdrive-ribbon-index-drive = Dieses Laufwerk indizieren
 azdrive-ribbon-invert-selection = Auswahl umkehren
@@ -91,8 +84,6 @@ azdrive-ribbon-open = Öffnen
 azdrive-ribbon-open-file-location = Dateispeicherort öffnen
 azdrive-ribbon-options = Optionen
 azdrive-ribbon-paste = Einfügen
-azdrive-ribbon-paste-shortcut = Verknüpfung einfügen
-azdrive-ribbon-paste-shortcut-why = Eine Verknüpfung ist eine Windows-Linkdatei; ein Laufwerk hier enthält nur Dateien und Ordner.
 azdrive-ribbon-pause-sync = Synchronisierung anhalten
 azdrive-ribbon-preview-pane = Vorschaufenster
 azdrive-ribbon-print = Drucken
@@ -119,8 +110,6 @@ azdrive-tab-search = Suchen
 azdrive-tab-share = Freigeben
 azdrive-tab-view = Ansicht
 azdrive-undo = Rückgängig
-azdrive-ribbon-history-why = Frühere Versionen brauchen einen versionierten Bucket; AzDrive behält eine Version jeder Datei.
-azdrive-ribbon-advanced-security-why = Wer ein Cloud-Laufwerk lesen darf, legt seine Bucket-Richtlinie fest; bei einem lokalen Ordner die Freigabeeinstellungen des Systems.
 azdrive-refine-chosen = { $name }: { $chosen }
 
 ## Commands, menus and their messages
@@ -500,7 +489,7 @@ azdrive-options-extensions = Dateinamenerweiterungen
 azdrive-options-item-checkboxes = Kontrollkästchen für Elemente
 azdrive-options-deleting = Löschen
 azdrive-options-confirm-delete = Vor dem endgültigen Löschen fragen
-azdrive-options-delete-note = Ein lokales Laufwerk verschiebt Gelöschtes in seinen Ordner .azdrive-trash (Strg+Z holt es zurück). Ein Cloud-Laufwerk fragt vorher.
+azdrive-options-delete-note = Ein lokales Laufwerk verschiebt Gelöschtes in seinen Ordner .azdrive-trash (Rückgängig holt es zurück). Ein Cloud-Laufwerk fragt vorher.
 azdrive-options-open-in = AzDrive öffnen in
 azdrive-this-pc = Dieser PC
 azdrive-quick-access = Schnellzugriff
@@ -1079,7 +1068,7 @@ azdrive-tile-at-root = { $kind }, { $count ->
 azdrive-this-pc-devices = Geräte und Laufwerke
 azdrive-this-pc-network = Netzwerkadressen
 azdrive-this-pc-no-cloud = Noch kein Cloud-Laufwerk.
-azdrive-this-pc-no-cloud-detail = Azlin-Speicher kaufen oder S3, WebDAV, Google Drive, GitHub oder eine Datenbank verbinden; Schlüssel und Kennwörter bleiben im Schlüsselbund des Systems.
+azdrive-this-pc-no-cloud-detail = Azlin-Speicher kaufen oder S3, WebDAV, Google Drive, GitHub oder eine Datenbank verbinden.
 azdrive-this-pc-add-drive = Laufwerk hinzufügen
 azdrive-quick-access-none = Noch keine Ordner angeheftet.
 azdrive-quick-access-none-detail = Einen Ordner öffnen und Mehr anzeigen (...) > An Schnellzugriff anheften wählen.
@@ -1146,6 +1135,12 @@ azdrive-keyring-failed = Der Schlüsselbund hat einen Fehler gemeldet.
 azdrive-keyring-unreadable = Die Schlüssel von „{ $name }“ können nicht gelesen werden: { $detail }.
 azdrive-keyring-cannot-open = „{ $name }“ kann nicht geöffnet werden:
 azdrive-keyring-token-gone = Sein Laufwerkstoken ist weg: Auf einem Gerät mit dem Laufwerk erstellt Optionen > Laufwerke > Ein anderes Gerät > Hinzufügen… einen Beitrittscode; ihn hier unter Laufwerk hinzufügen > Bezahltes Laufwerk abholen einfügen. Oder das Laufwerk entfernen und erneut hinzufügen.
+azdrive-keys-gone = Die Schlüssel dieses Laufwerks sind nicht auf diesem Computer
+azdrive-keys-gone-detail = Erstellen Sie auf einem Gerät mit dem Laufwerk einen Beitrittscode: Optionen > Laufwerke > Ein anderes Gerät
+azdrive-keys-gone-enter = Beitrittscode eingeben
+azdrive-keys-gone-code = Beitrittscode
+azdrive-keys-gone-join = Beitreten
+azdrive-keys-gone-form = Schlüssel eingeben
 azdrive-keyring-enter-keys = Seine Schlüssel erneut eingeben.
 azdrive-keyring-not-forgotten = Ein Schlüssel des entfernten Laufwerks konnte nicht aus dem Schlüsselbund genommen werden:
 azdrive-keyring-forget-by-hand = Er bleibt dort, bis er in der Schlüsselbund-App des Systems entfernt wird.
@@ -1201,7 +1196,10 @@ azdrive-deleted-with-history = { $count ->
 azdrive-trashed = { $count ->
         [one] Ein Element wurde
        *[other] { $count } Elemente wurden
-    } in den Papierkorbordner verschoben. Strg+Z holt sie zurück.
+    } in den Papierkorbordner verschoben. Rückgängig holt { $count ->
+        [one] es
+       *[other] sie
+    } zurück.
 azdrive-delete-failed = Konnte nicht gelöscht werden:
 azdrive-rename-failed = „{ $name }“ konnte nicht umbenannt werden:
 azdrive-create-failed = „{ $name }“ konnte nicht erstellt werden:
@@ -1424,7 +1422,7 @@ azdrive-contacts-recover-what = Diese Anfrage an zwei der vertrauenswürdigen Ko
 azdrive-contacts-answers = Die Antworten der Kontakte (azlin-share-reply:...) oder gedruckte Anteile (S1-..., S2-...)
 azdrive-contacts-recover = Wiederherstellen
 azdrive-contacts-test-title = Vertrauenswürdige Kontakte von „{ $name }“ testen
-azdrive-contacts-recover-title = „{ $name }“ mit vertrauenswürdigen Kontakten wiederherstellen
+azdrive-contacts-recover-title = „{ $name }“ wiederherstellen
 azdrive-contacts-rebuilt-what =
     Die vertrauenswürdigen Kontakte haben den Wiederherstellungscode von „{ $name }“ wiederhergestellt. Die Sperre läuft{ $until ->
         [none] { "" }
@@ -1487,7 +1485,7 @@ azdrive-enc-unlock-what = Dieser Computer hat keinen Schlüssel für dieses Lauf
 azdrive-enc-unlock = Entsperren
 azdrive-enc-unlock-title = „{ $name }“ entsperren
 azdrive-enc-lock-down = Sperren
-azdrive-enc-lockdown-title = „{ $name }“ mit dem Wiederherstellungscode sperren
+azdrive-enc-lockdown-title = „{ $name }“ sperren
 azdrive-enc-rotate-title = Neue Schlüssel für „{ $name }“?
 azdrive-enc-rotate-when = Das verwenden, wenn ein Computer, ein Telefon oder ein Schlüssel dieses Laufwerks in fremden Händen sein könnte.
 azdrive-enc-rotate-1 = 1. Das Laufwerk wird gesperrt: Jeder andere Computer, jeder Schlüssel und jeder freigegebene Link verliert sofort den Zugriff.

@@ -70,6 +70,12 @@ for file in $files; do
             touch -t "${last}06031210" "$dir/home/cabin.png"
             ;;
     esac
+    case $stem in
+        keys_gone*)
+            # an Azlin drive whose keys are not in the keyring of this computer (an empty one)
+            printf '%s' '{"format":"azul-storage.drives","version":1,"drives":[{"id":"d_k3f9","name":"Azlin Storage","location":{"kind":"s3","endpoint":"http://127.0.0.1:9","region":"us-east-1","bucket":"d-k3f9","path_style":true,"auth":{"type":"azlin","drive_id":"d_k3f9","account_url":"http://127.0.0.1:9","encrypted":true,"key_id":"00112233445566778899aabbccddeeff"}}}]}' > "$dir/drives.json"
+            ;;
+    esac
     log=$logs/$stem.log
     status=0
     AZ_BACKEND=headless \

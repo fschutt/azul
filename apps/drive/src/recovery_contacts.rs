@@ -493,7 +493,7 @@ extern "C" fn on_field(
 
 fn column(children: Vec<Dom>) -> Dom {
     Dom::create_div()
-        .with_css("display: flex; flex-direction: column; min-width: 460px; max-width: 560px;")
+        .with_css(crate::look::dialog_column())
         .with_children(DomVec::from(children))
 }
 
@@ -526,8 +526,8 @@ fn copy_row(app: &RefAny, text: &str, id: AzString) -> Dom {
         .with_child(
             Dom::create_span_with_text(AzString::from(shown(text)))
                 .with_css(
-                    "font-family: monospace; font-size: 11px; flex-grow: 1; overflow-wrap: \
-                     anywhere;",
+                    "font-family: monospace; font-size: 11px; flex-grow: 1; flex-shrink: 1; \
+                     flex-basis: 0px; min-width: 0px; overflow-wrap: anywhere;",
                 )
                 .with_id(id),
         )

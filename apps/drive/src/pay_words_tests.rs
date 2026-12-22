@@ -113,7 +113,7 @@ fn buy_storage_says_its_prices_and_payments_in_the_windows_language() {
         ChipPage::CardFields.text("Stripe")
     );
     for notice in notices() {
-        assert_eq!(pay_words::notice(&notice), notice.text(), "{notice:?}");
+        assert_eq!(pay_words::notice(&notice), crate::l10n_tests::with_quotes(&notice.text()), "{notice:?}");
     }
     let _language = set_locale("de-DE");
     assert_eq!(pay_words::quota(&tier), "1,5 TB");

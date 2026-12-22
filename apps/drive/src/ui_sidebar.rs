@@ -545,22 +545,7 @@ fn menu_entries(s: &DriveState, row: &Row) -> Vec<(String, SideAction)> {
                     .map(|(label, what)| (label, SideAction::Sync(slot.entry.id.clone(), what))),
             );
         }
-        if slot.entry.azlin().is_some() {
-            entries.push((
-                String::from("azdrive-options-restore"),
-                SideAction::Restore(slot.entry.id.clone()),
-            ));
-        }
-        #[cfg(feature = "encryption")]
-        if crate::links::offered(slot) {
-            entries.push((String::from("azdrive-weblink-mine"), SideAction::Links(slot.entry.id.clone())));
-        }
-        if crate::backup_host::offered(&slot.entry) {
-            entries.push((
-                String::from("azdrive-side-backup-hosts"),
-                SideAction::BackupHosts(slot.entry.id.clone()),
-            ));
-        }
+        entries.extend(keyed_entries(slot));
         if !slot.is_built_in() {
             entries.push((
                 t_args(
@@ -570,6 +555,26 @@ fn menu_entries(s: &DriveState, row: &Row) -> Vec<(String, SideAction)> {
                 SideAction::Eject(slot.entry.id.clone()),
             ));
         }
+    }
+    entries
+}
+
+/// The entries that ask the drive's servers with this computer's keys: none for a drive that is locked, it has no key to ask with.
+fn keyed_entries(slot: &crate::Slot) -> Vec<(String, SideAction)> {
+    let mut entries = Vec::new();
+    if slot.locked() {
+        return entries;
+    }
+    let id = &slot.entry.id;
+    if slot.entry.azlin().is_some() {
+        entries.push((String::from("azdrive-options-restore"), SideAction::Restore(id.clone())));
+    }
+    #[cfg(feature = "encryption")]
+    if crate::links::offered(slot) {
+        entries.push((String::from("azdrive-weblink-mine"), SideAction::Links(id.clone())));
+    }
+    if crate::backup_host::offered(&slot.entry) {
+        entries.push((String::from("azdrive-side-backup-hosts"), SideAction::BackupHosts(id.clone())));
     }
     entries
 }

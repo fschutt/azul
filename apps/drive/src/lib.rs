@@ -960,8 +960,11 @@ pub(crate) struct Notices {
 
 impl Notices {
     /// Adds `message` as the newest notice and returns its id. Only the newest few are kept:
-    /// the stack shows three, and older ones would have left by themselves anyway.
+    /// the stack shows three, and older ones would have left by themselves anyway. A notice that says the same as one that still shows
+    /// takes its place: a key pressed twice is answered once.
     pub fn push(&mut self, message: Message) -> u64 {
+        self.list
+            .retain(|n| n.action.is_some() || n.message.kind != message.kind || n.message.text != message.text);
         self.push_for(None, message)
     }
 
@@ -2695,6 +2698,7 @@ pub(crate) fn go(
     s.sheet = None;
     s.follow.reset();
     s.renaming = None;
+    s.select_when_listed = None;
     // A search ends where its folder is left (a result's folder opens without it): the box
     // empties too - what was typed there outranks the rebuild until the app sets it.
     let searching = stop_find(s);
@@ -2747,6 +2751,17 @@ pub(crate) fn go(
         return;
     }
     start_listing(info, app, s, false);
+}
+
+/// [`go`] on a way out of a folder (Up, Back, a click on a parent): the folder one left is the selected row where one arrives, so that the
+/// way in again is one key.
+pub(crate) fn go_out(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, place: Place, remember: bool) {
+    let left = s.place.clone();
+    go(info, app, s, place, remember);
+    match &left {
+        Place::Folder { drive, .. } if s.place == Place::ThisPc => s.selected_drive = s.slot_index(drive),
+        _ => s.select_when_listed = browse::row_towards(&s.place, &left),
+    }
 }
 
 /// Lists the open folder again (F5), keeping the selection.
@@ -3402,6 +3417,13 @@ fn scanned(
     let keys = s.visible_keys();
     let order: Vec<&str> = keys.iter().map(String::as_str).collect();
     s.selection.retain(&order);
+    // Open file location, the way out of a folder: the row the folder was opened for is selected, in view. It has to be a row that shows, and
+    // a row the person chose while the rows came in stays theirs.
+    if let Some(key) = s.select_when_listed.take().filter(|key| s.selection.is_empty() && keys.contains(key)) {
+        s.selection.set(vec![key.clone()]);
+        s.print_selection();
+        ui_view::reveal_item(info, s, &key);
+    }
     // A phone's list opens with its top row selected (the selection follows the top edge).
     if follow::follows_scroll(s.phone) && s.selection.is_empty() {
         if let Some(first) = keys.first() {
@@ -3412,14 +3434,6 @@ fn scanned(
     // A location tab that came back: its view where it was left.
     if let Some(y) = s.scroll_when_listed.take() {
         ui_view::scroll_view_to(info, s, y);
-    }
-    // Open file location: the result the folder was opened for is selected, in view.
-    if let Some(key) = s.select_when_listed.take() {
-        if s.entries.iter().any(|e| e.key == key) {
-            s.selection.set(vec![key.clone()]);
-            s.print_selection();
-            ui_view::reveal_item(info, s, &key);
-        }
     }
     if let Place::Folder { drive, prefix } = &s.place {
         if prefix.is_empty() {

@@ -672,6 +672,16 @@ pub(crate) const PAY_SLOT: &str = themed!(
     "border: 1px solid #3A3A3A;",
 );
 
+/// The column of a dialog: on a desktop, where the dialog's window takes the size of its content, 420 to 520 px; on a phone the width of
+/// the screen, where a least width would push the buttons of the last row out of sight.
+pub(crate) fn dialog_column() -> &'static str {
+    if azul_appkit::shell::is_phone() {
+        "display: flex; flex-direction: column; width: 100%; min-width: 0px;"
+    } else {
+        "display: flex; flex-direction: column; min-width: 420px; max-width: 520px; padding-top: 8px;"
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

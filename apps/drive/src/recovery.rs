@@ -624,7 +624,7 @@ pub(crate) fn drill_parts(dialog: &Dialog, s: &DriveState, app: &RefAny) -> (Str
     };
     let name = s.drive_name(&crate::browse::Place::folder(drive_id, ""));
     let mut body = Dom::create_div()
-        .with_css("display: flex; flex-direction: column; min-width: 420px; max-width: 520px;")
+        .with_css(crate::look::dialog_column())
         .with_child(line(&t_args("azdrive-drill-what", &[("name", Arg::from(name))])))
         .with_child(crate::ui_dialogs::label("azdrive-drill-code"))
         .with_child(
@@ -1022,7 +1022,7 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("Azlin can't reset it"), "{text}");
-        assert!(text.contains("\"Photos\""), "the drive's name: {text}");
+        assert!(text.contains("“Photos”"), "the drive's name: {text}");
         assert!(text.contains("2026-10-10"), "the day it was made: {text}");
         assert!(text.contains("48 hours"), "what a recovery costs: {text}");
         assert!(

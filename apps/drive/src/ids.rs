@@ -328,6 +328,8 @@ pub const ARCHIVE_CODE_CONFIRM: AzString = AzString::from_const_str("__azdrive_a
 pub const UNLOCK_BAR: AzString = AzString::from_const_str("__azdrive_unlock_bar");
 pub const UNLOCK_BUTTON: AzString = AzString::from_const_str("__azdrive_unlock_button");
 pub const UNLOCK_VIEW: AzString = AzString::from_const_str("__azdrive_unlock_view");
+/// The content of a drive whose keys are not on this computer (`unlock.rs`).
+pub const KEYS_GONE_VIEW: AzString = AzString::from_const_str("__azdrive_keys_gone_view");
 
 /// Cash by post: Add drive's "Pick up a paid drive with a claim code" (the first page's
 /// button, the code's box, Pick up), the posted order's waiting line and claim code, its pages'

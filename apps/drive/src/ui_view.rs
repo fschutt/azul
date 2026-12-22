@@ -185,7 +185,15 @@ pub(crate) fn toasts(s: &DriveState, app: &RefAny) -> Dom {
         );
         stack.add_toast(toast);
     }
-    stack.dom().with_id(ids::TOASTS)
+    let stack = stack.dom().with_id(ids::TOASTS);
+    if s.phone {
+        // the middle of the view beside the rail, which stands over the left end of a wide notice
+        Dom::create_div()
+            .with_css("position: absolute; left: 48px; right: 0px; bottom: 0px; height: 0px;")
+            .with_child(stack)
+    } else {
+        stack
+    }
 }
 
 /// The notice a toast shows: the dismiss takes it out of the state by its id.
@@ -973,8 +981,7 @@ fn details_header(s: &DriveState, app: &RefAny) -> Dom {
     if s.settings.item_checkboxes {
         row.add_child(Dom::create_div().with_css("width: 28px; flex-shrink: 0;"));
     }
-    for c in &s.settings.columns.columns {
-        let width = c.width;
+    for (c, width) in s.settings.columns.columns.iter().zip(column_widths(s)) {
         let sorted = s.settings.sort.column == c.column;
         let data = RefAny::new(ColumnRef {
             app: app.clone(),
@@ -1087,10 +1094,12 @@ extern "C" fn on_column_drag_start(mut data: RefAny, mut info: CallbackInfo) -> 
     };
     info.stop_propagation();
     with_state(&mut app, &mut info, |_info, _app, s| {
+        // the width it is drawn with, which may be less than the kept one: the edge stays under the pointer
+        let drawn = s.settings.columns.columns.iter().zip(column_widths(s)).find(|(c, _)| c.column == column);
         s.column_drag = Some(ColumnDrag {
             column,
             start_x: at.x,
-            start_width: s.settings.columns.width(column),
+            start_width: drawn.map_or_else(|| s.settings.columns.width(column), |(_, width)| width),
         });
     })
 }
@@ -1150,8 +1159,7 @@ fn details_row(s: &DriveState, app: &RefAny, entry: &Entry, alt: bool) -> Dom {
     if s.settings.item_checkboxes {
         row.add_child(check_box(s, app, entry));
     }
-    for c in &s.settings.columns.columns {
-        let width = c.width;
+    for (c, width) in s.settings.columns.columns.iter().zip(column_widths(s)) {
         let (cell, extra) = match c.column {
             Column::Name => (name_cell(s, app, entry, 16.0), ""),
             Column::Size => (
@@ -1616,13 +1624,20 @@ extern "C" fn folder_lines(mut data: RefAny, info: VirtualViewCallbackInfo) -> V
     )
 }
 
+/// The width of each Details column as it is drawn now.
+fn column_widths(s: &DriveState) -> Vec<f32> {
+    let checks = if s.settings.item_checkboxes { 28.0 } else { 0.0 };
+    let room = s.content_size((s.window_width, s.window_height)).0 - checks;
+    model::fitted(&s.settings.columns.columns, room, s.phone)
+}
+
 /// The Details columns' width, the check boxes' column with them.
 fn details_width(s: &DriveState) -> f32 {
     if s.search_in_leaf() && s.find.is_some() {
         return ui_find::width(s);
     }
     let checks = if s.settings.item_checkboxes { 28.0 } else { 0.0 };
-    s.settings.columns.columns.iter().map(|c| c.width + 8.0).sum::<f32>() + checks
+    column_widths(s).iter().map(|width| width + 8.0).sum::<f32>() + checks
 }
 
 /// Line `index` of the view: a group's header, or its items (a Details or Content row, or a row

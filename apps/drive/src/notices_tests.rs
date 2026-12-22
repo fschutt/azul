@@ -166,3 +166,13 @@ fn an_action_whose_notice_left_says_how_it_went_as_the_newest() {
     notices.apply(drop, actions.ended(drop, ran(1)));
     assert_eq!(said(&notices), ["x", "azdrive-transfer-done(count=1)"]);
 }
+
+#[test]
+fn the_same_notice_again_takes_the_place_of_the_first() {
+    let mut notices = Notices::default();
+    notices.push(info("Select one or more items first."));
+    notices.push(info("Copied"));
+    let again = notices.push(info("Select one or more items first."));
+    assert_eq!(said(&notices), ["Copied", "Select one or more items first."]);
+    assert_eq!(notices.list.last().map(|n| n.id), Some(again), "its time starts anew");
+}

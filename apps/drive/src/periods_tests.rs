@@ -86,7 +86,7 @@ fn a_new_device_is_announced_with_the_drive_and_what_to_do_if_it_was_not_you() {
     assert_eq!(said.get("drive"), Some(&Arg::from("Work")));
     assert_eq!(said.get("member"), Some(&Arg::from("m_laptop")));
     let english = crate::l10n::EN;
-    assert!(english.contains("azdrive-new-device = A new device was added to \"{ $drive }\""));
+    assert!(english.contains("azdrive-new-device = A new device was added to “{ $drive }”"));
     assert!(english.contains("Not you?"));
 }
 

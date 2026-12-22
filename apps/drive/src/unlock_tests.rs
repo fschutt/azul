@@ -208,3 +208,28 @@ fn a_round_reads_nothing_while_the_gate_is_closed_and_the_keys_once_it_is_open()
     assert_eq!(background.counts().0, before.1 + 2, "one read each, on the quiet keyring");
     assert_eq!(user.counts().0, before.0, "the quiet round did not use the prompting one");
 }
+
+#[test]
+fn a_drive_whose_keys_are_gone_says_so_until_it_opens() {
+    let mut unlocks = Unlocks::default();
+    unlocks.keys_gone("d_a");
+    assert!(unlocks.are_keys_gone("d_a") && !unlocks.are_keys_gone("d_b"));
+    assert!(!unlocks.waits_for_user("d_a"), "Unlock would not help");
+    unlocks.unlocked("d_a");
+    assert!(!unlocks.are_keys_gone("d_a"));
+}
+
+/// What an earlier look at the keyring said counts no more once the drive's keys are asked for again, or while the system asks the user.
+#[test]
+fn a_drive_whose_keys_were_gone_is_looked_at_anew() {
+    let mut unlocks = Unlocks::default();
+    unlocks.needs_user("d_a");
+    unlocks.keys_gone("d_a");
+    assert!(!unlocks.waits_for_user("d_a"), "no bar that offers Unlock beside the view");
+    unlocks.needs_user("d_a");
+    assert!(!unlocks.are_keys_gone("d_a"), "the keychain has them and asks");
+    unlocks.keys_gone("d_b");
+    unlocks.needs_user("d_b");
+    assert_eq!(unlocks.user_round(), Some(ids(&["d_a", "d_b"])));
+    assert!(!unlocks.are_keys_gone("d_b") && unlocks.is_reading("d_b"));
+}

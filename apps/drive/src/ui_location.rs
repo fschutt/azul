@@ -19,7 +19,7 @@ use azul::{
     callbacks::{ButtonOnClickCallbackType, LocationOnEventCallbackType},
     prelude::*,
     str::String as AzString,
-    widgets::{LocationBar, LocationCrumb, LocationEvent, LocationEventKind},
+    widgets::{FormFactor, LocationBar, LocationCrumb, LocationEvent, LocationEventKind},
 };
 use azul_appkit::{
     command_bar::command_bar,
@@ -46,6 +46,26 @@ pub(crate) fn trail_of(place: &Place, drive_name: &str) -> Vec<(String, Place)> 
     trail
 }
 
+/// How many characters of the parents one line of a phone shows.
+const TRAIL_CHARS_PHONE: usize = 34;
+
+/// How many of the outermost parents `labels` give way to three dots, so that the line of links is at most `max_chars` long. The nearest
+/// parent always stays.
+fn folded_parents(labels: &[&str], max_chars: usize) -> usize {
+    // a space, the stroke and a space stand between two links
+    let width = |label: &str| label.chars().count() + 3;
+    let mut total: usize = labels.iter().map(|label| width(label)).sum();
+    let mut folded = 0;
+    while total > max_chars && folded + 1 < labels.len() {
+        if folded == 0 {
+            total += width("...");
+        }
+        total -= width(labels[folded]);
+        folded += 1;
+    }
+    folded
+}
+
 /// The block for the open place: its parents as links, its name over them, the pen.
 pub(crate) fn location(s: &DriveState, app: &RefAny) -> Dom {
     let trail = trail_of(&s.place, &s.drive_name(&s.place));
@@ -70,9 +90,16 @@ pub(crate) fn location(s: &DriveState, app: &RefAny) -> Dom {
         .with_name_as_placeholder(true)
         // What File held (New tab, New window, Options, About, Close ...) is behind the dots.
         .with_more(true)
-        .with_form(s.form)
+        // a band holds three lines of a desktop's size on every form, the search under these two
+        .with_form(FormFactor::Desktop)
         .with_on_event(app.clone(), on_location as LocationOnEventCallbackType);
-    for (tag, (text, _)) in parents.iter().enumerate() {
+    let labels: Vec<&str> = parents.iter().map(|(text, _)| text.as_str()).collect();
+    let folded = if s.phone { folded_parents(&labels, TRAIL_CHARS_PHONE) } else { 0 };
+    if let Some(nearest) = folded.checked_sub(1) {
+        // the dots go to the nearest folder they hide
+        bar = bar.with_parent(LocationCrumb::create(AzString::from("..."), nearest));
+    }
+    for (tag, (text, _)) in parents.iter().enumerate().skip(folded) {
         bar = bar.with_parent(LocationCrumb::create(AzString::from(text.as_str()), tag));
     }
     let mut block = bar.dom();
@@ -81,7 +108,7 @@ pub(crate) fn location(s: &DriveState, app: &RefAny) -> Dom {
 }
 
 /// The facts of the place at the end of the crumb line: quiet, in one line, cut with an ellipsis.
-const STATUS_CSS: &str = "font-size: 13px; color: system:secondary-text; margin-left: 12px; white-space: nowrap; overflow: hidden; \
+const STATUS_CSS: &str = "font-size: 13px; color: system:secondary-text; white-space: nowrap; overflow: hidden; \
                           text-overflow: ellipsis; min-width: 0px; flex-shrink: 1;";
 
 /// Puts `text` at the end of the crumb line, the first line of the location `block`. No text puts nothing.
@@ -91,10 +118,13 @@ fn put_at_crumb_end(block: &mut Dom, text: &str) {
     }
     let lines: &mut [Dom] = block.children.as_mut();
     if let Some(crumbs) = lines.first_mut() {
+        // a gap after the parents; a place without any starts the line with its facts
+        let gap = if crumbs.children.as_slice().is_empty() { 0 } else { 12 };
         crumbs.add_child(
             Dom::create_div()
                 .with_id(ids::PLACE_STATUS)
                 .with_css(STATUS_CSS)
+                .with_css(format!("margin-left: {gap}px;"))
                 .with_child(Dom::create_span_with_text(AzString::from(text))),
         );
     }
@@ -210,7 +240,7 @@ fn crumb_clicked(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, tag:
     if place == s.place {
         crate::refresh(info, app, s);
     } else {
-        go(info, app, s, place, true);
+        crate::go_out(info, app, s, place, true);
     }
 }
 

@@ -218,11 +218,6 @@ fn toggle_button(app: &RefAny, icon: &str, label: &str, which: Toggle, on: bool)
     ribbon_kit::button(app, icon, label, Action::Toggle(which)).with_toggled(on)
 }
 
-/// A command AzDrive cannot do at all, greyed with the reason.
-fn unavailable(icon: &str, text: &str, reason: &str) -> RibbonButton {
-    RibbonButton::create(AzString::from(icon), label(text)).with_disabled(label(reason))
-}
-
 fn large(b: RibbonButton) -> RibbonItem {
     RibbonItem::LargeButton(b)
 }
@@ -291,11 +286,6 @@ fn home_tab(s: &DriveState, app: &RefAny) -> RibbonTab {
                 large(button(s, app, "content_paste", "azdrive-ribbon-paste", Action::Paste)),
                 small(button(s, app, "content_cut", "azdrive-ribbon-cut", Action::Cut)),
                 small(button(s, app, "link", "azdrive-ribbon-copy-path", Action::CopyPath)),
-                small(unavailable(
-                    "shortcut",
-                    "azdrive-ribbon-paste-shortcut",
-                    "azdrive-ribbon-paste-shortcut-why",
-                )),
             ],
         ))
         .with_group(group(
@@ -381,11 +371,6 @@ fn home_tab(s: &DriveState, app: &RefAny) -> RibbonTab {
                     Action::OpenMenu,
                 )),
                 small(button(s, app, "edit", "azdrive-ribbon-edit", Action::Edit)),
-                small(unavailable(
-                    "history",
-                    "azdrive-ribbon-history",
-"azdrive-ribbon-history-why",
-                )),
             ],
         ))
         .with_group(group(
@@ -414,12 +399,6 @@ fn share_tab(s: &DriveState, app: &RefAny) -> RibbonTab {
                 large(button(s, app, "email", "azdrive-ribbon-email", Action::Email)),
                 large(button(s, app, "archive", "azdrive-ribbon-zip", Action::Zip)),
                 small(button(s, app, "print", "azdrive-ribbon-print", Action::Print)),
-                small(unavailable(
-                    "album",
-                    "azdrive-ribbon-burn",
-                    "azdrive-ribbon-burn-why",
-                )),
-                small(unavailable("fax", "azdrive-ribbon-fax", "azdrive-ribbon-fax-why")),
             ],
         ))
         .with_group(group(
@@ -481,14 +460,6 @@ fn share_tab(s: &DriveState, app: &RefAny) -> RibbonTab {
                     Action::Sync(SyncAction::Pair),
                 )),
             ],
-        ))
-        .with_group(group(
-            "azdrive-group-share-with",
-            vec![large(unavailable(
-                "security",
-                "azdrive-ribbon-advanced-security",
-"azdrive-ribbon-advanced-security-why",
-            ))],
         ))
 }
 

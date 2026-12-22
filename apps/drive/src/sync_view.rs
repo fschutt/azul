@@ -1186,7 +1186,7 @@ pub(crate) fn ask_conflict(s: &mut DriveState, drive_id: &str, key: &str) {
 
 fn column(children: Vec<Dom>) -> Dom {
     Dom::create_div()
-        .with_css("display: flex; flex-direction: column; min-width: 420px; max-width: 540px;")
+        .with_css(crate::look::dialog_column())
         .with_children(DomVec::from(children))
 }
 

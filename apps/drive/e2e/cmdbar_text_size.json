@@ -59,6 +59,13 @@
         "op": "wait_frame"
       },
       {
+        "op": "assert_layout",
+        "selector": "#__azbar_input",
+        "property": "y",
+        "expected": 101,
+        "tolerance": 4
+      },
+      {
         "op": "key_down",
         "key": "f",
         "modifiers": {
