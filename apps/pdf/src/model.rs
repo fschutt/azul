@@ -1060,3 +1060,24 @@ pub fn parse_export(args: &[String]) -> Option<Result<ExportRequest, String>> {
         )),
     }
 }
+
+/// What follows the copy with the filled fields.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AfterCopy {
+    /// The document stays: the copy was not saved, or something was typed while it was made.
+    Stay,
+    /// The window closes: that was the question the copy answered.
+    Close,
+    /// Another PDF may take its place.
+    GoOn,
+}
+
+/// The copy was `saved` or not, there are values it does not have (`unsaved`), and the window waits for it to close (`closes`).
+#[must_use]
+pub const fn after_copy(saved: bool, unsaved: bool, closes: bool) -> AfterCopy {
+    match (saved && !unsaved, closes) {
+        (false, _) => AfterCopy::Stay,
+        (true, true) => AfterCopy::Close,
+        (true, false) => AfterCopy::GoOn,
+    }
+}

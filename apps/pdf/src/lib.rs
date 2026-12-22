@@ -1131,17 +1131,16 @@ pub extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: Callba
                 }
                 Err(why) => s.status = t_args("azpdf-not-filled", &[("why", Arg::from(why))]),
             }
-            if let Some(path) = s.open_after.take() {
-                // a copy that was not saved (Cancel in the save dialog) keeps the document
-                if saved {
-                    start_open(&mut info, &handle, &mut s, path);
-                    return Update::RefreshDom;
+            let other = s.open_after.take();
+            let closes = std::mem::take(&mut s.close_after_fill);
+            match (model::after_copy(saved, s.unsaved(), closes), other) {
+                (model::AfterCopy::Close, _) => {
+                    // "Save" on the close's question: the filled copy is saved, the window goes.
+                    println!("AZPDF_CLOSED_AFTER_FILL");
+                    info.close_window();
                 }
-            }
-            if std::mem::take(&mut s.close_after_fill) && saved && !s.unsaved() {
-                // "Save" on the close's question: the filled copy is saved, the window goes.
-                println!("AZPDF_CLOSED_AFTER_FILL");
-                info.close_window();
+                (model::AfterCopy::GoOn, Some(path)) => start_open(&mut info, &handle, &mut s, path),
+                _ => {}
             }
             Update::RefreshDom
         }

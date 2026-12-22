@@ -817,3 +817,14 @@ fn a_file_with_an_encryption_dictionary_is_protected() {
     assert!(!is_protected(b"trailer << /Root 1 0 R >>"));
     assert!(!is_protected(b""));
 }
+
+/// A value typed while the copy was being made is in no copy: the document stays, whether the window or another PDF waited for it.
+#[test]
+fn a_document_goes_only_when_all_of_it_is_in_a_saved_copy() {
+    assert_eq!(after_copy(true, false, false), AfterCopy::GoOn);
+    assert_eq!(after_copy(true, false, true), AfterCopy::Close, "a window that closes opens nothing");
+    for closes in [false, true] {
+        assert_eq!(after_copy(false, false, closes), AfterCopy::Stay, "Cancel in the save dialog");
+        assert_eq!(after_copy(true, true, closes), AfterCopy::Stay, "typed on meanwhile");
+    }
+}
