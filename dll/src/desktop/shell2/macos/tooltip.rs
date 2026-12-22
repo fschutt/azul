@@ -11,7 +11,12 @@ use azul_layout::{
     placement::{floating_frame, screen_for_anchor, tooltip_text_width, WindowToScreen},
     tooltip::{TooltipLook, TooltipView},
 };
-use objc2::{msg_send, rc::Retained, runtime::AnyObject};
+use objc2::{
+    encode::{Encoding, RefEncode},
+    msg_send,
+    rc::Retained,
+    runtime::AnyObject,
+};
 use objc2_app_kit::{
     NSBorderlessWindowMask, NSColor, NSFont, NSPanel, NSTextField, NSUtilityWindowMask,
     NSWindowStyleMask,
@@ -149,8 +154,8 @@ impl TooltipWindow {
             let background = ns_color(look.background);
             let border = ns_color(look.border);
             // `CGColor` answers a CoreGraphics reference the colour object owns; the layer keeps its own.
-            let background: *const core::ffi::c_void = msg_send![&*background, CGColor];
-            let border: *const core::ffi::c_void = msg_send![&*border, CGColor];
+            let background: *const CgColor = msg_send![&*background, CGColor];
+            let border: *const CgColor = msg_send![&*border, CGColor];
             let _: () = msg_send![&*layer, setBackgroundColor: background];
             let _: () = msg_send![&*layer, setBorderColor: border];
             let _: () = msg_send![&*layer, setBorderWidth: f64::from(look.border_width)];
@@ -214,6 +219,18 @@ impl TooltipWindow {
     pub(super) fn is_visible(&self) -> bool {
         self.is_visible
     }
+}
+
+/// CoreGraphics' `CGColor`, known only by reference. A type of its own and not `c_void`: a debug build
+/// checks the types of every message, and ends the program for one that differs from the method's.
+#[repr(C)]
+struct CgColor {
+    _opaque: [u8; 0],
+}
+
+// SAFETY: the type code the runtime gives a `CGColorRef`, `^{CGColor=}`.
+unsafe impl RefEncode for CgColor {
+    const ENCODING_REF: Encoding = Encoding::Pointer(&Encoding::Struct("CGColor", &[]));
 }
 
 /// `color` in the sRGB space it is written in.

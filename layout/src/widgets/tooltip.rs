@@ -328,12 +328,15 @@ impl Tooltip {
         // itself is drawn on hover only; read on its own it would be a stray
         // text after the anchor, so it is hidden from assistive technology.
         let mut anchor = self.anchor;
-        // The focus goes to the anchor, not to the wrapper around it.
-        for (event, cb) in [
-            (FocusEventFilter::FocusReceived, on_tooltip_enter as usize),
-            (FocusEventFilter::FocusLost, on_tooltip_leave as usize),
-        ] {
-            anchor.add_callback(EventFilter::Focus(event), marker.clone(), cb);
+        // The focus goes to the anchor, not to the wrapper around it. Only a control hears it: a
+        // focus handler would make a tab stop of an icon or a label.
+        if anchor.root.is_focusable() {
+            for (event, cb) in [
+                (FocusEventFilter::FocusReceived, on_tooltip_enter as usize),
+                (FocusEventFilter::FocusLost, on_tooltip_leave as usize),
+            ] {
+                anchor.add_callback(EventFilter::Focus(event), marker.clone(), cb);
+            }
         }
         let mut anchor_info = anchor
             .root
@@ -1196,27 +1199,32 @@ mod autotest_generated {
     }
 
     #[test]
-    fn dom_binds_the_focus_on_the_anchor_and_nothing_on_the_tip() {
-        let dom = Tooltip::new(
-            Dom::create_div()
-                .with_child(Dom::create_text_do_not_use_without_block_level_wrapper("a")),
-            AzString::from_const_str("t"),
-        )
-        .dom();
-
-        let bound = |child: usize| {
-            let callbacks = dom.children.as_ref()[child].root.callbacks.as_ref();
-            callbacks.iter().map(|c| (c.event, c.callback.cb)).collect::<Vec<_>>()
+    fn a_control_shows_its_tip_for_the_keyboard_and_a_label_becomes_no_tab_stop() {
+        let bound = |anchor: Dom| {
+            let dom = Tooltip::new(anchor, AzString::from_const_str("t")).dom();
+            let children = dom.children.as_ref();
+            let events = |child: &Dom| {
+                let callbacks = child.root.callbacks.as_ref();
+                callbacks.iter().map(|c| (c.event, c.callback.cb)).collect::<Vec<_>>()
+            };
+            assert!(events(&children[1]).is_empty(), "the tip hears nothing");
+            (events(&children[0]), children[0].root.is_focusable())
         };
+        let control = Dom::create_div().with_tab_index(azul_core::dom::TabIndex::Auto);
         assert_eq!(
-            bound(0),
-            vec![
-                (EventFilter::Focus(FocusEventFilter::FocusReceived), on_tooltip_enter as usize),
-                (EventFilter::Focus(FocusEventFilter::FocusLost), on_tooltip_leave as usize),
-            ],
-            "the anchor hears the keyboard, and no hover of its own"
+            bound(control),
+            (
+                vec![
+                    (EventFilter::Focus(FocusEventFilter::FocusReceived), on_tooltip_enter as usize),
+                    (EventFilter::Focus(FocusEventFilter::FocusLost), on_tooltip_leave as usize),
+                ],
+                true
+            ),
+            "the control hears the keyboard, and no hover of its own"
         );
-        assert!(bound(1).is_empty(), "the tip hears nothing");
+        let label = Dom::create_div()
+            .with_child(Dom::create_text_do_not_use_without_block_level_wrapper("a"));
+        assert_eq!(bound(label), (Vec::new(), false), "a label is no tab stop for its tip");
     }
 
     #[test]

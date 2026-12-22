@@ -409,6 +409,21 @@ fn a_call_opens_at_once_and_goes_with_the_pointer_or_a_call() {
     assert_eq!(bench.log().last(), Some(&(21_000, "hide")));
 }
 
+/// An app with a delay of its own: MouseEnter starts a timer that shows the tip, MouseLeave hides it.
+#[test]
+fn an_element_takes_back_the_tip_its_timer_showed() {
+    let mut bench = Bench::new();
+    bench.pointer(at(10.0, 10.0), Some((3, "")));
+    bench.tips.ask(TooltipCause::Call(None), &AzString::from("Ready"), None);
+    bench.pass();
+    bench.wait(2000);
+    assert_eq!(bench.log(), [(0, "show Ready")]);
+    bench.tips.withdraw(TooltipCause::Hover(root_node(3)));
+    bench.pointer(at(90.0, 10.0), None);
+    bench.wait(1000);
+    assert_eq!(bench.log().last(), Some(&(2000 + LEAVE_MS, "hide")));
+}
+
 #[test]
 fn the_cause_of_a_request_is_the_event_its_callback_heard() {
     let node = root_node(5);

@@ -380,8 +380,16 @@ impl TooltipManager {
     }
 
     /// A callback takes its tip back (`CallbackInfo::hide_tooltip`). Taken back by an element the
-    /// pointer or the focus just left, only its own offer goes; by a call, whatever is shown goes.
+    /// pointer or the focus just left, its own offer goes, and a tip it called or nobody in particular
+    /// did (a timer the element started); by a call, whatever is shown goes.
     pub fn withdraw(&mut self, cause: TooltipCause) {
+        if let TooltipCause::Hover(owner) | TooltipCause::Focus(owner) = cause {
+            let ends = |call: &Subject| call.owner.is_none() || call.owner == Some(owner);
+            if self.called.as_ref().is_some_and(ends) {
+                self.called = None;
+                self.called_over = None;
+            }
+        }
         match cause {
             TooltipCause::Hover(owner) => self.hover_offers.retain(|offer| offer.owner != owner),
             TooltipCause::Focus(owner) => {

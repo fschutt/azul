@@ -6029,7 +6029,10 @@ fn split_button_dom(rb: RibbonButton, large: bool, s: &RibbonStyle, theme: UiThe
     main.root.add_class(AzString::from_const_str(RIBBON_SPLIT_MAIN_CLASS));
     let mut arrow = finish_button(arrow, disabled);
     arrow.root.add_class(AzString::from_const_str(RIBBON_SPLIT_ARROW_CLASS));
-    with_name_tip(
+    // The pointer has one tip for the pair; the keyboard is on one of the two buttons.
+    let main = with_focus_tip(main, tip.as_ref());
+    let arrow = with_focus_tip(arrow, tip.as_ref());
+    with_hover_tip(
         Dom::create_div()
             .with_ids_and_classes(IdOrClassVec::from_const_slice(CLS_SPLIT))
             .with_css_props(CssPropertyWithConditionsVec::from_const_slice(if large {
@@ -6038,7 +6041,7 @@ fn split_button_dom(rb: RibbonButton, large: bool, s: &RibbonStyle, theme: UiThe
                 SPLIT_SMALL_STYLE
             }))
             .with_children(DomVec::from_vec(vec![main, arrow])),
-        tip,
+        tip.as_ref(),
     )
 }
 
@@ -7251,33 +7254,56 @@ fn faced_button(mut rb: RibbonButton, face: RibbonButtonFace) -> RibbonButton {
     }
 }
 
-/// `dom` with `name` for a tooltip: on hover, on the keyboard focus and on a long press (the Button's
+/// `button` with `name` for a tooltip: on hover, on the keyboard focus and on a long press (the Button's
 /// own tooltip, which it shows for a disabled command).
-fn with_name_tip(mut dom: Dom, name: Option<AzString>) -> Dom {
+fn with_name_tip(button: Dom, name: Option<AzString>) -> Dom {
+    with_focus_tip(with_hover_tip(button, name.as_ref()), name.as_ref())
+}
+
+/// The part of [`with_name_tip`] for the pointer and the finger.
+fn with_hover_tip(dom: Dom, name: Option<&AzString>) -> Dom {
+    with_tip_on(
+        dom,
+        name,
+        &[
+            EventFilter::Hover(HoverEventFilter::MouseEnter),
+            EventFilter::Hover(HoverEventFilter::LongPress),
+        ],
+        EventFilter::Hover(HoverEventFilter::MouseLeave),
+    )
+}
+
+/// The part of [`with_name_tip`] for the keyboard. For a control only: a node that hears the focus is a
+/// tab stop.
+fn with_focus_tip(control: Dom, name: Option<&AzString>) -> Dom {
+    with_tip_on(
+        control,
+        name,
+        &[EventFilter::Focus(FocusEventFilter::FocusReceived)],
+        EventFilter::Focus(FocusEventFilter::FocusLost),
+    )
+}
+
+fn with_tip_on(
+    mut dom: Dom,
+    name: Option<&AzString>,
+    show: &[EventFilter],
+    hide: EventFilter,
+) -> Dom {
     let Some(name) = name.filter(|name| !name.as_str().is_empty()) else {
         return dom;
     };
-    for event in [
-        EventFilter::Hover(HoverEventFilter::MouseEnter),
-        EventFilter::Hover(HoverEventFilter::LongPress),
-        EventFilter::Focus(FocusEventFilter::FocusReceived),
-    ] {
+    let mut add = |event: EventFilter, callback: usize| {
         dom.add_callback(
             event,
             RefAny::new(super::button::DisabledReason(name.clone())),
-            super::button::show_disabled_reason as usize,
+            callback,
         );
+    };
+    for event in show {
+        add(*event, super::button::show_disabled_reason as usize);
     }
-    for event in [
-        EventFilter::Hover(HoverEventFilter::MouseLeave),
-        EventFilter::Focus(FocusEventFilter::FocusLost),
-    ] {
-        dom.add_callback(
-            event,
-            RefAny::new(super::button::DisabledReason(name.clone())),
-            super::button::hide_disabled_reason as usize,
-        );
-    }
+    add(hide, super::button::hide_disabled_reason as usize);
     dom
 }
 
