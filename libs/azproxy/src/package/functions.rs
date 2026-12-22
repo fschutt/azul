@@ -127,7 +127,7 @@ fn with_entries(text: &str, proposals: &[Proposal]) -> Result<String, Failure> {
 ///
 /// A refusal (2) that names what is wrong with the functions, or that entries were proposed and wait for a person; (74) for the disk.
 pub fn prepare(folder: &Path, meta: &SiteMeta) -> Result<Halves, Failure> {
-    let Some(php) = meta.web.php else { return Ok(Halves::default()) };
+    let Some(php) = &meta.web.php else { return Ok(Halves::default()) };
     let browser = php.runs == Runs::Browser || meta.web.pages.iter().any(|page| page.runs == Some(Runs::Browser));
     if meta.web.functions.is_empty() && !browser {
         return Ok(Halves::default());

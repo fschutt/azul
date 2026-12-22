@@ -80,7 +80,10 @@ pub static KINDS: [&str; 4] = ["static", "php", "wasix", "app"];
 
 static WHO: Key = key("who", "Who may use it: anon (every visitor), user (signed in) or group:NAME. One that holds is enough. Default: user.", Shape::Texts("user"));
 
-static PHP: [Key; 1] = [key("runs", "Where the PHP of a page runs: browser (in the browser of the visitor, once the runtime is loaded) or server. Default: server.", Shape::Word(&["browser", "server"]))];
+static PHP: [Key; 2] = [
+    key("runs", "Where the PHP of a page runs: browser (in the browser of the visitor, once the runtime is loaded) or server. Default: server.", Shape::Word(&["browser", "server"])),
+    key("env", "The names of run.env that PHP in the browser gets as well. Every visitor can read them; a value that comes from a secret is another one in each browser.", Shape::Texts("WP_HOME")),
+];
 
 static SITE: [Key; 7] = [
     key("name", "The title of the site.", Shape::Text("Example Docs")).needed(),
