@@ -42,8 +42,19 @@ pub(super) struct Soak {
     /// Every text the soak wrote, and the ones a finished pass found in a device's folder.
     pub written: BTreeSet<String>,
     pub synced: BTreeSet<String>,
+    /// The devices that are cut off from the drive now.
+    pub offline: BTreeSet<String>,
     /// The steps run so far.
     pub ran: usize,
+}
+
+impl Soak {
+    /// Whether what `step` leaves in its device's folder is on the drive: a pass to its end, of a device that
+    /// reaches the drive. A text that only a pass without a connection saw, and that the soak wrote over
+    /// or deleted before the next one, was never sent: nobody can keep it.
+    fn sends(&self, step: &Step) -> bool {
+        matches!(step, Step::Sync { device, crash_at: None } if !self.offline.contains(device))
+    }
 }
 
 /// A repeatable stream of numbers for `seed` (splitmix64).
@@ -124,7 +135,7 @@ pub(super) fn soak(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, ar
             usize::try_from(num("files", 10)).unwrap_or(10).max(1),
         );
         with_a(|a| {
-            a.soak = Some(Soak { steps, started: false, written: BTreeSet::new(), synced: BTreeSet::new(), ran: 0 });
+            a.soak = Some(Soak { steps, started: false, written: BTreeSet::new(), synced: BTreeSet::new(), offline: BTreeSet::new(), ran: 0 });
         })?;
     }
     // Steps that need no waiting run at once, a few dozen per call.
@@ -152,13 +163,23 @@ pub(super) fn soak(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, ar
                 return Ok(pending());
             }
             Progress::Done(follow) => {
+                let sent = with_a(|a| a.soak.as_ref().is_some_and(|k| follow.is_empty() && k.sends(&step)))?;
                 with_a(|a| {
                     if let Some(k) = a.soak.as_mut() {
                         k.steps.pop_front();
                         k.started = false;
                         k.ran += 1;
-                        if let Step::Write { text, .. } = &step {
-                            k.written.insert(text.clone());
+                        match &step {
+                            Step::Write { text, .. } => {
+                                k.written.insert(text.clone());
+                            }
+                            Step::Partition { device, on: true } => {
+                                k.offline.insert(device.clone());
+                            }
+                            Step::Partition { device, on: false } => {
+                                k.offline.remove(device);
+                            }
+                            _ => {}
                         }
                         // The questions the pass left are answered before the next step.
                         for f in follow.into_iter().rev() {
@@ -167,7 +188,9 @@ pub(super) fn soak(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, ar
                     }
                 })?;
                 if let Step::Sync { device, .. } = &step {
-                    note_synced(device)?;
+                    if sent {
+                        note_synced(device)?;
+                    }
                 }
             }
         }
@@ -299,6 +322,24 @@ pub(super) fn kept_soak(s: &mut DriveState, args: &Args) -> Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_whole_pass_with_a_connection_sends() {
+        let mut soak = Soak {
+            steps: VecDeque::new(),
+            started: false,
+            written: BTreeSet::new(),
+            synced: BTreeSet::new(),
+            offline: BTreeSet::new(),
+            ran: 0,
+        };
+        let pass = |crash: Option<&str>| Step::Sync { device: String::from("a"), crash_at: crash.map(String::from) };
+        assert!(soak.sends(&pass(None)));
+        assert!(!soak.sends(&pass(Some("after-commit"))));
+        assert!(!soak.sends(&Step::Restart { device: String::from("a") }));
+        soak.offline.insert(String::from("a"));
+        assert!(!soak.sends(&pass(None)));
+    }
 
     #[test]
     fn a_soak_is_the_same_for_a_seed_and_ends_with_every_device_back_and_synced() {
