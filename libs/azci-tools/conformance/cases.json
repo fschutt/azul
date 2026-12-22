@@ -6606,7 +6606,8 @@
     "autotools",
     "grep",
     "sed",
-    "wasix-coreutils"
+    "wasix-coreutils",
+    "awk"
    ],
    "script": "autoconf && ./configure && cat out",
    "want": 0,
