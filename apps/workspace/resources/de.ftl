@@ -4291,6 +4291,7 @@ azworkspace-owndb-leave-last = Sicherungen behalten und eine letzte anlegen
 azworkspace-owndb-leave-as-they-are = Sicherungen behalten, keine neue anlegen
 azworkspace-owndb-leave-lost = Was seit der letzten Sicherung geschrieben wurde, geht verloren.
 azworkspace-owndb-remove-type = Geben Sie { $site } ein, um die Datenbank zu löschen.
+azworkspace-owndb-typed-ph = www.example.org
 azworkspace-owndb-failed = Das hat nicht geklappt: { $why }
 azworkspace-owndb-not-ours = { $server } hat einen Datenbankserver, den AzWorkspace nicht eingerichtet hat. Legen Sie dort eine Datenbank an und tragen Sie ihre Adresse ein.
 azworkspace-owndb-data-left = In /var/lib/mysql auf { $server } liegen die Daten eines früheren Datenbankservers. Verschieben Sie sie zuerst.

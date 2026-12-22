@@ -150,19 +150,21 @@ fn row(app: &RefAny, st: &DatabasesUi, database: &Database, index: usize, may: b
         .with_id(format!("workspace-database-row-{index}").as_str())
 }
 
-/// The Databases page: the list, or the guide's row while the list is empty.
-pub(crate) fn page(st: &DatabasesUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, own: Option<Dom>, advanced: Option<Dom>) -> Dom {
+/// The Databases page: the list, or the guide's row while there is no database at all. `own`: the ones on servers of the workspace, and whether
+/// there is one.
+pub(crate) fn page(st: &DatabasesUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, own: Option<(Dom, bool)>, advanced: Option<Dom>) -> Dom {
     let may = f.may_manage_servers(model);
     let add = act(DatabasesAct::Sheet(DatabaseSheet::Add));
     let list = &model.databases.list;
-    if list.is_empty() {
+    let (own, has_own) = own.map_or((None, false), |(part, has_one)| (Some(part), has_one));
+    if list.is_empty() && !has_own {
         let start = if may {
             primary(app, "azworkspace-guide-start", "workspace-databases-start", add)
         } else {
             idle_button(app, "azworkspace-guide-start", "workspace-databases-start", add, NOT_ALLOWED)
         };
         let guide = pieces::column(CARD, vec![pieces::block("font-weight: bold;", pieces::text(t(Step::Database.title()))), start]).with_id("workspace-databases-empty");
-        return frame_page("workspace-page-databases", vec![cards("workspace-databases-guide", std::iter::once(guide).chain(own).collect())]);
+        return frame_page("workspace-page-databases", std::iter::once(cards("workspace-databases-guide", vec![guide])).chain(own).collect());
     }
     let rows: Vec<Dom> = list.iter().enumerate().map(|(index, database)| row(app, st, database, index, may)).collect();
     let mut children = vec![controls(vec![gbutton(app, "azworkspace-databases-add", "workspace-database-add", add, may, NOT_ALLOWED)])];

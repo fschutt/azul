@@ -342,7 +342,7 @@ fn remove(st: &OwnDbUi, f: &Facts<'_>, app: &RefAny, ask: &Ask) -> Vec<Dom> {
 
 fn remove_sure(st: &OwnDbUi, f: &Facts<'_>, app: &RefAny, ask: &Ask) -> Vec<Dom> {
     let mut rows = vec![plain(&t_args("azworkspace-owndb-remove-type", &[("site", Arg::from(ask.site.as_str()))]))];
-    rows.push(field(app, Field::OwnDb, &st.typed, "azworkspace-owndb-page", "azworkspace-databases-bind-host-ph", "workspace-owndb-typed", "gap: 3px;"));
+    rows.push(field(app, Field::OwnDb, &st.typed, "azworkspace-owndb-page", "azworkspace-owndb-typed-ph", "workspace-owndb-typed", "gap: 3px;"));
     rows.extend(said_words(f.notice));
     rows.push(controls(vec![cancel(app), danger(app, "azworkspace-owndb-remove", "workspace-owndb-remove-go", act(OwnDbAct::RemoveNow))]));
     rows

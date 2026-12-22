@@ -112,6 +112,10 @@
         "selector": "#workspace-owndb-row-0"
       },
       {
+        "op": "assert_not_exists",
+        "selector": "#workspace-databases-empty"
+      },
+      {
         "op": "assert_exists",
         "selector": "#workspace-owndb-back-up-0"
       },

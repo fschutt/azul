@@ -59,10 +59,10 @@ pub(crate) fn due(ws: &Ws) -> bool {
 }
 
 /// The part of the Databases page.
-pub(crate) fn part(ws: &Ws, app: &RefAny) -> Option<Dom> {
+pub(crate) fn part(ws: &Ws, app: &RefAny) -> Option<(Dom, bool)> {
     let pre = Pre::of(ws);
     let f = facts!(ws, pre, true);
-    ws_owndb_ui::part(&ws.owndb_ui, &ws.workspace, &f, app)
+    ws_owndb_ui::part(&ws.owndb_ui, &ws.workspace, &f, app).map(|part| (part, !ws.owndb_ui.rows().is_empty()))
 }
 
 pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: &OwnDbSheet) -> (&'static str, Dom) {

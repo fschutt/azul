@@ -4291,6 +4291,7 @@ azworkspace-owndb-leave-last = Keep the backups, and make a last one
 azworkspace-owndb-leave-as-they-are = Keep the backups, make no new one
 azworkspace-owndb-leave-lost = What was written since the last backup is lost.
 azworkspace-owndb-remove-type = Type { $site } to delete its database.
+azworkspace-owndb-typed-ph = www.example.org
 azworkspace-owndb-failed = It did not work: { $why }
 azworkspace-owndb-not-ours = { $server } has a database server that AzWorkspace did not set up. Make a database in it and add its address.
 azworkspace-owndb-data-left = /var/lib/mysql on { $server } holds the data of a former database server. Move it away first.
