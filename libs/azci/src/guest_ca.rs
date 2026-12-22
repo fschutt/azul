@@ -9,10 +9,10 @@
 //! needed: the packages python, php and wget bring lists of their own there, and python's lies in `/etc/ssl/certs`, which a mount of
 //! `/etc/ssl` alone does not cover.
 //!
-//! Three programs keep a list inside themselves and have to be told. curl and the programs written in Go read `SSL_CERT_FILE` (it takes
-//! the place of curl's list; Go has no list and no place in a guest). node only adds to its list, whatever variable names the file, so
-//! a script takes the list out before the program starts ([`NODE`]). pip adds its list to that of the system unless its settings say
-//! otherwise ([`PIP`]).
+//! Some programs have to be told. Those written in Go look at no place in a guest, and python's OpenSSL finds the file only by its name:
+//! both read `SSL_CERT_FILE`. PHP takes the file for its streams from a setting ([`PHP`]). node and pip bring a list of their own: node
+//! only adds to it, whatever variable names the file, so a script takes the list out before the program starts ([`NODE`]); pip adds its
+//! list to that of the system unless its settings say otherwise ([`PIP`]).
 //!
 //! What a job sets itself stays. So azci sets no variable that is stronger than a weaker way to say the same: `REQUESTS_CA_BUNDLE`
 //! would win over the `cert` of a pip.conf and over `session.verify` of a script, `CURL_CA_BUNDLE` over an `SSL_CERT_FILE` of the job.
