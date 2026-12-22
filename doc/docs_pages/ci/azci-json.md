@@ -14,7 +14,13 @@ Whoever commits can change the file, so each line that opens something waits for
 
 ## Set up
 
-1. Write the file:
+1. Let azci write the file. It reads the workflows, the scripts that they start, `.npmrc` and the lock files, shows each host with the command that needs it, and writes after your yes (`--yes` writes at once):
+
+```bash
+azci config generate
+```
+
+Or write it yourself:
 
 ```json
 {
@@ -25,13 +31,15 @@ Whoever commits can change the file, so each line that opens something waits for
     "redirects": { "downloads.example.com": "https://my-worker.example.com/files" }
   },
   "secrets": {
-    "from": { "NPM_TOKEN": { "vault": "team", "path": "NPM_TOKEN" } },
+    "from": {
+      "NPM_TOKEN": { "vault": "team", "path": "NPM_TOKEN" },
+      "AZPAGES_KEY": { "vault": "team", "path": "AZPAGES_KEY" }
+    },
     "may_go_to": { "NPM_TOKEN": ["registry.npmjs.org"] },
     "in_job": ["GPG_KEY"]
   },
   "pages": {
-    "artifact": "sdt",
-    "deploy": { "network": "team", "site": "docs.example.com", "auth": { "secret": "PAGES_KEY" }, "as": "preview" }
+    "deploy": { "site": "docs.example.com", "auth": { "secret": "AZPAGES_KEY" }, "as": "preview" }
   }
 }
 ```
@@ -48,6 +56,8 @@ azci config approve
 azci run ci:push
 ```
 
+4. In your CI, a job with `azci config generate --check` ends red when a workflow needs a host or a secret that the file lacks, and prints the line to add. It names what it did not read, such as an unknown action.
+
 ## Reference
 
 - `network.allow`: the hosts, by name. `*.example.com` means every name under example.com. `{ "host": "old.example.com", "tls": "classical" }` is for a server without a post-quantum key exchange.
@@ -56,13 +66,15 @@ azci run ci:push
 - `secrets.from`: the store (`vault`) and the name there (`path`).
 - `secrets.may_go_to`: the hosts of a secret.
 - `secrets.in_job`: secrets that a program holds itself, such as a signing key. The steps that read one have no network.
-- `pages.deploy`: the network and the site, the secret with the deploy key, and `preview` or `live`. azci signs outside of the job.
+- `pages.deploy`: the site, the secret with its [deploy key](/pages/proxy/docs/deploy-keys), and `preview`, `ask` or `live`. After the jobs, azci hands the artifact of `actions/upload-pages-artifact` to `azproxy deploy`, which signs it on your machine. No job gets the key, and a pull request deploys nothing. `ask` and `live` take a commit, in a run by its event (`azci run ci:push`). The folder holds the `azproxy.json` of the site.
+- `network.github`: `local`, where azci answers the calls to GitHub, or `github`, where GitHub does with your token. An object names the kinds: `{ "releases": "local", "comments": "local" }`.
 - `images`: the tools of the store that stand in for an image, `"node:20": ["node", "npm"]`.
 - `hooks`: scripts of the repository that run when a job ends: `on_finish`, `on_fail`, `on_cancel`, `on_timeout`, `on_lost`, and `on_check` at each look of azci at a job that runs. One runs once you trust it (`azci hooks trust SCRIPT`).
-- `azci config`: what the file opens, and what of it is approved. `check` ends with 1 while a line waits, `forget` takes every approval back, `schema` prints the schema.
+- `azci config`: what the file opens, and what of it is approved. `check` ends with 1 while a line waits, `generate` writes the file, `forget` takes every approval back, `schema` prints the schema.
 
 ## Limits
 
+- The hosts and the secrets are for jobs in WASM. A native job (`azci run --native`) reaches what your machine reaches and gets no secret; `hooks` and `pages` count for it too, and on Linux `network.github`.
 - A host that a secret may go to can take other data of the job too. At GitHub, npm, crates.io and PyPI, azci lets a request with a secret write to the repository of the job and its packages only.
 - A value that a program encrypts first is not found.
 
