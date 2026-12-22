@@ -67,16 +67,23 @@ fn a_head_that_is_no_http_or_too_long_is_answered_and_the_connection_ends() {
 }
 
 #[test]
-fn the_runner_takes_as_many_connections_as_its_limit_and_turns_the_next_away() {
+fn a_runner_full_of_visitors_refuses_the_next_with_its_mark_and_still_answers_the_proxy() {
     let running = running(Limits { connections: 1, read_seconds: 5, ..test_limits() });
     let _idle = UnixStream::connect(&running.socket).unwrap();
     thread::sleep(Duration::from_millis(200));
-    let reply = client::get(&running.socket, "/v1/health").unwrap();
-    assert_eq!(reply.status, 503, "{}", reply.text());
-    assert_eq!(reply.header("Retry-After"), Some("5"));
-    drop(_idle);
+    let visitor = || client::call(&running.socket, "GET", "/", &[("X-Azrun-Site", "blog.test")], &[], Duration::from_secs(10)).unwrap();
+    let refused = visitor();
+    assert_eq!((refused.status, refused.header("Retry-After"), refused.header(crate::forward::REFUSAL_HEADER)), (503, Some("5"), Some("yes")), "the mark says that another server may be asked");
+    assert!(refused.text().contains("as many connections"), "{}", refused.text());
+    assert_eq!(client::get(&running.socket, "/v1/health").unwrap().status, 200, "a call has a place of its own");
+    // The places for calls have an end too.
+    let more: Vec<UnixStream> = (0..CALLS).map(|_| UnixStream::connect(&running.socket).unwrap()).collect();
     thread::sleep(Duration::from_millis(300));
-    assert_eq!(client::get(&running.socket, "/v1/health").unwrap().status, 200, "the place is free again");
+    assert_eq!(client::get(&running.socket, "/v1/health").unwrap().status, 503);
+    drop((_idle, more));
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(client::get(&running.socket, "/v1/health").unwrap().status, 200, "the places are free again");
+    assert!(!visitor().text().contains("as many connections"));
 }
 
 #[test]

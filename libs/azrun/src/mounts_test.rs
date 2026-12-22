@@ -152,3 +152,26 @@ fn a_lock_folder_that_an_ended_process_left_next_to_a_sqlite_file_is_the_only_th
     assert_eq!(clear_stale_locks(&paths), 0, "a second look finds no lock");
     assert_eq!(clear_stale_locks(&paths[..1]), 0, "the tree of the version is not looked at");
 }
+
+#[test]
+fn a_folder_holds_files_when_one_lies_anywhere_in_it_and_nobody_takes_an_unreadable_one_for_empty() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("mounts-files");
+    let folder = scratch.path().join("uploads");
+    assert!(!has_files(&folder, 100).unwrap(), "it is not there");
+    fs::create_dir_all(folder.join("2026/12")).unwrap();
+    fs::write(folder.join(quota::FULL_MARKER), "").unwrap();
+    assert!(!has_files(&folder, 100).unwrap(), "folders and the mark of the runner are no files");
+    fs::write(folder.join("2026/12/a.png"), "x").unwrap();
+    assert!(has_files(&folder, 100).unwrap());
+    fs::remove_file(folder.join("2026/12/a.png")).unwrap();
+    assert!(has_files(&folder, 1).unwrap(), "more than is looked through");
+    let closed = folder.join("2026");
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+    let looked = has_files(&folder, 100);
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o750)).unwrap();
+    // root reads everything.
+    assert!(looked.is_err() || looked.is_ok_and(|files| !files));
+    fs::write(scratch.path().join("plain"), "x").unwrap();
+    assert!(has_files(&scratch.path().join("plain"), 100).is_err());
+}

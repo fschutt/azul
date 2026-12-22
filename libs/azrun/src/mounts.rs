@@ -191,6 +191,33 @@ fn is_sqlite_file(path: &Path) -> bool {
     fs::File::open(path).and_then(|mut file| file.read_exact(&mut head)).is_ok() && &head == b"SQLite format 3\0"
 }
 
+/// Whether a file (or a link) lies in the folder, however deep. A folder that is not there has none. One that cannot be read is an error:
+/// nobody may take it for empty. After `max_entries` folders without a file it counts as one with files.
+///
+/// # Errors
+///
+/// The error of the file system.
+pub fn has_files(folder: &Path, max_entries: usize) -> io::Result<bool> {
+    let mut pending = vec![folder.to_path_buf()];
+    let mut seen = 0usize;
+    while let Some(at) = pending.pop() {
+        let entries = match fs::read_dir(&at) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            entries => entries?,
+        };
+        for entry in entries {
+            let entry = entry?;
+            seen += 1;
+            if entry.file_type()?.is_dir() && seen <= max_entries {
+                pending.push(entry.path());
+            } else if entry.file_name() != quota::FULL_MARKER {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// The quota check of every persistent folder of the live site. Returns the marker state of each folder.
 #[must_use]
 pub fn check_quotas(paths: &[MountPath], max_entries: usize) -> Vec<(String, quota::Check)> {

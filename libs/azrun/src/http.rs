@@ -311,6 +311,42 @@ pub fn read_chunked<R: BufRead>(reader: &mut R, max: u64, sink: &mut dyn Write) 
     }
 }
 
+/// Writes what it is given as the chunks of a chunked body. [`Chunks::end`] writes the last chunk: a body without it was cut off.
+pub struct Chunks<'a> {
+    inner: &'a mut dyn Write,
+}
+
+impl<'a> Chunks<'a> {
+    pub fn new(inner: &'a mut dyn Write) -> Chunks<'a> {
+        Chunks { inner }
+    }
+
+    /// The body is whole.
+    ///
+    /// # Errors
+    ///
+    /// The error of the writer.
+    pub fn end(self) -> io::Result<()> {
+        self.inner.write_all(b"0\r\n\r\n")?;
+        self.inner.flush()
+    }
+}
+
+impl Write for Chunks<'_> {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        if !buffer.is_empty() {
+            write!(self.inner, "{:x}\r\n", buffer.len())?;
+            self.inner.write_all(buffer)?;
+            self.inner.write_all(b"\r\n")?;
+        }
+        Ok(buffer.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
 /// The reason phrase of a status.
 #[must_use]
 pub fn reason(status: u16) -> &'static str {

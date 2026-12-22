@@ -132,6 +132,8 @@ pub fn run_all(instance: &Arc<Instance>, which: &When, kill_after: Duration, can
 /// The clock of the jobs of a live version.
 pub struct Schedule {
     stopped: Mutex<bool>,
+    /// Until then another server of the network runs the jobs on a clock.
+    held_until: Mutex<Option<Instant>>,
     wake: Condvar,
 }
 
@@ -139,7 +141,7 @@ impl Schedule {
     /// Starts the thread that runs the `after-start` jobs once and the `every` jobs on their clock, until [`Schedule::stop`].
     #[must_use]
     pub fn start(instance: &Arc<Instance>, kill_after: Duration) -> Arc<Schedule> {
-        let schedule = Arc::new(Schedule { stopped: Mutex::new(false), wake: Condvar::new() });
+        let schedule = Arc::new(Schedule { stopped: Mutex::new(false), held_until: Mutex::new(None), wake: Condvar::new() });
         let (thread_schedule, thread_instance) = (Arc::clone(&schedule), Arc::clone(instance));
         let _ = thread::Builder::new().name(format!("azrun-jobs-v{}", instance.plan.version)).spawn(move || thread_schedule.run(&thread_instance, kill_after));
         schedule
@@ -152,6 +154,19 @@ impl Schedule {
     pub fn stop(&self) {
         *self.stopped.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = true;
         self.wake.notify_all();
+    }
+
+    /// Leaves the jobs on a clock to another server for `how_long` from now; zero takes them back. The caller says it again before the
+    /// time is over, so a server that hears nothing any more runs its jobs itself.
+    pub fn hold(&self, how_long: Duration) {
+        let until = (!how_long.is_zero()).then(|| Instant::now() + how_long);
+        *self.held_until.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = until;
+    }
+
+    /// Whether another server runs the jobs now.
+    #[must_use]
+    pub fn is_held(&self) -> bool {
+        self.held_until.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some_and(|until| Instant::now() < until)
     }
 
     fn run(&self, instance: &Arc<Instance>, kill_after: Duration) {
@@ -176,7 +191,9 @@ impl Schedule {
                 }
             }
             let job = next[at].1;
-            let _ = run_job(instance, job, kill_after, &cancelled);
+            if !self.is_held() {
+                let _ = run_job(instance, job, kill_after, &cancelled);
+            }
             if let When::Every(seconds) = job.when {
                 next[at].0 = Instant::now() + Duration::from_secs(seconds);
             }

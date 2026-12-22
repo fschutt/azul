@@ -37,6 +37,7 @@ use crate::{
     acme_site::{self, Challenge, Responder},
     http,
     limits::Limits,
+    peers::hub::Hub,
     proxy_protocol::{self, Trusted},
     rollout::{self, Chosen, Picture, Visit},
     site::Site,
@@ -74,6 +75,10 @@ pub struct Shared {
     /// nothing.
     alone: AtomicBool,
     relay: RwLock<Option<Arc<crate::relay::service::SiteRelay>>>,
+    /// The other servers, for the loop of the site.
+    hub: OnceLock<Arc<Hub>>,
+    /// Goes up when the loop of the site is to look at once.
+    nudges: AtomicU64,
 }
 
 impl Shared {
@@ -93,6 +98,8 @@ impl Shared {
             table: OnceLock::new(),
             alone: AtomicBool::new(false),
             relay: RwLock::new(None),
+            hub: OnceLock::new(),
+            nudges: AtomicU64::new(0),
         };
         shared.show_kept(0);
         shared
@@ -176,6 +183,26 @@ impl Shared {
 
     pub fn set_relay(&self, relay: Option<Arc<crate::relay::service::SiteRelay>>) {
         *self.relay.write().unwrap_or_else(std::sync::PoisonError::into_inner) = relay;
+    }
+
+    /// Hands the other servers of the network in; the first call counts.
+    pub fn set_hub(&self, hub: Arc<Hub>) {
+        let _ = self.hub.set(hub);
+    }
+
+    #[must_use]
+    pub fn hub(&self) -> Option<&Arc<Hub>> {
+        self.hub.get()
+    }
+
+    /// Has the loop of the site look at once.
+    pub fn nudge(&self) {
+        self.nudges.fetch_add(1, Ordering::Relaxed);
+    }
+
+    #[must_use]
+    pub fn nudges(&self) -> u64 {
+        self.nudges.load(Ordering::Relaxed)
     }
 
     /// The name the runner knows the app of the site by; `None` until the loop of the site has looked, or when the site may run no app.
@@ -406,6 +433,8 @@ pub struct Server {
     active: Arc<AtomicUsize>,
     /// The connections that are open, for each address.
     per_address: Arc<AddressCounts>,
+    /// The connections of the other servers of the network, for each address.
+    server_links: Arc<AddressCounts>,
     /// The addresses of the balancers in front: a connection from one of them starts with a PROXY protocol header.
     trusted: Trusted,
     /// The refused connections whose rest of a request is still being read and thrown away.
@@ -417,6 +446,8 @@ pub struct Server {
     host_check: Arc<crate::unknown::HostCheck>,
 }
 
+/// The connections that another server of the network may hold besides the ones that count as visitors.
+const MOST_SERVER_LINKS: usize = 256;
 /// How many refused connections are read to their end at once.
 const MOST_DRAINING: usize = 16;
 /// How much of what a refused client sent is read and thrown away.
@@ -880,8 +911,17 @@ fn answer(stream: TcpStream, mode: &Mode, sites: &Sites, limits: &Limits, clock:
         // A request for the app of a site goes to the runner, whatever its method; the files of the version are answered below.
         if let (Ok(head), None) = (&head, &taken) {
             if let Some(claim) = crate::app::claims(head, mode, sites, server_name.as_deref(), address, now) {
-                crate::app::serve(&claim, head, std::mem::take(&mut rest), &mut wire, address, mode.is_tls(), limits.read_seconds, now);
-                wire.finish();
+                // An answer that broke off ends without the closing message of TLS, so the visitor does not take a part for the whole.
+                if crate::app::serve(&claim, head, std::mem::take(&mut rest), &mut wire, address, mode.is_tls(), limits.read_seconds, now) {
+                    wire.finish();
+                }
+                return;
+            }
+        }
+        // Another server of a network asks for a link: from here on the connection is one.
+        if let (Ok(head), Mode::Redirect { .. }, Some(hub)) = (&head, mode, sites.hub()) {
+            if let Some(network) = http::parse(head).ok().and_then(|request| crate::peers::answer::wanted(&request, head)) {
+                crate::peers::answer::serve(hub, &network, wire, address, rest, limits);
                 return;
             }
         }
@@ -988,7 +1028,7 @@ impl Server {
         if let (Ok(address), false) = (listener.local_addr(), matches!(mode, Mode::Redirect { .. })) {
             sites.ports().set(mode.is_tls(), address.port());
         }
-        Ok(Server { listener, mode, sites, limits, clock, active: Arc::new(AtomicUsize::new(0)), per_address: Arc::new(AddressCounts::default()), trusted: Trusted::default(), draining: Arc::new(AtomicUsize::new(0)), stop: Arc::new(AtomicBool::new(false)), pool: crate::pool::Pool::new("azproxy-connection", Duration::from_secs(crate::pool::IDLE_SECONDS)), host_check: Arc::default() })
+        Ok(Server { listener, mode, sites, limits, clock, active: Arc::new(AtomicUsize::new(0)), per_address: Arc::new(AddressCounts::default()), server_links: Arc::default(), trusted: Trusted::default(), draining: Arc::new(AtomicUsize::new(0)), stop: Arc::new(AtomicBool::new(false)), pool: crate::pool::Pool::new("azproxy-connection", Duration::from_secs(crate::pool::IDLE_SECONDS)), host_check: Arc::default() })
     }
 
     /// Names the addresses of the balancers in front of this listener (`proxy-from`). A connection from one of them starts with a
@@ -1083,6 +1123,18 @@ impl Server {
                 thread::sleep(Duration::from_millis(50));
                 continue;
             };
+            let peer = stream.peer_addr().ok().map(|peer| peer.ip());
+            // The links of the other servers of the network are not visitors: they have a cap of their own, and a flood of visitors on this
+            // port does not keep them out. What is over that cap counts as a visitor.
+            let of_server = matches!(self.mode, Mode::Redirect { .. }) && peer.is_some_and(|ip| self.sites.hub().is_some_and(|hub| hub.is_server_at(ip)));
+            if let Some(held) = peer.filter(|_| of_server).and_then(|ip| AddressCounts::enter(&self.server_links, ip, MOST_SERVER_LINKS)) {
+                let (mode, sites, limits, clock, check) = (self.mode.clone(), Arc::clone(&self.sites), self.limits.clone(), Arc::clone(&self.clock), Arc::clone(&self.host_check));
+                let _ = self.pool.run(Box::new(move || {
+                    let _held = held;
+                    answer(stream, &mode, &sites, &limits, &clock, None, &check);
+                }));
+                continue;
+            }
             let count = self.active.fetch_add(1, Ordering::SeqCst) + 1;
             let slot = Slot(Arc::clone(&self.active));
             if count > self.limits.connections {
@@ -1093,7 +1145,6 @@ impl Server {
                 drop(slot);
                 continue;
             }
-            let peer = stream.peer_addr().ok().map(|peer| peer.ip());
             // A balancer's own address is not a visitor: its connections are counted by the address in their PROXY header, in the thread
             // of the connection (the header has not arrived yet).
             let behind = peer.is_some_and(|ip| self.trusted.contains(ip)).then(|| Arc::clone(&self.per_address));

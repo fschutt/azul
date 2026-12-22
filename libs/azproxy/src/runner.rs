@@ -215,7 +215,7 @@ impl Runner<'_> {
         let planned = std::fs::metadata(self.store.plan_file()).and_then(|meta| meta.modified()).ok();
         // A certificate that was put in place (by `cert`, or by the loop of ACME) is taken at once, like a version that was pushed.
         let certificate = std::fs::metadata(self.store.bundle_file()).and_then(|meta| meta.modified()).ok();
-        (self.current_name(), planned, self.store.versions().len(), certificate, (self.shared.is_pinned(), self.shared.kept.steps()))
+        (self.current_name(), planned, self.store.versions().len(), certificate, (self.shared.is_pinned(), self.shared.kept.steps().wrapping_add(self.shared.nudges())))
     }
 
     /// The seconds to wait after `failures` looks in a row that could not reach the place.

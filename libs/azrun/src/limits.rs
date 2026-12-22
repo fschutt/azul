@@ -14,7 +14,8 @@ pub struct Limits {
     pub port_last: u16,
     /// The minutes after which a version that is not live and has had no request is stopped.
     pub idle_minutes: u64,
-    /// The connections of the proxy that are open at the same moment.
+    /// The requests of visitors that the proxy has open here at the same moment. It is above the queue of one site, so that a site with a
+    /// full queue leaves room for the others; the calls of the proxy have places of their own on top.
     pub connections: usize,
     /// The bytes of a request head from the proxy.
     pub head_bytes: usize,
@@ -52,7 +53,7 @@ impl Default for Limits {
             port_first: 20_000,
             port_last: 29_999,
             idle_minutes: 15,
-            connections: 64,
+            connections: 200,
             head_bytes: 16 * 1024,
             read_seconds: 30,
             memory_body_bytes: 1024 * 1024,

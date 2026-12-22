@@ -167,8 +167,21 @@ fn a_body_goes_through_with_its_length_or_in_chunks_and_a_head_request_has_no_bo
     assert!(relayed.body_read);
     let (status, head, body, _) = pass(&running, &request("HEAD", "/big?n=10", &[("Host", "blog.test")]), b"", &visit());
     assert!(status == 200 && body.is_empty(), "{head}");
-    let (_, _, body, _) = pass(&running, &request("GET", "/nolen?n=5000", &[("Host", "blog.test")]), b"", &visit());
+    let (_, head, body, relayed) = pass(&running, &request("GET", "/nolen?n=5000", &[("Host", "blog.test")]), b"", &visit());
     assert_eq!(body.len(), 5000, "an answer that ends with the connection is passed whole");
+    assert!(relayed.whole && !head.contains("chunked"), "{head}");
+}
+
+#[test]
+fn an_answer_that_the_app_broke_off_is_not_whole() {
+    let running = running(test_limits());
+    live(&running, 1, "memory_mb = 64");
+    for path in ["/half", "/halfchunks"] {
+        let (status, _, body, relayed) = pass(&running, &request("GET", path, &[("Host", "blog.test")]), b"", &visit());
+        assert_eq!((status, body.as_slice(), relayed.bytes, relayed.whole), (200, &b"0123456789"[..], 10, false), "{path}");
+    }
+    let (_, _, _, relayed) = pass(&running, &request("GET", "/big?n=70000", &[("Host", "blog.test")]), b"", &visit());
+    assert!(relayed.whole);
 }
 
 #[test]

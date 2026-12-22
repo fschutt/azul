@@ -29,7 +29,7 @@ fn site(host: &str, live: Option<(u64, char)>, follows: Option<&str>, mode: &str
 }
 
 fn listing(rows: Vec<(&str, Result<Vec<SiteInfo>, String>)>) -> Listing {
-    Listing { proxies: rows.into_iter().map(|(name, sites)| ProxySites { proxy: name.to_string(), address: format!("{name}.example.org"), sites, memory: None }).collect() }
+    Listing { proxies: rows.into_iter().map(|(name, sites)| ProxySites { proxy: name.to_string(), address: format!("{name}.example.org"), sites, memory: None, peers: None }).collect() }
 }
 
 fn kept(host: &str) -> Option<(PathBuf, String)> {

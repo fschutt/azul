@@ -88,7 +88,8 @@ fn the_next_runner_ends_what_an_earlier_one_left_and_nothing_else() {
     assert!(innocent, "a process with the number of an old one stays");
     assert_eq!(sweep(scratch.path()), 0, "the notes are gone");
     drop(held);
-    assert!(claim(scratch.path()).is_ok());
+    // A program that another test starts at this moment has the lock for as long as it is a copy of this one, before it runs its own code.
+    wait_until("the home is free again", || claim(scratch.path()).is_ok());
 }
 
 #[test]

@@ -1,0 +1,99 @@
+use super::*;
+
+fn report() -> Report {
+    Report {
+        version: "0.2.0".to_string(),
+        runner: Some("0.1.0".to_string()),
+        boot: 7,
+        cores: 8,
+        running: 5,
+        lists: vec![("main".to_string(), 9)],
+        seats: BTreeMap::from([("blog.example.org".to_string(), Seat { number: 3, server: "ab".repeat(16), alone: true })]),
+        cut: false,
+        sites: vec![
+            SiteLine { host: "blog.example.org".to_string(), version: 12, root: [1; 8], app: App::Ready, places: 4, running: 3, need: Need::Files, writes: 6, secrets: vec![Told { name: "A".to_string(), made: Some((50, [3; 16])) }, Told { name: "B".to_string(), made: None }] },
+            SiteLine { host: "www.example.org".to_string(), version: 1, ..SiteLine::default() },
+        ],
+    }
+}
+
+#[test]
+fn a_report_reads_back_as_it_was_written_and_a_newer_one_may_say_more() {
+    let text = report().to_text();
+    assert_eq!(Report::parse(&text), Some(report()));
+    assert_eq!(Report::parse(&text.replace("boot 7\n", "boot 7\nweather sunny\n")), Some(report()));
+    assert_eq!(report().site("www.example.org").map(|site| site.version), Some(1));
+}
+
+#[test]
+fn a_text_that_is_no_report_is_refused() {
+    for text in ["", "hello", "azproxy-health 1\n", &report().to_text().replace("site blog", "site ../blog"), &report().to_text().replace("cores 8", "cores many"), &report().to_text().replace("seat blog.example.org 3:", "seat blog.example.org 0:"), &"x".repeat(MOST_BYTES + 1)] {
+        assert_eq!(Report::parse(text), None, "{}", &text[..text.len().min(80)]);
+    }
+}
+
+#[test]
+fn a_report_of_very_many_sites_stays_under_its_cap() {
+    let mut big = report();
+    big.sites = (0..5000).map(|n| SiteLine { host: format!("site-{n}.example.org"), ..SiteLine::default() }).collect();
+    let text = big.to_text();
+    assert!(text.len() <= MOST_BYTES);
+    let read = Report::parse(&text).unwrap();
+    assert!(read.cut && !report().cut, "whoever reads it knows that it is not all");
+    assert_eq!(read.seats, big.seats);
+}
+
+#[test]
+fn a_server_is_up_at_the_first_answer_down_after_three_failures_and_back_after_three_answers() {
+    let mut standing = Standing::default();
+    assert!(!standing.is_known());
+    assert_eq!(standing.note(true, 0), Some(true));
+    assert_eq!([standing.note(false, 1), standing.note(false, 2)], [None, None]);
+    assert!(standing.is_up() && standing.is_turning(2), "two failures are a hiccup");
+    assert_eq!(standing.note(false, 3), Some(false));
+    assert!(!standing.is_turning(3), "it is down, and asked at the usual pace");
+    assert_eq!([standing.note(true, 4), standing.note(true, 5)], [None, None]);
+    assert!(standing.is_turning(5));
+    assert_eq!(standing.note(true, 6), Some(true));
+    assert!(!standing.is_turning(6));
+    assert_eq!([standing.note(false, 7), standing.note(true, 8), standing.note(false, 9), standing.note(false, 10)], [None; 4], "failures count in a row");
+}
+
+#[test]
+fn a_server_that_goes_down_again_and_again_has_to_answer_longer() {
+    let mut standing = Standing::default();
+    standing.note(true, 0);
+    let mut now = 0;
+    for _ in 0..FLAPS {
+        for _ in 0..DOWN_AFTER {
+            now += 1;
+            standing.note(false, now);
+        }
+        assert!(!standing.is_up());
+        let mut answers = 0;
+        while !standing.is_up() {
+            now += 1;
+            answers += 1;
+            standing.note(true, now);
+            assert!(!standing.is_turning(now) || standing.drops.len() < FLAPS);
+        }
+        assert_eq!(answers, if standing.drops.len() < FLAPS { UP_AFTER } else { UP_AFTER_FLAPS });
+    }
+    now += FLAP_SECONDS;
+    for _ in 0..DOWN_AFTER {
+        standing.note(false, now);
+    }
+    assert_eq!([standing.note(true, now), standing.note(true, now)], [None, None]);
+    // The oldest of the last three drops is long ago by now.
+    assert_eq!(standing.note(true, now), Some(true));
+}
+
+#[test]
+fn a_server_that_never_answered_is_known_to_be_down_after_three_failures() {
+    let mut standing = Standing::default();
+    for at in 0..u64::from(DOWN_AFTER) {
+        assert!(!standing.is_known());
+        assert_eq!(standing.note(false, at), None);
+    }
+    assert!(standing.is_known() && !standing.is_up());
+}

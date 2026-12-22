@@ -95,3 +95,20 @@ fn the_number_of_lines_of_a_log_is_kept_between_one_and_a_thousand() {
     assert_eq!(status, 200);
     runner.shutdown();
 }
+
+#[test]
+fn the_runner_says_whether_a_folder_of_a_site_that_is_not_announced_holds_files() {
+    let rig = rig(test_limits());
+    let runner = runner(&rig);
+    let ask = |site: &str, folder: &str| call(&runner, "GET", &format!("/v1/has-files?site={site}&folder={folder}"), "");
+    assert_eq!(json(&ask("blog.test", "uploads").1)["files"], false);
+    let folder = crate::mounts::live_folder(&runner.context().home, "blog.test", "uploads", 1, false);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("a.png"), "x").unwrap();
+    assert_eq!(json(&ask("blog.test", "uploads").1)["files"], true);
+    for (site, folder) in [("..", "uploads"), ("blog.test", ".."), ("blog.test", "a/b"), ("", "uploads"), ("blog.test", "")] {
+        assert_eq!(ask(site, folder).0, 400, "{site} {folder}");
+    }
+    assert_eq!(call(&runner, "GET", "/v1/has-files?site=blog.test", "").0, 400);
+    runner.shutdown();
+}

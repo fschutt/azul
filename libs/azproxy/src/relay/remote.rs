@@ -208,6 +208,16 @@ pub fn bind(ssh: &dyn SshTransport, home: &Home, to: &Servers, spec: &BindSpec) 
     each(home, to, &spec.site, |proxy| ask(ssh, home, proxy, &words, pem, None).map(|_| ()))
 }
 
+/// Says on each of the servers which one runs the app of `site` ([`crate::peers::seat`]). One that cannot be reached now hears of it from the
+/// others.
+///
+/// # Errors
+///
+/// As [`bind`].
+pub fn set_seat(ssh: &dyn SshTransport, home: &Home, to: &Servers, site: &str, server: &str) -> Result<Vec<OnServer<()>>, Failure> {
+    each(home, to, site, |proxy| ask(ssh, home, proxy, &["set", "--site", site, "--runs-on", server, "--json"], None, None).map(|_| ()))
+}
+
 /// Writes a secret of a site on the servers (the password of the database). When every server took it, what an earlier version of this
 /// program wrote on this computer under the same name is removed; [`local_leftovers`] names the others.
 ///

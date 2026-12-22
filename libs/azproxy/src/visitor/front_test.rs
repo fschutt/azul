@@ -1367,3 +1367,20 @@ fn a_statement_runs_for_whom_the_sign_in_lets_in() {
         assert_eq!(ask(&mut browser, Some(&token)), (false, 1), "{require}: a visitor who signed in");
     }
 }
+
+/// Another server of the network passes a request for the app. Its settings may be older than the ones here, or missing: only when it says that
+/// the visitor has signed in the path is open, else the settings of the server that runs the app are asked for a stranger.
+#[test]
+fn a_request_that_another_server_passes_is_for_a_stranger_unless_that_server_let_him_in() {
+    use crate::app::{reach, Reach};
+    let bed = Bed::app(&users());
+    let shared = &bed.nodes[0].shared;
+    let asked = |target: &str, signed_in: bool| {
+        let request = raw::read_request(&mut std::io::Cursor::new(format!("GET {target} HTTP/1.1\r\nHost: {HOST}\r\nAccept: text/html\r\n\r\n")), 4096).unwrap();
+        reach(shared, None, &request, signed_in, bed.now())
+    };
+    for path in ["/members/", "/members/x?a=1", "/%6dembers/x"] {
+        assert_eq!((asked(path, false), asked(path, true)), (Reach::Denied, Reach::Open), "{path}");
+    }
+    assert_eq!(asked("/open-page", false), Reach::Open);
+}

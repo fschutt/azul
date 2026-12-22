@@ -18,13 +18,13 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, RwLock, RwLockReadGuard,
+        Arc, OnceLock, RwLock, RwLockReadGuard,
     },
 };
 
 use azdrive_cli::tools::exit::{self, Failure};
 
-use crate::{kept::{ask::Ports, fixed::Pins}, limits::Limits, memory::MemoryPool, server::Shared, store::Store};
+use crate::{kept::{ask::Ports, fixed::Pins}, limits::Limits, memory::MemoryPool, peers::hub::Hub, server::Shared, store::Store};
 
 /// The sites by host.
 pub(crate) type Table = RwLock<BTreeMap<String, Arc<Shared>>>;
@@ -42,6 +42,8 @@ pub struct Sites {
     /// Goes up when a site comes or goes.
     turn: AtomicU64,
     ports: Arc<Ports>,
+    /// The other servers of the networks of this proxy, once `azproxy serve` has started them.
+    hub: OnceLock<Arc<Hub>>,
 }
 
 /// What the plain listener does with a request.
@@ -71,6 +73,16 @@ impl Sites {
     #[must_use]
     pub fn with_memory(socket: PathBuf, memory: Arc<MemoryPool>) -> Sites {
         Sites { runner: Some(socket), memory, ..Sites::default() }
+    }
+
+    /// Hands the other servers in; the first call counts.
+    pub fn set_hub(&self, hub: Arc<Hub>) {
+        let _ = self.hub.set(hub);
+    }
+
+    #[must_use]
+    pub fn hub(&self) -> Option<&Arc<Hub>> {
+        self.hub.get()
     }
 
     /// The proxy-wide memory accounting pool.

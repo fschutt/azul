@@ -416,6 +416,13 @@ pub fn peer_url(address: IpAddr, port: Option<u16>, network: &str) -> String {
     format!("{}{PATH_PREFIX}{network}", peer_base(address, port))
 }
 
+/// How a server asks its peers: at the addresses that the owner signed, also when they are of a private network (servers of one provider
+/// often share one). The guard of public links (`link-private`) is for addresses that a stranger may have written.
+#[must_use]
+pub fn peer_transport() -> azdrive_cli::transport::UreqTransport {
+    azdrive_cli::transport::UreqTransport::for_links(true)
+}
+
 /// Asks the peers of the lists a server holds for newer ones.
 pub struct ListPuller<'a> {
     pub store: &'a Store,
@@ -491,7 +498,7 @@ impl ListPuller<'_> {
 }
 
 #[cfg(feature = "install")]
-pub use owner::{build, publish, saved, undelivered, Published};
+pub use owner::{build, publish, publish_change, saved, undelivered, Published};
 
 #[cfg(feature = "install")]
 mod owner {
@@ -633,6 +640,33 @@ mod owner {
         }
         save_undelivered(home, &network.name, &failed.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>())?;
         Ok(Published { list, given, failed })
+    }
+
+    /// [`publish`] after servers joined or left. The ones in `left` are given the new list too, which names them no more: a server that is
+    /// told lets its links to the others go at once, and when the last servers leave together, their list is the empty one, so that they do
+    /// not go on as a network of their own. `None` for a network that has no server and lost none, or never had a list.
+    ///
+    /// # Errors
+    ///
+    /// As [`publish`]. A server in `left` that cannot be told is a line, no failure: the others refuse it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn publish_change(ssh: &dyn SshTransport, home: &Home, network: &Network, left: &[&str], resolve: Resolve, now: u64, rng: &mut dyn Rng, out: &mut dyn Write, err: &mut dyn Write) -> Result<Option<Published>, Failure> {
+        // Nobody holds a list that was never signed, so the last server that leaves needs no empty one.
+        if network.members.is_empty() && (left.is_empty() || saved(home, &network.name)?.is_none()) {
+            return Ok(None);
+        }
+        let published = publish(ssh, home, network, resolve, now, rng, err)?;
+        let mut say = |line: String| out.write_all(line.as_bytes()).map_err(|error| Failure::io("the output", &error));
+        say(published.line())?;
+        let text = String::from_utf8(perm::read_capped(&file(home, &network.name), MAX_LIST_BYTES as u64)?).map_err(|_| Failure::config("list-damaged", "the list that was signed is not text"))?;
+        for name in left {
+            let mut lines = Vec::new();
+            match crate::issue::deliver(ssh, home, name, &text, false, rng, &mut lines, err) {
+                Ok(_) => say(format!("{name} knows that it is out\n"))?,
+                Err(failure) => say(format!("{name} was not told that it is out ({}){}\n", failure.message, if published.given.is_empty() { "" } else { "; the others refuse it" }))?,
+            }
+        }
+        Ok(Some(published))
     }
 }
 

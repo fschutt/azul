@@ -292,16 +292,28 @@ pub static RELAY_SINCE: &str = "0.3.0";
 /// `text` with `min_azproxy` raised to [`RELAY_SINCE`], or added at the top when it has none. A higher one stays.
 #[must_use]
 pub fn for_relay(text: &str) -> String {
-    let is_min = |line: &str| line.split_once('=').is_some_and(|(key, _)| key.trim() == "min_azproxy");
-    // Only the lines above the first table are the keys of the file itself.
-    let top = text.lines().take_while(|line| !line.trim_start().starts_with('['));
-    let have = top.clone().find(|line| is_min(line)).and_then(|line| line.split('"').nth(1)).map(str::to_string);
+    let wanted = format!("min_azproxy = \"{RELAY_SINCE}\"");
     let numbers = |version: &str| version.split('.').map(|part| part.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>();
-    match have {
-        Some(have) if numbers(&have) >= numbers(RELAY_SINCE) => text.to_string(),
-        Some(have) => text.replacen(&format!("min_azproxy = \"{have}\""), &format!("min_azproxy = \"{RELAY_SINCE}\""), 1),
-        None => format!("min_azproxy = \"{RELAY_SINCE}\"\n{text}"),
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    // Only the lines above the first table are the keys of the file itself. A person may write the key with other spaces or quotes.
+    let top = lines.iter().position(|line| line.trim_start().starts_with('[')).unwrap_or(lines.len());
+    let found = lines[..top].iter_mut().find_map(|line| {
+        let (key, value) = line.split_once('=')?;
+        if key.trim() != "min_azproxy" {
+            return None;
+        }
+        let quote = value.trim_start().chars().next().filter(|quote| matches!(quote, '"' | '\''))?;
+        let have = value.split(quote).nth(1)?.to_string();
+        Some((line, have))
+    });
+    match found {
+        Some((_, have)) if numbers(&have) >= numbers(RELAY_SINCE) => return text.to_string(),
+        Some((line, _)) => *line = wanted,
+        None => lines.insert(0, wanted),
     }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    out
 }
 
 #[cfg(test)]

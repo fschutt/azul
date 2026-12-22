@@ -152,6 +152,35 @@ pub(super) fn not_the_apps(name: &str) -> Result<(), Failure> {
     Ok(())
 }
 
+/// `azproxy set --site HOST --runs-on SERVER`: which server of a network runs an app that keeps files ([`crate::peers::seat`]).
+///
+/// # Errors
+///
+/// A usage failure (64) for a call that names no server, a refusal for a server that is not in the network, the failures of the disk or of
+/// the connection.
+pub fn set_seat(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failure> {
+    let host = site_of(parsed, "set")?;
+    let server = parsed.value("runs-on").filter(|name| crate::home::valid_name(name)).ok_or_else(|| Failure::usage("set: --runs-on needs the name of a server of the network"))?;
+    if parsed.has("secret") || !parsed.positionals.is_empty() {
+        return Err(Failure::usage("set --runs-on: say one thing at a time"));
+    }
+    let text = format!("{host} runs on {server}. Its files stay where they are: what is not on {server} has to be brought there");
+    #[cfg(feature = "install")]
+    if let Some(servers) = super::remote::servers_of(parsed)? {
+        if server == crate::peers::seat::HERE && matches!(servers, super::remote::Servers::Network(_)) {
+            return Err(Failure::usage("set --runs-on here: say which one server with --proxy NAME"));
+        }
+        let done = super::remote::set_seat(&crate::cli::CliSsh::of(env), &crate::cli::home_of(env)?, &servers, host, server)?;
+        return super::remote::report(&done, parsed.has("json"), out, &mut |()| text.clone());
+    }
+    #[cfg(not(feature = "install"))]
+    let _ = env;
+    let root = root_of(parsed, "set --runs-on")?;
+    crate::peers::seat::move_to(&root, host, server)?;
+    say(out, &if parsed.has("json") { format!("{}\n", json!({ "ok": true, "message": text })) } else { format!("{text}\n") })?;
+    Ok(exit::OK)
+}
+
 fn need<'a>(parsed: &'a Parsed, name: &str, sub: &str) -> Result<&'a str, Failure> {
     parsed.value(name).ok_or_else(|| Failure::usage(format!("relay {sub}: --{name} is needed")))
 }

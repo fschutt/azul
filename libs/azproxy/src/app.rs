@@ -45,7 +45,17 @@ use crate::{
         run::Around,
         serve::Found,
     },
-    relay::service::AppWay,
+    peers::{
+        hub::Hub,
+        pass::{self, Ran},
+        seat::Place,
+        secrets::Missing,
+    },
+    relay::{
+        backend::BackendKind,
+        service::AppWay,
+        store::{load_config, relay_dir_for, RelayMode},
+    },
     rollout::{self, Chosen, Visit},
     server::{Mode, Shared, Wire},
     service_state::{ServiceState, Word},
@@ -75,6 +85,18 @@ pub fn socket_for(root: &Path) -> PathBuf {
     names_of(root).map_or_else(|| root.join("azrun.sock"), |names| PathBuf::from(names.socket()))
 }
 
+/// Whether the app of a site has its database on another machine, so that a folder for a database file holds nothing of it: the site has a
+/// database that the relay hands to the app ([`AppWay::Door`]; without it the app does not start). A database for the visitors alone
+/// ([`AppWay::Apart`]) says nothing about the file of the app.
+pub(crate) fn has_database_elsewhere(store: &Store, host: &str) -> bool {
+    load_config(&relay_dir_for(store.proxy_root(), host)).is_ok_and(|config| config.engine == BackendKind::MySql && config.mode == RelayMode::Text)
+}
+
+/// Whether the runner of this proxy has a home on this server: then its apps may have files here, also while it does not run.
+pub(crate) fn runner_was_here(root: &Path) -> bool {
+    names_of(root).is_some_and(|names| Path::new(&names.home()).exists())
+}
+
 /// The sentence for a proxy that has no runner, or has one that this user cannot reach; `None` when the socket of the runner can be
 /// seen. `root` is the folder of the proxy ([`Store::proxy_root`]).
 #[must_use]
@@ -82,6 +104,8 @@ pub fn missing_runner(root: &Path) -> Option<String> {
     let socket = socket_for(root);
     match fs::metadata(&socket) {
         Ok(_) => None,
+        // The other servers of its network run the app for it.
+        Err(error) if error.kind() == io::ErrorKind::NotFound && crate::peers::hub::has_others(&Store::new(root)) => None,
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
             let group = names_of(root).map_or_else(|| "azrun".to_string(), |names| names.user());
             Some(format!("the app runner is there, and this user cannot reach its socket at {}: add the user of the proxy to the group {group} (azproxy install --runner does it), then try again (sdt-kind-wasix)", socket.display()))
@@ -105,7 +129,7 @@ fn host_of(site: &Site) -> Option<String> {
 
 /// The site whose app answers for the site of `store`: its own, or the one of the first host of `sdt.toml` when that is a site of the same
 /// publisher on this proxy (`www.example.org` beside `example.org`: one app, one database).
-fn name_for(store: &Store, site: &Site) -> Option<String> {
+pub(crate) fn name_for(store: &Store, site: &Site) -> Option<String> {
     let own = host_of(site)?;
     let first = site.meta.as_ref()?.site.hosts.first()?;
     if *first == own || store.site_name().is_none() {
@@ -148,14 +172,14 @@ fn wanted(shared: &Shared, now: u64) -> Vec<(Arc<Site>, AppMode)> {
 }
 
 /// External DB credentials/URLs are never auto-generated; they must be set: `azproxy set --site HOST --secret NAME --network NAME`.
-fn is_external_db_secret(name: &str) -> bool {
+pub(crate) fn is_external_db_secret(name: &str) -> bool {
     matches!(name, "DB_URL" | "DB_TOKEN" | "DB_PASSWORD" | "MYSQL_PASSWORD" | "DATABASE_URL") || name.starts_with("DB_")
 }
 
 /// The value of each secret that the app names, from the files of the proxy (`ROOT/secrets/HOST/NAME`, mode 0600, in folders of mode 0700
 /// that the runner cannot enter). A non-DB secret that has no file yet, or whose file is empty, is made from the random source of the system and
 /// kept, so a site that names `WP_SECRET` has one from its first start. `root` is the folder of the proxy ([`Store::proxy_root`]).
-fn secrets_of(root: &Path, host: &str, names: &[String], relay: Option<&RelayLink>) -> Result<Vec<(String, String)>, String> {
+fn secrets_of(root: &Path, host: &str, names: &[String], relay: Option<&RelayLink>, hub: Option<&Hub>) -> Result<Vec<(String, String)>, String> {
     let folder = root.join("secrets").join(host);
     perm::make_private_dir(&root.join("secrets")).map_err(|failure| failure.message)?;
     perm::make_private_dir(&folder).map_err(|failure| failure.message)?;
@@ -193,15 +217,33 @@ fn secrets_of(root: &Path, host: &str, names: &[String], relay: Option<&RelayLin
         if is_external_db_secret(name) {
             return Err(format!("the secret {name} is not set for {host}: azproxy set --site {host} --secret {name} --network NAME"));
         }
+        // The other servers of the network run this app with the secret they have: a second one would log every visitor out at each change of
+        // the server.
+        if let Some(hub) = hub.filter(|hub| !hub.partners().is_empty()) {
+            match hub.missing_secret(host, name) {
+                Missing::Fetched => {
+                    let value = fs::read_to_string(&file).map_err(|error| format!("{}: {error}", file.display()))?;
+                    out.push((name.clone(), value.trim().to_string()));
+                    continue;
+                }
+                Missing::Set(server) => return Err(format!("the secret {name} of {host} was set on {server} and is not here: azproxy set --site {host} --secret {name} --network NETWORK; until then {server} runs the app")),
+                Missing::Wait => return Err(format!("the app of {host} waits for its secrets from another server of the network")),
+                Missing::Make => {}
+            }
+        }
         // A file that is not there, or that a look that was cut short left empty: a new value is written whole under a temporary name and
         // renamed in place, so no look sees half of it.
         let fresh = crate::random::hex_token(&mut azul_crypto::rng::OsRng, 32).map_err(|failure| failure.message)?;
         perm::write_file(&file, fresh.as_bytes(), 0o600, true).map_err(|failure| failure.message)?;
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).map_err(|error| format!("{}: {error}", file.display()))?;
+        crate::peers::secrets::mark_made(root, host, name, &fresh);
         out.push((name.clone(), fresh));
     }
     Ok(out)
 }
+
+/// How the line starts that says that `state/app.txt` could not be written.
+static STATE_UNWRITTEN: &str = "app: the state could not be written: ";
 
 /// How long a version that the runner gave up (its state is `failed`) is left alone before it is announced again. The runner itself has
 /// tried five starts by then; what was in the way (a full disk, a database that was down) may be gone.
@@ -394,7 +436,7 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
         }
         bridge::materialize_tree(site.dir(), env!("CARGO_PKG_VERSION"), group).map_err(|note| format!("app: the files of version {version} of {host} cannot be laid out for the runner: {note}"))?;
         let names = site.meta.as_ref().and_then(|meta| meta.run.as_ref()).map(|run| run.secrets.clone()).unwrap_or_default();
-        let secrets = secrets_of(store.proxy_root(), &host, &names, relay.as_ref())?;
+        let secrets = secrets_of(store.proxy_root(), &host, &names, relay.as_ref(), shared.hub().map(Arc::as_ref))?;
         let call = Announce { site: host.clone(), version, dir: site.dir().to_path_buf(), mode: *mode, secrets, relay: relay.clone() };
         link.announce(&call).map_err(|note| format!("app runner: {note}"))?;
         done.starting = true;
@@ -442,21 +484,37 @@ fn release(store: &Store, shared: &Shared) -> Result<Done, String> {
 pub fn sync(store: &Store, shared: &Shared, now: u64, last: &mut String, log: &mut dyn FnMut(&str)) -> bool {
     let mut list = wanted(shared, now);
     let live = shared.get().map_or(0, |site| site.version);
+    let mut stuck = None;
     if let Some((site, _)) = list.first() {
         let name = name_for(store, site);
         // The app of another site of the same publisher answers for this one: nothing is started twice.
         let elsewhere = name.is_some() && name != host_of(site);
         shared.set_app_name(name);
-        if elsewhere {
-            // It is that app that is asked for the pages of this site, whatever version it has.
+        let no_runner = fs::metadata(socket_for(store.proxy_root())).is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+        if elsewhere || (no_runner && crate::peers::hub::has_others(store)) {
+            // It is that app, or another server, that is asked for the pages of this site, whatever version it has.
             for (site, _) in &list {
                 shared.kept.app_is(&site.root, true);
             }
             list.clear();
+        } else if let (Some(hub), Some(host)) = (shared.hub(), host_of(site)) {
+            // An app that keeps files runs on one server of the network. Until it is known which, nothing starts here and nothing stops. That holds
+            // for a server that is alone now, too, when it has written down that the files are elsewhere.
+            match hub.place(&host) {
+                Place::Open if hub.may_start_alone(&host) => {}
+                Place::Open => return true,
+                Place::Stuck(why) => stuck = Some(why),
+                Place::There(_) => {
+                    for (site, _) in &list {
+                        shared.kept.app_is(&site.root, true);
+                    }
+                    list.clear();
+                }
+                Place::Any | Place::Here => {}
+            }
         }
     }
-    let result = if list.is_empty() { release(store, shared) } else { pass(store, shared, &Link::new(socket_for(store.proxy_root())), &list) };
-    let before = last.clone();
+    let result = if let Some(why) = stuck { Err(why) } else if list.is_empty() { release(store, shared) } else { pass(store, shared, &Link::new(socket_for(store.proxy_root())), &list) };
     let state = match &result {
         Ok(_) if list.is_empty() => None,
         Ok(Done { failed: Some((version, why)), .. }) => Some(ServiceState::new(now, Word::Failed, *version, why)),
@@ -475,7 +533,10 @@ pub fn sync(store: &Store, shared: &Shared, now: u64, last: &mut String, log: &m
     };
     let starting = match result {
         Ok(done) => {
-            last.clear();
+            // A state that still cannot be written was said; everything else is over.
+            if written.is_ok() || !last.starts_with(STATE_UNWRITTEN) {
+                last.clear();
+            }
             for line in done.lines {
                 log(&line);
             }
@@ -493,11 +554,9 @@ pub fn sync(store: &Store, shared: &Shared, now: u64, last: &mut String, log: &m
         }
     };
     if let (Err(why), true) = (&written, last.is_empty()) {
-        // A disk that is full is no reason to stop the app; the state is written again at the next look, and said once.
-        if before != *why {
-            log(&format!("app: the state could not be written: {why}"));
-        }
-        last.clone_from(why);
+        // A disk that is full is no reason to stop the app; the state is written again at the next look.
+        *last = format!("{STATE_UNWRITTEN}{why}");
+        log(last);
     }
     for note in shared.kept.take_notes() {
         log(&note);
@@ -570,6 +629,8 @@ impl Write for Capped {
 struct OwnApp {
     shared: Arc<Shared>,
     socket: PathBuf,
+    /// The other servers of the network, when there are any.
+    hub: Option<Arc<Hub>>,
 }
 
 impl App for OwnApp {
@@ -586,11 +647,11 @@ impl App for OwnApp {
         let version = (own.as_deref() == Some(host.as_str())).then_some(site.version);
         let passed = Passed { site: &host, version, peer: NOBODY, https: secure, body_cap: 0, wait: wait_of(site), add_headers: &added, error_page: None };
         let mut answer = Capped { bytes: Vec::new(), most, judged: false, why: None };
-        let relayed = bridge::relay(&Link::new(self.socket.clone()), request, &mut io::empty(), &mut answer, &passed);
+        let Ran { relayed, same } = run_app(self.hub.as_ref(), &self.socket, site, request, false, &mut io::empty(), &mut answer, &passed);
         let why = answer.why.take();
         // The page of another version is none of this one, whoever answered.
-        let refused = relayed.refused || (version.is_some() && !is_of(&relayed, site.version));
-        Answer { whole: why.is_none() && !answer.bytes.is_empty(), refused, bytes: if why.is_some() { Vec::new() } else { answer.bytes }, added, why }
+        let refused = relayed.refused || !same || (version.is_some() && !is_of(&relayed, site.version));
+        Answer { whole: relayed.whole && why.is_none() && !answer.bytes.is_empty(), refused, bytes: if why.is_some() { Vec::new() } else { answer.bytes }, added, why }
     }
 }
 
@@ -611,7 +672,7 @@ impl Here {
 
 impl Around for Here {
     fn app(&self, _host: &str, shared: &Arc<Shared>) -> Option<Arc<dyn App>> {
-        Some(Arc::new(OwnApp { shared: Arc::clone(shared), socket: socket_for(self.proxy.proxy_root()) }))
+        Some(Arc::new(OwnApp { shared: Arc::clone(shared), socket: socket_for(self.proxy.proxy_root()), hub: shared.hub().cloned() }))
     }
 
     fn folder(&self, host: &str) -> Option<PathBuf> {
@@ -675,6 +736,16 @@ pub struct Claim {
     site: Arc<Site>,
     cookies: Vec<String>,
     between: bool,
+    /// The other servers of the network, when there are any.
+    hub: Option<Arc<Hub>>,
+}
+
+/// Has the app answer a request: on this server, or on another one of its network ([`crate::peers::pass`]).
+fn run_app<R: io::BufRead>(hub: Option<&Arc<Hub>>, socket: &Path, site: &Site, request: &raw::Request, signed_in: bool, reader: &mut R, writer: &mut dyn Write, passed: &Passed<'_>) -> Ran {
+    match hub.filter(|hub| hub.decides(passed.site)) {
+        Some(hub) => pass::run(&pass::Work { hub, app: passed.site, version: site.version, root: site.root, request, signed_in, visit: passed }, reader, writer),
+        None => Ran { relayed: bridge::relay(&Link::new(socket.to_path_buf()), request, reader, writer, passed), same: true },
+    }
 }
 
 /// Whether the request in `head` is for the app of a site: the site is the one the host (or, over TLS, the name of the handshake) names,
@@ -743,7 +814,7 @@ pub fn claims(head: &[u8], mode: &Mode, sites: &Sites, server_name: Option<&str>
     // The session is between the visitor and the proxy: the app does not get it.
     crate::visitor::front::without_own_cookies(&mut request.headers);
     let socket = sites.runner().map_or_else(|| socket_for(Path::new(DEFAULT_ROOT)), Path::to_path_buf);
-    Some(Claim { shared, socket, request, probe, extras, site, cookies, between })
+    Some(Claim { shared, socket, request, probe, extras, site, cookies, between, hub: sites.hub().cloned() })
 }
 
 /// Whether `probe` goes to the app of `live`: no path that is denied or redirected, and for a `GET` or `HEAD` (`file_method`) no file that
@@ -811,8 +882,9 @@ fn fault_of(relayed: &bridge::Relayed) -> Fault {
 }
 
 /// Passes the request of a claim to the runner and writes the answer. `rest` is what the client sent after the head (the start of its body),
-/// `read_seconds` how long the proxy waits for the client for each part of the body. The version that answers is the one of the claim.
-pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, address: Option<IpAddr>, secure: bool, read_seconds: u64, now: u64) {
+/// `read_seconds` how long the proxy waits for the client for each part of the body. The version that answers is the one of the claim. Returns whether
+/// the answer came to its end: the connection of one that did not is broken off.
+pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, address: Option<IpAddr>, secure: bool, read_seconds: u64, now: u64) -> bool {
     claim.shared.touch(now);
     let started = Instant::now();
     // Who may see it is asked here, where the request is passed on, about the very request that the app gets.
@@ -824,13 +896,13 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
                 http::add_hsts(&mut response);
             }
             let _ = http::write_response(wire, &response, None);
-            return;
+            return true;
         }
     };
     // [`claims`] chose the version and asked its rules, so nothing here chooses again: a share that moves between the two is no way round them.
     let (site, cookies, between) = (Arc::clone(&claim.site), claim.cookies.clone(), claim.between);
-    let Some(run) = site.meta.as_ref().and_then(|meta| meta.run.as_ref()) else { return };
-    let Some(host) = claim.shared.app_name().or_else(|| host_of(&site)) else { return };
+    let Some(run) = site.meta.as_ref().and_then(|meta| meta.run.as_ref()) else { return true };
+    let Some(host) = claim.shared.app_name().or_else(|| host_of(&site)) else { return true };
     let count = |version: u64, status: u16, way: Way, fault: Fault| claim.shared.traffic.count(version, status, started.elapsed(), way, fault, address);
     let live = claim.shared.get().map(|live| live.version);
     // A page for everybody: from memory, or by the one render that all who ask for it wait for. What a visitor sees because he has signed in is
@@ -840,7 +912,7 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
     let page = Ask::read(head).filter(|_| !private).and_then(|ask| Some((ask, kept::serve::page_of(kept, &site, &ask, secure, now)?)));
     let asked = page.is_some();
     if let Some((ask, id)) = page {
-        let own = OwnApp { shared: Arc::clone(&claim.shared), socket: claim.socket.clone() };
+        let own = OwnApp { shared: Arc::clone(&claim.shared), socket: claim.socket.clone(), hub: claim.hub.clone() };
         match kept::serve::first(kept, &own, &id, &ask, wait_of(&site), kept.times(now)) {
             Found::Copy { copy, made } => {
                 count(site.version, 200, if made { Way::App { asked } } else { Way::Cache }, Fault::None);
@@ -851,7 +923,7 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
                 }
                 out.extend_from_slice(body.map_or(&[][..], |body| body));
                 let _ = wire.write_all(&out).and_then(|()| wire.flush());
-                return;
+                return true;
             }
             Found::Bytes(answer) if !between => {
                 let status = std::str::from_utf8(answer.get(9..12).unwrap_or(b"502")).ok().and_then(|text| text.parse().ok()).unwrap_or(502);
@@ -859,7 +931,7 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
                 let answer = if ask.head_only { kept::copy::body_of(&answer).map_or(&answer[..], |(head, _)| head) } else { &answer[..] };
                 let line = format!("Strict-Transport-Security: max-age={}\r\n", http::HSTS_SECONDS);
                 let _ = wire.write_all(&with_line(answer, if hsts { &line } else { "" })).and_then(|()| wire.flush());
-                return;
+                return true;
             }
             Found::Bytes(_) | Found::Ask => {}
         }
@@ -892,13 +964,47 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
     let cell = RefCell::new(&mut *wire);
     let mut reader = BufReader::new(Cursor::new(rest).chain(WireReader { wire: &cell, seconds: read_seconds }));
     let mut writer = WireWriter { wire: &cell };
-    let link = Link::new(claim.socket.clone());
-    let relayed = bridge::relay(&link, &claim.request, &mut reader, &mut writer, &passed);
+    let Ran { relayed, same } = run_app(claim.hub.as_ref(), &claim.socket, &site, &claim.request, private, &mut reader, &mut writer, &passed);
     // What the proxy refused by itself (a body that is too large, an app that starts) is no answer of the app.
     let way = if relayed.refused { Way::File } else { Way::App { asked } };
-    count(relayed.version.unwrap_or(site.version), relayed.status, way, fault_of(&relayed));
+    count(relayed.version.unwrap_or(site.version), relayed.status, way, if same { fault_of(&relayed) } else { Fault::None });
     if kept::changes(&claim.request.method) && relayed.status < 400 && !relayed.refused {
         kept.changed();
+    }
+    relayed.whole
+}
+
+/// How a path stands in the version of a site that is to run a request for another server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    Open,
+    /// The version keeps the path from visitors.
+    Denied,
+    /// This server shows no such version to anybody (any more).
+    NoVersion,
+}
+
+/// `signed_in` says that the other server let the visitor in as somebody who may see the path. Without it the sign-in settings of this server
+/// are asked for a stranger: the settings of the other one may be older, or missing.
+///
+/// How the path of `request` stands in the version `version` (or the live one) of the site of `shared`. A server that passed the request
+/// looked at its own version, which may be another one. A path of `preview_only` is open to a visitor with a preview link.
+#[must_use]
+pub fn reach(shared: &Shared, version: Option<u64>, request: &raw::Request, signed_in: bool, now: u64) -> Reach {
+    let picture = shared.picture();
+    let mut all: Vec<Arc<Site>> = shared.get().into_iter().collect();
+    all.extend(picture.split.iter().flat_map(|split| [Arc::clone(&split.new), Arc::clone(&split.old)]));
+    all.extend(picture.previews.iter().map(|preview| Arc::clone(&preview.site)));
+    let Some(site) = all.iter().find(|site| version.is_none_or(|version| site.version == version)) else { return Reach::NoVersion };
+    let Ok(probe) = http::parse(format!("GET {} HTTP/1.1\r\nHost: x", request.target).as_bytes()) else { return Reach::Denied };
+    if !signed_in && matches!(crate::visitor::front::guard(shared, &probe, &request.method, &http::Extras::default(), now), crate::visitor::front::Guard::Refused(_)) {
+        return Reach::Denied;
+    }
+    let denied = matches!(site.route(&probe.path, probe.query.as_deref()), FileRoute::Denied(_));
+    if denied && !(site.preview_only(&probe.path) && rollout::holds_preview(shared, request.header("Cookie"), now)) {
+        Reach::Denied
+    } else {
+        Reach::Open
     }
 }
 

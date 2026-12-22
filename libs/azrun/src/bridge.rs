@@ -253,6 +253,15 @@ impl Link {
         self.target("stop", site, version)
     }
 
+    /// Stops a version, by a call to a runner that answers within `wait`.
+    ///
+    /// # Errors
+    ///
+    /// The sentence of the runner or of the socket.
+    pub fn stop_within(&self, site: &str, version: u64, wait: Duration) -> Result<(), String> {
+        self.post_within("/v1/stop", &serde_json::json!({ "site": site, "version": version }), wait)
+    }
+
     /// Ends the process of a version and starts it again.
     ///
     /// # Errors
@@ -269,6 +278,41 @@ impl Link {
     /// The sentence of the runner or of the socket.
     pub fn state(&self, site: Option<&str>) -> Result<Value, String> {
         checked(&client::get(&self.socket, &site.map_or_else(|| "/v1/state".to_string(), |site| format!("/v1/state?site={site}")))?)
+    }
+
+    fn get_within(&self, target: &str, wait: Duration) -> Result<Value, String> {
+        checked(&client::call(&self.socket, "GET", target, &[], &[], wait)?)
+    }
+
+    fn post_within(&self, target: &str, body: &Value, wait: Duration) -> Result<(), String> {
+        checked(&client::call(&self.socket, "POST", target, &[("Content-Type", "application/json")], body.to_string().as_bytes(), wait)?).map(|_| ())
+    }
+
+    /// The state of the runner, from one that answers within `wait`.
+    ///
+    /// # Errors
+    ///
+    /// The sentence of the runner or of the socket.
+    pub fn state_within(&self, wait: Duration) -> Result<Value, String> {
+        self.get_within("/v1/state", wait)
+    }
+
+    /// Whether the persistent folder `folder` of a site holds a file.
+    ///
+    /// # Errors
+    ///
+    /// The sentence of the runner or of the socket: then nobody knows.
+    pub fn has_files(&self, site: &str, folder: &str, wait: Duration) -> Result<bool, String> {
+        self.get_within(&format!("/v1/has-files?site={site}&folder={folder}"), wait)?["files"].as_bool().ok_or_else(|| "the runner does not say whether the folder holds files".to_string())
+    }
+
+    /// Leaves the jobs on a clock of a site to another server for `seconds`; 0 takes them back.
+    ///
+    /// # Errors
+    ///
+    /// The sentence of the runner or of the socket.
+    pub fn hold_jobs(&self, site: &str, seconds: u64, wait: Duration) -> Result<(), String> {
+        self.post_within("/v1/hold-jobs", &serde_json::json!({ "site": site, "seconds": seconds }), wait)
     }
 
     /// The last lines of the log of a site.
@@ -315,6 +359,8 @@ pub struct Relayed {
     pub body_read: bool,
     /// The version that answered. `None` for a refusal and from a runner of an earlier version.
     pub version: Option<u64>,
+    /// The answer came to its end. One that did not may be kept for nobody else, and the visitor's connection is broken off, not closed.
+    pub whole: bool,
 }
 
 fn drop_from_request(name: &str) -> bool {
@@ -323,6 +369,7 @@ fn drop_from_request(name: &str) -> bool {
         .contains(&lower.as_str())
         || lower.starts_with("x-forwarded-")
         || lower.starts_with("x-azrun-")
+        || lower.starts_with("x-azproxy-")
         || (lower.starts_with("if-") && lower != "if-none-match" && lower != "if-modified-since")
         || lower.starts_with("proxy-")
 }
@@ -385,26 +432,6 @@ fn runner_head(request: &Request, visit: &Visit<'_>, body: &Framing) -> String {
     head
 }
 
-/// Writes what it is given as chunks of a chunked body.
-struct Chunker<'a> {
-    inner: &'a mut dyn Write,
-}
-
-impl Write for Chunker<'_> {
-    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        if !buffer.is_empty() {
-            write!(self.inner, "{:x}\r\n", buffer.len())?;
-            self.inner.write_all(buffer)?;
-            self.inner.write_all(b"\r\n")?;
-        }
-        Ok(buffer.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.inner.flush()
-    }
-}
-
 fn refuse(writer: &mut dyn Write, status: u16, text: &str, retry_after: Option<u64>, visit: &Visit<'_>) -> Relayed {
     match visit.error_page {
         Some(page) if matches!(status, 502..=504) => {
@@ -418,60 +445,89 @@ fn refuse(writer: &mut dyn Write, status: u16, text: &str, retry_after: Option<u
             let _ = http::write_text(writer, status, text, retry_after);
         }
     }
-    Relayed { status, bytes: 0, refused: true, body_read: false, version: None }
+    Relayed { status, bytes: 0, refused: true, body_read: false, whole: true, version: None }
 }
 
 /// Passes one request of a visitor to the runner and writes the answer to `writer`. `reader` holds the body of the request.
 pub fn relay<R: BufRead>(link: &Link, request: &Request, reader: &mut R, writer: &mut dyn Write, visit: &Visit<'_>) -> Relayed {
+    relay_as(false, link, request, reader, writer, visit)
+}
+
+/// [`relay`] for a caller that can ask another server when this one refuses: an answer that the runner (or this function) made itself is
+/// plain text with the header `X-Azrun-Refusal`, never the page of the site, so the caller knows it by its head.
+pub fn relay_marked<R: BufRead>(link: &Link, request: &Request, reader: &mut R, writer: &mut dyn Write, visit: &Visit<'_>) -> Relayed {
+    relay_as(true, link, request, reader, writer, visit)
+}
+
+/// The answer for a visitor whose request no server could run: the page of the site for a 502, 503 or 504, else the text.
+pub fn refuse_visitor(writer: &mut dyn Write, status: u16, text: &str, retry_after: Option<u64>, visit: &Visit<'_>) -> Relayed {
+    refuse(writer, status, text, retry_after, visit)
+}
+
+fn refuse_as(marked: bool, writer: &mut dyn Write, status: u16, text: &str, retry_after: Option<u64>, visit: &Visit<'_>) -> Relayed {
+    if !marked {
+        return refuse(writer, status, text, retry_after, visit);
+    }
+    let mut headers = vec![("Content-Type", "text/plain; charset=utf-8".to_string()), (REFUSAL_HEADER, "yes".to_string())];
+    if let Some(seconds) = retry_after {
+        headers.push(("Retry-After", seconds.to_string()));
+    }
+    let _ = http::write_answer(writer, status, &headers, text.as_bytes());
+    Relayed { status, bytes: 0, refused: true, body_read: false, whole: true, version: None }
+}
+
+fn relay_as<R: BufRead>(marked: bool, link: &Link, request: &Request, reader: &mut R, writer: &mut dyn Write, visit: &Visit<'_>) -> Relayed {
     if !crate::plan::host_ok(visit.site) || request.target.bytes().any(|byte| byte <= b' ' || byte == 0x7f) || request.method.is_empty() || !request.method.bytes().all(|byte| byte.is_ascii_uppercase()) {
-        return refuse(writer, 400, "the request has a method, a target or a site that cannot be passed on", None, visit);
+        return refuse_as(marked, writer, 400, "the request has a method, a target or a site that cannot be passed on", None, visit);
     }
     let framing = match http::framing(&request.headers) {
         Ok(framing) => framing,
-        Err(why) => return refuse(writer, 400, why, None, visit),
+        Err(why) => return refuse_as(marked, writer, 400, why, None, visit),
     };
     if matches!(framing, Framing::Fixed(length) if length > visit.body_cap) {
-        return refuse(writer, 413, &format!("the body is over {} MiB, the limit of this site", visit.body_cap / (1024 * 1024)), None, visit);
+        return refuse_as(marked, writer, 413, &format!("the body is over {} MiB, the limit of this site", visit.body_cap / (1024 * 1024)), None, visit);
     }
     let Ok(stream) = UnixStream::connect(link.socket()) else {
-        return refuse(writer, 503, "the app runner does not answer: try again in a moment", Some(5), visit);
+        return refuse_as(marked, writer, 503, "the app runner does not answer: try again in a moment", Some(5), visit);
     };
     let _ = stream.set_read_timeout(Some(visit.wait));
     let _ = stream.set_write_timeout(Some(visit.wait));
-    let Ok(mut out) = stream.try_clone() else { return refuse(writer, 503, "the app runner does not answer: try again in a moment", Some(5), visit) };
+    let Ok(mut out) = stream.try_clone() else { return refuse_as(marked, writer, 503, "the app runner does not answer: try again in a moment", Some(5), visit) };
     if framing != Framing::None && request.header("Expect").is_some_and(|value| value.eq_ignore_ascii_case("100-continue")) {
         let _ = writer.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
         let _ = writer.flush();
     }
     if out.write_all(runner_head(request, visit, &framing).as_bytes()).is_err() {
-        return refuse(writer, 503, "the app runner closed the connection: try again in a moment", Some(5), visit);
+        return refuse_as(marked, writer, 503, "the app runner closed the connection: try again in a moment", Some(5), visit);
     }
     let sent = match framing {
         Framing::None => Ok(()),
         Framing::Fixed(length) => http::copy_fixed(reader, length, &mut out),
         Framing::Chunked => {
-            let mut chunker = Chunker { inner: &mut out };
-            http::read_chunked(reader, visit.body_cap, &mut chunker).and_then(|_| out.write_all(b"0\r\n\r\n").map_err(ReadError::Io))
+            let mut chunks = http::Chunks::new(&mut out);
+            http::read_chunked(reader, visit.body_cap, &mut chunks).and_then(|_| chunks.end().map_err(ReadError::Io))
         }
     };
     match sent {
         Ok(()) => {}
-        Err(ReadError::BodyTooLarge) => return refuse(writer, 413, &format!("the body is over {} MiB, the limit of this site", visit.body_cap / (1024 * 1024)), None, visit),
-        Err(ReadError::Bad(why)) => return refuse(writer, 400, why, None, visit),
-        Err(error) if error.is_timeout() => return refuse(writer, 408, "the body of the request did not arrive in time", None, visit),
-        Err(_) => return refuse(writer, 503, "the app runner closed the connection: try again in a moment", Some(5), visit),
+        Err(ReadError::BodyTooLarge) => return refuse_as(marked, writer, 413, &format!("the body is over {} MiB, the limit of this site", visit.body_cap / (1024 * 1024)), None, visit),
+        Err(ReadError::Bad(why)) => return refuse_as(marked, writer, 400, why, None, visit),
+        Err(error) if error.is_timeout() => return refuse_as(marked, writer, 408, "the body of the request did not arrive in time", None, visit),
+        Err(_) => return refuse_as(marked, writer, 503, "the app runner closed the connection: try again in a moment", Some(5), visit),
     }
     let mut answers = BufReader::new(stream);
     let answer = match http::read_answer(&mut answers, 64 * 1024) {
         Ok(answer) => answer,
-        Err(error) if error.is_timeout() => return refuse(writer, 504, "the app did not answer in time", Some(30), visit),
-        Err(_) => return refuse(writer, 502, "the app runner gave no answer", Some(5), visit),
+        Err(error) if error.is_timeout() => return refuse_as(marked, writer, 504, "the app did not answer in time", Some(30), visit),
+        Err(_) => return refuse_as(marked, writer, 502, "the app runner gave no answer", Some(5), visit),
     };
     let refused = answer.header(REFUSAL_HEADER).is_some();
     let version = answer.header(VERSION_HEADER).and_then(|value| value.parse().ok());
-    if refused && visit.error_page.is_some() && matches!(answer.status, 502..=504) {
+    if refused && (marked || (visit.error_page.is_some() && matches!(answer.status, 502..=504))) {
         let retry = answer.header("Retry-After").and_then(|value| value.parse().ok());
-        let mut relayed = refuse(writer, answer.status, "", retry, visit);
+        let mut text = String::new();
+        let _ = answers.take(4096).read_to_string(&mut text);
+        let mut relayed = refuse_as(marked, writer, answer.status, text.trim(), retry, visit);
         relayed.body_read = true;
         return relayed;
     }
@@ -479,7 +535,7 @@ pub fn relay<R: BufRead>(link: &Link, request: &Request, reader: &mut R, writer:
     // The proxy says who may keep the answer when it is for one visitor: what the app says for shared caches does not go beside it.
     let kept_by_proxy = visit.add_headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("cache-control"));
     for (name, value) in &answer.headers {
-        if name.eq_ignore_ascii_case("connection") || name.eq_ignore_ascii_case("keep-alive") || is_own_header(name) {
+        if ["connection", "keep-alive", "transfer-encoding"].iter().any(|own| name.eq_ignore_ascii_case(own)) || is_own_header(name) {
             continue;
         }
         if kept_by_proxy && (name.to_ascii_lowercase().ends_with("cache-control") || name.eq_ignore_ascii_case("surrogate-control") || name.eq_ignore_ascii_case("expires")) && !value.to_ascii_lowercase().contains("no-store") {
@@ -492,25 +548,40 @@ pub fn relay<R: BufRead>(link: &Link, request: &Request, reader: &mut R, writer:
     }
     head.push_str("\r\n");
     if writer.write_all(head.as_bytes()).is_err() {
-        return Relayed { status: answer.status, bytes: 0, refused, body_read: true, version };
+        return Relayed { status: answer.status, bytes: 0, refused, body_read: true, whole: false, version };
     }
-    let mut bytes = 0u64;
-    if request.method != "HEAD" && !matches!(answer.status, 204 | 304) {
-        let mut buffer = [0u8; 16 * 1024];
-        loop {
-            match answers.read(&mut buffer) {
-                Ok(0) | Err(_) => break,
-                Ok(count) => {
-                    if writer.write_all(&buffer[..count]).is_err() {
-                        break;
-                    }
-                    bytes += count as u64;
-                }
-            }
+    let mut sink = Counted { inner: writer, count: 0 };
+    let copied = if request.method == "HEAD" || matches!(answer.status, 204 | 304) {
+        Ok(())
+    } else {
+        match http::framing(&answer.headers) {
+            Ok(Framing::Fixed(length)) => http::copy_fixed(&mut answers, length, &mut sink),
+            Ok(Framing::Chunked) => http::read_chunked(&mut answers, u64::MAX, &mut sink).map(|_| ()),
+            // An older runner ends such an answer with the connection, whole or not.
+            Ok(Framing::None) => io::copy(&mut answers, &mut sink).map(|_| ()).map_err(ReadError::Io),
+            Err(why) => Err(ReadError::Bad(why)),
         }
+    };
+    let whole = copied.is_ok() && sink.flush().is_ok();
+    Relayed { status: answer.status, bytes: sink.count, refused, body_read: true, whole, version }
+}
+
+/// A writer that counts the bytes it passes on.
+struct Counted<'a> {
+    inner: &'a mut dyn Write,
+    count: u64,
+}
+
+impl Write for Counted<'_> {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        let written = self.inner.write(buffer)?;
+        self.count += written as u64;
+        Ok(written)
     }
-    let _ = writer.flush();
-    Relayed { status: answer.status, bytes, refused, body_read: true, version }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
 }
 
 #[cfg(test)]

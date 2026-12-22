@@ -1,6 +1,8 @@
 //! The unix socket of the runner.
 //!
-//! One thread for each connection, at most `connections` at a time (the next one gets a 503 and is closed). A connection carries one
+//! One thread for each connection. At most `connections` visitors are served at a time; the next one is refused, with the mark that lets the
+//! proxy ask another server. The calls of the proxy (how the apps stand, files) have [`CALLS`] places on top: with the runner full of
+//! visitors the proxy still learns that the apps are well. A connection carries one
 //! request and one answer and ends with `Connection: close`. A request with `X-Azrun-Site` is a visitor's request and goes to
 //! [`crate::forward`]; every other request is a call and goes to [`crate::api`].
 //!
@@ -34,6 +36,9 @@ use crate::{
 
 /// The bytes of a request body that the runner reads and drops after it has refused the request.
 const DRAIN_BYTES: usize = 1024 * 1024;
+
+/// The connections that are taken above the cap for visitors, for the calls of the proxy.
+const CALLS: usize = 32;
 
 /// The listening socket, bound.
 ///
@@ -105,17 +110,19 @@ fn accept_loop(runner: &Arc<Runner>, listener: &UnixListener, stopping: &Arc<Ato
         }
         let Ok(stream) = stream else { continue };
         let limit = runner.context().limits.connections;
-        if active.fetch_add(1, Ordering::SeqCst) >= limit {
+        let before = active.fetch_add(1, Ordering::SeqCst);
+        if before >= limit.saturating_add(CALLS) {
             active.fetch_sub(1, Ordering::SeqCst);
             let mut stream = stream;
-            let _ = http::write_text(&mut stream, 503, "the runner has as many connections as it takes: try again in a moment", Some(5));
+            forward::refuse(&mut stream, 503, FULL, Some(5));
             continue;
         }
+        let full = before >= limit;
         let counted = Counted(Arc::clone(&active));
         let connection_runner = Arc::clone(runner);
         let started = thread::Builder::new().name("azrun-connection".to_string()).spawn(move || {
             let _counted = counted;
-            connection(&connection_runner, stream);
+            connection(&connection_runner, stream, full);
         });
         if started.is_err() {
             // The closure (and with it the count and the stream) is dropped by the failed spawn.
@@ -124,7 +131,11 @@ fn accept_loop(runner: &Arc<Runner>, listener: &UnixListener, stopping: &Arc<Ato
     }
 }
 
-fn connection(runner: &Arc<Runner>, stream: UnixStream) {
+/// The words for one visitor more than the runner takes.
+const FULL: &str = "the runner has as many connections as it takes: try again in a moment";
+
+/// Serves one connection; `full` says that there is no place for a visitor left, only for a call.
+fn connection(runner: &Arc<Runner>, stream: UnixStream, full: bool) {
     let limits = &runner.context().limits;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(limits.read_seconds)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(60)));
@@ -148,7 +159,14 @@ fn connection(runner: &Arc<Runner>, stream: UnixStream) {
         }
         Err(_) => return,
     };
-    let consumed = if request.header("X-Azrun-Site").is_some() { forward::serve(runner, &request, &mut reader, &mut writer) } else { api::handle(runner, &request, &mut reader, &mut writer) };
+    let consumed = if request.header("X-Azrun-Site").is_some() {
+        if full {
+            forward::refuse(&mut writer, 503, FULL, Some(5));
+            false
+        } else {
+            forward::serve(runner, &request, &mut reader, &mut writer)
+        }
+    } else { api::handle(runner, &request, &mut reader, &mut writer) };
     let _ = stream.shutdown(Shutdown::Write);
     if !consumed {
         // A refusal is read by the proxy only when the connection is not closed with its body unread (that would reset it).

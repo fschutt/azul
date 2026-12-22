@@ -413,6 +413,36 @@ impl Runner {
         }))
     }
 
+    /// Whether a persistent folder of a site holds a file. The site need not be announced: a server that joins a network says so of the
+    /// apps it ran before.
+    ///
+    /// # Errors
+    ///
+    /// 400 for a name that is no folder of a site, 500 for a folder that cannot be read.
+    pub fn has_files(&self, site_name: &str, folder: &str) -> Result<Value, ApiError> {
+        let plain = |name: &str| !name.is_empty() && name.len() <= 253 && !name.starts_with('.') && name.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'.'));
+        if !plain(site_name) || !plain(folder) {
+            return Err(ApiError::new(400, "the call names no folder of a site"));
+        }
+        let path = mounts::live_folder(&self.ctx.home, site_name, folder, 0, false);
+        let files = mounts::has_files(&path, self.ctx.limits.quota_walk_entries).map_err(|error| ApiError::new(500, format!("{}: {error}", path.display())))?;
+        Ok(json!({ "site": site_name, "folder": folder, "files": files }))
+    }
+
+    /// Leaves the jobs on a clock of a site to another server for `seconds` (0 takes them back; at most ten minutes are taken).
+    ///
+    /// # Errors
+    ///
+    /// 404 for a site that is not announced.
+    pub fn hold_jobs(&self, site_name: &str, seconds: u64) -> Result<Value, ApiError> {
+        let sites = locked(&self.sites);
+        let site = sites.get(site_name).ok_or_else(|| ApiError::new(404, format!("{site_name} is not announced")))?;
+        if let Some((_, schedule)) = &site.schedule {
+            schedule.hold(Duration::from_secs(seconds.min(600)));
+        }
+        Ok(json!({ "site": site_name, "held_seconds": seconds.min(600) }))
+    }
+
     /// The last lines of the log of a site.
     ///
     /// # Errors

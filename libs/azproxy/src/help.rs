@@ -153,7 +153,7 @@ static CONTROL_LINK_FLAGS: [Flag; 3] = [
     Flag { name: "remove", value: None, help: "the proxy follows no control link from now on" },
 ];
 
-static SET_FLAGS: [Flag; 10] = [
+static SET_FLAGS: [Flag; 11] = [
     RECORDS_PROXY_FLAG,
     RECORDS_NETWORK_FLAG,
     RECORDS_ROOT_FLAG,
@@ -162,6 +162,7 @@ static SET_FLAGS: [Flag; 10] = [
     Flag { name: "no-restart", value: None, help: "write the settings and leave the running proxy as it is (it reads them when it starts again)" },
     Flag { name: "site", value: Some("HOST"), help: "the site whose secret file is written (used with --secret)" },
     Flag { name: "secret", value: Some("NAME"), help: "write a mode-0600 secret file from standard input or --file" },
+    Flag { name: "runs-on", value: Some("SERVER"), help: "the server of the network that runs the app of --site, when the app keeps files (here: the one named by --proxy)" },
     Flag { name: "file", value: Some("PATH"), help: "read the secret value from this file instead of standard input (used with --secret)" },
     JSON_FLAG,
 ];
@@ -421,12 +422,12 @@ pub static COMMANDS: [Command; 37] = [
     },
     Command {
         name: "set",
-        summary: "change proxy settings or write a site secret file",
-        usage: "set NAME=VALUE... (--proxy NAME | --network NAME | --root DIR) [--out FILE] [--valid-days N] [--no-restart] | set --site HOST --secret NAME (--proxy NAME | --network NAME | --root DIR) [--file PATH]",
-        details: "Signs a record with the settings for the proxy named (or every proxy of a network with --network) and sends it. The names are the ones of azproxy help limits. Every value is checked here the way the proxy checks it, and again on the server. The record holds the settings of the proxy whole: a setting that is not in it is at its built-in value, so give every one that you want to keep changed.\n\nWith --site HOST --secret NAME, reads the value of a secret from the standard input (or --file PATH) and writes it on the servers, where only the proxy reads it. Nothing of it stays on this computer.\n\nThe proxy reads the settings when it starts. After they are applied the service is restarted (a second without an answer), unless you give --no-restart. The settings of the file /etc/azproxy/azproxy.conf and the flags of the service are under them; the --limit flags of a run at the server are over them.",
+        summary: "change proxy settings, write a site secret file or say which server runs an app",
+        usage: "set NAME=VALUE... (--proxy NAME | --network NAME | --root DIR) [--out FILE] [--valid-days N] [--no-restart] | set --site HOST --secret NAME (--proxy NAME | --network NAME | --root DIR) [--file PATH] | set --site HOST --runs-on SERVER --network NAME",
+        details: "Signs a record with the settings for the proxy named (or every proxy of a network with --network) and sends it. The names are the ones of azproxy help limits. Every value is checked here the way the proxy checks it, and again on the server. The record holds the settings of the proxy whole: a setting that is not in it is at its built-in value, so give every one that you want to keep changed.\n\nWith --site HOST --secret NAME, reads the value of a secret from the standard input (or --file PATH) and writes it on the servers, where the proxy reads it and gives it to the app. It stays on the servers named: servers of a network hand each other only the secrets that azproxy made itself. Nothing of it stays on this computer.\n\nWith --site HOST --runs-on SERVER, says which server of the network runs an app that keeps files (uploads, plugins, a database in a file). One server runs such an app and the others pass its requests there. The servers choose it themselves when the app is new, or when one of them has its files; this command changes it. The files do not move: bring them to SERVER first. An app without files of its own runs on every server.\n\nThe proxy reads the settings when it starts. After they are applied the service is restarted (a second without an answer), unless you give --no-restart. The settings of the file /etc/azproxy/azproxy.conf and the flags of the service are under them; the --limit flags of a run at the server are over them.",
         flags: &SET_FLAGS,
         positionals: 64,
-        examples: &["azproxy set poll-seconds=30 sites=4 --proxy pages", "azproxy set memory-mb=2048 surge-headroom-mb=256 --network main", "azproxy set --site wp.azlin.io --secret DB_PASSWORD --network main < password.txt"],
+        examples: &["azproxy set poll-seconds=30 sites=4 --proxy pages", "azproxy set memory-mb=2048 surge-headroom-mb=256 --network main", "azproxy set --site wp.azlin.io --secret DB_PASSWORD --network main < password.txt", "azproxy set --site wp.azlin.io --runs-on vps2 --network main"],
     },
     Command {
         name: "relay",

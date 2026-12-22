@@ -100,6 +100,11 @@ name = "link_sim"
 path = "examples/link_sim.rs"
 required-features = ["link-sim"]
 
+[[example]]
+name = "sign_list"
+path = "examples/sign_list.rs"
+required-features = ["link-sim"]
+
 [[bin]]
 name = "azproxy"
 path = "src/main.rs"

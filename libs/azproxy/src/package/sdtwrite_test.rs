@@ -106,5 +106,9 @@ fn a_file_with_a_relay_asks_for_the_first_azproxy_that_reads_it() {
     assert_eq!(for_relay(old), old.replace("0.2.0", RELAY_SINCE));
     let newer = old.replace("0.2.0", "0.10.0");
     assert_eq!(for_relay(&newer), newer, "0.10 is above 0.3");
+    for written in ["min_azproxy=\"0.2.0\"", "min_azproxy = '0.2.0'", "  min_azproxy  =  \"0.2.0\"  # the first one"] {
+        let text = for_relay(&format!("format = 2\n{written}\n[site]\nname = \"a\"\n"));
+        assert_eq!(text, format!("format = 2\nmin_azproxy = \"{RELAY_SINCE}\"\n[site]\nname = \"a\"\n"), "{written}");
+    }
     assert!(for_relay("format = 2\n[site]\n").starts_with(&format!("min_azproxy = \"{RELAY_SINCE}\"\nformat = 2\n")));
 }

@@ -208,3 +208,77 @@ fn a_peer_that_offers_a_higher_list_that_is_not_signed_is_named_and_refused() {
     assert!(lines[0].contains("a offered serial 9, refused"), "{lines:?}");
     assert_eq!(held(b.root(), "main").unwrap().unwrap().serial, 1);
 }
+
+/// Over real sockets: the address that the owner signed is one of this computer, as one of a private network would be, and the guard of
+/// public links would refuse it without a word.
+#[test]
+fn a_list_travels_to_a_server_at_a_private_address() {
+    use crate::server::{Mode, Server};
+    let dir = TempDir::new("azproxy-list");
+    let (public, secret) = generate_control_key(&mut OsRng).unwrap();
+    let (a, b) = (server(&dir, "a", &public), server(&dir, "b", &public));
+    let clock: Clock = std::sync::Arc::new(|| NOW);
+    let mode = Mode::Redirect { https_port: 443, certificates: std::sync::Arc::default(), acme: None, lists: Some(std::sync::Arc::new(a.root().to_path_buf())) };
+    let listener = Server::bind_mode("127.0.0.1", 0, mode, std::sync::Arc::default(), Limits::default(), clock).unwrap();
+    let (port, stop) = (listener.addr().port(), listener.stop_handle());
+    let running = std::thread::spawn(move || listener.run());
+    let members = |serial| {
+        let one = |name: &str, store: &Store, port: u16| Member { name: name.to_string(), id: fingerprint(&store.bridge_public().unwrap()), addresses: vec!["127.0.0.1".parse().unwrap()], place: None, port: Some(port) };
+        list(serial, vec![one("a", &a, port), one("b", &b, 9)])
+    };
+    accept(&a, &sign(&members(2), &secret, NOW, &mut OsRng).unwrap(), NOW).unwrap();
+    accept(&b, &sign(&members(1), &secret, NOW, &mut OsRng).unwrap(), NOW).unwrap();
+    let limits = Limits::default();
+    let guarded = azdrive_cli::transport::UreqTransport::for_links(false);
+    assert!(ListPuller { store: &b, limits: &limits, transport: &guarded }.look(NOW).is_empty(), "what a server used to ask with");
+    assert_eq!(ListPuller { store: &b, limits: &limits, transport: &peer_transport() }.look(NOW), ["proxy list of main: serial 2 taken (it held 1) from a"]);
+    stop.stop();
+    running.join().unwrap();
+}
+
+#[cfg(feature = "install")]
+#[test]
+fn a_server_that_leaves_is_told_and_the_last_ones_get_the_empty_list() {
+    use azlin_sdt::network::Network;
+    use azworkspace_core::ssh::pin;
+
+    use crate::{
+        home::{Home, ProxyRecord},
+        scripted::{output, Scripted},
+    };
+    let dir = TempDir::new("azproxy-leave");
+    let home = Home::new(dir.path().join("home"));
+    for (name, key) in [("one", 1u8), ("two", 2)] {
+        home.save_record(&ProxyRecord { name: name.to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![key; 32], version: "v".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System }).unwrap();
+    }
+    let taken = || output(0, "AZ-RC=0\nAZ-LINE=taken\nAZ-STATE=changed\n", "");
+    let resolve = |_: &str| vec!["203.0.113.5".parse().unwrap()];
+    let mut network = Network::new("main").unwrap();
+    network.add("one").unwrap();
+    network.add("two").unwrap();
+    let change = |network: &Network, left: &[&str], answers: Vec<_>| {
+        let ssh = Scripted::new(1).answering(answers);
+        std::fs::create_dir_all(home.dir()).unwrap();
+        pin(&home.known_hosts(), &ssh.key).unwrap();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let done = publish_change(&ssh, &home, network, left, resolve, NOW, &mut OsRng, &mut out, &mut err).unwrap();
+        (done, ssh.scripts(), String::from_utf8(out).unwrap())
+    };
+    // Nothing was ever signed: the last server of a network leaves without a list, on a computer without a control key too.
+    let (none, scripts, _) = change(&Network::new("other").unwrap(), &["one"], Vec::new());
+    assert!(none.is_none() && scripts.is_empty());
+    home.control_keys(true).unwrap();
+    assert_eq!(change(&network, &[], vec![taken(), taken()]).0.unwrap().list.serial, 1);
+    network.remove("two").unwrap();
+    let (done, scripts, out) = change(&network, &["two"], vec![taken(), taken()]);
+    let done = done.unwrap();
+    assert_eq!((done.list.serial, done.list.members.len(), done.given.as_slice(), scripts.len()), (2, 1, &["one".to_string()][..], 2));
+    assert!(scripts.iter().all(|script| script.contains("serial 2\n") && script.contains("proxy one id ") && !script.contains("proxy two id ")), "both get the list without two");
+    assert!(out.contains("two knows that it is out"), "{out}");
+    // The last one goes: its list names nobody, so it does not go on as a network by itself. This one cannot be reached.
+    network.remove("one").unwrap();
+    let (done, scripts, out) = change(&network, &["one"], Vec::new());
+    assert!(done.unwrap().list.members.is_empty() && scripts.len() == 1 && scripts[0].contains("serial 3\n") && !scripts[0].contains("proxy one"));
+    assert!(out.contains("one was not told that it is out"), "{out}");
+    assert!(change(&network, &[], Vec::new()).0.is_none());
+}

@@ -38,11 +38,11 @@ fn info(host: &str, live: Option<u64>) -> SiteInfo {
 }
 
 fn down(name: &str, why: &str) -> ProxySites {
-    ProxySites { proxy: name.to_string(), address: format!("{name}.example.org"), sites: Err(why.to_string()), memory: None }
+    ProxySites { proxy: name.to_string(), address: format!("{name}.example.org"), sites: Err(why.to_string()), memory: None, peers: None }
 }
 
 fn proxy(name: &str, sites: Vec<SiteInfo>) -> ProxySites {
-    ProxySites { proxy: name.to_string(), address: format!("{name}.example.org"), sites: Ok(sites), memory: None }
+    ProxySites { proxy: name.to_string(), address: format!("{name}.example.org"), sites: Ok(sites), memory: None, peers: None }
 }
 
 #[test]
