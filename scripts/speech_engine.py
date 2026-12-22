@@ -53,7 +53,7 @@ Model       whistle.cact, revision {model_revision}
 Licence     Apache License 2.0, in LICENSE-cactus.txt
 
 The licence file of the publisher names no copyright holder. The engine is published as a program only, without its source.
-Both files are the publisher's own, unchanged. The recognition runs on this computer.
+Both files are the publisher's own, unchanged{signed}. The recognition runs on this computer.
 
 Without this folder the app uses the speech recognition of the system.
 """
@@ -73,7 +73,8 @@ def pinned(name):
 
 def notice(column):
     return NOTICE_TEXT.format(engine=COLUMNS[column][0], version=pinned("ENGINE_VERSION"), engine_revision=pinned("ENGINE_REVISION"),
-                              model_revision=pinned("MODEL_REVISION"))
+                              model_revision=pinned("MODEL_REVISION"),
+                              signed=" but for our signature on the engine, which macOS asks for" if column.startswith("macos") else "")
 
 
 def read(column, folder):
