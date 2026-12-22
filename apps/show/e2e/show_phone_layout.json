@@ -148,7 +148,7 @@
         "op": "assert_layout",
         "selector": "#__azshow_thumbs",
         "property": "width",
-        "expected": 184.0,
+        "expected": 201.0,
         "tolerance": 2.0
       },
       {

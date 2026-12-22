@@ -2,15 +2,12 @@
 //! folder, `template_store`) and the ones the app brings (`template::builtins`). A template file (`.azshowtpl`) is added here, and an added one
 //! is saved as a file to pass on.
 
-use std::collections::HashMap;
-
 use azul::{callbacks::RefAny, dom::Dom};
 
 use crate::{
     app::{AppState, Command},
-    backstage::{button, line, pane, primary},
-    model::{Deck, PlaceholderRole},
-    render::{self, RenderOptions},
+    backstage::{button, line, pane, picture_card, primary, sample_slide},
+    model::Deck,
     s,
     template::{builtins, Template},
     template_store::{Pick, TemplateSummary},
@@ -23,23 +20,10 @@ fn heading(key: &str) -> Dom {
     Dom::create_h3_with_text(s(key)).with_css("margin: 16px 0px 10px 0px; font-size: 1rem; font-weight: normal;")
 }
 
-/// A template the app brings: its title slide, and its name as the button that applies it.
+/// A template the app brings: its title slide and its name; a click applies it.
 fn card(app: &RefAny, template: &Template, taken: bool) -> Dom {
-    let mut deck = Deck::new("preview", &template.name, template.theme.clone(), template.size);
-    if let Some(body) = deck.slides[0]
-        .elements
-        .iter_mut()
-        .find(|e| e.placeholder == Some(PlaceholderRole::Title))
-        .and_then(|e| e.body_mut())
-    {
-        body.set_text(&template.name);
-    }
-    let picture = render::slide_dom(&deck, &deck.slides[0], &RenderOptions::still(CARD_SCALE, &HashMap::new()));
-    let ring = if taken { "border: 3px solid system:accent;" } else { "border: 3px solid transparent;" };
-    Dom::create_div()
-        .with_css(format!("display: flex; flex-direction: column; align-items: stretch; margin: 0px 12px 12px 0px; {ring}"))
-        .with_child(picture)
-        .with_child(button(app, &template.name, Command::TakeTemplate(Pick::Built(template.id.clone()))))
+    let picture = sample_slide(Deck::new("preview", &template.name, template.theme.clone(), template.size), CARD_SCALE);
+    picture_card(app, &template.name, vec![picture], taken, Command::TakeTemplate(Pick::Built(template.id.clone())))
 }
 
 /// A template the person added: its name, and the buttons that apply it and save it as a file.

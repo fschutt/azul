@@ -738,15 +738,16 @@ fn tabs(app: &RefAny, st: &AppState, monitors: &[(u32, String)], phone: bool, wi
     tabs
 }
 
-/// The tab that is selected: FILE while its pages are the body; back in the deck a FILE left selected is Home. `count` is the number of tabs.
+/// The tab that is selected: FILE while its pages are the body; back in the deck a FILE left selected is Home, and so is a Format tab that went
+/// away with the object it was for. `count` is the number of tabs.
 #[must_use]
 pub(crate) fn active_tab(pages_shown: bool, ribbon_tab: usize, count: usize) -> usize {
     if pages_shown {
         0
-    } else if ribbon_tab == 0 {
+    } else if ribbon_tab == 0 || ribbon_tab >= count {
         START_TAB
     } else {
-        ribbon_tab.min(count.saturating_sub(1))
+        ribbon_tab
     }
 }
 

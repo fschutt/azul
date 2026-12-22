@@ -375,25 +375,19 @@ def body(args, logs, out):
         # ---- export into the data tree ----
         app.click(text="FILE")
         app.click(text="Export")
-        app.click(text="Create PDF")
-        exported = app.until("the PDF export", lambda: app.printed("AZSHOW_EXPORTED", r"\S.*"))
-        key = exported[-1]
-        if not key.startswith("show/exports/") or not os.path.isfile(os.path.join(data_root, key)):
-            raise k.Failure("the PDF is not in show/exports/ of the data tree: %s" % key)
-        app.log("exported %s" % key)
+        # A desktop asks where the file goes (the system's dialog, which no script answers): the rows are there.
+        app.until("the formats", lambda: app.shows("PowerPoint") and app.shows("Markdown"))
 
         # ---- Options and About ----
-        app.click(text="Options")
-        # AzShow's theme is pinned (FLORA11: Writer flora, Sheets flora:green, Show flora:red):
-        # the General page says so instead of offering the theme picker; the mode is shared.
-        app.until("the settings page", lambda: app.has_id("appkit-mode")
-                  and (app.has_id("appkit-theme") or app.shows("is always set in")))
+        app.click(text="Settings")
+        # AzShow's theme is pinned (FLORA11: Writer flora, Sheets flora:green, Show flora:red): no theme picker.
+        app.until("the settings page", lambda: app.has_id("appkit-mode"))
         shot("07-options")
         # OK returns to the backstage; About is its own page there.
         app.click(selector="#appkit-settings-ok")
         app.until("the backstage again", lambda: not app.has_id("appkit-settings"))
         app.click(text="About")
-        app.until("the About box", lambda: "__azul-native-about-dialog" in app.classes())
+        app.until("the About page", lambda: app.has_id("__azshow_backstage-about"))
         shot("08-about")
         app.key("escape")
         app.until("back in the editor", lambda: app.shows("SLIDE"))

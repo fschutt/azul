@@ -6,7 +6,7 @@
       "windows",
       "macos"
     ],
-    "description": "AzShow opens a PowerPoint file of 300 slides: the window draws frames from the first picture to the whole file, and when it is whole the status says 'Opened big_300' and the slide list no longer says loading. The states in between (the first slides, 'Loading ... more slides', Cancel) are checked on a deck that is too big to finish first: show_open_cancel.",
+    "description": "AzShow opens a PowerPoint file of 300 slides: the window draws frames from the first picture to the whole file, and when it is whole the counter over the title says 1:300sl and the slide list no longer says loading. The states in between (the first slides, 'Loading ... more slides', Cancel) are checked on a deck that is too big to finish first: show_open_cancel.",
     "steps": [
       {
         "op": "set_display_preset",
@@ -69,7 +69,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Opened big_300"
+        "text": "1:300sl"
       },
       {
         "op": "assert_response",

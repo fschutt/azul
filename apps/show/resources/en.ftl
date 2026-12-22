@@ -12,8 +12,8 @@ azshow-changed-elsewhere = “{ $title }” was changed on another device. Your 
 azshow-not-saved = Not saved: { $why }
 azshow-not-exported = Not exported: { $why }
 azshow-opened = Opened
-azshow-open-failed = Could not open the deck: { $why }
-azshow-list-failed = Could not list the decks: { $why }
+azshow-open-failed = Could not open the presentation: { $why }
+azshow-list-failed = Could not list the presentations: { $why }
 azshow-picture-unreadable = The picture could not be read
 azshow-picture-not-stored = The picture was not stored: { $why }
 azshow-shortcuts-file = File
@@ -22,7 +22,7 @@ azshow-shortcuts-edit = Edit
 azshow-shortcuts-text = Text
 azshow-shortcuts-canvas = Canvas
 azshow-shortcuts-show = Show
-azshow-shortcut-save = Save the deck
+azshow-shortcut-save = Save the presentation
 azshow-shortcut-new = New presentation
 azshow-shortcut-open = Open a presentation
 azshow-shortcut-close = Close the presentation
@@ -51,7 +51,7 @@ azshow-picture-needs-slides = Open the Slides view to export the slide as a pict
 azshow-picture-failed = The slide picture failed: { $why }
 azshow-pictures = Pictures
 azshow-new-presentation-made = New presentation
-azshow-sample-opened = Opened the sample deck
+azshow-sample-opened = Opened the sample presentation
 azshow-opening = Opening { $id }
 azshow-saving = Saving...
 azshow-insert-picture = Insert Picture
@@ -143,36 +143,31 @@ azshow-backstage-save = Save
 azshow-backstage-export = Export
 azshow-backstage-template = Template
 azshow-backstage-close = Close
-azshow-backstage-options = Options
+azshow-backstage-options = Settings
 azshow-backstage-about = About
 azshow-variant = Variant
 azshow-fonts = Fonts
 azshow-slide-size = Slide size
 azshow-create = Create
-azshow-open-sample = Open the sample deck
+azshow-open-sample = Open the sample
 azshow-no-decks = No presentations yet
-azshow-decks-saved-under = Decks are saved under { $folder }
 azshow-deck-row = { $count ->
-    [one] { $count } slide - { $path }
-   *[other] { $count } slides - { $path }
+    [one] { $count } slide
+   *[other] { $count } slides
  }
-azshow-open = Open
-azshow-refresh = Refresh
-azshow-sample-deck = Sample deck
 azshow-no-deck-open = No presentation is open.
 azshow-info-slides = { $count ->
     [one] { $count } slide, { $size }
    *[other] { $count } slides, { $size }
  }
-azshow-info-theme = Theme: { $theme } ({ $fonts })
-azshow-info-file = File: { $file }
-azshow-info-changed = Changed since the last save.
-azshow-info-saved = Saved
+azshow-info-theme = Theme: { $theme }
+azshow-info-fonts = Fonts: { $fonts }
+azshow-format-pdf = PDF
+azshow-format-pptx = PowerPoint
+azshow-format-markdown = Markdown
+azshow-format-show = AzShow file
+azshow-format-picture = Picture of the slide
 azshow-close-deck = Close this presentation
-azshow-export-pdf-about = Exports all slides to a PDF in show/exports/ (opacity and filter effects are omitted).
-azshow-create-pdf = Create PDF
-azshow-export-picture-about = Save the current slide as a PNG picture in show/exports/ (open the Slides view first).
-azshow-save-picture = Save Slide as Picture
 azshow-no-settings = The settings are not available.
 azshow-copyright = Copyright 2026 Felix Schuett. MIT license.
 azshow-slide-n-title = Slide { $n }: { $title }
@@ -187,7 +182,7 @@ azshow-rotation = Rotation
 azshow-fill = Fill
 azshow-gradient = Gradient
 azshow-status-no-deck = NO PRESENTATION
-azshow-monitor-automatic = Automatic
+azshow-monitor-automatic = Presenter view: Automatic
 azshow-duration = Duration: { $seconds } s
 azshow-order = Order: { $n }
 azshow-fit-contain = Fit
@@ -198,7 +193,7 @@ azshow-align-right = Align right
 azshow-animation = Animation
 azshow-apply-all = Apply to All
 azshow-arrange = Arrange
-azshow-bar = Bar
+azshow-bar = Bar Chart
 azshow-bold = Bold
 azshow-bring-forward = Bring Forward
 azshow-bring-front = Bring to Front
@@ -214,7 +209,7 @@ azshow-decrease-list-level = Decrease list level
 azshow-delete = Delete
 azshow-duplicate = Duplicate
 azshow-editing = Editing
-azshow-fill-2 = Fill 2
+azshow-fill-2 = Second Color
 azshow-fill-theme-colour = Fill with theme color
 azshow-find = Find
 azshow-fit-window = Fit to Window
@@ -231,22 +226,22 @@ azshow-increase-font-size = Increase font size
 azshow-increase-list-level = Increase list level
 azshow-italic = Italic
 azshow-justify = Justify
-azshow-line = Line
+azshow-line = Line Chart
 azshow-longer = Longer
 azshow-media = Media
 azshow-monitors = Monitors
 azshow-move-earlier = Move Earlier
 azshow-move-later = Move Later
 azshow-new-slide = New Slide
-azshow-new-slide-full = The deck has the most slides it can hold.
+azshow-new-slide-full = The presentation has the most slides it can hold.
 azshow-no-fill = No Fill
 azshow-no-outline = No Outline
-azshow-options = Options
+azshow-options = Settings
 azshow-outline = Outline
 azshow-paragraph = Paragraph
 azshow-paste = Paste
 azshow-picture = Picture
-azshow-pie = Pie
+azshow-pie = Pie Chart
 azshow-presentation-views = Presentation Views
 azshow-presenter-view = Presenter View on
 azshow-preview = Preview
@@ -308,9 +303,6 @@ azshow-sheet-collab-on = Switch collaboration on
 azshow-sheet-collab-off = Switch collaboration off
 azshow-sheet-export-pdf = Export as PDF
 azshow-sheet-export-pptx = Export as PowerPoint
-azshow-export-pptx-about = Exports a PowerPoint (.pptx) file with shapes, text, speaker notes, and images (animations and slide masters are omitted).
-azshow-export-pptx = Export as PowerPoint
-azshow-save-copy-pptx = Save as PowerPoint...
 azshow-pptx-failed = Could not create PowerPoint file: { $why }
 azshow-sheet-export-deck = Save a copy as .show
 azshow-sheet-close = Close
@@ -318,7 +310,7 @@ azshow-pane-find = Find and replace
 azshow-close-pane = Close the pane
 azshow-quick-next-layout = Next layout
 azshow-quick-insert = Insert
-azshow-quick-text = Change the selected text
+azshow-quick-text = Text
 azshow-drawing = Drawing
 azshow-quick-next-theme = Next theme color
 azshow-quick-play = Start the show
@@ -336,7 +328,7 @@ azshow-shortcut-notes = Show or hide the notes pane
 
 azshow-notes-too-long = The notes of a slide hold at most { $count } characters.
 azshow-title-cut = The title was cut to { $count } characters.
-azshow-title-blank = A title cannot be empty: the deck keeps its title.
+azshow-title-blank = A title cannot be empty: the presentation keeps its title.
 azshow-too-many-slides = A presentation can contain at most { $count } slides.
 azshow-open-file = Open a file...
 azshow-importing = Opening { $name }...
@@ -346,10 +338,8 @@ azshow-imported-missing = { $count ->
    *[other] Opened { $name }: { $count } pictures are missing from the file and show as placeholders.
  }
 azshow-import-failed = Could not open the file: { $why }
-azshow-slides-cut = This deck exceeds the slide limit: opened the first { $max } slides and skipped { $count }.
+azshow-slides-cut = This presentation exceeds the slide limit: opened the first { $max } slides and skipped { $count }.
 azshow-show-files = AzShow, PowerPoint, OpenDocument and Markdown presentations
-azshow-export-deck-about = Saves a portable .show bundle including all images in show/exports/.
-azshow-save-copy = Save a Copy as .show
 azshow-where = Slide { $n } of { $count }
 azshow-search-name = Search the slides
 azshow-deck-title = Presentation title
@@ -361,6 +351,13 @@ azshow-section-blank = A section name cannot be empty: the section keeps its nam
 
 azshow-flow-name = Text of the presentation
 azshow-flow-title-placeholder = Title
+azshow-flow-hidden = Hidden
+azshow-flow-background = Background
+azshow-flow-column = Second column
+azshow-flow-shapes = { $count ->
+    [one] { $count } shape
+   *[other] { $count } shapes
+ }
 azshow-code = Code
 azshow-object = Object
 azshow-object-kind = Kind
@@ -370,11 +367,9 @@ azshow-text-too-long = A text of a slide holds at most { $count } characters.
 
 ## Markdown and templates
 
-azshow-export-markdown = Export as Markdown
-azshow-export-markdown-about = Exports a folder with deck.md and its pictures to show/exports/ (text sizes, colors and fonts are omitted).
 azshow-markdown-overrides = { $count ->
-    [one] The size, color or font of { $count } text stays in the deck only.
-   *[other] The sizes, colors or fonts of { $count } texts stay in the deck only.
+    [one] The size, color or font of { $count } text stays in the presentation only.
+   *[other] The sizes, colors or fonts of { $count } texts stay in the presentation only.
  }
 azshow-markdown-pictures = { $count ->
     [one] { $count } picture is missing.

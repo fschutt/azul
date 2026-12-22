@@ -719,7 +719,7 @@ pub fn notes_page(app: &RefAny, d: &OpenDeck, room_width: f32) -> Dom {
         pages.add_child(
             Dom::create_div()
                 .with_css(format!(
-                    "display: flex; flex-direction: column; width: {width:.0}px; background: #ffffff; \
+                    "display: flex; flex-direction: column; box-sizing: border-box; width: {width:.0}px; background: #ffffff; \
                      padding: 24px; margin: 0px 0px 24px 0px; flex-shrink: 0;"
                 ))
                 .with_child(preview(&ed.deck, slide, width - 48.0, &d.media))

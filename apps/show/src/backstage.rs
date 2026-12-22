@@ -1,30 +1,31 @@
 //! The File pages, inside the frame (`azul_appkit::pages_view`): FILE is the selected pill, the strip and the gold line stay on
 //! screen above them, and there is no title bar of their own. Info, New (the theme picker with live previews, colour variant,
-//! fonts, slide size), Open (the decks under `show/`, the sample deck, a `.show` file from anywhere), Save, Export (PDF, a `.show`
-//! copy, a PowerPoint file, Markdown, the slide as a picture, into `show/exports/`), Template (`ui_template`), Close, Options (azlin-appkit's settings page, the page itself while the
-//! settings are open: the app theme and the mode, remembered; the data folder; the shortcuts table) and About (the standard About
-//! box). The `...` of the File tab's location opens Info; the sidebar's "New or open" row and the location's "Presentations"
+//! fonts, slide size), Open (a file from anywhere, the decks under `show/`), Save, Export (PDF, a PowerPoint file, Markdown, a `.show`
+//! copy, the slide as a picture), Template (`ui_template`), Close, Options (azlin-appkit's settings page, the page itself while the
+//! settings are open: the mode and the language, remembered; the data folder; the shortcuts table) and About. The `...` of the File tab's location opens Info; the sidebar's "New or open" row and the location's "Presentations"
 //! crumb open Open. The band's search line narrows the list to the pages (and settings) that hold its words.
 
 use std::collections::HashMap;
 
 use azul::{
     callbacks::{
-        ButtonOnClickCallbackType, CallbackInfo, RefAny, SegmentedOnChangeCallbackType, StandardDialogOnEventCallbackType, Update,
+        ButtonOnClickCallbackType, CallbackInfo, RefAny, SegmentedOnChangeCallbackType, Update,
     },
     dom::Dom,
     shells::ShellEmptyState,
     vec::StringVec,
-    widgets::{AboutDialog, Button, ButtonType, Segmented, SegmentedState, StandardDialogEvent},
+    widgets::{Button, ButtonType, Segmented, SegmentedState},
 };
 
 use azul_appkit::{
+    edit_line::plain_toggle,
+    file_pages::{self, FileRow},
     l10n::{named_key, t_args, Arg},
     pages_view::{found_pages, pages_view, Page, SETTINGS_TERMS},
 };
 
 use crate::{
-    app::{command, AppState, BackstagePage, Command, Export, Screen},
+    app::{command, AppState, BackstagePage, Command, Export, Screen, View},
     ids,
     l10n::word,
     s,
@@ -51,13 +52,7 @@ pub(crate) fn primary(app: &RefAny, label: &str, cmd: Command) -> Dom {
         .dom()
 }
 
-fn heading(text: &str) -> Dom {
-    Dom::create_h2_with_text(s(text)).with_css("margin: 0px 0px 16px 0px; font-size: 1.625rem; font-weight: normal;")
-}
-
-pub(crate) fn line(text: &str) -> Dom {
-    Dom::create_p_with_text(s(text)).with_css("margin: 0px 0px 8px 0px; font-size: 0.8125rem;")
-}
+pub(crate) use azul_appkit::file_pages::line;
 
 /// The content of a page: the pages view gives it its padding and its scroll.
 pub(crate) fn pane(children: Vec<Dom>) -> Dom {
@@ -106,46 +101,53 @@ fn segmented(app: &RefAny, segment: Segment, labels: &[&str], selected: usize) -
         .dom()
 }
 
-/// The About box's OK: back from the File pages.
-extern "C" fn on_about_event(mut data: RefAny, mut info: CallbackInfo, _event: StandardDialogEvent) -> Update {
-    crate::commands::run(&mut data, Command::CloseBackstage, &mut info)
+/// The first slide of a deck in the look of a card (a theme, a template), `scale` px per slide unit: its title says "Aa".
+pub(crate) fn sample_slide(mut deck: Deck, scale: f32) -> Dom {
+    let title = deck.slides.first_mut().and_then(|slide| {
+        slide.elements.iter_mut().find(|e| e.placeholder == Some(PlaceholderRole::Title)).and_then(|e| e.body_mut())
+    });
+    if let Some(body) = title {
+        body.set_text("Aa");
+        body.size *= 2.0;
+    }
+    match deck.slides.first() {
+        Some(slide) => render::slide_dom(&deck, slide, &RenderOptions::still(scale, &HashMap::new())),
+        None => Dom::create_div(),
+    }
 }
 
-/// A theme's card on File > New: a live title slide in the theme, its name.
+/// A card with a picture and a name under it that runs `cmd`: the whole card is the button, the chosen one has the ring.
+pub(crate) fn picture_card(app: &RefAny, name: &str, picture: Vec<Dom>, chosen: bool, cmd: Command) -> Dom {
+    let ring = if chosen { "border: 3px solid system:accent;" } else { "border: 3px solid transparent;" };
+    let mut parts = picture;
+    parts.push(
+        Dom::create_p_with_text(s(name)).with_css("margin: 0px; padding: 6px 8px; font-size: 14px; text-align: center; color: system:text;"),
+    );
+    plain_toggle(
+        &format!(
+            "display: flex; flex-direction: column; align-items: stretch; box-sizing: border-box; padding: 0px; margin: 0px 12px 12px 0px; \
+             background: transparent; {ring} :hover {{ background: system:selection-background-inactive; }}"
+        ),
+        s(name),
+        Some(chosen),
+        command(app, cmd),
+        on_command as ButtonOnClickCallbackType,
+        parts,
+    )
+}
+
+/// A theme's card on File > New: a title slide in the theme, its accents, its name.
 fn theme_card(app: &RefAny, st: &AppState, index: usize, name: &str) -> Dom {
     let theme = themes::theme(index, st.new_variant, st.new_fonts);
-    let mut deck = Deck::new("preview", name, theme, st.new_size);
-    if let Some(body) = deck.slides[0]
-        .elements
-        .iter_mut()
-        .find(|e| e.placeholder == Some(PlaceholderRole::Title))
-        .and_then(|e| e.body_mut())
-    {
-        body.set_text(name);
-    }
-    let media = HashMap::new();
-    let scale = 0.1;
-    let picture = render::slide_dom(&deck, &deck.slides[0], &RenderOptions::still(scale, &media));
     // The theme's accents under its title slide (as PowerPoint's New shows
     // them): the grounds of the paper variants alone look alike.
-    let colors = &deck.theme.colors;
+    let colors = theme.colors.clone();
     let mut accents = render::content(Dom::create_div().with_css("display: flex; flex-direction: row; height: 6px;"));
     for c in [colors.accent, colors.accent2, colors.accent3, colors.title] {
         accents.add_child(Dom::create_div().with_css(format!("flex-grow: 1; background: {};", render::css_color(c))));
     }
-    // The chosen theme's ring: PowerPoint's orange; under flora the stone (AzShow's red spin).
-    let ring = if st.new_theme == index {
-        "border: 3px solid #d24726; @theme(flora) { border: 3px solid system:accent; }"
-    } else {
-        "border: 3px solid transparent;"
-    };
-    Dom::create_div()
-        .with_css(format!(
-            "display: flex; flex-direction: column; align-items: stretch; margin: 0px 16px 16px 0px; {ring}"
-        ))
-        .with_child(picture)
-        .with_child(accents)
-        .with_child(button(app, name, Command::NewTheme(index)))
+    let picture = sample_slide(Deck::new("preview", name, theme, st.new_size), 0.09);
+    picture_card(app, name, vec![picture, accents], st.new_theme == index, Command::NewTheme(index))
 }
 
 fn new_page(app: &RefAny, st: &AppState) -> Dom {
@@ -183,111 +185,81 @@ fn new_page(app: &RefAny, st: &AppState) -> Dom {
     ])
 }
 
+/// A command of the app as a row of a page.
+fn command_row(app: &RefAny, icon: &str, title: &str, cmd: Command) -> FileRow {
+    FileRow::create(icon, title, command(app, cmd), on_command as ButtonOnClickCallbackType)
+}
+
+/// Open: a file of any folder, then the presentations of the data folder.
 fn open_page(app: &RefAny, st: &AppState) -> Dom {
-    let mut list = Dom::create_div().with_css("display: flex; flex-direction: column;");
+    let mut parts = vec![file_pages::actions(vec![primary(app, file_pages::OPEN_FILE_KEY, Command::ImportDeck)])];
     if st.decks.is_empty() {
-        list.add_child(
+        parts.push(
             ShellEmptyState::create(s("azshow-no-decks"))
                 .with_icon(s("slideshow"))
-                .with_detail(s(&t_args(
-                    "azshow-decks-saved-under",
-                    &[("folder", Arg::from(st.data_root.join("show").display().to_string()))],
-                )))
                 .with_action_label(s("azshow-open-sample"))
                 .with_on_action(command(app, Command::OpenSample), on_command as ButtonOnClickCallbackType)
                 .dom(),
         );
+    } else {
+        let rows = st.decks.iter().map(|deck| {
+            command_row(app, "slideshow", &deck.title, Command::OpenDeck(deck.id.clone()))
+                .with_detail(&t_args("azshow-deck-row", &[("count", Arg::from(deck.slides))]))
+        });
+        parts.push(file_pages::rows(rows.collect()));
     }
-    for deck in &st.decks {
-        list.add_child(
-            Dom::create_div()
-                .with_css(
-                    "display: flex; flex-direction: row; align-items: center; padding: 6px 0px; \
-                     border-bottom: 1px solid #c8c8c8; @theme(flora) { border-bottom: 1px solid \
-                     system:separator; }",
-                )
-                .with_child(
-                    Dom::create_div()
-                        .with_css("display: flex; flex-direction: column; flex-grow: 1;")
-                        .with_child(Dom::create_p_with_text(deck.title.as_str()).with_css("margin: 0px; font-size: 0.9375rem;"))
-                        .with_child(
-                            Dom::create_p_with_text(t_args(
-                                "azshow-deck-row",
-                                &[("count", Arg::from(deck.slides)), ("path", Arg::from(format!("show/{}", deck.id)))],
-                            ))
-                                .with_css("margin: 0px; font-size: 0.6875rem;"),
-                        ),
-                )
-                .with_child(button(app, "azshow-open", Command::OpenDeck(deck.id.clone()))),
-        );
-    }
-    pane(vec![
-        Dom::create_div()
-            .with_css("display: flex; flex-direction: row; margin: 0px 0px 12px 0px;")
-            .with_child(button(app, "azshow-refresh", Command::RefreshDecks))
-            .with_child(Dom::create_div().with_css("width: 12px;"))
-            .with_child(button(app, "azshow-sample-deck", Command::OpenSample))
-            .with_child(Dom::create_div().with_css("width: 12px;"))
-            .with_child(button(app, "azshow-open-file", Command::ImportDeck)),
-        list,
-    ])
+    file_pages::page(parts)
 }
 
 fn info_page(app: &RefAny, st: &AppState) -> Dom {
     let Some(ed) = st.editor() else {
-        return pane(vec![
+        return file_pages::page(vec![
             line("azshow-no-deck-open"),
-            button(app, "azshow-backstage-new", Command::OpenBackstage(BackstagePage::New)),
+            file_pages::actions(vec![button(app, "azshow-backstage-new", Command::OpenBackstage(BackstagePage::New))]),
         ]);
     };
-    let path = st.data_root.join("show").join(&ed.deck.id).join("deck.json");
-    pane(vec![
-        heading(&ed.deck.title),
+    file_pages::page(vec![
+        file_pages::title(&ed.deck.title),
         line(&t_args(
             "azshow-info-slides",
             &[("count", Arg::from(ed.deck.slides.len())), ("size", Arg::from(word("size", ed.deck.size.label())))],
         )),
-        line(&t_args(
-            "azshow-info-theme",
-            &[("theme", Arg::from(&ed.deck.theme.name)), ("fonts", Arg::from(&ed.deck.theme.fonts.name))],
-        )),
-        line(&t_args("azshow-info-file", &[("file", Arg::from(path.display().to_string()))])),
-        line(if ed.dirty { "azshow-info-changed" } else { "azshow-info-saved" }),
-        Dom::create_div().with_css("height: 8px;"),
-        primary(app, "azshow-backstage-save", Command::Save),
+        line(&t_args("azshow-info-theme", &[("theme", Arg::from(&ed.deck.theme.name))])),
+        line(&t_args("azshow-info-fonts", &[("fonts", Arg::from(&ed.deck.theme.fonts.name))])),
+        saved_line(ed.dirty),
+        file_pages::actions(vec![primary(app, "azshow-backstage-save", Command::Save)]),
     ])
 }
 
+/// Whether the deck has changes its file does not.
+fn saved_line(dirty: bool) -> Dom {
+    line(if dirty { file_pages::CHANGED_KEY } else { file_pages::SAVED_KEY })
+}
+
+/// Export: a row for each format; the person chooses where the file goes.
 fn export_page(app: &RefAny, st: &AppState) -> Dom {
-    pane(vec![
-        line("azshow-export-pdf-about"),
-        primary(app, "azshow-create-pdf", Command::ExportPdf),
-        Dom::create_div().with_css("height: 20px;"),
-        line("azshow-export-deck-about"),
-        button(app, "azshow-save-copy", Command::ExportOf(st.active, Export::Deck)),
-        Dom::create_div().with_css("height: 20px;"),
-        line("azshow-export-pptx-about"),
-        button(app, "azshow-export-pptx", Command::ExportOf(st.active, Export::Pptx)),
-        button(app, "azshow-save-copy-pptx", Command::SaveCopyPptx),
-        Dom::create_div().with_css("height: 20px;"),
-        line("azshow-export-markdown-about"),
-        button(app, "azshow-export-markdown", Command::ExportOf(st.active, Export::Markdown)),
-        Dom::create_div().with_css("height: 20px;"),
-        line("azshow-export-picture-about"),
-        button(app, "azshow-save-picture", Command::ExportImages),
-    ])
+    if st.editor().is_none() {
+        return file_pages::page(vec![line("azshow-no-deck-open")]);
+    }
+    let of = |kind| Command::ExportOf(st.active, kind);
+    let mut rows = vec![
+        command_row(app, "picture_as_pdf", "azshow-format-pdf", of(Export::Pdf)),
+        command_row(app, "slideshow", "azshow-format-pptx", of(Export::Pptx)),
+        command_row(app, "description", "azshow-format-markdown", of(Export::Markdown)),
+        command_row(app, "folder_zip", "azshow-format-show", of(Export::Deck)),
+    ];
+    if st.view == View::Slides {
+        rows.push(command_row(app, "image", "azshow-format-picture", Command::ExportImages));
+    }
+    file_pages::page(vec![file_pages::rows(rows)])
 }
 
 /// Save: what the deck's file says and the button. A click on the Save row of a desktop saves at once; the page is what a phone shows.
 fn save_page(app: &RefAny, st: &AppState) -> Dom {
     let Some(ed) = st.editor() else {
-        return pane(vec![line("azshow-no-deck-open")]);
+        return file_pages::page(vec![line("azshow-no-deck-open")]);
     };
-    pane(vec![
-        line(if ed.dirty { "azshow-info-changed" } else { "azshow-info-saved" }),
-        Dom::create_div().with_css("height: 8px;"),
-        primary(app, "azshow-backstage-save", Command::Save),
-    ])
+    file_pages::page(vec![saved_line(ed.dirty), file_pages::actions(vec![primary(app, "azshow-backstage-save", Command::Save)])])
 }
 
 /// Close: the button that closes the shown deck (the Close row of a desktop does it at once).
@@ -308,15 +280,9 @@ fn options_page(app: &RefAny, st: &AppState) -> Dom {
     }
 }
 
-/// About: the standard About box (DEDUP_OFFICE D12); OK goes back.
-fn about_page(app: &RefAny) -> Dom {
-    pane(vec![AboutDialog::create(s(crate::ABOUT.name), s(crate::ABOUT.version))
-        .with_icon(s("slideshow"))
-        .with_description(s(&azul_appkit::l10n::app_word(crate::ABOUT.name, "about-summary", crate::ABOUT.summary)))
-        .with_copyright(s("azshow-copyright"))
-        .with_credit(s("azul"), s("MIT"))
-        .with_on_event(app.clone(), on_about_event as StandardDialogOnEventCallbackType)
-        .dom()])
+/// About: what the app is and what is in it.
+fn about_page() -> Dom {
+    file_pages::about_app(&crate::ABOUT, "slideshow", "azshow-copyright", &[("azul", "MIT")])
 }
 
 /// Whether the File pages are the body of the frame: File was asked for, or the settings are open (they are a page of File).
@@ -350,7 +316,7 @@ fn content_of(app: &RefAny, st: &AppState, page: BackstagePage) -> Dom {
         BackstagePage::Template => crate::ui_template::page(app, st),
         BackstagePage::Close => close_page(app, st),
         BackstagePage::Options => options_page(app, st),
-        BackstagePage::About => about_page(app),
+        BackstagePage::About => about_page(),
     };
     content.with_id(ids::backstage_page(page.label()))
 }
@@ -373,7 +339,7 @@ fn page_of(app: &RefAny, page: BackstagePage, content: Dom) -> Page {
 pub fn backstage(app: &RefAny, st: &AppState, phone: bool) -> Dom {
     let rows = BackstagePage::NAV.iter().map(|&p| page_of(app, p, Dom::create_div())).collect();
     // the band's search line finds pages by their names and the names of their settings
-    let (mut pages, selected) = found_pages(rows, selected_row(st), st.bar.needle());
+    let (mut pages, selected) = found_pages(rows, selected_row(st), azul_appkit::pages_view::needle_of(&st.bar, phone));
     for (index, page) in pages.iter_mut().enumerate() {
         if !phone && index != selected {
             continue;

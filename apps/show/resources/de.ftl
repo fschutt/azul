@@ -143,36 +143,31 @@ azshow-backstage-save = Speichern
 azshow-backstage-export = Exportieren
 azshow-backstage-template = Vorlage
 azshow-backstage-close = Schließen
-azshow-backstage-options = Optionen
+azshow-backstage-options = Einstellungen
 azshow-backstage-about = Über
 azshow-variant = Variante
 azshow-fonts = Schriftarten
 azshow-slide-size = Foliengröße
 azshow-create = Erstellen
-azshow-open-sample = Beispielpräsentation öffnen
+azshow-open-sample = Beispiel öffnen
 azshow-no-decks = Noch keine Präsentationen
-azshow-decks-saved-under = Präsentationen werden unter { $folder } gespeichert
 azshow-deck-row = { $count ->
-    [one] { $count } Folie - { $path }
-   *[other] { $count } Folien - { $path }
+    [one] { $count } Folie
+   *[other] { $count } Folien
  }
-azshow-open = Öffnen
-azshow-refresh = Aktualisieren
-azshow-sample-deck = Beispielpräsentation
 azshow-no-deck-open = Keine Präsentation geöffnet.
 azshow-info-slides = { $count ->
     [one] { $count } Folie, { $size }
    *[other] { $count } Folien, { $size }
  }
-azshow-info-theme = Design: { $theme } ({ $fonts })
-azshow-info-file = Datei: { $file }
-azshow-info-changed = Seit dem letzten Speichern geändert.
-azshow-info-saved = Gespeichert
+azshow-info-theme = Design: { $theme }
+azshow-info-fonts = Schriften: { $fonts }
+azshow-format-pdf = PDF
+azshow-format-pptx = PowerPoint
+azshow-format-markdown = Markdown
+azshow-format-show = AzShow-Datei
+azshow-format-picture = Bild der Folie
 azshow-close-deck = Diese Präsentation schließen
-azshow-export-pdf-about = Exportiert alle Folien als PDF nach show/exports/ (Deckkraft und Filtereffekte entfallen).
-azshow-create-pdf = PDF erstellen
-azshow-export-picture-about = Die aktuelle Folie als PNG-Bild in show/exports/ speichern. Dafür zuerst die Ansicht „Folien“ öffnen.
-azshow-save-picture = Folie als Bild speichern
 azshow-no-settings = Die Einstellungen sind nicht verfügbar.
 azshow-copyright = Copyright 2026 Felix Schuett. MIT-Lizenz.
 azshow-slide-n-title = Folie { $n }: { $title }
@@ -187,7 +182,7 @@ azshow-rotation = Drehung
 azshow-fill = Füllung
 azshow-gradient = Farbverlauf
 azshow-status-no-deck = KEINE PRÄSENTATION
-azshow-monitor-automatic = Automatisch
+azshow-monitor-automatic = Referentenansicht: Automatisch
 azshow-duration = Dauer: { $seconds } s
 azshow-order = Reihenfolge: { $n }
 azshow-fit-contain = Einpassen
@@ -198,7 +193,7 @@ azshow-align-right = Rechtsbündig
 azshow-animation = Animation
 azshow-apply-all = Für alle übernehmen
 azshow-arrange = Anordnen
-azshow-bar = Balken
+azshow-bar = Balkendiagramm
 azshow-bold = Fett
 azshow-bring-forward = Eine Ebene nach vorne
 azshow-bring-front = In den Vordergrund
@@ -214,7 +209,7 @@ azshow-decrease-list-level = Listenebene verringern
 azshow-delete = Löschen
 azshow-duplicate = Duplizieren
 azshow-editing = Bearbeiten
-azshow-fill-2 = Füllung 2
+azshow-fill-2 = Zweite Farbe
 azshow-fill-theme-colour = Mit einer Designfarbe füllen
 azshow-find = Suchen
 azshow-fit-window = An Fenster anpassen
@@ -231,7 +226,7 @@ azshow-increase-font-size = Schriftgrad vergrößern
 azshow-increase-list-level = Listenebene erhöhen
 azshow-italic = Kursiv
 azshow-justify = Blocksatz
-azshow-line = Linie
+azshow-line = Liniendiagramm
 azshow-longer = Länger
 azshow-media = Medien
 azshow-monitors = Bildschirme
@@ -241,12 +236,12 @@ azshow-new-slide = Neue Folie
 azshow-new-slide-full = Die Präsentation hat die größtmögliche Folienzahl.
 azshow-no-fill = Keine Füllung
 azshow-no-outline = Keine Kontur
-azshow-options = Optionen
+azshow-options = Einstellungen
 azshow-outline = Kontur
 azshow-paragraph = Absatz
 azshow-paste = Einfügen
 azshow-picture = Bild
-azshow-pie = Kreis
+azshow-pie = Kreisdiagramm
 azshow-presentation-views = Präsentationsansichten
 azshow-presenter-view = Referentenansicht auf
 azshow-preview = Vorschau
@@ -308,9 +303,6 @@ azshow-sheet-collab-on = Zusammenarbeit einschalten
 azshow-sheet-collab-off = Zusammenarbeit ausschalten
 azshow-sheet-export-pdf = Als PDF exportieren
 azshow-sheet-export-pptx = Als PowerPoint exportieren
-azshow-export-pptx-about = Exportiert eine PowerPoint-Datei (.pptx) mit Formen, Text, Notizen und Bildern (Animationen und Folienmaster entfallen).
-azshow-export-pptx = Als PowerPoint exportieren
-azshow-save-copy-pptx = Als PowerPoint speichern...
 azshow-pptx-failed = Die PowerPoint-Datei konnte nicht erstellt werden: { $why }
 azshow-sheet-export-deck = Kopie als .show speichern
 azshow-sheet-close = Schließen
@@ -318,7 +310,7 @@ azshow-pane-find = Suchen und Ersetzen
 azshow-close-pane = Bereich schließen
 azshow-quick-next-layout = Nächstes Layout
 azshow-quick-insert = Einfügen
-azshow-quick-text = Markierten Text ändern
+azshow-quick-text = Text
 azshow-drawing = Zeichnen
 azshow-quick-next-theme = Nächste Designfarbe
 azshow-quick-play = Präsentation starten
@@ -348,8 +340,6 @@ azshow-imported-missing = { $count ->
 azshow-import-failed = Die Datei konnte nicht geöffnet werden: { $why }
 azshow-slides-cut = Diese Präsentation überschreitet das Folienlimit: Die ersten { $max } Folien wurden geöffnet, { $count } übersprungen.
 azshow-show-files = AzShow-, PowerPoint-, OpenDocument- und Markdown-Präsentationen
-azshow-export-deck-about = Speichert eine eigenständige .show-Datei samt Bildern nach show/exports/.
-azshow-save-copy = Kopie als .show speichern
 azshow-where = Folie { $n } von { $count }
 azshow-search-name = In den Folien suchen
 azshow-deck-title = Titel der Präsentation
@@ -361,6 +351,13 @@ azshow-section-blank = Ein Abschnittsname darf nicht leer sein: der Abschnitt be
 
 azshow-flow-name = Text der Präsentation
 azshow-flow-title-placeholder = Titel
+azshow-flow-hidden = Ausgeblendet
+azshow-flow-background = Hintergrund
+azshow-flow-column = Zweite Spalte
+azshow-flow-shapes = { $count ->
+    [one] { $count } Form
+   *[other] { $count } Formen
+ }
 azshow-code = Code
 azshow-object = Objekt
 azshow-object-kind = Art
@@ -370,8 +367,6 @@ azshow-text-too-long = Ein Text einer Folie hat höchstens { $count } Zeichen.
 
 ## Markdown und Vorlagen
 
-azshow-export-markdown = Als Markdown exportieren
-azshow-export-markdown-about = Exportiert einen Ordner mit deck.md und den Bildern nach show/exports/ (Textgrößen, Farben und Schriften entfallen).
 azshow-markdown-overrides = { $count ->
     [one] Größe, Farbe oder Schrift von { $count } Text bleiben nur in der Präsentation.
    *[other] Größen, Farben oder Schriften von { $count } Texten bleiben nur in der Präsentation.

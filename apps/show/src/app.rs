@@ -487,7 +487,16 @@ pub struct AppState {
     /// The click in the flow that is being answered was a bubble's (`crate::flow_ui`).
     pub flow_bubble: bool,
     /// Where the flow scrolls to once its document is laid out again.
-    pub flow_reveal: Option<Reveal>,
+    /// The reveal that waits, the number of the layout it was asked in, and how often it is looked for yet.
+    pub flow_reveal: Option<(Reveal, u64, u32)>,
+    /// Where the caret was last in the flow: the block and the byte in its text.
+    pub flow_caret: Option<(usize, usize)>,
+    /// How often the window has been laid out.
+    pub layouts: u64,
+    /// The picture of the slide that waits for the slide to be in the window: the number of the layout it was asked in, the tries left.
+    pub picture_waits: Option<(u64, u32)>,
+    /// The id of the deck the flow is at (`crate::flow_ui::arrive`); `None` while something else is shown.
+    pub flow_at: Option<String>,
     /// The object the picture that is being picked takes the place of; `None` for a picture of its own.
     pub replace_object: Option<u64>,
     /// What the system's clipboard held as text when an object was copied: something else there now was copied after the object.
@@ -605,6 +614,10 @@ impl AppState {
             flow_titles: false,
             flow_bubble: false,
             flow_reveal: None,
+            layouts: 0,
+            flow_caret: None,
+            picture_waits: None,
+            flow_at: None,
             replace_object: None,
             object_copied_over: None,
             new_theme: 1,
@@ -632,6 +645,13 @@ impl AppState {
             next_opening: 0,
             pictures: Vec::new(),
             password_ask: None,
+        }
+    }
+
+    /// Before the window is built: the Format tab goes with the object it was for, and the next object does not bring it back by itself.
+    pub fn leave_format_tab(&mut self) {
+        if self.ribbon_tab >= TABS.len() && self.editor().is_none_or(|ed| ed.selection.is_empty()) {
+            self.ribbon_tab = START_TAB;
         }
     }
 
@@ -850,7 +870,6 @@ pub enum Command {
     NewSize(SlideSize),
     OpenDeck(String),
     OpenSample,
-    RefreshDecks,
     Save,
     ExportPdf,
     ExportImages,
@@ -967,6 +986,10 @@ pub enum Command {
     ObjectKind(ObjectKind),
     /// The object selected in the flow is shown on its slide.
     ShowOnSlide,
+    /// The slide that holds the object with this id is shown (the label of a slide's shapes in the flow).
+    ShowSlideOf(u64),
+    /// The label of this setting of slide `n` (0-based) was chosen in the flow: the name of its section is typed, any other opens its tab.
+    SlideSetting(usize, String),
     Zoom(i32),
     ZoomFit,
     /// Opens or closes the notes pane.

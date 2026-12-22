@@ -87,6 +87,11 @@ struct Pictures {
     media: BTreeMap<String, String>,
 }
 
+/// The `.show` file of `deck`, for a copy that goes where the person chooses.
+pub fn show_copy(drive: &dyn Drive, deck: &Deck) -> Result<Vec<u8>, String> {
+    show_file(drive, deck, limits::MAX_FILE_PICTURE_BYTES)
+}
+
 /// The bytes of the `.show` file of `deck`: its JSON and each picture it uses, read from the deck's folder on `drive` (a picture the folder
 /// lacks is a placeholder in the deck, as `Job::Load` treats it, and is left out of the file). `Err` when the pictures are more than `cap`
 /// bytes together: such a file would be one that no AzShow opens (the kit refuses a file over `docs::MAX_OPEN_BYTES`).

@@ -1,11 +1,16 @@
 use super::*;
 
 #[test]
-fn a_deck_opens_in_the_flow_and_one_from_powerpoint_on_its_slides() {
-    assert_eq!(start_view(Origin::Own, None), View::Flow);
-    assert_eq!(start_view(Origin::PowerPoint, None), View::Slides);
-    assert_eq!(start_view(Origin::Own, Some(View::Slides)), View::Slides, "the choice wins");
-    assert_eq!(start_view(Origin::PowerPoint, Some(View::Flow)), View::Flow);
+fn a_deck_opens_in_the_flow_and_one_from_powerpoint_on_its_slides_but_on_a_phone() {
+    assert_eq!(start_view(Origin::Own, None, false), View::Flow);
+    assert_eq!(start_view(Origin::Own, None, true), View::Flow);
+    assert_eq!(start_view(Origin::PowerPoint, None, false), View::Slides);
+    assert_eq!(start_view(Origin::PowerPoint, None, true), View::Flow, "a phone shows the text first");
+    for phone in [false, true] {
+        assert_eq!(start_view(Origin::Own, Some(View::Slides), phone), View::Slides, "the choice wins");
+        assert_eq!(start_view(Origin::PowerPoint, Some(View::Slides), phone), View::Slides, "the choice wins");
+        assert_eq!(start_view(Origin::PowerPoint, Some(View::Flow), phone), View::Flow);
+    }
 }
 
 #[test]

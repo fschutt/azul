@@ -29,7 +29,7 @@ use azul::{
 use crate::{
     editor::{Editor, UNDO_DEPTH},
     flow::{alignments, is_of, project, sync_between, FlowBlock, Graveyard, SyncReport},
-    flow_doc::{from_rich, mark_of, to_rich, Mark},
+    flow_doc::{from_rich, mark_of, to_rich, Mark, unit_of},
     model::{Deck, ElementKind, ObjectKind},
     text::rich_align,
 };
@@ -123,14 +123,15 @@ fn slide_blocks(blocks: &[FlowBlock], slide: usize) -> Vec<(usize, &FlowBlock)> 
 
 /// Draws the paragraphs of dashes in the document as the lines between slides they are. The one that is being typed stays text until the
 /// person goes on (Enter, a paste, another paragraph): the caret is in it. The empty paragraph Enter leaves under it is the title of the
-/// new slide; when the slide has a title already it is not needed. Whether anything was drawn.
+/// new slide; when the slide has a title already it is not needed. A paragraph typed or pasted as a setting becomes the unit it is
+/// ([`unit_of`]) at the same moment. Whether anything was drawn.
 fn draw_rules(state: &mut RichTextEditorState) -> bool {
     let typing = match state.history.group {
         RichEditGroup::Typing(block) => Some(block),
         RichEditGroup::None => None,
     };
     let is_dashes = |block: &RichBlock| block.kind == RichBlockKind::Paragraph && mark_of(block) == Mark::Rule;
-    let found = state.doc.blocks.as_ref().iter().enumerate().any(|(i, b)| Some(i) != typing && is_dashes(b));
+    let found = state.doc.blocks.as_ref().iter().enumerate().any(|(i, b)| Some(i) != typing && (is_dashes(b) || unit_of(b).is_some()));
     if !found {
         return false;
     }
@@ -143,7 +144,8 @@ fn draw_rules(state: &mut RichTextEditorState) -> bool {
         let mut block = old[i].clone();
         i += 1;
         if Some(i - 1) == typing || !is_dashes(&block) {
-            blocks.push(block);
+            let unit = unit_of(&block).filter(|_| Some(i - 1) != typing);
+            blocks.push(unit.unwrap_or(block));
             continue;
         }
         block.kind = RichBlockKind::Rule;
@@ -306,6 +308,12 @@ impl FlowSession {
         ed.flow_step();
         self.mine = (self.mine + 1).min(UNDO_DEPTH);
         self.undone = 0;
+    }
+
+    /// Whether the last report was an undo or a redo.
+    #[must_use]
+    pub const fn has_stepped(&self) -> bool {
+        self.stepped
     }
 
     /// Whether the last report was an undo or a redo; asked once. The key that made it is heard by the window's view after the editor, and

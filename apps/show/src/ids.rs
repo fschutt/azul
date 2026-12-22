@@ -63,6 +63,8 @@ pub const ELEMENT_PREFIX: &str = "__azshow_el";
 
 /// The show's stage: the slide's box on the black screen.
 pub const STAGE: AzString = AzString::from_const_str("__azshow_stage");
+/// The cross that ends the show on a phone.
+pub const SHOW_END: AzString = AzString::from_const_str("__azshow_show-end");
 /// The layer of the slide going out during a transition.
 pub const LAYER_FROM: AzString = AzString::from_const_str("__azshow_layer_from");
 /// The layer of the slide on screen (the one coming in during a transition).

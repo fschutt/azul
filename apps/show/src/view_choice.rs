@@ -1,7 +1,7 @@
 //! Which view a deck opens in, and the choice the person made for it. Plain Rust, tested without a window.
 //!
-//! A deck opens as one flowing document. A deck made from a PowerPoint file opens on its slides: its objects stand where their frames
-//! say and not in the text, so its flow is a list of objects. The person's own choice wins over both: the flow or the slides, whichever
+//! A deck opens as one flowing document. A deck made from a PowerPoint file opens on its slides on a desktop: its objects stand where their
+//! frames say and not in the text. On a phone, where a slide is as wide as a thumb, it opens as text too. The person's own choice wins: the flow or the slides, whichever
 //! was chosen last for the deck. It is kept in the settings of this computer under the deck's id ([`SETTING`]) and never in the deck, so a look at
 //! the other view changes no file.
 
@@ -57,10 +57,10 @@ pub fn chosen(kept: Option<&str>, id: &str) -> Option<View> {
 
 /// The view a deck opens in.
 #[must_use]
-pub fn start_view(origin: Origin, chosen: Option<View>) -> View {
+pub fn start_view(origin: Origin, chosen: Option<View>, phone: bool) -> View {
     chosen.unwrap_or(match origin {
-        Origin::Own => View::Flow,
-        Origin::PowerPoint => View::Slides,
+        Origin::PowerPoint if !phone => View::Slides,
+        Origin::Own | Origin::PowerPoint => View::Flow,
     })
 }
 

@@ -51,7 +51,8 @@ fn file_is_the_selected_tab_while_its_pages_are_the_body_and_home_after_them() {
     assert_eq!(active_tab(true, 3, 5), 0, "the pages are shown: FILE, whatever tab was chosen last");
     assert_eq!(active_tab(false, 0, 5), START_TAB, "a FILE left selected is Home again");
     assert_eq!(active_tab(false, 3, 5), 3);
-    assert_eq!(active_tab(false, 5, 5), 4, "the Format tab went away: the last tab");
+    assert_eq!(active_tab(false, 5, 5), START_TAB, "the Format tab went away: Home");
+    assert_eq!(active_tab(false, 5, 6), 5, "the Format tab");
 }
 
 #[test]

@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use azul::{
-    callbacks::{ButtonOnClickCallbackType, RefAny},
+    callbacks::{ButtonOnClickCallbackType, CallbackInfo, RefAny, Update},
     css::{EventFilter, HoverEventFilter},
     dom::{Dom, VirtualKeyCode},
     image::ImageRef,
@@ -13,7 +13,10 @@ use azul::{
     widgets::Button,
 };
 
-use azul_appkit::l10n::{label, t, t_args, Arg};
+use azul_appkit::{
+    edit_line::bare_icon_button,
+    l10n::{label, t, t_args, Arg},
+};
 
 use crate::{
     app::{command, AppState, Command, ShowRuntime, TransitionFrom},
@@ -113,7 +116,7 @@ pub fn show_screen(app: &RefAny, st: &AppState, window_w: f32, window_h: f32) ->
         Dom::create_div()
             .with_css(format!(
                 "display: flex; align-items: center; justify-content: center; flex-grow: 1; width: 100%; \
-                 height: 100%; overflow: hidden; background: {background}; cursor: default;"
+                 height: 100%; overflow: hidden; background: {background}; cursor: default; position: relative;"
             ))
             .with_callback(
                 EventFilter::Hover(HoverEventFilter::MouseUp),
@@ -166,7 +169,43 @@ pub fn show_screen(app: &RefAny, st: &AppState, window_w: f32, window_h: f32) ->
             vec![render::stage_layer(crate::ids::LAYER_TO, current, w, h, 0.0, 1.0, w)]
         }
     };
-    root(render::stage(w, h, layers).with_id(crate::ids::STAGE), "#000000")
+    let mut screen = root(render::stage(w, h, layers).with_id(crate::ids::STAGE), "#000000");
+    if st.phone {
+        // a phone has no keys: the left edge goes back, the cross ends the show
+        screen.add_child(
+            Dom::create_div()
+                .with_css("position: absolute; left: 0px; top: 0px; width: 25%; height: 100%;")
+                .with_callback(EventFilter::Hover(HoverEventFilter::MouseUp), app.clone(), on_show_back),
+        );
+        screen.add_child(
+            bare_icon_button(
+                "close",
+                label("azshow-show-end-show"),
+                command(app, Command::ShowEnd),
+                on_command as ButtonOnClickCallbackType,
+                None,
+                None,
+                24,
+                "position: absolute; right: 8px; top: 56px; width: 48px; height: 48px; border-radius: 24px; color: #ffffff; \
+                 background: rgba(0, 0, 0, 0.45);",
+            )
+            .with_id(crate::ids::SHOW_END)
+            // the click ends the show; the release before it is not the screen's, which would go on
+            .with_callback(EventFilter::Hover(HoverEventFilter::MouseUp), app.clone(), on_cross_released),
+        );
+    }
+    screen
+}
+
+extern "C" fn on_cross_released(_data: RefAny, mut info: CallbackInfo) -> Update {
+    info.stop_propagation();
+    Update::DoNothing
+}
+
+/// A tap on the left edge of a phone's show: the step before. The screen under it does not hear the tap, which would go on.
+extern "C" fn on_show_back(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    info.stop_propagation();
+    crate::commands::run(&mut data, Command::ShowPrev, &mut info)
 }
 
 fn control(app: &RefAny, name: &str, icon: &str, cmd: Command) -> Dom {

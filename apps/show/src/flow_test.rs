@@ -1013,3 +1013,14 @@ fn random_edits_in_a_row_with_a_graveyard_keep_every_id_once_and_the_deck_a_fixe
         assert_eq!(deck, again);
     }
 }
+
+#[test]
+fn a_picture_with_a_name_the_app_made_up_has_no_name() {
+    use crate::model::{Frame, ImageFit};
+    let named = |media: &str| {
+        detail_of(&Element::new(1, Frame::new(0.0, 0.0, 1.0, 1.0), ElementKind::Image { media: media.into(), fit: ImageFit::Contain }))
+    };
+    assert_eq!(named("media/2766f0ac-7332-42c4-9566-70d6725b7d5b.png"), "");
+    assert_eq!(named("media/harbor-at-night.png"), "harbor-at-night.png");
+    assert_eq!(named("media/a-b-c-d-e.png"), "a-b-c-d-e.png");
+}
