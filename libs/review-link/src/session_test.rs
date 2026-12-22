@@ -448,6 +448,8 @@ fn following_goes_along_until_one_moves_oneself_and_two_who_follow_each_other_do
     room.does("ben", |s, now| s.set_here(now, page("src/lib.rs", 1)));
     assert!(room.at("ben").session.following().is_some());
     room.does("mac", |s, _| s.follow(Some((&ben, MAIN))));
+    room.run(300);
+    assert_eq!(room.obey("mac"), vec![("src/lib.rs".to_string(), 1)], "the press goes to where he is");
     room.run(3_000);
     assert!(room.shown("mac").is_empty() && room.shown("ben").is_empty(), "each only goes where the other one is: nobody moves");
     room.does("ben", |s, now| s.set_here(now, page("src/main.rs", 5)));
