@@ -421,7 +421,12 @@ impl Guard {
         let require = rules.require;
         let kept = Kept::beside(cache);
         let (Ok(text), Ok(signature)) = (fs::read(&kept.list), fs::read(&kept.signature)) else {
-            return Guard { state: State::Unverified("the signed list of the tool store is absent from this machine".to_string()), require };
+            // without the key the store is never asked for a list, so none is ever here
+            let why = match &release {
+                Ok(_) => "the signed list of the tool store is absent from this machine".to_string(),
+                Err(why) => format!("this AzCI cannot check the signed list of the tool store ({why}; the AzCI of a release has the key)"),
+            };
+            return Guard { state: State::Unverified(why), require };
         };
         let verified = release.and_then(|key| verify(&text, &signature, &key, kept.seen()));
         match verified {
@@ -584,15 +589,21 @@ fn short(digest: &str) -> String {
 /// Asks the master for a newer list when the last look is [`POLL_S`] seconds old. `base` is the address of the store (`.../v1`) and
 /// `fetch` reads one address. A list that verifies replaces the kept one (the signature first, then the text, each whole), the
 /// serial file follows. The line to say is returned for a list that was refused; a master that fails to answer or answers 404
-/// leaves the kept files as they are.
+/// leaves the kept files as they are. A machine that keeps no list asks at every run until it has one, and says what went wrong:
+/// it can take no tool before.
 pub fn refresh(cache: &Path, base: &str, fetch: &dyn Fn(&str) -> Result<Vec<u8>, String>, release: &VerifyKeys, now_s: u64) -> Option<String> {
     let kept = Kept::beside(cache);
-    if read_number(&kept.checked).is_some_and(|at| now_s < at.saturating_add(POLL_S)) {
+    let has_one = kept.list.is_file() && kept.signature.is_file();
+    if has_one && read_number(&kept.checked).is_some_and(|at| now_s < at.saturating_add(POLL_S)) {
         return None;
     }
     let _ = crate::fsio::write_private(&kept.checked, now_s.to_string().as_bytes());
-    let text = fetch(&format!("{base}/tools-list")).ok()?;
-    let signature = fetch(&format!("{base}/tools-list.sig")).ok()?;
+    let sent = fetch(&format!("{base}/tools-list")).and_then(|text| Ok((text, fetch(&format!("{base}/tools-list.sig"))?)));
+    let (text, signature) = match sent {
+        Ok(sent) => sent,
+        Err(_) if has_one => return None,
+        Err(why) => return Some(format!("the signed list of the tools did not arrive from {base}: {why}")),
+    };
     let seen = kept.seen();
     match verify(&text, &signature, release, seen) {
         Err(why) => Some(format!("the tools list that the store sent is refused: {why}")),
