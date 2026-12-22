@@ -21,11 +21,14 @@ use azul_chat_core::{
 use azul_room_core::{
     chatroom::{Call, CallKind, Changes, ChatRoom, Membership, RoomEntry, RoomKind},
     crypto::{Identity, Invite},
-    entry::{Entry, Kind},
+    entry::{place, Entry, Kind},
 };
 
+#[path = "net_here.rs"]
+mod here;
 #[path = "net_peers.rs"]
 mod peers;
+pub(crate) use here::{entry_link, typing_bytes, TYPING_EVERY_MS, TYPING_FOR_MS};
 pub(crate) use peers::{relay_for, shared_relay, Arrived, Relay, ALPN};
 use peers::{Links, LINKED_SYNC_MS};
 
@@ -51,6 +54,8 @@ pub(crate) enum What {
     Peers,
     /// `DELETE /rooms/<room>/peers/<node>`: the ticket leaves the rendezvous.
     Unannounce,
+    /// `GET /rooms/<room>/peers` of a voice channel's meeting (net_here.rs).
+    Voice,
 }
 
 /// One request to the meeting service, ready to be sent.
@@ -105,12 +110,14 @@ pub(crate) struct Net {
     meetings: BTreeMap<String, Register>,
     /// The devices this one is connected to peer to peer (net_peers.rs).
     links: Links,
+    /// The voice channels that are watched (net_here.rs).
+    voice: here::VoiceRooms,
 }
 
 impl Net {
     /// No conversation yet; `server` is the meeting service's address (empty: none is set, nothing is sent).
     pub(crate) fn new(server: &str) -> Net {
-        Net { server: server.trim().trim_end_matches('/').to_string(), slots: BTreeMap::new(), meetings: BTreeMap::new(), links: Links::default() }
+        Net { server: server.trim().trim_end_matches('/').to_string(), slots: BTreeMap::new(), meetings: BTreeMap::new(), links: Links::default(), voice: here::VoiceRooms::default() }
     }
 
     pub(crate) fn server(&self) -> &str {
@@ -121,9 +128,21 @@ impl Net {
         !self.server.is_empty()
     }
 
-    #[cfg(test)]
+    /// Whether the conversation is kept up to date now.
     pub(crate) fn is_live(&self, room: &str) -> bool {
         self.slots.contains_key(room)
+    }
+
+    /// Whether this device's record `id` of `room` has not left it yet (a conversation that is not kept up to date sends nothing).
+    pub(crate) fn is_waiting(&self, room: &str, id: &str) -> bool {
+        self.slots.get(room).is_none_or(|slot| slot.chat.is_waiting(id))
+    }
+
+    /// Puts a record an earlier run could not send back on its way.
+    pub(crate) fn requeue(&mut self, room: &str, record: &Record) {
+        if let Some(slot) = self.slots.get_mut(room) {
+            slot.chat.requeue(&record.id, record.entry.clone());
+        }
     }
 
     pub(crate) fn live_count(&self) -> usize {
@@ -258,6 +277,7 @@ impl Net {
                 jobs.push(call_job(&slot.chat, me, call, now));
             }
         }
+        jobs.extend(self.voice_jobs(now));
         jobs.extend(self.peer_jobs(me, now, open));
         jobs
     }
@@ -266,6 +286,10 @@ impl Net {
     pub(crate) fn answer(&mut self, me: &Identity, room: &str, what: &What, status: Option<u16>, body: &str, now: u64) -> Changes {
         if *what == What::Meeting {
             return self.meeting_answer(room, status, now);
+        }
+        if *what == What::Voice {
+            self.voice_answer(room, status, body);
+            return Changes::default();
         }
         let Some(slot) = self.slots.get_mut(room) else {
             return Changes::default();
@@ -289,7 +313,7 @@ impl Net {
                     ..Changes::default()
                 }
             }
-            What::Meeting => Changes::default(),
+            What::Meeting | What::Voice => Changes::default(),
             What::Call(kind) => slot.chat.on_answer(me, kind, status, body, now),
             What::Announce | What::Peers | What::Unannounce => {
                 self.peer_answer(room, what, status, body, now);
@@ -412,6 +436,23 @@ pub(crate) fn land(log: &mut Log, changes: &Changes, me: &str) -> Landed {
         landed.records.push(record);
     }
     landed
+}
+
+/// What a conversation says about itself, to be said again to somebody who was let in: the team, the topic, the channels.
+pub(crate) fn told_again(log: &Log) -> Vec<Entry> {
+    let places = log.places();
+    let mut out = Vec::new();
+    if let Some(name) = places.team() {
+        out.push(Entry::place(place::TEAM, name, "", None, true, 0));
+    }
+    if let Some((name, topic)) = places.topic() {
+        out.push(Entry::place(place::TOPIC, name, topic, None, true, 0));
+    }
+    for channel in places.channels() {
+        let what = if channel.voice { place::VOICE } else { place::TEXT };
+        out.push(Entry::place(what, &channel.name, "", Some(&channel.link), true, 0));
+    }
+    out
 }
 
 /// The people of a space once the room lists its members: what the space knew (a person picked before they joined) with the names and

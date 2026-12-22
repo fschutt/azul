@@ -1,27 +1,29 @@
-//! The composer: the field, Send and Attach under the message list. Enter sends. A message that is being edited says so over the
-//! field, with a button that gives the edit up. While a name is typed after an `@` the people of the conversation who match it are
-//! listed over the field; a tap puts the name in.
+//! The composer: one rounded field that grows with the text, the plus before it, the voice message, the signs and Send behind it. Over it
+//! stands what the text answers or edits, and the names that match a mention that is typed; under it who writes just now.
 //!
-//! The text is kept in `ChatApp::draft` while it is typed, so that a window rebuilt for another reason (the mention list opening, a
-//! message arriving) puts the field back as it was. The window is rebuilt while typing only when the mention list changes.
+//! Enter sends, Shift+Enter begins a line, Up in an empty field edits the last message of the person.
 
 use azul::{
-    callbacks::{ButtonOnClickCallbackType, TextInputOnTextInputCallbackType, TextInputOnVirtualKeyDownCallbackType},
+    callbacks::{TextAreaOnTextInputCallbackType, TextAreaOnVirtualKeyDownCallbackType},
     dom::{AccessibilityRole, VirtualKeyCode},
     prelude::*,
-    widgets::{OnTextInputReturn, TextInput, TextInputState, TextInputValid},
+    str::String as AzString,
+    widgets::{OnTextInputReturn, TextAreaState, TextInputValid},
 };
 use azul_appkit::{
-    l10n::label,
-    pieces::{block, clickable_as, column, flex_row, text},
+    l10n::{t, t_args, Arg},
+    pieces::{clickable_as, text},
 };
-use azul_chat_core::{people, space::{Person, Space}};
+use azul_chat_core::{people, space::{Person, Space, SpaceKind}};
 
 use crate::{
     actions::{self, Action},
-    ids,
+    field, ids,
+    look::{div, face, icon, icon_button, words},
+    nav,
     ui::{self, ChatApp},
-    ui_messages::icon_button,
+    ui_messages::brief,
+    voice_run,
 };
 
 /// The most names the mention list shows.
@@ -34,116 +36,218 @@ pub(crate) fn mention_candidates<'a>(draft: &str, people_here: &'a [Person], me:
     people::complete(people_here, partial).into_iter().filter(|p| p.device != me).take(MAX_MENTIONS_SHOWN).collect()
 }
 
+/// Whether Enter takes the first name of the mention list: one is offered, and the name is not typed out already.
+fn picks_name(draft: &str, here: &[Person], me: &str) -> bool {
+    let typed = people::open_mention(draft).unwrap_or_default().to_lowercase();
+    let offered = mention_candidates(draft, here, me);
+    !offered.is_empty() && offered.iter().all(|p| p.name.to_lowercase() != typed)
+}
+
 /// The composer of the open conversation.
 pub(crate) fn composer(s: &ChatApp, app: &RefAny, space: &Space) -> Dom {
     let mut parts: Vec<Dom> = Vec::new();
-    if s.editing.is_some() {
-        parts.push(context_bar(app));
-    }
+    parts.extend(notice_bar(s));
     let candidates = mention_candidates(&s.draft, &space.people, &s.me);
     if !candidates.is_empty() {
-        parts.push(mention_list(app, &candidates));
+        parts.push(names(s, app, &candidates));
     }
-    parts.push(input_row(s, app));
-    column("flex-shrink: 0; padding: 6px 12px 10px 12px; border-top: 1px solid rgba(128, 128, 128, 0.25);", parts).with_id(ids::COMPOSER)
+    let about = about(s, app);
+    let under = about.is_some();
+    parts.extend(about);
+    let inside = match s.voice.recording.as_ref() {
+        Some(recording) => recorder(app, recording),
+        None => writer(s, app, space),
+    };
+    parts.push(div(if under { "c-write under" } else { "c-write" }, inside));
+    parts.push(typing(s));
+    div("c-foot", parts).with_id(ids::COMPOSER)
 }
 
-/// "Editing message" over the field, and the button that gives the edit up.
-fn context_bar(app: &RefAny) -> Dom {
-    flex_row(
-        "padding: 2px 0px 6px 0px; font-size: 0.8125rem; color: system:secondary-text;",
+fn writer(s: &ChatApp, app: &RefAny, space: &Space) -> Vec<Dom> {
+    let title = s.title_of(space);
+    let place = if space.kind == SpaceKind::Channel { format!("#{title}") } else { title };
+    let hint = AzString::from(t_args("azchat-message-to", &[("name", Arg::from(place))]).as_str());
+    let input = field::lines(s, &s.draft, hint, s.draft_height)
+        .with_on_text_input(app.clone(), on_text as TextAreaOnTextInputCallbackType)
+        .with_on_virtual_key_down(app.clone(), on_key as TextAreaOnVirtualKeyDownCallbackType)
+        .dom()
+        .with_class("c-field")
+        .with_callback(EventFilter::Focus(FocusEventFilter::VirtualKeyUp), app.clone(), on_key_up)
+        .with_id(ids::COMPOSER_FIELD);
+    let ready = !s.draft.trim().is_empty();
+    vec![
+        icon_button(app, "add_circle", "azchat-attach", "", ids::COMPOSER_ATTACH, Action::Attach),
+        input,
+        icon_button(app, "mic", "azchat-voice-record", "", ids::COMPOSER_RECORD, Action::Record),
+        icon_button(app, "emoji_emotions", "azchat-signs", "", ids::COMPOSER_SIGNS, Action::Signs(false)),
+        icon_button(app, "send", "azchat-send", if ready { "lit" } else { "idle" }, ids::COMPOSER_SEND, Action::Send),
+    ]
+}
+
+/// While a voice message is recorded: how loud, how long, away with it, send it.
+fn recorder(app: &RefAny, recording: &voice_run::Recording) -> Vec<Dom> {
+    let shown = recording.levels.len().saturating_sub(90);
+    let bars = recording.levels[shown..]
+        .iter()
+        .map(|level| div("c-peak", Vec::new()).with_css(format!("height: {:.0}px;", 3.0 + level.clamp(0.0, 1.0).sqrt() * 25.0)))
+        .collect();
+    vec![
+        icon_button(app, "delete", "azchat-voice-drop", "", ids::RECORD_DROP, Action::RecordDrop),
+        div(
+            "c-rec",
+            vec![
+                div("c-recdot", Vec::new()),
+                words("c-long", nav::length_text(recording.length_ms())).with_css("margin-left: 0px;"),
+                div("c-recwave", bars),
+                voice_run::microphone(app),
+            ],
+        )
+        .with_id(ids::RECORDING),
+        icon_button(app, "send", "azchat-send", "lit", ids::COMPOSER_SEND, Action::RecordSend),
+    ]
+}
+
+/// What the text is about: the message it edits, or the one it answers.
+fn about(s: &ChatApp, app: &RefAny) -> Option<Dom> {
+    let words_of = if s.editing.is_some() {
+        vec![icon("edit").with_css("margin-right: 8px;"), words("c-grow", t("azchat-editing"))]
+    } else {
+        let m = s.quote.as_deref().and_then(|id| s.current_log().and_then(|l| l.get(id)))?;
         vec![
-            Dom::create_icon(azul::str::String::from("edit")).with_css("font-size: 16px; margin-right: 6px;"),
-            block("flex-grow: 1;", text(azul_appkit::l10n::t("azchat-editing"))),
-            icon_button(
-                "close",
-                "azchat-edit-cancel",
-                ids::COMPOSER_CANCEL,
-                actions::action_ref(app, Action::CancelContext),
-                actions::on_action as ButtonOnClickCallbackType,
-            ),
-        ],
-    )
-    .with_id(ids::COMPOSER_CONTEXT)
+            text(t("azchat-answering")),
+            words("c-aboutname", s.shown_name(m)),
+            words("c-grow c-cut", brief(m)).with_css("margin-left: 8px;"),
+        ]
+    };
+    let mut parts = words_of;
+    parts.push(icon_button(app, "close", "azchat-cancel", "small", ids::COMPOSER_CANCEL, Action::CancelContext));
+    Some(div("c-about", parts).with_id(ids::COMPOSER_CONTEXT))
 }
 
 /// The names that match, one under the other.
-fn mention_list(app: &RefAny, candidates: &[&Person]) -> Dom {
-    let rows: Vec<Dom> = candidates
+fn names(s: &ChatApp, app: &RefAny, candidates: &[&Person]) -> Dom {
+    let rows = candidates
         .iter()
         .enumerate()
         .map(|(i, p)| {
-            clickable_as(
-                flex_row("padding: 6px 8px; font-size: 0.875rem;", vec![text(p.name.as_str())]).with_id(ids::mention_row(i)),
-                &p.name,
-                AccessibilityRole::ListItem,
-                actions::action_ref(app, Action::PickMention(i)),
-                actions::on_action,
+            let row = div(
+                if i == 0 { "c-namesrow on" } else { "c-namesrow" },
+                vec![div("c-facebox", vec![face(s.pictures.face(&p.device), &p.name, &p.device, 24)]), text(p.name.as_str())],
             )
+            .with_id(ids::mention_row(i));
+            clickable_as(row, &p.name, AccessibilityRole::ListItem, actions::action_ref(app, Action::PickMention(i)), actions::on_action)
         })
         .collect();
-    column("margin-bottom: 6px; border-radius: 6px; border: 1px solid rgba(128, 128, 128, 0.4);", rows).with_id(ids::MENTION_LIST)
+    div("c-names", rows).with_id(ids::MENTION_LIST)
 }
 
-/// The field with Attach before it and Send after it.
-fn input_row(s: &ChatApp, app: &RefAny) -> Dom {
-    let field = TextInput::create()
-        .with_text(s.draft.as_str())
-        .with_placeholder(label("azchat-message-placeholder"))
-        .with_accessibility_name(label("azchat-message-placeholder"))
-        .with_on_text_input(app.clone(), on_composer_text as TextInputOnTextInputCallbackType)
-        .with_on_virtual_key_down(app.clone(), on_composer_key as TextInputOnVirtualKeyDownCallbackType)
-        .dom()
-        .with_css("flex-grow: 1; flex-shrink: 1; flex-basis: 0px; min-width: 0px; margin: 0px 6px;")
-        .with_id(ids::COMPOSER_FIELD);
-    flex_row(
-        "",
-        vec![
-            icon_button(
-                "attach_file",
-                "azchat-attach",
-                ids::COMPOSER_ATTACH,
-                actions::action_ref(app, Action::Attach),
-                actions::on_action as ButtonOnClickCallbackType,
-            ),
-            field,
-            icon_button(
-                "send",
-                "azchat-send",
-                ids::COMPOSER_SEND,
-                actions::action_ref(app, Action::Send),
-                actions::on_action as ButtonOnClickCallbackType,
-            ),
-        ],
-    )
+/// Who writes just now. The line keeps its room, so nothing moves when somebody begins.
+fn typing(s: &ChatApp) -> Dom {
+    let who = s.who_types();
+    let said = match who.as_slice() {
+        [] => return div("c-typing", Vec::new()),
+        [one] => t_args("azchat-types-one", &[("name", Arg::from(one.clone()))]),
+        [one, two] => t_args("azchat-types-two", &[("name", Arg::from(one.clone())), ("other", Arg::from(two.clone()))]),
+        _ => t("azchat-types-many"),
+    };
+    div("c-typing", vec![icon("more_horiz"), text(said)]).with_id(ids::TYPING)
 }
 
-/// The field was typed in: the text is kept. The window is rebuilt only when the mention list opens, changes or closes.
-extern "C" fn on_composer_text(mut data: RefAny, _info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
+/// What the window has to say about the last thing that was done.
+fn notice_bar(s: &ChatApp) -> Option<Dom> {
+    (!s.notice.is_empty()).then(|| div("c-notice", vec![text(s.notice.as_str())]).with_id(ids::STATUS))
+}
+
+/// [`notice_bar`] for a page.
+pub(crate) fn notice_words(s: &ChatApp) -> Option<Dom> {
+    notice_bar(s).map(|bar| bar.with_css("margin-top: 14px;"))
+}
+
+/// [`notice_bar`] where there is no composer.
+pub(crate) fn notice(s: &ChatApp) -> Dom {
+    div("c-foot", notice_bar(s).into_iter().collect())
+}
+
+/// The field was typed in: the text is kept, the others are told that somebody writes. The window is rebuilt when the mention list or
+/// the Send button changes, and when a line begins.
+extern "C" fn on_text(mut data: RefAny, mut info: CallbackInfo, state: TextAreaState) -> OnTextInputReturn {
     let mut rebuild = false;
-    if let Some(mut s) = data.downcast_mut::<ChatApp>() {
+    let app = data.clone();
+    if let Some(mut guard) = data.downcast_mut::<ChatApp>() {
+        let s = &mut *guard;
         let typed: String = state.get_text().as_str().to_string();
-        let people_here: Vec<Person> = s.current_space().map(|sp| sp.people.clone()).unwrap_or_default();
-        let before: Vec<String> = mention_candidates(&s.draft, &people_here, &s.me).iter().map(|p| p.device.clone()).collect();
+        let here = s.current_space().map(|sp| sp.people.as_slice()).unwrap_or_default();
+        let of = |draft: &str| -> Vec<String> { mention_candidates(draft, here, &s.me).iter().map(|p| p.device.clone()).collect() };
+        rebuild = of(&s.draft) != of(&typed) || s.draft.trim().is_empty() != typed.trim().is_empty();
         s.draft = typed;
-        let after: Vec<String> = mention_candidates(&s.draft, &people_here, &s.me).iter().map(|p| p.device.clone()).collect();
-        rebuild = before != after;
+        if !s.draft.trim().is_empty() && s.editing.is_none() {
+            crate::peer_link::say_typing(s);
+        }
+        if ui::fit_fields(s, &info) {
+            rebuild = true;
+            ui::stay_at_end(s);
+            ui::scroll_later(&mut info, &app);
+        }
     }
     OnTextInputReturn { update: if rebuild { Update::RefreshDom } else { Update::DoNothing }, valid: TextInputValid::Yes }
 }
 
-/// Enter sends what the field holds.
-extern "C" fn on_composer_key(mut data: RefAny, mut info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
-    let key = info.get_current_keyboard_state().current_virtual_keycode.into_option();
-    let update = match key {
-        Some(VirtualKeyCode::Return | VirtualKeyCode::NumpadEnter) => {
-            let typed = state.get_text().as_str().to_string();
-            ui::with_app(&mut data, &mut info, |s, info, app| {
-                s.draft = typed;
-                actions::run_on(s, info, app, Action::Send);
-            })
-        }
-        _ => Update::DoNothing,
-    };
-    OnTextInputReturn { update, valid: TextInputValid::Yes }
+/// What a key does in a field of messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FieldKey {
+    Send,
+    NewLine,
+    /// The field's own.
+    Other,
 }
+
+/// What `key` does in a field: `shift` held.
+pub(crate) fn field_key(key: Option<VirtualKeyCode>, shift: bool) -> FieldKey {
+    match key {
+        Some(VirtualKeyCode::Return | VirtualKeyCode::NumpadEnter) if shift => FieldKey::NewLine,
+        Some(VirtualKeyCode::Return | VirtualKeyCode::NumpadEnter) => FieldKey::Send,
+        _ => FieldKey::Other,
+    }
+}
+
+extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo, state: TextAreaState) -> OnTextInputReturn {
+    let key = info.get_current_keyboard_state().current_virtual_keycode.into_option();
+    let held = info.get_key_modifiers();
+    let typed = state.get_text().as_str().to_string();
+    let done = |update: Update| OnTextInputReturn { update, valid: TextInputValid::No };
+    match field_key(key, held.shift) {
+        FieldKey::Send => done(ui::with_app(&mut data, &mut info, |s, info, app| {
+            s.draft = typed;
+            // Enter takes the first name of an open mention list
+            let here: Vec<Person> = s.current_space().map(|sp| sp.people.clone()).unwrap_or_default();
+            let names = picks_name(&s.draft, &here, &s.me);
+            actions::run_on(s, info, app, if names { Action::PickMention(0) } else { Action::Send });
+        })),
+        FieldKey::NewLine => {
+            info.create_text_input("\n");
+            done(Update::DoNothing)
+        }
+        FieldKey::Other => OnTextInputReturn { update: Update::DoNothing, valid: TextInputValid::Yes },
+    }
+}
+
+/// Up in the empty field edits the last message of the person (`ui::released`: why it is heard when the key comes up).
+extern "C" fn on_key_up(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some((_, false, false)) = ui::released(&info, &[VirtualKeyCode::Up]) else { return Update::DoNothing };
+    ui::with_app_if(&mut data, &mut info, |s, _info, _| edit_last(s))
+}
+
+/// Edits the last message of the person when nothing is typed. Whether there is one.
+pub(crate) fn edit_last(s: &mut ChatApp) -> bool {
+    if s.editing.is_some() || !s.draft.trim().is_empty() || s.over.is_open() {
+        return false;
+    }
+    let last = s.current_log().and_then(|l| l.last_own(&s.me)).map(|m| (m.id.clone(), m.text.clone()));
+    let Some((id, text)) = last else { return false };
+    actions::begin_edit(s, &id, &text);
+    true
+}
+
+#[cfg(test)]
+#[path = "ui_composer_test.rs"]
+mod ui_composer_test;

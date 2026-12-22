@@ -4,13 +4,13 @@ use super::*;
 
 #[test]
 fn the_place_in_the_list_is_read_from_the_arguments() {
-    assert_eq!(index_of("{\"index\": 4}"), 4);
-    assert_eq!(index_of("{\"index\":0}"), 0);
-    assert_eq!(index_of("{}"), 0, "none: the first");
-    assert_eq!(index_of(""), 0);
-    assert_eq!(index_of("not json"), 0);
-    assert_eq!(index_of("{\"index\": -3}"), 0, "no place before the first");
-    assert_eq!(index_of("{\"index\": \"two\"}"), 0);
+    assert_eq!(number_of("{\"index\": 4}", "index"), 4);
+    assert_eq!(number_of("{\"index\":0}", "index"), 0);
+    assert_eq!(number_of("{}", "index"), 0, "none: the first");
+    assert_eq!(number_of("", "index"), 0);
+    assert_eq!(number_of("not json", "index"), 0);
+    assert_eq!(number_of("{\"index\": -3}", "index"), 0, "no place before the first");
+    assert_eq!(number_of("{\"index\": \"two\"}", "index"), 0);
 }
 
 #[test]
@@ -25,7 +25,7 @@ fn a_text_argument_is_read_and_a_missing_one_is_empty() {
 #[test]
 fn the_ops_are_named_with_the_apps_prefix_and_each_once() {
     let names: Vec<&str> = OPS.iter().map(|op| op.name).collect();
-    assert_eq!(names, [LOAD_SAMPLE, OPEN, SHOW_TAB, INCOMING, BACKUP, LINK, STATE]);
+    assert_eq!(names, [ON_PHONE, LOAD_SAMPLE, OPEN, TYPING, RECORD, FILL, INCOMING, BACKUP, LINK, STATE]);
     for name in &names {
         assert!(name.starts_with("azchat_"), "{name}");
     }

@@ -8,6 +8,7 @@ use azul_chat_core::{
     backup::HistoryKey,
     log::Log,
     seal::{derive_bytes, SealKey},
+    space::SpaceState,
     store::Store,
 };
 use azul_room_core::{crypto::Identity, identity::{load_or_create, Source}};
@@ -118,6 +119,9 @@ pub(crate) fn read_store(s: &mut ChatApp) {
             return;
         }
     }
+    let waiting = store.read_unsent();
+    crate::face::load(s);
+    let Some(store) = s.store.as_ref() else { return };
     let mut skipped = 0;
     let rooms: Vec<String> = s.index.spaces.iter().map(|sp| sp.id.clone()).collect();
     for room in rooms {
@@ -127,13 +131,23 @@ pub(crate) fn read_store(s: &mut ChatApp) {
         for r in &loaded.records {
             log.apply(r);
         }
+        if let Some(ids) = waiting.get(&room) {
+            let records: Vec<_> = loaded.records.into_iter().filter(|r| ids.contains(&r.id)).collect();
+            if !records.is_empty() {
+                s.unsent.insert(room.clone(), records);
+            }
+        }
         s.logs.insert(room, log);
     }
     if skipped > 0 {
         s.notice = t_args("azchat-segments-skipped", &[("count", azul_appkit::l10n::Arg::from(skipped))]);
     }
     if s.current.is_none() {
-        s.current = s.index.spaces.first().map(|sp| sp.id.clone());
+        // the conversation with the newest message, at its end
+        let newest = s.index.spaces.iter().filter(|sp| sp.state == SpaceState::Active).max_by_key(|sp| sp.active);
+        if let Some(id) = newest.or_else(|| s.index.spaces.first()).map(|sp| sp.id.clone()) {
+            s.open(&id);
+        }
     }
     s.reading = Reading::Conversation;
     println!("AZCHAT_LOADED {}", s.index.spaces.len());
@@ -145,6 +159,7 @@ pub(crate) extern "C" fn on_keyring_result(mut data: RefAny, mut info: CallbackI
     let OptionKeyringResult::Some(result) = info.get_keyring_result() else {
         return Update::DoNothing;
     };
+    let app = data.clone();
     let Some(mut guard) = data.downcast_mut::<ChatApp>() else {
         return Update::DoNothing;
     };
@@ -184,6 +199,12 @@ pub(crate) extern "C" fn on_keyring_result(mut data: RefAny, mut info: CallbackI
         (Some(KeyringStep::HistoryStore), KeyringResult::Stored) => {}
         (Some(KeyringStep::HistoryStore), _) => s.notice = t("azchat-keyring-not-kept"),
         (None, _) => {}
+    }
+    crate::actions::go_on(s, &mut info, &app);
+    let scrolls = s.scroll.is_some() || s.focus.is_some();
+    drop(guard);
+    if scrolls {
+        crate::ui::scroll_later(&mut info, &data);
     }
     Update::RefreshDom
 }

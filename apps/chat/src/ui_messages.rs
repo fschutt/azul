@@ -1,41 +1,34 @@
-//! The message pane: the open conversation's messages one under the other, the newest at the bottom, over the composer
-//! (`ui_composer`). A run of messages of one writer shares one name line, a new day has its heading, and the line "N new messages"
-//! stands over the first message the person has not read.
+//! The messages of the open conversation, the newest at the bottom. A run of one writer shares one name line, a new day has its line, and
+//! a red line stands over the first message the person has not read. While the pointer is on a message its tools stand at its corner
+//! (`tool_bar.rs`); the rest is behind "more", behind the other mouse button and, on a phone, behind a long press.
 //!
-//! A message is clickable on its text: it is chosen, and the toolbar stands under it (reply, react, edit, delete, copy, report). What
-//! hangs on a message (a call card, the reaction chips, the line that opens its thread) is clickable on its own and never inside the
-//! text's click. The same block draws a message in the thread (`ui_thread`).
-//!
-//! The list is scrolled to its end when a conversation opens or a message is sent (`ui::scroll_later`). It lists the newest
-//! `ChatApp::visible` messages; "Show earlier messages" lists more (up to the limit).
-//!
-//! The sizes of the text written here are in `rem`, never in px.
+//! Only the rows around what is seen are built (`list_window.rs`): one room over them and one under them stand for the others.
 
 use azul::{
-    callbacks::ButtonOnClickCallbackType,
-    dom::{AccessibilityInfo, AccessibilityRole},
+    css::EventFilter as Events,
+    dom::{AccessibilityInfo, AccessibilityRole, TabIndex},
     prelude::*,
-    shells::ShellEmptyState,
     str::String as AzString,
-    widgets::{Avatar, AvatarSize, Button, ButtonType},
 };
 use azul_appkit::{
-    l10n::{label, t, t_args, Arg},
-    pieces::{block, clickable_as, column, flex_row, text},
+    l10n::{t, t_args, Arg},
+    pieces::{clickable_as, text},
 };
 use azul_chat_core::{
     limits,
     log::Message,
-    space::{Space, SpaceState},
+    space::{Space, SpaceKind},
 };
 use azul_room_core::entry::Attachment;
 
 use crate::{
     actions::{self, Action, MsgAction},
     ids,
-    nav,
-    ui::{self, ChatApp},
-    ui_band, ui_composer,
+    look::{self, button, button_with, div, face, icon, icon_button, tone_of, words},
+    nav::{self, RowPlan, Run},
+    pictures::{self, shown_size},
+    ui::{self, ChatApp, NewKind},
+    voice,
 };
 
 /// Where a message is drawn: in the list, or in the thread beside it.
@@ -45,98 +38,48 @@ pub(crate) enum Pane {
     Thread,
 }
 
-const ROW_CSS: &str = "display: flex; flex-direction: row; align-items: flex-start; padding: 2px 12px; min-width: 0px;";
-const AVATAR_COL: &str = "flex-shrink: 0; width: 36px; margin-right: 10px; padding-top: 2px;";
-const BODY_COL: &str = "display: flex; flex-direction: column; flex-grow: 1; flex-shrink: 1; min-width: 0px;";
-const SECONDARY: &str = "font-size: 0.75rem; color: system:secondary-text;";
-const CHOSEN_BG: &str = "background-color: var(--az-accent-soft, #e1e6e1);";
-const MENTION_BG: &str = "background-color: rgba(255, 196, 0, 0.14);";
-const OUTLINE: &str = "border: 1px solid rgba(128, 128, 128, 0.4);";
+// ==== What stands where no conversation does ====
 
-// ==== Buttons ====
-
-/// A button of an icon alone (the words are its name for a screen reader and its tooltip).
-pub(crate) fn icon_button(icon: &str, words: &str, id: AzString, data: RefAny, callback: ButtonOnClickCallbackType) -> Dom {
-    Button::create("")
-        .with_icon(icon)
-        .with_on_click(data, callback)
-        .dom()
-        .with_id(id)
-        .with_accessibility_assign(AccessibilityInfo::named(t(words).as_str(), AccessibilityRole::PushButton))
+fn empty(name: &str, key: &str, below: Dom, id: AzString) -> Dom {
+    let glyph = Dom::create_icon(AzString::from(name)).with_class("c-emptyic");
+    div("c-empty", vec![glyph, words("c-emptyname", t(key)), below]).with_id(id)
 }
 
-/// A button with words.
-pub(crate) fn word_button(words: &str, id: AzString, data: RefAny, callback: ButtonOnClickCallbackType, kind: ButtonType) -> Dom {
-    Button::create(label(words)).with_button_type(kind).with_on_click(data, callback).dom().with_id(id)
-}
-
-/// A button of the window's own commands.
-pub(crate) fn action_button(app: &RefAny, words: &str, id: AzString, action: Action, kind: ButtonType) -> Dom {
-    word_button(words, id, actions::action_ref(app, action), actions::on_action as ButtonOnClickCallbackType, kind)
-}
-
-fn tool(app: &RefAny, m: &Message, icon: &str, words: &str, id: AzString, action: MsgAction) -> Dom {
-    icon_button(icon, words, id, actions::msg_ref(app, &m.id, action), actions::on_message_action as ButtonOnClickCallbackType)
-}
-
-// ==== The pane ====
-
-/// The body of the window while a conversation is the main view.
-pub(crate) fn conversation(s: &ChatApp, app: &RefAny) -> Dom {
-    let Some(space) = s.current_space() else {
-        return no_conversation(app);
-    };
-    let mut parts = Vec::new();
-    if space.state == SpaceState::Request {
-        parts.push(request_bar(s, app, space));
-    }
-    if ui_band::needle(&s.query).is_empty() {
-        parts.push(list(s, app));
-    } else {
-        parts.push(search_results(s, app));
-    }
-    if space.state == SpaceState::Active {
-        parts.push(ui_composer::composer(s, app, space));
-    }
-    column("flex-grow: 1; min-height: 0px; min-width: 0px;", parts).with_id(ids::CONVERSATION)
-}
-
-/// What the pane says while there is no conversation.
-/// The body of the window while the device's key waits for the person: the keyring has not been asked yet.
+/// The window while the device's key waits for the person: the keyring has not been asked yet.
 pub(crate) fn locked(app: &RefAny) -> Dom {
-    let empty = ShellEmptyState::create(label("azchat-locked"))
-        .with_icon("lock")
-        .with_detail(label("azchat-locked-detail"))
-        .with_action_label(label("azchat-unlock"))
-        .with_on_action(actions::action_ref(app, Action::Unlock), actions::on_action as ButtonOnClickCallbackType)
-        .dom();
-    column("flex-grow: 1; min-height: 0px; justify-content: center;", vec![empty]).with_id(ids::LOCKED)
+    empty("lock", "azchat-locked", button(app, "azchat-unlock", "go", ids::UNLOCK, Action::Unlock), ids::LOCKED)
 }
 
-fn no_conversation(app: &RefAny) -> Dom {
-    let empty = ShellEmptyState::create(label("azchat-none-open"))
-        .with_icon("forum")
-        .with_detail(label("azchat-none-open-detail"))
-        .with_action_label(label("azchat-new-conversation"))
-        .with_on_action(actions::action_ref(app, Action::NewConversation), actions::on_action as ButtonOnClickCallbackType)
-        .dom();
-    column("flex-grow: 1; min-height: 0px; justify-content: center;", vec![empty]).with_id(ids::EMPTY)
-}
-
-/// The bar over a message request: the stranger's first words are below it, nothing can be sent until it is accepted.
-fn request_bar(s: &ChatApp, app: &RefAny, space: &Space) -> Dom {
-    let who = space.shown_title(&s.me);
-    column(
-        "padding: 10px 12px; flex-shrink: 0; background-color: var(--az-accent-soft, #e1e6e1);",
+pub(crate) fn nothing_open(s: &ChatApp, app: &RefAny) -> Dom {
+    let ways = div(
+        "c-buttons",
         vec![
-            block("font-size: 0.875rem; font-weight: 600;", text(t_args("azchat-request-from", &[("name", Arg::from(who))]))),
-            block(&format!("{SECONDARY} margin: 2px 0px 8px 0px;"), text(t("azchat-request-note"))),
-            flex_row(
-                "gap: 0.5rem; flex-wrap: wrap;",
+            button(app, "azchat-new-team", "go", ids::START_TEAM, Action::New(NewKind::Team)),
+            button(app, "azchat-new-message", "", ids::START_MESSAGE, Action::New(NewKind::Message)),
+            button(app, "azchat-join-by-link", "", ids::START_JOIN, Action::JoinByLink),
+        ],
+    );
+    let mut parts = Vec::new();
+    if s.phone {
+        parts.push(div("c-head", crate::ui_head::drawer_button(s, app)));
+    }
+    parts.push(empty("forum", "azchat-none-open", ways, ids::EMPTY));
+    parts.push(crate::ui_composer::notice(s));
+    div("c-main", parts)
+}
+
+/// The bar over a message request: nothing can be sent until it is accepted.
+pub(crate) fn request_bar(s: &ChatApp, app: &RefAny, space: &Space) -> Dom {
+    div(
+        "c-ask",
+        vec![
+            words("c-asktitle", t_args("azchat-request-from", &[("name", Arg::from(s.title_of(space)))])),
+            div(
+                "c-buttons",
                 vec![
-                    action_button(app, "azchat-request-accept", ids::REQUEST_ACCEPT, Action::AcceptRequest, ButtonType::Primary),
-                    action_button(app, "azchat-request-delete", ids::REQUEST_DELETE, Action::DeleteRequest, ButtonType::Default),
-                    action_button(app, "azchat-request-block", ids::REQUEST_BLOCK, Action::BlockRequest, ButtonType::Danger),
+                    button(app, "azchat-request-accept", "go", ids::REQUEST_ACCEPT, Action::AcceptRequest),
+                    button(app, "azchat-request-delete", "", ids::REQUEST_DELETE, Action::DeleteRequest),
+                    button(app, "azchat-request-block", "stop", ids::REQUEST_BLOCK, Action::BlockRequest),
                 ],
             ),
         ],
@@ -144,344 +87,438 @@ fn request_bar(s: &ChatApp, app: &RefAny, space: &Space) -> Dom {
     .with_id(ids::REQUEST_BAR)
 }
 
-/// The messages of the open conversation.
-fn list(s: &ChatApp, app: &RefAny) -> Dom {
-    let msgs: Vec<&Message> = s.current_log().map(|l| l.top_level(s.visible)).unwrap_or_default();
-    let marker = s.read_marker();
-    let rows = nav::plan_rows(&msgs, &marker, &s.me, s.offset_secs);
-    let today = nav::day_of(s.now_ms(), s.offset_secs);
-    let mut children: Vec<Dom> = Vec::new();
-    if msgs.len() >= s.visible && s.visible < limits::MAX_LISTED {
-        children.push(
-            flex_row(
-                "justify-content: center; padding: 8px 0px;",
-                vec![action_button(app, "azchat-load-earlier", ids::LOAD_EARLIER, Action::LoadEarlier, ButtonType::Default)],
-            ),
-        );
+// ==== The list ====
+
+/// How tall a row that is not built may be, px: its lines at the width of the list, and what hangs on it.
+pub(crate) fn guess_height(m: &Message, width: f32) -> f32 {
+    let per_line = ((width - 100.0) / 7.4).max(12.0);
+    let lines: f32 = m.text.split('\n').map(|l| (l.len() as f32 / per_line).ceil().max(1.0)).sum();
+    let mut height = 4.0 + if m.text.is_empty() { 0.0 } else { lines * 20.6 };
+    for file in &m.files {
+        height += if file.ms > 0 {
+            54.0
+        } else if pictures::is_picture(&file.name) {
+            f32::from(236_u16) + 10.0
+        } else {
+            64.0
+        };
     }
-    if msgs.is_empty() {
-        children.push(
-            ShellEmptyState::create(label("azchat-no-messages"))
-                .with_icon("forum")
-                .with_detail(label("azchat-no-messages-detail"))
-                .dom(),
-        );
-    }
-    for (m, plan) in msgs.iter().zip(rows.iter()) {
+    height + if m.reactions.is_empty() { 0.0 } else { 34.0 } + if m.call.is_some() { 60.0 } else { 0.0 } + 14.0
+}
+
+/// The rows from `from` to `to` (not with it) of the list.
+fn rows(s: &ChatApp, app: &RefAny, messages: &[&Message], plans: &[RowPlan], from: usize, to: usize) -> Vec<Dom> {
+    let today = nav::day_of(s.now_ms(), s.clock.offset(s.now_ms()));
+    let mut out = Vec::with_capacity(to.saturating_sub(from) + 8);
+    for (m, plan) in messages.iter().zip(plans).skip(from).take(to.saturating_sub(from)) {
         if let Some(day) = plan.day {
-            children.push(day_heading(day, today));
+            let line = || div("c-dayline", Vec::new());
+            out.push(div("c-day", vec![line(), words("c-dayname", ui::day_text(day, today)), line()]));
         }
-        if let Some(count) = plan.unread_line {
-            children.push(unread_line(count));
+        if plan.unread_line.is_some() {
+            out.push(div("c-new", vec![div("c-newline", Vec::new()), words("c-newtag", t("azchat-new"))]).with_id(ids::UNREAD_LINE));
         }
-        children.push(message_block(s, app, m, plan.head, Pane::Main, plan.index));
+        out.push(message(s, app, m, plan.head, Pane::Main, plan.index));
     }
-    children.push(Dom::create_div().with_css("height: 8px; flex-shrink: 0;").with_id(ids::MESSAGES_END));
-    column("flex-grow: 1; min-height: 0px; min-width: 0px; overflow-y: auto; padding: 4px 0px;", children).with_id(ids::MESSAGES)
+    out
 }
 
-fn day_heading(day: i64, today: i64) -> Dom {
-    flex_row(
-        "justify-content: center; padding: 12px 12px 4px 12px; font-size: 0.75rem; font-weight: 600; color: system:secondary-text;",
-        vec![text(ui::day_text(day, today))],
-    )
+/// The rows from `from` to `to` as a document of their own, to be measured.
+pub(crate) fn measured(s: &ChatApp, app: &RefAny, from: usize, to: usize) -> Dom {
+    let messages: Vec<&Message> = s.current_log().map(|l| l.top_level(limits::MAX_LISTED)).unwrap_or_default();
+    let plans = nav::plan_rows(&messages, &s.read_marker(), &s.me, s.clock.offsets());
+    let mut inside: Vec<Dom> = (from == 0).then(|| beginning(s)).into_iter().collect();
+    inside.extend(rows(s, app, &messages, &plans, from, to));
+    let list = div("c-list", inside).with_css("padding: 0px; overflow-y: visible; flex-grow: 0;");
+    div(if s.phone { "c-root p-root" } else { "c-root" }, vec![list]).with_css("height: auto;").with_component_css(look::sheet(s.dark))
 }
 
-fn unread_line(count: usize) -> Dom {
-    flex_row(
-        "justify-content: center; margin: 6px 12px; padding-top: 4px; border-top: 1px solid var(--az-accent, #2f6fdb); \
-         font-size: 0.75rem; font-weight: 600; color: var(--az-accent, #2f6fdb);",
-        vec![text(t_args("azchat-new-messages", &[("count", Arg::from(count))]))],
-    )
-    .with_id(ids::UNREAD_LINE)
+/// The messages of the open conversation, with what stands over them.
+pub(crate) fn list(s: &ChatApp, app: &RefAny) -> Dom {
+    let messages: Vec<&Message> = s.current_log().map(|l| l.top_level(limits::MAX_LISTED)).unwrap_or_default();
+    let plans = nav::plan_rows(&messages, &s.read_marker(), &s.me, s.clock.offsets());
+    let gap = |height: f32| Dom::create_div().with_class("c-gap").with_css(format!("height: {height}px;"));
+    let (first, end) = (s.win.first.min(messages.len()), s.win.end.min(messages.len()));
+    // a conversation that does not fill the window stands at its foot: the room over it takes what is left
+    let room = gap(s.win.top).with_id(ids::MESSAGES_START_ROOM);
+    let mut children = vec![if first == 0 { room.with_class("fill") } else { room }, gap(0.0).with_id(ids::MESSAGES_START)];
+    if first == 0 {
+        children.push(beginning(s));
+    }
+    children.extend(rows(s, app, &messages, &plans, first, end));
+    children.push(gap(0.0).with_id(ids::MESSAGES_BUILT_END));
+    let below: f32 = messages[end..].iter().map(|m| guess_height(m, s.list_width())).sum();
+    children.push(gap(below));
+    children.push(gap(14.0).with_id(ids::MESSAGES_END));
+    let list = div("c-list", children)
+        .with_id(ids::MESSAGES)
+        .with_accessibility_info(AccessibilityInfo::named(t("azchat-messages"), AccessibilityRole::List))
+        .with_callback(Events::Hover(HoverEventFilter::Scroll), app.clone(), ui::on_list_scroll)
+        .with_callback(Events::Hover(HoverEventFilter::ScrollEnd), app.clone(), ui::on_list_scroll);
+    let mut parts = vec![list];
+    let new = plans.iter().find_map(|p| p.unread_line);
+    if let Some(count) = new.filter(|_| s.line_above) {
+        parts.push(since(s, app, count));
+    }
+    if !s.at_end {
+        let unread = s.current_space().and_then(|sp| s.current_log().map(|l| l.unread(&sp.read, &s.me).count)).unwrap_or(0);
+        let words_of = if unread > 0 { t_args("azchat-new-messages", &[("count", Arg::from(unread))]) } else { t("azchat-latest") };
+        let pill = clickable_as(
+            div("c-latest", vec![icon("arrow_downward"), text(words_of)]).with_id(ids::LATEST),
+            "azchat-latest",
+            AccessibilityRole::PushButton,
+            actions::action_ref(app, Action::Latest),
+            actions::on_action,
+        );
+        parts.push(div("c-pillbar", vec![pill]).with_css("bottom: 10px;"));
+    }
+    parts.extend(crate::tool_bar::bar(s, app, false));
+    div("c-talk", parts).with_callback(Events::Hover(HoverEventFilter::MouseLeave), app.clone(), crate::tool_bar::on_left)
+}
+
+/// Over the list when the first new message is above what is seen: it leads there, or reads everything.
+fn since(s: &ChatApp, app: &RefAny, count: usize) -> Dom {
+    let row = s.line_row().and_then(|row| s.current_log().and_then(|l| l.top_level(limits::MAX_LISTED).get(row).map(|m| m.ts)));
+    let mut said = t_args("azchat-new-messages", &[("count", Arg::from(count))]);
+    if let Some(ts) = row {
+        said = format!("{said} · {}", ui::clock_text(ts, s.clock.offset(ts)));
+    }
+    let go = clickable_as(
+        words("c-sincego c-grow", said).with_id(ids::SINCE),
+        "azchat-to-new",
+        AccessibilityRole::PushButton,
+        actions::action_ref(app, Action::ToLine),
+        actions::on_action,
+    );
+    let read = clickable_as(
+        words("c-sincego", t("azchat-mark-read")).with_id(ids::SINCE_READ),
+        "azchat-mark-read",
+        AccessibilityRole::PushButton,
+        actions::action_ref(app, Action::MarkRead),
+        actions::on_action,
+    );
+    div("c-since", vec![go, read])
+}
+
+/// What stands over the first message of a conversation: what it is.
+fn beginning(s: &ChatApp) -> Dom {
+    let Some(space) = s.current_space() else { return Dom::create_div() };
+    let title = s.title_of(space);
+    let channel = space.kind == SpaceKind::Channel;
+    let sign = if channel { "tag" } else { "alternate_email" };
+    let mut parts = vec![div("c-startic", vec![icon(sign)]), words("c-startname", if channel { format!("#{title}") } else { title })];
+    if !space.topic.is_empty() {
+        parts.push(words("c-time", space.topic.as_str()).with_css("margin-left: 0px;"));
+    }
+    div("c-start", parts)
 }
 
 // ==== One message ====
 
 /// The words a screen reader says for a message.
 fn spoken(s: &ChatApp, m: &Message, name: &str) -> String {
-    let time = ui::clock_text(m.ts, s.offset_secs);
-    if m.deleted {
-        format!("{name}, {time}: {}", t("azchat-deleted"))
+    let time = ui::clock_text(m.ts, s.clock.offset(m.ts));
+    let said = if m.deleted {
+        t("azchat-deleted")
     } else if m.call.is_some() {
-        t_args("azchat-call-started", &[("name", Arg::from(name.to_string()))])
+        t("azchat-call")
+    } else if let Some(file) = m.files.iter().find(|f| f.ms > 0) {
+        format!("{} {}", t("azchat-voice-message"), nav::length_text(u64::from(file.ms)))
     } else {
-        format!("{name}, {time}: {}", m.text)
-    }
+        m.text.clone()
+    };
+    format!("{name}, {time}: {said}")
 }
 
-/// One message of the list or of the thread: the avatar (the first of a run), the name and the time, the text, what hangs on it.
-pub(crate) fn message_block(s: &ChatApp, app: &RefAny, m: &Message, head: bool, pane: Pane, index: usize) -> Dom {
-    let chosen = s.chosen.as_deref() == Some(m.id.as_str());
+/// One message of the list or of the thread: the face, the name and the time of the first of a run, the text, what hangs on it.
+pub(crate) fn message(s: &ChatApp, app: &RefAny, m: &Message, head: bool, pane: Pane, index: usize) -> Dom {
     let name = s.shown_name(m);
-    let mut content: Vec<Dom> = Vec::new();
+    let thread = pane == Pane::Thread;
+    let time = ui::clock_text(m.ts, s.clock.offset(m.ts));
+    let mut said: Vec<Dom> = Vec::new();
+    let quote = m.quote.as_ref().filter(|_| !m.deleted).map(|id| quoted(s, app, id, index));
+    let quotes = quote.is_some();
+    said.extend(quote);
     if head {
-        content.push(head_line(s, m, &name));
-    }
-    if m.call.is_none() {
-        content.push(body_text(m));
-    }
-    if !m.deleted {
-        for file in &m.files {
-            content.push(file_row(file));
+        let mut line = vec![text(name.as_str()).with_class("c-name").with_class(format!("c-ink{}", tone_of(&m.sender))), text(time.as_str()).with_class("c-time")];
+        if s.is_unsent(&m.id) {
+            line.push(words("c-time", t("azchat-sending")));
         }
+        if s.current_log().is_some_and(|l| l.is_pinned(&m.id)) {
+            line.push(icon("push_pin").with_css("font-size: 13px; margin-left: 6px;"));
+        }
+        said.push(div("c-who", line));
     }
-    // the root of a thread, drawn at the top of its pane, is no target: its tools are in the list
-    let interactive = !(pane == Pane::Thread && index == 0) && m.call.is_none();
-    let text_block = column("min-width: 0px;", content);
-    let text_block = if interactive {
-        clickable_as(
-            text_block,
-            &spoken(s, m, &name),
-            AccessibilityRole::ListItem,
-            actions::msg_ref(app, &m.id, MsgAction::Choose),
-            actions::on_message_action,
-        )
+    if m.deleted {
+        said.push(words("c-text gone", t("azchat-deleted")));
     } else {
-        text_block
-    };
-    let mut body = vec![text_block];
-    if m.call.is_some() {
-        body.push(call_card(app, m, &name, index));
-    }
-    if !m.deleted {
-        let chips: Vec<Dom> = m
-            .reactions
-            .iter()
-            .filter(|(_, who)| !who.is_empty())
-            .enumerate()
-            .map(|(i, (reaction, who))| chip(app, m, reaction, who.len(), who.contains(&s.me), ids::reaction_chip(pane == Pane::Thread, index, i)))
-            .collect();
-        if !chips.is_empty() {
-            body.push(flex_row("flex-wrap: wrap; margin-top: 4px;", chips));
+        if !m.text.is_empty() {
+            said.push(body(s, app, m, !head && s.is_unsent(&m.id)));
         }
-    }
-    if pane == Pane::Main {
-        if let Some(log) = s.current_log() {
-            let count = log.reply_count(&m.id);
-            if count > 0 {
-                body.push(thread_link(s, app, m, count, log.last_reply(&m.id), index));
+        for (i, file) in m.files.iter().enumerate() {
+            said.push(attachment(s, app, m, file, i, index));
+        }
+        if m.call.is_some() {
+            said.push(call_card(app, m, index));
+        }
+        let pills = pills(s, app, m, thread, index);
+        if !pills.is_empty() {
+            said.push(div("c-pills", pills));
+        }
+        if !thread {
+            let answers = s.current_log().map_or(0, |l| l.reply_count(&m.id));
+            if answers > 0 {
+                said.push(thread_link(s, app, m, answers, index));
             }
         }
     }
-    if chosen && interactive {
-        body.push(tools(s, app, m, pane));
-    }
-    let avatar = if head {
-        Avatar::create(AzString::from(nav::initials(&name).as_str())).with_size(AvatarSize::Small).dom()
+    let gutter = if head {
+        let face = face(s.pictures.face(&m.sender), &name, &m.sender, 40);
+        div("c-gut", vec![if quotes { face.with_css("margin-top: 22px;") } else { face }])
     } else {
-        Dom::create_div()
+        div("c-gut", Vec::new())
     };
-    let shade = if chosen {
-        CHOSEN_BG
+    let mut class = String::from("c-msg");
+    if head {
+        class.push_str(" head");
+    }
+    if s.hit.as_deref() == Some(m.id.as_str()) {
+        class.push_str(" hit");
     } else if m.mentions.contains(&s.me) && !m.deleted {
-        MENTION_BG
-    } else {
-        ""
+        class.push_str(" me");
+    }
+    let live = !m.deleted && s.current_space().is_some_and(|sp| sp.state == azul_chat_core::space::SpaceState::Active);
+    let id = if thread { ids::thread_row(index) } else { ids::message_row(index) };
+    let mut row = div(&class, vec![gutter, div("c-said", said)]).with_id(id).with_accessibility_info(AccessibilityInfo::named(spoken(s, m, &name), AccessibilityRole::ListItem));
+    if live {
+        let last = || s.current_log().and_then(|l| l.latest()).is_some_and(|last| last.id == m.id);
+        let lit = !thread && s.lit.as_deref().map_or_else(last, |lit| lit == m.id);
+        let more = actions::msg_ref(app, &m.id, MsgAction::More);
+        row = row
+            // the list is one stop of the Tab key: the message the keys are on (`actions::on_row_key`), the last one at first
+            .with_tab_index(if lit { TabIndex::Auto } else { TabIndex::NoKeyboardFocus })
+            .with_callback(Events::Focus(FocusEventFilter::VirtualKeyDown), more.clone(), actions::on_row_key)
+            .with_callback(Events::Hover(HoverEventFilter::RightMouseUp), more.clone(), actions::on_message_action)
+            .with_callback(Events::Hover(HoverEventFilter::LongPress), more, actions::on_message_action);
+    }
+    if live && !s.phone {
+        let here = actions::msg_ref(app, &m.id, if thread { MsgAction::HoverInThread } else { MsgAction::Hover });
+        row = row.with_callback(Events::Hover(HoverEventFilter::MouseEnter), here, crate::tool_bar::on_row_entered);
+    }
+    row
+}
+
+/// The line over an answer: whom and what it answers. A click goes there.
+fn quoted(s: &ChatApp, app: &RefAny, id: &str, index: usize) -> Dom {
+    let bend = div("c-bend", Vec::new());
+    let Some(m) = s.current_log().and_then(|l| l.get(id).filter(|m| l.shows(m))) else {
+        return div("c-quote", vec![bend, words("c-cut", t("azchat-quote-gone"))]);
     };
-    let id = if pane == Pane::Main { ids::message_row(index) } else { ids::thread_row(index) };
-    Dom::create_div()
-        .with_css(format!("{ROW_CSS} {shade}"))
-        .with_child(Dom::create_div().with_css(AVATAR_COL).with_child(avatar))
-        .with_child(column(BODY_COL, body))
-        .with_id(id)
-}
-
-fn head_line(s: &ChatApp, m: &Message, name: &str) -> Dom {
-    flex_row(
-        "align-items: baseline;",
+    let name = s.shown_name(m);
+    let line = div(
+        "c-quote",
         vec![
-            block("font-size: 0.875rem; font-weight: 700;", text(name)),
-            block(&format!("{SECONDARY} margin-left: 8px;"), text(ui::clock_text(m.ts, s.offset_secs))),
+            bend,
+            div("c-facebox", vec![face(s.pictures.face(&m.sender), &name, &m.sender, 16)]),
+            words(&format!("c-quotename c-ink{}", tone_of(&m.sender)), name.as_str()),
+            words("c-cut", brief(m)),
         ],
     )
+    .with_id(ids::quote(index));
+    clickable_as(line, &name, AccessibilityRole::Link, actions::msg_ref(app, &m.id, MsgAction::Jump), actions::on_message_action)
 }
 
-fn body_text(m: &Message) -> Dom {
+/// A message in one line.
+pub(crate) fn brief(m: &Message) -> String {
     if m.deleted {
-        return block("font-size: 0.9375rem; font-style: italic; color: system:secondary-text;", text(t("azchat-deleted")));
+        return t("azchat-deleted");
     }
-    let mut kids: Vec<Dom> = Vec::new();
     if !m.text.is_empty() {
-        kids.push(text(m.text.as_str()));
+        return m.text.split_whitespace().take(40).collect::<Vec<_>>().join(" ");
     }
-    if m.edited.is_some() {
-        kids.push(text(t("azchat-edited")).with_css(format!("{SECONDARY} margin-left: 6px;")));
+    match m.files.first() {
+        Some(file) if file.ms > 0 => t("azchat-voice-message"),
+        Some(file) => file.name.clone(),
+        None => t("azchat-call"),
     }
-    Dom::create_div().with_css("font-size: 0.9375rem; overflow-wrap: anywhere;").with_children(DomVec::from_vec(kids))
 }
 
-fn file_row(file: &Attachment) -> Dom {
-    let size = if file.size > 0 { nav::size_text(file.size) } else { String::new() };
-    flex_row(
-        &format!("align-self: flex-start; max-width: 100%; margin-top: 4px; padding: 4px 10px; border-radius: 6px; {OUTLINE}"),
-        vec![
-            Dom::create_icon(AzString::from("attach_file")).with_css("font-size: 18px; flex-shrink: 0; margin-right: 6px;"),
-            block("font-size: 0.8125rem; overflow-wrap: anywhere;", text(file.name.as_str())),
-            block(&format!("{SECONDARY} margin-left: 8px; flex-shrink: 0;"), text(size)),
-        ],
-    )
+/// What a link of a text carries.
+struct WebLink(String);
+
+extern "C" fn on_link(mut data: RefAny, _info: CallbackInfo) -> Update {
+    if let Some(link) = data.downcast_ref::<WebLink>() {
+        // only an address of the web is cut out of a text (`nav::runs`)
+        if let Ok(url) = azul::url::Url::parse(link.0.as_str()).into_result() {
+            let _opened = url.open();
+        }
+    }
+    Update::DoNothing
 }
 
-fn call_card(app: &RefAny, m: &Message, name: &str, index: usize) -> Dom {
-    flex_row(
-        &format!("align-self: flex-start; margin-top: 2px; padding: 6px 10px; border-radius: 8px; {OUTLINE}"),
-        vec![
-            Dom::create_icon(AzString::from("call")).with_css("font-size: 20px; flex-shrink: 0; margin-right: 8px;"),
-            block("font-size: 0.875rem; margin-right: 12px;", text(t_args("azchat-call-started", &[("name", Arg::from(name.to_string()))]))),
-            word_button(
-                "azchat-join-call",
-                ids::call_join(index),
-                actions::msg_ref(app, &m.id, MsgAction::OpenCall),
-                actions::on_message_action as ButtonOnClickCallbackType,
-                ButtonType::Primary,
+/// The text of a message: the mentions lit, the signs drawn, the web addresses to click.
+fn body(s: &ChatApp, app: &RefAny, m: &Message, waits: bool) -> Dom {
+    let _ = app;
+    let people = s.current_space().map(|sp| sp.people.as_slice()).unwrap_or_default();
+    let runs = nav::runs(&m.text, people);
+    let marked = |i: Option<usize>| i.and_then(|i| runs.get(i)).is_some_and(|run| !matches!(run, Run::Text(_)));
+    let mut parts: Vec<Dom> = runs
+        .iter()
+        .enumerate()
+        .map(|(i, run)| match *run {
+            Run::Text(t) => text(nav::with_firm_edges(t, marked(i.checked_sub(1)), marked(Some(i + 1)))),
+            Run::At(name) => text(name).with_class("c-at"),
+            Run::Mood(i) => sign(&nav::MOODS[i]),
+            Run::Link(link) => clickable_as(
+                text(link).with_css("color: inherit; text-decoration: underline; cursor: pointer;"),
+                link,
+                AccessibilityRole::Link,
+                RefAny::new(WebLink(link.to_string())),
+                on_link,
             ),
-        ],
-    )
+        })
+        .collect();
+    if m.edited.is_some() {
+        parts.push(text(t("azchat-edited")).with_class("c-note"));
+    }
+    if waits {
+        parts.push(text(t("azchat-sending")).with_class("c-note"));
+    }
+    // spaces and tabs that say something (a table, a piece of code) stay as they are written
+    let kept = m.text.contains("  ") || m.text.contains('\t') || m.text.contains("\n ");
+    div(if kept { "c-text kept" } else { "c-text" }, parts)
 }
 
-fn chip(app: &RefAny, m: &Message, reaction: &str, count: usize, mine: bool, id: AzString) -> Dom {
-    let (icon, words) = nav::reaction_look(reaction);
-    let spoken = t_args(
-        "azchat-reaction-chip",
-        &[("reaction", Arg::from(t(words))), ("count", Arg::from(count))],
-    );
-    let shade = if mine { CHOSEN_BG } else { "" };
-    let inner = flex_row(
-        &format!("padding: 2px 8px; margin: 2px 4px 0px 0px; border-radius: 10px; font-size: 0.75rem; {OUTLINE} {shade}"),
-        vec![
-            Dom::create_icon(AzString::from(icon)).with_css("font-size: 14px; margin-right: 4px;"),
-            text(count.to_string()),
-        ],
-    );
-    clickable_as(
-        inner.with_id(id),
-        &spoken,
-        AccessibilityRole::PushButton,
-        actions::msg_ref(app, &m.id, MsgAction::React(reaction.to_string())),
-        actions::on_message_action,
-    )
+/// A mood sign, drawn.
+pub(crate) fn sign(mood: &nav::Mood) -> Dom {
+    Dom::create_icon(AzString::from(mood.icon)).with_class("c-mood").with_css(format!("color: {};", mood.color))
 }
 
-fn thread_link(s: &ChatApp, app: &RefAny, m: &Message, count: usize, last: Option<&Message>, index: usize) -> Dom {
-    let words = t_args("azchat-replies", &[("count", Arg::from(count))]);
-    let mut parts = vec![
-        Dom::create_icon(AzString::from("forum")).with_css("font-size: 16px; margin-right: 6px; color: var(--az-accent, #2f6fdb);"),
-        block("font-size: 0.8125rem; font-weight: 600; color: var(--az-accent, #2f6fdb);", text(words.as_str())),
-    ];
-    if let Some(last) = last {
-        let when = t_args("azchat-last-reply", &[("time", Arg::from(ui::clock_text(last.ts, s.offset_secs)))]);
-        parts.push(block(&format!("{SECONDARY} margin-left: 8px;"), text(when)));
+fn pills(s: &ChatApp, app: &RefAny, m: &Message, thread: bool, index: usize) -> Vec<Dom> {
+    let shown = |who: &std::collections::BTreeSet<String>| who.iter().filter(|d| !s.index.is_blocked(d)).count();
+    m.reactions
+        .iter()
+        .map(|(name, who)| (name, who, shown(who)))
+        .filter(|(_, _, count)| *count > 0)
+        .enumerate()
+        .map(|(i, (name, who, count))| {
+            let mood = nav::reaction_look(name);
+            let said = t_args("azchat-reaction-chip", &[("reaction", Arg::from(t(mood.words))), ("count", Arg::from(count))]);
+            let names: Vec<String> = who.iter().filter(|d| !s.index.is_blocked(d)).take(8).filter_map(|d| s.name_of(d)).collect();
+            let pill = div(
+                if who.contains(&s.me) { "c-pill mine" } else { "c-pill" },
+                vec![
+                    Dom::create_icon(AzString::from(mood.icon)).with_class("c-pillic").with_css(format!("color: {};", mood.color)),
+                    text(count.to_string()),
+                ],
+            )
+            .with_id(ids::reaction_chip(thread, index, i));
+            let pill = clickable_as(
+                pill,
+                &said,
+                AccessibilityRole::PushButton,
+                actions::msg_ref(app, &m.id, MsgAction::React(name.clone())),
+                actions::on_message_action,
+            );
+            look::tipped(pill, names.join(", "))
+        })
+        .collect()
+}
+
+fn thread_link(s: &ChatApp, app: &RefAny, m: &Message, count: usize, index: usize) -> Dom {
+    let said = t_args("azchat-replies", &[("count", Arg::from(count))]);
+    let answers: Vec<&Message> = s.current_log().map(|l| l.thread(&m.id)).unwrap_or_default();
+    let mut seen: Vec<&str> = Vec::new();
+    let mut parts: Vec<Dom> = Vec::new();
+    for a in answers.iter().rev() {
+        if seen.len() < 3 && !seen.contains(&a.sender.as_str()) {
+            seen.push(&a.sender);
+            parts.push(div("c-facebox", vec![face(s.pictures.face(&a.sender), &s.shown_name(a), &a.sender, 22)]));
+        }
+    }
+    parts.push(words("c-threadcount", said.as_str()));
+    if let Some(last) = answers.last() {
+        parts.push(words("c-threadlast", ui::clock_text(last.ts, s.clock.offset(last.ts))));
     }
     clickable_as(
-        flex_row("align-self: flex-start; margin-top: 4px; padding: 2px 0px;", parts).with_id(ids::thread_link(index)),
-        &words,
+        div("c-threadlink", parts).with_id(ids::thread_link(index)),
+        &said,
         AccessibilityRole::Link,
         actions::msg_ref(app, &m.id, MsgAction::Thread),
         actions::on_message_action,
     )
 }
 
-/// The toolbar under the chosen message: reply, react, edit and delete of one's own, copy, report of another's. The picker of the
-/// reactions and the question "Delete this message?" take its place while they are open.
-fn tools(s: &ChatApp, app: &RefAny, m: &Message, pane: Pane) -> Dom {
-    let mine = m.sender == s.me;
-    if s.confirm_delete.as_deref() == Some(m.id.as_str()) {
-        return column(
-            "margin-top: 4px;",
-            vec![
-                block("font-size: 0.8125rem; margin-bottom: 4px;", text(t("azchat-delete-ask"))),
-                flex_row(
-                    "gap: 0.5rem;",
-                    vec![
-                        word_button(
-                            "azchat-delete",
-                            ids::TOOL_DELETE,
-                            actions::msg_ref(app, &m.id, MsgAction::Delete),
-                            actions::on_message_action as ButtonOnClickCallbackType,
-                            ButtonType::Danger,
-                        ),
-                        word_button(
-                            "azchat-keep",
-                            ids::DELETE_KEEP,
-                            actions::msg_ref(app, &m.id, MsgAction::KeepMessage),
-                            actions::on_message_action as ButtonOnClickCallbackType,
-                            ButtonType::Default,
-                        ),
-                    ],
-                ),
-            ],
-        )
-        .with_id(ids::DELETE_CONFIRM);
+// ==== What a message carries ====
+
+fn attachment(s: &ChatApp, app: &RefAny, m: &Message, file: &Attachment, i: usize, index: usize) -> Dom {
+    if file.ms > 0 {
+        return voice_pill(s, app, m, file, i, index);
     }
-    let mut buttons: Vec<Dom> = Vec::new();
-    if pane == Pane::Main {
-        buttons.push(tool(app, m, "reply", "azchat-tool-reply", ids::TOOL_REPLY, MsgAction::Thread));
+    let open = actions::msg_ref(app, &m.id, MsgAction::OpenFile(i));
+    let name = t_args("azchat-file-save", &[("name", Arg::from(file.name.clone()))]);
+    if let Some(shown) = s.pictures.file(&m.id, i) {
+        // a phone, or a narrow pane: the picture is no wider than there is room
+        let (w, h) = shown_size(shown.size, ((s.list_width() - 100.0).max(80.0) as u32, pictures::BOX.1));
+        let picture = Dom::create_image(shown.image.clone()).with_class("c-pic").with_css(format!("width: {w}px; height: {h}px;")).with_id(ids::file(index));
+        return clickable_as(picture, &name, AccessibilityRole::PushButton, open, actions::on_message_action);
     }
-    buttons.push(tool(app, m, "add_reaction", "azchat-tool-react", ids::TOOL_REACT, MsgAction::ReactionPicker));
-    if mine {
-        buttons.push(tool(app, m, "edit", "azchat-tool-edit", ids::TOOL_EDIT, MsgAction::Edit));
-        buttons.push(tool(app, m, "delete", "azchat-tool-delete", ids::TOOL_DELETE, MsgAction::AskDelete));
-    }
-    buttons.push(tool(app, m, "content_copy", "azchat-tool-copy", ids::TOOL_COPY, MsgAction::Copy));
-    if !mine {
-        buttons.push(tool(app, m, "flag", "azchat-tool-report", ids::TOOL_REPORT, MsgAction::Report));
-    }
-    let mut rows = vec![flex_row("gap: 0.25rem; flex-wrap: wrap; margin-top: 4px;", buttons).with_id(ids::MESSAGE_TOOLS)];
-    if s.reaction_picker {
-        let picks: Vec<Dom> = nav::REACTIONS
-            .iter()
-            .enumerate()
-            .map(|(i, (name, icon, words))| {
-                icon_button(icon, words, ids::picker_reaction(i), actions::msg_ref(app, &m.id, MsgAction::React((*name).to_string())), actions::on_message_action as ButtonOnClickCallbackType)
-            })
-            .collect();
-        rows.push(flex_row("gap: 0.25rem; flex-wrap: wrap; margin-top: 4px;", picks).with_id(ids::REACTIONS_PICKER));
-    }
-    column("", rows)
+    let size = if file.size > 0 { nav::size_text(file.size) } else { String::new() };
+    let card = div(
+        "c-card",
+        vec![
+            icon("description"),
+            div("c-said", vec![words("c-cardname", file.name.as_str()), words("c-cardinfo", size)]).with_css("flex-grow: 0; margin-right: 18px;"),
+            icon("download").with_css("font-size: 20px; margin-right: 0px;"),
+        ],
+    )
+    .with_id(ids::file(index));
+    clickable_as(card, &name, AccessibilityRole::PushButton, open, actions::on_message_action)
 }
 
-// ==== Search ====
+/// A voice message: the button, the picture of its loudness with what has played, its length.
+fn voice_pill(s: &ChatApp, app: &RefAny, m: &Message, file: &Attachment, i: usize, index: usize) -> Dom {
+    let at = s.voice.place_of(&m.id, i);
+    let length = u64::from(file.ms);
+    // as many bars as there is room for beside the button and the length
+    let room = ((s.list_width() - 230.0) / 5.0).clamp(8.0, voice::BARS as f32) as usize;
+    let bars = voice::bars(&file.wave, 28.0, room);
+    let past = at.map_or(bars.len(), |ms| (ms * bars.len() as u64 / length.max(1)) as usize);
+    let key = if at.is_some() { "azchat-voice-stop" } else { "azchat-voice-play" };
+    let play = clickable_as(
+        div("c-play", vec![icon(if at.is_some() { "pause" } else { "play_arrow" })]).with_id(ids::play(index)),
+        key,
+        AccessibilityRole::PushButton,
+        actions::msg_ref(app, &m.id, MsgAction::Play(i)),
+        actions::on_message_action,
+    );
+    let wave = bars
+        .iter()
+        .enumerate()
+        .map(|(n, h)| div(if n < past { "c-peak past" } else { "c-peak" }, Vec::new()).with_css(format!("height: {h:.0}px;")))
+        .collect();
+    let left = at.map_or(length, |ms| length.saturating_sub(ms));
+    div("c-voice", vec![play, div("c-wave", wave), words("c-long", nav::length_text(left))])
+}
 
-/// What the search field found, instead of the list.
-fn search_results(s: &ChatApp, app: &RefAny) -> Dom {
-    let needle = ui_band::needle(&s.query);
-    let hits: Vec<&Message> = s.current_log().map(|l| l.search(needle)).unwrap_or_default();
-    if hits.is_empty() {
-        let empty = ShellEmptyState::create(label("azchat-search-none")).with_icon("search").with_detail(label("azchat-search-none-detail")).dom();
-        return column("flex-grow: 1; min-height: 0px; justify-content: center;", vec![empty]).with_id(ids::SEARCH_RESULTS);
-    }
-    let today = nav::day_of(s.now_ms(), s.offset_secs);
-    let mut rows = vec![block(
-        &format!("{SECONDARY} padding: 8px 12px;"),
-        text(t_args("azchat-search-count", &[("count", Arg::from(hits.len()))])),
-    )];
-    for (i, m) in hits.iter().enumerate() {
-        let name = s.shown_name(m);
-        let when = format!("{}, {}", ui::day_text(nav::day_of(m.ts, s.offset_secs), today), ui::clock_text(m.ts, s.offset_secs));
-        let inner = column(
-            "padding: 6px 12px; min-width: 0px;",
-            vec![
-                flex_row(
-                    "align-items: baseline;",
-                    vec![
-                        block("font-size: 0.875rem; font-weight: 700;", text(name.as_str())),
-                        block(&format!("{SECONDARY} margin-left: 8px;"), text(when)),
-                    ],
-                ),
-                block("font-size: 0.9375rem; overflow-wrap: anywhere;", text(m.text.as_str())),
-            ],
-        );
-        rows.push(
-            clickable_as(
-                inner,
-                &format!("{name}: {}", m.text),
-                AccessibilityRole::ListItem,
-                actions::msg_ref(app, &m.id, MsgAction::Jump),
+fn call_card(app: &RefAny, m: &Message, index: usize) -> Dom {
+    div(
+        "c-call",
+        vec![
+            icon("call"),
+            words("", t("azchat-call")).with_css("font-weight: 600; margin-right: 18px;"),
+            button_with(
+                "azchat-join-call",
+                "join low",
+                ids::call_join(index),
+                actions::msg_ref(app, &m.id, MsgAction::OpenCall),
                 actions::on_message_action,
-            )
-            .with_id(ids::hit_row(i)),
-        );
-    }
-    column("flex-grow: 1; min-height: 0px; min-width: 0px; overflow-y: auto;", rows).with_id(ids::SEARCH_RESULTS)
+            ),
+        ],
+    )
+}
+
+/// The button that closes a pane.
+pub(crate) fn close(app: &RefAny, id: AzString, action: Action) -> Dom {
+    icon_button(app, "close", "azchat-close", "", id, action)
 }
