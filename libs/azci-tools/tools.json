@@ -257,6 +257,216 @@
           "sha384": "120c23e793088ed4c7467969f3ae49004954bbf42693ca2f746550667de2a19dd17c84bf05d69f8bcfd717737c04dda6",
           "upstream": null,
           "why": "After exec the old program waited on the thread state of the new one and took its signals: a kill for a script that another shell had started was lost, or met the handler of the wrong program. The old program only waits for the end now."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/signals-as-on-linux.patch",
+          "sha384": "55a575dc33693f2075e3f384474fb002b8181f16151ee130c3aa2bfa0408279a956780f351e8eb991092f51d9d94d651",
+          "upstream": null,
+          "why": "A program that a signal ended was told to its parent as an exit code (27 or 79), SIGTERM and SIGHUP were ignored, and a handler did not end a waiting call. Now waitpid sees the signal, the default actions are those of Linux, and calls end with EINTR or go on as SA_RESTART says."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/statfs-and-proc-mounts.patch",
+          "sha384": "df58e54e83efce6462aa6f283c348f87c9b3b2a2dc0c0c71d3a5c40385252a449f8e16a4edd9323ab8150f8ff4a7fb3a",
+          "upstream": null,
+          "why": "statvfs and getmntent failed, so df, disk checks and the driver list of .NET did. The calls fd_statfs and path_statfs answer them, and /proc/mounts is there."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/unix-sockets.patch",
+          "sha384": "daf6b5fe13b4919ef77f3cd0036d4bf5d8dfd5ec6607feedf46b0678eafa49443b5b7204d61830905826a131c1b82b68",
+          "upstream": null,
+          "why": "Unix sockets did not work: PostgreSQL, ssh-agent and every tool with a socket file. They connect the programs of one job; no socket of the machine can be reached."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/program-path.patch",
+          "sha384": "371ff6c782c62a7cde1226c97882f6302c9970380c379e76295beb3702faec9012acd4fd13dd8186fb3de58fec39717e",
+          "upstream": null,
+          "why": "A program could not find itself: argv[0] was a bare name and /proc/self/exe missing, so clang, node and Go tools did not find their files."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/host-panic-fails-the-run.patch",
+          "sha384": "b8fa2e818641f6c3543455895a66785925c00b23b129ab4bf1e0a029074566e91c64ee2efe3da6046f08a421888da2fe",
+          "upstream": null,
+          "why": "A panic inside of the engine could end `wasmer run` with 0 while the job was not done. The run ends with 134 now."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/setjmp-live-frames.patch",
+          "sha384": "c5483dae6ac829bb74e5a24e45494c0c41aea761ed74457ecdd6faa4c6a67ed61029228f392f85ecfd69922fdef6cea4",
+          "upstream": null,
+          "why": "After many setjmp the snapshot of a frame that was still in use could be dropped, and the longjmp ended the program (perl, PostgreSQL)."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/sigkill-ends-at-once.patch",
+          "sha384": "3adb5a17dbaedfff5c80450c46997d1b5f9a6f3f193fb8210207d4c26317e805e95ddc61d68a7928eac74619f620ba54",
+          "upstream": null,
+          "why": "A SIGKILL that came at the wrong moment was given to the handler of the program and did not end it."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/interval-timers.patch",
+          "sha384": "3ebe9333671a5751d7b74add4ad55acf598c3369e97f596616475dadea9e0d2a72120b13f9ac195177366bc3cb2f7408",
+          "upstream": null,
+          "why": "setitimer and alarm did not wake a program that waits."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/waitpid-any-no-wait.patch",
+          "sha384": "a14ac2fe335b821a648722b5bf2140b68fb2f5cdce8929cbf9fc96d826c46064c1275f0e3469d88b44c79fd383b63f53",
+          "upstream": null,
+          "why": "waitpid(-1, WNOHANG) waited for a child: servers that collect their children stood still."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/file-modes-and-owners.patch",
+          "sha384": "1420b113a2396ed857e27d60596098918fa3ea49753ac5661ba2e20a6bacef80bb714c0b6d4ae375863f4eb1764aec05",
+          "upstream": null,
+          "why": "stat had no permission bits and no owner, so `[ -x f ]` was always true, chmod was lost and tools that check an owner refused their files."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/process-groups.patch",
+          "sha384": "116c2b17f5957122fbb4a0046b9255b331afb2c36f44e7272f59279548270e400ab6cf7d24cae5e8deac2f16b10bb1b4",
+          "upstream": null,
+          "why": "setsid, setpgid and a signal to a group did nothing: a timeout ended the shell and not the programs it had started."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/file-locks.patch",
+          "sha384": "230a3d526953067466d1342e68138505a33b33798ac3fd70ce2618a2f5e98de63636b078cdef8077dfc86672af2a5183",
+          "upstream": null,
+          "why": "flock and fcntl locks were taken as given, so two programs could write one file at once. They hold between the programs of a job."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/folder-numbers.patch",
+          "sha384": "aa5f139fd183e00dd82a8cfb9e73f225c27520e157bc9594c2c5cf7b8ea61b20109e7ff487fb90fb4d387ea8857d4d88",
+          "upstream": null,
+          "why": "`exec 3>&1` ended a script with an error, because the number 3 belongs to the folder / (nvm, ruby-build, bats)."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/read-only-mount-open-file.patch",
+          "sha384": "ed22cb890e3e8d6e982ed68e5e54979992dea296a1eb1c7ec651740c1d74440898227c24b93319df1a1065bd956e7d91",
+          "upstream": null,
+          "why": "A job could delete, cut and touch a file of a read-only volume on the machine when it had the file open."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/poll-zero-timeout.patch",
+          "sha384": "b30ff8b7d808512554be7d9b76b085208741a5098a76fd0ff0d0518df61fdb46339246bce8c74ea3fbc5d2c329933a33",
+          "upstream": null,
+          "why": "A poll that must not wait did wait a moment, and a loop with it became very slow."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/open-file-size.patch",
+          "sha384": "b219085606ee2d91161389a2884cc8291061d9fc33e04dbb9351b24c9b259a333cee12089f0a1c6910f46aec9c717c3c",
+          "upstream": null,
+          "why": "stat of an open file gave the size from before the last write of another program, and an append after a truncation left zero bytes in front."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/pipe-is-a-pipe.patch",
+          "sha384": "d9a6c8c0c122f3f381bcd620dcfcee89fdc3219cc06a7f09f58f186fff466b425af1d9c98be3f87ad87efe853768ff9e",
+          "upstream": null,
+          "why": "A pipe had no type: gawk refused to read from a command."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/file-times.patch",
+          "sha384": "a488f6c1e916aa2425959ff75d7d13653600c0de0d68a0bbe92487f84f37063f39d008a4560d2db645499efbf79e53c2",
+          "upstream": null,
+          "why": "touch dated an existing file to 1970, and the times of folders and links were lost: make built again or not at all."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/fchdir.patch",
+          "sha384": "80d4e33936b982151f2f50b5cde87b9245ac90f5cc4dca3ef66153367a0c70c8a89dd22e958a3bacbbd74d9a23d8a469",
+          "upstream": null,
+          "why": "fchdir is new, and a spawn that fails gives the right error and leaves no child."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/absolute-timeouts.patch",
+          "sha384": "3aefc4bce88cdf0aca587af5f7ccdaf45f38010efa8eb3f6113f033f2b3432dfb11eb18561e2faa618b0a243329dc898",
+          "upstream": null,
+          "why": "A wait until a time of day was compared with the clock since the start: it ended at once or never."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/command-files-can-run.patch",
+          "sha384": "05d937c66ffd46ff59fc7c4196f1bdf5b7fc5bc0bb82efcd5359b12c533b00bf1016e548464108fa4333abbcf520f409",
+          "upstream": null,
+          "why": "The files of the tools in /bin had the mode of data, so a shell that looks at it did not start them."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/napi-in-spawned-programs.patch",
+          "sha384": "4248fa5fb36c8e5fe31415a3f7f53e55d851044647b67c55a78f91d0a19255df634e6c6ff09ac28f4cdd1fb853e23fb8",
+          "upstream": null,
+          "why": "node started by a shell or by npm ended with 45: only the first program of a job got N-API and the Wasm C API."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/dev-fd.patch",
+          "sha384": "133218a22e90d883b33df8f7d137e9298b0d3a0d8b416cf0abe98fe16e4fec9389bbf39c3f6b4f878c6568bcd5c55357",
+          "upstream": null,
+          "why": "`<( )`, `>( )` and /dev/stdin did not work: a program can open its own descriptors by name."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/getppid.patch",
+          "sha384": "900aff021445f7e798ba12444525fd008cc34bc28bd952f72b1c76c69ee6f9efc731e77652a8bdcf62cac7c0d4462249",
+          "upstream": null,
+          "why": "getppid gave a wrong number."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/child-waited-for-once.patch",
+          "sha384": "198aa3bd02b97de04a188858a83b6c5abe66291a47c7d0bf8657b05c7063b155295483bd11fe0faa39df7877ad57a036",
+          "upstream": null,
+          "why": "waitpid gave the same child twice, and children of others."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/epoll-level-triggered.patch",
+          "sha384": "e01558b1c4bd9aa082dfecbdac0010c23fcb9887be43530c6c613f08ecfb29e8283cb60a9c4d030bb7a6e57bcf86d664",
+          "upstream": null,
+          "why": "epoll told a ready descriptor once and never again: a program that read a part waited for ever."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/sigchld.patch",
+          "sha384": "e9eff85f7fae8ba4a87d8b4ad4dad2fe1e6bf845324042917454283025dd946694d3dc93bdb8883064ac0e181780ef91",
+          "upstream": null,
+          "why": "A parent heard nothing of the end of a child, and a new program kept the handlers of the one before."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/unix-socket-names.patch",
+          "sha384": "4c4a7c0c8f317c67f4325559eafeaf30949de4ef73e12e5be71cb9394124ad70a97b154e622b9924516209a3a606cf8c",
+          "upstream": null,
+          "why": "getsockname gave another name than the one of bind, and an abstract name could be bound twice."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/net-via.patch",
+          "sha384": "6b3dcbc225a7953829b4df192e3e9a3ed4508e97c1161d83084960d6b0627ceb07d9c5ce310c5506ebf4ef48888f5b74",
+          "upstream": null,
+          "why": "`--net-via` leads every connection of a guest to one address of the machine, which decides; all else is closed."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/pipe-numbers.patch",
+          "sha384": "fa5bde701b23921b504605eb371a01b6e56976234ef05c6e9d0537cf277547a7c441ad8e25cf1e3d7dccc7dff3846c96",
+          "upstream": null,
+          "why": "`diff <(a) <(b)` said that any two inputs are equal, because all pipes had one number."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/program-starts-itself.patch",
+          "sha384": "725415f8e9218c4e961f17c807aaba0cb33ec0571e90a55b3473f88cbd6ce0782b6eece1d7bad85bd0944e0ee033c2e6",
+          "upstream": null,
+          "why": "clang starts itself, and got the arguments of its package twice: every compile failed."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/abort-of-older-programs.patch",
+          "sha384": "ff08a28ee1abbd670e91e25824d62a1ee83965803a62c47613a1541411648fd57004e12665abb8100a6df1362031d1f8",
+          "upstream": null,
+          "why": "A program with an older libc that a signal ended was told as exit code 27."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/fsync-of-a-folder.patch",
+          "sha384": "d918721c114ce945817f590804902f4e15ee4aa49dded269a8966b1ca859e9ccec7dae5d8180a0436449e96b701bd24b",
+          "upstream": null,
+          "why": "fsync of a folder gave an error, and PostgreSQL ends at that."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/host-interfaces.patch",
+          "sha384": "c6a1b934c810210a7ac5e7f54f47cd2d1e21563073cb351979b8f9c107ef6cf25f64da4f654516bbfe96c1617784204b",
+          "upstream": null,
+          "why": "With --net a program found no network interface."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/create-at-once.patch",
+          "sha384": "7299b2c52b4b3018fb0afb97d8ae2a441bc0de10acb0114cf8d3a00dcd6b8e160e28f6a509664124e4d102b0ec74d860",
+          "upstream": null,
+          "why": "Two programs that made the same file at the same moment: one ended with an error (two go commands with one cache)."
         }
       ],
       "wasixcc": true,
