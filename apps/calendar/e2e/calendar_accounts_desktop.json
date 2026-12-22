@@ -1,13 +1,17 @@
 [
  {
-  "name": "azcalendar_desktop_add_an_account_says_what_is_wrong_with_the_address",
-  "description": "File > Calendars > Accounts > Add account: a text that is no address and an address of a provider without such a server are told apart without asking any server; Cancel closes the form.",
+  "name": "azcalendar_add_an_account_says_what_is_wrong_with_the_address",
+  "description": "As on a phone, where the dialog is drawn in the window: File > Calendars > Accounts > Add account: a text that is no address and an address of a provider without such a server are told apart without asking any server; Cancel closes the form.",
   "only_on": [
    "linux",
    "windows",
    "macos"
   ],
   "steps": [
+   {
+    "op": "set_display_preset",
+    "preset": "pixel8"
+   },
    {
     "op": "azcal_reset"
    },
@@ -23,11 +27,6 @@
    },
    {
     "op": "wait_frame"
-   },
-   {
-    "op": "resize",
-    "width": 1280,
-    "height": 900
    },
    {
     "op": "set_mode",

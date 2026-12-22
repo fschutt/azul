@@ -13,7 +13,7 @@ use azul::{
 };
 use azul_appkit::{
     l10n::{label, t, t_args, t_text, Arg},
-    look::{note, row},
+    look::{note, row, NARROW},
     pieces::{block, button, column, flex_row, primary, text},
     ui::AppSection,
 };
@@ -105,6 +105,8 @@ fn input<S: Host>(app: &RefAny, field: Field, value: &str, name: &str, id: &str)
         )
         .dom()
         .with_id(id)
+        // in a narrow window the row is a column, and the field is as wide as it
+        .with_css(format!("{NARROW} {{ align-self: stretch; }}"))
 }
 
 /// The name of a collection with what is special about it.

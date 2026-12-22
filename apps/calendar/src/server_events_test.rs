@@ -311,7 +311,7 @@ fn an_event_that_moves_is_there_before_it_goes_from_here() {
     assert_ne!(s.events[0].id, ACCOUNT, "it is tried again");
     settle(&mut s, 1, Err(NotSaved::No("azdav-not-chosen".into())));
     assert_eq!((s.events.len(), s.events[0].id.as_str(), s.events[0].calendar.as_str()), (1, ACCOUNT, ""));
-    assert!(s.data_writes.is_idle(), "its file stays");
+    assert_eq!(s.data_writes.pending(), 0, "its file stays");
 }
 
 /// The series with one date at another hour.
@@ -390,6 +390,7 @@ fn the_calendar_that_was_chosen_stays_chosen() {
 
 #[test]
 fn a_calendar_that_is_read_only_takes_nothing() {
+    let _words = crate::l10n::in_english();
     let dir = TempDir::create();
     let mut s = with(&dir.0, entries(2, "a", SERIES));
     let mut e = series(&s);

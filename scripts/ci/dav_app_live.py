@@ -160,9 +160,9 @@ def with_password(*folders):
 def new_account():
     """The steps from "Add account" to an account that is synced."""
     # OpenSSL has the hybrid key exchanges from version 3.5 on; without them the page asks whether the older encryption is all right
-    allow = [] if ssl.OPENSSL_VERSION_INFO >= (3, 5) else there('#dav-trouble') + shot('The server has an older encryption') + click('#dav-go', 3000)
+    allow = [] if ssl.OPENSSL_VERSION_INFO >= (3, 5) else there('#dav-trouble') + shot('The server has an older encryption') + click('#dav-go', 8000)
     find = click('#dav-new') + write('#dav-address', USER) + write('#dav-password', dav.PASSWORD) + write('#dav-server', BASE + '/') + click('#dav-go', 3000)
-    keep = there('#dav-found') + shot('What the account has') + click('#dav-keep', 4000) + there('#dav-found', False) + there('#dav-state')
+    keep = shot('What the account has') + there('#dav-found') + click('#dav-keep', 4000) + there('#dav-found', False) + there('#dav-state')
     return find + allow + keep + shot('The account is there')
 
 
@@ -194,13 +194,15 @@ def contacts(args, server):
 
 
 def calendars(args, server):
+    # as on a phone: there a dialog is drawn in the window, on a desktop it is a window of its own no step can click in
+    begin = [{'op': 'set_display_preset', 'preset': 'pixel8'}] + BEGIN[1:] + [{'op': 'azcal_view', 'view': 'agenda'}] + pause()
     server.do('MKCALENDAR', CALENDAR, NEW_CALENDAR, 'application/xml; charset=utf-8')
     server.do('PUT', CALENDAR + 'tea.ics', event('tea-1', 'Tea with Ada', 9), EVENT)
     server.do('PUT', CALENDAR + 'series.ics', event('series-1', 'Standup there', 11, 'RRULE:FREQ=DAILY\r\nX-KEPT:1\r\n'), EVENT)
     page = lambda name: [{'op': 'azcal_page', 'page': name}] + pause()  # noqa: E731
     select = lambda title: [{'op': 'azcal_select_event', 'title': title}] + pause()  # noqa: E731
-    delete = select('Tea with Ada') + click('#__azcal_preview-delete', 9000) + shown('Tea with Ada', False) + shot('An event of the server, deleted here')
-    text = run(args, 'calendar_first_start', BEGIN + page('calendars') + new_account() + page('none') + shown('Tea with Ada') + shown('Standup there')
+    delete = select('Tea with Ada') + click('#__azcal_preview-delete', 9000) + shown('Deleted "Tea with Ada"') + shot('An event of the server, deleted here')
+    text = run(args, 'calendar_first_start', begin + page('calendars') + new_account() + page('none') + shown('Tea with Ada') + shown('Standup there')
                + shot('The events of the server') + delete)
     same('one calendar and one event are left', re.findall(r'AZCAL_SERVER_EVENTS (\d+ \d+)', text)[-1], '1 1')
     same('the event is deleted on the server', server.titles(), ['Standup there'])
@@ -208,8 +210,8 @@ def calendars(args, server):
 
     server.do('PUT', CALENDAR + 'review.ics', event('review-1', 'Review there', 14), EVENT)
     waits = shown('Standup there') + shown('Review there', False) + page('calendars') + shot('After a start the account waits for the person')
-    undo = (select('Review there') + click('#__azcal_preview-delete', 500) + click('#__azcal_undo', 9000) + shown('Review there') + shot('Deleted and taken back'))
-    run(args, 'calendar_second_start', BEGIN + waits + click('#dav-sync-now', 4000) + page('none') + shown('Review there') + undo)
+    undo = (select('Review there') + click('#__azcal_preview-delete', 500) + click('Undo', 9000) + shown('Deleted "Review there"', False) + shown('Review there') + shot('Deleted and taken back'))
+    run(args, 'calendar_second_start', begin + waits + click('#dav-sync-now', 4000) + page('none') + shown('Review there') + undo)
     same('nothing is doubled or lost', server.titles(), ['Review there', 'Standup there'])
     series = server.ask('GET', CALENDAR + 'series.ics')[1]
     same('the series is as it was', series.count('X-KEPT:1') + series.count('RRULE:FREQ=DAILY'), 2)
