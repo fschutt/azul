@@ -1,11 +1,9 @@
 /* Linked into the PostgreSQL server for WASIX (build.sh).
  * 1. The server loads its modules (plpgsql, the encodings, contrib) with dlopen. Here they are linked in, and dlopen finds them by their file name in
  *    the table that build.sh writes (modules.inc). lib/ holds a small file for each, because the server looks for the file first.
- * 2. The functions of libuuid that contrib/uuid-ossp calls.
- * 3. The names under which libpq knows two functions of the server (subscriptions, dblink and postgres_fdw talk to other servers with it). */
+ * 2. The functions of libuuid that contrib/uuid-ossp calls. */
 #include "postgres.h"
 #include "fmgr.h"
-#include "mb/pg_wchar.h"
 #include "replication/output_plugin.h"
 #include "archive/archive_module.h"
 
@@ -133,21 +131,4 @@ uuid_unparse(const uuid_t in, char *out)
 {
 	for (int i = 0; i < 16; i++)
 		out += sprintf(out, i == 4 || i == 6 || i == 8 || i == 10 ? "-%02x" : "%02x", in[i]);
-}
-
-#undef pg_char_to_encoding
-#undef pg_encoding_to_char
-extern int	pg_char_to_encoding(const char *name);
-extern const char *pg_encoding_to_char(int encoding);
-
-int
-pg_char_to_encoding(const char *name)
-{
-	return pg_char_to_encoding_private(name);
-}
-
-const char *
-pg_encoding_to_char(int encoding)
-{
-	return pg_encoding_to_char_private(encoding);
 }
