@@ -855,5 +855,5 @@ fn a_folder_with_the_paths_of_the_proxy_is_refused() {
     site(dir.path(), &minimal(""));
     put(dir.path(), "index.html", "x");
     put(dir.path(), "_azl/rt/x.js", "x");
-    fails(run(dir.path(), &out_dir.path().join("x.sdt")), "sdt-pack-own-path", "_azl/rt/x.js: the paths below /_azl/ are the proxy's own");
+    fails(run(dir.path(), &out_dir.path().join("x.sdt")), "sdt-pack-statements", "_azl/rt/x.js: the path /_azl/ of a site belongs to the proxy");
 }

@@ -44,7 +44,8 @@ fn add(dir: &Path, text: &str, public: &[String]) -> azlin_sdt::Result<Added> {
     let meta = sitefile::parse(text, PROGRAM).unwrap_or_else(|error| panic!("{error}\n{text}")).meta;
     let found = walk(&dir.join("app"), &Excludes::default(), &[], &SdtLimits::default()).unwrap();
     let kit = kit(&dir.join("kit"));
-    BrowserPhp { kit: &kit, public }.add(&meta, &found.files, &SdtLimits::default())
+    // The tests of WordPress look at what would go out; `a_cms_stays_on_the_server` looks at the packager as it is.
+    BrowserPhp { kit: &kit, public, settings_table_ok: true }.add(&meta, &found.files, &SdtLimits::default())
 }
 
 /// The names in the archive, with the bytes of the ones that are in it.
@@ -208,10 +209,66 @@ fn a_wordpress_goes_out_without_its_admin_area_its_password_and_its_drop_ins() {
         assert!(config.contains(part), "{part} is not in\n{config}");
     }
     assert!(!config.contains("shop_live") && !config.contains("Kq7v") && !config.contains("internal"), "{config}");
-    says(&added, "wp-config.php holds a secret: the browser gets one that is written new, without SMTP_RELAY");
+    says(&added, "the browser gets a wp-config.php that is written new, without SMTP_RELAY");
     says(&added, "wp-content/plugins/shop uses gd, which PHP in a browser does not have");
     assert!(archive[".azl/prelude.php"].as_deref().unwrap().contains("function wp_create_nonce"));
     assert_eq!(added.prepend.as_deref(), Some("/app/_azl/prepend.php"));
+}
+
+#[test]
+fn a_cms_stays_on_the_server() {
+    let platforms: [(&str, &[&str]); 5] = [
+        ("WordPress", &["wp-includes/version.php"]),
+        ("Drupal", &["includes/bootstrap.inc", "modules/system/system.module"]),
+        ("Drupal", &["core/lib/Drupal.php"]),
+        ("Joomla", &["libraries/src/Version.php", "administrator/index.php"]),
+        ("phpBB", &["forum/includes/constants.php", "forum/viewtopic.php", "forum/styles/prosilver/style.cfg", "forum/index.php"]),
+    ];
+    for (name, marks) in platforms {
+        let dir = TempDir::new("azproxy-browser-cms");
+        let app = dir.path().join("app");
+        put(&app, "index.php", "<?php");
+        put(&app, "azrun.ini", "");
+        put(&app, "azrun-router.php", "<?php return false;");
+        for mark in marks {
+            put(&app, mark, "<?php");
+        }
+        let text = site_file(ROUTES);
+        put(dir.path(), sitefile::FILE, &text);
+        let meta = sitefile::parse(&text, PROGRAM).unwrap().meta;
+        let found = walk(&app, &Excludes::default(), &[], &SdtLimits::default()).unwrap();
+        let kit = kit(&dir.path().join("kit"));
+        let added = BrowserPhp { kit: &kit, public: &[], settings_table_ok: false }.add(&meta, &found.files, &SdtLimits::default()).unwrap();
+        assert!(added.files.is_empty() && added.prepend.is_none(), "{name}: {:?}", added.files.iter().map(|file| &file.path).collect::<Vec<_>>());
+        says(&added, &format!("the PHP of this site runs on the server: every page of {name} reads all its settings from the database"));
+    }
+}
+
+#[test]
+fn a_password_that_looks_like_a_word_is_in_no_wp_config_of_a_browser() {
+    let dir = TempDir::new("azproxy-browser-wp-word");
+    wordpress(dir.path());
+    put(&dir.path().join("app"), "wp-config.php", "<?php define('DB_PASSWORD', 'sommer'); $ftp = 'geheim'; $table_prefix = 'wp_'; require_once ABSPATH . 'wp-settings.php';");
+    let added = add(dir.path(), &site_file(ROUTES), &[]).unwrap();
+    let config = read(&added)["wp-config.php"].clone().unwrap();
+    assert!(!config.contains("sommer") && !config.contains("geheim") && config.contains("define('DB_PASSWORD', '');"), "{config}");
+}
+
+#[test]
+fn only_settings_of_php_that_are_known_to_be_harmless_go_out() {
+    for name in ["memory_limit", "mbstring.language", "session.cookie_lifetime", "session.name", "pcre.backtrack_limit"] {
+        assert!(goes_to_a_browser(name), "{name}");
+    }
+    for name in ["mysqli.default_pw", "pdo_mysql.default_socket", "session.save_path", "session.save_handler", "opcache.preload", "auto_prepend_file", "error_log", "open_basedir", "smtp_password", "my.api_key", "session.", "precisio"] {
+        assert!(!goes_to_a_browser(name), "{name}");
+    }
+    let dir = TempDir::new("azproxy-browser-ini");
+    small(dir.path());
+    put(&dir.path().join("app"), "azrun.ini", "memory_limit = 64M\nmysqli.default_pw = sommer\nshop.key = \"k\"\n");
+    let added = add(dir.path(), &site_file(ROUTES), &[]).unwrap();
+    let site = read(&added)[".azl/site.json"].clone().unwrap();
+    assert!(site.contains("64M") && !site.contains("sommer") && !site.contains("shop.key"), "{site}");
+    says(&added, "every visitor can read these 6 scripts of the site: about.php, azrun-router.php, index.php, lib/classes/Cart.php");
 }
 
 #[test]
@@ -274,7 +331,7 @@ fn the_package_has_the_files_and_the_server_puts_the_page_script_into_its_pages(
     fs::remove_file(dir.path().join("app/config/db.php")).unwrap();
     put(dir.path(), sitefile::FILE, &site_file(ROUTES));
     let kit = kit(&dir.path().join("kit"));
-    let browser = BrowserPhp { kit: &kit, public: &[] };
+    let browser = BrowserPhp { kit: &kit, public: &[], settings_table_ok: false };
     let out = dir.path().join("x.sdt");
     let request = pack::Request { folder: dir.path(), out: &out, version: None, allow: &[], now: 1_800_000_000, until: None, generator: "azproxy 0.3.0", program_version: PROGRAM, browser: Some(&browser) };
     let owner = OwnerKeys::generate(Suite::DEFAULT, &mut OsRng).unwrap();

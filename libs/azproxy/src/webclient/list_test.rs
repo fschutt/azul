@@ -17,7 +17,7 @@ fn a_packed_app_lists_its_files_its_routes_and_what_it_needs_first() {
     assert_eq!(names, ["/404.html", "/app.css", "/az/fw/engine-0a1b2c3d.wasm", "/index.html", "/pages/about.html"], "big.bin is no framework file and too large to keep");
     assert_eq!(list["files"]["/app.css"], json!([azlin_sdt::text::hex(&azul_crypto::compat::sha256(b"a{}")), 3]));
     assert_eq!(list["start"], json!(["/az/fw/engine-0a1b2c3d.wasm", "/index.html", "/pages/about.html"]));
-    assert_eq!(list["routes"], json!([["/about", "/pages/about.html"], ["/user/:id", "/index.html"]]));
+    assert_eq!(list["routes"], json!([["/", "/index.html"], ["/about", "/pages/about.html"], ["/user/:id", "/index.html"]]));
     assert_eq!((list["never"].clone(), list["headers"].clone()), (json!([]), json!([["/*", { "Referrer-Policy": "same-origin" }]])));
     assert!(list.get("php").is_none());
 }
@@ -33,7 +33,9 @@ fn the_list_is_the_same_for_the_same_files_and_another_for_others() {
 #[test]
 fn a_php_site_lists_no_script_no_closed_file_and_nothing_that_only_the_server_may_say() {
     let dir = TempDir::new("azproxy-list-php");
-    let list = read(&load(dir.path(), PHP, 1, &php_site(true)));
+    let mut files = php_site(true);
+    files.push(("_azl/statements.toml", b"x".to_vec()));
+    let list = read(&load(dir.path(), PHP, 1, &files));
     let names: Vec<&String> = list["files"].as_object().unwrap().keys().collect();
     assert_eq!(names, ["/_azl/app/77.pak", "/_azl/rt/0a1b/host.js", "/_azl/rt/0a1b/intl.so", "/_azl/rt/0a1b/php.js", "/_azl/rt/0a1b/php.wasm", "/css/a.css"], "no PHP source, no file outside the static folders, nothing that is denied");
     assert_eq!(list["start"], json!(["/_azl/rt/0a1b/php.wasm", "/_azl/rt/0a1b/php.js", "/_azl/rt/0a1b/host.js", "/_azl/app/77.pak"]));

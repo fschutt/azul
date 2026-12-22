@@ -68,6 +68,10 @@ pub fn of(site: &Site) -> Option<String> {
         if path.starts_with("/_azl/app/") && !path.ends_with(".pak") {
             continue;
         }
+        // The list of the statements is for the proxy.
+        if crate::relay::route::is_own(&path) {
+            continue;
+        }
         if (file.size > MAX_FILE_BYTES && !framework && !crate::webclient::is_file(&path)) || (files.len() >= MAX_FILES && !framework) {
             continue;
         }
@@ -79,7 +83,14 @@ pub fn of(site: &Site) -> Option<String> {
     let php = if web.app { None } else { Some(php_files(files.keys().map(String::as_str))?) };
     let start = php.as_ref().map_or_else(|| start_of(meta, site, &files), |php| vec![php.wasm.to_string(), php.glue.to_string(), php.host.to_string(), php.pak.to_string()]);
     let pages: Vec<Value> = web.pages.iter().enumerate().map(|(at, page)| json!([page.pattern, plans.runs_of(at).word()])).collect();
-    let routes: Vec<Value> = if web.app { meta.rewrites.iter().filter(|rule| files.contains_key(&rule.to) && !rule.from.starts_with('*')).map(|rule| json!([rule.from, rule.to])).collect() } else { Vec::new() };
+    let mut routes: Vec<Value> = if web.app { meta.rewrites.iter().filter(|rule| files.contains_key(&rule.to) && !rule.from.starts_with('*')).map(|rule| json!([rule.from, rule.to])).collect() } else { Vec::new() };
+    // The front page has no rewrite: it is the index of the folder.
+    if let (true, Route::File { file, status: 200 }) = (web.app && !meta.rewrites.iter().any(|rule| rule.from == "/"), site.route("/", None)) {
+        let index = format!("/{}", file.path);
+        if files.contains_key(&index) {
+            routes.insert(0, json!(["/", index]));
+        }
+    }
     // What only the server can judge: closed paths, redirects, and rewrites that the routes above do not carry.
     let mut never: Vec<String> = meta.routes.deny.iter().chain(&meta.routes.preview_only).map(|pattern| widened(pattern)).collect();
     never.extend(meta.redirects.iter().map(|rule| widened(&rule.from)));

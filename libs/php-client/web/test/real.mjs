@@ -70,7 +70,7 @@ async function visit(tab, where, v) {
 const asked = () => server.asked().filter(({ path: where }) => where !== "/favicon.ico");
 const paths = (list) => list.map(({ path: where }) => where);
 /** What is asked that is neither the worker nor the version: these two are the price of a visit. */
-const beyond = (list) => paths(list).filter((where) => !["/_azl/sw.js", "/_azl/version"].includes(where));
+const beyond = (list) => paths(list).filter((where) => !["/_azl/sw.js", "/_azl/version", "/_azl/start.js"].includes(where));
 const bytesOf = (list, where) => list.filter((entry) => entry.path === where).reduce((sum, entry) => sum + entry.bytes, 0);
 
 const rounds = {

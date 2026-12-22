@@ -186,7 +186,7 @@ fn each_side_of_a_share_has_its_own_version_and_the_visitor_stays_on_it() {
         assert!(text(&first).contains(&names[side]));
         seen[side] = true;
         let cookie = first.header("Set-Cookie").unwrap().split(';').next().unwrap().to_string();
-        let again = ask_with(&shared, &request(VERSION_PATH), &Extras { cookie: Some(cookie), user_agent: Some("another".to_string()), azl_version: None }).unwrap();
+        let again = ask_with(&shared, &request(VERSION_PATH), &Extras { cookie: Some(cookie), user_agent: Some("another".to_string()), ..Extras::default() }).unwrap();
         assert_eq!(text(&again), text(&first));
         assert_eq!(again.header("Set-Cookie"), None);
     }
@@ -231,11 +231,55 @@ fn a_page_says_which_version_it_is_of() {
     let version = version_said(&shared);
     let site = shared.get().unwrap();
     let mut page = http::respond(Some(&site), &request("/"), NOW);
-    mark(&mut page, &site);
+    mark(&mut page, &site, &request("/"));
     assert_eq!((page.header("Azl-Version"), page.header("Server-Timing")), (Some(version.as_str()), Some(format!("azl;desc=\"{version}\"").as_str())));
     let mut style = http::respond(Some(&site), &request("/app.css"), NOW);
-    mark(&mut style, &site);
+    mark(&mut style, &site, &request("/app.css"));
     assert_eq!(style.header("Azl-Version"), None);
+    // The browser has the page already: the lines of the 304 take the place of the ones it kept.
+    for (path, is_page) in [("/", true), ("/index.html", true), ("/app.css", false)] {
+        let mut again = request(path);
+        again.if_none_match = http::respond(Some(&site), &request(path), NOW).header("ETag").map(str::to_string);
+        let mut unchanged = http::respond(Some(&site), &again, NOW);
+        assert_eq!((unchanged.status, unchanged.header("Content-Type")), (304, None), "{path}");
+        mark(&mut unchanged, &site, &again);
+        assert_eq!(unchanged.header("Azl-Version").is_some(), is_page, "{path}");
+    }
+}
+
+#[test]
+fn a_named_version_gives_no_file_of_the_proxy_and_no_script_of_the_site() {
+    let dir = TempDir::new("azproxy-webclient-own");
+    let mut files = app_files("a");
+    files.push(("_azl/statements.toml", b"handles".to_vec()));
+    let app = Shared::new(Some(load(dir.path(), APP, 1, &files)));
+    let mut files = php_site(true);
+    files.push(("_azl/statements.toml", b"handles".to_vec()));
+    let php = Shared::new(Some(load(dir.path(), PHP, 2, &files)));
+    for shared in [&app, &php] {
+        let extras = Extras { azl_version: Some(version_said(shared)), ..Extras::default() };
+        for path in ["/_azl/statements.toml", "//_azl/statements.toml", "/_azl/rt/../statements.toml", "/_azl/app/../../wp-config.php", "/wp-config.php", "/index.php", "/css/secret.css", "/.git/config"] {
+            let mut asked = request("/");
+            asked.path = path.to_string();
+            assert!(ask_with(shared, &asked, &extras).is_none(), "{path}");
+        }
+        assert!(!shared.get().unwrap().client().unwrap().version.is_empty());
+    }
+    let extras = Extras { azl_version: Some(version_said(&php)), ..Extras::default() };
+    assert_eq!(ask_with(&php, &request("/_azl/app/77.pak"), &extras).unwrap().status, 200, "what is for the browser is given");
+}
+
+#[test]
+fn only_the_plain_spelling_is_a_path_of_the_browser() {
+    for path in ["/_azl/version", "/_azl/sw.js", "/_azl/start.js", "/_azl/m/0123.json", "/_azl/rt/0a/php.wasm", "/_azl/app/77/a/b.php"] {
+        assert!(is_own(path) && !crate::relay::route::is_own(path), "{path}");
+    }
+    for path in ["//_azl/version", "/_azl//version", "/_azl/./version", "/_azl/m/../statements.toml", "/_azl/m/x/../../statements.toml", "/_azl/rt/../statements.toml", "/_azl/app/../../wp-config.php", "/_azl/statements.toml", "/_azl/sql"] {
+        assert!(!is_own(path) && !is_file(path), "{path}");
+    }
+    for path in ["//_azl/version", "/_azl/m/../statements.toml", "/_azl/rt/../statements.toml", "/_azl/statements.toml", "/_azl/sql"] {
+        assert!(crate::relay::route::is_own(path), "{path} belongs to the proxy, so no app gets it");
+    }
 }
 
 #[test]

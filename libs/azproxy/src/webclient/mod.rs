@@ -203,7 +203,8 @@ pub fn answer(shared: &Shared, request: &Request, visit: &Visit<'_>, now: u64) -
     if let Some(version) = visit.extras.azl_version.as_deref() {
         // The tab names the version it shows. Without it here (it is too old, or it comes from another proxy) the request is an ordinary one, and the
         // script finds by the hash that it got another file.
-        let site = shared.held().into_iter().find(|site| site.client().is_some_and(|client| client.version == version));
+        // What else lies in the folder of the proxy (the list of statements) is for the proxy, in this version as in the live one.
+        let site = shared.held().into_iter().find(|site| site.client().is_some_and(|client| client.version == version)).filter(|_| !crate::relay::route::is_own(&request.path));
         if let Some(site) = site.filter(|site| matches!(site.route(&request.path, None), Route::File { file, status: 200 } if site.gives(&request.path, file))) {
             return Some((http::respond(Some(&site), request, now), Some(site)));
         }
@@ -256,9 +257,14 @@ pub fn head_lines(site: &Site) -> Vec<(&'static str, String)> {
     site.client().map_or_else(Vec::new, |client| vec![("Azl-Version", client.version.clone()), ("Server-Timing", format!("azl;desc=\"{}\"", client.version))])
 }
 
-/// Adds [`head_lines`] to the answer for a page.
-pub fn mark(response: &mut Response, site: &Site) {
-    if response.header("Content-Type").is_some_and(|kind| kind.starts_with("text/html")) {
+/// Adds [`head_lines`] to the answer for a page. A 304 needs them too: the browser puts its headers over the ones of the copy it has, and without
+/// them a page that a deploy did not change would count as one of the version before.
+pub fn mark(response: &mut Response, site: &Site, request: &Request) {
+    let page = match response.header("Content-Type") {
+        Some(kind) => kind.starts_with("text/html"),
+        None => response.status == 304 && matches!(site.route(&request.path, request.query.as_deref()), Route::File { file, .. } if file.content_type.starts_with("text/html")),
+    };
+    if page {
         response.headers.extend(head_lines(site));
     }
 }
