@@ -22,13 +22,19 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    time::Duration,
+    sync::Arc,
+    time::{Duration, Instant},
 };
+
+use azlin_secrets::Zeroizing;
 
 use crate::{
     ci_files,
+    ci_hook_in::{self, Bell},
     ci_ref::{self, RunRef},
     ci_run,
+    forge_source::{number_of, Door, Gh, Host, Kind, Place, Pull, Rest, Trouble},
+    forge_status::{self, Around, Book, Open, Story},
     job::{Code, Store},
     service::{self, Manager, Unit},
     textfmt::id8,
@@ -95,6 +101,17 @@ pub struct State {
     pub tags: bool,
     /// How often the branches of a pull request were asked for without an answer. It is not kept over a restart.
     pub unsaid: BTreeMap<String, u32>,
+    /// What the server is still to be told of the commits.
+    pub book: Book,
+    /// Whether it is told, and how; given at each start and not kept.
+    pub telling: Option<Telling>,
+}
+
+/// How a server is told of the runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Telling {
+    /// `--comment`: a run of a pull request that is not green leaves a comment.
+    pub comment: bool,
 }
 
 /// So many failed questions for the branches of a pull request, and it runs without the workflows that ask for them.
@@ -122,6 +139,7 @@ impl State {
             out.push_str(&format!("refused\t{name}\t{sha}\n"));
         }
         out.push_str(&format!("asks\t{}\t{}\t{}\n", self.looks, self.ask_from, self.ask_pause));
+        out.push_str(&self.book.to_lines());
         out
     }
 
@@ -132,6 +150,7 @@ impl State {
             match parts.as_slice() {
                 ["looked"] => state.seen = Some(BTreeMap::new()),
                 ["tags"] => state.tags = true,
+                ["open", open] => state.book.read_line(open),
                 ["seen", name, sha] => {
                     state.seen.get_or_insert_with(BTreeMap::new).insert((*name).to_string(), (*sha).to_string());
                 }
@@ -187,7 +206,7 @@ pub fn parse_refs_counted(answer: &str, pull_requests: bool) -> (BTreeMap<String
         }
         let tag = !pull_requests && name.starts_with("refs/tags/") && name.len() > "refs/tags/".len();
         let wanted = if pull_requests {
-            name.strip_prefix("refs/pull/").and_then(|rest| rest.strip_suffix("/head")).is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+            number_of(name).is_some()
         } else {
             tag || name.starts_with("refs/heads/") && name.len() > "refs/heads/".len()
         };
@@ -221,8 +240,8 @@ pub fn ref_name_is_fine(name: &str) -> bool {
 /// What the workflow files of a commit come to for one event and ref.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Files {
-    /// The names of those that it starts.
-    pub started: Vec<String>,
+    /// Those that it starts, each with the name of the workflow.
+    pub started: Vec<(String, String)>,
     /// For each one that a filter keeps out, the line that says why.
     pub kept_out: Vec<String>,
 }
@@ -479,6 +498,7 @@ pub fn look(watch: &Watch, state: &mut State) -> Result<Vec<String>, String> {
         if let Some(active) = state.active.remove(reference) {
             if watch.runs.going(active.run) {
                 watch.runs.stop(active.run);
+                state.book.stopped(active.run, &format!("stopped, {} is newer", id8(sha)));
                 lines.push(format!("{reference}: run {} of {} stopped, {} is newer", active.run, id8(&active.sha), id8(sha)));
             }
         }
@@ -545,6 +565,14 @@ pub fn look(watch: &Watch, state: &mut State) -> Result<Vec<String>, String> {
                         ));
                     }
                     lines.push(line);
+                    // the commit of a stranger is not fetched: the workflows are the ones that this repository has
+                    let branches = watch.git.branches(&watch.remote, reference).ok().flatten();
+                    let at = ref_of(reference, branches, before.contains_key(reference)).ok();
+                    let files = at.and_then(|(at, _)| watch.git.workflows("HEAD", &name, &at).ok().flatten()).map(|files| files.started).filter(|files| !files.is_empty());
+                    let files = files.unwrap_or_else(|| vec![(String::new(), "workflows".to_string())]);
+                    if let Some(telling) = state.telling {
+                        state.book.note(Open::new(sha, reference, Story::Waits(login.clone()), &files, &name, telling.comment, crate::clock::now_s()));
+                    }
                 }
                 state.refused.insert(reference.clone(), sha.clone());
                 seen.insert(reference.clone(), sha.clone());
@@ -590,7 +618,8 @@ pub fn look(watch: &Watch, state: &mut State) -> Result<Vec<String>, String> {
             }
         };
         // a commit that no workflow is for needs no run; a file that cannot be read is said by the run
-        if let Some(files) = watch.git.workflows(&fetched, &name, &at).ok().flatten().filter(|files| files.started.is_empty()) {
+        let files = watch.git.workflows(&fetched, &name, &at).ok().flatten();
+        if let Some(files) = files.as_ref().filter(|files| files.started.is_empty()) {
             let why = if files.kept_out.is_empty() { String::new() } else { format!(": {}", files.kept_out.join("; ")) };
             lines.push(format!("{reference}: no workflow of {} is for it{why}", id8(&fetched)));
             seen.insert(reference.clone(), sha.clone());
@@ -599,6 +628,11 @@ pub fn look(watch: &Watch, state: &mut State) -> Result<Vec<String>, String> {
         match watch.runs.start(&watch.word, &fetched, &at) {
             Ok(run) => {
                 lines.push(format!("{reference}: {} is new, {} runs it as run {run}", id8(&fetched), watch.word));
+                if let Some(telling) = state.telling {
+                    // without the names the run has one line, and no job of it is found under that name: it is told as an error
+                    let files = files.map_or_else(|| vec![("workflow files".to_string(), "workflow files".to_string())], |files| files.started);
+                    state.book.note(Open::new(sha, reference, Story::Run(run), &files, &name, telling.comment, crate::clock::now_s()));
+                }
                 state.active.insert(reference.clone(), Active { sha: fetched, run });
                 seen.insert(reference.clone(), sha.clone());
             }
@@ -635,6 +669,7 @@ pub fn look(watch: &Watch, state: &mut State) -> Result<Vec<String>, String> {
         if let Some(active) = state.active.remove(&reference) {
             if watch.runs.going(active.run) {
                 watch.runs.stop(active.run);
+                state.book.stopped(active.run, "stopped, its ref is gone");
                 lines.push(format!("{reference}: gone from {}, run {} stopped", watch.remote, active.run));
             }
         }
@@ -650,7 +685,7 @@ pub fn look(watch: &Watch, state: &mut State) -> Result<Vec<String>, String> {
 /// What a run of this ref is told: a branch and a tag as they are, a pull request with the branch it goes into and whether it is new. Without that
 /// branch the workflows that ask for it stay out, and a line says so.
 fn ref_of(reference: &str, branches: Option<(String, String)>, seen_before: bool) -> Result<(RunRef, Option<String>), String> {
-    let Some(number) = reference.strip_prefix("refs/pull/").and_then(|rest| rest.strip_suffix("/head")) else {
+    let Some(number) = number_of(reference) else {
         return RunRef::parse(reference).map(|at| (at, None));
     };
     let at = RunRef::parse(&format!("refs/pull/{number}/merge"))?.doing(if seen_before { "synchronize" } else { "opened" })?;
@@ -681,13 +716,40 @@ pub struct RealGit {
     /// A folder of the watcher where the answers of the calls are written while they go.
     pub scratch: PathBuf,
     calls: Cell<u64>,
-    /// The branches of each pull request that `gh` was asked for.
+    /// The branches of each pull request that the server was asked for.
     pulls: RefCell<BTreeMap<String, (String, String)>>,
+    /// The server of the remote, asked over REST; `gh` answers for GitHub when it does not.
+    rest: Option<Host<'static>>,
 }
 
 impl RealGit {
     pub fn new(repo: PathBuf, scratch: PathBuf) -> RealGit {
-        RealGit { repo, scratch, calls: Cell::new(0), pulls: RefCell::new(BTreeMap::new()) }
+        RealGit { repo, scratch, calls: Cell::new(0), pulls: RefCell::new(BTreeMap::new()), rest: None }
+    }
+
+    /// The server of the remote answers the questions about accounts and pull requests.
+    pub fn with_server(mut self, place: &Place, token: Option<Zeroizing<String>>) -> Result<RealGit, String> {
+        self.rest = Some(Host { place: place.clone(), door: Box::new(Rest::new(place, token)?) });
+        Ok(self)
+    }
+
+    /// The answer of the server; `None` when `gh` is to be asked: there is no server, or GitHub did not answer without it.
+    fn ask<T>(&self, question: impl Fn(&Host<'static>) -> Result<T, Trouble>) -> Option<Result<T, String>> {
+        let host = self.rest.as_ref()?;
+        match question(host) {
+            Ok(answer) => Some(Ok(answer)),
+            Err(_) if host.place.kind == Kind::GitHub => None,
+            Err(why) => Some(Err(why.text())),
+        }
+    }
+
+    fn number(reference: &str) -> Result<u64, String> {
+        number_of(reference).ok_or_else(|| format!("{reference} is not a pull request"))
+    }
+
+    fn pull(&self, reference: &str) -> Result<Option<Pull>, String> {
+        let number = RealGit::number(reference)?;
+        self.ask(|host| host.pull(number)).transpose()
     }
 
     /// Runs the command for at most `CALL_LIMIT`, with the prompts of git and gh switched off, and gives what it printed.
@@ -730,7 +792,8 @@ pub fn limited_text(command: &mut Command, scratch: &Path, number: u64, limit: D
 impl Git for RealGit {
     fn ls_remote(&self, remote: &str, pull_requests: bool) -> Result<String, String> {
         if pull_requests {
-            self.git(&["ls-remote", "--", remote, "refs/pull/*/head"])
+            let pattern = self.rest.as_ref().map_or(Kind::GitHub, |host| host.place.kind).pull_refs();
+            self.git(&["ls-remote", "--", remote, pattern])
         } else {
             self.git(&["ls-remote", "--", remote, "refs/heads/*", "refs/tags/*"])
         }
@@ -753,7 +816,11 @@ impl Git for RealGit {
     }
 
     fn author(&self, remote: &str, reference: &str) -> Result<Author, String> {
-        let number = reference.strip_prefix("refs/pull/").and_then(|rest| rest.strip_suffix("/head")).ok_or_else(|| format!("{reference} is not a pull request"))?;
+        if let Some(pull) = self.pull(reference)? {
+            self.pulls.borrow_mut().insert(reference.to_string(), branches_of(&pull)?);
+            return Ok(pull.author);
+        }
+        let number = &RealGit::number(reference)?.to_string();
         let repository = self.repository(remote)?;
         let text = self.gh(&[
             "pr",
@@ -781,8 +848,19 @@ impl Git for RealGit {
         if let Some(known) = self.pulls.borrow_mut().remove(reference) {
             return Ok(Some(known));
         }
-        let number = reference.strip_prefix("refs/pull/").and_then(|rest| rest.strip_suffix("/head")).ok_or_else(|| format!("{reference} is not a pull request"))?;
-        // `--accept any` follows other servers too
+        let number = RealGit::number(reference)?;
+        if let Some(host) = &self.rest {
+            match host.pull(number) {
+                Ok(pull) => return branches_of(&pull).map(Some),
+                // GitHub is asked through gh next
+                Err(_) if host.place.kind == Kind::GitHub => {}
+                // it will refuse again: the workflows that do not ask for the branch run
+                Err(Trouble::Refused(_)) => return Ok(None),
+                Err(why) => return Err(why.text()),
+            }
+        }
+        let number = &number.to_string();
+        // `--accept any` follows servers that nobody can ask
         let Ok(repository) = self.repository(remote) else { return Ok(None) };
         let text = self.gh(&["pr", "view", number, "--repo", &repository, "--json", "baseRefName,headRefName", "--jq", "[.baseRefName,.headRefName]|@tsv"])?;
         text.split_once('\t').map(|(base, head)| Some((base.to_string(), head.to_string()))).ok_or_else(|| format!("gh named {text:?} for {reference}: two branches are expected"))
@@ -797,22 +875,31 @@ impl Git for RealGit {
             let text = self.git(&["show", &format!("{sha}:.github/workflows/{name}")])?;
             fs::write(files.join(name), text).map_err(|e| format!("{name}: {e}"))
         });
-        let found = written.and_then(|()| ci_files::select(&folder, event, Some(at)));
+        let found = written.and_then(|()| ci_files::select(&folder, event, Some(at))).map(|selection| {
+            let named = |file: &PathBuf| {
+                let short = file.file_name()?.to_str()?.to_string();
+                Some((short.clone(), ci_files::name_of(file).unwrap_or(short)))
+            };
+            Files { started: selection.files.iter().filter_map(named).collect(), kept_out: selection.kept_out.into_iter().map(|(_, line)| line).collect() }
+        });
         let _ = fs::remove_dir_all(&folder);
-        let found = found?;
-        Ok(Some(Files {
-            started: found.files.iter().filter_map(|file| Some(file.file_name()?.to_str()?.to_string())).collect(),
-            kept_out: found.kept_out.into_iter().map(|(_, line)| line).collect(),
-        }))
+        found.map(Some)
     }
 
     fn owner(&self, remote: &str) -> Result<Account, String> {
+        if let Some(answer) = self.ask(Host::owner) {
+            return answer;
+        }
         let repository = self.repository(remote)?;
         let text = self.gh(&["repo", "view", &repository, "--json", "owner", "--jq", ".owner.id+\"\\t\"+.owner.login"])?;
         account_line(&text)
     }
 
     fn login(&self) -> Result<Account, String> {
+        // a token that may set a status only does not say whose it is on GitHub: `gh` does
+        if let Some(answer) = self.ask(Host::me) {
+            return answer;
+        }
         account_line(&self.gh(&["api", "user", "--jq", ".node_id+\"\\t\"+.login"])?)
     }
 
@@ -820,8 +907,17 @@ impl Git for RealGit {
         if !account_is_fine(login) {
             return Err(format!("{login:?} fails the rules for the name of an account"));
         }
+        if let Some(answer) = self.ask(|host| host.account(login)) {
+            return answer;
+        }
         account_line(&self.gh(&["api", &format!("users/{login}"), "--jq", ".node_id+\"\\t\"+.login"])?)
     }
+}
+
+/// The branch a pull request goes into and the one it comes from.
+fn branches_of(pull: &Pull) -> Result<(String, String), String> {
+    let name = |side: &str| pull.payload["pull_request"][side]["ref"].as_str().map(str::to_string);
+    name("base").zip(name("head")).ok_or_else(|| "the server named a pull request without its branches".to_string())
 }
 
 /// The ref of the watcher that holds what a ref of the remote names: `refs/pull/5/head` is kept as `refs/azci/watch/pull%2F5%2Fhead`.
@@ -895,6 +991,23 @@ impl RealRuns {
 
     fn folder(&self, run: Code) -> PathBuf {
         self.store.root.join("ci").join(run.to_string())
+    }
+
+    /// Tells the server what it does not know of the runs. Whether the book changed, and the lines for the log.
+    fn tell(&self, state: &mut State, host: &Host<'_>) -> (bool, Vec<String>) {
+        if state.book.is_empty() {
+            return (false, Vec::new());
+        }
+        let before = state.book.clone();
+        let around = Around {
+            seen: &|run| forge_status::seen_in(&self.folder(run), self.going(run)),
+            ours: &|run| self.folder(run).is_dir(),
+            link: &|run| forge_status::link_of(host.place.logs.as_deref(), run, &self.folder(run)),
+            machine: crate::system::host_name().unwrap_or_else(|| "another machine".to_string()),
+            now: crate::clock::now_s(),
+        };
+        let lines = state.book.settle(host, &around);
+        (state.book != before, lines)
     }
 
     /// Takes the children that ended out of the list. A run that ended while its run.json is missing died on the way (a workflow file
@@ -997,7 +1110,7 @@ impl Runs for RealRuns {
 // ---------------------------------------------------------------------------------------------------------------
 // the command
 
-const USAGE: &str = "usage: azci run ci:push --on-push [--remote NAME] [--every SECONDS] [--accept ACCOUNTS] [--parallel N] [--manifest FILE] [--once]; azci uninstall --watcher takes the service away";
+const USAGE: &str = "usage: azci run ci:push --on-push [--remote NAME] [--every SECONDS] [--accept ACCOUNTS] [--hook PORT] [--comment] [--no-status] [--parallel N] [--manifest FILE] [--once]; azci uninstall --watcher takes the service away";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Arguments {
@@ -1012,10 +1125,16 @@ pub struct Arguments {
     pub any: bool,
     /// The options of `ci run` that the runs get.
     pub extra: Vec<String>,
+    /// `--hook PORT`: the server calls when something was pushed.
+    pub hook: Option<u16>,
+    /// `--comment`: a pull request whose run is not green gets a comment.
+    pub comment: bool,
+    /// `--no-status`: the server is told nothing.
+    pub no_status: bool,
 }
 
 pub fn parse(args: &[String]) -> Result<(Arguments, Vec<String>), String> {
-    let mut out = Arguments { word: ci_files::DEFAULT_WORD.to_string(), remote: "origin".to_string(), every: DEFAULT_EVERY_S, once: false, remove: false, accept: Vec::new(), any: false, extra: Vec::new() };
+    let mut out = Arguments { word: ci_files::DEFAULT_WORD.to_string(), remote: "origin".to_string(), every: DEFAULT_EVERY_S, once: false, remove: false, accept: Vec::new(), any: false, extra: Vec::new(), hook: None, comment: false, no_status: false };
     let mut notes = Vec::new();
     let mut named = false;
     let mut it = crate::args::Cursor::new(args);
@@ -1063,6 +1182,12 @@ pub fn parse(args: &[String]) -> Result<(Arguments, Vec<String>), String> {
                     return Err("--accept needs the name of an account, or any".to_string());
                 }
             }
+            "--hook" => {
+                let text = it.value("--hook")?;
+                out.hook = Some(text.parse().ok().filter(|port| *port >= 1024).ok_or_else(|| format!("--hook {text:?}: a port of this machine from 1024 to 65535"))?);
+            }
+            "--comment" => out.comment = true,
+            "--no-status" => out.no_status = true,
             "--once" => out.once = true,
             "--remove" => out.remove = true,
             other if other.starts_with("--") => return Err(format!("unknown option {other}\n{USAGE}")),
@@ -1079,6 +1204,9 @@ pub fn parse(args: &[String]) -> Result<(Arguments, Vec<String>), String> {
     if out.once && out.remove {
         return Err("--once and --remove exclude each other".to_string());
     }
+    if out.once && out.hook.is_some() {
+        return Err("--hook is for the service: --once looks once and ends".to_string());
+    }
     if out.any && !out.accept.is_empty() {
         return Err("--accept any runs the pull requests of every account: leave the names of accounts out".to_string());
     }
@@ -1088,9 +1216,9 @@ pub fn parse(args: &[String]) -> Result<(Arguments, Vec<String>), String> {
     Ok((out, notes))
 }
 
-/// Whether the text can be the login of an account on GitHub (an app has `[bot]` or `app/` in its name).
-fn account_is_fine(text: &str) -> bool {
-    !text.is_empty() && !text.starts_with('-') && text.len() <= 64 && text.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '[' | ']' | '/'))
+/// Whether the text can be the login of an account on a server (a name of GitLab may have dots; an app has `[bot]` or `app/` in its name).
+pub fn account_is_fine(text: &str) -> bool {
+    !text.is_empty() && !text.starts_with(['-', '.']) && text.len() <= 64 && text.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '[' | ']' | '/'))
 }
 
 /// Where the watcher keeps what it saw: one file for each repository, remote and event.
@@ -1109,6 +1237,10 @@ pub fn unit_of(arguments: &Arguments, repo: &Path, exe: &Path, store: &Store, no
     } else if !arguments.accept.is_empty() {
         args.extend(["--accept".to_string(), arguments.accept.join(",")]);
     }
+    if let Some(port) = arguments.hook {
+        args.extend(["--hook".to_string(), port.to_string()]);
+    }
+    args.extend([(arguments.comment, "--comment"), (arguments.no_status, "--no-status")].iter().filter(|(on, _)| *on).map(|(_, word)| (*word).to_string()));
     args.extend(arguments.extra.iter().cloned());
     let repo_name = repo.file_name().map_or("repo".to_string(), |n| n.to_string_lossy().into_owned());
     Unit {
@@ -1128,8 +1260,9 @@ fn home_dir() -> Result<PathBuf, String> {
 /// The one line that says what was installed, which port it opens (none) and how to take it away.
 pub fn installed_line(manager: Manager, unit: &Unit, arguments: &Arguments) -> String {
     let open = if arguments.any { "; the pull requests of every account run here: any account on GitHub chooses what runs on this machine" } else { "" };
+    let port = arguments.hook.map_or("it opens no port".to_string(), |port| format!("it listens on 127.0.0.1:{port} for the calls of the server"));
     format!(
-        "installed the {} {}: it looks at {} every {} s and runs {} for each new commit{open}; it opens no port; remove it with: azci uninstall --watcher {} --remote {}",
+        "installed the {} {}: it looks at {} every {} s and runs {} for each new commit{open}; {port}; remove it with: azci uninstall --watcher {} --remote {}",
         manager.word(),
         unit.name,
         arguments.remote,
@@ -1180,17 +1313,103 @@ pub fn policy(arguments: &Arguments, git: &dyn Git) -> (Accepted, Vec<String>) {
     }
 }
 
+/// The names of the secrets of the watcher: the token for the statuses.
+pub static STATUS_TOKEN: &str = "AZCI_STATUS_TOKEN";
+
+/// A secret of the watcher itself, which no run gets: from the credentials that the service manager hands to the service (systemd,
+/// `LoadCredentialEncrypted=`), else from the secret store of this machine, for this repository first.
+fn own_secret(name: &str, repository: Option<&str>) -> Result<Zeroizing<String>, String> {
+    if let Some(folder) = std::env::var_os("CREDENTIALS_DIRECTORY") {
+        let file = Path::new(&folder).join(name);
+        if file.is_file() {
+            let text = Zeroizing::new(crate::fsio::read_text_capped(&file, 64 << 10)?);
+            return Ok(Zeroizing::new(text.trim_end_matches(['\r', '\n']).to_string()));
+        }
+    }
+    let wanted = crate::secrets::Wanted { names: vec![name.to_string()], repository: repository.map(str::to_string), ..crate::secrets::Wanted::default() };
+    let mut values = crate::secrets::for_job(&wanted, "local")?;
+    values.remove(name).filter(|value| !value.is_empty()).ok_or_else(|| format!("there is no secret {name}"))
+}
+
+/// The server of the remote and the way to it, and the line that says whether it is told of the runs.
+struct Server {
+    place: Place,
+    token: Option<Zeroizing<String>>,
+}
+
+impl Server {
+    fn of(arguments: &Arguments, repo: &Path, store: &Store) -> Result<(Server, String), String> {
+        let address = RealGit::new(repo.to_path_buf(), watch_folder(store)).git(&["remote", "get-url", "--", &arguments.remote])?;
+        let settings = fs::read_to_string(store.root.join("ci.toml")).unwrap_or_default();
+        let place = Place::of(&address, &settings)?;
+        let token = own_secret(STATUS_TOKEN, Some(&place.path));
+        let line = match &token {
+            _ if arguments.no_status => format!("{} is told nothing of the runs (--no-status)", place.host),
+            Ok(_) => format!("the commits on {} get a status, with the token {STATUS_TOKEN}", place.host),
+            Err(why) if place.kind == Kind::GitHub => format!("the commits on {} get a status through gh ({why})", place.host),
+            Err(why) => format!("{} is told nothing of the runs: {why}; azci secret set {STATUS_TOKEN} stores one", place.host),
+        };
+        Ok((Server { place, token: token.ok() }, line))
+    }
+
+    /// The way to tell it; `None` when nothing is told.
+    fn host<'a>(&self, arguments: &Arguments, git: &'a RealGit) -> Result<Option<Host<'a>>, String> {
+        if arguments.no_status {
+            return Ok(None);
+        }
+        let door: Box<dyn Door + 'a> = match (&self.token, self.place.kind) {
+            (Some(token), _) => Box::new(Rest::new(&self.place, Some(token.clone()))?),
+            (None, Kind::GitHub) => Box::new(Gh { run: Box::new(move |words: &[&str]| git.gh(words)) }),
+            (None, _) => return Ok(None),
+        };
+        Ok(Some(Host { place: self.place.clone(), door }))
+    }
+}
+
+/// Two watchers of one state would each start the runs and tell their own verdict: the second one ends. The lock goes with the process.
+fn alone(file: &Path) -> Result<fs::File, String> {
+    if let Some(folder) = file.parent() {
+        crate::private::make_folder(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    }
+    crate::fsio::lock_file_for(&file.with_extension("lock"), Duration::from_secs(5))?.ok_or_else(|| "another watcher of this machine looks after this remote already".to_string())
+}
+
+/// What a watcher starts with: git with the server behind it, the way to tell the server, and the lines to say.
+fn begin(store: &Store, arguments: &Arguments, repo: &Path) -> (RealGit, Option<Server>, Vec<String>) {
+    let plain = || RealGit::new(repo.to_path_buf(), watch_folder(store));
+    match Server::of(arguments, repo, store) {
+        Ok((server, line)) => match plain().with_server(&server.place, server.token.clone()) {
+            Ok(git) => (git, Some(server), vec![line]),
+            Err(why) => (plain(), None, vec![why]),
+        },
+        // a folder or a server of no known kind: the runs start, and nobody is told
+        Err(why) => (plain(), None, vec![format!("no server is told of the runs: {why}")]),
+    }
+}
+
 fn once(store: &Store, arguments: &Arguments, repo: &Path, exe: &Path) -> Result<u8, String> {
-    let git = RealGit::new(repo.to_path_buf(), watch_folder(store));
+    let file = state_file(store, repo, &arguments.remote, &arguments.word);
+    let _alone = alone(&file)?;
+    let (git, server, lines) = begin(store, arguments, repo);
+    lines.iter().for_each(|line| crate::say(line));
+    let host = server.as_ref().map(|server| server.host(arguments, &git)).transpose()?.flatten();
     let runs = RealRuns::new(exe.to_path_buf(), repo.to_path_buf(), store.clone(), arguments.extra.clone());
     let (accept, start) = policy(arguments, &git);
     for line in start {
         crate::say(&line);
     }
     let watch = Watch { remote: arguments.remote.clone(), word: arguments.word.clone(), git: &git, runs: &runs, accept: &accept };
-    let file = state_file(store, repo, &arguments.remote, &arguments.word);
     let mut state = State::load(&file);
-    let done = round(&watch, &mut state, &file)?;
+    state.telling = host.as_ref().map(|_| Telling { comment: arguments.comment });
+    let mut done = round(&watch, &mut state, &file)?;
+    if let Some(host) = &host {
+        // a run that goes on is told as pending now, and its verdict at the next look
+        let (changed, lines) = runs.tell(&mut state, host);
+        done.lines.extend(lines);
+        if changed {
+            done.save_failed = state.save(&file).err().or(done.save_failed);
+        }
+    }
     for line in done.lines {
         crate::say(&line);
     }
@@ -1205,22 +1424,38 @@ fn watch_folder(store: &Store) -> PathBuf {
     store.root.join("ci").join("watch")
 }
 
-/// The hidden entry of the service: look, wait, look again. A failed look is said once and tried again at the next one. The state stays
+/// How often the runs that go are looked at, so that the server hears of their end soon.
+const TELL_EVERY: Duration = Duration::from_secs(3);
+
+/// The hidden entry of the service: look, wait, look again, at once when the server calls. A failed look is said once and tried again at the next one. The state stays
 /// in memory between the looks, so that a state whose save failed is saved at a later look and the runs that were started stay
 /// counted.
 pub fn serve(store: &Store, args: &[String]) -> Result<u8, String> {
     let (arguments, _) = parse(args)?;
     let repo = std::env::current_dir().map_err(|e| e.to_string())?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let git = RealGit::new(repo.clone(), watch_folder(store));
+    let file = state_file(store, &repo, &arguments.remote, &arguments.word);
+    let _alone = alone(&file)?;
+    let (git, server, lines) = begin(store, &arguments, &repo);
+    lines.iter().for_each(|line| crate::say(line));
+    let host = server.as_ref().map(|server| server.host(&arguments, &git)).transpose()?.flatten();
+    let bell = Arc::new(Bell::default());
+    if let Some(port) = arguments.hook {
+        let secret = own_secret(ci_hook_in::SECRET, server.as_ref().map(|server| server.place.path.as_str()));
+        // the looks at the set time find every commit too: a listener that cannot start does not end the watcher
+        match secret.and_then(|secret| ci_hook_in::listen(port, secret, bell.clone())) {
+            Ok(address) => crate::say(&format!("the calls of the server are heard on {address}")),
+            Err(why) => eprintln!("AzCI: the calls of the server are not heard: {why}"),
+        }
+    }
     let runs = RealRuns::new(exe, repo.clone(), store.clone(), arguments.extra.clone());
     let (mut accept, start) = policy(&arguments, &git);
     for line in &start {
         crate::say(line);
     }
     let mut said = start;
-    let file = state_file(store, &repo, &arguments.remote, &arguments.word);
     let mut state = State::load(&file);
+    state.telling = host.as_ref().map(|_| Telling { comment: arguments.comment });
     let mut last_failure = String::new();
     let mut reask = Reask::default();
     reask.asked(accept.incomplete);
@@ -1254,7 +1489,29 @@ pub fn serve(store: &Store, args: &[String]) -> Result<u8, String> {
             }
             Err(_) => {}
         }
-        std::thread::sleep(Duration::from_secs(arguments.every));
+        let looked = Instant::now();
+        let next = looked + Duration::from_secs(arguments.every);
+        loop {
+            if let Some(host) = &host {
+                let (changed, lines) = runs.tell(&mut state, host);
+                lines.iter().for_each(|line| crate::say(line));
+                if changed {
+                    if let Err(why) = state.save(&file) {
+                        eprintln!("AzCI: the state failed to save ({why}): it stays in memory and is saved at the next look");
+                    }
+                }
+            }
+            let left = next.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            let pause = if state.book.is_empty() { left } else { left.min(TELL_EVERY) };
+            if bell.wait(pause) {
+                // many calls in a row are one look
+                std::thread::sleep(ci_hook_in::LEAST_GAP.saturating_sub(looked.elapsed()));
+                break;
+            }
+        }
     }
 }
 

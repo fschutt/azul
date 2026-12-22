@@ -1302,3 +1302,105 @@ fn a_signed_tag_counts_with_its_commit() {
     let refs = parse_refs(&answer, false);
     assert_eq!(refs, BTreeMap::from([("refs/heads/main".to_string(), sha(1)), ("refs/tags/v1".to_string(), sha(3))]));
 }
+
+#[test]
+fn the_options_of_the_statuses_reach_the_service() {
+    let (arguments, _) = parse(&words("ci:pr --hook 9123 --comment --no-status --accept alice")).unwrap();
+    assert_eq!((arguments.hook, arguments.comment, arguments.no_status), (Some(9123), true, true));
+    let store = Store { root: PathBuf::from("/store") };
+    let unit = unit_of(&arguments, Path::new("/w/thing"), Path::new("/bin/azci"), &store, Path::new("/node"));
+    // the service reads its own words back
+    let (again, _) = parse(&unit.args[1..]).unwrap();
+    assert_eq!(again, arguments);
+    assert!(installed_line(Manager::Systemd, &unit, &arguments).contains("listens on 127.0.0.1:9123"));
+    for bad in ["ci:push --hook 80", "ci:push --hook x", "ci:push --hook 70000", "ci:push --hook", "ci:push --hook 9000 --once"] {
+        assert!(parse(&words(bad)).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn what_a_look_starts_stops_and_refuses_is_in_the_book() {
+    let (git, runs) = (owned(), FakeRuns::default());
+    git.authors.borrow_mut().insert(pull(1), "stranger".to_string());
+    let (accept, _) = accepted(&[], false, "origin", &git);
+    let w = watch_accepting(&git, &runs, "ci:pr", &accept);
+    let mut state = State { telling: Some(Telling { comment: true }), ..State::default() };
+    look(&w, &mut state).unwrap();
+    git.set(&pull(1), sha(1));
+    git.set(&pull(2), sha(2));
+    look(&w, &mut state).unwrap();
+    let stories = |state: &State| state.book.open.iter().map(|open| (open.sha.clone(), open.story.clone())).collect::<Vec<_>>();
+    assert_eq!(stories(&state), [(sha(1), Story::Waits("stranger".to_string())), (sha(2), Story::Run(c(1)))]);
+    assert!(!state.book.open[1].commented);
+    git.set(&pull(2), sha(3));
+    look(&w, &mut state).unwrap();
+    assert_eq!(stories(&state)[1..], [(sha(2), Story::Stopped(c(1), format!("stopped, {} is newer", id8(&sha(3))))), (sha(3), Story::Run(c(2)))]);
+    // the pull request is closed while its run goes
+    git.refs.borrow_mut().remove(&pull(2));
+    look(&w, &mut state).unwrap();
+    assert_eq!(stories(&state)[2].1, Story::Stopped(c(2), "stopped, its ref is gone".to_string()));
+    assert_eq!(State::parse(&state.to_text()).book, state.book);
+    // nobody is told: the book stays empty
+    let mut quiet = State::default();
+    look(&w, &mut quiet).unwrap();
+    git.set(&pull(3), sha(4));
+    look(&w, &mut quiet).unwrap();
+    assert!(quiet.book.is_empty());
+}
+
+#[test]
+fn a_second_watcher_of_one_state_does_not_start() {
+    let root = scratch("alone");
+    let file = root.join("ci/watch/x.state");
+    let first = alone(&file).unwrap();
+    assert!(alone(&file).unwrap_err().contains("another watcher"));
+    drop(first);
+    assert!(alone(&file).is_ok());
+}
+
+/// Three pushes to a folder that is a remote, a stand-in for its server, and runs that end as the test says: the commits show pending, then red,
+/// then green, as a person would see them.
+#[cfg(unix)]
+#[test]
+fn three_pushes_show_pending_then_red_then_green() {
+    let (root, work) = remote_with_workflows("three");
+    let bed = crate::forge_bed::Bed::start();
+    let place = Place::of(&format!("http://{}/me/thing", bed.address), &format!("[forge.\"{}\"]\nkind = \"forgejo\"\n", bed.address)).unwrap();
+    let store = Store { root: root.join("store") };
+    fs::create_dir_all(store.root.join("ci")).unwrap();
+    // a program in the place of azci: it holds the lock of its run by living, and ends when the test puts the summary there
+    let exe = root.join("fake-azci");
+    crate::scratch::write_exe(&exe, "#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = --run ] && run=$2; shift; done\necho $$ > \"$AZCI_HOME/ci/$run/run.pid\"\nwhile [ ! -e \"$AZCI_HOME/ci/$run/go\" ]; do sleep 0.05; done\n[ -e \"$AZCI_HOME/ci/$run/next.json\" ] && mv \"$AZCI_HOME/ci/$run/next.json\" \"$AZCI_HOME/ci/$run/run.json\"\nexit 0\n").unwrap();
+    let (real, runs) = (RealGit::new(work.clone(), root.join("scratch")), RealRuns::new(exe, work.clone(), store.clone(), Vec::new()));
+    let w = Watch { remote: "origin".to_string(), word: "ci:push".to_string(), git: &real, runs: &runs, accept: &EVERYONE };
+    let host = Host { place: place.clone(), door: Box::new(Rest::new(&place, Some(Zeroizing::new("t".to_string()))).unwrap()) };
+    let mut state = State { telling: Some(Telling::default()), ..State::default() };
+    look(&w, &mut state).unwrap();
+    let tell_until = |state: &mut State, sha: &str, want: &str| {
+        let began = Instant::now();
+        loop {
+            runs.tell(state, &host);
+            let all = bed.all(sha);
+            if all.last().is_some_and(|last| last == want) {
+                return all;
+            }
+            assert!(began.elapsed() < Duration::from_secs(60), "{sha}: {all:?}, not {want}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    for (state_word, want) in [(Some("failed"), "failure"), (Some("passed"), "success"), (None, "error")] {
+        git(&work, &["commit", "--quiet", "--allow-empty", "-m", want]);
+        git(&work, &["push", "--quiet", "origin", "HEAD:refs/heads/master"]);
+        let sha = git(&work, &["rev-parse", "HEAD"]);
+        look(&w, &mut state).unwrap();
+        assert_eq!(tell_until(&mut state, &sha, "pending"), ["pending"]);
+        let run = state.active["refs/heads/master"].run;
+        if let Some(word) = state_word {
+            fs::write(runs.folder(run).join("next.json"), format!("{{\"exit\": {}, \"jobs\": [{{\"file\": \"release.yml\", \"id\": \"a\", \"state\": \"{word}\"}}]}}", u8::from(word == "failed"))).unwrap();
+        }
+        // the last one ends without a summary: nobody can say that it was good
+        fs::write(runs.folder(run).join("go"), "").unwrap();
+        assert_eq!(tell_until(&mut state, &sha, want), ["pending", want]);
+    }
+    assert!(state.book.is_empty());
+}

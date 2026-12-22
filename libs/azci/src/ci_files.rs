@@ -78,6 +78,13 @@ pub fn select(root: &Path, event: &str, at: Option<&RunRef>) -> Result<Selection
     Ok(selection)
 }
 
+/// The `name:` of a workflow file, in one line.
+pub fn name_of(file: &Path) -> Option<String> {
+    let yaml: Yaml = crate::yaml_read::read(&crate::fsio::read_text_capped(file, LARGEST_FILE).ok()?).ok()?;
+    let name = crate::textfmt::one_line(yaml.get("name")?.as_str()?, 80);
+    (!name.is_empty()).then_some(name)
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Start {
     Yes(Vec<String>),

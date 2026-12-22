@@ -80,6 +80,42 @@ azci uninstall --watcher
 
 Pull requests of the repository owner and of your own account run. `--accept alice,bob` adds accounts, and `--accept any` runs the pull requests of every account.
 
+### Results on GitHub, GitLab and Forgejo
+
+The service tells the server of the repository about each run: a commit gets one status for each workflow, `pending` at the start and `success`, `failure` or `error` at the end. Required checks of a protected branch work with these statuses.
+
+Store a token once. It needs the right to set a commit status and nothing more:
+
+```bash
+azci secret set AZCI_STATUS_TOKEN
+```
+
+- GitHub: a fine-grained token for the repository with "Commit statuses: Read and write", and "Pull requests: Read and write" for `--comment`. When there is no token, azci asks `gh`.
+- GitLab: a project token with the role Developer and the scope `api`.
+- Forgejo and Gitea: a token with the scope `write:repository`, and `write:issue` for `--comment`.
+
+`--comment` writes one comment under a pull request whose run is red. `--no-status` keeps the results on this machine.
+
+github.com, gitlab.com, codeberg.org and gitea.com are known. Name your own server in `ci.toml` in the folder of azci (`$AZCI_HOME`, else `~/.local/share/azci` on Linux, `~/Library/Application Support/AzCI` on a Mac, `%LOCALAPPDATA%\AzCI` on Windows):
+
+```toml
+[forge."git.example.org"]
+kind = "forgejo"                        # github, gitlab or forgejo
+logs = "https://ci.example.org/{run}"   # the link of the status
+classical = true                        # for a server that has no hybrid post-quantum key exchange yet
+```
+
+### Start at once with a webhook
+
+The service looks every 60 seconds. A webhook makes it look at the moment of the push:
+
+```bash
+azci secret set AZCI_HOOK_SECRET
+azci run ci:push --on-push --hook 9123
+```
+
+It listens on `127.0.0.1:9123`. Give the port a public address with your own proxy, such as [Page Proxy](/pages/proxy/docs/install-proxy), and enter that address as the webhook of the repository, with the same secret, for pushes and pull requests. A call only makes the service look; what to run is read from the repository. A call needs a valid signature (GitHub, Forgejo) or the secret (GitLab), and each call counts once.
+
 Watch changes as one short line each:
 
 ```bash
@@ -103,7 +139,7 @@ azci watch CODE --hook ./on-end.sh
 - `--json`: the answer as JSON.
 - `--job-timeout T`: stop the job after T; it counts as failed.
 - `--on-finish A`, `--on-fail A`, `--on-any A`, `--on-check A`: what azci does when the job ends: `resume`, `notify` or `exec:SCRIPT`. `--check-every T` sets how often azci looks (10m by default, 0 turns it off). `--max-resumes N` caps the wakes of one job (3 by default).
-- `--on-push`, `--remote NAME`, `--every SECONDS`, `--once`, `--accept ACCOUNTS`: the service that runs new commits.
+- `--on-push`, `--remote NAME`, `--every SECONDS`, `--once`, `--accept ACCOUNTS`, `--hook PORT`, `--comment`, `--no-status`: the service that runs new commits.
 
 `azci wait CODE [CODE ...]`: `--timeout T`, `--any`, `--all` (default), `--json`. Exit codes: 0 passed, the exit code of the job (or 1) failed, 130 cancelled, 10 still running.
 

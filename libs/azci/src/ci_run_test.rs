@@ -1084,6 +1084,22 @@ fn a_job_for_one_branch_runs_on_that_branch_only() {
     assert!(bare[1].starts_with("block: its `if:` asks for github.ref,") && bare[2].starts_with("block: its `if:` asks for github.ref_type,"), "{bare:?}");
 }
 
+#[test]
+fn a_script_that_reads_the_branch_runs_when_the_branch_is_known() {
+    let text = "on: push\njobs:\n  test:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: echo \"$GITHUB_REF_NAME $GITHUB_EVENT_NAME ${GITHUB_HEAD_REF}\"\n";
+    let demands = |at: Option<&str>| {
+        let mut options = workflow::Options::default();
+        options.facts.set("github.event_name", crate::expr::Value::Text("push".to_string()));
+        if let Some(full) = at {
+            RunRef::parse(full).unwrap().put(&mut options.facts);
+        }
+        let flow = workflow::read(text, "t.yml", &options).unwrap();
+        check(&flow, &sample(), None).demands.iter().map(|demand| demand.what.clone()).filter(|what| what.starts_with('$')).collect::<Vec<_>>()
+    };
+    assert!(demands(Some("refs/heads/topic")).is_empty());
+    assert_eq!(demands(None), ["$GITHUB_REF_NAME", "$GITHUB_HEAD_REF"]);
+}
+
 /// The fates of the jobs of a file in a checkout, called files with it.
 fn fates_in(root: &Path, file: &str, at: Option<&RunRef>) -> Vec<(String, String)> {
     let event = Event::from_args(Some("push"), &[]).unwrap();

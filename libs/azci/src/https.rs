@@ -11,7 +11,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use azlin_tls::agents::{connector, Agents};
+use azlin_tls::{
+    agents::{connector, Agents},
+    ClientTls,
+};
 use ureq::unversioned::{
     resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver},
     transport::{ConnectionDetails, Connector, NextTimeout, Transport},
@@ -154,9 +157,23 @@ pub struct Client {
 
 impl Client {
     pub fn new(redirects: u32) -> Client {
+        Client::with_policy(redirects, ClientTls::strict())
+    }
+
+    /// A client that also takes a classical key exchange from these hosts, each with the reason, and from no other. Every use is written to the
+    /// log with the reason. No redirect is followed: it could lead to another host.
+    pub fn allowing(hosts: &[(String, &str)]) -> Result<Client, String> {
+        let mut policy = ClientTls::strict();
+        for (host, reason) in hosts {
+            policy = policy.allowing(host, reason, "azci", azlin_tls::unix_now()).map_err(|why| format!("{host} cannot be allowed a classical key exchange: {why:?}"))?;
+        }
+        Ok(Client::with_policy(0, policy))
+    }
+
+    fn with_policy(redirects: u32, policy: ClientTls) -> Client {
         let phases = Arc::new(Phases::default());
         let seen = phases.clone();
-        let agents = Agents::strict(move |provider| {
+        let agents = Agents::new(policy, move |provider| {
             let tls = ureq::tls::TlsConfig::builder()
                 .provider(ureq::tls::TlsProvider::Rustls)
                 .unversioned_rustls_crypto_provider(provider)

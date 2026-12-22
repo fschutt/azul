@@ -53,6 +53,11 @@ mod follow;
 mod help;
 mod help_text;
 mod forge;
+#[cfg(test)]
+#[path = "forge_bed_test.rs"]
+mod forge_bed;
+mod forge_source;
+mod forge_status;
 mod github;
 mod ghwatch;
 mod hook;
@@ -72,6 +77,7 @@ mod bundled;
 mod dircache;
 mod ci_cache;
 mod ci_files;
+mod ci_hook_in;
 mod ci_ref;
 mod ci_run;
 mod ci_watch;

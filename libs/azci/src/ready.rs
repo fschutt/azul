@@ -130,6 +130,13 @@ impl Scope {
         self.inputs.len()
     }
 
+    /// Whether the run says this variable to its jobs: the event and the ref, when they are known.
+    pub fn says(&self, variable: &str) -> bool {
+        static OF_THE_RUN: [&str; 5] = ["GITHUB_EVENT_NAME", "GITHUB_REF_NAME", "GITHUB_REF_TYPE", "GITHUB_BASE_REF", "GITHUB_HEAD_REF"];
+        let name = variable.trim_start_matches("GITHUB_").to_ascii_lowercase();
+        OF_THE_RUN.contains(&variable) && self.run.as_ref().is_some_and(|run| !run.get(&format!("github.{name}")).is_unknown())
+    }
+
     fn context(&self) -> Context {
         let mut context = match &self.run {
             Some(run) => run.clone(),

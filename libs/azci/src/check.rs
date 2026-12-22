@@ -950,6 +950,9 @@ impl Checker<'_> {
     /// The `$GITHUB_*` variables of a script that a node does not set.
     fn variable_demands(&mut self, site: &Site, text: &str) {
         for name in ready::github_variables(text) {
+            if self.scope.says(&name) {
+                continue;
+            }
             self.push_demand(Demand { job: site.job.clone(), step: site.step, kind: Ask::Context, what: format!("${name}") });
         }
     }
