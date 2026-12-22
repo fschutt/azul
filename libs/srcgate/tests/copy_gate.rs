@@ -59,7 +59,7 @@ static EXPLAINERS: &[(&str, usize)] = &[
     ("apps/monitor", 2),
     ("apps/music", 2),
     ("apps/news", 3),
-    ("apps/notes", 5),
+    ("apps/notes", 3),
     ("apps/paint", 1),
     ("apps/password-manager", 17),
     ("apps/pdf", 1),

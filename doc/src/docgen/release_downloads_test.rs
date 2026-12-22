@@ -208,11 +208,12 @@ fn files_of(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The Worker that serves the downloads reads no file of the checkout, so its settings name the repository a second time.
-const WORKER_COPIES: [&str; 2] = ["doc/workers/downloads/sources.json", "doc/workers/downloads/wrangler.toml"];
+/// The Worker that serves the downloads reads no file of the checkout, so its settings name the repository a second time; and the guide of the
+/// people who publish the server says how it was made.
+const WORKER_COPIES: [&str; 3] = ["doc/workers/downloads/sources.json", "doc/workers/downloads/wrangler.toml", "iso/docs/RELEASES.md"];
 
-/// The name of the downloads repository belongs to the data file. The settings of the downloads Worker hold the only copies, and
-/// they name the same repository: a new name that is put into the data file alone fails here.
+/// The name of the downloads repository belongs to the data file. The settings of the downloads Worker and the guide of the publishers hold the
+/// only copies, and they name the same repository: a new name that is put into the data file alone fails here.
 #[test]
 fn the_name_of_the_downloads_repository_is_in_the_data_file_and_the_worker_has_the_same() {
     let repo = storage_settings().repo;
@@ -241,6 +242,6 @@ fn the_name_of_the_downloads_repository_is_in_the_data_file_and_the_worker_has_t
     }
     assert!(
         copies.is_empty(),
-        "the name `{name}` is written only in doc/storage_pages/storage_server.toml and the two files of the Worker; these files name it too: {copies:?}"
+        "the name `{name}` is written only in doc/storage_pages/storage_server.toml, the two files of the Worker and iso/docs/RELEASES.md; these files name it too: {copies:?}"
     );
 }

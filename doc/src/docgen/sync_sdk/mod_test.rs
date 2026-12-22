@@ -355,6 +355,7 @@ fn the_calls_of_the_api_are_calls_of_the_facade_crate() {
         ("StorageSharedLink", &["link.rs"]),
         ("SyncFolder", &["folder.rs"]),
         ("StorageCancel", &["cancel.rs"]),
+        ("StorageS3Config", &["types.rs"]),
     ];
     let glue = std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../dll/src/unified/storage.rs")).unwrap();
     for class in api.classes.iter().filter(|c| !c.methods.is_empty()) {
