@@ -46,6 +46,22 @@ fn pre_wrap_keeps_the_spaces_and_wraps() {
     );
 }
 
+/// The space behind a word that ends exactly at the edge hangs there: the next line begins with its word,
+/// not with that space (an editable text, whose wrapped lines stood a space to the right here and there).
+#[test]
+fn pre_wrap_hangs_the_spaces_at_the_end_of_a_full_line() {
+    for (text, lines) in [
+        ("aaaaaaaaaa bbb", vec!["aaaaaaaaaa", "bbb"]),
+        ("aaaaa bbbb cccc", vec!["aaaaa bbbb", "cccc"]),
+        ("aaaaa bbbb    cccc", vec!["aaaaa bbbb", "cccc"]),
+        ("aaaaaaaaaa \nbbb", vec!["aaaaaaaaaa", "bbb"]),
+        // A space at the start of the text is an indent and stays.
+        ("  aaaaaaaa bbb", vec!["  aaaaaaaa", "bbb"]),
+    ] {
+        assert_eq!(broken("white-space: pre-wrap", text), lines, "{text:?}");
+    }
+}
+
 #[test]
 fn pre_line_collapses_the_spaces_and_keeps_the_newlines() {
     assert_eq!(broken("white-space: pre-line", "a   b\nc"), ["a b", "c"]);
