@@ -95,3 +95,21 @@ fn a_failing_random_source_is_an_error_not_a_guess() {
     let mut rng = SeqRng::new(&[]);
     assert_eq!(PartFile::create(&dir.path().join("page.sdt"), &mut rng).unwrap_err().code, "sdt-rng");
 }
+
+#[test]
+fn a_new_name_is_never_taken_from_a_file_that_came_in_between() {
+    let dir = TempDir::new("sdt-partfile-new");
+    let target = dir.path().join("azproxy.json");
+    let mut part = PartFile::create(&target, &mut SeqRng::counting(1, 64)).unwrap();
+    part.write_all(b"made").unwrap();
+    fs::write(&target, "mine").unwrap();
+    let error = part.commit_new().unwrap_err();
+    assert_eq!((error.code, fs::read_to_string(&target).unwrap().as_str()), ("sdt-out-kind", "mine"));
+    fs::remove_file(&target).unwrap();
+    let mut part = PartFile::create(&target, &mut SeqRng::counting(1, 64)).unwrap();
+    part.write_all(b"made").unwrap();
+    part.commit_new().unwrap();
+    assert_eq!(fs::read_to_string(&target).unwrap(), "made");
+    let names: Vec<String> = fs::read_dir(dir.path()).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+    assert_eq!(names, ["azproxy.json"], "no part file stays");
+}
