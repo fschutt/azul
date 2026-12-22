@@ -250,6 +250,15 @@ impl PaintState {
         self.edits != self.exported_edits
     }
 
+    /// "Don't Save": the drawing is not wanted, so the next start does not bring it back, and nothing is left to ask about when the guard
+    /// closes the window now.
+    fn discard(&mut self) {
+        self.asking_close = false;
+        self.strokes.clear();
+        self.edits += 1;
+        self.exported_edits = self.edits;
+    }
+
     /// An export of `key` (`size` bytes, the drawing as it is now) is on its way.
     fn export_started(&mut self, key: String, size: usize) {
         self.exports.push((key, size, self.edits));
@@ -1380,12 +1389,7 @@ extern "C" fn on_close_guard(mut data: RefAny, mut info: CallbackInfo, event: Cl
                 s.asking_close = false;
                 s.close_after_export = true;
             }
-            CloseGuardEventKind::Discard => {
-                s.asking_close = false;
-                // Not wanted: the next start does not bring it back.
-                s.strokes.clear();
-                s.edits += 1;
-            }
+            CloseGuardEventKind::Discard => s.discard(),
             CloseGuardEventKind::Cancel => s.asking_close = false,
         }
     }
@@ -2222,6 +2226,18 @@ mod tests {
         assert!(!s.unexported(), "the export holds the drawing as it is");
         assert!(s.undo());
         assert!(s.unexported(), "an undo changes the drawing again");
+    }
+
+    #[test]
+    fn a_drawing_that_is_not_wanted_is_not_asked_about_again() {
+        let mut s = PaintState::new();
+        stroke(&mut s);
+        s.asking_close = true;
+        let written = s.edits;
+        s.discard();
+        assert!(!s.unexported(), "the guard asks again and the window stays open");
+        assert!(s.strokes.is_empty() && !s.asking_close);
+        assert_ne!(s.edits, written, "the emptied drawing is a new state for the autosave");
     }
 
     #[test]

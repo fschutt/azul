@@ -259,6 +259,16 @@ impl PhotoApp {
         self.s.modified || self.saving
     }
 
+    /// "Don't Save" to the question of a close: nothing is left to ask about, also while a save is still being written (cut short, it leaves
+    /// the last saved document whole), and no save of the unwanted changes follows it.
+    pub fn discard(&mut self) {
+        self.s.modified = false;
+        self.saving = false;
+        self.save_again = false;
+        self.close_after_save = false;
+        self.leave_after_save = None;
+    }
+
     /// Show `doc` in the editor.
     pub fn open_document(&mut self, doc: Document, name: &str, uuid: &str, label: &str) {
         let _ = self.s.replace_document(doc, name, uuid, label);

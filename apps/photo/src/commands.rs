@@ -182,7 +182,7 @@ pub extern "C" fn on_close_guard(mut data: RefAny, mut info: CallbackInfo, event
             a.close_after_save = true;
             return run(a, &handle, &mut info, Command::Save);
         }
-        CloseGuardEventKind::Discard => a.s.modified = false,
+        CloseGuardEventKind::Discard => a.discard(),
         CloseGuardEventKind::Cancel => {}
     }
     Update::RefreshDom
