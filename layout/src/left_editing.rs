@@ -285,13 +285,18 @@ impl LayoutWindow {
     }
 
     /// Escape in a host of blocks: what is selected is dropped, the caret and the keyboard stay in the text,
-    /// as in any program one writes in. `false` for a field and beside every text: there Escape lets go of
+    /// as in any program one writes in. A field with words in it keeps the keyboard too: what is typed or
+    /// pasted next belongs there. `false` in an empty field and beside every text: there Escape lets go of
     /// the focus.
     pub fn escape_in_a_text(&mut self) -> bool {
-        let is_in_blocks = self.focus_manager.get_focused_node().is_some_and(|focus| {
-            self.find_contenteditable_host(*focus).is_some_and(|host| self.is_host_of_blocks(host))
-        });
-        let Some(caret) = self.document_caret().filter(|_| is_in_blocks) else {
+        let focus = self.focus_manager.get_focused_node().copied();
+        let Some(host) = focus.and_then(|focus| self.find_contenteditable_host(focus)) else {
+            return false;
+        };
+        if !self.is_host_of_blocks(host) {
+            return self.text_of_element(host.dom_node()).is_some_and(|text| !text.is_empty());
+        }
+        let Some(caret) = self.document_caret() else {
             return false;
         };
         let carets = self.text_edit_manager.multi_cursor.as_ref().map_or(0, |mc| mc.selections.len());

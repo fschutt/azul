@@ -219,6 +219,27 @@ fn a_button_pressed_after_another_field_had_the_keyboard() {
     assert_eq!(editor.texts(), ["Onea", "Two"]);
 }
 
+/// Escape in a field with words in it leaves the keyboard there: what is pasted next went nowhere. An empty
+/// field lets go of it.
+#[test]
+fn escape_leaves_the_keyboard_in_a_field_with_words_in_it() {
+    let mut editor = Editor::open_in(page_with_a_field, lines(&["One"]), 0, 0, 3);
+    let place = rects_by_class(&editor.window, "__azul-native-text-input-container")[0];
+    click_at(&mut editor.window, place.origin.x + 5.0, place.origin.y + place.size.height / 2.0);
+    editor.settle();
+    let focus = |editor: &Editor| {
+        let lw = editor.window.common.layout_window.as_ref().expect("laid out");
+        lw.focus_manager.get_focused_node().copied()
+    };
+    let field = focus(&editor);
+    assert!(field.is_some(), "premise: the field has the keyboard");
+    let editor = editor.pressed(VirtualKeyCode::Escape);
+    assert_eq!(focus(&editor), field);
+    let editor = editor.command(VirtualKeyCode::A).pressed(VirtualKeyCode::Back).pressed(VirtualKeyCode::Escape);
+    assert_eq!(focus(&editor), None, "nothing is in it");
+    assert_eq!(editor.texts(), ["One"]);
+}
+
 /// Escape drops the selection; the keyboard stays in the text. After it Tab leaves a list, which moves its
 /// item otherwise.
 #[test]
