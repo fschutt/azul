@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import sys
+import threading
 import time
 import unittest
 import urllib.error
@@ -141,6 +142,133 @@ class StandIn(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual([k["key_id"] for k in answer["keys"]], [key_id])
         self.assertEqual([m["body"] for m in answer["messages"]], [body])
+
+
+@unittest.skipIf(Ed25519PrivateKey is None, "the cryptography package is not installed")
+class AllRoomsInOneRequest(unittest.TestCase):
+    """`POST /sync`, as the Worker answers it (cf-workers/meet/src/watch.js)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server, cls.url = standin.start(0)
+        cls.client = Client(cls.url)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+
+    def room_of(self, *devices):
+        invite = Key()
+        room = self.client.call("POST", "/rooms", {"invite_key": invite.id})[1]["room"]
+        for device in devices:
+            dh, ts = "ab" * 32, int(time.time() * 1000)
+            record = {"dh": dh, "sealed_name": "c2VhbGVk", "ts": ts,
+                      "sig": device.sign(standin.member_input(room, device.id, dh, "c2VhbGVk", None, ts)),
+                      "proof": invite.sign(standin.proof_input(room, device.id, dh))}
+            self.assertEqual(self.client.call("PUT", "/rooms/%s/members/%s" % (room, device.id), record, device)[0], 200)
+        members = sorted(d.id for d in devices)
+        key = {"key_id": "a" * 32, "epoch": 1, "members": members, "envelopes": [],
+               "sig": devices[0].sign(standin.key_input(room, "a" * 32, 1, members))}
+        self.assertEqual(self.client.call("POST", "/rooms/%s/keys" % room, key, devices[0])[0], 201)
+        return room
+
+    def post(self, room, device, mid):
+        message = {"id": mid * 32, "key_id": "a" * 32, "body": "aGk=",
+                   "sig": device.sign(standin.message_input(room, mid * 32, "a" * 32, "aGk="))}
+        status, answer = self.client.call("POST", "/rooms/%s/messages" % room, message, device)
+        self.assertEqual(status, 201)
+        return answer["seq"]
+
+    def ask(self, device, rooms, wait=0, node=None, stay=0):
+        body = {"device": device.id, "wait": wait, "front": True, "stay": stay, "rooms": rooms}
+        if node is not None:
+            body["node"] = {"node_id": node, "ticket": "endpoint" + node}
+            body["host"] = self.url.split("//")[1]
+        return self.client.call("POST", "/sync", body, device if node else None)
+
+    def announcement(self, room, device, node):
+        return device.sign(standin.peer_input(room, node, "endpoint" + node))
+
+    def caught_up(self, device, room):
+        """The entry of a device that has read everything there is."""
+        entry = self.ask(device, [{"room": room}])[1]["rooms"][0]
+        return {"room": room, "after": entry["sync"]["next"], "keys_after": entry["sync"]["keys_next"],
+                "members_rev": entry["sync"]["members_rev"], "peers": entry["peers_tag"]}
+
+    def test_only_a_room_with_news_is_in_the_answer(self):
+        ada, ben = Key(), Key()
+        one, two = self.room_of(ada, ben), self.room_of(ada, ben)
+        read = [self.caught_up(ben, one), self.caught_up(ben, two)]
+        self.assertEqual(self.ask(ben, read)[1]["rooms"], [])
+        self.post(two, ada, "1")
+        rooms = self.ask(ben, read)[1]["rooms"]
+        self.assertEqual([(r["room"], len(r["sync"]["messages"])) for r in rooms], [(two, 1)])
+        gone = self.ask(ben, [{"room": "0" * 26}])[1]["rooms"]
+        self.assertEqual(gone, [{"room": "0" * 26, "status": 404}])
+
+    def test_a_held_request_is_answered_when_a_message_comes(self):
+        ada, ben = Key(), Key()
+        room = self.room_of(ada, ben)
+        read = self.caught_up(ben, room)
+        started = time.time()
+        later = threading.Timer(0.6, self.post, (room, ada, "2"))
+        later.start()
+        answer = self.ask(ben, [read], wait=4)[1]
+        later.join()
+        self.assertEqual(len(answer["rooms"][0]["sync"]["messages"]), 1)
+        self.assertTrue(0.5 < time.time() - started < 3)
+        self.assertEqual(self.ask(ben, [dict(read, after=answer["rooms"][0]["sync"]["next"])], wait=1)[1]["rooms"], [])
+
+    def test_an_endpoint_is_announced_once_and_stays_as_long_as_it_says(self):
+        ada, ben = Key(), Key()
+        room, node = self.room_of(ada, ben), "4" * 64
+        self.assertEqual(self.ask(ada, [{"room": room, "announce": True}], node=node)[1]["refused"], {room: "not_announced"})
+        signed = {"room": room, "announce": self.announcement(room, ada, node)}
+        self.assertEqual(self.ask(ada, [signed], node=node, stay=9000)[1]["refused"], {})
+        self.assertEqual(self.ask(ada, [{"room": room, "announce": True}], node=node)[1]["refused"], {})
+        peers = self.ask(ben, [{"room": room}])[1]["rooms"][0]["peers"]
+        self.assertEqual([(p["node_id"], p["device"], p["recent"], p["chat_only"]) for p in peers], [(node, ada.id, True, True)])
+        left = self.server.service.rooms[room].peers[node]["expires"] - time.time() * 1000
+        self.assertGreater(left, 8_900_000)
+        self.assertEqual(self.ask(ben, [{"room": room, "announce": self.announcement(room, ada, node)}], node=node)[1]["refused"],
+                         {room: "bad_peer_signature"})
+
+    def test_an_announcement_keeps_a_pseudonym_and_no_other_name(self):
+        ada, ben = Key(), Key()
+        room, node = self.room_of(ada, ben), "8" * 64
+        for alias, kept in (("Ada", "Guest"), ("ab12" * 6, "ab12" * 6)):
+            self.ask(ada, [{"room": room, "announce": self.announcement(room, ada, node), "alias": alias}], node=node)
+            peers = self.client.call("GET", "/rooms/%s/peers" % room)[1]["peers"]
+            self.assertEqual([p["name"] for p in peers], [kept])
+
+    def test_a_message_goes_once_every_member_has_stored_it(self):
+        ada, ben = Key(), Key()
+        room = self.room_of(ada, ben)
+        seq = self.post(room, ada, "3")
+        kept = self.server.service.rooms[room]
+        self.ask(ada, [{"room": room, "stored": seq}], node="5" * 64)
+        self.ask(ben, [{"room": room, "stored": seq}])
+        self.assertEqual(len(kept.messages), 1, "an unsigned request says nothing about what is stored")
+        self.ask(ben, [{"room": room, "after": seq}], node="6" * 64)
+        self.assertEqual(len(kept.messages), 1, "what was read is not stored yet")
+        self.ask(ben, [{"room": room, "stored": seq}], node="6" * 64)
+        self.assertEqual(kept.messages, [])
+
+    def test_a_device_speaks_only_for_itself(self):
+        ada, ben = Key(), Key()
+        room = self.room_of(ada, ben)
+        body = {"device": ada.id, "rooms": [{"room": room, "stored": 1}], "node": {"node_id": "7" * 64, "ticket": "endpoint7"}}
+        self.assertEqual(self.client.call("POST", "/sync", body, ada)[1]["error"], "wrong_host")
+        body["host"] = self.url.split("//")[1]
+        self.assertEqual(self.client.call("POST", "/sync", body, ben)[0], 403)
+        self.assertEqual(self.client.call("POST", "/sync", body)[0], 401)
+
+    def test_a_service_from_before_this_route_answers_404(self):
+        server, url = standin.start(0, watch=False)
+        try:
+            self.assertEqual(Client(url).call("POST", "/sync", {"rooms": []})[0], 404)
+        finally:
+            server.shutdown()
 
 
 @unittest.skipIf(Ed25519PrivateKey is None, "the cryptography package is not installed")
