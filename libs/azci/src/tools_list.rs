@@ -523,6 +523,27 @@ impl Guard {
         }
     }
 
+    /// The versions of a tool for `target` that a verified list names, the highest first. None without a list, or with one that is too old
+    /// for a machine that requires it.
+    pub fn versions(&self, name: &str, target: &str) -> Vec<String> {
+        let State::Verified { list, tools_stale, .. } = &self.state else { return Vec::new() };
+        if self.require && tools_stale.is_some() {
+            return Vec::new();
+        }
+        let mut found: Vec<String> =
+            list.tools.iter().filter(|line| line.name == name && line.target == target && list.withdrawn(&line.digest).is_none()).map(|line| line.version.clone()).collect();
+        found.sort_by_key(|version| std::cmp::Reverse(crate::replicate::order(version)));
+        found
+    }
+
+    /// Why a file was withdrawn, when the verified list says so. A list of any age counts: a withdrawal is never taken back.
+    pub fn withdrawn(&self, digest: &str) -> Option<String> {
+        match &self.state {
+            State::Verified { list, .. } => list.withdrawn(digest),
+            _ => None,
+        }
+    }
+
     /// Why the list that this machine keeps refuses a row; nothing without a list that verified. For a report on what can run.
     pub fn refusal(&self, row: &Row) -> Option<String> {
         matches!(self.state, State::Verified { .. }).then(|| self.tool(row).err()).flatten()

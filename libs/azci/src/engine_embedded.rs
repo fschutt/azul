@@ -194,6 +194,7 @@ impl Runtime for WasmerEmbedded {
     fn has(&self, feature: &str) -> Result<bool, String> {
         match feature {
             "napi" | "net-via" => Ok(false),
+            "volume-ro" => Ok(true),
             other => Err(format!("unknown engine feature {other:?}")),
         }
     }

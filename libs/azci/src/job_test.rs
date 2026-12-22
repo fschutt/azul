@@ -37,6 +37,7 @@ fn spec_keeps_a_command_of_several_lines() {
             package: true,
         }],
         seed: None,
+        trust: None,
     };
     assert_eq!(Spec::parse(&spec.to_text()), spec);
     let plain = Spec { command: "use=x".to_string(), ..Spec::default() };

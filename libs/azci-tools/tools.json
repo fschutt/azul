@@ -1346,6 +1346,23 @@
     },
 
     {
+      "name": "ca-bundle",
+      "version": "2026-12-03",
+      "needed_by": "every job: the one list of certificate authorities that the programs of a guest trust (libs/azci/src/guest_ca.rs). When an authority is dropped, only this file is replaced",
+      "get": "build",
+      "license": {"spdx": "MPL-2.0", "url": "https://curl.se/docs/caextract.html", "source": "https://raw.githubusercontent.com/mozilla-firefox/firefox/refs/heads/release/security/nss/lib/ckfw/builtins/certdata.txt"},
+      "ca": {
+        "url": "https://curl.se/ca/cacert-2026-12-03.pem",
+        "sha256": "e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12",
+        "without": [],
+        "file": "libs/azci-tools/ca-bundle/ca-bundle.pem",
+        "sha384": "6d4ddd51cc8b9fd136651ad0bac4f9014d6d1b635489cb2ae0051005d84b8337cae30065b20d2b8a4b5283625d1d0a8f",
+        "note": "The file of the curl project, byte for byte: the 113 authorities that Mozilla trusts for servers (compared with certdata.txt of the Firefox release branch on 22 December 2026). Mozilla trusts some of them only for certificates issued up to a date, and a PEM file cannot say that: Entrust.net Premium 2048 Secure Server CA, Entrust Root Certification Authority - G2 and - EC1 (30 November 2024), Izenpe.com (15 April 2026), Autoridad de Certificacion Firmaprofesional CIF A62634068 (6 August 2026), DigiCert Trusted Root G4 (14 September 2026), emSign Root CA - G1 (16 November 2026)"
+      },
+      "smoke": {"authorities": 113}
+    },
+
+    {
       "name": "openssl",
       "version": "3.0.17",
       "needed_by": "the registry set of 14 Dec 2026 (calls in our jobs: not counted)",

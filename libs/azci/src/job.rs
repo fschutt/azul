@@ -29,7 +29,7 @@ use std::{
 
 use azul_crypto::{rng::OsRng, Rng};
 
-use crate::tool_use::Used;
+use crate::{guest_ca::Trust, tool_use::Used};
 
 /// The group sizes of a code: `abc-defg-hij`.
 pub static CODE_GROUPS: [usize; 3] = [3, 4, 3];
@@ -278,6 +278,8 @@ pub struct Spec {
     /// A folder of the host that the guest sees at `/seed` (the seeded files of this run). It stays on this node: the text of a spec
     /// leaves it out.
     pub seed: Option<PathBuf>,
+    /// The certificate authorities of the guest ([`crate::guest_ca`]). A folder of this node, so the text of a spec leaves it out.
+    pub trust: Option<Trust>,
 }
 
 impl Spec {

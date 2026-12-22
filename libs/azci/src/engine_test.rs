@@ -37,6 +37,10 @@ fn a_feature_is_in_the_help_of_the_engine() {
     let plain = fake("no-napi", r#"case "$1" in run) echo '  --cranelift';; esac"#);
     let without = WasmerChild::new(plain.to_path_buf());
     assert_eq!(without.has("napi"), Ok(false));
+    // mounts that the guest only reads: a flag of our patches
+    assert_eq!(with.has("volume-ro"), Ok(false));
+    let ours = fake("volume-ro", r#"case "$1" in run) echo '      --volume-ro <[HOST_DIR:]GUEST_DIR_RO>';; esac"#);
+    assert_eq!(WasmerChild::new(ours.to_path_buf()).has("volume-ro"), Ok(true));
     assert!(without.has("quantum").unwrap_err().contains("unknown engine feature"));
     assert!(WasmerChild::new("/there/is/no/wasmer").has("napi").is_err());
 }

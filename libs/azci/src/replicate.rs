@@ -41,7 +41,7 @@ const WRONG_DIGEST: &str = "what arrived does not have its digest, so it was not
 const NOT_WHOLE: &str = "what arrived is not a whole stream of its encoding";
 
 /// The tables every tool store has, as libs/azci-tools/upload.py makes them.
-static SCHEMA: [&str; 2] = [
+pub(crate) static SCHEMA: [&str; 2] = [
     "CREATE TABLE IF NOT EXISTS tools (\
      name TEXT NOT NULL, version TEXT NOT NULL, target TEXT NOT NULL DEFAULT 'wasm32-wasix', \
      digest TEXT NOT NULL, size INTEGER NOT NULL, chunks INTEGER NOT NULL, file TEXT NOT NULL, \
@@ -1307,7 +1307,7 @@ pub struct Brought {
 }
 
 /// Version numbers compare as numbers.
-fn order(version: &str) -> Vec<u64> {
+pub(crate) fn order(version: &str) -> Vec<u64> {
     version
         .split(|c: char| !c.is_ascii_digit())
         .map(|part| part.parse().unwrap_or(0))

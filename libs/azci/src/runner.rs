@@ -19,7 +19,7 @@ use azlin_secrets::Zeroizing;
 use crate::{
     artifact_guard, compiled,
     engine::Runtime,
-    github,
+    github, guest_ca,
     clock::now_ms,
     host_panic,
     job::{Job, Spec, State, Status, Store},
@@ -118,7 +118,7 @@ pub fn wasmer_args(work: Option<&Path>, spec: &Spec, base: Option<&Base>) -> Vec
     if let Some(args) = crate::action_js::engine_args(work, spec, base) {
         return args;
     }
-    let wanted = profile::defaults(spec.tools.iter().map(|used| used.name.as_str()));
+    let mut wanted = profile::defaults(spec.tools.iter().map(|used| used.name.as_str()));
     let mut args = vec!["run".to_string(), spec.engine.wasmer_flag().to_string()];
     // bash runs the functions of a script on the stack of the program: the 1 MiB of the engine ends at some 300 calls
     if !wanted.flags.iter().any(|flag| flag == "--stack-size") {
@@ -135,11 +135,15 @@ pub fn wasmer_args(work: Option<&Path>, spec: &Spec, base: Option<&Base>) -> Vec
     for package in &spec.packages {
         args.extend(["--use".to_string(), package.clone()]);
     }
-    // what the job names stays; the defaults of the tools fill in, and RUBYOPT takes its default after the value of the job
+    if let Some(trust) = &spec.trust {
+        args.extend(guest_ca::volumes(trust, spec));
+        wanted.variables.extend(guest_ca::variables(trust, spec));
+    }
+    // what the job names stays; the defaults of the tools fill in, and NODE_OPTIONS is a list: its default goes behind the value of the job
     let mut variables = spec.variables.clone();
     for (name, value) in wanted.variables {
         match variables.iter_mut().find(|(there, _)| *there == name) {
-            Some((_, named)) if name == "RUBYOPT" => {
+            Some((_, named)) if name == "NODE_OPTIONS" => {
                 named.push(' ');
                 named.push_str(&value);
             }
@@ -586,6 +590,10 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
             }
         }
         for used in &spec.tools {
+            // not a program: the guest gets it as a folder, below
+            if guest_ca::is_bundle(used) {
+                continue;
+            }
             // the base is given to Wasmer in its folder, and not asked for a second time with --use
             if base.is_none() || !tool_use::is_base(used) {
                 let package = tool_use::package(store, &*engine, used)?;
@@ -594,6 +602,9 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
             // the module as the store has it compiled for this machine, where Wasmer looks before it compiles
             kept.extend(compiled::put(store, &*engine, spec.engine, used, &mut |line| eprintln!("tools: {line}"))?);
         }
+        // the engine of the store has mounts that a guest only reads; one that AZCI_WASMER names is asked
+        let read_only = engine.patch_set(store).is_some() || engine.has("volume-ro").unwrap_or(false);
+        spec.trust = Some(guest_ca::trust(store, &spec.tools, &job.dir, None, read_only)?);
         if let (Some(channel), false) = (&channel, spec.tools.is_empty()) {
             channel.event(Kind::ToolEnd, 0);
         }
