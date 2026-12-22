@@ -304,3 +304,35 @@ fn a_deletion_in_a_box_that_has_to_give_way_lays_the_page_out() {
     }
     assert!(laid_out > 0, "the box became narrower with its text");
 }
+
+/// The app takes a letter and answers with the page it had: nothing in its page says that anything changed, and the
+/// letter goes from the screen all the same.
+#[test]
+fn a_letter_the_app_refuses_goes_from_the_screen() {
+    const CSS: &str = ".edit { width: 300px; }";
+    let glyphs = |lw: &LayoutWindow| -> usize {
+        let list = &lw.layout_results[&DomId::ROOT_ID].display_list;
+        list.items
+            .iter()
+            .map(|item| match item {
+                crate::solver3::display_list::DisplayListItem::Text { glyphs, .. } => glyphs.len(),
+                _ => 0,
+            })
+            .sum()
+    };
+    let mut lw = page(CSS);
+    let own = glyphs(&lw);
+    assert!(!types(&mut lw, "x"), "premise: no layout");
+    assert_eq!(glyphs(&lw), own + 1, "premise: the letter is shown");
+    lw.mark_text_revision_synced(u64::MAX);
+    lw.layout_new_generation(
+        styled(CSS, "some words"),
+        &state(),
+        &RendererResources::default(),
+        &ExternalSystemCallbacks::rust_internal(),
+        &mut None,
+    )
+    .expect("a layout pass");
+    assert_eq!(lw.content_overlay.text_len(), 0, "premise: the answer retires it");
+    assert_eq!(glyphs(&lw), own);
+}

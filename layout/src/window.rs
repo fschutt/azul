@@ -3478,6 +3478,17 @@ impl DomGenerations {
         self.of.insert(dom_id, self.clock);
     }
 
+    /// [`Self::bump`] by a text that was laid out anew in the layout tree. Nothing wrote the
+    /// DOM itself: whether something had since the last pass stays as it was (every rebuild
+    /// after a typed letter was compared, styled and laid out as if every node were another).
+    fn bump_for_text(&mut self, dom_id: DomId) {
+        let written = self.written_since_pass(dom_id);
+        self.bump(dom_id);
+        if !written {
+            self.laid_out_at.insert(dom_id, self.clock);
+        }
+    }
+
     /// [`Self::bump`] by a layout pass that installed `dom_id`'s result: the generation it
     /// hands out is the one the DOM was last laid out at.
     fn bump_for_pass(&mut self, dom_id: DomId) {
@@ -3486,8 +3497,8 @@ impl DomGenerations {
     }
 
     /// Whether `dom_id` was WRITTEN since its last layout pass: its generation moved without
-    /// a pass (a style or a property a callback wrote, a clip mask, a reshaped text: the
-    /// writers listed on [`DomGenerations`]). Also `true` for a DOM no pass has laid out.
+    /// a pass (a style or a property a callback wrote, a clip mask: the writers listed on
+    /// [`DomGenerations`], but for a reshaped text, [`Self::bump_for_text`]). Also `true` for a DOM no pass has laid out.
     fn written_since_pass(&self, dom_id: DomId) -> bool {
         match (self.of.get(&dom_id), self.laid_out_at.get(&dom_id)) {
             (Some(now), Some(at_pass)) => now != at_pass,
@@ -5403,11 +5414,7 @@ impl LayoutWindow {
 
         // What was typed is laid out with the page, but for what this page has an answer to (its views' pages
         // are asked when they are rendered, `invoke_virtual_view_callback_with_dom`).
-        self.content_overlay.retire_answered_text(
-            DomId::ROOT_ID,
-            &root_dom,
-            new_generation.then_some(self.acked_text_revision),
-        );
+        self.retire_texts_before_layout(DomId::ROOT_ID, &root_dom, new_generation);
         self.lays_out_new_generation = new_generation;
         // Start recursive layout from the root DOM. Passes ownership — the
         // StyledDom ends up inside `layout_results` without a clone.
@@ -8372,7 +8379,9 @@ impl LayoutWindow {
     /// out re-render renders again before the caret is placed).
     #[must_use]
     pub fn rebuild_must_lay_out(&self) -> bool {
-        self.pending_caret_restore.is_some()
+        // A typed line that wrapped has its place only after a layout.
+        self.content_overlay.any_text_needs_ancestor_relayout()
+            || self.pending_caret_restore.is_some()
             || self.pending_block_caret.is_some()
             || self
                 .content_overlay
@@ -12510,8 +12519,8 @@ impl LayoutWindow {
 
     /// Whether something WROTE `dom_id` since its last layout pass - a property or a style
     /// a callback set on a node (`set_css_property` writes the node's own style on the
-    /// retained arena, `set_node_style` replaces it), a clip mask, a text reshaped in place
-    /// (every writer moves the DOM's generation: [`DomGenerations`]).
+    /// retained arena, `set_node_style` replaces it), a clip mask (every writer moves the
+    /// DOM's generation: [`DomGenerations`]). A typed text is none: it is not in the DOM.
     ///
     /// What a rebuild must ask before it tells the layout "this node is the node it was"
     /// (`LayoutCache::dom_diff_clean`): the layout then takes over the fingerprint its last
@@ -16617,11 +16626,7 @@ impl LayoutWindow {
         }
 
         // What was typed in the view and the page it renders now answers is not laid out with it.
-        self.content_overlay.retire_answered_text(
-            child_dom_id,
-            &child_styled_dom,
-            self.lays_out_new_generation.then_some(self.acked_text_revision),
-        );
+        self.retire_texts_before_layout(child_dom_id, &child_styled_dom, self.lays_out_new_generation);
 
         // **RECURSIVE LAYOUT STEP**
         // Perform a full layout pass on the child DOM. This will recursively handle
@@ -31877,6 +31882,35 @@ impl LayoutWindow {
         moved
     }
 
+    /// [`crate::overlay::ContentOverlay::retire_answered_text`] for a page that is laid out next. The boxes and the list on
+    /// screen show the texts that retire: their nodes are laid out and painted anew, also where the app answered with
+    /// the text that was there before (its page is then the page it was, and nothing in it says that anything changed).
+    fn retire_texts_before_layout(&mut self, dom_id: DomId, page: &StyledDom, built_anew: bool) {
+        if self.content_overlay.text_len() == 0 {
+            return;
+        }
+        let typed_in = |window: &Self| -> BTreeSet<NodeId> {
+            crate::overlay::ResolvedContent {
+                overlay: Some(&window.content_overlay),
+                styled_dom: page,
+                dom_id,
+                image_cache: None,
+            }
+            .edited_texts()
+            .into_iter()
+            .map(|(node, _)| node)
+            .collect()
+        };
+        let before = typed_in(self);
+        self.content_overlay.retire_answered_text(dom_id, page, built_anew.then_some(self.acked_text_revision));
+        let still = typed_in(self);
+        let retired: Vec<_> =
+            before.difference(&still).map(|node| (*node, azul_css::props::property::RelayoutScope::IfcOnly)).collect();
+        if !retired.is_empty() {
+            self.hold_css_dirt(dom_id, retired);
+        }
+    }
+
     /// Tells the pass that comes now over `page`, whose cache is `self.layout_cache`, which texts were typed: those of
     /// `stood` ([`Self::put_typed_texts_in`]). Answers which the cache knew.
     ///
@@ -32604,7 +32638,7 @@ impl LayoutWindow {
         }
 
         // The layout tree was written in place: the DOM is another one (`DomGenerations`).
-        self.note_dom_changed(dom_id);
+        self.dom_generations.bump_for_text(dom_id);
 
         // The display list is the caller's to build ([`Self::build_owed_lists`], after the boxes this edit can have
         // changed are owed): without it the old display list (with the old text glyphs) is sent to WebRender and the
