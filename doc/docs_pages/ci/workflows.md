@@ -88,16 +88,44 @@ A step with `uses: OWNER/REPO@VERSION` runs its action. JavaScript actions and c
 
 `docker run` in a step and `container:` of a job run on the tools of the store: `python:3.13` is the Python of the store, `node:24` its Node, `ubuntu`, `debian` and `alpine` are a shell with the usual programs. The command gets the folders of `-v` (below the folder of the job, or named volumes), the variables of `-e` and `--env-file`, the folder of `-w` and the program of `--entrypoint`, and its exit code is the one of `docker run`.
 
-A tag that asks for another version than the store has is told in the result, for example `python:3.11 runs as python 3.13`. Name your own images in `.azci/docker-images.toml`:
+A tag that asks for another version than the store has is told in the result, for example `python:3.11 runs as python 3.13`. Name your own images in `azci.json`:
 
-```toml
-strict_tags = true          # another version than the tag asks for fails the step
-
-[[image]]
-match = ["acme/ci"]         # ghcr.io/acme/ci
-tools = ["git", "python"]   # tools of the store
-command = ["bash"]
+```json
+{
+  "version": 1,
+  "images": {
+    "acme/ci": ["git", "python"],
+    "node:20": { "tools": ["node", "npm"], "first": "node", "always": true }
+  }
+}
 ```
+
+A table in `.azci/docker-images.toml` is still read, and `azci config check` prints it as the part of `azci.json` that takes its place.
+
+### GitHub
+
+`api.github.com` answers from this machine: the runs and artifacts are those of azci, a release is a folder, a comment and a label are kept in a file, and `POST .../dispatches` starts a run here. The job gets a `GITHUB_TOKEN` that counts for this run only. The result of a step says what it wrote and where that is. A call that azci does not know gets status 501 with its name, and nothing is done. `azci run --secret GITHUB_TOKEN` sends the calls of an action to GitHub itself.
+
+### The network of a job
+
+A job reaches the hosts that `azci.json` at the top of the repository names, over https:
+
+```json
+{
+  "$schema": "https://azlin.io/schemas/azci-1.json",
+  "version": 1,
+  "network": {
+    "allow": ["registry.npmjs.org", { "host": "old.example.com", "tls": "classical" }],
+    "redirects": { "downloads.example.com": "https://worker.example.com/files" }
+  },
+  "secrets": {
+    "may_go_to": { "NPM_TOKEN": ["registry.npmjs.org"] },
+    "in_job": ["GPG_KEY"]
+  }
+}
+```
+
+`azci config` shows what the file opens, and `azci config approve` approves it for this machine. A new line is a new question. For a pull request the file of the branch it goes to counts. `azci config schema` prints the schema for an editor.
 
 Deploy the pages of the workflow to your own servers. The folder of `actions/upload-pages-artifact` goes to the network of [azproxy](/pages/proxy/docs) in place of `actions/deploy-pages`:
 

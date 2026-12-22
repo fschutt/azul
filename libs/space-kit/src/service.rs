@@ -770,7 +770,7 @@ impl Service {
         if !stuck.is_empty() {
             return refuse(
                 stuck,
-                "files that were sent wait in some spaces, and this member cannot take them in. Somebody who writes there does \
+                "files that were sent wait in some spaces, and this member cannot take them in. One of their managers does \
                  it by opening the space. They are",
             );
         }

@@ -23,6 +23,14 @@
 //!
 //! The journal is `journal.jsonl` in the pairing's state folder (0600), one JSON line per
 //! begin and per done, each flushed to the disk before the step goes on. Recovery empties it.
+//!
+//! It also says what the folder got from the drive since a base was saved last. The done line of a step
+//! that happened is marked `landed` and names the base the pass worked from; a saved base adds a line
+//! `saved`. A pass that was cut before it saved its base leaves landed steps behind
+//! ([`Journal::landed`]). Recovery keeps them, and the next pass takes them into its base - when that is
+//! still the very base they name. A base that was written since (a file opened, freed or kept, a new
+//! pairing) or that is gone makes them worthless: a step replayed onto another base would read a file
+//! that is not here as the user's delete.
 
 use std::{
     fs,
@@ -49,8 +57,14 @@ pub const JOURNAL_FILE: &str = "journal.jsonl";
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "kebab-case")]
 pub enum Intent {
-    /// The drive's version of `key` (BLAKE3 `hash`) comes down through a temp file beside it.
-    Download { key: String, hash: String },
+    /// The drive's version of `key` (BLAKE3 `hash`, its executable bit) comes down through a temp file
+    /// beside it.
+    Download {
+        key: String,
+        hash: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        exec: bool,
+    },
     /// This side's version of `key` (BLAKE3 `hash`) is renamed to `copy`, which the commit
     /// named already.
     Conflict {
@@ -80,6 +94,9 @@ pub enum Intent {
     /// the file's own folder) before it removes it. A kill between the rename and the unlink leaves
     /// the file there under a name nobody lists; recovery puts it back (X-DELTA-SYNC6-5).
     Evict { key: String, aside: String },
+    /// `from` was renamed to `to` in one step (the drive moved it). Written down when it is done only:
+    /// one rename leaves nothing to finish.
+    Move { from: String, to: String },
 }
 
 impl Intent {
@@ -92,7 +109,7 @@ impl Intent {
             | Intent::Trash { key, .. }
             | Intent::Replace { key, .. }
             | Intent::Evict { key, .. } => key,
-            Intent::CaseRename { from, .. } => from,
+            Intent::CaseRename { from, .. } | Intent::Move { from, .. } => from,
         }
     }
 }
@@ -105,6 +122,15 @@ struct Line {
     intent: Option<Intent>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     done: bool,
+    /// With `done`: the step happened (a step that failed is done as well).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    landed: bool,
+    /// With `landed`: the base the pass worked from.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    base: String,
+    /// The base was saved: it knows every step before this line.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    saved: bool,
 }
 
 /// A step begun, to be marked done.
@@ -154,21 +180,140 @@ impl Journal {
             id,
             intent: Some(intent),
             done: false,
+            landed: false,
+            base: String::new(),
+            saved: false,
         })?;
         Ok(Ticket(id))
     }
 
-    /// The step of `ticket` is done.
+    /// The step of `ticket` is over; `landed`: it happened, in a pass that works from this base.
     ///
     /// # Errors
     ///
     /// When it cannot be written (recovery then finds the step done on disk and leaves it).
-    pub fn done(&self, ticket: Ticket) -> CloudResult<()> {
+    pub fn done(&self, ticket: Ticket, landed: Option<&str>) -> CloudResult<()> {
         self.append(&Line {
             id: ticket.0,
             intent: None,
             done: true,
+            landed: landed.is_some(),
+            base: landed.unwrap_or_default().to_string(),
+            saved: false,
         })
+    }
+
+    /// Writes down a step that happened and had nothing to say before it ([`Intent::Move`]), in a pass
+    /// that works from `base`.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot be written.
+    pub fn happened(&self, intent: Intent, base: &str) -> CloudResult<()> {
+        let id = self.next.fetch_add(1, Ordering::SeqCst);
+        self.append(&landed_line(id, intent, base))
+    }
+
+    /// The base was saved: it knows every step that landed before.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot be written.
+    pub fn saved(&self) -> CloudResult<()> {
+        if self.landed_lines().is_empty() {
+            return Ok(());
+        }
+        self.append(&Line {
+            id: self.next.fetch_add(1, Ordering::SeqCst),
+            intent: None,
+            done: true,
+            landed: false,
+            base: String::new(),
+            saved: true,
+        })
+    }
+
+    /// Forgets the landed steps of passes that worked from another base than `base` (at a pass's start,
+    /// right after its recovery: no step is open then). They must go and not only be passed over: a base
+    /// with the old name - the rules as they were before - may come back.
+    ///
+    /// # Errors
+    ///
+    /// When the journal cannot be written.
+    pub fn keep_of(&self, base: Option<&str>) -> CloudResult<()> {
+        let all = self.landed_lines();
+        let stay: Vec<(Intent, String)> =
+            all.iter().filter(|(_, of)| base == Some(of.as_str())).cloned().collect();
+        if stay.len() == all.len() {
+            return Ok(());
+        }
+        let _held = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        self.keep_only(stay)
+    }
+
+    /// The base `was` has the name `now`: an edit of the app put a new file in its place, and what landed
+    /// is as true for it - but for the keys `gone`, which the edit was about. (The caller holds the
+    /// pass's lock.)
+    ///
+    /// # Errors
+    ///
+    /// When the journal cannot be written.
+    pub fn carry(&self, was: &str, now: &str, gone: &dyn Fn(&str) -> bool) -> CloudResult<()> {
+        let all = self.landed_lines();
+        if all.iter().all(|(_, of)| of != was) || !self.open_steps().is_empty() {
+            return Ok(());
+        }
+        let stay = all
+            .into_iter()
+            .filter(|(step, of)| of == was && !gone(step.key()))
+            .map(|(step, _)| (step, now.to_string()))
+            .collect();
+        let _held = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        self.keep_only(stay)
+    }
+
+    /// Writes the journal anew with these landed steps alone (the caller holds the lock).
+    fn keep_only(&self, landed: Vec<(Intent, String)>) -> CloudResult<()> {
+        let mut text = String::new();
+        for (id, (intent, base)) in (1..).zip(landed) {
+            text.push_str(&serde_json::to_string(&landed_line(id, intent, &base)).unwrap_or_default());
+            text.push('\n');
+        }
+        crate::state::write_atomic(&self.path, text.as_bytes(), true).with_context(|| self.path.display())
+    }
+
+    /// The steps that happened here in passes that worked from `base` and saved none after it, oldest
+    /// first: what came down, went to the trash or was renamed. None after a pass that ran to its end.
+    #[must_use]
+    pub fn landed(&self, base: &str) -> Vec<Intent> {
+        self.landed_lines()
+            .into_iter()
+            .filter(|(_, of)| of == base)
+            .map(|(step, _)| step)
+            .collect()
+    }
+
+    /// Every landed step since a base was saved last, with the base its pass worked from.
+    fn landed_lines(&self) -> Vec<(Intent, String)> {
+        let mut begun: std::collections::BTreeMap<u64, Intent> = std::collections::BTreeMap::new();
+        let mut out = Vec::new();
+        for line in read_lines(&self.path) {
+            if line.saved {
+                out.clear();
+            }
+            if let Some(intent) = line.intent {
+                begun.insert(line.id, intent);
+            }
+            if line.landed && !line.base.is_empty() {
+                out.extend(begun.remove(&line.id).map(|step| (step, line.base)));
+            }
+        }
+        out.retain(|(step, _)| !matches!(step, Intent::Replace { .. } | Intent::Evict { .. }));
+        // The steps of an older base than the newest are of no use to anybody.
+        if let Some(newest) = out.last().map(|(_, base)| base.clone()) {
+            out.retain(|(_, base)| *base == newest);
+        }
+        out
     }
 
     fn append(&self, line: &Line) -> CloudResult<()> {
@@ -232,13 +377,29 @@ impl Journal {
                 )),
             }
         }
+        let landed = self.landed_lines();
         let _held = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        if !landed.is_empty() {
+            return self.keep_only(landed).map(|()| out);
+        }
         match fs::remove_file(&self.path) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e).with_context(|| self.path.display()),
         }
         Ok(out)
+    }
+}
+
+/// The one line of a step that happened.
+fn landed_line(id: u64, intent: Intent, base: &str) -> Line {
+    Line {
+        id,
+        intent: Some(intent),
+        done: true,
+        landed: true,
+        base: base.to_string(),
+        saved: false,
     }
 }
 
@@ -338,7 +499,7 @@ fn recover_one(tree: &Root, intent: &Intent, out: &mut Recovery, point: &dyn Fn(
                 ));
             }
         }
-        Intent::Trash { .. } => {}
+        Intent::Trash { .. } | Intent::Move { .. } => {}
         Intent::Replace { key, staged, slot } => recover_replace(tree, key, staged, slot, out),
         Intent::Evict { key, aside } => recover_evict(tree, key, aside, out),
         Intent::CaseRename { from, via, to } => {

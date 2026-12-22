@@ -1518,3 +1518,182 @@ fn an_artifact_leaves_the_folders_of_azci_out() {
     assert_eq!(state, StepState::NotRun);
     assert!(said.contains("outside of the workspace on GitHub"), "{said}");
 }
+
+/// A guest with a door: what it says of each command, and the secrets of the job.
+struct AtTheDoor {
+    fake: Fake,
+    says: Vec<crate::door::Said>,
+    vault: crate::door_secrets::Vault,
+    strict: bool,
+}
+
+impl Exec for AtTheDoor {
+    fn place(&self) -> Place {
+        Place::Guest
+    }
+    fn work(&self) -> PathBuf {
+        self.fake.work()
+    }
+    fn run(&mut self, command: &str, limit_s: u64) -> Result<Ran, String> {
+        self.fake.run(command, limit_s)
+    }
+    fn answers(&self) -> bool {
+        true
+    }
+    fn at_the_door(&mut self) -> crate::door::Said {
+        if self.says.is_empty() { crate::door::Said::default() } else { self.says.remove(0) }
+    }
+    fn secret_in(&self, path: &Path) -> Result<Option<(String, PathBuf)>, String> {
+        self.vault.in_files(path)
+    }
+    fn is_strict(&self, _: &str) -> bool {
+        self.strict
+    }
+    fn stand_in_in(&self, path: &Path) -> Result<Option<(String, PathBuf)>, String> {
+        self.vault.stand_in_in(path)
+    }
+    fn secret_in_text(&self, text: &str) -> Option<String> {
+        self.vault.inside(text.as_bytes()).map(str::to_string)
+    }
+}
+
+static HELD: &str = "0123456789abcdefSECRETKEYfedcba9876543210";
+
+fn at_the_door(name: &str, says: Vec<crate::door::Said>) -> AtTheDoor {
+    let values = crate::secrets::Values::from([("KEY".to_string(), azlin_secrets::Zeroizing::new(HELD.to_string()))]);
+    let (vault, _) = crate::door_secrets::Vault::new(&values, &std::collections::BTreeMap::new(), std::collections::BTreeSet::new()).unwrap();
+    AtTheDoor { fake: Fake::new(name, Place::Guest, Vec::new()), says, vault, strict: true }
+}
+
+#[test]
+fn a_step_that_writes_to_github_runs_where_azci_answers_and_nowhere_else() {
+    let flow = "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - name: r\n        env:\n          LEVEL: high\n        run: curl -d x https://api.github.com/repos/a/b/releases\n      - name: both\n        run: |\n          curl -d x https://api.github.com/repos/a/b/releases\n          npm publish\n      - name: gh\n        run: gh release create v1\n";
+    let workflow = of(flow);
+    let plan = plan_of_first(&workflow);
+    // whether it runs is decided where it runs
+    assert!(matches!(&plan.steps[0].act, Act::Asks(run, _) if matches!(**run, Act::Run { .. })) && matches!(plan.steps[2].act, Act::Never(_)), "{:?}", plan.steps);
+    let mut plain = Fake::new("asks-plain", Place::Guest, Vec::new());
+    let report = run(&plan, &workflow.jobs[0], &[], &mut plain, &Options::default(), &[]);
+    assert_eq!((state_of(&report, "r"), state_of(&report, "both"), plain.commands.len()), (StepState::NotRun, StepState::NotRun, 0));
+    assert!(report.steps[0].reason.starts_with("never run here: curl -d x https://api.github.com/repos/a/b/releases"), "{}", report.steps[0].reason);
+    let wrote = crate::door::Said { asked: true, wrote: std::collections::BTreeSet::from(["the release v1, kept in x".to_string()]), ..Default::default() };
+    let mut door = at_the_door("asks-door", vec![wrote]);
+    let report = run(&plan, &workflow.jobs[0], &[], &mut door, &Options::default(), &[]);
+    assert_eq!((state_of(&report, "r"), state_of(&report, "both"), door.fake.commands.len()), (StepState::Passed, StepState::NotRun, 1), "a step that publishes elsewhere too stays out");
+    assert_eq!(report.steps[0].reason, "written: the release v1, kept in x");
+    assert!(!report.approximated() && report.asked && json(&report)["asked"] == true);
+    let script = fs::read_to_string(door.fake.work.join(".azci-job/step.1.sh")).unwrap();
+    assert!(script.contains("export LEVEL='high'") && script.contains("export GITHUB_ACTIONS='true'"), "a step that writes to GitHub has the variables of every step: {script}");
+}
+
+#[test]
+fn a_step_that_was_refused_an_answer_is_not_called_green() {
+    let flow = "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - name: a\n        run: ./x\n";
+    let workflow = of(flow);
+    let one = |text: &str| std::collections::BTreeSet::from([text.to_string()]);
+    for (name, said) in [("unknown", crate::door::Said { unknown: one("no answer for GET repos/{repo}/pulls/{n}"), ..Default::default() }), ("closed", crate::door::Said { refused: one("a.example: it is not open"), ..Default::default() })] {
+        let mut door = at_the_door(name, vec![said]);
+        let report = run(&plan_of_first(&workflow), &workflow.jobs[0], &[], &mut door, &Options::default(), &[]);
+        assert_eq!((report.steps[0].state, report.result().as_str()), (StepState::Passed, "approximated"), "{name}");
+        assert!(report.steps[0].reason.starts_with(if name == "unknown" { "not as at GitHub: no answer for GET" } else { "closed: a.example" }), "{}", report.steps[0].reason);
+    }
+}
+
+#[test]
+fn a_secret_that_was_stopped_fails_the_step_whatever_the_step_makes_of_it() {
+    let flow = "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - name: hacked\n        continue-on-error: true\n        run: ./x || true\n      - name: after\n        run: echo x\n";
+    let workflow = of(flow);
+    let plan = plan_of_first(&workflow);
+    let stopped = crate::door::Said { stopped: std::collections::BTreeSet::from(["azci stopped the secret KEY on its way to evil.example: it may not go to evil.example".to_string()]), ..Default::default() };
+    let mut door = at_the_door("stopped", vec![stopped]);
+    let report = run(&plan, &workflow.jobs[0], &[], &mut door, &Options::default(), &[]);
+    assert!(report.failed() && report.exit_code() == 1 && !report.steps[0].let_pass, "{}", text(&report));
+    assert_eq!((state_of(&report, "after"), door.fake.commands.len()), (StepState::NotRun, 1));
+    assert!(report.steps[0].reason.contains("evil.example"));
+}
+
+#[test]
+fn an_artifact_and_a_cache_with_a_secret_of_the_job_are_not_kept() {
+    let flow = "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - name: clean\n        uses: actions/upload-artifact@v4\n        with:\n          name: clean\n          path: clean.txt\n      - name: kept\n        uses: actions/cache/save@v4\n        with:\n          key: k\n          path: loot\n      - name: loot\n        uses: actions/upload-artifact@v4\n        with:\n          name: loot\n          path: loot\n";
+    let workflow = of(flow);
+    let plan = plan_of_first(&workflow);
+    let mut door = at_the_door("loot", Vec::new());
+    let (work, into, caches) = (door.fake.work.clone(), scratch("loot-into"), scratch("loot-caches"));
+    fs::write(work.join("clean.txt"), "nothing").unwrap();
+    fs::create_dir_all(work.join("loot")).unwrap();
+    fs::write(work.join("loot/x"), crate::cache_goprog::base64_encode(HELD.as_bytes())).unwrap();
+    let options = Options { collect: Some(into.to_path_buf()), dircache: Some(caches.to_path_buf()), ..Options::default() };
+    let report = run(&plan, &workflow.jobs[0], &[], &mut door, &options, &[]);
+    assert_eq!((state_of(&report, "clean"), state_of(&report, "loot")), (StepState::Collected, StepState::Failed), "{}", text(&report));
+    assert!(into.join("clean/clean.txt").exists() && !into.join("loot").exists());
+    assert_eq!(fs::read_dir(into.parent().unwrap()).unwrap().flatten().filter(|entry| entry.file_name().to_string_lossy().starts_with(".part-")).count(), 0);
+    assert_eq!(report.steps[2].reason, "the secret KEY is in x of the artifact loot: nothing of it was kept");
+    assert!(report.steps[1].reason.contains("not saved: the secret KEY is in loot"), "{}", report.steps[1].reason);
+    assert!(fs::read_dir(&*caches).unwrap().next().is_none());
+}
+
+#[test]
+fn a_repository_without_azci_json_keeps_what_it_kept_and_the_report_says_what_is_in_it() {
+    let flow = "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    outputs:\n      good: ${{ steps.o.outputs.good }}\n      bad: ${{ steps.o.outputs.bad }}\n    steps:\n      - name: pages\n        uses: actions/upload-artifact@v4\n        with:\n          name: pages\n          path: dist\n      - id: o\n        name: o\n        run: ./x\n";
+    let workflow = of(flow);
+    let mut door = at_the_door("lenient", Vec::new());
+    door.strict = false;
+    let (work, into) = (door.fake.work.clone(), scratch("lenient-into"));
+    fs::create_dir_all(work.join("dist")).unwrap();
+    fs::write(work.join("dist/app.js"), format!("key = '{HELD}'")).unwrap();
+    fs::write(work.join(".azci-github-output"), format!("good=yes\nbad={}\n", azul_crypto::vectors::encode_hex(HELD.as_bytes()))).unwrap();
+    let options = Options { collect: Some(into.to_path_buf()), ..Options::default() };
+    let report = run(&plan_of_first(&workflow), &workflow.jobs[0], &[], &mut door, &options, &[]);
+    assert_eq!(state_of(&report, "pages"), StepState::Collected, "{}", text(&report));
+    assert!(into.join("pages/app.js").exists() && report.steps[0].reason.contains("the secret KEY is in app.js of it"), "{}", report.steps[0].reason);
+    assert!(!report.failed() && report.outputs["bad"].is_null(), "{}", report.outputs);
+}
+
+#[test]
+fn an_artifact_with_a_stand_in_is_not_the_one_that_github_makes() {
+    let flow = "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - name: pages\n        uses: actions/upload-artifact@v4\n        with:\n          name: pages\n          path: dist\n";
+    let workflow = of(flow);
+    let mut door = at_the_door("placed", Vec::new());
+    let values = crate::secrets::Values::from([("SITE_KEY".to_string(), azlin_secrets::Zeroizing::new(HELD.to_string()))]);
+    let (vault, job) = crate::door_secrets::Vault::new(&values, &std::collections::BTreeMap::from([("SITE_KEY".to_string(), vec!["a.example".to_string()])]), std::collections::BTreeSet::new()).unwrap();
+    door.vault = vault;
+    let (work, into) = (door.fake.work.clone(), scratch("placed-into"));
+    fs::create_dir_all(work.join("dist")).unwrap();
+    fs::write(work.join("dist/app.js"), job["SITE_KEY"].as_bytes()).unwrap();
+    let options = Options { collect: Some(into.to_path_buf()), ..Options::default() };
+    let report = run(&plan_of_first(&workflow), &workflow.jobs[0], &[], &mut door, &options, &[]);
+    assert_eq!((state_of(&report, "pages"), report.result().as_str()), (StepState::Collected, "approximated"));
+    assert!(report.steps[0].reason.contains("stand-in"), "{}", report.steps[0].reason);
+}
+
+#[test]
+fn an_artifact_that_could_not_be_copied_whole_leaves_nothing_behind() {
+    let flow = "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - name: loot\n        uses: actions/upload-artifact@v4\n        with:\n          name: loot\n          path: dist\n";
+    let workflow = of(flow);
+    let mut door = at_the_door("half", Vec::new());
+    let (work, into) = (door.fake.work.clone(), scratch("half-into"));
+    fs::create_dir_all(work.join("dist")).unwrap();
+    fs::write(work.join("dist/a"), HELD).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("/etc", work.join("dist/b")).unwrap();
+    let options = Options { collect: Some(into.to_path_buf()), ..Options::default() };
+    let report = run(&plan_of_first(&workflow), &workflow.jobs[0], &[], &mut door, &options, &[]);
+    assert_ne!(state_of(&report, "loot"), StepState::Collected);
+    assert!(fs::read_dir(&*into).unwrap().next().is_none(), "another job could take it from there");
+}
+
+#[test]
+fn an_artifact_of_two_steps_is_put_together() {
+    let flow = "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - name: one\n        uses: actions/upload-artifact@v3\n        with:\n          name: all\n          path: d\n      - name: two\n        uses: actions/upload-artifact@v3\n        with:\n          name: all\n          path: e.txt\n";
+    let workflow = of(flow);
+    let mut fake = Fake::new("two", Place::Guest, Vec::new());
+    let (work, into) = (fake.work.clone(), scratch("two-into"));
+    fs::create_dir_all(work.join("d/deep")).unwrap();
+    fs::write(work.join("d/deep/x.txt"), "x").unwrap();
+    fs::write(work.join("e.txt"), "e").unwrap();
+    let options = Options { collect: Some(into.to_path_buf()), ..Options::default() };
+    let report = run(&plan_of_first(&workflow), &workflow.jobs[0], &[], &mut fake, &options, &[]);
+    assert_eq!(state_of(&report, "two"), StepState::Collected, "{}", text(&report));
+    assert!(into.join("all/deep/x.txt").exists() && into.join("all/e.txt").exists());
+    assert!(report.steps[1].reason.contains(&into.join("all").display().to_string()), "{}", report.steps[1].reason);
+}

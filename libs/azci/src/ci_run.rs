@@ -176,6 +176,9 @@ static NOT_FOR_THE_EVENT: &str = "its `if:` is false for this event";
 /// What the note of a passed job begins with, behind its result, when a step of it did not run and nobody knows whether it had to.
 pub static STEP_LEFT_OUT: &str = "a step was left out, because its `if` is not known: ";
 
+/// What the note of a passed job says when a step asked GitHub or a host: the next time the answer can be another one, so the job is not remembered.
+pub static ASKED: &str = "it asked GitHub or a host";
+
 /// Why a job did not run, in one word for a program: `if` its own condition, `need` a job before it, `github` only GitHub runs it, `publishes`
 /// it sends something out, so all of it stayed out, its other steps too.
 fn left_out(entries: &[Entry], entry: &Entry, end: &Final) -> Option<&'static str> {
@@ -217,7 +220,9 @@ pub fn fate_of(workflow: &Workflow, job: &Job, verdict: Option<&JobVerdict>, lis
     match job_run::plan_with(workflow, job, Unknown::Skip, listing) {
         Ok(plan) => {
             let publishes = plan.steps.iter().find_map(|s| match &s.act {
-                Act::Never(why) => {
+                // azci answers for GitHub: the step runs
+                Act::Asks(..) if listing.answers() => None,
+                Act::Never(why) | Act::Asks(_, why) => {
                     // a step with no name is called `step N`: the number says it
                     let label = if s.label.starts_with("step ") { String::new() } else { format!(" {}", s.label) };
                     Some(format!("step {}{label} publishes, and a run here never publishes: {why}", s.number))
@@ -317,7 +322,7 @@ pub fn entries_of(file: &Path, workflow: &Workflow, report: &check::Report, verd
             let cacheable = job.reusable.is_none()
                 && !names_a_publisher(job)
                 && !reads_the_event(job, planned.as_ref())
-                && planned.as_ref().is_some_and(|p| !p.steps.iter().any(|s| matches!(s.act, Act::Never(_)) || moves(&s.act)));
+                && planned.as_ref().is_some_and(|p| !p.steps.iter().any(|s| matches!(s.act, Act::Never(_) | Act::Asks(..)) || moves(&s.act)));
             Entry {
                 file: file.to_path_buf(),
                 key: job.key.clone(),
@@ -611,7 +616,7 @@ pub fn drive_patient(
                         done.note = [done.note.as_str(), &format!("(second try: {first})")].iter().filter(|part| !part.is_empty()).copied().collect::<Vec<_>>().join(" ");
                     }
                     // a job with a step that nobody can say of whether it had to run is not remembered: `unchanged` would lose that word
-                    if use_memory && done.end == Final::Passed && !done.note.contains(STEP_LEFT_OUT) {
+                    if use_memory && done.end == Final::Passed && !done.note.contains(STEP_LEFT_OUT) && !done.note.contains(ASKED) {
                         memory.remember(&name, &entries[at], &done);
                     }
                     State::Done(done)
@@ -1107,6 +1112,9 @@ pub fn outcome_of(exit: Option<i32>, report: &str) -> (Final, String) {
             if let Some(step) = open {
                 note = format!("{note} {STEP_LEFT_OUT}{}", plain(&format!("step {} {}", step["n"], step["label"].as_str().unwrap_or(""))));
             }
+            if doc["asked"] == true {
+                note = format!("{note} {ASKED}").trim_start().to_string();
+            }
             (Final::Passed, note)
         }
         Some(1) => (Final::Failed(step_with("failed").unwrap_or_else(|| "a step failed".to_string())), String::new()),
@@ -1194,6 +1202,8 @@ pub struct Spawner {
     pub store: Option<Store>,
     /// The secrets of the run: a job gets the ones it reads.
     pub secrets: ci_secrets::Held,
+    /// The file with the inputs of the dispatch.
+    pub inputs: Option<PathBuf>,
 }
 
 struct Child1 {
@@ -1294,6 +1304,9 @@ impl Launcher for Spawner {
             command.env_remove(name);
         }
         command.env(crate::github::OF_A_RUN, "1");
+        if let Some(file) = &self.inputs {
+            command.env(crate::github::INPUTS_FILE, file);
+        }
         if let Some(at) = &self.reference {
             command.envs(at.variables());
         }
@@ -1320,7 +1333,7 @@ impl Launcher for Spawner {
 // ---------------------------------------------------------------------------------------------------------------
 // the command
 
-const USAGE: &str = "usage: azci run [ci:push | ci:pr | ci:EVENT | FILE.yml...] [--ref REF] [--as FULLREF [--base BRANCH] [--head BRANCH] [--action WORD]] [--node NAME|here] [--parallel N] [--secret NAME]... [--logs-to PLACE] [--artifacts-to PLACE] [--pages-to NETWORK[/HOST] [--pages-percent N]] [--no-cache] [--bust-cache NAME,NAME|all] [--dry] [--json] [--manifest FILE]";
+const USAGE: &str = "usage: azci run [ci:push | ci:pr | ci:EVENT | FILE.yml...] [--input NAME=VALUE]... [--ref REF] [--as FULLREF [--base BRANCH] [--head BRANCH] [--action WORD]] [--node NAME|here] [--parallel N] [--secret NAME]... [--logs-to PLACE] [--artifacts-to PLACE] [--pages-to NETWORK[/HOST] [--pages-percent N]] [--no-cache] [--bust-cache NAME,NAME|all] [--dry] [--json] [--manifest FILE]";
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Arguments {
@@ -1348,6 +1361,10 @@ pub struct Arguments {
     /// `--pages-to NETWORK[/HOST]` and `--pages-percent N`.
     pub pages_to: Option<String>,
     pub pages_percent: Option<u8>,
+    /// `--input NAME=VALUE`: the run is one of `workflow_dispatch`, with these inputs.
+    pub inputs: Vec<String>,
+    /// The run was started by a call of a job (`start_dispatch`): it is one of `workflow_dispatch` also without an input.
+    pub dispatch: bool,
 }
 
 impl Arguments {
@@ -1372,6 +1389,7 @@ pub fn parse(args: &[String]) -> Result<Arguments, String> {
                 let text = it.value("--pages-percent")?;
                 out.pages_percent = Some(text.parse().ok().filter(|n| *n <= 100).ok_or_else(|| format!("--pages-percent {text:?}: a number from 0 to 100"))?);
             }
+            "--input" => out.inputs.push(it.value("--input")?),
             "--logs-to" => out.logs_to = Some(it.value("--logs-to")?),
             "--artifacts-to" => out.artifacts_to = Some(it.value("--artifacts-to")?),
             "--ref" => out.reference = Some(it.value("--ref")?),
@@ -1400,6 +1418,9 @@ pub fn parse(args: &[String]) -> Result<Arguments, String> {
             }
             file => out.files.push(file.to_string()),
         }
+    }
+    if !out.inputs.is_empty() && out.files.is_empty() {
+        return Err("--input goes with the workflow file that takes it".to_string());
     }
     if out.pages_percent.is_some() && out.pages_to.is_none() {
         return Err("--pages-percent goes with --pages-to".to_string());
@@ -1486,9 +1507,103 @@ fn forget_checkout(repo: &Path, tree: &Path) {
     let _ = Command::new("git").arg("-C").arg(repo).args(["worktree", "remove", "--force"]).arg(tree).output();
 }
 
+/// In the folder of a run: the inputs of its dispatch.
+static INPUTS_FILE: &str = "inputs.json";
+
+/// The inputs that [`start_dispatch`] left for the run in `dir`.
+fn given_inputs(dir: &Path) -> Result<Option<Vec<String>>, String> {
+    let file = dir.join(INPUTS_FILE);
+    if dir.as_os_str().is_empty() || !file.exists() {
+        return Ok(None);
+    }
+    let text = crate::fsio::read_text_capped(&file, 32 << 20)?;
+    serde_json::from_str(&text).map(Some).map_err(|_| format!("{}: that is no list of inputs", file.display()))
+}
+
+/// Whether a run is one of a pull request: by its event, or by the ref that it is for.
+pub fn is_pull(event: Option<&str>, at: Option<&RunRef>) -> bool {
+    event.is_some_and(|name| name.starts_with("pull_request")) || at.is_some_and(|at| at.what() == ci_ref::Kind::Pull)
+}
+
+/// In the folder of the first run of a family: a line for each run that its jobs started.
+static STARTS_FILE: &str = "starts";
+/// The variable that names that first run.
+pub static FAMILY: &str = "AZCI_CI_FAMILY";
+/// The most runs that the jobs of one family start, however many jobs there are.
+const MOST_STARTS: usize = 20;
+
+/// The folder of the repository itself, for a checkout that is a worktree of it.
+fn main_worktree(root: &Path) -> PathBuf {
+    let out = Command::new("git").arg("-C").arg(root).args(["worktree", "list", "--porcelain"]).output();
+    let text = out.ok().filter(|out| out.status.success()).map(|out| String::from_utf8_lossy(&out.stdout).into_owned()).unwrap_or_default();
+    // the first one is the repository; a bare one has no files
+    let first: Vec<&str> = text.lines().take_while(|line| !line.is_empty()).collect();
+    first.first().and_then(|line| line.strip_prefix("worktree ")).filter(|_| !first.contains(&"bare")).map(PathBuf::from).filter(|path| path.is_dir()).unwrap_or_else(|| root.to_path_buf())
+}
+
+/// Starts the run of a workflow file as a call of a job asks for it (`gh workflow run`), and does not wait for it. `depth` says how many runs
+/// started one another before this one, `family` names the first of them. The inputs go over a file: they are on no command line.
+pub fn start_dispatch(store: &Store, root: &Path, file: &str, reference: &str, inputs: &[(String, String)], depth: usize, family: Option<&str>) -> Result<String, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    start_with(&exe, store, root, file, reference, inputs, depth, family)
+}
+
+/// [`start_dispatch`] with the program named.
+#[allow(clippy::too_many_arguments)]
+fn start_with(exe: &Path, store: &Store, root: &Path, file: &str, reference: &str, inputs: &[(String, String)], depth: usize, family: Option<&str>) -> Result<String, String> {
+    if let Some(folder) = family.and_then(Code::parse).map(|code| store.root.join("ci").join(code.to_string())).filter(|folder| folder.is_dir()) {
+        crate::fsio::locked(&folder.join(STARTS_FILE), || {
+            let list = folder.join(STARTS_FILE);
+            if read_capped(&list, 1 << 16).lines().count() >= MOST_STARTS {
+                return Err(format!("the jobs of one run start at most {MOST_STARTS} runs"));
+            }
+            crate::private::append(&list).and_then(|mut out| std::io::Write::write_all(&mut out, format!("{file}\n").replace('\r', "").as_bytes())).map_err(|e| crate::fsio::io_error(&list, &e))
+        })?;
+    }
+    let list: Vec<String> = inputs.iter().map(|(name, value)| format!("{name}={value}")).collect();
+    // said before anything starts
+    Event::from_args(Some("workflow_dispatch"), &list)?;
+    let (run, dir) = new_run(store)?;
+    let failed = |e: std::io::Error| format!("the run {run}: {e}");
+    crate::private::write(&dir.join(INPUTS_FILE), json!(list).to_string()).map_err(failed)?;
+    let log = crate::private::create(&dir.join("dispatch.log")).map_err(failed)?;
+    // the worktree of this run goes when this run ends: the new one starts in the repository itself
+    let root = &main_worktree(root);
+    // whoever looks for the run finds it from now on
+    let about = json!({"origin": crate::github::origin(root), "event_name": "workflow_dispatch", "files": [file], "name": job_run::workflow_name(&root.join(file).display().to_string()), "starting": true});
+    crate::runs_view::note_run(&dir, file, root, Some(&crate::github::ref_name(reference)).map(|name| name.trim_start_matches("refs/remotes/origin/")), &[], about);
+    let begun = || crate::runs_view::about(&dir)["starting"] != true;
+    let mut command = Command::new(exe);
+    // the file first: by it `azci run` knows a run of workflows from a job of one command
+    command.args(["run", file, "--run", &run.to_string(), "--ref", reference]);
+    // what this process knows of its own run is not about the new one
+    for (name, _) in crate::environment::variables() {
+        if name.starts_with("GITHUB_") || name.starts_with("AZCI_CI_") || name == crate::github::EVENT_FILE || name == crate::sched::JOBSERVER_VARIABLE || name == crate::stats::READY_VARIABLE {
+            command.env_remove(&name);
+        }
+    }
+    command.env("AZCI_HOME", &store.root).env(crate::door_guest::DEPTH, depth.to_string()).env(FAMILY, family.unwrap_or(&run.to_string())).current_dir(root).stdin(Stdio::null()).stdout(log.try_clone().map_err(failed)?).stderr(log);
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let mut child = command.spawn().map_err(failed)?;
+    // a run that ends before it has a plan did not start, and nobody is told that it did
+    let began = Instant::now();
+    while !begun() && began.elapsed() < Duration::from_secs(30) {
+        if child.try_wait().map_err(failed)?.is_some() && !begun() {
+            crate::runs_view::forget(&dir);
+            let log = read_capped(&dir.join("dispatch.log"), 1 << 20);
+            let why = log.lines().rev().map(str::trim).find(|line| !line.is_empty()).unwrap_or("it said nothing");
+            return Err(format!("the run {run} did not start: {}", plain(&crate::textfmt::cut(why, 300))));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::spawn(move || child.wait());
+    Ok(run.to_string())
+}
+
 /// `azci run ci:EVENT ...` and `azci run FILE.yml ...`
 pub fn run_command(store: &Store, args: &[String]) -> Result<u8, String> {
-    let options = parse(args)?;
+    let mut options = parse(args)?;
     // a place that is none is said before anything runs
     let place = |text: &Option<String>| text.as_deref().map(crate::ci_outputs::place_of).transpose();
     let places = (place(&options.logs_to)?, place(&options.artifacts_to)?);
@@ -1520,6 +1635,9 @@ pub fn run_command(store: &Store, args: &[String]) -> Result<u8, String> {
         let _ = crate::private::write(&dir.join("run.pid"), std::process::id().to_string());
         Some(crate::fsio::lock_file_for(&dir.join(LOCK), Duration::from_secs(5))?.ok_or("another process drives this run already")?)
     };
+    if let Some(inputs) = given_inputs(&dir)? {
+        (options.inputs, options.dispatch) = (inputs, true);
+    }
     let (root, tree) = match &options.reference {
         Some(reference) => {
             let tree = checkout_of(&repo, reference, &dir)?;
@@ -1577,12 +1695,24 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
             let event = Event::from_args(Some(&name), &[])?;
             (selection.files, event, word.to_string())
         }
+        // inputs make it the run of a dispatch
+        None if !options.inputs.is_empty() || options.dispatch => (options.files.iter().map(PathBuf::from).collect(), Event::from_args(Some("workflow_dispatch"), &options.inputs)?, options.files.join(", ")),
         None => (options.files.iter().map(PathBuf::from).collect(), None, options.files.join(", ")),
     };
     let catalogue = check::catalogue_of(&options.manifests)?;
     check::require_tool_list(&catalogue)?;
     let table = apt::Table::builtin();
+    // the door of a job answers for GitHub and reaches what azci.json opens, when the engine of this machine has a way to it
+    let doors = crate::door_guest::machine_has_one(store, !options.dry);
     let listing = Listing::new(root);
+    let pull = is_pull(event.as_ref().map(|event| event.name.as_str()), at);
+    let opened = crate::azci_approve::load(&store.root, root, pull.then_some(at))?;
+    opened.notes.iter().for_each(|line| eprintln!("AzCI: {}", plain(line)));
+    // with the token of the user the calls go to GitHub, and a script writes there only when azci.json says so
+    let answers = doors && (!options.wanted.names.iter().any(|name| name == crate::action_context::TOKEN) || opened.rules.github() == crate::azci_json::Answer::GitHub);
+    let listing = listing.answering(answers);
+    // nobody knows who wrote a pull request: it gets the secrets that the command line names and no other
+    let from_stores = if pull { Vec::new() } else { opened.rules.from_stores() };
     let mut entries: Vec<Entry> = Vec::new();
     // what the restore steps of the step cache would say: only a plan that is shown asks the index of the entries
     let mut step_lines: Vec<String> = Vec::new();
@@ -1591,11 +1721,13 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
         (crate::step_plan::open_cache(), run_info)
     });
     for file in &files {
-        let (workflow, _) = check::read_for(file, event.as_ref(), at, true)?;
-        let mut report = check::check_here(&workflow, &catalogue, Some(root));
+        // the file of the commit that is run, and not of the folder that the command was typed in
+        let read = if options.reference.is_some() && word.is_none() && file.is_relative() { root.join(file) } else { file.clone() };
+        let (workflow, _) = check::read_for(&read, event.as_ref(), at, true)?;
+        let mut report = check::check_reaching(&workflow, &catalogue, Some(root), if doors { crate::door_reach::Reach::new(opened.rules.clone()) } else { crate::door_reach::Reach::none() });
         // a secret that is handed over is no reason to leave the job to GitHub, where the job reads it in a way that works here
         report.demands.retain(|d| {
-            let given = d.kind == crate::ready::Ask::Secret && options.wanted.names.contains(&d.what);
+            let given = d.kind == crate::ready::Ask::Secret && (options.wanted.names.contains(&d.what) || from_stores.iter().any(|(name, ..)| *name == d.what));
             !(given && workflow.jobs.iter().filter(|j| j.key == d.job).all(|j| ci_secrets::read_by(j).contains(&d.what)))
         });
         // with a place for the pages, the actions that prepare them are served here
@@ -1621,7 +1753,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     let mut at_start = None;
     match ci_cache::Tree::read(root) {
         Ok(tree) => {
-            let prints = ci_cache::prints(&entries, &tree, root, &ci_cache::engine_mark(), &ci_cache::about(event.as_ref().map(|e| e.name.as_str()), at));
+            let prints = ci_cache::prints(&entries, &tree, root, &ci_cache::engine_mark(), &about_event(event.as_ref(), at));
             for (entry, print) in entries.iter_mut().zip(prints) {
                 entry.print = print;
             }
@@ -1638,7 +1770,18 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
         at_start,
     };
     for entry in &mut entries {
-        entry.secrets.retain(|name| options.wanted.names.contains(name));
+        entry.secrets.retain(|name| options.wanted.names.contains(name) || from_stores.iter().any(|(there, ..)| there == name));
+    }
+    // what another machine does not know
+    let here = if !options.inputs.is_empty() {
+        Some("the run has inputs, and they are on the machine that starts it")
+    } else if opened.file.is_some() {
+        Some("its azci.json is approved on the machine that starts the run")
+    } else {
+        None
+    };
+    if let Some(why) = here {
+        entries.iter_mut().filter(|entry| entry.stays.is_none()).for_each(|entry| entry.stays = Some(why.to_string()));
     }
     let use_memory = options.leaves_out_unchanged_jobs();
     let mesh = Mesh::ask(store, options.node.as_deref())?;
@@ -1685,7 +1828,13 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
         jobserver: None,
         store: Some(store.clone()),
         secrets: ci_secrets::Held::default(),
+        inputs: None,
     };
+    if !options.inputs.is_empty() {
+        let file = dir.join(INPUTS_FILE);
+        crate::private::write(&file, json!(options.inputs).to_string()).map_err(|e| format!("{}: {e}", file.display()))?;
+        spawner.inputs = Some(file);
+    }
     // the research scheduler: off unless the machine's ci.toml says `[sched] on = true`; then one pool of tokens for all jobs
     let sched = crate::sched::Config::load(&store.root);
     let mut host = if sched.on { start_sched(&store.root, &sched) } else { None };
@@ -1697,10 +1846,17 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
         _ => None,
     });
     let ids: Vec<&str> = entries.iter().map(|e| e.id.as_str()).collect();
-    crate::runs_view::note_run(dir, &label, &repository, on.as_deref(), &ids);
+    let named = |file: &PathBuf| if file.is_absolute() { file.strip_prefix(root).unwrap_or(file).display().to_string() } else { file.display().to_string() };
+    let origin = crate::github::origin(&repository);
+    let more = json!({
+        "number": next_number(store, run, origin.as_deref()), "origin": origin, "sha": crate::github::Facts::of(root).field("sha"), "event_name": event.as_ref().map_or("push", |event| event.name.as_str()),
+        "files": files.iter().map(named).collect::<Vec<_>>(), "name": files.first().filter(|_| files.len() == 1).map(|file| job_run::workflow_name(&root.join(file).display().to_string())),
+    });
+    crate::runs_view::note_run(dir, &label, &repository, on.as_deref(), &ids, more);
     // the values of the secrets, once for this machine and for each member: a member gets only what it may see
+    let from_read: Vec<_> = from_stores.into_iter().filter(|(name, ..)| entries.iter().any(|entry| entry.secrets.contains(name))).collect();
     let machines: Vec<String> = mesh.members().iter().map(|m| m.name.clone()).collect();
-    let held: Vec<ci_secrets::Held> = crate::secrets::for_run(&options.wanted, &machines)?
+    let held: Vec<ci_secrets::Held> = crate::secrets::for_run_from(&options.wanted, &from_read, &machines)?
         .into_iter()
         .zip(std::iter::once("here").chain(machines.iter().map(String::as_str)))
         .map(|(got, name)| match got {
@@ -1787,6 +1943,22 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
         return Ok(CANCELLED);
     }
     Ok(exit)
+}
+
+/// The number of a run among those of its repository on this machine, as `run_number` counts them.
+fn next_number(store: &Store, own: Code, origin: Option<&str>) -> u64 {
+    let folders = fs::read_dir(store.root.join("ci")).into_iter().flatten().flatten().filter(|entry| entry.file_name().to_str() != Some(&own.to_string()));
+    let abouts = folders.map(|entry| crate::runs_view::about(&entry.path())).filter(|about| about["origin"].as_str() == origin);
+    abouts.filter_map(|about| about["number"].as_u64()).max().unwrap_or(0).saturating_add(1)
+}
+
+/// What the print of a job knows of the event: the inputs of a dispatch too.
+fn about_event(event: Option<&Event>, at: Option<&RunRef>) -> String {
+    let about = ci_cache::about(event.map(|event| event.name.as_str()), at);
+    match event.filter(|event| !event.inputs.is_empty()) {
+        Some(event) => format!("{about} {}", json!(event.inputs)),
+        None => about,
+    }
 }
 
 /// The exit code of a run that was cancelled.

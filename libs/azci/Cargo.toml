@@ -67,7 +67,7 @@ turso = { package = "turso-azul", version = "0.7.4", default-features = false }
 aegis = { version = "0.9", features = ["pure-rust"], optional = true }
 # HTTPS in the program, for the tool store: ureq with the hybrid-only TLS policy of azlin-tls, the same versions and features as the
 # bridge and the routing library (same lock entries). gzip of the package indexes: flate2, the one of azlin-compress.
-azlin-tls = { path = "../../libs/tls", features = ["ureq"] }
+azlin-tls = { path = "../../libs/tls", features = ["ureq", "run-ca"] }
 ureq = { version = "3.3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 flate2 = "1"
 # The digests of the compile cache: one hash role, never a primitive.

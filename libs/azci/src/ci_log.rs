@@ -47,6 +47,15 @@ pub fn line(job: &Job, text: &str) {
     add(job, to_stderr(), format!("== {}\n", crate::terminal::plain(text)).as_bytes());
 }
 
+/// Copies the log of a step that has ended into the log of its job.
+pub fn whole(job: &Job, log: &std::path::Path) {
+    let (path, stderr, mut at) = (log.to_path_buf(), to_stderr(), 0);
+    while let Some(bytes) = piece(&path, at) {
+        at += bytes.len() as u64;
+        add(job, stderr, &bytes);
+    }
+}
+
 /// Copies the log of the step that runs into the log of its job, until it is dropped.
 pub struct Weave {
     stop: Arc<AtomicBool>,

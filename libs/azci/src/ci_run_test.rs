@@ -957,7 +957,7 @@ fn run_fake_for(name: &str, no_cache: bool, event: Option<&str>, reference: Opti
     let exe = fake_azci(&dir);
     let run = dir.join("run");
     fs::create_dir_all(run.join("art/build")).unwrap();
-    let mut spawner = Spawner { exe, root: dir.clone(), dir: run.clone(), no_cache, event: event.map(str::to_string), reference: reference.map(|full| RunRef::parse(full).unwrap()), bust: Vec::new(), jobserver: None, store: None, secrets: ci_secrets::Held::default() };
+    let mut spawner = Spawner { exe, root: dir.clone(), dir: run.clone(), no_cache, event: event.map(str::to_string), reference: reference.map(|full| RunRef::parse(full).unwrap()), bust: Vec::new(), jobserver: None, store: None, secrets: ci_secrets::Held::default(), inputs: None };
     let mut job = entry("test[linux]", &["build", "unseen"]);
     job.key = "test".to_string();
     job.file = PathBuf::from("/w/rust.yml");
@@ -1229,7 +1229,7 @@ fn a_job_that_asks_for_the_branch_in_another_way_starts_for_no_other_branch() {
 fn a_program_that_is_not_there_is_a_job_that_did_not_start() {
     let dir = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-ci-nospawn-{}", std::process::id())));
     fs::create_dir_all(&dir).unwrap();
-    let mut spawner = Spawner { exe: dir.join("not-there"), root: dir.clone(), dir: dir.clone(), no_cache: false, event: None, reference: None, bust: Vec::new(), jobserver: None, store: None, secrets: ci_secrets::Held::default() };
+    let mut spawner = Spawner { exe: dir.join("not-there"), root: dir.clone(), dir: dir.clone(), no_cache: false, event: None, reference: None, bust: Vec::new(), jobserver: None, store: None, secrets: ci_secrets::Held::default(), inputs: None };
     let why = spawner.start(&entry("a", &[]), &[]).err().unwrap();
     assert!(why.contains("not-there"), "{why}");
 }
@@ -1326,7 +1326,7 @@ fn two_jobs_that_differ_in_punctuation_have_two_sets_of_files() {
     let exe = fake_azci(&dir);
     let run = dir.join("run");
     fs::create_dir_all(&run).unwrap();
-    let mut spawner = Spawner { exe, root: dir.clone(), dir: run.clone(), no_cache: false, event: None, reference: None, bust: Vec::new(), jobserver: None, store: None, secrets: ci_secrets::Held::default() };
+    let mut spawner = Spawner { exe, root: dir.clone(), dir: run.clone(), no_cache: false, event: None, reference: None, bust: Vec::new(), jobserver: None, store: None, secrets: ci_secrets::Held::default(), inputs: None };
     let mut running = Vec::new();
     for id in ["Build (linux, x64)", "Build (linux_x64)"] {
         let mut job = entry(id, &[]);
@@ -1812,4 +1812,46 @@ fn a_job_with_an_action_or_with_words_of_the_event_is_never_unchanged() {
     for script in ["echo ${{ github.event_name }}", "echo ${{ github.event.inputs.x }}"] {
         assert!(of(&format!("      - run: {script}\n")).0, "{script}");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_run_that_a_job_starts_is_told_only_when_it_has_begun() {
+    let dir = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-ci-start-run-{}", std::process::id())));
+    fs::create_dir_all(&*dir).unwrap();
+    let store = Store::open_at(dir.join("store")).unwrap();
+    let exe = dir.join("azci");
+    let start = |text: &str, family: Option<&str>| {
+        crate::scratch::write_exe(&exe, &format!("#!/bin/sh\n{text}\n")).unwrap();
+        start_with(&exe, &store, &dir, ".github/workflows/second.yml", "refs/heads/main", &[("mode".to_string(), "fast and = good".to_string())], 2, family)
+    };
+    let why = start("echo first; echo 'there is no plan' >&2; exit 3", None).unwrap_err();
+    assert!(why.contains("did not start: there is no plan"), "{why}");
+    assert!(fs::read_dir(store.root.join("ci")).unwrap().flatten().all(|entry| !entry.path().join("about.json").exists()), "a run that did not begin is in no list");
+    let run = start("echo \"$@ $AZCI_CI_DEPTH $AZCI_CI_FAMILY\" > \"$AZCI_HOME/ci/$4/said\"; echo '{}' > \"$AZCI_HOME/ci/$4/about.json\"", None).unwrap();
+    let folder = store.root.join("ci").join(&run);
+    assert_eq!(fs::read_to_string(folder.join("said")).unwrap().trim(), format!("run .github/workflows/second.yml --run {run} --ref refs/heads/main 2 {run}"));
+    assert_eq!(given_inputs(&folder).unwrap(), Some(vec!["mode=fast and = good".to_string()]), "the inputs are on no command line");
+    // the jobs of one family start so many runs and no more, in whatever run of it they are
+    let begin = "echo '{}' > \"$AZCI_HOME/ci/$4/about.json\"";
+    for _ in 0..MOST_STARTS {
+        start(begin, Some(&run)).unwrap();
+    }
+    assert!(start(begin, Some(&run)).unwrap_err().contains("at most"));
+}
+
+#[test]
+fn inputs_make_a_run_of_a_file_a_dispatch_with_a_print_of_its_own() {
+    let words = |list: &[&str]| parse(&list.iter().map(|word| (*word).to_string()).collect::<Vec<_>>());
+    assert_eq!(words(&["a.yml", "--input", "mode=fast"]).unwrap().inputs, ["mode=fast"]);
+    assert!(words(&["ci:push", "--input", "mode=fast"]).unwrap_err().contains("goes with the workflow file"));
+    let event = |inputs: &[&str]| Event::from_args(Some("workflow_dispatch"), &inputs.iter().map(|text| (*text).to_string()).collect::<Vec<_>>()).unwrap();
+    let print = |inputs: &[&str]| about_event(event(inputs).as_ref(), None);
+    assert_ne!(print(&["mode=fast"]), print(&["mode=slow"]));
+    assert_ne!(print(&["mode=fast"]), print(&[]));
+    assert_eq!(given_inputs(Path::new("")).unwrap(), None);
+    let report = |asked: bool| json!({"result": "passed", "steps": [], "asked": asked}).to_string();
+    assert_eq!((outcome_of(Some(0), &report(false)).1.as_str(), outcome_of(Some(0), &report(true)).1.as_str()), ("", ASKED));
+    let pull = RunRef::parse("refs/pull/7/merge").unwrap();
+    assert!(is_pull(None, Some(&pull)) && is_pull(Some("pull_request_target"), None) && !is_pull(Some("push"), Some(&RunRef::parse("refs/heads/main").unwrap())));
 }

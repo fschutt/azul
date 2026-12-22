@@ -20,8 +20,9 @@
 //! | `create`, `grant`, `revoke`, `rekey` | roles and keys | azlin-spaces |
 //! | `sealed` | the index is sealed under the key of this epoch | here: a manager |
 //! | `seen` | nothing: the chain has an entry from after a removal | here: a manager, an owner |
-//! | `arrived` | files that landed in the moment somebody's right to send ended, each with the hash of its bytes | here: a manager; an owner, for somebody who is out of the account or lost a device |
-//! | `taken` | the files of `arrived` are in the space: the notes are used up | here: a manager |
+//! | `arrived` | files that landed in the moment somebody's right to send ended, each with the hash of its bytes | here: a manager |
+//! | `taken` | the notes of these files are used up: they are in the space, are held, are not there, or may not come in | here: a manager |
+//! | `link_end` | a link that takes files takes none any more, but those it names with their hash | here: who writes in the space. It counts when a manager or the maker of the link signed it |
 
 use std::collections::BTreeMap;
 
@@ -41,7 +42,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     keys::{id16, policy, PublicKeys, SecretKeys},
     people::{Device, People},
-    util::{b64, conflict, corrupt, create, denied, hex, now, read, unb64, unhex, Result, RECORD_LIMIT},
+    uploads::{name_of, BOXES},
+    util::{b64, conflict, corrupt, create, denied, hex, invalid, now, read, unb64, unhex, Result, RECORD_LIMIT},
 };
 
 /// An op of a chain in its stored form.
@@ -60,13 +62,26 @@ pub(crate) enum ChainOp {
     /// as of when the people log had `people` entries and this chain `before`: just before the end. A file of
     /// anybody else is judged as of now, noted or not.
     Arrived { whose: String, boxes: BTreeMap<String, String>, people: u64, before: u64 },
-    Taken,
+    /// `boxes`: whose notes are used up. One that is put there again is judged as of then.
+    Taken { boxes: Vec<String> },
+    /// `link`: the id of the link. `boxes` as in `Arrived`: files that were there when it ended. The end is the
+    /// first such entry of its signer, a second one adds files that landed in that very moment.
+    LinkEnd { link: String, boxes: BTreeMap<String, String> },
 }
 
 /// The most files one entry notes: with more of them it would be too long to read.
 pub(crate) const NOTED_MAX: usize = 256;
 /// The most notes that are open at a time.
 const NOTES_MAX: usize = 10_000;
+
+/// The longest id of a link.
+const LINK_ID_MAX: usize = 64;
+
+/// Whether a role shares files with links: it reads and writes.
+pub(crate) fn shares(role: SpaceRole) -> bool {
+    let caps = role_caps(role);
+    caps.can_read() && caps.can_write()
+}
 
 /// A state of the account and of a space: how many entries the two logs had.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,14 +90,32 @@ pub(crate) struct AsOf {
     pub(crate) chain: u64,
 }
 
+/// What ended when a file was noted. The note is about nothing else.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Whose {
+    /// The right of a member to send, or of a device of it.
+    Member(MemberId),
+    /// A link, by its id.
+    Link(String),
+}
+
 /// A file that landed when the right of its sender ended.
 #[derive(Clone, Debug)]
 pub(crate) struct Noted {
     /// The hash of the bytes of its box: another file in its place is not the one that was noted.
     pub(crate) hash: String,
-    /// Whose end it was. The note is about nobody else.
-    pub(crate) whose: MemberId,
+    pub(crate) whose: Whose,
     pub(crate) as_of: AsOf,
+    /// The device that signed the note, and its member.
+    by: (DeviceId, MemberId),
+}
+
+/// The end of a link, as a member signed it.
+#[derive(Clone, Debug)]
+struct LinkEnd {
+    by: MemberId,
+    manages: bool,
+    as_of: AsOf,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -137,8 +170,13 @@ pub(crate) struct Chain {
     /// The revision the index had when the newest key was signed.
     index: u64,
     pub(crate) done: Vec<Done>,
-    /// The files that were noted and are not in the space yet, by where they lie.
-    arrived: BTreeMap<String, Noted>,
+    /// The files that were noted and are not in the space yet, by where they lie. A file may have several notes:
+    /// two links end, or a link and the role of its maker. One that lets it in is enough.
+    arrived: BTreeMap<String, Vec<Noted>>,
+    /// How many notes there are.
+    notes: usize,
+    /// The ends of links, by the id of the link: the first one of each signer.
+    link_ends: BTreeMap<String, Vec<LinkEnd>>,
 }
 
 /// Why somebody who must not read any more has the newest key ([`Chain::known_outside`]).
@@ -256,7 +294,7 @@ fn to_op(key: &str, op: &ChainOp) -> Result<Option<SpaceOp>> {
             key_id: KeyId::from_bytes(unhex::<32>(key, commitment)?),
             reason: why.parse::<RekeyReason>().map_err(|_| corrupt(key, format!("\"{why}\" is no reason")))?,
         },
-        ChainOp::Sealed { .. } | ChainOp::Seen | ChainOp::Arrived { .. } | ChainOp::Taken => return Ok(None),
+        ChainOp::Sealed { .. } | ChainOp::Seen | ChainOp::Arrived { .. } | ChainOp::Taken { .. } | ChainOp::LinkEnd { .. } => return Ok(None),
     }))
 }
 
@@ -281,6 +319,8 @@ impl Chain {
             index: 0,
             done: Vec::new(),
             arrived: BTreeMap::new(),
+            notes: 0,
+            link_ends: BTreeMap::new(),
         }
     }
 
@@ -367,6 +407,7 @@ impl Chain {
                 device.keys.verify(&key, SPACE_CHAIN_DOMAIN, &raw, &sig)?;
             }
         }
+        let manages = self.role(&who.member) == Some(SpaceRole::Manager);
         // Nothing below fails: an entry is applied whole or not at all.
         if let ChainOp::Create { uploads, .. } | ChainOp::Rekey { uploads, .. } = &body.what {
             self.uploads.insert(self.epoch(), uploads.clone());
@@ -381,11 +422,24 @@ impl Chain {
             ChainOp::Sealed { epoch } => self.sealed = *epoch,
             ChainOp::Arrived { boxes, people, before, .. } => {
                 let as_of = AsOf { people: *people, chain: *before };
-                for (whose, (at, hash)) in whose.iter().flat_map(|whose| boxes.iter().map(move |b| (*whose, b))) {
-                    self.arrived.entry(at.clone()).or_insert_with(|| Noted { hash: hash.clone(), whose, as_of });
+                if let Some(whose) = whose {
+                    self.note(boxes, &Whose::Member(whose), as_of, (signer, who.member));
                 }
             }
-            ChainOp::Taken => self.arrived.clear(),
+            ChainOp::Taken { boxes } => {
+                for at in boxes {
+                    self.notes -= self.arrived.remove(at).map_or(0, |notes| notes.len());
+                }
+            }
+            ChainOp::LinkEnd { link, boxes } => {
+                let ends = self.link_ends.entry(link.clone()).or_default();
+                let as_of = ends.iter().find(|end| end.by == who.member).map(|end| end.as_of).unwrap_or_else(|| {
+                    let as_of = AsOf { people: body.people, chain: self.next };
+                    ends.push(LinkEnd { by: who.member, manages, as_of });
+                    as_of
+                });
+                self.note(boxes, &Whose::Link(link.clone()), as_of, (signer, who.member));
+            }
             _ => {}
         }
         self.head = hash;
@@ -423,23 +477,52 @@ impl Chain {
             }
             ChainOp::Sealed { .. } if manages => Ok(()),
             ChainOp::Seen if manages || who.account_role == AccountRole::Owner => Ok(()),
-            ChainOp::Arrived { whose, boxes, people, before } => {
-                let hashes = boxes.values().all(|hash| unhex::<32>(key, hash).is_ok());
-                let fits = !boxes.is_empty() && boxes.len() <= NOTED_MAX && self.arrived.len() + boxes.len() <= NOTES_MAX;
-                if !hashes || !fits || *people > view.len || *before > self.next {
+            ChainOp::Arrived { boxes, people, before, .. } => {
+                if boxes.is_empty() || !self.may_note(key, boxes) || *people > view.len || *before > self.next {
                     return Err(corrupt(key, "it notes files as nobody does"));
                 }
-                let whose = MemberId::from_bytes(id16(key, whose)?);
-                let owner = who.account_role == AccountRole::Owner;
-                if manages || (owner && self.owner_may_note(view.people, view.len, &whose, *people, *before)) {
-                    Ok(())
-                } else {
-                    Err(denied("only a manager of the space does this"))
-                }
+                // Nobody else, not even an owner of the account: a note is judged as of an earlier time, and whoever was put
+                // out of the space would write here again with the key of a link, or in the name of a device that is gone.
+                if manages { Ok(()) } else { Err(denied("only a manager of the space does this")) }
             }
-            ChainOp::Taken if manages => Ok(()),
+            ChainOp::Taken { boxes } if manages => {
+                if boxes.is_empty() || boxes.len() > NOTED_MAX {
+                    return Err(corrupt(key, "it uses up notes as nobody does"));
+                }
+                Ok(())
+            }
+            // Whoever writes here may end a link: whether it counts for this one is asked where the link is known.
+            ChainOp::LinkEnd { link, boxes } if self.role(&who.member).is_some_and(shares) => {
+                if link.len() > LINK_ID_MAX || !self.may_note(key, boxes) {
+                    return Err(corrupt(key, "it ends a link as nobody does"));
+                }
+                Ok(())
+            }
             _ => Err(denied("only a manager of the space does this")),
         }
+    }
+
+    /// Whether an entry may name these boxes: each has the name of an upload and a hash, and they are not too many.
+    fn may_note(&self, key: &str, boxes: &BTreeMap<String, String>) -> bool {
+        boxes.iter().all(|(at, hash)| name_of(BOXES, at).is_some() && unhex::<32>(key, hash).is_ok())
+            && boxes.len() <= NOTED_MAX
+            && self.notes + boxes.len() <= NOTES_MAX
+    }
+
+    fn note(&mut self, boxes: &BTreeMap<String, String>, whose: &Whose, as_of: AsOf, by: (DeviceId, MemberId)) {
+        for (at, hash) in boxes {
+            self.arrived.entry(at.clone()).or_default().push(Noted { hash: hash.clone(), whose: whose.clone(), as_of, by });
+            self.notes += 1;
+        }
+    }
+
+    /// Whether whoever signed a note may still write one: a device that acts, of a manager, or of `maker`, who
+    /// ended a link of its own. Without that a device that is out could have named files that it leaves only now.
+    pub(crate) fn note_counts(&self, people: &People, noted: &Noted, maker: Option<&MemberId>) -> bool {
+        let (device, member) = &noted.by;
+        let role = self.role(member);
+        people.is_active(device, people.next)
+            && (role == Some(SpaceRole::Manager) || (maker == Some(member) && role.is_some_and(shares)))
     }
 
     /// Appends `what`, signed by `keys`. Checked here first with the rules every reader applies.
@@ -470,6 +553,10 @@ impl Chain {
             let sig = keys.sign_preimage(&signing_input(&SPACE_CHAIN_DOMAIN, &raw))?;
             let bytes = serde_json::to_vec(&Entry { body: b64(&raw), sig: b64(&sig) })
                 .map_err(|e| corrupt("a new entry", e.to_string()))?;
+            // Nobody could read it, and with that nobody could open the space.
+            if bytes.len() as u64 > RECORD_LIMIT.max {
+                return Err(invalid("the entry is too long"));
+            }
             let mut after = self.clone();
             after.take(drive, people, &bytes)?;
             if create(drive, &Chain::key_of(&self.space, self.next), &bytes)? {
@@ -585,10 +672,6 @@ impl Chain {
         AsOf { people: people.next, chain: self.next }
     }
 
-    fn entry_at(&self, seq: u64) -> Option<&Done> {
-        usize::try_from(seq).ok().and_then(|seq| self.done.get(seq))
-    }
-
     /// The role of a member when the chain had `len` entries.
     pub(crate) fn role_as_of(&self, id: &MemberId, len: u64) -> Option<SpaceRole> {
         if len >= self.next {
@@ -604,20 +687,41 @@ impl Chain {
         })
     }
 
-    /// Whether an owner that does not manage this space may note files for the end of `whose`. A manager may
-    /// write what it likes anyway. An owner that was put out of the space must not: with a note as of when it
-    /// had a role it would write here again. So: only when the entry `people` of the people log took a device
-    /// of `whose` out, and with the role `whose` has now, or had when it was ended because `whose` is out of
-    /// the account. The one who signs is in the account, so nobody notes for a role of its own that ended.
-    pub(crate) fn owner_may_note(&self, all: &People, len: u64, whose: &MemberId, people: u64, before: u64) -> bool {
-        let id = hex(whose.as_bytes());
-        let ended = match self.entry_at(before) {
-            None => before == self.next,
-            Some(done) => {
-                !all.is_member(whose, len) && matches!(&done.what, ChainOp::Revoke { member } if *member == id)
+    /// Whether the member `id` ever had a role here that sends files.
+    pub(crate) fn ever_sent(&self, id: &MemberId) -> bool {
+        let id = hex(id.as_bytes());
+        self.done.iter().any(|done| match &done.what {
+            ChainOp::Create { manager, .. } => *manager == id,
+            ChainOp::Grant { member, role } => {
+                *member == id && role.parse::<SpaceRole>().is_ok_and(|role| role_caps(role).can_write())
             }
+            _ => false,
+        })
+    }
+
+    /// Whether the member `id` had a role that shares files all the time from when the chain had `from` entries
+    /// until it had `to`.
+    pub(crate) fn shared_all_along(&self, id: &MemberId, from: u64, to: u64) -> bool {
+        let id_text = hex(id.as_bytes());
+        let place = |seq: u64| usize::try_from(seq).unwrap_or(usize::MAX);
+        let ended = |done: &Done| match &done.what {
+            ChainOp::Revoke { member } => *member == id_text,
+            ChainOp::Grant { member, role } => *member == id_text && !role.parse().is_ok_and(shares),
+            _ => false,
         };
-        ended && all.lost_a_device(whose, people)
+        self.role_as_of(id, from).is_some_and(shares)
+            && !self.done.iter().take(place(to)).skip(place(from)).any(ended)
+    }
+
+    /// When a manager, or `maker` who made it, ended the link: the first of these ends.
+    pub(crate) fn link_end(&self, link: &str, maker: &MemberId) -> Option<AsOf> {
+        let ends = self.link_ends.get(link).map_or(&[][..], Vec::as_slice);
+        ends.iter().filter(|end| end.manages || end.by == *maker).map(|end| end.as_of).min_by_key(|as_of| as_of.chain)
+    }
+
+    /// Whether the link had ended so when the chain had `len` entries.
+    pub(crate) fn link_ended(&self, link: &str, maker: &MemberId, len: u64) -> bool {
+        self.link_end(link, maker).is_some_and(|end| end.chain < len)
     }
 
     /// Where the role of a member that has none any more ended.
@@ -627,14 +731,14 @@ impl Chain {
         u64::try_from(at).ok()
     }
 
-    /// The note of the file that lies at `at`.
-    pub(crate) fn note_of(&self, at: &str) -> Option<&Noted> {
-        self.arrived.get(at)
+    /// The notes of the file that lies at `at`.
+    pub(crate) fn notes_of(&self, at: &str) -> &[Noted] {
+        self.arrived.get(at).map_or(&[], Vec::as_slice)
     }
 
-    /// Where the files lie that are noted.
-    pub(crate) fn noted(&self) -> Vec<String> {
-        self.arrived.keys().cloned().collect()
+    /// Where the files lie that are noted, each with how many notes it has.
+    pub(crate) fn noted(&self) -> Vec<(String, usize)> {
+        self.arrived.iter().map(|(at, notes)| (at.clone(), notes.len())).collect()
     }
 
     pub(crate) fn role(&self, id: &MemberId) -> Option<SpaceRole> {

@@ -1122,6 +1122,22 @@ pub static COMMANDS: &[Cmd] = &[
         ],
     },
     Cmd {
+        name: "config",
+        group: Group::Cache,
+        tops: &[
+            ("azci config", "what azci.json asks for, and what of it is approved"),
+            ("azci config approve", "approve for this machine what is new in it"),
+        ],
+        sentence: "Shows and approves what the azci.json of a repository opens: hosts, redirects, secrets.",
+        usages: &["azci config", "azci config approve", "azci config approve CODE", "azci config forget", "azci config check", "azci config schema"],
+        examples: &[("look at the new lines and approve them", "azci config approve"), ("write the schema for an editor", "azci config schema")],
+        flags: &[],
+        notes: &[
+            "azci.json is optional. What it opens counts on this machine after its owner has approved the line; what it closes counts at once. For a",
+            "pull request the file of the branch it goes to counts. azci config check ends with 1 while a line waits for its approval.",
+        ],
+    },
+    Cmd {
         name: "secret",
         group: Group::Cache,
         tops: &[

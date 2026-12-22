@@ -62,6 +62,14 @@ azci secret set --store libsql URL TOKEN --name team
 azci secret store use team
 ```
 
+### Hosts for a secret
+
+`secrets.may_go_to` in [azci.json](/ci/docs/workflows) names the hosts of a secret. The job gets a stand-in of the same shape, and azci puts the value into the headers of a request to one of those hosts. A request that carries the stand-in to another host is stopped and the step fails, with the name of the secret and of the host. At GitHub, npm, crates.io and PyPI a request with a secret writes to the repository of the job and its packages only.
+
+`secrets.in_job` names the secrets that a program holds itself, such as a signing key. The steps that read one have no network, and artifacts, caches, outputs and logs are searched for the value, also in base64 and hex.
+
+A host that a secret may go to can take other data of the job too, and a value that a program encrypts first is not found.
+
 ### In AzWorkspace
 
 Open Runners, then Stores, and choose New secret. Enter the name and the value, and pick what the secret applies to: the whole organization, a repository, an environment or a runner. AzWorkspace and `azci` use the same stores on this computer, so the next job can name the secret. Each secret in the list shows the `azci run` line for it. Edit replaces the value, New value makes a random one, and Delete removes the secret.

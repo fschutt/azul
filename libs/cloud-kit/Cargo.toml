@@ -120,3 +120,11 @@ required-features = ["state-db"]
 # empty test harness for it under `--features state-db`, which `zero_test_guard.sh --strict` (the CI step
 # "Run azlin-cloud-kit tests") rightly refuses: a harness that runs 0 tests is not a pass.
 test = false
+
+# The sync measured: passes ended with SIGKILL at random moments, and the speed of many small files, on an
+# encrypted drive of a local S3 server (scripts/sync_proof.sh).
+[[bin]]
+name = "azsync_bench"
+path = "src/bin/azsync_bench.rs"
+required-features = ["encryption", "state-db"]
+test = false

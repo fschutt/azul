@@ -1,0 +1,245 @@
+//! `azci config`: what the azci.json of a repository asks for, and what the owner of this machine has approved of it.
+//!
+//! An approval is for a line word for word and for one repository, and it stays: a line that comes back is not asked again, a line that changed
+//! is a new question. For a pull request the file of the branch it goes to counts, never the one that it brings.
+
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+use azul_crypto::{hash::sha256_parts, vectors::encode_hex as hex};
+use serde_json::{json, Value};
+
+use crate::{
+    azci_json::{self, Ask, File, Rules},
+    ci_ref::RunRef,
+    job::Store,
+};
+
+const LARGEST: u64 = 4 << 20;
+const USAGE: &str = "usage: azci config [show | approve [CODE] | forget | check | schema]";
+
+/// What was approved for one repository, on this machine.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Approvals {
+    file: PathBuf,
+    /// `github.com/owner/name`, or the folder of a repository that was cloned from nowhere.
+    pub repository: String,
+    pub lines: BTreeSet<String>,
+}
+
+/// What a repository is called here. The answer comes from git on this machine; nothing that a job says is asked.
+fn name_of(root: &Path) -> Result<String, String> {
+    if let Some(origin) = crate::github::origin(root) {
+        return Ok(origin);
+    }
+    // the worktrees of one repository share this folder
+    let out = Command::new("git").arg("-C").arg(root).args(["rev-parse", "--path-format=absolute", "--git-common-dir"]).output().map_err(|e| format!("git: {e}"))?;
+    let folder = if out.status.success() { PathBuf::from(String::from_utf8_lossy(&out.stdout).trim()) } else { root.to_path_buf() };
+    folder.canonicalize().map(|path| path.display().to_string()).map_err(|e| crate::fsio::io_error(&folder, &e))
+}
+
+impl Approvals {
+    /// Reads them for the repository of the checkout `root`. A file that cannot be read is an error: nothing is taken for approved or for new.
+    pub fn of(store: &Path, root: &Path) -> Result<Approvals, String> {
+        let repository = name_of(root)?;
+        let file = store.join("approved").join(format!("{}.json", hex(&sha256_parts(&[repository.as_bytes()])[..16])));
+        if std::fs::symlink_metadata(&file).is_err() {
+            return Ok(Approvals { file, repository, lines: BTreeSet::new() });
+        }
+        let bad = || format!("{}: that is no list of approvals", file.display());
+        crate::private::check_file(&file)?;
+        let value: Value = serde_json::from_str(&crate::fsio::read_text_capped(&file, LARGEST)?).map_err(|_| bad())?;
+        if value["repository"] != json!(repository) {
+            return Err(bad());
+        }
+        let lines = value["lines"].as_array().ok_or_else(bad)?.iter().map(|one| one["line"].as_str().map(str::to_string).ok_or_else(bad)).collect::<Result<_, _>>()?;
+        Ok(Approvals { file, repository, lines })
+    }
+
+    /// Keeps more lines.
+    pub fn add(&mut self, new: &[String]) -> Result<(), String> {
+        let folder = self.file.parent().ok_or("the approvals have no folder")?;
+        crate::private::make_folder(folder).map_err(|e| crate::fsio::io_error(folder, &e))?;
+        crate::fsio::locked(&folder.join("lock"), || {
+            let mut list: Vec<Value> = match crate::fsio::read_text_capped(&self.file, LARGEST) {
+                Ok(text) => serde_json::from_str::<Value>(&text).ok().and_then(|value| value["lines"].as_array().cloned()).ok_or_else(|| format!("{}: that is no list of approvals", self.file.display()))?,
+                Err(_) => Vec::new(),
+            };
+            let at = crate::clock::iso_time(crate::clock::now_ms());
+            list.extend(new.iter().filter(|line| !self.lines.contains(*line)).map(|line| json!({"line": line, "at": at})));
+            let text = serde_json::to_string_pretty(&json!({"repository": self.repository, "lines": list})).map_err(|e| e.to_string())?;
+            crate::fsio::write_private(&self.file, format!("{text}\n"))
+        })?;
+        self.lines.extend(new.iter().cloned());
+        Ok(())
+    }
+}
+
+/// The short name of exactly these lines of this repository: who approves types it, so a file that changed in between is not approved with it.
+fn code_of(repository: &str, lines: &[String]) -> String {
+    let mut parts: Vec<&[u8]> = vec![repository.as_bytes()];
+    for line in lines {
+        parts.extend([&b"\n"[..], line.as_bytes()]);
+    }
+    hex(&sha256_parts(&parts)[..16])
+}
+
+/// What counts for a run.
+#[derive(Clone, Debug, Default)]
+pub struct Loaded {
+    pub file: Option<File>,
+    pub rules: Rules,
+    pub repository: String,
+    /// Something was approved for the repository, now or before.
+    pub known: bool,
+    /// What a report says about the file, one line each.
+    pub notes: Vec<String>,
+}
+
+/// The commit of the branch that a pull request goes to, as this clone has it.
+fn base_commit(root: &Path, base: &str) -> Option<String> {
+    [format!("refs/remotes/origin/{base}"), format!("refs/heads/{base}")].iter().find_map(|name| {
+        let out = Command::new("git").arg("-C").arg(root).args(["rev-parse", "--verify", "-q", "--end-of-options", &format!("{name}^{{commit}}")]).output().ok()?;
+        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    })
+}
+
+/// The rules for a run in the checkout `root`. `pull` is set for the run of a pull request, with the ref when it is known.
+pub fn load(store: &Path, root: &Path, pull: Option<Option<&RunRef>>) -> Result<Loaded, String> {
+    let approvals = Approvals::of(store, root)?;
+    let mut notes = Vec::new();
+    let file = match pull {
+        None => azci_json::of(root)?,
+        Some(at) => match at.and_then(RunRef::base).and_then(|base| Some((base, base_commit(root, base)?))) {
+            Some((base, commit)) => {
+                let file = azci_json::at_commit(root, &commit)?;
+                if file.is_some() {
+                    notes.push(format!("the azci.json of {base} counts for a pull request into it"));
+                }
+                file
+            }
+            None => {
+                if azci_json::of(root)?.is_some() {
+                    notes.push("azci.json opens nothing: the branch that the pull request goes to is not known here (--base BRANCH says it)".to_string());
+                }
+                None
+            }
+        },
+    };
+    let rules = Rules::of(file.as_ref(), &approvals.lines);
+    if !rules.waiting.is_empty() {
+        let lines: Vec<String> = rules.waiting.iter().map(Ask::to_string).collect();
+        notes.push(format!("not approved, so it does nothing: {} (azci config approve)", lines.join("; ")));
+    }
+    Ok(Loaded { file, rules, known: !approvals.lines.is_empty(), repository: approvals.repository, notes })
+}
+
+/// The sheet: what is new, what was approved.
+fn sheet(loaded: &Loaded) -> String {
+    let mut out = vec![format!("azci.json of {}", loaded.repository)];
+    let mut part = |title: &str, asks: &mut dyn Iterator<Item = String>| {
+        let lines: Vec<String> = asks.map(|line| format!("  {line}")).collect();
+        if !lines.is_empty() {
+            out.push(title.to_string());
+            out.extend(lines);
+        }
+    };
+    part("new:", &mut loaded.rules.waiting.iter().map(Ask::to_string));
+    part("approved:", &mut loaded.rules.asks.iter().map(Ask::to_string));
+    let placed = loaded.rules.stand_ins.iter().filter(|(_, hosts)| hosts.is_empty()).map(|(name, _)| format!("the secret {name} goes nowhere"));
+    part("closed:", &mut placed.into_iter());
+    if out.len() == 1 {
+        out.push("it asks for nothing".to_string());
+    }
+    out.join("\n")
+}
+
+/// `azci config ...`
+pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    if words == ["schema"] {
+        crate::say(azci_json::SCHEMA.trim_end());
+        return Ok(0);
+    }
+    if !matches!(words[..], [] | ["show"] | ["check"] | ["forget"] | ["approve"] | ["approve", _]) {
+        return Err(USAGE.to_string());
+    }
+    let root = crate::runner::checkout_root()?;
+    if words == ["forget"] {
+        return forget(&store.root, &root, &mut crate::secrets::ask_on_the_terminal);
+    }
+    let loaded = load(&store.root, &root, None)?;
+    let moved = crate::docker_image::Table::moved(&root)?;
+    let new: Vec<String> = loaded.rules.waiting.iter().map(Ask::to_string).collect();
+    let code = code_of(&loaded.repository, &new);
+    match words[..] {
+        [] | ["show"] => {
+            crate::say(&if loaded.file.is_some() { sheet(&loaded) } else { format!("{} has no azci.json", loaded.repository) });
+            if !new.is_empty() {
+                crate::say(&format!("azci config approve {code}"));
+            }
+            Ok(0)
+        }
+        ["check"] => {
+            if let Some(images) = moved {
+                crate::say(&format!(".azci/docker-images.toml moves into azci.json: {images}"));
+            }
+            new.iter().for_each(|line| crate::say(&format!("not approved: {line}")));
+            crate::say(if loaded.file.is_some() { "azci.json is right" } else { "there is no azci.json" });
+            Ok(u8::from(!new.is_empty()))
+        }
+        _ => {
+            let agent = crate::agent::strict_caller().is_agent();
+            approve(&store.root, &root, &loaded, words.get(1).copied(), agent, &mut crate::secrets::ask_on_the_terminal)
+        }
+    }
+}
+
+/// Forgets every approval of the repository: its secrets go into a job again as they did before it had an azci.json.
+fn forget(store: &Path, root: &Path, confirm: &mut dyn FnMut(&str) -> Option<bool>) -> Result<u8, String> {
+    let approvals = Approvals::of(store, root)?;
+    if approvals.lines.is_empty() {
+        crate::say("nothing is approved");
+        return Ok(0);
+    }
+    let list: Vec<String> = approvals.lines.iter().map(|line| format!("  {line}")).collect();
+    match confirm(&format!("approved for {}:\n{}\nForget all of it? Type yes:", approvals.repository, list.join("\n"))) {
+        Some(true) => std::fs::remove_file(&approvals.file).map_err(|e| crate::fsio::io_error(&approvals.file, &e))?,
+        Some(false) => return Err("nothing was changed".to_string()),
+        None => return Err("nothing was changed: a person says yes at a terminal".to_string()),
+    }
+    crate::say(&format!("forgotten: {}", approvals.lines.len()));
+    Ok(0)
+}
+
+/// Approves the new lines: with their code, or after a yes at the terminal. An agent never does it alone.
+fn approve(store: &Path, root: &Path, loaded: &Loaded, typed: Option<&str>, agent: bool, confirm: &mut dyn FnMut(&str) -> Option<bool>) -> Result<u8, String> {
+    let new: Vec<String> = loaded.rules.waiting.iter().map(Ask::to_string).collect();
+    if new.is_empty() {
+        crate::say("there is nothing new to approve");
+        return Ok(0);
+    }
+    let code = code_of(&loaded.repository, &new);
+    if let Some(typed) = typed.filter(|typed| *typed != code) {
+        return Err(format!("{typed} is not the code of these lines, it is {code}:\n{}", sheet(loaded)));
+    }
+    if typed.is_none() || agent {
+        let question = format!("{}\nApprove what is new for this machine? Type yes:", sheet(loaded));
+        match confirm(&question) {
+            Some(true) => {}
+            Some(false) => return Err("nothing was approved".to_string()),
+            None => return Err(format!("nothing was approved: a person says yes at a terminal, or types azci config approve {code}\n{}", sheet(loaded))),
+        }
+    }
+    let mut approvals = Approvals::of(store, root)?;
+    approvals.add(&new)?;
+    new.iter().for_each(|line| crate::say(&format!("approved: {line}")));
+    Ok(0)
+}
+
+#[cfg(test)]
+#[path = "azci_approve_test.rs"]
+mod tests;

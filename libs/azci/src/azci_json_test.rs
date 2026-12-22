@@ -1,0 +1,147 @@
+use super::*;
+
+static WHOLE: &str = r#"{
+  "$schema": "https://azlin.io/schemas/azci-1.json",
+  "version": 1,
+  "network": {
+    "default": "deny",
+    "allow": ["registry.npmjs.org", "*.Example.com", {"host": "old.example", "tls": "classical"}],
+    "redirects": {"githubstorage.com": "https://worker.example.com/gh/"},
+    "github": {"answer": "local"}
+  },
+  "pages": {"artifact": "sdt", "deploy": {"network": "team", "site": "docs.example.com", "auth": {"secret": "AZPROXY_DEPLOY"}, "as": "preview"}},
+  "secrets": {
+    "from": {"NPM_TOKEN": {"vault": "team", "path": "CI_NPM"}},
+    "may_go_to": {"NPM_TOKEN": ["registry.npmjs.org"], "NOWHERE": []},
+    "in_job": ["GPG_KEY"]
+  },
+  "images": {"node:20": ["node", "npm"]}
+}"#;
+
+fn lines(file: &File) -> Vec<String> {
+    file.asks.iter().map(Ask::to_string).collect()
+}
+
+#[test]
+fn the_whole_file_is_read_and_each_line_that_opens_something_is_one_a_person_can_read() {
+    let file = read(WHOLE).unwrap();
+    assert_eq!(
+        lines(&file),
+        [
+            "reach *.example.com",
+            "reach old.example, also without a post-quantum key exchange",
+            "reach registry.npmjs.org",
+            "send githubstorage.com to https://worker.example.com/gh",
+            "send the secret NPM_TOKEN to registry.npmjs.org",
+            "take the secret NPM_TOKEN from the store team, where it is CI_NPM",
+            "give the job the value of the secret GPG_KEY; its steps have no network",
+            "publish the pages to docs.example.com on team, signed with AZPROXY_DEPLOY, as preview",
+        ]
+    );
+    assert_eq!(file.stand_ins.iter().map(String::as_str).collect::<Vec<_>>(), ["NOWHERE", "NPM_TOKEN"]);
+    assert_eq!((file.images.len(), file.pages_folder), (1, false));
+    assert_eq!(read(r#"{"version": 1}"#).unwrap(), File::default());
+}
+
+#[test]
+fn a_key_that_is_not_known_names_the_nearest_and_nothing_is_guessed() {
+    for (text, says) in [
+        (r#"{"version": 1, "netwrok": {}}"#, r#"the file has no "netwrok": is it "network"?"#),
+        (r#"{"version": 1, "network": {"alow": []}}"#, r#"network has no "alow": is it "allow"?"#),
+        (r#"{"version": 1, "secrets": {"may_go": {}}}"#, r#"secrets has no "may_go""#),
+        (r#"{"version": 1, "zzzzzzzz": 1}"#, "known are "),
+        (r#"{"version": 1, "version": 1}"#, r#""version" is there twice"#),
+        (r#"{"version": 1, "network": {"allow": [], "allow": ["a.example"]}}"#, "there twice"),
+        (r#"{"version": 2}"#, "reads version 1"),
+        ("{}", r#"needs "version": 1"#),
+        ("[]", "is an object"),
+        (r#"{"version": 1,}"#, "azci.json: "),
+        (r#"{"version": 1, "network": {"default": "open"}}"#, r#"network.default is "deny" or "allow""#),
+        (r#"{"version": 1, "network": {"github": {"answer": "none"}}}"#, r#""local" or "forge" or "github""#),
+        (r#"{"version": 1, "pages": {"deploy": {"site": "a.example", "network": "n"}}}"#, r#"needs "auth""#),
+        (r#"{"version": 1, "secrets": {"may_go_to": {"A-B": []}}}"#, "is not the name of a secret"),
+        (r#"{"version": 1, "secrets": {"may_go_to": {"A": ["a.example"]}, "in_job": ["A"]}}"#, "goes to no host"),
+        (r#"{"version": 1, "images": {"node": []}}"#, "names no tool"),
+        (r#"{"version": 1, "images": {"node": {"match": ["x"]}}}"#, "has no match"),
+    ] {
+        let why = read(text).unwrap_err();
+        assert!(why.starts_with("azci.json: ") && why.contains(says), "{text}: {why}");
+    }
+}
+
+#[test]
+fn only_the_name_of_a_public_host_is_a_host() {
+    let allow = |host: &str| read(&serde_json::json!({"version": 1, "network": {"allow": [host]}}).to_string());
+    for good in ["registry.npmjs.org", "*.s3.amazonaws.com", "xn--bcher-kva.example", "a_b.example"] {
+        assert!(allow(good).is_ok(), "{good}");
+    }
+    for bad in ["localhost", "127.0.0.1", "10.0.0.1", "0x7f.1", "*", "*.com", "*.*.com", "a.example:80", "https://a.example", "a.example/", "[::1]", "a..example", ".a.example", "a.example.", "b\u{fc}cher.example", "a b.example", ""] {
+        assert!(allow(bad).is_err(), "{bad}");
+    }
+    let redirect = |to: &str| read(&serde_json::json!({"version": 1, "network": {"redirects": {"a.example": to}}}).to_string());
+    assert!(redirect("https://b.example:8443/x/y").is_ok());
+    for bad in ["http://b.example", "https://192.168.1.1/x", "https://localhost/", "https://u:p@b.example/", "https://b.example/../x", "https://b.example/x?y", "https://b.example:0", "https://b.example:x/", "b.example"] {
+        assert!(redirect(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn a_pattern_means_the_names_under_it_and_no_other() {
+    for (pattern, host, is) in [
+        ("a.example", "a.example", true),
+        ("a.example", "b.a.example", false),
+        ("*.a.example", "b.a.example", true),
+        ("*.a.example", "c.b.a.example", true),
+        ("*.a.example", "a.example", false),
+        ("*.a.example", "bada.example", false),
+        ("*.a.example", ".a.example", false),
+    ] {
+        assert_eq!(fits(pattern, host), is, "{pattern} {host}");
+    }
+}
+
+#[test]
+fn a_line_counts_only_when_it_was_approved_word_for_word() {
+    let file = read(WHOLE).unwrap();
+    let nothing = Rules::of(Some(&file), &BTreeSet::new());
+    assert_eq!((nothing.asks.len(), nothing.waiting.len()), (0, 8));
+    // closing needs nobody: also the secret that the file wants to have in the job stays out until that is approved
+    assert_eq!(nothing.stand_ins, BTreeMap::from([("GPG_KEY".to_string(), vec![]), ("NOWHERE".to_string(), vec![]), ("NPM_TOKEN".to_string(), vec![])]));
+    let approved: BTreeSet<String> = lines(&file).into_iter().collect();
+    let all = Rules::of(Some(&file), &approved);
+    assert!(all.waiting.is_empty());
+    assert_eq!(all.stand_ins, BTreeMap::from([("NOWHERE".to_string(), vec![]), ("NPM_TOKEN".to_string(), vec!["registry.npmjs.org".to_string()])]));
+    assert_eq!(all.from_stores(), [("NPM_TOKEN".to_string(), "team".to_string(), "CI_NPM".to_string())]);
+    // another target of an approved redirect is a new question
+    let other = read(&WHOLE.replace("worker.example.com", "worker.evil.example")).unwrap();
+    let rules = Rules::of(Some(&other), &approved);
+    assert_eq!(rules.waiting.iter().map(Ask::to_string).collect::<Vec<_>>(), ["send githubstorage.com to https://worker.evil.example/gh"]);
+    // a file that is gone, or no longer speaks of the secret, does not put the secret back into the job
+    let gone = Rules::of(None, &approved);
+    assert_eq!(gone.stand_ins, BTreeMap::from([("GPG_KEY".to_string(), vec![]), ("NPM_TOKEN".to_string(), vec![])]));
+    assert_eq!(gone.unspoken.len(), 2, "and a step that names one does not run with a stand-in");
+    assert_eq!(Rules::of(None, &BTreeSet::new()), Rules::default());
+}
+
+#[test]
+fn the_schema_knows_the_keys_that_the_reader_knows() {
+    let schema: Value = serde_json::from_str(SCHEMA).unwrap();
+    let keys = |value: &Value| value["properties"].as_object().unwrap().keys().cloned().collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
+    assert_eq!(keys(&schema), ["$schema", "images", "network", "pages", "secrets", "version"]);
+    assert_eq!(keys(&schema["properties"]["network"]), ["allow", "default", "github", "redirects"]);
+    assert_eq!(keys(&schema["properties"]["pages"]["properties"]["deploy"]), ["as", "auth", "network", "site"]);
+    assert_eq!(keys(&schema["properties"]["secrets"]), ["from", "in_job", "may_go_to"]);
+}
+
+#[test]
+fn the_distance_of_two_words_is_the_number_of_letters_to_change() {
+    for (one, other, far) in [("", "", 0), ("a", "", 1), ("npmjs", "npmsj", 2), ("allow", "alow", 1), ("kitten", "sitting", 3)] {
+        assert_eq!((distance(one, other), distance(other, one)), (far, far), "{one} {other}");
+    }
+}
+
+#[test]
+fn the_image_that_says_the_most_comes_first() {
+    let file = read(r#"{"version": 1, "images": {"acme/*": ["git"], "node": ["git"], "acme/ci": ["python"], "node:20": ["node"]}}"#).unwrap();
+    assert_eq!(file.images.iter().map(|row| format!("{}:{}", row.names[0], row.tag)).collect::<Vec<_>>(), ["node:20", "acme/ci:", "node:", "acme/*:"]);
+}
