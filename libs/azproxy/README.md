@@ -18,11 +18,11 @@ azproxy package docs docs.sdt
 azproxy deploy docs.sdt --proxy NAME
 ```
 `template init` writes the folder of a template (static, spa, astro, svelte, next, remix, gatsby, angular, az-app, php,
-wordpress, laravel): an `sdt.toml` with a comment for each setting and the sample files of the kind. A file that is in the folder
+wordpress, laravel): an `azproxy.json` and the sample files of the kind. A file that is in the folder
 already stays as it is, and the answer names it. The templates are tables inside `libs/sdt`, so AzDrive writes the same folders.
 
-`package` reads the `sdt.toml` of the folder (the hosts, the kind, the routes, the headers, the cache rules), checks the folder
-against it, and writes one zip file: `sdt.toml`, its signature `sdt.sig`, the files under `files/`, and a gzip copy and a br
+`package` reads the `azproxy.json` of the folder (the hosts, the kind, the routes, the headers, the cache rules), checks the folder
+against it, and writes one zip file: `sdt.toml` (what `azproxy.json` says, with the digest of every file), its signature `sdt.sig`, the files under `files/`, and a gzip copy and a br
 copy under `variants/` for each file that gets at least 5 percent smaller. The checks are listed in the design (section 3 of
 `azproxy_sdt_design_2026-12-16.md`); each refusal is one sentence that names the file and the way out, and a warning is a line
 that starts with `azproxy: warning:`. The file is written under a part name next to its place, read back with the reader that a
@@ -35,7 +35,7 @@ publisher. The version is one more than the highest build of the host in `builds
 `deploy` puts a file or a folder on a proxy, on every proxy of a network, or on a folder of this computer (`--root`): it checks
 the file the way the proxy does, sends it, and says who sees it. A folder is packaged first, in the folder of azproxy
 (`builds/HOST.sdt`). The share of visitors that get the new version is `--percent N` (100 by default, or the `percent` of the
-`[deploy]` table of `sdt.toml`); `[deploy] first = "staged"` keeps every version on the servers until one of them has been live for everybody (`deploy --percent 100`).
+`deploy` of `azproxy.json`); `"first": "staged"` there keeps every version on the servers until one of them has been live for everybody (`deploy --percent 100`).
 `deploy` also takes a public link (`azproxy deploy 'https://...#pk=...' --proxy NAME`): the proxy follows it as `follow` does (A public link, below).
 
 `package --valid-days N` (from 1 to 366) writes an end into the signed `sdt.toml` (`[build] until`). A proxy refuses the file after that end,
@@ -207,7 +207,7 @@ azproxy status --network main
   the folder is remembered for the site (`folders/HOST.txt` in the folder of azproxy), so the next time `azproxy deploy ./site`
   is all. The first version goes live at once; after it the site is in the mode `staged`, so a new version is kept on every
   server until `azproxy deploy --percent N` names who sees it, and the version that is live keeps answering. With
-  `[deploy] first = "staged"` in `sdt.toml` the first version is kept on the servers too, and so is each next one until a version has
+  `"first": "staged"` under `deploy` in `azproxy.json` the first version is kept on the servers too, and so is each next one until a version has
   been live for everybody. `site mode HOST auto` turns the mode
   off for the site. The file is kept in the folder of azproxy (`builds/HOST.sdt`).
 * A folder is an application, not only a site, when it has the file `.sdt-app.json` at its top: it names the shell page, the

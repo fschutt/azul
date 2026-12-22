@@ -109,7 +109,7 @@ flags
                         read-seconds, memory-body-bytes, failed-starts, memory-grace-seconds, kill-after-seconds
   --exit-when-stdin-closes  ends the runner when its standard input closes, for a proxy that starts it as a child
   --no-sandbox-for-tests    starts the commands as programs of this machine, without Wasmer; for tests only
-  --author-files        reads the sdt.toml of a version in the form an author writes it; for a folder that is not packaged
+  --author-files        reads the azproxy.json of a folder that is not packaged
 ",
         "state" => "Prints the state of the runner as JSON: the sites, their live version, every version with its state, port, restarts and memory.
 

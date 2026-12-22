@@ -253,7 +253,7 @@ fn a_laravel_with_a_router_of_its_own_gets_the_one_of_the_build() {
             ("public/uploads/a.php", SAY),
         ],
     );
-    assert!(fs::read_to_string(outcome.build_dir.join("sdt.toml")).unwrap().contains("\"/app/public/azrun-router.php\"]"));
+    assert!(fs::read_to_string(outcome.build_dir.join("azproxy.json")).unwrap().contains("\"/app/public/azrun-router.php\""));
     let Some(server) = Server::start(&outcome, "public") else { return };
     check(&server, &[("/", 200, "RAN /index.php"), ("/shop/1", 200, "RAN /index.php"), ("/css/a.css", 200, "CSS"), ("/other.php", 403, ""), ("/uploads/a.php", 403, ""), ("/uploads//a.php/x", 403, "")]);
     assert!(Path::new(&outcome.build_dir).join("app/azrun-route.php").is_file());

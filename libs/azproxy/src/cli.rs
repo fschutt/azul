@@ -16,7 +16,7 @@ use azdrive_cli::{
 
 use azlin_sdt::{
     sdtfile::{self, OpenOptions as SdtOpen, SdtFile},
-    sitemeta::{First as FirstSetting, Mode as SiteMode, Options as SiteOptions, SiteMeta},
+    sitemeta::{First as FirstSetting, SiteMeta},
     FileSource,
 };
 
@@ -349,7 +349,7 @@ fn stage_site(env: &Env, home: &Home, scoped: &Parsed, site: &str, err: &mut dyn
     Ok(all)
 }
 
-/// What a deploy looks at first: the folder (its `sdt.toml` as the author wrote it) or the file (opened, nothing sent yet).
+/// What a deploy looks at first: the folder (its `azproxy.json`) or the file (opened, nothing sent yet).
 enum Subject {
     Folder(PathBuf, Box<SiteMeta>),
     File(Box<SdtFile>),
@@ -370,13 +370,11 @@ const PROGRAM_VERSION: &str = env!("CARGO_PKG_VERSION");
 fn look_at(path: &str, limits: &Limits) -> Result<Subject, Failure> {
     let target = Path::new(path);
     if target.is_dir() {
-        let authored = azlin_sdt::pack::read_authored(target, &limits.sdt).map_err(|error| packager::failure(&error))?;
-        let options = SiteOptions { mode: SiteMode::Author, program_version: PROGRAM_VERSION.to_string() };
-        let meta = azlin_sdt::sitemeta::parse(&authored, &options, &limits.sdt).map_err(|error| packager::failure_of(path, &error))?;
-        return Ok(Subject::Folder(target.to_path_buf(), Box::new(meta)));
+        let site = azlin_sdt::sitefile::read(target, PROGRAM_VERSION, &limits.sdt).map_err(|error| if error.code == "sdt-pack-folder" { packager::failure(&error) } else { packager::failure_of(path, &error) })?;
+        return Ok(Subject::Folder(target.to_path_buf(), Box::new(site.meta)));
     }
     if !target.exists() {
-        return Err(Failure::new(exit::REFUSED, "file-missing", format!("{path} is not there: give a folder with an sdt.toml, or a .sdt file (azproxy package FOLDER FILE.sdt makes one)")));
+        return Err(Failure::new(exit::REFUSED, "file-missing", format!("{path} is not there: give a folder with an azproxy.json, or a .sdt file (azproxy package FOLDER FILE.sdt makes one)")));
     }
     if crate::adopt::first_form(target) {
         return Err(Failure::new(exit::REFUSED, "sdt-old-form", format!("{path} is a file of the first form. Make the zip form of it: azproxy package {path} NEW.sdt --site HOST")));
@@ -447,7 +445,7 @@ fn hosts_of(parsed: &Parsed, hosts: &[String], path: &str) -> Result<Vec<String>
     if hosts.iter().any(|host| host == site) {
         return Ok(vec![site.to_string()]);
     }
-    Err(Failure::usage(format!("deploy: {site} is not one of the hosts of {path} ({}): the hosts are written in sdt.toml, [site] hosts", hosts.join(", "))))
+    Err(Failure::usage(format!("deploy: {site} is not one of the hosts of {path} ({}): the hosts are written in azproxy.json, site.hosts", hosts.join(", "))))
 }
 
 /// The flags of the certificate on a deploy: they go with `--acme`, which needs `--accept-terms` and a network or a server.
@@ -547,7 +545,7 @@ fn deploy_build(parsed: &Parsed, env: &Env, path: &str, percent_flag: Option<u8>
     }
     let (file, folder, version, build) = match &subject {
         Subject::Folder(folder, _) => {
-            let first = meta.site.hosts.first().ok_or_else(|| Failure::new(exit::REFUSED, "sdt-toml-hosts", "sdt.toml [site] hosts names no host: write the host of the site, for example hosts = [\"pages.example.org\"]"))?;
+            let first = meta.site.hosts.first().ok_or_else(|| Failure::new(exit::REFUSED, "sdt-toml-hosts", "azproxy.json site.hosts names no host: write the host of the site, for example \"hosts\": [\"pages.example.org\"]"))?;
             let kept = home.build_file(first);
             if let Some(parent) = kept.parent() {
                 azdrive_cli::tools::perm::make_private_dir(parent)?;
@@ -657,7 +655,7 @@ fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dy
     match target.standing {
         folders::Staging::New | folders::Staging::Staged if staged_first => {
             standing = folders::Staging::Staged;
-            say(out, &format!("{host}: version {version} is on every server and nobody sees it yet (sdt.toml says [deploy] first = \"staged\")\n"))?;
+            say(out, &format!("{host}: version {version} is on every server and nobody sees it yet (azproxy.json says deploy.first: \"staged\")\n"))?;
             next_line(out, &format!("azproxy deploy --percent 100 --site {host}{scope}"))?;
         }
         folders::Staging::New => {

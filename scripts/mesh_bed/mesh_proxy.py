@@ -65,8 +65,8 @@ def certificate(host, days=80):
 def page(host, version, extra=""):
     d = os.path.join(SITES, host)
     os.makedirs(d, exist_ok=True)
-    with open(os.path.join(d, "sdt.toml"), "w") as f:
-        f.write(f'format = 2\nmin_azproxy = "0.2.0"\n\n[site]\nname = "{host}"\nhosts = ["{host}"]\nkind = "static"\n')
+    with open(os.path.join(d, "azproxy.json"), "w") as f:
+        json.dump({"format": 3, "min_azproxy": "0.2.0", "site": {"name": host, "hosts": [host], "kind": "static"}}, f)
     with open(os.path.join(d, "index.html"), "w") as f:
         f.write(f"<!doctype html><title>bed</title><p>mesh v{version}{extra}</p>\n")
     return d
@@ -552,9 +552,9 @@ def t_old(rows):
     # a package that asks for a newer azproxy
     d = page(MAIN, next_version(MAIN))
     v = json.load(open(os.path.join(OWNER, "versions.json")))[MAIN]
-    with open(os.path.join(d, "sdt.toml")) as f:
-        text = f.read().replace('min_azproxy = "0.2.0"', 'min_azproxy = "0.3.0"')
-    with open(os.path.join(d, "sdt.toml"), "w") as f:
+    with open(os.path.join(d, "azproxy.json")) as f:
+        text = f.read().replace('"min_azproxy": "0.2.0"', '"min_azproxy": "0.3.0"')
+    with open(os.path.join(d, "azproxy.json"), "w") as f:
         f.write(text)
     code, out = az("deploy", d, "--site", MAIN, "--version", str(v), "--percent", "100", "--network", "bed", may_fail=True)
     time.sleep(3 * POLL)

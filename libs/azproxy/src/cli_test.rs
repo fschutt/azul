@@ -19,15 +19,23 @@ fn go(env: &Env, line: &str) -> (i32, String, String) {
     (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
 }
 
-/// A folder made from the static template, with the host written into its sdt.toml.
+/// A folder made from the static template, with the host written into its azproxy.json.
 fn static_site(env: &Env, dir: &TempDir, host: &str) -> PathBuf {
     let site = dir.path().join("site");
     let (code, _, err) = go(env, &format!("template init static {}", site.display()));
     assert_eq!(code, 0, "{err}");
-    let toml = site.join("sdt.toml");
-    let text = std::fs::read_to_string(&toml).unwrap().replace("site.example.org", host);
-    std::fs::write(&toml, text).unwrap();
+    let file = site.join("azproxy.json");
+    let text = std::fs::read_to_string(&file).unwrap().replace("site.example.org", host);
+    std::fs::write(&file, text).unwrap();
     site
+}
+
+/// Writes `key` with `value` as the last key of the `azproxy.json` of `site`.
+fn with_key(site: &Path, key: &str, value: &str) {
+    let file = site.join("azproxy.json");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let body = text.trim_end().strip_suffix('}').unwrap().trim_end();
+    std::fs::write(&file, format!("{body},\n  \"{key}\": {value}\n}}\n")).unwrap();
 }
 
 /// The file of the first form (sealed to a key of a proxy, readable by the owner key of this computer): what `package` made before the
@@ -263,7 +271,7 @@ fn package_makes_the_zip_form_of_a_folder_and_says_what_it_made() {
 }
 
 #[test]
-fn package_of_a_folder_without_sdt_toml_detects_the_site() {
+fn package_of_a_folder_without_a_site_file_detects_the_site() {
     let dir = TempDir::new("azproxy-cli-repo");
     let env = env(&dir);
     let repo = dir.path().join("old-site");
@@ -274,12 +282,32 @@ fn package_of_a_folder_without_sdt_toml_detects_the_site() {
     let (code, out, err) = go(&env, &format!("package {} --site old.example.test --dry-run", repo.display()));
     assert_eq!(code, 0, "{err}");
     assert!(out.contains("Detected: PHP files without a framework"), "{out}");
-    assert!(repo.join(".azproxy/report.txt").is_file() && repo.join(".azproxy/build/sdt.toml").is_file());
+    assert!(repo.join(".azproxy/report.txt").is_file() && repo.join(".azproxy/build/azproxy.json").is_file());
     assert!(Home::new(env.home.clone().unwrap()).dir().join("sqlkeys/old.example.test.key").is_file());
     let file = dir.path().join("old.sdt");
     let (code, out, err) = go(&env, &format!("package {} {} --site old.example.test", repo.display(), file.display()));
     assert_eq!(code, 0, "{err}");
     assert!(out.contains("packaged ") && file.is_file(), "{out}");
+}
+
+#[test]
+fn package_of_a_folder_with_only_an_sdt_toml_writes_azproxy_json_once_and_says_so() {
+    let dir = TempDir::new("azproxy-cli-old");
+    let env = env(&dir);
+    let site = dir.path().join("site");
+    std::fs::create_dir_all(&site).unwrap();
+    std::fs::write(site.join("index.html"), "x").unwrap();
+    std::fs::write(site.join("sdt.toml"), "# mine\nformat = 2\n[site]\nname = \"Old\"\nhosts = [\"old.test\"]\nkind = \"static\"\n").unwrap();
+    let file = dir.path().join("old.sdt");
+    let line = format!("package {} {}", site.display(), file.display());
+    let (code, out, err) = go(&env, &line);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("packaged ") && err.contains(&format!("azproxy: {} is new: it says what sdt.toml says", site.join("azproxy.json").display())), "{err}");
+    assert!(std::fs::read_to_string(site.join("azproxy.json")).unwrap().contains("\"hosts\": [\"old.test\"]"));
+    assert!(std::fs::read_to_string(site.join("sdt.toml")).unwrap().starts_with("# mine\n"));
+    let (code, _, err) = go(&env, &line);
+    assert_eq!(code, 0, "{err}");
+    assert!(!err.contains("is new") && err.contains("azproxy: warning: ") && err.contains("sdt.toml is not read"), "{err}");
 }
 
 #[test]
@@ -349,7 +377,7 @@ fn template_list_prints_a_line_for_each_template_and_init_writes_the_folder_and_
     assert_eq!((code, err.as_str()), (0, ""));
     assert_eq!(out.lines().count(), 13, "{out}");
     assert!(out.lines().any(|line| line.starts_with("static ") && line.contains(" static ")), "{out}");
-    assert!(out.lines().any(|line| line.starts_with("wordpress  wasix ") && line.ends_with("(azproxy install --runner)")), "{out}");
+    assert!(out.lines().any(|line| line.starts_with("wordpress  php ") && line.ends_with("(azproxy install --runner)")), "{out}");
     assert!(out.lines().last().unwrap().starts_with("Next: azproxy template init NAME"));
 
     let target = dir.path().join("docs");
@@ -357,8 +385,8 @@ fn template_list_prints_a_line_for_each_template_and_init_writes_the_folder_and_
     assert_eq!(code, 0, "{err}");
     assert_eq!(out.lines().filter(|line| line.starts_with("wrote ")).count(), 4, "{out}");
     assert!(out.lines().last().unwrap().starts_with("Next: ") && out.contains("azproxy package"), "{out}");
-    assert!(target.join("sdt.toml").is_file() && target.join("assets").join("site.css").is_file());
-    assert!(std::fs::read_to_string(target.join("sdt.toml")).unwrap().contains("hosts = [\"docs.example.org\"]"));
+    assert!(target.join("azproxy.json").is_file() && target.join("assets").join("site.css").is_file());
+    assert!(std::fs::read_to_string(target.join("azproxy.json")).unwrap().contains("\"hosts\": [\"docs.example.org\"]"));
 
     std::fs::write(target.join("index.html"), b"mine").unwrap();
     let (code, out, err) = go(&env, &format!("template init static {}", target.display()));
@@ -371,6 +399,8 @@ fn template_list_prints_a_line_for_each_template_and_init_writes_the_folder_and_
     std::fs::write(&file, b"x").unwrap();
     let (code, _, err) = go(&env, &format!("template init static {}", file.display()));
     assert_eq!(code, 2, "{err}");
+    let (code, out, _) = go(&env, "template schema");
+    assert_eq!((code, out.as_str()), (0, azlin_sdt::siteschema::text_of_schema().as_str()));
     for line in ["template", "template init", "template init nope", "template list extra", "template wat", "template init static a b"] {
         assert_eq!(go(&env, line).0, 64, "{line}");
     }
@@ -1460,7 +1490,7 @@ fn state_with_a_site(dir: &TempDir, env: &Env) -> (std::path::PathBuf, std::path
     let home = Home::new(env.home.clone().unwrap());
     let folder = dir.path().join("site");
     std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join("sdt.toml"), "format = 2\nmin_azproxy = \"0.2.0\"\n\n[site]\nname = \"Local\"\nhosts = [\"local.test\"]\nkind = \"static\"\n").unwrap();
+    std::fs::write(folder.join("azproxy.json"), "{\"format\": 3, \"site\": {\"name\": \"Local\", \"hosts\": [\"local.test\"], \"kind\": \"static\"}}").unwrap();
     std::fs::write(folder.join("index.html"), b"<h1>local</h1>").unwrap();
     localserve::prepare(&home, &folder, "127.0.0.1", crate::config::Exposure::ThisComputer, 8080, env.now, &mut OsRng).unwrap();
     (crate::pages::local_state(&home), folder)
@@ -1589,7 +1619,7 @@ fn serve_file_serves_a_folder_on_this_computer_and_says_what_it_is() {
     let env = env(&dir);
     let folder = dir.path().join("site");
     std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join("sdt.toml"), "format = 2\nmin_azproxy = \"0.2.0\"\n\n[site]\nname = \"Look\"\nhosts = [\"look.test\"]\nkind = \"static\"\n").unwrap();
+    std::fs::write(folder.join("azproxy.json"), "{\"format\": 3, \"site\": {\"name\": \"Look\", \"hosts\": [\"look.test\"], \"kind\": \"static\"}}").unwrap();
     std::fs::write(folder.join("index.html"), b"<h1>from a folder</h1>").unwrap();
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let parsed = args::parse(help::find("serve").unwrap(), &words(&format!("--file {} --port {port}", folder.display()))).unwrap();
@@ -1789,13 +1819,11 @@ fn a_folder_is_deployed_to_a_proxy_on_this_computer_and_each_later_version_gets_
 }
 
 #[test]
-fn a_first_version_with_first_staged_in_sdt_toml_is_kept_back_until_a_share_is_given() {
+fn a_first_version_with_first_staged_in_azproxy_json_is_kept_back_until_a_share_is_given() {
     let dir = TempDir::new("azproxy-cli");
     let env = env(&dir);
     let (root, site) = local_proxy(&dir, &env);
-    let toml = site.join("sdt.toml");
-    let text = std::fs::read_to_string(&toml).unwrap();
-    std::fs::write(&toml, format!("{text}\n[deploy]\nfirst = \"staged\"\n")).unwrap();
+    with_key(&site, "deploy", "{ \"first\": \"staged\" }");
     let (code, out, err) = go(&env, &format!("deploy {} --root {}", site.display(), root.display()));
     assert_eq!(code, 0, "{err}");
     assert!(out.contains("accepted: version 1 is kept, not live (4 files)"), "{out}");
@@ -1811,9 +1839,7 @@ fn first_staged_keeps_each_version_back_until_one_has_been_live() {
     let dir = TempDir::new("azproxy-cli");
     let env = env(&dir);
     let (root, site) = local_proxy(&dir, &env);
-    let toml = site.join("sdt.toml");
-    let text = std::fs::read_to_string(&toml).unwrap();
-    std::fs::write(&toml, format!("{text}\n[deploy]\nfirst = \"staged\"\n")).unwrap();
+    with_key(&site, "deploy", "{ \"first\": \"staged\" }");
     let (code, out, err) = go(&env, &format!("deploy {} --root {}", site.display(), root.display()));
     assert_eq!(code, 0, "{err}");
     assert!(out.contains("pages.test: version 1 is on every server and nobody sees it yet"), "{out}");
@@ -1838,14 +1864,12 @@ fn first_staged_keeps_each_version_back_until_one_has_been_live() {
 }
 
 #[test]
-fn the_share_of_sdt_toml_is_used_when_percent_is_not_given_and_the_flag_wins_over_it() {
+fn the_share_of_azproxy_json_is_used_when_percent_is_not_given_and_the_flag_wins_over_it() {
     let dir = TempDir::new("azproxy-cli");
     let env = env(&dir);
     let (root, site) = local_proxy(&dir, &env);
     assert_eq!(go(&env, &format!("deploy {} --root {}", site.display(), root.display())).0, 0);
-    let toml = site.join("sdt.toml");
-    let text = std::fs::read_to_string(&toml).unwrap();
-    std::fs::write(&toml, format!("{text}\n[deploy]\npercent = 10\n")).unwrap();
+    with_key(&site, "deploy", "{ \"percent\": 10 }");
     std::fs::write(site.join("index.html"), b"<h1>two</h1>").unwrap();
     let (code, out, err) = go(&env, &format!("deploy {} --root {}", site.display(), root.display()));
     assert_eq!(code, 0, "{err}");

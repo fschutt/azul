@@ -475,8 +475,8 @@ pub(super) fn answer_text(value: &Value) -> String {
 /// package with the next `azproxy package`; the SQL (`statements.text.toml`) goes to the servers with `relay push-statements`.
 fn add(parsed: &Parsed, env: &Env, host: &str, out: &mut dyn Write) -> Result<i32, Failure> {
     let folder = Path::new(need(parsed, "folder", "add")?);
-    if !folder.join("sdt.toml").is_file() {
-        return Err(Failure::usage(format!("relay add: {} has no sdt.toml: give the folder of the site", folder.display())));
+    if !azlin_sdt::sitefile::present(folder) {
+        return Err(Failure::usage(format!("relay add: {} has no azproxy.json: give the folder of the site", folder.display())));
     }
     let name = need(parsed, "name", "add")?;
     if name.is_empty() || name.len() > 64 || !name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-') {

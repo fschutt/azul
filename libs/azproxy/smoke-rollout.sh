@@ -20,11 +20,11 @@ sudo systemctl start ssh
 fingerprint="$(ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | awk '{ print $2 }')"
 login="$(id -un)@127.0.0.1"
 
-site_toml() { # folder, host: the sdt.toml that names the host of the folder
-  printf 'format = 2\nmin_azproxy = "0.2.0"\n\n[site]\nname = "%s"\nhosts = ["%s"]\nkind = "static"\n' "$2" "$2" > "$1/sdt.toml"
+site_file() { # folder, host: the azproxy.json that names the host of the folder
+  printf '{ "format": 3, "site": { "name": "%s", "hosts": ["%s"], "kind": "static" } }\n' "$2" "$2" > "$1/azproxy.json"
 }
-site_toml "$base/s" s.test
-site_toml "$base/u" u.test
+site_file "$base/s" s.test
+site_file "$base/u" u.test
 
 has() { # text, file
   grep -qF -- "$1" "$2" || { echo "FAIL: \"$1\" is not in $2:"; cat "$2"; return 1; }
@@ -381,7 +381,7 @@ same_on_both u.test '<h1>u two</h1>'
 echo "== versions are counted, a rollout needs no numbers, a version that CI built is named by the servers, and rollback"
 mkdir -p "$base/v"
 printf '<h1>v one</h1>' > "$base/v/index.html"
-(site_toml "$base/v" v.test; cd "$base/v" && "$azproxy" deploy . --site v.test 2>&1) | tee "$base/deploy-v1.log"
+(site_file "$base/v" v.test; cd "$base/v" && "$azproxy" deploy . --site v.test 2>&1) | tee "$base/deploy-v1.log"
 has 'version 1, root' "$base/deploy-v1.log"
 has 'v.test: version 1 is live for everybody. From now on the site is in the mode staged' "$base/deploy-v1.log"
 printf '<h1>v two</h1>' > "$base/v/index.html"
