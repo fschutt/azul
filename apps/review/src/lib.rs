@@ -95,6 +95,9 @@ mod l10n;
 #[cfg(test)]
 mod l10n_tests;
 pub mod model;
+pub mod peers;
+pub mod peers_store;
+pub mod peers_ui;
 pub mod perf;
 pub mod pens;
 pub mod page_marks;
@@ -425,6 +428,8 @@ pub struct AppState {
     /// The phone companion: whether it is on (off until the user turns it on), the host a phone talks to, what is kept of it
     /// (`companion_plug`). Kept across the folders the window reviews: the phones stay connected while the folder changes.
     pub companion: std::cell::RefCell<companion_plug::Glue>,
+    /// The review with others on the local network: off until the user lets them join (`peers`).
+    pub peers: std::cell::RefCell<peers::Glue>,
 }
 
 impl AppState {
@@ -466,6 +471,7 @@ impl AppState {
     ) -> Self {
         let wb = std::cell::RefCell::new(whiteboard_plug::Glue::new(&root, &data_root));
         let companion = std::cell::RefCell::new(companion_plug::Glue::new(companion_store::store_path(&data_root, ABOUT.app_folder)));
+        let peers = std::cell::RefCell::new(peers::Glue::new(peers_store::store_path(&data_root, ABOUT.app_folder)));
         Self {
             source,
             tree,
@@ -547,6 +553,7 @@ impl AppState {
             session_recorder: None,
             wb,
             companion,
+            peers,
         }
     }
 
@@ -882,6 +889,22 @@ impl AppState {
     #[must_use]
     pub fn pens_of_request(&self, id: u64) -> Vec<model::Semantic> {
         self.notes.iter().find(|n| n.id == id).map_or_else(Vec::new, |n| request_strokes::pens_during(n, &self.strokes))
+    }
+
+    /// A stroke is being drawn.
+    #[must_use]
+    pub fn is_drawing(&self) -> bool {
+        self.live.is_some()
+    }
+
+    /// Whether the workspace has the file `path` (its folder is looked at when the tree has not listed it yet; nothing is opened).
+    #[must_use]
+    pub fn has_file(&self, path: &str) -> bool {
+        if let Some(id) = self.tree.find(path) {
+            return self.tree.kind(id) == Some(tree::Kind::File);
+        }
+        let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
+        self.source.list(dir).is_ok_and(|entries| entries.iter().any(|e| e.name == name && e.kind == symbols_source::EntryKind::File))
     }
 
     /// Whether the workspace has anything to show in the tree.
@@ -1524,7 +1547,7 @@ pub fn run() {
     let start_w = args.size.map_or(WINDOW_DEFAULT.0, |size| size.0);
     // A `--shot` run is a fixture: it never takes the folder the user last reviewed.
     let remember = args.shot.is_none();
-    let kit_ref = kit::create_kit(SPEC, ABOUT, &SHORTCUTS, &["dictation", "phone", "agents"], args);
+    let kit_ref = kit::create_kit(SPEC, ABOUT, &SHORTCUTS, &["dictation", "phone", "agents", "session"], args);
     startup::phase("kit");
     // The words first: everything from here is said in the language chosen (Settings,
     // `--language`; the system's otherwise).
@@ -1718,6 +1741,8 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
     whiteboard_plug::start(&data, &mut info);
     // What the phone companion kept is read; when the user had turned it on it is bound after the first frame (off: nothing listens).
     companion_plug::start(&data, &mut info);
+    // The same for the review with others.
+    peers::start(&data, &mut info);
     Update::DoNothing
 }
 

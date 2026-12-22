@@ -415,7 +415,7 @@ fn the_settings_page_has_the_dictation_section_and_room_for_the_others() {
     let _words = crate::l10n::in_english();
     let s = reviewing("/work/proj");
     let sections = settings_sections(&s, &RefAny::new(0u8));
-    assert_eq!(sections.len(), 6, "the dictation's, the whiteboard's, the phone companion's, and three of the agents (each task's, and what holds for all)");
+    assert_eq!(sections.len(), 7, "the dictation's, the whiteboard's, the phone companion's, three of the agents (each task's, and what holds for all), and the review with others");
 }
 
 // ---- a page of long lines, a file of many pages ----

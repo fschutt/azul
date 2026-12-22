@@ -562,3 +562,56 @@ azreview-agent-test-name = Test: { $task }
 azreview-agent-test-asked = Asking...
 azreview-agent-test-ok = { $who } answered in { $seconds } s: { $words }
 azreview-whiteboard-sheet-words = Keep what was said in the recording (it goes out with the board)
+
+# Settings > Review together, the bars and the strip of a review with others
+azreview-category-session = Review together
+azreview-peers-when = Others may find and join
+azreview-peers-name = This computer's name
+azreview-peers-note = Everybody on the local network can see this computer's name and your git name. Both sides confirm a join.
+azreview-peers-status-starting = Waiting for a folder and the network...
+azreview-peers-status-alone = On. Nobody has joined.
+azreview-peers-status-on = { $count ->
+    [one] 1 other computer
+   *[other] { $count } other computers
+}
+azreview-peers-status-failed = Could not start: { $why }
+azreview-peers-mine = my computer
+azreview-peers-person = another person
+azreview-peers-forget = Forget
+azreview-peers-somebody = A computer
+azreview-peers-nearby = { $who } is also reviewing this project.
+azreview-peers-join = Join
+azreview-peers-not-now = Not now
+azreview-peers-asks = { $who } wants to review with you.
+azreview-peers-let-in = Accept
+azreview-peers-decline = Decline
+azreview-peers-same-code = Does { $who } show this code too?
+azreview-peers-same-mine = Yes, my computer
+azreview-peers-same-person = Yes, another person
+azreview-peers-waiting = Waiting for { $who }
+azreview-peers-cancel = Cancel
+azreview-peers-claims = { $who } wants to control this screen.
+azreview-peers-allow = Allow
+azreview-peers-driven = { $who } controls this screen
+azreview-peers-take-back = Take it back
+azreview-peers-place = { $file }, page { $page }
+azreview-peers-no-place = no file
+azreview-peers-go = Go there
+azreview-peers-follow = Follow
+azreview-peers-unfollow = Stop following
+azreview-peers-show = Show this page there
+azreview-peers-drive = Control
+azreview-peers-you-drive = You control { $who }
+azreview-peers-release = Let go
+azreview-peers-leave = Leave
+azreview-peers-joined = { $who } joined
+azreview-peers-left = { $who } left
+azreview-peers-lost = The connection to { $who } was lost
+azreview-peers-lead-ended = { $who } has the screen back
+azreview-peers-no-file = { $file } is not in this folder
+azreview-peers-declined = { $who } declined
+azreview-peers-no-answer = { $who } did not answer
+azreview-peers-busy = { $who } is busy
+azreview-peers-other-project = { $who } reviews another project
+azreview-peers-version = { $who } has another version of AzReview
+azreview-peers-tampered = The code of { $who } is wrong. Somebody may be in between.

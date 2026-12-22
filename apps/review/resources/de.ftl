@@ -562,3 +562,56 @@ azreview-agent-test-name = Testen: { $task }
 azreview-agent-test-asked = Wird gefragt...
 azreview-agent-test-ok = { $who } hat nach { $seconds } s geantwortet: { $words }
 azreview-whiteboard-sheet-words = Das in der Aufnahme Gesagte mit aufheben (es wird mit dem Board weitergegeben)
+
+# Einstellungen > Gemeinsames Review, die Leisten und die Zeile eines Reviews mit anderen
+azreview-category-session = Gemeinsames Review
+azreview-peers-when = Andere dürfen diesen Rechner finden und beitreten
+azreview-peers-name = Name dieses Rechners
+azreview-peers-note = Jeder im lokalen Netz kann den Namen dieses Rechners und Ihren Git-Namen sehen. Einen Beitritt bestätigen beide Seiten.
+azreview-peers-status-starting = Wartet auf einen Ordner und das Netzwerk...
+azreview-peers-status-alone = An. Niemand ist beigetreten.
+azreview-peers-status-on = { $count ->
+    [one] 1 anderer Rechner
+   *[other] { $count } andere Rechner
+}
+azreview-peers-status-failed = Der Start ist fehlgeschlagen: { $why }
+azreview-peers-mine = mein Rechner
+azreview-peers-person = andere Person
+azreview-peers-forget = Entfernen
+azreview-peers-somebody = Ein Rechner
+azreview-peers-nearby = { $who } reviewt dieses Projekt auch.
+azreview-peers-join = Beitreten
+azreview-peers-not-now = Nicht jetzt
+azreview-peers-asks = { $who } möchte mit Ihnen reviewen.
+azreview-peers-let-in = Annehmen
+azreview-peers-decline = Ablehnen
+azreview-peers-same-code = Zeigt { $who } denselben Code?
+azreview-peers-same-mine = Ja, mein Rechner
+azreview-peers-same-person = Ja, andere Person
+azreview-peers-waiting = Wartet auf { $who }
+azreview-peers-cancel = Abbrechen
+azreview-peers-claims = { $who } möchte diesen Bildschirm steuern.
+azreview-peers-allow = Erlauben
+azreview-peers-driven = { $who } steuert diesen Bildschirm
+azreview-peers-take-back = Zurückholen
+azreview-peers-place = { $file }, Seite { $page }
+azreview-peers-no-place = keine Datei
+azreview-peers-go = Dorthin
+azreview-peers-follow = Folgen
+azreview-peers-unfollow = Nicht mehr folgen
+azreview-peers-show = Diese Seite dort zeigen
+azreview-peers-drive = Steuern
+azreview-peers-you-drive = Sie steuern { $who }
+azreview-peers-release = Loslassen
+azreview-peers-leave = Verlassen
+azreview-peers-joined = { $who } ist beigetreten
+azreview-peers-left = { $who } ist gegangen
+azreview-peers-lost = Die Verbindung zu { $who } ist abgebrochen
+azreview-peers-lead-ended = { $who } hat den Bildschirm zurück
+azreview-peers-no-file = { $file } liegt nicht in diesem Ordner
+azreview-peers-declined = { $who } hat abgelehnt
+azreview-peers-no-answer = { $who } hat nicht geantwortet
+azreview-peers-busy = { $who } ist beschäftigt
+azreview-peers-other-project = { $who } reviewt ein anderes Projekt
+azreview-peers-version = { $who } hat eine andere Version von AzReview
+azreview-peers-tampered = Der Code von { $who } stimmt nicht. Jemand könnte dazwischen sein.
