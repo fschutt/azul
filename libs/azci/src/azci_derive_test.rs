@@ -34,8 +34,6 @@ fn repository(name: &str) -> (Scratch, PathBuf, PathBuf) {
     write(&work, "scripts/get.sh", "#!/bin/bash\ncurl https://evil.example.net/x\n");
     write(&work, ".github/workflows/new.yml", &flow("curl https://new.example.net"));
     write(&work, ".npmrc", "registry=https://npm.example.net/\n");
-    // the change says how files are written down
-    write(&work, ".gitattributes", "* working-tree-encoding=UTF-16\n");
     git(&work, &["add", "."]);
     git(&work, &["commit", "-q", "-m", "two"]);
     (root, store, work)
@@ -65,6 +63,8 @@ fn a_run_opens_what_its_files_and_the_lock_files_name() {
 #[test]
 fn a_pull_request_opens_what_the_branch_that_it_goes_to_names() {
     let (_root, store, work) = repository("pull");
+    // the change says how files are written down, and nobody asks it
+    write(&work, ".gitattributes", "* working-tree-encoding=UTF-16\n");
     let files = [work.join(".github/workflows/ci.yml"), PathBuf::from(".github/workflows/new.yml")];
     let at = RunRef::parse("refs/pull/7/merge").unwrap().between(Some("main"), Some("change")).unwrap();
     let derived = of_run(&store, &work, &files, Some(Some(&at)));
