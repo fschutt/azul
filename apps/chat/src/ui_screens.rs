@@ -14,6 +14,7 @@ use azul_appkit::{
     pieces::{block, clickable_as, text},
     ui as kit,
 };
+use azul_chat_core::space::SpaceKind;
 
 use crate::{
     actions::{self, Action},
