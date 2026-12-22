@@ -134,6 +134,12 @@ fn answer(hub: &Arc<Hub>, channel: &mut Channel, question: &str, limits: &Limits
             }
             say(channel, "ok", b"", "")
         }
+        ["written", boot] => {
+            if let Ok(boot) = boot.parse() {
+                hub.tables_written(&channel.peer.clone(), boot, rest);
+            }
+            say(channel, "ok", b"", "")
+        }
         ["secret", app, name] => match hub.secret_for_others(app, name) {
             Some(secret) => say(channel, "ok", secret.to_text().as_bytes(), ""),
             None => say(channel, "none", b"", ""),

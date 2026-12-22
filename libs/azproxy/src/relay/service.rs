@@ -30,6 +30,7 @@ use super::{
     visitor_rules, PackageLimits, Relay,
 };
 use crate::{
+    answers::Answers,
     server::Shared,
     service_state::{ServiceState, Word},
     site::Site,
@@ -96,6 +97,12 @@ impl SiteRelay {
     #[must_use]
     pub fn visitors(&self) -> Option<&Arc<Relay>> {
         self.visitors.as_ref()
+    }
+
+    /// The answers that are kept for the pages of the app.
+    #[must_use]
+    pub fn answers(&self) -> Option<Arc<Answers>> {
+        self.visitors.as_ref()?.answers().cloned()
     }
 
     #[must_use]
@@ -270,7 +277,8 @@ fn make(store: &Store, host: &str, mut cfg: RelayConfig, audit: Result<Arc<Audit
     let pool = Arc::new(Timed::new(build_pool_with(&backend, cfg.pool_max, visitor_rules(&cfg)).map_err(said)?, Arc::clone(&shared.traffic)));
     let offers = cfg.browser != BrowserAccess::Off && list.len() > 0;
     let (read_only, most, mode) = (cfg.who_may_write == WritePolicy::ReadOnly, cfg.pool_max, cfg.mode);
-    let relay = Arc::new(Relay::new(cfg, list, pool, audit));
+    let answers = Arc::new(Answers::new(crate::answers::cap(crate::answers::server_memory(), Store::new(store.proxy_root()).site_names().len())));
+    let relay = Arc::new(Relay::new(cfg, list, pool, audit).beside(Arc::clone(&answers)));
     let target = if backend.kind() == BackendKind::MySql && mode == RelayMode::Text {
         let dialer = Dialer::of(&backend).map_err(said)?;
         if dialer.database().is_none() {
@@ -278,14 +286,18 @@ fn make(store: &Store, host: &str, mut cfg: RelayConfig, audit: Result<Arc<Audit
         }
         let (wrote, traffic) = (Arc::clone(&relay), Arc::clone(&shared.traffic));
         let (hub, name) = (shared.hub().map(Arc::downgrade), host.to_string());
+        let kept = Arc::clone(&answers);
         let said = move |sql: &str| {
             wrote.app_wrote(sql);
+            kept.ran(sql);
             if let Some(hub) = hub.as_ref().and_then(Weak::upgrade) {
                 hub.app_ran(&name, sql);
             }
         };
         let target = Target::new(dialer, read_only, most, Duration::from_secs(10), Box::new(said));
-        Some(Arc::new(target.counting(Box::new(move |took| traffic.database(took)))))
+        let target = Arc::new(target.counting(Box::new(move |took| traffic.database(took))).answering(answers));
+        super::everybody::attend(&target);
+        Some(target)
     } else {
         None
     };

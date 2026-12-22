@@ -31,6 +31,7 @@ pub mod pass;
 pub mod peer;
 pub mod seat;
 pub mod secrets;
+pub mod tables;
 
 /// The file in the folder of the proxy that says how the servers stand, written every five seconds by `azproxy serve`.
 pub static STATUS_FILE: &str = "peers.json";

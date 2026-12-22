@@ -50,7 +50,8 @@ static TEXT: &str = r"<?php
         'DB_ENGINE' => 'mysql',
         'DB_HOST' => (string) getenv('AZL_DB_HOST'),
         'DB_NAME' => (string) getenv('AZL_DB_NAME'),
-        'DB_USER' => (string) getenv('AZL_DB_USER'),
+        // A page that is made for everybody gets the kept answers of the relay, which knows it by this name.
+        'DB_USER' => (string) getenv('AZL_DB_USER') . (($_SERVER['HTTP_X_AZPROXY_EVERYBODY'] ?? '') === '1' ? '.e' : ''),
         'DB_PASSWORD' => $password === false ? (string) getenv('AZL_DB_PASSWORD') : trim($password),
     ];
     foreach ($values as $name => $value) {

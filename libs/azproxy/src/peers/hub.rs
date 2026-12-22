@@ -49,7 +49,7 @@ const HEALTH_TIME: Duration = patient(3000);
 /// The hundredths of a second until a server is asked again that missed an answer, or that answers again after it was down.
 const TURNING_HUNDREDTHS: u64 = 50;
 /// The time it has to take a word about a change, while a visitor waits.
-const WORD_TIME: Duration = patient(1000);
+pub(super) const WORD_TIME: Duration = patient(1000);
 /// The seconds for which the jobs of an app are left to another server, and how often that is said again.
 const HOLD_SECONDS: u64 = 90;
 const HOLD_EVERY: u64 = 20;
@@ -283,6 +283,8 @@ pub struct Hub {
     seats: Mutex<Seats>,
     /// Since when the start of an app waits for its secrets.
     waits: Mutex<BTreeMap<String, Instant>>,
+    /// What the others know of the tables that were written.
+    pub(super) told: super::tables::Told,
     /// Handshakes of callers that run now.
     pub(super) handshakes: Places,
 }
@@ -324,6 +326,7 @@ impl Hub {
             running: AtomicU32::new(0),
             turn: AtomicUsize::new(0),
             heard: Mutex::default(),
+            told: super::tables::Told::default(),
             jobs: Mutex::default(),
             notes: Mutex::default(),
             seats: Mutex::default(),
@@ -343,6 +346,11 @@ impl Hub {
     #[must_use]
     pub fn sites(&self) -> Option<Arc<Sites>> {
         self.sites.upgrade()
+    }
+
+    #[must_use]
+    pub fn boot(&self) -> u64 {
+        self.boot
     }
 
     #[must_use]
@@ -843,7 +851,7 @@ impl Hub {
     }
 
     /// The kept pages of an app, for every host it answers.
-    fn pages(&self, name: &str) -> Vec<Arc<Shared>> {
+    pub(super) fn pages(&self, name: &str) -> Vec<Arc<Shared>> {
         let Some(sites) = self.sites.upgrade() else { return Vec::new() };
         sites.hosts().iter().filter_map(|host| sites.get(host).filter(|shared| host == name || shared.app_name().as_deref() == Some(name))).collect()
     }
@@ -861,6 +869,7 @@ impl Hub {
     pub fn wrote(&self, name: &str) {
         self.pages(name).iter().for_each(|shared| shared.kept.changed());
         self.app(name).writes.fetch_add(1, Ordering::Relaxed);
+        self.tell_of_tables();
         self.tell(name);
     }
 
@@ -1059,6 +1068,7 @@ impl Hub {
         }
         let before = lock(&self.heard).insert((id.to_string(), name.to_string()), (boot, writes));
         if before != Some((boot, writes)) && (writes > 0 || before.is_some()) {
+            self.wrote_elsewhere(id, Some(boot), name);
             self.mark_old(name);
         }
     }
@@ -1067,7 +1077,10 @@ impl Hub {
     pub fn note(&self, peer: &Peer, result: Result<(), String>) {
         let why = result.as_ref().err().cloned().unwrap_or_default();
         match peer.note(result, self.now()) {
-            Some(true) => self.say(format!("{} answers", peer.name)),
+            Some(true) => {
+                self.is_back(&peer.id);
+                self.say(format!("{} answers", peer.name));
+            }
             Some(false) => self.say(format!("{} does not answer: {why}", peer.name)),
             None => {}
         }
@@ -1247,6 +1260,7 @@ impl Hub {
         self.look_at_runner();
         self.settle_seats();
         self.tell_of_writes();
+        self.tell_of_tables();
         if !self.partners().is_empty() {
             self.settle_jobs();
             if all {

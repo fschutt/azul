@@ -1,0 +1,443 @@
+//! The answers of the database that the pages of a site are made from, kept in memory ([`crate::relay::everybody`] gives and takes them).
+//!
+//! An answer is kept from the second time that its statement is asked within some minutes, up to a cap of bytes; when it is reached, the answers go
+//! that save the least time for their bytes. Its key is the whole text with the settings of the connection, so an answer is only ever given to
+//! who asks the same.
+//!
+//! **An answer is good while no table of it was written after it was asked** ([`written`]), and for [`LONGEST`] at most, for a write that did not
+//! come through the relays of this network. What a write makes old is asked again at once in the background, all of it at the same time and not one
+//! after the other as an app does. An answer that is the same is good again.
+//!
+//! What stands behind the name of a table is asked of the database ([`Behind`]): a view is never kept, and a write to a table with a trigger or a
+//! cascade counts for every table. Until that is known nothing is kept.
+
+pub mod judge;
+pub mod written;
+
+use std::{
+    collections::{BTreeSet, HashMap, HashSet},
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock,
+    },
+    time::{Duration, Instant},
+};
+
+use crate::sqlgate::resultcache::Tables;
+
+/// How old an answer may be at most while the database answers.
+pub const LONGEST: Duration = Duration::from_secs(300);
+/// An answer of this age is asked again in the background, before it is too old to be given.
+const EARLY: Duration = Duration::from_secs(240);
+/// The most bytes of one answer, and of all of a site.
+pub const MOST_ANSWER: usize = 1024 * 1024;
+const MOST_SITE: u64 = 64 * 1024 * 1024;
+/// What an answer takes besides its bytes and its text.
+const EACH: usize = 300;
+/// The time in which a statement has to be asked again to be kept, and the places of the list that remembers it.
+const TWICE_WITHIN_S: u64 = 600;
+const SEEN: usize = 16 * 1024;
+/// How often one answer is asked again in the background: once a second, and this many times when nobody asked for it meanwhile.
+const PAUSE: Duration = Duration::from_secs(1);
+const IDLE_ROUNDS: u32 = 30;
+/// A wait for an answer that is asked again right now.
+const MOST_WAIT: Duration = Duration::from_secs(2);
+/// The most texts of settings that are remembered.
+const MOST_SETS: usize = 256;
+
+pub type Key = [u8; 16];
+
+/// A digest of `parts`, each with its length.
+#[must_use]
+pub fn key_of<'a>(parts: impl Iterator<Item = &'a [u8]>) -> Key {
+    let mut all = Vec::new();
+    for part in parts {
+        all.extend_from_slice(&(part.len() as u64).to_le_bytes());
+        all.extend_from_slice(part);
+    }
+    let digest = azul_crypto::hash::blake3_256(&all);
+    let mut key = [0; 16];
+    key.copy_from_slice(&digest[..16]);
+    key
+}
+
+/// What has to be said to the database to get an answer again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Question {
+    pub flags: u32,
+    pub charset: u8,
+    pub sets: Vec<String>,
+    pub text: String,
+    /// `SELECT FOUND_ROWS()` belongs to it.
+    pub counts: bool,
+}
+
+/// The packets of an answer as the app gets them, and the ones of its count.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Said {
+    pub rows: Arc<[u8]>,
+    pub count: Option<Arc<[u8]>>,
+}
+
+impl Said {
+    fn bytes(&self) -> usize {
+        self.rows.len() + self.count.as_ref().map_or(0, |count| count.len())
+    }
+}
+
+struct Entry {
+    question: Arc<Question>,
+    said: Said,
+    tables: Vec<Arc<str>>,
+    /// The moment before it was asked, on the clock of [`written::Written`].
+    tick: u64,
+    at: Instant,
+    took: Duration,
+    /// How often it was asked for; halved now and then, so that what was wanted once goes.
+    asked: u32,
+    /// How often it was asked again in the background since somebody wanted it.
+    rounds: u32,
+    /// It is asked again now, since this tick.
+    asking: Option<u64>,
+    last_round: Option<Instant>,
+}
+
+impl Entry {
+    fn size(&self) -> usize {
+        self.said.bytes() + self.question.text.len() + EACH
+    }
+
+    /// The time that a byte of it saves.
+    fn worth(&self) -> f64 {
+        f64::from(self.asked) * self.took.as_secs_f64().max(0.000_05) / self.size() as f64
+    }
+}
+
+/// What stands behind the names of the tables.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Behind {
+    /// Views: what they read is not known here.
+    pub views: HashSet<String>,
+    /// A write to one of these writes others too.
+    pub more: HashSet<String>,
+}
+
+#[derive(Default)]
+struct Inner {
+    entries: HashMap<Key, Entry>,
+    bytes: usize,
+    /// The settings that the database took once.
+    sets: HashSet<Key>,
+    /// For each place a part of a key and the time of it.
+    seen: Vec<u64>,
+    halved: Option<Instant>,
+    /// Which tables were written since the other servers heard of it; `None` for all of them.
+    untold: Option<BTreeSet<String>>,
+}
+
+/// What the answers of a site did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub entries: usize,
+    pub bytes: usize,
+    pub given: u64,
+    pub asked: u64,
+    pub again: u64,
+    pub same: u64,
+}
+
+pub struct Answers {
+    pub written: written::Written,
+    inner: Mutex<Inner>,
+    /// Something was written, or an answer came again.
+    turned: Condvar,
+    behind: RwLock<Option<Behind>>,
+    /// The tables themselves were changed: what stands behind the names is asked again.
+    look: AtomicBool,
+    most: usize,
+    given: AtomicU64,
+    asked: AtomicU64,
+    again: AtomicU64,
+    same: AtomicU64,
+    started: Instant,
+}
+
+/// The bytes of memory that the server has; 1 GB where it does not say.
+#[must_use]
+pub fn server_memory() -> u64 {
+    let text = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let kilobytes = text.lines().find_map(|line| line.strip_prefix("MemTotal:")?.trim().strip_suffix(" kB")?.trim().parse::<u64>().ok());
+    kilobytes.map_or(1 << 30, |kilobytes| kilobytes * 1024)
+}
+
+/// The cap of a site: 64 MB, and of all sites a tenth of the memory of the server.
+#[must_use]
+pub fn cap(server_bytes: u64, sites: usize) -> usize {
+    usize::try_from((server_bytes / 10 / sites.max(1) as u64).min(MOST_SITE)).unwrap_or(0)
+}
+
+impl Answers {
+    #[must_use]
+    pub fn new(most: usize) -> Answers {
+        Answers {
+            written: written::Written::default(), inner: Mutex::new(Inner { seen: vec![0; SEEN], untold: Some(BTreeSet::new()), ..Inner::default() }), turned: Condvar::new(), behind: RwLock::new(None), look: AtomicBool::new(true), most,
+            given: AtomicU64::new(0), asked: AtomicU64::new(0), again: AtomicU64::new(0), same: AtomicU64::new(0), started: Instant::now(),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn ms(&self) -> u64 {
+        u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX).saturating_add(1)
+    }
+
+    fn is_good(&self, entry: &Entry, now: Instant) -> bool {
+        self.written.last(&entry.tables) <= entry.tick && now.duration_since(entry.at) < LONGEST
+    }
+
+    /// The answer for `key`, when it is good. One that is asked again at this moment is waited for.
+    #[must_use]
+    pub fn get(&self, key: &Key) -> Option<Said> {
+        self.asked.fetch_add(1, Ordering::Relaxed);
+        let mut inner = self.lock();
+        let mut until: Option<Instant> = None;
+        loop {
+            let now = Instant::now();
+            let entry = inner.entries.get_mut(key)?;
+            if until.is_none() {
+                (entry.asked, entry.rounds) = (entry.asked.saturating_add(1), 0);
+            }
+            if self.is_good(entry, now) {
+                let said = entry.said.clone();
+                drop(inner);
+                self.given.fetch_add(1, Ordering::Relaxed);
+                return Some(said);
+            }
+            // The one that is on its way was asked after the last write: it is the answer that this one would get too.
+            entry.asking.filter(|tick| self.written.last(&entry.tables) <= *tick)?;
+            let end = *until.get_or_insert(now + (entry.took * 2 + Duration::from_millis(100)).min(MOST_WAIT));
+            let left = end.checked_duration_since(now).filter(|left| !left.is_zero())?;
+            inner = self.turned.wait_timeout(inner, left).unwrap_or_else(PoisonError::into_inner).0;
+        }
+    }
+
+    /// Whether an answer over these tables may be kept.
+    #[must_use]
+    pub fn may_keep(&self, tables: &[String]) -> bool {
+        let behind = self.behind.read().unwrap_or_else(PoisonError::into_inner);
+        behind.as_ref().is_some_and(|behind| !tables.iter().any(|table| behind.views.contains(table)))
+    }
+
+    /// Takes an answer that was asked at `tick` and came after `took`.
+    pub fn put(&self, key: Key, question: Question, said: Said, tables: &[String], tick: u64, took: Duration) {
+        if said.bytes() > MOST_ANSWER || (question.counts && said.count.is_none()) || !self.may_keep(tables) {
+            return;
+        }
+        let mut inner = self.lock();
+        let now = Instant::now();
+        let before = inner.entries.get(&key).map(|entry| (entry.tick, entry.asked, entry.asking, entry.last_round));
+        match before {
+            Some((have, ..)) if have > tick => return,
+            None if !self.is_second_time(&mut inner, &key) => return,
+            _ => {}
+        }
+        let (_, asked, asking, last_round) = before.unwrap_or((0, 2, None, None));
+        let entry = Entry { question: Arc::new(question), said, tables: tables.iter().map(|name| Arc::from(name.as_str())).collect(), tick, at: now, took, asked, rounds: 0, asking, last_round };
+        inner.bytes += entry.size();
+        if let Some(old) = inner.entries.insert(key, entry) {
+            inner.bytes = inner.bytes.saturating_sub(old.size());
+        }
+        self.make_room(&mut inner, now);
+    }
+
+    /// Notes that `key` was asked; true when it was asked before, a short time ago.
+    fn is_second_time(&self, inner: &mut Inner, key: &Key) -> bool {
+        let second = self.started.elapsed().as_secs() + TWICE_WITHIN_S + 1;
+        let number = u64::from_le_bytes([key[0], key[1], key[2], key[3], key[4], key[5], key[6], key[7]]);
+        let mark = number & 0xFFFF_FFFF_0000_0000;
+        let place = usize::try_from(number % SEEN as u64).unwrap_or(0);
+        let Some(seen) = inner.seen.get_mut(place) else { return false };
+        let is_known = *seen & 0xFFFF_FFFF_0000_0000 == mark && second.saturating_sub(*seen & 0xFFFF_FFFF) <= TWICE_WITHIN_S;
+        *seen = mark | (second & 0xFFFF_FFFF);
+        is_known
+    }
+
+    /// Lets the answers go that are worth the least, until a tenth of the cap is free.
+    fn make_room(&self, inner: &mut Inner, now: Instant) {
+        if inner.halved.is_none_or(|at| now.duration_since(at) > LONGEST) {
+            inner.halved = Some(now);
+            inner.entries.values_mut().for_each(|entry| entry.asked = entry.asked.div_ceil(2));
+        }
+        if inner.bytes <= self.most {
+            return;
+        }
+        let mut all: Vec<(f64, Key, usize)> = inner.entries.iter().map(|(key, entry)| (entry.worth(), *key, entry.size())).collect();
+        all.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, key, size) in all {
+            if inner.bytes <= self.most / 10 * 9 {
+                break;
+            }
+            inner.entries.remove(&key);
+            inner.bytes = inner.bytes.saturating_sub(size);
+        }
+    }
+
+    /// Whether the database took this setting once; the first time it is asked.
+    #[must_use]
+    pub fn knows_set(&self, key: &Key) -> bool {
+        self.lock().sets.contains(key)
+    }
+
+    pub fn takes_set(&self, key: Key) {
+        let mut inner = self.lock();
+        if inner.sets.len() < MOST_SETS {
+            inner.sets.insert(key);
+        }
+    }
+
+    /// The app or a visitor of this server runs this statement, or ran it. It is told before and after.
+    pub fn ran(&self, sql: &str) {
+        use crate::kept::marks::{effect, Effect};
+        match effect(sql) {
+            Effect::Writes(tables) => {
+                self.wrote(&tables);
+                // Not a write of rows: the tables, views or triggers themselves.
+                if tables == Tables::Unknown {
+                    self.look.store(true, Ordering::SeqCst);
+                }
+            }
+            Effect::Commits => {
+                let names = self.written.commits(self.ms());
+                self.note_untold(Some(&names.iter().map(|name| name.to_string()).collect::<Vec<_>>()));
+            }
+            Effect::Reads(_) | Effect::Nothing => {}
+        }
+    }
+
+    /// These tables are written, or were, on this server.
+    pub fn wrote(&self, tables: &Tables) {
+        self.note_untold(self.heard(tables).as_deref());
+    }
+
+    /// Another server says that these tables were written. Returns the ones that count, `None` for all.
+    pub fn heard(&self, tables: &Tables) -> Option<Vec<String>> {
+        let known = match tables {
+            Tables::Known(names) => {
+                let behind = self.behind.read().unwrap_or_else(PoisonError::into_inner);
+                names.iter().all(|name| behind.as_ref().is_none_or(|behind| !behind.more.contains(name))).then(|| names.clone())
+            }
+            Tables::Unknown => None,
+        };
+        match &known {
+            Some(names) => self.written.write(names.iter().map(String::as_str), self.ms()),
+            None => self.written.all_changed(),
+        };
+        self.turned.notify_all();
+        known
+    }
+
+    fn note_untold(&self, tables: Option<&[String]>) {
+        let mut inner = self.lock();
+        match (tables, &mut inner.untold) {
+            (Some(names), Some(untold)) => untold.extend(names.iter().cloned()),
+            _ => inner.untold = None,
+        }
+    }
+
+    /// The tables that were written since the last call, for the other servers; `None` when there is nothing to say.
+    #[must_use]
+    pub fn take_untold(&self) -> Option<Tables> {
+        let mut inner = self.lock();
+        match std::mem::replace(&mut inner.untold, Some(BTreeSet::new())) {
+            Some(names) if names.is_empty() => None,
+            Some(names) => Some(Tables::Known(names.into_iter().collect())),
+            None => Some(Tables::Unknown),
+        }
+    }
+
+    /// Whether what stands behind the tables has to be asked, once.
+    #[must_use]
+    pub fn take_look(&self) -> bool {
+        self.look.swap(false, Ordering::SeqCst)
+    }
+
+    /// What stands behind the tables; `None` when the database did not say. Then nothing is kept, and it is asked again.
+    pub fn set_behind(&self, behind: Option<Behind>) {
+        if behind.is_none() {
+            self.look.store(true, Ordering::SeqCst);
+        }
+        *self.behind.write().unwrap_or_else(PoisonError::into_inner) = behind;
+    }
+
+    /// Waits until something may have to be asked again, at most `time`.
+    pub fn wait(&self, time: Duration) {
+        let inner = self.lock();
+        drop(self.turned.wait_timeout(inner, time).unwrap_or_else(PoisonError::into_inner));
+    }
+
+    /// The questions that have to be asked again now, the ones that save the most first, at most `most`. Each is taken by the caller, who ends it with
+    /// [`Answers::came`].
+    #[must_use]
+    pub fn take_old(&self, most: usize) -> Vec<(Key, Arc<Question>)> {
+        let mut inner = self.lock();
+        let now = Instant::now();
+        let tick = self.written.now();
+        let mut old: Vec<(f64, Key)> = inner
+            .entries
+            .iter()
+            .filter(|(_, entry)| {
+                let is_old = !self.is_good(entry, now) || (now.duration_since(entry.at) > EARLY && entry.rounds == 0);
+                is_old && entry.asking.is_none() && entry.rounds < IDLE_ROUNDS && entry.last_round.is_none_or(|at| now.duration_since(at) >= PAUSE)
+            })
+            .map(|(key, entry)| (entry.worth(), *key))
+            .collect();
+        old.sort_by(|a, b| b.0.total_cmp(&a.0));
+        old.truncate(most);
+        old.into_iter()
+            .filter_map(|(_, key)| {
+                let entry = inner.entries.get_mut(&key)?;
+                (entry.asking, entry.last_round, entry.rounds) = (Some(tick), Some(now), entry.rounds + 1);
+                Some((key, Arc::clone(&entry.question)))
+            })
+            .collect()
+    }
+
+    /// The answer that was asked again, `None` when there was none. `tick` is the moment before it was asked. Returns whether it is another one.
+    pub fn came(&self, key: &Key, tick: u64, said: Option<Said>) -> bool {
+        let mut inner = self.lock();
+        let mut is_new = false;
+        let mut grown = (0, 0);
+        if let Some(entry) = inner.entries.get_mut(key) {
+            entry.asking = None;
+            if let Some(said) = said.filter(|said| tick >= entry.tick && said.bytes() <= MOST_ANSWER && (!entry.question.counts || said.count.is_some())) {
+                self.again.fetch_add(1, Ordering::Relaxed);
+                is_new = said != entry.said;
+                let before = entry.size();
+                if is_new {
+                    entry.said = said;
+                } else {
+                    self.same.fetch_add(1, Ordering::Relaxed);
+                }
+                (entry.tick, entry.at) = (tick, Instant::now());
+                grown = (entry.size(), before);
+            }
+        }
+        inner.bytes = (inner.bytes + grown.0).saturating_sub(grown.1);
+        drop(inner);
+        self.turned.notify_all();
+        is_new
+    }
+
+    #[must_use]
+    pub fn counts(&self) -> Counts {
+        let inner = self.lock();
+        let of = |count: &AtomicU64| count.load(Ordering::Relaxed);
+        Counts { entries: inner.entries.len(), bytes: inner.bytes, given: of(&self.given), asked: of(&self.asked), again: of(&self.again), same: of(&self.same) }
+    }
+}
+
+#[cfg(test)]
+#[path = "mod_test.rs"]
+mod tests;

@@ -1,0 +1,114 @@
+use super::*;
+
+fn question(text: &str) -> Question {
+    Question { flags: 0, charset: 45, sets: Vec::new(), text: text.to_string(), counts: false }
+}
+
+fn said(bytes: usize) -> Said {
+    Said { rows: Arc::from(vec![7u8; bytes]), count: None }
+}
+
+fn key(text: &str) -> Key {
+    key_of([text.as_bytes()].into_iter())
+}
+
+fn answers(most: usize) -> Answers {
+    let answers = Answers::new(most);
+    assert!(!answers.may_keep(&[]), "nothing is known of the tables yet");
+    answers.set_behind(Some(Behind { views: ["sales".to_string()].into(), more: ["orders".to_string()].into() }));
+    answers
+}
+
+/// Asks `text` twice, as two pages do.
+fn keep(answers: &Answers, text: &str, bytes: usize, took_ms: u64) {
+    for _ in 0..2 {
+        let tick = answers.written.now();
+        answers.put(key(text), question(text), said(bytes), &["posts".to_string()], tick, Duration::from_millis(took_ms));
+    }
+}
+
+#[test]
+fn an_answer_is_good_until_one_of_its_tables_is_written() {
+    let answers = answers(1 << 20);
+    let tick = answers.written.now();
+    answers.put(key("a"), question("a"), said(10), &["posts".to_string()], tick, Duration::ZERO);
+    assert_eq!(answers.get(&key("a")), None, "asked once is not kept");
+    keep(&answers, "a", 10, 1);
+    assert_eq!(answers.get(&key("a")), Some(said(10)));
+    answers.ran("UPDATE options SET a = 1");
+    assert!(answers.get(&key("a")).is_some());
+    answers.ran("UPDATE posts SET a = 1");
+    assert_eq!(answers.get(&key("a")), None);
+    // One that was asked before the write came is no answer from after it.
+    let tick = answers.written.now();
+    answers.ran("UPDATE posts SET a = 2");
+    answers.put(key("a"), question("a"), said(11), &["posts".to_string()], tick, Duration::ZERO);
+    assert_eq!(answers.get(&key("a")), None);
+}
+
+#[test]
+fn a_write_that_nobody_can_read_and_one_with_a_trigger_count_for_every_table() {
+    for sql in ["CALL close_the_books()", "ALTER TABLE options ADD x INT", "DELETE FROM orders WHERE id = 1"] {
+        let answers = answers(1 << 20);
+        keep(&answers, "a", 10, 1);
+        answers.ran(sql);
+        assert_eq!(answers.get(&key("a")), None, "{sql}");
+        assert_eq!(answers.take_untold(), Some(Tables::Unknown), "{sql}");
+    }
+    let answers = answers(1 << 20);
+    assert!(!answers.may_keep(&["posts".to_string(), "sales".to_string()]), "a view");
+    assert_eq!(answers.take_untold(), None);
+    answers.ran("INSERT INTO posts VALUES (1)");
+    assert_eq!((answers.take_untold(), answers.take_untold()), (Some(Tables::Known(vec!["posts".to_string()])), None), "said once");
+    assert_eq!(answers.heard(&Tables::Known(vec!["posts".to_string()])), Some(vec!["posts".to_string()]));
+    assert_eq!(answers.take_untold(), None, "what another server said is not said back");
+}
+
+#[test]
+fn an_old_answer_is_asked_again_once_and_the_page_that_waits_for_it_gets_it() {
+    let answers = answers(1 << 20);
+    keep(&answers, "a", 10, 500);
+    assert!(answers.take_old(10).is_empty());
+    answers.ran("UPDATE posts SET a = 1");
+    let old = answers.take_old(10);
+    assert_eq!(old.iter().map(|(_, question)| question.text.as_str()).collect::<Vec<_>>(), ["a"]);
+    assert!(answers.take_old(10).is_empty(), "it is on its way");
+    let tick = answers.written.now();
+    std::thread::scope(|scope| {
+        let waits = scope.spawn(|| answers.get(&key("a")));
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!answers.came(&key("a"), tick, Some(said(10))), "the same");
+        assert_eq!(waits.join().unwrap(), Some(said(10)));
+    });
+    answers.ran("UPDATE posts SET a = 2");
+    assert!(answers.take_old(10).is_empty(), "once a second");
+    let counts = answers.counts();
+    assert_eq!((counts.again, counts.same), (1, 1));
+    // One that failed is nobody's answer, and a page does not wait for it.
+    assert!(!answers.came(&key("a"), answers.written.now(), None));
+    assert_eq!(answers.get(&key("a")), None);
+}
+
+#[test]
+fn the_cap_holds_and_what_saves_the_least_time_goes_first() {
+    let answers = answers(20_000);
+    keep(&answers, "slow", 1_000, 200);
+    for at in 0..40 {
+        keep(&answers, &format!("quick {at}"), 1_000, 1);
+        assert!(answers.counts().bytes <= 20_000, "{:?}", answers.counts());
+    }
+    assert!(answers.get(&key("slow")).is_some());
+    keep(&answers, "a whole table", MOST_ANSWER + 1, 900);
+    assert!(answers.get(&key("a whole table")).is_none() && answers.get(&key("slow")).is_some());
+    assert_eq!((cap(4 << 30, 1), cap(1 << 30, 10), cap(0, 0)), (64 << 20, (1 << 30) / 100, 0));
+}
+
+#[test]
+fn a_count_belongs_to_its_rows() {
+    let answers = answers(1 << 20);
+    let counting = Question { counts: true, ..question("a") };
+    for _ in 0..2 {
+        answers.put(key("a"), counting.clone(), said(10), &[], answers.written.now(), Duration::ZERO);
+    }
+    assert_eq!(answers.get(&key("a")), None, "without its count it would answer the next question wrongly");
+}

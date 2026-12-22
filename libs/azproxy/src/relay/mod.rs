@@ -16,6 +16,7 @@ pub mod backend;
 pub mod client;
 pub mod command;
 pub mod dialect;
+mod everybody;
 pub mod front;
 pub mod libsql;
 pub mod mysql;
@@ -38,6 +39,7 @@ use std::{
 
 use serde_json::{json, Value as Json};
 
+use crate::answers::Answers;
 use crate::sqlgate::{
     allowlist::{Allowlist, Arg, Denied, Kind, Rule},
     burst::{self, Admit, Lane},
@@ -303,6 +305,8 @@ pub struct Relay {
     cache: Mutex<resultcache::Cache>,
     rate: Mutex<RateState>,
     audit: Option<Arc<AuditLog>>,
+    /// The answers that are kept for the pages of the app, which a visitor's write makes old too.
+    answers: Option<Arc<Answers>>,
     tally: Mutex<Tally>,
     counts: Mutex<RelayCounts>,
     /// Whose transactions are open.
@@ -515,6 +519,7 @@ impl Relay {
             cache: Mutex::new(resultcache::Cache::new(cache_settings)),
             rate: Mutex::new(RateState::default()),
             audit,
+            answers: None,
             tally: Mutex::new(Tally::default()),
             counts: Mutex::new(RelayCounts::default()),
             transactions: Mutex::default(),
@@ -540,6 +545,18 @@ impl Relay {
     pub fn set_allowlist(&self, list: Allowlist) {
         *self.allowlist.write().unwrap_or_else(PoisonError::into_inner) = list;
         self.cache.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    }
+
+    /// The same relay beside the answers for the pages of the app.
+    #[must_use]
+    pub fn beside(mut self, answers: Arc<Answers>) -> Relay {
+        self.answers = Some(answers);
+        self
+    }
+
+    #[must_use]
+    pub fn answers(&self) -> Option<&Arc<Answers>> {
+        self.answers.as_ref()
     }
 
     /// Names the handles that the versions of the site which visitors can be shown carry in their signed packages. A statement that no
@@ -830,6 +847,9 @@ impl Relay {
             cache.write(tables);
         }
         drop(cache);
+        if let Some(answers) = &self.answers {
+            wrote.iter().for_each(|tables| answers.wrote(tables));
+        }
         let (decision, reason) = match &ended {
             Ok(()) => (Decision::Allow, if save { "AZ_OK_COMMIT" } else { "AZ_OK_ROLLBACK" }),
             Err(error) => (Decision::Error, error.code()),
@@ -915,6 +935,9 @@ impl Relay {
         if stmt.kind == Kind::Write {
             // Again after it ran, and also when it failed: a write that timed out may be done.
             cache.write(&stmt.tables);
+            if let Some(answers) = &self.answers {
+                answers.wrote(&stmt.tables);
+            }
         }
         let mut result = result?;
         result.apply_row_cap(row_cap);

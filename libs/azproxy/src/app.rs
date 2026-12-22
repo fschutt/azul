@@ -595,7 +595,7 @@ fn wait_of(site: &Site) -> Duration {
 const MOST_HEAD: usize = 64 * 1024;
 /// The address that the app sees for the pages that the server asks for itself: one of nobody (RFC 5737). The one of this computer would
 /// open to every stranger what an app opens for it.
-const NOBODY: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
+const NOBODY: IpAddr = bridge::RENDERER;
 
 /// Keeps what is written, up to a number of bytes of the body. As soon as the head says that it is no page to keep, or a large one, no more
 /// is read.

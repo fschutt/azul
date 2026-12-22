@@ -8,21 +8,21 @@ use azul_storage::testing::TempDir;
 use super::*;
 use crate::relay::backend::TlsMode;
 
-const PASSWORD: &str = "the password that the runner gives the app";
+pub(in crate::relay) const PASSWORD: &str = "the password that the runner gives the app";
 
 /// A database of the tests. It greets, takes any login, and answers: `SELECT` with a row that holds the number of the connection, `ERR`
 /// with an error, `CLOSE` by closing, `PROC` with two results, `BIG n` with a value of n bytes, `FILE` with the wish for a file, everything
 /// else with an OK. It tells the test each command it gets, as `CONNECTION:COMMAND TEXT`.
-struct Db {
-    port: u16,
-    seen: mpsc::Receiver<String>,
+pub(in crate::relay) struct Db {
+    pub(in crate::relay) port: u16,
+    pub(in crate::relay) seen: mpsc::Receiver<String>,
     /// The connection that closes at its next command, as after a restart of the server.
     gone: Arc<AtomicUsize>,
     /// Rows for a text that begins like this, before every other answer.
-    says: Says,
+    pub(in crate::relay) says: Says,
 }
 
-type Says = Arc<Mutex<Vec<(&'static str, Vec<Vec<&'static str>>)>>>;
+pub(in crate::relay) type Says = Arc<Mutex<Vec<(&'static str, Vec<Vec<&'static str>>)>>>;
 
 fn put(sock: &mut TcpStream, seq: &mut u8, payload: &[u8]) -> io::Result<()> {
     for (n, part) in payload.chunks(WHOLE_PACKET).chain((payload.len() % WHOLE_PACKET == 0 && !payload.is_empty()).then_some(&[][..])).enumerate() {
@@ -113,7 +113,7 @@ fn answer(sock: &mut TcpStream, id: usize, last: u8, message: &[u8], says: &Says
     Ok(true)
 }
 
-fn db() -> Db {
+pub(in crate::relay) fn db() -> Db {
     db_as("11.4.2-MariaDB-test")
 }
 
@@ -179,12 +179,12 @@ fn target_as(port: u16, most: usize, wrote: &Arc<Mutex<Vec<String>>>, read_only:
 }
 
 /// A client of the app: it signs in and speaks in commands.
-struct App {
+pub(in crate::relay) struct App {
     stream: UnixStream,
 }
 
 /// What an answer was: its packets.
-type Packets = Vec<Vec<u8>>;
+pub(in crate::relay) type Packets = Vec<Vec<u8>>;
 
 impl App {
     fn greeted(front: &Front) -> (App, Vec<u8>) {
@@ -195,7 +195,7 @@ impl App {
         (app, hello)
     }
 
-    fn login(front: &Front, user: &str, password: &str, database: Option<&str>, plugin: &str) -> (App, Vec<u8>) {
+    pub(in crate::relay) fn login(front: &Front, user: &str, password: &str, database: Option<&str>, plugin: &str) -> (App, Vec<u8>) {
         let (mut app, hello) = App::greeted(front);
         assert_eq!(hello[0], 10, "{}", String::from_utf8_lossy(&hello));
         let at = hello.iter().position(|byte| *byte == 0).unwrap() + 5;
@@ -235,7 +235,7 @@ impl App {
         app
     }
 
-    fn send(&mut self, command: u8, text: &[u8]) {
+    pub(in crate::relay) fn send(&mut self, command: u8, text: &[u8]) {
         let whole = [&[command][..], text].concat();
         let mut seq = 0;
         for part in whole.chunks(WHOLE_PACKET) {
@@ -251,7 +251,7 @@ impl App {
         (0..count).map(|_| read_message(&mut self.stream, 1 << 26).unwrap().unwrap().1).collect()
     }
 
-    fn query(&mut self, text: &str, count: usize) -> Packets {
+    pub(in crate::relay) fn query(&mut self, text: &str, count: usize) -> Packets {
         self.send(COM_QUERY, text.as_bytes());
         self.packets(count)
     }
