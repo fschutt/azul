@@ -1,42 +1,13 @@
-//! The UI FONTS azul bundles: faces a built-in widget theme names by family,
-//! so a theme draws the same on every machine whether or not the face is
-//! installed.
+//! The UI fonts azul bundles: EB Garamond, 400 and 700, upright and italic, for the flora theme, so that it looks the same on a
+//! machine without the font.
 //!
-//! | family        | faces                            | for                             |
-//! |---------------|----------------------------------|---------------------------------|
-//! | `EB Garamond` | 400 and 700, upright and italic  | flora: its capitals labels      |
-//! |               |                                  | (buttons, group and section     |
-//! |               |                                  | titles, dialog headers), its    |
-//! |               |                                  | chrome and its running text     |
-//! |               |                                  | (the `system:` text roles under |
-//! |               |                                  | flora, [`theme_font_families`]) |
-//!
-//! flora.css sets running text and "every label in capitals" in Garamond
-//! (`--font-serif`, `--font-caps`), and the faces here are the website's own:
-//! static instances of its latin slices of the variable font
-//! (`doc/fonts/EBGaramond-Variable.woff2` and `-Italic.woff2`, byte-identical
-//! to Google Fonts' EB Garamond v33 latin slices, "Version 1.003"; SIL OFL
-//! 1.1 - the licence sits next to the bundle), cut by
-//! `scripts/make_ebgaramond_ui_fonts.py`, which checks the sources' SHA-256.
-//! Static, because azul measures a WOFF2's decompressed tables as zero-width
-//! and a variable font is drawn as a static instance made for each weight
-//! the text asks for (`FcFontCache::variable_instance`); brotli at quality 11 -
-//! about 112 KB for the four faces (the two variable fonts would be 96 KB, and
-//! an instance per weight on top) - decompressed once per process.
-//!
-//! Registered in every `FontManager` (next to the mock fonts, the same four
-//! constructors) in the FALLBACK tier: an installed EB Garamond - a full one,
-//! with true small caps - wins on a desktop that has it; everywhere else
-//! these are there. The slice covers Latin-1 and the typographic extras
-//! ([`eb_garamond_ranges`]); any other character falls back per glyph
-//! through the rest of the `font-family` list.
-//!
-//! The slice has no `smcp` feature: `font-variant-caps` small capitals are
-//! synthesized from its capitals, as Chrome does.
-//!
-//! Only the faces azul's own themes need are bundled - every byte here is in
-//! libazul. An app's typeface stays in the app: it registers the faces at
-//! startup (`AppConfig::add_font`), and they take the same path as these.
+//! - Static cuts of the website's variable font (SIL OFL 1.1, the licence is beside them), made by
+//!   `scripts/make_ebgaramond_ui_fonts.py`. Static, because azul reads a WOFF2's advance widths as zero, and a variable font would
+//!   need an instance for each weight. 112 KB with brotli, unpacked once per process.
+//! - In the FALLBACK tier of every `FontManager`: an EB Garamond that is installed wins, because it has true small caps.
+//! - Latin-1 and the typographic extras ([`eb_garamond_ranges`]); another character falls back through the `font-family` list.
+//! - Only what azul's own themes need stands here, because every byte is in libazul. An app registers its typeface with
+//!   `AppConfig::add_font`.
 
 use std::sync::OnceLock;
 

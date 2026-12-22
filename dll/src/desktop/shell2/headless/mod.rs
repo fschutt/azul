@@ -2530,7 +2530,7 @@ mod tests {
     /// Embedded test font avoiding system fontconfig scans so glyph metrics stay deterministic with
     /// zero disk access.
     const HARNESS_FONT: &[u8] =
-        include_bytes!("../../../../../assets/fonts/InstrumentSerif-Regular.ttf");
+        include_bytes!("../../../../tests/fonts/InstrumentSerif-Regular.ttf");
 
     /// Parses [`HARNESS_FONT`] directly into the window's `FontManager` so text shapes with an
     /// empty `FcFontCache` and no system-font scan (generic family expansion and ASCII fallback

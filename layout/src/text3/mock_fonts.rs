@@ -60,9 +60,7 @@
 //! python3 scripts/gen_mock_fonts.py
 //! ```
 //!
-//! It rewrites both copies — `assets/fonts/test/` (canonical) and the vendored
-//! `layout/assets/fonts/test/` that `include_bytes!` below actually reads,
-//! since that macro cannot reach outside the crate root — and it is
+//! It writes `layout/assets/fonts/test/`, which `include_bytes!` below reads, and it is
 //! deterministic: every byte is derived from the `FONTS` table and the
 //! codepoint, with no hashing, timestamps or iteration order. Re-running it
 //! without changing the script leaves the working tree clean, so a diff after
