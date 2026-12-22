@@ -109,3 +109,23 @@ fn the_banner_says_what_this_is_where_to_open_it_and_ends_with_what_to_type() {
         assert!(text.lines().last().unwrap().starts_with("Next: "), "{text}");
     }
 }
+
+/// The folder that a desktop program writes of itself (`AZ_BACKEND=App.sdt`): it is served as it is, and nobody has to find out by pressing
+/// that a button does nothing.
+#[test]
+fn an_app_that_packed_itself_is_served_and_its_idle_controls_are_said() {
+    use azlin_sdt::{appdesc::IdleControl, appdesc_write::write_app_folder};
+    let (dir, home, _) = bench();
+    let mut app = crate::site::tests::lifted_app();
+    let control = |name: &str| IdleControl { route: "/".to_string(), control: format!("button {name:?}"), callback: String::new() };
+    app.idle_controls = vec![control("Save"), control("Open")];
+    let folder = dir.path().join("App.sdt.folder");
+    write_app_folder(&app, &folder, &azlin_sdt::Limits::default()).unwrap();
+    let prepared = prepare(&home, &folder, "127.0.0.1", Exposure::ThisComputer, 8080, NOW, &mut OsRng).unwrap();
+    let said = banner("App.sdt.folder", &prepared, 8080);
+    assert!(said.contains("2 controls do nothing in the browser yet."), "{said}");
+    let mut out = Vec::new();
+    crate::commands::status(&prepared.store, &prepared.config, &prepared.limits, NOW, None, &mut out).unwrap();
+    let said = String::from_utf8(out).unwrap();
+    assert!(said.contains("controls      2 controls do nothing in the browser yet"), "{said}");
+}

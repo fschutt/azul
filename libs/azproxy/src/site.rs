@@ -743,4 +743,4 @@ impl Site {
 
 #[cfg(test)]
 #[path = "site_test.rs"]
-mod tests;
+pub(crate) mod tests;

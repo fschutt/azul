@@ -328,7 +328,7 @@ fn a_version_of_the_first_form_keeps_no_body_in_memory() {
 }
 
 /// A web-lifted app as the lifter hands it over: two pages, a boot script, the engine and a layout module with a content hash in the name.
-fn lifted_app() -> azlin_sdt::appdesc::AppDescription {
+pub(crate) fn lifted_app() -> azlin_sdt::appdesc::AppDescription {
     use azlin_sdt::appdesc::{content_name, AppDescription, AppFile, RouteDesc, RuntimeDesc};
     let wasm = |stem: &str, bytes: &[u8], role: &str| {
         let mut content = b"\0asm\x01\0\0\0".to_vec();
