@@ -824,6 +824,7 @@ mod tests {
             references: vec![String::from("root-0@example.org")],
             bcc: String::new(),
             in_reply_to: String::new(),
+            doubt: None,
         }
     }
 
