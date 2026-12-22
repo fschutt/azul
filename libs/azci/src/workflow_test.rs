@@ -927,3 +927,29 @@ fn a_job_waits_for_the_jobs_of_a_called_workflow_that_run() {
     // a called workflow of which no job runs is left out, and so is what needs it
     assert_eq!(of("last").condition, Tri::False);
 }
+
+#[test]
+fn the_files_of_another_forge_are_read_when_github_has_none() {
+    let file = |name: &str| format!("on: push\njobs:\n  {name}:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: ./{name}/action\n");
+    let (one, other) = (file("one"), file("other"));
+    let root = written("forges", &[(".forgejo/workflows/ci.yml", &one), (".gitea/workflows/ci.yml", &other), (".azci/workflows/ci.yml", &other)]);
+    let names = |root: &Path| find(root).iter().map(|path| path.strip_prefix(root).unwrap().display().to_string()).collect::<Vec<_>>();
+    assert_eq!(names(&root), [".forgejo/workflows/ci.yml"]);
+    assert_eq!(options_near(&root.join(".forgejo/workflows/ci.yml")).root.map(|found| fs::canonicalize(found).unwrap()), Some(fs::canonicalize(&root).unwrap()));
+    assert!(is_workflow_path(".gitea/workflows/ci.yml") && is_workflow_path(".github/workflows/ci.yml") && !is_workflow_path(".azci/workflows/ci.yml"));
+    // the same jobs in two folders run once
+    fs::create_dir_all(root.join(".github/workflows")).unwrap();
+    assert_eq!(names(&root), [".forgejo/workflows/ci.yml"], "a folder without a file is none");
+    fs::write(root.join(".github/workflows/a.yml"), &other).unwrap();
+    assert_eq!(names(&root), [".github/workflows/a.yml"]);
+}
+
+#[test]
+fn a_job_for_ones_own_machines_runs_here() {
+    let text = "on: push\njobs:\n  plain:\n    if: vars.CI_HOME == 'azci'\n    runs-on: ubuntu-24.04\n    steps:\n      - run: x\n  here:\n    if: ${{ !cancelled() && vars.CI_HOME == 'azci' }}\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo ${{ vars.CI_HOME }}\n  there:\n    if: vars.CI_HOME != 'azci'\n    runs-on: ubuntu-24.04\n    steps:\n      - run: x\n  open:\n    if: vars.REGION == 'eu'\n    runs-on: ubuntu-24.04\n    steps:\n      - run: x\n";
+    let workflow = read(text, "own.yml", &Options::default()).unwrap();
+    let of = |id: &str| workflow.jobs.iter().find(|job| job.id == id).unwrap().condition;
+    assert_eq!((of("plain"), of("there"), of("open")), (Tri::True, Tri::False, Tri::Unknown));
+    // `cancelled()` is known while the run goes on: a job with it is no skipped one
+    assert_eq!(of("here"), Tri::Unknown);
+}

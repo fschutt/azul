@@ -22,7 +22,7 @@ fn home(name: &str) -> Scratch {
 fn a_systemd_unit_runs_the_program_in_the_folder_and_keeps_it_running() {
     let text = unit_text(Manager::Systemd, &unit());
     assert!(text.contains("Description=azci ci watch origin ci:push\n"), "{text}");
-    assert!(text.contains("WorkingDirectory=\"/home/me/my repo\"\n"), "a folder with a space is quoted: {text}");
+    assert!(text.contains("WorkingDirectory=/home/me/my repo\n"), "systemd refuses a path in quotes: {text}");
     assert!(text.contains("ExecStart=/home/me/.local/bin/azci __ci-watch ci:push --remote origin\n"), "{text}");
     assert!(text.contains("Environment=\"AZCI_HOME=/home/me/azci home\"\n"), "{text}");
     assert!(text.contains("Restart=on-failure") && text.contains("WantedBy=default.target"), "{text}");
@@ -32,8 +32,12 @@ fn a_systemd_unit_runs_the_program_in_the_folder_and_keeps_it_running() {
 fn a_percent_and_a_dollar_in_a_path_cannot_be_read_as_systemd_words() {
     let mut u = unit();
     u.folder = PathBuf::from("/srv/100%/a$b");
+    u.args.push("50%$x".to_string());
+    u.env.push(("A".to_string(), "50%Z$y".to_string()));
     let text = unit_text(Manager::Systemd, &u);
-    assert!(text.contains("WorkingDirectory=\"/srv/100%%/a$$b\""), "{text}");
+    assert!(text.contains("WorkingDirectory=/srv/100%%/a$b\n"), "{text}");
+    // a dollar begins a variable in the command only
+    assert!(text.contains(" \"50%%$$x\"\n") && text.contains("Environment=\"A=50%%Z$y\"\n"), "{text}");
 }
 
 #[test]
@@ -141,7 +145,9 @@ fn remove_stops_the_service_and_deletes_the_file_and_a_service_that_was_not_runn
 fn names_are_made_safe() {
     assert_eq!(clean_name("origin ci:push"), "origin-ci-push");
     assert_eq!(clean_name("--x--"), "x");
-    assert_eq!(clean_name(&"a".repeat(100)).len(), 60);
+    assert_eq!(clean_name(&"a".repeat(60)), "a".repeat(60));
+    let (one, other) = (clean_name(&format!("{}push", "a".repeat(100))), clean_name(&format!("{}whole", "a".repeat(100))));
+    assert!(one.len() == 60 && other.len() == 60 && one != other, "{one} {other}");
 }
 
 #[cfg(unix)]

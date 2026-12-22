@@ -7,8 +7,11 @@
 //!
 //! A workflow job runs in a place: a checkout of azci's own below `places` of its folder, at exactly the commit of the run. Before a job
 //! everything goes that is not a file of the commit, but for the folders that a build tool marks as a cache (`CACHEDIR.TAG`, as cargo does for
-//! `target`). So the next commit compiles what it changed. When those folders grow over `AZCI_PLACE_MAX_MB` (a quarter of the disk when it is not
-//! set), they are removed before the next job, and the compile cache fills them again. A place holds one job at a time. `env: AZCI_PLACE: NAME` of a job names the place;
+//! `target`). So the next commit compiles what it changed.
+//!
+//! One number says how much of the disk azci may hold for this lane, the compile cache, the build folders and the files of its jobs together:
+//! `AZCI_DISK_MAX_MB`, else `[disk] max_mb` of ci.toml, else a third of the disk. A fifth of it is the compile cache's and a tenth the jobs'. When
+//! the build folders are over the rest, those that were used longest ago go first, and the compile cache fills them again. A place holds one job at a time. `env: AZCI_PLACE: NAME` of a job names the place;
 //! jobs of one name take turns and share its build folders, jobs of two names run side by side.
 //!
 //! The steps get the short list of variables that native steps get, and never one that looks like a secret.
@@ -101,11 +104,18 @@ fn is_foreign(reference: &str) -> bool {
     }
 }
 
+/// What was fetched last into each worktree of the clone: git writes one FETCH_HEAD for each, and a run has a worktree of its own.
+fn fetched_into(checkout: &Path) -> Result<String, String> {
+    let common = checkout.join(git_line(checkout, &["rev-parse", "--git-common-dir"])?);
+    let others = fs::read_dir(common.join("worktrees")).into_iter().flatten().flatten().map(|entry| entry.path());
+    Ok(std::iter::once(common.clone()).chain(others).filter_map(|folder| fs::read_to_string(folder.join("FETCH_HEAD")).ok()).collect::<Vec<_>>().join("\n"))
+}
+
 /// Refuses a commit that this clone knows from a pull request or from another remote only. One that no ref holds is the person's own.
 pub fn own_commit(checkout: &Path, sha: &str) -> Result<(), String> {
     let refs = git_line(checkout, &["for-each-ref", "--format=%(refname)", "--contains", sha])?;
     // a pull request that was fetched and has no name yet
-    let fetched = git_line(checkout, &["rev-parse", "--git-path", "FETCH_HEAD"]).ok().and_then(|file| fs::read_to_string(checkout.join(file)).ok()).unwrap_or_default();
+    let fetched = fetched_into(checkout)?;
     let of_a_pull = |line: &str| line.starts_with(sha) && ["refs/pull/", "refs/merge-requests/"].iter().any(|word| line.contains(word));
     if refs.is_empty() && fetched.lines().any(of_a_pull) {
         return Err(format!("{} was fetched from a pull request: a commit of somebody else runs in the WASM lane", crate::textfmt::id8(sha)));
@@ -230,7 +240,8 @@ impl Place {
         let folder = root.join(PLACES).join(repo.replace('/', "--"));
         private::make_folder(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
         let lock = folder.join(format!("{name}.lock"));
-        let held = match crate::fsio::lock_file_for(&lock, Duration::ZERO)? {
+        // a lock that is free can look taken for a moment: a program that starts right now has the open file until its exec
+        let held = match crate::fsio::lock_file_for(&lock, Duration::from_secs(2).min(wait))? {
             Some(held) => held,
             None => {
                 say(&format!("another job has the place {name}: this one waits for it"));
@@ -254,10 +265,14 @@ impl Place {
             return Err(format!("the place {} is a link: remove it", dir.display()));
         }
         let source = Source::of(from, sha)?;
-        if let Err(why) = prepare(&dir, &source, sha, most_kept(root), say) {
+        if let Err(why) = prepare(&dir, &source, sha, say) {
             // a job can leave a folder that nobody may write, or a repository that git does not read: the place is made anew, once
             say(&format!("the place {} is made anew: {why}", dir.display()));
-            remove_tree(&dir).and_then(|()| prepare(&dir, &source, sha, most_kept(root), say)).map_err(|why| format!("the place {}: {why}", dir.display()))?;
+            remove_tree(&dir).and_then(|()| prepare(&dir, &source, sha, say)).map_err(|why| format!("the place {}: {why}", dir.display()))?;
+        }
+        let _ = private::write(&used_file(&dir), "");
+        for line in make_room(&root.join(PLACES), &dir, Room::here(root).places, short_of(system::disk_kb(root))) {
+            say(&line);
         }
         Ok(Place { dir, _held: held })
     }
@@ -279,7 +294,7 @@ impl Source {
 }
 
 /// Makes `dir` the checkout of `sha`. The objects are read from the clone, so a new commit costs no copy of the history.
-fn prepare(dir: &Path, source: &Source, sha: &str, most_kept: u64, say: &mut dyn FnMut(&str)) -> Result<(), String> {
+fn prepare(dir: &Path, source: &Source, sha: &str, say: &mut dyn FnMut(&str)) -> Result<(), String> {
     let Source { common, url } = source;
     let own = dir.join(".git");
     let there = fs::symlink_metadata(&own);
@@ -309,14 +324,7 @@ fn prepare(dir: &Path, source: &Source, sha: &str, most_kept: u64, say: &mut dyn
         fs::remove_file(own.join("index")).map_err(|e| format!("the index: {e}"))?;
     }
     git(dir, &["checkout", "-q", "--force", "--detach", sha])?;
-    let mut kept = sweep(dir)?;
-    let bytes: u64 = kept.iter().map(|name| bytes_of(&dir.join(name))).sum();
-    if bytes > most_kept {
-        say(&format!("the build folders of this place have {}, over the {} that they may have: they are made anew", crate::textfmt::size(bytes), crate::textfmt::size(most_kept)));
-        for name in std::mem::take(&mut kept) {
-            remove_tree(&dir.join(&name))?;
-        }
-    }
+    let kept = sweep(dir)?;
     if head_of(dir)? != sha {
         return Err(format!("it is not at {sha}"));
     }
@@ -381,10 +389,92 @@ fn file_name(bytes: &[u8]) -> Result<PathBuf, String> {
     std::str::from_utf8(bytes).map(PathBuf::from).map_err(|_| "a file name is not UTF-8".to_string())
 }
 
-/// How much the build folders of one place may hold: `AZCI_PLACE_MAX_MB`, else a quarter of the disk.
-fn most_kept(root: &Path) -> u64 {
-    let named = std::env::var("AZCI_PLACE_MAX_MB").ok().and_then(|text| text.trim().parse::<u64>().ok());
-    named.map(|mb| mb.saturating_mul(1 << 20)).or_else(|| system::disk_kb(root).map(|(total, _)| total.saturating_mul(1024) / 4)).unwrap_or(u64::MAX)
+/// What this lane may hold on the disk, and how it is shared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Room {
+    pub all: u64,
+    pub cache: u64,
+    pub places: u64,
+}
+
+impl Room {
+    fn of(all: u64) -> Room {
+        Room { all, cache: all / 5, places: all - all / 5 - all / 10 }
+    }
+
+    /// The room on this machine: the variable, the setting, or a third of the disk.
+    pub fn here(root: &Path) -> Room {
+        let named = std::env::var("AZCI_DISK_MAX_MB").ok().and_then(|text| text.trim().parse::<u64>().ok()).filter(|mb| *mb > 0);
+        let set = named.or_else(crate::mesh::settings::disk_max_mb_setting).map(|mb| mb.saturating_mul(1 << 20));
+        Room::of(set.or_else(|| system::disk_kb(root).map(|(total, _)| total.saturating_mul(1024) / 3)).unwrap_or(u64::MAX / 2))
+    }
+}
+
+/// The build folders of the places below `places`: the checkout, its bytes and when it was last used, the oldest first.
+fn build_folders(places: &Path) -> Vec<(std::time::SystemTime, PathBuf, u64)> {
+    let folders = |at: &Path| fs::read_dir(at).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())).collect::<Vec<_>>();
+    let mut found = Vec::new();
+    for dir in folders(places).iter().flat_map(|repo| folders(repo)) {
+        let bytes = marked(&dir).iter().map(|path| bytes_of(path)).sum();
+        let used = fs::metadata(used_file(&dir)).and_then(|meta| meta.modified()).unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        found.push((used, dir, bytes));
+    }
+    found.sort();
+    found
+}
+
+/// The file beside a place whose time says when a job took it last.
+fn used_file(dir: &Path) -> PathBuf {
+    dir.with_extension("used")
+}
+
+/// The bytes that are missing to a twentieth of the disk (at most 10 GB) that stays free: the total and the free kilobytes of it.
+fn short_of(disk: Option<(u64, u64)>) -> u64 {
+    disk.map_or(0, |(total, free)| (total / 20).min(10 << 20).saturating_sub(free).saturating_mul(1024))
+}
+
+/// Removes build folders until all of them together are within `most`: of the places that no job has, the one used longest ago first, and that of
+/// `own`, which the caller holds, last. The others also go while the disk is `short` of that many bytes. What it did, for the log.
+fn make_room(places: &Path, own: &Path, most: u64, mut short: u64) -> Vec<String> {
+    let mut all = build_folders(places);
+    let mut sum: u64 = all.iter().map(|(_, _, bytes)| *bytes).sum();
+    all.sort_by_key(|(used, dir, _)| (dir == own, *used));
+    let mut said = Vec::new();
+    for (_, dir, bytes) in all.into_iter().filter(|(_, _, bytes)| *bytes > 0) {
+        if sum <= most && (short == 0 || dir == own) {
+            break;
+        }
+        // the lock of a place that a job has stays with that job
+        let held = if dir == own { None } else { crate::fsio::lock_file(&dir.with_extension("lock")).unwrap_or_default() };
+        if dir != own && held.is_none() {
+            continue;
+        }
+        match marked(&dir).iter().try_for_each(|folder| remove_tree(folder)) {
+            Ok(()) => {
+                let why = if sum > most { format!("all of them together may have {}", crate::textfmt::size(most)) } else { "the disk is nearly full".to_string() };
+                (sum, short) = (sum.saturating_sub(bytes), short.saturating_sub(bytes));
+                said.push(format!("the build folder of {} is removed ({}): {why}", dir.display(), crate::textfmt::size(bytes)));
+            }
+            Err(why) => said.push(format!("the build folder of {} stays: {why}", dir.display())),
+        }
+    }
+    said
+}
+
+/// The line for `azci check` on a machine that has a repository on its list: what this lane may hold on the disk, and what it holds.
+pub fn room_line(root: &Path) -> Option<String> {
+    if native_linux::read(root).0.repos.is_empty() {
+        return None;
+    }
+    let (room, size) = (Room::here(root), crate::textfmt::size);
+    let places: u64 = build_folders(&root.join(PLACES)).iter().map(|(_, _, bytes)| *bytes).sum();
+    let cache = cache_folder().map_or(0, |folder| bytes_of(&folder));
+    Some(format!("disk: native jobs may hold {} (AZCI_DISK_MAX_MB, or [disk] max_mb of ci.toml); now build folders {} of {}, compile cache {} of {}", size(room.all), size(places), size(room.places), size(cache), size(room.cache)))
+}
+
+/// The folder of the compile cache.
+fn cache_folder() -> Option<PathBuf> {
+    std::env::var_os("AZCI_CACHE_DIR").filter(|name| !name.is_empty()).map(PathBuf::from).or_else(|| crate::nodehome::node_dir().ok().map(|folder| folder.join("cache")))
 }
 
 /// The bytes that a folder takes on the disk. A file with two names (cargo links its results) counts once, and a link is not followed.
@@ -414,16 +504,28 @@ fn counts_once(_meta: &fs::Metadata, _seen: &mut std::collections::HashSet<u64>)
     true
 }
 
+/// What a place holds besides the files of its commit, below its top: a folder is named once, not each file in it.
+fn others(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let list = git(dir, &["ls-files", "--others", "--directory", "-z"])?;
+    list.split(|b| *b == 0).filter(|name| !name.is_empty()).map(|name| file_name(name.strip_suffix(b"/").unwrap_or(name))).collect()
+}
+
+/// Whether a build tool marked this folder as its cache. A link to one is none.
+fn is_marked(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()) && path.join(CACHE_MARK).is_file()
+}
+
+/// The build folders of a place, also those of a workspace below its top (`iso/target`).
+fn marked(dir: &Path) -> Vec<PathBuf> {
+    others(dir).unwrap_or_default().iter().map(|name| dir.join(name)).filter(|path| is_marked(path)).collect()
+}
+
 /// Removes everything that is not a file of the commit, and leaves the folders that a build tool marked as its cache. The names of those.
 fn sweep(dir: &Path) -> Result<Vec<String>, String> {
-    let list = git(dir, &["ls-files", "--others", "--directory", "-z"])?;
     let mut kept = Vec::new();
-    for name in list.split(|b| *b == 0).filter(|name| !name.is_empty()) {
-        let name = file_name(name.strip_suffix(b"/").unwrap_or(name))?;
+    for name in others(dir)? {
         let path = dir.join(&name);
-        // a link is taken away as the link that it is
-        let is_folder = fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir());
-        if is_folder && path.join(CACHE_MARK).is_file() {
+        if is_marked(&path) {
             kept.push(name.display().to_string());
             continue;
         }
@@ -500,17 +602,18 @@ pub fn stop(job: &Job) -> bool {
 
 /// The compile cache of azci for the steps of a workflow job: every compiler is asked for through this program, the packages of the workspace
 /// too, and what it did goes into the log `log`. A machine that sets `AZCI_RUSTC_CACHE=0` has none.
-pub fn cache_variables(log: &Path) -> Vec<(String, String)> {
+pub fn cache_variables(root: &Path, log: &Path) -> Vec<(String, String)> {
     let on = crate::rustc_cache::cache_enabled(&|name| std::env::var(name).ok());
-    let (Some(own), Ok(folder)) = (std::env::current_exe().ok().filter(|_| on), crate::nodehome::node_dir()) else { return Vec::new() };
+    let (Some(own), Some(folder)) = (std::env::current_exe().ok().filter(|_| on), cache_folder()) else { return Vec::new() };
     let mut variables = vec![
         ("RUSTC_WRAPPER".to_string(), own.display().to_string()),
         (crate::rustc_cache::PRIMARY_VARIABLE.to_string(), "1".to_string()),
         (crate::rustc_cache::TESTS_VARIABLE.to_string(), "0".to_string()),
         ("AZCI_CACHE_LOG".to_string(), log.display().to_string()),
     ];
-    if std::env::var_os("AZCI_CACHE_DIR").is_none() {
-        variables.push(("AZCI_CACHE_DIR".to_string(), folder.join("cache").display().to_string()));
+    variables.push(("AZCI_CACHE_DIR".to_string(), folder.display().to_string()));
+    if std::env::var_os("AZCI_CACHE_MAX_MB").is_none() {
+        variables.push(("AZCI_CACHE_MAX_MB".to_string(), (Room::here(root).cache >> 20).max(1).to_string()));
     }
     variables
 }
@@ -525,6 +628,32 @@ pub fn run_noted(job: &Job, command: &mut Command, limit: Duration) -> std::io::
 
 // ---------------------------------------------------------------------------------------------------------------
 // the variables of the steps
+
+/// The settings of a machine for its native jobs. A service has none of the variables of the person who installs it: it keeps these.
+static OF_THE_MACHINE: [&str; 10] = [
+    "AZCI_NATIVE_NICE", "AZCI_DISK_MAX_MB", "AZCI_CACHE_DIR", "AZCI_CACHE_MAX_MB", "AZCI_CACHE_REMOTE", "AZCI_RUSTC_CACHE", "AZCI_RUSTC_THROUGH", "AZCI_STEP_KEEP", "CARGO_HOME", "RUSTUP_HOME",
+];
+
+/// The variables that a service of native jobs is installed with: the settings of the machine that are set now, and the variables that
+/// `AZCI_STEP_KEEP` hands to the steps. Never one that looks like a secret: the file of a service is no place for it. Those names are the second
+/// answer: the jobs of the service run without them.
+pub fn for_a_service(get: &dyn Fn(&str) -> Option<String>) -> (Vec<(String, String)>, Vec<String>) {
+    let kept = get(job_run::KEEP_VARIABLE).unwrap_or_default();
+    let names = OF_THE_MACHINE.iter().copied().chain(kept.split(',').map(str::trim).filter(|name| !name.is_empty()));
+    let (mut out, mut without): (Vec<(String, String)>, Vec<String>) = (Vec::new(), Vec::new());
+    for name in names {
+        let Some(value) = get(name).filter(|value| !value.is_empty()) else { continue };
+        if out.iter().any(|(there, _)| there == name) || without.iter().any(|there| there == name) {
+            continue;
+        }
+        if job_run::withheld(name) || ["_KEY", "PASSPHRASE", "_PASS"].iter().any(|word| name.to_ascii_uppercase().ends_with(word)) || value.contains(char::is_control) {
+            without.push(name.to_string());
+        } else {
+            out.push((name.to_string(), value));
+        }
+    }
+    (out, without)
+}
 
 /// How far a native job gives way to the rest of the machine: `AZCI_NATIVE_NICE`, 0 (not at all) to 19, which is the default.
 fn rank(named: Option<&str>) -> u8 {
@@ -643,7 +772,7 @@ impl Own {
             Ok((place, temporary))
         });
         match entered {
-            Ok((place, temporary)) => Ok(Own { variables: job_variables(&place.dir, &temporary).into_iter().chain(cache_variables(&job.dir.join(CACHE_LOG))).collect(), programs: Vec::new(), store: store.root.clone(), record, place, temporary }),
+            Ok((place, temporary)) => Ok(Own { variables: job_variables(&place.dir, &temporary).into_iter().chain(cache_variables(&store.root, &job.dir.join(CACHE_LOG))).collect(), programs: Vec::new(), store: store.root.clone(), record, place, temporary }),
             Err(why) => {
                 crate::ci_log::line(&job, &why);
                 record.finish(false);

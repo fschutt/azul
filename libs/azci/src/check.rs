@@ -2235,6 +2235,9 @@ pub fn command(args: &[String]) -> Result<u8, String> {
             text.push_str(&format!("\n{}\n", lines.join("\n")));
         }
         text.extend(report.wasm_line().map(|line| format!("\n{line}")));
+        if let Some(line) = crate::job::Store::default_root().ok().and_then(|root| crate::own_lane::room_line(&root)) {
+            crate::say(&line);
+        }
         if let Some(line) = third_party_line(&report, third_party) {
             text.push_str(&format!("\nnote: {line}"));
             document["third_party"] = json!(line);

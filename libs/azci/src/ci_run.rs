@@ -1342,7 +1342,7 @@ impl Launcher for Spawner {
 // ---------------------------------------------------------------------------------------------------------------
 // the command
 
-const USAGE: &str = "usage: azci run [ci:push | ci:pr | ci:EVENT | FILE.yml...] [--input NAME=VALUE]... [--ref REF] [--as FULLREF [--base BRANCH] [--head BRANCH] [--action WORD]] [--node NAME|here] [--native] [--parallel N] [--secret NAME]... [--logs-to PLACE] [--artifacts-to PLACE] [--pages-to NETWORK[/HOST] [--pages-percent N]] [--no-cache] [--bust-cache NAME,NAME|all] [--dry] [--json] [--manifest FILE]";
+const USAGE: &str = "usage: azci run [ci:push | ci:pr | ci:EVENT | FILE.yml...] [--input NAME=VALUE]... [--ref REF] [--as FULLREF [--base BRANCH] [--head BRANCH] [--action WORD]] [--node NAME|here] [--native] [--file NAME]... [--parallel N] [--secret NAME]... [--logs-to PLACE] [--artifacts-to PLACE] [--pages-to NETWORK[/HOST] [--pages-percent N]] [--no-cache] [--bust-cache NAME,NAME|all] [--dry] [--json] [--manifest FILE]";
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Arguments {
@@ -1376,6 +1376,8 @@ pub struct Arguments {
     pub dispatch: bool,
     /// `--native`: the jobs run on this machine itself (`own_lane.rs`).
     pub native: bool,
+    /// `--file NAME`, with ci:EVENT: only these of the files that the event starts, by their names.
+    pub of_files: Vec<String>,
 }
 
 impl Arguments {
@@ -1417,6 +1419,7 @@ pub fn parse(args: &[String]) -> Result<Arguments, String> {
             "--run" => out.run = Some(Code::read(&it.value("--run")?)?),
             "--no-cache" => out.no_cache = true,
             "--native" => out.native = true,
+            "--file" => out.of_files.push(it.value("--file")?),
             "--bust-cache" => out.bust = crate::step_plan::bust_names(&it.value("--bust-cache")?)?,
             other if other.starts_with("--bust-cache=") => out.bust = crate::step_plan::bust_names(&other["--bust-cache=".len()..])?,
             "--dry" => out.dry = true,
@@ -1442,6 +1445,9 @@ pub fn parse(args: &[String]) -> Result<Arguments, String> {
     }
     if out.native && out.node.as_deref().is_some_and(|node| node != "here") {
         return Err("--native runs the jobs on this machine: another machine has a list of its own".to_string());
+    }
+    if !out.of_files.is_empty() && !out.files.is_empty() {
+        return Err("--file chooses among the files that ci:EVENT starts".to_string());
     }
     if out.word.is_some() && !out.files.is_empty() {
         return Err("name workflow files or a ci:EVENT word, not both".to_string());
@@ -1707,6 +1713,11 @@ pub fn expected_compile(root: &Path, entries: &[Entry]) -> Option<(crate::cache_
     Some((crate::cache_meta::expected_compile(&packages, &stats, &cpu), cpu))
 }
 
+/// Whether `--file` asks for this file: every file when it was not given.
+pub fn named_by(names: &[String], file: &Path) -> bool {
+    names.is_empty() || file.file_name().is_some_and(|there| names.iter().any(|name| there == name.as_str()))
+}
+
 /// A workflow file that was named, in the checkout `root` that the run uses: with `--ref` it is the file as it is there, and not the one of the
 /// folder that the command was typed in. A file outside of the repository stays as it was named.
 fn file_in(root: &Path, repo: &Path, file: &Path) -> PathBuf {
@@ -1725,6 +1736,8 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
         Some(word) => {
             let name = ci_files::event_of(word)?;
             let selection = ci_files::select(root, &name, at)?;
+            let mut selection = selection;
+            selection.files.retain(|file| named_by(&options.of_files, file));
             if selection.files.is_empty() {
                 return Err(format!("{word} starts no workflow file here:\n  {}", selection.notes.join("\n  ")));
             }

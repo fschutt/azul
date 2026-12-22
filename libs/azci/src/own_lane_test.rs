@@ -42,7 +42,8 @@ fn allow(root: &Path) {
 }
 
 fn take(base: &Path, repo: &Path, sha: &str) -> Result<Place, String> {
-    Place::take(base, repo, REPO, sha, "build", Duration::ZERO, &|| false, &mut |_| {})
+    // not zero: a test beside this one that starts a program has the open lock of the last place until its exec
+    Place::take(base, repo, REPO, sha, "build", Duration::from_secs(20), &|| false, &mut |_| {})
 }
 
 #[test]
@@ -132,7 +133,7 @@ fn a_place_holds_one_job_and_the_next_one_says_that_it_waits() {
     assert!(why.contains("not free"), "{why}");
     assert!(said.iter().any(|line| line.contains("waits")), "{said:?}");
     // another name is another place
-    let other = Place::take(&base, &repo, REPO, &sha, "gates", Duration::ZERO, &|| false, &mut |_| {}).unwrap();
+    let other = Place::take(&base, &repo, REPO, &sha, "gates", Duration::from_secs(20), &|| false, &mut |_| {}).unwrap();
     assert_ne!(other.dir, held.dir);
     drop(held);
     assert!(take(&base, &repo, &sha).is_ok());
@@ -251,30 +252,64 @@ fn a_service_finds_cargo_and_a_step_gets_the_paths_of_its_place() {
 #[test]
 fn the_compilers_of_a_job_go_through_the_cache_and_say_so_in_a_log_of_the_job() {
     let log = Path::new("/jobs/x/rustc-cache.log");
-    let variables = cache_variables(log);
+    let variables = cache_variables(Path::new("/jobs"), log);
     let value = |name: &str| variables.iter().find(|(there, _)| there == name).map(|(_, value)| value.as_str());
     assert_eq!(value("RUSTC_WRAPPER"), std::env::current_exe().unwrap().to_str());
     assert_eq!((value("AZCI_CACHE_PRIMARY"), value("AZCI_CACHE_TESTS"), value("AZCI_CACHE_LOG")), (Some("1"), Some("0"), log.to_str()));
 }
 
 #[test]
-fn build_folders_over_their_limit_are_made_anew_and_a_file_with_two_names_counts_once() {
+fn build_folders_over_the_limit_go_the_oldest_first_and_never_from_a_job_that_runs() {
     let base = folder("limit");
     let repo = repository(&base);
     let sha = head_of(&repo).unwrap();
-    let place = take(&base, &repo, &sha).unwrap();
-    let target = place.dir.join("target");
-    fs::create_dir_all(target.join("debug")).unwrap();
-    fs::write(target.join("CACHEDIR.TAG"), "x").unwrap();
-    fs::write(target.join("debug/lib"), vec![0u8; 1000]).unwrap();
-    fs::hard_link(target.join("debug/lib"), target.join("debug/again")).unwrap();
-    assert_eq!(bytes_of(&target), 1001);
-    let source = Source::of(&repo, &sha).unwrap();
-    let mut said = Vec::new();
-    prepare(&place.dir, &source, &sha, 1001, &mut |line| said.push(line.to_string())).unwrap();
-    assert!(target.join("debug/lib").is_file() && said.last().unwrap().contains("target"), "{said:?}");
-    prepare(&place.dir, &source, &sha, 1000, &mut |line| said.push(line.to_string())).unwrap();
-    assert!(!target.exists() && place.dir.join("src/one").is_file(), "{said:?}");
+    let named = |name: &str| Place::take(&base, &repo, REPO, &sha, name, Duration::from_secs(20), &|| false, &mut |_| {}).unwrap();
+    let fill = |place: &Place, bytes: usize| {
+        fs::create_dir_all(place.dir.join("target/debug")).unwrap();
+        fs::write(place.dir.join("target/CACHEDIR.TAG"), "x").unwrap();
+        fs::write(place.dir.join("target/debug/lib"), vec![0u8; bytes]).unwrap();
+        // cargo links its results: the same bytes under two names count once
+        let _ = fs::hard_link(place.dir.join("target/debug/lib"), place.dir.join("target/debug/again"));
+        // a workspace of its own below the top
+        fs::create_dir_all(place.dir.join("src/target")).unwrap();
+        fs::write(place.dir.join("src/target/CACHEDIR.TAG"), "x").unwrap();
+        fs::write(place.dir.join("src/target/lib"), vec![0u8; 99]).unwrap();
+    };
+    let (old, busy, own) = (named("old"), named("busy"), named("own"));
+    [&old, &busy, &own].map(|place| fill(place, 999));
+    let target = |place: &PathBuf| place.join("target/debug/lib").is_file();
+    let (old_dir, busy_dir, own_dir) = (old.dir.clone(), busy.dir.clone(), own.dir.clone());
+    drop(old);
+    for (dir, age) in [(&old_dir, 300), (&busy_dir, 600), (&own_dir, 0)] {
+        fs::File::options().write(true).open(used_file(dir)).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(age)).unwrap();
+    }
+    let places = base.join(PLACES);
+    assert!(make_room(&places, &own_dir, 3300, 0).is_empty(), "three times 1100 bytes fit");
+    let until = Instant::now() + Duration::from_secs(20);
+    while make_room(&places, &own_dir, 3299, 0).is_empty() {
+        assert!(Instant::now() < until, "the place that nobody has stays");
+    }
+    // `busy` is older, and a job has it
+    assert!(!target(&old_dir) && target(&busy_dir) && target(&own_dir));
+    assert!(!old_dir.join("src/target").exists() && own_dir.join("src/target/lib").is_file());
+    assert!(own_dir.join("src/one").is_file() && old_dir.join("src/one").is_file(), "the checkout stays");
+    // a disk that is nearly full: the job keeps its own, and takes that of the others
+    assert!(make_room(&places, &own_dir, 3300, 1 << 30).is_empty());
+    drop(busy);
+    while target(&busy_dir) {
+        assert!(Instant::now() < until, "the place that nobody has stays");
+        let said = make_room(&places, &own_dir, 3300, 1);
+        assert!(said.iter().all(|line| line.contains("nearly full")), "{said:?}");
+    }
+    assert!(target(&own_dir));
+    assert_eq!(make_room(&places, &own_dir, 500, 0).len(), 1);
+    assert!(!target(&own_dir));
+    // 5 GB of 100, 10 GB of 1000
+    let gb = 1u64 << 20;
+    assert_eq!((short_of(None), short_of(Some((100 * gb, 5 * gb))), short_of(Some((100 * gb, 4 * gb)))), (0, 0, 1 << 30));
+    assert_eq!((short_of(Some((1000 * gb, 10 * gb))), short_of(Some((1000 * gb, 0)))), (0, 10 << 30));
+    let room = Room::of(1000);
+    assert_eq!((room.cache, room.places), (200, 700));
 }
 
 #[test]
@@ -319,7 +354,16 @@ fn a_commit_that_is_here_from_a_pull_request_or_another_remote_only_is_refused_u
     // fetched without a name
     fs::write(repo.join(".git/FETCH_HEAD"), format!("{theirs}\t\t'refs/pull/7/head' of https://github.com/alice/shop\n")).unwrap();
     assert!(own_commit(&repo, &theirs).unwrap_err().contains("pull request"));
-    fs::remove_file(repo.join(".git/FETCH_HEAD")).unwrap();
+    // a run asks in a worktree of its own, and the person can have fetched in another one
+    let (run, other) = (base.join("run"), base.join("other"));
+    in_git(&repo, &["worktree", "add", "-q", "--detach", &run.display().to_string(), &theirs]);
+    assert!(own_commit(&run, &theirs).unwrap_err().contains("pull request"));
+    in_git(&repo, &["worktree", "add", "-q", "--detach", &other.display().to_string(), &own]);
+    fs::rename(repo.join(".git/FETCH_HEAD"), repo.join(".git/worktrees/other/FETCH_HEAD")).unwrap();
+    assert!(own_commit(&run, &theirs).unwrap_err().contains("pull request"));
+    own_commit(&run, &own).unwrap();
+    fs::remove_file(repo.join(".git/worktrees/other/FETCH_HEAD")).unwrap();
+    own_commit(&run, &theirs).unwrap();
     // merged: it is a commit of the repository now
     in_git(&repo, &["update-ref", "refs/pull/7/head", &theirs]);
     in_git(&repo, &["update-ref", "refs/remotes/origin/master", &theirs]);
@@ -457,4 +501,22 @@ fn a_commit_that_the_clone_does_not_have_costs_no_warm_place() {
     drop(place);
     assert!(take(&base, &repo, &"1".repeat(40)).unwrap_err().contains("has no commit"));
     assert!(mark.is_file());
+}
+
+#[test]
+fn a_service_keeps_the_settings_of_its_machine_and_no_secret() {
+    let set = [
+        ("AZCI_NATIVE_NICE", "5"),
+        ("AZCI_STEP_KEEP", "CARGO_BUILD_JOBS, MY_TOKEN,AZCI_NATIVE_NICE,SIGNING_KEY,NOT_SET"),
+        ("CARGO_BUILD_JOBS", "4"),
+        ("MY_TOKEN", "x"),
+        ("SIGNING_KEY", "y"),
+        ("HOME", "/h"),
+        ("AZCI_CACHE_REMOTE", ""),
+    ];
+    let get = |name: &str| set.iter().find(|(there, _)| *there == name).map(|(_, value)| (*value).to_string());
+    let (kept, without) = for_a_service(&get);
+    assert_eq!(without, ["MY_TOKEN", "SIGNING_KEY"]);
+    let names: Vec<&str> = kept.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["AZCI_NATIVE_NICE", "AZCI_STEP_KEEP", "CARGO_BUILD_JOBS"]);
 }

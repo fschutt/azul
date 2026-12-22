@@ -52,14 +52,21 @@ pub struct Unit {
 /// A name that is safe in a file name, a label and a task name.
 pub fn clean_name(text: &str) -> String {
     let name: String = text.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' }).collect();
-    name.trim_matches('-').chars().take(60).collect()
+    let name = name.trim_matches('-');
+    if name.len() <= 60 {
+        return name.to_string();
+    }
+    // two long names can begin alike
+    let digest = crate::cache::id_of(azul_crypto::hash::HashRole::Id, &[text.as_bytes()]);
+    format!("{}-{}", &name[..51], &digest[digest.len() - 8..])
 }
 
+/// A word of a line that systemd splits. `%` begins a specifier in every line.
 fn systemd_word(text: &str) -> String {
-    if text.chars().all(|c| c.is_ascii_alphanumeric() || "/._-:=+,@%".contains(c)) && !text.is_empty() {
+    if text.chars().all(|c| c.is_ascii_alphanumeric() || "/._-:=+,@".contains(c)) && !text.is_empty() {
         text.to_string()
     } else {
-        format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%").replace('$', "$$"))
+        format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%"))
     }
 }
 
@@ -80,14 +87,15 @@ pub fn unit_path(manager: Manager, home: &Path, unit: &Unit) -> Option<PathBuf> 
 pub fn unit_text(manager: Manager, unit: &Unit) -> String {
     match manager {
         Manager::Systemd => {
-            let exec: Vec<String> = std::iter::once(unit.program.display().to_string()).chain(unit.args.iter().cloned()).map(|w| systemd_word(&w)).collect();
+            let exec: Vec<String> = std::iter::once(unit.program.display().to_string()).chain(unit.args.iter().cloned()).map(|w| systemd_word(&w).replace('$', "$$")).collect();
             let env: String = unit.env.iter().map(|(k, v)| format!("Environment={}\n", systemd_word(&format!("{k}={v}")))).collect();
-            // the jobs that a listener started are processes of their own and go on when it is restarted (an update); it takes them up again
-            let kill = if unit.args.iter().any(|arg| arg == "__serve") { "KillMode=process\n" } else { "" };
+            // the jobs that a listener or a watcher started are processes of their own and go on when it is restarted (an update); it takes them up again
+            let kill = if unit.args.iter().any(|arg| arg == "__serve" || arg == "__ci-watch") { "KillMode=process\n" } else { "" };
             format!(
                 "[Unit]\nDescription={}\n\n[Service]\nType=simple\n{kill}WorkingDirectory={}\n{env}ExecStart={}\nRestart=on-failure\nRestartSec=30\n\n[Install]\nWantedBy=default.target\n",
                 unit.about.replace('\n', " "),
-                systemd_word(&unit.folder.display().to_string()),
+                // the whole line is the path: with quotes it would not begin with a slash
+                unit.folder.display().to_string().replace('%', "%%"),
                 exec.join(" ")
             )
         }

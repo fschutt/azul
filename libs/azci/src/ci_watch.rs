@@ -315,6 +315,8 @@ pub struct Watch<'a> {
     pub let_finish: bool,
     /// `--only`: the names of the branches that are followed, as patterns; none are all branches and tags.
     pub only: &'a [String],
+    /// `--file`: the names of the workflow files that this watcher runs; none are all.
+    pub files: &'a [String],
 }
 
 /// An account that runs: compared by its id when GitHub gave one, by its login otherwise (an app has an id of another kind than a user).
@@ -669,7 +671,10 @@ pub fn look(watch: &Watch, state: &mut State) -> Result<Vec<String>, String> {
             }
         };
         // a commit that no workflow is for needs no run; a file that cannot be read is said by the run
-        let files = watch.git.workflows(&fetched, &name, &at).ok().flatten();
+        let mut files = watch.git.workflows(&fetched, &name, &at).ok().flatten();
+        if let Some(files) = &mut files {
+            files.started.retain(|(file, _)| ci_run::named_by(watch.files, Path::new(file)));
+        }
         if let Some(files) = files.as_ref().filter(|files| files.started.is_empty()) {
             let why = if files.kept_out.is_empty() { String::new() } else { format!(": {}", files.kept_out.join("; ")) };
             lines.push(format!("{reference}: no workflow of {} is for it{why}", id8(&fetched)));
@@ -1203,7 +1208,7 @@ impl Runs for RealRuns {
 // ---------------------------------------------------------------------------------------------------------------
 // the command
 
-const USAGE: &str = "usage: azci run ci:push --on-push [--remote NAME] [--every SECONDS] [--accept ACCOUNTS] [--hook PORT] [--comment] [--no-status] [--native] [--let-finish] [--only BRANCHES] [--parallel N] [--manifest FILE] [--once]; azci uninstall --watcher takes the service away";
+const USAGE: &str = "usage: azci run ci:push --on-push [--remote NAME] [--every SECONDS] [--accept ACCOUNTS] [--hook PORT] [--comment] [--no-status] [--native] [--let-finish] [--only BRANCHES] [--file NAME]... [--parallel N] [--manifest FILE] [--once]; azci uninstall --watcher takes the service away";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Arguments {
@@ -1294,6 +1299,13 @@ pub fn parse(args: &[String]) -> Result<(Arguments, Vec<String>), String> {
                 }
             }
             "--native" => out.extra.push(arg.clone()),
+            "--file" => {
+                let name = it.value("--file")?;
+                if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) {
+                    return Err(format!("--file {name:?}: the name of a workflow file, such as push.yml"));
+                }
+                out.extra.extend([arg.clone(), name]);
+            }
             "--once" => out.once = true,
             "--remove" => out.remove = true,
             other if other.starts_with("--") => return Err(format!("unknown option {other}\n{USAGE}")),
@@ -1328,6 +1340,18 @@ pub fn parse(args: &[String]) -> Result<(Arguments, Vec<String>), String> {
     Ok((out, notes))
 }
 
+impl Arguments {
+    /// The names that `--file` gave: they are among the words that each run gets.
+    pub fn files(&self) -> Vec<String> {
+        self.extra.windows(2).filter(|pair| pair[0] == "--file").map(|pair| pair[1].clone()).collect()
+    }
+
+    /// What tells two watchers of one repository and event apart: the files that each runs.
+    fn mark(&self) -> String {
+        self.files().iter().map(|name| format!("-{}", name.trim_end_matches(".yaml").trim_end_matches(".yml"))).collect()
+    }
+}
+
 /// Whether the text can be the login of an account on a server (a name of GitLab may have dots; an app has `[bot]` or `app/` in its name).
 pub fn account_is_fine(text: &str) -> bool {
     !text.is_empty() && !text.starts_with(['-', '.']) && text.len() <= 64 && text.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '[' | ']' | '/'))
@@ -1359,7 +1383,7 @@ pub fn unit_of(arguments: &Arguments, repo: &Path, exe: &Path, store: &Store, no
     args.extend(arguments.extra.iter().cloned());
     let repo_name = repo.file_name().map_or("repo".to_string(), |n| n.to_string_lossy().into_owned());
     Unit {
-        name: service::clean_name(&format!("azci-watch-{repo_name}-{}-{}", arguments.remote, arguments.word)),
+        name: service::clean_name(&format!("azci-watch-{repo_name}-{}-{}{}", arguments.remote, arguments.word, arguments.mark())),
         program: exe.to_path_buf(),
         args,
         folder: repo.to_path_buf(),
@@ -1377,14 +1401,15 @@ pub fn installed_line(manager: Manager, unit: &Unit, arguments: &Arguments) -> S
     let open = if arguments.any { "; the pull requests of every account run here: any account on GitHub chooses what runs on this machine" } else { "" };
     let port = arguments.hook.map_or("it opens no port".to_string(), |port| format!("it listens on 127.0.0.1:{port} for the calls of the server"));
     format!(
-        "installed the {} {}: it looks at {} every {} s and runs {} for each new commit{open}; {port}; remove it with: azci uninstall --watcher {} --remote {}",
+        "installed the {} {}: it looks at {} every {} s and runs {} for each new commit{open}; {port}; remove it with: azci uninstall --watcher {} --remote {}{}",
         manager.word(),
         unit.name,
         arguments.remote,
         arguments.every,
         arguments.word,
         arguments.word,
-        arguments.remote
+        arguments.remote,
+        arguments.files().iter().map(|name| format!(" --file {name}")).collect::<String>()
     )
 }
 
@@ -1405,7 +1430,14 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     }
     let manager = service::manager_here().ok_or("no service manager on this system\nNext: azci run ci:push --on-push --once, from a timer of your own")?;
     let node_dir = crate::nodehome::node_dir()?;
-    let unit = unit_of(&arguments, &repo, &exe, store, &node_dir);
+    let mut unit = unit_of(&arguments, &repo, &exe, store, &node_dir);
+    if arguments.extra.iter().any(|word| word == "--native") {
+        let (settings, without) = crate::own_lane::for_a_service(&|name| std::env::var(name).ok());
+        unit.env.extend(settings);
+        if !without.is_empty() && !arguments.remove {
+            eprintln!("AzCI: the service has no {}: a value that looks like a secret is not written into the file of a service", without.join(", "));
+        }
+    }
     let home = home_dir()?;
     if arguments.remove {
         // a scheduled task is a service with a name only: it is asked for by that name
@@ -1516,8 +1548,9 @@ fn may_run(store: &Store, arguments: &Arguments, repo: &Path) -> Result<(), Stri
 
 fn once(store: &Store, arguments: &Arguments, repo: &Path, exe: &Path) -> Result<u8, String> {
     may_run(store, arguments, repo)?;
-    let file = state_file(store, repo, &arguments.remote, &arguments.word);
+    let file = state_file(store, repo, &arguments.remote, &format!("{}{}", arguments.word, arguments.mark()));
     let _alone = alone(&file)?;
+    let files = arguments.files();
     let (git, server, lines) = begin(store, arguments, repo);
     lines.iter().for_each(|line| crate::say(line));
     let host = server.as_ref().map(|server| server.host(arguments, &git)).transpose()?.flatten();
@@ -1526,7 +1559,7 @@ fn once(store: &Store, arguments: &Arguments, repo: &Path, exe: &Path) -> Result
     for line in start {
         crate::say(&line);
     }
-    let watch = Watch { remote: arguments.remote.clone(), word: arguments.word.clone(), git: &git, runs: &runs, accept: &accept, let_finish: arguments.let_finish, only: &arguments.only };
+    let watch = Watch { remote: arguments.remote.clone(), word: arguments.word.clone(), git: &git, runs: &runs, accept: &accept, let_finish: arguments.let_finish, only: &arguments.only, files: &files };
     let mut state = State::load(&file);
     state.telling = host.as_ref().map(|_| Telling { comment: arguments.comment });
     let mut done = round(&watch, &mut state, &file)?;
@@ -1562,8 +1595,9 @@ pub fn serve(store: &Store, args: &[String]) -> Result<u8, String> {
     let (arguments, _) = parse(args)?;
     let repo = std::env::current_dir().map_err(|e| e.to_string())?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let file = state_file(store, &repo, &arguments.remote, &arguments.word);
+    let file = state_file(store, &repo, &arguments.remote, &format!("{}{}", arguments.word, arguments.mark()));
     let _alone = alone(&file)?;
+    let files = arguments.files();
     let (git, server, lines) = begin(store, &arguments, &repo);
     lines.iter().for_each(|line| crate::say(line));
     let host = server.as_ref().map(|server| server.host(&arguments, &git)).transpose()?.flatten();
@@ -1600,7 +1634,7 @@ pub fn serve(store: &Store, args: &[String]) -> Result<u8, String> {
             }
             accept = again;
         }
-        let watch = Watch { remote: arguments.remote.clone(), word: arguments.word.clone(), git: &git, runs: &runs, accept: &accept, let_finish: arguments.let_finish, only: &arguments.only };
+        let watch = Watch { remote: arguments.remote.clone(), word: arguments.word.clone(), git: &git, runs: &runs, accept: &accept, let_finish: arguments.let_finish, only: &arguments.only, files: &files };
         // asked at every look: a repository that was taken off the list starts nothing more
         match may_run(store, &arguments, &repo).and_then(|()| round(&watch, &mut state, &file)) {
             Ok(done) => {

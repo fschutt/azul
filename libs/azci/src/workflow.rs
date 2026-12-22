@@ -332,7 +332,7 @@ pub fn options_near(file: &Path) -> Options {
     let root = start
         .ancestors()
         .skip(1)
-        .find(|folder| folder.join(".github").is_dir() || folder.join(".azci").is_dir())
+        .find(|folder| FOLDERS.iter().filter_map(|place| place.split('/').next()).any(|top| folder.join(top).is_dir()))
         .map(Path::to_path_buf);
     Options { root, facts: Context::new() }
 }
@@ -1236,29 +1236,24 @@ fn read_path(path: &Path, options: &Options, top: bool) -> Result<Workflow, Stri
     read_inner(&text, &short, options, top)
 }
 
-/// The folders of the workflow files: the one that GitHub reads, and one that only azci reads, for what is to run on one's own machines alone.
-pub static FOLDERS: [&str; 2] = [".github/workflows", ".azci/workflows"];
+/// The folders of the workflow files: that of GitHub, else that of Forgejo, else that of Gitea.
+pub static FOLDERS: [&str; 3] = [".github/workflows", ".forgejo/workflows", ".gitea/workflows"];
 
 /// Whether a path below the checkout is a workflow file or beside one.
 pub fn is_workflow_path(path: &str) -> bool {
     FOLDERS.iter().any(|folder| path.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/')))
 }
 
-/// The workflow files of a checkout, by name.
+/// The workflow files of a checkout, by name: those of the first folder that has any. A repository that lives on two forges has the same jobs
+/// in two folders, and they run once.
 pub fn find(root: &Path) -> Vec<std::path::PathBuf> {
-    let mut found: Vec<std::path::PathBuf> = FOLDERS
-        .iter()
-        .flat_map(|folder| fs::read_dir(root.join(folder)))
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.extension()
-                .is_some_and(|e| e == "yml" || e == "yaml")
-        })
-        .collect();
-    found.sort();
-    found
+    let within = |folder: &&str| {
+        let files = fs::read_dir(root.join(folder)).into_iter().flatten().flatten().map(|entry| entry.path());
+        let mut found: Vec<std::path::PathBuf> = files.filter(|path| path.extension().is_some_and(|end| end == "yml" || end == "yaml")).collect();
+        found.sort();
+        found
+    };
+    FOLDERS.iter().map(|folder| within(&folder)).find(|found| !found.is_empty()).unwrap_or_default()
 }
 
 /// A job that needs a job that is skipped is skipped too, and so on: `false` wins, a

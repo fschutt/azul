@@ -209,6 +209,10 @@ fn number_text(n: f64) -> String {
     }
 }
 
+/// The variable that azci sets in every run, and its value. A job with `if: vars.CI_HOME == 'azci'` runs on one's own machines only: GitHub has no
+/// such variable, takes it for an empty text, and hands a job whose `if` is false to no runner.
+pub static CI_HOME: (&str, &str) = ("vars.ci_home", "azci");
+
 /// What is known: names such as `matrix.os`, `env.CI` or `github.event_name`.
 #[derive(Clone, Debug, Default)]
 pub struct Context {
@@ -316,6 +320,9 @@ impl Context {
                     return whole.walk(path[at + 1..].split('.'));
                 }
             }
+        }
+        if known.is_none() && path == CI_HOME.0 {
+            return Value::Text(CI_HOME.1.to_string());
         }
         if known.is_none() && self.null_under.iter().any(|prefix| path.strip_prefix(prefix.as_str()).is_some_and(|rest| rest.starts_with('.'))) {
             return Value::Null;

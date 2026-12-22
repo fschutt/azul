@@ -6,7 +6,7 @@
 
 ## How it works
 
-`ci:push` stands for every file of `.github/workflows` that a push to this branch starts, read by its `on:` and its branch filters. `ci:pr`, `ci:schedule`, `ci:dispatch` and the other events a file names work the same.
+`ci:push` stands for every file of `.github/workflows` that a push to this branch starts, read by its `on:` and its branch filters. `ci:pr`, `ci:schedule`, `ci:dispatch` and the other events a file names work the same. A repository of Forgejo or Gitea has its files in `.forgejo/workflows` or `.gitea/workflows`: azci reads the first of the three folders that has any.
 
 Every job whose `needs` are done starts at the same time, up to the free slots. Each is a job of its own with its own code, and what a job uploads goes to the jobs that need it. The whole run has a code too: `status`, `watch` and `cancel` take it.
 
@@ -78,6 +78,17 @@ Hand a secret to the steps that name it:
 
 ```bash
 azci run ci:push --secret DEPLOY_TOKEN
+```
+
+## A job for your own machines only
+
+azci sets the variable `CI_HOME` in every run. A job with this condition runs on your machines and starts no runner at GitHub, where the same file shows it as skipped:
+
+```yaml
+jobs:
+  test:
+    if: vars.CI_HOME == 'azci'
+    runs-on: ubuntu-24.04
 ```
 
 ## Actions of the marketplace

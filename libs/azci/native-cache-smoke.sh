@@ -73,10 +73,10 @@ mod tests {
     fn it_says_what_the_others_hold() { assert_eq!(super::all(), "hello first false 42 7 8 told"); }
 }
 R
-mkdir -p .azci/workflows .github/workflows
+mkdir -p .github/workflows
 printf 'name: other\non: workflow_dispatch\n' > .github/workflows/other.yml
 printf '#!/bin/sh\ngrep -q "^name: other$" .github/workflows/other.yml\n' > check.sh; chmod 755 check.sh
-cat > .azci/workflows/push.yml <<'Y'
+cat > .github/workflows/push.yml <<'Y'
 on: { push: { branches: [master] } }
 env: { CARGO_INCREMENTAL: '0', CARGO_TERM_COLOR: never }
 jobs:
@@ -94,7 +94,7 @@ cargo generate-lockfile -q; git add -A; git commit -qm base; BASE=$(git rev-pars
 run() {
   mkdir -p "$1" && chmod 700 "$1"
   AZCI_HOME=$1 "$AZCI" native allow repo alice/shop --yes > /dev/null || { echo "allow failed"; exit 2; }
-  AZCI_HOME=$1 "$AZCI" run .azci/workflows/push.yml --native --ref HEAD --json > "$1/run.json" 2> "$1/run.err"; EXIT=$?
+  AZCI_HOME=$1 "$AZCI" run .github/workflows/push.yml --native --ref HEAD --json > "$1/run.json" 2> "$1/run.err"; EXIT=$?
   local job; job=$(sed -n 's/.*"job": "\([a-z0-9-]*\)".*/\1/p' "$1/run.json" | head -1)
   LINE=$([ -n "$job" ] && grep -h '^== rustc: ' "$1/jobs/$job/log" | tail -1); LINE=${LINE#== rustc: }
 }
@@ -125,10 +125,10 @@ change sed -i 's/return 8/return 9/' attribute/other.c;        case_of "C code l
 change sed -i 's/told/silent/' reader/said.txt;                case_of "a file that a macro reads by itself" red
 change chmod 644 check.sh;                                     case_of "a script that lost its mode" red
 change sed -i 's/name: other/name: changed/' .github/workflows/other.yml; case_of "another workflow file" red
-change sed -i 's/^env: {/env: { RUSTFLAGS: "--cfg other",/' .azci/workflows/push.yml; case_of "other flags of rustc" green ' 0 from the cache'
-change sed -i "s/^env: {/env: { AZCI_RUSTC_CACHE: '0',/" .azci/workflows/push.yml; case_of "a job that turns the cache off" green
+change sed -i 's/^env: {/env: { RUSTFLAGS: "--cfg other",/' .github/workflows/push.yml; case_of "other flags of rustc" green ' 0 from the cache'
+change sed -i "s/^env: {/env: { AZCI_RUSTC_CACHE: '0',/" .github/workflows/push.yml; case_of "a job that turns the cache off" green
 if [ -n "$OTHER" ]; then
-  change sed -i "s/^env: {/env: { RUSTUP_TOOLCHAIN: '$OTHER',/" .azci/workflows/push.yml; case_of "another rustc ($OTHER)" green ' 0 from the cache'
+  change sed -i "s/^env: {/env: { RUSTUP_TOOLCHAIN: '$OTHER',/" .github/workflows/push.yml; case_of "another rustc ($OTHER)" green ' 0 from the cache'
 fi
 git checkout -q -f "$BASE"; case_of "the first commit again" green ' [1-9][0-9]* from the cache, 0 compiled and kept'
 # every file of the cache gets other bytes in its middle
