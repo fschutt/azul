@@ -76,6 +76,6 @@ fn the_states_alone_are_enough_when_the_list_was_lost() {
     states.skipped.insert("socket".to_string(), "not a regular file".to_string());
     states.files.insert("b.txt".to_string(), FileRecord { error: Some("refused".to_string()), ..FileRecord::default() });
     let found = behind(&states, &ProblemList::default(), false).unwrap();
-    assert_eq!((found.why, found.count, found.others), (Why::NotFiles, 1, 1));
-    assert_eq!(found.names, ["socket"]);
+    assert_eq!((found.why, found.count, found.others), (Why::Other, 1, 1), "a refused file before a socket");
+    assert_eq!(found.names, ["b.txt"]);
 }

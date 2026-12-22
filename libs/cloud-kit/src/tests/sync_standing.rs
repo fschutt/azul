@@ -25,16 +25,14 @@ use crate::{
 
 const MB: u64 = 1024 * 1024;
 
-/// A drive that calls `on_put` before each write and refuses the writes of keys that `refuses` names.
+/// A drive that refuses the writes of keys that `refuses` names.
 struct Drive {
     store: Arc<S3Bucket>,
-    on_put: Box<dyn Fn() + Send + Sync>,
     refuses: Box<dyn Fn(&str) -> Option<DriveError> + Send + Sync>,
 }
 
 impl Drive {
     fn put_allowed(&self, key: &str) -> CloudResult<()> {
-        (self.on_put)();
         (self.refuses)(key).map_or(Ok(()), |e| Err(CloudError::Drive(e)))
     }
 }
@@ -79,7 +77,7 @@ fn after(p: &Paired, name: &str, drive: Drive) -> SyncStates {
 }
 
 fn refusing(store: &Arc<S3Bucket>, refuses: impl Fn(&str) -> Option<DriveError> + Send + Sync + 'static) -> Drive {
-    Drive { store: store.clone(), on_put: Box::new(|| {}), refuses: Box::new(refuses) }
+    Drive { store: store.clone(), refuses: Box::new(refuses) }
 }
 
 fn behind(states: &SyncStates) -> Behind {
@@ -102,10 +100,17 @@ fn a_note_about_a_file_does_not_hide_that_it_is_missing() {
         let store = Arc::new(S3Bucket::new());
         let a = paired("standing-note", &store, |_| {});
         a.write(name, b"first");
+        // An app writes it between the scan and the upload: what the scan saw is not sent.
         let path = a.folder.path().join(name);
-        let changes = Box::new(move || fs::write(&path, "changed while it was sent").unwrap());
-        let states = after(&a, "standing-note", Drive { store, on_put: changes, refuses: Box::new(|_| None) });
-        let found = behind(&states);
+        let remote: Arc<dyn RemoteStore> = store.clone();
+        let setup = a.session.setup().clone();
+        let session = SyncSession::plain(setup, a.state.path().to_path_buf(), "standing-note", remote)
+            .with_points(Arc::new(move |point: &str| {
+                if point == "before-upload" {
+                    fs::write(&path, "changed while it was sent").unwrap();
+                }
+            }));
+        let found = behind(&pass_of(&session).states);
         assert_eq!((found.why, found.count), (Why::Waiting, 1), "{name}: {found:?}");
     }
 }
