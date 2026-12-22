@@ -12,7 +12,7 @@ use azul_appkit::{
     pieces,
 };
 use azworkspace_core::vm::{
-    lights::{lights, Direction, Light, Probe, Shape},
+    lights::{lights, Direction, Light, Shape},
     model::{ProviderId, Tax},
     unblock,
 };
@@ -65,6 +65,7 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: &VmSheet) -> (&'static str, Do
     let (title, rows) = match sheet {
         VmSheet::Light { entry, direction } => ("azworkspace-vmp-light-title", light(ws, app, entry, *direction)),
         VmSheet::Confirm => ("azworkspace-vmp-confirm-title", confirm(ws, app)),
+        VmSheet::End { seq } => ("azworkspace-vmp-end", crate::ws_vm_delete::sheet(ws, app, *seq)),
     };
     (title, pieces::column("gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;", rows))
 }
@@ -75,7 +76,7 @@ fn light(ws: &Ws, app: &RefAny, entry: &str, direction: Direction) -> Vec<Dom> {
     let close = controls(vec![button(app, "azworkspace-close", "workspace-sheet-close", Act::Vm(VmAct::Cancel))]);
     let Some(row) = unblock::of(entry) else { return vec![muted(&t("azworkspace-vmp-light-none")), close] };
     let provider = name_of(entry);
-    let all = lights(row, ws.vm.role, &Probe::new());
+    let all = lights(row, ws.vm.role, &crate::ws_vm_measured::probe_of(ws, row.id));
     let popover = all.popover(direction, &provider);
     let mut rows = vec![
         heading(&format!("{}: {}", provider, say(&popover.title))),

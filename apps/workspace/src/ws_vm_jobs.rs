@@ -28,7 +28,7 @@ use azworkspace_core::{
         hetzner::Hetzner,
         linode::Linode,
         model::{Offer, ProviderId, TokenState},
-        order::{Confirmed, Followed, Looked, Order, OrderSettings, Orderer, Placed, Shown, VmIntent, VmJournal, VmJournalFile},
+        order::{Confirmed, ConfirmedDelete, DeleteOrder, Deletion, Followed, Looked, Order, OrderSettings, Orderer, Placed, Shown, ShownDelete, VmIntent, VmJournal, VmJournalFile},
         provider::VmProvider,
         stock::{WatchEvent, Watcher},
         token::{token_of, TokenVault},
@@ -88,6 +88,10 @@ pub(crate) enum Job {
     Look { env: Env },
     /// The user looked at the account and there is no server: the order is closed.
     Dismiss { env: Env, seq: u64 },
+    /// Deletes the server of order `seq` at its provider, as the sheet showed it. A server that is gone already is a success.
+    End { env: Env, seq: u64, shown: ShownDelete },
+    /// The person looked at the account and the server of order `seq` is gone there.
+    Gone { env: Env, seq: u64 },
     /// One tick of the polite stock watcher of BuyVM.
     Watch { env: Env, watcher: Box<Watcher> },
     /// The server of the order is set up: the key made for it is no longer pending.
@@ -125,6 +129,7 @@ pub(crate) enum Answer {
     Followed { seq: u64, followed: Followed, file: Option<VmJournalFile> },
     Looked { file: Result<VmJournalFile, Words>, looked: Vec<(VmIntent, Looked)>, pending: Option<Pending> },
     Dismissed { result: Result<bool, Words>, file: Option<VmJournalFile> },
+    Ended { seq: u64, deletion: Deletion, file: Option<VmJournalFile> },
     Watched { watcher: Box<Watcher>, events: Vec<WatchEvent> },
     Forgot,
 }
@@ -165,7 +170,7 @@ fn token_or_say(env: &Env, provider: ProviderId) -> Outcome<Secret> {
 /// The journal of the orders as saved now.
 fn read_file(env: &Env) -> Option<VmJournalFile> {
     let store = env.vm.journal_in(&env.dir);
-    VmJournal::new(store.as_ref()).read().ok()
+    VmJournal::new(store.as_ref()).with_lock(&env.vm.lock).read().ok()
 }
 
 /// The note of the key made for the server that is being ordered, when there is one. It names a
@@ -237,14 +242,14 @@ fn place(env: &Env, order: &Order, shown: &Shown, public_key: &str, limits: &Lim
     };
     let Some(api) = provider_for(provider, env.http.as_ref(), token, limits) else { return Placed::Refused(no_api(provider)) };
     let store = env.vm.journal_in(&env.dir);
-    let journal = VmJournal::new(store.as_ref());
+    let journal = VmJournal::new(store.as_ref()).with_lock(&env.vm.lock);
     Orderer::new(api.as_ref(), env.settings.clone()).place(confirmed, public_key, &journal, env.vm.pace.now())
 }
 
 /// Waits for the server of order `seq`.
 fn follow(env: &Env, seq: u64, mail_host: Option<&str>, limits: &Limits) -> Followed {
     let store = env.vm.journal_in(&env.dir);
-    let journal = VmJournal::new(store.as_ref());
+    let journal = VmJournal::new(store.as_ref()).with_lock(&env.vm.lock);
     let intent = match journal.intent(seq) {
         Ok(intent) => intent,
         Err(words) => return Followed::Unreachable(words),
@@ -257,10 +262,27 @@ fn follow(env: &Env, seq: u64, mail_host: Option<&str>, limits: &Limits) -> Foll
     Orderer::new(api.as_ref(), env.settings.clone()).follow(seq, &journal, env.vm.pace.as_ref(), env.reach.as_ref(), mail_host)
 }
 
+/// Deletes the server of order `seq`: the journal is read again, and what it says must be what the sheet showed.
+fn end(env: &Env, seq: u64, shown: &ShownDelete, limits: &Limits) -> Deletion {
+    let store = env.vm.journal_in(&env.dir);
+    let journal = VmJournal::new(store.as_ref()).with_lock(&env.vm.lock);
+    let confirmed = journal.intent(seq).and_then(|intent| Ok((intent.provider, ConfirmedDelete::press(&DeleteOrder::from_intent(&intent)?, shown)?)));
+    let (provider, confirmed) = match confirmed {
+        Ok(found) => found,
+        Err(words) => return Deletion::Refused(words),
+    };
+    let token = match token_or_say(env, provider) {
+        Ok(token) => token,
+        Err(words) => return Deletion::Refused(words),
+    };
+    let Some(api) = provider_for(provider, env.http.as_ref(), token, limits) else { return Deletion::Refused(no_api(provider)) };
+    Orderer::new(api.as_ref(), env.settings.clone()).delete(confirmed, &journal)
+}
+
 /// Looks, by name, at every open order, and says what the journal holds after.
 fn look(env: &Env, limits: &Limits) -> Answer {
     let store = env.vm.journal_in(&env.dir);
-    let journal = VmJournal::new(store.as_ref());
+    let journal = VmJournal::new(store.as_ref()).with_lock(&env.vm.lock);
     let mut looked: Vec<(VmIntent, Looked)> = Vec::new();
     if let Ok(file) = journal.read() {
         let mut providers: Vec<ProviderId> = file.intents.iter().filter(|i| i.state.open()).map(|i| i.provider).collect();
@@ -299,8 +321,20 @@ pub(crate) fn run(job: Job, limits: &Limits) -> Answer {
         Job::Look { env } => look(&env, limits),
         Job::Dismiss { env, seq } => {
             let store = env.vm.journal_in(&env.dir);
-            let result = VmJournal::new(store.as_ref()).dismiss(seq);
+            let result = VmJournal::new(store.as_ref()).with_lock(&env.vm.lock).dismiss(seq);
             Answer::Dismissed { result, file: read_file(&env) }
+        }
+        Job::End { env, seq, shown } => {
+            let deletion = end(&env, seq, &shown, limits);
+            Answer::Ended { seq, deletion, file: read_file(&env) }
+        }
+        Job::Gone { env, seq } => {
+            let store = env.vm.journal_in(&env.dir);
+            let deletion = match VmJournal::new(store.as_ref()).with_lock(&env.vm.lock).gone(seq) {
+                Ok(_) => Deletion::Deleted,
+                Err(words) => Deletion::Refused(words),
+            };
+            Answer::Ended { seq, deletion, file: read_file(&env) }
         }
         Job::Watch { env, mut watcher } => {
             let events = watcher.tick(env.vm.pace.now(), env.http.as_ref());

@@ -141,7 +141,7 @@ fn provider_card(ws: &Ws, app: &RefAny, line: &Line) -> Dom {
 fn providers(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     let mut rows = vec![heading(&t_args("azworkspace-vmp-list-title", &[("role", Arg::from(t(ws.vm.role.key()).as_str()))]))];
     rows.push(muted(&t("azworkspace-vmp-lights-note")));
-    rows.extend(list::lines(ws.vm.role, &ws.vm.offers).iter().map(|line| provider_card(ws, app, line)));
+    rows.extend(list::lines_measured(ws.vm.role, &ws.vm.offers, &|entry| crate::ws_vm_measured::probe_of(ws, entry)).iter().map(|line| provider_card(ws, app, line)));
     rows
 }
 
@@ -292,8 +292,9 @@ fn order_row(ws: &Ws, app: &RefAny, intent: &VmIntent) -> Dom {
             None => {}
         }
     }
-    // a server costs money until it is cancelled at the provider, whatever its state here
-    if intent.server_id.is_some() && intent.state.bills() {
+    // a server costs money until it is ended at its provider, whatever its state here
+    buttons.extend(crate::ws_vm_delete::end_button(ws, app, intent));
+    if intent.server_id.is_some() && intent.state.bills() && !crate::ws_vm_delete::endable(intent) {
         let words = t_args("azworkspace-vmp-cancel-at", &[("provider", Arg::from(intent.provider.display()))]);
         buttons.push(button_text(app, &words, "workspace-order-cancel-at", Act::OpenUrl(intent.provider.console().to_string())));
     }
@@ -303,12 +304,18 @@ fn order_row(ws: &Ws, app: &RefAny, intent: &VmIntent) -> Dom {
     card(&format!("workspace-order-made-{seq}"), lines)
 }
 
+/// The orders of the page: every server that may cost money, then the last five that are over.
+pub(crate) fn shown_orders(ws: &Ws) -> Vec<&VmIntent> {
+    let newest = || ws.vm.made.iter().rev();
+    newest().filter(|i| i.state.bills()).chain(newest().filter(|i| !i.state.bills() && i.server_id.is_some()).take(5)).collect()
+}
+
 fn orders(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     let mut rows: Vec<Dom> = Vec::new();
     if ws.vm.sending {
         rows.push(card("workspace-order-sending", vec![plain(&t("azworkspace-vmp-order-sending"))]));
     }
-    let shown: Vec<&VmIntent> = ws.vm.made.iter().rev().filter(|i| i.server_id.is_some() || i.state.open()).take(5).collect();
+    let shown = shown_orders(ws);
     rows.extend(shown.iter().map(|intent| order_row(ws, app, intent)));
     if rows.is_empty() {
         return Vec::new();

@@ -10,6 +10,7 @@
 //! | [`provider`] | [`provider::VmProvider`]: what the app asks of a provider, as one trait |
 //! | [`hetzner`], [`vultr`], [`digitalocean`], [`linode`] | the four providers with a programming interface; Linode gets no cloud-init user data (its metadata service is in some regions only), so its first connection asks for the fingerprint |
 //! | [`order`] | the billed actions: confirmation, caps, journal, receipt, one open order, delete |
+//! | [`ending`] | what is on a server, for the sheet that ends it |
 //! | [`token`] | the token in the keyring, and the sentence that says which permission to give it |
 //! | [`facts`] | what the picker says in plain words before ordering: port 25, reverse name, IPv4, taxes |
 //! | [`picker`] | the rows of the "Get a server" page: filter, sort, cheapest, the facts per row |
@@ -27,6 +28,7 @@
 pub mod api;
 pub mod cloud_init;
 pub mod digitalocean;
+pub mod ending;
 pub mod facts;
 pub mod guided;
 pub mod hetzner;

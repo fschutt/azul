@@ -139,6 +139,8 @@ impl Transport for VmWorld {
 pub(crate) struct VmServices {
     /// `None`: the journal is the file in the folder of the workspace.
     pub(crate) journal: Option<Arc<dyn JournalStore>>,
+    /// Held while a worker changes the journal.
+    pub(crate) lock: Arc<Mutex<()>>,
     /// The clock and the waiting: a sample run only counts.
     pub(crate) pace: Arc<dyn Pace>,
     /// The simulators of a sample run; `None` in a run for users.
@@ -148,13 +150,13 @@ pub(crate) struct VmServices {
 impl VmServices {
     /// The real world: the file and the real clock.
     pub(crate) fn real() -> VmServices {
-        VmServices { journal: None, pace: Arc::new(SystemPace), world: None }
+        VmServices { journal: None, lock: Arc::default(), pace: Arc::new(SystemPace), world: None }
     }
 
     /// The stand-ins: a journal in memory, a clock that only counts, and `world`.
     pub(crate) fn sample(world: VmWorld) -> VmServices {
         let now = i64::try_from(azul_appkit::update::unix_now()).unwrap_or(0);
-        VmServices { journal: Some(Arc::new(MemoryJournal::new())), pace: Arc::new(CountingPace::at(now)), world: Some(world) }
+        VmServices { journal: Some(Arc::new(MemoryJournal::new())), lock: Arc::default(), pace: Arc::new(CountingPace::at(now)), world: Some(world) }
     }
 
     /// The journal of the orders: the file in `dir`, or the one in memory of a sample run.

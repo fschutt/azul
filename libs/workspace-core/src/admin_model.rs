@@ -209,6 +209,10 @@ pub struct Server {
     /// provider has seen it, so the first session replaces it with a key the server makes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub host_key_from_order: bool,
+    /// The number of the order this server came from, in the journal of the orders ([`crate::vm::order::VmIntent::seq`]). An address can
+    /// belong to another server later, this number cannot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<u64>,
 }
 
 /// What the user gives to add a server.
@@ -657,6 +661,7 @@ impl Workspace {
             classical_key: None,
             openssh: String::new(),
             host_key_from_order: false,
+            order: None,
         });
         Ok(Added { id, notes })
     }

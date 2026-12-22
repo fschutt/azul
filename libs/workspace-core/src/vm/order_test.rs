@@ -338,6 +338,7 @@ fn a_crash_between_the_intent_and_the_answer_is_resumed_from_the_journal() {
         ipv6: None,
         rdns: RdnsState::Open,
         host_key: None,
+        delete_lost: false,
     });
     store.put(&serde_json::to_vec(&file).unwrap());
     let journal = VmJournal::new(&store);
@@ -577,7 +578,7 @@ fn a_delete_needs_its_own_confirmation_and_takes_the_key_with_it() {
     assert_eq!(order.confirm_words().key, "azworkspace-vm-delete-confirm");
     let mut wrong = shown.clone();
     wrong.address = "203.0.113.11".to_string();
-    assert_eq!(ConfirmedDelete::press(&order, &wrong).unwrap_err().key, "azworkspace-vm-confirm-mismatch");
+    assert_eq!(ConfirmedDelete::press(&order, &wrong).unwrap_err().key, "azworkspace-vm-end-mismatch");
     assert!(fake.with(|s| s.deletes.is_empty()));
     let confirmed = ConfirmedDelete::press(&order, &shown).unwrap();
     assert_eq!(orderer.delete(confirmed, &journal), Deletion::Deleted);
@@ -650,6 +651,7 @@ fn an_order_with_no_server_has_nothing_to_delete() {
         ipv6: None,
         rdns: RdnsState::Open,
         host_key: None,
+        delete_lost: false,
     };
     assert_eq!(DeleteOrder::from_intent(&intent).unwrap_err().key, "azworkspace-vm-delete-no-server");
 }
@@ -701,6 +703,7 @@ fn the_journal_keeps_its_size_and_never_drops_an_order_that_may_cost_money() {
             ipv6: None,
             rdns: RdnsState::Open,
             host_key: None,
+            delete_lost: false,
         });
     }
     store.put(&serde_json::to_vec(&file).unwrap());
@@ -728,4 +731,57 @@ fn the_order_carries_its_host_key_and_the_journal_keeps_only_the_public_half() {
     let file = String::from_utf8(store.load().unwrap().unwrap()).unwrap();
     assert!(file.contains(&public) && !file.contains("PRIVATE") && !file.contains("cloud-config"));
     assert!(!format!("{:?}", sent[0]).contains("PRIVATE"));
+}
+
+/// Ends the server of `seq` as the person sees it in the journal now.
+fn end(fake: &Fake, journal: &VmJournal<'_>, seq: u64) -> Deletion {
+    let order = DeleteOrder::from_intent(&journal.intent(seq).unwrap()).unwrap();
+    Orderer::new(fake, OrderSettings::default()).delete(ConfirmedDelete::press(&order, &order.shown()).unwrap(), journal)
+}
+
+#[test]
+fn a_server_that_the_token_does_not_know_is_not_taken_for_ended() {
+    let fake = Fake::new();
+    let store = MemoryJournal::new();
+    let intent = running_server(&fake, &store);
+    let journal = VmJournal::new(&store);
+    // the token of another project: the provider answers as if there were no such server
+    fake.with(|s| s.delete_answer = Ok(Deleted::AlreadyGone));
+    assert!(matches!(end(&fake, &journal, intent.seq), Deletion::NotKnown(words) if words.key == "azworkspace-vm-end-not-known"));
+    assert_eq!(journal.intent(intent.seq).unwrap(), intent, "the order is as it was, and it still counts");
+    // a token that is refused is no lost answer: the next one that does not know the server proves nothing either
+    fake.with(|s| s.delete_answer = Err(Words::new("azworkspace-vm-err-token")));
+    assert!(matches!(end(&fake, &journal, intent.seq), Deletion::Failed(_)));
+    fake.with(|s| s.delete_answer = Ok(Deleted::AlreadyGone));
+    assert!(matches!(end(&fake, &journal, intent.seq), Deletion::NotKnown(_)));
+    assert_eq!(journal.read().unwrap().committed("EUR").to_string(), "3.79");
+    // the person looked at the account
+    assert_eq!(journal.gone(intent.seq), Ok(true));
+    assert_eq!(journal.intent(intent.seq).unwrap().state, VmState::Deleted);
+    assert_eq!(journal.gone(intent.seq), Ok(false), "once");
+}
+
+#[test]
+fn a_worker_that_still_waits_does_not_bring_an_ended_order_back() {
+    for ended in [VmState::Deleting, VmState::Deleted] {
+        let fake = Fake::new();
+        let store = MemoryJournal::new();
+        let journal = VmJournal::new(&store);
+        let orderer = Orderer::new(&fake, OrderSettings::default());
+        let Placed::Accepted(seq) = orderer.place(confirmed(&fake, "3.79"), &key(), &journal, NOW) else { panic!("accepted") };
+        // the person ends it while the worker waits for the port of ssh
+        struct Ends<'a>(&'a VmJournal<'a>, u64, VmState);
+        impl Reach for Ends<'_> {
+            fn can_connect(&self, _host: &str, _port: u16) -> bool {
+                self.0.change(self.1, |i| i.state = self.2).unwrap();
+                true
+            }
+        }
+        let pace = CountingPace::at(NOW);
+        assert_eq!(orderer.follow(seq, &journal, &pace, &Ends(&journal, seq, ended), Some("mail.example.org")), Followed::Ended);
+        assert_eq!(journal.intent(seq).unwrap().state, ended);
+        assert!(journal.read().unwrap().receipts.is_empty());
+        assert_eq!(orderer.follow(seq, &journal, &pace, &Port(true, Mutex::new(0)), None), Followed::Ended, "a worker that starts late");
+        assert_eq!(journal.intent(seq).unwrap().state, ended);
+    }
 }

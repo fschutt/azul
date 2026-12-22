@@ -861,6 +861,10 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::OpenServer(id) => {
             ws.server_open = Some(id);
             ws.tab = 0;
+            // whether the server was ordered here is in the journal of the orders
+            if !ws.vm.loaded {
+                crate::ws_vm_picker::reduce(ws, crate::ws_vm_picker::VmAct::Load, &mut out);
+            }
         }
         Act::DropKey => ws.pending_key = None,
         Act::BackToServers => ws.server_open = None,
