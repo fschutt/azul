@@ -91,6 +91,26 @@ fn prune_leaves_a_young_half_decoded_folder_and_the_version_that_state_current_n
     assert_eq!(store.versions(), [names[0].clone(), names[3].clone()], "the live one and the one state/current names stay");
 }
 
+/// While the server makes the pages of a new version, visitors get the one before: its folder stays, however few are kept.
+#[test]
+fn prune_leaves_the_version_that_visitors_get() {
+    let dir = TempDir::new("azproxy-store");
+    let store = Store::new(dir.path());
+    store.ensure().unwrap();
+    let names: Vec<String> = (1..=4).map(|n| version_name(n, &root_of(n as u8))).collect();
+    for name in &names {
+        fs::create_dir(store.versions_dir().join(name)).unwrap();
+    }
+    store.set_current(&names[3]).unwrap();
+    let mut holder = crate::serving::Holder::take(&store).unwrap();
+    holder.tell(Some(1), Some(4));
+    store.prune(1, &names[3]);
+    assert_eq!(store.versions(), [names[0].clone(), names[3].clone()]);
+    drop(holder);
+    store.prune(1, &names[3]);
+    assert_eq!(store.versions(), [names[3].clone()], "no server runs");
+}
+
 #[test]
 fn a_half_decoded_folder_of_a_process_that_is_running_is_kept_however_old_it_is_and_one_of_a_process_that_is_gone_is_not() {
     let dir = TempDir::new("azproxy-store");

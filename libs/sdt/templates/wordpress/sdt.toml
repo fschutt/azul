@@ -174,14 +174,13 @@ command = ["php", "-c", "/app/azrun.ini", "/app/azrun-backup.php", "snapshot", "
 when = "before-switch"
 timeout_seconds = 300
 
-# The proxy keeps answers of the app for visitors who are not logged in. A POST, PUT or DELETE that the app accepts (a post is saved, a
-# comment is written) drops them all, and so does a new version; a change that no request makes (a post that cron publishes) shows after ttl.
-# warm: right after a version is live for everybody, the proxy asks for these pages once, so the first visitor gets them kept.
+# The proxy keeps the pages of the app for visitors who are not logged in and makes them again after ttl, and soon after a POST, PUT or
+# DELETE that the app accepts (a post is saved, a comment is written). The old page is given until the new one is there, also while the app
+# fails. warm: these pages are made before a new version goes live, so its first visitor finds them ready.
 [app_cache]
 warm = ["/"]
 ttl = "60s"
 stale_while_revalidate = "10m"
-stale_if_error = "1h"
 max_entry_kb = 512
 max_mb = 8
 max_variants_per_path = 8

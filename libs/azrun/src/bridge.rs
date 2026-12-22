@@ -6,8 +6,8 @@
 //! - [`Link`] is the call side of the socket: announce a version, switch, stop, restart, ask for the state and the log.
 //! - [`relay`] passes one request of a visitor to the runner and the answer back. It sets the headers the app needs from what the
 //!   proxy knows (the address of the visitor, https or http, the host), removes what the visitor must not decide (`X-Forwarded-*`,
-//!   `Forwarded`, `X-Real-IP`, `Range`, the `If-*` headers except `If-None-Match` and `If-Modified-Since`, the cookies `azp-bucket`
-//!   and `azp-preview`), streams the body (a chunked body is sent on in chunks, counted against the limit of the site), and shows
+//!   `Forwarded`, `X-Real-IP`, `Range`, the `If-*` headers except `If-None-Match` and `If-Modified-Since`, the cookies `azp-bucket`,
+//!   `azp-preview` and `azp-fresh`), streams the body (a chunked body is sent on in chunks, counted against the limit of the site), and shows
 //!   the page of the site for an answer that the runner made itself (it carries `X-Azrun-Refusal`).
 
 use std::{
@@ -335,7 +335,7 @@ fn clean_cookies(request: &Request) -> Option<String> {
         .filter(|(name, _)| name.eq_ignore_ascii_case("cookie"))
         .flat_map(|(_, value)| value.split(';'))
         .map(str::trim)
-        .filter(|cookie| !cookie.is_empty() && !["azp-bucket", "azp-preview"].contains(&cookie.split('=').next().unwrap_or("").trim()))
+        .filter(|cookie| !cookie.is_empty() && !["azp-bucket", "azp-preview", "azp-fresh"].contains(&cookie.split('=').next().unwrap_or("").trim()))
         .collect();
     if kept.is_empty() {
         None

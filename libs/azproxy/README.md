@@ -85,14 +85,19 @@ A proxy serves many sites, each by its host (`pages.example.org`). Every site ha
   the higher `q` and `br` when they are equal. A `Range` of one span is a 206 with `Content-Range` and a span after the end is a 416.
   A matching `If-None-Match` is a 304. A page that declares `requires = ["cross-origin-isolation"]` gets
   `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` on every answer.
-* A site of the kind wasix with `[app_cache]` (`appcache.rs`): the proxy keeps the answer `200` of the app to a `GET` of a visitor who
-  is not logged in (no `Authorization`, only the cookies of `allow_cookies`, no path of `bypass`, no query key of `bypass_query`), when
-  it sets no cookie, is not `private`, `no-store` or `no-cache` and fits in `max_entry_kb`. The next visitors get it from memory with
-  an `Age` header for `ttl`; for `stale_while_revalidate` after it they get it while one request in the background asks the app for a
-  new one. A `POST`, `PUT` or `DELETE` that the app answers under 400 drops every page of the site, and so does a new version. The
-  keys ignore the query keys of `ignore_query`; a site keeps at most `max_mb` and `max_variants_per_path` keys of one path. Right
-  after a version is live for everybody, the proxy fetches each path of `warm` (at most 32) once, one at a time, as a visitor without
-  cookies, so the first visitor gets the page kept; a path that fails is named in one line of the log, and the rollout does not wait.
+* A site of the kind wasix with `[app_cache]` (`src/kept`): the proxy asks the app for a page once, as a visitor without a name (nothing that
+  a visitor sends is in that request but the address of the page, and the app sees 192.0.2.1, an address of nobody), and answers everybody
+  from memory: br, gzip and the plain form with an `ETag`, `Age` and a 304. After `ttl` it makes the page again in the background; the old
+  copy is given meanwhile, and also while the app fails or answers 5xx. Never kept: an answer with `Set-Cookie`, `private`, `no-store` or
+  `no-cache`, a `Vary` that names more than `Accept-Encoding`, `Cookie`, `User-Agent` and `Accept-Language`, a page with a form token, one
+  that is larger than `max_entry_kb`, and one that does not say its length and does not look whole (HTML without `</html>`, a feed that does
+  not close its first tag, plain text): each visitor asks the app for those himself. A visitor with a cookie that `allow_cookies` does not
+  name, or with a login, is answered by the app. A good answer to a `POST`, `PUT` or `DELETE` marks every page of the site: they are made
+  again, each at most once in 30 seconds, and given as they were until then. Whoever sent it gets the cookie `azp-fresh` for a minute and
+  sees the app itself. A new version is started beside the live one and goes live when the pages of `warm` are made (after three minutes
+  without them); `state/pages.json` says what became of each, and the first version of a site does not wait. A site keeps at most `max_mb`,
+  and `max_variants_per_path` pages of one path with other queries; the copies are on the disk too (`sites/HOST/kept`), but for the pages with a
+  query, so a restart begins with them. `stale_if_error` is read and changes nothing: a copy is given for as long as the app fails.
 * `[routes] preview_only` of a site of the kind wasix: paths that go to the app only for a browser that holds an active preview link
   (the cookie `azp-preview`); every other visitor gets 403, as for `deny`. The WordPress template names its installer there, so the
   owner installs the first version through `azproxy preview` and nobody else can.

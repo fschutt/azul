@@ -16,12 +16,15 @@
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::{Arc, RwLock, RwLockReadGuard},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, RwLock, RwLockReadGuard,
+    },
 };
 
 use azdrive_cli::tools::exit::{self, Failure};
 
-use crate::{limits::Limits, memory::MemoryPool, server::Shared, store::Store};
+use crate::{kept::{ask::Ports, fixed::Pins}, limits::Limits, memory::MemoryPool, server::Shared, store::Store};
 
 /// The sites by host.
 pub(crate) type Table = RwLock<BTreeMap<String, Arc<Shared>>>;
@@ -34,6 +37,11 @@ pub struct Sites {
     runner: Option<PathBuf>,
     /// Proxy-wide memory accounting and LRU eviction pool.
     memory: Arc<MemoryPool>,
+    /// The bodies of files that several sites share.
+    pins: Pins,
+    /// Goes up when a site comes or goes.
+    turn: AtomicU64,
+    ports: Arc<Ports>,
 }
 
 /// What the plain listener does with a request.
@@ -56,19 +64,37 @@ impl Sites {
     /// The sites of a proxy whose app runner listens on `socket`.
     #[must_use]
     pub fn with_runner(socket: PathBuf) -> Sites {
-        Sites { map: Arc::default(), runner: Some(socket), memory: Arc::default() }
+        Sites { runner: Some(socket), ..Sites::default() }
     }
 
     /// The sites of a proxy with an explicit runner socket and shared memory pool.
     #[must_use]
     pub fn with_memory(socket: PathBuf, memory: Arc<MemoryPool>) -> Sites {
-        Sites { map: Arc::default(), runner: Some(socket), memory }
+        Sites { runner: Some(socket), memory, ..Sites::default() }
     }
 
     /// The proxy-wide memory accounting pool.
     #[must_use]
     pub fn memory(&self) -> &Arc<MemoryPool> {
         &self.memory
+    }
+
+    /// The bodies of files that several sites share.
+    #[must_use]
+    pub fn pins(&self) -> &Pins {
+        &self.pins
+    }
+
+    /// The ports of the listeners that answer for these sites.
+    #[must_use]
+    pub fn ports(&self) -> &Ports {
+        &self.ports
+    }
+
+    /// A number that is another one after a site came or went.
+    #[must_use]
+    pub fn turn(&self) -> u64 {
+        self.turn.load(Ordering::Acquire)
     }
 
     /// The socket of the app runner of this proxy, when it was told ([`Sites::with_runner`]).
@@ -87,16 +113,24 @@ impl Sites {
         self.read().get(host).cloned()
     }
 
-    /// Puts a site in the table (replaces the one of the same host).
+    /// Puts a site in the table (replaces the one of the same host). From here on requests reach it, so its memory asks the sign-in from here on
+    /// what everybody may see.
     pub fn add(&self, host: &str, shared: Arc<Shared>) {
         // So that the gate of one host of a site can ask the other ones.
         let _ = shared.table.set(Arc::downgrade(&self.map));
+        let of = Arc::downgrade(&shared);
+        shared.kept.set_gate(Some(Arc::new(move |path| of.upgrade().is_some_and(|shared| crate::visitor::front::is_for_everybody(&shared, path)))));
+        shared.kept.set_host(host);
+        shared.kept.set_ports(Arc::clone(&self.ports));
+        shared.look_beside();
         self.map.write().unwrap_or_else(std::sync::PoisonError::into_inner).insert(host.to_string(), shared);
+        self.turn.fetch_add(1, Ordering::Release);
     }
 
     /// Takes a site out: its host is answered with a 421 from now on.
     pub fn remove(&self, host: &str) {
         self.map.write().unwrap_or_else(std::sync::PoisonError::into_inner).remove(host);
+        self.turn.fetch_add(1, Ordering::Release);
     }
 
     /// The hosts, sorted.

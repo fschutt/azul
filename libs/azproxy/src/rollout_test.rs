@@ -425,3 +425,18 @@ fn a_plan_that_cannot_be_read_is_said_and_applies_nothing() {
     let note = take(&bench.store, &Limits::default(), &shared).unwrap();
     assert!(note.contains("damaged") && note.contains("not applied"), "{note}");
 }
+
+/// A push names the new version in `state/current` while visitors still have the one before (its pages are being made). A rollback then has
+/// to take it back there too, or it would go live after all.
+#[test]
+fn a_way_back_while_a_version_is_held_names_the_old_one_in_state_current() {
+    let bench = bench();
+    let (one, two) = (add(&bench, 1, "one"), add(&bench, 2, "two"));
+    bench.store.set_current(&crate::store::version_name(1, &one)).unwrap();
+    let live = Site::load(&bench.store.current().unwrap().unwrap()).unwrap();
+    let shared = Shared::new(Some(live));
+    bench.store.set_current(&crate::store::version_name(2, &two)).unwrap();
+    put_plan(&bench, &staged(Rollout { new: two, old: Some(one), percent: 0, issued: 5 }));
+    assert_eq!(take(&bench.store, &Limits::default(), &shared), None);
+    assert_eq!((current_version(&bench), shared.get().map(|site| site.version)), (Some(1), Some(1)));
+}

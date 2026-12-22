@@ -33,6 +33,9 @@ pub mod words;
 #[path = "testbed_test.rs"]
 mod testbed;
 #[cfg(test)]
+#[path = "memory_test.rs"]
+mod memory;
+#[cfg(test)]
 #[path = "wiring_test.rs"]
 mod wiring;
 
@@ -40,7 +43,7 @@ use std::{
     collections::HashMap,
     net::IpAddr,
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc, Mutex, MutexGuard, PoisonError, RwLock,
     },
     time::{Duration, Instant, SystemTime},
@@ -177,6 +180,10 @@ enum State {
     Broken,
 }
 
+/// The settings of a site cannot be read, so nobody sees anything of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Closed;
+
 /// A visitor who has signed in.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Session {
@@ -212,6 +219,8 @@ pub enum Trouble {
 #[derive(Default)]
 pub struct Visitor {
     state: RwLock<State>,
+    /// Whether everybody sees everything, for whoever has no time for the lock. `false` says nothing: then `state` is asked.
+    open: AtomicBool,
     /// The time and the size of the access file and of the journal when they were read, and what was wrong with the access file last.
     stamp: Mutex<Option<(SystemTime, u64)>>,
     journal_stamp: Mutex<Option<(SystemTime, u64)>>,
@@ -324,7 +333,7 @@ impl Visitor {
         let running = self.site().is_some();
         if stamp.is_none() && !running && !access::is_marked(store) {
             // A site that never had settings: everybody sees it.
-            *self.state.write().unwrap_or_else(PoisonError::into_inner) = State::Off;
+            self.set_state(State::Off);
             return lines;
         }
         let why = match if stamp.is_none() { Err("the access file of the site is gone (visitor/access.txt)".to_string()) } else { self.load(store, now) } {
@@ -333,7 +342,7 @@ impl Visitor {
                 locked(&self.wrong).clear();
                 let (word, serial) = (site.settings().mode.word(), site.ring.access().serial);
                 lines.push(format!("access: mode {word}, serial {serial}"));
-                *self.state.write().unwrap_or_else(PoisonError::into_inner) = State::On(Arc::new(site));
+                self.set_state(State::On(Arc::new(site)));
                 let _ = access::mark(store, Word::Ready, serial, word, now);
                 return lines;
             }
@@ -350,7 +359,7 @@ impl Visitor {
             }
         }
         if !running {
-            *self.state.write().unwrap_or_else(PoisonError::into_inner) = State::Broken;
+            self.set_state(State::Broken);
         }
         lines
     }
@@ -405,6 +414,38 @@ impl Visitor {
         match &*self.state.read().unwrap_or_else(PoisonError::into_inner) {
             State::On(site) => Some(Arc::clone(site)),
             _ => None,
+        }
+    }
+
+    fn set_state(&self, state: State) {
+        let open = match &state {
+            State::Off => true,
+            State::On(site) => site.settings().mode == Mode::Anonymous,
+            State::Broken => false,
+        };
+        let mut held = self.state.write().unwrap_or_else(PoisonError::into_inner);
+        // Closed before the settings are others, open after: at no moment does it say "everybody" while they do not.
+        self.open.store(false, Ordering::SeqCst);
+        *held = state;
+        self.open.store(open, Ordering::SeqCst);
+    }
+
+    /// Whether everybody is known to see everything, without a lock. After `false` [`Visitor::in_front`] knows.
+    #[must_use]
+    pub(crate) fn is_open(&self) -> bool {
+        self.open.load(Ordering::SeqCst)
+    }
+
+    /// The settings of a site that asks for a sign-in somewhere; `None` when everybody sees everything.
+    ///
+    /// # Errors
+    ///
+    /// [`Closed`] when the settings cannot be read.
+    pub(crate) fn in_front(&self) -> Result<Option<Arc<Site>>, Closed> {
+        match &*self.state.read().unwrap_or_else(PoisonError::into_inner) {
+            State::Off => Ok(None),
+            State::On(site) => Ok(Some(Arc::clone(site)).filter(|site| site.settings().mode != Mode::Anonymous)),
+            State::Broken => Err(Closed),
         }
     }
 

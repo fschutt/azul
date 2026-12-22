@@ -136,6 +136,9 @@ pub fn accept_report(store: &Store, limits: &Limits, now: u64, file: &Path, stag
 #[must_use]
 pub fn describe_taken(accepted: &Accepted, taken: crate::serving::Taken) -> String {
     match (accepted, taken) {
+        (Accepted::Live { version, files }, crate::serving::Taken::Prepares) => {
+            format!("accepted: version {version} is in place ({files} files); the server makes its pages now and goes live with it when they are ready, in {} minutes at the latest", crate::kept::deploy::MOST_WAIT.as_secs() / 60)
+        }
         (Accepted::Live { version, files }, crate::serving::Taken::NotYet) => {
             format!("accepted: version {version} is in place ({files} files); the running server did not answer with it within {} seconds, and takes it at its next look", crate::serving::WAIT_SECONDS)
         }

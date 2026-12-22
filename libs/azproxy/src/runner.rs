@@ -37,7 +37,7 @@ use crate::{
 pub const REFILL_HIT_SECONDS: u64 = 300;
 
 /// See [`Runner::stamp`].
-type Stamp = (Option<std::ffi::OsString>, Option<std::time::SystemTime>, usize, Option<std::time::SystemTime>, bool);
+type Stamp = (Option<std::ffi::OsString>, Option<std::time::SystemTime>, usize, Option<std::time::SystemTime>, (bool, u64));
 
 /// What a look needs besides the store.
 pub struct Runner<'a> {
@@ -117,11 +117,33 @@ impl Runner<'_> {
         if live.as_ref().is_some_and(|site| site.dir().file_name() == dir.file_name()) {
             return;
         }
-        if let Ok(site) = self.load_site(&dir) {
+        // A version that is held back until its pages are made is loaded already.
+        let held = self.shared.kept.next().map(|(next, _)| next).filter(|next| next.dir().file_name() == dir.file_name());
+        if let Some(site) = held.or_else(|| self.load_site(&dir).ok().map(Arc::new)) {
+            if !self.may_go_live(&site) {
+                return;
+            }
             let status = Status { checked: now, state: State::Serving, version: site.version, root: Some(site.root), note: format!("version {} is live (put in place by push)", site.version) };
             let _ = status.save(self.store);
-            self.shared.set(site);
+            self.shared.set_arc(site);
             self.note_memory();
+        }
+    }
+
+    /// Whether a version may go live now, or is held back until its pages are made ([`crate::kept::deploy`]).
+    fn may_go_live(&self, site: &Arc<Site>) -> bool {
+        self.shared.kept.may_go_live(site, self.shared.get().as_ref(), crate::app::has_runner(self.store), false)
+    }
+
+    /// A version that is held back goes live because `state/current` or the plan names it. When neither does any more (the rollout was taken
+    /// back or out), nobody would ever ask for it again, and the site would wait for it and look at no other: it is let go.
+    fn let_go_of_unnamed(&self) {
+        let Some((next, _)) = self.shared.kept.next() else { return };
+        // The plan first: whoever takes a rollout out of it has written `state/current` before. A plan that cannot be read may name it.
+        let planned = crate::plan::Plan::load(self.store).ok().is_none_or(|plan| plan.rollout.is_some_and(|rollout| if rollout.percent == 100 { rollout.new == next.root } else { rollout.old == Some(next.root) }));
+        let current = self.current_name().as_deref() == next.dir().file_name();
+        if !current && !planned {
+            self.shared.kept.let_go(&next.root);
         }
     }
 
@@ -147,7 +169,16 @@ impl Runner<'_> {
         self.take_current(now);
         // The plan of the site (a rollout, a preview): what it needs is on the disk or it waits; the note is for `run`.
         let _ = self.take_plan();
+        self.let_go_of_unnamed();
         let current = self.shared.get();
+        if let Some((next, stage)) = self.shared.kept.next() {
+            // One step after the other: the place is looked at again when this version is live.
+            let how = match stage {
+                crate::kept::deploy::Stage::Renders { done, of } if of > 0 => format!("{done} of {of} pages are made"),
+                _ => "its app starts".to_string(),
+            };
+            return self.idle(now, State::Serving, format!("version {} is made ready and goes live when its pages are there: {how}", next.version));
+        }
         let place = match self.store.place() {
             Ok(place) => place,
             Err(failure) if failure.code == "not-connected" && current.is_some() => return self.idle(now, State::Serving, "no place is followed; the version that was pushed answers".to_string()),
@@ -162,8 +193,8 @@ impl Runner<'_> {
             };
             Syncer { store: self.store, place: &place, drive: opened.drive(), limits: self.limits }.pass(now, current.as_deref())
         };
-        if let Some(site) = pass.switched.clone() {
-            self.shared.set(site);
+        if let Some(site) = pass.switched.clone().map(Arc::new).filter(|site| self.may_go_live(site)) {
+            self.shared.set_arc(site);
             self.note_memory();
         }
         pass
@@ -184,7 +215,7 @@ impl Runner<'_> {
         let planned = std::fs::metadata(self.store.plan_file()).and_then(|meta| meta.modified()).ok();
         // A certificate that was put in place (by `cert`, or by the loop of ACME) is taken at once, like a version that was pushed.
         let certificate = std::fs::metadata(self.store.bundle_file()).and_then(|meta| meta.modified()).ok();
-        (self.current_name(), planned, self.store.versions().len(), certificate, self.shared.is_pinned())
+        (self.current_name(), planned, self.store.versions().len(), certificate, (self.shared.is_pinned(), self.shared.kept.steps()))
     }
 
     /// The seconds to wait after `failures` looks in a row that could not reach the place.
@@ -222,7 +253,7 @@ impl Runner<'_> {
         let mut serving = crate::serving::Holder::take(self.store);
         let mut tell = |shared: &Shared| {
             if let Some(holder) = serving.as_mut() {
-                holder.tell(shared.get().map(|site| site.version));
+                holder.tell(shared.get().map(|site| site.version), shared.kept.next().map(|(next, _)| next.version));
             }
         };
         tell(self.shared);
@@ -277,6 +308,12 @@ impl Runner<'_> {
                     break;
                 }
                 if tick % 10 == 9 {
+                    for note in self.shared.kept.take_notes() {
+                        log(&note);
+                    }
+                    if self.shared.kept.is_overdue() {
+                        break;
+                    }
                     // A version that the runner is starting is looked at once a second, so that it is live when it is ready and not at
                     // the end of the wait.
                     if hurry {

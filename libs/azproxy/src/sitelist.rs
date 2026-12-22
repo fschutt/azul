@@ -306,7 +306,7 @@ fn collect_site(store: &Store, host: &str, now: u64, pinned: bool, mem: Option<&
             None
         }
     };
-    let live = live_dir.as_ref().and_then(|dir| dir.file_name()).and_then(|name| name.to_str()).and_then(version_of_name);
+    let mut live = live_dir.as_ref().and_then(|dir| dir.file_name()).and_then(|name| name.to_str()).and_then(version_of_name);
     let bytes = live_dir.as_ref().map_or(0, |dir| match Site::load(dir) {
         Ok(site) => site.files().iter().map(|file| file.size).sum::<u64>(),
         Err(failure) => {
@@ -316,10 +316,21 @@ fn collect_site(store: &Store, host: &str, now: u64, pinned: bool, mem: Option<&
     });
     let mut kept: Vec<VersionRef> = store.versions().iter().filter_map(|name| version_of_name(name)).collect();
     kept.sort_by_key(|one| one.version);
+    // While the server makes the pages of a new version, visitors get the one before: that one is live, and the way back leads to it.
+    let held_back = crate::serving::held_back(store).and_then(|(now, next)| {
+        let find = |version: u64| kept.iter().find(|one| one.version == version).cloned();
+        Some((find(now)?, find(next)?))
+    });
+    if let Some((now, _)) = &held_back {
+        live = Some(now.clone());
+    }
     let staged: Vec<VersionRef> = kept.iter().filter(|one| live.as_ref().is_none_or(|live| one.version > live.version)).cloned().collect();
     let older: Vec<VersionRef> = kept.iter().filter(|one| live.as_ref().is_some_and(|live| one.version < live.version)).cloned().collect();
     let number = |root: &[u8; 32]| store.version_number(root);
     let rollout = plan.rollout.as_ref().map(|rollout| RolloutInfo { percent: rollout.percent, new_version: number(&rollout.new), new_root: hex(&rollout.new), old_version: rollout.old.as_ref().and_then(number), old_root: rollout.old.as_ref().map(|root| hex(root)) });
+    // A way back is held too, until the app of the older version runs. The plan says it already, and a second one leads the same way.
+    let goes_back = plan.rollout.as_ref().filter(|rollout| rollout.percent == 0).and_then(|rollout| rollout.old.as_ref()).map(|old| hex(old));
+    let rollout = held_back.filter(|(_, next)| goes_back.as_ref() != Some(&next.root)).map(|(now, next)| RolloutInfo { percent: 0, new_version: Some(next.version), new_root: next.root, old_version: Some(now.version), old_root: Some(now.root) }).or(rollout);
     let ends: Vec<(u64, u64)> = plan.grants.iter().filter(|grant| grant.until > now).filter_map(|grant| Some((number(&grant.root)?, grant.until))).collect();
     let rolled_back = crate::autoback::Back::load(store, &plan).map(|back| back.to_json());
     let previews = PreviewInfo { count: plan.grants.len(), open: plan.grants.iter().filter(|grant| grant.until > now).count(), last_end: plan.grants.iter().map(|grant| grant.until).max().unwrap_or(0), ends };

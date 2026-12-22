@@ -179,11 +179,29 @@ pub fn brotli_bytes(data: &[u8]) -> Result<Vec<u8>> {
     } else {
         (6, 22)
     };
+    brotli_at(data, quality, window)
+}
+
+fn brotli_at(data: &[u8], quality: u32, window: u32) -> Result<Vec<u8>> {
     let mut out: Vec<u8> = Vec::with_capacity(data.len() / 3 + 64);
     let mut writer = brotli::CompressorWriter::new(&mut out, 64 * 1024, quality, window);
     writer.write_all(data).map_err(|error| SdtError::io(format!("brotli could not pack the bytes: {error}")))?;
     let _ = writer.into_inner();
     Ok(out)
+}
+
+/// [`brotli_bytes`] with a quality from 0 to 11, for bytes that are packed while somebody waits.
+///
+/// # Errors
+///
+/// `sdt-io` when the codec fails.
+pub fn brotli_with(data: &[u8], quality: u32) -> Result<Vec<u8>> {
+    brotli_at(data, quality.min(11), 22)
+}
+
+/// A reader of what a brotli stream holds.
+pub fn brotli_reader(bytes: &[u8]) -> impl std::io::Read + '_ {
+    brotli::Decompressor::new(bytes, 4096)
 }
 
 /// The bytes of `data` as a gzip stream at level 9, with no time and no name in the header, so the same bytes make the same file.

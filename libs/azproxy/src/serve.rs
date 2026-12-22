@@ -153,8 +153,8 @@ impl Fleet {
             log(&format!("{host}: {line}"));
         }
         shared.traffic.restore(&store);
-        let budget: Arc<dyn crate::appcache::Budget> = self.sites.memory().clone();
-        shared.app_cache.set_budget(host, budget);
+        shared.kept.set_host(host);
+        shared.kept.set_budget(self.sites.memory().clone());
         self.sites.memory().register(host, is_pinned, &shared);
         let keeper = self.certificates.as_ref().zip(self.policy).map(|(certificates, policy)| Keeper::new(Arc::clone(certificates), policy, host.to_string()));
         if let Some(keeper) = &keeper {
@@ -410,6 +410,13 @@ pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Open
                     let _ = tx.send(format!("list: {line}"));
                 });
             }
+        });
+        // The pages of the apps: made again when their time is up, one thread for the proxy.
+        scope.spawn({
+            let flag = Arc::clone(&control_stop);
+            let around = Arc::new(crate::app::Here::new(store, config));
+            let renderer = crate::kept::run::Renderer::new(Arc::clone(&started.fleet.sites), around, Arc::clone(clock));
+            move || renderer.run(&flag)
         });
         // The certificates that are kept by ACME: one thread for the proxy, whatever the number of sites.
         if config.https.is_some() {

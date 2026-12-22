@@ -28,7 +28,6 @@ pub mod acme_site;
 pub mod adopt;
 pub mod app;
 pub mod autoback;
-pub mod appcache;
 pub mod args;
 pub mod bring;
 pub mod builds;
@@ -58,6 +57,7 @@ pub mod install;
 #[cfg(feature = "install")]
 pub mod server_program;
 pub mod issue;
+pub mod kept;
 pub mod keychain;
 pub mod lan;
 pub mod limits;

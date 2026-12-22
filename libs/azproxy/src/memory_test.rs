@@ -1,12 +1,11 @@
 use std::sync::Arc;
 
-use azlin_sdt::sitemeta_run::AppCache as Rule;
 use azul_storage::testing::TempDir;
 
 use super::*;
 use crate::{
-    appcache::{self, Budget, Cache},
     fixtures::{container, keyset, open, SITE},
+    kept::{bed::put, Budget},
     server::Shared,
     site::Site,
     store::version_name,
@@ -30,32 +29,6 @@ fn make_site_with_body(proxy: &Store, host: &str, version: u64, body_len: usize)
     site_store.set_current(&name).unwrap();
     let site = Site::load_with_budget(&dir, 1024 * 1024).unwrap();
     (site_store, site)
-}
-
-fn cache_rule() -> Rule {
-    Rule {
-        ttl: 60,
-        stale_while_revalidate: 600,
-        stale_if_error: 3600,
-        max_entry_kb: 16,
-        max_mb: 1,
-        max_variants_per_path: 4,
-        ignore_query: Vec::new(),
-        bypass: Vec::new(),
-        bypass_query: Vec::new(),
-        allow_cookies: Vec::new(),
-        warm: Vec::new(),
-    }
-}
-
-fn cache_key(host: &str, path: &str) -> appcache::Key {
-    let raw = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n");
-    let req = azrun::http::read_request(&mut std::io::Cursor::new(raw.as_bytes()), 65536).unwrap();
-    appcache::key(&cache_rule(), &req, 1, true).unwrap()
-}
-
-fn html_response(body_len: usize) -> Vec<u8> {
-    format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n{}", "a".repeat(body_len)).into_bytes()
 }
 
 #[test]
@@ -130,30 +103,27 @@ fn eviction_follows_strict_priority_order_and_never_evicts_pinned_static_bodies(
     pool.register("old.test", false, &old_shared);
     pool.register("new.test", false, &new_shared);
 
-    let rule = cache_rule();
-    let p_cache = html_response(500);
-    let u_cache = html_response(500);
-    assert!(pinned_shared.app_cache.store(&rule, &cache_key("pin.test", "/p"), p_cache.clone(), 1));
-    assert!(old_shared.app_cache.store(&rule, &cache_key("old.test", "/u"), u_cache.clone(), 1));
+    assert!(put(&pinned_shared, "/p", 500).is_some());
+    let u_cache = put(&old_shared, "/u", 500).unwrap() as u64;
 
     // Shrink pool artificially by asking for enough bytes to force pass 1 only (unpinned app_cache).
     let used = pool.snapshot(10).sites.iter().map(|s| s.index_bytes + s.body_bytes + s.app_cache_bytes).sum::<u64>();
-    let target_pass1 = 200_000 - used + u_cache.len() as u64;
+    let target_pass1 = 200_000 - used + u_cache;
     let freed1 = pool.evict_for(target_pass1, None);
-    assert_eq!(freed1, u_cache.len() as u64);
-    assert_eq!(old_shared.app_cache.size().0, 0);
-    assert_eq!(pinned_shared.app_cache.size().0, 1, "pinned app_cache must survive pass 1");
+    assert_eq!(freed1, u_cache);
+    assert_eq!(old_shared.kept.size().0, 0);
+    assert_eq!(pinned_shared.kept.size().0, 1, "pinned app_cache must survive pass 1");
     assert_eq!(old_shared.get().unwrap().pinned_bytes(), 2000, "live body must survive pass 1");
 
     // Pass 2: unpinned previous bodies dropped before unpinned live bodies.
-    let freed2 = pool.evict_for(200_000 - (used - u_cache.len() as u64) + 2000, None);
+    let freed2 = pool.evict_for(200_000 - (used - u_cache) + 2000, None);
     assert_eq!(freed2, 2000);
     assert_eq!(old_shared.older(old_shared.get().as_deref())[0].pinned_bytes(), 0);
     assert_eq!(old_shared.get().unwrap().pinned_bytes(), 2000, "live body must survive pass 2");
     assert_eq!(new_shared.get().unwrap().pinned_bytes(), 2000);
 
     // Pass 3: LRU unpinned live body dropped before newer unpinned site.
-    let freed3 = pool.evict_for(200_000 - (used - u_cache.len() as u64 - 2000) + 2000, None);
+    let freed3 = pool.evict_for(200_000 - (used - u_cache - 2000) + 2000, None);
     assert_eq!(freed3, 2000);
     assert_eq!(old_shared.get().unwrap().pinned_bytes(), 0);
     assert_eq!(old_shared.get().unwrap().files().len(), 1, "index remains in RAM");
@@ -162,7 +132,7 @@ fn eviction_follows_strict_priority_order_and_never_evicts_pinned_static_bodies(
     // Huge pressure drains new.test live body (pass 3) and pinned app_cache (pass 4), NEVER pinned static body.
     let _ = pool.evict_for(200_000, None);
     assert_eq!(new_shared.get().unwrap().pinned_bytes(), 0);
-    assert_eq!(pinned_shared.app_cache.size().0, 0, "pass 4 evicts pinned app_cache as last resort");
+    assert_eq!(pinned_shared.kept.size().0, 0, "pass 4 evicts pinned app_cache as last resort");
     assert_eq!(pinned_shared.get().unwrap().pinned_bytes(), 2000, "pinned static body is never evicted");
     assert!(pool.evictions() >= 4);
 }
@@ -174,17 +144,17 @@ fn app_cache_budget_reserve_evicts_and_does_not_deadlock() {
     let (_, site_a) = make_site_with_body(&proxy, "a.test", 1, 500);
     let shared_a = Arc::new(Shared::new(Some(site_a)));
     let (idx, bodies) = shared_a.memory_usage();
-    let entry = html_response(200);
-    let pool = Arc::new(MemoryPool::from_bytes(idx + bodies + entry.len() as u64, 0));
-    let budget: Arc<dyn Budget> = pool.clone();
-    shared_a.app_cache.set_budget("a.test", budget);
+    let entry = put(&Shared::new(Some(make_site_with_body(&proxy, "b.test", 1, 500).1)), "/1", 200).unwrap() as u64;
+    let pool = Arc::new(MemoryPool::from_bytes(idx + bodies + entry, 0));
+    shared_a.kept.set_host("a.test");
+    shared_a.kept.set_budget(pool.clone());
     pool.register("a.test", false, &shared_a);
-    assert!(pool.reserve("a.test", entry.len() as u64));
-    pool.release("a.test", entry.len() as u64);
-    assert!(shared_a.app_cache.store(&cache_rule(), &cache_key("a.test", "/1"), entry.clone(), 1));
-    // Storing a second entry evicts /1 in pass 1 (unpinned app_cache) without deadlocking or touching the static body.
-    assert!(shared_a.app_cache.store(&cache_rule(), &cache_key("a.test", "/2"), entry, 2));
-    assert_eq!(shared_a.app_cache.size().0, 1);
+    assert!(pool.reserve("a.test", entry));
+    pool.release("a.test", entry);
+    assert!(put(&shared_a, "/1", 200).is_some());
+    // A second page takes the place of the first one (pass 1) without deadlocking or touching the static body.
+    assert!(put(&shared_a, "/2", 200).is_some());
+    assert_eq!(shared_a.kept.size().0, 1);
     assert_eq!(shared_a.get().unwrap().pinned_bytes(), 500);
     let snap = pool.snapshot(42);
     assert_eq!(snap.checked, 42);

@@ -389,17 +389,27 @@ fn refusal_of(failure: Failure) -> Refusal {
 /// Sets the mode of a site. The mode auto is refused while a share of the visitors gets a new version: finish that first.
 fn set_mode(store: &Store, host: &str, mode: Mode) -> Result<String, Refusal> {
     let site = site_of(store, host)?;
-    Plan::update(&site, |plan| {
+    site.ensure().map_err(refusal_of)?;
+    // `state/current` is written below. The locks are taken in this order everywhere.
+    let lock = crate::adopt::lock_adoption(&site).map_err(refusal_of)?;
+    let done = Plan::update(&site, |plan| {
         if mode == Mode::Auto {
             if let Some(rollout) = plan.rollout.as_ref().filter(|rollout| rollout.percent != 0 && rollout.percent != 100) {
                 return Err(Failure::new(exit::REFUSED, "record-mode", format!("{}% of the visitors of {host} get a new version: finish the rollout first (azproxy deploy --percent 100 or azproxy deploy --percent 0), then set the mode auto", rollout.percent)));
             }
-            plan.rollout = None;
+            // Without the rollout `state/current` alone says what is live. The server may still make the pages of the version that everybody
+            // was to get, and has not written it there yet.
+            let named = plan.rollout.take().and_then(|rollout| if rollout.percent == 100 { Some(rollout.new) } else { rollout.old });
+            let dir = named.and_then(|root| site.version_dir(&root));
+            if let Some(name) = dir.as_ref().and_then(|dir| dir.file_name()).and_then(|name| name.to_str()) {
+                site.set_current(name)?;
+            }
         }
         plan.mode = mode;
         Ok(())
-    })
-    .map_err(refusal_of)?;
+    });
+    drop(lock);
+    done.map_err(refusal_of)?;
     Ok(match mode {
         Mode::Auto => format!("site {host} takes a new verified version at once (mode auto)"),
         Mode::Staged => format!("site {host} keeps a new verified version until a rollout names it (mode staged)"),

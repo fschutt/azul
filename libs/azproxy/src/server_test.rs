@@ -308,15 +308,30 @@ mod https {
         let own = crate::certs::check(&own, &Limits::default(), Policy::Hybrid, now, Some("example.test")).unwrap();
         let leaf = own.key.cert[0].as_ref().to_vec();
         certificates.set("example.test", own);
-        let running = secure(Arc::new(Shared::new(Some(decoded(&dir, "v1", 1, &small_site())))), &certificates, Limits::default());
+        let site = decoded(&dir, "v1", 1, &small_site());
+        let site = Arc::new(Site::load_with(site.dir(), Some(&Limits::default())).unwrap());
+        let shared = Arc::new(Shared::new(None));
+        shared.set_arc(Arc::clone(&site));
+        let running = secure(Arc::clone(&shared), &certificates, Limits::default());
         let trusting = pki::Pki { ca_der: leaf.clone(), leaf_der: leaf, chain_pem: Vec::new(), key_pem: Vec::new() };
-        for path in ["/", "/nope"] {
-            let (answer, _) = ask(running.addr, client(&trusting), format!("GET {path} HTTP/1.1\r\nConnection: close\r\nHost: example.test\r\n\r\n").as_bytes()).unwrap();
-            assert!(answer.starts_with("HTTP/1.1 ") && !answer.contains("Strict-Transport-Security"), "{answer}");
+        // From the files of the version, and then from the memory, which answers before them.
+        let get = |pki: &pki::Pki, path: &str| ask(running.addr, client(pki), format!("GET {path} HTTP/1.1\r\nConnection: close\r\nHost: example.test\r\n\r\n").as_bytes()).unwrap().0;
+        for in_memory in [false, true] {
+            if in_memory {
+                let files = crate::kept::fixed::files_of(&site, &std::collections::BTreeSet::new(), &crate::kept::fixed::Pins::default());
+                assert!(files.contains_key("/"));
+                shared.kept.set_files(&site.root, files);
+            }
+            for path in ["/", "/nope"] {
+                let answer = get(&trusting, path);
+                assert!(answer.starts_with("HTTP/1.1 ") && !answer.contains("Strict-Transport-Security"), "in memory {in_memory}: {answer}");
+            }
         }
         certificates.set("example.test", loaded(&real));
-        let (answer, _) = ask(running.addr, client(&real), b"GET / HTTP/1.1\r\nConnection: close\r\nHost: example.test\r\n\r\n").unwrap();
+        let answer = get(&real, "/");
         assert!(answer.contains("Strict-Transport-Security: max-age=15552000\r\n"), "{answer}");
+        shared.kept.set_files(&site.root, crate::kept::table::Files::new());
+        assert!(get(&real, "/").contains("Strict-Transport-Security: max-age=15552000\r\n"), "and the same without the memory");
         running.finish();
     }
 

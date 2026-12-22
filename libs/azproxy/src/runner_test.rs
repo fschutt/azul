@@ -161,6 +161,45 @@ fn a_file_that_was_pushed_goes_live_without_a_place_and_the_next_one_replaces_it
     assert_eq!(setup.shared.get().unwrap().version, 2);
 }
 
+/// A version whose pages are being made is named by the plan or by `state/current`. When neither names it any more, the site does not wait for
+/// it: it looks at its place again.
+#[test]
+fn a_version_that_is_held_back_and_that_nobody_names_any_more_is_let_go() {
+    use crate::plan::{Mode, Plan, Rollout};
+    let setup = setup();
+    let keys = keyset();
+    let push = |version: u64| {
+        let (bytes, written) = container(&keys, SITE, version, &small_site());
+        let path = setup.dir.path().join(format!("{version}.sdt"));
+        std::fs::write(&path, bytes).unwrap();
+        crate::push::accept(&setup.store, &setup.limits, version, &path, false).unwrap();
+        written.root
+    };
+    let one = push(1);
+    let _ = setup.runner().step(2);
+    let staged = |rollout: Option<Rollout>| Plan { mode: Mode::Staged, rollout, grants: Vec::new() }.save(&setup.store).unwrap();
+    staged(None);
+    let two = push(2);
+    // An app could run here, and the new version has pages to make.
+    let socket = crate::app::socket_for(setup.store.proxy_root());
+    std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    std::fs::write(&socket, b"").unwrap();
+    let site = Arc::new(Site::load(&setup.store.version_dir(&two).unwrap()).unwrap());
+    setup.shared.kept.open(&site);
+    setup.shared.kept.set_rules(&two, crate::kept::rules::Rules::rows(&[], crate::kept::rules::Again::Every(100), &["/a"], 0));
+    let live = || setup.shared.get().unwrap().version;
+    let held = || setup.shared.kept.next().map(|(next, _)| next.version);
+    staged(Some(Rollout { new: two, old: Some(one), percent: 100, issued: 5 }));
+    let pass = setup.runner().step(4);
+    assert_eq!((live(), held()), (1, Some(2)), "{}", pass.status.note);
+    assert!(pass.status.note.contains("made ready"), "{}", pass.status.note);
+    // The rollout is taken out of the plan by hand, and `state/current` still names the first one.
+    Plan::default().save(&setup.store).unwrap();
+    let pass = setup.runner().step(5);
+    assert_eq!((live(), held()), (1, None));
+    assert!(!pass.status.note.contains("made ready"), "{}", pass.status.note);
+}
+
 #[test]
 fn run_takes_a_pushed_file_within_seconds_even_with_a_long_poll_interval() {
     let mut setup = setup();

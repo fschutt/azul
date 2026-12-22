@@ -35,9 +35,16 @@ use azrun::{
 };
 
 use crate::{
-    appcache::{self, Look},
-    config::DEFAULT_ROOT,
+    config::{Config, DEFAULT_ROOT},
     http,
+    kept::{
+        self,
+        ask::Ask,
+        copy::{DateLine, Not},
+        render::{Answer, App},
+        run::Around,
+        serve::Found,
+    },
     rollout::{self, Chosen, Visit},
     server::{Mode, Shared, Wire},
     service_state::{ServiceState, Word},
@@ -113,7 +120,7 @@ fn has_app(site: &Site) -> bool {
 }
 
 /// The versions of the site that visitors can be shown now, each with the way the runner starts it: the live one, both versions of a share,
-/// and the versions that a preview names.
+/// the versions that a preview names, and the one that is made ready to go live.
 fn wanted(shared: &Shared, now: u64) -> Vec<(Arc<Site>, AppMode)> {
     let mut list: Vec<(Arc<Site>, AppMode)> = Vec::new();
     let mut add = |site: &Arc<Site>, mode: AppMode| {
@@ -131,6 +138,10 @@ fn wanted(shared: &Shared, now: u64) -> Vec<(Arc<Site>, AppMode)> {
     }
     for preview in picture.previews.iter().filter(|preview| preview.until > now) {
         add(&preview.site, AppMode::Preview);
+    }
+    // The version that goes live when its pages are made ([`crate::kept::deploy`]).
+    if let Some((next, _)) = shared.kept.next() {
+        add(&next, AppMode::Candidate);
     }
     list
 }
@@ -269,7 +280,7 @@ impl Done {
     }
 }
 
-fn pass(store: &Store, link: &Link, wanted: &[(Arc<Site>, AppMode)]) -> Result<Done, String> {
+fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMode)]) -> Result<Done, String> {
     let mut done = Done::new();
     let Some(host) = wanted.first().and_then(|(site, _)| host_of(site)) else { return Ok(done) };
     let Has { versions: running, live, next } = known(link, &host)?;
@@ -297,15 +308,22 @@ fn pass(store: &Store, link: &Link, wanted: &[(Arc<Site>, AppMode)]) -> Result<D
             }
             Some("draining") => continue,
             Some("failed") if have.is_some_and(|known| known.seconds < FAILED_AGAIN_SECONDS) => {
+                shared.kept.app_is(&site.root, false);
                 if *mode == AppMode::Live {
                     done.failed = have.map(|known| (version, known.reason.clone()));
                 }
                 continue;
             }
             Some("ready") => {
+                shared.kept.app_is(&site.root, true);
                 if *mode == AppMode::Live {
                     if live != Some(version) {
                         link.switch(&host, version).map_err(|note| format!("app runner: {note}"))?;
+                        // The jobs before a switch may have changed the database: the pages that were made before them are of the time before.
+                        let jobs = site.meta.as_ref().and_then(|meta| meta.run.as_ref()).is_some_and(|run| run.jobs.iter().any(|job| job.when == azlin_sdt::sitemeta_run::When::BeforeSwitch));
+                        if jobs {
+                            shared.kept.all_old(&site.root);
+                        }
                         done.lines.push(format!("app: version {version} of {host} is live in the runner"));
                     }
                     done.live_ready = Some(version);
@@ -374,10 +392,14 @@ pub fn sync(store: &Store, shared: &Shared, now: u64, last: &mut String, log: &m
         let elsewhere = name.is_some() && name != host_of(site);
         shared.set_app_name(name);
         if elsewhere {
+            // It is that app that is asked for the pages of this site, whatever version it has.
+            for (site, _) in &list {
+                shared.kept.app_is(&site.root, true);
+            }
             list.clear();
         }
     }
-    let result = if list.is_empty() { release(store, shared) } else { pass(store, &Link::new(socket_for(store.proxy_root())), &list) };
+    let result = if list.is_empty() { release(store, shared) } else { pass(store, shared, &Link::new(socket_for(store.proxy_root())), &list) };
     let state = match &result {
         Ok(_) if list.is_empty() => None,
         Ok(Done { failed: Some((version, why)), .. }) => Some(ServiceState::new(now, Word::Failed, *version, why)),
@@ -403,9 +425,6 @@ pub fn sync(store: &Store, shared: &Shared, now: u64, last: &mut String, log: &m
             for version in &done.started {
                 shared.traffic.starts(*version);
             }
-            if let Some(version) = done.live_ready {
-                warm(store, shared, version, now);
-            }
             done.starting
         }
         Err(note) => {
@@ -421,19 +440,10 @@ pub fn sync(store: &Store, shared: &Shared, now: u64, last: &mut String, log: &m
         log(&format!("app: the state could not be written: {why}"));
         last.clone_from(why);
     }
-    for note in shared.app_cache.take_notes() {
+    for note in shared.kept.take_notes() {
         log(&note);
     }
     starting
-}
-
-/// The headers that the proxy adds to a page that it may keep: the ones every answer of the site has, and HSTS over https.
-fn kept_headers(site: &Site, secure: bool) -> Vec<(String, String)> {
-    let mut added: Vec<(String, String)> = site.always().to_vec();
-    if secure && crate::certs::vouched(site.dir()) {
-        added.push(("Strict-Transport-Security".to_string(), format!("max-age={}", http::HSTS_SECONDS)));
-    }
-    added
 }
 
 /// How long the proxy waits for one answer of the app of `site`.
@@ -441,74 +451,155 @@ fn wait_of(site: &Site) -> Duration {
     site.meta.as_ref().and_then(|meta| meta.run.as_ref()).map_or(Duration::from_secs(65), |run| Duration::from_secs(run.limits.request_seconds.saturating_add(5)))
 }
 
-/// After `version` went live for everybody in the runner (no share is on): fetches each path of `[app_cache] warm` once, one after the
-/// other, in a thread of its own, as a visitor without cookies asks for it, so that the first visitor finds the page kept. The rollout does
-/// not wait for it, and a path that fails is named in its one line of the log ([`appcache::Cache::take_notes`]). The fetch stops when
-/// another version goes live. The key has the scheme of the visitors: https for a site that has a certificate.
-fn warm(store: &Store, shared: &Shared, version: u64, now: u64) {
-    if shared.picture().split.is_some() {
-        return;
-    }
-    shared.app_cache.live(version);
-    let Some(site) = shared.get().filter(|live| live.version == version) else { return };
-    let Some(rule) = site.meta.as_ref().and_then(|meta| meta.app_cache.as_ref()).filter(|rule| !rule.warm.is_empty()).cloned() else { return };
-    let Some(host) = host_of(&site) else { return };
-    if !shared.app_cache.claim_warm(version) {
-        return;
-    }
-    let cache = Arc::clone(&shared.app_cache);
-    let socket = socket_for(store.proxy_root());
-    let secure = store.bundle_file().is_file();
-    let started = Instant::now();
-    let failed_spawn = format!("app cache: version {version} of {host}: no thread for the warm paths");
-    let spawned = std::thread::Builder::new().name("app-cache-warm".to_string()).spawn({
-        let cache = Arc::clone(&cache);
-        move || {
-            let note = warm_paths(&cache, &socket, &site, &host, &rule, secure, &|| now.saturating_add(started.elapsed().as_secs()));
-            cache.warm_done(note);
+/// The most bytes of the head of an answer of an app.
+const MOST_HEAD: usize = 64 * 1024;
+/// The address that the app sees for the pages that the server asks for itself: one of nobody (RFC 5737). The one of this computer would
+/// open to every stranger what an app opens for it.
+const NOBODY: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
+
+/// Keeps what is written, up to a number of bytes of the body. As soon as the head says that it is no page to keep, or a large one, no more
+/// is read.
+struct Capped {
+    bytes: Vec<u8>,
+    most: usize,
+    /// Whether the head was looked at.
+    judged: bool,
+    why: Option<Not>,
+}
+
+impl Capped {
+    fn judge(&mut self) {
+        let Some((head, _)) = kept::copy::body_of(&self.bytes) else {
+            if self.bytes.len() > MOST_HEAD {
+                self.why = Some(Not::failed("the head of the answer is too long"));
+            }
+            return;
+        };
+        self.judged = true;
+        let Ok(head) = raw::read_answer(&mut Cursor::new(head), head.len()) else { return };
+        let is_stream = head.header("Content-Type").is_some_and(|kind| kind.starts_with("text/event-stream"));
+        let length = head.header("Content-Length").and_then(|text| text.parse::<usize>().ok());
+        if head.status == 200 && (is_stream || length.is_some_and(|length| length > self.most)) {
+            self.why = Some(Not::Private(if is_stream { "is a stream" } else { TOO_LARGE }));
         }
-    });
-    if spawned.is_err() {
-        cache.warm_done(failed_spawn);
     }
 }
 
-/// Fetches the `warm` paths of `rule` for the live version `site`, one at a time; returns the line for the log.
-fn warm_paths(cache: &appcache::Cache, socket: &Path, site: &Site, host: &str, rule: &azlin_sdt::sitemeta_run::AppCache, secure: bool, clock: &dyn Fn() -> u64) -> String {
-    let version = site.version;
-    let added = kept_headers(site, secure);
-    let cap = usize::try_from(rule.max_entry_kb.saturating_mul(1024)).unwrap_or(usize::MAX);
-    let (mut kept, mut failed) = (0usize, Vec::new());
-    for path in rule.warm.iter().take(azlin_sdt::sitemeta_run::MAX_WARM) {
-        if !cache.is_live(version) {
-            failed.push(format!("stopped before {path}: another version is live"));
-            break;
+static TOO_LARGE: &str = "is larger than a page may be";
+
+impl Write for Capped {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.why.is_none() {
+            self.bytes.extend_from_slice(buf);
+            if !self.judged {
+                self.judge();
+            }
+            if self.why.is_none() && self.bytes.len() > self.most.saturating_add(MOST_HEAD) {
+                self.why = Some(Not::Private(TOO_LARGE));
+            }
         }
-        let head = format!("GET {path} HTTP/1.1\r\nHost: {host}");
-        let (Ok(request), Ok(probe)) = (raw::read_request(&mut Cursor::new(format!("{head}\r\n\r\n")), head.len().saturating_add(4)), http::parse(head.as_bytes())) else {
-            failed.push(format!("{path} is no request"));
-            continue;
-        };
-        if !for_the_app(site, &probe, true, || false) {
-            failed.push(format!("{path} is no page of the app"));
-            continue;
-        }
-        let Some(key) = appcache::key(rule, &request, version, secure) else {
-            failed.push(format!("{path} is never kept (bypass)"));
-            continue;
-        };
-        let passed = Passed { site: host, version: None, peer: IpAddr::V4(Ipv4Addr::LOCALHOST), https: secure, body_cap: 0, wait: wait_of(site), add_headers: &added, error_page: None };
-        let mut keep = appcache::Keep::new(None, cap);
-        let relayed = bridge::relay(&Link::new(socket.to_path_buf()), &request, &mut io::empty(), &mut keep, &passed);
-        if relayed.status == 200 && !relayed.refused && !keep.over && is_of(&relayed, version) && cache.store_live(rule, &key, keep.copy, clock()) {
-            kept += 1;
-        } else {
-            failed.push(format!("{path} answered {} and was not kept", relayed.status));
+        // The rest is not read: the connection to the runner ends.
+        if self.why.is_some() { Err(io::ErrorKind::FileTooLarge.into()) } else { Ok(buf.len()) }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The app of a site, asked by the server itself for the pages that it keeps ([`crate::kept`]).
+struct OwnApp {
+    shared: Arc<Shared>,
+    socket: PathBuf,
+}
+
+impl App for OwnApp {
+    fn is_page(&self, site: &Arc<Site>, text: &str) -> bool {
+        has_app(site) && http::parse(format!("GET {text} HTTP/1.1\r\nHost: x").as_bytes()).is_ok_and(|probe| for_the_app(site, &probe, true, || false))
+    }
+
+    fn ask(&self, site: &Arc<Site>, request: &raw::Request, secure: bool, most: usize) -> Answer {
+        let own = host_of(site);
+        let Some(host) = self.shared.app_name().or_else(|| own.clone()) else { return Answer::default() };
+        let added: Vec<(String, String)> = site.always().to_vec();
+        // The version is named, also when it is the live one: the runner may still have the one before, and its page would be kept as one of
+        // this version. The app of another site has numbers of its own.
+        let version = (own.as_deref() == Some(host.as_str())).then_some(site.version);
+        let passed = Passed { site: &host, version, peer: NOBODY, https: secure, body_cap: 0, wait: wait_of(site), add_headers: &added, error_page: None };
+        let mut answer = Capped { bytes: Vec::new(), most, judged: false, why: None };
+        let relayed = bridge::relay(&Link::new(self.socket.clone()), request, &mut io::empty(), &mut answer, &passed);
+        let why = answer.why.take();
+        // The page of another version is none of this one, whoever answered.
+        let refused = relayed.refused || (version.is_some() && !is_of(&relayed, site.version));
+        Answer { whole: why.is_none() && !answer.bytes.is_empty(), refused, bytes: if why.is_some() { Vec::new() } else { answer.bytes }, added, why }
+    }
+}
+
+/// What the renderer of the pages needs to know of the sites of this proxy.
+pub struct Here {
+    proxy: Store,
+    /// The port of the HTTPS listener, when there is one, and the one of the plain listener.
+    https_port: Option<u16>,
+    port: u16,
+}
+
+impl Here {
+    #[must_use]
+    pub fn new(store: &Store, config: &Config) -> Here {
+        Here { proxy: store.clone(), https_port: config.https.as_ref().map(|https| https.port), port: config.port }
+    }
+}
+
+impl Around for Here {
+    fn app(&self, _host: &str, shared: &Arc<Shared>) -> Option<Arc<dyn App>> {
+        Some(Arc::new(OwnApp { shared: Arc::clone(shared), socket: socket_for(self.proxy.proxy_root()) }))
+    }
+
+    fn folder(&self, host: &str) -> Option<PathBuf> {
+        self.proxy.site(host).ok().map(|store| store.root().to_path_buf())
+    }
+
+    fn door(&self, host: &str) -> (bool, u16) {
+        match self.https_port {
+            Some(port) if self.proxy.site(host).is_ok_and(|store| store.bundle_file().is_file()) => (true, port),
+            _ => (false, self.port),
         }
     }
-    let total = rule.warm.len().min(azlin_sdt::sitemeta_run::MAX_WARM);
-    let tail = if failed.is_empty() { String::new() } else { format!("; {}", failed.join("; ")) };
-    format!("app cache: version {version} of {host}: kept {kept} of {total} warm paths{tail}")
+}
+
+/// Whether an app can be started on this server: the socket of the runner is there.
+#[must_use]
+pub fn has_runner(store: &Store) -> bool {
+    fs::metadata(socket_for(store.proxy_root())).is_ok()
+}
+
+/// The cookie of a visitor who has just changed something: for a minute he is answered by the app and not from memory, so he sees what he
+/// did, while the pages are made again for the others.
+pub static FRESH_COOKIE: &str = "azp-fresh";
+const FRESH_SECONDS: u64 = 60;
+
+/// Puts a header line behind the status line of an answer.
+fn with_line(answer: &[u8], line: &str) -> Vec<u8> {
+    let at = answer.windows(2).position(|window| window == b"\r\n").map_or(answer.len(), |at| at + 2);
+    [&answer[..at], line.as_bytes(), &answer[at..]].concat()
+}
+
+/// The head of a kept page for a visitor whom a rollout or a preview gave this version: private to him for every cache, with his cookies.
+fn for_one_visitor(head: &[u8], cookies: &[String]) -> Vec<u8> {
+    let mut out = String::with_capacity(head.len() + 128);
+    for line in String::from_utf8_lossy(head).split_inclusive("\r\n").filter(|line| *line != "\r\n") {
+        match line.split_once(": ") {
+            Some((name, value)) if name.eq_ignore_ascii_case("cache-control") => {
+                let rest: Vec<&str> = value.trim().split(',').map(str::trim).filter(|word| !matches!(*word, "public" | "private")).collect();
+                out.push_str(&format!("Cache-Control: private, {}\r\n", rest.join(", ")));
+            }
+            _ => out.push_str(line),
+        }
+    }
+    out.push_str("Vary: Cookie\r\n");
+    cookies.iter().for_each(|cookie| out.push_str(&format!("Set-Cookie: {cookie}\r\n")));
+    out.push_str("\r\n");
+    out.into_bytes()
 }
 
 /// A request that goes to an app.
@@ -658,7 +749,7 @@ fn fault_of(relayed: &bridge::Relayed) -> Fault {
 
 /// Passes the request of a claim to the runner and writes the answer. `rest` is what the client sent after the head (the start of its body),
 /// `read_seconds` how long the proxy waits for the client for each part of the body. The version that answers is the one of the claim.
-pub(crate) fn serve(claim: &Claim, rest: Vec<u8>, wire: &mut Wire, address: Option<IpAddr>, secure: bool, read_seconds: u64, now: u64) {
+pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, address: Option<IpAddr>, secure: bool, read_seconds: u64, now: u64) {
     claim.shared.touch(now);
     let started = Instant::now();
     // Who may see it is asked here, where the request is passed on, about the very request that the app gets.
@@ -679,37 +770,49 @@ pub(crate) fn serve(claim: &Claim, rest: Vec<u8>, wire: &mut Wire, address: Opti
     let Some(host) = claim.shared.app_name().or_else(|| host_of(&site)) else { return };
     let count = |version: u64, status: u16, way: Way, fault: Fault| claim.shared.traffic.count(version, status, started.elapsed(), way, fault, address);
     let live = claim.shared.get().map(|live| live.version);
-    // A page that the proxy keeps answers at once; a stale one starts one request in the background for a new one.
-    let rule = site.meta.as_ref().and_then(|meta| meta.app_cache.as_ref()).filter(|_| !between && !private && cookies.is_empty());
-    let kept = rule.and_then(|rule| appcache::key(rule, &claim.request, site.version, secure).map(|key| (rule, key)));
-    if let Some((rule, key)) = &kept {
-        let cache = &claim.shared.app_cache;
-        match cache.look(rule, key, now) {
-            Look::Fresh { bytes, age } => {
-                count(site.version, 200, Way::Cache, Fault::None);
-                let _ = wire.write_all(&appcache::with_age(&bytes, age));
-                return;
-            }
-            Look::Stale { bytes, age, refresh } => {
-                count(site.version, 200, Way::Cache, Fault::None);
-                if refresh {
-                    refresh_in_background(claim, &site, &host, (*rule).clone(), key.clone(), address, secure, live, now);
+    // A page for everybody: from memory, or by the one render that all who ask for it wait for. What a visitor sees because he has signed in is
+    // neither: he asks the app himself, and nothing of it is kept.
+    let kept = &claim.shared.kept;
+    let hsts = secure && crate::certs::vouched(site.dir());
+    let page = Ask::read(head).filter(|_| !private).and_then(|ask| Some((ask, kept::serve::page_of(kept, &site, &ask, secure, now)?)));
+    let asked = page.is_some();
+    if let Some((ask, id)) = page {
+        let own = OwnApp { shared: Arc::clone(&claim.shared), socket: claim.socket.clone() };
+        match kept::serve::first(kept, &own, &id, &ask, wait_of(&site), kept.times(now)) {
+            Found::Copy { copy, made } => {
+                count(site.version, 200, if made { Way::App { asked } } else { Way::Cache }, Fault::None);
+                let mut out = Vec::new();
+                let body = copy.answer(&ask, &DateLine::at(now), false, hsts, &mut out);
+                if between || !cookies.is_empty() {
+                    out = for_one_visitor(&out, &cookies);
                 }
-                let _ = wire.write_all(&appcache::with_age(&bytes, age));
+                out.extend_from_slice(body.map_or(&[][..], |body| body));
+                let _ = wire.write_all(&out).and_then(|()| wire.flush());
                 return;
             }
-            Look::Miss => {}
+            Found::Bytes(answer) if !between => {
+                let status = std::str::from_utf8(answer.get(9..12).unwrap_or(b"502")).ok().and_then(|text| text.parse().ok()).unwrap_or(502);
+                count(site.version, status, Way::App { asked }, if status >= 500 { Fault::Version } else { Fault::None });
+                let answer = if ask.head_only { kept::copy::body_of(&answer).map_or(&answer[..], |(head, _)| head) } else { &answer[..] };
+                let line = format!("Strict-Transport-Security: max-age={}\r\n", http::HSTS_SECONDS);
+                let _ = wire.write_all(&with_line(answer, if hsts { &line } else { "" })).and_then(|()| wire.flush());
+                return;
+            }
+            Found::Bytes(_) | Found::Ask => {}
         }
     }
     let mut added: Vec<(String, String)> = site.always().to_vec();
     added.extend(cookies.into_iter().map(|cookie| ("Set-Cookie".to_string(), cookie)));
+    if kept::changes(&claim.request.method) && kept.rules(&site.root).is_some() {
+        added.push(("Set-Cookie".to_string(), format!("{FRESH_COOKIE}=1; Max-Age={FRESH_SECONDS}; Path=/; HttpOnly; SameSite=Lax{}", if secure { "; Secure" } else { "" })));
+    }
     if between || private {
         added.push(("Vary".to_string(), "Cookie".to_string()));
     }
     if private {
         added.push(("Cache-Control".to_string(), "private, no-cache".to_string()));
     }
-    if secure && crate::certs::vouched(site.dir()) {
+    if hsts {
         added.push(("Strict-Transport-Security".to_string(), format!("max-age={}", http::HSTS_SECONDS)));
     }
     let page = error_page(&site);
@@ -727,49 +830,12 @@ pub(crate) fn serve(claim: &Claim, rest: Vec<u8>, wire: &mut Wire, address: Opti
     let mut reader = BufReader::new(Cursor::new(rest).chain(WireReader { wire: &cell, seconds: read_seconds }));
     let mut writer = WireWriter { wire: &cell };
     let link = Link::new(claim.socket.clone());
-    let cap = kept.as_ref().map_or(0, |(rule, _)| usize::try_from(rule.max_entry_kb.saturating_mul(1024)).unwrap_or(usize::MAX));
-    let mut keep = appcache::Keep::new(Some(&mut writer as &mut dyn Write), cap);
-    let relayed = bridge::relay(&link, &claim.request, &mut reader, &mut keep, &passed);
+    let relayed = bridge::relay(&link, &claim.request, &mut reader, &mut writer, &passed);
     // What the proxy refused by itself (a body that is too large, an app that starts) is no answer of the app.
-    let way = if relayed.refused { Way::File } else { Way::App { asked: kept.is_some() } };
+    let way = if relayed.refused { Way::File } else { Way::App { asked } };
     count(relayed.version.unwrap_or(site.version), relayed.status, way, fault_of(&relayed));
-    if let Some((rule, key)) = &kept {
-        if relayed.status == 200 && !relayed.refused && !keep.over && is_of(&relayed, site.version) {
-            let copy = std::mem::take(&mut keep.copy);
-            claim.shared.app_cache.store(rule, key, copy, now);
-        } else {
-            claim.shared.app_cache.release(key);
-        }
-    } else if appcache::changes(&claim.request.method) && relayed.status < 400 && !relayed.refused {
-        claim.shared.app_cache.purge();
-    }
-}
-
-/// Asks the app for a new page of `key` in a thread of its own, with the request of this visitor and no body, and keeps the answer when it
-/// may be kept. At most one runs for a key at a time ([`Look::Stale`] says which request starts it).
-#[allow(clippy::too_many_arguments)]
-fn refresh_in_background(claim: &Claim, site: &Site, host: &str, rule: azlin_sdt::sitemeta_run::AppCache, key: appcache::Key, address: Option<IpAddr>, secure: bool, live: Option<u64>, now: u64) {
-    let shared = Arc::clone(&claim.shared);
-    let request = claim.request.clone();
-    let socket = claim.socket.clone();
-    let host = host.to_string();
-    let version = (live != Some(site.version)).then_some(site.version);
-    let wait = wait_of(site);
-    let added = kept_headers(site, secure);
-    let (kept_key, wanted) = (key.clone(), site.version);
-    let spawned = std::thread::Builder::new().name("app-cache-refresh".to_string()).spawn(move || {
-        let passed = Passed { site: &host, version, peer: address.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)), https: secure, body_cap: 0, wait, add_headers: &added, error_page: None };
-        let cap = usize::try_from(rule.max_entry_kb.saturating_mul(1024)).unwrap_or(usize::MAX);
-        let mut keep = appcache::Keep::new(None, cap);
-        let relayed = bridge::relay(&Link::new(socket), &request, &mut io::empty(), &mut keep, &passed);
-        if relayed.status == 200 && !relayed.refused && !keep.over && is_of(&relayed, wanted) {
-            shared.app_cache.store(&rule, &key, keep.copy, now);
-        } else {
-            shared.app_cache.release(&key);
-        }
-    });
-    if spawned.is_err() {
-        claim.shared.app_cache.release(&kept_key);
+    if kept::changes(&claim.request.method) && relayed.status < 400 && !relayed.refused {
+        kept.changed();
     }
 }
 

@@ -218,10 +218,12 @@ fn load_root(store: &Store, limits: &Limits, root: &[u8; 32], body_budget: Optio
 
 /// Makes `site` the live version: `state/current` names it, under the lock of the adoption, and the listener answers from it.
 fn make_live(store: &Store, shared: &Shared, site: &Arc<Site>) -> Result<(), Failure> {
-    if shared.get().is_some_and(|live| live.root == site.root) {
+    let name = site.dir().file_name().map(|name| name.to_string_lossy().to_string()).ok_or_else(|| Failure::config("version-folder", "a version has no folder name"))?;
+    // Both have to say it: while a version is held back, `state/current` may name that one, and it would go live after all.
+    let named = store.current().ok().flatten().is_some_and(|dir| dir.file_name().is_some_and(|have| have.to_string_lossy() == name));
+    if named && shared.get().is_some_and(|live| live.root == site.root) {
         return Ok(());
     }
-    let name = site.dir().file_name().map(|name| name.to_string_lossy().to_string()).ok_or_else(|| Failure::config("version-folder", "a version has no folder name"))?;
     let lock = lock_adoption(store)?;
     store.set_current(&name)?;
     drop(lock);
@@ -274,6 +276,9 @@ pub fn take_with_memory(store: &Store, limits: &Limits, shared: &Shared, memory:
     if let Some(live) = shared.get() {
         pool.push(live);
     }
+    if let Some((next, _)) = shared.kept.next() {
+        pool.push(next);
+    }
     let mut loaded: Vec<Arc<Site>> = Vec::new();
     let mut missing: Vec<[u8; 32]> = Vec::new();
     for root in plan.roots() {
@@ -324,6 +329,10 @@ pub fn take_with_memory(store: &Store, limits: &Limits, shared: &Shared, memory:
         }
     }
     if let Some(site) = &live {
+        let is_back = plan.rollout.as_ref().is_some_and(|rollout| rollout.percent == 0);
+        if !shared.kept.may_go_live(site, shared.get().as_ref(), crate::app::has_runner(store), is_back) {
+            return Some(format!("version {} goes live when its {}", site.version, if is_back { "app runs" } else { "pages are made" }));
+        }
         if let Err(failure) = make_live(store, shared, site) {
             return Some(format!("the rollout cannot make version {} live: {}", site.version, failure.message));
         }

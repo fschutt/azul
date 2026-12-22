@@ -55,10 +55,11 @@ pub struct Shared {
     /// files of that version, and the visitor's next requests may reach a proxy that has moved on ([`Shared::older`]).
     previous: RwLock<Option<Arc<Site>>>,
     picture: RwLock<Arc<Picture>>,
-    /// The answers of the app of the site that the proxy keeps (`[app_cache]`).
-    pub app_cache: Arc<crate::appcache::Cache>,
     /// Who may visit the site: its sign-in settings, the sessions and the tokens.
     pub visitor: Arc<crate::visitor::Visitor>,
+    /// The pages of the site that are answered from memory.
+    pub kept: Arc<crate::kept::Kept>,
+    showing: Mutex<()>,
     /// Seconds since 1970 of the last request served for this site (for LRU eviction).
     pub last_hit: AtomicU64,
     /// Whether this site is pinned in memory (static bodies are never evicted).
@@ -69,23 +70,62 @@ pub struct Shared {
     pub traffic: Arc<crate::traffic::SiteTraffic>,
     /// The table of the sites of this proxy that this one is in ([`Sites::add`]), for [`Shared::beside`].
     pub(crate) table: OnceLock<Weak<crate::sites::Table>>,
+    /// Whether no version that is held names another host, so that [`Shared::beside`] is empty, for whoever has no time to look. `false` says
+    /// nothing.
+    alone: AtomicBool,
 }
 
 impl Shared {
     #[must_use]
     pub fn new(site: Option<Site>) -> Shared {
-        Shared {
+        let shared = Shared {
             site: RwLock::new(site.map(Arc::new)),
             previous: RwLock::new(None),
             picture: RwLock::new(Arc::new(Picture::default())),
-            app_cache: Arc::default(),
             visitor: Arc::default(),
+            kept: Arc::default(),
+            showing: Mutex::default(),
             last_hit: AtomicU64::new(0),
             pinned: AtomicBool::new(false),
             app_name: RwLock::new(None),
             traffic: Arc::default(),
             table: OnceLock::new(),
+            alone: AtomicBool::new(false),
+        };
+        shared.show_kept(0);
+        shared
+    }
+
+    /// Tells the memory of the pages which versions visitors are shown now: the pages of the live one are given to everybody, except while a
+    /// share of two versions or a preview is on (until `now`), when each request is looked at by itself.
+    pub fn show_kept(&self, now: u64) {
+        // One at a time: what an older look read must not be told after a newer one.
+        let _showing = self.showing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Until the versions are looked at below: one of them may be the first that names another host.
+        self.alone.store(false, Ordering::SeqCst);
+        let picture = self.picture();
+        let mut shown = Vec::new();
+        if let Some(split) = &picture.split {
+            for site in [&split.new, &split.old] {
+                self.kept.open(site);
+                shown.push(site.root);
+            }
         }
+        self.kept.go_live(self.get().as_ref(), &shown);
+        self.kept.set_open(picture.split.is_none() && !picture.previews.iter().any(|preview| preview.until > now));
+        self.look_beside();
+    }
+
+    /// Notes whether the versions name another host than this one.
+    pub(crate) fn look_beside(&self) {
+        let own = self.kept.host();
+        let named = |site: &Arc<Site>| site.meta.as_ref().is_some_and(|meta| meta.site.hosts.iter().any(|host| !host.eq_ignore_ascii_case(&own)));
+        self.alone.store(!own.is_empty() && !self.held().iter().any(named), Ordering::SeqCst);
+    }
+
+    /// Whether this site is known to have no other host. After `false`, [`Shared::beside`] knows.
+    pub(crate) fn is_alone(&self) -> bool {
+        self.alone.load(Ordering::SeqCst)
     }
 
     /// The other hosts of this site that run on this proxy: the ones that a version of it names beside its own (`hosts` in `sdt.toml`).
@@ -109,7 +149,10 @@ impl Shared {
 
     /// Notes a request hit at `now` (monotonic max for LRU ordering).
     pub fn touch(&self, now: u64) {
-        self.last_hit.fetch_max(now, Ordering::Relaxed);
+        // All cores come here for each request: they write once a second.
+        if self.last_hit.load(Ordering::Relaxed) < now {
+            self.last_hit.fetch_max(now, Ordering::Relaxed);
+        }
     }
 
     /// The last request timestamp recorded on this site.
@@ -148,6 +191,7 @@ impl Shared {
             all.extend([Arc::clone(&split.new), Arc::clone(&split.old)]);
         }
         all.extend(picture.previews.iter().map(|preview| Arc::clone(&preview.site)));
+        all.extend(self.kept.next().map(|(next, _)| next));
         all
     }
 
@@ -169,6 +213,7 @@ impl Shared {
     pub fn drop_previous_bodies(&self) -> u64 {
         let before = self.memory_usage().1;
         swap_without_bodies(&self.previous);
+        self.kept.drop_older();
         before.saturating_sub(self.memory_usage().1)
     }
 
@@ -189,6 +234,7 @@ impl Shared {
         }
         swap_without_bodies(&self.site);
         swap_without_bodies(&self.previous);
+        self.kept.drop_older();
         let picture = self.picture();
         if picture.split.is_some() || !picture.previews.is_empty() {
             let mut lean = (*picture).clone();
@@ -236,11 +282,17 @@ impl Shared {
 
     /// Makes a version that is loaded already the live one. The one that was live (when it is another version) is kept as the previous one.
     pub fn set_arc(&self, site: Arc<Site>) {
+        // It may name other hosts: until that is looked at, the gate asks for them.
+        self.alone.store(false, Ordering::SeqCst);
         let was = self.site.write().unwrap_or_else(std::sync::PoisonError::into_inner).replace(Arc::clone(&site));
         if let Some(was) = was.filter(|was| was.root != site.root) {
             // The budget of a pinned site holds one version: the files of the one before are read from the disk.
             let was = if self.is_pinned() && was.pinned_bytes() > 0 { Arc::new(was.without_bodies()) } else { was };
             *self.previous.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(was);
+        }
+        self.show_kept(0);
+        if self.is_pinned() {
+            self.kept.drop_older();
         }
     }
 
@@ -272,7 +324,9 @@ impl Shared {
             // The two versions of a rollout are loaded, and a third would not fit the memory of the site: the rollout is the older version.
             *self.previous.write().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         }
+        self.alone.store(false, Ordering::SeqCst);
         *self.picture.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(picture);
+        self.show_kept(0);
     }
 }
 
@@ -804,6 +858,8 @@ fn answer(stream: TcpStream, mode: &Mode, sites: &Sites, limits: &Limits, clock:
     // The write timeout the socket has now, kept from one response to the next so that it is set again only when it changes.
     let mut set = None;
     let mut served = 0usize;
+    // What this connection saw of the pages in memory, and the buffer of their heads.
+    let (mut seat, mut memory) = (crate::kept::serve::Seat::default(), Vec::new());
     loop {
         let now = if served == 0 { now } else { clock() };
         // The first request has `read-seconds`; the next one has to start within the keep-alive time, or the connection closes.
@@ -812,6 +868,36 @@ fn answer(stream: TcpStream, mode: &Mode, sites: &Sites, limits: &Limits, clock:
             Some(response) => Err(HeadError::Early(response)),
             None => read_head(&mut wire, limits, &mut rest, wait),
         };
+        // What is in memory answers first; everything else goes the long way.
+        if let (Ok(head), false) = (&head, matches!(mode, Mode::Redirect { .. })) {
+            memory.clear();
+            let asked = Instant::now();
+            if let Some(given) = seat.give(sites, head, server_name.as_deref(), mode.is_tls(), crate::certs::vouched_over(mode, server_name.as_deref()), now, served + 1 < MOST_REQUESTS_PER_CONNECTION, &mut memory) {
+                let len = given.body.map_or(0, |body| body.len());
+                let status = if memory.starts_with(b"HTTP/1.1 304") { 304 } else { 200 };
+                let way = if given.kind == crate::kept::copy::Kind::Page { crate::traffic::Way::Cache } else { crate::traffic::Way::File };
+                given.shared.traffic.count(given.version, status, asked.elapsed(), way, crate::traffic::Fault::None, address);
+                let mut paced = Paced { wire: &mut wire, deadline: Instant::now() + Duration::from_secs(response_seconds(limits.write_seconds, len as u64)), each: Duration::from_secs(limits.write_seconds), set };
+                let written = match given.body {
+                    Some(body) if len <= http::JOINED_BODY_BYTES => {
+                        memory.extend_from_slice(body);
+                        paced.write_all(&memory)
+                    }
+                    Some(body) => paced.write_all(&memory).and_then(|()| paced.write_all(body)),
+                    None => paced.write_all(&memory),
+                };
+                let written = written.and_then(|()| paced.flush());
+                set = paced.set;
+                if written.is_err() {
+                    return;
+                }
+                if !given.keep {
+                    break;
+                }
+                served += 1;
+                continue;
+            }
+        }
         // The sign-in answers its own paths on every site, before the app and the files.
         let mut taken = None;
         if let Ok(head) = &head {
@@ -821,7 +907,7 @@ fn answer(stream: TcpStream, mode: &Mode, sites: &Sites, limits: &Limits, clock:
         // A request for the app of a site goes to the runner, whatever its method; the files of the version are answered below.
         if let (Ok(head), None) = (&head, &taken) {
             if let Some(claim) = crate::app::claims(head, mode, sites, server_name.as_deref(), address, now) {
-                crate::app::serve(&claim, std::mem::take(&mut rest), &mut wire, address, mode.is_tls(), limits.read_seconds, now);
+                crate::app::serve(&claim, head, std::mem::take(&mut rest), &mut wire, address, mode.is_tls(), limits.read_seconds, now);
                 wire.finish();
                 return;
             }
@@ -926,6 +1012,9 @@ impl Server {
             };
             Failure::new(74, "listen", format!("cannot listen on {ip}:{port}: {error}{hint}"))
         })?;
+        if let (Ok(address), false) = (listener.local_addr(), matches!(mode, Mode::Redirect { .. })) {
+            sites.ports().set(mode.is_tls(), address.port());
+        }
         Ok(Server { listener, mode, sites, limits, clock, active: Arc::new(AtomicUsize::new(0)), per_address: Arc::new(AddressCounts::default()), trusted: Trusted::default(), draining: Arc::new(AtomicUsize::new(0)), stop: Arc::new(AtomicBool::new(false)), pool: crate::pool::Pool::new("azproxy-connection", Duration::from_secs(crate::pool::IDLE_SECONDS)), host_check: Arc::default() })
     }
 

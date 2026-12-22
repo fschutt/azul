@@ -300,6 +300,25 @@ fn the_mode_auto_is_refused_while_a_share_of_the_visitors_gets_a_new_version() {
     assert_eq!(Plan::load(&site).unwrap(), Plan::default());
 }
 
+/// The server may still make the pages of the version that everybody is to get, or start the app of the one that everybody goes back to.
+/// Without the rollout only `state/current` can say which one that is.
+#[test]
+fn the_mode_auto_leaves_the_version_of_a_finished_rollout_in_state_current() {
+    let bench = trusting();
+    make_site(&bench, "a.example.org");
+    let site = bench.store.site("a.example.org").unwrap();
+    let names = [1u8, 2].map(|n| crate::store::version_name(u64::from(n), &[n; 32]));
+    names.iter().for_each(|name| fs::create_dir_all(site.versions_dir().join(name)).unwrap());
+    for (percent, before, after) in [(100, 0, 1), (0, 1, 0)] {
+        site.set_current(&names[before]).unwrap();
+        let rollout = crate::plan::Rollout { new: [2; 32], old: Some([1; 32]), percent, issued: 1 };
+        Plan { mode: Mode::Staged, rollout: Some(rollout), grants: Vec::new() }.save(&site).unwrap();
+        set_mode(&bench.store, "a.example.org", Mode::Auto).unwrap();
+        assert_eq!(Plan::load(&site).unwrap(), Plan::default());
+        assert!(site.current().unwrap().unwrap().ends_with(&names[after]), "{percent}%");
+    }
+}
+
 #[test]
 fn a_record_for_a_site_that_is_not_there_waits_and_is_applied_when_the_site_has_come() {
     let bench = trusting();

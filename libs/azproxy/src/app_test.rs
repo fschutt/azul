@@ -81,7 +81,15 @@ fn fake_runner(socket: &Path) -> Fake {
             reader.read_exact(&mut body).unwrap();
             let body = String::from_utf8_lossy(&body).to_string();
             let header = |name: &str| request.header(name).unwrap_or("-").to_string();
-            if request.header("X-Azrun-Site").is_some() && request.target.starts_with("/page") {
+            if request.header("X-Azrun-Site").is_some() && request.target.starts_with("/large") {
+                // Larger than a page may be, with its length or without.
+                seen.lock().unwrap().push(format!("{} {}", request.method, request.target));
+                let body = "z".repeat(900 * 1024);
+                let length = if request.target.ends_with("open") { String::new() } else { format!("Content-Length: {}\r\n", body.len()) };
+                let _ = stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: image/x\r\n{length}\r\n{body}").as_bytes());
+            } else if request.header("X-Azrun-Site").is_some() && request.target.starts_with("/who") {
+                let _ = raw::write_answer(&mut stream, 200, &[("Content-Type", "text/html".to_string())], format!("for={} version={}", header("X-Forwarded-For"), header("X-Azrun-Version")).as_bytes());
+            } else if request.header("X-Azrun-Site").is_some() && request.target.starts_with("/page") {
                 // A page that may be kept: no cookie, and a number that says how many requests reached the runner.
                 let count = {
                     let mut seen = seen.lock().unwrap();
@@ -516,11 +524,16 @@ fn a_version_that_is_starting_asks_for_a_look_within_a_second() {
     assert_eq!(fake.seen().len(), 1, "a version that is starting is only looked at: {:?}", fake.seen());
 }
 
-/// Review of the trial (unit 7): `[app_cache]` keeps a page of the app for the visitors who are not logged in, answers it with `Age`,
-/// passes a login and a page with a cookie to the app, drops the pages when a request changes something, and gives a stale page while
-/// one request in the background asks for a new one.
+/// A renderer for the proxy of a test, as `azproxy serve` starts it.
+fn renderer(dir: &TempDir, sites: &Arc<Sites>, clock: &Clock) -> crate::kept::run::Renderer {
+    let around = Arc::new(Here::new(&proxy_of(dir), &Config { port: 80, ..Config::default() }));
+    crate::kept::run::Renderer::new(Arc::clone(sites), around, Arc::clone(clock))
+}
+
+/// A page of the app is kept for the visitors who are not logged in: it is asked for once by the server itself, given with its `Age`, and
+/// made again in the background when its time is up. A login, a cookie of the page and a path of `bypass` go to the app.
 #[test]
-fn a_page_of_the_app_is_kept_for_ttl_and_dropped_by_a_change() {
+fn a_page_of_the_app_is_kept_and_made_again_when_its_time_is_up() {
     let dir = TempDir::new("app");
     let text = format!("{}\n[app_cache]\nttl = \"60s\"\nstale_while_revalidate = \"10m\"\nignore_query = [\"utm_*\"]\nbypass = [\"/page/admin/*\"]\nallow_cookies = [\"azp-bucket\"]\n", wasix_text());
     let site = version_of(&dir, 1, &text);
@@ -533,62 +546,82 @@ fn a_page_of_the_app_is_kept_for_ttl_and_dropped_by_a_change() {
     let time = Arc::new(std::sync::atomic::AtomicU64::new(1_800_000_000));
     let clock_time = Arc::clone(&time);
     let clock: Clock = Arc::new(move || clock_time.load(std::sync::atomic::Ordering::SeqCst));
+    let mut renderer = renderer(&dir, &sites, &clock);
     let server = Server::bind("127.0.0.1", 0, sites, Limits::default(), clock).unwrap();
     let (addr, stop) = (server.addr(), server.stop_handle());
     let handle = thread::spawn(move || server.run());
     let get = |target: &str, extra: &str| talk(addr, &format!("GET {target} HTTP/1.1\r\nHost: {HOST}\r\n{extra}Connection: close\r\n\r\n"));
 
-    let first = get("/page/a?x=1", "");
-    assert!(first.starts_with("HTTP/1.1 200") && first.ends_with("page 1") && !first.contains("Age:"), "{first}");
+    let first = get("/page/a?x=1", "User-Agent: me\r\nX-Original-URL: /other\r\n");
+    assert!(first.starts_with("HTTP/1.1 200") && first.ends_with("page 1") && first.contains("\r\nAge: 0\r\n") && first.contains("\r\nETag: \""), "{first}");
     let again = get("/page/a?x=1&utm_source=mail", "Cookie: azp-bucket=12\r\n");
-    assert!(again.ends_with("page 1") && again.contains("\r\nAge: 0\r\n"), "an ignored query key and an allowed cookie are the same page: {again}");
-    assert_eq!(fake.seen().len(), 1, "{:?}", fake.seen());
+    assert!(again.ends_with("page 1"), "an ignored query key and an allowed cookie are the same page: {again}");
+    assert_eq!(fake.seen(), ["GET /page/a?x=1 cookie=-"]);
+    let head = talk(addr, &format!("HEAD /page/a?x=1 HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n"));
+    assert!(head.starts_with("HTTP/1.1 200") && head.contains("Content-Length: 6\r\n") && head.ends_with("\r\n\r\n"), "{head}");
+    let tag = first.split("\r\n").find_map(|line| line.strip_prefix("ETag: ")).unwrap();
+    assert!(get("/page/a?x=1", &format!("If-None-Match: {tag}\r\n")).starts_with("HTTP/1.1 304"));
     assert!(get("/page/a?x=1", "Cookie: wordpress_logged_in_1=me\r\n").ends_with("page 2"), "a login cookie reaches the app");
     assert!(get("/page/a?x=1", "Authorization: Basic eDp5\r\n").ends_with("page 3"));
     assert!(get("/page/admin/x", "").ends_with("page 4") && get("/page/admin/x", "").ends_with("page 5"), "a path of bypass is never kept");
     assert!(get("/page/a?x=2", "").ends_with("page 6"), "another query is another page");
-    assert!(get("/", "").contains("Set-Cookie: app=1") && get("/", "").contains("Set-Cookie: app=1"));
-    let before = fake.seen().len();
-    assert_eq!(before, 8, "{:?}", fake.seen());
-    assert_eq!(shared.app_cache.size().0, 2);
+    assert!(get("/who", "").ends_with("for=192.0.2.1 version=1"), "a stranger's page is not made for this computer, and by no other version");
+    assert!(get("/who", "Cookie: login=1\r\n").ends_with("for=127.0.0.1 version=-"), "his own request has his address");
+    let large = |target: &str| get(target, "").split("\r\n\r\n").nth(1).unwrap().len();
+    assert_eq!((large("/large"), large("/large-open")), (900 * 1024, 900 * 1024), "what is too large to keep is passed on whole");
+    assert_eq!(shared.kept.size().0, 3);
+    let asked = fake.seen().iter().filter(|line| line.contains("/large")).count();
+    assert_eq!((large("/large"), fake.seen().iter().filter(|line| line.contains("/large")).count()), (900 * 1024, asked + 1), "and from now on by the visitor's own request");
+    fake.seen.lock().unwrap().retain(|line| !line.contains("/large"));
+    assert!(get("/", "").contains("Set-Cookie: app=1"));
+    assert_eq!(fake.seen().len(), 8, "asked for everybody, and once more for the visitor whose cookie it is: {:?}", fake.seen());
+    assert!(get("/", "").contains("Set-Cookie: app=1"));
+    assert_eq!(fake.seen().len(), 9, "from now on each visitor asks for himself");
+    assert_eq!(shared.kept.size().0, 3);
 
     let posted = talk(addr, &format!("POST /wp-comments-post.php HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 1\r\nConnection: close\r\n\r\nx"));
-    assert!(posted.starts_with("HTTP/1.1 200"), "{posted}");
-    assert_eq!(shared.app_cache.size().0, 0, "a change drops every page");
-    assert!(get("/page/a?x=1", "").ends_with("page 10"));
+    assert!(posted.starts_with("HTTP/1.1 200") && posted.contains("Set-Cookie: azp-fresh=1; Max-Age=60; Path=/; HttpOnly; SameSite=Lax\r\n"), "{posted}");
+    assert!(get("/page/a?x=1", "Cookie: azp-fresh=1\r\n").ends_with("page 11"), "who changed something sees it at once");
+    assert!(fake.seen().last().unwrap().ends_with("cookie=-"), "the cookie is between the visitor and the proxy");
+    assert!(get("/page/a?x=1", "").ends_with("page 1"), "the others get the page as it was until the new one is made");
 
     // While a new version starts the one before answers for the site: its page is not kept as one of the new version.
     fake.from.store(9, std::sync::atomic::Ordering::SeqCst);
     shared.traffic.sample(100, 0);
-    assert!(get("/page/a?x=5", "").ends_with("page 11") && get("/page/a?x=5", "").ends_with("page 12"));
+    let before = fake.seen().len();
+    let (one, two) = (get("/page/a?x=5", ""), get("/page/a?x=5", ""));
+    assert!(one.starts_with("HTTP/1.1 200") && two.starts_with("HTTP/1.1 200") && one != two, "{one} {two}");
+    assert_eq!((shared.kept.size().0, fake.seen().len()), (3, before + 4), "the server asked for a page of its version, got none, and each visitor asked himself: {:?}", fake.seen());
     shared.traffic.sample(200, 0);
     let counted = |number: u64| shared.traffic.window(number, 100, 200).requests;
     assert_eq!((counted(9), counted(1)), (2, 0), "and it is counted for the version that answered");
     fake.from.store(1, std::sync::atomic::Ordering::SeqCst);
-    assert!(get("/page/a?x=5", "").ends_with("page 13") && get("/page/a?x=5", "").ends_with("page 13"));
+    let now = format!("page {}", before + 5);
+    assert!(get("/page/a?x=5", "").ends_with(&now) && get("/page/a?x=5", "").ends_with(&now), "{:?}", fake.seen());
+    assert_eq!(shared.kept.size().0, 4);
 
-    // After ttl the kept page is given with its age while one request in the background fetches the next one.
     time.fetch_add(61, std::sync::atomic::Ordering::SeqCst);
     let stale = get("/page/a?x=1", "");
-    assert!(stale.ends_with("page 10") && stale.contains("\r\nAge: 61\r\n"), "{stale}");
+    assert!(stale.ends_with("page 1") && stale.contains("\r\nAge: 61\r\n"), "{stale}");
+    assert_eq!(fake.seen().len(), before + 5, "no visitor waits for the app");
     let mut fresh = String::new();
-    for _ in 0..50 {
-        thread::sleep(Duration::from_millis(40));
+    for _ in 0..100 {
+        renderer.look();
+        thread::sleep(Duration::from_millis(20));
         fresh = get("/page/a?x=1", "");
-        if fresh.ends_with("page 14") {
+        if !fresh.ends_with("page 1") {
             break;
         }
     }
-    assert!(fresh.ends_with("page 14") && fresh.contains("\r\nAge: 0\r\n"), "{fresh} seen={:?}", fake.seen());
-    assert_eq!(fake.seen().len(), 14, "one refresh: {:?}", fake.seen());
+    let number: usize = fresh.rsplit("page ").next().unwrap().parse().unwrap();
+    assert!((before + 6..=before + 8).contains(&number) && fresh.contains("\r\nAge: 0\r\n"), "{fresh} seen={:?}", fake.seen());
 
     stop.stop();
     handle.join().unwrap();
 }
 
-/// `[app_cache] warm`: when a version is live for everybody in the runner, the proxy fetches each warm path once as a visitor without
-/// cookies, so the first visitor after the rollout gets the kept page and the app is not asked again. A path that is no page of the app is
-/// named in the one line of the log, and the next look does not fetch again.
+/// `[app_cache] warm`: when the app of the live version is ready, the proxy makes each page of the list once, so the first visitor after the
+/// deploy gets it from memory and the app is not asked again. A path that is no page of the app is named in the one line of the log.
 #[test]
 fn a_warm_path_is_kept_before_the_first_visitor_asks_for_it() {
     let dir = TempDir::new("app");
@@ -602,44 +635,83 @@ fn a_warm_path_is_kept_before_the_first_visitor_asks_for_it() {
     let now = 1_800_000_000;
     let mut last = String::new();
     let mut said: Vec<String> = Vec::new();
-    sync(&store, &shared, now, &mut last, &mut |line| said.push(line.to_string()));
-    let mut pages = Vec::new();
-    for _ in 0..100 {
-        pages = fake.seen().into_iter().filter(|line| line.starts_with("GET /page")).collect();
-        if pages.len() == 2 && shared.app_cache.size().0 == 2 {
-            break;
-        }
-        thread::sleep(Duration::from_millis(20));
-    }
-    assert_eq!(pages, ["GET /page/home cookie=-", "GET /page/two?b=2&utm_source=x&a=1 cookie=-"], "one fetch for each page of the app, without cookies");
-    for _ in 0..100 {
-        sync(&store, &shared, now, &mut last, &mut |line| said.push(line.to_string()));
-        if said.iter().any(|line| line.starts_with("app cache:")) {
-            break;
-        }
-        thread::sleep(Duration::from_millis(20));
-    }
-    let note: Vec<&String> = said.iter().filter(|line| line.starts_with("app cache:")).collect();
-    assert_eq!(note.len(), 1, "{said:?}");
-    assert_eq!(note[0], &format!("app cache: version 1 of {HOST}: kept 2 of 4 warm paths; /static/a.css is no page of the app; /xmlrpc.php is no page of the app"));
-    sync(&store, &shared, now, &mut last, &mut |line| said.push(line.to_string()));
-    thread::sleep(Duration::from_millis(100));
-    assert_eq!(fake.seen().iter().filter(|line| line.starts_with("GET /page")).count(), 2, "a version is warmed once");
-
-    // The first visitor after the rollout gets the kept page, with the query in another order and an ignored key, and the app is not asked.
     let sites = Arc::new(Sites::with_runner(socket));
     sites.add(HOST, Arc::clone(&shared));
     let clock: Clock = Arc::new(move || now + 5);
+    let mut renderer = renderer(&dir, &sites, &clock);
+    renderer.look();
+    assert!(fake.seen().is_empty(), "nobody knows yet whether the app runs: {:?}", fake.seen());
+    let pages = |fake: &Fake| fake.seen().into_iter().filter(|line| line.starts_with("GET /page")).collect::<Vec<_>>();
+    for _ in 0..200 {
+        sync(&store, &shared, now, &mut last, &mut |line| said.push(line.to_string()));
+        renderer.look();
+        if said.iter().any(|line| line.starts_with("pages:")) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(pages(&fake), ["GET /page/home cookie=-", "GET /page/two?a=1&b=2 cookie=-"], "one request for each page of the app, without cookies");
+    let notes: Vec<&String> = said.iter().filter(|line| line.starts_with("pages:")).collect();
+    assert!(notes.len() == 1 && notes[0].starts_with("pages: version 1: 2 of 4 made in ") && notes[0].ends_with(" s; /static/a.css is no page of the app; /xmlrpc.php is no page of the app"), "{notes:?}");
+    sync(&store, &shared, now, &mut last, &mut |line| said.push(line.to_string()));
+    renderer.look();
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(pages(&fake).len(), 2, "once for each version");
+
     let server = Server::bind("127.0.0.1", 0, sites, Limits::default(), clock).unwrap();
     let (addr, stop) = (server.addr(), server.stop_handle());
     let handle = thread::spawn(move || server.run());
-    let home = talk(addr, &format!("GET /page/home HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n"));
-    assert!(home.starts_with("HTTP/1.1 200") && home.contains("\r\nAge: ") && home.contains("\r\n\r\npage "), "{home}");
-    let two = talk(addr, &format!("GET /page/two?a=1&b=2 HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n"));
-    assert!(two.starts_with("HTTP/1.1 200") && two.contains("\r\nAge: "), "{two}");
-    assert_eq!(fake.seen().iter().filter(|line| line.starts_with("GET /page")).count(), 2, "{:?}", fake.seen());
+    for (target, wanted) in [("/page/home", "page "), ("/page/two?a=1&b=2", "page "), ("/page/two?b=2&a=1", "page ")] {
+        let answer = talk(addr, &format!("GET {target} HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n"));
+        assert!(answer.starts_with("HTTP/1.1 200") && answer.contains("\r\nAge: ") && answer.contains(&format!("\r\n\r\n{wanted}")), "{answer}");
+    }
+    assert_eq!(pages(&fake).len(), 2, "{:?}", fake.seen());
     stop.stop();
     handle.join().unwrap();
+}
+
+/// A new version is started beside the live one, its pages are made, and then it goes live: no visitor waits for the app of a version that
+/// has just come.
+#[test]
+fn a_new_version_goes_live_with_its_pages() {
+    let dir = TempDir::new("app");
+    let text = format!("{}\n[app_cache]\nttl = \"60s\"\nwarm = [\"/page/home\"]\n", wasix_text());
+    let (one, two) = (Arc::new(version_of(&dir, 1, &text)), Arc::new(version_of(&dir, 2, &text)));
+    let socket = socket_for(proxy_of(&dir).root());
+    let fake = fake_runner(&socket);
+    let states = |live: u64, second: &str| format!(r#"{{"sites":{{"{HOST}":{{"live":{live},"versions":[{{"version":1,"state":"ready"}},{{"version":2,"state":"{second}"}}]}}}}}}"#);
+    let shared = Arc::new(Shared::new(None));
+    shared.set_arc(Arc::clone(&one));
+    let sites = Arc::new(Sites::with_runner(socket));
+    sites.add(HOST, Arc::clone(&shared));
+    let store = store_of(&dir);
+    let clock: Clock = Arc::new(|| 1_800_000_000);
+    let mut renderer = renderer(&dir, &sites, &clock);
+    assert!(has_runner(&store));
+    assert!(!shared.kept.may_go_live(&two, shared.get().as_ref(), has_runner(&store), false));
+    let mut last = String::new();
+    let mut look = |json: &str| {
+        fake.says(200, json);
+        let _ = sync(&store, &shared, 1_800_000_000, &mut last, &mut |_| {});
+        renderer.look();
+    };
+    look(&format!(r#"{{"sites":{{"{HOST}":{{"live":1,"versions":[{{"version":1,"state":"ready"}}]}}}}}}"#));
+    assert!(fake.seen().iter().any(|line| line.contains("/v1/version") && line.contains("candidate")), "{:?}", fake.seen());
+    look(&states(1, "starting"));
+    assert!(!shared.kept.may_go_live(&two, shared.get().as_ref(), true, false));
+    for _ in 0..200 {
+        look(&states(1, "ready"));
+        if shared.kept.may_go_live(&two, shared.get().as_ref(), true, false) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(shared.kept.next().is_none(), "the pages of version 2 are made");
+    shared.set_arc(Arc::clone(&two));
+    let view = shared.kept.view();
+    assert!(view.root == two.root && view.pages.get("/page/home").is_some());
+    look(&states(1, "ready"));
+    assert!(fake.seen().iter().any(|line| line.contains("/v1/switch") && line.contains("\"version\":2")), "{:?}", fake.seen());
 }
 
 /// `[routes] preview_only`: the installer of an app answers a browser that holds an active preview link, and gives 403 to everybody else,
@@ -907,7 +979,8 @@ fn a_page_for_an_error_that_is_a_script_is_not_sent() {
 }
 
 /// Strict-Transport-Security on the answers of the app: with a certificate of an authority, and not while the site is marked as one whose
-/// certificate is its own issuer ([`crate::certs::vouched`]); the answers that are kept (`kept_headers`) are like the ones that are not.
+/// certificate is its own issuer ([`crate::certs::vouched`]). The answers from memory: `a_static_site_on_a_certificate_that_is_its_own_issuer_...`
+/// in the tests of [`crate::server`].
 #[test]
 fn the_answers_of_an_app_have_hsts_only_with_a_certificate_that_somebody_vouches_for() {
     use rustls::{pki_types::ServerName, ClientConnection, StreamOwned};
@@ -919,15 +992,11 @@ fn the_answers_of_an_app_have_hsts_only_with_a_certificate_that_somebody_vouches
     };
 
     let dir = TempDir::new("app");
-    let site = version(&dir, 1);
     // Every visitor gets version 2, and what it denies is answered with the files of that version and not by the app.
     let closed = wasix_text().replace("deny = [\"/xmlrpc.php\"]", "deny = [\"/xmlrpc.php\", \"/inc/*\"]");
     let (old, new) = (Arc::new(version(&dir, 1)), Arc::new(with_scripts(&dir, 2, &closed)));
     let mark = store_of(&dir).state_dir().join("self-issued");
-    let kept = |site: &Site| kept_headers(site, true).iter().any(|(name, _)| name == "Strict-Transport-Security");
-    assert!(kept(&site) && !kept_headers(&site, false).iter().any(|(name, _)| name == "Strict-Transport-Security"));
     std::fs::write(&mark, "").unwrap();
-    assert!(!kept(&site));
 
     let socket = socket_for(proxy_of(&dir).root());
     let _fake = fake_runner(&socket);

@@ -574,6 +574,43 @@ fn the_kept_versions_older_than_the_live_one_are_the_way_back() {
     assert!(SiteInfo::from_json(&json).unwrap().older.is_empty());
 }
 
+/// While the pages of a new version are made, visitors get the one before: that is what a server says is live, and the way back leads to it
+/// and not to the version below it, whichever way the new one came.
+#[test]
+fn the_way_back_from_a_version_that_is_held_back_is_the_one_that_visitors_get() {
+    let bench = bench();
+    let roots: Vec<[u8; 32]> = (1..=3).map(|n| add(&bench, n, &format!("<h1>{n}</h1>"))).collect();
+    let mut holder = crate::serving::Holder::take(&bench.store).unwrap();
+    holder.tell(Some(2), Some(3));
+    let plan = crate::plan::Plan { mode: crate::plan::Mode::Staged, rollout: Some(crate::plan::Rollout { new: roots[2], old: Some(roots[1]), percent: 100, issued: 5 }), grants: Vec::new() };
+    let plan_at_100 = plan.clone();
+    // By a push (`state/current` names it already), and by a rollout that says 100 percent.
+    for (named, plan) in [(3, None), (2, Some(plan))] {
+        bench.store.set_current(&version_name(named, &roots[named as usize - 1])).unwrap();
+        if let Some(plan) = plan {
+            plan.save(&bench.store).unwrap();
+        }
+        let info = &collect(&bench.proxy, NOW, None).unwrap()[0];
+        assert_eq!(info.live.as_ref().map(|live| live.version), Some(2), "state/current names {named}");
+        let back = info.way_back().unwrap();
+        assert_eq!((back.from_number, back.to_number, back.to_root), (Some(3), Some(2), hex(&roots[1])));
+    }
+    // Back from 3, which is live and broken, to 2, whose app is still starting: asked for again, it is the same way.
+    bench.store.set_current(&version_name(3, &roots[2])).unwrap();
+    holder.tell(Some(3), Some(2));
+    let back_to_two = crate::plan::Rollout { new: roots[2], old: Some(roots[1]), percent: 0, issued: 6 };
+    crate::plan::Plan { mode: crate::plan::Mode::Staged, rollout: Some(back_to_two), grants: Vec::new() }.save(&bench.store).unwrap();
+    let info = &collect(&bench.proxy, NOW, None).unwrap()[0];
+    assert_eq!(info.live.as_ref().map(|live| live.version), Some(3));
+    let back = info.way_back().unwrap();
+    assert_eq!((back.from_number, back.to_number, back.to_root), (Some(3), Some(2), hex(&roots[1])));
+    bench.store.set_current(&version_name(2, &roots[1])).unwrap();
+    plan_at_100.save(&bench.store).unwrap();
+    drop(holder);
+    let info = &collect(&bench.proxy, NOW, None).unwrap()[0];
+    assert_eq!(info.rollout.as_ref().map(|rollout| rollout.percent), Some(100), "no server runs: the files say how it stands");
+}
+
 #[test]
 fn the_versions_the_servers_name_are_found_by_number_and_a_number_with_two_contents_is_refused() {
     let mut one = info("a.test", Some(7));

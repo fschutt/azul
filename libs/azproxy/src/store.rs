@@ -481,8 +481,8 @@ impl Store {
         dir.file_name()?.to_str()?.split_once('-')?.0.parse().ok()
     }
 
-    /// Removes the versions past the newest `keep`, never the live one and never the one `state/current` names (another
-    /// process may have put that one in place), never one that the plan of the site names (the two versions of a rollout and
+    /// Removes the versions past the newest `keep`, never the live one, never the one that visitors get from the server that runs (it may
+    /// still make the pages of the live one) and never the one `state/current` names (another process may have put that one in place), never one that the plan of the site names (the two versions of a rollout and
     /// the ones a preview shows), and every half-decoded folder that is older than [`PARTIAL_GRACE`]
     /// (what a run that stopped left; a younger one may be a decode that is still running in another process). Only
     /// folders of this store's `versions` are touched.
@@ -495,10 +495,11 @@ impl Store {
         let named = self.current().ok().flatten().and_then(|dir| dir.file_name().map(|name| name.to_string_lossy().to_string()));
         // A plan that cannot be read may name any version: none is removed then.
         let planned: Option<Vec<String>> = crate::plan::Plan::load(self).ok().map(|plan| plan.roots().iter().map(|root| format!("-{}", hex(root))).collect());
+        let served = crate::serving::read(self).filter(|_| crate::serving::held(self));
         let names = self.versions();
         let surplus = if planned.is_some() { names.len().saturating_sub(keep.max(1)) } else { 0 };
         let planned = planned.unwrap_or_default();
-        for name in names.iter().take(surplus).filter(|name| name.as_str() != live && Some(name.as_str()) != named.as_deref() && !planned.iter().any(|tail| name.ends_with(tail.as_str()))) {
+        for name in names.iter().take(surplus).filter(|name| name.as_str() != live && !served.is_some_and(|served| name.split('-').next().and_then(|number| number.parse().ok()) == Some(served)) && Some(name.as_str()) != named.as_deref() && !planned.iter().any(|tail| name.ends_with(tail.as_str()))) {
             let _ = fs::remove_dir_all(self.versions_dir().join(name));
         }
         for entry in fs::read_dir(self.versions_dir()).into_iter().flatten().flatten() {

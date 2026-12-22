@@ -5,6 +5,9 @@
 //! (`version N`) and holds the lock of the operating system on that file for as long as it runs. `accept` waits until the file names
 //! its version, at most [`WAIT_SECONDS`]. When no process holds the lock, no server runs for the site, and nothing is waited for: the
 //! server takes the version when it starts.
+//!
+//! A version whose pages are made before it goes live ([`crate::kept::deploy`]) stands in the file as `next N` meanwhile: `accept` says so and
+//! does not wait for it.
 
 use std::{
     fs::{File, OpenOptions, TryLockError},
@@ -29,7 +32,7 @@ pub fn file_of(store: &Store) -> PathBuf {
 #[derive(Debug)]
 pub struct Holder {
     file: File,
-    told: Option<u64>,
+    told: Option<(u64, Option<u64>)>,
 }
 
 impl Holder {
@@ -47,16 +50,16 @@ impl Holder {
         Some(Holder { file, told: None })
     }
 
-    /// Writes the version the server answers with, when it is not the one written last.
-    pub fn tell(&mut self, live: Option<u64>) {
+    /// Writes the version the server answers with, and the one it makes ready, when they are not the ones written last.
+    pub fn tell(&mut self, live: Option<u64>, next: Option<u64>) {
         let Some(version) = live else { return };
-        if self.told == Some(version) {
+        if self.told == Some((version, next)) {
             return;
         }
-        let text = format!("version {version}\n");
+        let text = format!("version {version}\n{}", next.map_or_else(String::new, |next| format!("next {next}\n")));
         let written = self.file.set_len(0).and_then(|()| self.file.seek(SeekFrom::Start(0))).and_then(|_| self.file.write_all(text.as_bytes()));
         if written.is_ok() {
-            self.told = Some(version);
+            self.told = Some((version, next));
         }
     }
 }
@@ -68,6 +71,8 @@ pub enum Taken {
     Answers,
     /// No server runs for the site.
     NoServer,
+    /// The server makes the pages of the version and then answers with it.
+    Prepares,
     /// A server runs and did not answer with it within the wait.
     NotYet,
 }
@@ -75,9 +80,20 @@ pub enum Taken {
 /// The version the file names.
 #[must_use]
 pub fn read(store: &Store) -> Option<u64> {
+    line(store, "version ")
+}
+
+fn line(store: &Store, name: &str) -> Option<u64> {
     let mut text = String::new();
-    File::open(file_of(store)).ok()?.take(64).read_to_string(&mut text).ok()?;
-    text.trim().strip_prefix("version ")?.parse().ok()
+    File::open(file_of(store)).ok()?.take(128).read_to_string(&mut text).ok()?;
+    text.lines().find_map(|line| line.strip_prefix(name))?.parse().ok()
+}
+
+/// The version that visitors get and the one that is made ready beside it, while the server holds one back.
+#[must_use]
+pub fn held_back(store: &Store) -> Option<(u64, u64)> {
+    let pair = (line(store, "version ")?, line(store, "next ")?);
+    held(store).then_some(pair)
 }
 
 /// Whether a process holds the lock of the file: a server runs for the site.
@@ -97,6 +113,9 @@ pub fn wait_for(store: &Store, version: u64, wait: Duration) -> Taken {
         }
         if read(store).is_some_and(|serving| serving >= version) {
             return Taken::Answers;
+        }
+        if line(store, "next ").is_some_and(|next| next >= version) {
+            return Taken::Prepares;
         }
         if Instant::now() >= deadline {
             return Taken::NotYet;

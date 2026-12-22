@@ -306,48 +306,86 @@ pub(crate) fn without_own_cookies(headers: &mut Vec<(String, String)>) {
     headers.retain(|(name, value)| !(name.eq_ignore_ascii_case("cookie") && value.is_empty()));
 }
 
+/// What the settings of a site say about an address, whoever asks.
+enum Stands {
+    /// Settings cannot be read: nobody sees anything.
+    Closed,
+    Open,
+    /// The folder of the proxy, on a site with a sign-in.
+    Ours,
+    /// Only who has signed in.
+    SignIn(Arc<Site>),
+    /// Only who has signed in, and that at another host of the site: these are its settings.
+    SignInThere(Arc<Site>),
+}
+
+fn stands(shared: &Shared, request: &http::Request) -> Stands {
+    let Ok(own) = shared.visitor.in_front() else { return Stands::Closed };
+    let others = shared.beside();
+    if own.is_none() && others.is_empty() {
+        return Stands::Open;
+    }
+    let (files, pages) = files_of(shared, request);
+    // What the proxy answers under this folder it has answered before it asks here. Nothing of the site and no app is there.
+    let ours = request.path == "/_azl" || request.path.starts_with("/_azl/");
+    if let Some(site) = own {
+        if ours {
+            return Stands::Ours;
+        }
+        if Visitor::needs_sign_in(&site, request, &files, &pages) {
+            return Stands::SignIn(site);
+        }
+    }
+    // `www.example.org` beside `example.org`: the same pages, and settings for each host. What closes a page at one of them closes it at all
+    // of them, or whoever closed the one would show it at the other.
+    for other in others {
+        let site = match other.visitor.in_front() {
+            Err(super::Closed) => return Stands::Closed,
+            Ok(None) => continue,
+            Ok(Some(site)) => site,
+        };
+        if ours {
+            return Stands::Ours;
+        }
+        if Visitor::needs_sign_in(&site, request, &files, &pages) {
+            return Stands::SignInThere(site);
+        }
+    }
+    Stands::Open
+}
+
+/// Whether everybody may see what is at `path` (as it was sent, without the query), by the same judgement as [`guard`]. The memory of the pages
+/// ([`crate::kept`]) asks it for each request that it answers, because it answers before [`guard`] is asked, and before it has a page made.
+pub(crate) fn is_for_everybody(shared: &Shared, path: &str) -> bool {
+    // Nothing to judge: no settings here, and no other host that could have some.
+    if shared.visitor.is_open() && shared.is_alone() {
+        return true;
+    }
+    http::parse(format!("GET {path} HTTP/1.1\r\nHost: x").as_bytes()).is_ok_and(|request| matches!(stands(shared, &request), Stands::Open))
+}
+
 /// Whether a request may be answered from the site. The two places that answer with content ask this themselves, with the request that they
 /// answer: the files (`from_site` in [`crate::server`]) and the app ([`crate::app::serve`]). So there is no second reading of a request that
-/// could see another path or another site, and a request that nobody could read reaches neither.
+/// could see another path or another site, and a request that nobody could read reaches neither. The third place is the memory of the pages, which
+/// holds only what everybody may see ([`is_for_everybody`]).
 pub(crate) fn guard(shared: &Shared, request: &http::Request, method: &str, extras: &http::Extras, now: u64) -> Guard {
     let visitor = &shared.visitor;
     let refused = |mut response: Response| {
         response.send_body = method != "HEAD";
         Guard::Refused(Box::new(response))
     };
-    if visitor.is_broken() {
-        return refused(closed(now));
-    }
-    let closed_site = |visitor: &Visitor| visitor.site().filter(|site| site.settings().mode != Mode::Anonymous);
-    let (own, others) = (closed_site(visitor), shared.beside());
-    if own.is_none() && others.is_empty() {
-        return Guard::Open;
-    }
-    let (files, pages) = files_of(shared, request);
-    let under_azl = request.path == "/_azl" || request.path.starts_with("/_azl/");
     let query = || request.query.as_deref().map(|query| format!("?{query}")).unwrap_or_default();
-    let Some(site) = own.filter(|site| under_azl || Visitor::needs_sign_in(site, request, &files, &pages)) else {
-        // `www.example.org` beside `example.org`: the same pages, and settings for each host. What closes a page at one of them closes it at all
-        // of them, or whoever closed the one would show it at the other. A session belongs to its host, so the visitor signs in there.
-        for other in others {
-            if other.visitor.is_broken() {
-                return refused(closed(now));
-            }
-            let Some(site) = closed_site(&other.visitor) else { continue };
-            if under_azl {
-                return refused(error(404, "not-found", now));
-            }
-            if Visitor::needs_sign_in(&site, request, &files, &pages) {
-                let there = format!("https://{}{}", site.ring().access().site, own_path(Some(&format!("{}{}", request.sent, query()))));
-                return refused(if method == "GET" && extras.page { go(&there, now) } else { error(401, "sign-in", now) });
-            }
+    let site = match stands(shared, request) {
+        Stands::Closed => return refused(closed(now)),
+        Stands::Open => return Guard::Open,
+        Stands::Ours => return refused(error(404, "not-found", now)),
+        // A session belongs to its host, so the visitor signs in there.
+        Stands::SignInThere(site) => {
+            let there = format!("https://{}{}", site.ring().access().site, own_path(Some(&format!("{}{}", request.sent, query()))));
+            return refused(if method == "GET" && extras.page { go(&there, now) } else { error(401, "sign-in", now) });
         }
-        return Guard::Open;
+        Stands::SignIn(site) => site,
     };
-    // What the proxy answers under this folder it has answered before it asks here. Nothing of the site and no app is there.
-    if under_azl {
-        return refused(error(404, "not-found", now));
-    }
     match visitor.current(&site, extras.session.as_deref(), now) {
         Ok(Some(_)) => Guard::Private,
         // A person who opens a page is sent to the sign-in; a script, a picture or a form is told that there is none.

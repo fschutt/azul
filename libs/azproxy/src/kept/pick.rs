@@ -1,0 +1,290 @@
+//! The pages that a deploy renders when the publisher names none, and the files that a page loads: read from the finished pages of the site,
+//! with a reader that knows tags and attributes and nothing more.
+
+use std::collections::HashSet;
+
+/// The most links that are read from one page, and the most bytes of an address.
+const MOST_LINKS: usize = 2_000;
+const MOST_ADDRESS: usize = 1_024;
+/// The ends of names that are files and no pages.
+static FILES: [&str; 46] = [
+    ".css", ".js", ".mjs", ".map", ".json", ".xml", ".txt", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg", ".ico", ".bmp", ".woff", ".woff2", ".ttf", ".otf", ".eot", ".mp3", ".mp4", ".webm", ".ogg", ".wav", ".mov", ".pdf", ".zip", ".gz", ".tar", ".7z", ".rar", ".exe",
+    ".dmg", ".apk", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".csv", ".ics", ".vcf", ".wasm",
+];
+/// Parts of an address that do something, or lead behind a login.
+static NOT_FOR_A_LOOK: [&str; 14] = ["/wp-admin", "/wp-login", "/wp-json", "/xmlrpc.php", "/wp-cron.php", "/logout", "/login", "/signin", "/signout", "/admin", "/cart", "/checkout", "/_azl/", "/cgi-bin"];
+
+/// Where a page was found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum By {
+    /// The publisher names it.
+    Listed,
+    Front,
+    /// A link inside the menu of the front page.
+    Menu,
+    /// Any other link of the front page: the newest posts stand there.
+    Link,
+    Sitemap,
+    Feed,
+}
+
+impl By {
+    /// The word in the report.
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            By::Listed => "listed",
+            By::Front => "front",
+            By::Menu => "menu",
+            By::Link => "link",
+            By::Sitemap => "sitemap",
+            By::Feed => "feed",
+        }
+    }
+}
+
+/// What a page points to on its own host.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Links {
+    /// Links to pages, those in `<nav>` and `<header>` first, each once.
+    pub pages: Vec<(By, String)>,
+    /// The scripts, styles, fonts and pictures that the page loads.
+    pub files: Vec<String>,
+}
+
+/// A tag: its name in small letters and its attributes as text.
+struct Tag<'a> {
+    name: String,
+    closes: bool,
+    attributes: &'a str,
+}
+
+/// The tags of a text of HTML. Comments, scripts and styles are passed by: what they hold is no tag.
+struct Tags<'a> {
+    rest: &'a str,
+}
+
+impl<'a> Iterator for Tags<'a> {
+    type Item = Tag<'a>;
+
+    fn next(&mut self) -> Option<Tag<'a>> {
+        loop {
+            let at = self.rest.find('<')?;
+            self.rest = &self.rest[at + 1..];
+            if let Some(comment) = self.rest.strip_prefix("!--") {
+                self.rest = comment.split_once("-->").map_or("", |(_, after)| after);
+                continue;
+            }
+            let (closes, text) = self.rest.strip_prefix('/').map_or((false, self.rest), |text| (true, text));
+            let name: String = text.chars().take_while(char::is_ascii_alphanumeric).take(16).collect::<String>().to_ascii_lowercase();
+            if name.is_empty() {
+                continue;
+            }
+            let inside = &text[name.len()..];
+            let end = end_of_tag(inside)?;
+            self.rest = &inside[end + 1..];
+            if !closes && matches!(name.as_str(), "script" | "style") {
+                // Up to its end tag: `<` in a script begins no tag.
+                let close = format!("</{name}");
+                let skip = self.rest.as_bytes().windows(close.len()).position(|window| window.eq_ignore_ascii_case(close.as_bytes())).unwrap_or(self.rest.len());
+                self.rest = &self.rest[skip..];
+            }
+            return Some(Tag { name, closes, attributes: &inside[..end] });
+        }
+    }
+}
+
+/// The place of the `>` that ends a tag: one inside quotes does not.
+fn end_of_tag(text: &str) -> Option<usize> {
+    let mut quote = None;
+    for (at, byte) in text.bytes().enumerate() {
+        match (quote, byte) {
+            (Some(open), byte) if byte == open => quote = None,
+            (None, b'"' | b'\'') => quote = Some(byte),
+            (None, b'>') => return Some(at),
+            _ => {}
+        }
+    }
+    None
+}
+
+impl Tag<'_> {
+    /// The value of an attribute, with its character references written out.
+    fn value(&self, wanted: &str) -> Option<String> {
+        let mut rest = self.attributes;
+        loop {
+            rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '/');
+            let len = rest.find(|c: char| c.is_whitespace() || c == '=' || c == '/').unwrap_or(rest.len());
+            if len == 0 {
+                return None;
+            }
+            let name = &rest[..len];
+            rest = rest[len..].trim_start();
+            let value = if let Some(after) = rest.strip_prefix('=') {
+                let after = after.trim_start();
+                let (value, left) = match after.chars().next() {
+                    Some(quote @ ('"' | '\'')) => after[1..].split_once(quote).unwrap_or((&after[1..], "")),
+                    _ => after.split_at(after.find(char::is_whitespace).unwrap_or(after.len())),
+                };
+                rest = left;
+                value
+            } else {
+                ""
+            };
+            if name.eq_ignore_ascii_case(wanted) {
+                return Some(plain(value));
+            }
+        }
+    }
+}
+
+/// The character references that stand in addresses, written out.
+fn plain(text: &str) -> String {
+    let mut out = text.trim().to_string();
+    for (reference, letter) in [("&#038;", "&"), ("&#38;", "&"), ("&#x26;", "&"), ("&#039;", "'"), ("&#39;", "'"), ("&quot;", "\""), ("&amp;", "&")] {
+        if out.contains(reference) {
+            out = out.replace(reference, letter);
+        }
+    }
+    out
+}
+
+/// The address of `link`, found on the page `on` (a path with its query) of `host`, as a path with its query on the same host; `None` for
+/// one that leads elsewhere or is none.
+#[must_use]
+pub fn resolve(host: &str, on: &str, link: &str) -> Option<String> {
+    let link = link.split('#').next().unwrap_or("").trim();
+    if link.is_empty() || link.len() > MOST_ADDRESS {
+        return None;
+    }
+    let after_scheme = ["https:", "http:"].iter().find_map(|scheme| link.get(..scheme.len()).filter(|start| start.eq_ignore_ascii_case(scheme)).map(|_| &link[scheme.len()..]));
+    let of_host = after_scheme.or(Some(link)).and_then(|rest| rest.strip_prefix("//"));
+    let local = match (of_host, after_scheme) {
+        (Some(rest), _) => {
+            let end = rest.find(['/', '?']).unwrap_or(rest.len());
+            let name = rest[..end].split(':').next().unwrap_or("");
+            if !name.eq_ignore_ascii_case(host) {
+                return None;
+            }
+            if rest[end..].starts_with('/') { rest[end..].to_string() } else { format!("/{}", &rest[end..]) }
+        }
+        // `https:page` is nothing that anybody writes.
+        (None, Some(_)) => return None,
+        (None, None) if link.starts_with('/') => link.to_string(),
+        (None, None) if link.starts_with('?') => format!("{}{link}", on.split('?').next().unwrap_or("/")),
+        // `mailto:`, `tel:`, `javascript:`, `data:`.
+        (None, None) if link.split(['/', '?']).next().is_some_and(|first| first.contains(':')) => return None,
+        (None, None) => {
+            let path = on.split('?').next().unwrap_or("/");
+            format!("{}{link}", &path[..path.rfind('/').map_or(0, |at| at + 1)])
+        }
+    };
+    let (path, query) = local.split_once('?').map_or((local.as_str(), None), |(path, query)| (path, Some(query)));
+    let mut parts: Vec<&str> = Vec::new();
+    let last = path.split('/').count() - 1;
+    for (at, part) in path.split('/').enumerate().skip(1) {
+        match part {
+            "." | ".." => {
+                if part == ".." {
+                    parts.pop();
+                }
+                if at == last {
+                    parts.push("");
+                }
+            }
+            "" if at != last => {}
+            part => parts.push(part),
+        }
+    }
+    let mut out = String::new();
+    for byte in format!("/{}{}", parts.join("/"), query.map_or_else(String::new, |query| format!("?{query}"))).bytes() {
+        // What a browser would encode as well.
+        if byte.is_ascii_graphic() && !matches!(byte, b'"' | b'<' | b'>' | b'\\' | b'^' | b'`' | b'{' | b'|' | b'}') {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    Some(out)
+}
+
+/// Whether an address is one that a person would open to read it: no file, nothing that does something, nothing behind a login.
+#[must_use]
+pub fn is_a_page(address: &str) -> bool {
+    let path = address.split('?').next().unwrap_or("").to_ascii_lowercase();
+    !FILES.iter().any(|end| path.ends_with(end)) && !NOT_FOR_A_LOOK.iter().any(|part| path.contains(part))
+}
+
+/// What the page `on` of `host` points to.
+#[must_use]
+pub fn links(host: &str, on: &str, html: &str) -> Links {
+    let mut found = Links::default();
+    let (mut seen, mut rest) = (HashSet::new(), Vec::new());
+    let mut menus = 0usize;
+    for tag in (Tags { rest: html }) {
+        if seen.len() >= MOST_LINKS {
+            break;
+        }
+        match (tag.name.as_str(), tag.closes) {
+            ("nav" | "header", false) => menus += 1,
+            ("nav" | "header", true) => menus = menus.saturating_sub(1),
+            ("a" | "area", false) => {
+                let nofollow = tag.value("rel").is_some_and(|rel| rel.to_ascii_lowercase().contains("nofollow"));
+                let Some(address) = tag.value("href").filter(|_| !nofollow).and_then(|link| resolve(host, on, &link)).filter(|address| is_a_page(address)) else { continue };
+                if seen.insert(address.clone()) {
+                    if menus > 0 { found.pages.push((By::Menu, address)) } else { rest.push((By::Link, address)) }
+                }
+            }
+            ("link", false) => {
+                let rel = tag.value("rel").unwrap_or_default().to_ascii_lowercase();
+                let Some(address) = tag.value("href").and_then(|link| resolve(host, on, &link)) else { continue };
+                if rel.split_whitespace().any(|word| matches!(word, "stylesheet" | "icon" | "preload" | "modulepreload" | "manifest" | "apple-touch-icon")) {
+                    if seen.insert(address.clone()) {
+                        found.files.push(address);
+                    }
+                } else if rel.contains("alternate") && tag.value("type").is_some_and(|kind| kind.contains("rss") || kind.contains("atom")) && seen.insert(address.clone()) {
+                    rest.push((By::Feed, address));
+                }
+            }
+            ("script" | "img" | "source", false) => {
+                if let Some(address) = tag.value("src").and_then(|link| resolve(host, on, &link)) {
+                    if seen.insert(address.clone()) {
+                        found.files.push(address);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    found.pages.extend(rest);
+    found
+}
+
+/// The pages and the further lists of a sitemap: `(address, date)`, the newest first, and the addresses of other sitemaps.
+#[must_use]
+pub fn sitemap(host: &str, xml: &str) -> (Vec<String>, Vec<String>) {
+    let inside = |text: &str, tag: &str| -> Option<String> {
+        let (_, after) = text.split_once(&format!("<{tag}>"))?;
+        Some(plain(after.split_once(&format!("</{tag}>"))?.0))
+    };
+    let of = |item: &str| -> Vec<(String, String)> {
+        let mut found: Vec<(String, String)> = xml
+            .split(&format!("<{item}>"))
+            .skip(1)
+            .take(MOST_LINKS)
+            .filter_map(|part| {
+                let part = part.split(&format!("</{item}>")).next()?;
+                Some((inside(part, "lastmod").unwrap_or_default(), resolve(host, "/", &inside(part, "loc")?)?))
+            })
+            .collect();
+        // The dates are written so that their texts are in order.
+        found.sort_by(|a, b| b.0.cmp(&a.0));
+        found
+    };
+    let addresses = |list: Vec<(String, String)>| list.into_iter().map(|(_, address)| address).collect::<Vec<_>>();
+    (addresses(of("url")).into_iter().filter(|address| is_a_page(address)).collect(), addresses(of("sitemap")))
+}
+
+#[cfg(test)]
+#[path = "pick_test.rs"]
+mod tests;

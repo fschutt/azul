@@ -6,15 +6,15 @@
 //! are never evicted. When unpinned memory pressure exceeds `total_memory_bytes`, eviction runs
 //! in strict order:
 //!
-//! 1. Unpinned sites' `app_cache` (FIFO oldest first)
+//! 1. The pages of the apps of unpinned sites (the ones asked for least recently first)
 //! 2. Unpinned sites' `previous` body buffers (`without_bodies()`)
 //! 3. Unpinned sites' live body buffers (LRU site first, keeping the index in RAM so bodies serve from disk)
-//! 4. Last resort: pinned sites' `app_cache` (FIFO oldest first)
+//! 4. Last resort: the pages of the apps of pinned sites
 //!
 //! Pinned sites' static bodies are never evicted. A page of an app cache makes room among the app caches only (passes 1 and 4).
 //!
 //! Lock discipline: `MemoryPool`'s internal mutex is never held while calling into `Shared` or
-//! `appcache::Cache`, so eviction and cache reservation cannot deadlock.
+//! `kept::Kept`, so eviction and cache reservation cannot deadlock.
 
 use std::{
     collections::{BTreeMap, HashSet},
@@ -34,7 +34,7 @@ use azlin_sdt::{
 };
 
 use crate::{
-    appcache,
+    kept,
     limits::Limits,
     server::Shared,
     site::{index_memory, COMPLETE_FILE, ETAG_BYTES, META_FILE, PIN_FILE_BYTES, PIN_SMALL_BYTES, SITE_HEADER},
@@ -512,7 +512,7 @@ impl MemoryPool {
     pub fn register(&self, host: &str, pinned: bool, shared: &Arc<Shared>) {
         shared.set_pinned(pinned);
         let (index_bytes, body_bytes) = shared.memory_usage();
-        let app_cache_bytes = shared.app_cache.size().1 as u64;
+        let app_cache_bytes = shared.kept.size().1 as u64;
         let last_hit = shared.last_hit();
         let mut inner = self.lock();
         let account = inner.sites.entry(host.to_string()).or_default();
@@ -594,7 +594,7 @@ impl MemoryPool {
         for (host, shared) in handles {
             let Some(shared) = shared else { continue };
             let (index_bytes, body_bytes) = shared.memory_usage();
-            let app_cache_bytes = shared.app_cache.size().1 as u64;
+            let app_cache_bytes = shared.kept.size().1 as u64;
             let last_hit = shared.last_hit();
             readings.push((host, index_bytes, body_bytes, app_cache_bytes, last_hit));
         }
@@ -647,10 +647,10 @@ impl MemoryPool {
 
     /// Evicts up to `needed` bytes (stopping once `used + needed <= total_bytes` or no evictable bytes remain)
     /// in strict priority order:
-    /// 1. unpinned sites' `app_cache` (oldest site first, FIFO within each cache),
+    /// 1. the pages of the apps of unpinned sites (oldest site first, least recently asked for first),
     /// 2. unpinned sites' `previous` body buffers,
     /// 3. unpinned sites' live body buffers (LRU site first, index stays in RAM),
-    /// 4. last resort: pinned sites' `app_cache` (FIFO within each cache).
+    /// 4. last resort: the pages of the apps of pinned sites.
     ///
     /// Pinned sites' static bodies are never evicted.
     /// Returns the total bytes reclaimed.
@@ -697,7 +697,7 @@ impl MemoryPool {
             if want == 0 {
                 return reclaimed;
             }
-            let (count, freed) = shared.app_cache.evict_bytes(want as usize);
+            let (count, freed) = shared.kept.evict_bytes(want as usize);
             if freed > 0 {
                 let freed = freed as u64;
                 reclaimed = reclaimed.saturating_add(freed);
@@ -752,7 +752,7 @@ impl MemoryPool {
             if want == 0 {
                 return reclaimed;
             }
-            let (count, freed) = shared.app_cache.evict_bytes(want as usize);
+            let (count, freed) = shared.kept.evict_bytes(want as usize);
             if freed > 0 {
                 let freed = freed as u64;
                 reclaimed = reclaimed.saturating_add(freed);
@@ -797,7 +797,7 @@ impl MemoryPool {
     }
 }
 
-impl appcache::Budget for MemoryPool {
+impl kept::Budget for MemoryPool {
     fn reserve(&self, host: &str, bytes: u64) -> bool {
         let over = {
             let inner = self.lock();
