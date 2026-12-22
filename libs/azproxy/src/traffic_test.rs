@@ -168,6 +168,14 @@ fn an_app_that_starts_is_no_failure_of_its_version() {
     traffic.judge([2, 1], 200, None);
     (0..40).for_each(refused);
     assert_eq!(traffic.crowds(2, 1).0, Crowd::default());
+    // It answers, and starts anew: its refusals say nothing again, until it is there.
+    traffic.count(2, 200, ms(1), Way::App { asked: false }, Fault::None, from(1));
+    traffic.starts(2);
+    (0..40).for_each(refused);
+    assert_eq!(traffic.crowds(2, 1).0, Crowd { visitors: 1, failed: 0 });
+    traffic.count(2, 200, ms(1), Way::App { asked: false }, Fault::None, from(1));
+    (0..40).for_each(refused);
+    assert_eq!(traffic.crowds(2, 1).0, Crowd { visitors: 40, failed: 40 });
     // An app that does not start in its time is a failure.
     traffic.judge([3, 1], 300, None);
     held(&traffic.version(3).judged).as_mut().unwrap().until = Instant::now();

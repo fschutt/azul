@@ -53,6 +53,8 @@ fn version_of(dir: &TempDir, number: u64, text: &str) -> Site {
 struct Fake {
     seen: Arc<Mutex<Vec<String>>>,
     state: Arc<Mutex<(u16, String)>>,
+    /// The version that the answers come from; 0: they do not say.
+    from: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Fake {
@@ -66,9 +68,9 @@ impl Fake {
 }
 
 fn fake_runner(socket: &Path) -> Fake {
-    let fake = Fake { seen: Arc::new(Mutex::new(Vec::new())), state: Arc::new(Mutex::new((404, r#"{"error":"none is announced"}"#.to_string()))) };
+    let fake = Fake { seen: Arc::new(Mutex::new(Vec::new())), state: Arc::new(Mutex::new((404, r#"{"error":"none is announced"}"#.to_string()))), from: Arc::default() };
     let listener = UnixListener::bind(socket).unwrap();
-    let (seen, state) = (Arc::clone(&fake.seen), Arc::clone(&fake.state));
+    let (seen, state, from) = (Arc::clone(&fake.seen), Arc::clone(&fake.state), Arc::clone(&fake.from));
     thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
@@ -86,7 +88,12 @@ fn fake_runner(socket: &Path) -> Fake {
                     seen.push(format!("{} {} cookie={}", request.method, request.target, header("Cookie")));
                     seen.len()
                 };
-                let _ = raw::write_answer(&mut stream, 200, &[("Content-Type", "text/html".to_string())], format!("page {count}").as_bytes());
+                let mut headers = vec![("Content-Type", "text/html".to_string())];
+                match from.load(std::sync::atomic::Ordering::SeqCst) {
+                    0 => {}
+                    number => headers.push(("X-Azrun-Version", number.to_string())),
+                }
+                let _ = raw::write_answer(&mut stream, 200, &headers, format!("page {count}").as_bytes());
             } else if request.header("X-Azrun-Site").is_some() {
                 seen.lock().unwrap().push(format!(
                     "{} {} site={} version={} proto={} for={} host={} body={body}",
@@ -404,6 +411,55 @@ fn a_preview_on_a_copy_that_goes_live_is_announced_and_not_switched_to() {
     }
 }
 
+/// The version that was live until now answers for the site until the new one is ready: it was stopped in the look that announced the new one,
+/// and the visitors of a WordPress had an error for as long as the new one took to start.
+#[test]
+fn the_old_version_is_stopped_when_the_new_one_is_live_and_not_before() {
+    let dir = TempDir::new("app");
+    let store = store_of(&dir);
+    let fake = fake_runner(&socket_for(proxy_of(&dir).root()));
+    let shared = Shared::new(Some(version(&dir, 2)));
+    let mut last = String::new();
+    let mut look = |live: &str, versions: &str| {
+        let before = fake.seen().len();
+        fake.says(200, &format!(r#"{{"sites":{{"{HOST}":{{"live":{live},"versions":[{versions}]}}}}}}"#));
+        sync(&store, &shared, 100, &mut last, &mut |_| {});
+        fake.seen().split_off(before + 1)
+    };
+    let first = r#"{"version":1,"state":"ready","own_folders":false}"#;
+    let second = |state: &str| format!(r#"{first},{{"version":2,"state":"{state}","own_folders":false}}"#);
+    let announced = look("1", first);
+    assert!(announced.len() == 1 && announced[0].starts_with("POST /v1/version "), "{announced:?}");
+    assert_eq!(look("1", &second("starting")), Vec::<String>::new());
+    assert_eq!(look("1", &second("failed")), Vec::<String>::new(), "a new version that does not start takes the site with it no more");
+    // Another version that nobody is shown goes at once, and so does the old one when the new one is live.
+    let other = look("1", &format!(r#"{},{{"version":7,"state":"ready"}}"#, second("starting")));
+    assert!(other.len() == 1 && other[0].contains("\"version\":7"), "{other:?}");
+    let done = look("2", &second("ready"));
+    assert!(done.len() == 1 && done[0].starts_with("POST /v1/stop") && done[0].contains("\"version\":1"), "{done:?}");
+}
+
+/// The version that was called live and is a preview now is announced again, also when it has the right folders: the runner would let it go live
+/// as soon as it is ready.
+#[test]
+fn a_version_that_is_to_go_live_by_itself_and_is_a_preview_now_is_announced_again() {
+    let dir = TempDir::new("app");
+    let store = store_of(&dir);
+    let fake = fake_runner(&socket_for(proxy_of(&dir).root()));
+    let shared = Shared::new(Some(version(&dir, 1)));
+    let preview = crate::rollout::Preview { token: crate::plan::token_hash(HOST, "tok1"), until: 1_000, site: Arc::new(version(&dir, 2)) };
+    shared.set_picture(crate::rollout::Picture { host: HOST.to_string(), previews: vec![preview], ..crate::rollout::Picture::default() });
+    let mut last = String::new();
+    for (next, asks) in [("2", 1), ("null", 0)] {
+        let before = fake.seen().len();
+        fake.says(200, &format!(r#"{{"sites":{{"{HOST}":{{"live":1,"wanted_live":{next},"versions":[{{"version":1,"state":"ready"}},{{"version":2,"state":"starting"}}]}}}}}}"#));
+        sync(&store, &shared, 100, &mut last, &mut |_| {});
+        let seen = fake.seen().split_off(before + 1);
+        assert_eq!(seen.len(), asks, "{next}: {seen:?}");
+        assert!(seen.iter().all(|line| line.starts_with("POST /v1/version ") && line.contains(r#""mode":"preview""#)), "{seen:?}");
+    }
+}
+
 #[test]
 fn a_site_without_an_app_and_a_proxy_without_a_runner_are_silent() {
     let dir = TempDir::new("app");
@@ -501,6 +557,16 @@ fn a_page_of_the_app_is_kept_for_ttl_and_dropped_by_a_change() {
     assert_eq!(shared.app_cache.size().0, 0, "a change drops every page");
     assert!(get("/page/a?x=1", "").ends_with("page 10"));
 
+    // While a new version starts the one before answers for the site: its page is not kept as one of the new version.
+    fake.from.store(9, std::sync::atomic::Ordering::SeqCst);
+    shared.traffic.sample(100, 0);
+    assert!(get("/page/a?x=5", "").ends_with("page 11") && get("/page/a?x=5", "").ends_with("page 12"));
+    shared.traffic.sample(200, 0);
+    let counted = |number: u64| shared.traffic.window(number, 100, 200).requests;
+    assert_eq!((counted(9), counted(1)), (2, 0), "and it is counted for the version that answered");
+    fake.from.store(1, std::sync::atomic::Ordering::SeqCst);
+    assert!(get("/page/a?x=5", "").ends_with("page 13") && get("/page/a?x=5", "").ends_with("page 13"));
+
     // After ttl the kept page is given with its age while one request in the background fetches the next one.
     time.fetch_add(61, std::sync::atomic::Ordering::SeqCst);
     let stale = get("/page/a?x=1", "");
@@ -509,12 +575,12 @@ fn a_page_of_the_app_is_kept_for_ttl_and_dropped_by_a_change() {
     for _ in 0..50 {
         thread::sleep(Duration::from_millis(40));
         fresh = get("/page/a?x=1", "");
-        if fresh.ends_with("page 11") {
+        if fresh.ends_with("page 14") {
             break;
         }
     }
-    assert!(fresh.ends_with("page 11") && fresh.contains("\r\nAge: 0\r\n"), "{fresh} seen={:?}", fake.seen());
-    assert_eq!(fake.seen().len(), 11, "one refresh: {:?}", fake.seen());
+    assert!(fresh.ends_with("page 14") && fresh.contains("\r\nAge: 0\r\n"), "{fresh} seen={:?}", fake.seen());
+    assert_eq!(fake.seen().len(), 14, "one refresh: {:?}", fake.seen());
 
     stop.stop();
     handle.join().unwrap();
@@ -765,7 +831,7 @@ fn the_rules_of_the_version_that_answers_hold_and_not_only_those_of_the_live_one
 
 #[test]
 fn an_answer_is_a_failure_of_the_version_only_when_it_is_its_own() {
-    let of = |status, body_read, refused| fault_of(&bridge::Relayed { status, bytes: 0, refused, body_read });
+    let of = |status, body_read, refused| fault_of(&bridge::Relayed { status, bytes: 0, refused, body_read, version: None });
     assert_eq!(of(200, true, false), Fault::None);
     assert_eq!(of(404, true, false), Fault::None);
     assert_eq!(of(500, true, false), Fault::Version, "the app itself");

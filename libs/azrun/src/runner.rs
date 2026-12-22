@@ -9,7 +9,7 @@
 //! persistent folders of live versions.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
     thread,
     time::{Duration, Instant},
@@ -51,8 +51,30 @@ struct Site {
     had_live: bool,
     /// The version that was announced last as `live` and has not been switched to yet.
     wanted_live: Option<u64>,
+    /// The versions whose switch runs now: its jobs run once, however many ask for it.
+    switching: BTreeSet<u64>,
+    /// The versions that stop to start anew, and as what.
+    anew: BTreeMap<u64, Plan>,
     versions: BTreeMap<u64, Arc<Instance>>,
     schedule: Option<(u64, Arc<Schedule>)>,
+}
+
+/// How often a call that waits for the end of a switch looks.
+const SWITCH_LOOK: Duration = Duration::from_millis(50);
+
+/// The switch to a version runs as long as this is there.
+struct Switching<'a> {
+    runner: &'a Runner,
+    site: &'a str,
+    version: u64,
+}
+
+impl Drop for Switching<'_> {
+    fn drop(&mut self) {
+        if let Some(site) = locked(&self.runner.sites).get_mut(self.site) {
+            site.switching.remove(&self.version);
+        }
+    }
 }
 
 /// The sites of one runner.
@@ -113,28 +135,36 @@ impl Runner {
             None => {
                 let logs = Logs::open(Some(self.ctx.home.join("logs").join(&plan.site)), limits);
                 let gate = Gate::new(usize::try_from(plan.run.limits.concurrency).unwrap_or(1));
-                sites.entry(plan.site.clone()).or_insert(Site { shared: Arc::new(SiteShared { logs, gate }), live: None, had_live: false, wanted_live: None, versions: BTreeMap::new(), schedule: None })
+                sites.entry(plan.site.clone()).or_insert(Site { shared: Arc::new(SiteShared { logs, gate }), live: None, had_live: false, wanted_live: None, switching: BTreeSet::new(), anew: BTreeMap::new(), versions: BTreeMap::new(), schedule: None })
             }
         };
+        // Announced as something else than the live version: it does not go live by itself any more when it is ready.
+        if plan.mode != Mode::Live && site.wanted_live == Some(plan.version) {
+            site.wanted_live = None;
+        }
         // After a start of the runner the live version is announced first and is still starting when its preview comes: it counts as live, or
         // the preview would work on its database.
         let has_live = site.had_live || site.live.is_some() || site.wanted_live.is_some();
-        if let Some(existing) = site.versions.get(&plan.version) {
-            if running(existing) || existing.state() == State::Draining {
+        if let Some(existing) = site.versions.get(&plan.version).cloned() {
+            if running(&existing) || existing.state() == State::Draining {
                 if existing.plan.dir != plan.dir || existing.plan.relay_socket != plan.relay_socket {
                     return Err(ApiError::new(409, format!("version {} of {} runs from {} and the call names {}: a version number names one set of files", plan.version, plan.site, existing.plan.dir.display(), plan.dir.display())));
                 }
-                // What becomes the site, or gets a share of its visitors, works on the folders of the site, and a preview beside a live version
-                // never does. The folders of a process do not change, so the version starts anew.
-                let own = plan.mode == Mode::Preview && has_live && site.live != Some(plan.version) && site.wanted_live != Some(plan.version);
-                if running(existing) && existing.on_own_folders().is_some_and(|have| have != own) {
-                    let existing = Arc::clone(existing);
-                    self.start_anew(&existing, plan);
+                // It is ending to start anew: the last call says as what.
+                if let Some(waiting) = site.anew.get_mut(&plan.version).filter(|_| existing.is_stopping()) {
+                    *waiting = plan;
                     return Ok(existing.view());
                 }
-                if plan.mode == Mode::Live {
-                    site.wanted_live = Some(plan.version);
-                    self.activate_when_ready(&plan.site, plan.version, Arc::clone(existing));
+                // What becomes the site, or gets a share of its visitors, works on the folders of the site, and a preview beside a live version
+                // never does. The folders of a process do not change, so the version starts anew.
+                let own = plan.mode == Mode::Preview && has_live && site.live != Some(plan.version);
+                if running(&existing) && existing.on_own_folders().is_some_and(|have| have != own) {
+                    self.start_anew(site, &existing, plan);
+                    return Ok(existing.view());
+                }
+                // One thread waits for it, however often it is announced.
+                if plan.mode == Mode::Live && site.live != Some(plan.version) && site.wanted_live.replace(plan.version) != Some(plan.version) {
+                    self.activate_when_ready(&plan.site, plan.version, existing.clone());
                 }
                 return Ok(existing.view());
             }
@@ -143,6 +173,7 @@ impl Runner {
             }
             site.versions.remove(&plan.version);
         }
+        site.anew.remove(&plan.version);
         let running_here = site.versions.values().filter(|instance| running(instance)).count();
         if running_here >= limits.instances_per_site {
             return Err(ApiError::new(429, format!("{} already runs {running_here} versions and the most is {}: stop one with azrun stop or wait for a preview to end", plan.site, limits.instances_per_site)));
@@ -169,14 +200,15 @@ impl Runner {
         Ok(view)
     }
 
-    /// Ends the process of a version and starts it again with `plan`, whose mode asks for other folders than the ones it has. The call returns at
-    /// once; a call that comes meanwhile changes nothing.
-    fn start_anew(self: &Arc<Runner>, existing: &Arc<Instance>, plan: Plan) {
+    /// Stops `existing`, whose folders do not go with `plan`, and adds `plan` when it has ended. A call that stops the
+    /// version meanwhile stops the start, too.
+    fn start_anew(self: &Arc<Runner>, site: &mut Site, existing: &Arc<Instance>, plan: Plan) {
+        let (name, version) = (plan.site.clone(), plan.version);
         if existing.is_stopping() {
             return;
         }
-        let version = plan.version;
         existing.logs().line("runner", &format!("v{version} starts anew as {}: a preview and the site do not work on the same folders", plan.mode.word()));
+        site.anew.insert(version, plan);
         existing.stop();
         let (runner, existing) = (Arc::clone(self), Arc::clone(existing));
         let wait = Duration::from_secs(self.ctx.limits.kill_after_seconds + 5);
@@ -184,6 +216,8 @@ impl Runner {
             if !existing.wait_ended(wait) || *locked(&runner.stopped) {
                 return;
             }
+            let plan = locked(&runner.sites).get_mut(&name).and_then(|site| site.anew.remove(&version));
+            let Some(plan) = plan else { return };
             if let Err(error) = runner.add(plan) {
                 existing.logs().line("runner", &format!("v{version} did not start anew: {}", error.text));
             }
@@ -216,24 +250,34 @@ impl Runner {
     /// 404 for an unknown site or version, 409 for a version that is not ready, 424 when a `before-switch` job of the version does
     /// not end with 0 (the old version stays live).
     pub fn switch(self: &Arc<Runner>, site_name: &str, version: u64) -> Result<Value, ApiError> {
-        let (instance, shared) = {
-            let sites = locked(&self.sites);
-            let site = sites.get(site_name).ok_or_else(|| ApiError::new(404, format!("{site_name} is not announced")))?;
+        let (instance, shared) = loop {
+            let mut sites = locked(&self.sites);
+            let site = sites.get_mut(site_name).ok_or_else(|| ApiError::new(404, format!("{site_name} is not announced")))?;
             let instance = site.versions.get(&version).ok_or_else(|| ApiError::new(404, format!("{site_name} has no version {version}")))?;
             if site.live == Some(version) {
                 return Ok(instance.view());
             }
-            (Arc::clone(instance), Arc::clone(&site.shared))
+            if site.switching.contains(&version) {
+                // The runner switches by itself when a live version is ready, and the proxy asks for it, too: the second one waits for the first.
+                drop(sites);
+                thread::sleep(SWITCH_LOOK);
+                continue;
+            }
+            if instance.state() != State::Ready {
+                return Err(ApiError::new(409, format!("version {version} of {site_name} is {}, and a version is switched to when it is ready", instance.state().word())));
+            }
+            // A preview beside a live version works on a copy that is thrown away: as the live version it starts anew on the folders of the site.
+            if instance.on_own_folders() == Some(true) {
+                let mut plan = instance.plan.clone();
+                plan.mode = Mode::Live;
+                drop(sites);
+                return self.add(plan);
+            }
+            let found = (Arc::clone(instance), Arc::clone(&site.shared));
+            site.switching.insert(version);
+            break found;
         };
-        if instance.state() != State::Ready {
-            return Err(ApiError::new(409, format!("version {version} of {site_name} is {}, and a version is switched to when it is ready", instance.state().word())));
-        }
-        // A preview beside a live version works on a copy that is thrown away: as the live version it starts anew on the folders of the site.
-        if instance.on_own_folders() == Some(true) {
-            let mut plan = instance.plan.clone();
-            plan.mode = Mode::Live;
-            return self.add(plan);
-        }
+        let _switching = Switching { runner: self, site: site_name, version };
         let kill_after = Duration::from_secs(self.ctx.limits.kill_after_seconds);
         let results = jobs::run_all(&instance, &When::BeforeSwitch, kill_after, &|| false);
         if let Some(bad) = results.iter().find(|result| !result.ok()) {
@@ -255,7 +299,7 @@ impl Runner {
         }
         site.schedule = Some((version, Schedule::start(&instance, kill_after)));
         shared.logs.line("runner", &format!("v{version} is live"));
-        if let Some(old) = before.and_then(|number| site.versions.get(&number)).filter(|_| instance.plan.mode != Mode::Preview) {
+        if let Some(old) = before.filter(|number| *number != version).and_then(|number| site.versions.get(&number)).filter(|_| instance.plan.mode != Mode::Preview) {
             if !instance.plan.run.overlap {
                 old.drain(old.plan.run.limits.drain_seconds);
             }
@@ -271,6 +315,7 @@ impl Runner {
     pub fn stop_version(&self, site_name: &str, version: u64) -> Result<Value, ApiError> {
         let mut sites = locked(&self.sites);
         let site = sites.get_mut(site_name).ok_or_else(|| ApiError::new(404, format!("{site_name} is not announced")))?;
+        site.anew.remove(&version);
         let instance = site.versions.get(&version).ok_or_else(|| ApiError::new(404, format!("{site_name} has no version {version}")))?;
         if site.live == Some(version) {
             site.live = None;
@@ -280,6 +325,10 @@ impl Runner {
         }
         if site.wanted_live == Some(version) {
             site.wanted_live = None;
+        }
+        // It ends by itself when the requests in it have: a request that is cut off can leave the lock of its database behind.
+        if instance.state() == State::Draining {
+            return Ok(json!({ "site": site_name, "version": version, "state": "draining" }));
         }
         site.shared.logs.line("runner", &format!("v{version} is stopped by a call"));
         instance.stop();
@@ -352,6 +401,7 @@ impl Runner {
                 .map(|path| path.display().to_string());
             let mut site_json = json!({
                 "live": site.live,
+                "wanted_live": site.wanted_live,
                 "versions": versions,
                 "folders": folders,
                 "gate": { "places": site.shared.gate.total(), "free": site.shared.gate.free(), "waiting": site.shared.gate.waiting() },

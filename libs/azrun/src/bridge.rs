@@ -31,7 +31,7 @@ use serde_json::Value;
 
 use crate::{
     client::{self, Reply},
-    forward::REFUSAL_HEADER,
+    forward::{is_own_header, REFUSAL_HEADER, VERSION_HEADER},
     http::{self, Framing, ReadError, Request},
     plan::Announce,
 };
@@ -313,6 +313,8 @@ pub struct Relayed {
     pub refused: bool,
     /// The body of the request was read to its end.
     pub body_read: bool,
+    /// The version that answered. `None` for a refusal and from a runner of an earlier version.
+    pub version: Option<u64>,
 }
 
 fn drop_from_request(name: &str) -> bool {
@@ -416,7 +418,7 @@ fn refuse(writer: &mut dyn Write, status: u16, text: &str, retry_after: Option<u
             let _ = http::write_text(writer, status, text, retry_after);
         }
     }
-    Relayed { status, bytes: 0, refused: true, body_read: false }
+    Relayed { status, bytes: 0, refused: true, body_read: false, version: None }
 }
 
 /// Passes one request of a visitor to the runner and writes the answer to `writer`. `reader` holds the body of the request.
@@ -466,6 +468,7 @@ pub fn relay<R: BufRead>(link: &Link, request: &Request, reader: &mut R, writer:
         Err(_) => return refuse(writer, 502, "the app runner gave no answer", Some(5), visit),
     };
     let refused = answer.header(REFUSAL_HEADER).is_some();
+    let version = answer.header(VERSION_HEADER).and_then(|value| value.parse().ok());
     if refused && visit.error_page.is_some() && matches!(answer.status, 502..=504) {
         let retry = answer.header("Retry-After").and_then(|value| value.parse().ok());
         let mut relayed = refuse(writer, answer.status, "", retry, visit);
@@ -476,7 +479,7 @@ pub fn relay<R: BufRead>(link: &Link, request: &Request, reader: &mut R, writer:
     // The proxy says who may keep the answer when it is for one visitor: what the app says for shared caches does not go beside it.
     let kept_by_proxy = visit.add_headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("cache-control"));
     for (name, value) in &answer.headers {
-        if name.eq_ignore_ascii_case("connection") || name.eq_ignore_ascii_case("keep-alive") || name.eq_ignore_ascii_case(REFUSAL_HEADER) {
+        if name.eq_ignore_ascii_case("connection") || name.eq_ignore_ascii_case("keep-alive") || is_own_header(name) {
             continue;
         }
         if kept_by_proxy && (name.to_ascii_lowercase().ends_with("cache-control") || name.eq_ignore_ascii_case("surrogate-control") || name.eq_ignore_ascii_case("expires")) && !value.to_ascii_lowercase().contains("no-store") {
@@ -489,7 +492,7 @@ pub fn relay<R: BufRead>(link: &Link, request: &Request, reader: &mut R, writer:
     }
     head.push_str("\r\n");
     if writer.write_all(head.as_bytes()).is_err() {
-        return Relayed { status: answer.status, bytes: 0, refused, body_read: true };
+        return Relayed { status: answer.status, bytes: 0, refused, body_read: true, version };
     }
     let mut bytes = 0u64;
     if request.method != "HEAD" && !matches!(answer.status, 204 | 304) {
@@ -507,7 +510,7 @@ pub fn relay<R: BufRead>(link: &Link, request: &Request, reader: &mut R, writer:
         }
     }
     let _ = writer.flush();
-    Relayed { status: answer.status, bytes, refused, body_read: true }
+    Relayed { status: answer.status, bytes, refused, body_read: true, version }
 }
 
 #[cfg(test)]

@@ -143,10 +143,13 @@ fn a_preview_version_is_asked_for_by_number_and_the_headers_of_the_site_are_adde
     assert_eq!(status, 200);
     assert!(head.contains("Referrer-Policy: no-referrer\r\n") && head.contains("X-Kept: yes\r\n") && !head.to_ascii_lowercase().contains("x-azrun"), "{head}");
     assert_eq!(head.matches("Connection: close").count(), 1, "{head}");
+    visit.version = None;
+    let (_, _, _, relayed) = pass(&running, &request("GET", "/ok", &[("Host", "blog.test")]), b"", &visit);
+    assert_eq!((relayed.refused, relayed.version), (false, Some(1)), "the runner says who answered");
     visit.version = Some(9);
     let (status, _, body, relayed) = pass(&running, &request("GET", "/ok", &[("Host", "blog.test")]), b"", &visit);
     assert_eq!(status, 404, "{}", String::from_utf8_lossy(&body));
-    assert!(relayed.refused);
+    assert!(relayed.refused && relayed.version.is_none());
 }
 
 #[test]

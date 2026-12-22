@@ -95,7 +95,8 @@ struct Judged {
     share: u64,
     /// The app of the version has answered once in this share.
     ready: bool,
-    /// How long it may start.
+    /// How long it may start, and until when.
+    start: Duration,
     until: Instant,
     /// When each visitor was here last, and when a request of that visitor failed last.
     visitors: HashMap<IpAddr, (Instant, Option<Instant>)>,
@@ -397,10 +398,20 @@ impl SiteTraffic {
         for counters in versions.map(|version| self.version(version)) {
             let mut judged = held(&counters.judged);
             if judged.as_ref().is_none_or(|judged| judged.share != issued) {
-                let until = Instant::now() + Duration::from_secs(start_seconds.unwrap_or(START_SECONDS).saturating_add(30));
-                *judged = Some(Judged { share: issued, ready: false, until, visitors: HashMap::new() });
+                let start = Duration::from_secs(start_seconds.unwrap_or(START_SECONDS).saturating_add(30));
+                *judged = Some(Judged { share: issued, ready: false, start, until: Instant::now() + start, visitors: HashMap::new() });
             }
             counters.is_judged.store(true, Relaxed);
+        }
+    }
+
+    /// The app of `version` starts, or starts anew: until it has answered, the refusals of the runner say nothing about it.
+    pub fn starts(&self, version: u64) {
+        let versions = self.versions.read().unwrap_or_else(PoisonError::into_inner);
+        let Some(counters) = versions.iter().find(|one| one.version == version) else { return };
+        let mut judged = held(&counters.judged);
+        if let Some(judged) = judged.as_mut() {
+            (judged.ready, judged.until) = (false, Instant::now() + judged.start);
         }
     }
 
