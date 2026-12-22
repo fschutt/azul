@@ -105,6 +105,43 @@ pub const MIN_GESTURE_ZOOM: f32 = 0.05;
 /// See [`MIN_GESTURE_ZOOM`].
 pub const MAX_GESTURE_ZOOM: f32 = 20.0;
 
+// ---- sessions between computers (`session.rs`): the caps of what two AzReviews say to each other
+
+/// The application protocol name of a session's endpoint: a phone cannot connect to it, and a computer cannot connect to the phone's.
+pub const SESSION_ALPN: &str = "azreview/session/1";
+/// The newest session protocol this build speaks, and the oldest it still understands.
+pub const SESSION_PROTOCOL: u16 = 1;
+pub const SESSION_MIN_PROTOCOL: u16 = 1;
+/// A whole frame of a session, header included.
+pub const MAX_SESSION_FRAME_BYTES: usize = 64 * 1024;
+/// Computers in one session besides this one.
+pub const MAX_MEMBERS: usize = 8;
+/// Connections at once, joined or not; one more is closed unread.
+pub const MAX_SESSION_LINKS: usize = 16;
+/// Connections at once of computers that have not joined.
+pub const MAX_STRANGERS: usize = 4;
+/// Frames a computer may send before it has joined (a greeting and a joining are seven); one more ends its connection.
+pub const MAX_STRANGER_FRAMES: u32 = 24;
+/// A connection that has not joined and has no open question is closed after this.
+pub const STRANGER_IDLE_MS: u64 = 30_000;
+/// Computers and people that are remembered.
+pub const MAX_KNOWN: usize = 16;
+/// Screens one computer may have.
+pub const MAX_SCREENS: usize = 8;
+/// A place (the file and the page of every screen) leaves at most this often.
+pub const PLACE_MAX_HZ: u64 = 8;
+/// Orders ("show this page") one computer may send in a second; more are dropped.
+pub const ORDERS_PER_SECOND: usize = 20;
+/// A computer whose request was turned down may not ask again for this long.
+pub const DECLINED_MS: u64 = 5 * 60_000;
+/// After this many requests that were turned down within [`DECLINED_MS`] nobody new may ask for as long.
+pub const MAX_DECLINED: usize = 3;
+/// How long a dial of a computer nearby may take.
+pub const JOIN_DIAL_MS: u64 = 15_000;
+/// The wait between two dials of an own computer that is nearby: the first, and the longest it doubles to.
+pub const REJOIN_FIRST_MS: u64 = 5_000;
+pub const REJOIN_MAX_MS: u64 = 300_000;
+
 /// What a cap cut: the thing, what it was, what it may be. The UI shows it; nothing crashes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Capped {
