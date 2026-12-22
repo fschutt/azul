@@ -26,6 +26,7 @@ use crate::sqlgate::{
     allowlist::{manifest_toml, statement_id, text_store_toml, toml_string, Allowlist, Entry, Kind, Rule, DEFAULT_MAX_ENTRIES, HARD_MAX_ENTRIES},
     classify::hard_rule,
     normalize::{normalize, Dialect, Limits as NormLimits, Value as SqlValue},
+    settings::private,
 };
 
 use super::backend::{parse_backend_url, BackendConfig, BackendKind, DbAddress, TlsMode, DEFAULT_ROW_CAP, HARD_ROW_CAP};
@@ -864,6 +865,9 @@ fn entry_of(row: &Table, handle: &str, stored: &Stored, dialect: Dialect) -> Res
         return Err(format!("is called a read and its text is a {}", known.word()));
     }
     if let Some((_, what)) = hard_rule(&stored.template) {
+        return Err(format!("is one that no visitor may run: {what}"));
+    }
+    if let Some(what) = private(&stored.template) {
         return Err(format!("is one that no visitor may run: {what}"));
     }
     let slots = normalized.slots.len();
