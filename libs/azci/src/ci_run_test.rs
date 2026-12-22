@@ -1855,3 +1855,20 @@ fn inputs_make_a_run_of_a_file_a_dispatch_with_a_print_of_its_own() {
     let pull = RunRef::parse("refs/pull/7/merge").unwrap();
     assert!(is_pull(None, Some(&pull)) && is_pull(Some("pull_request_target"), None) && !is_pull(Some("push"), Some(&RunRef::parse("refs/heads/main").unwrap())));
 }
+
+#[test]
+fn a_job_that_deploys_its_own_pages_runs_when_the_run_has_a_place_for_them() {
+    let root = crate::scratch::Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-fate-pages-{}", std::process::id())));
+    let write = |path: &str, text: &str| {
+        std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+        std::fs::write(root.join(path), text).unwrap();
+    };
+    // the steps of the local action count among those of the job when it is planned, and not in the file
+    write(".github/actions/build/action.yml", "runs:\n  using: composite\n  steps:\n    - { run: echo a, shell: bash }\n    - { run: echo b, shell: bash }\n    - { run: echo c, shell: bash }\n");
+    write(".github/workflows/site.yml", "on: push\njobs:\n  site:\n    runs-on: ubuntu-22.04\n    steps:\n      - uses: actions/checkout@v4\n      - uses: ./.github/actions/build\n      - uses: actions/upload-pages-artifact@v3\n      - uses: actions/deploy-pages@v4\n");
+    let options = workflow::Options { root: Some(root.to_path_buf()), ..workflow::Options::default() };
+    let flow = workflow::read_file(&root.join(".github/workflows/site.yml"), &options).unwrap();
+    let fate = |pages: bool| fate_of(&flow, &flow.jobs[0], None, &Listing::new(&root).with_pages(pages));
+    assert!(matches!(fate(true), Fate::Run), "{:?}", fate(true));
+    assert!(matches!(fate(false), Fate::Skip(why) if why.contains("publishes")));
+}

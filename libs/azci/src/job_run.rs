@@ -335,6 +335,9 @@ fn uses_act(action: &str, version: &str, with: &std::collections::BTreeMap<Strin
             merge: with.get("merge-multiple").is_some_and(|v| v == "true"),
         };
     }
+    if is("actions/upload-artifact/merge") {
+        return Act::NoRun("azci does not put artifacts together".to_string());
+    }
     if is("actions/upload-artifact") {
         let paths = with.get("path").map(|p| p.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('!')).map(str::to_string).collect()).unwrap_or_default();
         return Act::Upload { name: with.get("name").cloned().unwrap_or_else(|| "artifact".to_string()), paths, must: with.get("if-no-files-found").is_some_and(|v| v == "error") };
@@ -373,6 +376,13 @@ fn uses_act(action: &str, version: &str, with: &std::collections::BTreeMap<Strin
         Some(why) => Act::NoRun(format!("{action}: {why}")),
         None => Act::Foreign,
     }
+}
+
+/// Whether azci does the work of an action in its own way: no file of the action is read, by the job or by the check.
+pub(crate) fn does_itself(action: &str) -> bool {
+    let nothing = std::collections::BTreeMap::new();
+    let act = uses_act(action, "", &nothing, Path::new("."), &dircache::Listing::new(Path::new(".")));
+    matches!(act, Act::Checkout { .. } | Act::CheckoutOther(_) | Act::Upload { .. } | Act::Download { .. } | Act::Cache { .. } | Act::Skip(_))
 }
 
 /// Whether azci opens the action and runs its code: it does not do it in its own way, and does not refuse it.

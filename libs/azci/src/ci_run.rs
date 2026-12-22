@@ -222,7 +222,7 @@ pub fn fate_of(workflow: &Workflow, job: &Job, verdict: Option<&JobVerdict>, lis
             let publishes = plan.steps.iter().find_map(|s| match &s.act {
                 // azci answers for GitHub: the step runs
                 Act::Asks(_, _, gh) if listing.answers(*gh) => None,
-                Act::Never(_) if listing.has_pages() && ci_pages::is_own_deploy(job, s.number.saturating_sub(1)) => None,
+                Act::Never(_) if listing.has_pages() && s.raw.is_some_and(|raw| ci_pages::is_own_deploy(job, raw)) => None,
                 Act::Never(why) | Act::Asks(_, why, _) => {
                     // a step with no name is called `step N`: the number says it
                     let label = if s.label.starts_with("step ") { String::new() } else { format!(" {}", s.label) };
@@ -1797,16 +1797,13 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
         // the file of the commit that is run, and not of the folder that the command was typed in
         let read = if options.reference.is_some() && word.is_none() && file.is_relative() { root.join(file) } else { file.clone() };
         let (workflow, _) = check::read_for(&read, event.as_ref(), at, true)?;
-        let mut report = check::check_reaching(&workflow, &catalogue, Some(root), if doors { crate::door_reach::Reach::new(opened.rules.clone()) } else { crate::door_reach::Reach::none() });
+        let reach = if doors { crate::door_reach::Reach::new(opened.rules.clone()) } else { crate::door_reach::Reach::none() };
+        let mut report = check::check_reaching(&workflow, &catalogue, Some(root), reach.with_pages(listing.has_pages()));
         // a secret that is handed over is no reason to leave the job to GitHub, where the job reads it in a way that works here
         report.demands.retain(|d| {
             let given = d.kind == crate::ready::Ask::Secret && !opened.rules.keys.contains(&d.what) && ((own_door && d.what == crate::action_context::TOKEN) || options.wanted.names.contains(&d.what) || from_stores.iter().any(|(name, ..)| *name == d.what));
             !(given && workflow.jobs.iter().filter(|j| j.key == d.job).all(|j| ci_secrets::read_by(j).contains(&d.what)))
         });
-        // with a place for the pages, the actions that prepare them are served here
-        if options.pages_to.is_some() || site.is_some() {
-            report.findings.retain(|f| !(f.kind == check::Need::Action && ci_pages::serves(&f.what)));
-        }
         let verdicts = verdict::judge(&workflow, &report, &table, &catalogue, None);
         uploads |= workflow.jobs.iter().any(ci_pages::uploads);
         let from = entries.len();
