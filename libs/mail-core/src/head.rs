@@ -117,8 +117,9 @@ impl<'a> Head<'a> {
                 }
                 continue;
             }
-            // The line with which an mbox file starts a message.
-            if start == 0 && (line.starts_with(b"From ") || line.starts_with(b">From ")) {
+            // The line with which an mbox file starts a message: `From ada@example.org Wed Sep ...`, no `From : ...`.
+            let mark = line.strip_prefix(b">").unwrap_or(line).strip_prefix(b"From ");
+            if start == 0 && mark.is_some_and(|rest| !rest.trim_ascii_start().starts_with(b":")) {
                 head.plain = false;
                 continue;
             }
