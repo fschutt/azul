@@ -2746,6 +2746,7 @@ fn generate_release_pages(
                             report.missing.join("\n  ")
                         );
                     }
+                    dllgen::deploy::drop_loose_packages(&version_dir)?;
                 }
                 Err(e) => {
                     if deploy_mode == DeployMode::Strict {

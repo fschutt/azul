@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 use crate::{
     api::ApiData,
@@ -777,10 +777,12 @@ pub fn generate_license_files(version: &str, output_dir: &Path) -> Result<()> {
             })
             .collect::<Vec<_>>();
 
+        let notice = crate::dllgen::license::webrender_notice(version);
         let default_license_text = vec![
             "[program] is based in part on the AZUL GUI toolkit (https://azul.rs),",
             "licensed under the MIT License (C) 2018 Felix Schütt.",
             "",
+            notice.as_str(),
             "The AZUL GUI toolkit itself uses the following libraries:",
             "",
             "",
@@ -1225,19 +1227,19 @@ const BINDING_FILES: &[BindingFile] = &[
     },
     // --- ocaml: the generated units (`azul.ml` facade + one `azul_*.ml` per
     //     api.json module) ship as the DIRECTORY `azul-ocaml/`, copied by
-    //     `copy_generated_package` below. The dune files are the example's,
-    //     not the codegen's: the generated dune is the library manifest with
-    //     the `(executable ...)` stanza commented out, so the documented
-    //     `dune exec ./hello_world.exe` had nothing to build. ---
+    //     `copy_generated_package` below. The dune files are the generated
+    //     ones: they name hello_world, the one program that is shipped. The
+    //     files of examples/ocaml name all seven examples, and dune refuses
+    //     a program whose file is missing. ---
     BindingFile {
         dst: "dune",
         src: "ocaml/dune",
-        source: BindingSource::Examples,
+        source: BindingSource::Codegen,
     },
     BindingFile {
         dst: "dune-project",
         src: "ocaml/dune-project",
-        source: BindingSource::Examples,
+        source: BindingSource::Codegen,
     },
     // --- kotlin ---
     BindingFile {
@@ -1398,6 +1400,12 @@ const BINDING_FILES: &[BindingFile] = &[
         src: "scala/build.sbt",
         source: BindingSource::Examples,
     },
+    // The plugin of `sbt assembly`; the archive puts it at project/plugins.sbt.
+    BindingFile {
+        dst: "plugins.sbt",
+        src: "scala/project/plugins.sbt",
+        source: BindingSource::Examples,
+    },
 ];
 
 /// Copy every non-whitelist per-language binding + scaffolding file that the
@@ -1546,7 +1554,23 @@ const GENERATED_PACKAGES: &[(&str, &str, fn(&str) -> bool)] = &[
     // The Swift module in one file per API area: `swiftc -j` compiles the
     // files in parallel (the single-file `azul.swift` took ~3 minutes).
     ("azul-swift", "swift/Sources/Azul", |name| name.ends_with(".swift")),
+    // The dub package: dub.json and one module per API area under source/azul/.
+    ("azul-d", "d", |name| name.ends_with(".d") || name == "dub.json" || name == "README.md"),
 ];
+
+/// The archives hold the generated packages, and nothing links to a file of their folders. So the folders go once the archives are
+/// written: they were 141 MB of a site that may have 1 GB. Returns how many were there.
+pub fn drop_loose_packages(version_dir: &Path) -> Result<usize> {
+    let mut dropped = 0;
+    for package in GENERATED_PACKAGES.iter().map(|(package, _, _)| *package).chain(["azul-go"]) {
+        let folder = version_dir.join(package);
+        if folder.is_dir() {
+            fs::remove_dir_all(&folder).with_context(|| format!("cannot remove {}", folder.display()))?;
+            dropped += 1;
+        }
+    }
+    Ok(dropped)
+}
 
 /// Copy every file under `codegen_dir/<sub>/` (recursively, keeping the
 /// relative layout: Haskell's `src/Azul/...` and `cbits/`) whose file name
@@ -3173,7 +3197,7 @@ mod tests {
         assert!(!version_dir.join("go.mod").exists());
     }
 
-    /// Fortran, OCaml, Haskell and Swift ship every per-module file the
+    /// Fortran, OCaml, Haskell, Swift and D ship every per-module file the
     /// generator wrote, by glob: the hand-kept lists still named the pre-split
     /// `azul.f90` and `azul.ml`, so both tarballs came out without a binding.
     #[test]
@@ -3186,7 +3210,11 @@ mod tests {
         fs::create_dir_all(codegen.join("haskell/src/Azul/Types")).unwrap();
         fs::create_dir_all(codegen.join("haskell/cbits")).unwrap();
         fs::create_dir_all(codegen.join("swift/Sources/Azul")).unwrap();
+        fs::create_dir_all(codegen.join("d/source/azul")).unwrap();
         fs::create_dir_all(&version_dir).unwrap();
+        for f in ["dub.json", "source/azul/package.d", "source/azul/dom.d", "notes.txt"] {
+            fs::write(codegen.join("d").join(f), b"x").unwrap();
+        }
         for f in ["Dom.swift", "Css.swift", "README.md"] {
             fs::write(codegen.join("swift/Sources/Azul").join(f), b"x").unwrap();
         }
@@ -3206,10 +3234,13 @@ mod tests {
                 copy_generated_package(&version_dir, &codegen, package, sub, *keep).unwrap()
             })
             .collect();
-        assert_eq!(copied, [5, 6, 4, 2]);
+        assert_eq!(copied, [5, 6, 4, 2, 3]);
         // Swift's module sources land flat in azul-swift/ (the tarball's Azul/).
         assert!(version_dir.join("azul-swift/Dom.swift").is_file());
         assert!(!version_dir.join("azul-swift/README.md").exists());
+        // The D package keeps the layout dub reads.
+        assert!(version_dir.join("azul-d/dub.json").is_file());
+        assert!(version_dir.join("azul-d/source/azul/package.d").is_file());
         // Haskell's package is nested: src/ modules and cbits/ shims keep their paths.
         assert!(version_dir.join("azul-haskell/azul.cabal").is_file());
         assert!(version_dir.join("azul-haskell/src/Azul/Types/Dom.hs").is_file());
@@ -3226,6 +3257,23 @@ mod tests {
                 .unwrap(),
             0
         );
+    }
+
+    #[test]
+    fn the_folders_of_the_packages_go_and_the_archives_stay() {
+        let tmp = tempfile::tempdir().unwrap();
+        for file in ["azul-d/source/azul/dom.d", "azul-go/azul.go", "azul-d-0.0.0.tar.gz", "azul/azul.v", "azul.d"] {
+            let path = tmp.path().join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, b"x").unwrap();
+        }
+        assert_eq!(drop_loose_packages(tmp.path()).unwrap(), 2);
+        assert!(!tmp.path().join("azul-d").exists());
+        assert!(!tmp.path().join("azul-go").exists());
+        for file in ["azul-d-0.0.0.tar.gz", "azul/azul.v", "azul.d"] {
+            assert!(tmp.path().join(file).is_file(), "{file}");
+        }
+        assert_eq!(drop_loose_packages(tmp.path()).unwrap(), 0);
     }
 
     /// One C++ driver per dialect, named after it, next to the unnamed
