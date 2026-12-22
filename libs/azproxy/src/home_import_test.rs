@@ -80,9 +80,10 @@ fn another_proxy_of_the_name_or_another_owner_key_refuses_before_anything_is_wri
     assert!(new.record("vps1").is_err());
 
     let fresh = Home::new(dir.path().join("fresh"));
-    let other = Home::new(dir.path().join("other")).with_keychain(keychain.clone());
+    // another key is in the keyring: a keyring in memory takes no new key by itself, so it is made in a file and handed over
+    let other = Home::new(dir.path().join("other"));
     fs::create_dir_all(other.dir()).unwrap();
-    other.owner_keys(true).unwrap();
+    keychain.import_owner_key(&other.owner_keys(true).unwrap().to_text()).unwrap();
     assert_eq!(import(old.dir(), &fresh, &keychain).unwrap_err().code, "owner-key-twice");
     assert!(fresh.record("vps1").is_err());
     assert_eq!(import(dir.path(), &fresh, &keychain).unwrap_err().code, "no-home");
@@ -96,7 +97,10 @@ fn a_refused_import_leaves_the_keyring_as_it_was() {
     let new = Home::new(dir.path().join("new"));
     let keychain = Keychain::in_keyring(Arc::new(MemoryKeyring::default()));
     // a computer that installed a server and packaged no page has a control key and no owner key
-    new.clone().with_keychain(keychain.clone()).control_keys(true).unwrap();
+    let other = Home::new(dir.path().join("other"));
+    fs::create_dir_all(other.dir()).unwrap();
+    other.control_keys(true).unwrap();
+    keychain.import_control_key(&fs::read_to_string(other.control_key_file()).unwrap()).unwrap();
     assert_eq!(import(old.dir(), &new, &keychain).unwrap_err().code, "control-key-twice");
     assert!(!keychain.has_owner_key(&new).unwrap() && new.names().is_empty());
 }
