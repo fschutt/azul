@@ -154,13 +154,12 @@ fn none(glyph: &str, key: &str) -> Dom {
 /// What the search found in the open conversation, the newest first.
 fn found(s: &ChatApp, app: &RefAny) -> Dom {
     let hits: Vec<&Message> = s.current_log().map(|l| l.search(s.query.trim())).unwrap_or_default();
-    let head = div(
-        "c-panehead",
-        vec![
-            words("c-grow", t_args("azchat-search-count", &[("count", Arg::from(hits.len()))])),
-            close(app, ids::SEARCH_CLOSE, Action::CloseSearch),
-        ],
-    );
+    let mut head = vec![words("c-grow", t_args("azchat-search-count", &[("count", Arg::from(hits.len()))]))];
+    // (a phone's search has its close in the field over this line)
+    if !s.phone {
+        head.push(close(app, ids::SEARCH_CLOSE, Action::CloseSearch));
+    }
+    let head = div("c-panehead", head);
     let list = if hits.is_empty() {
         none("search", "azchat-search-none")
     } else {

@@ -159,7 +159,8 @@ fn typing(s: &ChatApp) -> Dom {
 
 /// What the window has to say about the last thing that was done.
 fn notice_bar(s: &ChatApp) -> Option<Dom> {
-    (!s.notice.is_empty()).then(|| div("c-notice", vec![text(s.notice.as_str())]).with_id(ids::STATUS))
+    // (a dialog says it itself)
+    (!s.notice.is_empty() && !s.dialog_open()).then(|| div("c-notice", vec![text(s.notice.as_str())]).with_id(ids::STATUS))
 }
 
 /// [`notice_bar`] for a page.

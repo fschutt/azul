@@ -12,7 +12,7 @@ azchat-people = Personen
 azchat-help = Tastenkürzel
 azchat-today = Heute
 azchat-yesterday = Gestern
-azchat-you = Ich
+azchat-you = Sie
 azchat-someone = Jemand
 azchat-default-name = Jemand
 
@@ -96,18 +96,18 @@ azchat-new-needs-name = Ein Name ist nötig.
 azchat-new-needs-people = Mindestens eine Person auswählen.
 azchat-pick-search = Personen suchen
 azchat-by-link = per Link
-azchat-no-directory = Kein Firmenverzeichnis verbunden. Die Unterhaltung erstellen und den Link an die Personen senden.
+azchat-no-directory = Kein Firmenverzeichnis verbunden. Erstellen Sie die Unterhaltung, und senden Sie den Personen den Link.
 azchat-join-link = Link
 azchat-join-placeholder = azlin://chat/...
 azchat-link-invalid = Das ist kein Link zu einer Unterhaltung.
 azchat-service-down = Der Meeting-Dienst antwortet nicht. Nachrichten bleiben auf diesem Gerät und werden gesendet, sobald er erreichbar ist.
 azchat-service-refused = Der Meeting-Dienst hat diese Unterhaltung abgelehnt. Nachrichten bleiben auf diesem Gerät.
-azchat-link-no-secret = Dieser Link enthält keinen Schlüssel. Den vollständigen Link anfordern, um teilzunehmen.
-azchat-no-server = Kein Meeting-Dienst eingestellt. Die Unterhaltung bleibt auf diesem Gerät. Einen in den Azlin-Einstellungen einstellen.
+azchat-link-no-secret = Diesem Link fehlt sein Schlüssel. Bitten Sie um den vollständigen Link.
+azchat-no-server = Kein Meeting-Dienst eingestellt. Die Unterhaltung bleibt auf diesem Gerät. Den Dienst stellen Sie in den Azlin-Einstellungen ein.
 azchat-joined-link = Der Unterhaltung beigetreten.
 azchat-no-random = Es gibt keine Zufallszahlen, um einen Schlüssel zu erzeugen.
-azchat-call-needs-connection = Ein Anruf braucht einen Meeting-Dienst. Einen in den Azlin-Einstellungen einstellen.
-azchat-call-not-opened = AzMeet konnte nicht geöffnet werden. AzMeet installieren, um am Anruf teilzunehmen.
+azchat-call-needs-connection = Ein Anruf braucht einen Meeting-Dienst. Den Dienst stellen Sie in den Azlin-Einstellungen ein.
+azchat-call-not-opened = AzMeet konnte nicht geöffnet werden. Installieren Sie AzMeet, um am Anruf teilzunehmen.
 
 ## People of a conversation
 
@@ -135,32 +135,32 @@ azchat-report-kept = Die Meldung ist gespeichert.
 
 azchat-storage-title = Speicher und Sicherung
 azchat-storage-device = Auf diesem Gerät
-azchat-storage-device-note = Die Chats liegen verschlüsselt auf diesem Gerät.
+azchat-storage-device-note = Die Chats sind auf diesem Gerät verschlüsselt.
 azchat-storage-sample = (Beispieldaten – Änderungen werden nicht gespeichert)
 azchat-storage-drive = Team-Laufwerk
 azchat-drive-signed-in = Team-Laufwerk ist angemeldet.
 azchat-drive-not-signed-in = Kein Team-Laufwerk angemeldet. Ihre Chats bleiben auf diesem Gerät.
-azchat-storage-no-drive-note = Mit einem Team-Laufwerk werden die Chats dort zusätzlich verschlüsselt gesichert. Ein neues Gerät kann sie wiederherstellen.
-azchat-backup-choose = Eine Sicherung braucht einen Schlüssel. Eine Sicherung starten oder den Schlüssel eines anderen Geräts eingeben, um wiederherzustellen.
+azchat-storage-no-drive-note = Mit einem Team-Laufwerk werden die Chats auch dort gesichert, verschlüsselt. Ein neues Gerät kann sie wiederherstellen.
+azchat-backup-choose = Eine Sicherung braucht einen Schlüssel. Starten Sie eine Sicherung, oder geben Sie den Schlüssel eines anderen Geräts ein.
 azchat-backup-start-new = Sicherung starten
 azchat-backup-have-key = Ich habe einen Sicherungsschlüssel
 azchat-backup-key-field = Sicherungsschlüssel
 azchat-backup-use-key = Diesen Schlüssel verwenden
-azchat-backup-key-note = Diesen Schlüssel aufschreiben. Ein neues Gerät braucht ihn, um die Sicherung zu lesen.
+azchat-backup-key-note = Schreiben Sie diesen Schlüssel auf. Ein neues Gerät braucht ihn, um die Sicherung zu lesen.
 azchat-backup-copy-key = Schlüssel kopieren
 azchat-backup-show-key = Schlüssel anzeigen
 azchat-backup-now = Jetzt sichern
 azchat-backup-restore = Aus dem Laufwerk wiederherstellen
 azchat-backup-key-copied = Der Schlüssel ist kopiert. Die Zwischenablage vergisst ihn nach einer Minute.
-azchat-backup-started = Die Sicherung läuft. Den Schlüssel aufbewahren: Auf einem neuen Gerät wird er gebraucht.
-azchat-backup-key-invalid = Ungültiger Sicherungsschlüssel. Erwartet werden 64 Hex-Zeichen (0-9, a-f).
-azchat-backup-cannot = Die Sicherung kann jetzt nicht laufen. Dafür müssen Team-Laufwerk und Schlüssel bereit sein und kein anderer Lauf aktiv sein.
+azchat-backup-started = Die Sicherung ist eingeschaltet. Bewahren Sie den Schlüssel auf: Ein neues Gerät braucht ihn.
+azchat-backup-key-invalid = Das ist kein Sicherungsschlüssel. Er hat 64 Zeichen: 0 bis 9 und a bis f.
+azchat-backup-cannot = Die Sicherung kann jetzt nicht starten. Sie braucht das Team-Laufwerk und einen Schlüssel, und es darf keine andere laufen.
 azchat-backup-failed = Die Sicherung ist fehlgeschlagen: { $why }
 azchat-restored = { $spaces } Unterhaltungen und { $records } Nachrichten wiederhergestellt.
 azchat-history-unreadable = Der Sicherungsschlüssel im Schlüsselbund ist nicht lesbar.
 azchat-set-drive-dir = Ordner des Team-Laufwerks
 azchat-drive-dir-placeholder = Der Ordner, den AzDrive abgleicht
-azchat-backup-not-signed-in = In AzDrive beim Team-Laufwerk anmelden, um die Chats zu sichern.
+azchat-backup-not-signed-in = Melden Sie sich in AzDrive beim Team-Laufwerk an, um die Chats zu sichern.
 azchat-backup-up-to-date = Alles ist gesichert.
 azchat-backup-waiting = { $count ->
     [one] 1 Teil wartet auf das Team-Laufwerk
@@ -169,7 +169,7 @@ azchat-backup-waiting = { $count ->
 azchat-backup-last = Letzte Kopie um { $time }
 azchat-backup-never = Noch nicht kopiert
 azchat-status-local = Nur auf diesem Gerät
-azchat-status-backup-off = Sicherung ist aus
+azchat-status-backup-off = Sicherung ist ausgeschaltet
 azchat-status-backup-ok-words = Gesichert
 azchat-status-unread = { $count ->
     [one] 1 ungelesene Nachricht
@@ -193,9 +193,9 @@ azchat-shortcut-panes-next = Nächster oder voriger Bereich
 
 ## Limits and problems
 
-azchat-limit-message = Eine Nachricht darf höchstens { $limit } Bytes lang sein. Diese wurde nicht gesendet.
+azchat-limit-message = Diese Nachricht ist zu lang. Sie wurde nicht gesendet.
 azchat-limit-file = Eine Datei in einer Nachricht darf höchstens { $limit } groß sein. Größere Dateien über das Team-Laufwerk teilen.
-azchat-limit-name = Ein Name darf höchstens { $limit } Bytes lang sein. Er wurde gekürzt.
+azchat-limit-name = Der Name war zu lang. Er wurde gekürzt.
 azchat-limit-group-people = Eine Gruppe fasst höchstens { $limit } Personen.
 azchat-limit-channel-people = Ein Kanal fasst höchstens { $limit } Personen.
 azchat-limit-history = Dieses Gerät behält höchstens { $limit } Nachrichten einer Unterhaltung.
@@ -279,7 +279,7 @@ azchat-voice-record = Sprachnachricht aufnehmen
 azchat-voice-drop = Aufnahme verwerfen
 azchat-voice-play = Abspielen
 azchat-voice-stop = Anhalten
-azchat-voice-refused = Das Mikrofon ist nicht erlaubt. In den Systemeinstellungen erlauben.
+azchat-voice-refused = Das Mikrofon ist nicht erlaubt. Erlauben Sie es in den Systemeinstellungen.
 azchat-voice-longest = Eine Sprachnachricht dauert höchstens eine Minute.
 azchat-set-face = Bild
 azchat-face-pick = Auswählen

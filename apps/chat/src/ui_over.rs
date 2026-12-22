@@ -93,11 +93,15 @@ fn items(s: &ChatApp, of: &MenuOf) -> Vec<Vec<Item>> {
             vec![item("call", "azchat-join-call", Action::JoinVoice(room.clone()))],
             vec![danger("delete", "azchat-remove-channel", Action::RemoveChannel(room.clone()))],
         ],
-        MenuOf::Me => vec![vec![
-            item("settings", "azchat-settings", Action::Settings),
-            item("cloud_sync", "azchat-storage-title", Action::OpenStorage),
-            item("keyboard", "azchat-help", Action::Shortcuts),
-        ]],
+        MenuOf::Me => {
+            let mut rows =
+                vec![item("settings", "azchat-settings", Action::Settings), item("cloud_sync", "azchat-storage-title", Action::OpenStorage)];
+            // (a phone has no keys to name)
+            if !s.phone {
+                rows.push(item("keyboard", "azchat-help", Action::Shortcuts));
+            }
+            vec![rows]
+        }
         MenuOf::Person(device) => {
             if *device == s.me {
                 return vec![vec![item("settings", "azchat-settings", Action::Settings)]];

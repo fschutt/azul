@@ -502,6 +502,11 @@ impl ChatApp {
         self.identity.is_none() && !self.sample && self.index.spaces.is_empty()
     }
 
+    /// A dialog is open over the conversation.
+    pub(crate) fn dialog_open(&self) -> bool {
+        !matches!(self.reading, Reading::Conversation | Reading::Storage)
+    }
+
     /// The window shows Unlock and nothing else: there are conversations on this device, and their key was not read yet. On a first
     /// start there is nothing to unlock: the key is made with the first conversation (`then`).
     pub(crate) fn locked(&self) -> bool {
