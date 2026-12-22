@@ -22,7 +22,7 @@ fn record(n: u8, name: &str) -> DeviceRecord {
         device_id: device_id(&key.public_key()),
         info: DeviceInfo::approver(name, Platform::Ios, &key),
         endpoint_id: azlin_proto::hex(&[n; 32]),
-        paired_at: azlin_proto::units::UnixSecs::new(1_792_000_000),
+        paired_at: 1_792_000_000,
     }
 }
 
@@ -43,7 +43,7 @@ fn genesis(n: u8) -> (ListRow, Vec<String>, ApproverSet) {
     let (next, next_pk) = release(42);
     let p = plan(
         None,
-        &ApproverEdit::Add(record(n, "Anna's iPhone")),
+        &ApproverEdit::Add(record(n, "My phone")),
         UnixSecs::new(1_792_000_000),
     )
     .unwrap();
@@ -66,7 +66,7 @@ fn genesis(n: u8) -> (ListRow, Vec<String>, ApproverSet) {
 
 #[test]
 fn the_first_list_is_the_genesis_naming_the_paired_phone() {
-    let r = record(7, "Anna's iPhone");
+    let r = record(7, "My phone");
     let p = plan(
         None,
         &ApproverEdit::Add(r.clone()),
@@ -83,7 +83,7 @@ fn the_first_list_is_the_genesis_naming_the_paired_phone() {
     assert_eq!(p.after.len(), 1);
     assert_eq!(p.after[0].device_id, r.device_id);
     let set = ApproverSet::parse(&p.doc).unwrap();
-    assert_eq!(set.approvers[0].name, "Anna's iPhone");
+    assert_eq!(set.approvers[0].name, "My phone");
 }
 
 #[test]
@@ -196,10 +196,7 @@ fn two_groups_are_needed_and_two_approvers_are_one() {
     assert_eq!(approval::groups(&p.doc, &both, &keys, Some(&set)), 2);
     let named = groups_of(&p.doc, &both, &keys, Some(&set));
     assert_eq!(named.len(), 2);
-    assert!(
-        named.iter().any(|g| g.contains("Anna's iPhone")),
-        "{named:?}"
-    );
+    assert!(named.iter().any(|g| g.contains("My phone")), "{named:?}");
     assert!(
         named.iter().any(|g| g.starts_with("release key ")),
         "{named:?}"
@@ -290,7 +287,7 @@ fn the_view_shows_the_list_the_chain_reaches_and_which_paired_phones_approve() {
         doc: p.doc.clone(),
         sigs: approval::sign_approvers_release(&cur, &p.doc),
     };
-    let phones = vec![paired_phone(7, "Anna's iPhone"), paired_phone(9, "iPad")];
+    let phones = vec![paired_phone(7, "My phone"), paired_phone(9, "iPad")];
     let v = view(
         &[row, weak],
         &keys,
@@ -310,10 +307,7 @@ fn the_view_shows_the_list_the_chain_reaches_and_which_paired_phones_approve() {
         .collect();
     assert_eq!(
         in_list,
-        vec![
-            ("Anna's iPhone".to_string(), true),
-            ("iPad".to_string(), false)
-        ]
+        vec![("My phone".to_string(), true), ("iPad".to_string(), false)]
     );
     assert_eq!(
         (v.this_computer.as_str(), v.this_name.as_str()),
@@ -351,7 +345,7 @@ fn only_paired_phones_in_the_list_with_the_same_key_are_asked() {
     let mut stolen_id = paired_phone(9, "impostor");
     stolen_id.record.device_id = set.approvers[0].device_id.clone();
     let phones = vec![
-        paired_phone(7, "Anna's iPhone"),
+        paired_phone(7, "My phone"),
         paired_phone(11, "not in the list"),
         stolen_id,
     ];
@@ -681,7 +675,7 @@ fn a_list_is_shown_whole_before_it_is_signed() {
         words.contains("approver list 2") && words.contains(&set.sha256()),
         "{words}"
     );
-    for r in [record(7, "Anna's iPhone"), record(9, "iPad")] {
+    for r in [record(7, "My phone"), record(9, "iPad")] {
         assert!(
             words.contains(&r.device_id) && words.contains(&r.info.name),
             "{words}"

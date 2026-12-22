@@ -995,7 +995,8 @@ pub use super::out::CONTRACT;
 pub use azlin_pair::approve::{DeskStatus, PendingView};
 pub use azlin_pair::DeviceRecord;
 /// How long a phone is asked for an approval: the library's request lives this long.
-pub const APPROVAL_TTL_SECS: azlin_proto::units::Secs = azlin_pair::APPROVAL_TTL_SECS;
+pub const APPROVAL_TTL_SECS: azlin_proto::units::Secs =
+    azlin_proto::units::Secs::new(azlin_pair::APPROVAL_TTL_SECS.unsigned_abs());
 
 /// The current approver list (walked from the genesis), the phones paired with this computer,
 /// this computer's id and name.

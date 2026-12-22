@@ -412,6 +412,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-pair"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "base64 0.22.1",
+]
+
+[[package]]
 name = "azlin-pay-methods"
 version = "0.1.0"
 dependencies = [
@@ -435,6 +443,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-contract",
  "azlin-crypto",
+ "azlin-pair",
  "azlin-pay-methods",
  "base64 0.22.1",
  "blake3",

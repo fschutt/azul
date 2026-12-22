@@ -5,7 +5,7 @@
 
 use crate::device::{DeviceInfo, Method, Platform, SoftwareKey, Tier};
 use crate::qr::QrPayload;
-use crate::transcript::{check_code, confirm_tag, pair_key, Parts, Role, Transcript};
+use crate::transcript::{digits, pair_key, proof, Parts, Role, Transcript};
 use crate::wire::{Direction, Sealer};
 use crate::{PairError, Secret32};
 
@@ -22,7 +22,7 @@ impl Gen {
 
     fn bytes32(&mut self) -> [u8; 32] {
         self.n += 1;
-        azlin_proto::sha256(format!("{}:{}", self.label, self.n).as_bytes())
+        crate::bytes::sha256(format!("{}:{}", self.label, self.n).as_bytes())
     }
 
     fn below(&mut self, n: u64) -> u64 {
@@ -44,11 +44,12 @@ fn phone(g: &mut Gen) -> DeviceInfo {
 #[derive(Clone)]
 struct View {
     expires: i64,
-    mac: [u8; 32],
+    suite: u16,
+    computer: [u8; 32],
     phone: [u8; 32],
-    mac_eph: [u8; 32],
-    phone_eph: [u8; 32],
-    mac_info: DeviceInfo,
+    sealed: [u8; 32],
+    phone_kem: [u8; 32],
+    computer_info: DeviceInfo,
     phone_info: DeviceInfo,
 }
 
@@ -56,11 +57,12 @@ impl View {
     fn random(g: &mut Gen) -> View {
         View {
             expires: 1_792_000_000 + g.below(1_000_000) as i64,
-            mac: g.bytes32(),
+            suite: 3,
+            computer: g.bytes32(),
             phone: g.bytes32(),
-            mac_eph: g.bytes32(),
-            phone_eph: g.bytes32(),
-            mac_info: DeviceInfo::asker("MacBook", Platform::Macos),
+            sealed: g.bytes32(),
+            phone_kem: g.bytes32(),
+            computer_info: DeviceInfo::asker("Computer", Platform::Macos),
             phone_info: phone(g),
         }
     }
@@ -68,11 +70,12 @@ impl View {
     fn transcript(&self) -> Transcript {
         Transcript::new(&Parts {
             expires: self.expires,
-            mac: &self.mac,
+            computer: &self.computer,
             phone: &self.phone,
-            mac_eph: &self.mac_eph,
-            phone_eph: &self.phone_eph,
-            mac_info: &self.mac_info,
+            suite: self.suite,
+            phone_kem: &self.phone_kem,
+            sealed: &self.sealed,
+            computer_info: &self.computer_info,
             phone_info: &self.phone_info,
         })
     }
@@ -89,20 +92,20 @@ fn the_check_codes_differ_when_a_third_device_dialed_first() {
         // endpoint with keys of its own
         let third = View {
             phone: g.bytes32(),
-            phone_eph: g.bytes32(),
+            phone_kem: g.bytes32(),
             phone_info: phone(&mut g),
             ..owner.clone()
         };
         let (a, b) = (owner.transcript(), third.transcript());
         assert_ne!(
-            confirm_tag(&secret, Role::Phone, &a),
-            confirm_tag(&secret, Role::Phone, &b)
+            proof(&secret, Role::Phone, &a),
+            proof(&secret, Role::Phone, &b)
         );
         assert_ne!(
-            confirm_tag(&secret, Role::Mac, &a),
-            confirm_tag(&secret, Role::Mac, &b)
+            proof(&secret, Role::Computer, &a),
+            proof(&secret, Role::Computer, &b)
         );
-        if check_code(&secret, &a) == check_code(&secret, &b) {
+        if digits(&secret, &a) == digits(&secret, &b) {
             equal += 1;
         }
     }
@@ -115,7 +118,7 @@ fn every_part_of_the_transcript_changes_the_proofs_the_code_and_the_pair_key() {
     let mut g = Gen::new("every-part");
     for _ in 0..50 {
         let secret = Secret32::from_bytes(g.bytes32());
-        let shared = g.bytes32();
+        let shared = Secret32::from_bytes(g.bytes32());
         let base = View::random(&mut g);
         let t0 = base.transcript();
         let mut changed = Vec::new();
@@ -125,10 +128,10 @@ fn every_part_of_the_transcript_changes_the_proofs_the_code_and_the_pair_key() {
         for i in 0..4 {
             let mut v = base.clone();
             let field = match i {
-                0 => &mut v.mac,
+                0 => &mut v.computer,
                 1 => &mut v.phone,
-                2 => &mut v.mac_eph,
-                _ => &mut v.phone_eph,
+                2 => &mut v.sealed,
+                _ => &mut v.phone_kem,
             };
             field[g.below(32) as usize] ^= 1 << g.below(8);
             changed.push(v);
@@ -137,17 +140,23 @@ fn every_part_of_the_transcript_changes_the_proofs_the_code_and_the_pair_key() {
         v.phone_info.name.push('x');
         changed.push(v);
         let mut v = base.clone();
-        v.mac_info.platform = Platform::Linux;
+        v.computer_info.platform = Platform::Linux;
         changed.push(v);
         let mut v = base.clone();
         v.phone_info.tier = Tier::Convenience;
+        changed.push(v);
+        let mut v = base.clone();
+        v.phone_info.attestation.push(vec![1]);
+        changed.push(v);
+        let mut v = base.clone();
+        v.suite += 1;
         changed.push(v);
         for v in changed {
             let t = v.transcript();
             assert_ne!(t, t0);
             assert_ne!(
-                confirm_tag(&secret, Role::Phone, &t),
-                confirm_tag(&secret, Role::Phone, &t0)
+                proof(&secret, Role::Phone, &t),
+                proof(&secret, Role::Phone, &t0)
             );
             assert_ne!(
                 pair_key(&secret, &shared, &t),
@@ -156,49 +165,51 @@ fn every_part_of_the_transcript_changes_the_proofs_the_code_and_the_pair_key() {
         }
         // and the roles' proofs and another secret differ too
         assert_ne!(
-            confirm_tag(&secret, Role::Phone, &t0),
-            confirm_tag(&secret, Role::Mac, &t0)
+            proof(&secret, Role::Phone, &t0),
+            proof(&secret, Role::Computer, &t0)
         );
         let other = Secret32::from_bytes(g.bytes32());
         assert_ne!(
-            confirm_tag(&secret, Role::Phone, &t0),
-            confirm_tag(&other, Role::Phone, &t0)
+            proof(&secret, Role::Phone, &t0),
+            proof(&other, Role::Phone, &t0)
         );
         assert_ne!(
             pair_key(&secret, &shared, &t0),
             pair_key(&other, &shared, &t0)
         );
-        let code = check_code(&secret, &t0);
+        assert_ne!(
+            pair_key(&secret, &shared, &t0),
+            pair_key(&secret, &other, &t0)
+        );
+        let code = digits(&secret, &t0).unwrap();
         assert_eq!(code.len(), 6);
         assert!(code.bytes().all(|b| b.is_ascii_digit()));
     }
 }
 
 #[test]
-fn the_check_code_is_the_hmac_as_a_number_mod_a_million() {
+fn the_digits_are_the_mac_as_a_number_mod_a_million() {
     // the derivation, spelled out once more by hand
     let secret = Secret32::from_bytes([3; 32]);
     let mut g = Gen::new("code-by-hand");
     let t = View::random(&mut g).transcript();
-    let mut msg = b"azlin-pair-sas".to_vec();
-    msg.extend_from_slice(&t.hash());
-    let h = azlin_proto::hmac_sha256(secret.as_bytes(), &msg);
-    let n = h
-        .iter()
-        .fold(0u64, |r, b| (r * 256 + u64::from(*b)) % 1_000_000);
-    assert_eq!(check_code(&secret, &t), format!("{n:06}"));
-}
-
-#[test]
-fn hkdf_matches_rfc_5869_test_case_1() {
-    // the first 32 bytes of the RFC's OKM (L = 42)
-    let ikm = [0x0b; 22];
-    let salt: Vec<u8> = (0x00..=0x0c).collect();
-    let info: Vec<u8> = (0xf0..=0xf9).collect();
-    assert_eq!(
-        azlin_proto::hex(&crate::transcript::hkdf32(&salt, &ikm, &info)),
-        "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf"
-    );
+    let mut message = b"azlin-pair/2 digits".to_vec();
+    message.extend_from_slice(&t.hash());
+    let number = azul_crypto::kdf::mac(secret.as_bytes(), &message).unwrap();
+    // long division on the decimal digits of the number, base 1000000
+    let mut decimal = vec![0u64];
+    for byte in number {
+        let mut carry = u64::from(byte);
+        for place in &mut decimal {
+            let value = *place * 256 + carry;
+            *place = value % 1_000_000;
+            carry = value / 1_000_000;
+        }
+        if carry > 0 {
+            decimal.push(carry);
+        }
+    }
+    assert_eq!(digits(&secret, &t).unwrap(), format!("{:06}", decimal[0]));
 }
 
 fn random_qr(g: &mut Gen) -> QrPayload {
@@ -266,43 +277,50 @@ fn a_sealed_frame_opens_only_unchanged_in_order_on_its_own_connection() {
     for _ in 0..100 {
         let key = Secret32::from_bytes(g.bytes32());
         let (pn, mn) = (g.bytes32(), g.bytes32());
-        let mut tx = Sealer::new(&key, &pn, &mn, Direction::PhoneToMac);
+        let mut tx = Sealer::new(&key, &pn, &mn, Direction::PhoneToComputer).unwrap();
         let msg = g.bytes32();
         let f1 = tx.seal(&msg).unwrap();
         let f2 = tx.seal(&msg).unwrap();
         assert_ne!(f1, f2, "the counter makes every frame different");
         // unchanged and in order: opens
-        let mut rx = Sealer::new(&key, &pn, &mn, Direction::PhoneToMac);
-        assert_eq!(rx.open(&f1).unwrap(), msg);
-        assert_eq!(rx.open(&f2).unwrap(), msg);
+        let mut rx = Sealer::new(&key, &pn, &mn, Direction::PhoneToComputer).unwrap();
+        assert_eq!(rx.open(&f1).unwrap().as_slice(), msg);
+        assert_eq!(rx.open(&f2).unwrap().as_slice(), msg);
         // one bit flipped: never
-        let mut rx = Sealer::new(&key, &pn, &mn, Direction::PhoneToMac);
+        let mut rx = Sealer::new(&key, &pn, &mn, Direction::PhoneToComputer).unwrap();
         let mut bad = f1.clone();
         let i = g.below(bad.len() as u64) as usize;
         bad[i] ^= 1 << g.below(8);
         assert!(rx.open(&bad).is_err());
         // out of order (a repeat or a skip): never
-        let mut rx = Sealer::new(&key, &pn, &mn, Direction::PhoneToMac);
+        let mut rx = Sealer::new(&key, &pn, &mn, Direction::PhoneToComputer).unwrap();
         assert!(rx.open(&f2).is_err());
-        // a repeat (TESTREVIEW27 props.rs:264): the frame that opened does not open again, and
+        // a repeat: the frame that opened does not open again, and
         // the refused repeat costs the stream nothing - the next frame still opens
-        let mut rx = Sealer::new(&key, &pn, &mn, Direction::PhoneToMac);
-        assert_eq!(rx.open(&f1).unwrap(), msg);
+        let mut rx = Sealer::new(&key, &pn, &mn, Direction::PhoneToComputer).unwrap();
+        assert_eq!(rx.open(&f1).unwrap().as_slice(), msg);
         assert!(rx.open(&f1).is_err(), "a frame replayed opened twice");
-        assert_eq!(rx.open(&f2).unwrap(), msg);
+        assert_eq!(rx.open(&f2).unwrap().as_slice(), msg);
         assert!(rx.open(&f2).is_err());
         assert!(rx.open(&f1).is_err(), "an older frame after a newer one");
         // another connection's nonces, the other direction, another pair: never
         let other_conn = g.bytes32();
-        assert!(Sealer::new(&key, &pn, &other_conn, Direction::PhoneToMac)
-            .open(&f1)
-            .is_err());
-        assert!(Sealer::new(&key, &pn, &mn, Direction::MacToPhone)
+        assert!(
+            Sealer::new(&key, &pn, &other_conn, Direction::PhoneToComputer)
+                .unwrap()
+                .open(&f1)
+                .is_err()
+        );
+        assert!(Sealer::new(&key, &pn, &mn, Direction::ComputerToPhone)
+            .unwrap()
             .open(&f1)
             .is_err());
         let other_key = Secret32::from_bytes(g.bytes32());
-        assert!(Sealer::new(&other_key, &pn, &mn, Direction::PhoneToMac)
-            .open(&f1)
-            .is_err());
+        assert!(
+            Sealer::new(&other_key, &pn, &mn, Direction::PhoneToComputer)
+                .unwrap()
+                .open(&f1)
+                .is_err()
+        );
     }
 }

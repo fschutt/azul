@@ -85,6 +85,7 @@ pub mod profiles;
 // the local environment's processes by pid: system calls, no kill, ps or sysctl
 pub mod procs;
 pub mod providers;
+pub mod qr;
 pub mod rebalance;
 pub mod release;
 pub mod relkey;

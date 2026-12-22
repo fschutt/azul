@@ -11,7 +11,8 @@
 //! so does a file that converted some without lowering its count. The counts add up to [`LEFT`],
 //! which only goes down. The bypass list is empty and stays so.
 
-/// The crates' source trees the gate reads, by path from `iso/crates/`.
+/// The crates' source trees the gate reads, by path from `iso/crates/`. azlin-pair is not among them: the app
+/// on the phone links it, so it depends on no crate of ours and has no unit types; all its times are seconds.
 const SCANNED: &[&str] = &[
     "azlin-proto/src",
     "azlin-tax/src",
@@ -19,7 +20,6 @@ const SCANNED: &[&str] = &[
     "azinit/src",
     "azctl/src",
     "azlin-client/src",
-    "azlin-pair/src",
 ];
 
 /// The files not converted to `azlin_proto::units` yet, each with the raw sizes, spans and time
@@ -110,15 +110,12 @@ const NOT_CONVERTED: &[(&str, usize)] = &[
     ("azinit/src/util/logrec.rs", 1),
     ("azinit/src/util/mod.rs", 2),
     ("azinit/src/util/sys_raw.rs", 2),
-    ("azlin-pair/src/approve.rs", 7),
-    ("azlin-pair/src/lib.rs", 2),
-    ("azlin-pair/src/pair.rs", 6),
     ("azlin-proto/src/acme/node.rs", 5),
     ("azlin-proto/src/acme/order.rs", 2),
     ("azlin-proto/src/admin_token.rs", 7),
     ("azlin-proto/src/alerts.rs", 47),
     ("azlin-proto/src/announce.rs", 2),
-    ("azlin-proto/src/approval.rs", 2),
+    ("azlin-proto/src/approval.rs", 1),
     ("azlin-proto/src/backup.rs", 5),
     ("azlin-proto/src/control.rs", 43),
     ("azlin-proto/src/creds.rs", 7),
@@ -189,7 +186,7 @@ const NOT_CONVERTED: &[(&str, usize)] = &[
 /// and azctl's name the clock they stamp from - `drives::revocation`, `ban_drive` and
 /// `received_share_revocations` take a `UnixSecs<C>` instead of a raw `now`, so the operator's path
 /// no longer types its second as the Worker's.
-const LEFT: usize = 905;
+const LEFT: usize = 889;
 
 /// The ratchet's cap: [`LEFT`] must EQUAL it, never sit below it (X-DELTA-INTEGRITY3-16). The cap was
 /// `LEFT <= 915` from 2026-11-04 on, while the count fell to 910 and then to 907: a cap above the count
@@ -197,7 +194,7 @@ const LEFT: usize = 905;
 /// of that line. Equal, every move of `LEFT` - a lowering as much as a raise - is an edit of this line
 /// too, and a raise is a number going UP on a line that says it never does. 915 to 907 on 2026-11-12,
 /// the count then (the table's own, read by `rf8_the_files_left_to_convert_each_hold_exactly_their_count`).
-const LEFT_CAP: usize = 905;
+const LEFT_CAP: usize = 889;
 
 /// Whether the ratchet `name` is tight: its count EQUALS its cap. A cap above the count is room for
 /// a raise to hide in; a count above the cap is the raise itself (X-DELTA-INTEGRITY3-16).
@@ -638,7 +635,7 @@ fn crates_dir() -> std::path::PathBuf {
 /// Where the gate reads: every file the crates in [`SCANNED`] compile, outside their tests (the
 /// shared gate of `crate::pins::gate`: a file it cannot read, or one no build compiles, fails it),
 /// each crate with the least number of files it holds.
-const ROOTS: [Root; 7] = [
+const ROOTS: [Root; 6] = [
     Root {
         dir: "iso/crates/azlin-proto/src",
         min_files: 60,
@@ -662,10 +659,6 @@ const ROOTS: [Root; 7] = [
     Root {
         dir: "iso/crates/azlin-client/src",
         min_files: 1,
-    },
-    Root {
-        dir: "iso/crates/azlin-pair/src",
-        min_files: 5,
     },
 ];
 
@@ -905,7 +898,7 @@ mod wider;
 /// The wider ratchet's cap, equal to `wider::WIDER_LEFT` for the reasons of [`LEFT_CAP`]
 /// (X-DELTA-INTEGRITY3-16): 589 on 2026-12-22, 590 on 2026-11-14 (591 earlier that day, 592 on 2026-11-12), the cap and the count the same
 /// since 6cf5cd289.
-const WIDER_LEFT_CAP: usize = 589;
+const WIDER_LEFT_CAP: usize = 577;
 
 fn wider_allowed(rel: &str) -> usize {
     wider::WIDER_NOT_CONVERTED

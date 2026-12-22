@@ -36,11 +36,14 @@ x25519-dalek-v2 = { package = "x25519-dalek", version = "=2.0.1" }
 hkdf = "=0.12.4"
 sha2-v010 = { package = "sha2", version = "=0.10.9" }
 chacha20poly1305 = { version = "=0.10.1", default-features = false, features = ["alloc"] }
-# A node's check 7 (src/approval.rs): the phones' approvals are ECDSA P-256 (the Secure Enclave's only
-# curve). Already in Cargo.lock (age and hpke pull it in) and exempted in supply-chain/config.toml.
+# The stand-in of a phone in the tests and the GUI's fixtures signs with it (src/approval.rs); the check itself
+# is azlin-crypto's, through azlin-pair. Already in Cargo.lock (age and hpke pull it in) and exempted in supply-chain/config.toml.
 # Optional, so the Workers, which never verify an approval, do not build it and their lock files keep
 # without it; azinit and azctl turn it on.
 p256 = { version = "=0.13.2", default-features = false, features = ["ecdsa", "pkcs8"], optional = true }
+# The statement a phone signs, the approver list and the check of its signature (src/approval.rs): without the
+# protocol, so a server gets no transport and no random source by it.
+azlin-pair = { path = "../azlin-pair", default-features = false, optional = true }
 # The release keys (src/relkey.rs): suite 3, Ed25519 and ML-DSA-87. Already in Cargo.lock (azlin-keys). Optional like p256:
 # the Workers verify no release signature.
 azul-crypto = { workspace = true, optional = true }
@@ -49,7 +52,7 @@ azul-crypto = { workspace = true, optional = true }
 zeroize = "1"
 
 [features]
-approvals = ["dep:p256", "dep:azul-crypto"]
+approvals = ["dep:p256", "dep:azul-crypto", "dep:azlin-pair"]
 shares = []
 # the tests' pins (src/pins.rs, ARCH27 RF12): the crates turn it on in their dev-dependencies only
 pins = []

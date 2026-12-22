@@ -117,10 +117,6 @@ pub const WIDER_NOT_CONVERTED: &[(&str, usize)] = &[
     ("azinit/src/util/safe_fs.rs", 2),
     ("azinit/src/util/sys_raw.rs", 1),
     ("azlin-client/src/lib.rs", 1),
-    ("azlin-pair/src/approve.rs", 6),
-    ("azlin-pair/src/lib.rs", 1),
-    ("azlin-pair/src/pair.rs", 2),
-    ("azlin-pair/src/transcript.rs", 3),
     ("azlin-proto/src/acme/node.rs", 1), // X-TESTFIX-REST-5: 0 -> 1: `created_at: i64`
     ("azlin-proto/src/acme/order.rs", 5),
     ("azlin-proto/src/admin_doc.rs", 4),
@@ -180,4 +176,4 @@ pub const WIDER_NOT_CONVERTED: &[(&str, usize)] = &[
     ("azlin-token/src/tax.rs", 3),
     ("azlin-token/src/tiers.rs", 3), // 4 -> 3: `fills(now)` is counted by the public-names gate now
 ];
-pub const WIDER_LEFT: usize = 589;
+pub const WIDER_LEFT: usize = 577;

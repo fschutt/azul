@@ -5,48 +5,39 @@ edition.workspace = true
 license.workspace = true
 publish = false
 rust-version.workspace = true
-description = "Pairing a phone in person and asking it for approvals: the protocol AzCtl, the azctl CLI and the phone app share"
+description = "Pairs a phone in person and asks it for approvals: both halves of the protocol, the statement that is signed and the check of a signature"
 
-# No GUI, no azctl: AzCtl and the azctl CLI link it through the azctl library, and the phone app
-# (an Azul app) links it by path, as AzDrive links azlin-client.
+# The app on the phone links this crate as well as azctl and the servers, so it depends on no other crate of
+# this workspace. Every primitive comes from azlin-crypto.
 [dependencies]
-# the activation statement, the approver lists and the P-256 check the nodes run (check 7)
-azlin-proto = { path = "../azlin-proto", features = ["approvals"] }
-# a phone's approval key: ECDSA P-256 (the Secure Enclave's only curve); already in Cargo.lock
-p256 = { version = "=0.13.2", default-features = false, features = ["ecdsa", "pkcs8"] }
-# the pairing's ephemeral key agreement and the sealed approval frames, the same versions
-# azlin-proto's claim seal uses (already in Cargo.lock; nothing new is resolved)
-x25519-dalek-v2 = { package = "x25519-dalek", version = "=2.0.1" }
-hkdf = "=0.12.4"
-sha2-v010 = { package = "sha2", version = "=0.10.9" }
-chacha20poly1305 = { version = "=0.10.1", default-features = false, features = ["alloc"] }
-# the pairing secret and the pair key are wiped when dropped; already in Cargo.lock
-zeroize = "1"
-serde = { workspace = true }
-serde_json = { workspace = true }
-thiserror = { workspace = true }
-async-trait = { workspace = true }
-tokio = { workspace = true }
-# the QR code's modules for a screen or a terminal (already in Cargo.lock, azctl prints shares with it)
-qrcode = { workspace = true, optional = true }
-# the transport the devices really use; the tests run on the in-memory one
-iroh = { version = "=1.3.0", default-features = false, features = ["tls-aws-lc-rs"], optional = true }
-rustls = { workspace = true, optional = true }
+azul-crypto = { workspace = true }
+base64 = { workspace = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+async-trait = { workspace = true, optional = true }
+# not the workspace's line: that one turns on what a server needs and a phone does not
+tokio = { version = "1", features = ["sync", "time", "rt", "macros"], optional = true }
+zeroize = { version = "1", features = ["alloc"], optional = true }
+# The transport of real devices.
+iroh = { version = "1.3", default-features = false, optional = true }
+rustls-pki-types = { version = "1", optional = true }
 
 [dev-dependencies]
-# the release keys of the tests' approver lists (`relkey::fixture`)
-azlin-proto = { path = "../azlin-proto", features = ["approvals", "pins"] }
+tokio = { version = "1", features = ["rt-multi-thread"] }
 
-# A phone for a terminal, for tests of the whole way with azctl; never part of a build for people.
+[features]
+default = ["protocol"]
+# Pairing and approvals. Without it the crate is the statement, the list and the check of a signature:
+# what a server needs that lets nothing go live without a phone's word.
+protocol = ["azul-crypto/os-rng", "dep:serde", "dep:serde_json", "dep:async-trait", "dep:tokio", "dep:zeroize"]
+iroh = ["protocol", "dep:iroh", "dep:rustls-pki-types"]
+# iroh has no TLS of its own: a program turns this on, or a TLS of iroh's itself.
+tls-aws-lc-rs = ["iroh", "iroh?/tls-aws-lc-rs"]
+# An approval key in memory, for tests and for the stand-in of a phone in a terminal. Only dev-dependencies
+# turn it on; a build for people never has it.
+software-key = ["protocol"]
+
 [[example]]
 name = "phone_standin"
 path = "examples/phone_standin.rs"
 required-features = ["iroh", "software-key"]
-
-[features]
-default = ["qr"]
-qr = ["dep:qrcode"]
-iroh = ["dep:iroh", "dep:rustls"]
-# `SoftwareKey`, a P-256 approval key in memory: the tests' phone. Only dev-dependencies turn it
-# on; a build for people never has it (the RUSTSEC-2026-0387 ignore rests on that).
-software-key = []

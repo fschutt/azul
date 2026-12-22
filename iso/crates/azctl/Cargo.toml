@@ -35,7 +35,7 @@ eric = ["host"]
 azlin-proto = { workspace = true, features = ["approvals", "shares"] }
 # pairing a phone and asking it for approvals (ctl/approvers.rs): the protocol the phone app
 # shares, over iroh (1.3.0, already in Cargo.lock through azinit and azlin-client)
-azlin-pair = { path = "../azlin-pair", features = ["iroh"], optional = true }
+azlin-pair = { path = "../azlin-pair", features = ["tls-aws-lc-rs"], optional = true }
 azinit = { workspace = true }
 azlin-token = { workspace = true, optional = true }
 # the payment methods registry: `test purchase` pays every local method the token server offers
@@ -117,4 +117,4 @@ tempfile = { workspace = true }
 # the pins the tests regenerate with UPDATE_PINS=1 (ARCH27 RF12)
 azlin-proto = { workspace = true, features = ["pins"] }
 # the tests' phone (azlin-pair's SoftwareKey, M21): compiled into tests only
-azlin-pair = { path = "../azlin-pair", features = ["iroh", "software-key"] }
+azlin-pair = { path = "../azlin-pair", features = ["software-key"] }

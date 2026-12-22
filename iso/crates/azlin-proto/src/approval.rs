@@ -8,279 +8,16 @@
 //! signed by both release keys. A node keeps the highest list it accepted beside its floors, walks
 //! the chain from there, and never stops below the `approvers_min` of the image it installs.
 
-use p256::ecdsa::signature::Verifier;
-
 use crate::image::{Channel, ImageManifest, Trust};
 use crate::relkey::{self, ReleaseKey};
 
-/// The first line of an activation statement.
-pub const ACTIVATE_FORMAT: &str = "azlin-activate-v1";
-/// The first line of an approver list.
-pub const APPROVERS_FORMAT: &str = "azlin-approvers-v1";
-/// The domain of every signature over an approver list.
-pub const APPROVERS_SIG_DOMAIN: &str = "azlin-approvers-sig-v1";
-
-/// The statement's keys, in the order the phone writes them.
-pub const KEYS: [&str; 17] = [
-    "image_slug",
-    "version",
-    "arch",
-    "channel",
-    "floor",
-    "manifest_sha256",
-    "image_sig_key_id",
-    "not_after",
-    "nonce",
-    "created",
-    "expires",
-    "requester",
-    "approver",
-    "approver_set",
-    "method",
-    "tier",
-    "approved_at",
-];
-
-/// A parsed activation approval.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Activation {
-    /// Every `key=value` of the statement, in [`KEYS`] order.
-    pub fields: Vec<(String, String)>,
-    /// The bytes the phone signed: the statement up to the `sig=` line.
-    pub signed: Vec<u8>,
-    /// The DER signature.
-    pub sig: Vec<u8>,
-}
-
-impl Activation {
-    pub fn get(&self, key: &str) -> &str {
-        self.fields
-            .iter()
-            .find(|(k, _)| k == key)
-            .map(|(_, v)| v.as_str())
-            .unwrap_or("")
-    }
-
-    fn int(&self, key: &str) -> Result<i64, String> {
-        self.get(key)
-            .parse()
-            .map_err(|_| format!("approval: {key} is not a number"))
-    }
-
-    /// Parses an approval file: the format line, every key of [`KEYS`] once and in order, then
-    /// `sig=<base64 DER>`, each line ending in a newline.
-    pub fn parse(text: &str) -> Result<Activation, String> {
-        let at = text
-            .rfind("sig=")
-            .filter(|i| *i == 0 || text.as_bytes().get(i - 1) == Some(&b'\n'))
-            .ok_or("approval: no sig= line")?;
-        let (signed, sig_line) = text.split_at(at);
-        let sig_b64 = sig_line
-            .strip_prefix("sig=")
-            .and_then(|s| s.strip_suffix('\n'))
-            .ok_or("approval: the sig= line ends the file with a newline")?;
-        let sig = crate::b64_decode(sig_b64).ok_or("approval: sig= is not base64")?;
-        let mut lines = signed.split_terminator('\n');
-        if lines.next() != Some(ACTIVATE_FORMAT) {
-            return Err(format!("approval: not {ACTIVATE_FORMAT}"));
-        }
-        let mut fields = Vec::new();
-        for key in KEYS {
-            let line = lines
-                .next()
-                .ok_or_else(|| format!("approval: {key}= is missing"))?;
-            let value = line
-                .strip_prefix(key)
-                .and_then(|r| r.strip_prefix('='))
-                .ok_or_else(|| format!("approval: {key}= expected, found {line:?}"))?;
-            fields.push((key.to_string(), value.to_string()));
-        }
-        if lines.next().is_some() {
-            return Err("approval: lines after approved_at".into());
-        }
-        Ok(Activation {
-            fields,
-            signed: signed.as_bytes().to_vec(),
-            sig,
-        })
-    }
-}
-
-/// The keys the phone appends to the requester's part of a statement, in this order.
-pub const PHONE_KEYS: [&str; 3] = ["method", "tier", "approved_at"];
-
-/// The requester's part of a statement: the format line and every key of [`KEYS`] before
-/// [`PHONE_KEYS`], from `fields` (what azctl sends and the phone shows).
-pub fn request_text(fields: &[(&str, String)]) -> String {
-    let mut s = format!("{ACTIVATE_FORMAT}\n");
-    for key in &KEYS[..KEYS.len() - PHONE_KEYS.len()] {
-        let v = fields
-            .iter()
-            .find(|(k, _)| k == key)
-            .map(|(_, v)| v.as_str())
-            .unwrap_or("");
-        s.push_str(&format!("{key}={v}\n"));
-    }
-    s
-}
-
-/// `request` (a [`request_text`]) completed by the phone: how it checked its owner, the tier,
-/// and when. These are the bytes it signs.
-pub fn complete(request: &str, method: &str, tier: &str, approved_at: i64) -> String {
-    format!("{request}method={method}\ntier={tier}\napproved_at={approved_at}\n")
-}
-
-/// The approval file: the signed statement, then `sig=<base64 DER>`.
-pub fn activation_file(signed: &str, der: &[u8]) -> String {
-    format!("{signed}sig={}\n", crate::b64(der))
-}
-
-/// The statement for `fields` in [`KEYS`] order, unsigned (what the phone signs).
-pub fn statement(fields: &[(&str, String)]) -> String {
-    let mut s = format!("{ACTIVATE_FORMAT}\n");
-    for key in KEYS {
-        let v = fields
-            .iter()
-            .find(|(k, _)| *k == key)
-            .map(|(_, v)| v.as_str())
-            .unwrap_or("");
-        s.push_str(&format!("{key}={v}\n"));
-    }
-    s
-}
-
-/// One approver of a list.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Approver {
-    /// The phone's device id.
-    pub device_id: String,
-    /// Its approval key: a SEC1 P-256 public key.
-    pub public_key: Vec<u8>,
-    /// When it was added (unix seconds).
-    pub added: i64,
-    /// A name for people.
-    pub name: String,
-}
-
-impl Approver {
-    /// Its line in an `azlin-approvers-v1` document.
-    pub fn line(&self) -> String {
-        format!(
-            "approver={} p256-ecdsa {} {} {}\n",
-            self.device_id,
-            crate::b64(&self.public_key),
-            self.added,
-            self.name
-        )
-    }
-}
-
-/// The `azlin-approvers-v1` document of list `seq` on top of the list whose document hashes to
-/// `prev_sha256` (none for the genesis), naming `approvers` in this order.
-pub fn approvers_document(seq: u64, prev_sha256: Option<&str>, approvers: &[Approver]) -> String {
-    let mut doc = format!(
-        "{APPROVERS_FORMAT}\nseq={seq}\nprev_sha256={}\n",
-        prev_sha256.unwrap_or("none")
-    );
-    for a in approvers {
-        doc.push_str(&a.line());
-    }
-    doc
-}
-
-/// An approver list, as accepted.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ApproverSet {
-    pub seq: u64,
-    /// The SHA-256 of the previous list's document; None for the genesis.
-    pub prev_sha256: Option<String>,
-    pub approvers: Vec<Approver>,
-    /// The document as stored, which the next list's `prev_sha256` names.
-    pub doc: String,
-}
-
-impl ApproverSet {
-    /// The SHA-256 of the document, in hex.
-    pub fn sha256(&self) -> String {
-        crate::hex(&crate::sha256(self.doc.as_bytes()))
-    }
-
-    /// Parses an `azlin-approvers-v1` document:
-    /// `seq=<n>`, `prev_sha256=<hex or none>`, then `approver=<device id> p256-ecdsa <base64 SEC1
-    /// key> <added> <name>` lines.
-    pub fn parse(doc: &str) -> Result<ApproverSet, String> {
-        let mut lines = doc.split_terminator('\n');
-        if lines.next() != Some(APPROVERS_FORMAT) || !doc.ends_with('\n') {
-            return Err(format!("approver list: not {APPROVERS_FORMAT}"));
-        }
-        let seq: u64 = lines
-            .next()
-            .and_then(|l| l.strip_prefix("seq="))
-            .and_then(|v| v.parse().ok())
-            .filter(|s| *s >= 1)
-            .ok_or("approver list: seq=<n> from 1")?;
-        let prev = lines
-            .next()
-            .and_then(|l| l.strip_prefix("prev_sha256="))
-            .ok_or("approver list: prev_sha256= is missing")?;
-        let prev_sha256 = match (seq, prev) {
-            (1, "none") => None,
-            (s, p) if s > 1 && p.len() == 64 && p.bytes().all(|b| b.is_ascii_hexdigit()) => {
-                Some(p.to_ascii_lowercase())
-            }
-            _ => return Err("approver list: the genesis has prev_sha256=none, every later list the previous one's hash".into()),
-        };
-        let mut approvers = Vec::new();
-        for line in lines {
-            let rest = line
-                .strip_prefix("approver=")
-                .ok_or_else(|| format!("approver list: {line:?} is not an approver= line"))?;
-            let mut p = rest.splitn(5, ' ');
-            let (Some(id), Some(scheme), Some(key), Some(added)) =
-                (p.next(), p.next(), p.next(), p.next())
-            else {
-                return Err(format!("approver list: {line:?}"));
-            };
-            if scheme != "p256-ecdsa" {
-                return Err(format!(
-                    "approver list: {id}: scheme {scheme}, not p256-ecdsa"
-                ));
-            }
-            let public_key =
-                crate::b64_decode(key).ok_or_else(|| format!("approver list: {id}: key"))?;
-            p256::ecdsa::VerifyingKey::from_sec1_bytes(&public_key)
-                .map_err(|_| format!("approver list: {id}: not a P-256 public key"))?;
-            if id.is_empty() || approvers.iter().any(|a: &Approver| a.device_id == id) {
-                return Err(format!("approver list: device {id:?} empty or twice"));
-            }
-            approvers.push(Approver {
-                device_id: id.to_string(),
-                public_key,
-                added: added
-                    .parse()
-                    .map_err(|_| format!("approver list: {id}: added"))?,
-                name: p.next().unwrap_or("").to_string(),
-            });
-        }
-        Ok(ApproverSet {
-            seq,
-            prev_sha256,
-            approvers,
-            doc: doc.to_string(),
-        })
-    }
-
-    fn approver(&self, device_id: &str) -> Option<&Approver> {
-        self.approvers.iter().find(|a| a.device_id == device_id)
-    }
-}
-
-/// What a signature over an approver list covers.
-pub fn approvers_message(doc: &str) -> Vec<u8> {
-    let mut m = format!("{APPROVERS_SIG_DOMAIN}\n").into_bytes();
-    m.extend_from_slice(doc.as_bytes());
-    m
-}
+/// The statement, the approver list and the check of a phone's signature: one code for the phone, azctl
+/// and the servers. What a server makes of them is below.
+pub use azlin_pair::approval::{
+    activation_file, approver_sig_line, approvers_document, approvers_message, complete,
+    request_text, split_approvals, statement, verify as p256_verify, Activation, Approver,
+    ApproverSet, ACTIVATE_FORMAT, APPROVERS_FORMAT, APPROVERS_SIG_DOMAIN, KEYS, PHONE_KEYS,
+};
 
 /// A release key's signature line over an approver list: `release <key id> <base64>`.
 pub fn sign_approvers_release(key: &ReleaseKey, doc: &str) -> String {
@@ -296,22 +33,6 @@ pub fn sign_approvers_device(key: &p256::ecdsa::SigningKey, device_id: &str, doc
     use p256::ecdsa::signature::Signer;
     let sig: p256::ecdsa::Signature = key.sign(&approvers_message(doc));
     approver_sig_line(device_id, sig.to_der().as_bytes())
-}
-
-/// The signature line of an approver whose key made `der` over [`approvers_message`].
-pub fn approver_sig_line(device_id: &str, der: &[u8]) -> String {
-    format!("approver {device_id} {}\n", crate::b64(der))
-}
-
-/// Whether `der` is an ECDSA P-256 signature of `msg` by the SEC1 key `public_key`.
-pub fn p256_verify(public_key: &[u8], msg: &[u8], der: &[u8]) -> bool {
-    let Ok(vk) = p256::ecdsa::VerifyingKey::from_sec1_bytes(public_key) else {
-        return false;
-    };
-    let Ok(sig) = p256::ecdsa::Signature::from_der(der) else {
-        return false;
-    };
-    vk.verify(msg, &sig).is_ok()
 }
 
 /// How many different groups signed `doc`: the release keys among `release_keys` that signed
@@ -617,7 +338,7 @@ fn check_one(
         }
         _ => return Err("an approval is for release images".into()),
     }
-    if now > a.int("not_after")? {
+    if now > a.number("not_after")? {
         return Err(format!("expired at {} (not_after)", a.get("not_after")));
     }
     let approver = approvers.approver(a.get("approver")).ok_or_else(|| {
@@ -652,22 +373,6 @@ pub fn sign_activation(key: &p256::ecdsa::SigningKey, unsigned: &str) -> String 
 /// phone's key never leaves its Secure Enclave).
 pub fn approval_key_from_seed(seed: [u8; 32]) -> Result<p256::ecdsa::SigningKey, String> {
     p256::ecdsa::SigningKey::from_slice(&seed).map_err(|e| e.to_string())
-}
-
-/// The approvals of a file that holds several, one after the other: each starts with the format
-/// line and ends with its `sig=` line.
-pub fn split_approvals(text: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for line in text.split_inclusive('\n') {
-        if line.trim_end() == ACTIVATE_FORMAT || out.is_empty() {
-            out.push(String::new());
-        }
-        if let Some(cur) = out.last_mut() {
-            cur.push_str(line);
-        }
-    }
-    out.retain(|a| !a.trim().is_empty());
-    out
 }
 
 /// The SEC1 public key of an approval key, in base64 (an approver line's key).

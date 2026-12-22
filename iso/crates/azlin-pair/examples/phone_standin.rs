@@ -1,14 +1,14 @@
 //! A stand-in for the approval app on a phone, for a terminal on this computer: it speaks the same
 //! protocol over the same transport, so the way from a request to an approval is run before the app
 //! exists. It is no approval app: its key is a file and it checks nobody, so it says tier `test`,
-//! and that counts for images of a test key only (`approve::gate_ok`, `approval::check_activation`).
+//! and that counts for images of a test key only.
 //!
 //! ```text
-//! cargo run -p azlin-pair --features iroh,software-key --example phone_standin -- DIR pair CODE
-//! cargo run -p azlin-pair --features iroh,software-key --example phone_standin -- DIR answer
+//! cargo run -p azlin-pair --features tls-aws-lc-rs,software-key --example phone_standin -- DIR pair CODE
+//! cargo run -p azlin-pair --features tls-aws-lc-rs,software-key --example phone_standin -- DIR answer
 //! ```
 //!
-//! `pair` takes the text of the QR code (`azctl pair` prints it), shows the six digits and asks
+//! `pair` takes the text of the QR code, shows the six digits and asks
 //! whether both screens show the same. `answer` looks whether a paired computer asks for something,
 //! shows every line of it, and approves or refuses.
 
@@ -19,7 +19,7 @@ use std::time::Duration;
 use azlin_pair::approve::{fetch, Fetched};
 use azlin_pair::iroh_transport::{IrohEndpoint, Relays, Setup};
 use azlin_pair::pair::{phone_pair, PairedComputer};
-use azlin_pair::{DeviceInfo, Method, Platform, QrPayload, SoftwareKey, Tier};
+use azlin_pair::{DeviceInfo, Method, Platform, QrPayload, Secret32, SoftwareKey, Tier};
 
 type Failed = Box<dyn std::error::Error>;
 
@@ -32,9 +32,7 @@ fn now() -> i64 {
 /// The 32 bytes in `path`, made on first use, for this user only.
 fn seed(path: &Path) -> Result<[u8; 32], Failed> {
     if !path.exists() {
-        let mut bytes = [0u8; 32];
-        azlin_proto::random_bytes(&mut bytes);
-        write_private(path, &bytes)?;
+        write_private(path, Secret32::random()?.as_bytes())?;
     }
     Ok(std::fs::read(path)?.as_slice().try_into()?)
 }
@@ -58,7 +56,7 @@ fn yes(question: &str) -> Result<bool, Failed> {
 async fn endpoint(dir: &Path, relays: Relays) -> Result<IrohEndpoint, Failed> {
     let discovery = relays != Relays::None;
     Ok(IrohEndpoint::bind(Setup {
-        secret: seed(&dir.join("endpoint.key"))?.into(),
+        secret: Secret32::from_bytes(seed(&dir.join("endpoint.key"))?),
         alpns: Vec::new(),
         relays,
         discovery,

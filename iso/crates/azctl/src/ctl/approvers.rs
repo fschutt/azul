@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use azlin_pair::approve::{Ask, Desk, DeskStatus, PendingView, Verdict};
 use azlin_pair::iroh_transport::{IrohEndpoint, Relays, Setup};
-use azlin_pair::pair::{MacCheck, MacPairing, PairedPhone};
+use azlin_pair::pair::{ComputerCheck, ComputerPairing, PairedPhone};
 use azlin_pair::{DeviceInfo, DeviceRecord, PairError, Platform, Secret32};
 use azlin_proto::approval::{self, Approver, ApproverSet, ListRow};
 use azlin_proto::args;
@@ -211,7 +211,7 @@ pub fn endpoint_key() -> anyhow::Result<Secret32> {
             )
         }),
         super::keychain::Seen::Absent(none) => {
-            let k = Secret32::random();
+            let k = Secret32::random().map_err(pair_err)?;
             super::keychain::create(none, ENDPOINT_KEY, &k.to_b64url()).map_err(|e| {
                 anyhow::anyhow!("the keychain did not take this computer's pairing key: {e}")
             })?;
@@ -362,7 +362,7 @@ pub async fn pair_here(name: Option<&str>) -> anyhow::Result<PairedView> {
         ));
     }
     let now = azinit::util::now();
-    let pairing = MacPairing::new(
+    let pairing = ComputerPairing::new(
         endpoint_id_of(&key),
         DeviceInfo::asker(&name, this_platform()),
         addrs,
@@ -372,7 +372,7 @@ pub async fn pair_here(name: Option<&str>) -> anyhow::Result<PairedView> {
     .map_err(pair_err)?;
     let text = pairing.qr().text();
     outln!("Scan this code with the approval app on your phone. It works for 5 minutes, in this room's network.");
-    if let Some(m) = azlin_pair::qr::QrModules::of(&text) {
+    if let Some(m) = super::qr::QrModules::of(&text) {
         for line in m.half_blocks() {
             outln!("  {line}");
         }
@@ -410,7 +410,7 @@ pub fn paired_view(p: &PairedPhone, current: Option<&ApproverSet>) -> PairedView
         platform: r.info.platform.as_str().to_string(),
         method: r.info.method.as_str().to_string(),
         tier: r.info.tier.as_str().to_string(),
-        paired_at: r.paired_at,
+        paired_at: azlin_proto::units::UnixSecs::new(r.paired_at),
         in_list: current.is_some_and(|c| {
             c.approvers
                 .iter()
@@ -612,10 +612,10 @@ pub fn list_words(doc: &str) -> Result<Vec<String>, String> {
         if a.name
             .chars()
             .chain(a.device_id.chars())
-            .any(char::is_control)
+            .any(azlin_pair::bytes::hides)
         {
             return Err(format!(
-                "approver {:?}: a name with control characters",
+                "approver {:?}: a name with characters that nobody sees",
                 a.device_id
             ));
         }
@@ -1057,11 +1057,11 @@ pub fn pair_err(e: PairError) -> anyhow::Error {
 async fn bind_approvals(key: &Secret32) -> anyhow::Result<IrohEndpoint> {
     let roots = azinit::util::trust::TrustPolicy::relays(&[]).map_err(|e| anyhow::anyhow!(e))?;
     IrohEndpoint::bind(Setup {
-        secret: (*key.as_bytes()).into(),
+        secret: key.clone(),
         alpns: vec![azlin_pair::ALPN_APPROVE.to_vec()],
         relays: Relays::N0,
         discovery: true,
-        relay_roots: roots.certs().to_vec(),
+        relay_roots: roots.certs().iter().map(|c| c.to_vec()).collect(),
     })
     .await
     .map_err(pair_err)
@@ -1070,7 +1070,7 @@ async fn bind_approvals(key: &Secret32) -> anyhow::Result<IrohEndpoint> {
 /// The pairing endpoint: the same identity, direct addresses only (the phone is in the room).
 async fn bind_pairing(key: &Secret32) -> anyhow::Result<IrohEndpoint> {
     IrohEndpoint::bind(Setup {
-        secret: (*key.as_bytes()).into(),
+        secret: key.clone(),
         alpns: vec![azlin_pair::ALPN_PAIR.to_vec()],
         relays: Relays::None,
         discovery: false,
@@ -1113,7 +1113,7 @@ impl Asker {
         let ep = Arc::new(bind_approvals(&self.key).await?);
         ep.set_allowed(Some(desk.allowed()));
         let pending = desk
-            .post(ask, eligible, azlin_pair::APPROVAL_TTL_SECS.to_i64())
+            .post(ask, eligible, azlin_pair::APPROVAL_TTL_SECS)
             .map_err(pair_err)?;
         let (d, e) = (desk.clone(), ep.clone());
         let serve = tokio::spawn(async move { d.serve(e.as_ref()).await });
@@ -1284,8 +1284,8 @@ pub struct PairSession {
     pub start: PairStart,
     rt: Option<tokio::runtime::Runtime>,
     ep: Arc<IrohEndpoint>,
-    waiting: Mutex<Option<tokio::sync::oneshot::Receiver<Result<MacCheck, PairError>>>>,
-    check: Mutex<Option<MacCheck>>,
+    waiting: Mutex<Option<tokio::sync::oneshot::Receiver<Result<ComputerCheck, PairError>>>>,
+    check: Mutex<Option<ComputerCheck>>,
 }
 
 impl PairSession {
@@ -1309,10 +1309,10 @@ impl PairSession {
         let ep = Arc::new(ep);
         let info = DeviceInfo::asker(name, this_platform());
         let pairing =
-            MacPairing::new(endpoint_id_of(key), info, addrs, None, now).map_err(pair_err)?;
+            ComputerPairing::new(endpoint_id_of(key), info, addrs, None, now).map_err(pair_err)?;
         let qr = pairing.qr();
         let qr_text = qr.text();
-        let modules = azlin_pair::qr::QrModules::of(&qr_text)
+        let modules = super::qr::QrModules::of(&qr_text)
             .ok_or_else(|| anyhow::anyhow!("the pairing code does not fit a QR code"))?;
         let start = PairStart {
             qr_width: modules.width,

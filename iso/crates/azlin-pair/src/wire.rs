@@ -1,17 +1,19 @@
 //! The frames of both protocols (JSON, one per transport frame) and the sealing of an approval
 //! connection.
 //!
-//! An approval connection starts with one greeting each way in the clear: the phone's device id
-//! and a fresh nonce, then the computer's nonce. Each direction then has its own key,
-//! `HKDF-SHA256(salt = phone nonce || computer nonce, ikm = pair key, info = "azlin-approve-v1 "
-//! || direction)`, and every later frame is ChaCha20-Poly1305 under it with a counter as the
-//! nonce. A frame recorded on one connection opens on no other, and a frame dropped, repeated
-//! or reordered breaks the counter.
+//! An approval connection starts with one greeting each way in the clear: the id of the phone and a
+//! fresh nonce, then the nonce of the computer. Each direction then has a key of its own,
+//! `KDF("azlin-approve/2 <direction>"; pair key, phone nonce, computer nonce)`, and every later frame is
+//! sealed under it with a counter as the nonce. A frame recorded on one connection opens on no other,
+//! and a frame dropped, repeated or reordered breaks the counter.
 
-use chacha20poly1305::aead::{Aead, KeyInit, Payload};
-use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
+use azul_crypto::{
+    aead::{aead_open_with_nonce, aead_seal_with_nonce, AeadAlg},
+    kdf::{kdf, Context},
+};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 
 use crate::approve::Request;
 use crate::device::DeviceInfo;
@@ -19,7 +21,12 @@ use crate::transport::{recv_by, Channel};
 use crate::{PairError, Secret32};
 
 /// The version both greetings carry.
-pub(crate) const VERSION: u32 = 1;
+pub(crate) const VERSION: u32 = 2;
+/// The length of a nonce of a greeting.
+pub(crate) const NONCE_LEN: usize = 32;
+/// The cipher of the frames, and what every frame is bound to besides its key.
+const CIPHER: AeadAlg = AeadAlg::XChaCha20Poly1305;
+const FRAME_AD: &[u8] = b"azlin-approve/2 frame";
 
 pub(crate) fn encode<T: Serialize>(v: &T) -> Result<Vec<u8>, PairError> {
     serde_json::to_vec(v).map_err(|e| PairError::Protocol(e.to_string()))
@@ -33,27 +40,28 @@ pub(crate) fn decode<T: DeserializeOwned>(b: &[u8]) -> Result<T, PairError> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub(crate) enum PairFrame {
-    /// Phone: its X25519 key for this pairing and its description.
+    /// Phone: a public key made for this pairing under the suite `suite`, and its description.
     Hello {
         v: u32,
-        #[serde(with = "crate::b64_bytes")]
-        eph: Vec<u8>,
+        suite: u16,
+        #[serde(with = "crate::secret::b64_bytes")]
+        kem: Vec<u8>,
         device: DeviceInfo,
     },
-    /// Computer: the same of its own.
+    /// Computer: 32 random bytes sealed to that key, and its own description.
     Challenge {
-        #[serde(with = "crate::b64_bytes")]
-        eph: Vec<u8>,
+        #[serde(with = "crate::secret::b64_bytes")]
+        sealed: Vec<u8>,
         device: DeviceInfo,
     },
     /// Either side: its proof of the secret.
     Proof {
-        #[serde(with = "crate::b64_bytes")]
+        #[serde(with = "crate::secret::b64_bytes")]
         tag: Vec<u8>,
     },
     /// Phone: the owner saw the same digits; the approval key's signature over them.
     Accept {
-        #[serde(with = "crate::b64_bytes")]
+        #[serde(with = "crate::secret::b64_bytes")]
         sig: Vec<u8>,
     },
     /// Phone: the owner saw other digits, or said no.
@@ -71,11 +79,11 @@ pub(crate) enum ApproveFrame {
     Hello {
         v: u32,
         device_id: String,
-        #[serde(with = "crate::b64_bytes")]
+        #[serde(with = "crate::secret::b64_bytes")]
         nonce: Vec<u8>,
     },
     HelloAck {
-        #[serde(with = "crate::b64_bytes")]
+        #[serde(with = "crate::secret::b64_bytes")]
         nonce: Vec<u8>,
     },
     /// Phone: anything pending?
@@ -99,22 +107,22 @@ pub(crate) enum ApproveFrame {
 /// Which way a sealed frame travels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Direction {
-    PhoneToMac,
-    MacToPhone,
+    PhoneToComputer,
+    ComputerToPhone,
 }
 
 impl Direction {
-    fn info(self) -> &'static [u8] {
+    const fn context(self) -> Context {
         match self {
-            Direction::PhoneToMac => b"azlin-approve-v1 phone->mac",
-            Direction::MacToPhone => b"azlin-approve-v1 mac->phone",
+            Direction::PhoneToComputer => Context("azlin-approve/2 phone to computer"),
+            Direction::ComputerToPhone => Context("azlin-approve/2 computer to phone"),
         }
     }
 }
 
-/// One direction's key and frame counter.
+/// The key and the frame counter of one direction.
 pub(crate) struct Sealer {
-    cipher: ChaCha20Poly1305,
+    key: Secret32,
     counter: u64,
 }
 
@@ -123,56 +131,47 @@ impl Sealer {
     pub(crate) fn new(
         pair_key: &Secret32,
         phone_nonce: &[u8],
-        mac_nonce: &[u8],
+        computer_nonce: &[u8],
         dir: Direction,
-    ) -> Sealer {
-        let mut salt = phone_nonce.to_vec();
-        salt.extend_from_slice(mac_nonce);
-        let key = crate::transcript::hkdf32(&salt, pair_key.as_bytes(), dir.info());
-        Sealer {
-            cipher: ChaCha20Poly1305::new(Key::from_slice(&key)),
+    ) -> Result<Sealer, PairError> {
+        let mut key = Zeroizing::new([0u8; 32]);
+        kdf(
+            &dir.context(),
+            &[pair_key.as_bytes(), phone_nonce, computer_nonce],
+            &mut *key,
+        )
+        .map_err(|_| {
+            PairError::Protocol("the keys of the connection could not be computed".into())
+        })?;
+        Ok(Sealer {
+            key: Secret32::from_bytes(*key),
             counter: 0,
-        }
+        })
     }
 
-    fn nonce(&self) -> [u8; 12] {
-        let mut n = [0u8; 12];
-        n[4..].copy_from_slice(&self.counter.to_be_bytes());
-        n
+    /// The nonce of the next frame: the counter behind zeros.
+    fn nonce(&self) -> Vec<u8> {
+        let mut nonce = vec![0u8; CIPHER.nonce_len().saturating_sub(8)];
+        nonce.extend_from_slice(&self.counter.to_be_bytes());
+        nonce
     }
 
     pub(crate) fn seal(&mut self, plain: &[u8]) -> Result<Vec<u8>, PairError> {
-        let n = self.nonce();
-        let ct = self
-            .cipher
-            .encrypt(
-                Nonce::from_slice(&n),
-                Payload {
-                    msg: plain,
-                    aad: b"azlin-approve-v1",
-                },
-            )
-            .map_err(|_| PairError::Protocol("sealing failed".into()))?;
+        let sealed =
+            aead_seal_with_nonce(CIPHER, self.key.as_bytes(), &self.nonce(), FRAME_AD, plain)
+                .map_err(|_| PairError::Protocol("a frame could not be sealed".into()))?;
         self.counter += 1;
-        Ok(ct)
+        Ok(sealed)
     }
 
-    pub(crate) fn open(&mut self, sealed: &[u8]) -> Result<Vec<u8>, PairError> {
-        let n = self.nonce();
-        let pt = self
-            .cipher
-            .decrypt(
-                Nonce::from_slice(&n),
-                Payload {
-                    msg: sealed,
-                    aad: b"azlin-approve-v1",
-                },
-            )
-            .map_err(|_| {
-                PairError::Protocol("a frame that does not open under the pair key".into())
-            })?;
+    pub(crate) fn open(&mut self, sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>, PairError> {
+        let plain =
+            aead_open_with_nonce(CIPHER, self.key.as_bytes(), &self.nonce(), FRAME_AD, sealed)
+                .map_err(|_| {
+                    PairError::Protocol("a frame that does not open under the pair key".into())
+                })?;
         self.counter += 1;
-        Ok(pt)
+        Ok(plain)
     }
 }
 

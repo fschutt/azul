@@ -904,7 +904,7 @@ fn print_share_c(c: &str) {
         }
         errln!("  {}\n", words.last().unwrap_or(&""));
     }
-    if let Some(qr) = azlin_pair::qr::QrModules::of(c) {
+    if let Some(qr) = super::qr::QrModules::of(c) {
         for row in qr.half_blocks() {
             errln!("  {row}");
         }

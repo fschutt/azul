@@ -158,7 +158,7 @@ what every backup holds. Its public half is a line `azlin-release-key-1:<base64>
   share A yet and the backup is B and C together: losing one of them loses the backup. Any two rebuild the key:
   `azctl release key import --share <B file> --share <C file>`, checked against the public key the shares name.
 - `azctl release key status`: the dev key, the compiled-in keys' ids, the Keychain.
-- **The phone.** The approval app is not built. `cargo run -p azlin-pair --features iroh,software-key --example
+- **The phone.** The approval app is not built. `cargo run -p azlin-pair --features tls-aws-lc-rs,software-key --example
   phone_standin` plays it on a computer for tests: its approvals say tier `test` and count for images of a test key only.
 
 ## What a node checks

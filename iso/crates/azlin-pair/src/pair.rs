@@ -1,4 +1,4 @@
-//! Pairing in person: the computer's side ([`MacPairing`], then [`MacCheck`]) and the phone's
+//! Pairing in person: the computer's side ([`ComputerPairing`], then [`ComputerCheck`]) and the phone's
 //! ([`phone_pair`], then [`PhoneCheck`]).
 //!
 //! The computer listens for the first phone that proves it knows the QR code's secret; until
@@ -10,15 +10,19 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use azul_crypto::{
+    ct::ct_eq,
+    kem::{kem_keygen, KemPublic, KemSecret},
+    registry::SUITE_STRONG_1024,
+    rng::OsRng,
+    seal, Policy, SuiteId,
+};
 use serde::{Deserialize, Serialize};
 use tokio::time::{timeout_at, Instant};
-use x25519_dalek_v2::{x25519, X25519_BASEPOINT_BYTES};
 
-use crate::device::{device_id, device_id_of, DeviceInfo, DeviceKey, DeviceRecord};
+use crate::device::{device_id, device_id_of, DeviceInfo, DeviceKey, DeviceRecord, Prompt};
 use crate::qr::QrPayload;
-use crate::transcript::{
-    accept_message, check_code, confirm_tag, pair_key, Parts, Role, Transcript,
-};
+use crate::transcript::{accept_message, digits, pair_key, proof, Parts, Role, Transcript};
 use crate::transport::{
     expect_alpn, id_hex, recv_by, Channel, Dialer, EndpointId, Listener, PeerAddr,
 };
@@ -74,20 +78,46 @@ fn step(deadline: Instant) -> Instant {
     deadline.min(Instant::now() + Duration::from_secs(STEP_SECS))
 }
 
-/// The X25519 key agreement; refused when the peer's key is a low-order point (the shared
-/// secret would be zero, known to anyone).
-fn agree(secret: &Secret32, peer: &[u8; 32]) -> Result<Secret32, PairError> {
-    let shared = x25519(*secret.as_bytes(), *peer);
-    if shared == [0u8; 32] {
-        return Err(PairError::Protocol("a weak key-agreement key".into()));
-    }
-    Ok(Secret32::from_bytes(shared))
+/// The suite of a pairing: the strongest one that seals, an elliptic curve and ML-KEM-1024 together.
+/// It is named in the first frame, so a later version can take a stronger one.
+pub const PAIR_SUITE: SuiteId = SUITE_STRONG_1024;
+
+/// What the sealed bytes are bound to besides the key of the phone: this pairing.
+fn seal_context(qr: &QrPayload, phone: &EndpointId) -> Vec<u8> {
+    let mut context = b"azlin-pair/2 shared".to_vec();
+    context.extend_from_slice(&qr.expires.to_be_bytes());
+    context.extend_from_slice(&qr.endpoint_id);
+    context.extend_from_slice(phone);
+    context
 }
 
-fn eph_of(bytes: &[u8]) -> Result<[u8; 32], PairError> {
-    bytes
+/// Fresh random bytes, and the same bytes sealed to the key `kem` that a phone made under `suite`. A
+/// phone that names a suite this program does not write under is refused: nothing is negotiated down.
+fn seal_shared(suite: u16, kem: &[u8], context: &[u8]) -> Result<(Secret32, Vec<u8>), PairError> {
+    let to = KemPublic {
+        suite: SuiteId(suite),
+        bytes: kem.to_vec(),
+    };
+    let shared = Secret32::random()?;
+    let sealed = seal::seal_to(
+        &Policy::strongest(),
+        &to,
+        context,
+        shared.as_bytes(),
+        &mut OsRng,
+    )
+    .map_err(|e| PairError::Protocol(format!("the key of the phone: {e}")))?;
+    Ok((shared, sealed))
+}
+
+/// The bytes the computer sealed to `key`.
+fn open_shared(key: &KemSecret, context: &[u8], sealed: &[u8]) -> Result<Secret32, PairError> {
+    let open = seal::open(&Policy::strongest(), key, context, sealed)
+        .map_err(|_| PairError::Protocol("the sealed bytes do not open".into()))?;
+    open.as_slice()
         .try_into()
-        .map_err(|_| PairError::Protocol("a key-agreement key is 32 bytes".into()))
+        .map(Secret32::from_bytes)
+        .map_err(|_| PairError::Protocol("the sealed bytes are not 32".into()))
 }
 
 async fn send(ch: &mut dyn Channel, f: &PairFrame) -> Result<(), PairError> {
@@ -111,13 +141,13 @@ async fn abort(ch: &mut dyn Channel, reason: &str) {
 }
 
 /// The computer's side before a phone has proven the secret.
-pub struct MacPairing {
+pub struct ComputerPairing {
     qr: QrPayload,
     info: DeviceInfo,
     failed: u32,
 }
 
-impl MacPairing {
+impl ComputerPairing {
     /// A pairing of the computer `endpoint_id` described by `info`, reachable at `addrs` (and
     /// `relay`): a fresh secret, a code valid for [`QR_TTL_SECS`] from `now`.
     pub fn new(
@@ -126,13 +156,13 @@ impl MacPairing {
         addrs: Vec<SocketAddr>,
         relay: Option<String>,
         now: i64,
-    ) -> Result<MacPairing, PairError> {
+    ) -> Result<ComputerPairing, PairError> {
         info.check(false)?;
-        Ok(MacPairing {
+        Ok(ComputerPairing {
             qr: QrPayload {
                 endpoint_id,
-                secret: Secret32::random(),
-                expires: now + QR_TTL_SECS.to_i64(),
+                secret: Secret32::random()?,
+                expires: now.saturating_add(QR_TTL_SECS),
                 addrs,
                 relay,
             },
@@ -148,7 +178,11 @@ impl MacPairing {
 
     /// Waits on `listener` for the first phone that proves the secret, until the code expires
     /// (`now` is the time of the call). Its check code comes back to be compared.
-    pub async fn wait(mut self, listener: &dyn Listener, now: i64) -> Result<MacCheck, PairError> {
+    pub async fn wait(
+        mut self,
+        listener: &dyn Listener,
+        now: i64,
+    ) -> Result<ComputerCheck, PairError> {
         if now >= self.qr.expires {
             return Err(PairError::Expired);
         }
@@ -178,13 +212,18 @@ impl MacPairing {
         &self,
         mut ch: Box<dyn Channel>,
         deadline: Instant,
-    ) -> Result<MacCheck, PairError> {
+    ) -> Result<ComputerCheck, PairError> {
         if let Err(e) = expect_alpn(ch.as_ref(), ALPN_PAIR) {
             ch.close().await;
             return Err(e);
         }
-        let (v, eph, phone) = match recv(ch.as_mut(), step(deadline)).await? {
-            PairFrame::Hello { v, eph, device } => (v, eph, device),
+        let (v, suite, phone_kem, phone) = match recv(ch.as_mut(), step(deadline)).await? {
+            PairFrame::Hello {
+                v,
+                suite,
+                kem,
+                device,
+            } => (v, suite, kem, device),
             _ => {
                 abort(ch.as_mut(), "a pairing starts with hello").await;
                 return Err(PairError::Protocol("a pairing starts with hello".into()));
@@ -198,27 +237,33 @@ impl MacPairing {
             abort(ch.as_mut(), &e.to_string()).await;
             return Err(e);
         }
-        let phone_eph = eph_of(&eph)?;
-        let mac_secret = Secret32::random();
-        let mac_eph = x25519(*mac_secret.as_bytes(), X25519_BASEPOINT_BYTES);
+        let phone_endpoint = ch.peer();
+        let context = seal_context(&self.qr, &phone_endpoint);
+        let (shared, sealed) = match seal_shared(suite, &phone_kem, &context) {
+            Ok(both) => both,
+            Err(e) => {
+                abort(ch.as_mut(), &e.to_string()).await;
+                return Err(e);
+            }
+        };
+        let t = Transcript::new(&Parts {
+            expires: self.qr.expires,
+            computer: &self.qr.endpoint_id,
+            phone: &phone_endpoint,
+            suite,
+            phone_kem: &phone_kem,
+            sealed: &sealed,
+            computer_info: &self.info,
+            phone_info: &phone,
+        });
         send(
             ch.as_mut(),
             &PairFrame::Challenge {
-                eph: mac_eph.to_vec(),
+                sealed,
                 device: self.info.clone(),
             },
         )
         .await?;
-        let phone_endpoint = ch.peer();
-        let t = Transcript::new(&Parts {
-            expires: self.qr.expires,
-            mac: &self.qr.endpoint_id,
-            phone: &phone_endpoint,
-            mac_eph: &mac_eph,
-            phone_eph: &phone_eph,
-            mac_info: &self.info,
-            phone_info: &phone,
-        });
         let tag = match recv(ch.as_mut(), step(deadline)).await? {
             PairFrame::Proof { tag } => tag,
             _ => {
@@ -226,7 +271,7 @@ impl MacPairing {
                 return Err(PairError::Protocol("a proof was expected".into()));
             }
         };
-        if !azlin_proto::ct_eq(&tag, &confirm_tag(&self.qr.secret, Role::Phone, &t)) {
+        if !ct_eq(&tag, &proof(&self.qr.secret, Role::Phone, &t)?) {
             abort(
                 ch.as_mut(),
                 "the proof does not match this pairing's secret",
@@ -237,13 +282,12 @@ impl MacPairing {
         send(
             ch.as_mut(),
             &PairFrame::Proof {
-                tag: confirm_tag(&self.qr.secret, Role::Mac, &t).to_vec(),
+                tag: proof(&self.qr.secret, Role::Computer, &t)?.to_vec(),
             },
         )
         .await?;
-        let shared = agree(&mac_secret, &phone_eph)?;
-        Ok(MacCheck {
-            code: check_code(&self.qr.secret, &t),
+        Ok(ComputerCheck {
+            code: digits(&self.qr.secret, &t)?,
             phone,
             phone_endpoint,
             ch,
@@ -256,7 +300,7 @@ impl MacPairing {
 }
 
 /// The computer's side once a phone proved the secret: the check code to show.
-pub struct MacCheck {
+pub struct ComputerCheck {
     /// The 6 digits both screens show.
     pub code: String,
     /// What the phone says about itself.
@@ -271,7 +315,7 @@ pub struct MacCheck {
     deadline: Instant,
 }
 
-impl MacCheck {
+impl ComputerCheck {
     /// The phone's device id.
     pub fn device_id(&self) -> String {
         device_id_of(&self.phone, &self.phone_endpoint)
@@ -301,7 +345,7 @@ impl MacCheck {
             Err(e) => return Err(e),
         };
         let msg = accept_message(&self.t, &self.code);
-        if !azlin_proto::approval::p256_verify(&self.phone.approval_public, &msg, &sig) {
+        if !crate::approval::verify(&self.phone.approval_public, &msg, &sig) {
             abort(
                 self.ch.as_mut(),
                 "the acceptance is not signed by the approval key",
@@ -316,9 +360,9 @@ impl MacCheck {
                 device_id: self.device_id(),
                 info: self.phone.clone(),
                 endpoint_id: id_hex(&self.phone_endpoint),
-                paired_at: azlin_proto::units::UnixSecs::new(now),
+                paired_at: now,
             },
-            pair_key: pair_key(&self.secret, self.shared.as_bytes(), &self.t),
+            pair_key: pair_key(&self.secret, &self.shared, &self.t)?,
         })
     }
 }
@@ -331,10 +375,10 @@ pub async fn phone_pair(
     me: DeviceInfo,
     now: i64,
 ) -> Result<PhoneCheck, PairError> {
-    qr.check_fresh(azlin_proto::units::UnixSecs::new(now))?;
+    qr.check_fresh(now)?;
     me.check(true)?;
     let deadline = deadline_in(qr.expires - now);
-    let connect_by = deadline.min(Instant::now() + CONNECT_SECS.to_duration());
+    let connect_by = deadline.min(Instant::now() + Duration::from_secs(CONNECT_SECS));
     let mut ch = timeout_at(connect_by, dialer.dial(&qr.peer(), ALPN_PAIR))
         .await
         .map_err(|_| PairError::Unreachable("no answer from the computer".into()))??;
@@ -346,52 +390,54 @@ pub async fn phone_pair(
             found: id_hex(&ch.peer()),
         });
     }
-    let my_secret = Secret32::random();
-    let my_eph = x25519(*my_secret.as_bytes(), X25519_BASEPOINT_BYTES);
+    let (my_kem, my_secret) = kem_keygen(PAIR_SUITE, &mut OsRng)
+        .map_err(|e| PairError::Key(format!("no key for this pairing: {e}")))?;
     send(
         ch.as_mut(),
         &PairFrame::Hello {
             v: VERSION,
-            eph: my_eph.to_vec(),
+            suite: my_kem.suite.0,
+            kem: my_kem.bytes.clone(),
             device: me.clone(),
         },
     )
     .await?;
-    let (mac_eph, computer) = match recv(ch.as_mut(), step(deadline)).await? {
-        PairFrame::Challenge { eph, device } => (eph_of(&eph)?, device),
+    let (sealed, computer) = match recv(ch.as_mut(), step(deadline)).await? {
+        PairFrame::Challenge { sealed, device } => (sealed, device),
         PairFrame::Abort { reason } => return Err(PairError::Protocol(reason)),
         _ => return Err(PairError::Protocol("a challenge was expected".into())),
     };
     computer.check(false)?;
     let my_endpoint = dialer.id();
+    let shared = open_shared(&my_secret, &seal_context(qr, &my_endpoint), &sealed)?;
     let t = Transcript::new(&Parts {
         expires: qr.expires,
-        mac: &qr.endpoint_id,
+        computer: &qr.endpoint_id,
         phone: &my_endpoint,
-        mac_eph: &mac_eph,
-        phone_eph: &my_eph,
-        mac_info: &computer,
+        suite: my_kem.suite.0,
+        phone_kem: &my_kem.bytes,
+        sealed: &sealed,
+        computer_info: &computer,
         phone_info: &me,
     });
     send(
         ch.as_mut(),
         &PairFrame::Proof {
-            tag: confirm_tag(&qr.secret, Role::Phone, &t).to_vec(),
+            tag: proof(&qr.secret, Role::Phone, &t)?.to_vec(),
         },
     )
     .await?;
+    let expected = proof(&qr.secret, Role::Computer, &t)?;
     match recv(ch.as_mut(), step(deadline)).await? {
-        PairFrame::Proof { tag }
-            if azlin_proto::ct_eq(&tag, &confirm_tag(&qr.secret, Role::Mac, &t)) => {}
+        PairFrame::Proof { tag } if ct_eq(&tag, &expected) => {}
         PairFrame::Proof { .. } | PairFrame::Abort { .. } => {
             ch.close().await;
             return Err(PairError::WrongSecret);
         }
         _ => return Err(PairError::Protocol("a proof was expected".into())),
     }
-    let shared = agree(&my_secret, &mac_eph)?;
     Ok(PhoneCheck {
-        code: check_code(&qr.secret, &t),
+        code: digits(&qr.secret, &t)?,
         computer,
         qr: qr.clone(),
         me,
@@ -441,9 +487,12 @@ impl PhoneCheck {
                 "this is not the key the pairing named".into(),
             ));
         }
-        let reason = format!("Pair with {}", self.computer.name);
+        let prompt = Prompt {
+            title: format!("Pair with {}", self.computer.name),
+            text: format!("Both screens show {}", self.code),
+        };
         let sig = key
-            .sign(&accept_message(&self.t, &self.code), &reason)
+            .sign(&accept_message(&self.t, &self.code), &prompt)
             .await?;
         // the computer may have said no while the owner looked at the phone: its refusal is
         // still to be read even when the acceptance can no longer be sent
@@ -469,7 +518,11 @@ impl PhoneCheck {
             relay: self.qr.relay.clone(),
             paired_at: now,
             my_device_id: device_id(&self.me.approval_public),
-            pair_key: pair_key(&self.qr.secret, self.shared.as_bytes(), &self.t),
+            pair_key: pair_key(&self.qr.secret, &self.shared, &self.t)?,
         })
     }
 }
+
+#[cfg(test)]
+#[path = "pair_test.rs"]
+mod pair_test;

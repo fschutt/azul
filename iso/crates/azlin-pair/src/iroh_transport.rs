@@ -13,7 +13,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::transport::{Channel, Dialer, EndpointId, Listener, PeerAddr};
-use crate::{PairError, MAX_FRAME};
+use crate::{PairError, Secret32, MAX_FRAME};
 
 /// How long a closing side waits for the peer to read what it sent.
 const CLOSE_GRACE: Duration = Duration::from_secs(2);
@@ -33,9 +33,8 @@ pub enum Relays {
 
 /// What an endpoint is bound with.
 pub struct Setup {
-    /// The endpoint's secret key: kept by the device, so its id stays the one its peers know. A
-    /// [`Secret`](azlin_proto::Secret) (ARCH27 RF10).
-    pub secret: azlin_proto::Secret<[u8; 32]>,
+    /// The endpoint's secret key: kept by the device, so its id stays the one its peers know.
+    pub secret: Secret32,
     /// The protocols it serves ([`crate::ALPN_PAIR`], [`crate::ALPN_APPROVE`]); empty for an
     /// endpoint that only dials.
     pub alpns: Vec<Vec<u8>>,
@@ -43,9 +42,9 @@ pub struct Setup {
     /// Publish and look up addresses through n0's DNS, so a phone finds the computer by its id
     /// alone.
     pub discovery: bool,
-    /// The roots the relays' and the DNS servers' TLS is checked against (pinned, as the
-    /// control plane's); empty keeps iroh's own set.
-    pub relay_roots: Vec<rustls::pki_types::CertificateDer<'static>>,
+    /// The root certificates (DER) that the TLS of the relays and the DNS servers is checked against;
+    /// empty keeps iroh's own set.
+    pub relay_roots: Vec<Vec<u8>>,
 }
 
 /// One iroh endpoint: it listens and dials.
@@ -63,13 +62,18 @@ fn usable(a: &SocketAddr) -> bool {
         SocketAddr::V6(v) => {
             !v.ip().is_loopback()
                 && !v.ip().is_unspecified()
-                && (v.ip().segments()[0] & 0xffc0) != 0xfe80
+                && !v.ip().is_unicast_link_local()
                 && v.scope_id() == 0
         }
     }
 }
 
 impl IrohEndpoint {
+    /// Binds an endpoint.
+    ///
+    /// # Errors
+    ///
+    /// A relay that is no URL, or a socket that does not open.
     pub async fn bind(setup: Setup) -> Result<IrohEndpoint, PairError> {
         use iroh::endpoint::presets;
         let mut b = if setup.discovery {
@@ -92,10 +96,14 @@ impl IrohEndpoint {
             }
         };
         if !setup.relay_roots.is_empty() {
-            b = b.ca_tls_config(iroh::tls::CaTlsConfig::custom_roots(setup.relay_roots));
+            let roots = setup
+                .relay_roots
+                .into_iter()
+                .map(rustls_pki_types::CertificateDer::from);
+            b = b.ca_tls_config(iroh::tls::CaTlsConfig::custom_roots(roots));
         }
         let ep = b
-            .secret_key(iroh::SecretKey::from_bytes(setup.secret.expose()))
+            .secret_key(iroh::SecretKey::from_bytes(setup.secret.as_bytes()))
             .alpns(setup.alpns)
             .bind()
             .await
@@ -106,6 +114,8 @@ impl IrohEndpoint {
         })
     }
 
+    /// The id its peers know it by.
+    #[must_use]
     pub fn endpoint_id(&self) -> EndpointId {
         *self.ep.id().as_bytes()
     }
