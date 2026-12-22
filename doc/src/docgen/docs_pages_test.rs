@@ -53,7 +53,7 @@ fn every_sub_page_is_a_docs_page_and_is_written_under_its_entry_page() {
     for want in ["ci/docs/install", "storage/docs/try-locally", "sdk/docs/quick-start", "pages/proxy/docs/connect-your-domain", "apps/workspace/docs/connect-your-domain", "docs/browsers", "de/docs/browsers"] {
         assert!(written.iter().any(|(path, _)| path == want), "{want} is not written");
     }
-    for want in ["legal/imprint", "de/legal/imprint", "legal/support", "de/legal/support", "legal/privacy", "de/legal/privacy"] {
+    for want in ["legal/imprint", "de/legal/imprint", "legal/support", "de/legal/support", "legal/privacy", "de/legal/privacy", "legal/refunds", "de/legal/refunds"] {
         assert!(written.iter().any(|(path, _)| path == want), "{want} is not written");
     }
     let german = &written.iter().find(|(path, _)| path == "de/docs/browsers").unwrap().1;
@@ -163,6 +163,9 @@ fn the_legal_pages_show_the_facts_of_the_imprint() {
     }
     for path in ["legal/support", "de/legal/support"] {
         assert!(page(path).contains("href=\"mailto:support@example.invalid\""), "{path}");
+    }
+    for path in ["legal/refunds", "de/legal/refunds"] {
+        assert!(page(path).contains("href=\"mailto:imprint@example.invalid\""), "{path}");
     }
     for (path, html) in written.iter().filter(|(p, _)| p.contains("legal/")) {
         // a field starts with `{{`; its end alone is also in the scripts of the head

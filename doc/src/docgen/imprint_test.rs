@@ -16,6 +16,7 @@ static FULL: &[(&str, &str)] = &[
     ("vat_id", "ZIRKON12345"),
     ("responsible_for_content", "none"),
     ("support_email", "help@zirkon.test"),
+    ("mail_key", "https://zirkon.test/key.asc"),
 ];
 
 /// The text of the secret: [`FULL`] with the lines of `change` in place of theirs. `None` leaves a field out.
@@ -62,7 +63,7 @@ fn every_value_of_the_repository_is_a_placeholder() {
     for (name, _, value) in &imprint.values {
         let chosen = matches!(
             (*name, value.as_str()),
-            ("name", "Azlin UG (haftungsbeschränkt)") | ("country", "Germany") | ("country_de", "Deutschland")
+            ("name", "Azlin UG (haftungsbeschränkt)") | ("country", "Germany") | ("country_de", "Deutschland") | (NEW, NONE)
         );
         assert!(chosen || is_placeholder(value), "doc/{FILE}: `{name}` is no placeholder");
     }
@@ -91,7 +92,9 @@ fn a_complete_secret_wins_over_the_placeholders_and_writes_no_file() {
 #[test]
 fn a_secret_that_is_not_complete_stops_the_build_and_names_the_field() {
     for (name, optional, _) in FIELDS {
-        assert!(refused(&text(&[(*name, None)])).contains(&format!("`{name}` is missing")));
+        if *name != NEW {
+            assert!(refused(&text(&[(*name, None)])).contains(&format!("`{name}` is missing")));
+        }
         assert!(refused(&text(&[(*name, Some(""))])).contains(&format!("`{name}` is empty")));
         let none = load(&root(), Some(OsStr::new(&text(&[(*name, Some("none"))]))));
         assert_eq!(none.is_ok(), *optional, "{name} = none");
@@ -101,6 +104,17 @@ fn a_secret_that_is_not_complete_stops_the_build_and_names_the_field() {
     for name in ["represented_by", "street", "postal_code_and_city", "email", "direct_contact", "register", "vat_id", "responsible_for_content", "support_email"] {
         assert!(copied.contains(&format!("`{name}` is still a placeholder")), "{name}: {copied}");
     }
+}
+
+/// The field for the key came after the secret was written: without it the build goes on, and no line speaks of a key.
+#[test]
+fn the_key_for_encrypted_mail_may_be_left_out() {
+    let line = "- E-mail: {{email}}\n- Key: {{mail_key}}\n";
+    let without = load(&root(), Some(OsStr::new(&text(&[("mail_key", None)])))).unwrap().fill(line).unwrap();
+    assert!(without.contains("E-mail") && !without.contains("Key"), "{without}");
+    let with = load(&root(), Some(OsStr::new(&text(&[])))).unwrap().fill(line).unwrap();
+    assert!(with.contains("href=\"https://zirkon.test/key.asc\""), "{with}");
+    assert!(refused(&text(&[("mail_key", Some("+99 123-45678"))])).contains("`mail_key` is no https address"));
 }
 
 #[test]
@@ -196,9 +210,13 @@ fn the_pages_of_the_imprint_use_every_field() {
     let dir = root().join("doc").join("docs_pages").join("legal");
     for (lang, other) in [("", "country_de"), (".de", "country")] {
         let read = |slug: &str| std::fs::read_to_string(dir.join(format!("{slug}{lang}.md"))).unwrap();
-        let (imprint, support) = (read("imprint"), read("support"));
+        let (imprint, support, refunds) = (read("imprint"), read("support"), read("refunds"));
         for (name, _, _) in FIELDS.iter().filter(|(name, _, _)| *name != other) {
-            let page = if *name == "support_email" { &support } else { &imprint };
+            let page = match *name {
+                "support_email" => &support,
+                NEW => &refunds,
+                _ => &imprint,
+            };
             assert!(page.contains(&format!("{{{{{name}}}}}")), "{name} is not on the page{lang}");
         }
     }

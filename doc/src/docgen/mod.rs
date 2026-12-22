@@ -1367,6 +1367,7 @@ fn orb_socket(home: &str, menu: &str) -> String {
 pub static FOOTER_LEGAL: &[(&str, &str)] = &[
     ("support", "shell-footer-support"),
     ("privacy", "shell-footer-privacy"),
+    ("refunds", "shell-footer-refunds"),
     ("imprint", "shell-footer-imprint"),
 ];
 
@@ -1380,7 +1381,7 @@ pub static FOOTER_LEGAL: &[(&str, &str)] = &[
 /// the widgets page and the example blocks. It says "Copied!" on every button of the site.
 ///
 /// Above the credit the footer lists the main pages: the overview of every public product, in the order of the site map, and
-/// the support page, the privacy page and the imprint. In German these three links lead to the German pages: `data-lang-href` names the
+/// the support page, the privacy page, the refund policy and the imprint. In German these links lead to the German pages: `data-lang-href` names the
 /// languages that have a page of their own, and `i18n.js` follows it.
 pub fn azlin_footer() -> String {
     let copy_button = crate::live_templates::template!("copy-button.js");
