@@ -285,6 +285,10 @@ pub enum ImportNote {
     NotEvents(usize),
 }
 
+/// The deepest nesting that is kept: an alarm in an event in a calendar is three. The components are a tree that is walked (and freed) by
+/// recursion, so a file of nothing but `BEGIN:X` must not make it as deep as it is long; what is deeper is left out.
+const MAX_DEPTH: usize = 16;
+
 /// A component's lines, as read.
 #[derive(Debug, Default)]
 struct Component {
@@ -306,11 +310,16 @@ impl Component {
 /// The components of the unfolded `lines`, nested by BEGIN / END.
 fn components(lines: &[String]) -> Vec<Component> {
     let mut stack: Vec<Component> = vec![Component::default()];
+    // how many components too deep are open
+    let mut below = 0usize;
     for raw in lines {
         let Ok(line) = parse_line(raw) else {
             continue;
         };
         match line.name.as_str() {
+            "BEGIN" if stack.len() > MAX_DEPTH => below += 1,
+            "END" if below > 0 => below -= 1,
+            _ if below > 0 => {}
             "BEGIN" => stack.push(Component {
                 name: line.value.trim().to_ascii_uppercase(),
                 ..Component::default()
@@ -683,11 +692,15 @@ pub fn parse<Tz: TimeZone>(text: &str, zone: &Tz) -> Result<IcsCalendar, String>
             }
         }
     }
+    // the series by its UID: a file may move many occurrences of many series
+    let mut series: BTreeMap<String, usize> = BTreeMap::new();
+    for (n, master) in masters.iter().enumerate() {
+        if !master.uid.is_empty() {
+            series.entry(master.uid.clone()).or_insert(n);
+        }
+    }
     for (mut moved, day, cancelled) in overrides {
-        if let Some(master) = masters
-            .iter_mut()
-            .find(|m| !moved.uid.is_empty() && m.uid == moved.uid)
-        {
+        if let Some(master) = series.get(&moved.uid).and_then(|n| masters.get_mut(*n)) {
             if !master.except.contains(&day) {
                 master.except.push(day);
                 master.except.sort();
@@ -860,6 +873,17 @@ mod tests {
         let cal = parse(&calendar(body), zone).unwrap();
         assert_eq!(cal.events.len(), 1, "{:?}", cal.events);
         (cal.events[0].clone(), cal.notes)
+    }
+
+    /// 200,000 components inside each other ended the program: the tree was as deep as the file was long.
+    #[test]
+    fn a_file_of_components_without_end_is_read_to_a_depth() {
+        let text = format!("BEGIN:VCALENDAR\r\n{}", "BEGIN:X\r\n".repeat(200_000));
+        let read = parse(&text, &utc()).unwrap();
+        assert!(read.events.is_empty());
+        // what follows a too deep part that is closed is read
+        let deep = format!("BEGIN:VCALENDAR\r\n{}{}BEGIN:VEVENT\r\nUID:a\r\nDTSTART:20261224T170000Z\r\nSUMMARY:After\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n", "BEGIN:X\r\n".repeat(50), "END:X\r\n".repeat(50));
+        assert_eq!(parse(&deep, &utc()).unwrap().events.len(), 1);
     }
 
     #[test]
