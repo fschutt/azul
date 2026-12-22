@@ -25,7 +25,6 @@ use azul_srcgate::{idents, Allow, Budget, Gate, Orphans, Root, Rule};
 const ROOTS: &[Root] = &[
     Root { dir: "apps", min_files: 150 },
     Root { dir: "libs", min_files: 250 },
-    Root { dir: "examples", min_files: 2 },
 ];
 
 /// The rule's name.

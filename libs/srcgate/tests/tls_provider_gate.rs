@@ -24,7 +24,6 @@ use azul_srcgate::{calls, Allow, Budget, Gate, Located, Orphans, Root, Rule};
 const ROOTS: &[Root] = &[
     Root { dir: "apps", min_files: 150 },
     Root { dir: "libs", min_files: 250 },
-    Root { dir: "examples", min_files: 2 },
     // the engine crates build the provider too (the file counts are those of env_gate and keyring_gate)
     Root { dir: "core/src", min_files: 20 },
     Root { dir: "layout/src", min_files: 50 },

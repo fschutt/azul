@@ -33,7 +33,6 @@ use azul_srcgate::{
 const ROOTS: &[Root] = &[
     Root { dir: "apps", min_files: 150 },
     Root { dir: "libs", min_files: 250 },
-    Root { dir: "examples", min_files: 2 },
 ];
 
 const BUILT: &str = "keyring-built-by-an-app";

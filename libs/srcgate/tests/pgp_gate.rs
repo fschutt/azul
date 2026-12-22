@@ -8,7 +8,7 @@
 
 use azul_srcgate::{Allow, Budget, Gate, Located, Orphans, Root, Rule};
 
-const ROOTS: &[Root] = &[Root { dir: "apps", min_files: 150 }, Root { dir: "libs", min_files: 250 }, Root { dir: "examples", min_files: 2 }];
+const ROOTS: &[Root] = &[Root { dir: "apps", min_files: 150 }, Root { dir: "libs", min_files: 250 }];
 
 const NAMED: &str = "pgp-named";
 

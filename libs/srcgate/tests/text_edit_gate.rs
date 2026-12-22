@@ -59,6 +59,7 @@ const ALLOWED: &[Allow] = &[
     Allow::exactly("apps/tasks/src/detail.rs", EDIT, 1, "a line of AzTasks is a contenteditable of its own; goes with the kit's text field"),
     Allow::exactly("apps/tasks/src/jobs.rs", EDIT, 1, "a line of AzTasks is a contenteditable of its own; goes with the kit's text field"),
     Allow::exactly("apps/tasks/src/list.rs", EDIT, 2, "a line of AzTasks is a contenteditable of its own; goes with the kit's text field"),
+    Allow::exactly("apps/widgets/src/forms.rs", EDIT, 1, "the showcase of the toolkit: Reset of a form gives every field its first text, which is what this call is for"),
     Allow::exactly("apps/writer/src/ribbon.rs", TOOL, 2, "a named style of AzWriter sets the kind of the line and the quote together"),
 ];
 

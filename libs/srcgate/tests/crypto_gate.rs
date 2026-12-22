@@ -78,10 +78,9 @@ static NEEDLES: [&str; 46] = [
 ];
 
 /// Where the gate reads: the shipped code of every package of the workspace.
-static ROOTS: [Root; 7] = [
+static ROOTS: [Root; 6] = [
     Root { dir: "apps", min_files: 150 },
     Root { dir: "libs", min_files: 250 },
-    Root { dir: "examples", min_files: 2 },
     Root { dir: "core", min_files: 15 },
     Root { dir: "css", min_files: 15 },
     Root { dir: "layout", min_files: 15 },
