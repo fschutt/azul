@@ -1,0 +1,8 @@
+{
+  "format": 3,
+  "site": { "name": "@NAME@", "hosts": ["@HOST@"], "kind": "static" },
+  "package": { "root": "build" },
+  "routes": { "index": ["index.html"], "not_found": "/404.html" },
+  "cache": [{ "match": "/_app/immutable/*", "ttl": "1y", "immutable": true }],
+  "optimize": { "variants": ["br", "gzip"], "hashed_names": ["/_app/immutable/*"] }
+}

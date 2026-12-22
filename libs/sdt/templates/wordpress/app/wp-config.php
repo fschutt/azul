@@ -1,5 +1,5 @@
 <?php
-// The settings of this WordPress site. Every value comes from the environment that [run.env] in sdt.toml sets; the file holds no
+// The settings of this WordPress site. Every value comes from the environment that run.env in azproxy.json sets; the file holds no
 // password and no key.
 
 define('WP_HOME', (string) getenv('WP_HOME'));
@@ -36,7 +36,7 @@ if ($azrun_secret === '' && is_readable('/run/secrets/WP_SECRET')) {
 }
 if (strlen($azrun_secret) < 16) {
     // Keys made from an empty secret would be the same on every site, so the site does not start without it.
-    error_log('WP_SECRET is not set: the proxy gives the runner a value for each name in [run] secrets, so check that sdt.toml names WP_SECRET there and in [run.env]');
+    error_log('WP_SECRET is not set: the proxy gives the runner a value for each name in run.secrets, so check that azproxy.json names WP_SECRET there and in run.env');
     http_response_code(500);
     exit(1);
 }

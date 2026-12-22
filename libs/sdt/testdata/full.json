@@ -1,0 +1,95 @@
+{
+  "$schema": "./azproxy.schema.json",
+  "format": 3,
+  "min_azproxy": "0.2.0",
+  "site": { "name": "Shop", "hosts": ["shop.example.org", "www.shop.example.org"], "kind": "php" },
+  "package": {
+    "root": "app",
+    "exclude": ["*.log"],
+    "allow": ["/.env.example"],
+    "browser_check": true,
+    "browser_baseline": ["es2020", "wasm"],
+    "busy_banner": true
+  },
+  "pages": [{ "match": "/shop/*", "render": "1d", "from": "sitemap", "query": ["page"] }],
+  "line": { "udp": [{ "name": "time", "to": "ntp.example.org:123", "who": ["anon"] }] },
+  "run": {
+    "runtime": { "tool": "php", "version": "8.3.2102", "sha256": "sha256-57e4456fecc2bd3bdc6805e45127cb4e580933d5d87dbc99d65769c179b03da0" },
+    "command": ["php", "-S", "127.0.0.1:${PORT}", "-t", "/app"],
+    "port": "auto",
+    "workdir": "/app",
+    "network": "loopback",
+    "overlap": false,
+    "server": true,
+    "secrets": ["APP_KEY"],
+    "env": { "APP_KEY": "${secret:APP_KEY}", "TZ": "UTC" },
+    "limits": {
+      "memory_mb": 1024,
+      "request_seconds": 60,
+      "body_mb": 64,
+      "concurrency": 1,
+      "queue": 32,
+      "queue_seconds": 10,
+      "start_seconds": 120,
+      "drain_seconds": 30
+    },
+    "mounts": [
+      { "guest": "/data/uploads", "persist": "uploads", "quota_mb": 512, "exclusive": true, "preview": "ro", "scope": "site" },
+      { "guest": "/app", "from": "tree" }
+    ],
+    "jobs": [
+      { "name": "clean", "command": ["php", "/app/clean.php"], "every": "6h", "timeout_seconds": 60 },
+      { "name": "backup", "command": ["php", "/app/backup.php"], "when": "before-switch" }
+    ]
+  },
+  "routes": {
+    "index": ["index.php"],
+    "not_found": "/404.html",
+    "error_403": "/403.html",
+    "error_500": "/500.html",
+    "error_503": "/503.html",
+    "deny": ["/.git*"],
+    "preview_only": ["/install.php"],
+    "static": [{ "prefix": "/uploads/", "from": "mount:uploads" }, { "prefix": "/assets/", "from": "tree" }]
+  },
+  "redirects": [{ "from": "/old/*", "to": "/new/*", "status": 308 }],
+  "rewrites": [{ "from": "/api/*", "to": "/api.php", "only_if_missing": true }],
+  "headers": [{ "match": "/*", "set": { "Referrer-Policy": "same-origin" } }],
+  "limits": [{ "match": "/login.php", "method": "POST", "per_address": "5/min", "per_site": "60/min", "scope": "app" }],
+  "cache": [
+    { "match": "/assets/*", "ttl": "1y", "immutable": true, "revalidate": false, "stale_while_revalidate": "1d", "stale_if_error": "7d" }
+  ],
+  "app_cache": {
+    "ttl": "60s",
+    "stale_while_revalidate": "10m",
+    "stale_if_error": "1h",
+    "max_entry_kb": 512,
+    "max_mb": 8,
+    "max_variants_per_path": 8,
+    "ignore_query": ["utm_*"],
+    "bypass": ["/admin/*"],
+    "bypass_query": ["s"],
+    "allow_cookies": ["_ga*"],
+    "warm": ["/"]
+  },
+  "optimize": { "variants": ["br", "gzip"], "hashed_names": ["/assets/*"] },
+  "types": { "webmanifest": "application/manifest+json" },
+  "health": { "path": "/healthz", "expect": [200, 204], "wait_seconds": 60, "interval_seconds": 30, "fail_after": 3 },
+  "relay": {
+    "alias": "main",
+    "mode": "handles",
+    "row_cap": 1000,
+    "secret_name": "DB_URL",
+    "max_running": 8,
+    "max_read_queue": 256,
+    "max_write_queue": 64,
+    "cache_ttl_s": 2,
+    "cache_max_mb": 8,
+    "stmts_per_10s": 200,
+    "conns_per_token": 4,
+    "handles_cap": 2000,
+    "session_life_s": 3600,
+    "allow_write": true
+  },
+  "deploy": { "percent": 100, "preview": false, "first": "staged", "go_back": true, "go_back_requests": 100, "go_back_percent": 5 }
+}

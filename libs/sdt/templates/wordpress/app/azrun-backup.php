@@ -1,5 +1,5 @@
 <?php
-// A copy of the database for the app runner. Run on the command line by the jobs db-backup and db-snapshot of sdt.toml:
+// A copy of the database for the app runner. Run on the command line by the jobs db-backup and db-snapshot of azproxy.json:
 //   php azrun-backup.php keep=14          a copy named db-DATE, and the 14 newest copies stay
 //   php azrun-backup.php snapshot keep=3  a copy named snapshot-DATE, and the 3 newest stay
 if (PHP_SAPI !== 'cli') {

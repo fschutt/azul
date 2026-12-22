@@ -1,0 +1,8 @@
+{
+  "format": 3,
+  "site": { "name": "@NAME@", "hosts": ["@HOST@"], "kind": "static" },
+  "package": { "root": "." },
+  "routes": { "index": ["index.html"], "not_found": "/404.html" },
+  "cache": [{ "match": "/assets/*", "ttl": "1h" }],
+  "optimize": { "variants": ["br", "gzip"] }
+}
