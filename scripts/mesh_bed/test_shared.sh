@@ -8,7 +8,10 @@ mkdir -p "$OUT"; echo $$ > "$OUT/test.pid"; exec > "$OUT/test-${SHA:0:10}.log" 2
 export PATH=$HOME/.cargo/bin:$PATH RUSTUP_TOOLCHAIN=1.100.1 RUSTUP_AUTO_INSTALL=0 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_TERM_COLOR=never
 export CARGO_TARGET_DIR=$HOME/warm/azproxy/target RUST_TEST_THREADS=4 GIT_TERMINAL_PROMPT=0
 free() { df --output=avail -BG "$HOME" | tail -1 | tr -dc 0-9; }
-[ "$(pgrep -xc cargo)" -lt 4 ] && [ "$(free)" -gt 10 ] || { echo "TESTED $SHA not run: $(pgrep -xc cargo) cargo runs, $(free) GB free"; exit 1; }
+free_mb() { df --output=avail -BM "$HOME" | tail -1 | tr -dc 0-9; }
+fits() { [ "$(pgrep -xc cargo)" -lt 4 ] && [ "$(free_mb)" -gt 10240 ]; }
+for i in $(seq 180); do fits && break; [ "$i" = 1 ] && echo "waiting since $(date +%T): $(pgrep -xc cargo) cargo runs, $(free_mb) MB free"; sleep 60; done
+fits || { echo "TESTED $SHA not run: $(pgrep -xc cargo) cargo runs, $(free_mb) MB free after three hours"; exit 1; }
 exec 9> "$HOME/warm/azproxy.lock"; flock -w 5400 9 || { echo "TESTED $SHA not run: the folder is busy"; exit 1; }
 [ "$(free)" -ge 8 ] || { echo "TESTED $SHA not run: under 8 GB free"; exit 1; }
 cd "$HOME/warm/azproxy/src" || exit 1
