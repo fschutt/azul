@@ -236,6 +236,15 @@ random numbers, and the opcode cache without a lock file.
  	zend_mm_munmap((char*)addr + new_size, old_size - new_size);
  	return 1;
  #else
+@@ -981,7 +990,7 @@
+ 	/* Sanity check: The mapping shouldn't have moved. */
+ 	ZEND_ASSERT(ptr == addr);
+ 	return 1;
+-#elif !defined(_WIN32)
++#elif !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+ 	return (zend_mm_mmap_fixed((char*)addr + old_size, new_size - old_size) != NULL);
+ #else
+ 	return 0;
 --- a/ext/mysqlnd/mysqlnd_vio.c
 +++ b/ext/mysqlnd/mysqlnd_vio.c
 @@ -209,9 +209,22 @@
