@@ -1,0 +1,39 @@
+PostgreSQL 18.7 for WASIX. Inside __wasi__ only.
+- username.c, fe-auth.c: a guest may have no /etc/passwd; USER names the user then, else it is postgres.
+
+diff --git a/src/common/username.c b/src/common/username.c
+index ae5f02d..3a23369 100644
+--- a/src/common/username.c
++++ b/src/common/username.c
+@@ -38,6 +38,11 @@ get_user_name(char **errstr)
+ 
+ 	errno = 0;					/* clear errno before call */
+ 	pw = getpwuid(user_id);
++#ifdef __wasi__
++	/* WASIX has no user database: USER names the user */
++	if (!pw)
++		return getenv("USER") ? getenv("USER") : "postgres";
++#endif
+ 	if (!pw)
+ 	{
+ 		*errstr = psprintf(_("could not look up effective user ID %ld: %s"),
+diff --git a/src/interfaces/libpq/fe-auth.c b/src/interfaces/libpq/fe-auth.c
+index f738054..8aadc30 100644
+--- a/src/interfaces/libpq/fe-auth.c
++++ b/src/interfaces/libpq/fe-auth.c
+@@ -1310,6 +1310,15 @@ pg_fe_getusername(uid_t user_id, PQExpBuffer errorMessage)
+ 						   GetLastError());
+ #else
+ 	rc = getpwuid_r(user_id, &pwbuf, buf, sizeof buf, &pw);
++#ifdef __wasi__
++	/* WASIX has no user database: USER names the user */
++	if (rc != 0 || pw == NULL)
++	{
++		rc = 0;
++		pw = &pwbuf;
++		pwbuf.pw_name = getenv("USER") ? getenv("USER") : "postgres";
++	}
++#endif
+ 	if (rc != 0)
+ 	{
+ 		errno = rc;
