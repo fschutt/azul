@@ -441,3 +441,95 @@ fn a_site_that_is_made_again_does_not_get_the_release_from_before_its_removal() 
     released::apply(&a, &release(NOW + 90), NOW + 90).unwrap();
     assert!(look().iter().any(|line| line.contains("is followed")));
 }
+
+/// The owner released version 2 and took it back. One server does not say so (a stranger has it), another one does: a server that was off never
+/// shows version 2, whoever is asked first.
+#[test]
+fn a_version_that_was_taken_back_is_not_shown_while_the_other_peers_are_still_to_be_asked() {
+    const C: &str = "203.0.113.3";
+    let dir = TempDir::new("azproxy-catchup");
+    let (public, owner) = generate_control_key(&mut OsRng).unwrap();
+    let (a, b, c) = (server(&dir, "a", &public), server(&dir, "b", &public), server(&dir, "c", &public));
+    let member = |name: &str, store: &Store, address: &str| Member { name: name.to_string(), id: fingerprint(&store.bridge_public().unwrap()), addresses: vec![address.parse().unwrap()], place: None, port: None };
+    let list = ProxyList { network: "main".to_string(), serial: 1, issued: NOW, members: vec![member("a", &a, A), member("b", &b, B), member("c", &c, C)] };
+    let signed = sign(&list, &owner, NOW, &mut OsRng).unwrap();
+    let keys = keyset();
+    for store in [&a, &b, &c] {
+        take_list(store, &signed, NOW).unwrap();
+        deploy(&dir, store, &keys, 1, b"<h1>one</h1>");
+        set_plan(store, |plan| plan.mode = crate::plan::Mode::Staged);
+    }
+    let one = root_of(&a, 1);
+    let two = two_is_live_on_a(&dir, &a, &keys);
+    deploy(&dir, &c, &keys, 2, b"<h1>two</h1>");
+    let release = |percent: u8, issued: u64| released::Release { network: "main".to_string(), host: HOST.to_string(), new: two, old: Some(one), percent, issued };
+    released::apply(&a, &released::sign(&release(100, NOW), &owner, NOW, &mut OsRng).unwrap(), NOW).unwrap();
+    released::apply(&c, &released::sign(&release(0, NOW + 1), &owner, NOW, &mut OsRng).unwrap(), NOW).unwrap();
+    let net = Net { servers: vec![(A.parse().unwrap(), a.clone()), (C.parse().unwrap(), c.clone())], from: B.parse().unwrap(), asked: Mutex::new(Vec::new()) };
+    let lines = CatchUp { store: &b, limits: &Limits::default(), transport: &net }.look(NOW);
+    assert_eq!(released::held(b.root(), HOST).map(|held| (held.percent, held.issued)), Some((0, NOW + 1)));
+    assert!(!lines.iter().any(|line| line.contains("is followed (100 of 100")), "version 2 was never followed: {lines:?}");
+    let asked = net.asked.lock().unwrap().clone();
+    let (last_release, first_file) = (asked.iter().rposition(|url| url.contains("/release")).unwrap(), asked.iter().position(|url| url.contains("/file/")));
+    assert!(first_file.is_none_or(|file| last_release < file), "every word comes before the first file: {asked:?}");
+    let plan = crate::plan::Plan::load(&b.site(HOST).unwrap()).unwrap();
+    assert!(plan.rollout.is_none_or(|rollout| rollout.percent == 0 || rollout.new == one));
+}
+
+/// The owner took version 2 back. `b` still takes every version at once, for it did not hear that the site is staged, and a server in the hands
+/// of a stranger says that version 2 is live.
+#[test]
+fn a_version_that_the_owner_took_back_is_not_taken_in_the_mode_auto_either() {
+    let dir = TempDir::new("azproxy-catchup");
+    let (a, b, keys, owner) = staged_two(&dir);
+    set_plan(&b, |plan| plan.mode = crate::plan::Mode::Auto);
+    let one = root_of(&a, 1);
+    let two = two_is_live_on_a(&dir, &a, &keys);
+    let back = released::Release { network: "main".to_string(), host: HOST.to_string(), new: two, old: Some(one), percent: 0, issued: NOW };
+    released::accept(&b, &released::sign(&back, &owner, NOW, &mut OsRng).unwrap(), NOW, 30).unwrap();
+    let net = Net { servers: vec![(A.parse().unwrap(), a.clone())], from: B.parse().unwrap(), asked: Mutex::new(Vec::new()) };
+    let look = |now: u64| CatchUp { store: &b, limits: &Limits::default(), transport: &net }.look(now);
+    let lines = look(NOW);
+    assert!(lines.iter().any(|line| line.contains("the owner took this version back")), "{lines:?}");
+    assert_eq!(live_of(&b.site(HOST).unwrap()).unwrap().0, 1);
+    // A refused file is not sent again every minute.
+    net.asked.lock().unwrap().clear();
+    assert!(look(NOW + 60).is_empty() && !net.asked.lock().unwrap().iter().any(|url| url.contains("/file/")));
+    assert!(look(NOW + REFUSED_SECONDS).iter().any(|line| line.contains("took this version back")));
+}
+
+/// `a` says that the site asks for a sign-in, and its settings do not come. `c`, in the hands of a stranger, says nothing of that.
+#[test]
+fn a_site_whose_settings_did_not_come_is_taken_from_no_server() {
+    const C: &str = "203.0.113.3";
+    struct Lost(Net);
+    impl Transport for Lost {
+        fn send(&self, call: &HttpCall) -> Result<HttpReply, String> {
+            if call.url.contains("/access/") {
+                return Err("the line is cut".to_string());
+            }
+            let mut reply = self.0.send(call)?;
+            if call.url.contains(A) && call.url.ends_with("/live") {
+                let key = self.0.servers[2].1.bridge_public().unwrap();
+                reply.body = seal(&key, "main", "live", format!("access {HOST} 00\n").as_bytes(), &mut OsRng).unwrap();
+            }
+            Ok(reply)
+        }
+    }
+    let dir = TempDir::new("azproxy-catchup");
+    let (public, owner) = generate_control_key(&mut OsRng).unwrap();
+    let (a, b, c) = (server(&dir, "a", &public), server(&dir, "b", &public), server(&dir, "c", &public));
+    let member = |name: &str, store: &Store, address: &str| Member { name: name.to_string(), id: fingerprint(&store.bridge_public().unwrap()), addresses: vec![address.parse().unwrap()], place: None, port: None };
+    let list = ProxyList { network: "main".to_string(), serial: 1, issued: NOW, members: vec![member("a", &a, A), member("b", &b, B), member("c", &c, C)] };
+    let signed = sign(&list, &owner, NOW, &mut OsRng).unwrap();
+    let keys = keyset();
+    for store in [&a, &b, &c] {
+        take_list(store, &signed, NOW).unwrap();
+        deploy(&dir, store, &keys, 1, b"<h1>one</h1>");
+    }
+    deploy(&dir, &c, &keys, 2, b"<h1>for some only</h1>");
+    let net = Net { servers: vec![(A.parse().unwrap(), a.clone()), (C.parse().unwrap(), c.clone()), (B.parse().unwrap(), b.clone())], from: B.parse().unwrap(), asked: Mutex::new(Vec::new()) };
+    let lines = CatchUp { store: &b, limits: &Limits::default(), transport: &Lost(net) }.look(NOW);
+    assert!(lines.iter().any(|line| line.contains("did not answer")), "{lines:?}");
+    assert_eq!(live_of(&b.site(HOST).unwrap()).unwrap().0, 1, "{lines:?}");
+}
