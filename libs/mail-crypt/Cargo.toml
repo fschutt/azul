@@ -33,6 +33,8 @@ serde_json = "1"
 [features]
 # The tests against GnuPG: they need a `gpg` 2.4 in the path. Without this they are ignored, and say why.
 gnupg = []
+# The tests a person starts by name: the long run of the readers (`FUZZ_SECS`), the corpus that GnuPG writes (`FUZZ_CORPUS`). Off, they are ignored.
+tests-by-hand = []
 
 [dev-dependencies]
 # The keyring of the tests is a map of the process.

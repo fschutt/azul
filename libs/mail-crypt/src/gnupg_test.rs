@@ -474,7 +474,7 @@ fn wkd_and_autocrypt_carry_a_key_gnupg_takes() {
 
 /// Writes what GnuPG makes into the folder `FUZZ_CORPUS`, for `fuzz_test.rs`.
 #[test]
-#[ignore = "writes files: --features gnupg, FUZZ_CORPUS"]
+#[cfg_attr(not(feature = "tests-by-hand"), ignore = "writes files: --features gnupg, FUZZ_CORPUS")]
 fn gnupg_writes_a_corpus() {
     let dir = PathBuf::from(std::env::var("FUZZ_CORPUS").expect("FUZZ_CORPUS"));
     std::fs::create_dir_all(&dir).unwrap();

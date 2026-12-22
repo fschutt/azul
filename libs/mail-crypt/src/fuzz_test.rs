@@ -564,7 +564,7 @@ fn a_weak_hash_inside_a_message_says_nothing() {
 }
 
 #[test]
-#[ignore = "runs for FUZZ_SECS seconds a reader"]
+#[cfg_attr(not(feature = "tests-by-hand"), ignore = "runs for FUZZ_SECS seconds a reader")]
 fn the_long_run() {
     let number = |name: &str, otherwise: u64| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(otherwise);
     let (secs, jobs) = (number("FUZZ_SECS", 60), number("FUZZ_JOBS", 1));

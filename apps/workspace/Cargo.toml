@@ -77,6 +77,8 @@ default = []
 # the endpoints may come from the shared config as well as from the build's constants. A build for
 # users never has it: it believes what is compiled into it ([`azul_appkit::anchors`]).
 test-hooks = ["azlin-appkit/test-hooks"]
+# The way of a runner with real programs, in the bed of scripts/runner_bed.sh (`AZ_RUNNER_BED`), runs; off, it is ignored.
+real-runner-bed = []
 
 [dev-dependencies]
 # signs the list of the mail server in a test (`ws_mail_release`), and the releases below
