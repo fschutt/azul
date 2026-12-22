@@ -1233,7 +1233,9 @@ async fn a_workflow_job_gets_the_files_of_the_run_and_a_box_that_is_gone_is_told
     drop(lap);
     let (store, good, _kept) = workflow_job("loop-ci-a", &name_of(&box_node), "cat input.txt");
     follow_in(&setup(Duration::from_secs(60)), &store, &good).await.unwrap();
-    assert_eq!(fs::read_to_string(good.log_path()).unwrap(), "from the run\n", "it ran on the files of the run");
+    let log = fs::read_to_string(good.log_path()).unwrap();
+    assert!(log.starts_with("from the run\nAzCI: no answer came back"), "it ran on the files of the run, and the log says why it does not count: {log}");
+    assert_eq!(log.lines().count(), 2, "{log}");
     // the shell of this test passed and gives no answer: the job never reads as passed, not even for a moment
     assert!(fault_file(&good).starts_with("lost no answer came back"), "{}", fault_file(&good));
     assert_eq!(good.state().status, Status::Lost);
