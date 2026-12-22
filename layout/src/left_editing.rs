@@ -264,6 +264,11 @@ impl LayoutWindow {
         self.clipboard_of_ranges(&ranges)
     }
 
+    /// The caret at `byte` of the text of the element `node`; its end when the text is shorter.
+    pub(crate) fn caret_in_element(&self, node: DomNodeId, byte: u32) -> Option<TextCursor> {
+        self.range_in_block(node, byte, byte).map(|(_, range)| range.end)
+    }
+
     /// The text block of the element `node`, and the range from the byte `anchor` of its text to the caret at
     /// `caret`.
     fn range_in_block(&self, node: DomNodeId, anchor: u32, caret: u32) -> Option<(TextBlock, SelectionRange)> {
