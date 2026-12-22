@@ -431,6 +431,7 @@ int __syscall_unlinkat(int dirfd, const char *path, int flags) {
 	if (!parent->dir) return -ENOTDIR;
 	n = find(parent, name, len);
 	if (!n) return -ENOENT;
+	if (name[len] == '/' && !n->dir) return -ENOTDIR;
 	if (flags & AT_REMOVEDIR) {
 		if (!n->dir) return -ENOTDIR;
 		if (n->child) return -ENOTEMPTY;
@@ -456,9 +457,10 @@ int __syscall_renameat(int fromfd, const char *from, int tofd, const char *to) {
 	if (!parent->dir) return -ENOTDIR;
 	n = find(parent, name, len);
 	if (!n) return -ENOENT;
+	if (name[len] == '/' && !n->dir) return -ENOTDIR;
 	if (!parent->writable) return -EROFS;
 	if ((e = look_parent(tofd, to, &parent, &new_name, &new_len))) return e;
-	if (!parent->dir) return -ENOTDIR;
+	if (!parent->dir || (new_name[new_len] == '/' && !n->dir)) return -ENOTDIR;
 	if (!parent->writable) return -EROFS;
 	for (const node *it = parent; it; it = it->parent) {
 		if (it == n) return -EINVAL;

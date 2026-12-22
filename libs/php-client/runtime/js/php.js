@@ -503,7 +503,10 @@ export class Php {
     const check = (what, ok) => {
       if (!ok) throw new Error(`PHP did not start (${what}). ${this.startLog}`.trim());
     };
-    const ini = Object.entries({ ...INI, ...options.ini }).map(([key, value]) => `${key}="${String(value).replace(/["\n\0]/g, "")}"\n`);
+    const ini = Object.entries({ ...INI, ...options.ini }).map(([key, value]) => {
+      const text = String(value).replace(/["\n\0]/g, "");
+      return /^[ A-Z_0-9~&|^()]*E_[ A-Z_0-9~&|^()]*$/.test(text) ? `${key}=${text}\n` : `${key}="${text}"\n`; // E_ALL & ~E_NOTICE is a sum
+    });
     check("settings", m.e.azl_start(...m.put(ini.join(""))) === 0);
     m.e.azl_writable_limit(this.limits.writableBytes);
     for (const path of options.writable ?? ["/tmp"]) check(path, m.e.azl_writable(...m.put(path)) === 0);

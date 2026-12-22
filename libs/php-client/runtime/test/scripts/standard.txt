@@ -110,3 +110,13 @@ echo version_compare("5.2", "5.10"), version_compare("8.3.0rc1", "8.3.0", "<") ?
 echo highlight_string('<?php echo "a"; // c', true); echo php_uname('s') !== "" ? "u" : "", zend_version(), gc_enabled() ? "gc" : "";
 === big-strings
 $s = str_repeat("0123456789", 300000); echo strlen($s), md5($s), strlen(gzcompress($s)), substr_count($s, "90"), strlen(str_replace("5", "55", $s)), strlen(base64_encode($s)), crc32($s), strrev($s)[0]; $p = []; for ($i = 0; $i < 100000; $i++) $p["k$i"] = $i; echo count($p), $p["k99999"], array_sum($p); unset($s); echo strlen(implode(",", $p));
+=== lengths-beyond-32-bits
+$s = "abcdef"; $n = 2 ** 32; var_dump(substr($s, $n + 1), substr($s, 1, $n + 2), substr($s, -$n - 1), substr($s, 0, -$n), isset($s[$n]), isset($s[-$n]), @$s[$n + 1], strncmp("abc", "abd", $n + 2), substr_compare("xabc", "abd", 1, $n + 2), str_pad($s, -$n), chunk_split("ab", $n + 1, "-"), str_split("ab", $n + 1), mb_substr("äbc", 1, $n), mb_substr("äbc", $n + 1), mb_str_split("ab", $n + 1), metaphone("Thompson", 0));
+foreach ([fn() => strpos($s, "a", $n), fn() => strrpos($s, "a", -$n), fn() => mb_strpos($s, "a", $n), fn() => substr_count($s, "a", $n), fn() => substr_count($s, "a", 0, $n)] as $f) try { var_dump($f()); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+$f = fopen("php://memory", "w+"); fwrite($f, "line one\nline two\n"); rewind($f); var_dump(fgets($f, $n + 5), fread($f, $n + 4), number_format(15151.5, -2), number_format(15151, -2), date("Y-m-d", mktime(0, 0, 0, 1, 1, 2100)), strtotime("2200-01-01 UTC"), (new DateTime("@99999999999"))->getTimestamp());
+=== too-long
+ini_set("memory_limit", "16M"); register_shutdown_function(fn() => print(str_contains(error_get_last()["message"], "Allowed memory size of 16777216 bytes exhausted") ? "exhausted" : error_get_last()["message"])); ini_set("display_errors", 0); $a = str_repeat("x", 2 ** 32 + 5); echo strlen($a);
+=== too-long-offset
+ini_set("memory_limit", "16M"); register_shutdown_function(fn() => print(str_contains(error_get_last()["message"], "Allowed memory size of 16777216 bytes exhausted") ? "exhausted" : error_get_last()["message"])); ini_set("display_errors", 0); $a = "abc"; $a[2 ** 32 + 1] = "x"; echo strlen($a);
+=== too-long-array
+ini_set("memory_limit", "16M"); register_shutdown_function(fn() => print(preg_match("/Allowed memory size|integer overflow/", error_get_last()["message"]) ? "exhausted" : error_get_last()["message"])); ini_set("display_errors", 0); $a = new SplFixedArray(2 ** 32 + 5); echo $a->getSize();
