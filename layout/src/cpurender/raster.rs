@@ -10994,8 +10994,6 @@ fn compute_content_bounds(dl: &DisplayList) -> Option<(f32, f32, f32, f32)> {
 
 /// Render a `StyledDom` to a PNG image for component preview.
 #[cfg(all(feature = "std", feature = "text_layout", feature = "font_loading"))]
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // software rasterizer: bounded pixel/coord/colour casts
-#[allow(clippy::too_many_lines)] // large but cohesive: single-purpose layout/render/parse routine (one branch per case)
 /// # Panics
 ///
 /// Panics if `opts.width` or `opts.height` is None.
@@ -11008,6 +11006,46 @@ pub fn render_component_preview(
     opts: ComponentPreviewOptions,
     system_style: Option<std::sync::Arc<azul_css::system::SystemStyle>>,
 ) -> Result<ComponentPreviewResult, String> {
+    let Some((pixmap, size)) = paint_styled_dom(styled_dom, font_manager, opts, system_style)?
+    else {
+        return Ok(ComponentPreviewResult {
+            png_data: Vec::new(),
+            rgba: Vec::new(),
+            pixel_width: 0,
+            pixel_height: 0,
+            content_width: 0.0,
+            content_height: 0.0,
+        });
+    };
+    let png_data = pixmap
+        .encode_png()
+        .map_err(|e| format!("PNG encoding failed: {e}"))?;
+    Ok(ComponentPreviewResult {
+        png_data,
+        rgba: pixmap.data.to_vec(),
+        pixel_width: pixmap.width,
+        pixel_height: pixmap.height,
+        content_width: size.width,
+        content_height: size.height,
+    })
+}
+
+/// `styled_dom` laid out and painted by itself, outside of every window, with the fonts of
+/// `font_manager`: its picture and its size in logical pixels. `None` when it paints nothing
+/// and the size was to be its content's.
+///
+/// # Errors
+///
+/// Returns an error string if the layout or the rendering fails.
+#[cfg(all(feature = "std", feature = "text_layout", feature = "font_loading"))]
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // software rasterizer: bounded pixel/coord/colour casts
+#[allow(clippy::too_many_lines)] // large but cohesive: single-purpose layout/render/parse routine (one branch per case)
+pub(crate) fn paint_styled_dom(
+    styled_dom: &azul_core::styled_dom::StyledDom,
+    font_manager: &FontManager<FontRef>,
+    opts: ComponentPreviewOptions,
+    system_style: Option<std::sync::Arc<azul_css::system::SystemStyle>>,
+) -> Result<Option<(AzulPixmap, LogicalSize)>, String> {
     use std::collections::{BTreeMap, HashMap};
 
     use azul_core::{
@@ -11182,16 +11220,7 @@ pub fn render_component_preview(
                 let h = opts.height.unwrap_or_else(|| max_y.max(1.0).ceil());
                 (w, h)
             }
-            None => {
-                return Ok(ComponentPreviewResult {
-                    png_data: Vec::new(),
-                    rgba: Vec::new(),
-                    pixel_width: 0,
-                    pixel_height: 0,
-                    content_width: 0.0,
-                    content_height: 0.0,
-                });
-            }
+            None => return Ok(None),
         }
     };
 
@@ -11222,22 +11251,7 @@ pub fn render_component_preview(
         &preview_render_state,
     )?;
 
-    let rgba = pixmap.data.to_vec();
-    let pixel_width = pixmap.width;
-    let pixel_height = pixmap.height;
-
-    let png_data = pixmap
-        .encode_png()
-        .map_err(|e| format!("PNG encoding failed: {e}"))?;
-
-    Ok(ComponentPreviewResult {
-        png_data,
-        rgba,
-        pixel_width,
-        pixel_height,
-        content_width: render_width,
-        content_height: render_height,
-    })
+    Ok(Some((pixmap, LogicalSize::new(render_width, render_height))))
 }
 
 /// Render a `Dom` + `Css` to a PNG image at the given dimensions.
@@ -11448,309 +11462,6 @@ pub fn render_pages(
         write_region(&mut picture, page.data(), page_w, page_h, 0, (k as u32 * page_h) as i32);
     }
     Ok(picture)
-}
-
-/// Where `text` breaks into lines no wider than `max_width`, given the advance of
-/// each character: the byte range of every line. Lines break at spaces, which the
-/// break swallows, and at newlines; a word longer than a whole line breaks between its
-/// characters. Text that is not a tooltip's is laid out by `text3`; a tooltip's text is
-/// drawn by the shells that have no text drawing of their own (Wayland, X11), and this
-/// is the one place its lines are broken.
-#[must_use]
-pub fn wrap_text_lines(
-    text: &str,
-    max_width: f32,
-    advance: impl Fn(char) -> f32,
-) -> Vec<core::ops::Range<usize>> {
-    let mut lines = Vec::new();
-    let mut offset = 0;
-    for paragraph in text.split('\n') {
-        let line = paragraph.strip_suffix('\r').unwrap_or(paragraph);
-        wrap_paragraph(line, offset, max_width, &advance, &mut lines);
-        offset += paragraph.len() + 1;
-    }
-    lines
-}
-
-/// One newline-free paragraph of [`wrap_text_lines`], starting at byte `offset`.
-fn wrap_paragraph(
-    paragraph: &str,
-    offset: usize,
-    max_width: f32,
-    advance: &impl Fn(char) -> f32,
-    lines: &mut Vec<core::ops::Range<usize>>,
-) {
-    let width_of = |range: core::ops::Range<usize>| -> f32 {
-        paragraph[range].chars().map(advance).sum()
-    };
-    let trimmed_end =
-        |start: usize, end: usize| start + paragraph[start..end].trim_end_matches(' ').len();
-    let mut start = 0;
-    let mut width = 0.0;
-    let mut last_space = None;
-    for (i, c) in paragraph.char_indices() {
-        let w = advance(c);
-        if c == ' ' {
-            last_space = Some(i);
-            width += w;
-            continue;
-        }
-        if width + w > max_width && i > start {
-            match last_space {
-                // A space with text before it on this line: break there.
-                Some(space) if !paragraph[start..space].trim_end_matches(' ').is_empty() => {
-                    lines.push(offset + start..offset + trimmed_end(start, space));
-                    start = space + 1;
-                    while start < i && paragraph[start..].starts_with(' ') {
-                        start += 1;
-                    }
-                }
-                // One word fills the line: break it before this character.
-                _ => {
-                    lines.push(offset + start..offset + trimmed_end(start, i));
-                    start = i;
-                }
-            }
-            last_space = None;
-            width = width_of(start..i);
-        }
-        width += w;
-    }
-    lines.push(offset + start..offset + trimmed_end(start, paragraph.len()));
-}
-
-/// Render a short single-line string into a freshly allocated [`AzulPixmap`].
-///
-/// Shapes + rasterizes the glyphs (e.g. a tooltip label) through the same CPU
-/// text pipeline ([`render_display_list`] → `render_text`) the rest of the
-/// renderer uses. This is the platform-agnostic text path for shells that have
-/// **no** native server-side text drawing (notably Wayland, which — unlike
-/// X11's `XDrawString`, macOS `NSTextField` or Win32 GDI — must rasterize into
-/// a client `wl_shm` buffer itself).
-///
-/// The returned pixmap is exactly `text + 2*padding` wide and one line tall
-/// (ascent+descent), filled with `bg_color`, with the text drawn in
-/// `text_color`. Pixel data is RGBA8 (see [`AzulPixmap::data`]); callers that
-/// need a different channel order (e.g. ARGB8888 little-endian = BGRA bytes for
-/// Wayland) must swap on copy.
-///
-/// Returns `None` if no usable system font can be resolved or the font has
-/// degenerate metrics — callers should fall back gracefully (no tooltip text).
-#[cfg(all(feature = "std", feature = "text_layout", feature = "font_loading"))]
-#[must_use]
-pub fn render_text_run_to_pixmap(
-    fc_cache: &rust_fontconfig::FcFontCache,
-    text: &str,
-    font_size_px: f32,
-    text_color: ColorU,
-    bg_color: ColorU,
-    padding_px: f32,
-    dpi_factor: f32,
-) -> Option<AzulPixmap> {
-    render_wrapped_text_to_pixmap(
-        fc_cache,
-        text,
-        font_size_px,
-        text_color,
-        bg_color,
-        (padding_px, padding_px),
-        dpi_factor,
-        LogicalSize::new(f32::INFINITY, f32::INFINITY),
-    )
-}
-
-/// [`render_text_run_to_pixmap`] for text that wraps - a tooltip's: its lines
-/// break where they would run wider than `max_text_size.width`
-/// ([`wrap_text_lines`]), and lines that would make the text taller than
-/// `max_text_size.height` are left out. Both limits are the TEXT's, padding not
-/// counted. The pixmap is as wide as the widest line and as tall as the lines,
-/// plus the padding (left and right, above and below) - the size the tooltip's
-/// surface is shown at.
-#[cfg(all(feature = "std", feature = "text_layout", feature = "font_loading"))]
-#[must_use]
-// bounded pixel-dimension casts; explicit a*b+c kept (see render_box_shadow)
-#[allow(
-    clippy::suboptimal_flops,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss
-)]
-pub fn render_wrapped_text_to_pixmap(
-    fc_cache: &rust_fontconfig::FcFontCache,
-    text: &str,
-    font_size_px: f32,
-    text_color: ColorU,
-    bg_color: ColorU,
-    (padding_x, padding_y): (f32, f32),
-    dpi_factor: f32,
-    max_text_size: LogicalSize,
-) -> Option<AzulPixmap> {
-    use azul_core::resources::{FontKey, IdNamespace};
-    use rust_fontconfig::{FcPattern, OwnedFontSource};
-
-    // 1. Resolve a default (sans-serif) system font, falling back to any font.
-    //    `query_with_fallback` IS that ladder — exact, then family-relaxed, then coverage-only — so
-    //    it replaces the hand-rolled `or_else` chain and keeps the relaxation rules in one place,
-    //    where fontconfig's own live.
-    let mut trace = Vec::new();
-    let matched = fc_cache.query_with_fallback(
-        &FcPattern {
-            family: Some("sans-serif".to_string()),
-            ..Default::default()
-        },
-        &mut trace,
-    )?;
-
-    let bytes = fc_cache.get_font_bytes(&matched.id)?;
-    let font_index = fc_cache
-        .get_font_by_id(&matched.id)
-        .map_or(0, |src| match src {
-            OwnedFontSource::Disk(path) => path.font_index,
-            OwnedFontSource::Memory(font) => font.font_index,
-        });
-
-    let parsed = ParsedFont::from_bytes(bytes.as_slice(), font_index, &mut Vec::new())?
-        .with_source_bytes(bytes.clone());
-
-    let upm = f32::from(parsed.font_metrics.units_per_em);
-    if upm <= 0.0 {
-        return None;
-    }
-    let scale = font_size_px / upm;
-
-    // 2. Register the font in a throwaway FontManager. This helper builds its own one-item display
-    //    list, so it also has to supply the font state that list is written against — through the
-    //    SAME manager every other renderer consults, never a parallel RendererResources map.
-    let rr = RendererResources::default();
-    let font_ref = crate::parsed_font_to_font_ref(parsed.clone());
-    let hash = crate::font_ref_to_parsed_font(&font_ref).hash;
-    let fm: FontManager<FontRef> =
-        FontManager::new(rust_fontconfig::FcFontCache::default()).ok()?;
-    fm.insert_font(rust_fontconfig::FontId::new(), font_ref);
-    let font_hash = FontHash::from_hash(hash);
-
-    // 3. Break the text into lines and shape each (simple per-char advances; tooltips are short
-    //    and unstyled, so the full bidi/complex shaper isn't reachable here — same simplification
-    //    as the pagination header path).
-    let ascent = parsed.font_metrics.ascent * scale;
-    let descent = parsed.font_metrics.descent * scale; // typically negative
-    let line_height = ascent - descent;
-    let advance_of = |c: char| {
-        let gid = parsed.lookup_glyph_index(c as u32).unwrap_or(0);
-        f32::from(parsed.get_horizontal_advance(gid)) * scale
-    };
-    let mut lines = wrap_text_lines(text, max_text_size.width, advance_of);
-    // Lines past the height limit are left out; the first always stays.
-    if line_height > 0.0 && max_text_size.height.is_finite() {
-        let fitting = (max_text_size.height / line_height).floor().max(1.0) as usize;
-        lines.truncate(fitting);
-    }
-    let mut glyphs = Vec::new();
-    let mut text_width: f32 = 0.0;
-    for (row, line) in lines.iter().enumerate() {
-        let baseline_y = padding_y + ascent + row as f32 * line_height;
-        let mut pen_x = padding_x;
-        for c in text[line.clone()].chars() {
-            let gid = parsed.lookup_glyph_index(c as u32).unwrap_or(0);
-            let advance = f32::from(parsed.get_horizontal_advance(gid)) * scale;
-            glyphs.push(GlyphInstance {
-                index: u32::from(gid),
-                point: LogicalPosition {
-                    x: pen_x,
-                    y: baseline_y,
-                },
-                size: LogicalSize {
-                    width: advance,
-                    height: font_size_px,
-                },
-            });
-            pen_x += advance;
-        }
-        text_width = text_width.max(pen_x - padding_x);
-    }
-
-    // 4. Size the pixmap to the shaped lines (logical units; device pixels via dpi).
-    let logical_w = (text_width + padding_x * 2.0).max(1.0);
-    let logical_h = (line_height * lines.len().max(1) as f32 + padding_y * 2.0).max(1.0);
-    let w = ((logical_w * dpi_factor).ceil() as u32).max(1);
-    let h = ((logical_h * dpi_factor).ceil() as u32).max(1);
-
-    let mut pixmap = AzulPixmap::new(w, h)?;
-    pixmap.fill(bg_color.r, bg_color.g, bg_color.b, bg_color.a);
-
-    // 5. Rasterize the run via the shared display-list text path.
-    let clip_rect: crate::solver3::display_list::WindowLogicalRect = LogicalRect {
-        origin: LogicalPosition { x: 0.0, y: 0.0 },
-        size: LogicalSize {
-            width: logical_w,
-            height: logical_h,
-        },
-    }
-    .into();
-
-    let item = DisplayListItem::Text {
-        glyphs,
-        font_hash,
-        font_size_px,
-        color: text_color,
-        clip_rect,
-        line_box: clip_rect,
-        source_node_index: None,
-    };
-    let dl = DisplayList {
-        items: vec![item],
-        ..Default::default()
-    };
-    let mut gc = GlyphCache::new();
-    render_display_list(&dl, &mut pixmap, dpi_factor, &rr, &fm, &mut gc).ok()?;
-
-    Some(pixmap)
-}
-
-#[cfg(test)]
-mod wrap_tests {
-    use super::wrap_text_lines;
-
-    /// Every character ten wide, spaces too.
-    fn ten(_: char) -> f32 {
-        10.0
-    }
-
-    fn lines_of(text: &str, max_width: f32) -> Vec<&str> {
-        wrap_text_lines(text, max_width, ten)
-            .into_iter()
-            .map(|range| &text[range])
-            .collect()
-    }
-
-    /// A tooltip longer than its maximum width wraps at spaces into lines no
-    /// wider than it, instead of running on in one line that is cut off.
-    #[test]
-    fn a_long_tooltip_wraps_at_its_maximum_width() {
-        let lines = lines_of("Select a file to move it", 100.0);
-        assert_eq!(lines, vec!["Select a", "file to", "move it"]);
-        assert!(
-            lines.iter().all(|line| line.chars().count() as f32 * 10.0 <= 100.0),
-            "no line is wider than the maximum: {lines:?}"
-        );
-    }
-
-    #[test]
-    fn a_word_longer_than_a_line_breaks_between_its_characters() {
-        assert_eq!(lines_of("abcdefghijkl", 50.0), vec!["abcde", "fghij", "kl"]);
-        assert_eq!(lines_of("go abcdefghijkl", 50.0), vec!["go", "abcde", "fghij", "kl"]);
-    }
-
-    #[test]
-    fn newlines_break_lines_and_short_text_stays_on_one() {
-        assert_eq!(lines_of("Open\r\nSave", 1000.0), vec!["Open", "Save"]);
-        assert_eq!(lines_of("Save", 1000.0), vec!["Save"]);
-        assert_eq!(lines_of("", 1000.0), vec![""], "empty text is one empty line");
-        assert_eq!(
-            lines_of("no limit at all", f32::INFINITY),
-            vec!["no limit at all"]
-        );
-    }
 }
 
 // ============================================================================
@@ -16980,7 +16691,7 @@ mod autotest_generated {
     }
 
     // ==================================================================
-    // render_component_preview / render_text_run_to_pixmap
+    // render_component_preview
     // ==================================================================
 
     #[cfg(all(feature = "text_layout", feature = "font_loading"))]
@@ -17021,115 +16732,6 @@ mod autotest_generated {
                 Err(e) => assert!(!e.is_empty(), "an error must carry a message"),
             }
         }
-    }
-
-    #[cfg(all(feature = "text_layout", feature = "font_loading"))]
-    #[test]
-    fn text_run_to_pixmap_without_any_font_returns_none_for_every_input() {
-        use rust_fontconfig::FcFontCache;
-
-        // An EMPTY font cache: every input must bail out with None — no panic,
-        // no unbounded allocation, no hang. This is the fallback path shells hit
-        // when fontconfig finds nothing.
-        let empty = FcFontCache::default();
-        let long = "A".repeat(1_000_000);
-        let nested = "[".repeat(10_000);
-        let inputs = [
-            "",
-            "   ",
-            "\t\n\r",
-            "\0\u{1}\u{7f}",
-            "0",
-            "-0",
-            "9223372036854775807",
-            "NaN",
-            "inf",
-            "-inf",
-            "  valid  ",
-            "valid;garbage",
-            "\u{1F600}\u{1F1E9}\u{1F1EA}",
-            "e\u{301}\u{323}\u{489}",
-            long.as_str(),
-            nested.as_str(),
-        ];
-        for text in inputs {
-            let got = render_text_run_to_pixmap(&empty, text, 16.0, BLACK, WHITE, 2.0, 1.0);
-            assert!(
-                got.is_none(),
-                "no resolvable font must yield None (input len {})",
-                text.len()
-            );
-        }
-
-        // Degenerate numerics must not panic either.
-        for size in [0.0, -16.0, f32::NAN, f32::INFINITY] {
-            assert!(
-                render_text_run_to_pixmap(&empty, "hi", size, BLACK, WHITE, 0.0, 1.0).is_none()
-            );
-        }
-        for dpi in [0.0, -1.0, f32::NAN] {
-            assert!(
-                render_text_run_to_pixmap(&empty, "hi", 16.0, BLACK, WHITE, 2.0, dpi).is_none()
-            );
-        }
-    }
-
-    #[cfg(all(feature = "text_layout", feature = "font_loading"))]
-    #[test]
-    fn text_run_to_pixmap_renders_dark_glyphs_on_the_background() {
-        use rust_fontconfig::{FcFont, FcFontCache, FcPattern};
-
-        let candidates = [
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-            "/System/Library/Fonts/Supplemental/Times New Roman.ttf",
-            "C:/Windows/Fonts/arial.ttf",
-        ];
-        let Some(bytes) = candidates.iter().find_map(|p| std::fs::read(p).ok()) else {
-            eprintln!("[skip] no system font file available");
-            return;
-        };
-
-        let cache = FcFontCache::default();
-        cache.with_memory_fonts(vec![(
-            FcPattern {
-                family: Some("sans-serif".to_string()),
-                ..Default::default()
-            },
-            FcFont {
-                bytes: bytes.into(),
-                font_index: 0,
-                id: "autotest-sans".to_string(),
-            },
-        )]);
-
-        let Some(p) = render_text_run_to_pixmap(&cache, "Hi", 24.0, BLACK, WHITE, 4.0, 1.0) else {
-            eprintln!("[skip] the memory font did not resolve through fontconfig");
-            return;
-        };
-        assert!(p.width >= 1 && p.height >= 1);
-        let dark = p.data().as_chunks::<4>().0.iter().filter(|c| c[0] < 128).count();
-        assert!(dark > 0, "the glyph run must actually rasterize");
-
-        // Empty text still produces a valid, background-only pixmap (it is a
-        // tooltip surface — callers blit it unconditionally).
-        let empty = render_text_run_to_pixmap(&cache, "", 24.0, BLACK, WHITE, 4.0, 1.0)
-            .expect("empty text must still give a pixmap");
-        assert!(empty.width >= 1 && empty.height >= 1);
-        assert!(
-            empty
-                .data()
-                .as_chunks::<4>().0.iter()
-                .all(|c| c[0] == 255 && c[1] == 255),
-            "empty text must paint no glyphs"
-        );
-
-        // Multibyte / unreachable-codepoint input falls back to glyph 0.
-        assert!(
-            render_text_run_to_pixmap(&cache, "\u{1F600}é\u{301}", 24.0, BLACK, WHITE, 4.0, 1.0)
-                .is_some(),
-            "unicode input must not panic or bail out"
-        );
     }
 }
 
