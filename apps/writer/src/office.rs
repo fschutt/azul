@@ -89,7 +89,7 @@ fn run_in(run: &w::Run) -> RichRun {
 }
 
 /// The document as a Word model. `picture` gives the bytes of a picture block's `src` (`None`: the app has no such file, the block
-/// becomes its alternative text).
+/// names the picture, and whoever writes the file has it or writes its words).
 #[must_use]
 pub fn to_office(doc: &RichTextDoc, title: &str, modified_unix: u64, picture: &dyn Fn(&str) -> Option<Vec<u8>>) -> w::Document {
     let mut out = w::Document { title: title.to_string(), modified_unix, ..w::Document::default() };
@@ -112,11 +112,7 @@ pub fn to_office(doc: &RichTextDoc, title: &str, modified_unix: u64, picture: &d
                         w::Kind::Image { index: out.images.len() - 1, alt: image.alt.as_str().to_string(), width_px, height_px }
                     }
                     None => {
-                        // a picture the app cannot give: its words stay
-                        let alt = image.alt.as_str();
-                        let text = if alt.is_empty() { image.src.as_str() } else { alt };
-                        out.blocks.push(w::Block::paragraph(text));
-                        continue;
+                        w::Kind::Linked { src: image.src.as_str().to_string(), alt: image.alt.as_str().to_string() }
                     }
                 }
             }
@@ -153,6 +149,7 @@ pub fn block_in(block: &w::Block, pictures: &[Picture]) -> Option<RichBlock> {
         w::Kind::Check { indent, checked } => RichBlockKind::Check(RichCheck { indent: (*indent).min(8), checked: *checked }),
         w::Kind::Code => RichBlockKind::Code(AzString::from("")),
         w::Kind::Rule => RichBlockKind::Rule,
+        w::Kind::Linked { src, alt } => RichBlockKind::Image(RichImage { src: AzString::from(src.as_str()), alt: AzString::from(alt.as_str()) }),
         w::Kind::PageBreak => RichBlockKind::PageBreak,
         w::Kind::Image { index, alt, .. } => match pictures.get(*index) {
             Some(p) => RichBlockKind::Image(RichImage { src: AzString::from(p.src.as_str()), alt: AzString::from(alt.as_str()) }),

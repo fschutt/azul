@@ -75,6 +75,7 @@ use azul_appkit::{
     about::AboutInfo,
     args::{AppArgs, AppSpec},
     files::FileOutcome,
+    safe_write::Mark,
     shortcuts::Shortcut,
     ui as kit,
 };
@@ -440,8 +441,27 @@ pub extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Call
     };
     let st = &mut *guard;
     let mut close = false;
+    // the Word file the document of this reply was made from, and the document as it was then (they are read before it)
+    let (mut original, mut imported): (Option<Vec<u8>>, Option<Vec<u8>>) = (None, None);
     for outcome in reply.outcomes {
         match outcome {
+            FileOutcome::Got { key, result } if storage::id_of_origin(&key).is_some() => {
+                let is_file = storage::id_of_origin(&key).is_some_and(|(_, is_file)| is_file);
+                let slot = if is_file { &mut original } else { &mut imported };
+                match result {
+                    Ok(bytes) => *slot = bytes,
+                    Err(e) => {
+                        st.notice = azul_appkit::l10n::t_args("azwriter-doc-unread", &[("why", azul_appkit::l10n::Arg::from(e))]);
+                    }
+                }
+            }
+            FileOutcome::Changed { key, .. } => {
+                let id = storage::id_of_key(&key).unwrap_or_default().to_string();
+                if let Some(at) = st.pending_saves.iter().position(|(i, _)| *i == id) {
+                    let (_, markdown) = st.pending_saves.remove(at);
+                    commands::changed_elsewhere(st, &mut info, &handle, &id, &markdown);
+                }
+            }
             FileOutcome::GotAll { files, errors, .. } => {
                 st.docs = storage::entries_from(&files);
                 st.listed = true;
@@ -466,7 +486,15 @@ pub extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                         continue;
                     }
                     let text = String::from_utf8_lossy(&bytes).into_owned();
-                    commands::show_document(st, DocumentModel::from_markdown(id, &text));
+                    let (markdown, from_word) = storage::from_file_text(&text);
+                    st.on_disk.insert(id.clone(), Mark::of(&bytes));
+                    let mut doc = DocumentModel::from_markdown(id, markdown);
+                    doc.docx_missing = original.is_none() && from_word;
+                    if let Some(file) = original.take() {
+                        let was = imported.take().map(|was| azul::widgets::RichTextDoc::create_from_markdown(String::from_utf8_lossy(&was).into_owned()));
+                        doc.docx_origin = Some(model::DocxOrigin { bytes: std::sync::Arc::new(file), doc: was });
+                    }
+                    commands::show_document(st, doc);
                 }
                 Ok(None) => st.notice = azul_appkit::l10n::t("azwriter-doc-gone"),
                 Err(e) => {
@@ -476,12 +504,23 @@ pub extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                     );
                 }
             },
+            FileOutcome::Put { key, result } if storage::id_of_origin(&key).is_some() => {
+                st.keeping = st.keeping.saturating_sub(1);
+                close = true;
+                if let Err(e) = result {
+                    st.close_after_save = false;
+                    st.notice = azul_appkit::l10n::t_args("azwriter-word-not-kept", &[("why", azul_appkit::l10n::Arg::from(e))]);
+                }
+            }
             FileOutcome::Put { key, result } => {
                 let save = storage::id_of_key(&key).map(str::to_string);
                 match (save, result) {
                     (Some(id), Ok(())) => {
                         if let Some(at) = st.pending_saves.iter().position(|(i, _)| *i == id) {
                             let (_, markdown) = st.pending_saves.remove(at);
+                            if let Some(mark) = st.sent.remove(&id) {
+                                st.on_disk.insert(id.clone(), mark);
+                            }
                             // the document may have been closed while its write was on the way
                             if let Some(doc) = st.open.iter_mut().find(|d| d.id == id) {
                                 doc.saved = markdown;
@@ -491,11 +530,18 @@ pub extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                         println!("AZWRITER_SAVED {id}");
                         close = true;
                         commands::after_write(st, &mut info, &handle, &id);
+                        if !st.is_saving_doc(&id) {
+                            st.closed_origins.remove(&id);
+                        }
                     }
                     (Some(id), Err(e)) => {
                         let unwritten = st.pending_saves.iter().position(|(i, _)| *i == id).map(|at| st.pending_saves.remove(at).1);
                         if let Some(markdown) = unwritten {
                             st.keep_unwritten(&id, &markdown);
+                            // opened again while the write was on its way: the file has not got this text
+                            if let Some(doc) = st.open.iter_mut().find(|d| d.id == id && d.saved == markdown) {
+                                doc.saved.clear();
+                            }
                         }
                         st.close_after_save = false;
                         if let Some(doc) = st.open.iter_mut().find(|d| d.id == id) {

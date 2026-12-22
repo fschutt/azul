@@ -76,7 +76,7 @@
       },
       {
         "op": "assert_response",
-        "contains": "Not kept from this file: 1 picture"
+        "contains": "Not shown here, but still in the Word file: 1 picture"
       },
       {
         "op": "take_screenshot"

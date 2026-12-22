@@ -103,7 +103,7 @@ pub struct Mapping {
     pictures: Vec<Picture>,
     blocks: Vec<RichBlock>,
     at: usize,
-    /// The file itself when it is a Word package (not an old binary file, not decrypted): what a save of the unchanged document gives back.
+    /// The Word package the document was made from: what a save of the unchanged document gives back, and what changes are made in.
     original: Option<Arc<Vec<u8>>>,
     /// The file is an old binary file, read through a conversion.
     legacy: bool,
@@ -228,7 +228,8 @@ struct EasyDone {
 /// What the second job hands over.
 struct HardDone {
     read: WordRead,
-    /// The file, when it is a Word package: the document keeps it, and a save of the unchanged document gives it back.
+    /// The Word package the document was made from: the document keeps it, a save of the unchanged document gives it back, and changes are
+    /// made in it (`crate::docx::kept_package`).
     original: Option<Arc<Vec<u8>>>,
     /// The file is an old binary file, read through a conversion.
     legacy: bool,
@@ -271,8 +272,9 @@ fn whole_file_with(bytes: &Arc<Vec<u8>>, password: Option<&str>, token: &Token) 
     token.check()?;
     let read = docx_read::read(&opened.package, &STANDARD).map_err(|refusal| refused(&refusal))?;
     token.check()?;
-    let original = (opened.origin == Origin::Package).then(|| Arc::clone(bytes));
-    Ok(Whole::Read { done: HardDone { read, original, legacy: opened.origin == Origin::Legacy }, recovered: opened.origin == Origin::Recovered })
+    let origin = opened.origin;
+    let original = crate::docx::kept_package(origin, opened.package, || Arc::clone(bytes));
+    Ok(Whole::Read { done: HardDone { read, original, legacy: origin == Origin::Legacy }, recovered: origin == Origin::Recovered })
 }
 
 /// The whole file of a file that has no password: a protected one is a failure with its sentence here, where [`whole_file_with`] makes it a
@@ -534,13 +536,13 @@ fn finish_placing(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, open
     if let Some(job) = mapping.job {
         st.board.finish(job);
     }
-    let lost = lost_of(&mapping.read, azul_appkit::office::origin_note(mapping.origin()));
+    let lost = lost_of(&mapping.read, azul_appkit::office::origin_note(mapping.origin()), mapping.original.is_some());
     let original = mapping.original;
     let doc = office::doc_of_blocks(mapping.blocks);
     let blocks = doc.block_count();
     let mut whole = DocumentModel::from_doc(doc_id.clone(), doc, String::new());
     // a save of the unchanged document is the file, and a change of text is made in the file itself (`crate::exporting`)
-    whole.docx_origin = original.map(|bytes| model::DocxOrigin { bytes, doc: whole.doc().clone() });
+    whole.docx_origin = original.map(|bytes| model::DocxOrigin { bytes, doc: Some(whole.doc().clone()) });
     match st.index_of(&doc_id) {
         Some(index) => {
             let old = &st.open[index];
@@ -552,6 +554,7 @@ fn finish_placing(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, open
             // the pages of the page are used until the whole file's own are known.
             whole.generation = old.generation + 1;
             st.open[index] = whole;
+            commands::keep_origin(st, info, app, &doc_id);
             commands::save_at(st, info, app, index, storage::tag::SAVE);
         }
         // the person closed the first page: nothing is shown
@@ -560,6 +563,7 @@ fn finish_placing(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, open
             if !commands::show_document(st, whole) {
                 return;
             }
+            commands::keep_origin(st, info, app, &doc_id);
             commands::save(st, info, app, storage::tag::SAVE);
         }
     }

@@ -1,6 +1,6 @@
 //! Word (.docx) import: `azlin-office-core` checks the package (size, entries, zip bombs) and reads it into its Word model, `office.rs` maps
-//! that to the editor's `RichTextDoc`. What the file has and the editor does not keep (notes, comments, headers, text boxes, charts, equations)
-//! is counted from the package and told to the person in a sentence.
+//! that to the editor's `RichTextDoc`. What the file has and the editor does not show (notes, comments, headers, text boxes, charts, equations)
+//! is counted from the package and told to the person in a sentence. It stays in the Word file (`crate::exporting`).
 
 use azoffice::package::STANDARD;
 use azul::widgets::RichTextDoc;
@@ -15,7 +15,8 @@ pub struct Imported {
     /// The pictures of the file, named by the `src` of the image blocks that show them (the report counts them as not kept until the
     /// editor holds picture files).
     pub pictures: Vec<Picture>,
-    /// The file itself when it is a Word package (not an old binary file, not decrypted): what a save of the unchanged document gives back.
+    /// The Word package the document was made from ([`kept_package`]): what a save of the unchanged document gives back, and what changes are
+    /// made in.
     pub original: Option<Vec<u8>>,
     /// The sentence that says what the file has and the document does not, `None` when nothing is lost.
     pub lost: Option<String>,
@@ -26,7 +27,7 @@ pub struct Imported {
 /// # Errors
 /// The sentence the person reads: the file is no Word file, too big, a bomb, or damaged.
 pub fn from_docx_bytes(data: &[u8]) -> Result<Imported, String> {
-    use azoffice::{open::{Family, Origin}, package::Refusal};
+    use azoffice::{open::Family, package::Refusal};
     let opened = azoffice::open::open(data, &STANDARD, None).map_err(|refusal| azul_appkit::office::refusal(&refusal))?;
     if opened.family != Family::Word {
         return Err(azul_appkit::office::refusal(&Refusal::WrongKind { found: opened.family.kind() }));
@@ -34,105 +35,41 @@ pub fn from_docx_bytes(data: &[u8]) -> Result<Imported, String> {
     let read = azoffice::docx_read::read(&opened.package, &STANDARD).map_err(|refusal| azul_appkit::office::refusal(&refusal))?;
     let (doc, pictures) = crate::office::from_office(&read.document);
     let old = azul_appkit::office::origin_note(opened.origin);
-    let original = (opened.origin == Origin::Package).then(|| data.to_vec());
-    Ok(Imported { doc, pictures, original, lost: lost_of(&read, old) })
+    let original = kept_package(opened.origin, opened.package, || data.to_vec());
+    let lost = lost_of(&read, old, original.is_some());
+    Ok(Imported { doc, pictures, original, lost })
 }
 
-/// The sentence that says what a Word file has and the document does not keep, how many blocks were left out for the limit, and (`old`)
-/// that the file is an old binary file read through a conversion; `None` when nothing is lost.
+/// The package a save of the document is made from: the file as it came (`file`), or the package that was in a protected file or in one whose
+/// part names were repaired. `None` for an old binary file, which was converted, and for a file whose end is missing: a save is then written
+/// from the document.
+pub fn kept_package<T>(origin: azoffice::open::Origin, package: Vec<u8>, file: impl FnOnce() -> T) -> Option<T>
+where
+    T: From<Vec<u8>>,
+{
+    use azoffice::open::Origin;
+    match origin {
+        Origin::Package => Some(file()),
+        Origin::Decrypted | Origin::Renamed => Some(T::from(package)),
+        Origin::Legacy | Origin::Recovered => None,
+    }
+}
+
+/// The sentence that says what a Word file has and the editor does not show, how many blocks were left out for the limit, and (`old`)
+/// that the file is an old binary file read through a conversion; `None` when there is nothing to say. `kept`: the Word file is kept beside
+/// the document, so nothing of it is lost.
 #[must_use]
-pub fn lost_of(read: &azoffice::docx_read::Read, old: Option<String>) -> Option<String> {
+pub fn lost_of(read: &azoffice::docx_read::Read, old: Option<String>, kept: bool) -> Option<String> {
     let cut = (read.blocks_cut > 0).then(|| azul_appkit::office::cut(read.blocks_cut, azoffice::docx_read::MAX_BLOCKS));
-    let lost = [cut, azul_appkit::office::lost(&read.report), old].into_iter().flatten().collect::<Vec<_>>().join(" ");
+    let hidden = if kept { kept_sentence(&read.report) } else { azul_appkit::office::lost(&read.report) };
+    let lost = [cut, hidden, old].into_iter().flatten().collect::<Vec<_>>().join(" ");
     (!lost.is_empty()).then_some(lost)
 }
 
-/// The changes of text that turn the document `before` (as it was made from a Word file) into `after`, when that is all that changed: the same
-/// blocks of the same kinds, and in a changed block the same runs with other text. `None` for anything else (a block added, a format changed,
-/// a table or a picture touched): the file is then written from the document.
-#[must_use]
-pub fn text_edits(before: &RichTextDoc, after: &RichTextDoc) -> Option<Vec<azoffice::text_patch::TextEdit>> {
-    use azul::widgets::RichBlockKind;
-    use std::collections::HashMap;
-    let (old, new) = (before.blocks.as_slice(), after.blocks.as_slice());
-    if old.len() != new.len() {
-        return None;
-    }
-    let text_block = |kind: &RichBlockKind| matches!(kind, RichBlockKind::Paragraph | RichBlockKind::Heading(_) | RichBlockKind::Bullet(_) | RichBlockKind::Numbered(_) | RichBlockKind::Check(_));
-    // how many blocks have each text, and which of them a block is: equal paragraphs are told apart by their place
-    let mut of: HashMap<String, usize> = HashMap::new();
-    for block in old.iter().filter(|b| text_block(&b.kind)) {
-        *of.entry(block.get_text().as_str().to_string()).or_default() += 1;
-    }
-    let mut seen: HashMap<String, usize> = HashMap::new();
-    let mut edits = Vec::new();
-    for (x, y) in old.iter().zip(new) {
-        let paragraph = x.get_text().as_str().to_string();
-        let nth = if text_block(&x.kind) {
-            let n = seen.entry(paragraph.clone()).or_default();
-            *n += 1;
-            *n - 1
-        } else {
-            0
-        };
-        if x == y {
-            continue;
-        }
-        if x.kind != y.kind || x.align != y.align || x.quote_depth != y.quote_depth || !text_block(&x.kind) {
-            return None;
-        }
-        let (runs_x, runs_y) = (x.runs.as_slice(), y.runs.as_slice());
-        if runs_x.len() != runs_y.len() {
-            return None;
-        }
-        let mut run_start = 0usize;
-        for (a, b) in runs_x.iter().zip(runs_y) {
-            if !a.same_format(b) {
-                return None;
-            }
-            let (text_a, text_b) = (a.text.as_str(), b.text.as_str());
-            if text_a != text_b {
-                edits.push(azoffice::text_patch::TextEdit {
-                    paragraph: paragraph.clone(),
-                    nth,
-                    of: of.get(&paragraph).copied().unwrap_or(1),
-                    run_start,
-                    old: text_a.to_string(),
-                    new: text_b.to_string(),
-                });
-            }
-            run_start += text_a.chars().count();
-        }
-    }
-    Some(edits)
-}
-
-/// The blocks of `doc` as `azoffice::para_patch` sees them. A paragraph, a heading and a list item are text blocks: what makes two of them the
-/// same kind is the kind, the alignment and the depth of the quote. Any other block (a table, a picture, a rule, a page break, code, a to-do
-/// item) stands for all that it is.
-fn patch_blocks(doc: &RichTextDoc) -> Vec<azoffice::para_patch::Block> {
-    use azul::widgets::RichBlockKind;
-    doc.blocks
-        .as_slice()
-        .iter()
-        .map(|block| {
-            let text_block = matches!(block.kind, RichBlockKind::Paragraph | RichBlockKind::Heading(_) | RichBlockKind::Bullet(_) | RichBlockKind::Numbered(_));
-            if text_block {
-                let key = format!("{:?}|{:?}|{}", block.kind, block.align, block.quote_depth);
-                azoffice::para_patch::Block { key, text_block, runs: block.runs.as_slice().iter().map(crate::office::run_out).collect() }
-            } else {
-                azoffice::para_patch::Block { key: format!("{block:?}"), text_block, runs: Vec::new() }
-            }
-        })
-        .collect()
-}
-
-/// The changes of paragraphs that turn the document `before` (as it was made from a Word file) into `after`: paragraphs added or removed (Enter,
-/// Backspace, delete, paste) and runs that were formatted or have other text. `None` when something else changed (a table, a picture, the kind
-/// of a paragraph that no other paragraph of the file has): the file is then written from the document.
-#[must_use]
-pub fn paragraph_changes(before: &RichTextDoc, after: &RichTextDoc) -> Option<Vec<azoffice::para_patch::Change>> {
-    azoffice::para_patch::plan(&patch_blocks(before), &patch_blocks(after))
+/// "Not shown here, but still in the Word file: 1 comment, 2 fields."
+fn kept_sentence(report: &azoffice::report::Report) -> Option<String> {
+    use azul_appkit::l10n::{t_args, Arg};
+    (!report.is_empty()).then(|| t_args("azwriter-word-kept", &[("list", Arg::from(azul_appkit::office::list_of(report).as_str()))]))
 }
 
 #[cfg(test)]

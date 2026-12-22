@@ -4,7 +4,7 @@
 //! on an azul `Thread` against the data root's azlin-storage drive (a
 //! `LocalDrive` today, the user's bucket later) - never from a callback.
 
-use azul_appkit::FileJob;
+use azul_appkit::{safe_write::Was, FileJob};
 
 /// AzWriter's folder in the data root.
 pub const APP_FOLDER: &str = "writer";
@@ -25,6 +25,8 @@ pub mod tag {
     pub const SAVE_AND_CLOSE: u64 = 6;
     /// A file to import read (outside the data tree; its key is its name).
     pub const IMPORT: u64 = 7;
+    /// The Word file of a document kept beside it.
+    pub const KEEP: u64 = 8;
 }
 
 /// The key of document `id`: `writer/<id>.md`.
@@ -39,6 +41,52 @@ pub fn id_of_key(key: &str) -> Option<&str> {
     let name = key.strip_prefix(APP_FOLDER)?.strip_prefix('/')?;
     let id = name.strip_suffix(".md")?;
     (!id.is_empty() && !id.contains('/')).then_some(id)
+}
+
+/// The last line of the file of a document that was made from a Word file. The Word file lies beside it, and where the data folder is synced
+/// it may arrive later or not at all: then an export says that it is missing.
+const WORD_MARK: &str = "<!-- made from a Word file -->";
+
+/// What the file of a document holds: its Markdown and, for one that was made from a Word file, the line that says so.
+#[must_use]
+pub fn file_text(markdown: &str, from_word: bool) -> String {
+    if from_word {
+        format!("{markdown}\n{WORD_MARK}\n")
+    } else {
+        markdown.to_string()
+    }
+}
+
+/// The Markdown of a document's file, and whether the document was made from a Word file.
+#[must_use]
+pub fn from_file_text(text: &str) -> (&str, bool) {
+    match text.trim_end().strip_suffix(WORD_MARK) {
+        Some(markdown) => (markdown, true),
+        None => (text, false),
+    }
+}
+
+/// The key of the Word file document `id` was made from: `writer/<id>/original.docx`.
+#[must_use]
+pub fn original_key(id: &str) -> String {
+    azul_appkit::data::app_key(APP_FOLDER, &format!("{id}/original.docx"))
+}
+
+/// The key of document `id` as it was when it was made from the Word file: `writer/<id>/imported.markdown` (not `.md`: it is no document).
+#[must_use]
+pub fn imported_key(id: &str) -> String {
+    azul_appkit::data::app_key(APP_FOLDER, &format!("{id}/imported.markdown"))
+}
+
+/// The document id that the key of a kept Word file (`true`) or of the document as it was imported (`false`) names.
+#[must_use]
+pub fn id_of_origin(key: &str) -> Option<(&str, bool)> {
+    let (id, name) = key.strip_prefix(APP_FOLDER)?.strip_prefix('/')?.split_once('/')?;
+    match name {
+        "original.docx" => Some((id, true)),
+        "imported.markdown" => Some((id, false)),
+        _ => None,
+    }
 }
 
 /// `title` as a file name: letters, digits, blanks, `-` and `_` kept, the
@@ -82,8 +130,8 @@ pub fn entries_from(files: &[(String, Vec<u8>)]) -> Vec<DocEntry> {
         .iter()
         .filter_map(|(key, bytes)| {
             let id = id_of_key(key)?;
-            let markdown = String::from_utf8_lossy(bytes).into_owned();
-            let doc = azul::widgets::RichTextDoc::create_from_markdown(markdown);
+            let text = String::from_utf8_lossy(bytes);
+            let doc = azul::widgets::RichTextDoc::create_from_markdown(from_file_text(&text).0.to_string());
             Some(DocEntry {
                 id: id.to_string(),
                 title: crate::model::title_of(&doc),
@@ -104,25 +152,30 @@ pub fn list_job() -> FileJob {
     }
 }
 
-/// The job that reads document `id`.
+/// The jobs that read document `id`: the Word file it was made from and the document as it was then, when there are any, and the document last.
 #[must_use]
-pub fn open_job(id: &str) -> FileJob {
-    FileJob::Get { key: doc_key(id) }
+pub fn open_jobs(id: &str) -> Vec<FileJob> {
+    vec![FileJob::Get { key: original_key(id) }, FileJob::Get { key: imported_key(id) }, FileJob::Get { key: doc_key(id) }]
 }
 
-/// The job that writes `markdown` as document `id`.
+/// The job that writes `text` ([`file_text`]) as document `id`, when its file is still what the app knows (`was`): another device may have
+/// written it.
 #[must_use]
-pub fn save_job(id: &str, markdown: &str) -> FileJob {
-    FileJob::Put {
-        key: doc_key(id),
-        bytes: markdown.as_bytes().to_vec(),
-    }
+pub fn save_job(id: &str, text: String, was: Was) -> FileJob {
+    FileJob::PutIf { key: doc_key(id), bytes: text.into_bytes(), was }
 }
 
-/// The job that removes document `id`.
+/// The jobs that keep the Word file document `id` was made from (`file`), and the document as it was then (`imported`, Markdown).
 #[must_use]
-pub fn delete_job(id: &str) -> FileJob {
-    FileJob::Delete { key: doc_key(id) }
+pub fn keep_jobs(id: &str, file: &[u8], imported: Option<String>) -> Vec<FileJob> {
+    let imported = imported.map(|text| FileJob::Put { key: imported_key(id), bytes: text.into_bytes() });
+    imported.into_iter().chain([FileJob::Put { key: original_key(id), bytes: file.to_vec() }]).collect()
+}
+
+/// The jobs that remove document `id` and what is kept beside it.
+#[must_use]
+pub fn delete_jobs(id: &str) -> Vec<FileJob> {
+    vec![FileJob::Delete { key: doc_key(id) }, FileJob::Delete { key: original_key(id) }, FileJob::Delete { key: imported_key(id) }]
 }
 
 /// The documents of `--sample`, for an empty data folder only. The first is a trip plan with a table, lists, check items and a page break.
@@ -144,6 +197,29 @@ mod tests {
         assert_eq!(id_of_key("writer/exports/Report.md"), None, "an export is no document");
         assert_eq!(id_of_key("writer/settings.json"), None);
         assert_eq!(id_of_key("notes/abc.md"), None);
+    }
+
+    #[test]
+    fn a_document_says_that_it_was_made_from_a_word_file_and_its_text_does_not_have_it() {
+        let text = file_text("# Report\n\nWords\n", true);
+        let (markdown, from_word) = from_file_text(&text);
+        assert!(from_word && !markdown.contains("<!--") && markdown.starts_with("# Report"));
+        assert_eq!(from_file_text("# Report\n"), ("# Report\n", false));
+        assert_eq!(file_text("a\n", false), "a\n");
+        let entries = entries_from(&[("writer/a.md".to_string(), text.into_bytes())]);
+        assert_eq!((entries[0].title.as_str(), entries[0].words), ("Report", 2));
+    }
+
+    #[test]
+    fn the_word_file_a_document_was_made_from_is_kept_beside_it_and_is_no_document() {
+        for (key, is_file) in [(original_key("abc"), true), (imported_key("abc"), false)] {
+            assert_eq!(id_of_origin(&key), Some(("abc", is_file)), "{key}");
+            assert_eq!(id_of_key(&key), None);
+            assert!(!key.ends_with(".md"), "the list of documents does not read it");
+        }
+        assert_eq!(id_of_origin("writer/abc.md"), None);
+        assert_eq!(id_of_origin("writer/exports/Report.docx"), None);
+        assert_eq!(delete_jobs("abc").len(), open_jobs("abc").len(), "what is read is what goes");
     }
 
     #[test]

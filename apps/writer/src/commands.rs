@@ -14,7 +14,7 @@ use azul::{
     pdf::Pdf,
     str::String as AzString,
 };
-use azul_appkit::{docs, flow, ui as kit, FileJob};
+use azul_appkit::{docs, flow, safe_write::Mark, ui as kit, FileJob};
 
 use crate::{
     app::{AppState, BackstagePage, Command, CommandRef, Export, Screen, ZOOM_MAX, ZOOM_MIN},
@@ -77,7 +77,9 @@ fn write(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, id: String, m
     if st.queue_save(&id, &markdown, tag) {
         return;
     }
-    let job = storage::save_job(&id, &markdown);
+    let text = storage::file_text(&markdown, st.is_from_word(&id));
+    st.sent.insert(id.clone(), Mark::of(text.as_bytes()));
+    let job = storage::save_job(&id, text, st.known(&id));
     st.pending_saves.push((id, markdown));
     spawn(st, info, app, vec![job], tag);
 }
@@ -87,10 +89,37 @@ fn write(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, id: String, m
 pub(crate) fn after_write(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, id: &str) {
     let next = st.take_queued(id);
     if st.deleted.iter().any(|gone| gone == id) {
-        spawn(st, info, app, vec![storage::delete_job(id)], storage::tag::DELETE);
+        spawn(st, info, app, storage::delete_jobs(id), storage::tag::DELETE);
     } else if let Some((id, markdown, tag)) = next {
         write(st, info, app, id, markdown, tag);
     }
+}
+
+/// Keeps the Word file open document `id` was made from beside it, and the document as it was then: the changes of every later session are
+/// made in that file (`crate::exporting`).
+pub(crate) fn keep_origin(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, id: &str) {
+    let Some(origin) = st.doc_by_id(id).and_then(|d| d.docx_origin.as_ref()) else {
+        return;
+    };
+    let jobs = storage::keep_jobs(id, &origin.bytes, origin.doc.as_ref().map(|was| was.to_markdown().as_str().to_string()));
+    st.keeping += jobs.len();
+    spawn(st, info, app, jobs, storage::tag::KEEP);
+}
+
+/// The file of document `id` is another one than the app knows: `markdown` was not written. The text of this device goes on as a document of
+/// its own, and the person is told.
+pub(crate) fn changed_elsewhere(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, id: &str, markdown: &str) {
+    let new_id = model::new_document_id();
+    let Some(title) = st.part_from_file(id, markdown, &new_id) else {
+        return;
+    };
+    st.on_disk.remove(id);
+    keep_origin(st, info, app, &new_id);
+    if let Some(index) = st.index_of(&new_id) {
+        save_at(st, info, app, index, storage::tag::SAVE);
+    }
+    st.notice = azul_appkit::l10n::t_args("azwriter-doc-changed-elsewhere", &[("title", azul_appkit::l10n::Arg::from(title.as_str()))]);
+    println!("AZWRITER_CHANGED_ELSEWHERE {id} {new_id}");
 }
 
 /// The documents with changes are written by themselves when they are due (`crate::app::autosave_due`), once per tick of the
@@ -262,8 +291,10 @@ pub fn import_bytes(name: &str, bytes: &[u8]) -> Result<crate::docx::Imported, S
     if is_word(name, bytes) {
         crate::docx::from_docx_bytes(bytes)
     } else {
+        // a document that was copied out of the data folder says that it was made from a Word file: that one is not here
+        let text = text_of(bytes);
         Ok(crate::docx::Imported {
-            doc: azul::widgets::RichTextDoc::create_from_markdown(text_of(bytes)),
+            doc: azul::widgets::RichTextDoc::create_from_markdown(storage::from_file_text(&text).0.to_string()),
             pictures: Vec::new(),
             original: None,
             lost: None,
@@ -350,8 +381,10 @@ pub fn finish_import(
         Ok(imported) => {
             save_if_dirty(st, info, app);
             let mut model = DocumentModel::from_doc(model::new_document_id(), imported.doc, String::new());
-            model.docx_origin = imported.original.map(|bytes| model::DocxOrigin { bytes: std::sync::Arc::new(bytes), doc: model.doc().clone() });
+            model.docx_origin = imported.original.map(|bytes| model::DocxOrigin { bytes: std::sync::Arc::new(bytes), doc: Some(model.doc().clone()) });
+            let id = model.id.clone();
             if show_document(st, model) {
+                keep_origin(st, info, app, &id);
                 save(st, info, app, storage::tag::SAVE);
                 st.notice = azul_appkit::l10n::t_args("azwriter-imported", &[("name", azul_appkit::l10n::Arg::from(name))]);
                 // "Imported X." and, when the file has more than the editor keeps, what it is
@@ -529,7 +562,12 @@ pub fn run_on(st: &mut AppState, handle: &RefAny, cmd: Command, info: &mut Callb
                 return Update::RefreshDom;
             }
             save_if_dirty(st, info, handle);
-            spawn(st, info, handle, vec![storage::open_job(&id)], storage::tag::OPEN);
+            // closed a moment ago and still on its way to its file: the file has the older text
+            if let Some(model) = st.reopened(&id) {
+                show_document(st, model);
+                return Update::RefreshDom;
+            }
+            spawn(st, info, handle, storage::open_jobs(&id), storage::tag::OPEN);
             Update::RefreshDom
         }
         Command::Import => {
@@ -573,13 +611,10 @@ pub fn run_on(st: &mut AppState, handle: &RefAny, cmd: Command, info: &mut Callb
             if st.is_saving_doc(&removed.id) {
                 st.deleted.push(removed.id.clone());
             }
-            spawn(
-                st,
-                info,
-                handle,
-                vec![storage::delete_job(&removed.id), storage::list_job()],
-                storage::tag::DELETE,
-            );
+            st.on_disk.remove(&removed.id);
+            let mut jobs = storage::delete_jobs(&removed.id);
+            jobs.push(storage::list_job());
+            spawn(st, info, handle, jobs, storage::tag::DELETE);
             st.screen = Screen::Backstage;
             st.backstage = BackstagePage::Open;
             Update::RefreshDom
@@ -723,7 +758,7 @@ fn export(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, kind: Export
         // the Word file is written on a thread, as a job of the board (`crate::exporting`)
         Export::Word => return crate::exporting::export_word(st, info, app),
     };
-    spawn(st, info, app, vec![FileJob::Put { key, bytes }], storage::tag::EXPORT);
+    spawn(st, info, app, vec![FileJob::PutNew { key, bytes }], storage::tag::EXPORT);
     Update::RefreshDom
 }
 
@@ -746,6 +781,14 @@ fn close_at(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, index: usi
     }
     if st.open[index].is_dirty() {
         save_at(st, info, app, index, storage::tag::SAVE);
+    }
+    // the Word file waits with the text until it has landed
+    let id = st.open[index].id.clone();
+    if st.is_saving_doc(&id) {
+        if st.open[index].is_from_word() {
+            let origin = st.open[index].docx_origin.clone();
+            st.closed_origins.insert(id, origin);
+        }
     }
     let before = st.open.len();
     st.open.remove(index);

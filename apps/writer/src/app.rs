@@ -13,9 +13,14 @@ use azul_appkit::{
     docs::{self, DocRow, DocSync},
     flow_rules::Quick,
     job::{Board, JobId},
+    safe_write::{Mark, Was},
 };
 
-use crate::{model::DocumentModel, opening::Opening, storage::DocEntry};
+use crate::{
+    model::{DocumentModel, DocxOrigin},
+    opening::Opening,
+    storage::DocEntry,
+};
 
 /// What the window shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -183,6 +188,17 @@ pub struct AppState {
     /// Saves that wait for the one of the same document on its way: `(document id, the Markdown, what follows)`. Two writes of one file
     /// at the same time could land in the wrong order, and the older text would stay.
     pub queued_saves: Vec<(String, String, u64)>,
+    /// The Word files of documents that were closed while their text was on its way (`None`: it is missing): a write that does not land brings
+    /// the document back.
+    pub closed_origins: std::collections::HashMap<String, Option<DocxOrigin>>,
+    /// The marks of the texts that are on their way to the files of documents.
+    pub sent: std::collections::HashMap<String, Mark>,
+    /// What the file of each document had when it was read or written the last time. A document that is not here has no file yet.
+    pub on_disk: std::collections::HashMap<String, Mark>,
+    /// The writes on their way that keep the Word file of a document beside it: the window waits for them.
+    pub keeping: usize,
+    /// What the Word file that is being saved to a place of the person's choice has less than the one it came from, as a sentence.
+    pub exported_lost: String,
     /// The documents the person deleted in this session: a write that was on its way when the file went is taken back when it lands.
     pub deleted: Vec<String>,
     /// Ticks of the pagination timer since the documents were last written by themselves ([`autosave_due`]).
@@ -288,6 +304,11 @@ impl AppState {
             notice: String::new(),
             pending_saves: Vec::new(),
             queued_saves: Vec::new(),
+            closed_origins: std::collections::HashMap::new(),
+            sent: std::collections::HashMap::new(),
+            on_disk: std::collections::HashMap::new(),
+            keeping: 0,
+            exported_lost: String::new(),
             deleted: Vec::new(),
             autosave_ticks: 0,
             sample_done: false,
@@ -339,7 +360,35 @@ impl AppState {
     /// A save is on the way, or waits for one.
     #[must_use]
     pub fn is_saving(&self) -> bool {
-        !self.pending_saves.is_empty() || !self.queued_saves.is_empty()
+        !self.pending_saves.is_empty() || !self.queued_saves.is_empty() || self.keeping > 0
+    }
+
+    /// What the app knows of the file of document `id`.
+    #[must_use]
+    pub fn known(&self, id: &str) -> Was {
+        self.on_disk.get(id).cloned().map_or(Was::Absent, Was::Known)
+    }
+
+    /// The file of document `id` was written by another device while `markdown` was on its way to it. The text of this device becomes a
+    /// document of its own, with the id `new_id`; the other one keeps the file. Gives the title for the sentence, and `None` for a document
+    /// that was deleted. The new document has changes, so the next write writes it.
+    pub fn part_from_file(&mut self, id: &str, markdown: &str, new_id: &str) -> Option<String> {
+        // the newest text: the document's own, or the one that waited for this write
+        let queued = self.take_queued(id).map(|(_, text, _)| text);
+        if self.deleted.iter().any(|gone| gone == id) {
+            return None;
+        }
+        if self.index_of(id).is_none() {
+            let doc = azul::widgets::RichTextDoc::create_from_markdown(queued.as_deref().unwrap_or(markdown));
+            let mut model = DocumentModel::from_doc(id.to_string(), doc, String::new());
+            self.give_origin_back(&mut model);
+            self.open.push(model);
+        }
+        let doc = self.open.iter_mut().find(|d| d.id == id)?;
+        doc.id = new_id.to_string();
+        doc.saved = String::new();
+        doc.save_failed = false;
+        Some(doc.title())
     }
 
     /// Whether the write of `markdown` as document `id` has to wait for the write of that document on its way: it is kept, in place of
@@ -370,7 +419,40 @@ impl AppState {
             return;
         }
         let doc = azul::widgets::RichTextDoc::create_from_markdown(markdown);
-        self.open.push(DocumentModel::from_doc(id.to_string(), doc, String::new()));
+        let mut model = DocumentModel::from_doc(id.to_string(), doc, String::new());
+        self.give_origin_back(&mut model);
+        self.open.push(model);
+    }
+
+    /// Whether document `id` was made from a Word file, here or not.
+    #[must_use]
+    pub fn is_from_word(&self, id: &str) -> bool {
+        self.doc_by_id(id).map_or_else(|| self.closed_origins.contains_key(id), DocumentModel::is_from_word)
+    }
+
+    /// The document that was closed gets its Word file back.
+    fn give_origin_back(&mut self, model: &mut DocumentModel) {
+        if let Some(origin) = self.closed_origins.remove(&model.id) {
+            model.docx_missing = origin.is_none();
+            model.docx_origin = origin;
+        }
+    }
+
+    /// The newest text of document `id` that is on its way to its file: what is in the file now is older.
+    #[must_use]
+    pub fn text_on_its_way(&self, id: &str) -> Option<&str> {
+        let queued = self.queued_saves.iter().find(|(i, ..)| i == id).map(|(_, text, _)| text);
+        queued.or_else(|| self.pending_saves.iter().find(|(i, _)| i == id).map(|(_, text)| text)).map(String::as_str)
+    }
+
+    /// Document `id` as it is on its way to its file, for a person who opens it again right after it was closed. It counts as saved with the
+    /// text it has: when the write does not land, it has changes again.
+    #[must_use]
+    pub fn reopened(&mut self, id: &str) -> Option<DocumentModel> {
+        let text = self.text_on_its_way(id)?.to_string();
+        let mut model = DocumentModel::from_markdown(id.to_string(), &text);
+        self.give_origin_back(&mut model);
+        Some(model)
     }
 
     /// Some open document has changes that no file has and no write carries: what the close question is about. Changes that are being

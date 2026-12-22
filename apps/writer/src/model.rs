@@ -20,13 +20,15 @@ use crate::{ids, paginate::Pages};
 pub const UNTITLED: &str = "Document1";
 
 /// The Word file a document was made from, and the document as it was when it was made. A document that is the same as it was made is saved
-/// as that file, with everything the editor does not show (styles, headers, comments, text boxes, fields, themes, pictures). A document in
-/// which only the text of runs changed is saved as that file with the text changed in place (`azoffice::text_patch`).
+/// as that file, with everything the editor does not show (styles, headers, comments, text boxes, fields, themes, pictures). A document that
+/// changed is that file with the changes made in it (`azoffice::docx_keep`). Both are kept beside the document (`crate::storage`,
+/// `<id>/original.docx` and `<id>/imported.markdown`), so a document opened tomorrow still has them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DocxOrigin {
     /// Shared, so a copy of the document model does not copy the file.
     pub bytes: std::sync::Arc<Vec<u8>>,
-    pub doc: RichTextDoc,
+    /// `None` when only the file was found beside the document (a sync that is not done yet): the file is read again then.
+    pub doc: Option<RichTextDoc>,
 }
 
 /// A document AzWriter has open.
@@ -51,8 +53,10 @@ pub struct DocumentModel {
     pub collab: bool,
     /// The last write of this document failed; cleared by the next write that lands.
     pub save_failed: bool,
-    /// The Word file the document was made from in this session, `None` for a document made here or opened from the data tree.
+    /// The Word file the document was made from, `None` for a document that was made here.
     pub docx_origin: Option<DocxOrigin>,
+    /// The document was made from a Word file that is not beside it (a sync that is not done, a file that cannot be read): an export says so.
+    pub docx_missing: bool,
     /// The number of the opening (`crate::opening`) whose whole file has not replaced this document yet: the document is the first page of
     /// a Word file that is still being read. Such a document is read-only, is not saved, and counts as clean.
     pub opening: Option<u64>,
@@ -89,6 +93,7 @@ impl DocumentModel {
             collab: false,
             save_failed: false,
             docx_origin: None,
+            docx_missing: false,
             opening: None,
         }
     }
@@ -98,6 +103,12 @@ impl DocumentModel {
     #[must_use]
     pub fn is_read_only(&self) -> bool {
         self.opening.is_some()
+    }
+
+    /// Whether the document was made from a Word file, beside it or missing.
+    #[must_use]
+    pub const fn is_from_word(&self) -> bool {
+        self.docx_origin.is_some() || self.docx_missing
     }
 
     /// The document (the editor's).

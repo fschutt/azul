@@ -216,3 +216,58 @@ fn a_document_that_was_closed_on_a_full_disk_is_open_again() {
     st.keep_unwritten("c", "# Gone\n");
     assert_eq!(st.open.len(), 1);
 }
+
+#[test]
+fn a_document_changed_on_another_device_becomes_one_of_its_own() {
+    let mut st = AppState::new(RefAny::new(()), std::path::PathBuf::from("data"), false);
+    st.open.push(DocumentModel::from_markdown(String::from("a"), "# Mine\n\ntext\n"));
+    st.on_disk.insert(String::from("a"), Mark::of(b"old"));
+    assert_eq!(st.known("a"), Was::Known(Mark::of(b"old")));
+    assert_eq!(st.known("b"), Was::Absent);
+    assert_eq!(st.part_from_file("a", "# Mine\n\ntext\n", "new").as_deref(), Some("Mine"));
+    assert_eq!(st.open[0].id, "new");
+    assert!(st.open[0].is_dirty(), "it has no file yet");
+    assert_eq!(st.known("new"), Was::Absent);
+}
+
+#[test]
+fn a_document_closed_while_its_file_changed_elsewhere_comes_back_with_the_newest_text() {
+    let mut st = AppState::new(RefAny::new(()), std::path::PathBuf::from("data"), false);
+    st.pending_saves.push((String::from("a"), String::from("first\n")));
+    assert!(st.queue_save("a", "second\n", 0), "it waits for the write on its way");
+    assert!(st.part_from_file("a", "first\n", "new").is_some());
+    assert_eq!(st.open[0].id, "new");
+    assert!(st.open[0].markdown().contains("second"));
+    assert!(st.queued_saves.is_empty());
+    // a document that was deleted stays deleted
+    st.deleted.push(String::from("gone"));
+    assert!(st.part_from_file("gone", "text", "x").is_none());
+}
+
+#[test]
+fn a_document_opened_again_while_it_is_being_written_has_the_newest_text_and_its_word_file() {
+    let mut st = state();
+    st.pending_saves.push((String::from("a"), String::from("first\n")));
+    st.closed_origins.insert(String::from("a"), Some(DocxOrigin { bytes: std::sync::Arc::new(vec![1]), doc: None }));
+    assert_eq!(st.text_on_its_way("b"), None);
+    assert!(st.queue_save("a", "second\n", 0));
+    let model = st.reopened("a").expect("on its way");
+    assert!(model.markdown().contains("second") && !model.is_dirty());
+    assert!(model.docx_origin.is_some(), "changes are still made in the Word file");
+}
+
+#[test]
+fn a_write_that_did_not_land_brings_the_document_back_with_its_word_file() {
+    let mut st = state();
+    st.closed_origins.insert(String::from("a"), Some(DocxOrigin { bytes: std::sync::Arc::new(vec![1]), doc: None }));
+    st.keep_unwritten("a", "text\n");
+    assert!(st.open[0].docx_origin.is_some());
+    st.closed_origins.insert(String::from("b"), Some(DocxOrigin { bytes: std::sync::Arc::new(vec![1]), doc: None }));
+    assert!(st.part_from_file("b", "text\n", "c").is_some());
+    assert!(st.doc_by_id("c").is_some_and(|d| d.docx_origin.is_some()));
+    // one whose Word file is missing still says so
+    st.closed_origins.insert(String::from("d"), None);
+    assert!(st.is_from_word("d"));
+    st.keep_unwritten("d", "text\n");
+    assert!(st.doc_by_id("d").is_some_and(|d| d.docx_missing) && st.is_from_word("d"));
+}

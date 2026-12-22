@@ -225,7 +225,8 @@ fn a_protected_file_is_a_question_and_the_right_password_opens_it() {
     match whole_file_with(&bytes, Some(PASSWORD), &Token::free()) {
         Ok(Whole::Read { done, .. }) => {
             assert!(!done.read.document.blocks.is_empty());
-            assert!(done.original.is_none(), "a decrypted file is not the file: a save is written from the document");
+            let package = done.original.expect("the package that was in the file is kept: changes are made in it");
+            assert!(package.starts_with(b"PK") && package.as_slice() != LOCKED);
         }
         _ => panic!("the right password opens the file"),
     }

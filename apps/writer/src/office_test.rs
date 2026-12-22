@@ -86,8 +86,11 @@ fn a_picture_the_app_does_not_have_becomes_its_words() {
     )]);
     let word = to_office(&doc, "t", 0, &no_picture);
     assert_eq!(word.blocks.len(), 1);
-    assert_eq!(word.blocks[0].text(), "A chart of sales");
+    assert_eq!(word.blocks[0].kind, w::Kind::Linked { src: "media/x.png".into(), alt: "A chart of sales".into() });
     assert!(word.images.is_empty());
+    let file = w::write(&word).expect("a Word file");
+    let read = azoffice::docx_read::read(&file, &azoffice::package::STANDARD).expect("it is read");
+    assert_eq!(read.document.blocks[0].text(), "A chart of sales");
 }
 
 #[test]
