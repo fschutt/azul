@@ -2105,7 +2105,8 @@
           "sha384": "cef2d3cfa1e59f685a139d43a533dc9d475957ae891fab480e6019f11eeb6aa271fad34834e4f205310023c8c9b66ba2",
           "upstream": null,
           "why": "ignore 0.4.33 returns \"unsupported platform\" for every directory entry on a target that is neither unix nor windows, so ruff found no file. The entry takes its type from the read_dir entry or from fs::metadata, as on windows without the stored metadata."
-        }
+        },
+        {"crate": "filetime", "version": "0.2.29", "file": "libs/azci-tools/ruff/patches/filetime-0.2.29-times-on-wasi.patch", "sha384": "e06c037b075f992d363aafa9cf6d0db8b5ec7f9a28c0ba03e5ed3f3be7ef2effbaa3448cc0c8cf90ea9de3b4325b687f", "upstream": null, "why": "filetime 0.2.29 panics (unimplemented) for every time of a file on WebAssembly. ruff asks for one as soon as it has a cache, so `ruff check` without --no-cache ended with an abort. The times come from std."}
       ],
       "cargo": {
         "args": [
