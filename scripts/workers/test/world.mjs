@@ -27,15 +27,24 @@ const RELAY = `#!${process.execPath}
 const { readFileSync, writeFileSync } = require("node:fs");
 const input = process.stdin.isTTY ? "" : readFileSync(0, "utf8");
 const env = Object.fromEntries(["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ENV", "WRANGLER_CI_OVERRIDE_NAME", "WRANGLER_OUTPUT_FILE_PATH"].map((k) => [k, process.env[k]]));
-fetch(process.env.AZLIN_WORKERS_TEST + "/program", { method: "POST", body: JSON.stringify({ program: require("node:path").basename(process.argv[1]), args: process.argv.slice(2), input, env }) })
-  .then((r) => r.json())
+// node:http and not fetch: fetch gives up after ten seconds without a connection, which a busy machine takes
+new Promise((done, failed) => {
+  const call = require("node:http").request(process.env.AZLIN_WORKERS_TEST + "/program", { method: "POST" }, (answer) => {
+    let text = "";
+    answer.setEncoding("utf8").on("data", (part) => (text += part)).on("end", () => done(JSON.parse(text))).on("error", failed);
+  });
+  call.on("error", failed).end(JSON.stringify({ program: require("node:path").basename(process.argv[1]), args: process.argv.slice(2), input, env }));
+})
   .then(({ code = 0, out = "", err = "", files = {}, hang = false }) => {
     if (hang) return setTimeout(() => {}, 60_000);
     for (const [path, text] of Object.entries(files)) writeFileSync(path, text);
     process.stdout.write(out);
     process.stderr.write(err);
     process.exitCode = code;
-  }, () => (process.exitCode = 1));
+  }, (error) => {
+    process.stderr.write("the stand-in did not reach the test: " + error + "\\n");
+    process.exitCode = 1;
+  });
 `;
 
 export async function openWorld() {

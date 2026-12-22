@@ -2,8 +2,10 @@
 """Tests of scripts/ci/own_ci.py: what makes a run red, which commands it finds, and what changes the print of a command."""
 
 import pathlib
+import re
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -50,6 +52,69 @@ class Judge(unittest.TestCase):
         both = RED.replace("`-p x`", "`-p x --lib`") + RED.replace("`-p x`", "`-p y --lib`")
         self.assertEqual(self.why(101, both, ["x::b::c", "y::b::c"]), "")
         self.assertIn("y::b::c", self.why(101, both, ["x::b::c"]))
+
+
+class SideBySide(unittest.TestCase):
+    def test_two_commands_of_one_package_never_run_at_the_same_time(self):
+        rows = [("a", ["x"]), ("b", ["x"]), ("c", ["y"]), ("d", ["y", "z"]), ("e", ["z"]), ("f", ["w"])]
+        turn, running, together, done = threading.Lock(), {}, set(), []
+
+        def work(row):
+            with turn:
+                for other in running:
+                    self.assertFalse(set(running[other]) & set(row[1]), f"{row[0]} beside {other}")
+                    together.add((other, row[0]))
+                running[row[0]] = row[1]
+            time.sleep(0.05)
+            with turn:
+                del running[row[0]]
+                done.append(row[0])
+
+        own_ci.in_turns(rows, 4, lambda row: row[1], work)
+        self.assertEqual(sorted(done), list("abcdef"))
+        self.assertTrue(together, "nothing ran side by side")
+
+    def test_a_fault_in_one_of_them_ends_the_run_and_the_others_have_run(self):
+        done = []
+
+        def work(row):
+            if row == "bad":
+                raise ValueError("a fault")
+            done.append(row)
+
+        with self.assertRaises(ValueError):
+            own_ci.in_turns(["bad", "a", "b"], 2, lambda row: ["one package"], work)
+        self.assertEqual(done, ["a", "b"])
+
+    def test_only_a_large_program_below_the_build_folder_is_removed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            top = pathlib.Path(folder).resolve()
+            files = {name: top / name for name in ("target/debug/deps/x-1", "target/small", "target/data", "source")}
+            for name, path in files.items():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with open(path, "wb") as file:
+                    file.truncate(1 if name == "target/small" else 21 << 20)
+                path.chmod(0o644 if name == "target/data" else 0o755)
+            said = "".join(f"     Running unittests src/lib.rs ({path})\n" for path in [*files.values(), top / "target/../source"])
+            own_ci.drop_test_programs(said, top / "target")
+            self.assertEqual([name for name, path in files.items() if path.exists()], ["target/small", "target/data", "source"])
+
+
+class Machine(unittest.TestCase):
+    def test_each_file_that_a_push_starts_has_a_watcher(self):
+        script = (own_ci.ROOT / "scripts/ci/own_machine.sh").read_text()
+        files = {path.name: path.read_text() for path in sorted((own_ci.ROOT / ".github/workflows").glob("*.yml"))}
+        # those of a release name tags only
+        started = [name for name, text in files.items() if re.search(r"^  push:\n(    .*\n)*?    branches:", text, re.M)]
+        self.assertIn("push.yml", started)
+        self.assertEqual([name for name in started if f"--file {name}" not in script], [])
+
+    def test_no_job_of_our_own_machine_starts_a_runner_at_github(self):
+        for name in ("push", "whole", "nightly"):
+            jobs = (own_ci.ROOT / f".github/workflows/{name}.yml").read_text().split("\njobs:\n")[1]
+            for job in re.split(r"^(?=  [\w-]+:$)", jobs, flags=re.M):
+                if job.strip():
+                    self.assertRegex(job.split("    steps:")[0], r"(?m)^    if: .*vars\.CI_HOME == 'azci'( \}\})?$", job[:80])
 
 
 class Limit(unittest.TestCase):

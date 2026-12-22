@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The jobs of .azci/workflows, which run on our own machine for each push to master.
+"""The jobs of push.yml, whole.yml and nightly.yml in .github/workflows, which run on our own machine for each push to master.
 
   own_ci.py gates            every command of scripts/ci/own_gates.txt, each one with its result; a red one does not hide the next
   own_ci.py tests [WORD..]   the test commands of .github/workflows/rust.yml and scripts/ci/counted_tests.txt, but for those that passed
@@ -8,19 +8,20 @@
   own_ci.py once NAME --reads PATH.. [--manifest FILE].. -- COMMAND
                              runs COMMAND in bash, unless it passed before with the same files below each PATH, and below the packages of this
                              repository that the workspace of each Cargo.toml FILE takes
-  options: --all (also what passed before), --jobs N (cargo -j), --only-with libazul|no-libazul, --minutes N (starts no command after N minutes:
+  options: --all (also what passed before), --jobs N (cargo -j), --at-once N (commands side by side), --only-with libazul|no-libazul, --minutes N (starts no command after N minutes:
   what is left is named, and the next run begins with it)
 
 A test command is left out when nothing it reads has changed since it passed: the folders of its packages and of all packages of this repository
 below them (from the resolver of cargo), the versions of the crates it takes, the compiler, the generator of the bindings, and the files
 elsewhere in the repository that the sources name. A package whose sources work out such a path (`.parent()`, `/../..` behind a variable) reads
-the whole commit. The memory is target/own-ci/passed.json. .azci/workflows/nightly.yml runs everything with `--all`.
+the whole commit. The memory is target/own-ci/passed.json. .github/workflows/nightly.yml runs everything with `--all`.
 
 scripts/ci/known_red.txt has the tests and gates that are red on master and known, each with who mends it. Any other red one makes the job red. A known
 one that is green again is said, so that its line goes. Standard library only.
 """
 
 import argparse
+import concurrent.futures
 import hashlib
 import json
 import os
@@ -57,7 +58,9 @@ NOT_HERE = {
     "wpt": "needs a Chrome",
     "leak_regression": "has a job of its own",
 }
-MOST_SECONDS = 3600
+# also the time that a command waits for the build folder while another one compiles
+MOST_SECONDS = 2 * 3600
+RUNNING = re.compile(r"^\s+Running .* \((.+)\)$", re.M)
 
 
 def git(*words):
@@ -246,14 +249,13 @@ def links_azul(crates, unit):
     return "azul-dll" in names and "azul-dll" not in unit.packages
 
 
-def drop_test_programs(target, since):
-    """Removes the large test programs that were linked since then: a hundred of them fill a disk, and each is linked anew when its crate changes."""
-    for profile in ("debug", "release", "e2e-dll"):
-        deps = target / profile / "deps"
-        for path in deps.iterdir() if deps.is_dir() else ():
-            facts = path.lstat()
-            if not path.suffix and path.is_file() and not path.is_symlink() and facts.st_size > 20 << 20 and facts.st_mtime >= since and os.access(path, os.X_OK):
-                path.unlink()
+def drop_test_programs(output, folder):
+    """Removes the large test programs below the build folder that a finished command names: a hundred of them fill a disk, and each is linked
+    anew when its crate changes. A test can print such a line itself, so nothing outside of the folder is touched."""
+    for name in RUNNING.findall(output):
+        path = pathlib.Path(os.path.normpath(ROOT / name))
+        if path.is_relative_to(folder) and path.is_file() and not path.is_symlink() and os.access(path, os.X_OK) and path.stat().st_size > 20 << 20:
+            path.unlink()
 
 
 def failed_in(unit, output):
@@ -318,7 +320,7 @@ def end_all(process):
             pass
 
 
-def run(words, seconds=MOST_SECONDS, env=None, quiet=()):
+def run(words, seconds=MOST_SECONDS, env=None, quiet=(), show=sys.stdout.write):
     """The exit code and the output, which is shown as it comes, without the lines of green tests and of the tests `quiet`: azci and a reader
     take a line `test NAME ... FAILED` for a new red test, and those are known."""
     process = subprocess.Popen(words, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
@@ -336,14 +338,14 @@ def run(words, seconds=MOST_SECONDS, env=None, quiet=()):
             lines.append(line)
             known = line.strip() in quiet or (line.startswith("test ") and line.rstrip().removeprefix("test ").removesuffix(" ... FAILED") in quiet)
             if not known and not re.match(r"test .* \.\.\. ok$", line):
-                sys.stdout.write(line)
+                show(line)
                 sys.stdout.flush()
         code = process.wait()
     finally:
         timer.cancel()
     if late.is_set():
         lines.append(f"error: ended after {seconds} s\n")
-        print(lines[-1], end="")
+        show(lines[-1])
         code = code or 124
     return code, "".join(lines)
 
@@ -362,28 +364,66 @@ def table(rows, known, kind):
     return not red
 
 
+def side_by_side(options):
+    """How many commands run at the same time."""
+    return options.at_once or max(1, min(4, (os.cpu_count() or 1) // 4))
+
+
+def in_turns(rows, at_once, packages, work):
+    """Calls `work` for each row, `at_once` of them side by side, and never two of one package: `env!("CARGO_BIN_EXE_x")` names one file, and the
+    command that compiled last has put its own program there, which can have other features."""
+    waiting, busy, changed = list(rows), set(), threading.Condition()
+
+    def fitting():
+        return next((row for row in waiting if not busy & set(packages(row))), None)
+
+    def worker():
+        while True:
+            with changed:
+                while waiting and fitting() is None:
+                    changed.wait()
+                if not waiting:
+                    return
+                row = fitting()
+                waiting.remove(row)
+                busy.update(packages(row))
+            try:
+                work(row)
+            finally:
+                with changed:
+                    busy.difference_update(packages(row))
+                    changed.notify_all()
+
+    with concurrent.futures.ThreadPoolExecutor(at_once) as pool:
+        # a fault of this script in one of them is a fault of the run
+        for done in [pool.submit(worker) for _ in range(at_once)]:
+            done.result()
+
+
 def gates(options):
-    known, rows = known_red(KNOWN.read_text()), []
+    known, chosen = known_red(KNOWN.read_text()), []
     for line in GATES.read_text().splitlines():
         if not line.strip() or line.startswith("#"):
             continue
         name, _, command = line.partition(" | ")
-        name, command = name.strip(), command.strip()
-        if options.words and not any(word in name for word in options.words):
-            continue
-        print(f"\n== {name}: {command}", flush=True)
-        began = time.monotonic()
-        code, _ = run(["bash", "-o", "pipefail", "-ec", command], 1200)
-        spent = f"{time.monotonic() - began:.0f} s"
-        if code == 0:
-            rows.append((name, "ok", f"{spent}, and known_red.txt still has it: take the line out" if name in known else spent))
-        elif name in known:
-            rows.append((name, "known red", known[name]))
-        else:
-            rows.append((name, "RED", f"exit {code}, {spent}"))
-    if not rows:
+        if not options.words or any(word in name for word in options.words):
+            chosen.append((name.strip(), command.strip()))
+    if not chosen:
         sys.exit("own_ci: no gate has that name")
-    return table(rows, known, "gates")
+    turn = threading.Lock()
+
+    def one(name, command):
+        began, said = time.monotonic(), []
+        code, _ = run(["bash", "-o", "pipefail", "-ec", command], 1200, show=said.append)
+        spent = f"{time.monotonic() - began:.0f} s"
+        with turn:
+            print(f"\n== {name}: {command}\n{''.join(said)}", flush=True)
+        if code == 0:
+            return name, "ok", f"{spent}, and known_red.txt still has it: take the line out" if name in known else spent
+        return (name, "known red", known[name]) if name in known else (name, "RED", f"exit {code}, {spent}")
+
+    with concurrent.futures.ThreadPoolExecutor(side_by_side(options)) as pool:
+        return table(list(pool.map(lambda gate: one(*gate), chosen)), known, "gates")
 
 
 def tests(options):
@@ -430,29 +470,38 @@ def tests(options):
     environment = dict(os.environ)
     if options.library:
         environment["AZ_LINK_PATH"] = environment["LD_LIBRARY_PATH"] = options.library
-    for at, (_, unit, mark, library) in enumerate(chosen, 1):
+    # cargo holds the build folder while it compiles and lets go of it when the tests begin: commands side by side compile in turns and test together
+    turn = threading.Lock()
+
+    def one(at, unit, mark):
         if options.minutes and time.monotonic() - began > options.minutes * 60:
-            rows.append((unit.name, "RED", f"not run: {options.minutes} minutes were over"))
-            continue
-        print(f"\n== {at} of {len(chosen)}: cargo test {unit.name}", flush=True)
-        memory.pop(unit.name, None)
-        start, started = time.monotonic(), time.time()
-        code, output = run(["cargo", "test", "--locked", *(["-j", str(options.jobs)] if options.jobs else []), "--no-fail-fast", *unit.words], env=environment,
+            with turn:
+                rows.append((unit.name, "RED", f"not run: {options.minutes} minutes were over"))
+            return
+        with turn:
+            print(f"-- {at} of {len(chosen)} begins: cargo test {unit.name}", flush=True)
+            memory.pop(unit.name, None)
+        start, said = time.monotonic(), []
+        code, output = run(["cargo", "test", "--locked", *(["-j", str(options.jobs)] if options.jobs else []), "--no-fail-fast", *unit.words], env=environment, show=said.append,
                            quiet={name.partition("::")[2] for name in known if name.partition("::")[0] in unit.packages})
         why, old = judge(unit, code, output, known)
         spent = f"{sum(int(one) for one, _, _ in RESULT.findall(output))} passed, {time.monotonic() - start:.0f} s"
-        if why:
-            rows.append((unit.name, "RED", f"{why} ({spent})"))
-        else:
-            rows.append((unit.name, "ok", spent + (f", {len(old)} known red" if old else "")))
-            # one with a known red test runs again: the line of that test may be gone from the list by then
-            if not old:
-                memory[unit.name] = {"print": mark, "commit": head}
-        drop_test_programs(folder.parent, started)
-        # after each one: a run that is stopped keeps what it has found out
-        fresh = memory_file.with_suffix(".new")
-        fresh.write_text(json.dumps(memory, indent=1))
-        fresh.replace(memory_file)
+        with turn:
+            print(f"\n== {at} of {len(chosen)}: cargo test {unit.name}: {'RED' if why else 'ok'}, {spent}\n{''.join(said)}", flush=True)
+            if why:
+                rows.append((unit.name, "RED", f"{why} ({spent})"))
+            else:
+                rows.append((unit.name, "ok", spent + (f", {len(old)} known red" if old else "")))
+                # one with a known red test runs again: the line of that test may be gone from the list by then
+                if not old:
+                    memory[unit.name] = {"print": mark, "commit": head}
+            # after each one: a run that is stopped keeps what it has found out
+            fresh = memory_file.with_suffix(".new")
+            fresh.write_text(json.dumps(memory, indent=1))
+            fresh.replace(memory_file)
+        drop_test_programs(output, folder.parent)
+
+    in_turns([(at, unit, mark) for at, (_, unit, mark, _) in enumerate(chosen, 1)], side_by_side(options), lambda row: row[1].packages, lambda row: one(*row))
     return table(rows, known, "test commands")
 
 
@@ -491,7 +540,7 @@ def once(options):
 
 def memory_folder():
     """Below the build folder: the place of a job keeps it from one commit to the next."""
-    return pathlib.Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "own-ci"
+    return pathlib.Path(os.path.normpath(ROOT / os.environ.get("CARGO_TARGET_DIR", "target"))) / "own-ci"
 
 
 def main():
@@ -500,6 +549,7 @@ def main():
     parser.add_argument("words", nargs="*")
     parser.add_argument("--all", action="store_true")
     parser.add_argument("--jobs", type=int)
+    parser.add_argument("--at-once", type=int, help="test commands side by side (a quarter of the processors, at most 4)")
     parser.add_argument("--only-with", choices=["libazul", "no-libazul"])
     parser.add_argument("--minutes", type=int)
     parser.add_argument("--library", help="the folder of a finished libazul.so")

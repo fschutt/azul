@@ -1,0 +1,72 @@
+# What every push to master starts on our own machine: the gates, the Worker tests, and whether every crate still compiles with its tests. The tests
+# themselves are in whole.yml, which runs at most once an hour. `azci run ci:push --on-push --native --let-finish --file push.yml`.
+#
+# azci sets vars.CI_HOME. GitHub has no such variable and gives a job whose `if` is false to no runner. The jobs of one AZCI_PLACE take turns in one
+# checkout and share its build folder; the others run beside them. A job waits for the ones before it and runs whether they are red or not: each says
+# its own result.
+name: push
+on:
+  push:
+    branches: [master, 'own-ci/**']
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_TERM_COLOR: never
+  LC_ALL: C.UTF-8
+
+# a failure inside of a pipeline fails the step
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  gates:
+    name: Gates of the source
+    if: vars.CI_HOME == 'azci'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      AZCI_PLACE: gates
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Every gate, each one with its result
+        run: python3 scripts/ci/own_ci.py gates
+
+  workers:
+    name: Workers (node tests)
+    needs: gates
+    if: ${{ !cancelled() && vars.CI_HOME == 'azci' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      AZCI_PLACE: gates
+    # Node ends with 0 when a pattern matches no file, so each step looks for a test that passed.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '22'
+      - name: The Workers and the scripts that deploy them
+        run: |
+          set -o pipefail
+          failed=0
+          for folder in apps/workspace-signer/worker doc/workers/downloads doc/workers/notify scripts/workers; do
+            echo "== $folder"
+            (cd "$folder" && node --test test/*.test.*js 2>&1 | tee tests.txt && grep -qE '^(ℹ|#) pass [1-9]' tests.txt) || { echo "test $folder ... FAILED"; failed=1; }
+          done
+          exit "$failed"
+
+  check:
+    name: Every crate compiles, with its tests
+    if: vars.CI_HOME == 'azci'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      AZCI_PLACE: check
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The generated bindings
+        run: cargo run --locked -r -p azul-doc -- codegen all
+      - name: The workspace
+        run: cargo check --locked --keep-going --workspace --all-targets --message-format short
