@@ -238,7 +238,7 @@ pub fn tab_row(selected: PrTab, counts: [Option<u64>; 4], bound: &Bound) -> Dom 
             let name = t(tab.key());
             let label = count.map_or_else(|| name.clone(), |n| format!("{name} {n}"));
             let css = if *tab == selected {
-                "padding: 5px 14px; margin-right: 6px; border-radius: 14px; font-weight: bold; background: system:accent; color: system:selection-text;"
+                "padding: 5px 14px; margin-right: 6px; border-radius: 14px; font-weight: bold; background: system:accent; color: system:accent-text;"
             } else {
                 "padding: 5px 14px; margin-right: 6px; border-radius: 14px; border: 1px solid system:separator;"
             };

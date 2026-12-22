@@ -746,7 +746,7 @@ pub fn accounts_page_dom(page: &AccountsPage, now_ms: i64, wide: bool, bound: &B
 fn switch_dom(selected: AccountsScreen, bound: &Bound) -> Dom {
     let pill = |label: String, on: bool, action: Action| {
         let css = if on {
-            "padding: 6px 14px; margin-right: 6px; border-radius: 8px; font-weight: bold; background: system:accent; color: system:selection-text;"
+            "padding: 6px 14px; margin-right: 6px; border-radius: 8px; font-weight: bold; background: system:accent; color: system:accent-text;"
         } else {
             "padding: 6px 14px; margin-right: 6px; border-radius: 8px;"
         };

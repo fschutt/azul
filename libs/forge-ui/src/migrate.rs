@@ -239,7 +239,7 @@ fn step_row(view: &MigrateView, bound: &Bound) -> Dom {
         .map(|(i, step)| {
             let on = *step == view.step;
             let css = if on {
-                "padding: 8px 16px; margin-right: 8px; margin-bottom: 6px; border-radius: 8px; font-weight: bold; background: system:accent; color: system:selection-text;"
+                "padding: 8px 16px; margin-right: 8px; margin-bottom: 6px; border-radius: 8px; font-weight: bold; background: system:accent; color: system:accent-text;"
             } else {
                 "padding: 8px 16px; margin-right: 8px; margin-bottom: 6px; border-radius: 8px; border: 1px solid system:separator; cursor: pointer;"
             };

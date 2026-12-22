@@ -239,7 +239,7 @@ fn row(item: &Item, now_ms: i64, bound: &Bound) -> Dom {
 fn state_pill(key: &str, selected: bool, bound: &Bound, state: StateFilter) -> Dom {
     let css = if selected {
         "padding: 5px 14px; margin-right: 6px; border-radius: 14px; font-weight: bold; \
-         background: system:accent; color: system:selection-text;"
+         background: system:accent; color: system:accent-text;"
     } else {
         "padding: 5px 14px; margin-right: 6px; border-radius: 14px; border: 1px solid system:separator;"
     };

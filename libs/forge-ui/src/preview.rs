@@ -687,7 +687,7 @@ fn tab_row(selected: RepoTab, bound: &Bound) -> Dom {
         .map(|tab| {
             let on = *tab == selected;
             let css = if on {
-                "padding: 6px 14px; margin-right: 6px; border-radius: 8px; font-weight: bold; background: system:accent; color: system:selection-text;"
+                "padding: 6px 14px; margin-right: 6px; border-radius: 8px; font-weight: bold; background: system:accent; color: system:accent-text;"
             } else {
                 "padding: 6px 14px; margin-right: 6px; border-radius: 8px;"
             };
