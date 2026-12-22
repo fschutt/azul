@@ -272,7 +272,10 @@ fn the_routes_are_paths_with_names_that_name_a_layout_and_a_start() {
     says(&refused(|desc| desc.routes[2].pattern = "user".to_string()), "sdt-app-route", "starting with /");
     says(&refused(|desc| desc.routes[2].pattern = "/user/*".to_string()), "sdt-app-route", "is a path of letters, digits");
     says(&refused(|desc| desc.routes[2].pattern = "/user//:id".to_string()), "sdt-app-route", "has an empty segment");
-    says(&refused(|desc| desc.routes[2].pattern = "/user/:Id".to_string()), "sdt-app-route", "a name is 1 to 32 characters");
+    assert!(refused_ok(|desc| desc.routes[2].pattern = "/user/:Id/:post-id".to_string()), "the names that Azul's routes know");
+    for (pattern, why) in [("/user/:", "a name is 1 to 32"), ("/user/:1d", "a name is 1 to 32"), ("/user/:id/:id", "twice")] {
+        says(&refused(|desc| desc.routes[2].pattern = pattern.to_string()), "sdt-app-route", why);
+    }
     says(&refused(|desc| desc.routes[3].pattern = "/user/:name".to_string()), "sdt-app-route", "takes the same paths as an earlier route");
     says(&refused(|desc| desc.routes[1].pattern = "/".to_string()), "sdt-app-route", "takes the same paths as an earlier route");
     says(&refused(|desc| desc.routes[2].layout = "layout-none".to_string()), "sdt-app-route", "names the layout \"layout-none\", which is no runtime id");
