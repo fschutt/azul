@@ -119,6 +119,20 @@ fn an_answer_on_its_way_is_waited_for() {
     });
 }
 
+/// WordPress empties its own memory when it saves, and asks some of it once more.
+#[test]
+fn what_a_page_asks_twice_is_asked_again_after_the_first_answer_was_taken() {
+    let answers = Arc::new(Answers::new(1 << 20));
+    see(&answers, "ann", "/save", &[("terms", "terms"), ("terms", "terms"), ("options", "options")]);
+    let (_running, visit) = begin(&answers, "second", "ann", "/save");
+    assert_eq!(ask_all(&visit), ["terms", "options"]);
+    assert!(visit.take(&key("options")).is_some() && !visit.has_more());
+    assert!(visit.take(&key("terms")).is_some() && visit.has_more());
+    assert_eq!(ask_all(&visit), ["terms"]);
+    assert!(visit.take(&key("terms")).is_some() && !visit.has_more());
+    assert_eq!((visit.waiting(), visit.take(&key("terms"))), (0, None), "the third time the app asks itself");
+}
+
 #[test]
 fn a_question_without_a_connection_waits_for_the_next_one_or_the_app_asks_it() {
     let answers = Arc::new(Answers::new(1 << 20));

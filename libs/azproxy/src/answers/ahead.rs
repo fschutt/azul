@@ -58,6 +58,16 @@ struct Asked {
     plain: Arc<Plain>,
     /// The page asked it once more after it had written.
     again: bool,
+    /// How often it asked it without a write in between.
+    times: u8,
+}
+
+/// A question that the app asked in this request.
+struct Seen {
+    asked: Asked,
+    /// A table of it was written since.
+    is_old: bool,
+    count: u8,
 }
 
 struct Page {
@@ -151,9 +161,11 @@ struct State {
     /// What the request itself writes: nothing is asked of these tables.
     wrote: BTreeSet<String>,
     wrote_all: bool,
-    /// What the app asked, in its order: the list for the next time. True when a table of it was written since.
-    seen: Vec<(Asked, bool)>,
+    /// What the app asked, in its order: the list for the next time.
+    seen: Vec<Seen>,
     known: HashMap<Key, usize>,
+    /// Something waits since the last [`Visit::has_more`].
+    has_more: bool,
     has_begun: bool,
     over: bool,
     /// How many were given to be asked, how many of them were not, and how many the app took.
@@ -168,11 +180,22 @@ impl State {
     }
 
     fn note(&mut self, plain: Arc<Plain>) {
-        if let Some((asked, is_old)) = self.known.get(&plain.key).and_then(|at| self.seen.get_mut(*at)) {
-            asked.again |= std::mem::take(is_old);
+        let key = plain.key;
+        if let Some(seen) = self.known.get(&key).and_then(|at| self.seen.get_mut(*at)) {
+            let is_old = std::mem::take(&mut seen.is_old);
+            seen.count = if is_old { 1 } else { seen.count.saturating_add(1) };
+            seen.asked.again |= is_old;
+            seen.asked.times = seen.asked.times.max(seen.count);
         } else if self.seen.len() < MOST_ASKS && plain.question.text.len() <= MOST_TEXT {
-            self.known.insert(plain.key, self.seen.len());
-            self.seen.push((Asked { plain, again: false }, false));
+            self.known.insert(key, self.seen.len());
+            self.seen.push(Seen { asked: Asked { plain, again: false, times: 1 }, is_old: false, count: 1 });
+        }
+        // The page asked it several times the last time: it is asked again, after this one.
+        let count = self.known.get(&key).and_then(|at| self.seen.get(*at)).map_or(u8::MAX, |seen| seen.count);
+        let due = self.list.iter().position(|(one, asks)| one.plain.key == key && count < one.times && *asks < MOST_TIMES && !self.is_written(&one.plain));
+        if let Some(at) = due.filter(|at| !self.over && !self.slots.contains_key(&key) && !self.queue.contains(at)) {
+            self.queue.push_back(at);
+            self.has_more = true;
         }
     }
 }
@@ -203,6 +226,12 @@ impl Visit {
     #[must_use]
     pub fn is_over(&self) -> bool {
         self.lock().over
+    }
+
+    /// Whether a question waits to be asked again since the last call.
+    #[must_use]
+    pub fn has_more(&self) -> bool {
+        std::mem::take(&mut self.lock().has_more)
     }
 
     /// How many questions wait to be asked.
@@ -300,7 +329,7 @@ impl Visit {
         let State { slots, wrote, wrote_all, seen, .. } = &mut *state;
         let is_written = |plain: &Plain| *wrote_all || plain.tables.iter().any(|table| wrote.contains(table));
         slots.retain(|_, slot| !is_written(&slot.plain));
-        seen.iter_mut().filter(|(one, _)| is_written(&one.plain)).for_each(|(_, is_old)| *is_old = true);
+        seen.iter_mut().filter(|seen| is_written(&seen.asked.plain)).for_each(|seen| seen.is_old = true);
         drop(state);
         self.turned.notify_all();
     }
@@ -406,7 +435,7 @@ impl Ahead {
         state.queue.clear();
         state.slots.clear();
         let (seen, asked, used) = (std::mem::take(&mut state.seen), state.asked - state.left, state.used);
-        let seen: Vec<Asked> = seen.into_iter().map(|(one, _)| one).collect();
+        let seen: Vec<Asked> = seen.into_iter().map(|seen| seen.asked).collect();
         drop(state);
         visit.turned.notify_all();
         self.asked.fetch_add(u64::from(asked), Ordering::Relaxed);

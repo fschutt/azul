@@ -311,6 +311,7 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
                     out.write_all(&rows)?;
                     out.flush()?;
                     before = Before::Given(None, text);
+                    more_ahead(target, visit);
                     continue;
                 }
                 if let Some(said) = if ahead.is_none() { answers.get(&key) } else { None } {
@@ -414,6 +415,7 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
                 if let Some(visit) = visit.filter(|_| !tables.is_empty()) {
                     if !counts && answers.may_keep(&tables) {
                         visit.saw(Plain { key, question, tables });
+                        more_ahead(target, Some(visit));
                     }
                     before = Before::There;
                     continue;
@@ -474,6 +476,13 @@ pub(super) fn attend(target: &Arc<Target>) {
         thread::sleep(Duration::from_millis(20));
     });
     drop(started);
+}
+
+/// Asks what the page is going to ask once more.
+fn more_ahead(target: &Arc<Target>, visit: Option<&Arc<Visit>>) {
+    if let Some(visit) = visit.filter(|visit| visit.has_more()) {
+        ask_ahead(target, visit);
+    }
 }
 
 /// Asks what waits for the request `visit`, all at the same time as far as there are connections. It does not wait for them.
