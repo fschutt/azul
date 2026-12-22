@@ -82,7 +82,7 @@ fn the_example_of_the_contract_goes_through_the_signed_text_and_back() {
     let back = json_of_signed(&first.signed).unwrap();
     let again = read(&back);
     assert_eq!((again.signed, again.meta), (first.signed, first.meta), "{back}");
-    assert!(back.contains("\"php\": { \"runs\": \"browser\" }") && back.contains("\"kind\": \"php\""), "{back}");
+    assert!(back.contains("\"php\": { \"runs\": \"browser\", \"env\": [\"TZ\"] }") && back.contains("\"kind\": \"php\""), "{back}");
 }
 
 #[test]
