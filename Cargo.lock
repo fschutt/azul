@@ -883,6 +883,7 @@ name = "azlin-app-identity"
 version = "0.1.0"
 dependencies = [
  "azlin-appkit-config",
+ "azlin-contain",
  "azlin-storage",
  "azul-dll",
 ]
@@ -1252,6 +1253,7 @@ dependencies = [
 name = "azlin-compress"
 version = "0.1.0"
 dependencies = [
+ "azlin-contain",
  "azlin-crypto",
  "azlin-preflate",
  "brotli",
@@ -1261,6 +1263,10 @@ dependencies = [
  "zeroize",
  "zstd 0.14.5",
 ]
+
+[[package]]
+name = "azlin-contain"
+version = "0.1.0"
 
 [[package]]
 name = "azlin-contacts"
@@ -2455,6 +2461,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-appkit-config",
  "azlin-cloud-kit",
+ "azlin-contain",
  "azlin-space-kit",
  "azlin-storage",
  "azul-core",

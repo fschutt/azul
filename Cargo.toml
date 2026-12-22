@@ -42,6 +42,7 @@ members = [
     "libs/app-release", # azlin-app-release: how the Azlin apps get their updates (the signed list of the releases, the keys that lead to it, the download, the package, the swap), and the program that signs a release; no libazul
     "libs/agent-kit", # azlin-agent-kit: what every program an agent may call has the same (who calls, the hint once per session, the MCP server loop with its caps and token count, the skill verb); serde_json only, no window
     "libs/directory", # azlin-directory: the company directory the apps read (people, groups, nested expansion, a version and a feed of changes) behind one read-only trait; std only, no azul types
+    "libs/contain", # azlin-contain: runs a decoder over a stranger's bytes so that a panic in it is an error and not the end of the program, also with panic = "abort" and on a phone; std only
     "libs/compress", # azlin-compress: AzDrive's client-side lossless compression (detection, Lepton and deflate-rebuild transforms, per-segment zstd / brotli / dictionaries, the AZC1 container); azlin-storage seals its output
     "libs/preflate", # azlin-preflate: deflate reconstruction (preflate-rs 0.7.6, Apache-2.0, vendored without its LGPL range coder) for azlin-compress
     "libs/credits", # azlin-credits: prepaid credits of AzCI minutes and Azlin storage (balance in micro-units, holds before a cloud job, settle from the receipt, storage per GiB-day, monthly spend limits per account and project, 5.00 by default); a pure ledger, builds for wasm32

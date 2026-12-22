@@ -21,6 +21,8 @@ path = "src/lib.rs"
 azul = { path = "../../dll", package = "azul-dll", default-features = false }
 # The shared config of the Azlin apps: its `trust` section.
 azlin-appkit-config = { path = "../appkit-config" }
+# On a phone the wall around the decoders of strangers' files stands above the engine's panic hook, which App::create sets.
+azlin-contain = { path = "../contain" }
 
 [features]
 # The unit tests link libazul, as the apps do.

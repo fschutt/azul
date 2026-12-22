@@ -85,6 +85,7 @@ tested: azlin-pim             # dll_tests (dates, RRULE, repeats, content lines,
 tested: azlin-icons-haiku     # dll_tests (names sorted and mapped once, every Material name drawn, every icon an HVIF azul draws)
 tested: azlin-contract       # dll_tests (the golden fixtures, the ids, the hello, the error codes)
 tested: azlin-preflate       # dll_tests (deflate streams rebuilt bit for bit, damaged input an error)
+tested: azlin-contain        # dll_tests (a decoder that panics is an error, on its thread and on those it starts; the limit; other panics still end the program)
 tested: azlin-compress       # dll_tests (detection, Lepton, the deflate rebuild, the codecs, the golden vectors)
 tested: azlin-drop           # dll_tests (the sealed drop: header, suite 5, plain text, hand-over files, key file, known-answer vector)
 tested: azlin-drop-wasm      # azlin_tests (the sealing half of azlin-drop as a wasm32 module for the Email Worker: the vector, the C functions; the Worker's Node tests run in the same job)
