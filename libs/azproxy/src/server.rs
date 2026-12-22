@@ -853,7 +853,7 @@ fn answer(stream: TcpStream, mode: &Mode, sites: &Sites, limits: &Limits, clock:
                 Err(refusal) => (http::refuse(&refusal, now), None),
             },
         };
-        if mode.is_tls() {
+        if crate::certs::vouched_over(mode, server_name.as_deref()) {
             http::add_hsts(&mut response);
         }
         http::set_connection(&mut response, keep);

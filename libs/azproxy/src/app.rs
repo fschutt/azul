@@ -430,7 +430,7 @@ pub fn sync(store: &Store, shared: &Shared, now: u64, last: &mut String, log: &m
 /// The headers that the proxy adds to a page that it may keep: the ones every answer of the site has, and HSTS over https.
 fn kept_headers(site: &Site, secure: bool) -> Vec<(String, String)> {
     let mut added: Vec<(String, String)> = site.always().to_vec();
-    if secure {
+    if secure && crate::certs::vouched(site.dir()) {
         added.push(("Strict-Transport-Security".to_string(), format!("max-age={}", http::HSTS_SECONDS)));
     }
     added
@@ -666,7 +666,7 @@ pub(crate) fn serve(claim: &Claim, rest: Vec<u8>, wire: &mut Wire, address: Opti
         crate::visitor::front::Guard::Open => false,
         crate::visitor::front::Guard::Private => true,
         crate::visitor::front::Guard::Refused(mut response) => {
-            if secure {
+            if secure && claim.shared.get().is_some_and(|live| crate::certs::vouched(live.dir())) {
                 http::add_hsts(&mut response);
             }
             let _ = http::write_response(wire, &response, None);
@@ -709,7 +709,7 @@ pub(crate) fn serve(claim: &Claim, rest: Vec<u8>, wire: &mut Wire, address: Opti
     if private {
         added.push(("Cache-Control".to_string(), "private, no-cache".to_string()));
     }
-    if secure {
+    if secure && crate::certs::vouched(site.dir()) {
         added.push(("Strict-Transport-Security".to_string(), format!("max-age={}", http::HSTS_SECONDS)));
     }
     let page = error_page(&site);

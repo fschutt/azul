@@ -321,7 +321,7 @@ The tests and the smoke test run against the simulator, not against `drive.azlin
 * Plain HTTP is never served on a public address. The plain listener is on `127.0.0.1` or `::1`, and a start with another
   address for it is refused. A public address is the HTTPS listener, and the redirect listener, which answers every
   request with a 308 to the same address on HTTPS for a host that the certificate names, and 421 for any other host.
-* Every HTTPS answer says `Strict-Transport-Security: max-age=15552000`.
+* Every HTTPS answer says `Strict-Transport-Security: max-age=15552000`, while the certificate is one that another than itself vouches for.
 * A certificate comes from a certificate authority, and the servers renew it by themselves (the next section), or it is a file
   that you have: `azproxy cert --proxy NAME --site HOST --cert FILE --key FILE`, or `--network NAME` for every server of a network. The pair is checked on this computer
   and again on the server, with the server's clock: the key must sign and the certificate's public key must check the
@@ -356,7 +356,8 @@ key, 397 days, made new 30 days before its end). The proxy makes it at its first
 name of the site is in DNS: behind a CDN that takes any certificate of the origin (Cloudflare in the mode Full) the site works at once; a
 browser that comes directly warns. `azproxy status` says `self-signed` where it says `serving` for a certificate, `site list` says
 `self-signed, no certificate yet`, and `deploy --acme` still orders. The first certificate that is put in place (`tls/bundle.pem`) takes
-over at the next look, without a restart.
+over at the next look, without a restart. While a site answers with a certificate that is its own issuer (this pair, or a file that was made
+by hand) its answers have no `Strict-Transport-Security`: a CDN would hand that promise on to visitors for months.
 
 ### A certificate from a certificate authority (ACME)
 

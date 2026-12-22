@@ -299,6 +299,28 @@ mod https {
     }
 
     #[test]
+    fn a_static_site_on_a_certificate_that_is_its_own_issuer_is_served_without_hsts_until_a_real_one_comes() {
+        let dir = TempDir::new("azproxy-server");
+        let real = pki::make(&["example.test"], pki::LONG, 1);
+        let certificates = Arc::new(Certificates::new());
+        let now = crate::clock::now();
+        let own = crate::selfsigned::make("example.test", now, &mut azul_crypto::rng::OsRng).unwrap();
+        let own = crate::certs::check(&own, &Limits::default(), Policy::Hybrid, now, Some("example.test")).unwrap();
+        let leaf = own.key.cert[0].as_ref().to_vec();
+        certificates.set("example.test", own);
+        let running = secure(Arc::new(Shared::new(Some(decoded(&dir, "v1", 1, &small_site())))), &certificates, Limits::default());
+        let trusting = pki::Pki { ca_der: leaf.clone(), leaf_der: leaf, chain_pem: Vec::new(), key_pem: Vec::new() };
+        for path in ["/", "/nope"] {
+            let (answer, _) = ask(running.addr, client(&trusting), format!("GET {path} HTTP/1.1\r\nConnection: close\r\nHost: example.test\r\n\r\n").as_bytes()).unwrap();
+            assert!(answer.starts_with("HTTP/1.1 ") && !answer.contains("Strict-Transport-Security"), "{answer}");
+        }
+        certificates.set("example.test", loaded(&real));
+        let (answer, _) = ask(running.addr, client(&real), b"GET / HTTP/1.1\r\nConnection: close\r\nHost: example.test\r\n\r\n").unwrap();
+        assert!(answer.contains("Strict-Transport-Security: max-age=15552000\r\n"), "{answer}");
+        running.finish();
+    }
+
+    #[test]
     fn plain_text_sent_to_the_https_port_gets_no_answer() {
         let pki = pki::make(&["example.test"], pki::LONG, 1);
         let running = secure(Arc::new(Shared::new(None)), &certificates(&pki), Limits::default());

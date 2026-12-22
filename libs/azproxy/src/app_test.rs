@@ -905,3 +905,77 @@ fn a_page_for_an_error_that_is_a_script_is_not_sent() {
         assert!(answer.starts_with("HTTP/1.1 403") && !answer.contains("SOURCE"), "{answer}");
     });
 }
+
+/// Strict-Transport-Security on the answers of the app: with a certificate of an authority, and not while the site is marked as one whose
+/// certificate is its own issuer ([`crate::certs::vouched`]); the answers that are kept (`kept_headers`) are like the ones that are not.
+#[test]
+fn the_answers_of_an_app_have_hsts_only_with_a_certificate_that_somebody_vouches_for() {
+    use rustls::{pki_types::ServerName, ClientConnection, StreamOwned};
+
+    use crate::{
+        pki,
+        server::Mode,
+        tls::{self, Certificates, Policy},
+    };
+
+    let dir = TempDir::new("app");
+    let site = version(&dir, 1);
+    // Every visitor gets version 2, and what it denies is answered with the files of that version and not by the app.
+    let closed = wasix_text().replace("deny = [\"/xmlrpc.php\"]", "deny = [\"/xmlrpc.php\", \"/inc/*\"]");
+    let (old, new) = (Arc::new(version(&dir, 1)), Arc::new(with_scripts(&dir, 2, &closed)));
+    let mark = store_of(&dir).state_dir().join("self-issued");
+    let kept = |site: &Site| kept_headers(site, true).iter().any(|(name, _)| name == "Strict-Transport-Security");
+    assert!(kept(&site) && !kept_headers(&site, false).iter().any(|(name, _)| name == "Strict-Transport-Security"));
+    std::fs::write(&mark, "").unwrap();
+    assert!(!kept(&site));
+
+    let socket = socket_for(proxy_of(&dir).root());
+    let _fake = fake_runner(&socket);
+    let sites = Arc::new(Sites::with_runner(socket));
+    let shared = Shared::new(None);
+    shared.set_arc(Arc::clone(&old));
+    shared.set_picture(crate::rollout::Picture { host: HOST.to_string(), split: Some(crate::rollout::Split { new, old, percent: 100 }), ..crate::rollout::Picture::default() });
+    let shared = Arc::new(shared);
+    sites.add(HOST, Arc::clone(&shared));
+    let pki = pki::make(&[HOST], pki::LONG, 1);
+    let certificates = Arc::new(Certificates::new());
+    certificates.set(HOST, tls::load(&pki.chain_pem, &pki.key_pem, &Limits::default(), Policy::Hybrid, 1_800_000_000).unwrap());
+    let config = tls::server_config(Arc::clone(&certificates), Policy::Hybrid).unwrap();
+    let clock: Clock = Arc::new(|| 784_111_777);
+    let server = Server::bind_mode("127.0.0.1", 0, Mode::Tls { config, certificates }, sites, Limits::default(), clock).unwrap();
+    let (addr, stop) = (server.addr(), server.stop_handle());
+    let handle = thread::spawn(move || server.run());
+    let ask = |path: &str| {
+        let client = pki::client_config(&pki, rustls_rustcrypto::provider_hybrid(), &[&rustls::version::TLS13]);
+        let sock = TcpStream::connect(addr).unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let mut stream = StreamOwned::new(ClientConnection::new(client, ServerName::try_from(HOST.to_string()).unwrap()).unwrap(), sock);
+        stream.write_all(format!("GET {path} HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n").as_bytes()).unwrap();
+        let mut text = Vec::new();
+        let _ = stream.read_to_end(&mut text);
+        String::from_utf8_lossy(&text).to_string()
+    };
+    let is_right = |path: &str, answer: &str| if path == "/inc/x.php" { answer.starts_with("HTTP/1.1 403") } else { answer.ends_with("app says hi") };
+    for path in ["/?p=3", "/inc/x.php"] {
+        let marked = ask(path);
+        assert!(is_right(path, &marked) && !marked.contains("Strict-Transport-Security"), "{path}: {marked}");
+    }
+    std::fs::remove_file(&mark).unwrap();
+    for path in ["/?p=3", "/inc/x.php"] {
+        let good = ask(path);
+        assert!(is_right(path, &good) && good.contains("Strict-Transport-Security: max-age=15552000"), "{path}: {good}");
+    }
+    // What the sign-in refuses for the app: the site is closed, because its settings cannot be read.
+    let store = store_of(&dir);
+    let access = crate::visitor::access::file(&store);
+    std::fs::create_dir_all(access.parent().unwrap()).unwrap();
+    std::fs::write(&access, "nonsense").unwrap();
+    let _ = shared.visitor.look(&store, 784_111_777);
+    let good = ask("/?p=3");
+    assert!(good.starts_with("HTTP/1.1 503") && good.contains("Strict-Transport-Security"), "{good}");
+    std::fs::write(&mark, "").unwrap();
+    let marked = ask("/?p=3");
+    assert!(marked.starts_with("HTTP/1.1 503") && !marked.contains("Strict-Transport-Security"), "{marked}");
+    stop.stop();
+    handle.join().unwrap();
+}
