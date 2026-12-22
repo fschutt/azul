@@ -99,6 +99,11 @@ impl AzproxyConnect {
         AzproxyConnect { home: self.home.clone(), ssh_dir: self.ssh_dir.clone(), exe_dir: self.exe_dir.clone(), keyring: self.keyring.clone(), https_port: self.https_port, ssh: Some(Arc::new(WatchedSsh { inner, proxies, say: Mutex::new(say) })) }
     }
 
+    /// The way to the servers, for a call of azproxy's library that is no command.
+    pub(crate) fn transport(&self) -> Arc<dyn SshTransport> {
+        self.ssh.clone().unwrap_or_else(|| Arc::new(crate::ws_keyssh::KeySsh::new(None)))
+    }
+
     /// The keychain azproxy gets for one command: the keyring, never a file.
     pub(crate) fn keychain(&self) -> Result<Keychain, Words> {
         self.keyring.clone().map(Keychain::in_keyring).ok_or_else(|| Words::new("azworkspace-connect-no-keychain"))

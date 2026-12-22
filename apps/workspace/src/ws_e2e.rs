@@ -42,7 +42,7 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 348] = [
+pub(crate) static SCENES: [&str; 357] = [
     "overview",
     "servers",
     "server-detail",
@@ -370,6 +370,15 @@ pub(crate) static SCENES: [&str; 348] = [
     "databases-replicas",
     "databases-promote",
     "databases-shards",
+    "owndb-empty",
+    "owndb-choose",
+    "owndb-plan",
+    "owndb-done",
+    "owndb-failed",
+    "owndb-list",
+    "owndb-restore",
+    "owndb-remove",
+    "owndb-remove-sure",
     "first-start",
     "fleet-empty",
     "fleet",
@@ -424,6 +433,7 @@ fn sheet_name(sheet: &Sheet) -> &'static str {
         Sheet::Programs(_) => "install",
         Sheet::Networks(sheet) => crate::ws_networks::name(sheet),
         Sheet::Databases(sheet) => crate::ws_databases::name(sheet),
+        Sheet::OwnDb(sheet) => crate::ws_owndb::name(sheet),
         Sheet::Deploy(sheet) => crate::ws_deploy::name(sheet),
         Sheet::Mesh(sheet) => crate::ws_mesh::name(sheet),
         Sheet::PageConnect(sheet) => crate::ws_connect::name(sheet),
@@ -489,6 +499,7 @@ pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
     ws.programs_ui = crate::ws_programs::ProgramsUi::default();
     ws.networks_ui = crate::ws_networks::NetworksUi::default();
     ws.databases_ui = crate::ws_databases::DatabasesUi::default();
+    ws.owndb_ui = crate::ws_owndb::OwnDbUi::default();
     ws.site_ui = crate::ws_site::SiteUi::default();
     ws.deploy_ui = crate::ws_deploy::DeployUi::default();
     ws.mesh_ui = crate::ws_mesh::MeshUi::default();
@@ -1356,6 +1367,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         other if crate::ws_e2e_move_dns::is_scene(other) => crate::ws_e2e_move_dns::scene(ws, other)?,
         other if crate::ws_e2e_buy::is_scene(other) => crate::ws_e2e_buy::scene(ws, other)?,
         other if crate::ws_e2e_site::is_scene(other) => crate::ws_e2e_site::scene(ws, other)?,
+        other if crate::ws_e2e_owndb::is_scene(other) => crate::ws_e2e_owndb::scene(ws, other),
         other if crate::ws_e2e_net::is_scene(other) => crate::ws_e2e_net::scene(ws, other)?,
         other if crate::ws_monitor_scenes::NAMES.contains(&other) => crate::ws_monitor_scenes::apply(ws, other),
         other => match other.strip_prefix("onboarding-").and_then(|n| n.parse::<usize>().ok()) {
