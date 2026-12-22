@@ -134,6 +134,9 @@ const RESERVE_CAP: usize = 64 << 20;
 /// The most plaintext bytes a whole object is read into memory with ([`decrypt`], a version 2
 /// object's whole decode): larger files go through [`Azl1Reader`] and [`OpenObject::read_range`].
 pub const MAX_WHOLE_PLAINTEXT: u64 = 4 << 30;
+/// The longest transformed stream that is read. A writer keeps the file and its stream within
+/// `Limits::max_memory` (150 MiB) and one plain text of 64 MiB beyond it.
+const MAX_TRANSFORMED: u64 = 512 << 20;
 
 /// The STREAM nonce prefix: 24 nonce bytes less the 32-bit counter and the last-segment flag.
 pub const PREFIX_LEN: usize = 19;
@@ -494,6 +497,13 @@ impl TransformBlock {
             )));
         }
         let transformed_len = le_u64(bytes, 8)?;
+        // The stream is held in memory whole, and its writer says how long it is: 500 KB of an object
+        // can stand for gigabytes of zeros.
+        if transformed_len > MAX_TRANSFORMED {
+            return Err(CryptoError::Unsupported(String::from(
+                "a transformed file that takes more memory than this version writes",
+            )));
+        }
         if transformed_len > transform::max_transformed_len(id, plaintext_size) {
             return Err(damaged("the transformed stream is longer than its file allows"));
         }
@@ -1061,6 +1071,39 @@ pub fn encrypt_as_in(
         ),
         None => seal_in_memory(plaintext, object_id, drive_key, options, &hint, None, layout),
     }
+}
+
+/// The transformed stream [`encrypt_as`] would seal for `plaintext`, for a test that changes it.
+#[cfg(test)]
+pub(crate) fn stream_of(plaintext: &[u8], options: &WriteOptions, hint: &FileHint) -> Option<(TransformId, Vec<u8>)> {
+    transform_of(plaintext, options, hint).map(|(made, _)| (made.id, made.bytes.to_vec()))
+}
+
+/// An object as a member of a drive can write it with a program of his own: every seal is right, the
+/// header says that it is `plaintext`, and `stream` is whatever he likes.
+#[cfg(test)]
+pub(crate) fn seal_as_a_stranger(
+    stream: &[u8],
+    id: TransformId,
+    plaintext: &[u8],
+    object_id: ObjectId,
+    drive_key: &DriveKey,
+    options: &WriteOptions,
+) -> Result<(Vec<u8>, ObjectSummary), CryptoError> {
+    let transforming = Transforming {
+        original: Original {
+            id,
+            len: plaintext.len() as u64,
+            blake3: blake3_256(plaintext),
+        },
+        kind: Kind::Binary,
+        stream_len: stream.len() as u64,
+    };
+    let hint = FileHint {
+        len: Some(plaintext.len() as u64),
+        ..FileHint::default()
+    };
+    seal_in_memory(stream, object_id, drive_key, options, &hint, Some(transforming), Layout::Legacy)
 }
 
 /// Streams `source` into a new object at the sink's position: room for the header first, the
@@ -1701,8 +1744,9 @@ impl OpenObject {
         let mut out = Vec::with_capacity(reserve(self.info.plaintext_size));
         {
             let _slot = TransformSlot::take();
-            // Under the poison pill of the read path: the decoders run over bytes any member of the
-            // drive wrote, and a stream that ended the program is not decoded again and again.
+            // Behind the wall of azlin-compress and under its poison pill: the decoders run over
+            // bytes any member of the drive wrote. One that panics is this file's error, not the
+            // end of the program.
             transform::inverse_guarded(
                 block.id,
                 stream.as_slice(),

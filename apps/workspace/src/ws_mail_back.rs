@@ -118,11 +118,23 @@ fn session_of(keyring: &dyn KeyringStore, ask: &CopyAsk) -> Outcome<AzlinSession
     }
 }
 
+/// The poison pill of the decoders, as AzMail and AzDrive name their folder: a file of a member of the
+/// drive that ended this program three times is refused by name and not read again.
+fn name_the_pill_folder() {
+    let cache = azul::file::FilePath::get_cache_dir().into_option();
+    let folder = cache
+        .map(|dir| std::path::PathBuf::from(dir.inner.as_str()))
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(|dir| dir.join("AzWorkspace").join("analysis"));
+    azul_storage::crypto::codec::set_analysis_marker_dir(folder);
+}
+
 impl MailCopies for DriveCopies {
     fn open(&self, ask: &CopyAsk) -> Outcome<Box<dyn Copies>> {
         let keyring: Arc<dyn KeyringStore> = Arc::new(ReadOnly(self.keyring.clone()));
         let session = session_of(keyring.as_ref(), ask)?;
         let transport = || Box::new(AzulTransport::azlin("AzWorkspace"));
+        name_the_pill_folder();
         // what came in just before the loss is still sealed in the drop folder: it is filed first, or said
         let filed = mail_drive::receive_drops(&session, None, transport(), keyring.as_ref()).map_err(|e| drive_words(&e))?;
         if filed.waiting.is_some() {

@@ -7,8 +7,9 @@ use std::io::{Cursor, Read};
 use super::compress_inputs::{self as inputs, Rng};
 use crate::crypto::{
     azl1::{
-        decrypt, encrypt, encrypt_as, encrypt_stream, encrypt_stream_as, FileHint, ObjectSummary,
-        OpenObject, TransformId, WriteOptions, HEADER_LEN, VERSION, VERSION_TRANSFORMED,
+        decrypt, encrypt, encrypt_as, encrypt_stream, encrypt_stream_as, seal_as_a_stranger,
+        stream_of, FileHint, ObjectSummary, OpenObject, TransformId, WriteOptions, HEADER_LEN,
+        VERSION, VERSION_TRANSFORMED,
     },
     codec::Compression,
     CryptoError, DriveKey, FileKey, ObjectId,
@@ -315,4 +316,81 @@ fn x_delta_azdrive_keys_44_naming_the_marker_folder_drops_the_markers_that_expir
     );
     assert!(fresh.exists(), "a fresh record stays");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// F-01: a member of a shared drive writes objects whose seals are all right and whose content is not
+/// what any writer makes. Each is a damaged file (or one of a newer version), never a wrong file, never
+/// an error that reads like a fault of the network, and the files between them read as ever.
+#[test]
+fn two_hundred_broken_files_of_a_stranger_are_damaged_files_and_no_more() {
+    let drive = DriveKey::generate().unwrap();
+    let mut rng = Rng::new(0xF01);
+    let mut below = |n: usize| rng.below(n as u64) as usize;
+    let (docx, png, pdf) = (docx(), png(), pdf());
+    let files: [(&str, &[u8]); 5] = [
+        ("a.jpg", BASELINE_JPEG),
+        ("b.jpg", PROGRESSIVE_JPEG),
+        ("c.docx", &docx),
+        ("d.png", &png),
+        ("e.pdf", &pdf),
+    ];
+    let mut refused = 0;
+    for (name, plain) in files {
+        let hint = FileHint::for_path(name, None);
+        let (id, stream) = stream_of(plain, &unhurried(), &hint).expect("a transform of its kind");
+        for case in 0..40 {
+            let mut broken = stream.clone();
+            match case % 4 {
+                0 => {
+                    let at = below(broken.len());
+                    broken[at] ^= 1 << below(8);
+                }
+                1 => broken.truncate(below(broken.len())),
+                2 => {
+                    let at = below(broken.len());
+                    let len = (1 + below(40)).min(broken.len() - at);
+                    broken[at..at + len].fill(0xFF);
+                }
+                // The lengths of the first record: what a decoder reserves.
+                _ => {
+                    let at = 1 + below(12);
+                    broken[at] = 0xFF;
+                }
+            }
+            if broken == stream || broken.is_empty() {
+                continue;
+            }
+            let object_id = ObjectId::generate().unwrap();
+            let (object, summary) =
+                seal_as_a_stranger(&broken, id, plain, object_id, &drive, &never()).unwrap();
+            match decrypt(&object, &object_id, &file_key_of(&drive, &summary)) {
+                Err(CryptoError::Damaged(_) | CryptoError::Unsupported(_)) => refused += 1,
+                Err(other) => panic!("{name}, case {case}: {other:?}"),
+                Ok(read) => assert_eq!(read, plain, "{name}, case {case}: another file"),
+            }
+        }
+        let object_id = ObjectId::generate().unwrap();
+        let (object, summary) =
+            seal_as_a_stranger(&stream, id, plain, object_id, &drive, &never()).unwrap();
+        let read = decrypt(&object, &object_id, &file_key_of(&drive, &summary)).unwrap();
+        assert_eq!(read, plain, "{name} after the broken ones");
+    }
+    assert!(refused > 150, "most of the changes break the file: {refused}");
+}
+
+/// 500 KB of an object can say that its content unpacks to gigabytes, and the stream of a transformed file
+/// is held in memory whole.
+#[test]
+fn a_transformed_file_that_asks_for_gigabytes_is_refused_by_its_header() {
+    let drive = DriveKey::generate().unwrap();
+    let object_id = ObjectId::generate().unwrap();
+    let plain = vec![7u8; 1 << 20];
+    let stream = vec![0u8; (512 << 20) + 1];
+    let packed = WriteOptions::default();
+    let (object, summary) =
+        seal_as_a_stranger(&stream, TransformId::Containers, &plain, object_id, &drive, &packed).unwrap();
+    drop(stream);
+    assert!(object.len() < 4 << 20, "{} bytes", object.len());
+    let read = decrypt(&object, &object_id, &file_key_of(&drive, &summary));
+    assert!(matches!(read, Err(CryptoError::Unsupported(_))), "{read:?}");
 }
