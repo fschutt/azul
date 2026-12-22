@@ -7,19 +7,27 @@ use crate::placement::FloatingPlacement;
 
 const CHIP: ColorU = ColorU::rgb(40, 50, 60);
 const RULE: ColorU = ColorU::rgb(200, 10, 10);
+const SCREEN: LogicalSize = LogicalSize { width: 800.0, height: 600.0 };
 
-fn look() -> TooltipLook {
-    TooltipLook {
-        background: CHIP,
-        text: ColorU::rgb(255, 255, 255),
-        border: RULE,
-        border_width: 1.0,
-        radius: 4.0,
-        font_size: 12.0,
-        padding_x: 8.0,
-        padding_y: 4.0,
-        shadow: true,
-    }
+fn picture(text: &str, dpi: f32, screen: LogicalSize) -> AzulPixmap {
+    let tip = TooltipView {
+        text: text.into(),
+        placement: FloatingPlacement::tooltip(LogicalRect::zero()),
+        look: TooltipLook {
+            background: CHIP,
+            text: ColorU::rgb(255, 255, 255),
+            border: RULE,
+            border_width: 1.0,
+            radius: 4.0,
+            font_size: 12.0,
+            padding_x: 8.0,
+            padding_y: 4.0,
+            shadow: true,
+        },
+        opacity: 1.0,
+    };
+    let fonts = FontManager::new(rust_fontconfig::FcFontCache::build()).expect("the fonts");
+    render_tooltip(&fonts, &tip, dpi, screen).expect("a picture")
 }
 
 fn pixel(picture: &AzulPixmap, x: u32, y: u32) -> [u8; 4] {
@@ -28,16 +36,21 @@ fn pixel(picture: &AzulPixmap, x: u32, y: u32) -> [u8; 4] {
     [data[at], data[at + 1], data[at + 2], data[at + 3]]
 }
 
+/// The columns of the chip's inside that hold a pixel of the text.
+fn inked_columns(picture: &AzulPixmap) -> usize {
+    (3..picture.width() - 3)
+        .filter(|&x| {
+            (3..picture.height() - 3).any(|y| pixel(picture, x, y)[1] > 150)
+        })
+        .count()
+}
+
 #[test]
 fn the_edge_is_a_rule_with_round_corners_and_the_middle_stays() {
     for dpi in [1.0_f32, 2.0] {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let (width, height) = ((60.0 * dpi) as u32, (24.0 * dpi) as u32);
-        let mut picture = AzulPixmap::new(width, height).expect("a picture");
-        picture.fill(CHIP.r, CHIP.g, CHIP.b, 255);
-        draw_edge(&mut picture, &look(), dpi);
-        assert_eq!(pixel(&picture, 0, 0), [0, 0, 0, 0], "the corner is not part of it");
-        assert_eq!(pixel(&picture, width - 1, height - 1), [0, 0, 0, 0]);
+        let picture = picture("", dpi, SCREEN);
+        let (width, height) = (picture.width(), picture.height());
+        assert_eq!(pixel(&picture, 0, 0)[3], 0, "the corner is not part of it");
         assert_eq!(pixel(&picture, width / 2, 0), [RULE.r, RULE.g, RULE.b, 255], "the rule");
         assert_eq!(pixel(&picture, 0, height / 2), [RULE.r, RULE.g, RULE.b, 255]);
         assert_eq!(pixel(&picture, width / 2, height / 2), [CHIP.r, CHIP.g, CHIP.b, 255]);
@@ -48,14 +61,41 @@ fn the_edge_is_a_rule_with_round_corners_and_the_middle_stays() {
     }
 }
 
+/// The letters are letters: thin strokes with the chip between them. The tip was drawn with the first
+/// font the system named, each letter a filled box, 12 of 13 columns bright.
 #[test]
-fn without_a_font_there_is_no_picture() {
-    let tip = TooltipView {
-        text: "Saves the file".into(),
-        placement: FloatingPlacement::tooltip(LogicalRect::zero()),
-        look: look(),
-        opacity: 1.0,
-    };
-    let fonts = rust_fontconfig::FcFontCache::default();
-    assert!(render_tooltip(&fonts, &tip, 1.0, LogicalSize::new(800.0, 600.0)).is_none());
+fn a_tooltip_has_letters_and_is_as_wide_as_they_are() {
+    let (none, short, long) =
+        (picture("", 1.0, SCREEN), picture("Save", 1.0, SCREEN), picture("Save the whole file", 1.0, SCREEN));
+    assert_eq!(inked_columns(&none), 0);
+    let inked = inked_columns(&short);
+    assert!(inked > 4, "{inked} columns with ink");
+    assert!(
+        short.width() < long.width() && long.width() < 250,
+        "as wide as its text: {} and {}",
+        short.width(),
+        long.width()
+    );
+    // A stem of "l" in two pixels, air beside it: a line of the picture is mostly chip.
+    let row = long.height() / 2;
+    let bright = (0..long.width()).filter(|&x| pixel(&long, x, row)[1] > 150).count();
+    assert!(bright * 2 < long.width() as usize, "{bright} of {} pixels of a row are ink", long.width());
+}
+
+#[test]
+fn a_long_tooltip_wraps_and_a_low_screen_cuts_it() {
+    let text = "Select a file to move it to another folder of this drive ".repeat(8);
+    let (line, whole) = (picture("Select", 1.0, SCREEN), picture(&text, 1.0, SCREEN));
+    assert!(whole.height() > 3 * line.height(), "{} against {}", whole.height(), line.height());
+    #[allow(clippy::cast_precision_loss)] // a tooltip's pixels
+    let width = whole.width() as f32;
+    assert!(width <= tooltip_text_width(SCREEN.width, 8.0) + 17.0, "{width}");
+    let low = picture(&text, 1.0, LogicalSize::new(800.0, 40.0));
+    assert_eq!(low.height(), 40);
+}
+
+#[test]
+fn a_line_break_of_the_text_is_one_of_the_tooltip() {
+    let (one, two) = (picture("Open", 1.0, SCREEN), picture("Open\nSave", 1.0, SCREEN));
+    assert!(two.height() > one.height() + 8, "{} and {}", two.height(), one.height());
 }
