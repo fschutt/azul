@@ -421,3 +421,33 @@ fn letting_go_is_quick_when_many_devices_are_behind() {
     s.cut(150_000);
     assert!(t.elapsed().as_secs() < 5, "{:?}", t.elapsed());
 }
+
+#[test]
+fn a_letter_that_was_lost_comes_with_the_next_one() {
+    let mut w = World::new(31, 2);
+    write(&mut w, 0, 0, "a");
+    tick(&mut w.sites[0]);
+    w.shared.borrow_mut().inbox[1].clear();
+    write(&mut w, 0, 1, "b");
+    tick(&mut w.sites[0]);
+    // Only the one message with steps, and none that says what is missing.
+    w.shared.borrow_mut().inbox[1].retain(|(_, m)| matches!(Message::decode(m), Ok(Message::Change(_))));
+    tick(&mut w.sites[1]);
+    assert_eq!(text(w.replica(1)), "ab");
+}
+
+#[test]
+fn a_question_that_comes_while_somebody_types_is_answered() {
+    let mut w = World::new(32, 2);
+    write(&mut w, 0, 0, "abc");
+    tick(&mut w.sites[0]);
+    w.shared.borrow_mut().inbox[1].clear();
+    let actor = w.replica(0).me();
+    w.shared.borrow_mut().now += 60_000;
+    w.shared.borrow_mut().inbox[0].push_back((person(1), Message::Ask { actor, from: 0 }.encode()));
+    // The next letter is typed and not in the journal yet when the question is read.
+    write(&mut w, 0, 3, "d");
+    tick(&mut w.sites[0]);
+    tick(&mut w.sites[1]);
+    assert_eq!(text(w.replica(1)), "abcd");
+}
