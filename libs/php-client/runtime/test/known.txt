@@ -1,0 +1,22 @@
+What is red, and what was run. 22 December 2026, php.wasm 3c8396031c93ffd4 (two builds in two folders gave the same bytes).
+
+scripts/ (141 small scripts against the native PHP 8.3.38 with the same extensions): all equal in Node 26, in both ways of waiting.
+
+PHP's own tests (*.phpt; run by hand, the runner is not in this repository), build before the last change of Zend/zend_alloc.c: 10,102 pass, 896 do not
+apply. The run was ended in ext/simplexml/tests/oom_array_cast.phpt, which took more than ten minutes near the memory limit; that change is meant
+for it and it was not run again. Not run: the rest of simplexml, xmlreader, xmlwriter, libxml, session, filter, tokenizer, zlib, reflection,
+random, hash, opcache. 663 differ:
+  139  fail, or are skipped, with the native PHP too
+  102  need fibers: `new Fiber` throws, a page has no second stack of the machine
+   89  need a server socket or a socket of the system
+   53  need links between files, 13 rights and owners of files
+   49  start programs
+   26  expect a message from the start of PHP, which goes to the log here
+   13  need STDIN, STDOUT or STDERR, 1 needs argv
+    8  test the hard memory limit, 8 the test runner
+  162  others, looked through by their first difference: numbers of resources and of errors (EBADF is 8 here and 9 on Linux), phpinfo() as HTML, files
+       beside the test that were not there, disk_free_space(), DNS, php://stdout, get_browser() without its file. Real, small and open:
+       mb_substr() with PHP_INT_MIN gives '' where PHP throws; stream_cast_loses_data.phpt does not end.
+
+Not there: gd, intl, curl, openssl, sodium, iconv (WordPress asks for sodium and works without it). A tab that keeps PHP holds about 48 MB, a
+WordPress with its code compiled about 50 MB.
