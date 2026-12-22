@@ -1247,6 +1247,18 @@ fn a_script_that_an_interpreter_read_as_a_person_types_is_no_result_whatever_the
 }
 
 #[test]
+fn an_option_that_the_node_of_the_guest_ignores_is_no_result() {
+    for (at, script) in ["node --permission a.js", "node --test --experimental-test-coverage --test-coverage-lines=100"].iter().enumerate() {
+        let step = format!("        run: {script}\n");
+        let report = told(&format!("node-ignores-{at}"), Place::Guest, &step, &["ok"]);
+        assert_eq!(report.exit_code(), 1, "{script}");
+        assert!(report.steps[0].reason.contains("does nothing with it"), "{}", report.steps[0].reason);
+        assert_eq!(told(&format!("node-native-{at}"), Place::Native, &step, &["ok"]).exit_code(), 0);
+    }
+    assert_eq!(told("node-plain", Place::Guest, "        run: node a.js --permission-less; echo --permission\n", &["ok"]).exit_code(), 0);
+}
+
+#[test]
 fn on_a_native_node_the_exit_status_stands_and_the_line_is_a_note() {
     let report = told("said-native", Place::Native, "        run: cargo test\n", &[RED]);
     assert_eq!((report.result().as_str(), report.exit_code()), ("passed", 0));

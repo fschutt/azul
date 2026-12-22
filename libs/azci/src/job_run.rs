@@ -1556,6 +1556,16 @@ pub fn memory_sentence(number: usize, script: &str, kind: Shell, lanes: &LaneMod
     ))
 }
 
+/// The options that the node of the guest accepts and does not act on. Each of them ends a program that node of a runner of GitHub ends with an error.
+static NODE_IGNORES: [&str; 6] = ["--permission", "--experimental-permission", "--disable-proto", "--test-coverage-lines", "--test-coverage-branches", "--test-coverage-functions"];
+
+/// The first of [`NODE_IGNORES`] that a command of the script gives to node.
+fn ignored_by_node(script: &str, kind: Shell) -> Option<&'static str> {
+    let calls = shell::commands(script, kind).into_iter().filter(|command| shell::program_base(shell::unquote(&command.program)) == "node");
+    let words: Vec<String> = calls.flat_map(|command| command.args.iter().map(|word| shell::unquote(word).to_string()).collect::<Vec<_>>()).collect();
+    NODE_IGNORES.into_iter().find(|option| words.iter().any(|word| word.split('=').next() == Some(option)))
+}
+
 /// The files of `folder` that a script starts by their path (`./build.sh`) although nobody may execute them. Linux ends such a step with 126.
 /// The engine starts them, because older programs in a guest lose the bit when they copy or unpack a file.
 #[cfg(unix)]
@@ -2093,6 +2103,9 @@ fn run_script(exec: &mut dyn Exec, plan: &Plan, image: Option<&workflow::Image>,
                 // the engine says of every input that it is a terminal: `python3 - <<'PY'` prints an error and goes on
                 (report.state, report.void) = (StepState::Failed, true);
                 report.reason = format!("exit 0, but a program read its script as an interactive terminal, where an error ends nothing: \"{line}\": that is no result. A script in a file has one");
+            } else if let (Some(0), Some(option), Place::Guest) = (ran.exit, ignored_by_node(script, kind_of(interpreter)), exec.place()) {
+                (report.state, report.void) = (StepState::Failed, true);
+                report.reason = format!("the node of the guest takes {option} and does nothing with it: exit 0 is no result. Run the job natively, or leave the option out");
             } else if ran.exit == Some(0) {
                 let below = swallow::below(&work);
                 // a script is named from the folder of the step

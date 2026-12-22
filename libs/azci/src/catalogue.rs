@@ -49,7 +49,7 @@ pub struct Catalogue {
 ///
 /// `coreutils` is the package of Wasmer that every job has; what it lacks (`chmod`, `stat`, `df`, `install`, ...) comes from the GNU
 /// coreutils of the store.
-static PROVIDES: [(&str, &[&str]); 65] = [
+static PROVIDES: [(&str, &[&str]); 63] = [
     ("azci-bash", &["bash", "sh"]),
     (
         "coreutils",
