@@ -605,6 +605,10 @@ impl CatchUp<'_> {
                 lines.push(format!("{} took over {PEER_LOOK_SECONDS} seconds: its other versions of deploy keys wait for the next look", peer.name));
                 break;
             }
+            if let Err(failure) = crate::deploykey::share::fits(&site, signed, self.limits, now) {
+                lines.push(format!("{host}: version {version} of {}, uploaded with a deploy key, is not fetched: {}", peer.name, failure.message));
+                continue;
+            }
             let max = signed.ticket.bytes.min(MOST_FILE_BYTES).min(self.limits.sdt.container_bytes);
             let build = What::Build { host: host.to_string(), root: hex(&signed.ticket.build) };
             let question = Question { network: live.network.clone(), key: live.key.clone(), what: build };

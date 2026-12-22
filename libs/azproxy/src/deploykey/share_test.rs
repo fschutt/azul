@@ -152,6 +152,23 @@ fn a_stop_is_over_on_a_server_that_did_not_hear_it() {
     assert!(take::take_in(&two.site_b(), &Limits::default(), NOW, &path, &signed).is_err());
 }
 
+#[test]
+fn a_server_with_a_full_disk_fetches_no_version_of_a_key_and_asks_again_later() {
+    let two = Two::new();
+    let secret = two.key("GitHub", May::Live, &[&two.bed.proxy]);
+    assert_eq!(two.bed.upload(&secret, Do::Live, 2, CLOSED), Ok(Done::Live));
+    let look = |limits: &Limits, now: u64| CatchUp { store: &two.b, limits, transport: &Way { two: &two, from: B, to: &two.bed.proxy } }.look(now);
+    let full = crate::deploykey::room::tests::full();
+    let lines = look(&full, NOW);
+    assert!(lines.iter().any(|line| line.contains("version 2 of a, uploaded with a deploy key, is not fetched") && line.contains("too full")), "{lines:?}");
+    assert!(live_on(&two.site_b()) == 1 && !two.asked().iter().any(|question| question.contains("build")));
+    // Said once, and not with each look; the keys themselves are here.
+    assert!(!look(&full, NOW + 60).iter().any(|line| line.contains("too full")));
+    assert_eq!(list::held(&two.site_b(), NOW).unwrap().unwrap().keys.len(), 1);
+    let lines = look(&Limits::default(), NOW + 2 * 3_600);
+    assert_eq!(live_on(&two.site_b()), 2, "{lines:?}");
+}
+
 /// The way from b to a, and to a third server.
 struct Ways<'a> {
     two: &'a Two,

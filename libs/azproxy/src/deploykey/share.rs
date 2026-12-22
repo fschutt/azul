@@ -118,6 +118,18 @@ pub fn wants(site: &Store, signed: &Signed, now: u64) -> Result<bool, Failure> {
     Ok(of_now && in_time && in_reach && !have && signed.holds())
 }
 
+/// Whether the package of `signed`, which [`wants`] wants, fits on the disk. One that does not is asked for again in an hour.
+///
+/// # Errors
+///
+/// [`super::room::NO_ROOM`], an IO failure (74).
+pub fn fits(site: &Store, signed: &Signed, limits: &Limits, now: u64) -> Result<(), Failure> {
+    super::room::check(site, signed.ticket.bytes, limits).or_else(|refused| {
+        take::deal_with(site, signed, now)?;
+        Err(refused)
+    })
+}
+
 /// The package of the build `root`, when a ticket for it is here.
 #[must_use]
 pub fn package(site: &Store, asker: &str, root: &[u8; 32], now: u64) -> Option<Vec<u8>> {

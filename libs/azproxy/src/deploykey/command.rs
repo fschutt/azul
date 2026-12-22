@@ -237,6 +237,8 @@ struct Waiting {
     on: Vec<String>,
     /// The digest of what it asks for, and what of it is new, a few lines of each group.
     asks: Result<([u8; 32], Vec<String>), String>,
+    /// The same lines for all that it asks for.
+    all: Vec<String>,
 }
 
 /// What of `asks` is new over `approved`: at most [`MOST_OF_GROUP`] lines of each group, so that many small things hide no large one.
@@ -292,7 +294,11 @@ fn waiting(seen: &Seen) -> Vec<Waiting> {
                 ([None], _) => Err("it asks for more than can be shown here: put it live yourself (azproxy deploy)".to_string()),
                 _ => Err("the servers do not say the same of what it asks for".to_string()),
             };
-            Waiting { key: keys.key(&signed.key).map(|key| key.name.clone()).unwrap_or_default(), on: said.into_iter().map(|(server, _)| server).collect(), signed, asks }
+            let all = match (texts.as_slice(), Asks::from_list(Vec::new())) {
+                ([Some(text)], Ok(nothing)) => Asks::from_text(text).map(|asks| new_lines(&asks, &nothing)).unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            Waiting { all, key: keys.key(&signed.key).map(|key| key.name.clone()).unwrap_or_default(), on: said.into_iter().map(|(server, _)| server).collect(), signed, asks }
         })
         .collect();
     waiting.sort_by_key(|one| one.signed.ticket.version);
@@ -320,9 +326,14 @@ fn approve(parsed: &Parsed, env: &Env, home: &Home, place: &Where, site: &str, w
     if !without.is_empty() || !silent.is_empty() {
         say(out, &format!("  what it asks for is the word of {} only: {}\n", one.on.join(", "), [without.iter().map(|name| format!("{name} does not have it yet")).collect::<Vec<_>>(), silent.clone()].concat().join(", ")))?;
     }
-    if new.is_empty() && !silent.is_empty() && !parsed.has("yes") {
-        // What the owner let last is the word of the servers too.
-        return Err(Failure::new(exit::REFUSED, "deploy-unsure", format!("that it asks for nothing new is the word of {} only. To let it live all the same: azproxy deploy-key approve {word} --site {site} --yes, with the same servers", one.on.join(", "))));
+    if !silent.is_empty() && !parsed.has("yes") {
+        // What the owner let last is the word of the servers too, so what is new over it is no more sure than that: all of it is shown.
+        let mut text = "  all that it asks for:\n".to_string();
+        for ask in &one.all {
+            text.push_str(&format!("    {ask}\n"));
+        }
+        say(out, &text)?;
+        return Err(Failure::new(exit::REFUSED, "deploy-unsure", format!("which of it you let before is the word of {} only. To let it live all the same: azproxy deploy-key approve {word} --site {site} --yes, with the same servers", one.on.join(", "))));
     }
     if !new.is_empty() && !parsed.has("yes") {
         let mut text = "  it asks for something new:\n".to_string();

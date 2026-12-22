@@ -236,6 +236,7 @@ fn no(status: u16, code: &str, message: &str, now: u64) -> Response {
 fn failed(failure: &Failure, now: u64) -> Response {
     match failure.exit {
         exit::REFUSED if matches!(failure.code.as_str(), "deploy-day" | "deploy-again") => no(429, &failure.code, &failure.message, now),
+        exit::REFUSED if failure.code == super::room::NO_ROOM => no(503, &failure.code, &failure.message, now),
         exit::REFUSED => no(403, &failure.code, &failure.message, now),
         // The words of the disk name folders of the server.
         _ => no(503, "deploy-server", "the server could not take the upload: its log says why", now),
@@ -294,7 +295,8 @@ pub(crate) fn own(head: &[u8], rest: &mut Vec<u8>, wire: &mut Wire, door: &Door<
     drop(reading);
     let upload = Upload { uploads, site: &site, signed: &signed, door, length: length.saturating_sub(signed.text.len() as u64 + 1), begun };
     Some(upload.run(wire).unwrap_or_else(|failure| {
-        if failure.exit != exit::REFUSED {
+        // A disk that is full is the owner's to know of, and not only the one of the key.
+        if failure.exit != exit::REFUSED || failure.code == super::room::NO_ROOM {
             uploads.note(format!("{host}: an upload of {} failed: {}", take::who_signed(&site, &signed, now), failure.message));
         }
         failed(&failure, now)
@@ -399,6 +401,7 @@ impl Upload<'_> {
             response.headers.push(("Retry-After", "10".to_string()));
             return Ok(response);
         };
+        super::room::check(self.site, ticket.bytes, self.door.limits)?;
         take::book(self.site, &key, Use { at: now, key: key.id, nonce: ticket.nonce, what: ticket.what, bytes: ticket.bytes, version: ticket.version, commit: ticket.commit.clone(), from: self.door.address })?;
         self.site.ensure()?;
         let file = Incoming(self.site.incoming_dir().join(format!("upload-{}.sdt", hex(&ticket.nonce))));

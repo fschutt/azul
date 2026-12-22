@@ -357,6 +357,8 @@ impl Adopter<'_> {
         let thread: String = format!("{:?}", std::thread::current().id()).chars().filter(char::is_ascii_digit).collect();
         let partial = self.store.versions_dir().join(format!("{name}.{}-{thread}.partial", std::process::id()));
         let target = self.store.versions_dir().join(&name);
+        // The disk is there for all sites: what comes with a key leaves room. Held until the files are on the disk.
+        let room = self.key.map(|_| deploykey::room::take(self.store, deploykey::room::unpacked(&file), self.limits)).transpose()?;
         match decode(&file, &source, &partial) {
             Ok(_) => {}
             Err(failure) if failure.exit == exit::REFUSED => {
@@ -365,6 +367,7 @@ impl Adopter<'_> {
             }
             Err(failure) => return Err(failure),
         }
+        drop(room);
         if let Some(signed) = self.key {
             // In the folder before it is a version: whose it is is known from its first moment.
             perm::write_file(&partial.join(deploykey::take::KEY_FILE), deploykey::take::mark(signed).as_bytes(), 0o600, true)?;

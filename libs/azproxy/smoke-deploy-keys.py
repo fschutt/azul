@@ -239,6 +239,27 @@ def everything(bed):
     for name in PORTS:
         bed.wait(f"{name} serves the one of the owner again", lambda: "owner five" in bed.get(name))
 
+    print("== a disk that is too full", flush=True)
+    # More has to stay free than the disk has. A record holds all settings: the seconds are said again.
+    kept = bed.owner("set", "poll-seconds=5", "free-disk-mb=1048576", "--network", "main")
+    bed.note("the owner sets how much stays free", kept.returncode == 0, words(kept))
+    bed.wait("both servers answer again", lambda: all("owner five" in bed.get(name) for name in PORTS))
+    bed.page("job seven")
+    full = bed.job(keys["live"], servers=("one", "two"))
+    bed.note("no server takes a version of a key", full.returncode == 2 and said(full).get("error") == "deploy-no-room", words(full))
+    status = bed.owner("status", "--network", "main")
+    bed.note("the status names both servers", status.stdout.count("deploy keys take nothing until there is room") == 2 and "PROBLEM" in status.stdout, words(status))
+    bed.page("owner eight")
+    own = bed.owner("deploy", bed.path("page"), "--network", "main")
+    bed.note("the owner's own version goes in", own.returncode == 0, words(own))
+    for name in PORTS:
+        bed.wait(f"{name} serves it", lambda: "owner eight" in bed.get(name))
+    bed.owner("set", "poll-seconds=5", "free-disk-mb=1024", "--network", "main")
+    bed.wait("both servers answer again", lambda: all("owner eight" in bed.get(name) for name in PORTS))
+    bed.page("job nine")
+    nine = bed.job(keys["live"], servers=("one", "two"))
+    bed.note("with room the key goes on", said(nine).get("did") == "live", words(nine))
+
     print("== a stranger", flush=True)
     heads = [f"{method} {PATH} HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n" for method in ("GET", "POST", "PUT")]
     answers = [bed.raw("one", (head + "\r\n").encode())[0] for head in heads]

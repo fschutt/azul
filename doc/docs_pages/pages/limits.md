@@ -54,6 +54,7 @@ Settings of the proxy (default, then range):
 - `surge-headroom-mb`: MiB kept free for a page that suddenly becomes popular. The pages that are kept in memory share the rest. 256; 0 to 65,536.
 - `link-private`: 1 follows a link whose host is on this computer or on a private network. 0; 0 to 1.
 - `record-days`: days a signed record is valid after it was issued. 30; 1 to 366.
+- `free-disk-mb`: MiB of the disk that uploads with a deploy key leave free. Your own uploads may use them. 4,096; 0 to 1,048,576, and 0 turns the look off.
 
 Caps of the `.sdt` file:
 

@@ -38,11 +38,25 @@ fn info(host: &str, live: Option<u64>) -> SiteInfo {
 }
 
 fn down(name: &str, why: &str) -> ProxySites {
-    ProxySites { proxy: name.to_string(), address: format!("{name}.example.org"), sites: Err(why.to_string()), memory: None, peers: None }
+    ProxySites { proxy: name.to_string(), address: format!("{name}.example.org"), sites: Err(why.to_string()), memory: None, peers: None, disk: None }
+}
+
+#[test]
+fn a_disk_that_is_nearly_full_is_a_problem_of_its_server() {
+    let bench = bench();
+    let mut listing = list_root(&bench.proxy, NOW, None).unwrap();
+    listing.proxies[0].disk = Some("3.0 GiB of the disk are free, below 4.0 GiB".to_string());
+    let (_, _, _, disk) = read_server_json_whole(&listing.to_json().to_string()).unwrap();
+    assert_eq!(disk.as_deref(), Some("3.0 GiB of the disk are free, below 4.0 GiB"));
+    let listing = Listing { proxies: vec![proxy("web1", Vec::new()), ProxySites { disk, ..proxy("web2", Vec::new()) }] };
+    let text = listing.status_text_with(Some("main"), "", "");
+    assert!(text.lines().any(|line| line.contains("web2") && line.contains("PROBLEM")) && text.contains("web2: 3.0 GiB of the disk are free, below 4.0 GiB."), "{text}");
+    assert!(text.lines().any(|line| line.contains("web1") && line.contains("  ok")), "{text}");
+    assert!(listing.to_json()["proxies"][0].get("disk").is_none(), "nothing is said of a disk with room");
 }
 
 fn proxy(name: &str, sites: Vec<SiteInfo>) -> ProxySites {
-    ProxySites { proxy: name.to_string(), address: format!("{name}.example.org"), sites: Ok(sites), memory: None, peers: None }
+    ProxySites { proxy: name.to_string(), address: format!("{name}.example.org"), sites: Ok(sites), memory: None, peers: None, disk: None }
 }
 
 #[test]

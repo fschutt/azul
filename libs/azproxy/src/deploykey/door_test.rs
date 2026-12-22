@@ -36,6 +36,10 @@ static OTHER: &str = "plain.example.org";
 
 impl Running {
     fn start(bed: &Bed) -> Running {
+        Running::start_with(bed, Limits::default())
+    }
+
+    fn start_with(bed: &Bed, limits: Limits) -> Running {
         bed.owner_puts_on(&bed.proxy.ensure_site(OTHER).unwrap(), 1, "");
         let sites = Arc::new(Sites::new());
         for host in [HOST, OTHER] {
@@ -46,7 +50,7 @@ impl Running {
         let clock = Arc::new(AtomicU64::new(NOW));
         let time = Arc::clone(&clock);
         let told: Clock = Arc::new(move || time.load(Ordering::SeqCst));
-        let limits = Limits { read_seconds: 1, write_seconds: 1, ..Limits::default() };
+        let limits = Limits { read_seconds: 1, write_seconds: 1, ..limits };
         let server = Server::bind("127.0.0.1", 0, Arc::clone(&sites), limits, told).unwrap();
         let (addr, stop) = (server.addr(), server.stop_handle());
         Running { addr, clock, sites, stop, thread: Some(std::thread::spawn(move || server.run())) }
@@ -99,6 +103,21 @@ fn an_upload_goes_live_and_the_key_is_told_so() {
     assert_eq!((bed.live(), incoming(&bed)), (2, 0));
     let used = take::uses(&bed.site);
     assert_eq!((used.len(), used[0].commit.as_str(), used[0].from), (1, "1f2e3d", Some("127.0.0.1".parse().unwrap())));
+}
+
+#[test]
+fn a_full_disk_takes_no_upload_and_the_owner_reads_it_in_the_log() {
+    let bed = Bed::new();
+    let secret = bed.key("GitHub", May::Live);
+    let running = Running::start_with(&bed, crate::deploykey::room::tests::full());
+    let (path, signed) = bed.package(&secret, Do::Live, 2, CLOSED);
+    let (status, said) = running.post(HOST, &signed.text, &std::fs::read(path).unwrap());
+    assert!(status == 503 && said.contains("\"error\":\"deploy-no-room\"") && said.contains("free-disk-mb"), "{said}");
+    assert_eq!((bed.live(), incoming(&bed), take::uses(&bed.site).len()), (1, 0, 0), "nothing is written, and it does not count for the day");
+    let notes = running.sites.uploads().take_notes();
+    assert!(notes.len() == 1 && notes[0].contains("too full"), "{notes:?}");
+    // A stranger learns nothing of it.
+    assert_eq!(running.post(HOST, "hello\n", b"").0, 404);
 }
 
 #[test]

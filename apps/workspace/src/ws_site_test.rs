@@ -152,7 +152,7 @@ fn a_full_day_of_two_servers_is_read() {
         host: "shop.example.org".to_string(), mode: "staged".to_string(), live: None, staged: Vec::new(), older: Vec::new(), highest: 0, rollout: None, previews: PreviewInfo::default(), bytes: 0, changed: 0, follows: None, certificate: None,
         problem: None, publisher: None, approval: None, pinned: false, memory_index_bytes: 0, memory_body_bytes: 0, app_cache_bytes: 0, services: azproxy::service_state::Services::default(), monitor: Monitor { traffic: Some(traffic), ..Monitor::default() },
     };
-    let proxies = ["pages-1", "pages-2"].map(|name| ProxySites { proxy: name.to_string(), address: "example.org".to_string(), sites: Ok(vec![site.clone()]), memory: None, peers: None }).to_vec();
+    let proxies = ["pages-1", "pages-2"].map(|name| ProxySites { proxy: name.to_string(), address: "example.org".to_string(), sites: Ok(vec![site.clone()]), memory: None, peers: None, disk: None }).to_vec();
     let text = serde_json::to_string_pretty(&Listing { proxies }.to_json()).unwrap();
     assert!(text.len() > 128 * 1024 && text.len() * 32 < crate::ws_site_backend::MAX_DAY_BYTES, "{}", text.len());
     let day = SiteDay::parse(text.as_bytes(), "shop.example.org").unwrap();

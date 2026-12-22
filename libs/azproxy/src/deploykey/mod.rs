@@ -33,6 +33,7 @@ pub mod command;
 pub mod door;
 pub mod list;
 pub mod owner;
+pub mod room;
 pub mod send;
 pub mod share;
 pub mod take;

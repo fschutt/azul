@@ -983,7 +983,7 @@ fn the_status_of_a_server_names_the_others_and_ends_when_the_proxy_does() {
     let mesh = &listing["proxies"][0]["mesh"];
     assert_eq!((mesh["azproxy"].as_str(), mesh["lists"]["main"].as_u64()), (Some(PROGRAM), Some(1)), "{mesh}");
     assert_eq!((mesh["peers"][0]["name"].as_str(), mesh["peers"][0]["state"].as_str(), mesh["peers"][0]["azproxy"].as_str()), (Some("b"), Some("up"), Some(PROGRAM)));
-    let (_, _, read) = crate::sitelist::read_server_json_whole(&listing.to_string()).unwrap();
+    let (_, _, read, _) = crate::sitelist::read_server_json_whole(&listing.to_string()).unwrap();
     let lines = super::lines("a", &read.unwrap());
     assert!(lines.contains("a: azproxy") && lines.contains("azrun -") && lines.contains("b up"), "{lines}");
     assert!(super::status(&a.store, now + 60).is_none(), "a proxy that stopped has no state");

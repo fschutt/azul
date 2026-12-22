@@ -55,9 +55,14 @@ pub struct Limits {
     /// The memory in MiB kept free for traffic surges and unpinned sites; pinned sites share the rest of `memory_mb`
     /// (see [`Limits::pin_budget_bytes`]).
     pub surge_headroom_mb: u64,
+    /// The MiB of the disk that stay free when something comes with a deploy key ([`crate::deploykey::room`]); 0 does not look.
+    pub free_disk_mb: u64,
     /// The caps of the container.
     pub sdt: SdtLimits,
 }
+
+/// What stays free on the disk by default: room for the largest version there is (2 GiB unpacked), and as much again for everything else.
+pub const DEFAULT_FREE_DISK_MB: u64 = 4096;
 
 /// The default surge headroom in MiB (applied when `memory_mb >= 512`, or when set explicitly to a value below `memory_mb`).
 pub const DEFAULT_SURGE_HEADROOM_MB: u64 = 256;
@@ -78,7 +83,7 @@ pub const DEFAULT_PER_ADDRESS: usize = MOST_CONNECTIONS;
 
 impl Default for Limits {
     fn default() -> Limits {
-        Limits { header_bytes: 8 * 1024, connections: DEFAULT_CONNECTIONS, requests: DEFAULT_REQUESTS, per_address: DEFAULT_PER_ADDRESS, read_seconds: 10, keep_alive_seconds: 60, write_seconds: 30, poll_seconds: 60, backoff_seconds: 900, refuse_older: true, versions_kept: 3, chain_bytes: 64 * 1024, chain_certs: 8, key_bytes: 8 * 1024, renew_days: 0, sites: 16, memory_mb: 2048, surge_headroom_mb: DEFAULT_SURGE_HEADROOM_MB, link_private: false, record_days: 30, sdt: SdtLimits::default() }
+        Limits { header_bytes: 8 * 1024, connections: DEFAULT_CONNECTIONS, requests: DEFAULT_REQUESTS, per_address: DEFAULT_PER_ADDRESS, read_seconds: 10, keep_alive_seconds: 60, write_seconds: 30, poll_seconds: 60, backoff_seconds: 900, refuse_older: true, versions_kept: 3, chain_bytes: 64 * 1024, chain_certs: 8, key_bytes: 8 * 1024, renew_days: 0, sites: 16, memory_mb: 2048, surge_headroom_mb: DEFAULT_SURGE_HEADROOM_MB, link_private: false, record_days: 30, free_disk_mb: DEFAULT_FREE_DISK_MB, sdt: SdtLimits::default() }
     }
 }
 
@@ -91,7 +96,7 @@ pub struct Setting {
 }
 
 /// The settings of azproxy itself, in the order the help prints them.
-pub static SETTINGS: [Setting; 20] = [
+pub static SETTINGS: [Setting; 21] = [
     Setting { name: "header-bytes", what: "the size of a request head", least: 1024, most: 65_536 },
     Setting { name: "connections", what: "visitors who are connected at the same moment, most of them waiting between two pages; one more gets a 503 that names this setting", least: 1, most: MOST_CONNECTIONS as u64 },
     Setting { name: "busy-requests", what: "requests at the same moment that an app, a disk or a body keeps waiting; one more gets a 503 that names this setting", least: 1, most: 4096 },
@@ -112,6 +117,7 @@ pub static SETTINGS: [Setting; 20] = [
     Setting { name: "surge-headroom-mb", what: "MiB kept free for traffic surges; pinned hosts share the rest of the memory pool (applied by default from 512 MiB up)", least: 0, most: 65_536 },
     Setting { name: "link-private", what: "1 follows a link whose host is on this computer or on a private network (a test bed), 0 refuses it when the name resolves", least: 0, most: 1 },
     Setting { name: "record-days", what: "days a signed record is valid after the owner issued it; an older one is refused and signed again", least: 1, most: 366 },
+    Setting { name: "free-disk-mb", what: "MiB of the disk that uploads with a deploy key leave free; the owner's own uploads may use them; 0 turns the look off", least: 0, most: 1_048_576 },
 ];
 
 /// The least memory a site has: the share of one site may not be less than this many bytes. A site whose index is
@@ -198,6 +204,7 @@ impl Limits {
             "surge-headroom-mb" => self.surge_headroom_mb = number,
             "link-private" => self.link_private = number == 1,
             "record-days" => self.record_days = number,
+            "free-disk-mb" => self.free_disk_mb = number,
             _ => self.renew_days = number,
         }
         Ok(())
@@ -341,7 +348,7 @@ impl Limits {
 
     /// The value of every setting, in the order of [`SETTINGS`].
     #[must_use]
-    pub fn values(&self) -> [u64; 20] {
+    pub fn values(&self) -> [u64; 21] {
         [
             self.header_bytes as u64,
             self.connections as u64,
@@ -363,6 +370,7 @@ impl Limits {
             self.surge_headroom_mb,
             u64::from(self.link_private),
             self.record_days,
+            self.free_disk_mb,
         ]
     }
 

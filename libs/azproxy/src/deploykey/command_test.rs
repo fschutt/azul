@@ -124,6 +124,8 @@ fn what_the_servers_say_of_a_version_counts_when_they_agree() {
     assert_eq!((one.len(), one[0].key.as_str(), one[0].on.len()), (1, "GitHub", 1));
     let (_, new) = one[0].asks.clone().unwrap();
     assert!(new.len() == 1 && new[0].contains("api.example.net"), "{new:?}");
+    // With a server that is silent the owner reads all of it: what was "let before" is the word of the one that answered.
+    assert!(one[0].all.len() > 1 && one[0].all.contains(&new[0]), "{:?}", one[0].all);
     // One of two says that it asks for nothing new, or that the owner let more before.
     let let_ = state["let"].clone();
     for lie in [with(&|state| state["waiting"][0]["asks"] = let_.clone()), with(&|state| state["let"] = state["waiting"][0]["asks"].clone())] {
