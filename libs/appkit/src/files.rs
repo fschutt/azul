@@ -12,7 +12,10 @@
 
 use std::path::{Path, PathBuf};
 
-use azul_pim::write_queue::{CloseHold, MainClose};
+use azul_pim::{
+    shared_files::{self, Base, Checked},
+    write_queue::{CloseHold, MainClose, Write},
+};
 use azul_storage::{key::System, Drive, DriveError};
 
 use crate::safe_write::{self, Landed, Was};
@@ -28,6 +31,14 @@ pub enum FileJob {
     /// Create the file, under the next free name when there is one already (`Report (2).pdf`). For exports. The answer is
     /// [`FileOutcome::Put`] with the key it got.
     PutNew { key: String, bytes: Vec<u8> },
+    /// Write a file of the shared task store that was `base` when the app read it (`None`: a new task):
+    /// what another app or device changed in it since is merged in (`azul_pim::shared_files`). Its
+    /// outcome is a [`FileOutcome::Put`].
+    PutTask {
+        key: String,
+        bytes: Vec<u8>,
+        base: Option<Vec<u8>>,
+    },
     /// Read the file; a missing file is not an error (`Ok(None)`).
     Get { key: String },
     /// Read every file under `prefix` (any depth) whose key ends with `suffix`.
@@ -152,6 +163,18 @@ pub fn run_job(drive: &dyn Drive, job: FileJob) -> FileOutcome {
             Ok(key) => FileOutcome::Put { key, result: Ok(()) },
             Err(e) => FileOutcome::Put { key, result: Err(e.to_string()) },
         },
+        FileJob::PutTask { key, bytes, base } => {
+            let batch = vec![Checked {
+                write: Write::Put { key: key.clone(), bytes },
+                base: base.map_or(Base::Absent, Base::Bytes),
+                after: None,
+                waits: false,
+                damaged: None,
+            }];
+            let saved = shared_files::save(drive, batch, azul_pim::task_merge::merge_file);
+            let result = saved.failed.into_iter().next().map_or(Ok(()), |(_, why)| Err(why));
+            FileOutcome::Put { key, result }
+        }
         FileJob::Get { key } => {
             let result = match drive.get(&key) {
                 Ok(bytes) => Ok(Some(bytes)),
