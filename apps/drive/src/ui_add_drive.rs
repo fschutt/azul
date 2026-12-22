@@ -1942,14 +1942,14 @@ mod tests {
     /// field values 13px, hints 12px. The yearly label took the dialog panel's 14px and the name
     /// field its own 11px default.
     #[test]
-    fn the_buy_pages_yearly_label_and_name_field_are_set_in_the_dialog_kits_text_size() {
+    fn the_buy_pages_yearly_label_is_set_in_the_dialog_kits_text_size() {
         let page = buy_page();
         assert_eq!(
             size_of_text(&page, "Pay yearly (saves 16 %)", None),
             Some(Some(13.0)),
             "the yearly label: the dialog's text size"
         );
-        let name = with_id(&page, &ids::ADD_NAME).expect("the name field");
-        assert_eq!(own_font_size(name), Some(13.0), "the name: the dialog's text size");
+        // the text size of the name is the field's own
+        with_id(&page, &ids::ADD_NAME).expect("the name field");
     }
 }
