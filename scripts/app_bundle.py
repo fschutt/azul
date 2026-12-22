@@ -71,14 +71,45 @@ ENTITLEMENTS = {
 }
 
 
-def macos_entitlements(meta):
-    """The entitlements of the app, as a dict: the ones of the kinds it uses."""
-    return {ENTITLEMENTS[kind]: True for kind, _ in meta.permissions if kind in ENTITLEMENTS}
+# The keychain access groups of our programs, behind the id of the team: one for each service of libs/storage/src/keyring_places.rs (a test compares
+# them). The programs that name a group share the items of that service, and macOS asks nobody about them. The services of the command line programs
+# (azproxy, azci) are not here: a program without a bundle cannot have the entitlement and would not find its items. It is a restricted entitlement:
+# Apple's profile for the app has to allow it, else macOS does not start the app.
+KEYCHAIN_GROUPS = ["io.azlin.workspace", "io.azlin.ssh", "io.azlin.mail", "io.azlin.storage", "io.azlin.git", "io.azlin.hosting", "io.azlin.ai"]
 
 
-def codesign_app(codesign, app, libs, meta, identity=None):
+def profile_allows(meta, profile):
+    """The entitlements that the provisioning profile `profile` (a file from developer.apple.com, "Developer ID") lets the app claim: its id, its team
+    and the shared keychain groups. A profile that is of another app, or without the groups, is an error."""
+    raw = pathlib.Path(profile).read_bytes()
+    start, end = raw.find(b"<?xml"), raw.find(b"</plist>")
+    if start < 0 or end < 0:
+        raise app_meta.MetaError(f"{profile} is no provisioning profile")
+    said = plistlib.loads(raw[start:end + len(b"</plist>")])
+    team = (said.get("TeamIdentifier") or [""])[0]
+    allowed = said.get("Entitlements") or {}
+    ours, groups = f"{team}.{meta.id}", [f"{team}.{group}" for group in KEYCHAIN_GROUPS]
+    fits = lambda pattern, name: pattern == name or (pattern.endswith("*") and name.startswith(pattern[:-1]))
+    if not team or not fits(allowed.get("com.apple.application-identifier", ""), ours):
+        raise app_meta.MetaError(f"{profile} is not for {meta.id}: it is for {allowed.get('com.apple.application-identifier', 'no app')}")
+    left = [group for group in groups if not any(fits(pattern, group) for pattern in allowed.get("keychain-access-groups") or [])]
+    if left:
+        raise app_meta.MetaError(f"{profile} does not allow the keychain group {left[0]}: switch on Keychain Sharing for {meta.id} and make the profile again")
+    return {"com.apple.application-identifier": ours, "com.apple.developer.team-identifier": team, "keychain-access-groups": groups}
+
+
+def macos_entitlements(meta, profile=None):
+    """The entitlements of the app, as a dict: the ones of the kinds it uses, and with a provisioning profile the shared keychain."""
+    return {**{ENTITLEMENTS[kind]: True for kind, _ in meta.permissions if kind in ENTITLEMENTS}, **(profile_allows(meta, profile) if profile else {})}
+
+
+def codesign_app(codesign, app, libs, meta, identity=None, profile=None):
     """Signs the .app inside out: the signature of the bundle seals the ones of the libraries. Without `identity` ad hoc, which is enough on the
-    Mac that made it. With one ("Developer ID Application: ...") under the hardened runtime, with the time of Apple and the entitlements of the app."""
+    Mac that made it. With one ("Developer ID Application: ...") under the hardened runtime, with the time of Apple and the entitlements of the app.
+    `profile`: Apple's provisioning profile for the app, which goes into it: its keychain items are shared with our other programs then. Without one
+    the app keeps them in the login keychain, where macOS asks about the items of another program."""
+    if profile and not identity:
+        raise app_meta.MetaError("a provisioning profile belongs to an app that is signed with the certificate of the team")
     def run(*command):
         try:
             subprocess.run([codesign, *command], check=True, capture_output=True, text=True)
@@ -94,15 +125,17 @@ def codesign_app(codesign, app, libs, meta, identity=None):
             run(*sign, str(target))
         with tempfile.TemporaryDirectory(prefix="entitlements-") as work:
             wanted = pathlib.Path(work) / "entitlements.plist"
-            wanted.write_bytes(plistlib.dumps(macos_entitlements(meta)))
+            wanted.write_bytes(plistlib.dumps(macos_entitlements(meta, profile)))
+            if profile:
+                shutil.copyfile(profile, pathlib.Path(app) / "Contents" / "embedded.provisionprofile")
             run(*sign, "--entitlements", str(wanted), str(app))
     run("--verify", "--strict", str(app))
 
 
-def macos_app(meta, program, out, libs=(), version="", build="1", deployment_target="", icons=None, sign=True, identity=None, resources=()):
+def macos_app(meta, program, out, libs=(), version="", build="1", deployment_target="", icons=None, sign=True, identity=None, resources=(), profile=None):
     """<out>/<Name>.app with the program, the libraries `libs` [(file, name)] next to it, the files `resources` [(file, path)] in Resources, Info.plist, the icon
     and the names of every language.
-    `identity`: the certificate that signs it; ad hoc without one."""
+    `identity`: the certificate that signs it; ad hoc without one. `profile`: see codesign_app."""
     icon = app_icons.icon_files(meta, "macos", icons or made_icons())      # first: without an icon there is no app
     codesign = shutil.which("codesign") if sign else None
     if sign and not codesign:
@@ -127,7 +160,7 @@ def macos_app(meta, program, out, libs=(), version="", build="1", deployment_tar
     for path in copied:
         path.chmod(0o755)
     if codesign:
-        codesign_app(codesign, app, copied[:-1], meta, identity)
+        codesign_app(codesign, app, copied[:-1], meta, identity, profile)
     return app
 
 

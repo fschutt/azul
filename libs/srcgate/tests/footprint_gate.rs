@@ -133,9 +133,15 @@ const ALLOWED: &[Allow] = &[
     Allow::exactly(
         "libs/storage-azul/src/azul_keyring.rs",
         BUILT_BY_HAND,
-        2,
-        "azlin_keyring_of: the one place (`new` for a keyring that may ask, `quiet` for one that never does), \
-         handed out behind a KeyringGate",
+        1,
+        "keyring_in: the one place, handed out behind a KeyringGate",
+    ),
+    Allow::exactly(
+        "libs/storage/src/keyring_places.rs",
+        BY_HAND,
+        6,
+        "the list of the places: it says by the start of a name which service of the system's keyring an entry is in and what the \
+         system calls it; it makes no entry's name",
     ),
     Allow::exactly(
         "apps/drive/src/recovery_health.rs",

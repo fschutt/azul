@@ -377,7 +377,7 @@ pub(crate) fn account_saved(
         .and_then(|e| e.dkim_new_key.take())
         .map(|pair| pair.private_pem);
     if let Some(key) = new_dkim_key {
-        crate::remember_dkim_key(s, info, &account.id, key);
+        crate::remember_dkim_key(s, info, &app, &account.id, key);
     }
     // The key of a relay service typed in the editor: into the keyring and memory.
     let new_relay_key = s.editor.as_mut().and_then(|e| {
@@ -386,7 +386,7 @@ pub(crate) fn account_saved(
         typed
     });
     if let Some(key) = new_relay_key {
-        crate::remember_relay_key(s, info, &account.id, key);
+        crate::remember_relay_key(s, info, &app, &account.id, key);
     }
     let index = match s.accounts.iter().position(|a| a.id == account.id) {
         Some(i) => {
@@ -399,7 +399,7 @@ pub(crate) fn account_saved(
         }
     };
     if let Some(secret) = typed {
-        crate::remember_secret(s, info, &account, secret);
+        crate::remember_secret(s, info, &app, &account, secret);
     }
     s.editor = None;
     s.backstage = None;

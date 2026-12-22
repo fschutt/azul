@@ -31992,7 +31992,7 @@
                             "keyring_store_in": {
                                 "doc": [
                                     "`keyring_store` in `namespace`: the entries apps share (the",
-                                    "Azlin apps' `io.azlin.shared`) live in the namespace they all name."
+                                    "apps that name `com.example.shared`) live in the namespace they all name."
                                 ],
                                 "fn_args": [
                                     {
@@ -272149,6 +272149,130 @@
                                     ]
                                 },
                                 "fn_body": "azul_dll::unified::keyring::Keyring::support(protection)"
+                            },
+                            "store_protected_blocking_in": {
+                                "doc": [
+                                    "Stores `secret` under `key` in `namespace` behind `protection`, on this thread, which may show the",
+                                    "system's sheet: call it from the user's action. `prompt` names the item in the system's keyring",
+                                    "(`item_label`) and is the text of the sheet."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "namespace": "KeyringNamespace"
+                                    },
+                                    {
+                                        "key": "String"
+                                    },
+                                    {
+                                        "secret": "String"
+                                    },
+                                    {
+                                        "protection": "KeyringProtection"
+                                    },
+                                    {
+                                        "prompt": "KeyringPrompt"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "namespace": [
+                                        "Namespace parameter (`KeyringNamespace`, passed as `KeyringNamespace`)."
+                                    ],
+                                    "key": [
+                                        "Lookup or entry key string (for example `\"theme\"`)."
+                                    ],
+                                    "secret": [
+                                        "Secret string (for example `\"Hello\"`)."
+                                    ],
+                                    "protection": [
+                                        "Protection parameter (`KeyringProtection`, passed as `KeyringProtection`)."
+                                    ],
+                                    "prompt": [
+                                        "Prompt parameter (`KeyringPrompt`, passed as `KeyringPrompt`)."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "KeyringResult",
+                                    "doc": [
+                                        "Resulting `KeyringResult` value from `Keyring::store_protected_blocking_in`."
+                                    ]
+                                },
+                                "fn_body": "azul_dll::unified::keyring::Keyring::store_protected_blocking_in(namespace, key, secret, protection, prompt)"
+                            },
+                            "unlock_blocking_in": {
+                                "doc": [
+                                    "Reads the secret stored under `key` in `namespace`, on this thread, behind the user check its",
+                                    "protection asks, with the text of `prompt`. An unprotected item is read plainly."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "namespace": "KeyringNamespace"
+                                    },
+                                    {
+                                        "key": "String"
+                                    },
+                                    {
+                                        "prompt": "KeyringPrompt"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "namespace": [
+                                        "Namespace parameter (`KeyringNamespace`, passed as `KeyringNamespace`)."
+                                    ],
+                                    "key": [
+                                        "Lookup or entry key string (for example `\"theme\"`)."
+                                    ],
+                                    "prompt": [
+                                        "Prompt parameter (`KeyringPrompt`, passed as `KeyringPrompt`)."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "KeyringResult",
+                                    "doc": [
+                                        "Resulting `KeyringResult` value from `Keyring::unlock_blocking_in`."
+                                    ]
+                                },
+                                "fn_body": "azul_dll::unified::keyring::Keyring::unlock_blocking_in(namespace, key, prompt)"
+                            },
+                            "store_named_quietly_in": {
+                                "doc": [
+                                    "`store_quietly_in` for an item with a name: `prompt` names it in the system's keyring",
+                                    "(`item_label`). No sheet is shown."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "namespace": "KeyringNamespace"
+                                    },
+                                    {
+                                        "key": "String"
+                                    },
+                                    {
+                                        "secret": "String"
+                                    },
+                                    {
+                                        "prompt": "KeyringPrompt"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "namespace": [
+                                        "Namespace parameter (`KeyringNamespace`, passed as `KeyringNamespace`)."
+                                    ],
+                                    "key": [
+                                        "Lookup or entry key string (for example `\"theme\"`)."
+                                    ],
+                                    "secret": [
+                                        "Secret string (for example `\"Hello\"`)."
+                                    ],
+                                    "prompt": [
+                                        "Prompt parameter (`KeyringPrompt`, passed as `KeyringPrompt`)."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "KeyringResult",
+                                    "doc": [
+                                        "Resulting `KeyringResult` value from `Keyring::store_named_quietly_in`."
+                                    ]
+                                },
+                                "fn_body": "azul_dll::unified::keyring::Keyring::store_named_quietly_in(namespace, key, secret, prompt)"
                             }
                         },
                         "repr": "C"
@@ -272200,7 +272324,7 @@
                             },
                             "create": {
                                 "doc": [
-                                    "The namespace `service` (reverse-DNS, `io.azlin.shared`); an empty one",
+                                    "The namespace `service` (reverse-DNS, `com.example.shared`); an empty one",
                                     "is the app's own."
                                 ],
                                 "fn_args": [
@@ -272293,7 +272417,7 @@
                             "Android `PromptInfo`, Windows Hello, or polkit).",
                             "",
                             "Empty `reason` defaults to `\"Unlock\"` with the app name; empty `cancel_label` uses the",
-                            "localized system cancel label."
+                            "localized system cancel label. `item_label` names the item itself when it is stored."
                         ],
                         "external": "azul_core::keyring::KeyringPrompt",
                         "derive": [
@@ -272315,6 +272439,14 @@
                                     "type": "String",
                                     "doc": [
                                         "The sheet's cancel button (\"Use password\"); empty: the platform's own."
+                                    ]
+                                },
+                                "item_label": {
+                                    "type": "String",
+                                    "doc": [
+                                        "The name of the item in plain words (\"Notes: password of anna@example.org\"), for a store.",
+                                        "The system lists the item under it (macOS, Windows, Linux), and macOS and Linux show it",
+                                        "when they ask about the item; empty: the service."
                                     ]
                                 }
                             }
@@ -272368,6 +272500,32 @@
                                     ]
                                 },
                                 "fn_body": "object.with_cancel_label(cancel_label)"
+                            },
+                            "with_item_label": {
+                                "doc": [
+                                    "The same prompt for an item called `item_label` in the system's keyring. macOS shows the",
+                                    "name an item was first stored with, so give it from the first store on."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "item_label": "String"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "item_label": [
+                                        "Name of the item (for example `\"Notes: password of anna@example.org\"`)."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "KeyringPrompt",
+                                    "doc": [
+                                        "Updated `KeyringPrompt` with `item label` configured, allowing chained builder calls."
+                                    ]
+                                },
+                                "fn_body": "object.with_item_label(item_label)"
                             }
                         },
                         "repr": "C"

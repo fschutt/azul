@@ -169,6 +169,7 @@ pub(crate) enum WsJob {
     /// What the jobs of the runners cost.
     Times(Box<crate::ws_times::Job>),
     Recovery(Box<crate::ws_recovery::Job>),
+    Account(Box<crate::ws_accounts::Job>),
     /// Look at the steps of the install on the server, change nothing.
     LookInstall { server: String, target: Target, domain: String, services: Services },
     /// Do one step of the install again (a press of "Apply this step" or "Put it back").
@@ -240,6 +241,7 @@ impl WsJob {
             WsJob::Access(_) => "access",
             WsJob::Times(_) => "times",
             WsJob::Recovery(_) => "recovery",
+            WsJob::Account(_) => "account",
             WsJob::Monitor(_) => "monitor",
             WsJob::LookInstall { .. } => "look-install",
             WsJob::ApplyStep { .. } => "apply-step",
@@ -345,6 +347,7 @@ pub(crate) enum WsResult {
     Access(Box<crate::ws_access::Answer>),
     Times(Box<crate::ws_times::Answer>),
     Recovery(crate::ws_recovery::Answer),
+    Account(Box<crate::ws_accounts::Answer>),
     /// One step of the install began, ended or stopped (sent while the job still runs).
     InstallStep { server: String, step: StepId, status: StepStatus },
     /// The install ended; `install` is what the steps came to.
@@ -793,6 +796,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::Requests(job) => WsResult::Requests(Box::new(crate::ws_host_requests::run(*job))),
         WsJob::Times(job) => WsResult::Times(Box::new(crate::ws_times::run(*job))),
         WsJob::Recovery(job) => WsResult::Recovery(crate::ws_recovery::run(*job)),
+        WsJob::Account(job) => WsResult::Account(Box::new(crate::ws_accounts::run(&job, limits))),
         WsJob::Databases(job) => WsResult::Databases(Box::new(crate::ws_databases::run(*job))),
         WsJob::Access(job) => WsResult::Access(Box::new(crate::ws_access::run(*job, &mut |answer| emit(WsResult::Access(Box::new(answer)))))),
         WsJob::LookInstall { server, target, domain, services } => {
@@ -1122,6 +1126,7 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
         WsResult::Requests(answer) => crate::ws_host_requests::apply(ws, *answer),
         WsResult::Times(answer) => crate::ws_host_times::apply(ws, *answer),
         WsResult::Recovery(answer) => crate::ws_recovery::apply(ws, answer),
+        WsResult::Account(answer) => crate::ws_accounts::apply(ws, *answer),
         WsResult::Databases(answer) => crate::ws_host_databases::apply(ws, *answer),
         WsResult::Access(answer) => crate::ws_access::apply(ws, *answer),
         WsResult::InstallLooked { server, result, at, .. } => {

@@ -79,6 +79,8 @@ pub mod key;
 /// A private key that was a file: in the keyring, with a reference in its place.
 pub mod key_file;
 pub mod keyring;
+/// The service and the name of every entry of the Azlin programs in the system's keyring.
+pub mod keyring_places;
 /// Named maximums for numbers somebody else wrote: what an object may weigh before it is read.
 pub mod limits;
 pub mod local;

@@ -11,9 +11,10 @@ use std::{
 use azul::prelude::*;
 use azul_appkit::{l10n::t, pieces};
 use azul_crypto::rng::OsRng;
-use azul_storage::keyring::{KeyringError, KeyringStore, Protection};
+use azul_storage::keyring::{KeyringError, KeyringStore, Protection, Remake};
 use azworkspace_core::{
     account::{self, ACCOUNT_KEY_NAME},
+    accounts_here::AccountsHere,
     admin_model::Workspace,
     key_store::KeyStore,
     recovery::{self, CopyKey, RecoveryFile},
@@ -45,14 +46,18 @@ pub(crate) struct Proof {
     copies: CopyKey,
     /// When the newest code was made, as the keyring says. `None`: it knows of none.
     newest: Option<u64>,
+    /// The keyring said what it knows of the newest code. It is asked quietly: a sign-in asks the person for the key and nothing else.
+    is_newest_known: bool,
 }
 
 impl Proof {
-    /// Blocking: it reads the keyring.
-    pub(crate) fn of(store: &dyn KeyStore) -> Outcome<Proof> {
+    /// Blocking: it reads the keyring. `store` has given the key of the account already; `quiet` is the one that asks the person nothing.
+    pub(crate) fn of(store: &dyn KeyStore, quiet: &dyn KeyStore) -> Outcome<Proof> {
         let key = store.get(ACCOUNT_KEY_NAME)?.ok_or_else(|| Words::new("azworkspace-login-no-key"))?;
-        let newest = store.get(NEWEST)?.and_then(|text| text.expose().trim().parse().ok());
-        Ok(Proof { copies: CopyKey::of(&key)?, newest })
+        let newest = quiet.get(NEWEST);
+        let is_newest_known = newest.is_ok();
+        let newest = newest.ok().flatten().and_then(|text| text.expose().trim().parse().ok());
+        Ok(Proof { copies: CopyKey::of(&key)?, newest, is_newest_known })
     }
 }
 
@@ -75,6 +80,7 @@ impl Proven {
     fn set_newest(&self, made: u64) {
         if let Some((_, proof)) = self.account.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
             proof.newest = Some(made);
+            proof.is_newest_known = true;
         }
     }
 
@@ -97,9 +103,11 @@ impl WithCopy {
         Arc::new(WithCopy { below, service, dir, proven })
     }
 
-    /// The copy goes before its key does: one that stayed would bring an old key back. When it cannot go, the key stays as it is.
+    /// The copy goes before its key does: one that stayed would bring an old key back. When it cannot go, the key stays as it is. The copy of
+    /// the account's own key always stays: it is what the code brings back when this computer forgets the account, and without it the file
+    /// opens for nobody.
     fn drop_copy(&self, name: &str) -> Result<(), KeyringError> {
-        if name == NEWEST {
+        if name == NEWEST || name == ACCOUNT_KEY_NAME {
             return Ok(());
         }
         let _turn = self.proven.turn();
@@ -148,6 +156,22 @@ impl KeyringStore for WithCopy {
     fn delete(&self, key: &str) -> Result<(), KeyringError> {
         self.drop_copy(key)?;
         self.below.delete(key)
+    }
+
+    fn called(&self, key: &str, name: &str, reason: &str) {
+        self.below.called(key, name, reason);
+    }
+
+    fn remake(&self, key: &str, secret: &str, how: Remake) -> Result<(), KeyringError> {
+        self.below.remake(key, secret, how)
+    }
+
+    fn could_be_bound(&self, key: &str) -> bool {
+        self.below.could_be_bound(key)
+    }
+
+    fn look(&self, key: &str) -> Result<Option<String>, KeyringError> {
+        self.below.look(key)
     }
 
     fn protection(&self) -> Protection {
@@ -199,18 +223,25 @@ fn names(workspace: &Workspace) -> Vec<(String, String)> {
     names
 }
 
-/// Puts a copy of each key that is in the keyrings and not whole in `file` into it. Answers how many.
-fn fill(file: &mut RecoveryFile, names: &[(String, String)], keyrings: &Keyrings, copies: &CopyKey) -> Result<usize, Words> {
-    let mut count = 0;
+/// Puts a copy of each key that is in the keyrings and not whole in `file` into it. Answers how many, and how many have none still.
+/// `by_itself`: nobody asked for it, and one that the keyring does not give without a question is counted and left.
+fn fill(file: &mut RecoveryFile, names: &[(String, String)], keyrings: &Keyrings, copies: &CopyKey, by_itself: bool) -> Result<(usize, usize), Words> {
+    let (mut count, mut left) = (0, 0);
     for (service, name) in names {
         let Some(keyring) = keyrings.of(service).filter(|_| !file.holds(service, name, copies)) else { continue };
-        let found = keyring.get(name).map_err(|_| Words::new("azworkspace-key-store-failed").arg("name", name))?.map(Zeroizing::new);
+        let found = match keyring.get(name) {
+            Err(_) if by_itself => {
+                left += 1;
+                None
+            }
+            found => found.map_err(|_| Words::new("azworkspace-key-store-failed").arg("name", name))?.map(Zeroizing::new),
+        };
         if let Some(secret) = found {
             file.keep(service, name, &secret, copies, &mut OsRng)?;
             count += 1;
         }
     }
-    Ok(count)
+    Ok((count, left))
 }
 
 // ---- the work ----
@@ -220,6 +251,10 @@ fn fill(file: &mut RecoveryFile, names: &[(String, String)], keyrings: &Keyrings
 pub(crate) struct Job {
     /// `None`: only the missing copies.
     code: Option<Zeroizing<String>>,
+    /// Nobody pressed a button for it: nothing is asked.
+    by_itself: bool,
+    /// How many keys have no copy after it.
+    left: Arc<std::sync::atomic::AtomicUsize>,
     keyrings: Keyrings,
     names: Vec<(String, String)>,
     stores: Arc<dyn SecretStores>,
@@ -233,13 +268,16 @@ pub(crate) struct Job {
 #[derive(Clone, Debug)]
 pub(crate) struct Answer {
     is_new: bool,
+    /// How many keys have no copy for the code.
+    left: usize,
     /// What the person has to know of it.
     result: Result<Option<Words>, Words>,
 }
 
 /// Runs `job`. Blocking: it reads the keys.
 pub(crate) fn run(job: Job) -> Answer {
-    Answer { is_new: job.code.is_some(), result: make(&job) }
+    let result = make(&job);
+    Answer { is_new: job.code.is_some(), left: job.left.load(std::sync::atomic::Ordering::SeqCst), result }
 }
 
 fn failed(name: &str) -> Words {
@@ -261,10 +299,12 @@ fn make(job: &Job) -> Result<Option<Words>, Words> {
     names.extend(stores.into_iter().flat_map(|store| [format!("token:{}@{}", store.name, store.address), store.keyring_id]).map(|name| (CI.to_string(), name)));
     let Some(code) = &job.code else {
         let Some((mut file, proof)) = mine(&job.dir, &job.proven) else { return Ok(None) };
-        if fill(&mut file, &names, &job.keyrings, &proof.copies)? > 0 {
+        let (count, left) = fill(&mut file, &names, &job.keyrings, &proof.copies, job.by_itself)?;
+        if count > 0 {
             recovery::save(&job.dir, &file)?;
         }
-        if proof.newest.is_none() {
+        job.left.store(left, std::sync::atomic::Ordering::SeqCst);
+        if proof.newest.is_none() && proof.is_newest_known {
             newest_is(&file, shared, &job.proven)?;
         }
         return Ok(None);
@@ -281,13 +321,13 @@ fn make(job: &Job) -> Result<Option<Words>, Words> {
     let before: Vec<(String, String)> = older.iter().flat_map(|file| &file.kept).map(|kept| (kept.service.clone(), kept.name.clone())).collect();
     names.extend(before.iter().cloned());
     let mut file = RecoveryFile::new(code, &id, &keys, &mut OsRng, job.now)?;
-    fill(&mut file, &names, &job.keyrings, &copies)?;
+    fill(&mut file, &names, &job.keyrings, &copies, false)?;
     let left: Vec<&str> = before.iter().filter(|(service, name)| !file.has(service, name)).map(|(_, name)| name.as_str()).collect();
     // The older code opens the older file. It stays only when something is in it that nothing else has: somebody may have seen that code.
     let is_needed = !left.is_empty() || older.as_ref().is_none_or(|older| older.account != id);
     let aside = if is_needed { recovery::put_aside(&job.dir, job.now)? } else { None };
     recovery::save(&job.dir, &file)?;
-    job.proven.set(Some((id, Proof { copies, newest: None })));
+    job.proven.set(Some((id, Proof { copies, newest: None, is_newest_known: true })));
     newest_is(&file, shared, &job.proven)?;
     Ok((!left.is_empty()).then(|| Words::new("azworkspace-recovery-left").arg("keys", left.join(", ")).arg("file", aside.unwrap_or_default())))
 }
@@ -297,6 +337,16 @@ fn newest_is(file: &RecoveryFile, shared: &Arc<dyn KeyringStore>, proven: &Prove
     shared.set(NEWEST, &file.made.to_string()).map_err(|_| failed(NEWEST))?;
     proven.set_newest(file.made);
     Ok(())
+}
+
+/// Whether the recovery file in `dir` is the one of the newest code of `id`, and brings the account back: asked, with the keyring that may ask the
+/// person, before this computer forgets the account. Blocking.
+pub(crate) fn brings_back(dir: &std::path::Path, id: &str, shared: &dyn KeyringStore) -> bool {
+    let Ok(Some(file)) = recovery::load(dir) else { return false };
+    let Ok(Some(account)) = account::load_file(dir) else { return false };
+    let Ok(newest) = shared.get(NEWEST) else { return false };
+    let is_newest = newest.and_then(|made| made.trim().parse::<u64>().ok()).is_none_or(|made| made == file.made);
+    account.key_id() == id && file.is_of(&account.public) && is_newest && file.has(SHARED, ACCOUNT_KEY_NAME)
 }
 
 /// Brings the keys back with the code: each goes into its keyring, unless there is one already. The key of the account goes in last: until then nobody is
@@ -317,10 +367,26 @@ pub(crate) fn restore(dir: &std::path::Path, code: &str, keyrings: &Keyrings) ->
             Some(_) => left.push(key.name.clone()),
         }
     }
-    let there = keyrings.shared.get(ACCOUNT_KEY_NAME).map_err(|_| failed(ACCOUNT_KEY_NAME))?.map(Zeroizing::new);
+    let there = match keyrings.shared.get(ACCOUNT_KEY_NAME) {
+        // another build of the program on this Mac has a key of its own; this one gets the one of the code
+        Err(KeyringError::Failed(why)) if why == azul_storage::keyring_places::ELSEWHERE => None,
+        found => found.map_err(|_| failed(ACCOUNT_KEY_NAME))?.map(Zeroizing::new),
+    };
     if let Some(other) = there.filter(|there| there.as_str() != opened.account.expose()) {
-        let aside = keys_of_text(&Secret::new(&other)).map_or_else(|_| String::from("unreadable"), |keys| keys.verify_keys().bundle_id().to_hex());
-        keyrings.shared.set(&format!("{ACCOUNT_KEY_NAME}-{aside}"), &other).map_err(|_| failed(ACCOUNT_KEY_NAME))?;
+        let keys = keys_of_text(&Secret::new(&other)).ok();
+        let aside = keys.as_ref().map_or_else(|| String::from("unreadable"), |keys| keys.verify_keys().bundle_id().to_hex());
+        let entry = format!("{ACCOUNT_KEY_NAME}-{aside}");
+        keyrings.shared.set(&entry, &other).map_err(|_| failed(ACCOUNT_KEY_NAME))?;
+        // the page that signs in lists it under its name
+        let mut here = AccountsHere::load(dir);
+        if let Some(keys) = &keys {
+            // one that never signed in since the list exists is noted now, or nobody would find its key again
+            if here.get(&aside).is_none() {
+                here.know(&account::file_of_keys(keys, file.made), &entry, false);
+            }
+        }
+        here.put_aside(&aside, &entry);
+        let _unlisted = here.save(dir, &azworkspace_core::limits::Limits::default());
     }
     keyrings.shared.set(NEWEST, &file.made.to_string()).map_err(|_| failed(NEWEST))?;
     keyrings.shared.set(ACCOUNT_KEY_NAME, opened.account.expose()).map_err(|_| failed(ACCOUNT_KEY_NAME))?;
@@ -340,6 +406,8 @@ pub(crate) struct RecoveryUi {
     pub(crate) is_there: bool,
     /// The code is asked for on the login screen.
     pub(crate) asks: bool,
+    /// How many keys of this computer have no copy for the code.
+    pub(crate) left: usize,
     pub(crate) problem: Option<Words>,
 }
 
@@ -356,6 +424,8 @@ pub(crate) enum RecoveryAct {
     Copy,
     /// The code was written down and typed again.
     Save,
+    /// Copies the keys that have no copy yet. The system may ask for each.
+    CopyRest,
 }
 
 impl Ws {
@@ -378,7 +448,14 @@ impl Ws {
     }
 
     fn recovery_job(&self, code: Option<Zeroizing<String>>) -> WsJob {
-        WsJob::Recovery(Box::new(Job { code, keyrings: self.services.keyrings(), names: names(&self.workspace), stores: self.services.secrets.stores.clone(), dir: self.dir.clone(), account: self.login.signed_in_id().map(str::to_string), proven: self.services.proven.clone(), now: azul_appkit::update::unix_now() }))
+        self.copy_job(code, false)
+    }
+
+    /// `asks`: the person pressed the button for the missing copies, and the system may ask.
+    fn copy_job(&self, code: Option<Zeroizing<String>>, asks: bool) -> WsJob {
+        let by_itself = code.is_none() && !asks;
+        let keyrings = if by_itself { self.services.quiet_keyrings() } else { self.services.keyrings() };
+        WsJob::Recovery(Box::new(Job { code, by_itself, left: Arc::default(), keyrings, names: names(&self.workspace), stores: self.services.secrets.stores.clone(), dir: self.dir.clone(), account: self.login.signed_in_id().map(str::to_string), proven: self.services.proven.clone(), now: azul_appkit::update::unix_now() }))
     }
 }
 
@@ -395,6 +472,10 @@ pub(crate) fn reduce(ws: &mut Ws, act: RecoveryAct, out: &mut Vec<Effect>) {
             Err(words) => ws.notice = Some(words),
         },
         RecoveryAct::Copy => out.extend(ws.recovery.code.as_ref().map(|code| Effect::Copy(code.to_string()))),
+        RecoveryAct::CopyRest => {
+            let job = ws.copy_job(None, true);
+            work(ws, "azworkspace-busy-recovery", job, out);
+        }
         RecoveryAct::Save => {
             let Some(code) = ws.recovery.code.clone() else { return };
             if !recovery::is_same(&ws.drafts.recovery_code, &code) {
@@ -419,6 +500,9 @@ pub(crate) fn after_sign_in(ws: &mut Ws, account: &str, proof: Proof) -> Vec<WsJ
 
 /// Puts the answer into the window.
 pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
+    if answer.result.is_ok() {
+        ws.recovery.left = answer.left;
+    }
     match answer.result {
         Ok(said) if answer.is_new => {
             (ws.recovery.is_made, ws.recovery.is_there) = (Some(true), true);
@@ -447,7 +531,19 @@ pub(crate) fn setting(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     let state = if is_made { "azworkspace-recovery-there" } else { ws.recovery_line().unwrap_or("azworkspace-recovery-needed") };
     let label = if ws.recovery.is_there { "azworkspace-recovery-new" } else { "azworkspace-recovery-make" };
     let level = if is_made { azworkspace_core::checks::Level::Ok } else { azworkspace_core::checks::Level::Warn };
-    vec![pieces::flex_row("gap: 10px; align-items: center;", vec![dot(level), pieces::block("flex-grow: 1; font-size: 13px;", pieces::text(t(state))), button(app, label, "workspace-recovery-open", Act::Recovery(RecoveryAct::Open))])]
+    let mut rows = vec![pieces::flex_row("gap: 10px; align-items: center;", vec![dot(level), pieces::block("flex-grow: 1; font-size: 13px;", pieces::text(t(state))), button(app, label, "workspace-recovery-open", Act::Recovery(RecoveryAct::Open))])];
+    if is_made && ws.recovery.left > 0 {
+        let said = azul_appkit::l10n::t_args("azworkspace-recovery-rest", &[("count", azul_appkit::l10n::Arg::from(ws.recovery.left))]);
+        rows.push(pieces::flex_row(
+            "gap: 10px; align-items: center;",
+            vec![
+                dot(azworkspace_core::checks::Level::Warn),
+                pieces::block("flex-grow: 1; font-size: 13px;", pieces::text(said)),
+                button(app, "azworkspace-recovery-copy-rest", "workspace-recovery-rest", Act::Recovery(RecoveryAct::CopyRest)),
+            ],
+        ));
+    }
+    rows
 }
 
 /// The field for the code, on the sheet and on the login screen.

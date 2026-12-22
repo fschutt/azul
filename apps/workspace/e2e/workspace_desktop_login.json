@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_desktop_login",
-    "description": "The login screen on a desktop window (1280 x 800, flora): the name of the app, Create Account and Sign in on the left, a picture on the right half. The picture is the calendar miniature of the month from the Tres Riches Heures: April at the first start, November on a device that knows its account. Create Account signs in and the workspace opens. A screen that was locked for four seconds changes nothing, one that was locked for six asks for the sign-in. A refusal says its reason. Light and dark mode.",
+    "description": "The login screen on a desktop window (1280 x 800, flora): the name of the app, Create Account and Sign in on the left, a picture on the right half. The picture is the calendar miniature of the month from the Tres Riches Heures: April at the first start, November on a device that knows its account, which is named and has the one button. Create Account signs in and the workspace opens. A screen that was locked for four seconds changes nothing, one that was locked for six asks for the sign-in. A refusal says its reason. Light and dark mode.",
     "only_on": [
       "linux",
       "windows",
@@ -293,8 +293,12 @@
         "selector": "#workspace-login-form"
       },
       {
-        "op": "assert_exists",
+        "op": "assert_not_exists",
         "selector": "#workspace-login-create"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-account"
       },
       {
         "op": "assert_exists",
@@ -319,26 +323,6 @@
       {
         "op": "assert_response",
         "contains": "\"found\":true"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "Create Account"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "Sign in"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-login-account"
       },
       {
         "op": "print",
@@ -385,8 +369,12 @@
         "selector": "#workspace-login-form"
       },
       {
-        "op": "assert_exists",
+        "op": "assert_not_exists",
         "selector": "#workspace-login-create"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-account"
       },
       {
         "op": "assert_exists",
@@ -411,26 +399,6 @@
       {
         "op": "assert_response",
         "contains": "\"found\":true"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "Create Account"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "Sign in"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-login-account"
       },
       {
         "op": "assert_exists",
@@ -590,8 +558,12 @@
         "selector": "#workspace-login-form"
       },
       {
-        "op": "assert_exists",
+        "op": "assert_not_exists",
         "selector": "#workspace-login-create"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-account"
       },
       {
         "op": "assert_exists",
@@ -616,26 +588,6 @@
       {
         "op": "assert_response",
         "contains": "\"found\":true"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "Create Account"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "Sign in"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-login-account"
       },
       {
         "op": "print",

@@ -265,7 +265,17 @@ pub(crate) fn decode_meta(bytes: &[u8]) -> Option<(Level, Option<String>)> {
 /// The service of the meta item of `service`.
 #[must_use]
 pub(crate) fn meta_service(service: &str) -> String {
-    format!("{service}.azul-meta")
+    format!("{service}{META_END}")
+}
+
+/// What the service of a meta item ends with.
+const META_END: &str = ".azul-meta";
+
+/// The access group of `groups` for `service`, and for the meta items beside it: the one called `<team>.<service>`.
+#[must_use]
+pub(crate) fn group_of<'a>(groups: &'a [String], service: &str) -> Option<&'a str> {
+    let service = service.strip_suffix(META_END).unwrap_or(service);
+    groups.iter().map(String::as_str).find(|group| group.split_once('.').is_some_and(|(team, name)| !team.is_empty() && name == service))
 }
 
 #[cfg(test)]

@@ -131,7 +131,7 @@ fn a_new_account_in_a_copy_of_the_folder_stays_a_stranger() {
     let (made, session) = made_now();
     account::save_file(copy.path(), &made.file, &Limits::default()).unwrap();
     account::save_session(copy.path(), &session, &Limits::default()).unwrap();
-    crate::ws_host_login::apply(&mut ws, Answer { doing: Doing::Create, result: Ok((made, session.expires_at)), proof: None, said: None });
+    crate::ws_host_login::apply(&mut ws, Answer { doing: Doing::Create, result: Ok((made, session.expires_at)), proof: None, said: None, asks: false, accounts: None });
     assert!(ws.is_stranger());
     let ws = start(&copy);
     assert!(ws.is_stranger(), "after a restart too");
@@ -190,7 +190,7 @@ fn sign_in(ws: &mut Ws) -> String {
     let id = made.key_id.clone();
     account::save_file(&ws.dir, &made.file, &Limits::default()).unwrap();
     account::save_session(&ws.dir, &session, &Limits::default()).unwrap();
-    crate::ws_host_login::apply(ws, Answer { doing: Doing::Create, result: Ok((made, session.expires_at)), proof: None, said: None });
+    crate::ws_host_login::apply(ws, Answer { doing: Doing::Create, result: Ok((made, session.expires_at)), proof: None, said: None, asks: false, accounts: None });
     id
 }
 
@@ -266,7 +266,7 @@ fn whoever_makes_a_workspace_is_its_owner() {
     reduce(&mut ws, Act::Login(LoginAct::Create));
     let (made, session) = made_now();
     let anna = made.key_id.clone();
-    crate::ws_host_login::apply(&mut ws, Answer { doing: Doing::Create, result: Ok((made, session.expires_at)), proof: None, said: None });
+    crate::ws_host_login::apply(&mut ws, Answer { doing: Doing::Create, result: Ok((made, session.expires_at)), proof: None, said: None, asks: false, accounts: None });
     assert_eq!((ws.actor_role(), ws.workspace.maker.as_deref()), (Some(Role::Owner), Some(anna.as_str())));
     ws.workspace.add_domain("example.org", &Limits::default()).unwrap();
     for name in ["anna", "ben"] {
@@ -336,5 +336,5 @@ fn the_window_of_a_stranger_is_the_page_with_his_code() {
     let screen = crate::ws_login_ui::screen(&window.ws, &shared);
     assert!(find(&screen, "workspace-login-unknown").is_some() && find(&screen, "workspace-login-log-in").is_none());
     assert!(!is_off(&screen, "workspace-login-copy-code") && !is_off(&screen, "workspace-login-sign-out"));
-    assert!(find(&screen, "workspace-login-restore").is_some());
+    assert!(find(&screen, "workspace-login-code").is_none(), "no recovery file here: the code is not offered");
 }

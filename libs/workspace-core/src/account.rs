@@ -51,7 +51,11 @@ pub const ACCOUNT_KEY_NAME: &str = "azlin-workspace-account";
 /// The file of the account's public half, in the folder of the workspace.
 pub const ACCOUNT_FILE: &str = "account.json";
 /// The layout version of [`ACCOUNT_FILE`].
-pub const ACCOUNT_FILE_FMT: u8 = 1;
+///
+/// Version 2 has the form of version 1. It says that the key is in its own place in the keyring
+/// (`azul_storage::keyring_places`): a program of the time before finds no key where it looks, and with the
+/// newer file it asks for an update instead of offering a new account.
+pub const ACCOUNT_FILE_FMT: u8 = 2;
 /// The file that remembers a sign-in, in the folder of the workspace: signed, expiring, no secret.
 pub const SIGNED_IN_FILE: &str = "signed-in.json";
 /// The layout version of [`SIGNED_IN_FILE`] (v2 adds `expires_at` and `signature`).
@@ -204,7 +208,7 @@ pub fn save_file(dir: &Path, file: &AccountFile, limits: &Limits) -> Outcome<()>
 
 /// Writes `value` as the file `name` of `dir`: a new private file (`0o600` on Unix) next to the
 /// old one, then the rename.
-fn write_json<T: Serialize>(dir: &Path, name: &str, value: &T, limits: &Limits) -> Outcome<()> {
+pub(crate) fn write_json<T: Serialize>(dir: &Path, name: &str, value: &T, limits: &Limits) -> Outcome<()> {
     let failed = || Words::new("azworkspace-login-save-failed").arg("path", dir.display());
     let json = serde_json::to_vec_pretty(value).map_err(|_| failed())?;
     if json.len() > MAX_FILE_BYTES.min(limits.saved_file_bytes) {
@@ -361,6 +365,12 @@ fn prove(keys: &SigningKeys, file: &AccountFile, policy: &Policy, rng: &mut dyn 
     }
 }
 
+/// The account file of the private half `keys`, for a key that is found without one.
+#[must_use]
+pub fn file_of_keys(keys: &SigningKeys, created: u64) -> AccountFile {
+    file_of(keys, created)
+}
+
 fn file_of(keys: &SigningKeys, created: u64) -> AccountFile {
     AccountFile { header: Header::plain(Kind::File, ACCOUNT_FILE_FMT), public: PublicKeyFile::of(&keys.verify_keys()), created, passkeys: Vec::new() }
 }
@@ -398,7 +408,8 @@ fn log_in_keys(store: &dyn KeyStore, file: Option<&AccountFile>, policy: &Policy
             if keys.verify_keys().bundle_id().to_hex() != file.public.key_id {
                 return Err(Words::new("azworkspace-login-other-key"));
             }
-            file.clone()
+            // a file of an earlier layout version is written again in this one
+            AccountFile { header: Header::plain(Kind::File, ACCOUNT_FILE_FMT), ..file.clone() }
         }
         None => file_of(&keys, now),
     };

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use azworkspace_core::{account::create_now, admin_model::Workspace, key_store::MemoryKeyStore, limits::Limits, words::Words};
 
 use super::*;
-use crate::{has_id, ws::Services};
+use crate::{has_id, ws::Services, ws_login::LoginUi};
 
 /// The month of the tests: April, the couple with the rings.
 const MONTH: u32 = 4;
@@ -103,7 +103,7 @@ fn without_the_picture_the_form_has_the_window_alone() {
 }
 
 #[test]
-fn a_known_account_is_named_and_a_refusal_has_its_reason() {
+fn a_known_account_is_named_with_one_button_and_a_refusal_has_its_reason() {
     let _english = crate::l10n::in_english();
     let mut ws = window(false);
     let store = MemoryKeyStore::new();
@@ -111,14 +111,12 @@ fn a_known_account_is_named_and_a_refusal_has_its_reason() {
     assert_eq!(ws.login.leads(), Doing::LogIn);
     let dom = screen(&ws, &app());
     assert!(has_id(&dom, "workspace-login-account"));
-    let mut order = Vec::new();
-    ids_in_order(&dom, &["workspace-login-create", "workspace-login-log-in"], &mut order);
-    assert_eq!(order, ["workspace-login-log-in", "workspace-login-create"], "the device knows its account: Sign in leads");
+    assert!(has_id(&dom, "workspace-login-log-in") && !has_id(&dom, "workspace-login-create"), "the computer knows the account: that one signs in");
     ws.login.step = Step::Refused(Words::new("azworkspace-login-other-key"));
     assert!(has_id(&screen(&ws, &app()), "workspace-login-problem"));
-    // while a press works the buttons wait, and no line is added
+    // while a press works the button waits, and no line is added
     ws.login.step = Step::Working(Doing::LogIn);
     let dom = screen(&ws, &app());
-    assert!(!has_id(&dom, "workspace-login-problem"));
-    assert!(has_id(&dom, "workspace-login-create") && has_id(&dom, "workspace-login-log-in"));
+    assert!(!has_id(&dom, "workspace-login-problem") && !has_id(&dom, "workspace-login-asks"));
+    assert!(has_id(&dom, "workspace-login-log-in"));
 }

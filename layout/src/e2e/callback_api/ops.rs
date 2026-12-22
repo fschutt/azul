@@ -1365,7 +1365,7 @@ pub enum CallbackApiOp {
         secret: serde_json::Value,
     },
     /// `keyring_store` in `namespace`: the entries apps share (the
-    /// Azlin apps' `io.azlin.shared`) live in the namespace they all name.
+    /// apps that name `com.example.shared`) live in the namespace they all name.
     ///
     /// JSON: `{"op": "keyring_store_in", "namespace": "<service>", "key": "<text>", "secret": "<text>"}`
     KeyringStoreIn {

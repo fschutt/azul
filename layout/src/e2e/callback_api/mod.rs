@@ -652,7 +652,7 @@ fn prompt_text(v: &Value, field: &str, cx: &ArgCtx<'_>) -> Result<(AzString, AzS
 impl FromApiArg for azul_core::keyring::KeyringPrompt {
     fn from_api_arg(v: &Value, field: &str, cx: &ArgCtx<'_>) -> Result<Self, String> {
         let (reason, cancel_label) = prompt_text(v, field, cx)?;
-        Ok(Self { reason, cancel_label })
+        Ok(Self::create(reason).with_cancel_label(cancel_label))
     }
 }
 

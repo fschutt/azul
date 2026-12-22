@@ -28,7 +28,7 @@ impl KeyringNamespace {
     /// still there moves into the namespace that first asks for its name.
     pub const LEGACY_SERVICE: &'static str = "com.azul.keyring";
 
-    /// The namespace `service` (reverse-DNS, `io.azlin.shared`); an empty one
+    /// The namespace `service` (reverse-DNS, `com.example.shared`); an empty one
     /// is the app's own.
     ///
     /// # Arguments
@@ -126,7 +126,7 @@ impl KeyringProtection {
 /// Android `PromptInfo`, Windows Hello, or polkit).
 ///
 /// Empty `reason` defaults to `"Unlock"` with the app name; empty `cancel_label` uses the
-/// localized system cancel label.
+/// localized system cancel label. `item_label` names the item itself when it is stored.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct KeyringPrompt {
@@ -134,6 +134,10 @@ pub struct KeyringPrompt {
     pub reason: AzString,
     /// The sheet's cancel button ("Use password"); empty: the platform's own.
     pub cancel_label: AzString,
+    /// The name of the item in plain words ("Notes: password of anna@example.org"), for a store.
+    /// The system lists the item under it (macOS, Windows, Linux), and macOS and Linux show it
+    /// when they ask about the item; empty: the service.
+    pub item_label: AzString,
 }
 
 impl KeyringPrompt {
@@ -151,6 +155,7 @@ impl KeyringPrompt {
         Self {
             reason,
             cancel_label: AzString::from_const_str(""),
+            item_label: AzString::from_const_str(""),
         }
     }
 
@@ -166,6 +171,22 @@ impl KeyringPrompt {
     #[must_use]
     pub fn with_cancel_label(mut self, cancel_label: AzString) -> Self {
         self.cancel_label = cancel_label;
+        self
+    }
+
+    /// The same prompt for an item called `item_label` in the system's keyring. macOS shows the
+    /// name an item was first stored with, so give it from the first store on.
+    ///
+    /// # Arguments
+    ///
+    /// * `item_label` - Name of the item (for example `"Notes: password of anna@example.org"`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `KeyringPrompt` with `item label` configured, allowing chained builder calls.
+    #[must_use]
+    pub fn with_item_label(mut self, item_label: AzString) -> Self {
+        self.item_label = item_label;
         self
     }
 }

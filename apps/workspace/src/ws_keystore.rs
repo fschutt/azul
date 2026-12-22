@@ -18,8 +18,13 @@ use std::{
     time::Duration,
 };
 
-use azul_storage::keyring::KeyringStore;
+use azul_storage::{
+    keyring::{KeyringError, KeyringStore, Protection, Remake},
+    keyring_places::ELSEWHERE,
+    lock::HeldLock,
+};
 use azworkspace_core::{
+    account::ACCOUNT_KEY_NAME,
     key_store::{load, KeyStore},
     ssh::{HostKey, OpenSsh, Output, SshTransport, Target},
     ssh_agent::AgentSsh,
@@ -50,13 +55,91 @@ fn failed(name: &str) -> Words {
     Words::new("azworkspace-key-store-failed").arg("name", name)
 }
 
+/// The entry of the keyring that holds the key of the account that is chosen. A computer may know more than one account; the
+/// workspace asks for "the key of the account" and gets the one of this entry.
+#[derive(Clone, Debug)]
+pub(crate) struct ChosenEntry(Arc<Mutex<String>>);
+
+impl Default for ChosenEntry {
+    fn default() -> ChosenEntry {
+        ChosenEntry(Arc::new(Mutex::new(ACCOUNT_KEY_NAME.to_string())))
+    }
+}
+
+impl ChosenEntry {
+    pub(crate) fn get(&self) -> String {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    pub(crate) fn set(&self, entry: &str) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = entry.to_string();
+    }
+}
+
+/// A keyring in which the key of the account is the one of the chosen account.
+pub(crate) struct OfAccount {
+    below: Arc<dyn KeyringStore>,
+    chosen: ChosenEntry,
+}
+
+impl OfAccount {
+    pub(crate) fn new(below: Arc<dyn KeyringStore>, chosen: ChosenEntry) -> Arc<dyn KeyringStore> {
+        Arc::new(OfAccount { below, chosen })
+    }
+
+    fn entry<'a>(&self, key: &'a str) -> std::borrow::Cow<'a, str> {
+        if key == ACCOUNT_KEY_NAME { self.chosen.get().into() } else { key.into() }
+    }
+}
+
+impl KeyringStore for OfAccount {
+    fn get(&self, key: &str) -> Result<Option<String>, KeyringError> {
+        self.below.get(&self.entry(key))
+    }
+
+    fn set(&self, key: &str, secret: &str) -> Result<(), KeyringError> {
+        self.below.set(&self.entry(key), secret)
+    }
+
+    fn delete(&self, key: &str) -> Result<(), KeyringError> {
+        self.below.delete(&self.entry(key))
+    }
+
+    fn called(&self, key: &str, name: &str, reason: &str) {
+        self.below.called(&self.entry(key), name, reason);
+    }
+
+    fn remake(&self, key: &str, secret: &str, how: Remake) -> Result<(), KeyringError> {
+        self.below.remake(&self.entry(key), secret, how)
+    }
+
+    fn could_be_bound(&self, key: &str) -> bool {
+        self.below.could_be_bound(&self.entry(key))
+    }
+
+    fn look(&self, key: &str) -> Result<Option<String>, KeyringError> {
+        self.below.look(&self.entry(key))
+    }
+
+    fn protection(&self) -> Protection {
+        self.below.protection()
+    }
+
+    fn hold(&self, key: &str) -> Result<HeldLock, KeyringError> {
+        self.below.hold(&self.entry(key))
+    }
+}
+
 impl KeyStore for KeyringKeys {
     fn put(&self, name: &str, key: &Secret) -> Outcome<()> {
         self.keyring.set(name, key.expose()).map_err(|_| failed(name))
     }
 
     fn get(&self, name: &str) -> Outcome<Option<Secret>> {
-        self.keyring.get(name).map(|found| found.map(Secret::from_string)).map_err(|_| failed(name))
+        self.keyring.get(name).map(|found| found.map(Secret::from_string)).map_err(|error| match error {
+            KeyringError::Failed(why) if why == ELSEWHERE => Words::new("azworkspace-login-elsewhere"),
+            _ => failed(name),
+        })
     }
 
     fn remove(&self, name: &str) -> Outcome<()> {

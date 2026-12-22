@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use crate::keyring::{KeyringError, KeyringStore, MemoryKeyring};
+use crate::keyring::{GatedKeyring, KeyringError, KeyringGate, KeyringStore, MemoryKeyring};
 
 #[test]
 fn a_keyring_entry_reads_back_what_was_stored_and_debug_shows_no_secret() {
@@ -316,4 +316,58 @@ fn a_secret_read_while_the_session_ended_is_not_handed_out() {
     let gate = crate::keyring::KeyringGate::opened_for("a click");
     let job = gate.for_this_session(Arc::new(ClosesMeanwhile(gate.clone())));
     assert_eq!(job.get("a"), Err(KeyringError::Deferred));
+}
+
+/// A system that counts how often it is asked.
+#[derive(Default)]
+struct Counted(MemoryKeyring, std::sync::atomic::AtomicUsize);
+
+impl KeyringStore for Counted {
+    fn get(&self, key: &str) -> Result<Option<String>, KeyringError> {
+        self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.0.get(key)
+    }
+    fn set(&self, key: &str, secret: &str) -> Result<(), KeyringError> {
+        self.0.set(key, secret)
+    }
+    fn delete(&self, key: &str) -> Result<(), KeyringError> {
+        self.0.delete(key)
+    }
+}
+
+#[test]
+fn the_system_is_asked_once_in_a_run_for_a_key_that_never_changes() {
+    let gate = KeyringGate::opened_for("a test");
+    let keyring = GatedKeyring::new(Counted::default(), gate.clone());
+    let asked = || keyring.inner().1.load(std::sync::atomic::Ordering::SeqCst);
+    keyring.inner().0.set("azlin-workspace-account", "key").unwrap();
+    for _ in 0..3 {
+        assert_eq!(keyring.get("azlin-workspace-account").unwrap().as_deref(), Some("key"));
+    }
+    assert_eq!(asked(), 1);
+    assert!(!format!("{gate:?}").contains("key\""), "nothing prints it");
+    // a token that another program may have used up is read each time
+    keyring.inner().0.set("azul-storage/s3/d_1", "token").unwrap();
+    for _ in 0..3 {
+        assert_eq!(keyring.get("azul-storage/s3/d_1").unwrap().as_deref(), Some("token"));
+    }
+    assert_eq!(asked(), 4);
+    // a new one is known, a removed one is not
+    keyring.set("azlin-workspace-account", "new").unwrap();
+    assert_eq!(keyring.get("azlin-workspace-account").unwrap().as_deref(), Some("new"));
+    keyring.delete("azlin-workspace-account").unwrap();
+    assert_eq!(keyring.get("azlin-workspace-account").unwrap(), None);
+}
+
+#[test]
+fn a_sign_out_forgets_what_was_read() {
+    let gate = KeyringGate::opened_for("a test");
+    let keyring = GatedKeyring::new(Counted::default(), gate.clone());
+    keyring.inner().0.set("azlin-workspace-account", "key").unwrap();
+    assert!(keyring.get("azlin-workspace-account").unwrap().is_some());
+    gate.close();
+    assert_eq!(keyring.get("azlin-workspace-account"), Err(KeyringError::Deferred));
+    gate.open("the next sign-in");
+    keyring.inner().0.delete("azlin-workspace-account").unwrap();
+    assert_eq!(keyring.get("azlin-workspace-account").unwrap(), None, "the system is asked again");
 }

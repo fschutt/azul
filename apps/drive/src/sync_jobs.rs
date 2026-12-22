@@ -1064,7 +1064,7 @@ pub(crate) fn woke(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) ->
 
 /// Synced drive `drive_id` as a job takes it; `None` (with a message, or the keyring asked
 /// for its keys - the next poll syncs) when it cannot be opened now.
-fn work_of(info: &mut CallbackInfo, s: &mut DriveState, drive_id: &str) -> Option<SyncWork> {
+fn work_of(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, drive_id: &str) -> Option<SyncWork> {
     let setup = sync_view::setup_of(s, drive_id)?.clone();
     let Some(root) = state_root(s) else {
         s.warn(Text::key("azdrive-sync-why-no-cache"));
@@ -1072,7 +1072,7 @@ fn work_of(info: &mut CallbackInfo, s: &mut DriveState, drive_id: &str) -> Optio
     };
     let index = s.slot_index(drive_id)?;
     if s.slots[index].locked() {
-        crate::unlock(info, s, index);
+        crate::unlock(info, app, s, index);
         return None;
     }
     let drive = crate::open_slot(s, index)?;
@@ -1135,7 +1135,7 @@ pub(crate) fn request_pass(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveS
         sync_view::say_status(s, drive_id);
         return;
     }
-    let Some(mut work) = work_of(info, s, drive_id) else {
+    let Some(mut work) = work_of(info, app, s, drive_id) else {
         return;
     };
     // A metered or low-data network holds the big files back ("Paused (metered network)"), and
@@ -1287,7 +1287,7 @@ pub(crate) fn resolve(
     key: &str,
     choice: Resolution,
 ) {
-    if let Some(work) = work_of(info, s, drive_id) {
+    if let Some(work) = work_of(info, app, s, drive_id) {
         spawn(
             info,
             app,
@@ -1340,13 +1340,13 @@ pub(crate) fn open_if_synced(
             .slot_index(&drive_id)
             .is_none_or(|index| s.slots[index].locked());
         if !locked {
-            if let Some(work) = work_of(info, s, &drive_id) {
+            if let Some(work) = work_of(info, app, s, &drive_id) {
                 spawn(info, app, s, Job::Sync(SyncJob::Touch { work, key: rel }));
             }
         }
         return false;
     }
-    let Some(work) = work_of(info, s, &drive_id) else {
+    let Some(work) = work_of(info, app, s, &drive_id) else {
         return true;
     };
     s.info(Phrase::new("azdrive-opening").arg("name", entry.name.as_str()));
@@ -1406,7 +1406,7 @@ pub(crate) fn free_up(
     drive_id: &str,
     keys: Vec<String>,
 ) -> bool {
-    let Some(work) = work_of(info, s, drive_id) else {
+    let Some(work) = work_of(info, app, s, drive_id) else {
         return false;
     };
     spawn(info, app, s, Job::Sync(SyncJob::FreeUp { work, keys }));
@@ -1423,7 +1423,7 @@ pub(crate) fn move_in(
     from: PathBuf,
     key: String,
 ) -> bool {
-    let Some(work) = work_of(info, s, drive_id) else {
+    let Some(work) = work_of(info, app, s, drive_id) else {
         return false;
     };
     spawn(info, app, s, Job::Sync(SyncJob::MoveIn { work, from, key }));
@@ -1432,7 +1432,7 @@ pub(crate) fn move_in(
 
 /// The read-back of synced drive `drive_id`, on a worker thread. Whether the job started.
 pub(crate) fn verify(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, drive_id: &str) -> bool {
-    let Some(work) = work_of(info, s, drive_id) else {
+    let Some(work) = work_of(info, app, s, drive_id) else {
         return false;
     };
     spawn(info, app, s, Job::Sync(SyncJob::Verify { work }));
@@ -1448,7 +1448,7 @@ pub(crate) fn fetch(
     drive_id: &str,
     keys: Vec<String>,
 ) -> bool {
-    let Some(work) = work_of(info, s, drive_id) else {
+    let Some(work) = work_of(info, app, s, drive_id) else {
         return false;
     };
     spawn(info, app, s, Job::Sync(SyncJob::Fetch { work, keys }));
@@ -1458,7 +1458,7 @@ pub(crate) fn fetch(
 /// The answer to the burst guard's question: "these changes are mine" (the next pass sends
 /// them), on a worker thread.
 pub(crate) fn answer_burst(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, drive_id: &str) {
-    if let Some(work) = work_of(info, s, drive_id) {
+    if let Some(work) = work_of(info, app, s, drive_id) {
         spawn(info, app, s, Job::Sync(SyncJob::AnswerBurst { work }));
     }
 }
@@ -1478,7 +1478,7 @@ pub(crate) fn send_kept(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveStat
     if keys.is_empty() {
         return false;
     }
-    match work_of(info, s, drive_id) {
+    match work_of(info, app, s, drive_id) {
         Some(work) => {
             spawn(info, app, s, Job::Sync(SyncJob::SendKept { work, keys }));
             true
@@ -1504,7 +1504,7 @@ pub(crate) fn answer_mass_delete(
         .mass_delete
         .as_ref()
         .map(azcloud_kit::sync::MassDelete::identity);
-    if let Some(work) = work_of(info, s, drive_id) {
+    if let Some(work) = work_of(info, app, s, drive_id) {
         spawn(
             info,
             app,
@@ -1536,7 +1536,7 @@ pub(crate) fn rename_if_synced(
     else {
         return false;
     };
-    if let Some(work) = work_of(info, s, &drive_id) {
+    if let Some(work) = work_of(info, app, s, &drive_id) {
         spawn(info, app, s, Job::Sync(SyncJob::Rename { work, from, to }));
     }
     true
@@ -1600,7 +1600,7 @@ pub(crate) fn route_transfer(
                 })
                 .collect();
             if !cloud.is_empty() {
-                let work = work_of(info, s, &drive_id)?;
+                let work = work_of(info, app, s, &drive_id)?;
                 // The action's notice says why it waits.
                 s.toasts.report(
                     t.action,
@@ -1710,7 +1710,7 @@ pub(crate) fn delete(
     drive_id: &str,
     keys: Vec<String>,
 ) {
-    if let Some(work) = work_of(info, s, drive_id) {
+    if let Some(work) = work_of(info, app, s, drive_id) {
         spawn(info, app, s, Job::Sync(SyncJob::Delete { work, keys }));
     }
 }
@@ -1782,7 +1782,7 @@ pub(crate) fn run_action(
             // The user's own "Sync now" of a drive whose keys wait for them: read them, asking.
             if crate::unlock::waits_for_user(s, &drive_id) {
                 if let Some(index) = s.slot_index(&drive_id) {
-                    crate::unlock(info, s, index);
+                    crate::unlock(info, app, s, index);
                 }
                 return;
             }
@@ -1799,7 +1799,7 @@ pub(crate) fn run_action(
             let Some((_, keys)) = selected else { return };
             let states = s.sync_view.store.states(&drive_id);
             let all_kept = keys.iter().all(|k| states.is_pinned(k));
-            if let Some(work) = work_of(info, s, &drive_id) {
+            if let Some(work) = work_of(info, app, s, &drive_id) {
                 spawn(
                     info,
                     app,
@@ -1814,7 +1814,7 @@ pub(crate) fn run_action(
         }
         SyncAction::FreeUpSpace => {
             let Some((_, keys)) = selected else { return };
-            if let Some(work) = work_of(info, s, &drive_id) {
+            if let Some(work) = work_of(info, app, s, &drive_id) {
                 spawn(info, app, s, Job::Sync(SyncJob::FreeUp { work, keys }));
             }
         }

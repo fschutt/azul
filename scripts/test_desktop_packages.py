@@ -13,6 +13,7 @@ import json
 import os
 import pathlib
 import plistlib
+import re
 import shutil
 import sys
 import tarfile
@@ -164,6 +165,33 @@ class Mac(MacBase):
         self.assertEqual(plistlib.loads(bundle["entitlements"].encode()),
                          {"com.apple.security.device.camera": True, "com.apple.security.device.audio-input": True})
         self.assertEqual((bundle["args"][-1], verify["args"][0]), (str(app), "--verify"))
+
+    def profile(self, app_id, groups):
+        """A provisioning profile as Apple makes it: a signed envelope around a property list."""
+        file = self.dir / "app.provisionprofile"
+        said = {"TeamIdentifier": ["ABCDE12345"], "Entitlements": {"com.apple.application-identifier": app_id, "keychain-access-groups": groups}}
+        file.write_bytes(b"0\x82\x01" + plistlib.dumps(said) + b"\x00\x01signature")
+        return file
+
+    def test_with_a_profile_the_programs_share_the_keychain(self):
+        meta = app_of("AzWorkspace")
+        file = self.profile(f"ABCDE12345.{meta.id}", ["ABCDE12345.*"])
+        app = self.app("AzWorkspace", identity=IDENTITY, profile=file)
+        said = plistlib.loads(self.calls("codesign")[1]["entitlements"].encode())
+        self.assertEqual(said["keychain-access-groups"], [f"ABCDE12345.{group}" for group in app_bundle.KEYCHAIN_GROUPS])
+        self.assertEqual(said["com.apple.application-identifier"], f"ABCDE12345.{meta.id}")
+        self.assertEqual((app / "Contents" / "embedded.provisionprofile").read_bytes(), file.read_bytes())
+
+    def test_the_groups_are_the_services_of_the_keyring(self):
+        places = (pathlib.Path(app_bundle.ROOT) / "libs/storage/src/keyring_places.rs").read_text(encoding="utf-8")
+        self.assertEqual(app_bundle.KEYCHAIN_GROUPS, re.findall(r'Purpose::\w+ => "(io\.azlin\.\w+)"', places))
+
+    def test_a_profile_that_would_keep_the_app_from_starting_is_refused(self):
+        meta = app_of("AzWorkspace")
+        for app_id, groups, words in ((f"ABCDE12345.{meta.id}", [], "keychain group"), ("ABCDE12345.org.example.other", ["ABCDE12345.*"], "is not for")):
+            self.refused(app_bundle.app_meta.MetaError, words, app_bundle.macos_entitlements, meta, self.profile(app_id, groups))
+        self.refused(app_bundle.app_meta.MetaError, "certificate of the team", self.app, "AzWorkspace", profile=self.profile(f"ABCDE12345.{meta.id}", ["ABCDE12345.*"]))
+        self.assertNotIn("keychain-access-groups", app_bundle.macos_entitlements(meta))     # never without a profile: macOS would not start it
 
     def test_the_entitlements_are_the_permissions(self):
         for package in offered.desktop():

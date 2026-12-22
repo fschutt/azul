@@ -66,7 +66,7 @@ fn create_new_account_opens_the_gate_keeps_the_key_and_signs_in() {
     press(&mut ws, Act::Login(LoginAct::Create));
     assert_eq!(gate.opened_by(), Some("create an account"), "the press opened the gate, before any operation");
     assert!(person.inner().names().contains(&account::ACCOUNT_KEY_NAME.to_string()));
-    assert_eq!(timer.inner().operations(), 0);
+    assert!(!timer.inner().names().contains(&account::ACCOUNT_KEY_NAME.to_string()), "the quiet one is asked for the note of the recovery code only");
     let signed = ws.login.account().expect("signed in").clone();
     assert!(!ws.login.shown());
     assert_eq!(account::load_file(dir.path()).expect("read").map(|f| f.public.key_id), Some(signed.key_id.clone()));
@@ -215,7 +215,7 @@ fn a_remembered_sign_in_proves_the_key_before_the_first_change() {
     assert_eq!(person.inner().operations(), 0, "a look asks for no key");
     add(&mut ws, "anna");
     assert!(ws.workspace.people.is_empty(), "nothing is changed without the key");
-    assert_eq!(ws.notice.as_ref().map(|words| words.key.as_str()), Some("azworkspace-login-no-key"));
+    assert_eq!(ws.notice.as_ref().map(|words| words.key.as_str()), Some("azworkspace-login-key-gone"));
     assert_eq!((ws.login.step.clone(), ws.proving.is_none(), ws.running), (Step::Remembered, true, 0));
 
     // the computer of the owner: the key is asked for once, and what was pressed is done
@@ -305,16 +305,15 @@ fn the_sidebar_names_the_account_and_offers_sign_out_after_a_sign_in() {
     assert!(crate::ws_frame::user(&m.ws).is_empty(), "nobody signed in: the sidebar has no user area");
     press(&mut m.ws, Act::Login(LoginAct::Create));
     let user = crate::ws_frame::user(&m.ws);
-    let id = m.ws.login.signed_in_id().map(azworkspace_core::account::short_id);
-    assert!(!user.label.is_empty());
-    assert_eq!(Some(user.label.clone()), id, "the label is the short id of the key, not a sentence");
+    let id = m.ws.login.signed_in_id().expect("signed in").to_string();
+    assert_eq!(user.label, format!("Account {}", &id[..4]), "the account by its first letters, until it has a name");
     assert_eq!((user.settings.as_str(), user.sign_out.as_str()), ("Settings", "Sign out"));
     assert_eq!(crate::ws_frame::sidebar_plan(&m.ws, &m.ws.lines()).user, user);
-    // Settings > Services no longer holds the account: it is in the sidebar on every page
+    // Settings > Services has its name and the way to take it off this computer; Sign out is in the sidebar, on every page
     m.ws.open_section(crate::ws_nav::Section::Settings);
     m.ws.tab = 1;
     assert_eq!(m.ws.view(), crate::ws_nav::View::Services);
     let app = azul::prelude::RefAny::new(());
     let page = crate::ws_settings::page(&m, &app);
-    assert!(!crate::has_id(&page, "workspace-account") && !crate::has_id(&page, "workspace-account-sign-out"));
+    assert!(crate::has_id(&page, "workspace-account-forget") && !crate::has_id(&page, "workspace-account-sign-out"));
 }

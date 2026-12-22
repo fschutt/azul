@@ -25,8 +25,10 @@ impl Computer {
     fn start(&self, dir: &TempDir) -> Ws {
         let mut services = Services::sample();
         services.sample_dns = None;
-        let copy = |keyring: Arc<MemoryKeyring>, service| WithCopy::new(keyring, service, dir.path().to_path_buf(), services.proven.clone());
-        let (shared, owner) = (copy(self.shared.clone(), SHARED), copy(self.owner.clone(), OWNER));
+        let of_account = |keyring: Arc<MemoryKeyring>| crate::ws_keystore::OfAccount::new(keyring, services.chosen.clone());
+        let copy = |keyring: Arc<dyn KeyringStore>, service| WithCopy::new(keyring, service, dir.path().to_path_buf(), services.proven.clone());
+        let (shared, owner) = (copy(of_account(self.shared.clone()), SHARED), copy(self.owner.clone(), OWNER));
+        (services.timer_keyring, services.timer_owner) = (of_account(self.shared.clone()), self.owner.clone());
         (services.keyring, services.owner_keyring) = (shared, owner);
         let mut ws = Ws::open(dir.path().to_path_buf(), services);
         // the one of the stores of CI is made at the start, of the keyring of the system
@@ -291,4 +293,68 @@ fn the_sheet_shows_the_code_and_the_field() {
     for id in ["workspace-recovery-shown", "workspace-recovery-code", "workspace-recovery-save"] {
         assert!(crate::has_id(&dom, id), "{id}");
     }
+}
+
+/// "Your recovery code brings the account back": it does, with every other key, after this computer forgot the account.
+#[test]
+fn an_account_that_was_removed_from_this_computer_comes_back_with_the_code() {
+    let (mac, dir) = (Computer::new(), TempDir::new("recovery-removed"));
+    let mut ws = anna(&mac, &dir);
+    let id = ws.login.signed_in_id().unwrap().to_string();
+    let code = write_down(&mut ws);
+    ws.services.keyring.set("azlin-workspace-ssh-web-1", "login of web").unwrap();
+    press(&mut ws, Act::Login(LoginAct::AskForget));
+    press(&mut ws, Act::Login(LoginAct::Forget));
+    assert_eq!(ws.notice.as_ref().map(|words| words.key.as_str()), Some("azworkspace-forget-done"));
+    assert_eq!(mac.shared.get(ACCOUNT_KEY_NAME).unwrap(), None);
+    assert_eq!(mac.shared.get("azlin-workspace-ssh-web-1").unwrap().as_deref(), Some("login of web"), "no other key went");
+    assert!(ws.login.shown() && ws.recovery.is_there);
+    // the end of a sign-in ends the keyrings of the window: the way back is the one of a new window
+    let mut ws = mac.start(&dir);
+    assert!(ws.login.shown() && ws.login.file.is_none());
+    ws.drafts.recovery_code = code;
+    press(&mut ws, Act::Login(LoginAct::Recover));
+    assert_eq!(ws.login.signed_in_id(), Some(id.as_str()));
+}
+
+/// The one that was put aside by the code is on the list of the next start, and signs in again.
+#[test]
+fn the_account_that_made_room_is_still_on_the_list() {
+    let (mac, dir) = (Computer::new(), TempDir::new("recovery-list"));
+    let mut ws = anna(&mac, &dir);
+    let first = ws.login.signed_in_id().unwrap().to_string();
+    let code = write_down(&mut ws);
+    drop(ws);
+    std::fs::remove_file(dir.path().join(account::SIGNED_IN_FILE)).unwrap();
+    let other = Computer::new();
+    let mut ws = other.start(&dir);
+    press(&mut ws, Act::Login(LoginAct::Create));
+    let second = ws.login.signed_in_id().unwrap().to_string();
+    // the list is of a program before it knew the second one
+    std::fs::remove_file(dir.path().join(azworkspace_core::accounts_here::FILE)).unwrap();
+    ws.drafts.recovery_code = code;
+    press(&mut ws, Act::Login(LoginAct::Recover));
+    assert_eq!(ws.login.signed_in_id(), Some(first.as_str()));
+    press(&mut ws, Act::Login(LoginAct::SignOut));
+    let mut ws = other.start(&dir);
+    press(&mut ws, Act::Login(LoginAct::Choose(second.clone())));
+    press(&mut ws, Act::Login(LoginAct::LogIn));
+    assert_eq!(ws.login.signed_in_id(), Some(second.as_str()));
+    assert!(other.shared.get(ACCOUNT_KEY_NAME).unwrap().is_some(), "and the first one's key is where it was");
+}
+
+/// Another window took the account away and made a new one: this window, which still shows the old one, removes nothing.
+#[test]
+fn a_window_that_shows_an_older_account_removes_no_key() {
+    let (mac, dir) = (Computer::new(), TempDir::new("recovery-stale"));
+    let mut old = anna(&mac, &dir);
+    write_down(&mut old);
+    let mut other = mac.start(&dir);
+    press(&mut other, Act::Login(LoginAct::Forget));
+    let mut other = mac.start(&dir);
+    press(&mut other, Act::Login(LoginAct::Create));
+    let key = mac.shared.get(ACCOUNT_KEY_NAME).unwrap().expect("the new key");
+    press(&mut old, Act::Login(LoginAct::Forget));
+    assert_eq!(old.notice.as_ref().map(|words| words.key.as_str()), Some("azworkspace-forget-failed"));
+    assert_eq!(mac.shared.get(ACCOUNT_KEY_NAME).unwrap(), Some(key));
 }

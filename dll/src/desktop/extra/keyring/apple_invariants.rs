@@ -119,10 +119,32 @@ fn a_protected_store_is_never_a_weaker_one() {
     at(store, "let _ = delete_item(service, key);", "store");
     // An unprotected store drops a stale meta record: it would make the plain item read as a protected one. And an item
     // that was protected is deleted first (a delete never asks for the check, an update of a bound item can).
-    in_order(store, "set_generic_password(service, key, secret)", "delete_item(&meta_service(service), key)", "store");
-    in_order(store, "read_meta(service, key)", "set_generic_password(service, key, secret)", "store");
-    // Only iOS binds items: macOS needs the keychain-access-groups entitlement an unsigned build lacks.
-    at(body(&code, "const fn can_bind_items("), "cfg!(target_os = \"ios\")", "can_bind_items");
+    in_order(store, "write_plain(service, key, secret, label)", "delete_item(&meta_service(service), key)", "store");
+    in_order(store, "read_meta(service, key)", "write_plain(service, key, secret, label)", "store");
+    // iOS binds items; macOS needs the keychain-access-groups entitlement an unsigned build lacks.
+    let bind = body(&code, "fn can_bind_items(");
+    at(bind, "cfg!(target_os = \"ios\")", "can_bind_items");
+    at(bind, "team_groups()", "can_bind_items");
+}
+
+/// macOS shows the label an item was made with when it asks about it, so a new item has it from the start. And a signed
+/// program takes an item over from the login keychain without a moment in which neither keychain holds it.
+#[test]
+fn an_item_has_its_name_from_the_start_and_moves_to_the_teams_keychain_without_a_gap() {
+    let code = code_of(KEYRING_APPLE_RS);
+    in_order(body(&code, "fn write_plain("), "options.set_label(label)", "set_generic_password_options(secret, options)", "write_plain");
+    let moved = body(&code, "fn from_login_keychain(");
+    in_order(moved, "in_login_keychain(service, key)", "write_plain(service, key, &bytes, \"\")", "from_login_keychain");
+    in_order(moved, "write_plain(service, key, &bytes, \"\")", "back == bytes", "from_login_keychain");
+    in_order(moved, "back == bytes", "forget_in_login_keychain(service, key)", "from_login_keychain");
+    // every search and every item goes through the functions that name the keychain: one that names none reaches both, and a
+    // delete would take the item out of the team's as well
+    assert_eq!(code.matches("ItemSearchOptions::new()").count(), 2, "search_for and in_login_keychain");
+    assert_eq!(code.matches("PasswordOptions::new_generic_password(").count(), 1, "item");
+    at(body(&code, "fn in_login_keychain("), ".keychains(&[login])", "in_login_keychain");
+    not_at(body(&code, "fn forget_in_login_keychain("), "delete_generic_password_options", "forget_in_login_keychain");
+    at(body(&code, "fn search_for("), ".access_group(group)", "search_for");
+    at(body(&code, "fn item("), "use_protected_keychain()", "item");
 }
 
 /// Probes inspect item attributes and metadata records without requesting secret data or evaluating policies.

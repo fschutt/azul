@@ -61,9 +61,9 @@ fn the_record_survives_surrounding_space_in_the_number() {
 
 #[test]
 fn a_hello_account_is_a_short_stable_name_of_the_service_and_the_key() {
-    let a = hello_account("io.azlin.shared", "vault-key");
-    assert_eq!(a, hello_account("io.azlin.shared", "vault-key"), "stable");
-    assert_ne!(a, hello_account("io.azlin.shared", "other-key"));
+    let a = hello_account("com.example.notes", "vault-key");
+    assert_eq!(a, hello_account("com.example.notes", "vault-key"), "stable");
+    assert_ne!(a, hello_account("com.example.notes", "other-key"));
     assert_ne!(a, hello_account("org.example", "vault-key"));
     // `service NUL key` is not `service key` run together.
     assert_ne!(hello_account("ab", "c"), hello_account("a", "bc"));
@@ -274,4 +274,15 @@ fn the_need_of_a_record_is_its_level_unless_the_fingers_changed() {
         KeyringNeed::Biometric,
         "no word from the service is no proof of a change"
     );
+}
+
+#[test]
+fn a_name_in_the_comment_is_no_record() {
+    let comment = comment_of_label("Notes: password of anna@example.org");
+    assert_eq!(comment.as_deref(), Some("Notes: password of anna@example.org"));
+    assert_eq!(protection_of_comment(comment.as_deref()), KeyringProtection::DeviceUnlocked);
+    // one that would be taken for a record is left out, and so is an empty one
+    let record = comment_of(KeyringProtection::Biometric).expect("a record");
+    assert_eq!((comment_of_label(&record), comment_of_label("  ")), (None, None));
+    assert_eq!(comment_of_label(&"n".repeat(400)).map(|text| text.len()), Some(120));
 }

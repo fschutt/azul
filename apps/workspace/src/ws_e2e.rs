@@ -42,7 +42,7 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 349] = [
+pub(crate) static SCENES: [&str; 354] = [
     "overview",
     "servers",
     "server-detail",
@@ -345,6 +345,11 @@ pub(crate) static SCENES: [&str; 349] = [
     "login",
     "login-returning",
     "login-refused",
+    "login-named",
+    "login-asks",
+    "login-not-read",
+    "login-gone",
+    "login-several",
     "login-signed-in",
     "dashboard-start",
     "dashboard",
@@ -432,6 +437,7 @@ fn sheet_name(sheet: &Sheet) -> &'static str {
         Sheet::PageConnect(sheet) => crate::ws_connect::name(sheet),
         Sheet::Requests(_) => "page-request",
         Sheet::Recovery => "recovery",
+        Sheet::ForgetAccount => "forget-account",
     }
 }
 
@@ -504,6 +510,8 @@ pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
     ws.unreadable = None;
     // a scene is signed in, unless it is a scene of the login screen
     ws.login = crate::ws_login::LoginUi::default();
+    ws.recovery = crate::ws_recovery::RecoveryUi::default();
+    ws.accounts_ui = crate::ws_accounts::AccountsUi::default();
 }
 
 /// The month of the pictures of a first start: April, the couple with the rings.
@@ -527,8 +535,35 @@ fn login_scene(ws: &mut Ws, name: &str) {
     let file = ws.login.file.clone();
     let step = if name == "login-refused" { Step::Refused(Words::new("azworkspace-login-other-key")) } else { Step::Idle };
     let month = month.unwrap_or(if first { LOGIN_MONTH_FIRST } else { LOGIN_MONTH_BACK });
-    ws.login = LoginUi { required: true, file, step, route: azworkspace_core::account::Route::of(azul_appkit::form::touch_platform(), false), month, session_expires_at: None, newer: None };
+    ws.login = LoginUi { required: true, file, step, route: azworkspace_core::account::Route::of(azul_appkit::form::touch_platform(), false), month, session_expires_at: None, newer: None, accounts: ws.login.accounts.clone() };
     ws.login_art_tried = false;
+    account_scene(ws, name);
+}
+
+/// What the page says of an account in the scenes `login-named` (the person gave it a name), `login-asks` (the system asks next), `login-not-read`
+/// (the question was refused, a recovery code is there), `login-gone` (the key is not there any more, no code) and `login-several`.
+fn account_scene(ws: &mut Ws, name: &str) {
+    use crate::ws_login::{Doing, Step};
+    let Some(id) = ws.login.file.as_ref().map(|file| file.key_id().to_string()) else { return };
+    match name {
+        "login-named" => {
+            let _named = ws.login.accounts.call(&id, "Anna's work");
+        }
+        "login-asks" => ws.login.step = Step::Asking(Doing::LogIn),
+        "login-not-read" => {
+            ws.login.step = Step::Refused(Words::new("azworkspace-login-not-read"));
+            ws.recovery.is_there = true;
+        }
+        "login-gone" => ws.login.step = Step::Refused(Words::new("azworkspace-login-key-gone")),
+        "login-several" => {
+            let store = azworkspace_core::key_store::MemoryKeyStore::new();
+            if let Ok(other) = azworkspace_core::account::create_now(&store, azul_appkit::update::unix_now()) {
+                ws.login.accounts.know(&other.file, "azlin-workspace-account-other", true);
+                let _named = ws.login.accounts.call(&other.key_id, "Garden club");
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Signed in after a press of Create Account (the key made in the sample keyring): the workspace of the sample
@@ -1342,7 +1377,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             ws.sheet = Sheet::None;
             ws.workspace.onboarding.stopped = true;
         }
-        "login" | "login-returning" | "login-refused" => login_scene(ws, name),
+        "login" | "login-returning" | "login-refused" | "login-named" | "login-asks" | "login-not-read" | "login-gone" | "login-several" => login_scene(ws, name),
         month if month.starts_with("login-month-") => login_scene(ws, month),
         "login-signed-in" => login_signed_in_scene(ws),
         "dashboard-start" | "dashboard" | "dashboard-drawer" => dashboard_scene(ws, name),

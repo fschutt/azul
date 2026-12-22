@@ -156,3 +156,15 @@ fn the_meta_item_sits_in_a_service_of_its_own() {
     assert_eq!(meta_service("com.example.app"), "com.example.app.azul-meta");
     assert_ne!(meta_service("a"), "a", "the meta item is never the item");
 }
+
+/// A service the team's command line tools share has no group: they cannot reach the team's keychain.
+#[test]
+fn a_service_is_in_the_teams_keychain_only_when_the_signature_names_its_group() {
+    let groups = ["ABCDE12345.com.example.notes".to_string(), "ABCDE12345.com.example.mail".to_string()];
+    assert_eq!(group_of(&groups, "com.example.mail"), Some("ABCDE12345.com.example.mail"));
+    assert_eq!(group_of(&groups, &meta_service("com.example.notes")), Some("ABCDE12345.com.example.notes"), "the record lies beside its item");
+    for other in ["com.example.tools", "example.mail", "com.example.mail.more", ""] {
+        assert_eq!(group_of(&groups, other), None, "{other}");
+    }
+    assert_eq!(group_of(&[], "com.example.mail"), None, "a build without the entitlement");
+}

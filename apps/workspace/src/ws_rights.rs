@@ -237,7 +237,7 @@ pub(crate) fn asks_key(ws: &Ws, act: &Act) -> bool {
     let looks = match act {
         Act::Ask(inner) | Act::Sure(inner) => return asks_key(ws, inner),
         Act::People(act) => crate::ws_groups::only_looks(act),
-        Act::Own(_) | Act::Recovery(crate::ws_recovery::RecoveryAct::Save) => false,
+        Act::Own(_) | Act::Recovery(crate::ws_recovery::RecoveryAct::Save | crate::ws_recovery::RecoveryAct::CopyRest) => false,
         act => !matches!(need(ws, act), Need::Right(..)),
     };
     !looks && ws.has_sign_in() && ws.login.step == Step::Remembered

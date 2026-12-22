@@ -157,7 +157,7 @@ extern "C" fn on_copy_password(mut data: RefAny, mut info: CallbackInfo) -> Upda
     let Some(mut app) = data.downcast_ref::<PasswordRef>().map(|p| p.app.clone()) else {
         return Update::DoNothing;
     };
-    with_state(&mut app, &mut info, |info, _app, s| {
+    with_state(&mut app, &mut info, |info, app, s| {
         let source = s.bridge.settings.as_ref().map(BridgeSettings::password_source);
         match source {
             Some(PasswordSource::File(path)) => match bridge::file_password(&path) {
@@ -165,7 +165,7 @@ extern "C" fn on_copy_password(mut data: RefAny, mut info: CallbackInfo) -> Upda
                 None => s.error(Text::key("azdrive-bridge-no-password")),
             },
             Some(PasswordSource::Keyring(entry)) => {
-                keyring(info, s, KeyringOp::BridgePassword, KeyringCall::Get(entry));
+                keyring(info, app, s, KeyringOp::BridgePassword, KeyringCall::Get(entry));
             }
             None => {}
         }

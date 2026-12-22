@@ -16,8 +16,8 @@
 //!
 //! The picture is the calendar miniature of the month from the Tres Riches Heures (`ws_login_art`). It fills its
 //! side; what does not fit is cut at the edges, around the point the miniature names. The form is the two
-//! buttons; a device that knows its account names it, and a refusal says its reason. Every id starts with
-//! `workspace-login`.
+//! buttons; a computer that knows accounts names them before the system asks anything (`ws_accounts`), and a refusal
+//! says its reason. Every id starts with `workspace-login`.
 
 use azul::{
     dom::{AccessibilityInfo, AccessibilityRole},
@@ -29,14 +29,15 @@ use azul_appkit::{
     l10n::{t, t_args, Arg},
     pieces,
 };
-use azworkspace_core::{account, checks::Level};
+use azworkspace_core::checks::Level;
 
 use crate::{
     ws::Ws,
+    ws_accounts,
     ws_actions::Act,
-    ws_login::{self, Doing, LoginAct, LoginUi, Step},
+    ws_login::{self, Doing, LoginAct, Step},
     ws_login_art::{self, Miniature},
-    ws_look::{button, dot, idle_button, muted, plain, primary, say},
+    ws_look::{button, dot, idle_button, muted, plain, primary, primary_text, say},
 };
 
 /// The ground of the form: the window's.
@@ -54,13 +55,7 @@ pub(crate) fn screen(ws: &Ws, app: &RefAny) -> Dom {
     let form = || match (ws.is_unowned(), ws.is_stranger()) {
         (true, _) => unowned(ws, app),
         (false, true) => stranger(ws, app),
-        (false, false) => {
-            let mut rows = form(&ws.login, app);
-            if ws.recovery.is_there {
-                rows.extend(with_code(ws, app));
-            }
-            rows
-        }
+        (false, false) => form(ws, app),
     };
     let picture = ws.login_art.as_ref().map(|image| picture(image, ws_login_art::of(ws.login.month)));
     let body = if ws.phone {
@@ -114,8 +109,6 @@ fn stranger(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     ];
     if ws.recovery.is_there {
         rows.extend(with_code(ws, app));
-    } else {
-        rows.push(muted(&t("azworkspace-who-restore")).with_id("workspace-login-restore"));
     }
     rows.push(button(app, "azworkspace-who-copy", "workspace-login-copy-code", Act::CopyText(account)));
     rows.push(primary(app, "azworkspace-account-sign-out", "workspace-login-sign-out", Act::Login(LoginAct::SignOut)));
@@ -129,7 +122,7 @@ fn with_code(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     }
     let go = "azworkspace-recovery-go";
     let act = Act::Login(LoginAct::Recover);
-    let press = if matches!(ws.login.step, Step::Working(_)) { idle_button(app, go, "workspace-login-recover", act, "azworkspace-busy-login") } else { primary(app, go, "workspace-login-recover", act) };
+    let press = if ws.login.is_busy() { idle_button(app, go, "workspace-login-recover", act, "azworkspace-busy-login") } else { primary(app, go, "workspace-login-recover", act) };
     vec![crate::ws_recovery::code_field(ws, app), press]
 }
 
@@ -158,40 +151,44 @@ fn picture(image: &ImageRef, miniature: &Miniature) -> Dom {
         .with_id("workspace-login-art")
 }
 
-/// The form: the account this device knows, the two buttons, and the reason when a press was refused.
-fn form(st: &LoginUi, app: &RefAny) -> Vec<Dom> {
-    let mut rows = Vec::new();
-    if let Some(file) = &st.file {
-        rows.push(
-            muted(&t_args("azworkspace-login-account", &[("id", Arg::from(account::short_id(file.key_id())))])).with_id("workspace-login-account"),
-        );
+/// The form of a computer that knows an account: which one, then the one button that signs it in. The form of any other: the two buttons.
+/// What went wrong is one sentence above the buttons.
+fn form(ws: &Ws, app: &RefAny) -> Vec<Dom> {
+    let st = &ws.login;
+    let mut rows = ws_accounts::on_login(ws, app);
+    match &st.step {
+        Step::Asking(_) => rows.push(plain(&say(&ws_accounts::question())).with_id("workspace-login-asks")),
+        Step::Refused(words) => rows.push(pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Warn), plain(&say(words))]).with_id("workspace-login-problem")),
+        _ => {}
     }
-    rows.push(buttons(st, app));
-    if let Step::Refused(words) = &st.step {
-        rows.push(pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Warn), plain(&say(words))]).with_id("workspace-login-problem"));
+    rows.push(buttons(ws, app));
+    if ws.recovery.is_there && !st.is_busy() {
+        rows.extend(with_code(ws, app));
+    }
+    if !st.is_busy() {
+        rows.extend(ws_accounts::others(ws, app));
     }
     rows
 }
 
-/// The two buttons, the one that leads first and as the main button. While a press works, both wait.
-fn buttons(st: &LoginUi, app: &RefAny) -> Dom {
-    let lead = st.leads();
-    let other = if lead == Doing::LogIn { Doing::Create } else { Doing::LogIn };
-    let one = |doing: Doing, main: bool| {
-        let (id, act) = match doing {
-            Doing::Create => ("workspace-login-create", Act::Login(LoginAct::Create)),
-            Doing::LogIn => ("workspace-login-log-in", Act::Login(LoginAct::LogIn)),
-        };
-        let label = ws_login::label(doing);
-        if matches!(st.step, Step::Working(_)) {
-            idle_button(app, label, id, act, "azworkspace-busy-login")
-        } else if main {
-            primary(app, label, id, act)
-        } else {
-            button(app, label, id, act)
-        }
+/// The buttons. While a press works, they wait.
+fn buttons(ws: &Ws, app: &RefAny) -> Dom {
+    let st = &ws.login;
+    let (create, log_in) = (("workspace-login-create", Act::Login(LoginAct::Create)), ("workspace-login-log-in", Act::Login(LoginAct::LogIn)));
+    let failed = |key: &str| matches!(&st.step, Step::Refused(words) if words.key == key);
+    let row = if st.is_busy() {
+        vec![idle_button(app, ws_login::label(Doing::LogIn), log_in.0, log_in.1, "azworkspace-busy-login")]
+    } else if failed("azworkspace-login-not-read") {
+        vec![primary(app, "azworkspace-login-again", log_in.0, log_in.1)]
+    } else if failed("azworkspace-login-key-gone") {
+        // the code brings the key back; without one a new account is the person's own decision, never the window's
+        if ws.recovery.is_there { Vec::new() } else { vec![muted(&t("azworkspace-login-key-gone-no-code")).with_id("workspace-login-no-code"), button(app, "azworkspace-login-create-new", create.0, create.1)] }
+    } else if let Some(words) = ws_accounts::button_words(ws) {
+        vec![primary_text(app, &words, log_in.0, log_in.1)]
+    } else {
+        vec![primary(app, ws_login::label(Doing::Create), create.0, create.1), button(app, ws_login::label(Doing::LogIn), log_in.0, log_in.1)]
     };
-    pieces::column("gap: 8px; align-items: stretch;", vec![one(lead, true), one(other, false)]).with_id("workspace-login-buttons")
+    pieces::column("gap: 8px; align-items: stretch;", row).with_id("workspace-login-buttons")
 }
 
 #[cfg(test)]

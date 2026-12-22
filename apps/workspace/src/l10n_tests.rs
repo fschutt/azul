@@ -150,12 +150,12 @@ fn english_entry(key: &str) -> &'static str {
 }
 
 #[test]
-fn the_words_for_a_missing_or_refused_keyring_name_macos_windows_and_linux_in_both_languages() {
+fn the_words_for_a_missing_or_refused_keyring_lead_nobody_into_the_keychain_program() {
     for key in ["azworkspace-store-err-no-keyring", "azworkspace-store-err-keyring-denied", "azworkspace-store-err-missing-key"] {
         let german = german_entry(key);
         for entry in [english_entry(key), german.as_str()] {
-            for system in ["macOS", "Windows", "Linux"] {
-                assert!(entry.contains(system), "{key} does not name {system}: {entry}");
+            for trap in ["Keychain Access", "Schlüsselbundverwaltung", "Credential Manager", "Anmeldeinformationsverwaltung"] {
+                assert!(!entry.contains(trap), "{key} sends a person to a program where every password can be deleted: {entry}");
             }
         }
     }

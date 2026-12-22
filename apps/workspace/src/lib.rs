@@ -118,6 +118,7 @@ mod ws_keyssh;
 mod ws_keystore;
 mod ws_lines;
 mod ws_login;
+mod ws_accounts;
 mod ws_login_art;
 mod ws_login_ui;
 mod ws_look;

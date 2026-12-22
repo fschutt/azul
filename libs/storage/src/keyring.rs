@@ -10,12 +10,15 @@
 //! secret or puts one in `Debug` output.
 
 use std::{
+    collections::BTreeMap,
     fmt,
     sync::{
         atomic::{AtomicUsize, Ordering},
         Arc, Mutex,
     },
 };
+
+use zeroize::Zeroizing;
 
 pub use crate::footprint::{Allow, Protection};
 
@@ -58,10 +61,11 @@ impl std::error::Error for KeyringError {}
 pub struct KeyringNamespace(String);
 
 impl KeyringNamespace {
-    /// The service the Azlin apps share.
-    pub const AZLIN_SHARED: &'static str = "io.azlin.shared";
+    /// The name of the entries the Azlin apps share: of their locks, and of the service all of them lay in before
+    /// each purpose had its own ([`crate::keyring_places`] says where an entry is).
+    pub const AZLIN_SHARED: &'static str = crate::keyring_places::BEFORE;
 
-    /// The namespace every Azlin app reads and writes its shared entries in.
+    /// The entries every Azlin app reads and writes.
     #[must_use]
     pub fn azlin_shared() -> Self {
         KeyringNamespace(Self::AZLIN_SHARED.to_string())
@@ -84,6 +88,16 @@ impl KeyringNamespace {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+/// How an entry is made anew ([`KeyringStore::remake`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Remake {
+    /// The person confirms from now on that it is read. A system deletes such an entry when the password of the computer is taken away, and
+    /// it does not go to a new computer: only for a key that can be brought back.
+    pub is_bound: bool,
+    /// The caller read the entry a moment ago, with a question of the system.
+    pub is_just_read: bool,
 }
 
 /// The keyring: one secret text per entry name. Blocking: call it from a worker thread, never
@@ -109,6 +123,36 @@ pub trait KeyringStore: Send + Sync {
     ///
     /// When the keyring cannot remove it.
     fn delete(&self, key: &str) -> Result<(), KeyringError>;
+
+    /// What the person calls what the entry `key` holds, for the system's list and its question about it, and `reason`: why it is
+    /// read, for the sheet of a system that shows the program's own words ("sign in to ..."). Counts from the next operation on.
+    fn called(&self, _key: &str, _name: &str, _reason: &str) {}
+
+    /// Makes the entry `key`, which holds `secret` (the caller has just read it, so the system asks nothing), anew: with the name of
+    /// [`KeyringStore::called`], as an entry of this program, and bound to the person when `how` says so. At no moment is it nowhere. A
+    /// store without names does nothing.
+    ///
+    /// # Errors
+    ///
+    /// When the keyring does not take it: the entry or a copy of it is there.
+    fn remake(&self, _key: &str, _secret: &str, _how: Remake) -> Result<(), KeyringError> {
+        Ok(())
+    }
+
+    /// Whether the system could bind the entry `key` to the person (Touch ID, the password of the computer) and has not.
+    fn could_be_bound(&self, _key: &str) -> bool {
+        false
+    }
+
+    /// The text under `key` as [`KeyringStore::get`] gives it, for a program that only looks at what belongs to another one: a store
+    /// that puts its entries in order leaves this one where it is.
+    ///
+    /// # Errors
+    ///
+    /// As [`KeyringStore::get`].
+    fn look(&self, key: &str) -> Result<Option<String>, KeyringError> {
+        self.get(key)
+    }
 
     /// What keeps the entries safe from the other programs of this device
     /// ([`Protection`]). A store that keeps nothing on disk (a test's) is
@@ -156,6 +200,10 @@ pub trait KeyringStore: Send + Sync {
 /// job that is still running cannot open it. A keyring of one session ([`KeyringGate::for_this_session`])
 /// stays shut for good once its session ended, also after the next sign-in.
 ///
+/// The system is asked once for an entry whose content never changes while a program runs
+/// ([`crate::keyring_places::is_steady`]: the account key, an SSH key): its question comes once, not at each use. What it gave
+/// is kept in the memory of this program until the gate closes.
+///
 /// The counts are for tests and diagnostics. [`KeyringGate::refused`] counts what a closed gate
 /// turned away. An app that works as designed has none: it never asks before the person acts.
 /// [`KeyringGate::admitted`] counts what an open gate let through.
@@ -167,8 +215,20 @@ pub struct KeyringGate {
 #[derive(Debug, Default)]
 struct GateState {
     door: Mutex<Door>,
+    /// The entries the system is not asked for again, in the session of [`Door::session`].
+    known: Known,
     refused: AtomicUsize,
     admitted: AtomicUsize,
+}
+
+/// Entries and what they hold; never printed.
+#[derive(Default)]
+struct Known(Mutex<BTreeMap<String, Zeroizing<String>>>);
+
+impl fmt::Debug for Known {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Known(..)")
+    }
 }
 
 /// What decides an operation, read and changed as one.
@@ -239,7 +299,27 @@ impl KeyringGate {
         let mut door = self.door();
         door.session = door.session.wrapping_add(1);
         door.ended = true;
+        // under the door: nothing of the ended session is put in after this
+        self.known_entries().clear();
         door.opened_by.take().is_some()
+    }
+
+    fn known_entries(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Zeroizing<String>>> {
+        self.state.known.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Keeps what the system said about the steady entry `key`, in the session it was asked in.
+    fn know(&self, session: GateSession, key: &str, secret: Option<&str>) {
+        if !crate::keyring_places::is_steady(key) {
+            return;
+        }
+        let door = self.door();
+        if door.session == session.0 {
+            match secret {
+                Some(secret) => self.known_entries().insert(key.to_string(), Zeroizing::new(secret.to_string())),
+                None => self.known_entries().remove(key),
+            };
+        }
     }
 
     /// The session that runs now.
@@ -379,17 +459,47 @@ impl<K> fmt::Debug for GatedKeyring<K> {
 impl<K: KeyringStore> KeyringStore for GatedKeyring<K> {
     fn get(&self, key: &str) -> Result<Option<String>, KeyringError> {
         self.admit("get")?;
-        self.inner.get(key)
+        if let Some(known) = self.gate.known_entries().get(key) {
+            return Ok(Some(known.to_string()));
+        }
+        let session = self.gate.session();
+        let found = self.inner.get(key)?;
+        self.gate.know(session, key, found.as_deref());
+        Ok(found)
     }
 
     fn set(&self, key: &str, secret: &str) -> Result<(), KeyringError> {
         self.admit("set")?;
-        self.inner.set(key, secret)
+        let session = self.gate.session();
+        // what a write that fails leaves in the system is asked for again
+        self.gate.know(session, key, None);
+        self.inner.set(key, secret)?;
+        self.gate.know(session, key, Some(secret));
+        Ok(())
     }
 
     fn delete(&self, key: &str) -> Result<(), KeyringError> {
         self.admit("delete")?;
+        self.gate.know(self.gate.session(), key, None);
         self.inner.delete(key)
+    }
+
+    fn called(&self, key: &str, name: &str, reason: &str) {
+        self.inner.called(key, name, reason);
+    }
+
+    fn remake(&self, key: &str, secret: &str, how: Remake) -> Result<(), KeyringError> {
+        self.admit("set")?;
+        self.inner.remake(key, secret, how)
+    }
+
+    fn could_be_bound(&self, key: &str) -> bool {
+        self.gate.is_open() && self.inner.could_be_bound(key)
+    }
+
+    fn look(&self, key: &str) -> Result<Option<String>, KeyringError> {
+        self.admit("get")?;
+        self.inner.look(key)
     }
 
     fn protection(&self) -> Protection {
@@ -436,6 +546,26 @@ impl KeyringStore for SessionKeyring {
     fn delete(&self, key: &str) -> Result<(), KeyringError> {
         self.check("delete")?;
         self.inner.delete(key)
+    }
+
+    fn called(&self, key: &str, name: &str, reason: &str) {
+        self.inner.called(key, name, reason);
+    }
+
+    fn remake(&self, key: &str, secret: &str, how: Remake) -> Result<(), KeyringError> {
+        self.check("set")?;
+        self.inner.remake(key, secret, how)
+    }
+
+    fn could_be_bound(&self, key: &str) -> bool {
+        self.check("get").is_ok() && self.inner.could_be_bound(key)
+    }
+
+    fn look(&self, key: &str) -> Result<Option<String>, KeyringError> {
+        self.check("get")?;
+        let answer = self.inner.look(key);
+        self.check("get")?;
+        answer
     }
 
     fn protection(&self) -> Protection {
@@ -657,6 +787,22 @@ impl<T: KeyringStore + ?Sized> KeyringStore for Arc<T> {
 
     fn hold(&self, key: &str) -> Result<crate::lock::HeldLock, KeyringError> {
         (**self).hold(key)
+    }
+
+    fn called(&self, key: &str, name: &str, reason: &str) {
+        (**self).called(key, name, reason);
+    }
+
+    fn remake(&self, key: &str, secret: &str, how: Remake) -> Result<(), KeyringError> {
+        (**self).remake(key, secret, how)
+    }
+
+    fn could_be_bound(&self, key: &str) -> bool {
+        (**self).could_be_bound(key)
+    }
+
+    fn look(&self, key: &str) -> Result<Option<String>, KeyringError> {
+        (**self).look(key)
     }
 }
 

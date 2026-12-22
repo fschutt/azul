@@ -2,7 +2,7 @@
 //! Thunderbird or Outlook (IMAP and SMTP), Finder or Explorer (WebDAV) and a calendar or contacts
 //! program (CalDAV / CardDAV), read from the bridge's own settings file (azlin-cloud-kit's `bridge`),
 //! each with a Copy button. Copy password reads the bridge's password - its secrets file, or the
-//! system keyring through [`crate::keyring_call`] - straight into the clipboard, never onto the
+//! system keyring through [`crate::ask_keyring`] - straight into the clipboard, never onto the
 //! screen.
 
 use std::{path::PathBuf, time::Duration};
@@ -11,7 +11,7 @@ use azcloud_kit::bridge::{self, BridgeSettings, PasswordSource, Row};
 use azul_appkit::l10n::{label, t, t_args, t_label, Arg};
 use azul::{callbacks::ButtonOnClickCallbackType, file::FilePath, prelude::*};
 
-use crate::{keyring_call, with_app, KeyringCall, KeyringOp, MailApp};
+use crate::{ask_keyring, with_app, KeyringCall, KeyringOp, MailApp};
 
 /// How long the bridge's port is asked whether it answers.
 const PROBE: Duration = Duration::from_millis(200);
@@ -174,7 +174,7 @@ extern "C" fn on_copy_password(mut data: RefAny, mut info: CallbackInfo) -> Upda
     let Some(mut app) = data.downcast_ref::<PasswordRef>().map(|p| p.app.clone()) else {
         return Update::DoNothing;
     };
-    with_app(&mut app, |s, _| {
+    with_app(&mut app, |s, app| {
         let source = s
             .editor
             .as_ref()
@@ -187,9 +187,10 @@ extern "C" fn on_copy_password(mut data: RefAny, mut info: CallbackInfo) -> Upda
             },
             Some(PasswordSource::Keyring(entry)) => {
                 set_note(s, &t("azmail-bridge-asking-keyring"));
-                keyring_call(
+                ask_keyring(
                     s,
                     &mut info,
+                    &app,
                     KeyringCall {
                         op: KeyringOp::GetBridge,
                         key: entry,

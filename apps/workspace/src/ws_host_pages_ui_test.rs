@@ -242,6 +242,7 @@ fn the_tab_that_is_open_decides_the_page() {
 /// `--screen requests`: the number of its tab depends on whether the tab of the share links is there.
 #[test]
 fn a_start_opens_the_requests_with_and_without_link_pages() {
+    let _english = crate::l10n::in_english();
     for links in [true, false] {
         let mut m = manager(0);
         m.ws.open_section(Section::Overview);

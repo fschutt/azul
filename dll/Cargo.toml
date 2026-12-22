@@ -203,7 +203,7 @@ objc2-local-authentication = { version = "0.3.2", default-features = true, optio
     "block2",
 ] }
 # The keychain, for the keyring.
-security-framework = { version = "3", optional = true }
+security-framework = { version = "3", optional = true, features = ["OSX_10_15"] }
 # Motion sensors, shared with macOS (`extra/sensors/apple.rs`).
 objc2-core-motion = { version = "0.3.2", default-features = true, optional = true, features = [
     "std",
@@ -440,7 +440,7 @@ objc2-local-authentication = { version = "0.3.2", default-features = true, optio
     "block2",
 ] }
 # Keychain (generic-password) for the keyring backend (P4.2).
-security-framework = { version = "3", optional = true }
+security-framework = { version = "3", optional = true, features = ["OSX_10_15"] }
 # Motion sensors (P6 feature 5) — CMMotionManager, shared with iOS.
 objc2-core-motion = { version = "0.3.2", default-features = true, optional = true, features = [
     "std",
