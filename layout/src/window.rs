@@ -6566,8 +6566,7 @@ impl LayoutWindow {
         // user's next keypress re-determines the action against clean text.
         if self
             .text_edit_manager
-            .preedit_text
-            .as_ref()
+            .preedit_text()
             .is_some_and(|p| !p.is_empty())
         {
             #[cfg(debug_assertions)]
@@ -11308,7 +11307,7 @@ impl LayoutWindow {
             let image_cache = &self.image_cache;
             let content_overlay = &self.content_overlay;
             let system_style = self.system_style.clone();
-            let preedit = self.text_edit_manager.preedit_text.clone();
+            let preedit = self.text_edit_manager.preedit_text().map(String::from);
             let id_namespace = self.id_namespace;
             // Snapshotted BEFORE the closure: it borrows `self` immutably and
             // the layout cache above is already borrowed mutably.
@@ -25141,7 +25140,7 @@ impl LayoutWindow {
             self.text_of(focused.dom, node_id)
         };
 
-        let Some(preedit) = self.text_edit_manager.preedit_text.as_ref() else {
+        let Some(preedit) = self.text_edit_manager.preedit_text() else {
             return (committed, None);
         };
         // SPLICED AT THE CARET (10b-i-b), not appended - see `splice_preedit`.
@@ -32076,8 +32075,7 @@ impl LayoutWindow {
         if self.preedit_shaped_node == Some((dom_id, node_id)) {
             if let (Some(p), Some((run, byte))) = (
                 self.text_edit_manager
-                    .preedit_text
-                    .as_ref()
+                    .preedit_text()
                     .filter(|p| !p.is_empty()),
                 self.text_edit_manager
                     .get_primary_cursor()
@@ -32087,7 +32085,7 @@ impl LayoutWindow {
                     run,
                     byte.0,
                     azul_core::window::PRIMARY_POINTER_SEAT,
-                    p.clone(),
+                    p.to_string(),
                 ));
             }
         }
@@ -32178,8 +32176,7 @@ impl LayoutWindow {
     fn land_preedit(&mut self, dom_id: DomId, node_id: NodeId, owed: &mut ListOwed) {
         let has_preedit = self
             .text_edit_manager
-            .preedit_text
-            .as_ref()
+            .preedit_text()
             .is_some_and(|p| !p.is_empty());
         if !has_preedit {
             if self.preedit_shaped_node == Some((dom_id, node_id)) {
@@ -33014,7 +33011,7 @@ impl LayoutWindow {
             cursor_locations: self.text_edit_manager.build_cursor_locations(),
             seat_focus_rings: self.seat_focus_rings(),
             paint_selection_handles: self.text_edit_manager.selection_handles,
-            preedit_text: self.text_edit_manager.preedit_text.clone(),
+            preedit_text: self.text_edit_manager.preedit_text().map(String::from),
             cache_map,
             image_cache: &self.image_cache,
             content_overlay: Some(&self.content_overlay),
@@ -33499,7 +33496,7 @@ impl LayoutWindow {
             self.cursor_is_visible_now(),
             &self.text_edit_manager.build_cursor_locations(),
             &self.text_edit_manager.build_text_selections_map(),
-            self.text_edit_manager.preedit_text.as_deref(),
+            self.text_edit_manager.preedit_text(),
             self.text_edit_manager.selection_handles,
             &self.seat_focus_rings(),
             styles.and_then(|styles| styles.dynamic_context.as_deref()),

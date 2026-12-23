@@ -1450,8 +1450,7 @@ impl Runner {
             lw.scroll_manager.pending_scroll_phase.clear();
             // One CompositionStart / Update / End per IME step, as in the DLL:
             // a phase left queued would fire again on every later pass.
-            drop(lw.text_edit_manager.take_pending_composition());
-            drop(lw.text_edit_manager.take_pending_seat_compositions());
+            drop(lw.text_edit_manager.take_composition_steps());
             lw.gesture_drag_manager.clear_pen_event_pending();
             lw.gesture_drag_manager.clear_native_gesture();
             lw.gesture_drag_manager.note_pinch_dispatched();

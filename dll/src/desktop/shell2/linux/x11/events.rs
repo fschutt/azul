@@ -969,9 +969,9 @@ impl X11Window {
                                 .map(std::string::ToString::to_string);
                             match committed {
                                 // `Xutf8LookupString` also returns text for ordinary keystrokes while
-                                // an IME is attached; `preedit_text.is_some()` gates `commit_composition`
+                                // an IME is attached; `preedit_text()` gates `commit_composition`
                                 // to active compositions so ordinary typing does not emit `CompositionEnd`.
-                                Some(text) if lw.text_edit_manager.preedit_text.is_some() => {
+                                Some(text) if lw.text_edit_manager.preedit_text().is_some() => {
                                     // `commit_composition` clears the preedit
                                     // itself, so there is no second call here.
                                     lw.text_edit_manager.commit_composition(text);
