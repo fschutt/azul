@@ -26,10 +26,10 @@ use std::{
 
 use crate::sqlgate::resultcache::Tables;
 
-/// How old an answer may be at most while the database answers.
+/// How old an answer may be at most while the database answers and nobody looks for writes that went past every proxy.
 pub const LONGEST: Duration = Duration::from_secs(300);
-/// An answer of this age is asked again in the background, before it is too old to be given.
-const EARLY: Duration = Duration::from_secs(240);
+/// The same while somebody does ([`crate::relay::watch`]).
+const LONGEST_WATCHED: Duration = Duration::from_secs(3_600);
 /// The most bytes of one answer, and of all of a site.
 pub const MOST_ANSWER: usize = 1024 * 1024;
 const MOST_SITE: u64 = 64 * 1024 * 1024;
@@ -104,6 +104,16 @@ struct Entry {
     /// It is asked again now, since this tick.
     asking: Option<u64>,
     last_round: Option<Instant>,
+    /// It was another one though nobody wrote its tables: by a write of somebody else, or because it is one that changes by itself. From then on it
+    /// goes by its age.
+    is_odd: bool,
+}
+
+/// An answer that is asked again to see whether somebody wrote past every proxy.
+#[derive(Clone, Debug)]
+pub struct Sample {
+    pub key: Key,
+    pub question: Arc<Question>,
 }
 
 impl Entry {
@@ -175,6 +185,8 @@ pub struct Answers {
     most: usize,
     /// The database does not answer.
     down: AtomicBool,
+    /// Somebody looks for writes that go past every proxy.
+    watched: AtomicBool,
     /// How many questions of pages got no answer.
     missed: AtomicU64,
     given: AtomicU64,
@@ -209,7 +221,7 @@ impl Answers {
     #[must_use]
     pub fn new(most: usize) -> Answers {
         Answers {
-            written: written::Written::default(), ahead: ahead::Ahead::default(), inner: Mutex::new(Inner { seen: vec![0; SEEN], untold: Some(BTreeSet::new()), ..Inner::default() }), turned: Condvar::new(), behind: RwLock::new(None), look: AtomicBool::new(true), most, down: AtomicBool::new(false), missed: AtomicU64::new(0),
+            written: written::Written::default(), ahead: ahead::Ahead::default(), inner: Mutex::new(Inner { seen: vec![0; SEEN], untold: Some(BTreeSet::new()), ..Inner::default() }), turned: Condvar::new(), behind: RwLock::new(None), look: AtomicBool::new(true), most, down: AtomicBool::new(false), watched: AtomicBool::new(false), missed: AtomicU64::new(0),
             given: AtomicU64::new(0), asked: AtomicU64::new(0), again: AtomicU64::new(0), same: AtomicU64::new(0), started: Instant::now(),
         }
     }
@@ -222,8 +234,45 @@ impl Answers {
         u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX).saturating_add(1)
     }
 
+    fn longest(&self, entry: &Entry) -> Duration {
+        if entry.is_odd { LONGEST } else { self.longest_now() }
+    }
+
+    /// How old an answer, and a page that is made of answers, may be now.
+    #[must_use]
+    pub fn longest_now(&self) -> Duration {
+        if self.watched.load(Ordering::Relaxed) { LONGEST_WATCHED } else { LONGEST }
+    }
+
+    /// Whether writes that go past every proxy are looked for.
+    pub fn set_watched(&self, watched: bool) {
+        self.watched.store(watched, Ordering::Relaxed);
+    }
+
+    /// The good answer that was asked the longest ago, to ask it again. The caller ends it with [`Answers::sampled`].
+    #[must_use]
+    pub fn take_sample(&self) -> Option<Sample> {
+        let mut inner = self.lock();
+        let (now, tick) = (Instant::now(), self.written.now());
+        let (key, entry) = inner.entries.iter_mut().filter(|(_, entry)| !entry.is_odd && !entry.tables.is_empty() && entry.asking.is_none() && self.is_good(entry, now)).min_by_key(|(_, entry)| entry.at)?;
+        entry.asking = Some(tick);
+        Some(Sample { key: *key, question: Arc::clone(&entry.question) })
+    }
+
+    /// The new answer to a sample, asked at `tick`. Returns whether it says that somebody else wrote.
+    pub fn sampled(&self, key: &Key, tick: u64, said: Option<Said>) -> bool {
+        let was_good = self.lock().entries.get(key).is_some_and(|entry| self.written.last(&entry.tables) <= entry.tick);
+        let is_new = self.came(key, tick, said);
+        // Not when a proxy was told of a write meanwhile.
+        let is_foreign = is_new && was_good && self.lock().entries.get_mut(key).is_some_and(|entry| {
+            entry.is_odd = self.written.last(&entry.tables) <= tick;
+            entry.is_odd
+        });
+        is_foreign
+    }
+
     fn is_good(&self, entry: &Entry, now: Instant) -> bool {
-        self.written.last(&entry.tables) <= entry.tick && now.duration_since(entry.at) < LONGEST
+        self.written.last(&entry.tables) <= entry.tick && now.duration_since(entry.at) < self.longest(entry)
     }
 
     /// The answer for `key`, when it is good. One that is asked again at this moment is waited for.
@@ -300,14 +349,14 @@ impl Answers {
         }
         let mut inner = self.lock();
         let now = Instant::now();
-        let before = inner.entries.get(&key).map(|entry| (entry.tick, entry.asked, entry.asking, entry.last_round));
+        let before = inner.entries.get(&key).map(|entry| (entry.tick, entry.asked, entry.asking, entry.last_round, entry.is_odd));
         match before {
             Some((have, ..)) if have > tick => return,
             None if !self.is_second_time(&mut inner, &key) => return,
             _ => {}
         }
-        let (_, asked, asking, last_round) = before.unwrap_or((0, 2, None, None));
-        let entry = Entry { question: Arc::new(question), said, tables: tables.iter().map(|name| Arc::from(name.as_str())).collect(), tick, at: now, took, asked, rounds: 0, asking, last_round };
+        let (_, asked, asking, last_round, is_odd) = before.unwrap_or((0, 2, None, None, false));
+        let entry = Entry { question: Arc::new(question), said, tables: tables.iter().map(|name| Arc::from(name.as_str())).collect(), tick, at: now, took, asked, rounds: 0, asking, last_round, is_odd };
         inner.bytes += entry.size();
         if let Some(old) = inner.entries.insert(key, entry) {
             inner.bytes = inner.bytes.saturating_sub(old.size());
@@ -484,7 +533,7 @@ impl Answers {
             .entries
             .iter()
             .filter(|(_, entry)| {
-                let is_old = !self.is_good(entry, now) || (now.duration_since(entry.at) > EARLY && entry.rounds == 0);
+                let is_old = !self.is_good(entry, now) || (now.duration_since(entry.at) > self.longest(entry) * 4 / 5 && entry.rounds == 0);
                 is_old && entry.asking.is_none() && PAUSES.get(entry.rounds as usize).is_some_and(|pause| entry.last_round.is_none_or(|at| now.duration_since(at) >= *pause))
             })
             .map(|(key, entry)| (entry.worth(), *key))

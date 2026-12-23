@@ -68,6 +68,8 @@ const REFUSED_SECONDS_CHANGED: u64 = 20;
 const MOST_REFUSED: usize = 4_096;
 const MOST_LINKED_PATHS: usize = 1_024;
 const MOST_LINKED_NAMES: usize = 16;
+/// The longest time between two renders of a page that stays the same, while nobody looks for writes that go past the proxy.
+pub(crate) const LONGEST_SECONDS: u64 = 300;
 /// The wait after a render that failed: this, and twice as long each time.
 const BACK_OFF_SECONDS: u64 = 30;
 const LONGEST_BACK_OFF_SECONDS: u64 = 3_600;
@@ -325,6 +327,8 @@ pub struct Kept {
     by_itself: AtomicBool,
     /// The database of the app does not answer: the pages stay as they are, and each is given with a word about it ([`crate::outage`]).
     down: AtomicBool,
+    /// The longest time in seconds between two renders of a page that stays the same.
+    longest: AtomicU64,
     flights: Flights<Id, End>,
     pub counts: Counts,
     /// See [`Kept::steps`].
@@ -345,6 +349,7 @@ impl Default for Kept {
             told: AtomicBool::new(false),
             by_itself: AtomicBool::new(false),
             down: AtomicBool::new(false),
+            longest: AtomicU64::new(LONGEST_SECONDS),
             flights: Flights::default(),
             counts: Counts::default(),
             steps: AtomicU64::new(0),
@@ -453,6 +458,15 @@ impl Kept {
             self.marks.all_changed();
         }
         Some(if down { "relay: the database does not answer: visitors get the kept pages with a word about it" } else { "relay: the database answers again: every page is made again" })
+    }
+
+    /// How long a page that is made of tables may stay when nobody says that one of them was written.
+    pub fn set_longest(&self, longest: std::time::Duration) {
+        self.longest.store(longest.as_secs(), Ordering::Relaxed);
+    }
+
+    pub(crate) fn longest(&self) -> u64 {
+        self.longest.load(Ordering::Relaxed)
     }
 
     /// Makes room for the pages of a version that is loaded, once. Returns whether it keeps pages.

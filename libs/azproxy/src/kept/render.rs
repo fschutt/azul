@@ -213,14 +213,11 @@ fn judge(kept: &Kept, id: &Id, class: Class, doubt: Doubt) -> Result<copy::Parts
     }
 }
 
-/// The longest time between two renders of a page that comes out the same each time.
-const LONGEST_SECONDS: u64 = 300;
-
-/// After how many seconds a page is made again whose rule says `seconds`. A page that is made of tables is made again when one of them is written, and
+/// After how many seconds a page is made again whose rule says `seconds`, `longest` at most. A page that is made of tables is made again when one of them is written, and
 /// by the clock only for what nobody tells: a time in its text, a write past this proxy. So each render that gives the same page (`last`) doubles the
 /// time, and the first one that differs brings it back.
-fn next_time(seconds: u64, last: Option<Made>) -> u64 {
-    last.map_or(seconds, |last| last.due.saturating_sub(last.at).saturating_mul(2).clamp(seconds, seconds.max(LONGEST_SECONDS)))
+fn next_time(seconds: u64, longest: u64, last: Option<Made>) -> u64 {
+    last.map_or(seconds, |last| last.due.saturating_sub(last.at).saturating_mul(2).clamp(seconds, seconds.max(longest)))
 }
 
 /// Puts what the app answered into the memory.
@@ -237,7 +234,7 @@ fn keep(kept: &Kept, id: &Id, class: Class, mut parts: copy::Parts, tick: u64, h
     let (due, gone) = match plan.again {
         Again::Every(seconds) => {
             let last = before.as_ref().filter(|_| !changed && plan.on_write && !reads.is_none()).map(|before| before.made);
-            let seconds = next_time(seconds, last);
+            let seconds = next_time(seconds, kept.longest(), last);
             // Up to a fifth earlier than the rule says, so that pages that were made together are not made again together.
             let due = times.now.saturating_add(spread(seconds, seed_of(Path::new(&*id.text), times.now)).min(seconds).max(1));
             (due, due.saturating_add(rules.given_for(plan.again)))

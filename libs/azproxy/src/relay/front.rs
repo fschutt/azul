@@ -502,6 +502,20 @@ impl Target {
         drop(old);
     }
 
+    /// Asks something on a connection without the settings of any page. `ask` says whether the connection is as it was.
+    pub(super) fn ask_plain<T>(self: &Arc<Target>, ask: &mut dyn FnMut(&mut MySqlConn) -> Result<(T, bool), RelayError>) -> Result<T, RelayError> {
+        let login = Login { flags: 0, charset: UTF8MB4, deprecate_eof: false };
+        let mut used = self.take(login)?;
+        let mut conn = used.conn.take().ok_or_else(|| RelayError::Io("no connection".to_string()))?;
+        let (said, is_clean) = ask(&mut conn)?;
+        if is_clean {
+            self.rest_as(login, Vec::new(), conn, REST_FOR_CHECK);
+        } else {
+            self.rest(login, conn);
+        }
+        Ok(said)
+    }
+
     /// Signs in to the database, or asks a connection that rests.
     ///
     /// # Errors

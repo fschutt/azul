@@ -195,3 +195,29 @@ fn a_write_that_is_tried_without_the_database_takes_no_page_away_and_one_of_anot
     answers.heard(&Tables::Known(vec!["posts".to_string()]));
     assert_eq!(answers.get_any(&key("the post")), None);
 }
+
+/// One answer is asked again now and then: another one, though nobody wrote its table, says that somebody writes past every proxy.
+#[test]
+fn a_sample_that_changed_without_a_write_says_that_somebody_else_wrote() {
+    let answers = answers(1 << 20);
+    keep(&answers, "the post", 10, 1);
+    assert_eq!(answers.longest_now(), LONGEST);
+    answers.set_watched(true);
+    assert!(answers.longest_now() > LONGEST);
+    let ask = |bytes: usize| {
+        let sample = answers.take_sample().unwrap();
+        assert!(answers.take_sample().is_none(), "it is on its way");
+        (sample.key, answers.written.now(), Some(said(bytes)))
+    };
+    let (key, tick, same) = ask(10);
+    assert!(!answers.sampled(&key, tick, same));
+    // An app wrote meanwhile: that is known.
+    let (key, tick, new) = ask(11);
+    answers.ran("UPDATE posts SET a = 1");
+    assert!(!answers.sampled(&key, tick, new));
+    let old = answers.take_old(10);
+    answers.came(&old[0].0, answers.written.now(), Some(said(11)));
+    let (key, tick, new) = ask(12);
+    assert!(answers.sampled(&key, tick, new));
+    assert!(answers.take_sample().is_none(), "one that changes by itself does not say it again and again");
+}

@@ -26,6 +26,7 @@ pub mod route;
 pub mod service;
 pub mod settings;
 pub mod store;
+mod watch;
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},

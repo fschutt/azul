@@ -24,8 +24,8 @@ fn a_page_is_packed_harder_when_nobody_waits() {
 #[test]
 fn a_page_that_stays_the_same_is_made_again_more_and_more_rarely() {
     let of = |at: u64, seconds: u64| Made { at, due: at + seconds, gone: at + 1_000, tick: 0, reads: Reads::default(), on_write: true, listed: false };
-    assert_eq!((next_time(60, None), next_time(60, Some(of(100, 50))), next_time(60, Some(of(100, 100)))), (60, 100, 200));
-    assert_eq!((next_time(60, Some(of(100, 280))), next_time(60, Some(of(100, 10)))), (LONGEST_SECONDS, 60));
+    assert_eq!((next_time(60, 300, None), next_time(60, 300, Some(of(100, 50))), next_time(60, 300, Some(of(100, 100)))), (60, 100, 200));
+    assert_eq!((next_time(60, 300, Some(of(100, 280))), next_time(60, 300, Some(of(100, 10)))), (300, 60));
     // A rule that is longer stays as it is.
-    assert_eq!(next_time(3_600, Some(of(100, 3_000))), 3_600);
+    assert_eq!(next_time(3_600, 300, Some(of(100, 3_000))), 3_600);
 }

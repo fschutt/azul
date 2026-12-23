@@ -392,6 +392,10 @@ impl Service {
             self.offered.clear();
         }
         self.offer(shared);
+        if let Some(relay) = shared.relay() {
+            // Without answers of its own a site has no table that anybody hears of.
+            shared.kept.set_longest(relay.answers().map_or(crate::answers::LONGEST, |answers| answers.longest_now()));
+        }
         shared.kept.set_down(crate::app::is_away(shared)).into_iter().for_each(&mut *log);
         let (mut state, key) = self.state(shared, now);
         if self.counted.as_ref().is_none_or(|(at, _)| at.elapsed() >= COUNT_EVERY) {

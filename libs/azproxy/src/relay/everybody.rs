@@ -495,6 +495,7 @@ pub(super) fn attend(target: &Arc<Target>) {
     let Some(answers) = target.answers().cloned() else { return };
     let weak = Arc::downgrade(target);
     let mut look_at = Instant::now();
+    let mut watch = super::watch::Watch::default();
     let started = thread::Builder::new().name("azl-answers".to_string()).spawn(move || loop {
         answers.wait(Duration::from_millis(500));
         let Some(target) = weak.upgrade() else { return };
@@ -509,6 +510,17 @@ pub(super) fn attend(target: &Arc<Target>) {
             answers.set_behind(behind);
         }
         round(&target, &answers);
+        watch.look(&target, &answers, &mut |sample| {
+            let tick = answers.written.now();
+            let mut line = None;
+            let said = again(&target, &sample.question, &mut line);
+            if let Some((line, _)) = line.filter(|_| said.is_ok()) {
+                line.rest(&target);
+            }
+            let is_answered = said.is_ok();
+            let is_foreign = answers.sampled(&sample.key, tick, said.unwrap_or_default());
+            is_answered.then_some(is_foreign)
+        });
         drop(target);
         // A write of many statements comes as one round.
         thread::sleep(Duration::from_millis(20));
