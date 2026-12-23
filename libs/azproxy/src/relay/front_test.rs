@@ -35,6 +35,8 @@ impl Drop for Opened {
     }
 }
 
+/// What [`Says`] has in place of a value when the question ends with an error.
+pub(in crate::relay) const FAILS: &str = "error 1146";
 pub(in crate::relay) type Says = Arc<Mutex<Vec<(&'static str, Vec<Vec<&'static str>>)>>>;
 
 fn put(sock: &mut TcpStream, seq: &mut u8, payload: &[u8]) -> io::Result<()> {
@@ -78,6 +80,10 @@ fn answer(sock: &mut TcpStream, id: usize, last: u8, message: &[u8], says: &Says
         put(sock, seq, &eof(end))
     };
     let rows = says.lock().unwrap().iter().find(|(start, _)| message[0] == COM_QUERY && text.starts_with(start)).map(|(_, rows)| rows.clone());
+    if rows.as_ref().is_some_and(|rows| rows[0] == [FAILS]) {
+        put(sock, &mut seq, &error_packet(1146, "42S02", "Table 'wp.nothing' doesn't exist"))?;
+        return Ok(true);
+    }
     if let Some(rows) = rows {
         let columns = rows[0].len();
         put(sock, &mut seq, &[columns as u8])?;
@@ -301,7 +307,7 @@ impl App {
         closed || self.stream.set_read_timeout(Some(Duration::from_secs(5))).is_err()
     }
 
-    fn packets(&mut self, count: usize) -> Packets {
+    pub(in crate::relay) fn packets(&mut self, count: usize) -> Packets {
         (0..count).map(|_| read_message(&mut self.stream, 1 << 26).unwrap().unwrap().1).collect()
     }
 

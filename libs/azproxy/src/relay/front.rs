@@ -1056,6 +1056,14 @@ pub(super) fn next_command(input: &mut BufReader<&UnixStream>, out: &mut BufWrit
 static PREPARED: &[u8] = b"EXECUTE";
 static SIGN_IN: &[u8] = b"CONNECT";
 
+/// What a line of the log says of a command: only these two have a text of the app.
+pub(super) fn words_of(message: &[u8]) -> &[u8] {
+    match message {
+        [COM_QUERY | COM_STMT_PREPARE, text @ ..] => text,
+        _ => PREPARED,
+    }
+}
+
 /// A command that began elsewhere, on a connection that was used before.
 pub(super) struct Begun {
     /// The number of its last packet.
@@ -1162,7 +1170,7 @@ pub(super) fn commands(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&
             }
         }
         target.took(started.elapsed());
-        let asked = if matches!(command, COM_QUERY | COM_STMT_PREPARE) { &message[1..] } else { PREPARED };
+        let asked = words_of(&message);
         if let Ok(Ended::With(fault)) = &passed {
             target.troubles.note(way, asked, fault.clone());
         }

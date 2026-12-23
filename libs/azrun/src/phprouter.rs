@@ -90,6 +90,8 @@ pub enum Why {
     Settings,
     /// The start file of the app has no whole path: PHP finds it from the folder of each script, and the router is in another one.
     Relative(String),
+    /// PHP fills in a variable (`${DIR}`) in the path of the start file, and nobody else knows its value.
+    Variable(String),
 }
 
 impl Why {
@@ -100,6 +102,7 @@ impl Why {
             Why::Word(word) => format!("the runner does not know the word {word:?} of the command and cannot tell which word is the router"),
             Why::Settings => "the runner cannot read the settings file that the command names with -c".to_string(),
             Why::Relative(path) => format!("auto_prepend_file has no whole path ({path:?}), write it from / on"),
+            Why::Variable(path) => format!("auto_prepend_file has a variable in it ({path:?}), write the path itself"),
         };
         format!("the start file of PHP does not run at the addresses that the router answers: {why}")
     }
@@ -122,6 +125,9 @@ pub fn front(plan: &Plan) -> Front {
     };
     match (own, router) {
         (None, _) if ours == Lines::Absent => Front::Unneeded,
+        // It has no start file of its own. What is asked at these addresses has no name at the relay.
+        (None, Router::Unread(_)) if ours == Lines::Name => Front::Unneeded,
+        (Some(path), _) if path.contains('$') => Front::Missing(Why::Variable(path)),
         (Some(path), _) if !path.starts_with('/') => Front::Missing(Why::Relative(path)),
         (_, Router::Named { path, word }) => Front::Stands { path, word: words[word].clone() },
         (_, Router::Unread(word)) => Front::Missing(Why::Word(word)),

@@ -94,11 +94,16 @@ fn a_router_that_runs_without_the_start_file_is_named() {
         (PACKAGED, "php -c /app/azrun.ini -S 127.0.0.1:1 --docroot /app r.php", Why::Word("--docroot".to_string()), "\"--docroot\""),
         (PACKAGED, "php -c /etc/php.ini -S 127.0.0.1:1 r.php", Why::Settings, "settings file"),
         (relative, SERVER, Why::Relative("start.php".to_string()), "\"start.php\""),
+        ("auto_prepend_file = /app/${DIR}/start.php\n", SERVER, Why::Variable("/app/${DIR}/start.php".to_string()), "variable"),
     ] {
         let plan = app(scratch.path(), ini, command);
         assert!(why.text().contains(said), "{}", why.text());
         assert_eq!((front(&plan), router_for(&plan), prepend_for(&plan)), (Front::Missing(why), None, None), "{command}");
     }
+    // An app behind the relay that has no start file of its own misses nothing that the log should name.
+    let mut plan = plan_in(&scratch.path().join("name"), false, "");
+    plan.run.command = words("php -c /app/azrun.ini -S 127.0.0.1:1 --docroot /app r.php");
+    assert_eq!((front(&plan), router_for(&plan)), (Front::Unneeded, None));
     // With the database behind the relay the lines of the runner come first, whatever a settings file says that it cannot read.
     let mut plan = plan_in(scratch.path(), true, "");
     plan.run.command = words("php -c /etc/php.ini -S 127.0.0.1:1 r.php");
