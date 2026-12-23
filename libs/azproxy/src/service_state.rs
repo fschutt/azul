@@ -8,6 +8,7 @@ use azdrive_cli::tools::{exit::Failure, perm};
 use serde_json::{json, Value};
 
 use crate::{
+    app::Address,
     app_jobs::{self, JobState, Weight},
     store::Store,
     strict::Lines,
@@ -138,12 +139,18 @@ const MOST_SENTENCES: usize = 20;
 
 impl Services {
     #[must_use]
-    pub fn load(store: &Store) -> Services {
+    pub fn load(store: &Store, now: u64) -> Services {
+        // A database address counts from the moment it is set, also while no proxy runs that would write how its relay stands.
+        let set = || match crate::app::address_of(store, &store.site_name()?) {
+            Address::Known => Some(ServiceState::new(now, Word::Starting, 0, "the database address is set")),
+            Address::Unreadable => Some(ServiceState::new(now, Word::Failed, 0, "the file with the database address cannot be read")),
+            Address::Missing => None,
+        };
         let (jobs, site) = match app_jobs::load(&store.jobs_state_file()) {
             Ok(jobs) => (jobs, Vec::new()),
             Err(failure) => (Vec::new(), vec![format!("how the jobs of the app stand cannot be read: {}", failure.message)]),
         };
-        Services { app: ServiceState::load(&store.app_state_file()), relay: ServiceState::load(&store.relay_state_file()), access: ServiceState::load(&store.access_state_file()), functions: ServiceState::load(&store.functions_state_file()), jobs, site }
+        Services { app: ServiceState::load(&store.app_state_file()), relay: ServiceState::load(&store.relay_state_file()).or_else(set), access: ServiceState::load(&store.access_state_file()), functions: ServiceState::load(&store.functions_state_file()), jobs, site }
     }
 
     /// The jobs whose last run asks for somebody to look.

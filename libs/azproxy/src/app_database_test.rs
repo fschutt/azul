@@ -104,6 +104,46 @@ fn a_site_that_lived_without_a_file_does_not_start_with_one() {
     assert!(bench.site.current().unwrap().unwrap().ends_with(format!("{:020}-{}", 1, azlin_sdt::text::hex(&bench.root_of(1)))));
 }
 
+/// A share shows two versions, and a server that joined late may have had neither.
+#[test]
+fn a_share_waits_while_the_version_for_the_rest_would_begin_with_a_file() {
+    let share = |bench: &Bench| {
+        let (old, new) = (bench.root_of(1), bench.root_of(2));
+        Plan::update(&bench.site, |plan| {
+            plan.mode = Mode::Staged;
+            plan.rollout = Some(Rollout { new, old: Some(old), percent: 5, issued: NOW });
+            Ok(())
+        })
+        .unwrap();
+    };
+    let joined = bench();
+    joined.put(1, ON_A_FILE, Put::AsSet);
+    joined.put(2, NO_FILE, Put::AsSet);
+    share(&joined);
+    let shared = Shared::new(None);
+    let held = crate::rollout::take(&joined.site, &Limits::default(), &shared).unwrap();
+    assert!(held.contains("version 1 is not live") && held.contains("no database address") && !joined.is_live() && shared.get().is_none(), "{held}");
+    // The list of the sites names the address before a proxy has looked at it.
+    assert!(crate::service_state::Services::load(&joined.site, NOW).relay.is_none());
+    joined.give_an_address();
+    assert!(crate::service_state::Services::load(&joined.site, NOW).relay.is_some());
+    assert_eq!(crate::rollout::take(&joined.site, &Limits::default(), &shared), None);
+    assert!(joined.is_live() && shared.picture().split.is_some());
+    // One that lives on the file already goes on.
+    let lives = bench();
+    lives.put(1, ON_A_FILE, Put::Known);
+    Plan::update(&lives.site, |plan| {
+        plan.mode = Mode::Staged;
+        Ok(())
+    })
+    .unwrap();
+    lives.put(2, NO_FILE, Put::AsSet);
+    share(&lives);
+    let shared = Shared::new(None);
+    assert_eq!(crate::rollout::take(&lives.site, &Limits::default(), &shared), None);
+    assert_eq!(shared.get().unwrap().version, 1);
+}
+
 /// The other server of the network lives on a file too, or it has an address that this one was not given.
 #[test]
 fn what_the_owner_released_goes_live_when_the_network_keeps_it_in_a_file() {
