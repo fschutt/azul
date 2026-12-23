@@ -546,3 +546,45 @@ fn an_answer_for_one_visitor_is_private_whatever_the_rules_of_the_site_say() {
     make_personal(&mut response);
     assert_eq!(response.header("Cache-Control"), Some("private, no-cache"));
 }
+
+static CHROME: &str = "Accept: image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8";
+static SAFARI_14: &str = "Accept: image/webp,image/png,image/svg+xml,image/*;q=0.8,video/*;q=0.8,*/*;q=0.5";
+
+#[test]
+fn a_picture_goes_out_in_the_smallest_form_that_the_browser_names_at_the_same_address() {
+    let dir = TempDir::new("azproxy-http");
+    let files: [(&str, &[u8]); 7] = [
+        ("index.html", b"<img src=a.jpg>"),
+        ("a.jpg", b"THE-JPEG-AS-IT-IS"),
+        ("b.png", b"PNG"),
+        ("c.png", b"THE-PNG"),
+        ("_azl/pic/avif/a.jpg", b"AVIF"),
+        ("_azl/pic/webp/a.jpg", b"WEBP-FORM"),
+        ("_azl/pic/webp/b.png", b"LARGER"),
+    ];
+    for site in held_both_ways(&dir, &authored(""), &files) {
+        let tag = |path: &str| format!("\"{}\"", site.get(path).unwrap().etag);
+        for (accept, kind, body, tag) in [
+            (CHROME, "image/avif", "AVIF", tag("_azl/pic/avif/a.jpg")),
+            (SAFARI_14, "image/webp", "WEBP-FORM", tag("_azl/pic/webp/a.jpg")),
+            ("Accept: image/avif;q=0, image/webp;q=0.3", "image/webp", "WEBP-FORM", tag("_azl/pic/webp/a.jpg")),
+            ("Accept: image/*, */*;q=0.8", "image/jpeg", "THE-JPEG-AS-IT-IS", tag("a.jpg")),
+            ("X-None: 1", "image/jpeg", "THE-JPEG-AS-IT-IS", tag("a.jpg")),
+        ] {
+            let (response, text) = answer(&site, &asked("/a.jpg", &[accept]));
+            assert_eq!((response.status, response.header("Content-Type"), body_of(&text)), (200, Some(kind), body), "{accept}");
+            assert_eq!((response.header("Vary"), response.header("ETag")), (Some("Accept"), Some(tag.as_str())), "{accept}: a memory between the server and the browser keeps the forms apart");
+            assert_eq!(response.header("Content-Length"), Some(body.len().to_string().as_str()));
+            let (again, _) = answer(&site, &asked("/a.jpg", &[accept, &format!("If-None-Match: {tag}")]));
+            assert_eq!((again.status, again.header("Vary")), (304, Some("Accept")), "{accept}");
+        }
+        let (other, _) = answer(&site, &asked("/a.jpg", &[SAFARI_14, &format!("If-None-Match: {}", tag("_azl/pic/avif/a.jpg"))]));
+        assert_eq!(other.status, 200, "the tag of one form is no tag of another");
+        let (part, text) = answer(&site, &asked("/a.jpg", &[CHROME, "Range: bytes=1-2"]));
+        assert_eq!((part.status, part.header("Content-Range"), body_of(&text)), (206, Some("bytes 1-2/4"), "VI"));
+        for path in ["/b.png", "/c.png"] {
+            let (response, _) = answer(&site, &asked(path, &[CHROME]));
+            assert_eq!((response.header("Content-Type"), response.header("Vary")), (Some("image/png"), None), "{path}: no form of it is smaller");
+        }
+    }
+}
