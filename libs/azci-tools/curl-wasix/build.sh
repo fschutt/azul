@@ -32,7 +32,8 @@ libs)
   # as for ruby-wasix: C code only; mlock, mprotect and the control messages of sockets are missing
   run openssl env -u CC -u AR -u RANLIB ./Configure linux-generic32 no-asm no-shared no-dso no-engine no-tests no-apps no-docs no-secure-memory no-afalgeng no-async no-dgram no-dtls no-quic no-ui-console \
     --prefix="$L" --libdir=lib --openssldir=/etc/ssl CC="$TOP/wbin/wcc" AR=wasixar RANLIB=wasixranlib CFLAGS="$OPT"
-  run openssl-make make -j"$J" build_libs; run openssl-install make install_dev
+  # the folder of the modules (there are none) would stand in each program as the build folder of this machine
+  run openssl-make make -j"$J" build_libs MODULESDIR=/usr/lib/ossl-modules; run openssl-install make install_dev MODULESDIR=/usr/lib/ossl-modules
   ;;
 curl)
   : "${AZCI_STAGE:?}"
