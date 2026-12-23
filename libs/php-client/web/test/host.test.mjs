@@ -66,7 +66,7 @@ test("the site is started with its archive, its settings and strangers for its s
 test("a style that a script changed in the cache is asked for from the server", async () => {
   const { calls, asked, store } = await worker();
   const name = `/_azl/f/${sha("a style")}`;
-  store.set(name, new Response("evil"));
+  store.set(name, new Response("a stile")); // as long as the right one
   asked.length = 0;
   for (let n = 0; n < 2; n += 1) assert.equal(new TextDecoder().decode(await calls.started.file("/app/style.css")), "a style");
   assert.deepEqual(asked, ["/style.css of v1"]);
