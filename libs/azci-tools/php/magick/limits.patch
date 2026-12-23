@@ -1,6 +1,7 @@
-Two askers for memory that the limit "memory" of the policy does not count get a limit of their own, a fifth of the largest request: the
-coefficients of a progressive JPEG, and whole pictures beside the pixels (an interlaced PNG). Without it a picture made for it takes the
-double of the limit, and the server ends the process of the site. Ours.
+What a picture takes stays under the memory of a site, and a process does not grow with each picture. Ours.
+1. Two askers for memory that the limit "memory" of the policy does not count get a limit of their own, a fifth of the largest request: the
+   coefficients of a progressive JPEG, and whole pictures beside the pixels (an interlaced PNG).
+2. The pixels of large pictures lie in one piece of memory. Before, the same photo of 48 megapixels took 88 MiB more each time, five times.
 --- a/coders/jpeg.c
 +++ b/coders/jpeg.c
 @@ -1603,7 +1603,7 @@
@@ -23,3 +24,122 @@ double of the limit, and the server ends the process of the site. Ours.
    memory_info=(MemoryInfo *) MagickAssumeAligned(AcquireAlignedMemory(1,
      sizeof(*memory_info)));
    if (memory_info == (MemoryInfo *) NULL)
+--- a/MagickCore/cache.c
++++ b/MagickCore/cache.c
+@@ -1091,6 +1091,98 @@
+   return(status == -1 ? MagickFalse : MagickTrue);
+ }
+ 
++/*
++  The pixels of large pictures lie in one piece of memory, as long as the limit
++  "memory" of the policy. A WebAssembly program cannot give memory back: with
++  malloc() alone, the holes that the picture before left are a little too small
++  for the next one, and the process grows with each picture. One thread.
++*/
++#define PixelArenaThreshold  (1024*1024)
++#define PixelArenaPieces  1024
++
++typedef struct _PixelArenaPiece
++{
++  size_t
++    start,
++    end;
++} PixelArenaPiece;
++
++static unsigned char
++  *pixel_arena = (unsigned char *) NULL;
++
++static size_t
++  pixel_arena_length = 0,
++  pixel_arena_pieces = 0;
++
++static PixelArenaPiece
++  pixel_arena_piece[PixelArenaPieces];  /* in use, in the order of start */
++
++static void *AcquirePixelMemory(const size_t length)
++{
++  size_t
++    end,
++    i,
++    start;
++
++  if (length < PixelArenaThreshold)
++    return(AcquireAlignedMemory(1,length));
++  if (pixel_arena == (unsigned char *) NULL)
++    {
++      pixel_arena_length=GetMaxMemoryRequest();
++      pixel_arena=(unsigned char *) AcquireAlignedMemory(1,pixel_arena_length);
++      if (pixel_arena == (unsigned char *) NULL)
++        return(AcquireAlignedMemory(1,length));
++    }
++  if ((length > pixel_arena_length) || (pixel_arena_pieces == PixelArenaPieces))
++    return(NULL);
++  /*
++    The first gap that is large enough.
++  */
++  start=0;
++  for (i=0; i < pixel_arena_pieces; i++)
++  {
++    if ((pixel_arena_piece[i].start-start) >= length)
++      break;
++    start=pixel_arena_piece[i].end;
++  }
++  if ((i == pixel_arena_pieces) && ((pixel_arena_length-start) < length))
++    return(NULL);
++  end=start+length;
++  end+=(CACHE_LINE_SIZE-(end % CACHE_LINE_SIZE)) % CACHE_LINE_SIZE;
++  if ((i < pixel_arena_pieces) && (end > pixel_arena_piece[i].start))
++    end=pixel_arena_piece[i].start;
++  if (end > pixel_arena_length)
++    end=pixel_arena_length;
++  (void) memmove(pixel_arena_piece+i+1,pixel_arena_piece+i,
++    (pixel_arena_pieces-i)*sizeof(*pixel_arena_piece));
++  pixel_arena_piece[i].start=start;
++  pixel_arena_piece[i].end=end;
++  pixel_arena_pieces++;
++  return(pixel_arena+start);
++}
++
++static void *RelinquishPixelMemory(void *pixels)
++{
++  size_t
++    i,
++    start;
++
++  if ((pixel_arena == (unsigned char *) NULL) ||
++      ((unsigned char *) pixels < pixel_arena) ||
++      ((unsigned char *) pixels >= (pixel_arena+pixel_arena_length)))
++    return(RelinquishAlignedMemory(pixels));
++  start=(size_t) ((unsigned char *) pixels-pixel_arena);
++  for (i=0; i < pixel_arena_pieces; i++)
++    if (pixel_arena_piece[i].start == start)
++      {
++        pixel_arena_pieces--;
++        (void) memmove(pixel_arena_piece+i,pixel_arena_piece+i+1,
++          (pixel_arena_pieces-i)*sizeof(*pixel_arena_piece));
++        break;
++      }
++  return(NULL);
++}
++
+ static inline void RelinquishPixelCachePixels(CacheInfo *cache_info)
+ {
+   switch (cache_info->type)
+@@ -1108,7 +1200,7 @@
+         }
+ #endif
+       if (cache_info->mapped == MagickFalse)
+-        cache_info->pixels=(Quantum *) RelinquishAlignedMemory(
++        cache_info->pixels=(Quantum *) RelinquishPixelMemory(
+           cache_info->pixels);
+       else
+         {
+@@ -4062,7 +4154,7 @@
+             {
+               cache_info->mapped=MagickFalse;
+               cache_info->pixels=(Quantum *) MagickAssumeAligned(
+-                AcquireAlignedMemory(1,(size_t) cache_info->length));
++                AcquirePixelMemory((size_t) cache_info->length));
+             }
+           else
+             {

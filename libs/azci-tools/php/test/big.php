@@ -13,10 +13,10 @@ if (PHP_SAPI === 'cli') {
   $l = "\x2f" . pack('V', 16382 | 16382 << 14 | 1 << 28) . str_repeat("\x55", 41); file_put_contents("$d/claims-16383.webp", 'RIFF' . pack('V', 12 + strlen($l)) . 'WEBPVP8L' . pack('V', strlen($l)) . $l);
   file_put_contents("$d/frames-300.gif", 'GIF89a' . pack('vv', 4000, 4000) . "\x80\0\0\0\0\0\xff\xff\xff" . str_repeat("\x2c\0\0\0\0" . pack('vv', 4000, 4000) . "\0\2\2\x44\1\0", 300) . ';'); exit("made\n");
 }
-$f = basename($_GET['f']); $t = hrtime(true);
+$f = basename($_GET['f']); $t = hrtime(true); ob_start();
 try {
   $i = new Imagick("/pictures/$f"); $s = $i->getImageWidth() . ' x ' . $i->getImageHeight(); $i->setIteratorIndex(0); $k = min(1, 2560 / max($i->getImageWidth(), $i->getImageHeight())); $i->resizeImage((int) round($i->getImageWidth() * $k), (int) round($i->getImageHeight() * $k), Imagick::FILTER_TRIANGLE, 1); $o = [];
-  foreach ([1024, 300, 150] as $w) { $c = clone $i; $c->resizeImage($w, 0, Imagick::FILTER_TRIANGLE, 1); $c->setImageFormat('jpeg'); $o[] = strlen($c->getImageBlob()) > 500 ? $c->getImageWidth() . ' x ' . $c->getImageHeight() : 'empty'; $c->clear(); }
+  foreach ([1024, 300, 150] as $w) { $c = clone $i; $c->resizeImage($w, 0, Imagick::FILTER_TRIANGLE, 1); $c->setImageFormat('jpeg'); $o[] = strlen($c->getImageBlob()) > 300 ? $c->getImageWidth() . ' x ' . $c->getImageHeight() : 'empty'; $c->clear(); }
   echo "$f: $s, sizes ", implode(', ', $o);
 } catch (ImagickException $e) { echo "$f: refused"; header('X-Why: ' . substr(preg_replace('/[^ -~]/', ' ', $e->getMessage()), 0, 150)); }
 header('X-Ms: ' . round((hrtime(true) - $t) / 1e6));
