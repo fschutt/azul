@@ -29,7 +29,7 @@ use crate::{
     screen,
     ws::{production_signer, Services, Sheet, Ws},
     ws_actions::Effect,
-    ws_connect::{self, index, ConnectAct, ConnectField, ConnectSheet, Job, Out, Row, Target, World},
+    ws_connect::{self, index, ConnectAct, ConnectField, ConnectSheet, Choosing, Job, Out, Row, Target, World},
     ws_fakes::{SampleReach, SampleSigner, SHOP_ADDRESSES},
 };
 
@@ -60,6 +60,7 @@ fn pump(ws: &mut Ws, cmds: Vec<ws_connect::Cmd>, run: &mut Run) {
             screen::Cmd::Copy(text) => run.copied.push(text),
             screen::Cmd::Out(Out::OpenUrl(url)) => run.opened_urls.push(url),
             screen::Cmd::Out(Out::OpenUpdates) => crate::ws_host_fleet::open(ws),
+            screen::Cmd::Out(Out::Update { group, proxies }) => panic!("the servers of this bed are new: {group} {proxies:?}"),
             screen::Cmd::Out(Out::Job { work, .. }) => queue.push(work),
             screen::Cmd::Save | screen::Cmd::Log(..) | screen::Cmd::Notify(_) | screen::Cmd::Unfocus => {}
         }
@@ -146,9 +147,7 @@ fn open_and_start(ws: &mut Ws, page: &str, host: &str, net_id: &str, run: &mut R
     dispatch(ws, ConnectAct::Open { page: page.to_string() }, run);
     ws.keep_draft(&crate::ws::Field::PageConnect(ConnectField::Host), host);
     dispatch(ws, ConnectAct::Find, run);
-    dispatch(ws, ConnectAct::Go(ConnectSheet::Credentials { page: page.to_string() }), run);
     dispatch(ws, ConnectAct::Way(Way::DomainConnect), run);
-    dispatch(ws, ConnectAct::Go(ConnectSheet::Target { page: page.to_string() }), run);
     dispatch(ws, ConnectAct::Target(Target::Network(net_id.to_string())), run);
     ws.keep_draft(&crate::ws::Field::PageConnect(ConnectField::Source), "~/Sites/shop");
     dispatch(ws, ConnectAct::Start, run);
@@ -359,8 +358,8 @@ fn unonboarded_template_is_not_offered_or_refused_on_start() {
     dispatch(&mut ws, ConnectAct::Open { page: page.clone() }, &mut run);
     ws.keep_draft(&crate::ws::Field::PageConnect(ConnectField::Host), "none.example.org");
     dispatch(&mut ws, ConnectAct::Find, &mut run);
-    dispatch(&mut ws, ConnectAct::Go(ConnectSheet::Credentials { page }), &mut run);
-    let (_, dom) = crate::ws_host_connect::sheet(&ws, &RefAny::new(()), &ConnectSheet::Credentials { page: ws.connect_ui.page.clone().unwrap() });
+    dispatch(&mut ws, ConnectAct::Choose(Choosing::Way), &mut run);
+    let (_, dom) = crate::ws_host_connect::sheet(&ws, &RefAny::new(()), &ConnectSheet::Setup { page });
     assert!(!has_id(&dom, "workspace-connect-way-domain-connect"));
 }
 
