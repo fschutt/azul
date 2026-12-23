@@ -40,6 +40,7 @@ openssl() {
   cd "$(src openssl)"
   run openssl env -u CC -u CXX -u AR -u RANLIB ./Configure linux-generic32 no-asm no-shared no-dso no-engine no-tests no-apps no-docs no-secure-memory no-afalgeng no-async no-dgram no-dtls no-quic no-ui-console \
     --prefix="$L" --libdir=lib --openssldir=/etc/ssl CC="$CC" AR=wasixar RANLIB=wasixranlib CFLAGS="$F"
+  sed -i 's|util/mkbuildinf.pl "[^"]*"|util/mkbuildinf.pl "clang (WASIX) -O2"|' Makefile   # else the program names the folder of this build
   run openssl-make make -j"$J" ENGINESDIR=/usr/lib/engines-3 MODULESDIR=/usr/lib/ossl-modules build_libs; run openssl-install make install_dev
 }
 curl_() {

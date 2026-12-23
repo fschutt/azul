@@ -16,7 +16,8 @@ foreach (['svg' => $svg, 'mvg' => $mvg, 'msl' => $msl, 'eps' => "%!PS-Adobe-3.0 
   file_put_contents("$t/x.$k", $b); foreach (["$t/x.$k", "$k:$t/x.$k"] as $n) { $r = may(fn() => new Imagick($n)); say($r !== true, 'refused: ' . basename($n) . ' (' . ($r === true ? 'READ IT' : substr($r, 0, 90)) . ')'); }
   copy("$t/x.$k", "$t/y-$k.png"); $r = may(fn() => new Imagick("$t/y-$k.png")); say($r !== true, "refused: $k that calls itself png"); $r = may(function () use ($b) { $i = new Imagick(); $i->readImageBlob($b); }); say($r !== true, "refused: $k from memory");
 }
-foreach (['https://example.org/a.png', '@/etc/passwd', 'label:@/etc/ssl/openssl.cnf', '/etc/ssl/cacert.pem', '|ls', 'ephemeral:/tmp/pic/a.png'] as $n) { $r = may(fn() => new Imagick($n)); say($r !== true || str_starts_with($n, 'label:'), "refused: $n (" . ($r === true ? 'read, see below' : substr($r, 0, 80)) . ')'); }
+foreach (['https://example.org/a.png', '@/etc/passwd', 'label:@/etc/ssl/openssl.cnf', '/etc/ssl/cacert.pem', '|ls'] as $n) { $r = may(fn() => new Imagick($n)); say($r !== true || str_starts_with($n, 'label:'), "refused: $n (" . ($r === true ? 'read, see below' : substr($r, 0, 80)) . ')'); }
+may(fn() => new Imagick("ephemeral:$t/a.png")); say(is_file("$t/a.png"), 'ephemeral: deletes no file');
 $r = may(function () { $i = new Imagick(); $i->newImage(20000, 20000, 'red'); $i->getImageBlob(); }); say($r !== true, 'refused: 20000 x 20000 pixels (' . substr((string)$r, 0, 80) . ')');
 foreach (['memory' => Imagick::RESOURCETYPE_MEMORY, 'disk' => Imagick::RESOURCETYPE_DISK, 'area' => Imagick::RESOURCETYPE_AREA, 'map' => Imagick::RESOURCETYPE_MAP] as $k => $v) echo "limit $k ", Imagick::getResourceLimit($v), "\n";
 echo implode(' ', Imagick::queryFormats()), "\n"; echo $bad ? "PICTURES red: $bad\n" : "PICTURES ok\n"; exit($bad ? 1 : 0);

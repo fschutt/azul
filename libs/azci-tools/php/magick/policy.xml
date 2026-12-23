@@ -11,8 +11,8 @@
   <policy domain="system" name="max-memory-request" value="512MiB"/>
   <policy domain="system" name="max-profile-size" value="16MiB"/>
   <policy domain="system" name="max-profile-count" value="16"/>
-  <!-- MNG and JNG come with PNG, and ephemeral: deletes the file that it reads; nobody asks for them. -->
-  <policy domain="coder" rights="none" pattern="{MNG,JNG,EPHEMERAL}"/>
+  <!-- MNG and JNG come with PNG; nobody asks for them. -->
+  <policy domain="coder" rights="none" pattern="{MNG,JNG}"/>
   <policy domain="path" rights="none" pattern="@*"/>
   <policy domain="path" rights="none" pattern="|*"/>
   <policy domain="path" rights="none" pattern="/etc/*"/>

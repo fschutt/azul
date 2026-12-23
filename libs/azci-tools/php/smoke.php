@@ -11,6 +11,8 @@ ob_start(); phpinfo(INFO_GENERAL); if (!preg_match('/Zend Memory Manager => enab
 $file = tempnam(sys_get_temp_dir(), 'smoke'); $one = fopen($file, 'c+'); $two = fopen($file, 'c+');
 if (!flock($one, LOCK_EX) || flock($two, LOCK_EX | LOCK_NB)) { $bad[] = 'flock does not hold inside one process'; }
 fclose($one); fclose($two); unlink($file);
+// an empty name is no file: chmod must not take the current folder for it
+mkdir($file); chdir($file); if (@chmod('', 0) || (fileperms($file) & 0777) === 0) { $bad[] = 'chmod with an empty name'; } chdir('/'); rmdir($file);
 // a sort that spills to a file: SQLite's temporary files (wasix-org/php issue 22 of the package before)
 $db = new PDO('sqlite::memory:'); $db->exec('PRAGMA temp_store = FILE'); $db->exec('PRAGMA cache_size = 2'); $db->exec('CREATE TABLE t(x)');
 $db->exec('WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<20000) INSERT INTO t SELECT randomblob(200) FROM c');

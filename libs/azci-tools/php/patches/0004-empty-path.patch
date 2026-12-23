@@ -1,0 +1,16 @@
+chmod('', $mode) changed the rights of the current folder: wasix-libc takes an empty path for ".", where every other system says that no
+such file exists. This goes when the libc does it. Ours.
+--- a/Zend/zend_virtual_cwd.h
++++ b/Zend/zend_virtual_cwd.h
+@@ -326,7 +326,11 @@
+ #define VCWD_CHDIR(path) chdir(path)
+ #define VCWD_ACCESS(pathname, mode) access(pathname, mode)
+ #define VCWD_GETCWD(buff, size) getcwd(buff, size)
++#ifdef __wasi__
++#define VCWD_CHMOD(path, mode) (*(path) ? chmod(path, mode) : (errno = ENOENT, -1))
++#else
+ #define VCWD_CHMOD(path, mode) chmod(path, mode)
++#endif
+ #endif
+ 
+ #define VCWD_CHDIR_FILE(path) virtual_chdir_file(path, chdir)
