@@ -11,10 +11,10 @@ fn recording() -> Recordings {
 
 #[test]
 fn every_word_comes_back_as_it_was_and_nothing_else_is_one() {
-    for word in [Word::Started(1), Word::Ended(u32::MAX), Word::Yes(0), Word::No(258)] {
+    for word in [Word::Started(1), Word::Ended(u32::MAX), Word::Yes(0), Word::No(258), Word::In(7), Word::Out(65_536)] {
         assert_eq!(decode(&encode(word)), Some(word));
     }
-    for bad in [&[][..], &[13, 1], &[13, 2, 0, 0, 0, 0], &[12, 1, 0, 0, 0, 0], &[13, 1, 0, 0, 0, 0, 0]] {
+    for bad in [&[][..], &[15, 1], &[15, 4, 0, 0, 0, 0], &[16, 2, 0, 0, 0, 0], &[14, 1, 0, 0, 0, 0], &[15, 1, 0, 0, 0, 0, 0]] {
         assert_eq!(decode(bad), None, "{bad:?}");
     }
 }
@@ -49,7 +49,7 @@ fn a_yes_can_be_taken_back_and_given_again_and_the_times_are_kept() {
     r.heard(BEN, Word::Yes(5), 5_000);
     let (own, word) = r.stop(9_000).expect("it ran");
     assert_eq!(word, Word::Ended(5));
-    assert_eq!(own.people[&BEN].spans, [(1_000, Some(2_000)), (4_000, Some(8_000))]);
+    assert_eq!(own.people[&BEN].spans, [(2_200, Some(3_000)), (5_200, Some(9_000))], "what the call still had to play was said before the yes");
     assert!(own.people[&CLEO].spans.is_empty());
     assert!(r.stop(9_001).is_none());
 }
@@ -74,15 +74,42 @@ fn the_others_side_knows_who_records_until_it_ends_or_they_leave() {
     let mut r = Recordings::default();
     assert!(r.heard(BEN, Word::Started(3), 0));
     assert!(!r.heard(BEN, Word::Started(3), 0), "said twice");
-    assert_eq!(r.theirs().collect::<Vec<_>>(), [(BEN, Theirs { number: 3, answer: None })]);
-    assert_eq!(r.answer(BEN, true), Some(Word::Yes(3)));
-    assert_eq!(r.answer(CLEO, true), None, "Cleo records nothing");
+    assert_eq!(r.theirs().collect::<Vec<_>>(), [(BEN, Theirs { number: 3, ..Theirs::default() })]);
+    assert_eq!(r.answer(BEN, Answer::Yes), Some(Word::Yes(3)));
+    assert_eq!(r.answer(CLEO, Answer::Yes), None, "Cleo records nothing");
     assert!(r.heard(BEN, Word::Started(4), 0), "a new recording asks again");
-    assert_eq!(r.theirs().next(), Some((BEN, Theirs { number: 4, answer: None })));
+    assert_eq!(r.theirs().next(), Some((BEN, Theirs { number: 4, ..Theirs::default() })));
     assert!(!r.heard(BEN, Word::Ended(3), 0), "the end of the one before");
     assert!(r.heard(BEN, Word::Ended(4), 0));
     assert_eq!(r.theirs().count(), 0);
     r.heard(CLEO, Word::Started(1), 0);
     r.left(CLEO, 0);
     assert_eq!(r.theirs().count(), 0);
+}
+
+#[test]
+fn a_voice_counts_as_in_until_who_records_says_it_is_out() {
+    let mut r = Recordings::default();
+    r.heard(BEN, Word::Started(3), 0);
+    let ben = |r: &Recordings| r.theirs().next().expect("Ben records").1;
+    r.answer(BEN, Answer::Yes);
+    assert!(ben(&r).is_in() && !ben(&r).is_leaving());
+    r.answer(BEN, Answer::No);
+    assert!(ben(&r).is_leaving());
+    r.heard(BEN, Word::In(3), 0);
+    assert!(ben(&r).is_leaving(), "the answer to the yes, before the one to the no");
+    assert!(!r.heard(BEN, Word::Out(2), 0), "of an earlier recording");
+    assert!(r.heard(BEN, Word::Out(3), 0));
+    assert!(!ben(&r).is_in() && !ben(&r).is_leaving());
+}
+
+#[test]
+fn a_yes_taken_back_before_the_voice_came_in_leaves_no_trace() {
+    let mut r = recording();
+    r.heard(BEN, Word::Yes(5), 2_000);
+    assert_eq!(r.reply(BEN), Some(Word::In(5)));
+    r.heard(BEN, Word::No(5), 2_100);
+    assert_eq!(r.reply(BEN), Some(Word::Out(5)));
+    let (own, _) = r.stop(9_000).expect("it ran");
+    assert!(own.people[&BEN].spans.is_empty());
 }

@@ -114,12 +114,21 @@ pub struct Own {
     pub people: BTreeMap<u64, Said>,
 }
 
+/// What the person here said to somebody else's recording.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Answer {
+    /// Nothing, which counts as no.
+    #[default]
+    NotYet,
+    Yes,
+    No,
+}
+
 /// A recording somebody else makes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Theirs {
     pub number: u32,
-    /// What the person here answered; `None`: not yet, which counts as no.
-    pub answer: Option<bool>,
+    pub answer: Answer,
     /// A yes went out, and the person who records has not said since that the voice is out.
     maybe_in: bool,
 }
@@ -134,7 +143,7 @@ impl Theirs {
     /// The person took their yes back, and who records has not said yet that it counts.
     #[must_use]
     pub fn is_leaving(&self) -> bool {
-        self.maybe_in && self.answer == Some(false)
+        self.maybe_in && self.answer == Answer::No
     }
 }
 
@@ -227,11 +236,16 @@ impl Recordings {
     }
 
     /// The person here answers the recording of `key`, or takes the answer back: the word for that participant alone.
-    pub fn answer(&mut self, key: u64, yes: bool) -> Option<Word> {
+    pub fn answer(&mut self, key: u64, answer: Answer) -> Option<Word> {
         let theirs = self.theirs.get_mut(&key)?;
-        theirs.answer = Some(yes);
-        theirs.maybe_in |= yes;
-        Some(if yes { Word::Yes(theirs.number) } else { Word::No(theirs.number) })
+        theirs.answer = answer;
+        match answer {
+            Answer::Yes => {
+                theirs.maybe_in = true;
+                Some(Word::Yes(theirs.number))
+            }
+            Answer::No | Answer::NotYet => Some(Word::No(theirs.number)),
+        }
     }
 
     /// What this device says back to an answer of `key`: whether their voice is in its recording.

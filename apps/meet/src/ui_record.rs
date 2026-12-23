@@ -2,7 +2,7 @@
 //! be in it, and the way out of it. It stands above every page, the settings too, and takes its height from them, so that nothing lies over
 //! it. The state is `record.rs`'s, made into a [`View`](crate::record_run::View).
 
-use azul::a11y::{AccessibilityInfo, AccessibilityRole};
+use azul::dom::{AccessibilityInfo, AccessibilityRole};
 use azul_appkit::l10n::label;
 
 use super::*;
@@ -52,9 +52,9 @@ pub(crate) fn height(rec: &View, width: f32) -> f32 {
 pub(crate) fn below(rec: &View, window: &Window) -> Window {
     let taken = height(rec, window.w);
     if taken == 0.0 {
-        return window.clone();
+        return *window;
     }
-    Window { h: (window.h - taken).max(0.0), left: 0.0, right: 0.0, ..window.clone() }
+    Window { h: (window.h - taken).max(0.0), left: 0.0, right: 0.0, ..*window }
 }
 
 /// The strip. It has no way to shut it: it goes when the recording ends.
@@ -66,6 +66,9 @@ pub(crate) fn strip(rec: &View, data: &RefAny, window: &Window) -> Option<Dom> {
     let mut words = t_args("azmeet-record-mark", &[("names", Arg::from(rec.mark.as_str()))]);
     if !rec.missing.is_empty() {
         words = format!("{words} {}", t_args("azmeet-record-missing", &[("names", Arg::from(rec.missing.as_str()))]));
+    }
+    if let Some(key) = rec.own.key() {
+        words = format!("{words} {}", t(key));
     }
     // a screen reader says it when it comes and when it changes
     let said = AccessibilityInfo { is_live_region: true, ..AccessibilityInfo::named(AzString::from(words.as_str()), AccessibilityRole::StaticText) };

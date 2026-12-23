@@ -54,6 +54,8 @@ pub struct Tape {
     at: u64,
     lost: u64,
     left_out: u64,
+    /// Something that can be heard came on it.
+    heard: bool,
     /// The writer is gone: nothing comes on it any more.
     gone: bool,
     out: SyncSender<Turn>,
@@ -64,7 +66,7 @@ impl Tape {
     #[must_use]
     pub fn new() -> (Tape, Receiver<Turn>) {
         let (out, turns) = sync_channel(WAITING);
-        let tape = Tape { voices: BTreeMap::new(), mine: VecDeque::new(), flows: false, hush: 0, at: 0, lost: 0, left_out: 0, gone: false, out };
+        let tape = Tape { voices: BTreeMap::new(), mine: VecDeque::new(), flows: false, hush: 0, at: 0, lost: 0, left_out: 0, heard: false, gone: false, out };
         (tape, turns)
     }
 
@@ -118,6 +120,7 @@ impl Tape {
                 }
             }
         }
+        self.heard |= sounds(&mix);
         let turn = mix.into_iter().map(|v| (v * 32_767.0).clamp(-32_768.0, 32_767.0) as i16).collect();
         let at = self.at;
         self.at += 1;
@@ -145,6 +148,12 @@ impl Tape {
     #[must_use]
     pub fn at_ms(&self) -> u64 {
         self.at * TURN_MS
+    }
+
+    /// Whether anything that can be heard is on it.
+    #[must_use]
+    pub const fn has_sound(&self) -> bool {
+        self.heard
     }
 
     /// How much is silence because the disk was too slow or the call skipped it, ms.
@@ -205,40 +214,58 @@ fn header(bytes: u32) -> [u8; HEADER as usize] {
     h
 }
 
-/// What [`write`] made.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Written {
-    /// The length, ms.
-    pub ms: u64,
-    /// It ended because a file holds no more.
-    pub full: bool,
+/// How a recording ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use]
+pub enum End {
+    /// The person stopped it, or left the call.
+    Stopped,
+    /// The file holds no more.
+    FileFull,
+    /// The disk holds no more.
+    DiskFull,
+    /// The system does not let AzMeet write there.
+    NotAllowed,
+    /// The disk said something else, in its words.
+    Failed(String),
+}
+
+impl From<io::Error> for End {
+    fn from(e: io::Error) -> Self {
+        match e.kind() {
+            io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => Self::DiskFull,
+            io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => Self::NotAllowed,
+            // drop: the other kinds of the system have no words of their own here, its text is shown
+            _ => Self::Failed(e.to_string()),
+        }
+    }
 }
 
 /// Writes every turn to `path` until the tape is let go, and calls `each_second` whenever a second of it is safe. A file that is there is
-/// not touched.
+/// not touched. What was written before a fault of the disk stays, and plays.
 ///
 /// # Errors
 ///
-/// What the disk said. What was written before it stays, and plays.
-pub fn write(path: &Path, turns: &Receiver<Turn>, each_second: &mut dyn FnMut()) -> io::Result<Written> {
+/// What the disk said when there is no file.
+pub fn write(path: &Path, turns: &Receiver<Turn>, each_second: &mut dyn FnMut()) -> io::Result<End> {
     let mut file = File::options().write(true).create_new(true).open(path)?;
-    file.write_all(&header(0))?;
     let mut written = 0;
-    let result = write_turns(&mut file, turns, &mut written, each_second);
+    let end = file.write_all(&header(0)).and_then(|()| write_turns(&mut file, turns, &mut written, each_second)).unwrap_or_else(End::from);
     // the whole turns: a full disk can cut the last one in the middle
     let sealed = seal(&mut file, written * TURN as u64 * 2).and_then(|()| file.sync_all());
-    let full = result?;
-    sealed?;
-    Ok(Written { ms: written * TURN_MS, full })
+    Ok(match (end, sealed) {
+        (End::Stopped | End::FileFull, Err(e)) => End::from(e),
+        (end, _) => end,
+    })
 }
 
-/// Writes the turns and counts them in `written`; whether the file is full.
-fn write_turns(file: &mut File, turns: &Receiver<Turn>, written: &mut u64, each_second: &mut dyn FnMut()) -> io::Result<bool> {
+/// Writes the turns, counts them in `written`, and says how it ended.
+fn write_turns(file: &mut File, turns: &Receiver<Turn>, written: &mut u64, each_second: &mut dyn FnMut()) -> io::Result<End> {
     for (at, samples) in turns {
         // the turns that were lost are silence
         while *written <= at {
             if (*written + 1) * TURN as u64 * 2 > MOST_BYTES {
-                return Ok(true);
+                return Ok(End::FileFull);
             }
             let bytes: Vec<u8> = if *written == at { samples.iter().flat_map(|v| v.to_le_bytes()).collect() } else { vec![0; TURN * 2] };
             file.write_all(&bytes)?;
@@ -249,7 +276,7 @@ fn write_turns(file: &mut File, turns: &Receiver<Turn>, written: &mut u64, each_
             }
         }
     }
-    Ok(false)
+    Ok(End::Stopped)
 }
 
 /// Writes how much sound is in the file into its header, and goes back to the end of it.

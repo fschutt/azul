@@ -22,10 +22,10 @@ fn who_records_is_shown_with_a_question_and_a_no_keeps_the_mark() {
     assert_eq!(view(&s), View::default());
     assert_eq!(on_message(&mut s, ben, &encode(Word::Started(3))), Some(true));
     let shown = view(&s);
-    assert!(!shown.mark.is_empty() && !shown.on);
+    assert!(!shown.mark.is_empty() && shown.own == OwnState::Off);
     assert_eq!(shown.asks.len(), 1);
     let app = RefAny::new(s);
-    answer(RefAny::new(About { app: app.clone(), what: ben }), false);
+    answer(RefAny::new(About { app: app.clone(), what: vec![ben] }), Answer::No);
     let mut app = app;
     let mut s = app.downcast_mut::<MeetState>().expect("the state");
     let shown = view(&s);
@@ -45,10 +45,12 @@ fn a_message_about_something_else_is_left_to_the_others() {
 fn the_file_beside_the_sound_says_who_was_in_it_and_when() {
     let mut r = crate::record::Recordings::default();
     r.start(5, 1_000, [(7, String::from("Ben")), (9, String::from("Cleo"))]);
-    r.heard(7, Word::Yes(5), 3_000);
-    let (own, _) = r.stop(9_000).expect("it ran");
-    let text: serde_json::Value = serde_json::from_str(&about_text("Ada", &own, Some(9_000), 2)).expect("JSON");
-    assert_eq!(text["voices"][0], serde_json::json!({ "name": "Ben", "in": [[2_000, 8_000]] }));
+    r.heard(7, Word::Yes(5), 2_000);
+    let (own, _) = r.stop(8_000).expect("it ran");
+    let (mut tape, _turns) = Tape::new();
+    tape.skip(2);
+    let text: serde_json::Value = serde_json::from_str(&about_text("Ada", &own, Some(9_000), Some(&tape))).expect("JSON");
+    assert_eq!(text["voices"][0], serde_json::json!({ "name": "Ben", "in": [[2_200, 8_000]] }), "ms of the sound");
     assert_eq!(text["voices"][1], serde_json::json!({ "name": "Cleo", "in": [] }));
     assert_eq!((text["by"].as_str(), text["lost_ms"].as_u64()), (Some("Ada"), Some(40)));
 }
@@ -66,4 +68,51 @@ fn a_room_lists_its_recordings_the_newest_first_and_nothing_else_of_the_folder()
     assert_eq!(names, ["10.wav", "9.wav", "1.wav"]);
     assert!(kept[0].title.starts_with("2026-") && kept[1].title == "9", "{kept:?}");
     assert!(kept_in(&dir).is_empty(), "no folder, no recordings");
+}
+
+#[test]
+fn a_word_that_waits_is_the_last_one_of_its_subject() {
+    let mut unsaid = Unsaid::default();
+    for word in [Word::Started(1), Word::Yes(4), Word::Ended(1), Word::No(4)] {
+        unsaid.keep(CONN, word);
+    }
+    unsaid.keep(2, Word::Started(1));
+    assert_eq!(unsaid.0, [(CONN, Word::Ended(1)), (CONN, Word::No(4)), (2, Word::Started(1))]);
+}
+
+#[test]
+fn a_yes_that_was_taken_back_is_shown_until_who_records_says_that_the_voice_is_out() {
+    let _words = crate::l10n::in_english();
+    let (mut s, ben) = in_a_call();
+    on_message(&mut s, ben, &encode(Word::Started(3)));
+    assert_eq!(s.recordings.answer(ben, Answer::Yes), Some(Word::Yes(3)));
+    assert_eq!(view(&s).inside_of, [ben]);
+    assert_eq!(s.recordings.answer(ben, Answer::No), Some(Word::No(3)));
+    let shown = view(&s);
+    assert!(shown.inside.is_empty() && !shown.leaving.is_empty(), "{shown:?}");
+    assert_eq!(on_message(&mut s, ben, &encode(Word::Out(3))), Some(true));
+    assert!(view(&s).leaving.is_empty());
+}
+
+#[test]
+fn a_recording_is_off_runs_and_says_when_nothing_is_heard() {
+    let (mut s, _) = in_a_call();
+    assert_eq!(own_state(&s), OwnState::Off);
+    s.recordings.start(1, 0, []);
+    assert_eq!(own_state(&s), OwnState::Runs);
+    let (mut tape, _turns) = Tape::new();
+    tape.skip(SILENT_FOR_MS / 20);
+    s.play_audio = false;
+    let playout = s.playout.get_or_insert_with(|| start_playout(false, None));
+    lock(playout).tape = Some(tape);
+    assert_eq!(own_state(&s), OwnState::NothingHeard);
+    assert!(own_state(&s).is_on() && own_state(&s).key().is_some());
+}
+
+#[test]
+fn the_page_of_a_room_never_lists_the_recordings_of_another() {
+    let kept = vec![Kept { path: PathBuf::from("1.wav"), title: String::from("1") }];
+    let shelf = Shelf { room: Some(String::from("a")), kept: kept.clone() };
+    assert_eq!(shelf.of("a"), kept);
+    assert!(shelf.of("b").is_empty() && shelf.of_direct_calls().is_empty());
 }

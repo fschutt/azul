@@ -10,12 +10,14 @@ use azul::dialog::{ShareRequest, ShareStatus};
 use super::*;
 use crate::{
     call_ui::About,
-    record::{decode, encode, Own, Word},
-    record_tape::{write, Tape, Written},
+    record::{decode, encode, Answer, Own, Word},
+    record_tape::{write, End, Tape},
 };
 
 /// The folder of the direct calls: no room has this name (a room's begins with a letter or a digit).
 const DIRECT: &str = "_direct-calls";
+/// How long a recording is silent from its beginning before the window says so, ms.
+const SILENT_FOR_MS: u64 = 5_000;
 /// The longest name in the strip at the top.
 const NAME_AT_MOST: usize = 40;
 
@@ -26,8 +28,52 @@ pub(crate) struct Writing {
     /// What stands in the file beside the sound; the writer puts it there at the start, after each second in which it changed, and at the
     /// end.
     about: Arc<Mutex<String>>,
-    /// What was written, or why it ended.
-    done: Arc<Mutex<Option<Result<Written, String>>>>,
+    /// How it ended, when the writer is through.
+    done: Arc<Mutex<Option<End>>>,
+    /// What the window said last of it.
+    told: OwnState,
+}
+
+/// This device's recording, as the window has it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum OwnState {
+    /// There is none.
+    #[default]
+    Off,
+    Runs,
+    /// It runs, and nothing that can be heard came on it for the first seconds: nobody agreed and the microphone gives nothing.
+    NothingHeard,
+    /// It is over, and the file is being finished.
+    Finishing,
+}
+
+impl OwnState {
+    /// The words the strip adds.
+    #[must_use]
+    pub(crate) const fn key(self) -> Option<&'static str> {
+        match self {
+            Self::NothingHeard => Some("azmeet-record-nothing-heard"),
+            Self::Off | Self::Runs | Self::Finishing => None,
+        }
+    }
+
+    /// It takes sound: the menu stops it.
+    #[must_use]
+    pub(crate) const fn is_on(self) -> bool {
+        matches!(self, Self::Runs | Self::NothingHeard)
+    }
+}
+
+/// How this device's recording is now.
+fn own_state(s: &MeetState) -> OwnState {
+    if s.recordings.own().is_none() {
+        return if s.writing.is_some() { OwnState::Finishing } else { OwnState::Off };
+    }
+    let playout = s.playout.as_ref().map(|playout| lock(playout));
+    match playout.as_ref().and_then(|playout| playout.tape.as_ref()) {
+        Some(tape) if !tape.has_sound() && tape.at_ms() >= SILENT_FOR_MS => OwnState::NothingHeard,
+        Some(_) | None => OwnState::Runs,
+    }
 }
 
 /// The words that a connection did not take: they are said again, the last one of each subject.
@@ -86,7 +132,21 @@ pub(crate) struct Kept {
 pub(crate) struct Shelf {
     /// `None` when they are to be read again.
     room: Option<String>,
-    pub kept: Vec<Kept>,
+    kept: Vec<Kept>,
+}
+
+impl Shelf {
+    /// The recordings of `room`; none while another one's are here.
+    #[must_use]
+    pub(crate) fn of(&self, room: &str) -> Vec<Kept> {
+        if self.room.as_deref() == Some(room) { self.kept.clone() } else { Vec::new() }
+    }
+
+    /// The recordings of the direct calls.
+    #[must_use]
+    pub(crate) fn of_direct_calls(&self) -> Vec<Kept> {
+        self.of(DIRECT)
+    }
 }
 
 /// The folder of a room's recordings, beside its chat; none in a run without files.
@@ -157,8 +217,8 @@ pub(crate) extern "C" fn on_open(mut data: RefAny, mut info: CallbackInfo) -> Up
 /// What the window shows of recordings.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct View {
-    /// This device records.
-    pub on: bool,
+    /// This device's own.
+    pub own: OwnState,
     /// Somebody records.
     pub runs: bool,
     /// Who records, in words, for the red mark.
@@ -193,18 +253,18 @@ pub(crate) fn view(s: &MeetState) -> View {
         let name = shown_name(&name_of(s, key));
         who.push(name.clone());
         match theirs.answer {
-            None => asks.push((key, name)),
-            Some(true) => {
+            Answer::NotYet => asks.push((key, name)),
+            Answer::Yes => {
                 inside.push(name);
                 inside_of.push(key);
             }
-            Some(false) if theirs.is_leaving() => leaving.push(name),
-            Some(false) => {}
+            Answer::No if theirs.is_leaving() => leaving.push(name),
+            Answer::No => {}
         }
     }
     let list = |names: Vec<String>| if names.is_empty() { String::new() } else { azul_appkit::l10n::and_list(names) };
     let missing = own.iter().flat_map(|own| own.people.values()).filter(|said| said.here && !said.is_in()).map(|said| shown_name(&said.name)).collect();
-    View { on: own.is_some(), runs: !who.is_empty(), mark: list(who), missing: list(missing), asks, inside: list(inside), inside_of, leaving: list(leaving) }
+    View { own: own_state(s), runs: !who.is_empty(), mark: list(who), missing: list(missing), asks, inside: list(inside), inside_of, leaving: list(leaving) }
 }
 
 /// "Record this call" and "Stop recording".
@@ -241,7 +301,7 @@ fn start(s: &mut MeetState) -> Result<(), Text> {
     let Some(word) = s.recordings.start(now as u32, now, people) else {
         return Ok(());
     };
-    s.writing = Some(Writing { file: file.clone(), about: Arc::default(), done: Arc::default() });
+    s.writing = Some(Writing { file: file.clone(), about: Arc::default(), done: Arc::default(), told: OwnState::Runs });
     say_about(s);
     let Some((about, done)) = s.writing.as_ref().map(|writing| (writing.about.clone(), writing.done.clone())) else {
         return Ok(());
@@ -249,13 +309,12 @@ fn start(s: &mut MeetState) -> Result<(), Text> {
     let writer = std::thread::Builder::new().name(String::from("azmeet_recording")).spawn(move || {
         let mut there = String::new();
         let first = write_beside(&file, &about, &mut there);
-        let result = first.and_then(|()| {
+        let end = first.and_then(|()| {
             // (a second that cannot be put beside the sound is in the text of the next one)
-            let written = write(&file, &turns, &mut || drop(write_beside(&file, &about, &mut there)));
-            let last = write_beside(&file, &about, &mut there);
-            written.and_then(|written| last.map(|()| written))
+            let end = write(&file, &turns, &mut || drop(write_beside(&file, &about, &mut there)))?;
+            write_beside(&file, &about, &mut there).map(|()| end)
         });
-        *lock(&done) = Some(result.map_err(|e| e.to_string()));
+        *lock(&done) = Some(end.unwrap_or_else(End::from));
     });
     if let Err(e) = writer {
         s.writing = None;
@@ -263,7 +322,8 @@ fn start(s: &mut MeetState) -> Result<(), Text> {
         return Err(failed(e));
     }
     let play = s.play_audio;
-    lock(s.playout.get_or_insert_with(|| start_playout(play))).tape = Some(tape);
+    let speaker = s.speaker_name.clone();
+    lock(s.playout.get_or_insert_with(|| start_playout(play, speaker))).tape = Some(tape);
     say_to_all(s, word);
     eprintln!("[azmeet] {}: records this call", s.name);
     Ok(())
@@ -384,8 +444,10 @@ pub(crate) fn tap_mine(s: &MeetState, sample_rate: u32, channels: u16, samples: 
 pub(crate) fn pump(s: &mut MeetState) -> bool {
     say_again(s);
     let looked = look(s);
-    let Some(result) = s.writing.as_ref().and_then(|writing| lock(&writing.done).take()) else {
-        return looked;
+    let Some(end) = s.writing.as_ref().and_then(|writing| lock(&writing.done).take()) else {
+        let now = own_state(s);
+        let changed = s.writing.as_mut().is_some_and(|writing| std::mem::replace(&mut writing.told, now) != now);
+        return looked || changed;
     };
     // the page of the room lists it
     s.shelf.room = None;
@@ -399,15 +461,18 @@ pub(crate) fn pump(s: &mut MeetState) -> bool {
         }
     }
     let path = s.writing.take().map(|writing| writing.file.display().to_string()).unwrap_or_default();
-    s.notice = match result {
-        Ok(written) => Phrase::new(if written.full { "azmeet-record-full" } else { "azmeet-record-saved" }).arg("path", path).into(),
-        Err(why) => Phrase::new("azmeet-record-failed").arg("why", why).into(),
+    s.notice = match end {
+        End::Stopped => Phrase::new("azmeet-record-saved").arg("path", path).into(),
+        End::FileFull => Phrase::new("azmeet-record-full").arg("path", path).into(),
+        End::DiskFull => Phrase::new("azmeet-record-disk-full").arg("path", path).into(),
+        End::NotAllowed => Phrase::new("azmeet-record-not-allowed").arg("path", path).into(),
+        End::Failed(why) => Phrase::new("azmeet-record-failed").arg("why", why).into(),
     };
     true
 }
 
 /// The answer to `About::what`, the keys of the people who record.
-fn answer(mut data: RefAny, yes: bool) -> Update {
+fn answer(mut data: RefAny, answer: Answer) -> Update {
     let Some((mut app, keys)) = data.downcast_ref::<About<Vec<u64>>>().map(|a| (a.app.clone(), a.what.clone())) else {
         return Update::DoNothing;
     };
@@ -415,7 +480,7 @@ fn answer(mut data: RefAny, yes: bool) -> Update {
         return Update::DoNothing;
     };
     for key in keys {
-        if let (Some(word), Some(handle)) = (s.recordings.answer(key, yes), handle_of(&s, key)) {
+        if let (Some(word), Some(handle)) = (s.recordings.answer(key, answer), handle_of(&s, key)) {
             say(&mut s, handle, word);
         }
     }
@@ -424,12 +489,12 @@ fn answer(mut data: RefAny, yes: bool) -> Update {
 
 /// "Record my voice".
 pub(crate) extern "C" fn on_yes(data: RefAny, _info: CallbackInfo) -> Update {
-    answer(data, true)
+    answer(data, Answer::Yes)
 }
 
 /// "Not my voice", and later "Stop recording me".
 pub(crate) extern "C" fn on_no(data: RefAny, _info: CallbackInfo) -> Update {
-    answer(data, false)
+    answer(data, Answer::No)
 }
 
 /// Whether bytes of a connection that is not confirmed yet are worth keeping until it is: that a recording runs, and that it is over.

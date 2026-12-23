@@ -54,6 +54,7 @@ Not built:
   exists and azul's `Mp4Muxer`. It writes an H.264 track only (`writeAnnexb`); one playable file needs
   an audio track (Opus or AAC) too.
 - Deleting a recording from the room's page.
+- A notice of the system when somebody records and the window is not in front.
 
 ## 2. Transcript (local)
 

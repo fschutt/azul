@@ -453,6 +453,8 @@ pub(crate) struct DirectView {
     pub status: String,
     /// The recent direct calls, newest first.
     pub recents: Vec<RecentRow>,
+    /// The recordings of the direct calls on this device, the newest first.
+    pub recordings: Vec<crate::record_run::Kept>,
 }
 
 /// One recent direct call.
@@ -1469,6 +1471,9 @@ pub(crate) fn direct_screen(view: &CallView, data: &RefAny, actions: &Actions) -
             );
         }
         card = card.with_child(list);
+    }
+    if let Some(shelf) = crate::ui_record::shelf(&d.recordings, data) {
+        card = card.with_child(shelf);
     }
     Dom::create_div()
         .with_css(PAGE)

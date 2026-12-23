@@ -1720,7 +1720,7 @@ fn room_page(s: &MeetState) -> Option<ui::RoomPage> {
         unopened: chat.unopened().texts().iter().map(t_text).collect(),
         key_line,
         notes: write_notes::view(s, id),
-        recordings: s.shelf.kept.clone(),
+        recordings: s.shelf.of(id),
     })
 }
 

@@ -491,10 +491,9 @@ pub(crate) fn receive_audio(s: &mut MeetState, origin: u64, bytes: &[u8]) -> boo
         return stage_moved;
     }
     let play = s.play_audio;
+    let unheard = s.deafened;
     let speaker = s.speaker_name.clone();
     let shared = s.playout.get_or_insert_with(|| start_playout(play, speaker));
-    let unheard = s.deafened;
-    let shared = s.playout.get_or_insert_with(|| start_playout(play));
     let mut playout = lock(shared);
     playout.unheard = unheard;
     let jitter = playout
