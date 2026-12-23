@@ -1324,6 +1324,9 @@ fn a_cached_build_that_left_the_list_makes_room_for_the_one_that_took_its_place(
     assert_eq!(bring(&setup, &guard).unwrap(), "2");
     // and from then on it needs the store no more
     assert_eq!(bring(&alone, &guard).unwrap(), "2");
+    assert_eq!(bring(&offline, &guard).unwrap(), "2");
+    let shown = ensure_with(&setup, &Bundled, &names, &guard, &mut |_| {}).unwrap();
+    assert_eq!(shown.iter().map(|tool| tool.version.as_str()).collect::<Vec<_>>(), ["2"], "the cache has the build from before as well");
 }
 
 #[test]
