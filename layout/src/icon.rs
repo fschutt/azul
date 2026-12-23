@@ -1136,22 +1136,33 @@ fn load_images_from_zip(zip_bytes: &[u8]) -> Vec<(String, ImageRef, f32, f32)> {
 
     use crate::{
         image::decode::{decode_raw_image_from_any_bytes, ResultRawImageDecodeImageError},
-        zip::{ZipFile, ZipReadConfig},
+        zip::{ZipReadConfig, ZipReader},
     };
 
     let mut result = Vec::new();
-    let config = ZipReadConfig::default();
-    let Ok(entries) = ZipFile::list(zip_bytes, &config) else {
-        return result;
+    let mut archive = match ZipReader::open(std::io::Cursor::new(zip_bytes), &ZipReadConfig::default()) {
+        Ok(archive) => archive,
+        Err(why) => {
+            eprintln!("[azul][icons] the icon ZIP is not opened: {why}");
+            return result;
+        }
     };
 
-    for entry in &entries {
-        if entry.path.ends_with('/') {
-            continue;
-        } // Skip directories
-
-        let Ok(Some(file_bytes)) = ZipFile::get_single_file(zip_bytes, entry, &config) else {
-            continue;
+    for index in 0..archive.len() {
+        let entry = match archive.describe(index) {
+            Ok(entry) if entry.is_directory => continue,
+            Ok(entry) => entry,
+            Err(why) => {
+                eprintln!("[azul][icons] entry {index} of the icon ZIP is left out: {why}");
+                continue;
+            }
+        };
+        let file_bytes = match archive.contents(index, &entry.path) {
+            Ok(file_bytes) => file_bytes,
+            Err(why) => {
+                eprintln!("[azul][icons] an entry of the icon ZIP is left out: {why}");
+                continue;
+            }
         };
 
         // Decode as image
