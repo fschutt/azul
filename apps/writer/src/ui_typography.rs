@@ -16,6 +16,7 @@ use azul::{
 };
 use azul_appkit::{
     drawer::option_row,
+    help::with_help,
     l10n::{label, labels},
 };
 
@@ -145,16 +146,15 @@ pub(crate) fn pane(st: &AppState, app: &RefAny) -> Option<Preview> {
         .with_child(option_row("azwriter-typo-side-notes", check(Setting::SideNotes, t.side_notes), phone))
         .with_child(option_row(
             "azwriter-typo-line-breaking",
-            Segmented::create(labels(&["azwriter-typo-each-line", "azwriter-typo-whole-paragraph"]))
-                .with_selected_index(usize::from(t.whole_paragraph))
-                .with_on_change(data(app, Setting::LineBreaking), on_segment as SegmentedOnChangeCallbackType)
-                .dom(),
+            with_help(
+                Segmented::create(labels(&["azwriter-typo-each-line", "azwriter-typo-whole-paragraph"]))
+                    .with_selected_index(usize::from(t.whole_paragraph))
+                    .with_on_change(data(app, Setting::LineBreaking), on_segment as SegmentedOnChangeCallbackType)
+                    .dom(),
+                "azwriter-typo-whole-paragraph-note",
+            ),
             phone,
         ))
-        .with_child(
-            Dom::create_p_with_text(label("azwriter-typo-whole-paragraph-note"))
-                .with_css("margin: 4px 0px 8px 0px; font-size: 13px; color: system:secondary-text;"),
-        )
         .with_child(option_row("azwriter-typo-hyphenation", check(Setting::Hyphenation, t.hyphenation), phone))
         .with_child(option_row(
             "azwriter-typo-first-indent",
