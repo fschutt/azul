@@ -134,12 +134,9 @@ fn the_buttons_say_the_same_on_every_route() {
 
 #[test]
 fn the_route_follows_the_form_of_the_window() {
-    // the form of the window decides, not the device the run started on
-    let st = required();
-    assert_eq!(st.route_on(true), Route::Keystore);
-    assert_eq!(st.route_on(false), Route::Keyring);
-    let web = LoginUi { route: Route::Passkey, ..required() };
-    assert_eq!(web.route_on(true), Route::Passkey);
+    assert_eq!(Route::of(true, false), Route::Keystore);
+    assert_eq!(Route::of(false, false), Route::Keyring);
+    assert_eq!(Route::of(true, true), Route::Passkey);
 }
 
 #[test]

@@ -21,7 +21,10 @@ use azul_appkit::{
     l10n::{t, t_args, Arg},
     pieces,
 };
-use azul_storage::keyring::{KeyringError, KeyringStore, Remake};
+use azul_storage::{
+    keyring::{KeyringError, KeyringStore, Remake},
+    lock::LockFailure,
+};
 use azworkspace_core::{
     account::{self, Account, AccountFile, ACCOUNT_KEY_NAME},
     account_remove,
@@ -122,8 +125,8 @@ pub(crate) enum Stays {
     KeyThere,
     /// The keyring reported an error, and does not say whether the key is there. The files are.
     KeyNotKnown(KeyringError),
-    /// Another window removes an account this moment, or brings one back.
-    NotItsTurn,
+    /// Another window removes an account this moment, or brings one back; or nobody knows, because the lock cannot be made.
+    NotItsTurn(LockFailure),
     /// The mark that the account goes could not be written: nothing was begun.
     NotMarked(Words),
     /// The list of this computer does not have the account.
@@ -140,7 +143,7 @@ impl Stays {
             Stays::KeyKept(KeyringError::LockedOut) => Refusal::LockedOut.words(),
             Stays::KeyKept(KeyringError::Denied | KeyringError::NotAsked | KeyringError::Deferred | KeyringError::Unavailable | KeyringError::Failed(_))
             | Stays::KeyThere
-            | Stays::NotItsTurn
+            | Stays::NotItsTurn(_)
             | Stays::NotListed => Words::new("azworkspace-forget-failed"),
             Stays::KeyNotKnown(_) => Words::new("azworkspace-forget-key-unknown"),
             Stays::NotMarked(words) => words.clone(),
@@ -152,7 +155,7 @@ impl Stays {
         match self {
             Stays::NoLogin(refusal) => refusal.code(),
             Stays::NotMarked(words) => words.key.clone(),
-            Stays::KeyKept(_) | Stays::KeyThere | Stays::KeyNotKnown(_) | Stays::NotItsTurn | Stays::NotListed => format!("{self:?}"),
+            Stays::KeyKept(_) | Stays::KeyThere | Stays::KeyNotKnown(_) | Stays::NotItsTurn(_) | Stays::NotListed => format!("{self:?}"),
         }
     }
 }
@@ -162,6 +165,8 @@ impl Stays {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Left {
     Nothing,
+    /// Nothing of the account. The key in the entry it had is another account's, and stays.
+    ForeignKey,
     /// A file could not be removed: which one.
     File(Words),
     /// Everything is gone but its line in the list.
@@ -178,8 +183,9 @@ impl Left {
     /// The sentence the person reads.
     fn words(self) -> Words {
         match self {
-            Left::Nothing => Words::new("azworkspace-forget-done"),
-            Left::File(words) | Left::Line(words) | Left::Everything(words) => words,
+            Left::Nothing | Left::ForeignKey => Words::new("azworkspace-forget-done"),
+            Left::File(words) | Left::Line(words) => words,
+            Left::Everything(_) => Words::new("azworkspace-forget-mark-left"),
             Left::Key(_) | Left::KeyThere => Words::new("azworkspace-forget-key-left"),
         }
     }
@@ -188,6 +194,7 @@ impl Left {
     pub(crate) fn code(&self) -> String {
         match self {
             Left::Nothing => String::from("done"),
+            Left::ForeignKey => String::from("done; the key in its entry is another account's and stays"),
             Left::File(words) => format!("a file is left: {}", words.key),
             Left::Line(words) => format!("its line in the list is left: {}", words.key),
             Left::Key(error) => format!("the files are gone, the key may be there: {error:?}"),
@@ -398,13 +405,39 @@ impl Job {
     }
 }
 
+/// Why the label of the key does not have the new name yet.
+#[must_use]
+#[derive(Clone, Debug)]
+enum LabelWaits {
+    /// The keyring does not have the key.
+    NoKey,
+    /// The keyring does not hand it out without a question, or does not write it.
+    Keyring(KeyringError),
+    /// Another window removes an account this moment, or brings one back.
+    NotItsTurn(LockFailure),
+    /// The account is not listed any more, or its key has another entry by now.
+    NotListed,
+}
+
+impl LabelWaits {
+    /// The reason as the log names it.
+    fn code(&self) -> String {
+        match self {
+            LabelWaits::NoKey => String::from("the keyring does not have the key"),
+            LabelWaits::Keyring(error) => format!("{error:?}"),
+            LabelWaits::NotItsTurn(why) => format!("not its turn: {why:?}"),
+            LabelWaits::NotListed => String::from("the account is not listed"),
+        }
+    }
+}
+
 /// What the work came to.
 #[must_use]
 #[derive(Clone, Debug)]
 enum Came {
     Relabelled,
-    /// The label follows the name at the next login: what the keyring said, `None` when it does not have the key.
-    LabelWaits(Option<KeyringError>),
+    /// The label follows the name at the next login.
+    LabelWaits(LabelWaits),
     /// The system has to ask the person, and this is what the quiet read said: the window says first what comes.
     HasToAsk(KeyringError),
     /// The person showed that the account is his.
@@ -420,7 +453,7 @@ impl Came {
     fn code(&self) -> String {
         match self {
             Came::Relabelled => String::from("done"),
-            Came::LabelWaits(why) => format!("the label of the key waits for the next login: {why:?}"),
+            Came::LabelWaits(why) => format!("the label of the key waits for the next login: {}", why.code()),
             Came::HasToAsk(error) => format!("the system has to ask for the key: {error}"),
             Came::Gone(left) => left.code(),
             Came::IsHis(way_back) => format!("the account is the person's; the recovery code: {way_back:?}"),
@@ -461,18 +494,28 @@ pub(crate) fn run(job: &Job, limits: &Limits) -> Answer {
     Answer { id, accounts: AccountsHere::load(&job.home), came, stop: job.stop.clone() }
 }
 
+/// The key is stored once more, so that its entry has the name of the account. Nothing asks the person: nobody said that a question comes.
 fn relabel(job: &Job, limits: &Limits) -> Came {
-    let mut accounts = AccountsHere::load(&job.home);
-    let name = accounts.get(job.account.key_id()).and_then(|known| known.name.clone());
-    let key = match job.keyring.get(ACCOUNT_KEY_NAME) {
+    let id = job.account.key_id();
+    let key = match job.quiet.get(ACCOUNT_KEY_NAME) {
         Ok(Some(key)) => Zeroizing::new(key),
-        Ok(None) => return Came::LabelWaits(None),
-        Err(error) => return Came::LabelWaits(Some(error)),
+        Ok(None) => return Came::LabelWaits(LabelWaits::NoKey),
+        Err(error) => return Came::LabelWaits(LabelWaits::Keyring(error)),
+    };
+    // a key that is stored once more must not come back after another window removed it
+    let _turn = match account_remove::turn(&job.home, Duration::ZERO) {
+        Ok(turn) => turn,
+        Err(error) => return Came::LabelWaits(LabelWaits::NotItsTurn(error.kind())),
+    };
+    let Some(known) = AccountsHere::load(&job.home).get(id).filter(|known| known.entry == job.entry).cloned() else {
+        return Came::LabelWaits(LabelWaits::NotListed);
     };
     if let Err(error) = job.keyring.remake(ACCOUNT_KEY_NAME, &key, Remake::default()) {
-        return Came::LabelWaits(Some(error));
+        return Came::LabelWaits(LabelWaits::Keyring(error));
     }
-    accounts.labelled(job.account.key_id(), name);
+    // the list as it is now: another window may have written it while the system stored the key
+    let mut accounts = AccountsHere::load(&job.home);
+    accounts.labelled(id, known.name);
     // not noted: the next login writes the label once more
     let _unwritten = accounts.save(&job.home, limits);
     Came::Relabelled
@@ -555,7 +598,10 @@ fn whose(job: &Job, known: &Known, by: By) -> Whose {
 fn remove(job: &Job, by: By, limits: &Limits) -> Came {
     std::thread::sleep(job.pause);
     let id = job.account.key_id();
-    let Ok(_turn) = account_remove::turn(&job.home, TURN) else { return Came::Refused(Stays::NotItsTurn) };
+    let _turn = match account_remove::turn(&job.home, TURN) {
+        Ok(turn) => turn,
+        Err(error) => return Came::Refused(Stays::NotItsTurn(error.kind())),
+    };
     // another window may have put its key aside since: the entry this one knows is another account's then
     let Some(known) = AccountsHere::load(&job.home).get(id).filter(|known| known.entry == job.entry).cloned() else { return Came::Refused(Stays::NotListed) };
     if job.stop.is_set() {
@@ -573,6 +619,10 @@ fn remove(job: &Job, by: By, limits: &Limits) -> Came {
     }
     let mut accounts = AccountsHere::load(&job.home);
     accounts.removes(id);
+    if !is_his {
+        // the entry is another account's: whoever goes on with this removal later does not look there again
+        accounts.put_aside(id, &account::own_entry(id));
+    }
     if let Err(words) = accounts.save(&job.home, limits) {
         return Came::Refused(Stays::NotMarked(words));
     }
@@ -610,13 +660,14 @@ fn rest(home: &Path, known: &Known, key: Key, limits: &Limits) -> Left {
     if let Err(words) = account_remove::remove_files(home, known) {
         return Left::File(words);
     }
-    match key {
+    let done = match key {
         Key::There => return Left::KeyThere,
         Key::Kept(error) | Key::NotKnown(error) => return Left::Key(error),
-        Key::Gone | Key::Foreign => {}
-    }
+        Key::Gone => Left::Nothing,
+        Key::Foreign => Left::ForeignKey,
+    };
     match account_remove::is_gone(home, known.id(), limits) {
-        Ok(_) => Left::Nothing,
+        Ok(_) => done,
         Err(words) => Left::Line(words),
     }
 }
@@ -813,17 +864,25 @@ fn leave(ws: &mut Ws) {
     ws.accounts_ui = AccountsUi::default();
 }
 
-/// The computer slept while the question before the removal was on the screen: whoever sits here now did not show that the account is his.
-/// Answers whether it was.
+/// The computer slept behind the page that signs in: whoever sits here now did not show that an account to remove is his, and did not type the
+/// recovery code that is on the page. The code goes, and with it the work that would need it once more. Answers whether something went.
 pub(crate) fn slept(ws: &mut Ws) -> bool {
-    let is_shown = ws.accounts_ui.removal.as_ref().is_some_and(|removal| match removal.stage {
+    let is_code_there = !ws.drafts.recovery_code.is_empty();
+    let is_his_way_back = ws.login.is_busy() && ws.login.is_by_code;
+    if is_his_way_back {
+        crate::ws_host_login::cancel(ws);
+    }
+    ws.drafts.recovery_code.clear();
+    let goes = ws.accounts_ui.removal.as_ref().is_some_and(|removal| match removal.stage {
         Stage::Sure(_) => true,
-        Stage::Runs(_) | Stage::NoAnswer(_) | Stage::Code | Stage::Refused(_) => false,
+        // the next step of the proof, or "Again", would read the code from the page
+        Stage::Runs(During::Proving | During::Asking) | Stage::NoAnswer(During::Proving | During::Asking) | Stage::Refused(_) => removal.is_by_code,
+        Stage::Runs(During::Going) | Stage::NoAnswer(During::Going) | Stage::Code => false,
     });
-    if is_shown {
+    if goes {
         closed(ws);
     }
-    is_shown
+    goes || is_his_way_back || is_code_there
 }
 
 /// A step of the timer: whether the sentence about an answer that does not come is due.

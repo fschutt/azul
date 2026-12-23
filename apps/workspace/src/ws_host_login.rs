@@ -119,6 +119,11 @@ fn recover(ws: &mut Ws, out: &mut Vec<Effect>) {
     if ws.recovery.asks == crate::ws_recovery::Asks::Copy && ws.saving {
         return;
     }
+    if ws.login.signed_in() {
+        // somebody without a role here: whatever comes of the code, the next start does not open as him
+        let dir = ws.dir.clone();
+        forget_sign_in(ws, &dir);
+    }
     ws.login.step = Step::Working(Doing::LogIn);
     ws.login.is_by_code = true;
     let job = recovery_job(ws, false);
@@ -154,7 +159,8 @@ pub(crate) fn cancel(ws: &mut Ws) {
     }
 }
 
-/// The work that was asked for is not waited for any more, and the keyring is closed.
+/// The work that was asked for is not waited for any more. The keyring stays open: who is signed in stays, and his next press may go on
+/// with the key that a late answer brought.
 pub(crate) fn nobody_waits(ws: &mut Ws) {
     ws.login.wait.end();
     if ws.proving.take().is_some() {
@@ -216,6 +222,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: LoginAct, out: &mut Vec<Effect>) {
     let act = match act {
         LoginAct::Cancel => {
             cancel(ws);
+            ws.drafts.recovery_code.clear();
             return;
         }
         LoginAct::Again => {
