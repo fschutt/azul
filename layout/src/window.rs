@@ -3184,18 +3184,16 @@ pub struct LayoutWindow {
     /// The hidpi factor the last `resize_watch` was taken at: a change fires
     /// `NodeResized` for every watched node (physical size changed).
     pub resize_watch_dpi: f32,
-    /// Resolved `BeforeUnmount` invocations queued for dispatch.
+    /// Resolved `BeforeUnmount` invocations queued for dispatch, and the
+    /// `FocusLost` of the nodes that went with a focus in them.
     ///
     /// Unmount events target OLD `NodeIds` that disappear once the new layout
     /// is committed to `layout_results`, so the shell cannot resolve them
-    /// via DOM lookup at dispatch time. `regenerate_layout` resolves the
-    /// callback against the OLD node data while it still has access, then
-    /// pushes a `(CoreCallbackData, SyntheticEvent)` pair here. The shell's
+    /// via DOM lookup at dispatch time. The rebuild resolves the callback
+    /// against the OLD node data while it still has access
+    /// ([`crate::leaving_nodes`]) and puts the pair here. The shell's
     /// dispatcher invokes each pair directly.
-    pub pending_unmount_invocations: Vec<(
-        azul_core::callbacks::CoreCallbackData,
-        azul_core::events::SyntheticEvent,
-    )>,
+    pub pending_unmount_invocations: Vec<crate::leaving_nodes::Farewell>,
     /// System style (colors, fonts, metrics) for resolving system color keywords
     /// Set via `set_system_style()` from the shell after window creation
     pub system_style: Option<Arc<azul_css::system::SystemStyle>>,
@@ -36343,7 +36341,17 @@ impl LayoutWindow {
         let no_hierarchy: &[azul_core::styled_dom::NodeHierarchyItem] = &[];
         // Everything that reads the two arenas, before `self` is written to below (the
         // old arena is borrowed from `self.layout_results` / `self.retired_child_results`).
-        let (rematerialized, map, restyled, entered, entered_autofocus, unmount_invocations, lifecycle_events, layout_clean) = {
+        let (
+            rematerialized,
+            map,
+            restyled,
+            entered,
+            entered_autofocus,
+            unmount_invocations,
+            lifecycle_events,
+            layout_clean,
+            focused_that_go,
+        ) = {
             let live = self.layout_results.get(&child_dom_id);
             let old_result = live.or_else(|| self.retired_child_results.get(&child_dom_id));
             // First materialization: nothing to map from - diffed against an
@@ -36465,27 +36473,20 @@ impl LayoutWindow {
             let mut unmount_invocations = Vec::new();
             let mut lifecycle_events = Vec::new();
             for event in diff.events {
-                use azul_core::events::{ComponentEventFilter, EventFilter, EventType};
-                if event.event_type == EventType::Unmount {
+                if event.event_type == azul_core::events::EventType::Unmount {
                     let old = event
                         .target
                         .node
                         .into_crate_internal()
                         .and_then(|nid| old_node_data.get(nid.index()));
                     if let Some(nd) = old {
-                        for cb in nd.get_callbacks().as_ref() {
-                            if matches!(
-                                cb.event,
-                                EventFilter::Component(ComponentEventFilter::BeforeUnmount)
-                            ) {
-                                unmount_invocations.push((cb.clone(), event.clone()));
-                            }
-                        }
+                        unmount_invocations.extend(crate::leaving_nodes::unmount_farewells(nd, &event));
                     }
                 } else {
                     lifecycle_events.push(event);
                 }
             }
+            let focused_that_go = self.focused_nodes_that_go(child_dom_id, old_node_data, &map);
             (
                 rematerialized,
                 map,
@@ -36495,18 +36496,22 @@ impl LayoutWindow {
                 unmount_invocations,
                 lifecycle_events,
                 layout_clean,
+                focused_that_go,
             )
         };
         if rematerialized {
             self.remap_node_ids(child_dom_id, &map);
         }
+        self.pending_unmount_invocations.extend(unmount_invocations);
+        self.tell_the_lost_focus(child_dom_id, Some(&*new_styled_dom), |node| {
+            crate::leaving_nodes::node_among(&focused_that_go, node)
+        });
         if let Some(node) = entered_autofocus {
             self.focus_mounted_autofocus(DomNodeId {
                 dom: child_dom_id,
                 node: NodeHierarchyItemId::from_crate_internal(Some(node)),
             });
         }
-        self.pending_unmount_invocations.extend(unmount_invocations);
         self.pending_lifecycle_events.extend(lifecycle_events);
         (entered, restyled, layout_clean)
     }
@@ -37090,9 +37095,9 @@ impl LayoutWindow {
 
     /// Everything the window keeps for the child DOM of a `VirtualView` whose host unmounted:
     /// every manager drops what it held for it (this same driver, with every node of the child
-    /// unmounted), and the state keyed by the DOM itself goes too.
+    /// unmounted, and each told so), and the state keyed by the DOM itself goes too.
     fn forget_unmounted_child(&mut self, child: DomId) {
-        self.remap_node_ids(child, &crate::managers::NodeIdMap::default());
+        self.dismiss_child_nodes(child);
         self.release_child_render_state(child);
         // A9-04: and what is kept per child DOM: a remounted view gets a new nested
         // `DomId`, so nothing reads these again (a 12.5k-node child: 200 KB of
