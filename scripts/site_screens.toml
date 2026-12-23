@@ -1584,6 +1584,33 @@ steps = [
 ]
 
 # ---------------------------------------------------------------------------------------------------
+# An app for phones only. Its simulator (companion_sim, a program of the same package) holds a desktop that is not there,
+# puts itself into a scene of its own list and takes the picture of the phone.
+[[app]]
+package = "AzCompanion"
+bin = "companion_sim"
+slug = "companion"
+name = "AzCompanion"
+platforms = ["mobile"]
+sample = false
+
+[[app.scene]]
+platform = "mobile"
+name = "Remote"
+key = "touchpad"
+alt = "The companion view with quick instruction buttons and review canvas."
+own_shot = "b2-remote-buttons"
+args = ["--device", "android-l"]
+
+[[app.scene]]
+platform = "mobile"
+name = "Files"
+key = "files"
+alt = "The files of a folder on a phone, the open one marked, with signs for what is reviewed."
+own_shot = "c2-files-deep"
+args = ["--device", "android-l"]
+
+# ---------------------------------------------------------------------------------------------------
 [[app]]
 package = "AzDashboard"
 slug = "dashboard"
