@@ -34,7 +34,8 @@ from typing import Any
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import release_check  # noqa: E402  (next to this file, from any working folder)
 
-# Programs whose files are named by a signed manifest of their own (`<name>-install`), and which no azci takes by the list.
+# Programs whose files are named by a signed manifest of their own (`<name>-install`), and which no azci takes by the list (MANIFEST_PROGRAMS in
+# libs/azci/src/tools_list.rs). This check says how many it saw and does not compare them with that manifest.
 MANIFEST_PROGRAMS = frozenset({"azproxy"})
 # Native release binaries uploaded by server-tools.yml rather than tools-store.yml
 # (present in live /v1/index.json, absent from repo store-held.json).
@@ -166,7 +167,16 @@ def withdrawn_digests() -> set[str]:
 def pinned_patch_sets() -> set[str]:
     """The patch sets of the engines that tools.json pins: a compiled module of another one is loaded by no azci of this commit."""
     tools = json.loads((pathlib.Path(__file__).resolve().parent / "tools.json").read_text())["tools"]
-    return {str(engine["patch_set"]) for tool in tools if tool["name"] == "wasmer" for engine in tool["engines"].values()}
+    sets = {str(engine["patch_set"]) for tool in tools if tool["name"] == "wasmer" for engine in tool["engines"].values()}
+    if not sets:
+        raise ValueError("tools.json pins no engine: every compiled module would count as one of an engine before")
+    return sets
+
+
+def rows_with_a_manifest(index_data: dict[str, Any]) -> int:
+    """How many files of MANIFEST_PROGRAMS the store has: they are not compared here."""
+    keys = [o.get("key") or [] for o in index_data["objects"]] if "objects" in index_data else [["tools", t.get("name")] for t in index_data.get("tools", [])]
+    return sum(1 for key in keys if len(key) > 1 and key[0] == "tools" and key[1] in MANIFEST_PROGRAMS)
 
 
 def compare_store_and_list(
@@ -229,6 +239,7 @@ def compare_store_and_list(
         "variable_differences": variable_differences,
         "withdrawn_in_store": kept,
         "retired_artifacts_in_store": len(retired),
+        "manifest_programs_in_store": rows_with_a_manifest(index_data),
     }
 
 
@@ -268,6 +279,9 @@ def main(argv: list[str] | None = None) -> int:
         )
         if report["withdrawn_in_store"]:
             print(f"withdrawn, no node takes them: {', '.join(report['withdrawn_in_store'])}")
+        if report["retired_artifacts_in_store"] or report["manifest_programs_in_store"]:
+            print(f"not on the list and not compared: {report['retired_artifacts_in_store']} modules of engines that are not pinned, "
+                  f"{report['manifest_programs_in_store']} files that a manifest of their own names")
         if report["uploaded_not_signed"]:
             print(f"UPLOADED BUT NOT SIGNED ({len(report['uploaded_not_signed'])}):")
             for row in report["uploaded_not_signed"]:
@@ -291,7 +305,7 @@ def main(argv: list[str] | None = None) -> int:
         if report["signature"] != "good":
             print(f"SIGNATURE: {report['signature']}")
         if report["ok"]:
-            print("ok: every tool and artifact matches the tools-list, and the release key signed it")
+            print("ok: every other tool and artifact matches the tools-list, and the release key signed it")
     return 0 if report["ok"] else 1
 
 
