@@ -61,6 +61,7 @@ pub mod templates;
 pub mod text;
 pub mod tomlite;
 pub mod tree;
+pub mod workflow;
 pub mod writer;
 pub mod zip;
 
