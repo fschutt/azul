@@ -51,6 +51,7 @@ fn with_no_writer_installed_the_key_sentences_are_written_and_nothing_is_said_of
 
 #[test]
 fn a_run_with_no_models_folder_writes_the_key_sentences_and_names_no_problem() {
+    let _words = crate::l10n::in_english();
     let (out, problem) = write_notes_here(None, Some(16_000), "Launch", TRANSCRIPT, None, &|| false).expect("notes");
     assert_eq!((out.source, problem), (Source::Extractive, None));
 }
