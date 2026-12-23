@@ -89,7 +89,7 @@ pub(crate) fn next_of(out: Vec<Effect>) -> Next {
             Effect::Copy(text) => next.copy.push(text),
             Effect::Say(line) => println!("{line}"),
             // only a button opens a dialog
-            Effect::PickFolder | Effect::PickSdt | Effect::Browse(_) => {}
+            Effect::PickFolder | Effect::PickSdt | Effect::Browse(_) | Effect::AskPerson(_) => {}
         }
     }
     next

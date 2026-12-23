@@ -61,6 +61,13 @@ microsoft = "Business"   # new: the Microsoft Store category
 freedesktop = ["System"]   # new (the AzWorkspace table apps/workspace/src/model.rs has no row for this app)
 
 [[permission]]
+kind = "biometric"
+used = true
+used_in = "apps/workspace/src/ws_person.rs:107"   # from code: the first use in the sources
+# effect: Info.plist NSFaceIDUsageDescription; USE_BIOMETRIC
+purpose = { en = "Face ID or Touch ID confirms that you want to see a stored secret.", de = "Face ID oder Touch ID bestätigt, dass Sie ein gespeichertes Geheimnis sehen möchten." }   # new
+
+[[permission]]
 kind = "notifications"
 used = true
 used_in = "apps/workspace/src/ws_monitor.rs:463"   # from code: the first use in the sources
