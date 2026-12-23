@@ -691,3 +691,7 @@ spell-error-fetch = Download failed
 spell-error-busy = Another app is using the dictionary. Try again.
 spell-error-word = This word cannot be added.
 spell-error-disk = The disk could not be read or written.
+
+## A report of abuse (AzChat, AzMeet)
+
+kit-abuse-no-mail = No mail program opened. The address is { $address }.
