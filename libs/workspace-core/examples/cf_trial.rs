@@ -145,17 +145,19 @@ impl Trial<'_> {
     fn by_hand(&self) -> Result<(), String> {
         let id = self.zone.id.as_str();
         let first = self.draft(RecordKind::A, FIRST)?;
-        let end = add(&self.cf, id, &first).map_err(|words| words.to_string())?;
+        let end = add(&self.cf, id, &first, &[]).map_err(|words| words.to_string())?;
         expect(matches!(end, AddEnd::Added(_)), "A record added", &end)?;
         let made = self.one()?;
         expect(first.is(&made) && !made.record.proxied && !made.record.is_ours(), "the list shows it, without the proxy", &made)?;
-        let end = add(&self.cf, id, &first).map_err(|words| words.to_string())?;
+        let end = add(&self.cf, id, &first, &[]).map_err(|words| words.to_string())?;
         expect(matches!(end, AddEnd::AlreadyThere(_)), "the same record is not added twice", &end)?;
         let alias = self.draft(RecordKind::Cname, "www.example.org")?;
-        let end = add(&self.cf, id, &alias).map_err(|words| words.to_string())?;
+        let end = add(&self.cf, id, &alias, &[]).map_err(|words| words.to_string())?;
         expect(matches!(end, AddEnd::Blocked(_)), "a CNAME beside it is refused here", &end)?;
         let second = self.draft(RecordKind::A, SECOND)?;
-        let end = change(&self.cf, id, &made, &second).map_err(|words| words.to_string())?;
+        let end = add(&self.cf, id, &second, &[]).map_err(|words| words.to_string())?;
+        expect(matches!(end, AddEnd::Beside(_)), "a second address at the name is asked about first", &end)?;
+        let end = change(&self.cf, id, &made, &second, &[]).map_err(|words| words.to_string())?;
         expect(matches!(end, ChangeEnd::Changed(_)), "A record changed", &end)?;
         let changed = self.one()?;
         expect(second.is(&changed) && (changed.record.ttl, changed.record.proxied, &changed.record.id) == (made.record.ttl, made.record.proxied, &made.record.id), "its value is new, its TTL and its proxy switch are as before", &changed)?;
@@ -166,7 +168,7 @@ impl Trial<'_> {
         let end = delete(&self.cf, id, &changed).map_err(|words| words.to_string())?;
         expect(end == DeleteEnd::Gone, "a second delete finds nothing", &end)?;
         let text = self.draft(RecordKind::Txt, TEXT)?;
-        let end = add(&self.cf, id, &text).map_err(|words| words.to_string())?;
+        let end = add(&self.cf, id, &text, &[]).map_err(|words| words.to_string())?;
         expect(matches!(end, AddEnd::Added(_)), "TXT record added", &end)?;
         let made = self.one()?;
         expect(made.value() == TEXT, "its text comes back as it was typed", made.value())?;
@@ -186,7 +188,7 @@ impl Trial<'_> {
         let done = connector.records(&plan, &zone).map_err(|stop| format!("{:?}: {}", stop.step, stop.words))?;
         expect((done.created.len(), done.kept.len(), done.deleted.len()) == (0, 2, 0), "Connect: a second time nothing is written", &done)?;
         let made = self.here()?.into_iter().next().ok_or("no record of Connect")?;
-        let end = change(&self.cf, &self.zone.id, &made, &self.draft(RecordKind::A, SECOND)?).map_err(|words| words.to_string())?;
+        let end = change(&self.cf, &self.zone.id, &made, &self.draft(RecordKind::A, SECOND)?, &[]).map_err(|words| words.to_string())?;
         let ChangeEnd::Changed(now) = &end else { return Err(format!("a record of Connect changed: {end:?}")) };
         expect((now.record.ttl, &now.record.comment) == (made.record.ttl, &made.record.comment), "a change by hand keeps the TTL and the comment", now)
     }
@@ -196,7 +198,7 @@ impl Trial<'_> {
         for record in self.here()?.into_iter().filter(of_a_trial) {
             match delete(&self.cf, &self.zone.id, &record).map_err(|words| words.to_string())? {
                 DeleteEnd::Deleted | DeleteEnd::Gone => {}
-                end @ (DeleteEnd::ChangedElsewhere(_) | DeleteEnd::OfCloudflare | DeleteEnd::Unsure) => return Err(format!("{} {} stays: {end:?}", record.record.kind, record.record.content)),
+                end @ (DeleteEnd::ChangedElsewhere(_) | DeleteEnd::OfCloudflare | DeleteEnd::MayNot | DeleteEnd::Unsure) => return Err(format!("{} {} stays: {end:?}", record.record.kind, record.record.content)),
             }
         }
         let left = self.here()?;

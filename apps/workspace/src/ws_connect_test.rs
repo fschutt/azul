@@ -419,8 +419,8 @@ fn servers_that_are_too_old_or_silent_come_first_and_nothing_is_started() {
 fn update_servers_updates_them_and_the_flow_goes_on() {
     let _words = crate::l10n::in_english();
     let (mut ws, page, _, _) = shop();
-    let fleet = FakeFleet::new();
-    ws.services.backends.fleet = Arc::new(fleet.clone());
+    let fleet = Arc::new(FakeFleet::new());
+    ws.services.backends.fleet = fleet.clone();
     fill(&mut ws, &page, TOKEN);
     go(&mut ws, ConnectAct::UpdateServers);
     assert_eq!(fleet.calls(), [format!("update {}", proxies(&ws).join(" "))]);
@@ -446,8 +446,8 @@ fn a_server_in_no_network_is_updated_alone() {
     assert_eq!(updated_with(&ws.workspace, &network, &group), proxies(&ws));
     let (first, all) = (ws.workspace.networks.list[0].members[0].clone(), proxies(&ws));
     ws.workspace.networks.list.clear();
-    let fleet = FakeFleet::new();
-    ws.services.backends.fleet = Arc::new(fleet.clone());
+    let fleet = Arc::new(FakeFleet::new());
+    ws.services.backends.fleet = fleet.clone();
     fill(&mut ws, &page, "");
     go(&mut ws, ConnectAct::Target(Target::Server(first)));
     assert!(ws_fleet::proxies_of(&ws.workspace, ALONE).len() > 1);
