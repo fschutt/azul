@@ -32,7 +32,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: '22'
+          node-version: '24'
       - name: What the crates and their tests need
         run: sudo apt-get install -y -q ffmpeg fonts-dejavu-core fonts-liberation libclang-dev libgl1-mesa-dev libv4l-dev libx11-dev php-cli python3-yaml qemu-system-x86 ruby
       - name: An empty build folder
@@ -55,7 +55,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: '22'
+          node-version: '24'
       - name: What the crates and their tests need
         run: sudo apt-get install -y -q ffmpeg fonts-dejavu-core fonts-liberation libclang-dev libgl1-mesa-dev libv4l-dev libx11-dev php-cli python3-yaml qemu-system-x86 ruby
       - name: An empty build folder
@@ -78,7 +78,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: '22'
+          node-version: '24'
       - name: What the crates and their tests need
         run: sudo apt-get install -y -q ffmpeg fonts-dejavu-core fonts-liberation libclang-dev libgl1-mesa-dev libv4l-dev libx11-dev php-cli python3-yaml qemu-system-x86 ruby
       - name: An empty build folder
@@ -103,7 +103,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: '22'
+          node-version: '24'
       - name: What the crates and their tests need
         run: sudo apt-get install -y -q ffmpeg fonts-dejavu-core fonts-liberation libclang-dev libgl1-mesa-dev libv4l-dev libx11-dev php-cli python3-yaml qemu-system-x86 ruby
       - name: An empty build folder
