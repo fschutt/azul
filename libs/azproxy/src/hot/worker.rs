@@ -15,12 +15,12 @@ use super::{
     Desk,
 };
 use crate::{
-    h2::{self, hpack, pipe::Pipe},
+    h2::{self, hpack, out::MOST_PARTS, pipe::Pipe},
     http,
     kept::serve::{Batch, Seat},
     numbers,
     server::{response_seconds, Lane, Line, Wire},
-    tls::{self, Came},
+    tls::{self, Came, Left},
 };
 
 /// The bytes that are read at once.
@@ -65,8 +65,8 @@ enum State {
 /// A connection of HTTP/2.
 struct Two {
     talk: h2::Connection,
-    /// The bytes of its frames that are sent.
-    at: usize,
+    /// Whether the TLS layer holds bytes for a client that does not take them.
+    sealed: Sealed,
     /// The bytes of answers that were made when the client began to have less room than there was to say, and when that was.
     made: (u64, Instant),
     /// Since when no request is on.
@@ -188,7 +188,7 @@ impl Worker {
         let now = Instant::now();
         self.serial += 1;
         let state = match &line.wire {
-            Wire::Tls(stream) if tls::is_h2(stream) => State::Two(Box::new(Two { talk: h2::Connection::new(self.lane.limits().header_bytes), at: 0, made: (0, now), idle: Some(now), waiting: Vec::new() })),
+            Wire::Tls(stream) if tls::is_h2(stream) => State::Two(Box::new(Two { talk: h2::Connection::new(self.lane.limits().header_bytes), sealed: Sealed::Nothing, made: (0, now), idle: Some(now), waiting: Vec::new() })),
             _ => State::Reading,
         };
         // What came behind the request that a thread has answered is the start of the next one: its time runs.
@@ -249,8 +249,8 @@ impl Worker {
             self.answered(conn, false)?;
         }
         let (mut budget, mut reads) = (MOST_IN_A_ROW, MOST_READS_IN_A_ROW);
-        // The last read took everything that was there: the set says when more has come, and to ask the socket costs as much as an answer.
-        let mut is_drained = false;
+        // After a read that left nothing the set says when more has come: to ask the socket costs as much as an answer.
+        let mut left_there = Left::Perhaps;
         loop {
             match &mut conn.state {
                 State::Sending(sending) => {
@@ -276,7 +276,7 @@ impl Worker {
                     let read = read_now(&mut conn.line.wire, &mut buffer);
                     self.buffer = buffer;
                     match read {
-                        Ok(Came::Bytes(count @ 1..)) if count < *left => *left -= count,
+                        Ok(Came::Text(count, _)) if count < *left => *left -= count,
                         Ok(Came::Nothing) => return Ok(Turn::Waits(For::Reading)),
                         _ => return Ok(Turn::Gone),
                     }
@@ -301,16 +301,16 @@ impl Worker {
                             continue;
                         }
                     }
-                    if is_drained {
+                    if left_there == Left::Nothing {
                         return Ok(Turn::Waits(For::Reading));
                     }
                     let mut buffer = std::mem::take(&mut self.buffer);
                     let read = read_now(&mut conn.line.wire, &mut buffer);
                     reads -= 1;
-                    is_drained = took_all(&mut conn.line.wire, &read, buffer.len());
                     let result = match read {
-                        Ok(Came::Bytes(0)) => Ok(Some(Turn::Gone)),
-                        Ok(Came::Bytes(count)) => {
+                        Ok(Came::End) => Ok(Some(Turn::Gone)),
+                        Ok(Came::Text(count, left)) => {
+                            left_there = left;
                             conn.moved = Instant::now();
                             self.came(conn, &buffer[..count], &mut budget)
                         }
@@ -332,35 +332,39 @@ impl Worker {
 
     /// Goes on with a connection of HTTP/2. `None` when it is over and everything is sent.
     fn go_on_two(&mut self, (line, empty): (&mut Line, &mut u32), two: &mut Two, name: (u64, u64), hsts: bool) -> io::Result<Option<Turn>> {
-        let (mut sent_now, mut is_drained) = (0, false);
+        let (mut sent_now, mut left_there) = (0, Left::Perhaps);
         for _ in 0..MOST_IN_A_ROW {
             // What can be said is said, as far as the client and the socket have room.
-            let mut blocked = false;
             loop {
-                self.give_threads(line, two, name);
-                two.talk.fill();
-                if two.talk.out().is_empty() {
+                two.sealed = flush(&mut line.wire)?;
+                if two.sealed == Sealed::Some {
                     break;
-                }
-                let mut first = First { head: &two.talk.out()[two.at..], body: &[], sent: 0 };
-                let done = first.send(&mut line.wire)?;
-                two.at += first.sent;
-                sent_now += first.sent;
-                if !done {
-                    blocked = true;
-                    break;
-                }
-                two.at = 0;
-                let out = two.talk.out();
-                out.clear();
-                if two.talk.is_idle() {
-                    // A connection that waits holds no buffer.
-                    *two.talk.out() = Vec::new();
                 }
                 if sent_now >= MOST_BYTES_IN_A_ROW {
                     return Ok(Some(Turn::Again));
                 }
+                self.give_threads(line, two, name);
+                // Topped up before each write: the end of a piece goes out with the next one, and every record but the last is full.
+                two.talk.fill();
+                let is_idle = two.talk.is_idle();
+                let out = two.talk.out();
+                if out.is_empty() {
+                    if is_idle {
+                        out.rest();
+                    }
+                    break;
+                }
+                let mut parts = [IoSlice::new(&[]); MOST_PARTS];
+                let count = out.parts(&mut parts);
+                let taken = seal(&mut line.wire, &parts[..count])?;
+                if taken == 0 {
+                    // It holds nothing and takes nothing: to ask it again would never end.
+                    return Err(io::ErrorKind::WriteZero.into());
+                }
+                out.sent(taken);
+                sent_now += taken;
             }
+            let blocked = two.sealed == Sealed::Some;
             if two.talk.is_over() && !blocked {
                 return Ok(None);
             }
@@ -369,19 +373,19 @@ impl Worker {
             if !two.talk.wants_input() {
                 return Ok(Some(Turn::Waits(For::Writing)));
             }
-            if is_drained {
+            if left_there == Left::Nothing {
                 return Ok(Some(Turn::Waits(if blocked { For::Both } else { For::Reading })));
             }
             let mut buffer = std::mem::take(&mut self.buffer);
             let read = read_now(&mut line.wire, &mut buffer);
-            is_drained = took_all(&mut line.wire, &read, buffer.len());
             let asked = match read {
-                Ok(Came::Bytes(count @ 1..)) => {
+                Ok(Came::Text(count, left)) => {
+                    left_there = left;
                     // The frames that carry nothing are counted by the connection itself.
                     *empty = 0;
                     Ok(two.talk.feed(&buffer[..count]))
                 }
-                Ok(Came::Bytes(_)) => Err(Turn::Gone),
+                Ok(Came::End) => Err(Turn::Gone),
                 Ok(Came::Nothing) => Err(Turn::Waits(if blocked { For::Both } else { For::Reading })),
                 Ok(Came::NoText) => {
                     *empty += 1;
@@ -549,7 +553,7 @@ impl Worker {
             let Some(conn) = &mut self.held[at] else { continue };
             let over = match &mut conn.state {
                 State::Two(two) => {
-                    if !two.talk.is_stuck() {
+                    if two.sealed == Sealed::Nothing && !two.talk.is_stuck() {
                         two.made = (two.talk.made(), now);
                     }
                     if two.idle.is_some_and(|since| now.duration_since(since) >= patience.min(self.lane.wait(conn.line.served))) {
@@ -587,15 +591,17 @@ fn read_now(wire: &mut Wire, buffer: &mut [u8]) -> io::Result<Came> {
         Wire::Pipe(_) => Err(io::ErrorKind::Unsupported.into()),
         Wire::Plain(stream) => loop {
             match stream.read(buffer) {
+                Ok(0) => return Ok(Came::End),
+                Ok(count) => return Ok(Came::Text(count, if count < buffer.len() { Left::Nothing } else { Left::Perhaps })),
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(Came::Nothing),
-                other => return other.map(Came::Bytes),
+                Err(error) => return Err(error),
             }
         },
         Wire::Tls(stream) => {
             let read = stream.read_now(buffer);
             // The TLS layer may have an answer of its own (a change of the keys): it goes out with the next page, or now.
-            if !matches!(read, Ok(Came::Bytes(_))) {
+            if !matches!(read, Ok(Came::Text(..))) {
                 stream.send_now()?;
             }
             read
@@ -603,14 +609,29 @@ fn read_now(wire: &mut Wire, buffer: &mut [u8]) -> io::Result<Came> {
     }
 }
 
-/// Whether a read left nothing behind, neither in the socket as far as one can know nor in the TLS layer. What comes later wakes the thread.
-fn took_all(wire: &mut Wire, read: &io::Result<Came>, room: usize) -> bool {
-    let is_short = matches!(read, Ok(Came::Bytes(count)) if *count > 0 && *count < room);
-    is_short
-        && match wire {
-            Wire::Tls(stream) => !stream.has_ended(),
-            _ => true,
-        }
+/// What the TLS layer holds after everything was sent that the socket took.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+enum Sealed {
+    Nothing,
+    Some,
+}
+
+/// Sends what the TLS layer holds.
+fn flush(wire: &mut Wire) -> io::Result<Sealed> {
+    match wire {
+        Wire::Tls(stream) => Ok(if stream.send_now()? { Sealed::Nothing } else { Sealed::Some }),
+        // HTTP/2 is spoken over TLS only.
+        Wire::Plain(_) | Wire::Pipe(_) => Err(io::ErrorKind::Unsupported.into()),
+    }
+}
+
+/// Hands as much of `parts` to the TLS layer as makes one write, and says how much that was.
+fn seal(wire: &mut Wire, parts: &[IoSlice<'_>]) -> io::Result<usize> {
+    match wire {
+        Wire::Tls(stream) => stream.take(parts),
+        Wire::Plain(_) | Wire::Pipe(_) => Err(io::ErrorKind::Unsupported.into()),
+    }
 }
 
 enum Sent {

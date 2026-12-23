@@ -371,6 +371,7 @@ azmeet-captions-off = Untertitel ausschalten
 azmeet-sound-devices = Mikrofon und Lautsprecher
 azmeet-camera-devices = Kamera wählen
 azmeet-no-microphone = Kein Mikrofon gefunden
+azmeet-mic-no-sound = Dieses Mikrofon gibt keinen Ton
 azmeet-fullscreen = Vollbild
 azmeet-window = Vollbild verlassen
 azmeet-pin = { $name } anheften

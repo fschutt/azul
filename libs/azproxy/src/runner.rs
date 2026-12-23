@@ -241,6 +241,7 @@ impl Runner<'_> {
         let mut round = 0u64;
         let mut app_note = String::new();
         let mut relay = crate::relay::service::Service::default();
+        let mut refresh = crate::refresh::Refresh::default();
         let mut functions = crate::functions::service::Service::default();
         let mut mark = crate::app::runner_mark(self.store.proxy_root());
         // A proxy that was started loads the live versions of its sites here, one site in each thread, after the listeners are up: a site
@@ -287,6 +288,7 @@ impl Runner<'_> {
             let pass = self.step(clock());
             tell(self.shared);
             let _ = self.refill(clock());
+            refresh.look(self.store.root(), self.shared, log);
             relay.look(self.store, self.shared, crate::app::runner_group(self.store), clock(), log);
             let mut hurry = crate::app::sync(self.store, self.shared, clock(), &mut app_note, log);
             let mut hurry_functions = functions.look(self.store, self.shared, clock(), log);
@@ -326,6 +328,7 @@ impl Runner<'_> {
                     }
                     // A new password or another database is taken within a second, and the app starts again with it.
                     let app = self.shared.relay().and_then(|relay| relay.app().map(azrun::plan::RelayLink::id));
+                    refresh.look(self.store.root(), self.shared, log);
                     relay.look(self.store, self.shared, crate::app::runner_group(self.store), clock(), log);
                     hurry |= app != self.shared.relay().and_then(|relay| relay.app().map(azrun::plan::RelayLink::id));
                     if self.shared.kept.is_overdue() {

@@ -5,7 +5,10 @@ use std::{
     os::fd::{AsRawFd, RawFd},
 };
 
-use crate::{server::Wire, tls::Came};
+use crate::{
+    server::Wire,
+    tls::{Came, Left},
+};
 
 fn no_socket() -> io::Error {
     io::Error::new(io::ErrorKind::Unsupported, "a request of HTTP/2 has no socket")
@@ -14,7 +17,11 @@ fn no_socket() -> io::Error {
 /// Reads what is there. After [`Came::NoText`] there may be more, and the system does not say so again.
 pub(super) fn pull(wire: &mut Wire, buf: &mut [u8]) -> io::Result<Came> {
     match wire {
-        Wire::Plain(stream) => pull_plain(stream, buf).map(|count| count.map_or(Came::Nothing, Came::Bytes)),
+        Wire::Plain(stream) => pull_plain(stream, buf).map(|count| match count {
+            None => Came::Nothing,
+            Some(0) => Came::End,
+            Some(count) => Came::Text(count, Left::Perhaps),
+        }),
         Wire::Tls(stream) => stream.read_now(buf),
         Wire::Pipe(_) => Err(no_socket()),
     }

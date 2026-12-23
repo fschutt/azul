@@ -23,7 +23,8 @@ use std::{io::Write, path::Path};
 use azdrive_cli::tools::exit::{self, Failure};
 
 use crate::{
-    adopt::Adopter,
+    adopt::{Adopter, Already},
+    app_database::Holds,
     limits::Limits,
     site::Live,
     status::{Seen, State, Status},
@@ -36,10 +37,22 @@ use crate::{
 pub enum Accepted {
     /// A new version is live: its number and the files in it.
     Live { version: u64, files: usize },
-    /// The file is kept and is not live: the site is in the mode staged.
-    Staged { version: u64, files: usize },
+    /// The file is kept and is not live: the site is in the mode staged, or `holds` says what is missing.
+    Staged { version: u64, files: usize, holds: Holds },
     /// The file is the live version again.
     Same { version: u64 },
+}
+
+/// How a file is put on a site.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Put {
+    /// As the mode of the site says: on a new site it goes live.
+    #[default]
+    AsSet,
+    /// The site is set to the mode staged first.
+    Staged,
+    /// The site lives somewhere already, or only its author looks at it ([`Already::Lives`]).
+    Known,
 }
 
 /// Takes the file at `file` into the proxy of `store`.
@@ -48,7 +61,7 @@ pub enum Accepted {
 ///
 /// A failure (2) with the sentence that says why the file is refused, a config failure (78) for a key or a place
 /// file that is damaged, and (74) for a disk that fails.
-pub fn accept(store: &Store, limits: &Limits, now: u64, file: &Path, staged: bool) -> Result<Accepted, Failure> {
+pub fn accept(store: &Store, limits: &Limits, now: u64, file: &Path, put: Put) -> Result<Accepted, Failure> {
     store.ensure()?;
     // A proxy that follows nothing has no place file; the publisher is then pinned by its first version.
     let publisher = match store.place() {
@@ -56,7 +69,7 @@ pub fn accept(store: &Store, limits: &Limits, now: u64, file: &Path, staged: boo
         Err(failure) if failure.code == "not-connected" => None,
         Err(failure) => return Err(failure),
     };
-    take_in(store, limits, now, file, publisher, staged)
+    take_in(store, limits, now, file, publisher, put)
 }
 
 /// [`accept`] for a file that a peer sent ([`crate::catchup`]), which may take minutes. `publisher` is the one the site was pinned to when the
@@ -70,7 +83,7 @@ pub fn accept_from_peer(store: &Store, limits: &Limits, now: u64, file: &Path, p
     if !store.root().is_dir() || crate::status::load_publisher(store)? != Some(publisher) {
         return Err(Failure::new(exit::REFUSED, "site-gone", "the site was taken away, or made again, while the file was on its way"));
     }
-    take_in(store, limits, now, file, Some(publisher), false)
+    take_in(store, limits, now, file, Some(publisher), Put::Known)
 }
 
 /// The root of the version in a signed file; `None` for one that does not open.
@@ -80,7 +93,7 @@ pub(crate) fn root_of(file: &Path, limits: &Limits) -> Option<[u8; 32]> {
     azlin_sdt::sdtfile::open(&source, &options).ok().map(|file| file.build_id)
 }
 
-fn take_in(store: &Store, limits: &Limits, now: u64, file: &Path, publisher: Option<[u8; 32]>, staged: bool) -> Result<Accepted, Failure> {
+fn take_in(store: &Store, limits: &Limits, now: u64, file: &Path, publisher: Option<[u8; 32]>, put: Put) -> Result<Accepted, Failure> {
     // The live version is known by its head, not by its files: a version whose files were damaged on the disk is what a pushed file
     // repairs, so the push must not stop at it. A head that cannot be read counts as none, and the floor stands in for it.
     let current = match store.current()? {
@@ -88,8 +101,12 @@ fn take_in(store: &Store, limits: &Limits, now: u64, file: &Path, publisher: Opt
         None => None,
     };
     let size = std::fs::metadata(file).map_err(|error| Failure::io(&file.display().to_string(), &error))?.len();
-    // `--staged` sets the mode of the site when the file is taken, so a file that is refused leaves the site as it was.
-    let adopter = Adopter { store, limits, publisher, what: "the pushed file", remember: false, stage: staged, now, key: None };
+    let already = match put {
+        Put::Known => Already::Lives,
+        Put::AsSet | Put::Staged => Already::NotKnown,
+    };
+    // [`Put::Staged`] sets the mode of the site when the file is taken, so a file that is refused leaves the site as it was.
+    let adopter = Adopter { store, limits, publisher, what: "the pushed file", remember: false, stage: put == Put::Staged, now, already, key: None };
     let outcome = adopter.adopt(file, &Seen { size, etag: None, modified: None }, current.as_ref())?;
     finish(store, now, current.as_ref(), outcome)
 }
@@ -104,9 +121,9 @@ fn finish(store: &Store, now: u64, current: Option<&Live>, outcome: Outcome) -> 
         }
         Outcome::Staged(site) => {
             let (state, version, root) = current.map_or((State::Waiting, 0, None), |live| (State::Serving, live.version, Some(live.root)));
-            let status = Status { checked: now, state, version, root, note: format!("version {} is staged, not live (put in place by push): this site is in the mode staged", site.version) };
+            let status = Status { checked: now, state, version, root, note: format!("{} (put in place by push)", crate::sync::staged_words(store, &site)) };
             let _ = status.save(store);
-            Ok(Accepted::Staged { version: site.version, files: site.files().len() })
+            Ok(Accepted::Staged { version: site.version, files: site.files().len(), holds: crate::app_database::holds(store, site.meta.as_deref()) })
         }
         Outcome::Unchanged => Ok(Accepted::Same { version: current.map_or(0, |live| live.version) }),
         Outcome::Refused(why) => Err(Failure::new(exit::REFUSED, "refused", why)),
@@ -119,7 +136,7 @@ fn finish(store: &Store, now: u64, current: Option<&Live>, outcome: Outcome) -> 
 pub fn describe(accepted: &Accepted) -> String {
     match accepted {
         Accepted::Live { version, files } => format!("accepted: version {version} is live ({files} files)"),
-        Accepted::Staged { version, files } => format!("accepted: version {version} is kept, not live ({files} files): this site is in the mode staged, and a rollout makes it live"),
+        Accepted::Staged { version, files, holds } => format!("accepted: version {version} is kept, not live ({files} files): {holds}"),
         Accepted::Same { version } => format!("accepted: version {version} is the live version already"),
     }
 }
@@ -129,8 +146,8 @@ pub fn describe(accepted: &Accepted) -> String {
 /// # Errors
 ///
 /// As [`accept`], and (74) when the output cannot be written.
-pub fn accept_report(store: &Store, limits: &Limits, now: u64, file: &Path, staged: bool, out: &mut dyn Write) -> Result<(), Failure> {
-    let accepted = accept(store, limits, now, file, staged)?;
+pub fn accept_report(store: &Store, limits: &Limits, now: u64, file: &Path, put: Put, out: &mut dyn Write) -> Result<(), Failure> {
+    let accepted = accept(store, limits, now, file, put)?;
     // "is live" is said once the running server answers with the version, not when it is named on the disk.
     let taken = match accepted {
         Accepted::Live { version, .. } => crate::serving::wait_for(store, version, std::time::Duration::from_secs(crate::serving::WAIT_SECONDS)),
@@ -167,6 +184,7 @@ pub(crate) mod remote_push {
         stalwart_plan::sh_quote,
     };
 
+    use super::Put;
     use crate::{
         home::{split_login, Home},
         random::hex_token,
@@ -186,11 +204,13 @@ pub(crate) mod remote_push {
     /// # Errors
     ///
     /// A usage failure (64) for a site that is no host name.
-    pub fn accept_script(stage: &str, instance: &Instance, site: Option<&str>, limits: &[String], staged: bool) -> Result<String, Failure> {
+    pub fn accept_script(stage: &str, instance: &Instance, site: Option<&str>, limits: &[String], put: Put) -> Result<String, Failure> {
         let mut flags: String = limits.iter().map(|limit| format!(" --limit {}", sh_quote(limit))).collect();
-        if staged {
-            flags.push_str(" --staged");
-        }
+        flags.push_str(match put {
+            Put::AsSet => "",
+            Put::Staged => " --staged",
+            Put::Known => " --live-elsewhere",
+        });
         // The file the server reads is named after the folder it was copied to, so two copies to one site read two files.
         let id: String = stage.chars().rev().take_while(char::is_ascii_alphanumeric).collect::<Vec<char>>().into_iter().rev().collect();
         let incoming = format!("push-{id}.sdt");
@@ -257,7 +277,7 @@ pub(crate) mod remote_push {
     /// not the one that was confirmed (77), a proxy that is not installed, and (2) a file the proxy refused, with its
     /// sentence.
     #[allow(clippy::too_many_arguments)]
-    pub fn push_remote(ssh: &dyn SshTransport, home: &Home, name: &str, site: Option<&str>, file: &Path, limits: &[String], cap: u64, staged: bool, rng: &mut dyn Rng, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), Failure> {
+    pub fn push_remote(ssh: &dyn SshTransport, home: &Home, name: &str, site: Option<&str>, file: &Path, limits: &[String], cap: u64, put: Put, rng: &mut dyn Rng, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), Failure> {
         let record = home.record(name)?;
         let (user, host) = split_login(&record.login)?;
         let target = Target { host: host.to_string(), port: record.ssh_port, user: user.to_string(), key_path: record.key.clone(), known_hosts: home.known_hosts() };
@@ -281,7 +301,7 @@ pub(crate) mod remote_push {
         trust_host(ssh, home, host, record.ssh_port, None, &mut never)?;
         let stage = format!("/tmp/azlin-stage.azproxy-{}", hex_token(rng, 8)?);
         // Before anything is sent: a name that is no host is a failure here and leaves nothing on the server.
-        let script = accept_script(&stage, &record.server()?, site, limits, staged)?;
+        let script = accept_script(&stage, &record.server()?, site, limits, put)?;
         remote.run_ok(&stage_script(&stage), SCRIPT_SECONDS, "making a private folder on the server")?;
         say(err, format!("[2/3] copying {} ({size} bytes) to {name}", file.display()));
         remote.copy(file, &format!("{stage}/push.sdt"))?;

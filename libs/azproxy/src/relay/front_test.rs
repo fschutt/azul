@@ -60,7 +60,7 @@ fn answer(sock: &mut TcpStream, id: usize, last: u8, message: &[u8], says: &Says
     let eof = |status: u8| vec![0xFE, 0, 0, status, 0];
     let mut seq = last.wrapping_add(1);
     let text = String::from_utf8_lossy(&message[1..]).to_string();
-    let mut row = |sock: &mut TcpStream, seq: &mut u8, value: &[u8], end: u8| -> io::Result<()> {
+    let row = |sock: &mut TcpStream, seq: &mut u8, value: &[u8], end: u8| -> io::Result<()> {
         put(sock, seq, &[1])?;
         put(sock, seq, &column("n"))?;
         put(sock, seq, &eof(2))?;
@@ -84,6 +84,17 @@ fn answer(sock: &mut TcpStream, id: usize, last: u8, message: &[u8], says: &Says
         put(sock, &mut seq, &eof(2))?;
         for row in rows {
             put(sock, &mut seq, &row.iter().flat_map(|cell| [&[cell.len() as u8][..], cell.as_bytes()].concat()).collect::<Vec<u8>>())?;
+        }
+        put(sock, &mut seq, &eof(2))?;
+        return Ok(true);
+    }
+    // The tables that the tests ask for.
+    if message[0] == COM_QUERY && text.starts_with("SELECT table_name FROM information_schema.tables") {
+        put(sock, &mut seq, &[1])?;
+        put(sock, &mut seq, &column("n"))?;
+        put(sock, &mut seq, &eof(2))?;
+        for name in ["wp_options", "wp_posts", "wp_users", "wp_orders", "wp_stock", "wp_jobs", "wp_x", "wp_y", "settings", "t"] {
+            put(sock, &mut seq, &[&[name.len() as u8][..], name.as_bytes()].concat())?;
         }
         put(sock, &mut seq, &eof(2))?;
         return Ok(true);

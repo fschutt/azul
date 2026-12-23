@@ -41,7 +41,7 @@ fn a_version_of_a_key_is_not_unpacked_on_a_full_disk_and_one_of_the_owner_is() {
     let (bytes, _) = container_with(&bed.publisher, &authored(CLOSED), SITE, 9, &[("index.html", b"<h1>repaired</h1>")]);
     let path = bed.dir.path().join("repair.sdt");
     fs::write(&path, bytes).unwrap();
-    crate::push::accept(&bed.site, &full(), NOW, &path, false).unwrap();
+    crate::push::accept(&bed.site, &full(), NOW, &path, crate::push::Put::AsSet).unwrap();
     assert_eq!(bed.live(), 9);
 }
 
