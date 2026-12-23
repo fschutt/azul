@@ -216,7 +216,8 @@ impl Session<'_> {
     }
 
     fn hear(&mut self) -> io::Result<Heard> {
-        door::hear(&mut self.reader, MOST_COMMAND, self.until(), is_line)
+        let until = self.until();
+        door::hear(&mut self.reader, MOST_COMMAND, until, is_line)
     }
 
     /// The end of this connection.
@@ -301,7 +302,7 @@ impl Session<'_> {
     fn sign_in(&mut self, rest: &str) -> io::Result<bool> {
         let (kind, first) = rest.trim().split_once(' ').unwrap_or((rest.trim(), ""));
         let first = Some(first.trim().to_string()).filter(|first| !first.is_empty());
-        let mut answer = |session: &mut Self, given: Option<String>, ask: &str| -> io::Result<Option<String>> {
+        let answer = |session: &mut Self, given: Option<String>, ask: &str| -> io::Result<Option<String>> {
             let text = match given {
                 Some(text) => text,
                 None => {
