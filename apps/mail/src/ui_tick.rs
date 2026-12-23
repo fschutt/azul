@@ -201,7 +201,7 @@ pub(crate) fn start(info: &mut CallbackInfo, app: &RefAny) {
 /// (`azul_appkit::background`).
 extern "C" fn on_lifecycle(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let event = info.get_lifecycle_event().into_option();
-    let _ = with_app(&mut data, |s, _| match event {
+    with_app(&mut data, |s, _| match event {
         Some(LifecycleEvent::Paused) => s.kept_kev.away(true),
         Some(LifecycleEvent::Resumed) => s.kept_kev.away(false),
         Some(LifecycleEvent::LowMemory) => s.kept_kev.let_go(),
