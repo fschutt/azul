@@ -415,8 +415,6 @@ def run_id(app, needle):
 # The Logs table and the kinds of the events the fixtures hold.
 LOGS_TABLE = P + "logs-table"
 KINDS = ("disk_failed", "repair_started", "s3_error", "repair_finished", "heartbeat_late")
-# A sorted column's header: its title and the arrow of the direction.
-UP, DOWN = "\u25b2", "\u25bc"
 
 
 def kinds_shown(app):
@@ -439,11 +437,11 @@ def until_kinds(app, what, want):
 def logs_sort_survives_a_refresh(app, out):
     """A header click sorts the Logs table by Kind (a second one Z to A); a refresh that brings
     a newer event shows it in its place in that order - not after the old rows, nor left out."""
+    # The arrow beside the title is an icon. A to Z is also the order of the hours here, so only the
+    # second click shows that both were taken: one alone would not give Z to A.
     app.click_within(LOGS_TABLE, "Kind")
-    app.until("Kind sorted A to Z", lambda: "Kind " + UP in app.texts_within(LOGS_TABLE))
     until_kinds(app, "the events A to Z", ["disk_failed", "repair_started", "s3_error"])
-    app.click_within(LOGS_TABLE, "Kind " + UP)
-    app.until("Kind sorted Z to A", lambda: "Kind " + DOWN in app.texts_within(LOGS_TABLE))
+    app.click_within(LOGS_TABLE, "Kind")
     until_kinds(app, "the events Z to A", ["s3_error", "repair_started", "disk_failed"])
     loaded = count(app, "LOADED logs", "logs")
     app.click(selector=P + "refresh")
