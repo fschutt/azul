@@ -1,7 +1,7 @@
 //! On-disk persistence for a site's SQL relay under `sites/<host>/relay/` (mode `0700` dir, `0600` files)
 //! and atomic secret file writes under `secrets/<host>/<name>` (mode `0600`).
 //!
-//! - `config.toml`: engine, mode (`handles` | `text`), limits, burst/cache settings, secret names, secret columns, write policy, TLS mode.
+//! - `config.toml`: engine, mode (`handles` | `text`), address, secret names, write policy, and of the other settings the ones that the owner has set.
 //! - `statements.json`: the approved statements: the handle-only manifest and the SQL templates by id, both in one file, so that a stop
 //!   between two writes never leaves the manifest of one push with the templates of another. `statements.json.old` is the pair before.
 //!   The templates are never packaged into `.sdt`. A folder of the first form has `statements.toml` and `statements.text.toml`.
@@ -198,7 +198,37 @@ pub struct RelayConfig {
     pub browser_text: bool,
     /// Nobody writes to the database but the apps of this network: it is not asked whether somebody else did.
     pub only_our_writes: bool,
+    /// The settings of [`OWNERS`] that the owner has set. They stay as he said, also where the program does the same by itself today.
+    pub set: BTreeSet<&'static str>,
 }
+
+/// A setting that the file has only when the owner has set it: its name there, and its value as it is written.
+type OwnersSetting = (&'static str, fn(&RelayConfig) -> String);
+
+/// What follows the program as long as the owner says nothing, so that a better value of a new version reaches every site by itself.
+static OWNERS: [OwnersSetting; 21] = [
+    ("browser", |cfg| toml_string(cfg.browser.word())),
+    ("browser_text", |cfg| cfg.browser_text.to_string()),
+    ("only_our_writes", |cfg| cfg.only_our_writes.to_string()),
+    ("row_cap", |cfg| cfg.row_cap.clamp(1, HARD_ROW_CAP).to_string()),
+    ("max_running", |cfg| cfg.max_running.clamp(1, 256).to_string()),
+    ("max_read_queue", |cfg| cfg.max_read_queue.min(16_384).to_string()),
+    ("max_write_queue", |cfg| cfg.max_write_queue.min(4_096).to_string()),
+    ("queue_deadline_ms", |cfg| cfg.queue_deadline_ms.min(60_000).to_string()),
+    ("cache_enabled", |cfg| cfg.cache_enabled.to_string()),
+    ("cache_ttl_s", |cfg| cfg.cache_ttl_s.min(3_600).to_string()),
+    ("cache_max_mb", |cfg| cfg.cache_max_mb.min(256).to_string()),
+    ("stmts_per_10s", |cfg| cfg.stmts_per_10s.max(1).to_string()),
+    ("conns_per_token", |cfg| cfg.conns_per_token.clamp(1, 128).to_string()),
+    ("handles_cap", |cfg| cfg.handles_cap.clamp(1, HARD_MAX_ENTRIES).to_string()),
+    ("session_life_s", |cfg| cfg.session_life_s.clamp(1, 86_400).to_string()),
+    ("write_claim", |cfg| toml_string(&cfg.write_claim)),
+    ("secret_columns", |cfg| format!("[{}]", cfg.secret_columns.iter().map(|column| toml_string(column)).collect::<Vec<_>>().join(", "))),
+    ("tls", |cfg| toml_string(&cfg.tls.word())),
+    ("backend_timeout_s", |cfg| cfg.backend_timeout_s.clamp(1, 120).to_string()),
+    ("pool_max", |cfg| cfg.pool_max.clamp(1, 64).to_string()),
+    ("audit_max_mb", |cfg| cfg.audit_max_mb.clamp(1, 1024).to_string()),
+];
 
 impl Default for RelayConfig {
     fn default() -> RelayConfig {
@@ -232,12 +262,13 @@ impl Default for RelayConfig {
             browser: BrowserAccess::Read,
             browser_text: false,
             only_our_writes: false,
+            set: BTreeSet::new(),
         }
     }
 }
 
 impl RelayConfig {
-    /// Serializes this configuration to TOML compatible with `azlin_sdt::tomlite`.
+    /// Serializes this configuration to TOML compatible with `azlin_sdt::tomlite`: what the site is, and what its owner has set.
     #[must_use]
     pub fn to_toml(&self) -> String {
         let mut out = String::new();
@@ -249,32 +280,18 @@ impl RelayConfig {
         if let Some(address) = &self.address {
             out.push_str(&format!("address = {}\n", toml_string(address)));
         }
-        out.push_str(&format!("browser = {}\n", toml_string(self.browser.word())));
-        out.push_str(&format!("browser_text = {}\n", self.browser_text));
-        out.push_str(&format!("only_our_writes = {}\n", self.only_our_writes));
         if let Some(tok) = &self.token_secret_name {
             out.push_str(&format!("token_secret_name = {}\n", toml_string(tok)));
         }
-        out.push_str(&format!("row_cap = {}\n", self.row_cap.clamp(1, HARD_ROW_CAP)));
-        out.push_str(&format!("max_running = {}\n", self.max_running.clamp(1, 256)));
-        out.push_str(&format!("max_read_queue = {}\n", self.max_read_queue.min(16_384)));
-        out.push_str(&format!("max_write_queue = {}\n", self.max_write_queue.min(4_096)));
-        out.push_str(&format!("queue_deadline_ms = {}\n", self.queue_deadline_ms.min(60_000)));
-        out.push_str(&format!("cache_enabled = {}\n", self.cache_enabled));
-        out.push_str(&format!("cache_ttl_s = {}\n", self.cache_ttl_s.min(3_600)));
-        out.push_str(&format!("cache_max_mb = {}\n", self.cache_max_mb.min(256)));
-        out.push_str(&format!("stmts_per_10s = {}\n", self.stmts_per_10s.max(1)));
-        out.push_str(&format!("conns_per_token = {}\n", self.conns_per_token.clamp(1, 128)));
-        out.push_str(&format!("handles_cap = {}\n", self.handles_cap.clamp(1, HARD_MAX_ENTRIES)));
-        out.push_str(&format!("session_life_s = {}\n", self.session_life_s.clamp(1, 86_400)));
+        let usual = RelayConfig::default();
+        for (name, value) in &OWNERS {
+            let text = value(self);
+            if self.set.contains(name) || text != value(&usual) {
+                out.push_str(&format!("{name} = {text}\n"));
+            }
+        }
+        // The last one, for a file without it is refused: a file that was cut has none, and what the owner had set is not taken for never said.
         out.push_str(&format!("who_may_write = {}\n", toml_string(self.who_may_write.word())));
-        out.push_str(&format!("write_claim = {}\n", toml_string(&self.write_claim)));
-        let cols: Vec<String> = self.secret_columns.iter().map(|c| toml_string(c)).collect();
-        out.push_str(&format!("secret_columns = [{}]\n", cols.join(", ")));
-        out.push_str(&format!("tls = {}\n", toml_string(&self.tls.word())));
-        out.push_str(&format!("backend_timeout_s = {}\n", self.backend_timeout_s.clamp(1, 120)));
-        out.push_str(&format!("pool_max = {}\n", self.pool_max.clamp(1, 64)));
-        out.push_str(&format!("audit_max_mb = {}\n", self.audit_max_mb.clamp(1, 1024)));
         out
     }
 
@@ -287,10 +304,10 @@ impl RelayConfig {
         let table = tomlite::parse(text).map_err(|e| format!("config.toml line {}: {}", e.line, e.what))?;
         // `bind` writes them always. An empty or cut file is damaged: with the defaults in their place the app of the site would be taken
         // for one that does not use this database, and the name of its password would not be known.
-        if let Some(missing) = ["engine", "mode", "secret_name"].iter().find(|key| get_str(&table, key).is_none()) {
+        if let Some(missing) = ["engine", "mode", "secret_name", "who_may_write"].iter().find(|key| get_str(&table, key).is_none()) {
             return Err(format!("config.toml has no {missing}: the file is damaged or cut off"));
         }
-        let mut cfg = RelayConfig::default();
+        let mut cfg = RelayConfig { set: OWNERS.iter().map(|(name, _)| *name).filter(|name| table.get(name).is_some()).collect(), ..RelayConfig::default() };
         if let Some(s) = get_str(&table, "site") {
             cfg.site = s.to_string();
         }
