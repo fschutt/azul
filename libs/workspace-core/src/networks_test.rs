@@ -245,6 +245,24 @@ fn what_the_machines_side_says_is_taken_in() {
 }
 
 #[test]
+fn what_another_computer_changed_is_taken_over_and_said() {
+    let (mut ws, ids) = with_proxies();
+    let limits = Limits::default();
+    let c = ctx(ANNA, &limits);
+    let main = ws.add_network(&c, "main", NetworkKind::Pages).expect("main").id;
+    ws.set_network_member(&c, &main, &ids[0], true).expect("a member");
+    ws.set_network_member(&c, &main, &ids[1], true).expect("a member");
+    let names = |names: &[&str]| names.iter().map(ToString::to_string).collect::<Vec<_>>();
+    let learned = Learned::of(&names(&["proxy-1", "proxy-2"]), &names(&["ghost", "proxy-2", "proxy-3"]));
+    let words = ws.learn(NetworkKind::Pages, "main", &learned, &limits).expect("something new");
+    assert_eq!((words.key.as_str(), words.get("joined"), words.get("left")), ("azworkspace-networks-learned-both", Some("ghost, proxy-3"), Some("proxy-1")));
+    assert_eq!(ws.network(&main).map(|n| n.members.clone()), Some(vec![ids[1].clone(), ids[2].clone()]), "a server that this workspace does not have is only said");
+    let rev = ws.networks.rev;
+    assert_eq!(ws.learn(NetworkKind::Pages, "main", &Learned::default(), &limits), None);
+    assert_eq!(ws.networks.rev, rev, "nothing was new");
+}
+
+#[test]
 fn a_network_the_other_side_does_not_know_is_kept() {
     let (mut ws, ids) = with_proxies();
     let limits = Limits::default();

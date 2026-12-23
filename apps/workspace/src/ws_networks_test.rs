@@ -27,7 +27,7 @@ fn shape(cmds: &[Cmd]) -> Vec<&'static str> {
             Cmd::Log(..) => "log",
             Cmd::Notify(_) => "notify",
             Cmd::Unfocus => "unfocus",
-            Cmd::Out(Out::Sync(_)) => "sync",
+            Cmd::Out(Out::Sync(..)) => "sync",
         })
         .collect()
 }
@@ -71,7 +71,7 @@ fn a_network_is_made_saved_and_its_machines_asked_to_match() {
     assert_eq!(model.networks_of_kind(NetworkKind::Pages).len(), before + 1);
     let made = network(&model, "eu-west");
     assert_eq!(st.open.as_deref(), Some(made.as_str()));
-    assert!(matches!(&cmds[2], Cmd::Out(Out::Sync(id)) if *id == made));
+    assert!(matches!(&cmds[2], Cmd::Out(Out::Sync(id, MemberChange::Made)) if *id == made));
     assert!(st.drafts.name.is_empty());
 }
 

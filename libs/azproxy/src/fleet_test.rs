@@ -63,7 +63,7 @@ fn the_answer_of_a_server_is_read_with_its_lists_sites_and_kept_program() {
 #[test]
 fn a_look_changes_nothing_on_the_server() {
     for instance in [Instance::default(), Instance::new(Some("shop")).unwrap().in_mode(Mode::User)] {
-        let text = look_script(&instance).unwrap() + &find_script() + &adopt_script(&instance);
+        let text = look_script(&instance).unwrap() + &find_script() + &adopt_script(&instance) + &list_script(&instance, "main");
         for word in [" rm ", "mv ", "install -", "restart", "chown", "tee ", "useradd"] {
             assert!(!text.contains(word), "{word}: {text}");
         }

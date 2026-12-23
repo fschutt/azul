@@ -3,7 +3,8 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::{
-    fleet::{FleetBackend, FleetError, Newest, Node, NodeSeen, Reach, ServerSeen, Standing, Step, TakeOver, Taken, TakenNetwork},
+    fleet::{FleetBackend, FleetError, ListSent, Newest, Node, NodeSeen, Reach, ServerSeen, Standing, Step, TakeOver, Taken, TakenNetwork},
+    networks::Learned,
     words::Words,
 };
 
@@ -11,6 +12,8 @@ use crate::{
 pub static NEWEST: &str = "0.3.0";
 /// The version its servers begin with.
 pub static OLD: &str = "0.2.0";
+/// When the first server list of the stand-in was signed.
+const LIST_SIGNED: u64 = 1_797_000_000;
 
 #[derive(Default)]
 struct State {
@@ -150,7 +153,7 @@ impl FleetBackend for FakeFleet {
                 if name != "vps2" || state.runners.contains(name) {
                     nodes.push(node(Node::Azrun));
                 }
-                (name.clone(), Ok(ServerSeen { nodes, kept: new.then(|| OLD.to_string()), lists: vec![("main".to_string(), 4 + state.serial)], sites: vec!["shop.example.net".to_string(), "wp.example.org".to_string()] }))
+                (name.clone(), Ok(ServerSeen { nodes, kept: new.then(|| OLD.to_string()), lists: vec![("main".to_string(), LIST_SIGNED + state.serial)], sites: vec!["shop.example.net".to_string(), "wp.example.org".to_string()] }))
             })
             .collect()
     }
@@ -272,10 +275,10 @@ impl FleetBackend for FakeFleet {
         Ok(())
     }
 
-    fn publish_list(&self, network: &str) -> Result<(u64, Vec<String>), FleetError> {
+    fn publish_list(&self, network: &str, _shown: &[String]) -> Result<ListSent, FleetError> {
         let mut state = self.state();
         state.calls.push(format!("list {network}"));
         state.serial += 1;
-        Ok((4 + state.serial, Vec::new()))
+        Ok(ListSent { signed: LIST_SIGNED + state.serial, missed: Vec::new(), learned: Learned::default() })
     }
 }

@@ -54,7 +54,7 @@ use crate::{
 };
 
 #[cfg(feature = "install")]
-use crate::proxylist::{Kept, Renewed};
+use crate::proxylist::{About, CaughtUp, Kept, Renewed};
 
 /// The transport of a program that has its own way to the servers ([`Env::ssh`]). It has the rule for the key exchange itself.
 #[cfg(feature = "install")]
@@ -1841,14 +1841,25 @@ fn remove_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool,
     let mut not_told: Vec<(&str, Failure)> = Vec::new();
     let mut no_dns: Vec<(&str, Failure)> = Vec::new();
     note_leaving(&home, name, &networks)?;
+    let about = match how {
+        machines::How::Forget => About::Without(name),
+        machines::How::Stop | machines::How::Uninstall => About::Network,
+    };
     for network in &networks {
+        let caught = match crate::proxylist::catch_up(&ssh, &home, network, about, env.now, &mut lines, err) {
+            Ok(caught) => caught,
+            Err(failure) => {
+                not_told.push((network.as_str(), failure));
+                continue;
+            }
+        };
         let mut members = home.network(network)?;
         if members.remove(name).map_err(|error| crate::home::proxy_failure(&error))? {
             home.save_network(&members)?;
         }
         let count = members.members.len();
         say(&mut lines, &format!("network {network}: {name} left, {count} server{} now\n", if count == 1 { "" } else { "s" }))?;
-        match network_changed(&home, &ssh, env, network, &[name], &crate::steer::DnsAsk::default(), token.as_ref(), &mut lines, err) {
+        match network_changed(&home, &ssh, env, network, caught, &[name], &crate::steer::DnsAsk::default(), token.as_ref(), &mut lines, err) {
             Ok(done) => {
                 status = if status == exit::OK { done } else { status };
                 say(&mut lines, &secrets_left(&home, network, name))?;
@@ -2184,12 +2195,17 @@ fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
     let text = String::from_utf8_lossy(&report).into_owned();
     // The network says what comes next, so the line of the install itself is left out.
     say(out, if mesh_request.network.is_some() { crate::mesh::without_next(&text) } else { &text })?;
+    // Before the server is put into the network here: another computer may have put more servers in, or this very one.
+    let joins = match &mesh_request.network {
+        Some(network) => Some((network, crate::proxylist::catch_up(&ssh, &home, network, About::Servers(&[&installed.name]), env.now, out, err)?)),
+        None => None,
+    };
     crate::mesh::after_install(&home, &mesh_request, &installed.name, out)?;
-    let Some(network) = &mesh_request.network else {
-        // It may have another key than before.
+    let Some((network, caught)) = joins else {
+        // It may have another key, address, port or place than before.
         let mut status = exit::OK;
         for name in machines::networks_of(&home, &installed.name) {
-            let done = crate::proxylist::renew(&ssh, &home, &home.network(&name)?, env.resolve.unwrap_or(crate::mesh::system_resolve), env.now, &mut azul_crypto::rng::OsRng, err);
+            let done = crate::proxylist::renew(&ssh, &home, &name, &installed.name, env.resolve.unwrap_or(crate::mesh::system_resolve), env.now, &mut azul_crypto::rng::OsRng, out, err);
             match &done {
                 Renewed::Same => {}
                 Renewed::Signed(published) => {
@@ -2207,7 +2223,7 @@ fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
         return Ok(status);
     };
     // The list first: a server that has a site and no list yet takes itself for the only one and starts an app beside its files.
-    let changed = network_changed(&home, &ssh, env, network, &[], &mesh_request.dns, token.as_ref(), out, err)?;
+    let changed = network_changed(&home, &ssh, env, network, caught, &[], &mesh_request.dns, token.as_ref(), out, err)?;
     if crate::proxylist::undelivered(&home, network).contains(&installed.name) {
         say(out, &format!("the sites of {network} are not brought to {}: it has not taken the list\nNext: run the same install command again\n", installed.name))?;
         return Ok(if changed == exit::OK { exit::TRY_LATER } else { changed });
@@ -2572,13 +2588,13 @@ fn secrets_left(home: &Home, network: &str, server: &str) -> String {
 }
 
 /// After a server joined or left `network`: the signed proxy list goes to every server of it and to the ones in `left`, and the DNS line says which addresses the
-/// name of the network has to have.
+/// name of the network has to have. `caught` is what the servers said before the change.
 #[cfg(feature = "install")]
 #[allow(clippy::too_many_arguments)]
-fn network_changed(home: &Home, ssh: &dyn azworkspace_core::ssh::SshTransport, env: &Env, network: &str, left: &[&str], dns: &crate::steer::DnsAsk, token: Option<&azworkspace_core::stalwart_plan::Secret>, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+fn network_changed(home: &Home, ssh: &dyn azworkspace_core::ssh::SshTransport, env: &Env, network: &str, caught: CaughtUp, left: &[&str], dns: &crate::steer::DnsAsk, token: Option<&azworkspace_core::stalwart_plan::Secret>, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let members = home.network(network)?;
     let resolve = env.resolve.unwrap_or(crate::mesh::system_resolve);
-    let published = crate::proxylist::publish_change(ssh, home, &members, left, resolve, env.now, &mut azul_crypto::rng::OsRng, out, err)?;
+    let published = crate::proxylist::publish_change(ssh, home, &members, caught, left, resolve, env.now, &mut azul_crypto::rng::OsRng, out, err)?;
     let list = published.as_ref().map(|done| &done.list).filter(|list| !list.members.is_empty());
     let transport = UreqTransport::new();
     let mut write = |name: &str, wanted: &[(std::net::IpAddr, String)]| -> Result<String, Failure> {
@@ -2600,36 +2616,48 @@ fn network_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
 #[cfg(feature = "install")]
 fn network_command_with(ssh: &dyn azworkspace_core::ssh::SshTransport, parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let home = home_of(env)?;
-    let name = match parsed.positionals.as_slice() {
-        [verb, name, ..] if matches!(verb.as_str(), "create" | "add" | "remove") => Some(name),
-        _ => None,
+    let (name, named, left) = match parsed.positionals.as_slice() {
+        [verb, name, named @ ..] if matches!(verb.as_str(), "create" | "add" | "remove") => {
+            let named: Vec<&str> = named.iter().map(String::as_str).collect();
+            // Only the servers that the command names leave. One that is missing here may be one that another computer put in.
+            let left = if verb == "remove" { named.clone() } else { Vec::new() };
+            (name, named, left)
+        }
+        _ => return networks::run(parsed, &home, out),
     };
+    let caught = crate::proxylist::catch_up(ssh, &home, name, About::Servers(&named), env.now, out, err)?;
     let status = networks::run(parsed, &home, out)?;
-    let Some(name) = name.filter(|_| status == exit::OK) else { return Ok(status) };
+    if status != exit::OK {
+        return Ok(status);
+    }
     // Compared with the list that was signed last, not with the members before: a list that could not be signed, or that a server missed, is
     // made up for.
     let network = home.network(name)?;
     let signed = crate::proxylist::saved(&home, name)?.list();
-    let is_said = signed.as_ref().map_or(network.members.is_empty(), |list| crate::proxylist::is_current(&home, &network, list));
-    if is_said && crate::proxylist::undelivered(&home, name).is_empty() {
+    let names_one_of = |list: &crate::proxylist::ProxyList, names: &[&str]| list.members.iter().any(|member| names.contains(&member.name.as_str()));
+    let is_said = signed.as_ref().map_or(network.members.is_empty(), |list| crate::proxylist::is_current(&home, &network, list, &caught.fresh, env.resolve.unwrap_or(crate::mesh::system_resolve)) && !names_one_of(list, &left));
+    if is_said && caught.disputed.is_empty() && crate::proxylist::undelivered(&home, name).is_empty() {
         return Ok(status);
     }
     // Told as well, so that they let the others go at once and do not go on as a network of their own.
-    let left: Vec<&str> = signed.iter().flat_map(|list| &list.members).map(|member| member.name.as_str()).filter(|server| !network.members.iter().any(|member| member == server) && home.record(server).is_ok()).collect();
-    let done = network_changed(&home, ssh, env, name, &left, &crate::steer::DnsAsk::default(), None, out, err);
+    let done = network_changed(&home, ssh, env, name, caught, &left, &crate::steer::DnsAsk::default(), None, out, err);
     if !left.is_empty() && done.is_ok() {
         say(out, &secrets_left(&home, name, &left.join(", ")))?;
     }
     let mut missing = crate::proxylist::undelivered(&home, name);
-    let mut names = network.members;
-    names.sort();
-    let unsigned = crate::proxylist::saved(&home, name)?.list().is_none_or(|list| !list.members.iter().map(|member| &member.name).eq(&names));
-    if unsigned {
-        missing = names;
+    let now = crate::proxylist::saved(&home, name)?.list();
+    let still = left.iter().find(|server| now.as_ref().is_some_and(|list| names_one_of(list, &[**server])));
+    if still.is_some() || now.is_none_or(|list| network.members.iter().any(|member| !names_one_of(&list, &[member.as_str()]))) {
+        missing = network.members;
     }
-    if let Some(member) = missing.first() {
-        // The members are saved already, so the same command would only say so: this one signs and gives the list that is missing.
-        let _ = writeln!(err, "azproxy: the new list of {name} is not on {}: a server that was taken out keeps its access there\nNext: azproxy network add {name} {member}   (until this command ends with 0)", missing.join(", "));
+    // The members are saved already, so `create` or `add` again would only say so: this one signs and gives the list that is missing.
+    let next = match still {
+        Some(server) => Some(("remove", (*server).to_string())),
+        None => missing.first().map(|member| ("add", member.clone())),
+    };
+    if let Some((verb, server)) = next {
+        let late = if missing.is_empty() { "the servers".to_string() } else { missing.join(", ") };
+        let _ = writeln!(err, "azproxy: the new list of {name} is not on {late}: a server that was taken out keeps its access there\nNext: azproxy network {verb} {name} {server}   (until this command ends with 0)");
     }
     done
 }

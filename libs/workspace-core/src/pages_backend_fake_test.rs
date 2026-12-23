@@ -217,14 +217,20 @@ fn a_site_that_is_taken_away_is_gone_from_every_machine() {
 fn a_network_is_made_and_its_machines_are_read_back() {
     let (_, fake, _) = world();
     let edge = NetworkSync { name: "edge".to_string(), kind: NetworkKind::Pages, members: vec!["proxy-3".to_string()] };
-    let delivery = fake.sync_network(&edge).expect("made");
+    let delivery = fake.sync_network(&edge, &MemberChange::Made).expect("made").delivery;
     assert_eq!(names(&delivery), (vec!["proxy-3"], Vec::new()));
     let networks = fake.read_networks().expect("the networks");
     assert_eq!(networks.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(), vec!["edge", "main"]);
     let none = NetworkSync { name: "empty".to_string(), kind: NetworkKind::Pages, members: Vec::new() };
-    assert_eq!(fake.sync_network(&none), Ok(Delivery::default()));
+    assert_eq!(fake.sync_network(&none, &MemberChange::Made), Ok(Synced::default()));
+    // another computer put proxy-3 in: this window does not show it, and it stays
+    let shown = NetworkSync { members: vec!["proxy-1".to_string()], ..edge.clone() };
+    let synced = fake.sync_network(&shown, &MemberChange::Joined("proxy-1".to_string())).expect("added");
+    assert_eq!(synced.learned, Learned { joined: vec!["proxy-3".to_string()], left: Vec::new() });
+    let synced = fake.sync_network(&edge, &MemberChange::Left("proxy-1".to_string())).expect("taken out");
+    assert_eq!((names(&synced.delivery).0, synced.learned), (vec!["proxy-3"], Learned::default()));
     fake.set_health("proxy-3", Health::Down);
-    assert_eq!(fake.sync_network(&edge), Err(PagesError::Unreachable));
+    assert_eq!(fake.sync_network(&edge, &MemberChange::Made), Err(PagesError::Unreachable));
 }
 
 #[test]

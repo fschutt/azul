@@ -16,7 +16,7 @@
 
 use azworkspace_core::{
     admin_model::{Id, Workspace},
-    networks::NetworkKind,
+    networks::{MemberChange, NetworkKind},
     pages::PagesCtx,
     words::Words,
 };
@@ -93,8 +93,8 @@ pub(crate) struct NetworksUi {
 /// What only this screen asks of its host.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Out {
-    /// The machines of this network (its id) are to be made to match the model, and looked at after it.
-    Sync(String),
+    /// This change of a network (its id) goes to its machines, and they are looked at after it.
+    Sync(String, MemberChange),
 }
 
 /// What the networks ask of their host.
@@ -166,10 +166,12 @@ pub(crate) fn update(st: &mut NetworksUi, model: &mut Workspace, f: &Facts<'_>, 
         NetworksAct::Member { id, server, on } => {
             let c = PagesCtx { actor: f.actor, today: f.today, limits: f.limits };
             match model.set_network_member(&c, &id, &server, on) {
-                Ok(_) => {
+                Ok(changed) => {
                     cmds.push(Cmd::Notice(None));
-                    cmds.push(Cmd::Save);
-                    cmds.push(Cmd::Out(Out::Sync(id)));
+                    if let Some(name) = changed {
+                        cmds.push(Cmd::Save);
+                        cmds.push(Cmd::Out(Out::Sync(id, if on { MemberChange::Joined(name) } else { MemberChange::Left(name) })));
+                    }
                     let behind = behind(f, sheet);
                     back_to(f, behind.as_deref(), &mut cmds);
                 }
@@ -205,7 +207,7 @@ fn create(st: &mut NetworksUi, model: &mut Workspace, f: &Facts<'_>, kind: Netwo
             st.drafts.name.clear();
             st.open = Some(added.id.clone());
             cmds.push(Cmd::Save);
-            cmds.push(Cmd::Out(Out::Sync(added.id.clone())));
+            cmds.push(Cmd::Out(Out::Sync(added.id.clone(), MemberChange::Made)));
             if f.phone {
                 cmds.push(Cmd::Open(NetworkSheet::Network { id: added.id }));
             } else {

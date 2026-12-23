@@ -334,9 +334,23 @@ fn a_network_is_made_to_match_by_a_job_for_pages_networks_only() {
     let (model, stage, _machines) = world();
     let main = model.networks_of_kind(azworkspace_core::networks::NetworkKind::Pages).iter().find(|n| n.name == "main").map(|n| n.id.clone()).expect("main");
     let runners = model.networks_of_kind(azworkspace_core::networks::NetworkKind::Runners)[0].id.clone();
-    assert!(sync_job(&model, &stage.backends, &main).is_some());
-    assert!(sync_job(&model, &stage.backends, &runners).is_none(), "the mesh of the runners is made by the programs themselves");
-    assert!(sync_job(&model, &stage.backends, "net-gone").is_none());
+    assert!(sync_job(&model, &stage.backends, &main, MemberChange::Made).is_some());
+    assert!(sync_job(&model, &stage.backends, &runners, MemberChange::Made).is_none(), "the mesh of the runners is made by the programs themselves");
+    assert!(sync_job(&model, &stage.backends, "net-gone", MemberChange::Made).is_none());
+}
+
+#[test]
+fn a_change_that_another_computer_made_is_shown_and_said_and_not_undone() {
+    let (mut model, stage, machines) = world();
+    let main = model.networks_of_kind(NetworkKind::Pages).iter().find(|n| n.name == "main").map(|n| n.id.clone()).expect("main");
+    let sync = model.network_sync(&main).expect("main");
+    let gone = sync.members[0].clone();
+    machines.sync_network(&sync, &MemberChange::Left(gone.clone())).expect("the other computer took it out");
+    let answer = run(sync_job(&model, &stage.backends, &main, MemberChange::Made).expect("a job"));
+    let cmds = apply(&mut DeployUi::default(), &mut model, &stage.facts(), answer);
+    assert!(!model.network_sync(&main).expect("main").members.contains(&gone));
+    assert!(cmds.iter().any(|cmd| matches!(cmd, Cmd::Notice(Some(words)) if words.key == "azworkspace-networks-learned-left")));
+    assert!(cmds.iter().any(|cmd| matches!(cmd, Cmd::Save)));
 }
 
 #[test]

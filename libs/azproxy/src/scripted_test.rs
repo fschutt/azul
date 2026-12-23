@@ -1,11 +1,26 @@
 //! A scripted SSH transport for the tests of `install` and `connect`: it shows a fixed host key, answers
 //! each script from a list in order, and records what it was asked and what it was sent.
 
-use std::{path::Path, sync::Mutex, time::Duration};
+use std::{
+    path::Path,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
+    time::Duration,
+};
 
+use azul_crypto::sig::VerifyKeys;
+use azul_storage::testing::TempDir;
 use azworkspace_core::{
     ssh::{HostKey, Output, SshTransport, Target},
     words::{Outcome, Words},
+};
+
+use crate::{
+    home::{Home, ProxyRecord},
+    proxylist::{self, ProxyList, LIST_HEADER},
+    store::Store,
 };
 
 /// A transport that answers from a list and records what was asked.
@@ -93,5 +108,126 @@ impl Scripted {
 
     pub fn copies(&self) -> Vec<(String, String)> {
         self.copies.lock().unwrap().clone()
+    }
+}
+
+/// The servers of a network, for the tests of the owner's side of the list: each has the store of a real one, and takes a list and says which one it holds by
+/// the rules of a server.
+pub struct Servers {
+    dir: TempDir,
+    all: Vec<Running>,
+    /// The time of the servers.
+    now: u64,
+    /// The names of the servers that were given a list, in order.
+    given: Mutex<Vec<String>>,
+}
+
+struct Running {
+    name: String,
+    host: String,
+    key: HostKey,
+    store: Store,
+    is_silent: AtomicBool,
+}
+
+impl Servers {
+    /// Servers with these names at 192.0.2.10 and the addresses after it, and a computer of the owner, `owner`, that knows them all and whose key they trust.
+    pub fn new(names: &[&str], now: u64) -> (Servers, Home) {
+        let mut servers = Servers { dir: TempDir::new("azproxy-servers"), all: Vec::new(), now, given: Mutex::new(Vec::new()) };
+        let home = Home::new(servers.dir.path().join("owner/home"));
+        let owner = home.control_keys(true).unwrap().keys.verify_keys();
+        for (at, name) in (0u8..).zip(names) {
+            servers.start(name, 10 + at, &owner);
+        }
+        servers.tell(&home, names);
+        (servers, home)
+    }
+
+    fn start(&mut self, name: &str, last: u8, owner: &VerifyKeys) {
+        let host = format!("192.0.2.{last}");
+        let store = Store::new(self.dir.path().join(name));
+        crate::commands::keygen(store.root(), &mut Vec::new()).unwrap();
+        assert_eq!(crate::control::trust(&store, &crate::records::public_text(owner), false).unwrap(), crate::control::Trusted::Set);
+        let key = Scripted::on(&host, 22, last).key;
+        self.all.push(Running { name: name.to_string(), host, key, store, is_silent: AtomicBool::new(false) });
+    }
+
+    /// Another computer of the owner: it has the key of the first one and knows the servers `names`, and no network yet.
+    pub fn computer(&self, called: &str, first: &Home, names: &[&str]) -> Home {
+        let home = Home::new(self.dir.path().join(called).join("home"));
+        std::fs::create_dir_all(home.dir()).unwrap();
+        std::fs::copy(first.control_key_file(), home.control_key_file()).unwrap();
+        self.tell(&home, names);
+        home
+    }
+
+    /// Gives a computer the logins of the servers `names`.
+    pub fn tell(&self, home: &Home, names: &[&str]) {
+        for name in names {
+            let server = self.server(name);
+            home.save_record(&self.record(name)).unwrap();
+            azworkspace_core::ssh::pin(&home.known_hosts(), &server.key).unwrap();
+        }
+    }
+
+    /// What a computer notes about the server `name`.
+    pub fn record(&self, name: &str) -> ProxyRecord {
+        let server = self.server(name);
+        ProxyRecord { name: name.to_string(), login: format!("deploy@{}", server.host), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 443, bridge_public: server.store.bridge_public().unwrap(), link: crate::fixtures::link_of(&server.store), version: "v".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System }
+    }
+
+    fn server(&self, name: &str) -> &Running {
+        self.all.iter().find(|server| server.name == name).unwrap()
+    }
+
+    /// From now on `name` does not answer (`true`), or answers again.
+    pub fn silence(&self, name: &str, is_silent: bool) {
+        self.server(name).is_silent.store(is_silent, Ordering::SeqCst);
+    }
+
+    /// The serial and the names of the list of the network `main` that `name` holds.
+    pub fn held(&self, name: &str) -> Option<(u64, Vec<String>)> {
+        proxylist::held(self.server(name).store.root(), "main").unwrap().map(|list| said(&list))
+    }
+
+    /// The servers that were given a list since the last question.
+    pub fn given(&self) -> Vec<String> {
+        std::mem::take(&mut *self.given.lock().unwrap())
+    }
+
+    fn at(&self, host: &str) -> Outcome<&Running> {
+        self.all.iter().find(|server| server.host == host && !server.is_silent.load(Ordering::SeqCst)).ok_or_else(|| Words::new("azworkspace-ssh-failed").arg("host", host).arg("user", "deploy"))
+    }
+}
+
+/// The serial of a list and the names in it.
+pub fn said(list: &ProxyList) -> (u64, Vec<String>) {
+    (list.serial, list.members.iter().map(|member| member.name.clone()).collect())
+}
+
+impl SshTransport for Servers {
+    fn scan_host_key(&self, host: &str, _port: u16) -> Outcome<HostKey> {
+        self.at(host).map(|server| server.key.clone())
+    }
+
+    fn run(&self, target: &Target, script: &str, _timeout: Duration) -> Outcome<Output> {
+        let server = self.at(&target.host)?;
+        if let Some((_, rest)) = script.split_once(LIST_HEADER) {
+            self.given.lock().unwrap().push(server.name.clone());
+            let (rest, _) = rest.split_once("AZPROXY_END_").unwrap();
+            return match proxylist::accept(&server.store, &format!("{LIST_HEADER}{rest}"), self.now) {
+                Ok(taken) => output(0, &format!("AZ-RC=0\nAZ-LINE={}\nAZ-STATE=changed\n", taken.line()), ""),
+                Err(failure) => output(0, &format!("AZ-RC=2\nAZ-LINE=refused: {} ({})\nAZ-STATE=changed\n", failure.message, failure.code), ""),
+            };
+        }
+        assert!(script.contains("LIST_READ=yes"), "the owner's side of a list asks for a list or gives one: {script}");
+        let (_, rest) = script.split_once("/proxylist/").unwrap();
+        let network = rest.split_once(".txt").unwrap().0;
+        let listed: String = proxylist::held_text(server.store.root(), network).iter().flat_map(|text| std::iter::once(crate::fleet::LIST_MARK).chain(text.lines()).map(|line| format!("LISTED={line}\n")).collect::<Vec<_>>()).collect();
+        output(0, &format!("{listed}\nLIST_READ=yes\n"), "")
+    }
+
+    fn copy_file(&self, _target: &Target, _local: &Path, _remote: &str, _timeout: Duration) -> Outcome<()> {
+        panic!("a list is given in a script")
     }
 }

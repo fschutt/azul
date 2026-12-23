@@ -2418,41 +2418,53 @@ mod deploy_acme {
         assert_eq!(ssh.scripts().len(), 4, "what the server has, the check, the settings and the order");
     }
 
+    /// `azproxy network` with the words `line`, typed on the computer `home` of the owner of `servers`.
+    #[cfg(feature = "install")]
+    fn typed(servers: &crate::scripted::Servers, home: &Home, line: &str) -> (Result<i32, Failure>, String, String) {
+        let dir = TempDir::new("azproxy-cli");
+        let env = Env { home: Some(home.dir().to_path_buf()), resolve: Some(fake), ..env(&dir) };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let status = network_command_with(servers, &args::parse(help::find("network").unwrap(), &words(line)).unwrap(), &env, &mut out, &mut err);
+        let (out, err) = texts(out, err);
+        (status, out, err)
+    }
+
+    /// The serial and the names of the list of `main` that a computer of the owner has.
+    #[cfg(feature = "install")]
+    fn kept(home: &Home) -> Option<(u64, Vec<String>)> {
+        crate::proxylist::saved(home, "main").unwrap().list().map(|list| crate::scripted::said(&list))
+    }
+
+    #[cfg(feature = "install")]
+    fn listed(serial: u64, names: &[&str]) -> Option<(u64, Vec<String>)> {
+        Some((serial, names.iter().map(ToString::to_string).collect()))
+    }
+
+    /// The time in the test bed of the commands.
+    #[cfg(feature = "install")]
+    const NOW: u64 = 1_800_000_000;
+
     /// A server that is taken out of a network by hand is out of the signed list too: without it the others go on giving it every version.
     #[cfg(feature = "install")]
     #[test]
     fn a_change_of_the_members_signs_a_list_and_gives_it_to_those_that_are_in() {
-        use crate::scripted::{output, Scripted};
-
-        let bed = bed(HOST, "--proxy web1");
-        // Each server has a key of its own: the list refuses two servers with one id.
-        bed.home.save_record(&ProxyRecord { bridge_public: vec![5; 32], link: crate::fixtures::link(5), ..record("web2", "deploy@192.0.2.20") }).unwrap();
-        let held = |home: &Home| crate::proxylist::saved(home, "main").unwrap().list().map(|list| (list.serial, list.members.into_iter().map(|member| member.name).collect::<Vec<_>>()));
-        // Only web1 is scripted: a word to web2 would be a failure of the test's ssh, and the last lines say so.
-        let ssh = Scripted::on("192.0.2.10", 22, 1).answering((0..3).map(|_| output(0, "AZ-RC=0\nAZ-STATE=changed\n", "")).collect());
-        azworkspace_core::ssh::pin(&bed.home.known_hosts(), &ssh.key).unwrap();
-        bed.home.control_keys(true).unwrap();
-        let run = |line: &str| {
-            let (mut out, mut err) = (Vec::new(), Vec::new());
-            let status = network_command_with(&ssh, &args::parse(help::find("network").unwrap(), &words(line)).unwrap(), &bed.env, &mut out, &mut err).unwrap();
-            let (out, err) = texts(out, err);
-            (status, out, err)
-        };
-        assert_eq!(run("create main").0, 0);
-        assert!(held(&bed.home).is_none() && ssh.scripts().is_empty(), "an empty network has no list");
-        assert_eq!(run("add main web1").0, 0);
-        assert_eq!(held(&bed.home), Some((bed.env.now, vec!["web1".to_string()])));
-        assert_eq!(run("add main web1").0, 0);
-        assert_eq!((held(&bed.home).unwrap().0, ssh.scripts().len()), (bed.env.now, 1), "a member that is one already signs nothing");
-        // web2 joins: its host key is not known here, so it hears of the list from web1.
-        let (status, out, err) = run("add main web2");
-        assert_eq!((status, held(&bed.home)), (exit::TRY_LATER, Some((bed.env.now + 1, vec!["web1".to_string(), "web2".to_string()]))), "{out}{err}");
-        assert!(out.contains(&format!("proxy list of main: serial {}, 2 servers; given to web1; web2 did not take it", bed.env.now + 1)), "{out}");
-        let (status, out, err) = run("remove main web2");
-        assert_eq!((status, held(&bed.home)), (0, Some((bed.env.now + 2, vec!["web1".to_string()]))), "{out}{err}");
-        assert!(out.contains(&format!("proxy list of main: serial {}, 1 server; given to web1", bed.env.now + 2)), "{out}");
-        let scripts = ssh.scripts();
-        assert!(scripts.len() == 3 && scripts[1].contains("proxy web2 ") && scripts[2].contains(&format!("serial {}\n", bed.env.now + 2)) && !scripts[2].contains("proxy web2 "), "the server that stays gets the list without the one that left");
+        let (servers, home) = crate::scripted::Servers::new(&["one", "two"], NOW);
+        let run = |line: &str| typed(&servers, &home, line);
+        assert_eq!(run("create main").0.unwrap(), 0);
+        assert!(kept(&home).is_none() && servers.given().is_empty(), "an empty network has no list");
+        assert_eq!(run("add main one").0.unwrap(), 0);
+        assert_eq!((kept(&home), servers.given()), (listed(1, &["one"]), vec!["one".to_string()]));
+        assert_eq!(run("add main one").0.unwrap(), 0);
+        assert_eq!((kept(&home), servers.given()), (listed(1, &["one"]), Vec::new()), "a member that is one already signs nothing");
+        // two joins and cannot be reached, so it hears of the list from one.
+        servers.silence("two", true);
+        let (status, out, err) = run("add main two");
+        assert_eq!((status.unwrap(), kept(&home)), (exit::TRY_LATER, listed(2, &["one", "two"])), "{out}{err}");
+        assert!(out.contains("proxy list of main: serial 2, 2 servers; given to one; two did not take it"), "{out}");
+        let (status, out, err) = run("remove main two");
+        assert_eq!((status.unwrap(), kept(&home)), (0, listed(3, &["one"])), "{out}{err}");
+        assert!(out.contains("proxy list of main: serial 3, 1 server; given to one") && out.contains("two was not told that it is out"), "{out}");
+        assert_eq!(servers.held("one"), listed(3, &["one"]), "the server that stays gets the list without the one that left");
     }
 
     /// The owner takes a server out while no server can be reached. The list is signed and lies on this computer only: the command must not
@@ -2460,50 +2472,151 @@ mod deploy_acme {
     #[cfg(feature = "install")]
     #[test]
     fn a_list_that_no_server_took_is_given_again_and_the_command_does_not_say_that_all_is_well() {
-        use crate::scripted::{output, Scripted};
-
-        let bed = bed(HOST, "--proxy web1");
-        bed.home.save_record(&ProxyRecord { bridge_public: vec![5; 32], link: crate::fixtures::link(5), ..record("web2", "deploy@192.0.2.20") }).unwrap();
-        let taken = || output(0, "AZ-RC=0\nAZ-STATE=changed\n", "");
-        let ssh = Scripted::on("192.0.2.10", 22, 1).answering(vec![taken(), taken()]);
-        azworkspace_core::ssh::pin(&bed.home.known_hosts(), &ssh.key).unwrap();
-        let run = |line: &str| {
-            let (mut out, mut err) = (Vec::new(), Vec::new());
-            let status = network_command_with(&ssh, &args::parse(help::find("network").unwrap(), &words(line)).unwrap(), &bed.env, &mut out, &mut err);
-            let (out, err) = texts(out, err);
-            (status, out, err)
-        };
+        let (servers, home) = crate::scripted::Servers::new(&["one", "two"], NOW);
+        let run = |line: &str| typed(&servers, &home, line);
         // Without a control key nothing is signed, and none is made: no server would trust it.
-        let (status, _, err) = run("create main web1");
-        assert!(status.is_err() && !bed.home.control_key_file().exists() && ssh.scripts().is_empty(), "{err}");
-        assert!(err.contains("Next: azproxy network add main web1"), "{err}");
-        bed.home.control_keys(true).unwrap();
-        assert_eq!(run("add main web1").0.unwrap(), 0, "what could not be signed is made up for");
-        assert_eq!(run("add main web2").0.unwrap(), exit::TRY_LATER, "web2 is not reached, web1 has the list");
-        assert_eq!(crate::proxylist::undelivered(&bed.home, "main"), ["web2"]);
-        // web2 may know no server that is still in, so the list is given to it again until it has it.
-        ssh.answers.lock().unwrap().push(taken());
-        let (status, _, err) = run("add main web2");
+        let (key, away) = (home.control_key_file(), home.dir().join("away"));
+        std::fs::rename(&key, &away).unwrap();
+        let (status, _, err) = run("create main one");
+        assert!(status.is_err() && !key.exists() && servers.given().is_empty(), "{err}");
+        assert!(err.contains("Next: azproxy network add main one"), "{err}");
+        std::fs::rename(&away, &key).unwrap();
+        assert_eq!(run("add main one").0.unwrap(), 0, "what could not be signed is made up for");
+        servers.silence("two", true);
+        assert_eq!(run("add main two").0.unwrap(), exit::TRY_LATER, "two is not reached, one has the list");
+        assert_eq!(crate::proxylist::undelivered(&home, "main"), ["two"]);
+        // two may know no server that is still in, so the list is given to it again until it has it.
+        let (status, _, err) = run("add main two");
         assert_eq!(status.unwrap(), exit::TRY_LATER);
-        assert!(err.contains("the new list of main is not on web2") && err.contains("Next: azproxy network add main web2"), "{err}");
-        // Now web1 does not answer either (the script has no answer left).
-        let (status, out, err) = run("remove main web2");
+        assert!(err.contains("the new list of main is not on two") && err.contains("Next: azproxy network add main two"), "{err}");
+        // Now one does not answer either.
+        servers.silence("one", true);
+        let (status, out, err) = run("remove main two");
         assert_eq!(status.unwrap(), exit::TRY_LATER);
         assert!(out.contains("no server has this list, and a server that was taken out keeps its access") && !out.contains("gets it from"), "{out}");
-        assert!(err.contains("is not on web1") && err.contains("Next: azproxy network add main web1"), "{err}");
-        assert_eq!(run("add main web1").0.unwrap(), exit::TRY_LATER, "still nobody has it: not 0");
-        ssh.answers.lock().unwrap().push(taken());
-        assert_eq!(run("add main web1").0.unwrap(), 0);
-        let scripts = ssh.scripts();
-        let last = scripts.last().unwrap();
-        assert!(last.contains("proxy web1 ") && !last.contains("proxy web2 "), "{last}");
-        assert_eq!(run("add main web1").0.unwrap(), 0);
-        assert_eq!(ssh.scripts().len(), scripts.len(), "delivered: nothing more to give");
+        assert!(err.contains("is not on one") && err.contains("Next: azproxy network add main one"), "{err}");
+        assert_eq!(run("add main one").0.unwrap(), exit::TRY_LATER, "still nobody has it: not 0");
+        servers.silence("one", false);
+        assert_eq!(run("add main one").0.unwrap(), 0);
+        assert_eq!((servers.held("one"), servers.held("two")), (kept(&home), None));
+        assert_eq!(servers.held("one").unwrap().1, ["one"]);
+        servers.given();
+        assert_eq!((run("add main one").0.unwrap(), servers.given()), (0, Vec::new()), "delivered: nothing more to give");
         // A server that was installed anew under its name has another key: the list with the old one lets the old one in.
-        bed.home.save_record(&ProxyRecord { bridge_public: vec![6; 32], link: crate::fixtures::link(6), ..record("web1", "deploy@192.0.2.10") }).unwrap();
-        ssh.answers.lock().unwrap().push(taken());
-        assert_eq!(run("add main web1").0.unwrap(), 0);
-        assert_eq!(ssh.scripts().len(), scripts.len() + 1);
+        home.save_record(&ProxyRecord { bridge_public: vec![6; 32], link: crate::fixtures::link(6), ..servers.record("one") }).unwrap();
+        assert_eq!((run("add main one").0.unwrap(), servers.given()), (0, vec!["one".to_string()]));
+    }
+
+    /// A list is the whole network. A computer that knows a part of the servers must not sign the others out.
+    #[cfg(feature = "install")]
+    #[test]
+    fn a_second_computer_keeps_the_servers_that_it_does_not_know_and_both_changes_hold() {
+        let (servers, first) = crate::scripted::Servers::new(&["one", "three", "two"], NOW);
+        assert_eq!(typed(&servers, &first, "create main one two").0.unwrap(), 0);
+        let second = servers.computer("second", &first, &["one", "three"]);
+        // It has no such network yet: one says what is in it.
+        let (status, out, err) = typed(&servers, &second, "add main three");
+        assert_eq!(status.unwrap(), 0, "{out}{err}");
+        assert!(out.contains("one holds a newer server list than this computer had") && out.contains("New here: one, two.") && out.contains("without a login here or with another key: two."), "{out}");
+        assert!(out.contains("given to one, three; two without a login on this computer: from the other servers"), "{out}");
+        assert_eq!((kept(&second), servers.held("one"), servers.held("three")), (listed(2, &["one", "three", "two"]), listed(2, &["one", "three", "two"]), listed(2, &["one", "three", "two"])));
+        // An install there changes nothing about two.
+        let again = |home: &Home| crate::proxylist::renew(&servers, home, "main", "one", fake, NOW, &mut azul_crypto::rng::OsRng, &mut Vec::new(), &mut Vec::new());
+        assert!(matches!(again(&second), Renewed::Same));
+        second.save_record(&ProxyRecord { peer_port: Some(8080), ..servers.record("one") }).unwrap();
+        assert!(matches!(again(&second), Renewed::Signed(done) if done.list.serial == 3 && done.list.members.len() == 3 && done.others == ["two"]));
+        // The first computer has the list of before; it goes on from the newest one.
+        let (status, out, err) = typed(&servers, &first, "remove main two");
+        assert_eq!(status.unwrap(), 0, "{out}{err}");
+        assert!(out.contains("New here: three."), "{out}");
+        for name in ["one", "three", "two"] {
+            assert_eq!(servers.held(name), listed(4, &["one", "three"]), "{name}");
+        }
+        // It knew one under another port, and this command was not about one.
+        assert_eq!(crate::proxylist::saved(&first, "main").unwrap().list().unwrap().members[0].port, Some(8080));
+        // Back on the second one: two is out here as well, and does not come back.
+        let (status, out, err) = typed(&servers, &second, "add main one");
+        assert_eq!(status.unwrap(), 0, "{out}{err}");
+        assert_eq!(servers.held("three").unwrap().1, ["one", "three"]);
+        assert_eq!(second.network("main").unwrap().members, ["one", "three"]);
+    }
+
+    #[cfg(feature = "install")]
+    #[test]
+    fn a_server_without_a_login_here_is_taken_out_by_its_name() {
+        let (servers, first) = crate::scripted::Servers::new(&["one", "two"], NOW);
+        assert_eq!(typed(&servers, &first, "create main one two").0.unwrap(), 0);
+        let second = servers.computer("second", &first, &["one"]);
+        // The network is there already, and this says so: nothing is signed.
+        let (status, out, _) = typed(&servers, &second, "create main one");
+        assert_eq!((status.unwrap_err().code.as_str(), servers.held("one")), ("network-exists", listed(1, &["one", "two"])), "{out}");
+        assert_eq!(typed(&servers, &second, "remove main nobody").0.unwrap_err().code, "not-a-member");
+        let (status, out, err) = typed(&servers, &second, "remove main two");
+        assert_eq!((status.unwrap(), servers.held("one")), (0, listed(2, &["one"])), "{out}{err}");
+        assert!(out.contains("two was not told that it is out"), "{out}");
+    }
+
+    /// A backup of the owner's computer from before a server was taken out names that server as one of the network.
+    #[cfg(feature = "install")]
+    #[test]
+    fn an_old_backup_does_not_bring_a_removed_server_back() {
+        let (servers, first) = crate::scripted::Servers::new(&["one", "three", "two"], NOW);
+        assert_eq!(typed(&servers, &first, "create main one three two").0.unwrap(), 0);
+        let backup = servers.computer("backup", &first, &["one", "three", "two"]);
+        backup.save_network(&first.network("main").unwrap()).unwrap();
+        std::fs::create_dir_all(backup.dir().join("lists")).unwrap();
+        std::fs::copy(first.dir().join("lists/main.txt"), backup.dir().join("lists/main.txt")).unwrap();
+        assert_eq!(typed(&servers, &first, "remove main three").0.unwrap(), 0);
+        servers.given();
+        let (status, out, err) = typed(&servers, &backup, "add main two");
+        assert_eq!((status.unwrap(), servers.given()), (0, Vec::new()), "{out}{err}");
+        assert!(out.contains("No longer in it: three."), "{out}");
+        assert_eq!((kept(&backup), backup.network("main").unwrap().members), (listed(2, &["one", "two"]), vec!["one".to_string(), "two".to_string()]));
+        assert!(matches!(crate::proxylist::renew(&servers, &backup, "main", "two", fake, NOW, &mut azul_crypto::rng::OsRng, &mut Vec::new(), &mut Vec::new()), Renewed::Same));
+        // Only the word of the owner brings it back.
+        assert_eq!(typed(&servers, &backup, "add main three").0.unwrap(), 0);
+        assert_eq!(servers.held("one"), listed(3, &["one", "three", "two"]));
+    }
+
+    #[cfg(feature = "install")]
+    #[test]
+    fn a_server_that_does_not_answer_stops_no_change_and_gets_the_list_when_it_is_back() {
+        let (servers, home) = crate::scripted::Servers::new(&["one", "three", "two"], NOW);
+        assert_eq!(typed(&servers, &home, "create main one two").0.unwrap(), 0);
+        servers.silence("two", true);
+        let (status, out, err) = typed(&servers, &home, "add main three");
+        assert_eq!(status.unwrap(), exit::TRY_LATER, "{out}{err}");
+        assert!(err.contains("two did not say which server list of main it holds") && err.contains("it gets the new list from the others when it is back"), "{err}");
+        assert_eq!((servers.held("one"), servers.held("two")), (listed(2, &["one", "three", "two"]), listed(1, &["one", "two"])));
+        servers.silence("two", false);
+        assert_eq!(typed(&servers, &home, "add main three").0.unwrap(), 0);
+        assert_eq!(servers.held("two"), listed(3, &["one", "three", "two"]));
+    }
+
+    /// Two computers changed the network while each saw another server. A server that only one of the two lists names is not let in by the next one:
+    /// nobody can say whether the other computer took it out.
+    #[cfg(feature = "install")]
+    #[test]
+    fn of_two_lists_with_one_number_the_next_one_has_only_the_servers_of_both() {
+        let (servers, first) = crate::scripted::Servers::new(&["four", "one", "three", "two"], NOW);
+        assert_eq!(typed(&servers, &first, "create main one three two").0.unwrap(), 0);
+        let second = servers.computer("second", &first, &["four", "one", "three", "two"]);
+        servers.silence("three", true);
+        servers.silence("two", true);
+        assert_eq!(typed(&servers, &first, "remove main three").0.unwrap(), exit::TRY_LATER);
+        servers.silence("three", false);
+        servers.silence("two", false);
+        servers.silence("one", true);
+        second.save_network(&azlin_sdt::network::Network { name: "main".to_string(), epoch: 1, members: vec!["two".to_string()] }).unwrap();
+        assert_eq!(typed(&servers, &second, "add main four").0.unwrap(), exit::TRY_LATER);
+        servers.silence("one", false);
+        assert_eq!((servers.held("one"), servers.held("two")), (listed(2, &["one", "two"]), listed(2, &["four", "one", "three", "two"])));
+        let (status, out, err) = typed(&servers, &first, "add main one");
+        assert_eq!(status.unwrap(), 0, "{out}{err}");
+        assert!(err.contains("only one of them names four, three") && err.contains("azproxy network add main four three"), "{err}");
+        assert_eq!((servers.held("one"), servers.held("two")), (listed(3, &["one", "two"]), listed(3, &["one", "two"])));
+        assert_eq!(typed(&servers, &second, "add main four").0.unwrap(), 0, "the word of the owner puts it in");
+        assert_eq!(servers.held("one"), listed(4, &["four", "one", "two"]));
     }
 
     #[test]
