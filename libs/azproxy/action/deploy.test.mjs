@@ -114,6 +114,14 @@ test("a version that a server does not have is red with the name of the server, 
   assert.equal(comments.length, 1);
 });
 
+test("a version that no server shows yet is not called live", async () => {
+  const servers = [{ server: "203.0.113.7", state: "partly", did: "live", left: [{ state: "open", why: "preparing", text: "it makes its pages" }] }];
+  const { code, out } = await step({ ...PREVIEW, did: "live", link: null, until: null, end: "not-known", exit: 75, servers }, { DEPLOY_MODE: "" }, 75);
+  assert.equal(code, 75);
+  assert.ok(!out.includes("is live") && out.includes("203.0.113.7: it makes its pages"), out);
+  assert.equal(comments[0].body, `${MARK}\nVersion 14 of 0123456789 is on the server and not live yet`);
+});
+
 test("an answer that is none is red", async () => {
   for (const answer of ["", "hello", "[]", "null", JSON.stringify({ ...PREVIEW, did: "x\ny" }), JSON.stringify({ ...PREVIEW, link: "https://docs.example.org/?azp-preview=0a\nversion=99" })]) {
     const { code, outputs } = await step(answer);

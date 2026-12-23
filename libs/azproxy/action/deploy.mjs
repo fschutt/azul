@@ -34,6 +34,8 @@ function read(output) {
     link: like(said.link, /^https:\/\/[a-z0-9.-]+\/\?azp-preview=[0-9a-f]+$/),
     until: Number.isSafeInteger(said.until) ? new Date(said.until * 1000).toISOString().slice(0, 10) : "",
     error: said.error ? `${said.message ?? "azproxy failed"} (${said.error})` : "",
+    // Whether one server at least does what `did` says for its visitors: a server that still makes the pages of the version does not.
+    there: !Array.isArray(said.servers) || said.servers.length === 0 || said.servers.some((row) => row?.state === "done"),
     // The servers of the site that do not have the version, or of which it is not known.
     without: Array.isArray(said.servers) ? said.servers.filter((row) => row?.state !== "done").map((row) => `${row?.server}: ${row?.text ?? row?.left?.[0]?.text ?? row?.state}`) : [],
   };
@@ -43,6 +45,7 @@ function words(said) {
   const commit = env.DEPLOY_COMMIT ? ` of ${env.DEPLOY_COMMIT.replace(/[^0-9A-Za-z]/g, "").slice(0, 10)}` : "";
   if (said.link) return `[Preview${commit}](${said.link}), version ${said.version}, works until ${said.until}`;
   if (said.did === "waits") return `Version ${said.version}${commit} waits for approval`;
+  if (!said.there) return `Version ${said.version}${commit} is on the server and not live yet`;
   return `Version ${said.version}${commit} is live: https://${said.site}/`;
 }
 
