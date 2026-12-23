@@ -40,6 +40,8 @@ pub(crate) struct Keyrings {
     background: SharedKeyring,
     /// The owner's key of the pages (service `io.azlin.azproxy`), behind the same gate.
     owner: Arc<dyn KeyringStore>,
+    /// The storage operators the workers read, for the window that opens their drives.
+    operators: crate::way::KnownOperators,
 }
 
 impl Keyrings {
@@ -62,6 +64,7 @@ impl Keyrings {
             user: make(Asking::User),
             background: make(Asking::Never),
             owner: Arc::new(azlin_keyring_of(gate, azlin_sdt::custody::OWNER_SERVICE, Asking::User)),
+            operators: crate::way::KnownOperators::default(),
         }
     }
 
@@ -87,6 +90,7 @@ impl Keyrings {
             owner: Arc::new(GatedKeyring::new(user.clone(), gate.clone())),
             user: make(user),
             background: make(background),
+            operators: crate::way::KnownOperators::default(),
         }
     }
 
@@ -103,6 +107,11 @@ impl Keyrings {
     /// The keyring of work that runs by itself after the gate opened: it never shows a prompt.
     pub(crate) fn background(&self) -> &SharedKeyring {
         &self.background
+    }
+
+    /// The storage operators whose cards were read with these keyrings since the start.
+    pub(crate) fn operators(&self) -> &crate::way::KnownOperators {
+        &self.operators
     }
 
     /// The keyring of the owner's key of the pages: it may show the system's prompt, so only the work of

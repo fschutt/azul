@@ -1099,6 +1099,14 @@ fn drive_name(s: &DriveState, drive_id: &str) -> String {
     s.drive_name(&browse::Place::folder(drive_id, ""))
 }
 
+/// The line that says where the signature of the recovery code of the drive `drive_id` goes. Every dialog that ends in
+/// [`recovery_lockdown`] or [`cancel_lockdown`] shows it: a computer that lost the drive's keys has nothing but the list of
+/// drives to say whose the drive is, and the person sees it here. A drive that is not in the list is looked up at Azlin.
+pub(crate) fn goes_to(s: &DriveState, drive_id: &str) -> Dom {
+    let operator = s.slot_index(drive_id).and_then(|index| s.slots[index].entry.operator());
+    line(&t_text(&crate::way::goes_to(operator, s.keyrings.operators())))
+}
+
 /// A dialog's column of `children`.
 fn dialog_column(children: Vec<Dom>) -> Dom {
     Dom::create_div()
@@ -1310,11 +1318,10 @@ pub(crate) fn dialog_parts(dialog: &Dialog, s: &DriveState, app: &RefAny) -> (St
         Dialog::RecoveryLockdown {
             drive_id, error, ..
         } => {
-            let mut body = column(vec![
-                line("azdrive-enc-from-computer-lost-drive"),
-                label("azdrive-drill-code"),
-                code_field(app, on_recovery_lockdown),
-            ]);
+            let mut body = column(vec![line("azdrive-enc-from-computer-lost-drive")]);
+            body.add_child(goes_to(s, drive_id));
+            body.add_child(label("azdrive-drill-code"));
+            body.add_child(code_field(app, on_recovery_lockdown));
             if !error.is_empty() {
                 body.add_child(line(error).with_css("color: system:danger;"));
             }
@@ -1384,12 +1391,10 @@ pub(crate) fn dialog_parts(dialog: &Dialog, s: &DriveState, app: &RefAny) -> (St
         Dialog::CancelLockdown {
             drive_id, error, ..
         } => {
-            let mut body = column(vec![
-                line("azdrive-enc-lockdown-started-recovery-code"),
-                label("azdrive-drill-code"),
-                code_field(app, on_cancel_lockdown_signed)
-                    .with_id(crate::ids::LOCKDOWN_CANCEL_CODE),
-            ]);
+            let mut body = column(vec![line("azdrive-enc-lockdown-started-recovery-code")]);
+            body.add_child(goes_to(s, drive_id));
+            body.add_child(label("azdrive-drill-code"));
+            body.add_child(code_field(app, on_cancel_lockdown_signed).with_id(crate::ids::LOCKDOWN_CANCEL_CODE));
             if !error.is_empty() {
                 body.add_child(line(error).with_css("color: system:danger;"));
             }
@@ -3311,7 +3316,7 @@ pub(crate) fn run(job: EncryptionJob, keyrings: &crate::keyrings::Keyrings) -> E
             code,
             token_url,
         } => {
-            let result = cancel_lockdown(&drive_id, &code, &token_url);
+            let result = cancel_lockdown(&drive_id, &code, &token_url, keyrings.user());
             EncryptionOutcome::LockdownCancelled { drive_id, result }
         }
         EncryptionJob::RecoveryLockdown {
@@ -3365,7 +3370,7 @@ pub(crate) fn run(job: EncryptionJob, keyrings: &crate::keyrings::Keyrings) -> E
                 .map_err(|e| e.to_string());
             EncryptionOutcome::DevicesCounted { drive_id, result }
         }
-        EncryptionJob::Keys(job) => EncryptionOutcome::Keys(crate::recovery_keys::run(job)),
+        EncryptionJob::Keys(job) => EncryptionOutcome::Keys(crate::recovery_keys::run(job, keyrings)),
         EncryptionJob::Invite {
             drive_id,
             auto,
@@ -3374,8 +3379,8 @@ pub(crate) fn run(job: EncryptionJob, keyrings: &crate::keyrings::Keyrings) -> E
             name,
         } => {
             let result = invite_job(&auto, &keyring, &|| {
-                let transport = AzulTransport::azlin(crate::USER_AGENT);
-                let server = TokenServer::new(&token_url, &transport).map_err(|e| e.to_string())?;
+                let way = crate::way::Way::to(&token_url, &shared).map_err(|e| e.to_string())?;
+                let server = way.server().map_err(|e| e.to_string())?;
                 shared
                     .invite(&server, &drive_id, &name, None)
                     .map_err(|e| e.to_string())
@@ -4092,10 +4097,14 @@ fn register(
     keyring: &azcloud_kit::SharedKeyring,
     pending: &PendingRegistration,
 ) -> (RegistrationAnswer, Option<String>) {
-    let transport = AzulTransport::azlin(crate::USER_AGENT);
-    let server = match TokenServer::new(token_url, &transport) {
+    let not_asked = |e: azcloud_kit::TokenError| (RegistrationAnswer::NotSet { last: true }, Some(e.to_string()));
+    let way = match crate::way::Way::to(token_url, keyring) {
+        Ok(way) => way,
+        Err(e) => return not_asked(e),
+    };
+    let server = match way.server() {
         Ok(server) => server,
-        Err(e) => return (RegistrationAnswer::NotSet { last: true }, Some(e.to_string())),
+        Err(e) => return not_asked(e),
     };
     // one key across the retries of each change (azcloud_kit::outbox): one whose answer was
     // lost is answered like the first when asked again
@@ -4269,9 +4278,16 @@ pub(crate) fn retry_registrations(
 /// answers it both when the lockdown was called off and when its notice ended and the drive was
 /// handed over, so a cancel that lost that race must not be shown as done (T1-N2) - it says what
 /// is known and sends the user to the drive's devices.
-fn cancel_lockdown(drive_id: &str, code: &RecoveryCode, token_url: &str) -> Result<(), String> {
-    let transport = AzulTransport::azlin(crate::USER_AGENT);
-    let server = TokenServer::new(token_url, &transport).map_err(|e| e.to_string())?;
+fn cancel_lockdown(
+    drive_id: &str,
+    code: &RecoveryCode,
+    token_url: &str,
+    keyring: &azcloud_kit::SharedKeyring,
+) -> Result<(), String> {
+    // The dialog named the operator the signature goes to.
+    let way = crate::way::Way::of_drive(drive_id, token_url, keyring, crate::way::WithoutToken::Told)
+        .map_err(|e| e.to_string())?;
+    let server = way.server().map_err(|e| e.to_string())?;
     let key = recovery_key_of(code, drive_id);
     let findable = crate::recovery_keys::findable_key_of(code);
     let cancelled = server
@@ -4305,8 +4321,10 @@ pub(crate) fn recovery_lockdown(
     token_url: &str,
     keyring: &azcloud_kit::SharedKeyring,
 ) -> Result<Option<u64>, String> {
-    let transport = AzulTransport::azlin(crate::USER_AGENT);
-    let server = TokenServer::new(token_url, &transport).map_err(|e| e.to_string())?;
+    // The dialog named the operator the signature goes to.
+    let way = crate::way::Way::of_drive(drive_id, token_url, keyring, crate::way::WithoutToken::Told)
+        .map_err(|e| e.to_string())?;
+    let server = way.server().map_err(|e| e.to_string())?;
     let key = recovery_key_of(code, drive_id);
     let findable = crate::recovery_keys::findable_key_of(code);
     // one key across the retries of this lockdown (azcloud_kit::outbox): one whose answer was

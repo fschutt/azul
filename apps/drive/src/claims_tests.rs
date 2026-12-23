@@ -14,7 +14,7 @@ use std::{
 
 use azcloud_kit::{
     pending::{self, PendingTokens, ReceiptDue, TakenBack},
-    ClaimKey, PendingCheckout, PeriodTokenStore, SharedKeyring,
+    ClaimKey, PendingCheckout, PeriodTokenStore, SharedKeyring, TokenError,
 };
 use azul_storage::{
     keyring::{KeyringError, KeyringNamespace, KeyringStore, MemoryKeyring},
@@ -28,6 +28,7 @@ use crate::{
         claim_run, finish_is_quiet, look_in, next_look_now, ClaimsWorld, Outcome, Pace,
         RECEIPT_LOOK_SECS,
     },
+    way::Way,
 };
 
 const TOKEN: &str = "http://127.0.0.1:18081";
@@ -121,6 +122,11 @@ fn start() -> u64 {
     u64::try_from(azcloud_kit::now()).expect("a clock after 1970")
 }
 
+/// This computer has no storage operator's card.
+fn no_card(_place: &str) -> Result<Way, TokenError> {
+    Err(TokenError::Config(String::from("no card")))
+}
+
 /// One run of the claims at the clock's now: what it said, and how it ended.
 fn run(
     clock: &Arc<Clock>,
@@ -134,6 +140,7 @@ fn run(
     let sleeper = clock.clone();
     let mut world = ClaimsWorld {
         transport: server,
+        operator: &no_card,
         mono: &|| clock.now().saturating_sub(origin),
         wall: &|| clock.now(),
         sleep: &|secs| sleeper.set(sleeper.now() + secs),
@@ -730,6 +737,7 @@ fn x_delta_money6_4_a_list_that_cannot_be_read_at_the_end_of_a_run_leaves_the_ne
     let mut say = |_outcome: Outcome| {};
     let world = ClaimsWorld {
         transport: &transport,
+        operator: &no_card,
         mono: &|| clock.now(),
         wall: &|| clock.now(),
         sleep: &|_| {},
@@ -768,6 +776,28 @@ fn x_delta_money6_5_a_wall_clock_stepped_back_does_not_postpone_the_next_ask() {
     assert!(window.due(real, 1_590));
     // the other way: the machine slept for three days, the monotonic clock stood still
     assert!(window.due(wrong_now + 3 * DAY, 1_000));
+}
+
+/// An order at a storage operator whose card is not here: Azlin's token server is not asked about it, the run says why
+/// and names a next look, and the entry with its claim secret stays.
+#[test]
+fn an_operators_order_without_its_card_is_never_asked_about_at_azlins() {
+    let dir = TempDir::new("azdrive-claims");
+    let shared = keyring(&dir);
+    let store = PeriodTokenStore::new(dir.path().join("period-tokens"));
+    let clock = Clock::at(start());
+    let mut order = entry();
+    order.token_url = crate::way::place_of(&"ab".repeat(32));
+    pending::add(&shared, &order).unwrap();
+    let azlins = Server::new(&clock, |_| panic!("Azlin's token server was asked about another operator's order"));
+    let mut said = Vec::new();
+    let Outcome::ClaimsDone { problem, again_in } = run(&clock, &azlins, &shared, &store, &mut said) else {
+        panic!("a run ends with ClaimsDone");
+    };
+    assert!(problem.is_some() && said.is_empty());
+    assert_eq!(again_in, Some(RECEIPT_LOOK_SECS));
+    assert!(azlins.asked().is_empty());
+    assert_eq!(pending::list(&shared).unwrap().len(), 1);
 }
 
 /// X-DELTA-MONEY6-6 (the fallback X-MONEY5A-3 names), through the claims run: the entry of a payment
@@ -1042,6 +1072,7 @@ fn x_delta_money7_4_a_run_that_ends_with_a_checkout_asked_in_rounds_names_a_next
     let mut say = |_outcome: Outcome| {};
     let world = ClaimsWorld {
         transport: &transport,
+        operator: &no_card,
         mono: &|| clock.now(),
         wall: &|| clock.now(),
         sleep: &|_| {},
@@ -1239,6 +1270,7 @@ fn run_against_a_stop(
     let sleeper = clock.clone();
     let mut world = ClaimsWorld {
         transport: server,
+        operator: &no_card,
         mono: &|| clock.now().saturating_sub(origin),
         wall: &|| clock.now(),
         sleep: &|secs| sleeper.set(sleeper.now() + secs),

@@ -29,7 +29,7 @@ use crate::{
 };
 
 /// The scenes this file makes.
-const SCENES: [&str; 15] = [
+static SCENES: &[&str] = &[
     "net-pages",
     "net-page-detail",
     "net-sheet-deploy",

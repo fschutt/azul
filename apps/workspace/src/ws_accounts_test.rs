@@ -277,7 +277,7 @@ fn a_removal_that_is_cut_off_leaves_the_account_whole_or_goes_on() {
     login(&mut two.ws, LoginAct::Cancel);
     login(&mut two.ws, LoginAct::Forget(berta.clone()));
     login(&mut two.ws, LoginAct::ForgetNow);
-    assert_eq!(stage(&two.ws), Stage::Refused(Stays::NotItsTurn));
+    assert_eq!(stage(&two.ws), Stage::Refused(Stays::NotItsTurn(LockFailure::Busy)));
     assert!(two.has_berta());
     drop(turn);
 
@@ -473,4 +473,88 @@ fn a_name_saved_while_other_work_runs_leaves_that_work_counted() {
     let id = ws.login.signed_in_id().expect("signed in").to_string();
     assert_eq!(ws.login.accounts.get(&id).and_then(|known| known.name.clone()).as_deref(), Some("Anna's work"));
     assert_eq!(ws.running, 1);
+}
+
+/// The system stores the key once more under the new name, and another window writes the list in that moment: what it wrote stays.
+#[test]
+fn a_new_name_writes_nothing_of_an_older_list() {
+    let _english = crate::l10n::in_english();
+    let mut two = two("accounts-label");
+    login(&mut two.ws, LoginAct::LogIn);
+    two.ws.drafts.account_name = "Berta's work".to_string();
+    let label = begins(&mut two.ws, Act::Login(LoginAct::SaveName)).expect("a job");
+    let (home, anna) = (two.home.path().to_path_buf(), two.anna.clone());
+    two.mac.meanwhile(move || {
+        let mut accounts = AccountsHere::load(&home);
+        accounts.removes(&anna);
+        accounts.save(&home, &Limits::default()).unwrap();
+    });
+    assert!(arrives(&mut two.ws, label).is_none());
+    let accounts = AccountsHere::load(two.home.path());
+    assert_eq!(accounts.going().map(Known::id).collect::<Vec<_>>(), [two.anna.as_str()], "the mark of the other window stays");
+    assert_eq!(accounts.get(&two.berta).and_then(|known| known.labelled.clone()).as_deref(), Some("Berta's work"));
+}
+
+/// Nobody said that a new name needs a question of the system: the label waits when there would be one.
+#[test]
+fn a_new_name_asks_nobody() {
+    let _english = crate::l10n::in_english();
+    let mut two = two("accounts-label-quiet");
+    login(&mut two.ws, LoginAct::LogIn);
+    let entry = two.ws.login.entry();
+    two.ws.services.gate.forget(&entry);
+    two.mac.of_another_build(&entry);
+    let before = two.mac.questions();
+    login(&mut two.ws, LoginAct::Naming);
+    two.ws.drafts.account_name = "Berta's work".to_string();
+    login(&mut two.ws, LoginAct::SaveName);
+    assert_eq!(two.mac.questions(), before);
+    assert_eq!(two.ws.login.accounts.get(&two.berta).and_then(|known| known.name.clone()).as_deref(), Some("Berta's work"));
+}
+
+/// A recovery code that was typed is on the page only while the person who typed it is there.
+#[test]
+fn a_typed_code_goes_with_cancel_and_with_a_sleep() {
+    let _english = crate::l10n::in_english();
+    let mut two = two("accounts-typed-code");
+    login(&mut two.ws, LoginAct::AskCode);
+    two.ws.drafts.recovery_code = "1234".to_string();
+    let _never_ends = begins(&mut two.ws, Act::Login(LoginAct::Recover));
+    login(&mut two.ws, LoginAct::Cancel);
+    assert!(two.ws.drafts.recovery_code.is_empty());
+    two.ws.drafts.recovery_code = "1234".to_string();
+    assert!(two.ws.suspended(), "the page is drawn anew");
+    assert!(two.ws.drafts.recovery_code.is_empty() && !two.ws.suspended(), "once");
+}
+
+/// The computer slept while the work with the code ran. "Again" would send an empty one, and the page would call it no recovery code.
+#[test]
+fn a_sleep_ends_the_work_that_needs_the_typed_code_again() {
+    let _english = crate::l10n::in_english();
+    let mut two = two("accounts-code-slept");
+    login(&mut two.ws, LoginAct::AskCode);
+    two.ws.drafts.recovery_code = "1234".to_string();
+    let work = begins(&mut two.ws, Act::Login(LoginAct::Recover)).expect("a job");
+    assert!(two.ws.suspended());
+    assert_eq!((two.ws.login.is_busy(), two.ws.running), (false, 0));
+    assert!(arrives(&mut two.ws, work).is_none() && two.ws.login.shown());
+
+    // the same for a removal with the code
+    let berta = two.berta.clone();
+    login(&mut two.ws, LoginAct::Forget(berta));
+    login(&mut two.ws, LoginAct::ForgetWithCode);
+    two.ws.drafts.recovery_code = "1234".to_string();
+    let work = begins(&mut two.ws, Act::Login(LoginAct::Recover)).expect("a job");
+    assert!(two.ws.suspended());
+    assert!(two.ws.accounts_ui.removal.is_none() && two.ws.running == 0);
+    assert!(arrives(&mut two.ws, work).is_none() && two.has_berta());
+
+    // and for one whose code was refused
+    let berta = two.berta.clone();
+    login(&mut two.ws, LoginAct::Forget(berta));
+    login(&mut two.ws, LoginAct::ForgetWithCode);
+    two.ws.drafts.recovery_code = "1234".to_string();
+    login(&mut two.ws, LoginAct::Recover);
+    assert!(matches!(stage(&two.ws), Stage::Refused(_)));
+    assert!(two.ws.suspended() && two.ws.accounts_ui.removal.is_none());
 }

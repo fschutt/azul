@@ -57,6 +57,7 @@ use crate::{
     l10n::{cloud_error_text, drive_error_text, token_error_text},
     periods, spawn,
     ui_dialogs::{button, buttons, enter_presses, label, line, on_cancel_popup, text_line, typed_button},
+    way::Way,
     with_state, DriveState, Popup, USER_AGENT,
 };
 
@@ -262,17 +263,21 @@ pub(crate) fn class_of(url: &str) -> TrustClass {
 
 struct Azlin<'a> {
     at: &'a At,
+    /// To the token server and the bucket of the drive: Azlin's, or those of its storage operator.
+    way: Way,
+    /// To the page of the links, when it is Azlin's.
     azlin: AzulTransport,
     foreign: AzulTransport,
 }
 
 impl<'a> Azlin<'a> {
-    fn new(at: &'a At) -> Azlin<'a> {
-        Azlin { at, azlin: AzulTransport::azlin(USER_AGENT), foreign: AzulTransport::foreign(USER_AGENT) }
+    fn new(at: &'a At) -> Result<Azlin<'a>, Text> {
+        let way = Way::to(&at.token_url, &at.keyring).map_err(|e| token_error_text(&e))?;
+        Ok(Azlin { at, way, azlin: AzulTransport::azlin(USER_AGENT), foreign: AzulTransport::foreign(USER_AGENT) })
     }
 
     fn with_server<T>(&self, call: impl FnOnce(&TokenServer<'_>) -> azcloud_kit::CloudResult<T>) -> Result<T, Text> {
-        let server = TokenServer::new(&self.at.token_url, &self.azlin).map_err(|e| token_error_text(&e))?;
+        let server = self.way.server().map_err(|e| token_error_text(&e))?;
         call(&server).map_err(|e| match e.token_code() {
             Some("too_many_keys") => Text::key("azdrive-weblink-err-many"),
             // A server from before such links has no route for them.
@@ -302,7 +307,7 @@ impl World for Azlin<'_> {
     fn signer(&self, key: &HostKey) -> Result<Box<dyn Presigner>, Text> {
         let credentials = Credentials::new(&key.access_key_id, &key.secret_access_key);
         // It signs and sends nothing.
-        let drive = S3Drive::new(self.at.config.clone(), credentials, Box::new(AzulTransport::azlin(USER_AGENT)));
+        let drive = S3Drive::new(self.at.config.clone(), credentials, Box::new(self.way.transport().clone()));
         Ok(Box::new(drive.map_err(|e| drive_error_text(&e))?))
     }
 
@@ -334,12 +339,12 @@ pub(crate) fn run(job: LinkJob) -> LinkOutcome {
     match job {
         LinkJob::Make { at, page, paths, secs, password } => {
             let result = world(&at)
-                .and_then(|drive| make(&Azlin::new(&at), &drive, &page, &paths, secs, password.as_deref().map(String::as_str)));
+                .and_then(|drive| make(&Azlin::new(&at)?, &drive, &page, &paths, secs, password.as_deref().map(String::as_str)));
             LinkOutcome::Made { dialog: at.dialog, drive_id: at.drive_id.clone(), result }
         }
         LinkJob::List { at } => {
             let result = world(&at).and_then(|drive| {
-                sweep(&Azlin::new(&at), &drive);
+                sweep(&Azlin::new(&at)?, &drive);
                 page_links::mine(&drive).map_err(|e| drive_error_text(&e))
             });
             LinkOutcome::Listed { dialog: at.dialog, drive_id: at.drive_id.clone(), result, failed: None }
@@ -347,7 +352,7 @@ pub(crate) fn run(job: LinkJob) -> LinkOutcome {
         LinkJob::Stop { at, id } => {
             let (result, failed) = match world(&at) {
                 Ok(drive) => {
-                    let failed = stop(&Azlin::new(&at), &drive, id.as_deref()).err();
+                    let failed = Azlin::new(&at).and_then(|azlin| stop(&azlin, &drive, id.as_deref())).err();
                     (page_links::mine(&drive).map_err(|e| drive_error_text(&e)), failed)
                 }
                 Err(why) => (Err(why), None),

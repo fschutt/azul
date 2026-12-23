@@ -18,7 +18,7 @@ use crate::{
     ws_site_keys::{KeyField, KeysAct, Place},
 };
 
-const SCENES: [&str; 19] = ["site-keys", "site-keys-new", "site-keys-stop", "site-keys-shown", "site-changes", "site-changes-all", "site-changes-file", "site-visitors", "site-visitors-today", "site-visitors-apart", "site-load", "site-load-file", "site-monitor", "site-versions", "site-versions-back", "site-health", "site-health-advanced", "site-health-test-mail", "databases-advanced"];
+static SCENES: &[&str] = &["site-keys", "site-keys-new", "site-keys-stop", "site-keys-shown", "site-changes", "site-changes-all", "site-changes-file", "site-visitors", "site-visitors-today", "site-visitors-apart", "site-load", "site-load-file", "site-monitor", "site-versions", "site-versions-back", "site-health", "site-health-advanced", "site-health-test-mail", "databases-advanced"];
 
 pub(crate) fn is_scene(name: &str) -> bool {
     SCENES.contains(&name)

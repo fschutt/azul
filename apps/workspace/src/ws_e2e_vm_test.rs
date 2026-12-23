@@ -13,7 +13,7 @@ fn state(ws: &Ws) -> serde_json::Value {
 
 #[test]
 fn every_scene_of_get_a_server_is_in_the_list_of_all_scenes_and_can_be_shown() {
-    for name in SCENES {
+    for &name in SCENES {
         assert!(crate::ws_e2e::SCENES.contains(&name), "{name} is in the list of the scenes");
         let mut ws = window();
         assert_eq!(crate::ws_e2e::scene(&mut ws, name), Ok(()), "{name}");
@@ -26,7 +26,7 @@ fn every_scene_of_get_a_server_is_in_the_list_of_all_scenes_and_can_be_shown() {
 
 #[test]
 fn the_scene_names_are_each_in_the_list_once() {
-    for name in SCENES {
+    for &name in SCENES {
         assert_eq!(crate::ws_e2e::SCENES.iter().filter(|n| **n == name).count(), 1, "{name}");
     }
 }

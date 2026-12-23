@@ -13,7 +13,9 @@ const MOST_LINE: usize = 400;
 /// letters. What the system says of an error can hold both.
 pub(crate) fn clean(said: &str) -> String {
     let words: Vec<&str> = said.split(' ').collect();
-    let is_path = |word: &&str| word.contains(['/', '\\']);
+    // the sentence of an error of the system has a slash of its own
+    let is_sentence = |word: &str| word.trim_matches(|c: char| !c.is_alphanumeric()).eq_ignore_ascii_case("input/output");
+    let is_path = |word: &&str| word.contains(['/', '\\']) && !is_sentence(word);
     // a folder may have spaces in its name: everything from the first piece of a path to the last goes
     let path = words.iter().position(is_path).zip(words.iter().rposition(is_path));
     let shown = words.iter().enumerate().filter_map(|(at, word)| match path {
@@ -24,27 +26,40 @@ pub(crate) fn clean(said: &str) -> String {
     shown.collect::<Vec<_>>().join(" ")
 }
 
-/// `word` with the first four digits of each long run of hexadecimal ones.
+/// `word` with the first four digits of each long run of hexadecimal ones. The number of an error is a short run, and stays whole.
 fn without_ids(word: &str) -> String {
-    let (mut out, mut run) = (String::new(), 0);
-    for c in word.chars() {
-        run = if c.is_ascii_hexdigit() { run + 1 } else { 0 };
-        if run <= 4 || word.len() < MOST_RUN {
-            out.push(c);
-        }
+    let mut out = String::new();
+    let mut rest = word;
+    while !rest.is_empty() {
+        let is_digit = |c: char| c.is_ascii_hexdigit();
+        let (run, after) = rest.split_at(rest.find(|c| !is_digit(c)).unwrap_or(rest.len()));
+        out.push_str(if run.len() < MOST_RUN { run } else { &run[..4] });
+        let (between, next) = after.split_at(after.find(is_digit).unwrap_or(after.len()));
+        out.push_str(between);
+        rest = next;
     }
     out
 }
 
-/// A word that is shorter than this holds no id.
+/// A run that is shorter than this is no id.
 const MOST_RUN: usize = 16;
+
+/// `said` without the folder `home` and the one it lies in: the name of a person may have spaces, and nobody sees where such a path ends.
+fn without_home(said: &str, home: &Path) -> String {
+    let folders = home.ancestors().take(2).filter(|folder| folder.parent().is_some_and(|above| !above.as_os_str().is_empty()));
+    folders.fold(said.to_string(), |said, folder| {
+        let name = folder.display().to_string();
+        // a path in the text of an error has its backslashes twice
+        said.replace(&name, "(path)").replace(&name.escape_debug().to_string(), "(path)")
+    })
+}
 
 /// Writes one line. A line that cannot be written is no reason not to sign in.
 pub(crate) fn note(home: &Path, what: &str, account: &str, said: &str) {
     let when = chrono::DateTime::from_timestamp(i64::try_from(azul_appkit::update::unix_now()).unwrap_or_default(), 0).map(|at| at.format("%Y-%m-%d %H:%M:%SZ").to_string()).unwrap_or_default();
     let letters: String = account.chars().take(4).collect();
     let account = if letters.is_empty() { String::new() } else { format!(" [{letters}]") };
-    let line: String = format!("{when} {} {what}{account}: {}", env!("CARGO_PKG_VERSION"), clean(said)).chars().map(|c| if c.is_control() { ' ' } else { c }).take(MOST_LINE).collect();
+    let line: String = format!("{when} {} {what}{account}: {}", env!("CARGO_PKG_VERSION"), clean(&without_home(said, home))).chars().map(|c| if c.is_control() { ' ' } else { c }).take(MOST_LINE).collect();
     let _unwritten = write(home, &line);
 }
 
@@ -78,6 +93,16 @@ mod tests {
         assert_eq!(clean(&format!("azlin-workspace-account-{id}: OSStatus -25308")), "azlin-workspace-account-2f55: OSStatus -25308");
         assert_eq!(clean(r"C:\Users\anna\x is gone"), "(path) is gone");
         assert_eq!(clean("azworkspace-login-not-read, Denied"), "azworkspace-login-not-read, Denied");
+        assert_eq!(clean("NotKept(Failed(\"OSStatus(-25308)\"))"), "NotKept(Failed(\"OSStatus(-25308)\"))", "the number of an error is whole");
+        assert_eq!(clean("Input/output error of /Users/anna/x"), "Input/output error of (path)");
+    }
+
+    #[test]
+    fn a_folder_with_a_space_in_its_name_leaves_no_piece_of_it() {
+        let home = Path::new("/Users/Anna Maria/.azlin");
+        assert_eq!(clean(&without_home("/Users/Anna Maria: denied", home)), "(path): denied");
+        assert_eq!(clean(&without_home("/Users/Anna Maria/.azlin/account.json: denied", home)), "(path) denied");
+        assert_eq!(without_home("a/b", Path::new("/x")), "a/b", "the root is no name");
     }
 
     #[test]

@@ -127,6 +127,8 @@ fn drives(s: &DriveState) -> Vec<String> {
     s.slots
         .iter()
         .filter(|slot| crate::names_from_drive_index(slot))
+        // The bridge is a program of its own that asks Azlin's token server only.
+        .filter(|slot| slot.entry.operator().is_none())
         .map(|slot| slot.entry.id.clone())
         .collect()
 }

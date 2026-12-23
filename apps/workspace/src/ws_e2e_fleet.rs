@@ -16,7 +16,7 @@ use crate::{
 };
 
 /// The scenes this file makes.
-static SCENES: [&str; 21] = [
+static SCENES: &[&str] = &[
     "first-start",
     "fleet-empty",
     "fleet",
