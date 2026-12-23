@@ -6,8 +6,8 @@
 //! 3. AzWorkspace makes the same checks AzCI makes (an agent needs a person at the terminal), reads the values and writes them to
 //!    its stdout, which is a pipe to AzCI ([`serve`]). They are on no command line, in no variable and in no file.
 //!
-//! AzWorkspace also has the list which machine may see which secret. So an AzCI with a window, which reads its own keyring for the jobs
-//! on this computer, asks AzWorkspace too when a job goes to another machine ([`has_a_list`]).
+//! A computer with a workspace gives no secret to a machine outside its network. So an AzCI with a window, which reads its own keyring for
+//! the jobs on this computer, asks AzWorkspace too when a job goes to another machine ([`has_a_workspace`]).
 //!
 //! The note and the program must belong to the user (the program may belong to root), and no other account may write them.
 
@@ -29,9 +29,9 @@ use crate::{
 pub const VERB: &str = "ci-secrets";
 /// The note with the path of the program, in the node folder.
 const NOTE_FILE: &str = "keeper";
-/// The file of AzWorkspace in the folder above the node folder, with the list which machine may see which secret, and the name it has
-/// after AzWorkspace put a damaged one aside.
-pub const WORKSPACE_FILES: [&str; 2] = ["workspace.json", "workspace.json.broken"];
+/// The files in the folder above the node folder that a computer with a workspace has: the one of AzWorkspace, the name it has after
+/// AzWorkspace put a damaged one aside, and the signed file of the team.
+pub static WORKSPACE_FILES: [&str; 3] = ["workspace.json", "workspace.json.broken", "team.json"];
 /// How AzWorkspace begins the line that says why it gave nothing.
 pub const SAYS: &str = "AzWorkspace: ";
 /// The most of what AzWorkspace says that is kept.
@@ -41,9 +41,8 @@ const MOST_NOTE_BYTES: u64 = 4096;
 const MOST_REQUEST_BYTES: u64 = 256 * 1024;
 const MOST_NAMES: usize = 1024;
 
-/// Whether this computer has a workspace, whose list decides what another machine may see. One that cannot be looked at counts: then
-/// AzWorkspace has to say what is in it.
-pub fn has_a_list(root: &Path) -> bool {
+/// Whether this computer has a workspace. One that cannot be looked at counts: then AzWorkspace has to say what is in it.
+pub fn has_a_workspace(root: &Path) -> bool {
     let is_missing = |file: PathBuf| std::fs::symlink_metadata(file).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
     root.parent().is_some_and(|above| WORKSPACE_FILES.iter().any(|name| !is_missing(above.join(name))))
 }

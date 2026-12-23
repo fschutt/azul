@@ -25,13 +25,16 @@ fn only_the_machine_with_the_owner_key_saves_and_only_for_a_machine_of_the_netwo
     assert_eq!((first.epoch, first.owner_here, first.rows.len()), (0, true, 1));
     assert_eq!(first.rows[0].follows, Follows::Version { epoch: 0, since: 0 });
 
+    let defaults = Rule::default();
     let no_tests = Rule { tests: false, ..Rule::default() };
-    let saved = save(&store, &home, &me, no_tests.clone()).unwrap();
+    let saved = save(&store, &home, &me, &defaults, no_tests.clone()).unwrap();
     assert_eq!((saved.epoch, &saved.rows[0].rule), (1, &no_tests));
     assert!(matches!(saved.rows[0].follows, Follows::Version { epoch: 1, since } if since > 0));
-    assert!(save(&store, &home, &"ab".repeat(32), no_tests.clone()).unwrap_err().contains("no such machine"));
+    assert!(save(&store, &home, &me, &defaults, defaults.clone()).unwrap_err().contains("meanwhile"), "made from a rule that holds no more");
+    assert_eq!(look(&store, &home).unwrap().unwrap().epoch, 1);
+    assert!(save(&store, &home, &"ab".repeat(32), &defaults, no_tests.clone()).unwrap_err().contains("no such machine"));
     assert!(set_agent(&store, &home, &me, true).is_err(), "the holder of the owner key is no agent");
     std::fs::remove_file(home.owner_key_file()).unwrap();
-    assert!(save(&store, &home, &me, no_tests).unwrap_err().contains("owner key"));
+    assert!(save(&store, &home, &me, &no_tests, no_tests.clone()).unwrap_err().contains("owner key"));
     assert!(!look(&store, &home).unwrap().unwrap().owner_here);
 }
