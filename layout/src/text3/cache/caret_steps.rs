@@ -13,7 +13,7 @@ use azul_core::{
     selection::{CursorAffinity, GraphemeClusterId, TextCursor},
 };
 
-use super::{distance_outside, PositionedItem, ShapedCluster, ShapedItem, UnifiedLayout};
+use super::{distance_outside, BlankLineStarts, PositionedItem, ShapedCluster, ShapedItem, UnifiedLayout};
 
 /// The run an item of the layout comes from; `None` for one the layout made up (a hyphen at the end of
 /// a line).
@@ -69,6 +69,8 @@ struct LinePlaces {
     /// The run of every line break, in the order of the text, and the line that begins behind the
     /// breaks up to it.
     behind_break: Vec<(u32, usize)>,
+    /// Where a line without a character begins.
+    blank: BlankLineStarts,
 }
 
 impl LinePlaces {
@@ -93,7 +95,7 @@ impl LinePlaces {
             furthest = furthest.max(*line);
             *line = furthest;
         }
-        Self { with_text, behind_break }
+        Self { with_text, behind_break, blank: layout.overflow.blank_lines }
     }
 
     /// How far the line behind a line with text stands below it, near `line`: from the lines with text
@@ -133,7 +135,7 @@ impl LinePlaces {
         let away = near.abs_diff(line) as f32 * self.pitch_near(line)?;
         Some(LogicalRect {
             origin: LogicalPosition {
-                x: 0.0,
+                x: self.blank.at(line),
                 y: if line > *near { top + away } else { top - away },
             },
             size: LogicalSize { width: 1.0, height: *height },
@@ -437,16 +439,19 @@ impl UnifiedLayout {
                     let (first, last) = first_and_last(&there)?;
                     if forward { first } else { last }
                 }
-                // The caret of an empty line stands at its left edge: so does the next one.
+                // Straight up or down from where the caret of the empty line stands.
                 Some(Place::Text(there)) => {
+                    let x = LinePlaces::of(self)
+                        .of_blank_line(cursor.cluster_id.source_run)
+                        .map_or(0.0, |caret| caret.origin.x);
                     let lines = there.iter().map(|(item, _)| item.line_index);
                     let line = if forward { lines.min()? } else { lines.max()? };
-                    let (_, cluster) = there
+                    let away = |item: &PositionedItem| distance_outside(x, item.position.x, item.item.bounds().width);
+                    let (item, cluster) = there
                         .iter()
                         .filter(|(item, _)| item.line_index == line)
-                        .min_by(|a, b| a.0.position.x.total_cmp(&b.0.position.x))?;
-                    let letters = cluster.letters();
-                    if letters.rtl { letters.end() } else { letters.start() }
+                        .min_by(|a, b| away(a.0).total_cmp(&away(b.0)))?;
+                    cluster.letters().caret_near(item.position.x, cluster.advance, x)
                 }
             });
         }

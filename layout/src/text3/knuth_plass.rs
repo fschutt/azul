@@ -14,7 +14,7 @@ use crate::text3::cache::Standard;
 use crate::text3::cache::{
     get_base_direction_from_logical, get_item_measure, get_item_measure_with_spacing,
     is_no_break_space, is_word_separator, is_zero_width_space, AvailableSpace, BidiDirection,
-    JustifyContent, LayoutError, LineConstraints, LineSegment, LoadedFonts, LogicalItem,
+    BlankLineStarts, JustifyContent, LayoutError, LineConstraints, LineSegment, LoadedFonts, LogicalItem,
     LogicalLine, OverflowInfo, ParsedFontTrait, Point, PositionedItem, ShapedItem, TextAlign,
     UnifiedConstraints, UnifiedLayout,
 };
@@ -97,7 +97,10 @@ pub(crate) fn kp_layout<T: ParsedFontTrait>(
     if items.is_empty() {
         return UnifiedLayout {
             items: Vec::new(),
-            overflow: OverflowInfo::default(),
+            overflow: OverflowInfo {
+                blank_lines: BlankLineStarts::of(constraints),
+                ..OverflowInfo::default()
+            },
         };
     }
 
@@ -788,6 +791,7 @@ fn position_lines_from_breaks(
         items: positioned_items,
         overflow: OverflowInfo {
             line_clamped,
+            blank_lines: BlankLineStarts::of(constraints),
             ..OverflowInfo::default()
         },
     };
