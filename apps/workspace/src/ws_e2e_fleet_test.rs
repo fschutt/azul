@@ -7,6 +7,7 @@ use azworkspace_core::{connect::ConnectFix, limits::Limits};
 use super::*;
 use crate::{
     ws::Services,
+    ws_cloudflare::{Company, KeyFor, PastedKey},
     ws_connect::Row,
     ws_guide::Step as Guide,
 };
@@ -195,14 +196,14 @@ fn a_person_without_a_mailbox_role_is_no_owner() {
 fn sign_out_leaves_no_secret_behind_and_stops_what_follows() {
     let (_dir, mut ws) = empty();
     type_in(&mut ws, Field::KeyText, "a private key");
-    type_in(&mut ws, Field::CfToken, "a token");
+    type_in(&mut ws, Field::CfToken(KeyFor { domain: "example.org".to_string(), company: Company::Cloudflare }), "a token");
     type_in(&mut ws, Field::VmToken, "a token");
     ws.connect_ui.token = Some(azworkspace_core::stalwart_plan::Secret::new("t"));
     ws.sheet = Sheet::Password { address: "a@example.org".to_string(), password: "p".to_string(), ended: None };
     let flow = ws.connect_ui.flow;
     ws.lock();
     assert_eq!((ws.sheet, ws.pending_key.is_none(), ws.connect_ui.token.is_none()), (Sheet::None, true, true));
-    assert!(ws.drafts.key_text.is_empty() && ws.drafts.cf_token.is_empty() && ws.drafts.vm_token.is_empty());
+    assert!(ws.drafts.key_text.is_empty() && ws.drafts.cf_token == PastedKey::None && ws.drafts.vm_token.is_empty());
     assert!(ws.connect_ui.flow > flow, "an answer of the flow of before goes nowhere");
     assert!(!ws.services.gate.is_open());
 }
