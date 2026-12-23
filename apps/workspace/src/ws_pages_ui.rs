@@ -173,10 +173,14 @@ pub(crate) fn page_card(model: &Workspace, deploy: &DeployUi, files: &crate::ws_
             if may { chip(app, &text, &id, press, on) } else { button_text(app, &text, &id, press) }
         })
         .collect();
-    if chips.len() > 1 {
+    // with one way there is nothing to choose: the page says which one it is
+    let chips_are_one = chips.len() < 2;
+    if !chips_are_one {
         rows.push(pieces::flex_row("gap: 8px; flex-wrap: wrap;", chips));
     }
-    rows.push(muted(&t(if page.mode == PageMode::Proxy { "azworkspace-pages-mode-note-proxy" } else { "azworkspace-pages-mode-note-link" })));
+    if chips_are_one {
+        rows.push(muted(&ws_look::say(&page.mode.label())));
+    }
     match page.mode {
         PageMode::Proxy => {
             rows.extend(proxy_part(model, f, app, page));
@@ -235,15 +239,15 @@ fn proxy_part(model: &Workspace, f: &Facts<'_>, app: &RefAny, page: &Page) -> Ve
             }
         }
     }
-    rows.push(heading(&t("azworkspace-pages-dns-title")));
     match model.page_wanted(id) {
         Ok(wanted) => {
-            rows.push(muted(&t_args("azworkspace-pages-dns-note", &[("zone", Arg::from(wanted.zone.as_str()))])));
+            rows.push(heading(&t_args("azworkspace-pages-dns-title", &[("zone", Arg::from(wanted.zone.as_str()))])));
             rows.push(code_block("workspace-page-dns", &zone_text(&wanted.records)));
             // "Connect" writes the lines, copying them is the other way
             rows.push(controls(vec![crate::ws_connect_ui::card_button(model, f, app, id), button(app, "azworkspace-pages-dns-copy", "workspace-page-dns-copy", act(PagesAct::CopyLines(id.to_string())))]));
         }
         Err(_) => {
+            rows.push(heading(&t("azworkspace-pages-dns-title-none")));
             rows.push(muted(&t("azworkspace-pages-dns-none")).with_id("workspace-page-dns-none"));
             rows.push(controls(vec![crate::ws_connect_ui::card_button(model, f, app, id)]));
         }

@@ -77,7 +77,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Let Cloudflare look after the DNS"
+        "text": "Move DNS to Cloudflare"
       },
       {
         "op": "assert_response",
@@ -93,7 +93,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Move the DNS"
+        "text": "Move DNS"
       },
       {
         "op": "assert_response",
@@ -177,7 +177,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Open the move"
+        "text": "Open move"
       },
       {
         "op": "assert_response",
@@ -293,7 +293,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Make the zone"
+        "text": "Create zone"
       },
       {
         "op": "assert_response",
@@ -385,7 +385,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Make the zone"
+        "text": "Create zone"
       },
       {
         "op": "assert_response",

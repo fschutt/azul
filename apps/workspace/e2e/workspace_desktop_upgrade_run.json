@@ -109,7 +109,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Copy your mail and settings"
+        "text": "Back up mail and settings"
       },
       {
         "op": "assert_response",
@@ -589,7 +589,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Continue the upgrade to v1.3.2"
+        "text": "Continue upgrade to v1.3.2"
       },
       {
         "op": "assert_response",

@@ -258,13 +258,13 @@ fn yes_no(yes: bool) -> Dom {
 }
 
 /// A table: the first column names a thing to do, the others are the roles that may do it.
-fn table(id: &str, title: &str, columns: &[String], rows: Vec<(String, Vec<bool>)>) -> Dom {
+fn table(id: &str, title: Dom, columns: &[String], rows: Vec<(String, Vec<bool>)>) -> Dom {
     let mut head = vec![pieces::block("flex-grow: 1; min-width: 0px;", pieces::text(""))];
     for column in columns {
         head.push(pieces::block(&format!("{CELL} font-size: 11px; text-align: center;"), pieces::text(column.as_str())));
     }
     let mut lines = vec![
-        pieces::flex_row("gap: 8px; align-items: center;", vec![heading(title), tag(&t("azworkspace-permissions-read-only"), GREY)]),
+        pieces::flex_row("gap: 8px; align-items: center;", vec![title, tag(&t("azworkspace-permissions-read-only"), GREY)]),
         pieces::flex_row("gap: 4px; align-items: flex-end;", head),
     ];
     for (i, (label, cells)) in rows.into_iter().enumerate() {
@@ -310,21 +310,15 @@ fn permissions(m: &Manager, _app: &RefAny) -> Dom {
     ];
     let group_rows: Vec<(String, Vec<bool>)> = group_cells().into_iter().map(|(label, cells)| (ws_look::say(&label), cells)).collect();
     let mut tables = vec![
-        table("workspace-permissions-workspace", &t("azworkspace-permissions-workspace"), &workspace_columns, workspace_rows),
-        table("workspace-permissions-group", &t("azworkspace-permissions-group"), &group_columns, group_rows),
+        table("workspace-permissions-workspace", heading(&t("azworkspace-permissions-workspace")), &workspace_columns, workspace_rows),
+        table("workspace-permissions-group", ws_look::heading_help(&t("azworkspace-permissions-group"), &t("azworkspace-permissions-info")), &group_columns, group_rows),
     ];
-    let notes = card(
-        "workspace-permissions-notes",
-        ["azworkspace-permissions-note-1", "azworkspace-permissions-note-2", "azworkspace-permissions-note-3", "azworkspace-permissions-note-4"].iter().map(|key| plain(&t(key))).collect(),
-    );
-    let tinted = pieces::column(&format!("background: {YELLOW}; border-radius: 8px;"), vec![notes]);
     let page: Vec<Dom> = if ws.phone {
-        tables.push(tinted);
         tables
     } else {
         vec![pieces::flex_row("gap: 14px; align-items: flex-start; min-width: 0px;", vec![
             pieces::column("flex-grow: 1; min-width: 0px;", vec![tables.remove(0)]),
-            pieces::column("flex-grow: 1; min-width: 0px; gap: 14px;", vec![tables.remove(0), tinted]),
+            pieces::column("flex-grow: 1; min-width: 0px;", vec![tables.remove(0)]),
         ])]
     };
     frame_page("workspace-page-permissions", page)

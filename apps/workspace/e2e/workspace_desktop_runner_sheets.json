@@ -109,7 +109,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Type the name only."
+        "text": "Type the name, not the value."
       },
       {
         "op": "assert_response",

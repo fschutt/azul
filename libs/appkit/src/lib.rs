@@ -236,6 +236,8 @@ pub mod scrub;
 #[cfg(feature = "look")]
 pub mod l10n;
 #[cfg(feature = "look")]
+pub mod help;
+#[cfg(feature = "look")]
 pub mod look;
 #[cfg(feature = "look")]
 pub mod office;

@@ -193,10 +193,6 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-relay-note"
-      },
-      {
-        "op": "assert_exists",
         "selector": "#workspace-relay-test"
       },
       {

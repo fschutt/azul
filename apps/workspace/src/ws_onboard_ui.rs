@@ -159,9 +159,13 @@ fn page_of(m: &Manager, app: &RefAny, page: Page) -> Dom {
     let ws = &m.ws;
     let mut children = vec![
         muted(&t_args("azworkspace-ob-step", &[("n", Arg::from(page.number())), ("of", Arg::from(Page::ALL.len()))])),
-        pieces::block("font-size: 24px; font-weight: bold;", pieces::text(t(ws_onboard::title(page)))).with_id("workspace-ob-title"),
     ];
-    children.extend(ws_onboard::lead(page).map(|key| plain(&t(key))));
+    let title = pieces::block("font-size: 24px; font-weight: bold;", pieces::text(t(ws_onboard::title(page)))).with_id("workspace-ob-title");
+    match ws_onboard::beside(page) {
+        Beside::Nothing => children.push(title),
+        Beside::Shown(key) => children.extend([title, plain(&t(key))]),
+        Beside::Help(key) => children.push(azul_appkit::help::with_help(title, &t(key))),
+    }
     children.extend(content(m, app, page));
     if let Some(line) = notice_line(ws) {
         children.push(line);
@@ -223,7 +227,7 @@ fn content(m: &Manager, app: &RefAny, page: Page) -> Vec<Dom> {
             controls(vec![button(app, "azworkspace-vmp-tab", "workspace-ob-get-server", Act::OpenView(Section::Servers, ws.views_of(Section::Servers).iter().position(|view| *view == View::Order).unwrap_or(0)))]),
         ],
         Page::Key => {
-            let mut rows = vec![ws_servers::key_part(ws, app, true)];
+            let mut rows = vec![ws_servers::key_part(ws, app)];
             rows.extend(quick_line(m));
             rows.push(question_card(ws, app, page));
             rows
@@ -310,7 +314,6 @@ fn sign_in(ws: &Ws, domain: &str) -> Vec<Dom> {
     let line = |label: &str, value: &str, id: &str| pieces::flex_row("gap: 10px; align-items: baseline; flex-wrap: wrap;", vec![muted(&t(label)), code(value)]).with_id(id);
     vec![
         heading(&t("azworkspace-ob-signin-title")),
-        muted(&t("azworkspace-ob-signin-lead")),
         pieces::column(
             "gap: 4px;",
             vec![

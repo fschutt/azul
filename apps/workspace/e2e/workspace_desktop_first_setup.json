@@ -925,7 +925,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Sign in with a mail app"
+        "text": "Sign in with mail app"
       },
       {
         "op": "assert_response",

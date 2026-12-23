@@ -503,6 +503,7 @@ kit-bar-announce-results = { $count ->
     [one] 1 Ergebnis
    *[other] { $count } Ergebnisse
  }
+kit-help = Hilfe
 kit-bar-help-title = Die Befehle auflisten
 kit-bar-shortcuts-title = Die Tastenkürzel zeigen
 kit-arrive-too-large = { $name } ist zu groß ({ $size } MiB; erlaubt sind { $limit } MiB)
