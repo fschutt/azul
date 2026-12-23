@@ -1,10 +1,6 @@
 //! Small things every part of the mesh uses: the folder of its files and hex. The folder is a value that the commands pass down.
 
-use std::{
-    fs,
-    path::PathBuf,
-    sync::Arc,
-};
+use std::{path::PathBuf, sync::Arc};
 
 use azul_storage::{key_file::NoKeyring, keyring::KeyringStore};
 
@@ -212,7 +208,7 @@ impl Home {
         crate::private::make_folder(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
+            use std::{fs, os::unix::fs::PermissionsExt};
             fs::set_permissions(&self.dir, fs::Permissions::from_mode(0o700)).map_err(|e| format!("{}: {e} (the folder of the keys of this machine has to be closed to other users)", self.dir.display()))?;
         }
         Ok(())
