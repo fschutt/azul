@@ -36,8 +36,8 @@ fn bench() -> Bench {
     sim.put_record(&zone, "A", ZONE, "203.0.113.1", None, None);
     let net = VirtualNet::new();
     net.add("api.cloudflare.com", Arc::new(sim.clone()));
-    let mut ws = Ws::new(Services { http: Arc::new(net), ..Services::sample() });
-    ws.workspace = azworkspace_core::admin_model::sample();
+    let services = Services { http: Arc::new(net), ..Services::sample() };
+    let mut ws = Ws::with(std::path::PathBuf::from("/azworkspace-test-nothing-is-written-here"), azworkspace_core::admin_model::sample(), Limits::default(), services, None);
     let _there = ws.workspace.add_domain(ZONE, &Limits::default());
     ws.domain_open = Some(ZONE.to_string());
     Bench { ws, sim, zone }
