@@ -77,7 +77,7 @@ def main():
                 code = "no end in 900 s"
         text = out.read_text(errors="replace")
         good = code == 0 and text.rstrip().endswith("END 0 bad")
-        print("green" if good else "RED  ", group, text.count("\nok "), "ok", "" if good else f"exit {code}")
+        print("green" if good else "RED  ", group, sum(l.startswith("ok ") for l in text.splitlines()), "ok", "" if good else f"exit {code}")
         if not good:
             bad.append(group)
             lines = text.splitlines()

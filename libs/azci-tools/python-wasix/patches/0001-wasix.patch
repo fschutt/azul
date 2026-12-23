@@ -163,10 +163,10 @@ index f5cd73b..a1f6c93 100644
  #    else
  PLATFORM_TRIPLET=wasm32-wasi
 diff --git a/Modules/_posixsubprocess.c b/Modules/_posixsubprocess.c
-index 745160e..987253d 100644
+index 745160e..61d9200 100644
 --- a/Modules/_posixsubprocess.c
 +++ b/Modules/_posixsubprocess.c
-@@ -50,6 +50,20 @@
+@@ -50,6 +50,31 @@
  # define VFORK_USABLE 1
  #endif
  
@@ -180,6 +180,17 @@ index 745160e..987253d 100644
 +# define PyOS_BeforeFork()
 +# define PyOS_AfterFork_Parent()
 +# define PyOS_AfterFork_Child()
++# include <wasi/api.h>
++
++/* chdir() of the C library notes the directory in memory too, and the memory
++ * is the parent's. The runtime alone is told; exec() resolves names there. */
++static int
++wasix_child_chdir(const char *path)
++{
++    errno = __wasi_chdir(path);
++    return errno == 0 ? 0 : -1;
++}
++# define chdir wasix_child_chdir
 +#else
 +# define VFORK_ONLY 0
 +#endif
@@ -187,7 +198,7 @@ index 745160e..987253d 100644
  #if defined(__sun) && defined(__SVR4)
  /* readdir64 is used to work around Solaris 9 bug 6395699. */
  # define readdir readdir64
-@@ -752,12 +766,15 @@ child_exec(char *const exec_array[],
+@@ -752,12 +777,15 @@ child_exec(char *const exec_array[],
      if (child_umask >= 0)
          umask(child_umask);  /* umask() always succeeds. */
  
@@ -205,7 +216,7 @@ index 745160e..987253d 100644
          reset_signal_handlers(child_sigmask);
          if ((errno = pthread_sigmask(SIG_SETMASK, child_sigmask, NULL))) {
              goto error;
-@@ -1036,6 +1053,12 @@ subprocess_fork_exec_impl(PyObject *module, PyObject *process_args,
+@@ -1036,6 +1064,12 @@ subprocess_fork_exec_impl(PyObject *module, PyObject *process_args,
      int *c_fds_to_keep = NULL;
      Py_ssize_t fds_to_keep_len = PyTuple_GET_SIZE(py_fds_to_keep);
  
@@ -218,7 +229,7 @@ index 745160e..987253d 100644
      PyInterpreterState *interp = _PyInterpreterState_GET();
      if ((preexec_fn != Py_None) &&
          _PyInterpreterState_GetFinalizing(interp) != NULL)
-@@ -1230,8 +1253,8 @@ subprocess_fork_exec_impl(PyObject *module, PyObject *process_args,
+@@ -1230,8 +1264,8 @@ subprocess_fork_exec_impl(PyObject *module, PyObject *process_args,
  #ifdef VFORK_USABLE
      /* Use vfork() only if it's safe. See the comment above child_exec(). */
      sigset_t old_sigs;

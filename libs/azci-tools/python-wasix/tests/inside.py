@@ -50,6 +50,18 @@ def children():
     with open("relative.txt", "w") as f:
         f.write("1")
     check("a relative name in the parent after it", os.path.exists(os.path.join(here, "relative.txt")))
+    with open("sub/program", "w") as f:
+        f.write("#!/bin/sh\necho from $(pwd)\n")
+    os.chmod("sub/program", 0o755)
+    check("a relative program in the new cwd", sp.run(["./program"], cwd="sub", capture_output=True, text=True).stdout, f"from {here}/sub\n")
+    missed, end = [], threading.Event()
+
+    def look():
+        while not end.is_set():
+            os.path.exists("relative.txt") or missed.append(1)
+    t = threading.Thread(target=look)
+    t.start(), [child("pass", cwd="sub") for _ in range(20)], end.set(), t.join()
+    check("relative names in another thread meanwhile", len(missed), 0)
     check("env", child("import os; print(os.environ.get('A'), os.environ.get('HOME_X'))", env={**os.environ, "A": "b c"}).stdout, "b c None\n")
     r, w = os.pipe()
     code = "import os, sys; fd = int(sys.argv[1])\ntry: os.write(fd, b'passed'); print('open')\nexcept OSError as e: print(e.errno)"
@@ -166,7 +178,9 @@ def multiprocess():
 @group
 def database():
     import sqlite3
-    for mode in ("delete", "wal"):
+    # SQLite takes a folder as the lock on WASI, and no WAL: the other programs of the store do so too, and one database has one kind of lock
+    check("no WAL, and it says so", sqlite3.connect("wal.db").execute("pragma journal_mode=wal").fetchone()[0], "delete")
+    for mode in ("delete", "truncate"):
         name = f"{mode}.db"
         db = sqlite3.connect(name)
         check(f"journal {mode}", db.execute(f"pragma journal_mode={mode}").fetchone()[0], mode)
@@ -316,7 +330,7 @@ def variadic(lib):
 @group
 def without_readline():
     check("no readline", child("import readline").returncode, 1)
-    r = child("import pdb; pdb.run('x = 6 * 7')", input="n\nn\np x\nc\n")
+    r = child("import pdb; pdb.run('x = 6 * 7')", input="n\np x\nc\n")
     check("pdb", ("42" in r.stdout, r.returncode), (True, 0))
     r = child("import cmd\nclass C(cmd.Cmd):\n def do_twice(self, a): print(a * 2)\n def do_EOF(self, a): return True\nC().cmdloop()", input="twice ab\n")
     check("cmd", ("abab" in r.stdout, r.returncode), (True, 0))
@@ -348,13 +362,16 @@ def packages():
 def https():
     import ssl, urllib.request, urllib.error
     url = os.environ["HTTPS_URL"]
-    check("a good certificate", urllib.request.urlopen(url, timeout=30).read(), b"over TLS\n")
+    check("a good certificate", urllib.request.urlopen(url, timeout=30).read(), b"over TLS\n")  # by SSL_CERT_FILE, as azci sets it
+
+    def refused(name, url, authority):
+        context = ssl.create_default_context(cafile=authority)
+        e = raises(name, urllib.error.URLError, urllib.request.urlopen, url, timeout=30, context=context)
+        check("why: " + str(getattr(e, "reason", None)), isinstance(getattr(e, "reason", None), ssl.SSLCertVerificationError), True)
     os.environ["SSL_CERT_FILE"] = os.path.abspath("tls/other.pem")
-    e = raises("a certificate of another authority", urllib.error.URLError, urllib.request.urlopen, url, timeout=30)
-    check("why", isinstance(getattr(e, "reason", None), ssl.SSLCertVerificationError), True)
-    os.environ["SSL_CERT_FILE"] = os.path.abspath("tls/ca.pem")
-    e = raises("a certificate of another name", urllib.error.URLError, urllib.request.urlopen, url.replace("localhost", "127.0.0.1"), timeout=30)
-    check("why", isinstance(getattr(e, "reason", None), ssl.SSLCertVerificationError), True)
+    refused("a certificate of another authority", url, None)
+    refused("the same, the authority named", url, "tls/other.pem")
+    refused("a certificate of another name", url.replace("localhost", "127.0.0.1"), "tls/ca.pem")
 
 
 @group

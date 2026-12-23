@@ -12,6 +12,7 @@ folder() { local d; for d in "$TOP/$1"*/; do [ -d "$d" ] && { echo "${d%/}"; ret
 run() { local log="$TOP/$1.log"; shift; "$@" > "$log" 2>&1 || { grep -m 40 -E 'error|undefined|Error' "$log" >&2; echo "--"; tail -n 15 "$log" >&2; echo "python: $* failed" >&2; exit 4; }; }
 # exceptions carry setjmp, vfork and the errors of C++ wheels; a program that loads libraries is position independent
 export WASIXCC_WASM_EXCEPTIONS=yes WASIXCC_PIC=yes WASIXCC_AUTOCONF_WORKAROUNDS=yes
+export SOURCE_DATE_EPOCH="$(stat -c %Y "$SRC/configure")" # the time that sys.version names
 OPT="-O3 -g0 -pthread -ffile-prefix-map=$TOP=."
 HOST=(--host=wasm32-unknown-wasi --build=x86_64-pc-linux-gnu)
 export AR=wasixar RANLIB=wasixranlib NM=wasixnm
