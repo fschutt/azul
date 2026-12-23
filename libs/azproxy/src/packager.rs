@@ -258,7 +258,7 @@ fn package_as(home: &Home, request: &FolderRequest<'_>, limits: &SdtLimits, keys
     };
     let asked = pack::Request { folder: request.folder, out: request.out, version: request.version, allow: request.allow, now: request.now, until, generator: &generator, program_version: PROGRAM_VERSION, browser: browser.as_ref().map(|browser| browser as &dyn pack::ForBrowser) };
     #[cfg(feature = "smaller")]
-    let smaller = crate::package::smaller::Smaller::new(Some(home.dir()));
+    let smaller = azlin_optimize::site::Smaller::new(Some(home.dir()));
     #[cfg(feature = "smaller")]
     let optimizer: Option<&dyn pack::Optimizer> = Some(&smaller);
     #[cfg(not(feature = "smaller"))]
