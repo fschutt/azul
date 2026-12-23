@@ -805,3 +805,33 @@ fn the_documents_stylesheet_is_saved_in_document_json_and_loads_back_into_the_wi
     let doc = read_json(&root.path().join("document.json"));
     assert_eq!(doc["stylesheet"], "#box { width: 123px; }", "{doc}");
 }
+
+/// A library in a file that carries the name of the built-in one took its place, and the
+/// palette of AzBuilder had lost every component.
+#[test]
+fn a_file_does_not_take_the_place_of_the_built_in_components() {
+    let library = |name: &str| {
+        serde_json::json!({
+            "op": "import_component_library",
+            "library": { "name": name, "version": "1.0", "description": "", "components": [
+                { "name": "mine", "display_name": "Mine" }
+            ] }
+        })
+    };
+    let result = run(
+        "import_over_the_builtins",
+        true,
+        vec![
+            library("builtin"),
+            serde_json::json!({ "op": "builder_insert", "parent": 0, "component": "div" }),
+            library("mylib"),
+            library("mylib"),
+        ],
+    );
+    let of = |i: usize| result.steps.iter().find(|s| s.step_index == i).expect("the step ran");
+    assert_eq!(of(0).status, "fail", "{}", failures(&result));
+    assert!(of(0).error.as_deref().unwrap_or_default().contains("another name"), "{}", failures(&result));
+    assert_eq!(of(1).status, "pass", "the built-in div is still there: {}", failures(&result));
+    assert_eq!(of(2).status, "pass", "{}", failures(&result));
+    assert_eq!(of(3).status, "pass", "a library of a file is replaced by its next file: {}", failures(&result));
+}
