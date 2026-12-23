@@ -11,6 +11,23 @@ fn texts(doc: &RichTextDoc) -> Vec<String> {
     doc.blocks().iter().map(RichBlock::flat).collect()
 }
 
+/// Two people write at one place, a letter each in turn, and each hears the other's letter before the next one: two
+/// whole words come out, in whichever order.
+#[test]
+fn two_words_at_one_place_stay_whole() {
+    let mut text = "say ".to_string();
+    let mut carets = [4, 4];
+    for (one, two) in "anna".chars().zip("BENN".chars()) {
+        for (me, letter) in [(0, one), (1, two)] {
+            let old = doc(&[&text]);
+            text.insert(carets[me], letter);
+            carets[me] += 1;
+            carets[1 - me] = place_after(old.blocks(), doc(&[&text]).blocks(), (0, carets[1 - me])).1;
+        }
+    }
+    assert!(text == "say annaBENN" || text == "say BENNanna", "{text}");
+}
+
 /// The place marked `|` in `before` is the one marked in `after`, whatever the other person did.
 fn moves(before: &[&str], after: &[&str]) {
     let find = |texts: &[&str]| {
@@ -28,7 +45,10 @@ fn a_caret_stays_at_its_letter() {
     moves(&["one", "t|wo"], &["new", "one", "t|wo"]);
     moves(&["one", "t|wo", "three"], &["t|wo"]);
     moves(&["one", "t|wo"], &["one", "a t|wo b"]);
-    moves(&["one", "two|"], &["one", "two more|"]);
+    // Somebody writes on right where it is: the next letter of this person stands behind their own last one.
+    moves(&["one", "two|"], &["one", "two| more"]);
+    moves(&["one", "|two"], &["one", "|more two"]);
+    moves(&["one", "|"], &["one", "|two"]);
     // Several changes at once, above it and below it.
     moves(&["one", "two", "th|ree", "four", "five"], &["one!", "two", "th|ree", "x", "four", "five!"]);
     // Its paragraph is split, or joined to another one.

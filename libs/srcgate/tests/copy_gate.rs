@@ -84,6 +84,7 @@ static KNOWN: &[Known] = &[
     known("libs/forge-ui", 37, 12),
     known("libs/importer", 0, 0),
     known("libs/room-core", 0, 0),
+    known("libs/together-ui", 0, 0),
 ];
 
 /// One finding in the tree.

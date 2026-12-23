@@ -38,6 +38,8 @@ pub(crate) enum Action {
     Pin,
     /// The open page's versions.
     History,
+    /// The Share sheet of the open page: who writes in it, and the links to it.
+    Share,
     ExportPdf,
     ExportMarkdown,
     /// The open page as plain text: the title, then the words without any marks.
@@ -193,6 +195,7 @@ pub(crate) fn run_on(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny, ac
         Action::ImportOther => crate::import_other::open(info, app, s),
         Action::Pin => return ui::toggle_pin(info, app, s),
         Action::History => ui_history::show_history(info, app, s),
+        Action::Share => return azlin_together_ui::program::toggle_sheet(s),
         Action::Trash => {
             let Some(id) = s.open.clone() else {
                 return Update::DoNothing;
