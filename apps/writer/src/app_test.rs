@@ -192,6 +192,20 @@ fn the_close_question_is_about_changes_that_no_write_carries() {
 }
 
 #[test]
+fn what_an_undo_took_back_does_not_stay_in_the_file_when_it_was_on_its_way_there() {
+    let mut st = state();
+    st.open.push(saved("a", "one\n\ntwo"));
+    st.pending_saves.push(("a".to_string(), saved("x", "one").saved));
+    // The window has the text of the file again, and the file is about to get the shorter one.
+    assert!(!st.any_dirty() && st.is_to_be_written(&st.open[0]) && st.has_unwritten_changes());
+    st.queued_saves.push(("a".to_string(), st.open[0].markdown(), 3));
+    assert!(!st.has_unwritten_changes());
+    st.queued_saves.clear();
+    st.discard_document();
+    assert!(!st.has_unwritten_changes(), "\"Don't Save\" leaves nothing to ask about");
+}
+
+#[test]
 fn a_text_is_written_by_itself_when_it_rests_and_at_the_latest_after_half_a_minute() {
     assert!(!autosave_due(AUTOSAVE_TICKS - 1, AUTOSAVE_REST_TICKS, false), "not so soon after the last time");
     assert!(autosave_due(AUTOSAVE_TICKS, AUTOSAVE_REST_TICKS, false));
@@ -288,6 +302,28 @@ fn a_document_closed_while_it_is_being_written_goes_on_only_with_the_file_it_was
     let mut st = closed();
     st.closed_files.insert(String::from("a"), ClosedFile { text: String::new(), by: Writers::One });
     assert_eq!((st.meets("a", ""), st.meets("a", &file)), (Meets::Parts, Meets::Parts));
+}
+
+#[test]
+fn a_shared_document_opened_again_while_it_is_being_written_is_not_put_on_top_of_its_older_file() {
+    use azlin_together_ui::program::Program as _;
+    let mut st = state();
+    st.pending_saves.push((String::from("a"), saved("x", "one and two").saved));
+    st.closed_files.insert(String::from("a"), ClosedFile { text: saved("x", "one").saved, by: Writers::Several });
+    let model = st.reopened("a").expect("on its way");
+    st.open.push(model);
+    // (The others have "and two": with the older file it would go to them once more.)
+    assert!(st.older_file("a").is_none() && !st.open[0].is_dirty());
+}
+
+#[test]
+fn a_document_that_was_deleted_comes_back_only_when_it_is_shown_again() {
+    let mut st = state();
+    st.pending_saves.push((String::from("a"), String::from("one\n")));
+    st.deleted.push(String::from("a"));
+    assert!(st.reopened("a").is_none());
+    assert!(crate::commands::show_document(&mut st, typed("a", "from its link")));
+    assert!(st.deleted.is_empty(), "its next write stays");
 }
 
 #[test]

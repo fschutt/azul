@@ -499,27 +499,41 @@ impl AppState {
         self.queued_text(id).or_else(|| self.pending_saves.iter().find(|(i, _)| i == id).map(|(_, text)| text.as_str()))
     }
 
-    /// Document `id` as it is on its way to its file, for a person who opens it again right after it was closed. It has changes until the
-    /// write lands: the file may be another one by now.
+    /// Document `id` as it is on its way to its file, for a person who opens it again right after it was closed (`None`: it is not on its way,
+    /// or it was deleted). It has changes until the write lands: the file may be another one by now.
     #[must_use]
     pub fn reopened(&mut self, id: &str) -> Option<DocumentModel> {
+        if self.deleted.iter().any(|gone| gone == id) {
+            return None;
+        }
         let text = self.text_on_its_way(id)?.to_string();
         let doc = azul::widgets::RichTextDoc::create_from_markdown(text);
         let mut model = DocumentModel::from_doc(id.to_string(), doc, String::new());
+        let by = self.closed_files.get(id).map_or(Writers::One, |known| known.by);
         self.give_origin_back(&mut model);
+        match by {
+            Writers::One => {}
+            // The others have the text already, and the mark is that of this text: what the file has is no older version to put it on top of.
+            Writers::Several => model.saved = model.markdown(),
+        }
         Some(model)
+    }
+
+    /// Whether the file of `doc` has another text than the window, also once the writes on their way have landed. (After an undo the window
+    /// can have the text of the file again, while the one that was taken back is on its way there.)
+    #[must_use]
+    pub fn is_to_be_written(&self, doc: &DocumentModel) -> bool {
+        match self.text_on_its_way(&doc.id) {
+            Some(text) => !doc.is_read_only() && doc.markdown() != text,
+            None => doc.is_dirty(),
+        }
     }
 
     /// Some open document has changes that no file has and no write carries: what the close question is about. Changes that are being
     /// written only need the window to wait for them.
     #[must_use]
     pub fn has_unwritten_changes(&self) -> bool {
-        self.open.iter().filter(|d| d.is_dirty()).any(|doc| {
-            let markdown = doc.markdown();
-            let queued = self.queued_saves.iter().find(|(i, ..)| *i == doc.id).map(|(_, text, _)| text);
-            let sent = self.pending_saves.iter().find(|(i, _)| *i == doc.id).map(|(_, text)| text);
-            queued.or(sent) != Some(&markdown)
-        })
+        self.open.iter().any(|doc| self.is_to_be_written(doc))
     }
 
     /// A save of document `id` is on the way.
@@ -582,7 +596,8 @@ impl AppState {
     /// right after and judges that close by the DOM rebuilt from this
     /// state, so nothing may be left to save here.
     pub fn discard_document(&mut self) {
-        self.open.retain(|d| !d.is_dirty());
+        let open = std::mem::take(&mut self.open);
+        self.open = open.into_iter().filter(|doc| !doc.is_dirty() && !self.is_to_be_written(doc)).collect();
         self.active = self.active.min(self.open.len().saturating_sub(1));
         self.asking_close = false;
     }

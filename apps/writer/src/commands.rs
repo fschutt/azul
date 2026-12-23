@@ -252,7 +252,7 @@ pub(crate) fn autosave(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny)
 pub fn save_all(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, tag: u64) {
     sync_doc(st, info);
     let dirty: Vec<usize> = (0..st.open.len())
-        .filter(|&i| st.open[i].is_dirty() || st.open[i].is_mark_old)
+        .filter(|&i| st.is_to_be_written(&st.open[i]) || st.open[i].is_mark_old)
         .collect();
     for index in dirty {
         save_at(st, info, app, index, tag);
@@ -293,7 +293,7 @@ fn share_document(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, inde
 fn save_if_dirty(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
     sync_doc(st, info);
     let index = st.active;
-    if st.is_dirty() {
+    if st.doc().is_some_and(|doc| st.is_to_be_written(doc)) {
         save_at(st, info, app, index, storage::tag::SAVE);
     }
 }
@@ -309,6 +309,8 @@ pub fn is_pristine(doc: &DocumentModel) -> bool {
 /// with this id that is open already is replaced by it (it was read again from its file). `false`
 /// when [`docs::MAX_OPEN_DOCS`] are open: nothing opens, the notice says so.
 pub fn show_document(st: &mut AppState, doc: DocumentModel) -> bool {
+    // (It is there again: its next write is not taken back.)
+    st.deleted.retain(|gone| *gone != doc.id);
     // the untouched blank document of a new window makes room for the document that replaces it
     if let Some(at) = st.open.iter().position(|d| d.id == doc.id) {
         st.open[at] = doc;
@@ -922,7 +924,7 @@ fn close_at(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, index: usi
     if index == st.active {
         sync_doc(st, info);
     }
-    if st.open[index].is_dirty() {
+    if st.is_to_be_written(&st.open[index]) {
         save_at(st, info, app, index, storage::tag::SAVE);
     }
     // the Word file waits with the text until it has landed

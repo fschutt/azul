@@ -572,15 +572,12 @@ pub extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                         let unwritten = st.pending_saves.iter().position(|(i, _)| *i == id).map(|at| st.pending_saves.remove(at).1);
                         if let Some(markdown) = unwritten {
                             st.keep_unwritten(&id, &markdown);
-                            // (Only its mark was new: it is tried again with the others that failed.)
-                            if let Some(doc) = st.open.iter_mut().find(|d| d.id == id && d.saved == markdown) {
-                                doc.saved.clear();
-                            }
                         }
                         st.close_after_save = false;
                         if let Some(doc) = st.open.iter_mut().find(|d| d.id == id) {
                             doc.save_failed = true;
-                            doc.is_mark_old = !doc.saved.is_empty() && st.shared.of(&id).is_some();
+                            // (It is tried again, also when only its mark was new.)
+                            doc.is_mark_old = !doc.saved.is_empty();
                         }
                         st.notice = azul_appkit::l10n::t_args(
                             "azwriter-doc-unsaved",
