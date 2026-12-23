@@ -629,6 +629,36 @@ pub(crate) const fn camera_of(key: u64) -> Tile {
     Tile { key, kind: TileKind::Camera }
 }
 
+/// Who is reported: the name and the safety code of the device, where it is known.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Reported {
+    pub name: String,
+    pub code: String,
+}
+
+/// What the email about a person of the call says.
+pub(crate) fn report_of(s: &MeetState, who: &Reported) -> azul_appkit::abuse::Report {
+    azul_appkit::abuse::Report {
+        app: "AzMeet",
+        room: crate::call_room_id(s).unwrap_or_default(),
+        person: who.code.clone(),
+        name: who.name.clone(),
+        ..azul_appkit::abuse::Report::default()
+    }
+}
+
+/// "Report" beside a person: an email to the address for abuse opens in the mail program ([`azul_appkit::abuse`]).
+pub(crate) extern "C" fn on_report(mut data: RefAny, _info: CallbackInfo) -> Update {
+    let Some((mut app, who)) = data.downcast_ref::<About<Reported>>().map(|a| (a.app.clone(), a.what.clone())) else {
+        return Update::DoNothing;
+    };
+    with(&mut app, |s| {
+        if !azul_appkit::abuse::open(&report_of(s, &who)) {
+            s.notice = Phrase::new(azul_appkit::abuse::NO_MAIL_KEY).arg("address", azul_appkit::abuse::ADDRESS).into();
+        }
+    })
+}
+
 #[cfg(test)]
 #[path = "call_ui_test.rs"]
 mod call_ui_test;
