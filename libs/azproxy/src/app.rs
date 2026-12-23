@@ -48,6 +48,7 @@ use crate::{
         serve::Found,
     },
     numbers,
+    outage::{self, Sent},
     peers::{
         hub::Hub,
         pass::{self, Ran},
@@ -773,8 +774,8 @@ fn in_outage(claim: &Claim, site: &Arc<Site>, head: &[u8], private: bool, secure
         }
     });
     let headers = |copy: &kept::copy::Copy| copy.parts.headers.iter().chain(&copy.parts.added).cloned().collect::<Vec<_>>();
-    copy.and_then(|copy| crate::outage::copy(&copy.parts.plain, &copy.parts.content_type, &headers(&copy), language, head_only, now))
-        .unwrap_or_else(|| crate::outage::refusal(language, kept::changes(&claim.request.method), head_only, now))
+    copy.and_then(|copy| outage::copy(&copy.parts.plain, &copy.parts.content_type, &headers(&copy), language, head_only, now))
+        .unwrap_or_else(|| outage::refusal(language, Sent::unasked(&claim.request.method), head_only, now))
 }
 
 /// The app of a site, asked by the server itself for the pages that it keeps ([`crate::kept`]).
@@ -1118,7 +1119,7 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
                 return true;
             }
             // The database went away a moment ago, and nobody knows it yet: what the app would say to a stranger now is no page of the site.
-            _ if missed(&claim.shared) != before => return refuse(crate::outage::refusal(claim.request.header("Accept-Language"), false, ask.head_only, now), wire),
+            _ if missed(&claim.shared) != before => return refuse(outage::refusal(claim.request.header("Accept-Language"), Sent::Nothing, ask.head_only, now), wire),
             Found::Bytes(_) | Found::Ask => {}
         }
     }
@@ -1153,10 +1154,14 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
     let cell = RefCell::new(&mut *wire);
     let mut reader = BufReader::new(Cursor::new(rest).chain(WireReader { wire: &cell, seconds: read_seconds }));
     let mut writer = numbers::look::Look::new(WireWriter { wire: &cell }, started);
-    let Ran { relayed, same } = run_app(claim.hub.as_ref(), &claim.socket, &site, &claim.request, private, &mut reader, &mut writer, &passed);
+    let mut outlet = outage::Outlet::new(&mut writer, &claim.request, &added, || missed(&claim.shared));
+    let Ran { relayed, same } = run_app(claim.hub.as_ref(), &claim.socket, &site, &claim.request, private, &mut reader, &mut outlet, &passed);
+    // No version is at fault when the database went, on this server or on the one that ran the app.
+    let fault = if same && !is_away(&claim.shared) { fault_of(&relayed) } else { Fault::None };
+    let relayed = outlet.end(relayed);
     // What the proxy refused by itself (a body that is too large, an app that starts) is no answer of the app.
     let way = if relayed.refused { Way::File } else { Way::App { asked } };
-    count(relayed.version.unwrap_or(site.version), relayed.status, way, if same { fault_of(&relayed) } else { Fault::None });
+    count(relayed.version.unwrap_or(site.version), relayed.status, way, fault);
     numbers::of_app(claim, address, relayed.status, writer.kind(), relayed.bytes, writer.made_in(), if relayed.refused { numbers::Made::Before } else { numbers::Made::Server });
     if kept::changes(&claim.request.method) && relayed.status < 400 && !relayed.refused {
         kept.changed();
