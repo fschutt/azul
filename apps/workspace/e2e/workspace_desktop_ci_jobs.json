@@ -69,7 +69,7 @@
       {
         "op": "assert_response",
         "path": "result.view",
-        "equals": "ci-jobs"
+        "equals": "cijobs"
       },
       {
         "op": "azworkspace_state"

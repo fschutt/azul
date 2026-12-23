@@ -29,10 +29,11 @@ const DEEPEST_YAML: usize = 64;
 const MOST_JOBS: usize = 1_000;
 const MOST_EXPANDED: usize = 5_000;
 const MOST_STEPS: usize = 2_000;
-/// What the jobs of a file weigh with every cell of their matrices ([`weight`]), called files included: each cell has a copy of its own.
-const MOST_WEIGHT: usize = 2_000_000;
-/// How often the jobs of a file wait for one another, every cell counted.
-const MOST_NEEDS: usize = 1_000_000;
+/// The bytes that the jobs of a file take with every cell of their matrices and with their `${{ }}` filled in, called files included: each cell
+/// has a copy of its own.
+const MOST_BYTES: usize = 128 << 20;
+/// The bytes of one matrix as written ([`weight`]): a cell can have a copy of nearly all of it.
+const LARGEST_MATRIX: usize = 2 << 20;
 /// GitHub's own limit for the cells of one matrix.
 pub const MOST_CELLS: usize = 256;
 const DEEPEST_ACTION: usize = 5;
@@ -318,7 +319,7 @@ pub struct Workflow {
     /// What the file was read for: the event and, for a dispatch, every input with the value it has (given, or the default
     /// of the file). Empty when the reader was told nothing about the run.
     pub facts: Context,
-    /// What its jobs weigh with every cell, against [`MOST_WEIGHT`].
+    /// The bytes that its jobs take, against [`MOST_BYTES`].
     pub weight: usize,
 }
 
@@ -540,12 +541,12 @@ fn defaults_of(yaml: Option<&Yaml>, outer: &Defaults) -> Defaults {
 }
 
 /// The `env` of a workflow, job or step, as text. A value that needs the run stays out.
-fn env_of(yaml: Option<&Yaml>, context: &Context) -> BTreeMap<String, String> {
+fn env_of(yaml: Option<&Yaml>, context: &Context, room: &Room) -> BTreeMap<String, String> {
     let mut env = BTreeMap::new();
     for (key, value) in yaml.and_then(Yaml::as_mapping).into_iter().flatten().take(MOST_ENV) {
         let (Some(key), Some(text)) = (key.as_str(), scalar_text(value)) else { continue };
         let known = if text.contains("${{") {
-            expr::interpolate(&text, context).text()
+            room.known(&text, context)
         } else {
             Some(text)
         };
@@ -558,12 +559,12 @@ fn env_of(yaml: Option<&Yaml>, context: &Context) -> BTreeMap<String, String> {
 
 /// The `env` of a workflow, job or step that `env_of` leaves out: its value needs the run. The text is as written, with
 /// the parts that are known filled in.
-fn env_open_of(yaml: Option<&Yaml>, context: &Context) -> BTreeMap<String, String> {
+fn env_open_of(yaml: Option<&Yaml>, context: &Context, room: &Room) -> BTreeMap<String, String> {
     let mut open = BTreeMap::new();
     for (key, value) in yaml.and_then(Yaml::as_mapping).into_iter().flatten().take(MOST_ENV) {
         let (Some(key), Some(text)) = (key.as_str(), scalar_text(value)) else { continue };
         if text.contains("${{") && expr::interpolate(&text, context).text().is_none() {
-            open.insert(key.to_string(), expr::fill(&text, context));
+            open.insert(key.to_string(), room.fill(&text, context));
         }
     }
     open
@@ -582,8 +583,43 @@ fn put_env(context: &mut Context, yaml: Option<&Yaml>, known: &BTreeMap<String, 
     }
 }
 
+/// The bytes that the jobs of a file took so far, against [`MOST_BYTES`]. The file is refused when it is full; until then nothing large is made.
+#[derive(Default)]
+struct Room(std::cell::Cell<usize>);
+
+impl Room {
+    fn take(&self, bytes: usize) {
+        self.0.set(self.0.get().saturating_add(bytes));
+    }
+
+    fn is_full(&self) -> bool {
+        self.0.get() > MOST_BYTES
+    }
+
+    /// [`expr::fill`]. The text stays as written when the room is full.
+    fn fill(&self, text: &str, context: &Context) -> String {
+        if self.is_full() {
+            return text.to_string();
+        }
+        let made = expr::fill(text, context);
+        self.take(made.len());
+        made
+    }
+
+    /// [`expr::interpolate`]. `None` for a text that is not known, and for every one when the room is full.
+    fn known(&self, text: &str, context: &Context) -> Option<String> {
+        if self.is_full() {
+            return None;
+        }
+        let made = expr::interpolate(text, context).text()?;
+        self.take(made.len());
+        Some(made)
+    }
+}
+
 struct Reader<'a> {
     options: &'a Options,
+    room: Room,
     diagnostics: Vec<String>,
     actions: BTreeMap<String, LocalAction>,
 }
@@ -609,7 +645,13 @@ impl Reader<'_> {
             self.note(format!("{} steps in one job, only the first {MOST_STEPS} are read", list.len()));
         }
         let mut steps = Vec::new();
+        let copied = 2 * [&defaults.shell, &defaults.directory].into_iter().flatten().map(String::len).sum::<usize>();
         for step in list.iter().take(MOST_STEPS) {
+            self.room.take(copied);
+            if self.room.is_full() {
+                // the file is refused
+                break;
+            }
             steps.push(self.step(step, context, defaults, depth));
         }
         steps
@@ -626,12 +668,12 @@ impl Reader<'_> {
         };
         let own_env = get(step, "env");
         let mut context = context.clone();
-        let env = env_of(own_env, &context);
-        let env_open = env_open_of(own_env, &context);
+        let env = env_of(own_env, &context, &self.room);
+        let env_open = env_open_of(own_env, &context, &self.room);
         put_env(&mut context, own_env, &env);
         let what = if let Some(script) = get(step, "run").and_then(text_of) {
             let shell = get(step, "shell").and_then(text_of).or_else(|| defaults.shell.clone());
-            let script = expr::fill(&script, &context);
+            let script = self.room.fill(&script, &context);
             What::Run { script, shell }
         } else if let Some(uses) = get(step, "uses").and_then(text_of) {
             let (action, version) = match uses.split_once('@') {
@@ -649,7 +691,7 @@ impl Reader<'_> {
                 .take(MOST_ENV)
             {
                 if let (Some(key), Some(text)) = (key.as_str(), scalar_text(value)) {
-                    with.insert(key.to_string(), expr::fill(&text, &context));
+                    with.insert(key.to_string(), self.room.fill(&text, &context));
                 }
             }
             What::Uses { action, version, with }
@@ -659,7 +701,7 @@ impl Reader<'_> {
         Step {
             name: get(step, "name")
                 .and_then(text_of)
-                .map(|name| expr::fill(&name, &context))
+                .map(|name| self.room.fill(&name, &context))
                 .unwrap_or_default(),
             id: get(step, "id").and_then(text_of),
             conditional: get(step, "if").is_some(),
@@ -671,7 +713,7 @@ impl Reader<'_> {
             working_directory: get(step, "working-directory")
                 .and_then(text_of)
                 .or_else(|| defaults.directory.clone())
-                .map(|directory| expr::fill(&directory, &context)),
+                .map(|directory| self.room.fill(&directory, &context)),
             continue_on_error: get(step, "continue-on-error").and_then(Yaml::as_bool) == Some(true),
             raw: Raw { step: step.clone(), shell: defaults.shell.clone(), directory: defaults.directory.clone() },
         }
@@ -717,6 +759,10 @@ impl Reader<'_> {
             self.note(format!("{path}: action.yml is nested too deep"));
             return;
         }
+        self.room.take(weight(&yaml));
+        if self.room.is_full() {
+            return;
+        }
         let using = get(&yaml, "runs")
             .and_then(|r| get(r, "using"))
             .and_then(text_of)
@@ -737,7 +783,7 @@ impl Reader<'_> {
 }
 
 /// `services:` of a job, with what is known filled in. A service without an image is left out, as at GitHub.
-fn services_of(yaml: Option<&Yaml>, context: &Context) -> Vec<crate::services::Service> {
+fn services_of(yaml: Option<&Yaml>, context: &Context, room: &Room) -> Vec<crate::services::Service> {
     let mut next = crate::services::first_port();
     let mut out = Vec::new();
     let odd = |why: &str| crate::services::Service { odd: Some(why.to_string()), ..Default::default() };
@@ -750,8 +796,8 @@ fn services_of(yaml: Option<&Yaml>, context: &Context) -> Vec<crate::services::S
             out.push(odd("a service has a name of letters, digits, - and _"));
             continue;
         };
-        let Some(Image { name, .. }) = image_of(one, context) else { continue };
-        let fill = |yaml: &Yaml| text_of(yaml).map(|text| expr::fill(&text, context));
+        let Some(Image { name, .. }) = image_of(one, context, room) else { continue };
+        let fill = |yaml: &Yaml| text_of(yaml).map(|text| room.fill(&text, context));
         let env = get(one, "env").and_then(Yaml::as_mapping).into_iter().flatten().take(MOST_ENV);
         let texts: Vec<String> = get(one, "ports").and_then(Yaml::as_sequence).into_iter().flatten().take(MOST_ENV).filter_map(fill).collect();
         out.push(crate::services::Service {
@@ -776,8 +822,8 @@ pub struct Image {
 }
 
 /// `container:` as a name or as a table. An empty name is no container, as on GitHub (`container: ${{ matrix.image }}` of a cell without one).
-fn image_of(yaml: &Yaml, context: &Context) -> Option<Image> {
-    let fill = |yaml: &Yaml| text_of(yaml).map(|text| expr::fill(&text, context));
+fn image_of(yaml: &Yaml, context: &Context, room: &Room) -> Option<Image> {
+    let fill = |yaml: &Yaml| text_of(yaml).map(|text| room.fill(&text, context));
     if !yaml.is_mapping() {
         return fill(yaml).filter(|name| !name.is_empty()).map(|name| Image { name, flags: Vec::new() });
     }
@@ -798,7 +844,7 @@ fn image_of(yaml: &Yaml, context: &Context) -> Option<Image> {
 /// The steps of a composite action, as `action.yml` lists them. Nothing in them is known yet: they are read again when they run.
 pub fn steps_of(list: &[Yaml]) -> Vec<Step> {
     let options = Options::default();
-    let mut reader = Reader { options: &options, diagnostics: Vec::new(), actions: BTreeMap::new() };
+    let mut reader = Reader { options: &options, room: Room::default(), diagnostics: Vec::new(), actions: BTreeMap::new() };
     reader.steps(Some(&Yaml::Sequence(list.to_vec())), &Context::new(), &Defaults::default(), DEEPEST_ACTION)
 }
 
@@ -825,16 +871,13 @@ pub fn bind_inputs(action: &LocalAction, with: &BTreeMap<String, String>) -> BTr
     bound
 }
 
-fn labels_of(runs_on: Option<&Yaml>, context: &Context) -> Vec<String> {
+fn labels_of(runs_on: Option<&Yaml>, context: &Context, room: &Room) -> Vec<String> {
     let raw: Vec<String> = match runs_on {
         Some(Yaml::Mapping(_)) => texts(runs_on.and_then(|r| get(r, "labels"))),
         other => texts(other),
     };
     raw.iter()
-        .map(|label| match expr::interpolate(label, context).text() {
-            Some(text) => text,
-            None => label.clone(),
-        })
+        .map(|label| room.known(label, context).unwrap_or_else(|| label.clone()))
         .collect()
 }
 
@@ -1050,7 +1093,7 @@ fn read_inner(text: &str, file: &str, options: &Options, top: bool) -> Result<Wo
     if jobs.len() > MOST_JOBS {
         return Err(format!("{file}: {} jobs, more than {MOST_JOBS}", jobs.len()));
     }
-    let mut reader = Reader { options, diagnostics: Vec::new(), actions: BTreeMap::new() };
+    let mut reader = Reader { options, room: Room::default(), diagnostics: Vec::new(), actions: BTreeMap::new() };
     let mut run_facts = options.facts.clone();
     if !top {
         complete_call(&yaml, &mut run_facts);
@@ -1071,8 +1114,8 @@ fn read_inner(text: &str, file: &str, options: &Options, top: bool) -> Result<Wo
     }
     let mut base = run_facts.clone();
     let workflow_env_yaml = get(&yaml, "env");
-    let workflow_env = env_of(workflow_env_yaml, &base);
-    let workflow_env_open = env_open_of(workflow_env_yaml, &base);
+    let workflow_env = env_of(workflow_env_yaml, &base, &reader.room);
+    let workflow_env_open = env_open_of(workflow_env_yaml, &base, &reader.room);
     put_env(&mut base, workflow_env_yaml, &workflow_env);
     let workflow_defaults = defaults_of(get(&yaml, "defaults"), &Defaults::default());
 
@@ -1085,7 +1128,10 @@ fn read_inner(text: &str, file: &str, options: &Options, top: bool) -> Result<Wo
     };
     out.events = events_of(&yaml);
 
-    let weight_of_env = workflow_env_yaml.map_or(0, weight);
+    // a called file is read once more for each cell that calls it
+    reader.room.take(text.len());
+    // each job has the variables of the file twice: as its own, and as what is known in it
+    let shared = workflow_env_yaml.map_or(0, weight) + 2 * out.env.values().chain(workflow_env_open.values()).map(String::len).sum::<usize>();
     // a job can read the ref through a variable of the whole file
     let env_speaks = holds_the_ref(workflow_env_yaml);
     // (key, needs as written) for each expanded job
@@ -1094,6 +1140,7 @@ fn read_inner(text: &str, file: &str, options: &Options, top: bool) -> Result<Wo
         let Some(key) = key.as_str() else { continue };
         let matrix = get(job, "strategy").and_then(|s| get(s, "matrix"));
         let expanded = match matrix {
+            Some(matrix) if weight(matrix) > LARGEST_MATRIX => return Err(format!("{file}: the matrix of job {key} is too large")),
             Some(matrix) => expand_matrix(matrix),
             None => Matrix { cells: vec![Vec::new()], dynamic: false, partial: Vec::new(), error: None },
         };
@@ -1116,11 +1163,11 @@ fn read_inner(text: &str, file: &str, options: &Options, top: bool) -> Result<Wo
             reader.note(format!("job {key}: the matrix has no cells"));
         }
         let needed = texts(get(job, "needs"));
-        let each = weight(job) + weight_of_env;
+        let each = weight(job) + shared;
         for cell in &cells {
-            out.weight += each;
-            if out.weight > MOST_WEIGHT {
-                return Err(format!("{file}: the matrices make it too large: job {key} with {} cells", cells.len()));
+            reader.room.take(each);
+            if reader.room.is_full() {
+                return Err(too_large(file, key, cells.len()));
             }
             if out.jobs.len() >= MOST_EXPANDED {
                 reader.note(format!("more than {MOST_EXPANDED} jobs after the matrices, the rest are not read"));
@@ -1133,7 +1180,7 @@ fn read_inner(text: &str, file: &str, options: &Options, top: bool) -> Result<Wo
                     context.set_matrix_unknown(axis);
                 }
             }
-            let labels = labels_of(get(job, "runs-on"), &context);
+            let labels = labels_of(get(job, "runs-on"), &context, &reader.room);
             let platform = Platform::from_labels(&labels);
             if let Some(os) = platform.runner_os() {
                 context.set("runner.os", Value::Text(os.to_string()));
@@ -1141,11 +1188,11 @@ fn read_inner(text: &str, file: &str, options: &Options, top: bool) -> Result<Wo
             if let Some(arch) = platform.runner_arch() {
                 context.set("runner.arch", Value::Text(arch.to_string()));
             }
-            let services = services_of(get(job, "services"), &context);
+            let services = services_of(get(job, "services"), &context, &reader.room);
             services.iter().for_each(|service| service.put(&mut context));
             let job_env_yaml = get(job, "env");
-            let job_env = env_of(job_env_yaml, &context);
-            let job_env_open = env_open_of(job_env_yaml, &context);
+            let job_env = env_of(job_env_yaml, &context, &reader.room);
+            let job_env_open = env_open_of(job_env_yaml, &context, &reader.room);
             put_env(&mut context, job_env_yaml, &job_env);
             let mut env = out.env.clone();
             env.extend(job_env);
@@ -1161,9 +1208,7 @@ fn read_inner(text: &str, file: &str, options: &Options, top: bool) -> Result<Wo
             let id = if suffix.is_empty() { key.to_string() } else { format!("{key} ({suffix})") };
             let id = unique_id(&out.jobs, id);
             let name = match get(job, "name").and_then(text_of) {
-                Some(name) => expr::interpolate(&name, &context)
-                    .text()
-                    .unwrap_or_else(|| expr::fill(&name, &context)),
+                Some(name) => reader.room.known(&name, &context).unwrap_or_else(|| reader.room.fill(&name, &context)),
                 None => id.clone(),
             };
             let timeout = get(job, "timeout-minutes")
@@ -1178,7 +1223,7 @@ fn read_inner(text: &str, file: &str, options: &Options, top: bool) -> Result<Wo
                 .iter()
                 .filter_map(|(k, v)| Some((k.clone(), scalar_text(v)?)))
                 .collect();
-            let image = get(job, "container").and_then(|container| image_of(container, &context));
+            let image = get(job, "container").and_then(|container| image_of(container, &context, &reader.room));
             let outputs = get(job, "outputs")
                 .and_then(Yaml::as_mapping)
                 .into_iter()
@@ -1194,6 +1239,9 @@ fn read_inner(text: &str, file: &str, options: &Options, top: bool) -> Result<Wo
                 .filter(|(_, value)| scalar_text(value).is_some_and(|text| ci_ref::speaks_of(&text)))
                 .filter_map(|(name, _)| Some(name.as_str()?.to_ascii_lowercase()))
                 .collect();
+            if reader.room.is_full() {
+                return Err(too_large(file, key, cells.len()));
+            }
             needs.push((out.jobs.len(), needed.clone()));
             out.jobs.push(Job {
                 key: key.to_string(),
@@ -1235,9 +1283,10 @@ fn read_inner(text: &str, file: &str, options: &Options, top: bool) -> Result<Wo
     for job in &out.jobs {
         ids.entry(job.key.clone()).or_default().push(job.id.clone());
     }
-    let count: usize = needs.iter().flat_map(|(_, wanted)| wanted).filter_map(|key| ids.get(key)).map(Vec::len).sum();
-    if count > MOST_NEEDS {
-        return Err(format!("{file}: its jobs wait for one another more than {MOST_NEEDS} times"));
+    let sizes: BTreeMap<&str, usize> = ids.iter().map(|(key, ids)| (key.as_str(), size_of_names(ids))).collect();
+    needs.iter().flat_map(|(_, wanted)| wanted).filter_map(|key| sizes.get(key.as_str())).for_each(|size| reader.room.take(*size));
+    if reader.room.is_full() {
+        return Err(format!("{file}: too large: its jobs wait for one another too often"));
     }
     for (index, wanted) in needs {
         let mut resolved = Vec::new();
@@ -1252,21 +1301,31 @@ fn read_inner(text: &str, file: &str, options: &Options, top: bool) -> Result<Wo
         }
         out.jobs[index].needs = resolved;
     }
+    out.weight = reader.room.0.get();
     out.actions = reader.actions;
     out.diagnostics = reader.diagnostics;
     out.settle();
     Ok(out)
 }
 
-/// What a part of a file takes when it is copied: its values, and one more for every 64 bytes of a text.
+/// The bytes that a part of a file takes when it is copied: those of its texts, and 64 for each value.
 fn weight(yaml: &Yaml) -> usize {
     match yaml {
-        Yaml::Null | Yaml::Bool(_) | Yaml::Number(_) => 1,
-        Yaml::String(text) => 1 + text.len() / 64,
-        Yaml::Sequence(list) => 1 + list.iter().map(weight).sum::<usize>(),
-        Yaml::Mapping(map) => 1 + map.iter().map(|(key, value)| weight(key) + weight(value)).sum::<usize>(),
-        Yaml::Tagged(tagged) => 1 + weight(&tagged.value),
+        Yaml::Null | Yaml::Bool(_) | Yaml::Number(_) => 64,
+        Yaml::String(text) => 64 + text.len(),
+        Yaml::Sequence(list) => 64 + list.iter().map(weight).sum::<usize>(),
+        Yaml::Mapping(map) => 64 + map.iter().map(|(key, value)| weight(key) + weight(value)).sum::<usize>(),
+        Yaml::Tagged(tagged) => 64 + weight(&tagged.value),
     }
+}
+
+/// The bytes of a list of names.
+fn size_of_names(names: &[String]) -> usize {
+    names.iter().map(|name| size_of::<String>() + name.len()).sum()
+}
+
+fn too_large(file: &str, key: &str, cells: usize) -> String {
+    format!("{file}: too large with its matrices and its values: job {key} with {cells} cells")
 }
 
 fn unique_id(jobs: &[Job], id: String) -> String {
@@ -1422,6 +1481,11 @@ impl Workflow {
         // the called files that read the ref: what they give is worked out from it
         let mut speaking: Vec<String> = Vec::new();
         let mut replaced: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        // how many jobs wait for a job: each of them waits for all the jobs that come in its place
+        let mut waiting: BTreeMap<String, usize> = BTreeMap::new();
+        for need in self.jobs.iter().flat_map(|job| &job.needs) {
+            *waiting.entry(need.clone()).or_default() += 1;
+        }
         for job in std::mem::take(&mut self.jobs) {
             let Some(path) = job.reusable.clone() else {
                 jobs.push(job);
@@ -1459,17 +1523,25 @@ impl Workflow {
                 jobs.push(job);
                 continue;
             }
-            if self.weight + called.weight > MOST_WEIGHT {
+            let named = |names: &[String]| size_of_names(names) + names.len() * (job.id.len() + 3);
+            let ids: Vec<String> = called.jobs.iter().map(|inner| format!("{} / {}", job.id, inner.id)).collect();
+            let first = called.jobs.iter().filter(|inner| inner.needs.is_empty()).count();
+            let waits = job.needs.iter().map(|need| replaced.get(need).map_or(size_of::<String>() + need.len(), |ids| size_of_names(ids))).sum::<usize>();
+            let names = called.jobs.iter().map(|inner| named(&inner.needs)).sum::<usize>()
+                + first.saturating_mul(waits)
+                + size_of_names(&ids).saturating_mul(1 + waiting.get(&job.id).copied().unwrap_or(0));
+            let weight = self.weight.saturating_add(called.weight).saturating_add(names);
+            if weight > MOST_BYTES {
                 self.diagnostics.push(format!("{}: the called workflow would make this one too large", job.id));
                 jobs.push(job);
                 continue;
             }
-            self.weight += called.weight;
+            self.weight = weight;
+            for need in job.needs.iter().filter(|need| !replaced.contains_key(*need)) {
+                *waiting.entry(need.clone()).or_default() += first;
+            }
             let outer = if job.name.is_empty() { job.key.clone() } else { job.name.clone() };
-            let mut ids = Vec::new();
-            for mut inner in called.jobs {
-                let id = format!("{} / {}", job.id, inner.id);
-                ids.push(id.clone());
+            for (mut inner, id) in called.jobs.into_iter().zip(ids.iter().cloned()) {
                 inner.needs = if inner.needs.is_empty() {
                     job.needs.clone()
                 } else {

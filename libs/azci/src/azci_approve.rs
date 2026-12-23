@@ -32,6 +32,9 @@ pub struct Approvals {
 
 /// What a repository is called here. The answer comes from git on this machine; nothing that a job says is asked.
 fn name_of(root: &Path) -> Result<String, String> {
+    if matches!(crate::ci_ref::git_folder(root), crate::ci_ref::GitFolder::NotFollowed) {
+        return Err(format!("{}: its .git is on another computer or cannot be read", root.display()));
+    }
     if let Some(origin) = crate::github::origin(root) {
         return Ok(origin);
     }
