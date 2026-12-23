@@ -169,6 +169,12 @@ impl NetworkState {
         NetworkState::HEADLESS
     }
 
+    /// Only Android names its networks by a handle: 0 everywhere else.
+    #[must_use]
+    pub fn android_handle() -> u64 {
+        0
+    }
+
     #[must_use]
     pub fn allows_background_transfer(&self) -> bool {
         self.connected && !self.metered && !self.constrained
