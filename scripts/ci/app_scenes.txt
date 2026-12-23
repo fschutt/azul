@@ -61,9 +61,8 @@ AzCalculator | azlin-calculator | apps/calculator/e2e/*.json | --sample | | -
 AzWidgets | azlin-widgets | apps/widgets/e2e/*.json | | | -
 
 # No scenario files here: only their first start is looked at (scripts/ci/first_start.py). AzCtl has a workspace of its own and its walk
-# (apps/azctl/e2e/fresh_profile_walk.py), which begins with the first start.
+# (apps/azctl/e2e/fresh_profile_walk.py), which begins with the first start. The window of AzBuilder is an empty page on purpose.
 AzReview | azlin-review | - | | | -
-AzBuilder | azlin-builder+test-hooks | - | | | -
 AzCompanion | azlin-companion | - | | | -
 
 # The sync runs these against drives of its own: scripts/sync_catalogue.py, apps/drive/scripts/e2e_sync.sh.
