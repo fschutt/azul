@@ -560,7 +560,7 @@ pub static COMMANDS: [Command; 43] = [
     },
     Command {
         name: "refresh",
-        summary: "makes every page of a site again, for a change that no server saw",
+        summary: "makes every page of a site again, for a change made straight in its database",
         usage: "refresh --site HOST (--proxy NAME | --network NAME | --root DIR)",
         details: "What an app of the network writes to its database is in its pages at once, and this command is not needed for it. It is for a change by another way: a console of the database, a program elsewhere, a file that was put into the folder of the site. A second later every page and every answer of the database that is kept is old: each page is made again, and the visitors get the one of before until then.",
         flags: &REFRESH_FLAGS,
