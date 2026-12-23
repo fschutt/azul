@@ -439,6 +439,7 @@ fn collect_site(store: &Store, host: &str, now: u64, pinned: bool, mem: Option<&
     let mut services = crate::service_state::Services::load(store, now);
     problems.append(&mut services.site);
     services.site.clone_from(&problems);
+    services.database = crate::app_database::Need::of_site(store, now);
     problems.extend(services.problems());
     SiteInfo {
         host: host.to_string(),

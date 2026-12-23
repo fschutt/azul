@@ -1380,6 +1380,12 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
     }
 }
 
+/// The person left a field: what follows from its text starts.
+pub(crate) fn left(app: &mut RefAny, info: &mut CallbackInfo, field: &Field) -> Update {
+    let asks = *field == Field::Databases(crate::ws_databases::DatabaseField::BindHost) && app.downcast_ref::<Manager>().is_some_and(|m| crate::ws_host_databases::asks_the_page(&m.ws));
+    if asks { run(app, info, Act::Databases(crate::ws_databases::DatabasesAct::HostTyped)) } else { Update::DoNothing }
+}
+
 /// Carries out `act` of the person (a click, a key): the state changes, the effects happen. The work
 /// it starts holds the keyring of the person's actions: its first reach for a credential opens the
 /// keyring's gate.
