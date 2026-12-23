@@ -60,6 +60,8 @@ pub struct Tape {
     /// Whose voice goes on it, from which turn on.
     voices: BTreeMap<u64, u64>,
     others: LeftOut,
+    /// Until this turn the call can still give a microphone the voice of the last one who was left out.
+    others_until: u64,
     mine: VecDeque<f32>,
     /// Enough of `mine` waits to begin with.
     flows: bool,
@@ -82,13 +84,17 @@ impl Tape {
     #[must_use]
     pub fn new() -> (Tape, Receiver<Turn>) {
         let (out, turns) = sync_channel(WAITING);
-        let tape = Tape { voices: BTreeMap::new(), others: LeftOut::Somebody, mine: VecDeque::new(), flows: false, hush: 0, at: 0, lost: 0, left_out: 0, unheard: BTreeMap::new(), heard: false, gone: false, out };
+        let tape = Tape { voices: BTreeMap::new(), others: LeftOut::Somebody, others_until: 0, mine: VecDeque::new(), flows: false, hush: 0, at: 0, lost: 0, left_out: 0, unheard: BTreeMap::new(), heard: false, gone: false, out };
         (tape, turns)
     }
 
     /// Whose voices go on it (`Recordings::voices`): one that is taken out at once, one that is new after what the call still had to play
     /// ([`crate::record::AFTER_A_YES_MS`]). `others`: whether anybody else is in the call.
     pub fn set_voices(&mut self, voices: &BTreeSet<u64>, others: LeftOut) {
+        match (self.others, others) {
+            (LeftOut::Somebody, LeftOut::Nobody) => self.others_until = self.at + HUSH,
+            (LeftOut::Nobody, LeftOut::Nobody) | (_, LeftOut::Somebody) => {}
+        }
         self.others = others;
         self.voices.retain(|key, _| voices.contains(key));
         let from = self.at + crate::record::AFTER_A_YES_MS / TURN_MS;
@@ -108,7 +114,8 @@ impl Tape {
     /// The call skipped `turns` (the computer slept, a device blocked): they are silence, and everything after them stays at its time.
     ///
     /// Nothing was played meanwhile, so what the call still had to play at a yes, or after a voice that did not agree, is still to come:
-    /// both waits go on. And one that did not agree can have spoken in the time that nobody played.
+    /// both waits go on. And one that did not agree can have spoken in the time that nobody played, also when they agreed or left
+    /// before its end.
     pub fn skip(&mut self, turns: u64) {
         if turns == 0 {
             return;
@@ -121,6 +128,7 @@ impl Tape {
         }
         match self.others {
             LeftOut::Somebody => self.hush = self.at + HUSH,
+            LeftOut::Nobody if self.others_until > stood => self.hush = self.at + HUSH,
             LeftOut::Nobody if self.hush > stood => self.hush += turns,
             LeftOut::Nobody => {}
         }
