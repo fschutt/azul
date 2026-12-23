@@ -89,21 +89,20 @@ fn more_places_than_the_gate_has_are_taken_as_all_of_them() {
     assert_eq!(Gate::new(0).total(), 1);
 }
 
-/// Who writes goes before a reader who came a moment earlier, and nobody is overtaken for ever.
-#[test]
-fn a_writer_goes_before_a_reader_and_a_reader_before_a_page_made_ahead() {
+/// Lets callers of these ranks wait one after the other, then opens the gate: the order in which they went.
+fn order(ranks: &[Rank]) -> Vec<(usize, Rank)> {
     let gate = Gate::new(1);
     let held = gate.acquire(1, 8, LONG).unwrap();
     let (sender, receiver) = mpsc::channel();
     let mut callers = Vec::new();
-    for (waiting, (rank, name)) in [(Rank::Ahead, "ahead"), (Rank::Reader, "reader"), (Rank::First, "writer"), (Rank::First, "second writer")].into_iter().enumerate() {
+    for (number, rank) in ranks.iter().copied().enumerate() {
         let (gate_of, sender) = (Arc::clone(&gate), sender.clone());
         callers.push(thread::spawn(move || {
-            let permit = gate_of.acquire_as(rank, 1, 8, Duration::from_secs(20)).unwrap();
-            sender.send(name).unwrap();
+            let permit = gate_of.acquire_as(rank, 1, 100, Duration::from_secs(20)).unwrap();
+            sender.send((number, rank)).unwrap();
             drop(permit);
         }));
-        while gate.waiting() <= waiting {
+        while gate.waiting() <= number {
             thread::sleep(Duration::from_millis(2));
         }
     }
@@ -111,7 +110,58 @@ fn a_writer_goes_before_a_reader_and_a_reader_before_a_page_made_ahead() {
     for caller in callers {
         caller.join().unwrap();
     }
-    assert_eq!(receiver.try_iter().collect::<Vec<_>>(), ["writer", "second writer", "reader", "ahead"]);
+    receiver.try_iter().collect()
+}
+
+#[test]
+fn who_writes_goes_before_a_reader_who_came_earlier() {
+    assert_eq!(order(&[Rank::Reader, Rank::Reader, Rank::First]), [(2, Rank::First), (0, Rank::Reader), (1, Rank::Reader)]);
+}
+
+/// Everybody can say that he is signed in: the readers get their places all the same.
+#[test]
+fn a_reader_is_served_after_two_others_however_many_say_that_they_are_signed_in() {
+    let mut ranks = vec![Rank::First; 30];
+    ranks.extend([Rank::Reader, Rank::Reader]);
+    let went = order(&ranks);
+    let turns: Vec<usize> = went.iter().enumerate().filter(|(_, (_, rank))| *rank == Rank::Reader).map(|(turn, _)| turn).collect();
+    assert_eq!(turns, [2, 5]);
+    let first: Vec<usize> = went.iter().filter(|(_, rank)| *rank == Rank::First).map(|(number, _)| *number).collect();
+    assert_eq!(first, (0..30).collect::<Vec<_>>(), "each kind in the order they came");
+}
+
+#[test]
+fn a_queue_that_is_full_of_one_kind_has_room_for_the_other() {
+    let gate = Gate::new(1);
+    let held = gate.acquire(1, 1, LONG).unwrap();
+    let signed_in = {
+        let gate = Arc::clone(&gate);
+        thread::spawn(move || drop(gate.acquire(1, 1, LONG).unwrap()))
+    };
+    while gate.waiting() < 1 {
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(gate.acquire(1, 1, LONG).unwrap_err(), Denied::QueueFull);
+    assert_eq!(gate.acquire_as(Rank::Reader, 1, 1, SHORT).unwrap_err(), Denied::Waited, "he is let in and waits for his turn");
+    drop(held);
+    signed_in.join().unwrap();
+}
+
+/// A job that waits for every place keeps the readers out too, or it would never come.
+#[test]
+fn a_job_that_waits_for_every_place_is_not_passed_by_readers() {
+    let gate = Gate::new(2);
+    let request = gate.acquire(1, 8, LONG).unwrap();
+    let job = {
+        let gate = Arc::clone(&gate);
+        thread::spawn(move || gate.acquire(2, 8, LONG).unwrap().places())
+    };
+    while gate.waiting() < 1 {
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(gate.acquire_as(Rank::Reader, 1, 8, SHORT).unwrap_err(), Denied::Waited);
+    drop(request);
+    assert_eq!(job.join().unwrap(), 2);
 }
 
 #[test]

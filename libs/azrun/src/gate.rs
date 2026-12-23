@@ -3,36 +3,28 @@
 //! A SQLite file is safe when one process touches it at a time (the guest has no file locks, so the file system cannot say no). The
 //! gate has as many places as the site allows requests at the same moment (`concurrency`, 1 by default). A request takes one
 //! place; a job or a backup on a folder that is `exclusive` takes all of them, so no other job touches the folder while it runs.
-//! Callers go through in the order they came (a request that waits holds its turn), but somebody who writes or is signed in goes before a
-//! reader who came up to a few seconds earlier, and a reader before a page that nobody waits for ([`Rank`]): nobody waits for ever. A caller
-//! that waits too long or finds the queue full is turned away with the reason. The gate gets a place for each worker that an app has beside
-//! its first process, and loses it with the worker ([`crate::workers`]).
+//! Callers go through in the order they came (a request that waits holds its turn), but somebody who writes or is signed in goes before the
+//! readers. Whoever says so gets in, so the readers keep a share: while both wait, every third place is a reader's, and the queue is full for
+//! each kind on its own ([`Rank`]). A caller that waits too long or finds the queue full is turned away with the reason. The gate gets a place
+//! for each worker that an app has beside its first process, and loses it with the worker ([`crate::workers`]).
 
 use std::{
+    collections::VecDeque,
     sync::{Arc, Condvar, Mutex},
     time::{Duration, Instant},
 };
 
-/// Who waits. The time is what a caller of a lower rank is set back by in the queue.
+/// Who waits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rank {
     /// Somebody who writes or is signed in; a job; the runner itself.
     First,
     /// Somebody who reads a page.
     Reader,
-    /// A page that is made ahead, while its last copy answers.
-    Ahead,
 }
 
-impl Rank {
-    fn set_back(self) -> Duration {
-        Duration::from_secs(match self {
-            Rank::First => 0,
-            Rank::Reader => 4,
-            Rank::Ahead => 8,
-        })
-    }
-}
+/// How many of [`Rank::First`] go one after the other while a reader waits.
+const IN_A_ROW: usize = 2;
 
 /// The places of one site.
 #[derive(Debug)]
@@ -47,8 +39,11 @@ struct State {
     base: usize,
     more: usize,
     held: usize,
-    /// Who waits, in the order of the turns: the moment that counts for the caller, and its ticket.
-    queue: Vec<(Instant, u64)>,
+    /// The tickets of who waits, in the order they came.
+    first: VecDeque<u64>,
+    readers: VecDeque<u64>,
+    /// How many of `first` went in a row while a reader waited.
+    in_a_row: usize,
     next_ticket: u64,
 }
 
@@ -59,6 +54,28 @@ impl State {
 
     fn free(&self) -> usize {
         self.total().saturating_sub(self.held)
+    }
+
+    fn queue(&mut self, rank: Rank) -> &mut VecDeque<u64> {
+        match rank {
+            Rank::First => &mut self.first,
+            Rank::Reader => &mut self.readers,
+        }
+    }
+
+    /// The ticket whose turn it is.
+    fn next(&self) -> Option<u64> {
+        match (self.first.front(), self.readers.front()) {
+            (Some(_), Some(reader)) if self.in_a_row >= IN_A_ROW => Some(*reader),
+            (Some(first), _) => Some(*first),
+            (None, reader) => reader.copied(),
+        }
+    }
+
+    /// The caller whose turn it was goes through.
+    fn goes(&mut self, rank: Rank) {
+        self.queue(rank).pop_front();
+        self.in_a_row = if rank == Rank::First && !self.readers.is_empty() { self.in_a_row + 1 } else { 0 };
     }
 }
 
@@ -98,7 +115,7 @@ impl Gate {
     /// A gate with `total` places (at least 1).
     #[must_use]
     pub fn new(total: usize) -> Arc<Gate> {
-        Arc::new(Gate { state: Mutex::new(State { base: total.max(1), more: 0, held: 0, queue: Vec::new(), next_ticket: 0 }), wake: Condvar::new() })
+        Arc::new(Gate { state: Mutex::new(State { base: total.max(1), more: 0, held: 0, first: VecDeque::new(), readers: VecDeque::new(), in_a_row: 0, next_ticket: 0 }), wake: Condvar::new() })
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -140,10 +157,11 @@ impl Gate {
     /// The callers that wait now.
     #[must_use]
     pub fn waiting(&self) -> usize {
-        self.lock().queue.len()
+        let state = self.lock();
+        state.first.len() + state.readers.len()
     }
 
-    /// Takes `places` places (at most all of them), waiting at most `wait`, behind at most `queue_max` other callers.
+    /// Takes `places` places (at most all of them), waiting at most `wait`, behind at most `queue_max` other callers of its rank.
     ///
     /// # Errors
     ///
@@ -158,27 +176,25 @@ impl Gate {
     ///
     /// As [`Gate::acquire`].
     pub fn acquire_as(self: &Arc<Gate>, rank: Rank, places: usize, queue_max: usize, wait: Duration) -> Result<Permit, Denied> {
-        let came = Instant::now();
-        let deadline = came + wait;
+        let deadline = Instant::now() + wait;
         let mut state = self.lock();
         // The gate may get or lose places while a caller waits: "all of them" is what it has when the turn comes.
         let wanted = |state: &State| places.clamp(1, state.total());
-        if state.queue.is_empty() && state.free() >= wanted(&state) {
+        if state.next().is_none() && state.free() >= wanted(&state) {
             let places = wanted(&state);
             state.held += places;
             return Ok(Permit { gate: Arc::clone(self), places });
         }
-        if state.queue.len() >= queue_max {
+        if state.queue(rank).len() >= queue_max {
             return Err(Denied::QueueFull);
         }
-        let turn = (came + rank.set_back(), state.next_ticket);
+        let turn = state.next_ticket;
         state.next_ticket += 1;
-        let at = state.queue.partition_point(|other| *other < turn);
-        state.queue.insert(at, turn);
+        state.queue(rank).push_back(turn);
         loop {
-            if state.queue.first() == Some(&turn) && state.free() >= wanted(&state) {
+            if state.next() == Some(turn) && state.free() >= wanted(&state) {
                 let places = wanted(&state);
-                state.queue.remove(0);
+                state.goes(rank);
                 state.held += places;
                 drop(state);
                 // The caller behind this one may fit in what is left.
@@ -186,7 +202,7 @@ impl Gate {
                 return Ok(Permit { gate: Arc::clone(self), places });
             }
             let Some(left) = deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()) else {
-                state.queue.retain(|queued| *queued != turn);
+                state.queue(rank).retain(|queued| *queued != turn);
                 drop(state);
                 self.wake.notify_all();
                 return Err(Denied::Waited);

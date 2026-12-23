@@ -539,9 +539,8 @@ pub fn serve<R: BufRead>(runner: &Runner, request: &Request, reader: &mut R, wri
     };
     let mut queue = usize::try_from(run_limits.queue).unwrap_or(usize::MAX);
     let mut patience = run_limits.queue_seconds;
-    let rank = if request.header(crate::bridge::EVERYBODY).is_some() {
-        Rank::Ahead
-    } else if is_from_a_person(request) {
+    // A page that the proxy asks for to keep it is a reader's: visitors may wait for it.
+    let rank = if is_from_a_person(request) {
         // What somebody wrote is not lost because many read: it waits longer, behind a longer queue. The proxy itself waits
         // for the answer a little longer than a page may take, so the wait here is at most half of that.
         queue = queue.saturating_mul(4);
