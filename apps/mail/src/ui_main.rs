@@ -550,7 +550,6 @@ pub(crate) fn mail_options(s: &MailApp, app: &RefAny) -> Vec<azul_appkit::ui::Ap
                 check("azmail-option-recent-only", s.window.is_some(), Action::RecentOnly, ids::OPTION_RECENT_ONLY),
                 azul_appkit::look::section("azmail-option-notify", notify_options(s, app)),
                 azul_appkit::ui::row("azmail-option-migration-method", crate::ui_migrate::method_picker(s, app)),
-                azul_appkit::ui::note("azmail-option-note"),
             ],
         ),
     }, spelling, ai]
@@ -644,9 +643,9 @@ pub(crate) enum Action {
     Forward,
     /// An Outbox mail again, to the recipients that did not get it.
     SendAgain,
-    /// "This is not a fraud": for the sender of the open mail (`ui_fraud.rs`).
+    /// "Not a Fraud": for the sender of the open mail (`ui_fraud.rs`).
     FraudHonest,
-    /// "The account is right": the new bank account of the open mail's sender.
+    /// "Bank Account Is Correct": the new bank account of the open mail's sender.
     FraudAccountRight,
     /// "Start a new list": of the bank accounts that senders used, when the old one is of no use.
     FraudNewList,
@@ -1895,7 +1894,7 @@ pub(crate) fn ribbon(s: &MailApp, app: &RefAny, strip: &azul_appkit::shell::Stri
     ribbon.dom_desktop().with_id(ids::RIBBON)
 }
 
-/// Home > Find: Outlook's "Find a Contact" box - the people of the shown folder; picking one
+/// Home > Find: Outlook's "Find Contact" box - the people of the shown folder; picking one
 /// searches the list for their mail.
 fn find_contact(s: &MailApp, app: &RefAny) -> ComboBox {
     let mut names: Vec<String> = Vec::new();
@@ -3405,13 +3404,13 @@ mod tests {
         let _words = crate::l10n::in_english();
         assert_eq!(
             t("azmail-notice-outbox-busy"),
-            "Send/Receive is using the Outbox: try again in a moment."
+            "Send/Receive is using the Outbox. Try again in a moment."
         );
         let _language = azul_appkit::l10n::set_locale("de-DE");
         let german = t("azmail-notice-outbox-busy");
         let _words = crate::l10n::in_english();
         assert!(
-            german.starts_with("Senden/Empfangen benutzt den Postausgang"),
+            german.starts_with("Senden/Empfangen verwendet den Postausgang"),
             "{german}"
         );
         // Send/Receive is done: the same Delete goes through.

@@ -3216,24 +3216,24 @@ mod tests {
         for (wait, en_start, english, de_start, german) in [
             (
                 DropsWait::OtherKey,
-                "Incoming mail waits in the drive",
-                "another drive key",
-                "Eingehende E-Mails warten im Laufwerk",
+                "New mail waits in the drive",
+                "a different drive key",
+                "Neue E-Mails warten im Laufwerk",
                 "anderen Laufwerksschlüssel",
             ),
             (
                 DropsWait::KeyChangeUnfinished,
-                "Incoming mail waits in the drive",
-                "Finish rotating keys in AzDrive",
-                "Eingehende E-Mails warten im Laufwerk",
-                "Den Schlüsselwechsel dort abschließen",
+                "New mail waits in the drive",
+                "finish the key change in AzDrive",
+                "Neue E-Mails warten im Laufwerk",
+                "den Schlüsselwechsel in AzDrive abschließen",
             ),
             (
                 DropsWait::Damaged,
-                "Incoming mail cannot be filed",
-                "not yet supported",
-                "Eingehende E-Mails können nicht einsortiert werden",
-                "wird noch nicht unterstützt",
+                "New mail cannot be received",
+                "cannot be replaced yet",
+                "Neue E-Mails können nicht empfangen werden",
+                "lässt sich noch nicht ersetzen",
             ),
         ] {
             let report = SyncReport {
@@ -3262,7 +3262,7 @@ mod tests {
             ..SyncReport::default()
         });
         assert!(
-            !unfinished[0].contains("another drive key"),
+            !unfinished[0].contains("a different drive key"),
             "{unfinished:?}"
         );
         let damaged = drive_sentences(&SyncReport {

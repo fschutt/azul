@@ -181,7 +181,7 @@ pub const RULES_ADD: AzString = AzString::from_const_str("__azmail_rules_add");
 
 // ==== File > Info > Spam check ====
 
-/// The "Look again" button.
+/// The "Check again" button.
 pub const SPAM_AGAIN: AzString = AzString::from_const_str("__azmail_spam_again");
 
 // ==== File > Info > Add Account / Account Settings ====
@@ -210,9 +210,9 @@ pub const ACCT_TOKEN_URL: AzString = AzString::from_const_str("__azmail_acct_tok
 pub const ACCT_DRIVE_ID: AzString = AzString::from_const_str("__azmail_acct_drive_id");
 /// An Azlin account's drive token (it goes to the keyring).
 pub const ACCT_DRIVE_TOKEN: AzString = AzString::from_const_str("__azmail_acct_drive_token");
-/// The "Create a drive" button.
+/// The "Create drive" button.
 pub const AZLIN_CREATE_DRIVE: AzString = AzString::from_const_str("__azmail_azlin_create_drive");
-/// The "I saved the code" button under a new drive's recovery code.
+/// The "Code written down" button under a new drive's recovery code.
 pub const AZLIN_CODE_SAVED: AzString = AzString::from_const_str("__azmail_azlin_code_saved");
 /// The SMTP server (sending through one).
 pub const SEND_HOST: AzString = AzString::from_const_str("__azmail_send_host");
@@ -223,7 +223,7 @@ pub const DKIM_DOMAIN: AzString = AzString::from_const_str("__azmail_dkim_domain
 pub const SIGNATURE: AzString = AzString::from_const_str("__azmail_signature");
 /// Client-side DKIM: the selector.
 pub const DKIM_SELECTOR: AzString = AzString::from_const_str("__azmail_dkim_selector");
-/// The "Create a key" button.
+/// The "Create key" button.
 pub const DKIM_CREATE: AzString = AzString::from_const_str("__azmail_dkim_create");
 /// The "Check DNS" button.
 pub const DKIM_CHECK: AzString = AzString::from_const_str("__azmail_dkim_check");

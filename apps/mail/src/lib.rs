@@ -657,7 +657,7 @@ impl MailApp {
             keyrings.user(),
             azul_storage::keyring::KeyringNamespace::azlin_shared(),
         );
-        // A drive "Create a drive" made whose recovery code may not have been shown: said once
+        // A drive "Create drive" made whose recovery code may not have been shown: said once
         // (X-DELTA-KEYS2-4).
         let pending_notice = pending_code_notice(&root);
         // Read once, before the window (as the kit reads settings.json).
@@ -3253,7 +3253,7 @@ pub(crate) enum IoJob {
         context: ImapContext,
         action: ImapAction,
     },
-    /// The wizard's "Create a drive": a drive at the token server `token_url`. `root` is the
+    /// The wizard's "Create drive": a drive at the token server `token_url`. `root` is the
     /// AzMail folder, where the marker of a recovery code that may not be shown is written first
     /// ([`pending_code`]).
     CreateDrive {
@@ -3262,7 +3262,7 @@ pub(crate) enum IoJob {
         root: DriveFolder,
         keyring: std::sync::Arc<dyn azul_storage::keyring::KeyringStore>,
     },
-    /// The user said they saved the new drive's recovery code ("I saved the code"): the marker that
+    /// The user said they saved the new drive's recovery code ("Code written down"): the marker that
     /// said it might not have been shown is taken away (X-DELTA-SYNC4-15).
     ClearPendingCode { root: DriveFolder },
     /// The account page has the new drive's recovery code: the marker says so and stays, for the
@@ -3298,7 +3298,7 @@ pub(crate) enum IoJob {
     },
     /// File > Info > Spam check: a second look at the account's Inbox and Junk folder.
     SpamLook { root: DriveFolder, account: Account, own: Vec<String>, contacts: Vec<(String, String)> },
-    /// "This is not a fraud", "The account is right": one more in the account's `fraud-answers.json`.
+    /// "Not a Fraud", "Bank Account Is Correct": one more in the account's `fraud-answers.json`.
     SaveFraudAnswer { root: DriveFolder, account_id: String, answer: fraud_run::Answer },
     /// "Start a new list": the account's list of known bank accounts is put aside.
     NewBankList { root: DriveFolder, account_id: String },
@@ -3726,7 +3726,7 @@ extern "C" fn on_io_done(mut app: RefAny, mut payload: RefAny, mut info: Callbac
         }
         IoDone::DriveCreated(result) => {
             // The page has the code now, but the marker that says it may not have been shown is the
-            // proof that somebody wrote it down, and only the user gives that ("I saved the code":
+            // proof that somebody wrote it down, and only the user gives that ("Code written down":
             // `ui_account::on_code_saved`). A window closed or an app killed before that leaves the
             // marker, and the next start says so (X-DELTA-SYNC4-15). The one job the receipt starts
             // writes into it that the code was shown - never takes it away (X-DELTA-APPS3-10).

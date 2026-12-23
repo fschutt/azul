@@ -610,7 +610,7 @@
       },
       {
         "op": "click",
-        "text": "Code Noted"
+        "text": "Code Written Down"
       },
       {
         "op": "wait_frame"
