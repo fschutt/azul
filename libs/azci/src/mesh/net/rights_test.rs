@@ -61,7 +61,7 @@ fn older_foreign_and_altered_settings_change_nothing_and_are_told() {
     let net = net("rights-refuse");
     let first = net.save(Rule::default());
     let second = net.save(no_tests());
-    offer(&net.box_, &second.envelope, "pc").unwrap();
+    assert_eq!(offer(&net.box_, &second.envelope, "pc"), Ok(Offered::Taken(2)));
     let still = |offered: Result<Offered, Fault>, wanted: &dyn Fn(&Fault) -> bool| {
         let why = offered.unwrap_err();
         assert!(wanted(&why), "{why:?}");
@@ -105,7 +105,7 @@ fn settings_that_cannot_be_read_any_more_stop_every_job_until_they_come_again() 
     let net = net("rights-damaged");
     let first = net.save(Rule::default());
     let second = net.save(no_tests());
-    offer(&net.box_, &second.envelope, "pc").unwrap();
+    assert_eq!(offer(&net.box_, &second.envelope, "pc"), Ok(Offered::Taken(2)));
     let whole = std::fs::read(net.box_.rights_file()).unwrap();
     for damage in [Some(&whole[..whole.len() / 2]), Some(&b""[..]), None] {
         match damage {
@@ -185,7 +185,7 @@ fn notes_that_cannot_be_read_stop_every_job_and_open_no_way_for_older_settings()
     let net = net("rights-notes");
     let first = net.save(Rule::default());
     let second = net.save(no_tests());
-    offer(&net.box_, &second.envelope, "pc").unwrap();
+    assert_eq!(offer(&net.box_, &second.envelope, "pc"), Ok(Offered::Taken(2)));
     std::fs::write(net.box_.rights_state_file(), "{\"epoch\"").unwrap();
     assert!(matches!(applied(&net.box_, &net.box_id), Err(Refusal::Unreadable(Fault::Damaged(_)))));
     assert!(status_lines(&net.box_)[0].contains("no job runs here"));
@@ -224,7 +224,7 @@ fn settings_that_were_saved_raise_the_floor_of_the_list() {
     assert_eq!(net.network.now().unwrap().settings, 2);
     let (box_network, _) = members::load(&net.box_).unwrap().unwrap();
     let _ = box_network.offer(&net.network.text().unwrap()).unwrap();
-    offer(&net.box_, &second.envelope, "pc").unwrap();
+    assert_eq!(offer(&net.box_, &second.envelope, "pc"), Ok(Offered::Taken(2)));
     for gone in [net.box_.rights_file(), net.box_.rights_state_file()] {
         std::fs::remove_file(gone).unwrap();
     }
