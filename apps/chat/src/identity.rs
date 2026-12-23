@@ -145,6 +145,9 @@ pub(crate) fn read_store(s: &mut ChatApp) {
                 continue;
             }
         };
+        if let Some(sp) = s.index.find_mut(&room) {
+            sp.heard(&loaded.records);
+        }
         skipped += loaded.skipped;
         let mut log = Log::new();
         for r in &loaded.records {
