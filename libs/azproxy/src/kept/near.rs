@@ -81,23 +81,32 @@ pub trait Network {
     fn judge(&self, text: &str, seen: &Seen) -> Holds;
 }
 
-/// A page on its way from one server to another: a line with what its server knew, and the page as on the disk.
+/// A page on its way from one server to another: a line with the clock of its server and what that knew, and the page as on the disk.
 struct Page {
+    /// The seconds since 1970 there. The two clocks are never the same, so the times of the page count from this one.
+    now: u64,
     seen: Seen,
     read: disk::Read,
 }
 
 impl Page {
-    fn pack(seen: &Seen, text: &str, copy: &Copy) -> Vec<u8> {
-        let mut out = format!("{}\n", seen.text()).into_bytes();
+    fn pack(now: u64, seen: &Seen, text: &str, copy: &Copy) -> Vec<u8> {
+        let mut out = format!("{now} {}\n", seen.text()).into_bytes();
         out.extend_from_slice(&disk::encode(text, copy.parts.varies, copy));
         out
     }
 
-    fn unpack(bytes: &[u8], now: u64) -> Option<Page> {
+    fn unpack(bytes: &[u8]) -> Option<Page> {
         let end = bytes.iter().position(|byte| *byte == b'\n')?;
-        let (seen, page) = bytes.split_at(end);
-        Some(Page { seen: Seen::parse(std::str::from_utf8(seen).ok()?)?, read: disk::decode(page.get(1..)?, now)? })
+        let (line, page) = bytes.split_at(end);
+        let (now, seen) = std::str::from_utf8(line).ok()?.split_once(' ')?;
+        let now = now.parse().ok()?;
+        Some(Page { now, seen: Seen::parse(seen)?, read: disk::decode(page.get(1..)?, now)? })
+    }
+
+    /// How long ago it was made, and how long it is right from now on.
+    fn age_and_rest(&self) -> (u64, u64) {
+        (self.now.saturating_sub(self.read.made.at), self.read.made.due.saturating_sub(self.now))
     }
 }
 
@@ -130,7 +139,9 @@ pub(super) fn look(kept: &Kept, app: &dyn App, id: &Id, wants: Class, haste: Has
     let tick = kept.marks.now();
     let wanted = Wanted { id, class: wants, how, is_here: before.is_some(), most: disk::most_bytes(rules.most_entry) };
     let Asked::Said(Said::HasIt(bytes)) = network.ask(&wanted) else { return Near::No };
-    let Some(Page { seen, read }) = Page::unpack(&bytes, times.now) else { return Near::No };
+    let Some(page) = Page::unpack(&bytes) else { return Near::No };
+    let (age, rest) = page.age_and_rest();
+    let Page { seen, read, .. } = page;
     let class = render::class_for(id, wants, read.varies);
     let differs = kept.differs(&id.root);
     if (differs.phone && !read.varies.phone) || (differs.language && !read.varies.language) {
@@ -141,14 +152,14 @@ pub(super) fn look(kept: &Kept, app: &dyn App, id: &Id, wants: Class, haste: Has
     }
     let (due, gone) = match plan.again {
         Again::Every(seconds) => {
-            let due = read.made.due.min(times.now.saturating_add(seconds));
+            let due = times.now.saturating_add(rest.min(seconds));
             (due, due.saturating_add(rules.given_for(plan.again)))
         }
         Again::Deploy | Again::Never => (u64::MAX, u64::MAX),
     };
     render::learn(kept, id, &read.parts);
     // Which tables it reads is not known here: a write to any of them makes it old.
-    let made = Made { at: read.made.at, due, gone, tick, reads: Reads { bits: 0, all: true }, on_write: plan.on_write, listed: kept.is_listed(id) };
+    let made = Made { at: times.now.saturating_sub(age), due, gone, tick, reads: Reads { bits: 0, all: true }, on_write: plan.on_write, listed: kept.is_listed(id) };
     let copy = read.parts.copy(class, Kind::Page, made);
     let changed = before.as_ref().is_none_or(|before| before.digest != copy.digest);
     if let Some(before) = &before {
@@ -197,7 +208,7 @@ pub fn answer(kept: &Kept, app: &dyn App, question: &Question, seen: &dyn Fn() -
         if let Some(copy) = copy.filter(|copy| kept.is_right(copy, times.now)) {
             // Somebody wants it: it is made again after the next change, here and not by each of the others.
             copy.touch(times.now);
-            return Said::HasIt(Page::pack(&known, &id.text, copy));
+            return Said::HasIt(Page::pack(times.now, &known, &id.text, copy));
         }
         let is_there = if copy.is_some() { Said::Older } else { Said::None };
         match (turn, question.how) {

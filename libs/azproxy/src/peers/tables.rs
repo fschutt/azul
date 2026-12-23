@@ -31,11 +31,15 @@ const MOST_SITES: usize = 4_096;
 pub struct Told {
     /// Held while the others are told, so that a word that a site changed never comes before its tables.
     pub(super) telling: Mutex<()>,
-    /// The servers that missed a word.
+    /// The servers that missed which tables were written. One that numbers its changes stays among them: it is told of all tables once when it is
+    /// started again with a version that goes by counts.
     pub(super) missed: Mutex<BTreeSet<String>>,
+    /// The servers that missed which apps are without their database here.
+    missed_away: Mutex<BTreeSet<String>>,
     /// The start of each server that said such a word.
     says: Mutex<BTreeMap<String, u64>>,
-    /// The sites whose app is without its database: as it was told, and as each server said it.
+    /// The sites whose app is without its database: as it was told (held while it is told, so that two lines never overtake each other), and as each
+    /// server said it.
     away_here: Mutex<BTreeSet<String>>,
     away: Mutex<BTreeMap<String, BTreeSet<String>>>,
 }
@@ -99,31 +103,40 @@ impl Hub {
     /// Tells the servers that go by counts what was written, and all of them which apps are without their database here.
     pub(super) fn tell_tables(&self, written: &[(String, Tables)]) {
         let word: String = written.iter().map(|(name, tables)| line(name, tables)).collect();
+        let mut away_here = lock(&self.told.away_here);
         let away: BTreeSet<String> = self.all_names().into_iter().filter(|name| self.is_away_here(name)).collect();
-        let is_news = std::mem::replace(&mut *lock(&self.told.away_here), away.clone()) != away;
+        let is_news = std::mem::replace(&mut *away_here, away.clone()) != away;
         let away = format!("! {}\n", away.into_iter().collect::<Vec<_>>().join(","));
         for peer in self.partners() {
             if !peer.is_up() || peer.is_doubtful() {
                 lock(&self.told.missed).insert(peer.id.clone());
+                lock(&self.told.missed_away).insert(peer.id.clone());
                 continue;
             }
+            let way = self.way_to(&peer);
             let is_missed = lock(&self.told.missed).contains(&peer.id);
-            let lines = match self.way_to(&peer) {
+            let lines = match way {
                 Way::Counts if is_missed => "* all\n",
                 Way::Counts => &word,
                 // It knows by the numbers what it missed.
                 Way::Numbers => "",
             };
-            if lines.is_empty() && !is_missed && !is_news {
+            if lines.is_empty() && !is_news && !lock(&self.told.missed_away).contains(&peer.id) {
                 continue;
             }
             let text = format!("written {}\n{away}{lines}", self.boot());
-            let told = peer.ask(self.key(), &text, 1024, WORD_TIME).is_ok();
-            let mut missed = lock(&self.told.missed);
-            if told {
-                missed.remove(&peer.id);
+            if peer.ask(self.key(), &text, 1024, WORD_TIME).is_ok() {
+                lock(&self.told.missed_away).remove(&peer.id);
+                match way {
+                    Way::Counts => {
+                        lock(&self.told.missed).remove(&peer.id);
+                    }
+                    // Nothing was said to it about tables.
+                    Way::Numbers => {}
+                }
             } else {
-                missed.insert(peer.id.clone());
+                lock(&self.told.missed).insert(peer.id.clone());
+                lock(&self.told.missed_away).insert(peer.id.clone());
             }
         }
     }

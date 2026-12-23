@@ -92,7 +92,6 @@ impl Change {
                     encoded(table, &mut out);
                 }
             }
-            What::Tables(_) | What::Row { .. } => out.push_str(" t *"),
             What::Shown => out.push_str(" s"),
             What::Row { table, column, value } if fits(table) => {
                 let is_short = fits(column) && !value.is_empty() && value.len() <= MOST_VALUE_BYTES;
@@ -103,6 +102,7 @@ impl Change {
                     encoded(part, &mut out);
                 }
             }
+            What::Tables(_) | What::Row { .. } => out.push_str(" t *"),
             What::Page(path) if fits(path) => {
                 out.push_str(" p ");
                 encoded(path, &mut out);

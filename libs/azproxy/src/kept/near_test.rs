@@ -158,6 +158,20 @@ fn a_page_that_is_older_than_a_write_never_comes() {
     assert_eq!(bed.gets("/b", Class::default(), Haste::Visitor), "made here");
 }
 
+/// The other server's clock is 1,000 seconds ahead, or as much behind: the page is as old as it is, and right for the rest of its time.
+#[test]
+fn the_time_of_a_page_goes_by_the_clock_of_this_server() {
+    for now in [T - 1_000, T + 1_000] {
+        let dir = TempDir::new("near");
+        let bed = bed(&dir, |_, _| html("there"));
+        let there = id(&bed.site, "/");
+        assert!(matches!(page(&bed.far.there, &bed.far.app, &there, Class::default(), Haste::Visitor, at(T - 40)).end, End::Kept(_)));
+        assert!(matches!(page(&bed.here, &Here(&bed), &there, Class::default(), Haste::Visitor, at(now)).end, End::Kept(_)));
+        let made = bed.here.copy_of(&there, &ask("/")).expect("it is kept here").made;
+        assert_eq!((made.at, made.due, bed.app.count()), (now - 40, now + 60, 0));
+    }
+}
+
 #[test]
 fn a_change_that_comes_while_the_page_is_on_its_way_makes_it_old_here() {
     let dir = TempDir::new("near");
@@ -218,10 +232,10 @@ fn what_is_no_page_of_this_program_or_was_changed_on_its_way_is_not_taken() {
         |bytes| bytes[bytes.iter().position(|byte| *byte == b'\n').unwrap()..].to_vec(),
         |bytes| {
             // A whole page, for one visitor.
-            let page = Page::unpack(&bytes, T).unwrap();
+            let page = Page::unpack(&bytes).unwrap();
             let mut parts = page.read.parts;
             parts.headers.push(("Set-Cookie".to_string(), "a=1".to_string()));
-            Page::pack(&page.seen, &page.read.text, &parts.copy(page.read.class, Kind::Page, page.read.made))
+            Page::pack(page.now, &page.seen, &page.read.text, &parts.copy(page.read.class, Kind::Page, page.read.made))
         },
     ];
     for (at, way) in ways.into_iter().enumerate() {

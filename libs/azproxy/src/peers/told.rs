@@ -102,15 +102,16 @@ fn pieces(word: &Word) -> Vec<String> {
     out
 }
 
-/// Takes its word from the ones that are on their way, however the telling ends.
-struct OnTheWay<'a> {
+/// A word that is noted here and that the others are to be told. It is on its way until this is dropped, however the telling ends.
+#[must_use]
+struct Outgoing<'a> {
     told: &'a ToldInNumbers,
-    first: u64,
+    word: Word,
 }
 
-impl Drop for OnTheWay<'_> {
+impl Drop for Outgoing<'_> {
     fn drop(&mut self) {
-        lock(&self.told.on_the_way).remove(&self.first);
+        lock(&self.told.on_the_way).remove(&self.word.first);
         self.told.arrived.notify_all();
     }
 }
@@ -160,37 +161,64 @@ impl Hub {
         if self.partners().iter().filter(|peer| writes(peer)).all(|peer| peer.is_up() && !peer.is_doubtful()) { Hears::All } else { Hears::NotAll }
     }
 
-    /// Tells the others what the apps wrote since the last call and that `pages` are old, and waits until they know it. What another thread took to
-    /// tell is waited for as well: the visitor of this one may have written it.
-    pub(super) fn tell_of_changes(&self, pages: Pages<'_>) {
+    /// Notes the changes that `find` finds here, and the last number that is known then. Nobody else finds nothing to tell while this one has them in
+    /// his hands.
+    fn noted(&self, find: impl FnOnce() -> Vec<Change>) -> (Option<Outgoing<'_>>, u64) {
         let told = &self.numbered;
-        // For the servers that go by counts: whoever finds nothing to tell must not go on before them while another one has it in his hands.
-        let _one = self.partners().iter().any(|peer| self.way_to(peer) == Way::Counts).then(|| lock(&self.told.telling));
-        let (word, written, last) = {
-            // Held while the changes are taken, so that nobody finds nothing to tell while another one has it in his hands.
-            let mut on_the_way = lock(&told.on_the_way);
-            let written = self.untold();
-            let mut lines: Vec<Change> = written.iter().map(|(name, tables)| Change { site: name.clone(), what: What::Tables(tables.clone()) }).collect();
-            // After the tables: a page that is made in between must find no old answer.
-            if let Pages::Old(name) = pages {
-                lines.push(Change { site: name.to_string(), what: What::Shown });
-            }
-            let mut changes = self.changes();
-            let word = changes.note(&lines);
-            on_the_way.extend(word.as_ref().map(|word| word.first));
-            (word, written, changes.numbers().says().1)
-        };
-        if let Some(word) = word {
-            let _on_the_way = OnTheWay { told, first: word.first };
-            pieces(&word).iter().for_each(|piece| self.tell_all(piece));
-        }
-        self.tell_tables(&written);
-        let until = Instant::now() + WORD_TIME;
         let mut on_the_way = lock(&told.on_the_way);
+        let lines = find();
+        let mut changes = self.changes();
+        let word = changes.note(&lines);
+        on_the_way.extend(word.as_ref().map(|word| word.first));
+        (word.map(|word| Outgoing { told, word }), changes.numbers().says().1)
+    }
+
+    fn send(&self, outgoing: Option<Outgoing<'_>>) {
+        if let Some(outgoing) = outgoing {
+            pieces(&outgoing.word).iter().for_each(|piece| self.tell_all(piece));
+        }
+    }
+
+    /// Waits until the others know every word up to the number `last`, whoever tells it.
+    fn arrived(&self, last: u64) {
+        let until = Instant::now() + WORD_TIME;
+        let mut on_the_way = lock(&self.numbered.on_the_way);
         while on_the_way.first().is_some_and(|first| *first <= last) {
             let Some(left) = until.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()) else { return };
-            on_the_way = told.arrived.wait_timeout(on_the_way, left).unwrap_or_else(PoisonError::into_inner).0;
+            on_the_way = self.numbered.arrived.wait_timeout(on_the_way, left).unwrap_or_else(PoisonError::into_inner).0;
         }
+    }
+
+    /// Tells the others what the apps wrote since the last call, and when all of them know it that `pages` are old: a server that makes such a page
+    /// may have the app of any other one answer, and none of them may do so from an old answer of the database. What another thread took to tell is
+    /// waited for as well: the visitor of this one may have written it.
+    pub(super) fn tell_of_changes(&self, pages: Pages<'_>) {
+        // For the servers that go by counts: whoever finds nothing to tell must not go on before them while another one has it in his hands.
+        let _one = self.partners().iter().any(|peer| self.way_to(peer) == Way::Counts).then(|| lock(&self.told.telling));
+        let mut written = Vec::new();
+        let (tables, last) = self.noted(|| {
+            written = self.untold();
+            written.iter().map(|(name, tables)| Change { site: name.clone(), what: What::Tables(tables.clone()) }).collect()
+        });
+        self.send(tables);
+        self.tell_tables(&written);
+        self.arrived(last);
+        match pages {
+            Pages::Old(name) => self.send(self.noted(|| vec![Change { site: name.to_string(), what: What::Shown }]).0),
+            Pages::AsTheyWere => {}
+        }
+    }
+
+    /// Something that only this server knows made everything old that is kept of the app `name` (its owner asked for new pages, it has another
+    /// database): `mark` marks it here. The number of it comes first: from then on no page is taken from a server that made it before. The others hear
+    /// of it last, and make their pages again too.
+    pub fn everything_changed(&self, name: &str, mark: impl FnOnce()) {
+        let outgoing = match self.network_pages() {
+            NetworkPages::Own => None,
+            NetworkPages::Shared => self.noted(|| vec![Change::all(name)]).0,
+        };
+        mark();
+        self.send(outgoing);
     }
 
     /// Tells the others that number their changes something, all of them at once, and waits until each has said that he has it. One that missed its

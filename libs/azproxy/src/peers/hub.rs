@@ -452,7 +452,7 @@ impl Hub {
         Arc::clone(lock(&self.apps).entry(name.to_string()).or_default())
     }
 
-    /// Whether a site of this name is here. What other servers say about any other name is not kept.
+    /// Whether a site of this name is here. The count that another server says for any other name is not kept.
     #[must_use]
     pub fn knows(&self, name: &str) -> bool {
         self.sites.upgrade().is_some_and(|sites| sites.get(name).is_some())

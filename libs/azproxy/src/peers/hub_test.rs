@@ -19,9 +19,12 @@ use azul_crypto::rng::OsRng;
 use azul_storage::testing::TempDir;
 
 use super::{
+    changes::{Holds, Of},
     hub::Hub,
+    peer::lock,
     seat::{self, Place, Said, Seat},
     secrets::{Missing, Secret},
+    told::Pages,
 };
 use crate::{
     config::NetworkPages,
@@ -561,6 +564,34 @@ fn a_write_makes_the_pages_of_all_old_before_its_visitor_has_the_answer_with_num
     let answer = talk(b.addr, format!("POST /save HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi").as_bytes());
     assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
     assert_eq!([&a, &b, &c].map(old_pages), [1, 1, 1]);
+}
+
+/// The owner asked one server for new pages, or its app has another database: no request says so.
+#[test]
+fn what_only_one_server_knows_makes_the_pages_of_all_old() {
+    let dir = TempDir::new("peers");
+    let (mut a, mut b) = (node(&dir, "a", true, ""), node(&dir, "b", true, ""));
+    start_as(&mut [&mut a, &mut b], &[NetworkPages::Shared; 2]);
+    page_of(&a, "");
+    page_of(&b, "");
+    let before = b.hub().seen();
+    let holds = || b.hub().of_changes(|changes| changes.judge(&before, HOST, Of::Page("/page")));
+    assert_eq!(holds(), Holds::Yes);
+    b.sites.get(HOST).unwrap().everything_changed(|| {
+        assert_eq!((holds(), old_pages(&a)), (Holds::No, 0), "no page of a is taken from now on, and a hears of it when b is ready to make pages");
+    });
+    assert_eq!(old_pages(&a), 1);
+}
+
+/// It is told by numbers, so nothing was said to it about tables: were it started again with a version that knows no numbers, it would keep old answers.
+#[test]
+fn a_server_that_missed_a_word_by_numbers_stays_among_the_ones_that_did() {
+    let dir = TempDir::new("peers");
+    let (mut a, mut b) = (node(&dir, "a", true, ""), node(&dir, "b", true, ""));
+    start_as(&mut [&mut a, &mut b], &[NetworkPages::Shared; 2]);
+    lock(&a.hub().told.missed).insert(b.id().to_string());
+    a.hub().tell_of_changes(Pages::AsTheyWere);
+    assert!(lock(&a.hub().told.missed).contains(b.id().as_str()));
 }
 
 /// One server after the other gets the setting, so for a while a network has both kinds. A word that is lost is made up for by the next look.

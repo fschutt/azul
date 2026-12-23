@@ -502,7 +502,9 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
             link.stop(&host, version).map_err(|note| format!("app runner: {note}"))?;
             done.starting = true;
             // What is in memory was made from the other database.
-            shared.kept.purge();
+            shared.everything_changed(|| {
+                shared.kept.purge();
+            });
             done.lines.push(format!("app: version {version} of {host} starts again: its database is another one"));
             continue;
         }
@@ -538,7 +540,9 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
                         // The jobs before a switch may have changed the database: the pages that were made before them are of the time before.
                         let jobs = site.meta.as_ref().and_then(|meta| meta.run.as_ref()).is_some_and(|run| run.jobs.iter().any(|job| job.when == azlin_sdt::sitemeta_run::When::BeforeSwitch));
                         if jobs {
-                            shared.kept.all_old(&site.root);
+                            shared.everything_changed(|| {
+                                shared.kept.all_old(&site.root);
+                            });
                         }
                         done.lines.push(format!("app: version {version} of {host} is live in the runner"));
                     }
