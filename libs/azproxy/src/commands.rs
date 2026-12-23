@@ -291,6 +291,7 @@ pub fn status(proxy: &Store, config: &Config, limits: &Limits, now: u64, only: O
     } else {
         say(out, "https         off: plain HTTP on this computer only (install --https-bind turns it on)")?;
     }
+    say(out, &format!("network pages {}: {} (network-pages in the config file)", config.network_pages.word(), config.network_pages.sentence()))?;
     let names = proxy.site_names();
     say(out, &format!("sites         {} (at most {}, setting sites); memory for the pages {} MiB, {} KiB for each site at most (setting memory-mb)", names.len(), limits.sites, limits.memory_mb, limits.site_memory_bytes() / 1024))?;
     let pinned_list = crate::memory::PinnedList::load(proxy).unwrap_or_default();

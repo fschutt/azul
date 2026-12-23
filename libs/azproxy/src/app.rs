@@ -39,12 +39,13 @@ use azrun::{
 use crate::{
     answers::Answers,
     app_jobs::{self, JobState},
-    config::{Config, DEFAULT_ROOT},
+    config::{Config, NetworkPages, DEFAULT_ROOT},
     http,
     kept::{
         self,
         ask::Ask,
         copy::{DateLine, Not},
+        near::{Asked, Network, Wanted},
         render::{Answer, App, By},
         run::Around,
         serve::Found,
@@ -53,7 +54,9 @@ use crate::{
     outage::{self, Sent},
     peers::{
         ahead::Whose,
+        changes::{Holds, Of},
         hub::Hub,
+        numbers::Seen,
         pass::{self, Ran},
         seat::Place,
         secrets::Missing,
@@ -699,7 +702,9 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
             link.stop(&host, version).map_err(|note| format!("app runner: {note}"))?;
             done.starting = true;
             // What is in memory was made from the other database.
-            shared.kept.purge();
+            shared.everything_changed(|| {
+                shared.kept.purge();
+            });
             done.lines.push(format!("app: version {version} of {host} starts again: its database is another one"));
             continue;
         }
@@ -735,7 +740,9 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
                         // The jobs before a switch may have changed the database: the pages that were made before them are of the time before.
                         let jobs = site.meta.as_ref().and_then(|meta| meta.run.as_ref()).is_some_and(|run| run.jobs.iter().any(|job| job.when == azlin_sdt::sitemeta_run::When::BeforeSwitch));
                         if jobs {
-                            shared.kept.all_old(&site.root);
+                            shared.everything_changed(|| {
+                                shared.kept.all_old(&site.root);
+                            });
                         }
                         done.lines.push(format!("app: version {version} of {host} is live in the runner"));
                     }
@@ -991,7 +998,7 @@ fn in_outage(claim: &Claim, site: &Arc<Site>, head: &[u8], private: bool, secure
     let copy = Ask::read(head).filter(|_| !private).and_then(|ask| {
         let ask = Ask { cookie: "", ..ask };
         let id = kept::serve::page_of(kept, site, &ask, secure, now)?;
-        let own = OwnApp { shared: Arc::clone(&claim.shared), socket: claim.socket.clone(), hub: claim.hub.clone() };
+        let own = OwnApp::new(&claim.shared, claim.socket.clone(), claim.hub.clone());
         if kept.copy_of(&id, &ask).is_none() {
             match may() {
                 May::Pass(_) => {}
@@ -1009,14 +1016,60 @@ fn in_outage(claim: &Claim, site: &Arc<Site>, head: &[u8], private: bool, secure
 }
 
 /// The app of a site, asked by the server itself for the pages that it keeps ([`crate::kept`]).
-struct OwnApp {
+pub(crate) struct OwnApp {
     shared: Arc<Shared>,
     socket: PathBuf,
     /// The other servers of the network, when there are any.
     hub: Option<Arc<Hub>>,
+    pages: Pages,
+}
+
+/// Where the pages of the app may come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pages {
+    /// From another server too, when it has one.
+    Anywhere,
+    /// Another server asks: it gets a page that is made here, and the question goes no further.
+    HereOnly,
+}
+
+impl OwnApp {
+    fn new(shared: &Arc<Shared>, socket: PathBuf, hub: Option<Arc<Hub>>) -> OwnApp {
+        OwnApp { shared: Arc::clone(shared), socket, hub, pages: Pages::Anywhere }
+    }
+
+    /// For the question of another server.
+    pub(crate) fn alone(hub: &Arc<Hub>, shared: &Arc<Shared>) -> OwnApp {
+        OwnApp { shared: Arc::clone(shared), socket: hub.runner().to_path_buf(), hub: Some(Arc::clone(hub)), pages: Pages::HereOnly }
+    }
+
+    /// The name that the changes of the site have.
+    fn name(&self) -> String {
+        self.shared.app_name().unwrap_or_else(|| self.shared.kept.host().to_string())
+    }
+}
+
+impl Network for OwnApp {
+    fn ask(&self, wanted: &Wanted<'_>) -> Asked {
+        match (&self.hub, self.shared.get()) {
+            (Some(hub), Some(site)) if site.root == wanted.id.root => hub.ask_for_page(&self.shared.kept.host(), &self.name(), &site, wanted),
+            _ => Asked::Nobody,
+        }
+    }
+
+    fn judge(&self, text: &str, seen: &Seen) -> Holds {
+        self.hub.as_ref().map_or(Holds::Unsure, |hub| hub.of_changes(|changes| changes.judge(seen, &self.name(), Of::Page(text))))
+    }
 }
 
 impl App for OwnApp {
+    fn network(&self) -> Option<&dyn Network> {
+        match (self.pages, self.hub.as_ref()?.network_pages()) {
+            (Pages::Anywhere, NetworkPages::Shared) => Some(self),
+            (Pages::HereOnly, _) | (Pages::Anywhere, NetworkPages::Own) => None,
+        }
+    }
+
     fn is_page(&self, site: &Arc<Site>, text: &str) -> bool {
         has_app(site) && http::parse(format!("GET {text} HTTP/1.1\r\nHost: x").as_bytes()).is_ok_and(|probe| for_the_app(site, &probe, true, || false))
     }
@@ -1068,7 +1121,7 @@ impl Here {
 
 impl Around for Here {
     fn app(&self, _host: &str, shared: &Arc<Shared>) -> Option<Arc<dyn App>> {
-        Some(Arc::new(OwnApp { shared: Arc::clone(shared), socket: socket_for(self.proxy.proxy_root()), hub: shared.hub().cloned() }))
+        Some(Arc::new(OwnApp::new(shared, socket_for(self.proxy.proxy_root()), shared.hub().cloned())))
     }
 
     fn folder(&self, host: &str) -> Option<PathBuf> {
@@ -1346,7 +1399,7 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
     let asked = page.is_some();
     let mut next = Next::Ask;
     if let Some((ask, id)) = page {
-        let own = OwnApp { shared: Arc::clone(&claim.shared), socket: claim.socket.clone(), hub: claim.hub.clone() };
+        let own = OwnApp::new(&claim.shared, claim.socket.clone(), claim.hub.clone());
         let before = missed(&claim.shared);
         let found = match &may {
             May::Pass(_) => kept::serve::first(kept, &own, &id, &ask, wait_of(&site), kept.times(now)),
