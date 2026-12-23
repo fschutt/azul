@@ -292,13 +292,18 @@ fn watching(model: &Workspace) -> bool {
         || !model.networks_of_kind(NetworkKind::Runners).is_empty()
 }
 
+/// Whether the page that shows what each machine follows is on show and its answers are a minute old, or not there yet.
+fn asks_rules(st: &MeshUi, f: &Facts<'_>) -> bool {
+    f.shown && f.now.saturating_sub(st.rules_asked) >= RULES_EVERY_SECS
+}
+
 /// The look that runs by itself: every quarter of a minute while the app runs, so that a request to join is seen in time.
 /// Nothing looks by itself while the host says it is not calm (a sample run, a job that runs, the first setup).
 pub(crate) fn due(st: &MeshUi, model: &Workspace, f: &Facts<'_>) -> Option<MeshAct> {
     if !f.calm || !watching(model) {
         return None;
     }
-    (f.now.saturating_sub(st.looked_at) >= LOOK_EVERY_SECS).then_some(MeshAct::Look)
+    (f.now.saturating_sub(st.looked_at) >= LOOK_EVERY_SECS || asks_rules(st, f)).then_some(MeshAct::Look)
 }
 
 /// The lines of the mesh: a request that waits, a machine that does not answer.
@@ -367,7 +372,7 @@ pub(crate) fn update(st: &mut MeshUi, model: &mut Workspace, f: &Facts<'_>, msg:
     match msg {
         MeshAct::Look => {
             st.looked_at = f.now;
-            let rules = f.shown && f.now.saturating_sub(st.rules_asked) >= RULES_EVERY_SECS;
+            let rules = asks_rules(st, f);
             if rules {
                 st.rules_asked = f.now;
             }

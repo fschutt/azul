@@ -268,7 +268,9 @@ fn secrets(mesh: &MeshUi, model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Dom
 /// The machines of the network with the switch that makes one an agent: it sends runs and takes none.
 fn agents(mesh: &MeshUi, model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Dom {
     let Some(list) = &mesh.rules else {
-        return frame_page("workspace-page-agents", vec![muted(&t("azworkspace-runner-no-network")).with_id("workspace-agents-empty")]);
+        // nothing is said while nobody was asked yet
+        let said = mesh.rules_error.as_ref().map(ws_look::say).or_else(|| (mesh.rules_at != 0).then(|| t("azworkspace-runner-no-network")));
+        return frame_page("workspace-page-agents", said.map(|text| muted(&text).with_id("workspace-agents-empty")).into_iter().collect());
     };
     let why = why_not(list, model, f);
     let mut children: Vec<Dom> = why.map(|key| muted(&t(key)).with_id("workspace-runner-not-allowed")).into_iter().collect();
