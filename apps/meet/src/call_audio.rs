@@ -27,6 +27,8 @@ pub(crate) struct Playout {
     pub(crate) probes: BTreeMap<u64, audio_probe::AudioProbe>,
     /// The tape of this device's recording: it gets every turn, whether it plays on a device or not.
     pub(crate) tape: Option<record_tape::Tape>,
+    /// The person turned the others' sound off: it goes on the tape and to no speaker.
+    pub(crate) unheard: bool,
 }
 
 /// The playout's key for the sound check's sink, next to the peers' keys. A peer's key is a hash
@@ -62,6 +64,7 @@ pub(crate) fn start_playout(play: bool) -> Arc<Mutex<Playout>> {
         check_rate: MIC_RATE,
         probes: BTreeMap::new(),
         tape: None,
+        unheard: false,
     }));
     let weak = Arc::downgrade(&shared);
     let spawned = std::thread::Builder::new()
@@ -116,6 +119,10 @@ pub(crate) fn playout_loop(shared: Weak<Mutex<Playout>>) {
                 let heard = out[before..].iter().map(|(key, rate, samples)| (*key, *rate, samples.as_slice()));
                 if playout.tape.as_mut().is_some_and(|tape| !tape.turn(heard)) {
                     playout.tape = None;
+                }
+                if playout.unheard {
+                    out.truncate(before);
+                    mix.clear();
                 }
                 // The sound check plays like one more peer, and is cancelled from the
                 // microphone like one: in a call nobody hears the test clip a second time.
@@ -468,12 +475,15 @@ pub(crate) fn receive_audio(s: &mut MeetState, origin: u64, bytes: &[u8]) -> boo
     let stage_moved = s.speaker.observe(origin, level, now);
     // The voice goes to the transcript when its person agreed and this device writes one: hearing it or not is another matter.
     transcribe::tap_remote(s, origin, sample_rate, &packets);
-    if s.deafened {
+    // While this device records, what the person does not hear is on the tape all the same.
+    if s.deafened && s.recordings.own().is_none() {
         return stage_moved;
     }
     let play = s.play_audio;
+    let unheard = s.deafened;
     let shared = s.playout.get_or_insert_with(|| start_playout(play));
     let mut playout = lock(shared);
+    playout.unheard = unheard;
     let jitter = playout
         .peers
         .entry(origin)

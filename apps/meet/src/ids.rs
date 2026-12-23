@@ -23,6 +23,8 @@ pub const RECORD_MARK: AzString = AzString::from_const_str("__azmeet_record_mark
 pub const RECORD_ASK: AzString = AzString::from_const_str("__azmeet_record_ask");
 pub const RECORD_YES: AzString = AzString::from_const_str("__azmeet_record_yes");
 pub const RECORD_NO: AzString = AzString::from_const_str("__azmeet_record_no");
+/// The recordings on a room's page.
+pub const RECORD_SHELF: AzString = AzString::from_const_str("__azmeet_record_shelf");
 pub const RECORD_OUT: AzString = AzString::from_const_str("__azmeet_record_out");
 pub const TRANSCRIBE_ASK: AzString = AzString::from_const_str("__azmeet_transcribe_ask");
 pub const TRANSCRIBE_ALLOW: AzString = AzString::from_const_str("__azmeet_transcribe_allow");

@@ -68,3 +68,26 @@ pub(crate) fn rows(view: &CallView, data: &RefAny) -> Vec<Dom> {
     }
     rows
 }
+
+/// The recordings of a room on its page, each with its day and "Open". `None` while there is none.
+#[must_use]
+pub(crate) fn shelf(page: &ui::RoomPage, data: &RefAny) -> Option<Dom> {
+    if page.recordings.is_empty() {
+        return None;
+    }
+    let mut list = Dom::create_div()
+        .with_id(ids::RECORD_SHELF)
+        .with_css("display: flex; flex-direction: column; gap: 4px; padding: 4px 14px;")
+        .with_child(ui::text(&t("azmeet-record-title"), "font-size: 0.875rem; font-weight: bold;"));
+    for kept in &page.recordings {
+        let about = RefAny::new(About { app: data.clone(), what: kept.path.clone() });
+        let name = AzString::from(format!("{}: {}", t("azmeet-open"), kept.title));
+        list.add_child(
+            Dom::create_div()
+                .with_css("display: flex; flex-direction: row; align-items: center; gap: 8px;")
+                .with_child(ui::text(&kept.title, "font-size: 0.875rem; flex-grow: 1; min-width: 0px;"))
+                .with_child(Button::create(label("azmeet-open")).with_on_click(about, record_run::on_open).dom().with_accessibility_name(name)),
+        );
+    }
+    Some(list)
+}
