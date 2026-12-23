@@ -98,6 +98,9 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
             words = crate::phpwire::with_prepend(words, plan, secrets_dir);
         }
     }
+    if crate::phpwire::has_guest_folder(engine) {
+        words = crate::phpwire::tuned(words, plan, port.is_some());
+    }
     match engine {
         Engine::Direct => {
             let mut env = base_env(run_dir);

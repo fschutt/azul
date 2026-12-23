@@ -5,6 +5,11 @@
 //!
 //! Every app gets `AZL_DB_HOST`, `AZL_DB_NAME`, `AZL_DB_USER` and the secret `AZL_DB_PASSWORD`, whatever it is written in; this module is
 //! for the one that is known.
+//!
+//! [`tuned`] gives every PHP app the settings that a server needs, where the settings file of the version does not name them: a cache of
+//! compiled files that holds a WordPress with its plugins (a shop with 21 of them needs 180 MB and 5,900 files; when the cache is full, PHP
+//! compiles the rest again at each page), and no `open_basedir` that says what the sandbox says already. PHP switches its cache of resolved
+//! paths off as soon as `open_basedir` is set, and then it walks the path of each of the 5,000 files of a page at every request.
 
 use std::{fs, path::Path};
 
@@ -69,6 +74,8 @@ static TEXT: &str = r"<?php
 struct Settings {
     prepend: Option<String>,
     basedir: Option<String>,
+    /// The settings of the cache of compiled files that the file names.
+    cache: Vec<String>,
 }
 
 fn settings(plan: &Plan) -> Settings {
@@ -95,6 +102,7 @@ fn read_settings(text: &str) -> Settings {
         match name.trim() {
             "auto_prepend_file" => found.prepend = value.filter(|value| value != "none"),
             "open_basedir" => found.basedir = value,
+            name if name.starts_with("opcache.") => found.cache.push(name.to_string()),
             _ => {}
         }
     }
@@ -109,10 +117,49 @@ pub fn with_prepend(mut words: Vec<String>, plan: &Plan, secrets_dir: &Path) -> 
         return words;
     }
     let mut own = vec!["-d".to_string(), format!("auto_prepend_file={GUEST_SECRETS}/{PREPEND_FILE}")];
-    if let Some(basedir) = settings(plan).basedir.filter(|dirs| !dirs.split(':').any(|dir| dir.trim_end_matches('/') == GUEST_SECRETS)) {
+    // A list that covers every folder is taken away by `tuned`.
+    if let Some(basedir) = settings(plan).basedir.filter(|dirs| !covers_all(dirs, plan)).filter(|dirs| !names(dirs, GUEST_SECRETS)) {
         own.extend(["-d".to_string(), format!("open_basedir={basedir}:{GUEST_SECRETS}")]);
     }
     words.splice(1..1, own);
+    words
+}
+
+/// Whether the list of `open_basedir` names this folder itself.
+fn names(dirs: &str, folder: &str) -> bool {
+    dirs.split(':').any(|dir| dir.trim_end_matches('/') == folder)
+}
+
+/// Whether the list of `open_basedir` lets PHP into every folder that the sandbox shows the app, so that it forbids nothing there.
+fn covers_all(dirs: &str, plan: &Plan) -> bool {
+    plan.run.mounts.iter().all(|mount| dirs.split(':').any(|dir| !dir.is_empty() && Path::new(&mount.guest).starts_with(dir)))
+}
+
+/// The MiB of the cache of compiled files for an app that may hold `memory_mb`: a quarter, and no less than PHP takes by itself. The engine takes
+/// all of it at the start.
+fn cache_mb(memory_mb: u64) -> u64 {
+    (memory_mb / 4).clamp(128, 512)
+}
+
+/// The words of a command of PHP with the settings of a server, where the settings file of the version does not name them. `serves` is false
+/// for a job: it runs each file once, so it needs no larger cache.
+#[must_use]
+pub fn tuned(mut words: Vec<String>, plan: &Plan, serves: bool) -> Vec<String> {
+    if words.first().is_none_or(|word| word != "php") {
+        return words;
+    }
+    let found = settings(plan);
+    // What the command itself says stands after these words, and PHP takes the last one.
+    let mut own = Vec::new();
+    if found.basedir.as_ref().is_some_and(|dirs| covers_all(dirs, plan)) {
+        own.push("open_basedir=".to_string());
+    }
+    if serves {
+        let cache = cache_mb(plan.run.limits.memory_mb);
+        let wanted = [("opcache.memory_consumption", cache), ("opcache.interned_strings_buffer", cache * 3 / 16), ("opcache.max_accelerated_files", 20_000)];
+        own.extend(wanted.iter().filter(|(name, _)| !found.cache.iter().any(|named| named == name)).map(|(name, value)| format!("{name}={value}")));
+    }
+    words.splice(1..1, own.into_iter().flat_map(|setting| ["-d".to_string(), setting]));
     words
 }
 
