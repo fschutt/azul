@@ -505,20 +505,25 @@ pub fn of(root: &Path) -> Result<Option<File>, String> {
 
 /// The file as a commit of the repository has it; `None` when the commit has none.
 pub fn at_commit(root: &Path, commit: &str) -> Result<Option<File>, String> {
+    blob_at(root, commit, NAME, LARGEST)?.map(|text| read(&text)).transpose()
+}
+
+/// The text of the file `name` (from the top of the repository) as a commit has it, at most `most` bytes; `None` when the commit has none.
+pub fn blob_at(root: &Path, commit: &str, name: &str, most: u64) -> Result<Option<String>, String> {
     let git = |args: &[&str]| std::process::Command::new("git").arg("-C").arg(root).args(args).stderr(std::process::Stdio::null()).output().map_err(|e| format!("git: {e}"));
-    let object = format!("{commit}:{NAME}");
+    let object = format!("{commit}:{name}");
     let size = git(&["cat-file", "-s", &object])?;
     if !size.status.success() {
         return Ok(None);
     }
-    if String::from_utf8_lossy(&size.stdout).trim().parse::<u64>().map_or(true, |size| size > LARGEST) {
-        return Err(format!("{NAME} is larger than {LARGEST} bytes"));
+    if String::from_utf8_lossy(&size.stdout).trim().parse::<u64>().map_or(true, |size| size > most) {
+        return Err(format!("{name} is larger than {most} bytes"));
     }
     let text = git(&["cat-file", "blob", &object])?;
     if !text.status.success() {
-        return Err(format!("{NAME} of {commit} is not a file"));
+        return Err(format!("{name} of {commit} is not a file"));
     }
-    read(&String::from_utf8(text.stdout).map_err(|_| format!("{NAME} is not text"))?).map(Some)
+    String::from_utf8(text.stdout).map(Some).map_err(|_| format!("{name} is not text"))
 }
 
 /// What counts: the file with the lines that were approved.

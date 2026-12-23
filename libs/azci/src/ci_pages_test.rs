@@ -54,10 +54,10 @@ fn entry(id: &str, needs: &[&str], pages: Option<Deploy>) -> Entry {
 #[test]
 fn a_job_with_deploy_pages_is_a_deploy_and_an_unknown_condition_is_not_wanted() {
     let flow = workflow::read(FLOW, "w.yml", &Options::default()).unwrap();
-    let of = |key: &str| deploy_of(flow.jobs.iter().find(|j| j.key == key).unwrap());
+    let of = |key: &str| deploy_of(&flow, flow.jobs.iter().find(|j| j.key == key).unwrap());
     assert_eq!(of("site"), None);
-    assert_eq!(of("deploy"), Some(Deploy { artifact: "github-pages".to_string(), wanted: true }));
-    assert_eq!(of("later"), Some(Deploy { artifact: "docs".to_string(), wanted: false }));
+    assert_eq!(of("deploy"), Some(Deploy { artifact: "github-pages".to_string(), uploaded: Uploaded::At("public".to_string()), wanted: true }));
+    assert_eq!(of("later"), Some(Deploy { artifact: "docs".to_string(), uploaded: Uploaded::NotKnown, wanted: false }));
 }
 
 #[test]
@@ -75,11 +75,11 @@ fn publish_with(name: &str, end: Final, made: &[&str], wanted: bool, answer: Res
     for artifact in made {
         fs::create_dir_all(dir.join("art/site").join(artifact)).unwrap();
     }
-    let entries = [entry("site", &[], None), entry("deploy", &["site"], Some(Deploy { artifact: "github-pages".to_string(), wanted }))];
+    let entries = [entry("site", &[], None), entry("deploy", &["site"], Some(Deploy { artifact: "github-pages".to_string(), uploaded: Uploaded::NotKnown, wanted }))];
     let art = (!made.is_empty()).then(|| dir.join("art/site"));
     let mut done = [Done { art, ..Done::without_running(end) }, Done::without_running(Final::Skipped("publishes".to_string()))];
     let calls = RefCell::new(Vec::new());
-    publish(&dir, &entries, &mut done, "home", &|folder| {
+    publish(&dir, &entries, &Files::new(), &mut done, "home", &|folder| {
         calls.borrow_mut().push(Target::parse("home", None).unwrap().arguments(folder));
         answer.map(str::to_string).map_err(str::to_string)
     });
@@ -120,9 +120,9 @@ fn a_workflow_cannot_name_a_folder_of_this_machine_as_its_pages() {
     fs::create_dir_all(dir.join("art/site/ok")).unwrap();
     fs::create_dir_all(dir.join("private")).unwrap();
     for artifact in ["../../private".to_string(), dir.join("private").display().to_string(), "..".to_string(), String::new()] {
-        let entries = [entry("site", &[], None), entry("deploy", &["site"], Some(Deploy { artifact: artifact.clone(), wanted: true }))];
+        let entries = [entry("site", &[], None), entry("deploy", &["site"], Some(Deploy { artifact: artifact.clone(), uploaded: Uploaded::NotKnown, wanted: true }))];
         let mut done = [Done { art: Some(dir.join("art/site")), ..Done::without_running(Final::Passed) }, Done::without_running(Final::Skipped("publishes".to_string()))];
-        publish(&dir, &entries, &mut done, "home", &|folder| panic!("deployed {folder:?}"));
+        publish(&dir, &entries, &Files::new(), &mut done, "home", &|folder| panic!("deployed {folder:?}"));
         assert!(matches!(&done[1].end, Final::Failed(why) if why.contains("no name of an artifact")), "{artifact:?}: {:?}", done[1].end);
     }
 }
@@ -149,11 +149,11 @@ fn a_job_that_makes_the_pages_and_deploys_them_runs_and_is_deployed_after_it() {
     assert!(!is_own_deploy(two.jobs.iter().find(|job| job.key == "deploy").unwrap(), 0));
     let dir = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-pages-one-{}", std::process::id())));
     fs::create_dir_all(dir.join("art/all/github-pages")).unwrap();
-    let entries = [Entry { fate: Fate::Run, ..entry("all", &[], deploy_of(&flow.jobs[0])) }];
+    let entries = [Entry { fate: Fate::Run, ..entry("all", &[], deploy_of(&flow, &flow.jobs[0])) }];
     let run = |end: Final, answer: Result<&str, &str>| {
         let mut done = [Done { art: Some(dir.join("art/all")), note: "approximated".to_string(), ..Done::without_running(end) }];
         let calls = RefCell::new(0);
-        publish(&dir, &entries, &mut done, "a.example", &|_| {
+        publish(&dir, &entries, &Files::new(), &mut done, "a.example", &|_| {
             *calls.borrow_mut() += 1;
             answer.map(str::to_string).map_err(str::to_string)
         });

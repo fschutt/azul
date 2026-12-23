@@ -120,6 +120,7 @@ mod ci_ask;
 mod ci_box;
 mod ci_cache;
 mod ci_files;
+mod ci_handover;
 mod ci_hook_in;
 mod ci_log;
 mod ci_outputs;

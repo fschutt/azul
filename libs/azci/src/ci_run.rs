@@ -35,7 +35,7 @@ use crate::{
     export::Unknown,
     expr::Tri,
     ci_cache::{self, Memory},
-    ci_pages, ci_secrets, own_lane,
+    ci_handover, ci_pages, ci_secrets, own_lane,
     dircache::Listing,
     job::{Code, Status, Store},
     job_run::{self, Act},
@@ -342,7 +342,7 @@ pub fn entries_of(file: &Path, workflow: &Workflow, report: &check::Report, verd
                 reads: reads_of(planned.as_ref()),
                 print: None,
                 secrets: ci_secrets::read_by(job).into_iter().collect(),
-                pages: ci_pages::deploy_of(job),
+                pages: ci_pages::deploy_of(workflow, job),
             }
         })
         .collect()
@@ -2041,6 +2041,17 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
         eprintln!("AzCI: the pages stay here: no job of this run has actions/deploy-pages");
     }
     let site = site.filter(|_| entries.iter().any(|entry| entry.pages.is_some()));
+    // how the pages are served stands in the commit, not in what a job made: read before the jobs start
+    let site_files = if pages.is_some() || site.is_some() {
+        let built = match &started_at {
+            Some(sha) if options.reference.is_none() && (options.native || changed == 0) => ci_handover::Built::Commit { root, sha },
+            Some(_) | None => ci_handover::Built::Folder(root),
+        };
+        ci_handover::find_all(built, &entries)
+    } else {
+        ci_handover::Files::new()
+    };
+    site_files.values().filter_map(|file| file.as_ref().err()).for_each(|why| eprintln!("AzCI: {}", plain(&format!("the pages will not be deployed: {}", why.text()))));
     // read apart from the secrets of the jobs: they run without it
     let key = site.as_ref().map(|site| {
         let from: Vec<_> = from_stores.iter().filter(|(name, ..)| *name == site.secret && !options.wanted.names.contains(name)).cloned().collect();
@@ -2108,7 +2119,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     }
     if not_cancelled(dir).is_ok() {
         if let Some(target) = pages {
-            ci_pages::publish(dir, &entries, &mut done, &target.network, &|folder| ci_pages::azproxy(&target.arguments(folder)));
+            ci_pages::publish(dir, &entries, &site_files, &mut done, &target.network, &|folder| ci_pages::azproxy(&target.arguments(folder)));
         }
         if let Some(site) = site {
             let to = ci_pages::Site { host: site.site.clone(), how: site.how, commit: started_at };
@@ -2122,7 +2133,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
             } else {
                 None
             };
-            ci_pages::publish(dir, &entries, &mut done, &site.site, &|folder| match (&shut, &key) {
+            ci_pages::publish(dir, &entries, &site_files, &mut done, &site.site, &|folder| match (&shut, &key) {
                 (Some(why), _) => Err(why.clone()),
                 (None, Some(Ok(key))) => to.deploy(folder, key, &dir.join("azproxy")),
                 (None, Some(Err(why))) => Err(why.clone()),

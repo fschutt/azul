@@ -6,6 +6,8 @@
 //! `pages.deploy` of azci.json names a site and the secret with its deploy key instead. `azproxy deploy` signs with it on this machine, after the
 //! jobs: none of them gets the key.
 //!
+//! The `azproxy.json` of the project goes with the pages (`ci_handover.rs`).
+//!
 //! The deploy comes after the last job of the run, once, and only when every job that it waits for passed and its `if:` is known to be
 //! true. A deploy that was asked for and did not happen makes the run red.
 
@@ -20,9 +22,10 @@ use serde_json::Value;
 
 use crate::{
     azci_json::How,
+    ci_handover::{self, Files, SiteFile, Uploaded},
     ci_run::{art_of, Done, Entry, Fate, Final},
     expr::Tri,
-    workflow::{Job, What},
+    workflow::{Job, What, Workflow},
 };
 
 /// The name of the artifact when the workflow names none.
@@ -125,20 +128,22 @@ impl Site {
     }
 }
 
-/// What a job that deploys pages takes: the name of the artifact, and whether its `if:` is known to be true.
+/// What a job that deploys pages takes: the name of the artifact, the folder it is made of, and whether its `if:` is known to be true.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Deploy {
     pub artifact: String,
+    pub uploaded: Uploaded,
     pub wanted: bool,
 }
 
 /// The deploy of a job, when it has a step `actions/deploy-pages`.
-pub fn deploy_of(job: &Job) -> Option<Deploy> {
+pub fn deploy_of(workflow: &Workflow, job: &Job) -> Option<Deploy> {
     job.steps.iter().find_map(|step| match &step.what {
-        What::Uses { action, with, .. } if action == "actions/deploy-pages" => Some(Deploy {
-            artifact: with.get("artifact_name").filter(|name| !name.is_empty()).cloned().unwrap_or_else(|| ARTIFACT.to_string()),
-            wanted: job.condition == Tri::True && step.condition == Tri::True,
-        }),
+        What::Uses { action, with, .. } if action == "actions/deploy-pages" => {
+            let artifact = with.get("artifact_name").filter(|name| !name.is_empty()).cloned().unwrap_or_else(|| ARTIFACT.to_string());
+            let uploaded = ci_handover::uploaded(workflow, &artifact);
+            Some(Deploy { artifact, uploaded, wanted: job.condition == Tri::True && step.condition == Tri::True })
+        }
         _ => None,
     })
 }
@@ -181,9 +186,9 @@ pub fn azproxy(arguments: &[String]) -> Result<String, String> {
     if out.status.success() { Ok(said(&out.stdout)) } else { Err(format!("{program} deploy: {}", said(&out.stderr))) }
 }
 
-/// Deploys the pages of every job of the run that asks for it, and puts how it went in place of the end of that job. `to`: the network or the site;
-/// `put` brings a folder there.
-pub fn publish(dir: &Path, entries: &[Entry], done: &mut [Done], to: &str, put: &dyn Fn(&Path) -> Result<String, String>) {
+/// Deploys the pages of every job of the run that asks for it, and puts how it went in place of the end of that job. `files`: the `azproxy.json` of
+/// the pages; `to`: the network or the site; `put` brings a folder there.
+pub fn publish(dir: &Path, entries: &[Entry], files: &Files, done: &mut [Done], to: &str, put: &dyn Fn(&Path) -> Result<String, String>) {
     for at in 0..entries.len() {
         let Some(deploy) = &entries[at].pages else { continue };
         // a job that is left out for another reason, or that waits for one that did not pass, has its own end already
@@ -202,7 +207,14 @@ pub fn publish(dir: &Path, entries: &[Entry], done: &mut [Done], to: &str, put: 
         } else {
             let folders: Vec<_> = entries.iter().zip(done.iter()).filter(|(_, d)| d.art.is_some()).map(|(e, _)| art_of(dir, &e.id).join(&deploy.artifact)).filter(|folder| std::fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_dir())).collect();
             match folders.as_slice() {
-                [folder] => put(folder).map_err(|why| format!("the pages were not deployed: {why}")),
+                [folder] => {
+                    let laid = match files.get(&entries[at].id) {
+                        Some(Ok(file)) => ci_handover::lay(dir, &entries[at].id, folder, file),
+                        Some(Err(why)) => Err(why.text()),
+                        None => ci_handover::lay(dir, &entries[at].id, folder, &SiteFile::None),
+                    };
+                    laid.and_then(|laid| put(laid.folder())).map_err(|why| format!("the pages were not deployed: {why}"))
+                }
                 [] => Err(format!("the pages were not deployed: no job of the run made the artifact {}", deploy.artifact)),
                 _ => Err(format!("the pages were not deployed: {} jobs made an artifact {}", folders.len(), deploy.artifact)),
             }
