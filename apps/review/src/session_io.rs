@@ -4,6 +4,8 @@
 //! - an archive is read after the writes that wait (it may be one of them), and nothing is written for the open file before its archive
 //!   was read: a stroke that is quicker than the disk would replace everything marked before;
 //! - an archive that does not read is kept beside the new one (`<name>.damaged`);
+//! - an archive that another window wrote meanwhile is not written over: what is new in it comes into this window first
+//!   (`session_merge`), and marks of a file that was left go under the second name;
 //! - an archive the disk refuses is not written over: the file goes on under a second name, which is read back with it, and the two are
 //!   one again as soon as the disk gives the first.
 //!
@@ -11,8 +13,9 @@
 //! the same name in another folder, the file has one with a hash in its name.
 
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use azul::prelude::*;
@@ -20,6 +23,7 @@ use azul_appkit::{
     data::app_key,
     files::{run_job, FileJob, FileOutcome},
     l10n::{t_args, Arg},
+    safe_write::{Mark, Was},
     ui as kit,
 };
 use azul_storage::LocalDrive;
@@ -27,6 +31,7 @@ use azul_storage::LocalDrive;
 use crate::{
     clip_part, patch_store, progress_store,
     session::{self, Loaded},
+    session_merge::{between, same_slash, same_stroke},
     AppState, ABOUT,
 };
 
@@ -40,8 +45,34 @@ const TAG_GONE: u64 = 7;
 pub struct Write {
     pub key: String,
     pub bytes: Vec<u8>,
+    pub over: Over,
     /// The files whose whole content is in this archive: they go when it is on the disk ([`AppState::taken_in`]).
     pub holds: Vec<String>,
+}
+
+/// What a write may replace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Over {
+    /// Whatever is there: the name is for this window alone.
+    Anything,
+    /// The archive this window knows, and no other.
+    Known(OnDisk),
+}
+
+/// An archive as the disk gave or took it the last time (`None`: there was none).
+pub type OnDisk = Option<Arc<Vec<u8>>>;
+
+impl Write {
+    fn job(&self) -> FileJob {
+        let (key, bytes) = (self.key.clone(), self.bytes.clone());
+        match &self.over {
+            Over::Anything => FileJob::Put { key, bytes },
+            Over::Known(known) => {
+                let was = known.as_ref().map_or(Was::Absent, |known| Was::Known(Mark::of(known)));
+                FileJob::PutIf { key, bytes, was }
+            }
+        }
+    }
 }
 
 /// What is to be done after a write.
@@ -61,6 +92,8 @@ pub enum Next {
 pub struct Shelf {
     /// Where the open file's archive is (none: it was not read yet).
     open_key: Option<String>,
+    /// That archive as this window read or wrote it last.
+    on_disk: OnDisk,
     writing: Option<Write>,
     waiting: VecDeque<Write>,
     /// Archives that could not be written; they are tried again after the next write that works.
@@ -87,6 +120,7 @@ impl Shelf {
         self.again = false;
         self.open_failed = false;
         self.open_key = None;
+        self.on_disk = None;
         self.reading = None;
         self.read_due = self.writing.is_some() || !self.waiting.is_empty();
         if !self.read_due {
@@ -99,6 +133,7 @@ impl Shelf {
     pub fn closed(&mut self) {
         self.again = false;
         self.open_key = None;
+        self.on_disk = None;
         self.reading = None;
         self.read_due = false;
     }
@@ -177,6 +212,15 @@ impl Shelf {
     /// The write under way is over: what comes next.
     pub fn wrote(&mut self, worked: bool) -> Next {
         let done = self.writing.take();
+        if let Some(done) = done.as_ref().filter(|_| worked) {
+            let bytes = Arc::new(done.bytes.clone());
+            for write in self.waiting.iter_mut().filter(|w| w.key == done.key && w.over != Over::Anything) {
+                write.over = Over::Known(Some(bytes.clone()));
+            }
+            if self.open_key.as_deref() == Some(done.key.as_str()) {
+                self.on_disk = Some(bytes);
+            }
+        }
         if done.as_ref().is_some_and(|write| self.open_key.as_deref() == Some(write.key.as_str())) {
             self.open_failed = !worked;
         }
@@ -193,6 +237,10 @@ impl Shelf {
                 self.stuck.push(write);
             }
         }
+        self.next()
+    }
+
+    fn next(&mut self) -> Next {
         if let Some(next) = self.waiting.pop_front() {
             self.writing = Some(next.clone());
             return Next::Write(next);
@@ -338,9 +386,9 @@ fn without_known(mut more: Loaded, have: Option<&Loaded>) -> Loaded {
     let Some(have) = have else {
         return more;
     };
-    more.strokes.retain(|s| !have.strokes.iter().any(|h| h.page == s.page && h.started_unix_ms == s.started_unix_ms && h.points == s.points));
+    more.strokes.retain(|s| !have.strokes.iter().any(|h| same_stroke(h, s)));
     more.notes.retain(|n| !have.notes.iter().any(|h| (h.page, h.x, h.y) == (n.page, n.x, n.y) && h.text == n.text));
-    more.slashes.retain(|d| !have.slashes.iter().any(|h| h.page == d.page && h.words == d.words));
+    more.slashes.retain(|d| !have.slashes.iter().any(|h| same_slash(h, d)));
     more.clips.retain(|c| !have.clips.iter().any(|h| crate::clip_part::holds(h, c)));
     more
 }
@@ -379,19 +427,20 @@ impl AppState {
         let on_disk = self.clip_part.as_ref().is_some_and(clip_part::ClipPart::is_whole);
         let (name, bytes) = session::archive_with(self, left || !on_disk);
         let key = self.shelf.open_key.clone().unwrap_or_else(|| app_key(ABOUT.app_folder, &name));
-        Write { key, bytes, holds: self.taken_in.clone() }
+        let over = if self.shelf.open_key.is_some() { Over::Known(self.shelf.on_disk.clone()) } else { Over::Anything };
+        Write { key, bytes, over, holds: self.taken_in.clone() }
     }
 
     /// The archive that does not read stays beside the new one, and the window says so.
     fn keep_damaged(&mut self, key: &str, why: String, bytes: Vec<u8>) -> Option<Write> {
         self.problem = Some(t_args("azreview-load-failed", &[("why", Arg::from(why))]));
-        self.shelf.put(Write { key: format!("{key}.damaged"), bytes, holds: Vec::new() })
+        self.shelf.put(Write { key: format!("{key}.damaged"), bytes, over: Over::Anything, holds: Vec::new() })
     }
 
     /// The archive of the time the disk refused the file's own does not read: it stands under a name of its own from now on, and the window says so.
     fn put_aside(&mut self, (key, why, bytes): (String, String, Vec<u8>)) -> Option<Write> {
         self.problem = Some(t_args("azreview-load-failed", &[("why", Arg::from(why))]));
-        self.shelf.put(Write { key: format!("{key}.damaged"), bytes, holds: vec![key] })
+        self.shelf.put(Write { key: format!("{key}.damaged"), bytes, over: Over::Anything, holds: vec![key] })
     }
 
     /// The open file is left: its archive as it is now. What was marked before its archive had been read goes on top of what the archive
@@ -408,6 +457,7 @@ impl AppState {
             let (plain, own) = keys_of(&self.root, &file);
             let found = pick_read(&self.root, &file, self.archive_now(&plain), self.archive_now(&own), self.archive_now(&second_key(&own)));
             self.shelf.read_at_once(&found.key);
+            self.shelf.on_disk = self.disk_now(&found.key);
             if let Some((why, bytes)) = found.damaged {
                 now.extend(self.keep_damaged(&found.key, why, bytes));
             }
@@ -554,6 +604,7 @@ impl AppState {
         let own_read = if refused { Err("refused".to_string()) } else { self.archive_now(&own) };
         let (plain, second) = (self.archive_now(&plain), self.archive_now(&second_key(&own)));
         self.archives_came(&file, plain, own_read, second, Vec::new(), false).expect("the open file's");
+        self.shelf.on_disk = self.shelf.open_key.clone().and_then(|key| self.disk_now(&key));
         self.take_in_earlier_now();
     }
 
@@ -569,22 +620,99 @@ impl AppState {
     /// The bytes under `key` now: the ones that wait to be written, else the disk's (`Ok(None)`: there are none; `Err`: there are, and
     /// the disk does not give them).
     fn archive_now(&self, key: &str) -> Read {
-        if let Some(bytes) = self.shelf.newest(key) {
-            return Ok(Some(bytes.to_vec()));
-        }
+        self.shelf.newest(key).map_or_else(|| self.read_disk(key), |bytes| Ok(Some(bytes.to_vec())))
+    }
+
+    fn read_disk(&self, key: &str) -> Read {
         match run_job(&LocalDrive::new(self.data_root.clone()), FileJob::Get { key: key.to_string() }) {
             FileOutcome::Got { result, .. } => result,
             _ => Ok(None),
         }
     }
+
+    /// The archive under `key` as the disk has it now.
+    fn disk_now(&self, key: &str) -> OnDisk {
+        self.read_disk(key).ok().flatten().map(Arc::new)
+    }
+
+    /// The write under way found another archive (`theirs`) than the one this window knows, and wrote nothing. The open file takes in what is new
+    /// there and is written again; a file that was left has its marks beside it ([`beside`]). What comes next, and whether the window shows
+    /// something else now.
+    fn meet_theirs(&mut self, theirs: Vec<u8>) -> (Next, bool) {
+        let Some(write) = self.shelf.writing.take() else {
+            return (Next::Nothing, false);
+        };
+        let is_open = self.shelf.open_key.as_deref() == Some(write.key.as_str());
+        let Some(file) = self.file().map(|f| f.display.clone()).filter(|_| is_open) else {
+            // (a newer one of the same file waits, and asks for itself)
+            if !self.shelf.waiting.iter().any(|w| w.key == write.key) {
+                self.shelf.waiting.extend(beside(write));
+            }
+            return (self.shelf.next(), false);
+        };
+        println!("AZREVIEW_CHANGED_ELSEWHERE {}", write.key);
+        let mut shows = false;
+        match session::load(&theirs) {
+            Ok(now) if now.file == file && same_folder(&now.root, &self.root) => {
+                let base = known_marks(&self.shelf.on_disk);
+                match session::load(&self.open_write(false).bytes) {
+                    Ok(ours) => shows = self.take_theirs(between(&base, now, &ours)),
+                    // (what this window has cannot be read back: what is there stays as it is, and this goes beside it)
+                    Err(why) => {
+                        println!("AZREVIEW_LOAD_ERROR {}: {why}", write.key);
+                        self.shelf.waiting.extend(beside(write));
+                        return (self.shelf.next(), false);
+                    }
+                }
+                self.shelf.on_disk = Some(Arc::new(theirs));
+            }
+            // another file took the plain name first: this one has its own
+            Ok(_) => {
+                self.shelf.open_key = Some(keys_of(&self.root, &file).1);
+                self.shelf.on_disk = None;
+            }
+            Err(why) => {
+                self.problem = Some(t_args("azreview-load-failed", &[("why", Arg::from(why))]));
+                shows = true;
+                self.shelf.waiting.push_back(Write { key: format!("{}.damaged", write.key), bytes: theirs.clone(), over: Over::Anything, holds: Vec::new() });
+                self.shelf.on_disk = Some(Arc::new(theirs));
+            }
+        }
+        self.shelf.again = true;
+        (self.shelf.next(), shows)
+    }
+}
+
+/// The marks of the archive this window knows.
+fn known_marks(known: &OnDisk) -> Loaded {
+    // drop: one that does not read gave this window no marks, and stands beside the new one (`.damaged`)
+    known.as_ref().and_then(|bytes| session::load(bytes).ok()).unwrap_or_default()
+}
+
+/// The write of a file that was left, whose archive another window wrote meanwhile: its marks go under the second name, which is read back with
+/// the archive when the file opens the next time. `None`: there is nothing in it that the other window did not have.
+fn beside(write: Write) -> Option<Write> {
+    let Over::Known(known) = &write.over else {
+        return None;
+    };
+    let Ok(ours) = session::load(&write.bytes) else {
+        return Some(Write { key: format!("{}.damaged", write.key), over: Over::Anything, ..write });
+    };
+    if between(&known_marks(known), ours.clone(), &Loaded::default()).is_nothing() {
+        return None;
+    }
+    let second = second_key(&keys_of(Path::new(&ours.root), &ours.file).1);
+    // (marks stand there already: a third name)
+    let taken = write.key == second;
+    let (key, over) = if taken { (second_key(&second), Over::Anything) } else { (second, Over::Known(None)) };
+    Some(Write { key, over, ..write })
 }
 
 // ==== In the window ====
 
 fn spawn_writes(data: &RefAny, info: &mut CallbackInfo, root: &Path, writes: Vec<Write>) {
     for write in writes {
-        let job = FileJob::Put { key: write.key, bytes: write.bytes };
-        kit::spawn_file_jobs(info, root, vec![job], data.clone(), TAG_SAVE, on_saved);
+        kit::spawn_file_jobs(info, root, vec![write.job()], data.clone(), TAG_SAVE, on_saved);
     }
 }
 
@@ -652,30 +780,34 @@ extern "C" fn on_gone(_app: RefAny, _msg: RefAny, _info: CallbackInfo) -> Update
 }
 
 extern "C" fn on_saved(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo) -> Update {
-    let Some(reply) = kit::take_reply(&mut msg) else {
+    // one write at a time: one outcome
+    let Some(outcome) = kit::take_reply(&mut msg).and_then(|reply| reply.outcomes.into_iter().next()) else {
         return Update::DoNothing;
     };
-    let mut told = false;
-    let (root, next, gone) = {
+    let (root, next, gone, shows) = {
         let Some(mut s) = app.downcast_mut::<AppState>() else {
             return Update::DoNothing;
         };
-        for outcome in &reply.outcomes {
-            match (outcome.error(), outcome) {
-                (None, FileOutcome::Put { key, .. }) => {
+        let (next, gone, shows) = match (outcome.error(), outcome) {
+            (_, FileOutcome::Changed { theirs, .. }) => {
+                let (next, shows) = s.meet_theirs(theirs);
+                (next, Vec::new(), shows)
+            }
+            (Some(why), _) => {
+                println!("AZREVIEW_SAVE_ERROR {why}");
+                s.problem = Some(t_args("azreview-save-failed", &[("why", Arg::from(why))]));
+                (s.shelf.wrote(false), Vec::new(), true)
+            }
+            (None, outcome) => {
+                if let FileOutcome::Put { key, .. } = outcome {
                     println!("AZREVIEW_SAVED {key}");
                 }
-                (None, _) => {}
-                (Some(why), _) => {
-                    println!("AZREVIEW_SAVE_ERROR {why}");
-                    s.problem = Some(t_args("azreview-save-failed", &[("why", Arg::from(why.to_string()))]));
-                    told = true;
-                }
+                let gone = s.shelf.held_by_write();
+                s.taken_in.retain(|key| !gone.contains(key));
+                (s.shelf.wrote(true), gone, false)
             }
-        }
-        let gone = if told { Vec::new() } else { s.shelf.held_by_write() };
-        s.taken_in.retain(|key| !gone.contains(key));
-        (s.data_root.clone(), s.shelf.wrote(!told), gone)
+        };
+        (s.data_root.clone(), next, gone, shows)
     };
     spawn_deletes(&app, &mut info, &root, gone);
     match next {
@@ -684,9 +816,10 @@ extern "C" fn on_saved(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo)
         Next::Read => read_open(&app, &mut info),
         Next::SaveOpen => save_session(&app, &mut info),
     }
-    // A save that worked changes nothing on the screen: the window is rebuilt only to say one failed
+    // A save that worked changes nothing on the screen: the window is rebuilt only to say one failed, or for the marks of another window
     // (it was rebuilt after every stroke, in the middle of the next).
-    if told {
+    if shows {
+        info.trigger_all_virtual_view_rerender();
         Update::RefreshDom
     } else {
         Update::DoNothing
@@ -759,6 +892,7 @@ extern "C" fn on_loaded(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo
         let mut spoken = Vec::new();
         let mut in_memory = false;
         let mut changed = false;
+        let mut on_disk: HashMap<String, Arc<Vec<u8>>> = HashMap::new();
         for outcome in reply.outcomes {
             if let FileOutcome::GotAll { files, errors, .. } = outcome {
                 spoken = files;
@@ -767,6 +901,9 @@ extern "C" fn on_loaded(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo
                 }
             } else if let FileOutcome::Got { key, result } = outcome {
                 ours |= key == plain_key;
+                if let Ok(Some(bytes)) = &result {
+                    on_disk.insert(key.clone(), Arc::new(bytes.clone()));
+                }
                 // an archive the disk would not take yet is newer than the one it has
                 let newer = s.shelf.newest(&key).map(<[u8]>::to_vec);
                 in_memory |= newer.is_some();
@@ -794,6 +931,7 @@ extern "C" fn on_loaded(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo
         let Some(mut came) = s.archives_came(&file, plain, own, second, spoken, in_memory) else {
             return Update::DoNothing;
         };
+        s.shelf.on_disk = s.shelf.open_key.as_ref().and_then(|key| on_disk.remove(key));
         if s.take_in_earlier(earlier) {
             came.save = true;
             came.changed = true;
@@ -828,15 +966,33 @@ pub(crate) fn write_before_close(s: &mut AppState) {
     if root.as_os_str().is_empty() {
         return;
     }
-    let drive = LocalDrive::new(root);
-    for write in s.shelf.take_all() {
-        match run_job(&drive, FileJob::Put { key: write.key, bytes: write.bytes }).error() {
-            Some(why) => eprintln!("[AzReview] not saved: {why}"),
-            None => {
-                for key in write.holds {
-                    let _gone = run_job(&drive, FileJob::Delete { key });
+    write_all(&LocalDrive::new(root), s.shelf.take_all());
+}
+
+/// Writes these archives, oldest first; one that another window changed meanwhile has its marks beside it ([`beside`]).
+fn write_all(drive: &LocalDrive, writes: Vec<Write>) {
+    let mut due = VecDeque::from(writes);
+    while let Some(write) = due.pop_front() {
+        match run_job(drive, write.job()) {
+            FileOutcome::Changed { .. } => {
+                if let Some(second) = beside(write) {
+                    due.push_front(second);
                 }
             }
+            outcome => match outcome.error() {
+                Some(why) => eprintln!("[AzReview] not saved: {why}"),
+                None => {
+                    for later in due.iter_mut().filter(|later| later.key == write.key && later.over != Over::Anything) {
+                        later.over = Over::Known(Some(Arc::new(write.bytes.clone())));
+                    }
+                    for key in write.holds {
+                        if let Some(why) = run_job(drive, FileJob::Delete { key }).error() {
+                            // (it is found again when its file opens, and tried again)
+                            eprintln!("[AzReview] left behind: {why}");
+                        }
+                    }
+                }
+            },
         }
     }
 }
