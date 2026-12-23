@@ -905,7 +905,7 @@ mod tests {
         let _words = crate::l10n::in_english();
         let mut f = form();
         f.title = String::from("  ");
-        assert_eq!(f.event(None), Err(String::from("Enter an event title.")));
+        assert_eq!(f.event(None), Err(String::from("Event title missing")));
         let mut f = form();
         f.end = at(8, 0);
         assert_eq!(
