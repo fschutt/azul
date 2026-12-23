@@ -171,11 +171,11 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-copy-all"
+        "selector": "#workspace-cf-token"
       },
       {
         "op": "print",
-        "text": "SHOT A provider that does not know our lines yet: the checklist is the page, with the lines to add, and no Connect button"
+        "text": "SHOT A provider that does not know our lines yet but takes a key: the card for the key is the page, and no Connect button"
       },
       {
         "op": "take_screenshot"
