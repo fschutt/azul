@@ -29,13 +29,21 @@ unsafe impl Send for CpalSink {}
 unsafe impl Sync for CpalSink {}
 
 impl CpalSink {
-    /// Open the default output device for `rate` x `channels` (f32 interleaved),
+    /// Open the output device called `name` (empty, or gone: the default one) for `rate` x `channels` (f32 interleaved),
     /// or a readable reason why not: no output device, or the device refused
     /// the format.
-    pub fn open(rate: u32, channels: u16) -> Result<CpalSink, String> {
+    pub fn open(rate: u32, channels: u16, name: &str) -> Result<CpalSink, String> {
         let host = cpal::default_host();
-        let device = host
-            .default_output_device()
+        let chosen = if name.is_empty() {
+            None
+        } else {
+            host.output_devices().ok().and_then(|mut list| list.find(|d| d.name().is_ok_and(|n| n == name)))
+        };
+        if chosen.is_none() && !name.is_empty() {
+            super::say_gone("speaker", name);
+        }
+        let device = chosen
+            .or_else(|| host.default_output_device())
             .ok_or_else(|| String::from("no audio output device (WASAPI has no default output)"))?;
         let config = cpal::StreamConfig {
             channels: channels.max(1),

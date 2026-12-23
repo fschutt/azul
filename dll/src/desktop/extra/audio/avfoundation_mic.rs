@@ -252,9 +252,9 @@ struct AvfMic {
     slot: Arc<Mutex<Vec<f32>>>,
 }
 
-/// Opens the default audio input and starts an `AVCaptureSession` feeding the sample delegate
+/// Opens the audio input called `name` (empty, or gone: the default one) and starts an `AVCaptureSession` feeding the sample delegate
 /// (`rate`/`channels` are advisory for mono downmix); returns `0` on failure.
-pub(super) fn mic_open(rate: u32, channels: u16) -> u64 {
+pub(super) fn mic_open(rate: u32, channels: u16, name: &str) -> u64 {
     // TCC gate first: without authorization the session runs but vends only
     // silence. Blocking (≤60 s prompt wait) is fine on this worker thread.
     // The helper lives with the camera backend (same AVCaptureDevice API).
@@ -267,7 +267,25 @@ pub(super) fn mic_open(rate: u32, channels: u16) -> u64 {
             Some(m) => m,
             None => return 0,
         };
-        let device = match AVCaptureDevice::defaultDeviceWithMediaType(media) {
+        // The names of the list are the HAL's, and AVFoundation gives the same device the same name. A phone has its system's choice.
+        #[cfg(target_os = "macos")]
+        let chosen = if name.is_empty() {
+            None
+        } else {
+            #[allow(deprecated)] // the discovery session that replaces it wants device types that older systems do not know
+            let list = AVCaptureDevice::devicesWithMediaType(media);
+            let found = list.iter().find(|d| d.localizedName().to_string() == name);
+            if found.is_none() {
+                super::say_gone("microphone", name);
+            }
+            found
+        };
+        #[cfg(not(target_os = "macos"))]
+        let chosen = {
+            let _ = name;
+            None
+        };
+        let device = match chosen.or_else(|| AVCaptureDevice::defaultDeviceWithMediaType(media)) {
             Some(d) => d,
             None => return 0,
         };

@@ -54,7 +54,7 @@ mod linux {
             let Some(raw) = crate::desktop::extra::audio::raw_microphone() else {
                 return Err((Outcome::Unavailable, "this build has no microphone backend".to_string()));
             };
-            let handle = (raw.open)(MODEL_RATE, 1);
+            let handle = (raw.open)(MODEL_RATE, 1, "");
             if handle == 0 {
                 return Err((
                     Outcome::Unavailable,

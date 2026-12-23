@@ -25,7 +25,7 @@ use azul_core::{
     refany::{OptionRefAny, RefAny},
     task::{ThreadId, ThreadReceiver},
 };
-use azul_css::F32Vec;
+use azul_css::{AzString, F32Vec};
 
 use super::capture_common::{
     mic_backend, terminate_requested, test_tone_vtable, AudioCaptureVTable,
@@ -92,6 +92,7 @@ fn invoke_on_audio_frame(
 struct MicThreadInit {
     sample_rate: u32,
     channels: u16,
+    device: AzString,
 }
 
 /// Live state for one microphone widget, carried across relayout by
@@ -100,6 +101,8 @@ struct MicThreadInit {
 pub struct MicrophoneWidgetState {
     /// The requested capture configuration (rate + channels).
     pub config: AudioConfig,
+    /// The microphone that is captured, by name; empty: the system's own.
+    pub device: AzString,
     /// `true` once the capture thread has been started.
     pub started: bool,
     /// Optional user hook invoked with each captured frame (save / effects /
@@ -114,6 +117,8 @@ pub struct MicrophoneWidgetState {
 pub struct MicrophoneWidget {
     /// Requested capture config (sample rate, channels).
     pub config: AudioConfig,
+    /// Which microphone, by its name in `AudioDeviceList.inputs`; empty: the system's own. Read when the node is mounted.
+    pub device: AzString,
     /// Optional per-frame user hook (save / effects / send - azul-meet).
     pub on_frame: OptionOnAudioFrame,
 }
@@ -132,8 +137,35 @@ impl MicrophoneWidget {
     pub const fn create(config: AudioConfig) -> Self {
         Self {
             config,
+            device: AzString::from_const_str(""),
             on_frame: OptionOnAudioFrame::None,
         }
+    }
+
+    /// Sets which microphone is captured. One that is not there any more: the system's own is captured. A phone always uses the system's.
+    ///
+    /// The name is read when the node is mounted. To change the microphone of a node that is shown, give the node another key.
+    ///
+    /// # Arguments
+    ///
+    /// * `device` - A name out of `AudioDeviceList.inputs`; empty for the system's own microphone.
+    pub fn set_device<S: Into<AzString>>(&mut self, device: S) {
+        self.device = device.into();
+    }
+
+    /// Builder form of `set_device`.
+    ///
+    /// # Arguments
+    ///
+    /// * `device` - A name out of `AudioDeviceList.inputs`; empty for the system's own microphone.
+    ///
+    /// # Returns
+    ///
+    /// Updated `MicrophoneWidget` with `device` configured, allowing chained builder calls.
+    #[must_use]
+    pub fn with_device<S: Into<AzString>>(mut self, device: S) -> Self {
+        self.set_device(device);
+        self
     }
 
     /// Sets a callback invoked with each captured audio chunk.
@@ -179,6 +211,7 @@ impl MicrophoneWidget {
     pub fn dom(self) -> Dom {
         let state = MicrophoneWidgetState {
             config: self.config,
+            device: self.device,
             started: false,
             on_frame: self.on_frame,
         };
@@ -199,7 +232,7 @@ impl MicrophoneWidget {
 
 /// `AfterMount`: start the background capture thread exactly once.
 extern "C" fn mic_on_after_mount(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    let (rate, channels) = {
+    let (rate, channels, device) = {
         let Some(mut s) = data.downcast_mut::<MicrophoneWidgetState>() else {
             return Update::DoNothing;
         };
@@ -213,7 +246,7 @@ extern "C" fn mic_on_after_mount(mut data: RefAny, mut info: CallbackInfo) -> Up
             48_000
         };
         let channels = s.config.channels.max(1);
-        (rate, channels)
+        (rate, channels, s.device.clone())
     };
 
     info.add_thread(
@@ -222,6 +255,7 @@ extern "C" fn mic_on_after_mount(mut data: RefAny, mut info: CallbackInfo) -> Up
             RefAny::new(MicThreadInit {
                 sample_rate: rate,
                 channels,
+                device,
             }),
             data.clone(),
             ThreadCallback::new(mic_worker),
@@ -234,11 +268,11 @@ extern "C" fn mic_on_after_mount(mut data: RefAny, mut info: CallbackInfo) -> Up
 /// headless run's stand-in - `capture_common::mic_backend`), else the 440 Hz
 /// test tone, in chunks until the widget unmounts or the source ends.
 extern "C" fn mic_worker(mut init: RefAny, mut sender: ThreadSender, mut recv: ThreadReceiver) {
-    let (rate, channels) = init
+    let (rate, channels, device) = init
         .downcast_ref::<MicThreadInit>()
-        .map_or((48_000, 1), |i| (i.sample_rate, i.channels));
+        .map_or((48_000, 1, AzString::from_const_str("")), |i| (i.sample_rate, i.channels, i.device.clone()));
 
-    let (source, handle) = open_mic(rate, channels);
+    let (source, handle) = open_mic(rate, channels, device.as_str());
     let mut buf: Vec<f32> = Vec::new();
     loop {
         // See `capture_common::terminate_requested`: a device read is not
@@ -269,10 +303,10 @@ extern "C" fn mic_worker(mut init: RefAny, mut sender: ThreadSender, mut recv: T
 /// Opens the microphone backend; where none is registered, or it fails to
 /// open, the 440 Hz test tone (`capture_common::test_tone_vtable`), announced
 /// once.
-fn open_mic(rate: u32, channels: u16) -> (AudioCaptureVTable, u64) {
+fn open_mic(rate: u32, channels: u16, device: &str) -> (AudioCaptureVTable, u64) {
     let backend = mic_backend();
     if let Some(backend) = backend {
-        let handle = (backend.open)(rate, channels);
+        let handle = (backend.open)(rate, channels, device);
         if handle != 0 {
             return (backend, handle);
         }
@@ -298,7 +332,7 @@ fn open_mic(rate: u32, channels: u16) -> (AudioCaptureVTable, u64) {
         }
     });
     let tone = test_tone_vtable();
-    (tone, (tone.open)(rate, channels))
+    (tone, (tone.open)(rate, channels, device))
 }
 
 /// Writeback (main thread): hand the captured frame to the user's `on_frame`
@@ -402,6 +436,7 @@ mod autotest_generated {
     fn state(config: AudioConfig, started: bool) -> RefAny {
         RefAny::new(MicrophoneWidgetState {
             config,
+            device: AzString::from_const_str(""),
             started,
             on_frame: OptionOnAudioFrame::None,
         })
@@ -466,6 +501,7 @@ mod autotest_generated {
     fn state_with_hook(config: AudioConfig, started: bool, log: &RefAny) -> RefAny {
         RefAny::new(MicrophoneWidgetState {
             config,
+            device: AzString::from_const_str(""),
             started,
             on_frame: hook_into(log),
         })
@@ -977,6 +1013,7 @@ mod autotest_generated {
         let (sent, tone_path) = run_worker(RefAny::new(MicThreadInit {
             sample_rate: 8_000,
             channels: 2,
+            device: AzString::from_const_str(""),
         }));
 
         // Path-independent: a rejected send stops the loop, and every frame carries
@@ -1036,6 +1073,7 @@ mod autotest_generated {
         let (sent, tone_path) = run_worker(RefAny::new(MicThreadInit {
             sample_rate: 0,
             channels: 1,
+            device: AzString::from_const_str(""),
         }));
 
         // Path-independent: whatever produced the frame, it carries the requested
@@ -1069,6 +1107,7 @@ mod autotest_generated {
         let (sent, tone_path) = run_worker(RefAny::new(MicThreadInit {
             sample_rate: 48_000,
             channels: 0,
+            device: AzString::from_const_str(""),
         }));
 
         for f in &sent {
@@ -1101,6 +1140,7 @@ mod autotest_generated {
             let (sent, tone_path) = run_worker(RefAny::new(MicThreadInit {
                 sample_rate: rate,
                 channels,
+                device: AzString::from_const_str(""),
             }));
             if !tone_path {
                 return;
@@ -1363,6 +1403,7 @@ mod autotest_generated {
             RefAny::new(MicThreadInit {
                 sample_rate: 8_000,
                 channels: 1,
+                device: AzString::from_const_str(""),
             }),
             RefAny::new(0_usize),
             ThreadCallback::new(mic_worker),

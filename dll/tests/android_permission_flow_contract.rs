@@ -252,7 +252,7 @@ fn camera_microphone_and_speech_ask_once_and_never_stand_in_for_a_refusal() {
     }
 
     let mic = rust_code("dll/src/desktop/extra/audio/aaudio.rs");
-    let open = body(&mic, "pubfnmic_open(rate:u32,channels:u16)->u64{");
+    let open = body(&mic, "pubfnmic_open(rate:u32,channels:u16,_device:&str)->u64{");
     let ask = open.find("permission::android::ensure(Capability::Microphone").expect("the tile asks for the microphone");
     let stream = open.find("open_stream(rate,channels,AAUDIO_DIRECTION_INPUT)").expect("and only then opens the stream");
     assert!(ask < stream);

@@ -563,9 +563,10 @@ pub fn screen_backend() -> Option<CaptureVTable> {
 /// [`CaptureVTable`] but yields interleaved `f32` audio rather than RGBA video.
 #[derive(Debug, Clone, Copy)]
 pub struct AudioCaptureVTable {
-    /// Open the default mic at `sample_rate` x `channels`. Opaque handle, or
-    /// `0` on failure.
-    pub open: fn(sample_rate: u32, channels: u16) -> u64,
+    /// Open the mic called `device` (a name of `AudioDeviceList.inputs`; empty:
+    /// the system's own) at `sample_rate` x `channels`. Opaque handle, or `0`
+    /// on failure. One that is gone is no failure: the system's own is opened.
+    pub open: fn(sample_rate: u32, channels: u16, device: &str) -> u64,
     /// Block for the next chunk, writing interleaved `f32` into `out` (resized).
     /// Returns the frame count (`out.len() / channels`), or `0` on error / EOF
     /// (the worker then stops + closes).
@@ -633,7 +634,7 @@ const fn unavailable_read(_handle: u64, _out: &mut Vec<u8>) -> CaptureRead {
     CaptureRead::Ended
 }
 
-fn unavailable_mic_open(_sample_rate: u32, _channels: u16) -> u64 {
+fn unavailable_mic_open(_sample_rate: u32, _channels: u16, _device: &str) -> u64 {
     mock::record_unavailable_device(DeviceKind::Microphone);
     UNAVAILABLE_HANDLE
 }
@@ -1226,7 +1227,7 @@ struct TestToneState {
 }
 
 #[allow(clippy::cast_precision_loss)] // a sample rate is far below 2^24
-fn test_tone_open(sample_rate: u32, channels: u16) -> u64 {
+fn test_tone_open(sample_rate: u32, channels: u16, _device: &str) -> u64 {
     Box::into_raw(Box::new(TestToneState {
         channels,
         frames: (sample_rate as usize / 50).max(1),
@@ -2911,7 +2912,7 @@ mod autotest_generated {
         }
     }
 
-    fn mic_open(sample_rate: u32, channels: u16) -> u64 {
+    fn mic_open(sample_rate: u32, channels: u16, _device: &str) -> u64 {
         u64::from(sample_rate) * 2 + u64::from(channels)
     }
     fn mic_read(handle: u64, out: &mut Vec<f32>) -> u32 {
@@ -2922,7 +2923,7 @@ mod autotest_generated {
     }
     fn mic_close(_handle: u64) {}
 
-    fn mic_open_other(sample_rate: u32, channels: u16) -> u64 {
+    fn mic_open_other(sample_rate: u32, channels: u16, _device: &str) -> u64 {
         u64::from(sample_rate) ^ u64::from(channels)
     }
     fn mic_read_other(_handle: u64, out: &mut Vec<f32>) -> u32 {
@@ -2957,8 +2958,8 @@ mod autotest_generated {
             );
 
             // Boundary sample rates / channel counts must go through untouched.
-            assert_eq!((vt.open)(0, 0), 0);
-            assert_eq!((vt.open)(u32::MAX, u16::MAX), mic_open(u32::MAX, u16::MAX));
+            assert_eq!((vt.open)(0, 0, ""), 0);
+            assert_eq!((vt.open)(u32::MAX, u16::MAX, ""), mic_open(u32::MAX, u16::MAX, ""));
 
             let mut samples = Vec::new();
             let frames = (vt.read)(4, &mut samples);
@@ -3037,7 +3038,7 @@ mod headless_device_tests {
     #[test]
     fn the_synthetic_microphone_is_a_440_hz_tone_in_20_ms_chunks() {
         let tone = test_tone_vtable();
-        let handle = (tone.open)(8_000, 2);
+        let handle = (tone.open)(8_000, 2, "");
         assert_ne!(handle, 0);
         let mut samples = Vec::new();
         assert_eq!((tone.read)(handle, &mut samples), 160, "20 ms at 8 kHz");
