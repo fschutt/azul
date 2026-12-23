@@ -1015,6 +1015,15 @@ impl BuilderSession {
         reply
     }
 
+    /// Whether loading `new` takes something away: the window's document has something in it and is another one.
+    #[must_use]
+    pub(super) fn would_lose_its_document(&self, new: &BuilderDocument) -> bool {
+        self.doc.as_ref().is_some_and(|doc| {
+            let here = doc.to_file_json();
+            here != new.to_file_json() && here != BuilderDocument::new().to_file_json()
+        })
+    }
+
     /// The document — or, before the first edit, what the first edit would
     /// start from (`active: false`, not stored).
     #[must_use]

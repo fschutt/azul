@@ -458,8 +458,15 @@
 
     // ── server ──
 
-    async function call(msg) {
-        var res = await app.api.post(msg);
+    async function call(msg) { return answered(msg, await app.api.post(msg)); }
+
+    /** `call` for what can replace something (`app.api.postAsking`). `null`: cancelled. */
+    async function callAsking(msg, question, yes) {
+        var res = await app.api.postAsking(msg, question, yes);
+        return res && (answered(msg, res) || {});
+    }
+
+    function answered(msg, res) {
         if (!res || res.status !== 'ok') {
             throw new Error((res && res.message) || ('"' + msg.op + '" failed'));
         }
@@ -775,16 +782,11 @@
         } catch (e) { return false; }
     }
 
-    async function loadProject(opts) {
-        opts = opts || {};
+    async function loadProject() {
         if (!isOpen()) { promptOpen(); return; }
-        if (!opts.silent) {
-            var d = root.azDnd && root.azDnd.state.doc;
-            var busy = d && d.active && d.root && (d.root.children || []).length;
-            if (busy && !confirm('Load the project into the window? Its document.json replaces the document you are editing.')) return;
-        }
         try {
-            var res = (await call({ op: 'project_load' })) || {};
+            var res = await callAsking({ op: 'project_load' }, 'Replace these in the window with those of the project?', 'Replace');
+            if (!res) return;
             await refreshTree();
             var tests = [];
             var snapshots = 0;
@@ -850,10 +852,13 @@
         var reader = new FileReader();
         reader.onload = async function (e) {
             try {
-                var res = await call({ op: 'project_import_zip', data: e.target.result });
+                var res = await callAsking({ op: 'project_import_zip', data: e.target.result },
+                    'Replace these files of the project with those in ' + file.name + '?', 'Replace files');
+                if (!res) return;
                 await refreshTree();
-                app.log('Imported ' + file.name + ': ' + ((res && res.written) || []).length + ' file(s)', 'info');
-                if (confirm('Load the imported project into the window now?')) await loadProject({ silent: true });
+                app.log('Imported ' + file.name + ': ' + (res.written || []).length + ' file(s)', 'info');
+                if ((res.left_out || []).length) app.log('Not imported: ' + res.left_out.join(', '), 'warning');
+                if (confirm('Load the imported project into the window now?')) await loadProject();
             } catch (err) { report('Import ZIP', err); }
         };
         reader.readAsDataURL(file);
@@ -1758,7 +1763,7 @@
             var opened = await call({ op: 'project_open', path: last });
             adopt(opened);
             app.log('Re-opened project ' + (opened.name || '') + ' (' + opened.root + ')', 'info');
-            if (await windowIsFresh()) await loadProject({ silent: true });
+            if (await windowIsFresh()) await loadProject();
         } catch (err) {
             app.log('Could not re-open the last project ' + last + ': ' + err.message, 'warning');
             renderAll();

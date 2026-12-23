@@ -280,6 +280,13 @@
         return backwards ? (current - 1 + count) % count : (current + 1) % count;
     }
 
+    /** What the question before a replacement lists: ten names, and how many more there are. */
+    function replacedNames(names) {
+        var rows = names.slice(0, 10);
+        if (names.length > 10) rows.push('and ' + (names.length - 10) + ' more');
+        return rows;
+    }
+
     /** An op answer's `value`, or throw its error message. */
     function unwrap(res, op) {
         if (!res || res.status !== 'ok') {
@@ -321,6 +328,7 @@
         defaultComponentChoice: defaultComponentChoice,
         nodeLabel: nodeLabel,
         trapIndex: trapIndex,
+        replacedNames: replacedNames,
         unwrap: unwrap,
         ruleRows: ruleRows,
     };
@@ -521,9 +529,32 @@
             body: body,
             opener: opener && opener !== document.body ? opener : null,
             run: null,
+            closed: null,      // called once when it goes, however it goes
             token: 0,
         };
         return S.open;
+    }
+
+    /** Asks before `names` are replaced: true only for the button `yes`, false for "Cancel", Escape and a closed dialog. */
+    function askToReplace(question, names, yes) {
+        return new Promise(function (resolve) {
+            var said = false;
+            var d = openDialog(question, 'replace', document.activeElement);
+            d.closed = function () { resolve(said); };
+            var list = el('ul', 'azx-names');
+            replacedNames(names).forEach(function (name) { list.appendChild(el('li', null, name)); });
+            var row = el('div', 'azx-row');
+            var cancel = textButton('Cancel');
+            var go = textButton(yes, null, 'azx-primary');
+            cancel.addEventListener('click', closeDialog);
+            go.addEventListener('click', function () { said = true; closeDialog(); });
+            row.appendChild(el('span', 'azx-spacer'));
+            row.appendChild(cancel);
+            row.appendChild(go);
+            d.body.appendChild(list);
+            d.body.appendChild(row);
+            cancel.focus();
+        });
     }
 
     function closeDialog() {
@@ -531,6 +562,7 @@
         if (!d) return;
         S.open = null;
         d.backdrop.remove();
+        if (d.closed) d.closed();
         var o = d.opener;
         if (o && o.isConnected && typeof o.focus === 'function') {
             try { o.focus(); } catch (e) { /* not focusable any more */ }
@@ -1249,6 +1281,7 @@
             '.azx-btn:disabled{opacity:.4;cursor:default}',
             '.azx-primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}',
             '.azx-primary:hover:not(:disabled){background:var(--accent-hover)}',
+            '.azx-names{margin:0;padding-left:18px;overflow:auto;overflow-wrap:anywhere}',
             '.azx-mini{padding:0 6px;font-size:10px}',
             '.azx-dialog :focus-visible{outline:2px solid var(--accent);outline-offset:1px}',
             '.azx-split{display:grid;grid-template-columns:minmax(0,1fr) 220px;gap:8px;min-height:130px}',
@@ -1313,6 +1346,7 @@
         openSubtreeDialog: openSubtreeDialog,
         openComponentDialog: openComponentDialog,
         closeDialog: closeDialog,
+        askToReplace: askToReplace,
         exportCode: exportCode,
     };
 })(typeof window !== 'undefined' ? window : globalThis);
