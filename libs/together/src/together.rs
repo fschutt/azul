@@ -11,7 +11,7 @@ use std::{
 };
 
 use azlin_doc_sync::{
-    Actor, Cursor, Device, Entry, Journal, LinkError, Links, Log, Message, Pace, Peers, Person, Replica, Rights, Role,
+    Actor, Cursor, Device, Entry, Journal, LinkError, Links, Log, Message, Pace, Peers, Person, Replica, Reread, Rights, Role,
     Session, Spot, Standing, Store,
 };
 use azlin_space_kit::{
@@ -421,7 +421,10 @@ pub enum LeftCopy {
 /// What the copy in `files` is.
 pub fn left_copy(files: &mut dyn Files) -> LeftCopy {
     let read = |files: &mut dyn Files| -> Result<Option<Replica>, String> {
-        let Some(who) = files.load(FILE_WHO).map_err(|e| e.to_string())? else { return Ok(None) };
+        let Some(who) = files.load(FILE_WHO).map_err(|e| e.to_string())? else {
+            let (state, steps) = JournalSide(files).load().map_err(|e| e.0)?;
+            return if state.is_none() && steps.is_none() { Ok(None) } else { Err(String::from("it does not say whose it is")) };
+        };
         let (person, _, roles) = Roles::decode(&who).ok_or("it does not say whose it is")?;
         let (state, steps) = JournalSide(files).load().map_err(|e| e.0)?;
         Replica::open(person, 0, state.as_deref(), steps.as_deref(), &roles).map(Some).map_err(|e| format!("{e:?}"))
@@ -735,9 +738,14 @@ impl Together {
             journal: &mut JournalSide(self.files.as_mut()),
             device: &mut Clock,
         };
-        let session = Session::open(person, &mut links).map_err(|e| e.0)?;
+        let mut session = Session::open(person, &mut links).map_err(|e| e.0)?;
         // The log is read on from where this device was.
         self.window.next = session.replica.line() + 1;
+        if self.lists.is_none() && session.replica.line() > 0 {
+            // Nobody knows by which lists the lines in this copy were judged.
+            session.read_anew();
+            self.window.next = 1;
+        }
         self.window.first = self.window.next;
         (self.session, self.person) = (Some(session), Some(person));
         Ok(())
@@ -797,6 +805,11 @@ impl Together {
             });
         }
         out
+    }
+
+    /// What the document was before its log was read once more by other lists, when it is another one now. Said once.
+    pub fn take_reread(&mut self) -> Option<Reread> {
+        self.session.as_mut().and_then(Session::take_reread)
     }
 
     /// Whether the document is here as it is in its folder: nothing is on the way.

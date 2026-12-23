@@ -16,7 +16,8 @@ use azul_crypto::{
 use crate::{
     gate::{Entry, Rights, Stop},
     id::Person,
-    op::Line,
+    model::{read, Node},
+    op::{Line, Owner},
     presence::{Message, Roster, Spot},
     replica::Replica,
     state::{Role, State},
@@ -207,6 +208,10 @@ pub struct Session {
     start_over: bool,
     /// How far the log is read again, and the snapshot that began with: it may take many ticks until all lines are here.
     anew: Option<(State, Option<Digest>)>,
+    /// The document there at the last line this copy had read, and why it does not go on for now.
+    anew_there: Option<Node>,
+    anew_stop: Option<Stop>,
+    reread: Option<Reread>,
     /// The person's lines are refused with these rights: no line is added before there are new ones.
     barred: Option<u64>,
     rejects: Vec<Digest>,
@@ -230,6 +235,15 @@ fn read_name(name: &str) -> Option<(u64, Digest)> {
     let bytes = (0..hex.len() / 2).map(|i| u8::from_str_radix(hex.get(2 * i..2 * i + 2)?, 16).ok());
     let digest = Digest { alg, bytes: bytes.collect::<Option<Vec<u8>>>()? };
     (parts.next().is_none() && digest.well_formed()).then_some((covers, digest))
+}
+
+/// The document when its log was read once more from the beginning, because the lines count by another list now.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reread {
+    /// As it was at the last line this copy had read.
+    pub was: Node,
+    /// As it is at that line now, or at the end of the log when that line is not there any more.
+    pub is: Node,
 }
 
 impl Session {
@@ -265,6 +279,9 @@ impl Session {
             named: Vec::new(),
             start_over: false,
             anew: None,
+            anew_there: None,
+            anew_stop: None,
+            reread: None,
             barred: None,
             rejects: Vec::new(),
             hurry: false,
@@ -281,7 +298,7 @@ impl Session {
 
     /// The members' list is another one than the lines were read with: the log is read again from its beginning.
     pub fn read_anew(&mut self) {
-        (self.start_over, self.anew) = (true, None);
+        (self.start_over, self.anew, self.anew_there, self.anew_stop) = (true, None, None, None);
         self.vain.clear();
         self.barred = None;
     }
@@ -290,6 +307,11 @@ impl Session {
     #[must_use]
     pub fn is_to_read_anew(&self) -> bool {
         self.start_over
+    }
+
+    /// What the document was before the log was read once more, when it is another one now: whoever shows it says so, once.
+    pub fn take_reread(&mut self) -> Option<Reread> {
+        self.reread.take()
     }
 
     /// Saves what the device's own copy does not have yet.
@@ -432,11 +454,19 @@ impl Session {
     fn read_again(&mut self, links: &mut Links<'_>) -> Result<(), LinkError> {
         let (mut state, origin) = match self.anew.take() {
             Some(begun) => begun,
-            None => match self.snapshot_after(links, 0)? {
-                Some((state, digest)) => (state, Some(digest)),
-                None => (State::new(), None),
-            },
+            None => {
+                self.anew_there = None;
+                match self.snapshot_after(links, 0)? {
+                    Some((state, digest)) => (state, Some(digest)),
+                    None => (State::new(), None),
+                }
+            }
         };
+        self.anew_stop = None;
+        let line = self.replica.line();
+        if state.line == line {
+            self.anew_there = Some(read(&state, Owner::Root));
+        }
         loop {
             let page = match links.log.read(state.line + 1, self.pace.page) {
                 Ok(page) => page,
@@ -447,10 +477,12 @@ impl Session {
             };
             for entry in &page {
                 match state.fold(entry, links.rights) {
+                    Ok(_) if state.line == line => self.anew_there = Some(read(&state, Owner::Root)),
                     Ok(_) => {}
                     Err(Stop::Order) => return Err(LinkError("the log left a line out".to_string())),
                     // It goes on from here when the list of members or the program is a newer one.
-                    Err(Stop::Newer(_) | Stop::Members(_)) => {
+                    Err(stop @ (Stop::Newer(_) | Stop::Members(_))) => {
+                        self.anew_stop = Some(stop);
                         self.anew = Some((state, origin));
                         return Ok(());
                     }
@@ -463,6 +495,13 @@ impl Session {
         // What this copy said of other snapshots it said as a wrong one.
         self.rejects.clear();
         self.start_over = false;
+        let was = read(self.replica.settled(), Owner::Root);
+        let is = self.anew_there.take().unwrap_or_else(|| read(&state, Owner::Root));
+        if !was.same(&is) {
+            // (When nobody asked for the last one yet, that is the one that somebody saw.)
+            let was = self.reread.take().map_or(was, |before| before.was);
+            self.reread = Some(Reread { was, is });
+        }
         self.replica.start_from(state, origin);
         Ok(())
     }
@@ -572,10 +611,11 @@ impl Session {
     }
 
     fn add(&mut self, links: &mut Links<'_>, now: u64, latest: u64, role: Role) -> Standing {
-        match self.replica.stopped() {
+        // (A log that is read once more says itself where it stopped.)
+        match self.anew_stop.filter(|_| self.start_over).or(self.replica.stopped()) {
             Some(Stop::Newer(level)) => return Standing::NeedsNewerApp(level),
             Some(Stop::Members(_)) => return Standing::WaitsForMembers,
-            _ => {}
+            Some(Stop::Order) | None => {}
         }
         if role < Role::Comment || self.barred.is_some_and(|b| b >= latest) {
             return Standing::ReadOnly;

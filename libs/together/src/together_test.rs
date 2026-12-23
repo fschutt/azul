@@ -461,3 +461,12 @@ fn when_the_lists_have_another_history_the_log_is_read_anew_and_no_word_is_lost(
     w.type_in(b, 0, "minus ").unwrap();
     w.all_have("minus zero one two ", &[a, b]);
 }
+
+#[test]
+fn a_copy_that_does_not_say_whose_it_is_is_none_that_may_go() {
+    let dir = TempDir::new("together-left");
+    let mut files = Folder::new(&dir.path().join("own")).unwrap();
+    assert!(matches!(left_copy(&mut files), LeftCopy::Nothing));
+    files.save(FILE_STEPS, b"steps").unwrap();
+    assert!(matches!(left_copy(&mut files), LeftCopy::Unreadable(_)));
+}
