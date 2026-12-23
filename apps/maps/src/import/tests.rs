@@ -119,6 +119,28 @@ fn a_kmz_is_the_kml_in_its_zip() {
     assert!(kml::parse_kmz(b"not a zip", "x").is_err());
 }
 
+/// A hundred thousand folders without a name each took a copy of the name around them, and each folder in
+/// a folder took a part of the thread's stack.
+#[test]
+fn many_folders_cost_no_more_than_the_file() {
+    let place = "<Placemark><name>P</name><Point><coordinates>12.38,51.34</coordinates></Point></Placemark>";
+    let title = "a".repeat(1 << 20);
+    let beside = "<Folder/>".repeat(100_000);
+    let text = format!("<kml><Folder><name>{title}</name>{beside}<Folder>{place}</Folder></Folder></kml>");
+    let imported = kml::parse_kml(&text, "x").expect("a KML file");
+    assert_eq!(imported.lists.len(), 1, "a folder without a name makes no list");
+    assert_eq!(names(&imported.lists[0]), ["P"], "and loses no place");
+
+    let deep = 100_000;
+    let text = format!("<kml>{}{place}{}</kml>", "<Folder>".repeat(deep), "</Folder>".repeat(deep));
+    let imported = kml::parse_kml(&text, "x").expect("a KML file");
+    assert_eq!((imported.lists.len(), imported.places()), (1, 1));
+
+    let named = |count| format!("<kml>{}</kml>", "<Folder><name>a</name></Folder>".repeat(count));
+    assert_eq!(kml::parse_kml(&named(9_999), "x").expect("a KML file").lists.len(), 9_999);
+    assert!(kml::parse_kml(&named(10_000), "x").is_err());
+}
+
 /// A KMZ of a few kilobytes that unpacks to gigabytes is refused at the limit, not after them.
 #[test]
 fn the_kml_of_a_kmz_has_a_limit() {
