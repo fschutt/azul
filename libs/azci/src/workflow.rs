@@ -32,7 +32,7 @@ const MOST_STEPS: usize = 2_000;
 /// The bytes that the jobs of a file take with every cell of their matrices and with their `${{ }}` filled in, called files included: each cell
 /// has a copy of its own.
 const MOST_BYTES: usize = 128 << 20;
-/// The bytes of one matrix as written ([`weight`]): a cell can have a copy of nearly all of it.
+/// The most bytes of one matrix as written ([`weight`]): a cell can have a copy of nearly all of it.
 const LARGEST_MATRIX: usize = 2 << 20;
 /// GitHub's own limit for the cells of one matrix.
 pub const MOST_CELLS: usize = 256;
@@ -200,6 +200,18 @@ pub struct Step {
     pub working_directory: Option<String>,
     pub continue_on_error: bool,
     pub raw: Raw,
+}
+
+impl Step {
+    /// The bytes that a copy of it takes.
+    pub(crate) fn size(&self) -> usize {
+        let what = match &self.what {
+            What::Run { script, .. } => script.len(),
+            What::Uses { with, .. } => size_of_texts(with),
+            What::Nothing => 0,
+        };
+        weight(&self.raw.step) + self.name.len() + what + size_of_texts(&self.env) + size_of_texts(&self.env_open)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1011,14 +1023,24 @@ fn complete_dispatch(inputs: &[DispatchInput], facts: &mut Context, file: &str, 
 
 /// What a job gives the workflow that it calls: its `with`, each value with its kind. A value that needs the run is not known.
 fn give_inputs(with: &Yaml, context: &Context, facts: &mut Context) {
+    let mut size = 0;
     for (name, value) in with.as_mapping().into_iter().flatten().take(MOST_ENV) {
         let Some(name) = name.as_str() else { continue };
         let value = match value {
             Yaml::String(text) => expr::value_of(text, context),
             other => Value::from_yaml(other),
         };
-        facts.set(&format!("inputs.{name}"), value);
+        facts.set(&format!("inputs.{name}"), within(&mut size, value));
     }
+}
+
+/// `value`, or one that is not known when the inputs of one call take more than [`expr::LONGEST_MADE`] with it. `size` is what they took so far.
+fn within(size: &mut usize, value: Value) -> Value {
+    *size += value.size();
+    if *size > expr::LONGEST_MADE {
+        return Value::unknown();
+    }
+    value
 }
 
 /// The inputs of a called file that its caller did not give: the default of the file, else an empty text, false or 0, as on GitHub.
@@ -1026,6 +1048,7 @@ fn complete_call(yaml: &Yaml, facts: &mut Context) {
     let Some(Yaml::Mapping(events)) = get(yaml, "on") else { return };
     let Some(call) = events.get("workflow_call") else { return };
     let given: BTreeSet<String> = facts.under("inputs").into_iter().map(|(name, _)| name).collect();
+    let mut size = 0;
     for (name, input) in get(call, "inputs").and_then(Yaml::as_mapping).into_iter().flatten().take(MOST_ENV) {
         let Some(name) = name.as_str() else { continue };
         if given.contains(&name.to_ascii_lowercase()) {
@@ -1038,7 +1061,7 @@ fn complete_call(yaml: &Yaml, facts: &mut Context) {
             (None, Some("number")) => Value::Number(0.0),
             (None, _) => Value::Text(String::new()),
         };
-        facts.set(&format!("inputs.{name}"), value);
+        facts.set(&format!("inputs.{name}"), within(&mut size, value));
     }
     facts.set_null_under("inputs");
 }
@@ -1130,8 +1153,8 @@ fn read_inner(text: &str, file: &str, options: &Options, top: bool) -> Result<Wo
 
     // a called file is read once more for each cell that calls it
     reader.room.take(text.len());
-    // each job has the variables of the file twice: as its own, and as what is known in it
-    let shared = workflow_env_yaml.map_or(0, weight) + 2 * out.env.values().chain(workflow_env_open.values()).map(String::len).sum::<usize>();
+    // each job has a copy of what is known in the file, and the variables of the file as its own
+    let shared = base.size() + size_of_texts(&out.env) + size_of_texts(&workflow_env_open);
     // a job can read the ref through a variable of the whole file
     let env_speaks = holds_the_ref(workflow_env_yaml);
     // (key, needs as written) for each expanded job
@@ -1163,9 +1186,10 @@ fn read_inner(text: &str, file: &str, options: &Options, top: bool) -> Result<Wo
             reader.note(format!("job {key}: the matrix has no cells"));
         }
         let needed = texts(get(job, "needs"));
-        let each = weight(job) + shared;
+        // a cell has its own values of the matrix, and not the whole of it; its key and its values stand in its names too
+        let each = weight(job) - matrix.map_or(0, weight) + shared + 3 * key.len();
         for cell in &cells {
-            reader.room.take(each);
+            reader.room.take(each + 4 * cell.iter().map(|(name, value)| name.len() + weight(value)).sum::<usize>());
             if reader.room.is_full() {
                 return Err(too_large(file, key, cells.len()));
             }
@@ -1322,6 +1346,11 @@ fn weight(yaml: &Yaml) -> usize {
 /// The bytes of a list of names.
 fn size_of_names(names: &[String]) -> usize {
     names.iter().map(|name| size_of::<String>() + name.len()).sum()
+}
+
+/// The bytes of a table of texts, with 64 for each.
+fn size_of_texts(texts: &BTreeMap<String, String>) -> usize {
+    texts.iter().map(|(name, text)| 64 + name.len() + text.len()).sum()
 }
 
 fn too_large(file: &str, key: &str, cells: usize) -> String {
@@ -1527,7 +1556,11 @@ impl Workflow {
             let ids: Vec<String> = called.jobs.iter().map(|inner| format!("{} / {}", job.id, inner.id)).collect();
             let first = called.jobs.iter().filter(|inner| inner.needs.is_empty()).count();
             let waits = job.needs.iter().map(|need| replaced.get(need).map_or(size_of::<String>() + need.len(), |ids| size_of_names(ids))).sum::<usize>();
+            let outer = if job.name.is_empty() { job.key.clone() } else { job.name.clone() };
+            // what each called job gets of this one
+            let handed = outer.len() + job.key.len() + size_of_names(&job.asks) + size_of_names(&job.asks_of_ref);
             let names = called.jobs.iter().map(|inner| named(&inner.needs)).sum::<usize>()
+                + called.jobs.len().saturating_mul(handed)
                 + first.saturating_mul(waits)
                 + size_of_names(&ids).saturating_mul(1 + waiting.get(&job.id).copied().unwrap_or(0));
             let weight = self.weight.saturating_add(called.weight).saturating_add(names);
@@ -1540,7 +1573,6 @@ impl Workflow {
             for need in job.needs.iter().filter(|need| !replaced.contains_key(*need)) {
                 *waiting.entry(need.clone()).or_default() += first;
             }
-            let outer = if job.name.is_empty() { job.key.clone() } else { job.name.clone() };
             for (mut inner, id) in called.jobs.into_iter().zip(ids.iter().cloned()) {
                 inner.needs = if inner.needs.is_empty() {
                     job.needs.clone()

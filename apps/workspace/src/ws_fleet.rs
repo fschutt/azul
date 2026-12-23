@@ -23,6 +23,7 @@ use crate::{
     screen::{self, Facts},
     ws_lines::{Line, Place},
     ws_mesh::Named,
+    ws_sign_out::{Kind, Left},
 };
 
 /// How often the servers and the release are looked at while the app runs, in seconds.
@@ -102,6 +103,11 @@ impl FleetUi {
     pub(crate) fn no_more(&mut self) {
         self.later.clear();
         self.machines.clear();
+    }
+
+    /// Whether "Update all" has more to do after the one that runs.
+    pub(crate) fn has_more(&self) -> bool {
+        !self.later.is_empty() || !self.machines.is_empty()
     }
 
     /// The update that was to follow was thrown away with the other work of somebody who signed out: it never began.
@@ -252,15 +258,29 @@ pub(crate) enum Answer {
     Listed { network: String, result: Result<(u64, Vec<String>), FleetError>, seen: Looks, at: u64 },
 }
 
-/// Whether the answer is a message while the job runs.
-pub(crate) fn is_progress(answer: &Answer) -> bool {
-    matches!(answer, Answer::Step { .. })
-}
-
 impl Job {
     /// Whether it changes the programs of servers: while it runs, or is about to, the screen says so.
     pub(crate) const fn changes(&self) -> bool {
         matches!(self.call, Call::Update { .. } | Call::Back { .. } | Call::Runner { .. })
+    }
+
+    /// What it does, as far as a sign-out goes.
+    pub(crate) const fn kind(&self) -> Kind {
+        match &self.call {
+            Call::Look { .. } | Call::Find { .. } => Kind::Looks,
+            // it was not on a list of azproxy: only its host key goes, out of a file here
+            Call::Forget { proxy: None, .. } => Kind::Writes,
+            Call::Update { .. } | Call::Back { .. } | Call::Runner { .. } | Call::Adopt { .. } | Call::Import { .. } | Call::Forget { .. } | Call::DeleteKeys { .. } | Call::Publish { .. } => Kind::Changes,
+        }
+    }
+
+    /// What is not done when it does not come to run.
+    pub(crate) const fn left(&self) -> Left {
+        match &self.call {
+            Call::Update { .. } | Call::Back { .. } | Call::Runner { .. } => Left::Update,
+            Call::Forget { .. } => Left::Listed,
+            Call::Look { .. } | Call::Find { .. } | Call::Adopt { .. } | Call::Import { .. } | Call::DeleteKeys { .. } | Call::Publish { .. } => Left::Servers,
+        }
     }
 }
 

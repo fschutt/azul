@@ -936,3 +936,27 @@ fn a_renumbered_drafts_folder_or_a_server_without_one_deletes_nothing() {
     bare = bare.with("Drafts", &["\\Drafts"], &[5]);
     assert_eq!(apply_draft_deletes(&mut bare, &store2).unwrap(), 1);
 }
+
+/// RED before: the refusal of the server was written on the console of a program that has none, and the window said "All folders are up to
+/// date" while the draft was on this computer alone.
+#[test]
+fn a_draft_the_server_does_not_take_is_in_the_report_of_every_pass_until_it_does() {
+    let mut server = Server::new()
+        .with("INBOX", &[], &[1])
+        .with("Drafts", &["\\Drafts"], &[]);
+    let (dir, store) = synced("imap-draft-refused", &mut server);
+    let flags = [String::from("\\Seen"), String::from("\\Draft")];
+    crate::send::file_message(&dir.folder(), "drafts", &message(9), &flags, SEP_30).unwrap();
+    let account = crate::sample::sample_account();
+    let options = SyncOptions { now: SEP_30, ..SyncOptions::default() };
+    let rules = Ok(crate::rules::RuleSet::default());
+    let mut pass = |server: &mut Server| crate::sources::sync(server, &account, &store, &options, &rules, &mut |_| true).expect("the folders came");
+    server.refuse = true;
+    for _ in 0..2 {
+        let report = pass(&mut server);
+        assert!(matches!(report.problems.as_slice(), [crate::sync::Problem::DraftsNotFiled(SyncError::Protocol(why))] if why.contains("NOPERM")), "{:?}", report.problems);
+    }
+    server.refuse = false;
+    assert!(pass(&mut server).problems.is_empty());
+    assert_eq!(server.uids("Drafts"), vec![1]);
+}

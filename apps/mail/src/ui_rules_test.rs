@@ -5,6 +5,7 @@ use crate::{
     account::{AzlinLink, Protocol},
     sample::sample_account,
     sync::SyncReport,
+    told::Told,
 };
 
 fn imap() -> Account {
@@ -154,10 +155,10 @@ fn the_window_says_what_the_rules_did_and_why_they_did_not_run() {
         rules: Some(crate::rules_run::Outcome { looked_at: 4, moved: 1, marked: 2, ..crate::rules_run::Outcome::default() }),
         ..SyncReport::default()
     };
-    assert_eq!(crate::imap_actions::imap_sentences(&done), ["Rules: 1 filed, 2 marked, 0 deleted."]);
+    assert_eq!(crate::imap_actions::imap_sentences(&done), [Told::News(String::from("Rules: 1 filed, 2 marked, 0 deleted."))]);
     let broken = SyncReport {
         rules_problem: Some(String::from("not a rules file")),
         ..SyncReport::default()
     };
-    assert_eq!(crate::imap_actions::imap_sentences(&broken), ["The rules did not run: not a rules file"]);
+    assert_eq!(crate::imap_actions::imap_sentences(&broken), [Told::Problem(String::from("The rules did not run: not a rules file"))]);
 }

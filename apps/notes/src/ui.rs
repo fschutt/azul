@@ -33,6 +33,7 @@ use azul_appkit::{
     l10n::{label, t, t_args, Arg},
     pages_view::{found_pages, pages_view, Page as PageRow, SETTINGS_TERMS},
     settings::AppSettings,
+    share::CopyAnswer,
     ui::{self as kit, AppSection},
 };
 
@@ -540,7 +541,10 @@ pub(crate) fn export_pdf(data: &mut RefAny, info: &mut CallbackInfo) -> Update {
         .to_vec();
     if bytes.is_empty() {
         eprintln!("[aznotes] the PDF export produced no bytes");
-        return Update::DoNothing;
+        return with_state(data, info, |s, _info, _| {
+            s.notice = t("aznotes-pdf-failed");
+            Update::RefreshDom
+        });
     }
     export_bytes(data, info, name.as_str(), "application/pdf", bytes, "pdf")
 }
@@ -580,16 +584,23 @@ pub(crate) fn export_text(data: &mut RefAny, info: &mut CallbackInfo) -> Update 
 }
 
 /// How an export reaches the user: ONE function, so that every export does the same. A desktop shows
-/// the save dialog. A phone has none (`FileDialog::save_bytes` answers false there): the file is
+/// the save dialog, and the status line says what came of it (a cancel: nothing). On a phone the file is
 /// written into `<data>/exports` and handed to the system's share sheet (`azul_appkit::handover`), from which the
 /// person saves it to Files, mails it or sends it on; where the platform has no sheet the status line says where
 /// the file is, and where the sheet could not be shown it says why.
 fn export_bytes(data: &mut RefAny, info: &mut CallbackInfo, name: &str, mime: &str, bytes: Vec<u8>, kind: &str) -> Update {
     let len = bytes.len();
     if !azul_appkit::form::touch_platform() {
-        if FileDialog::save_bytes(name, mime, bytes) {
-            println!("AZNOTES_EXPORTED {kind} {len}");
-        }
+        let kind = kind.to_string();
+        azul_appkit::share::save_as(data, name, mime, bytes, move |app, _info, answer| {
+            if matches!(answer, CopyAnswer::Saved(_)) {
+                println!("AZNOTES_EXPORTED {kind} {len}");
+            }
+            if let Some(mut s) = app.downcast_mut::<AppState>() {
+                s.notice = answer.sentence().unwrap_or_default();
+            }
+            Update::RefreshDom
+        });
         return Update::DoNothing;
     }
     let Some(mut guard) = data.downcast_mut::<AppState>() else {

@@ -19,7 +19,7 @@ use crate::{
     imap_actions::{self, ImapAction},
     rules::{self, Action, Facts, RuleSet},
     store::{state_key, DriveFolder, FolderState, MailStore},
-    sync::{self, MailSource, SyncError, SyncOptions},
+    sync::{self, FolderReport, MailSource, SyncError, SyncOptions},
 };
 
 /// The file of what was looked at, in the account's mail folder.
@@ -167,6 +167,8 @@ pub struct Outcome {
     pub moved: u64,
     pub marked: u64,
     pub deleted: u64,
+    /// Messages with an action that only a server can do: they were not forwarded, or have no keyword.
+    pub server_only: u64,
     /// What was not done, and why (an action only a server can do, a folder the server has not).
     pub notes: Vec<String>,
 }
@@ -178,6 +180,7 @@ struct Sorted {
     star: Vec<u32>,
     moves: BTreeMap<String, Vec<u32>>,
     delete: Vec<u32>,
+    server_only: u64,
     notes: Vec<String>,
 }
 
@@ -186,6 +189,10 @@ fn sort(plan: &Plan) -> Sorted {
     let mut sorted = Sorted::default();
     for (uid, actions) in &plan.steps {
         let mut leaves = false;
+        sorted.server_only += u64::from(actions.iter().any(|action| match action {
+            Action::Tag { .. } | Action::Forward { .. } => true,
+            Action::MarkRead | Action::Flag | Action::MoveTo { .. } | Action::Delete => false,
+        }));
         for action in actions {
             match action {
                 Action::MarkRead => sorted.read.push(*uid),
@@ -211,6 +218,27 @@ fn sort(plan: &Plan) -> Sorted {
     sorted
 }
 
+/// Whether a rule that says `name` means the folder.
+fn is_named(name: &str, server_name: &str, display: &str) -> bool {
+    server_name == name || display.eq_ignore_ascii_case(name)
+}
+
+/// The folders that rules which are on file mail in and that the server does not have (`folders`: all of the account, as the pass found
+/// them), each once, by the name the rule has.
+#[must_use]
+pub fn folders_gone(rules: &RuleSet, folders: &[FolderReport]) -> Vec<String> {
+    let mut gone: Vec<String> = Vec::new();
+    for action in rules.rules.iter().filter(|rule| rule.enabled).flat_map(|rule| &rule.actions) {
+        let Action::MoveTo { folder } = action else {
+            continue;
+        };
+        if !gone.contains(folder) && !folders.iter().any(|f| is_named(folder, &f.server_name, &f.display)) {
+            gone.push(folder.clone());
+        }
+    }
+    gone
+}
+
 /// Carries out the plan on `source` (signed in) and in the local copy, and writes the state when it all went through.
 ///
 /// # Errors
@@ -225,6 +253,7 @@ pub fn apply(
     let sorted = sort(plan);
     let mut outcome = Outcome {
         looked_at: plan.looked_at,
+        server_only: sorted.server_only,
         notes: sorted.notes.clone(),
         ..Outcome::default()
     };
@@ -240,9 +269,7 @@ pub fn apply(
     if !sorted.moves.is_empty() {
         let listed = folders::local_mailboxes(&source.list()?);
         for (name, uids) in &sorted.moves {
-            let target = listed
-                .iter()
-                .find(|m| m.server_name == *name || m.display.eq_ignore_ascii_case(name));
+            let target = listed.iter().find(|m| is_named(name, &m.server_name, &m.display));
             match target {
                 Some(target) if target.key != FOLDER => {
                     let action = ImapAction::Move {
@@ -253,7 +280,8 @@ pub fn apply(
                     outcome.moved += imap_actions::run_with(source, store, &action, options)?;
                 }
                 Some(_) => {}
-                None => outcome.notes.push(format!("the server has no folder {name}: its mail stays in the Inbox")),
+                // The mail stays in the Inbox; every pass says so until the folder is there or the rule is off ([`folders_gone`]).
+                None => {}
             }
         }
     }
@@ -304,7 +332,10 @@ pub fn after_sync(
         return Ok(Outcome::default());
     };
     let plan = plan(store, rules, &state)?;
-    apply(source, store, &plan, options)
+    let outcome = apply(source, store, &plan, options)?;
+    // A server that has the rules forwarded and tagged these messages itself.
+    let server_only = if crate::sieve_run::is_on_the_server(store, rules) { 0 } else { outcome.server_only };
+    Ok(Outcome { server_only, ..outcome })
 }
 
 #[cfg(test)]

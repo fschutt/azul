@@ -137,7 +137,14 @@ pub(crate) fn read_store(s: &mut ChatApp) {
     let mut skipped = 0;
     let rooms: Vec<String> = s.index.spaces.iter().map(|sp| sp.id.clone()).collect();
     for room in rooms {
-        let Ok(loaded) = store.load(&room) else { continue };
+        let loaded = match store.load(&room) {
+            Ok(loaded) => loaded,
+            Err(e) => {
+                eprintln!("[azchat] {room}: {e}");
+                skipped += 1;
+                continue;
+            }
+        };
         skipped += loaded.skipped;
         let mut log = Log::new();
         for r in &loaded.records {

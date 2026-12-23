@@ -23,7 +23,7 @@ const DEEPEST: usize = 64;
 /// More `${{ }}` in one text than this are not read.
 const MOST_PARTS: usize = 256;
 /// A text that a function puts together is not longer than this.
-const LONGEST_MADE: usize = 4 << 20;
+pub(crate) const LONGEST_MADE: usize = 4 << 20;
 
 /// The marks around the name of a secret in a value. No YAML text holds these control characters.
 pub const SECRET_OPEN: char = '\u{1}';
@@ -73,6 +73,17 @@ pub enum Value {
 impl Value {
     pub fn unknown() -> Value {
         Value::Unknown(None)
+    }
+
+    /// The bytes it takes.
+    pub(crate) fn size(&self) -> usize {
+        let own = match self {
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::Unknown(_) => 0,
+            Value::Text(text) => text.len(),
+            Value::List(list) => list.iter().map(Value::size).sum(),
+            Value::Object(map) => map.iter().map(|(name, value)| name.len() + value.size()).sum(),
+        };
+        own + size_of::<Value>()
     }
 
     /// A value from YAML. A mapping is not a value an expression can compare.
@@ -236,6 +247,11 @@ pub struct Context {
 impl Context {
     pub fn new() -> Context {
         Context::default()
+    }
+
+    /// The bytes that its names and values take.
+    pub(crate) fn size(&self) -> usize {
+        self.names.iter().map(|(name, value)| name.len() + value.size()).sum()
     }
 
     pub fn set(&mut self, name: &str, value: Value) {

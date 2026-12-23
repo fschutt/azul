@@ -30,6 +30,7 @@ use azul::{
 use azul_appkit::{
     files::{FileJob, FileOutcome},
     l10n::{label, t_args, Arg},
+    share::{self, CopyAnswer},
     ui as kit,
 };
 use azul_routing::transit::transitous::Transitous;
@@ -1045,22 +1046,26 @@ fn stamp() -> i64 {
     chrono::Local::now().timestamp()
 }
 
-/// Exports `bytes` as `name`: offered to the system's save dialog, and kept in the data
-/// folder (`maps/exports/`) either way; the note says which of the two happened (a phone's save dialog answers false).
-/// Where the platform has no save dialog (a phone answers false) but a share sheet, the written file is handed to the sheet ([`share_export`]).
+/// Exports `bytes` as `name`. Where the platform has a share sheet (a phone), the file is written into the data folder (`maps/exports/`)
+/// and handed to the sheet ([`share_export`]); everywhere else the person says where it goes, and the note says what came of it.
 fn export(app: &RefAny, info: &mut CallbackInfo, name: &str, mime: &str, bytes: Vec<u8>) {
-    let offered = FileDialog::save_bytes(name, mime, bytes.clone());
-    let share_after = !offered && info.can_share();
+    if !info.can_share() {
+        share::save_as(app, name, mime, bytes, |app, _info, answer| {
+            if let CopyAnswer::Saved(name) = &answer {
+                println!("AZMAPS_EXPORTED {name}");
+            }
+            if let Some(mut s) = app.downcast_mut::<MapState>() {
+                s.lists.export_note = answer.sentence().unwrap_or_default();
+            }
+            Update::RefreshDom
+        });
+        return;
+    }
     let mut state = app.clone();
     let Some((root, key)) = state.downcast_mut::<MapState>().map(|mut s| {
         let key = format!("{}{}-{}", s.lists.exports_prefix, stamp(), name.replace(' ', "-"));
-        s.lists.export_note = t_args(
-            if offered { "azmaps-export-offered" } else { "azmaps-export-kept" },
-            &[("file", Arg::from(key.clone()))],
-        );
-        if share_after {
-            s.lists.pending_share = Some((key.clone(), name.to_string(), mime.to_string()));
-        }
+        s.lists.export_note = t_args("azmaps-export-kept", &[("file", Arg::from(key.clone()))]);
+        s.lists.pending_share = Some((key.clone(), name.to_string(), mime.to_string()));
         (s.data_root.clone(), key)
     }) else {
         return;

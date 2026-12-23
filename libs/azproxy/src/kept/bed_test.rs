@@ -6,7 +6,7 @@ use azul_storage::testing::TempDir;
 
 use super::{
     ask::Ask,
-    render::{Answer, App, Times},
+    render::{Answer, App, By, Times},
     rules::{Again, Rules},
     Id, Kept,
 };
@@ -96,7 +96,7 @@ impl App for Told {
             let at = bytes.windows(2).position(|window| window == b"\r\n").unwrap() + 2;
             bytes.splice(at..at, format!("Content-Length: {length}\r\n").into_bytes());
         }
-        Answer { whole: !bytes.is_empty(), bytes, refused: false, added: Vec::new(), why: None }
+        Answer { whole: !bytes.is_empty(), bytes, by: By::App, added: Vec::new(), why: None }
     }
 }
 

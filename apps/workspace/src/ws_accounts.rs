@@ -391,6 +391,13 @@ pub(crate) struct Job {
     stop: Stop,
 }
 
+impl Job {
+    /// Set when nobody waits for it any more.
+    pub(crate) const fn stop(&self) -> &Stop {
+        &self.stop
+    }
+}
+
 /// What the work came to.
 #[must_use]
 #[derive(Clone, Debug)]

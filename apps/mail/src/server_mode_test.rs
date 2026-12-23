@@ -60,7 +60,7 @@ fn a_file_that_cannot_be_used_is_said_in_the_words_of_the_window() {
     let report = SyncReport { server_problem: Some(String::from("it is no JSON")), ..SyncReport::default() };
     let said = drive_sentences(&report);
     assert_eq!(said.len(), 1);
-    assert!(said[0].contains("cannot be used") && said[0].contains("it is no JSON"), "{}", said[0]);
+    assert!(said[0].contains("cannot be used") && said[0].contains("it is no JSON"), "{}", &*said[0]);
     assert!(drive_sentences(&SyncReport::default()).is_empty());
 }
 

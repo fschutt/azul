@@ -179,3 +179,31 @@ fn a_signed_release_is_installed_updated_and_taken_back_and_a_forged_one_is_refu
     assert!(steps.iter().any(|s| matches!(s, Progress::Uninstalled { result: Ok(()), .. })), "{steps:?}");
     assert!(!f.places.app("azwriter").install.join("current").exists());
 }
+
+/// The folder and the channel of the wizard could not be written: the apps were installed all the same, and the updates went elsewhere.
+#[test]
+fn nothing_is_installed_when_the_choices_cannot_be_written() {
+    let dir = TempDir::new("jobs-choices");
+    std::fs::write(dir.path().join("a-file"), "x").unwrap();
+    let azlin_dir = dir.path().join("a-file");
+    let f = Fetching {
+        places: Places {
+            config: azlin_dir.join("config.json"),
+            install_dir: dir.path().join("apps"),
+            azlin_dir,
+            home: dir.path().to_path_buf(),
+            data_home: dir.path().join(".local/share"),
+            start_menu: dir.path().join("Start Menu"),
+            os: Os::Linux,
+        },
+        updates: Default::default(),
+        keys: &[],
+        floors: &[],
+        cohort: 99,
+    };
+    let apps = vec![model::entry("azwriter").unwrap(), model::entry("azmail").unwrap()];
+    let steps = done(Job::Install { apps, channel: Channel::Stable, autoupdate: true, install_dir: None }, &f);
+    let failed = steps.iter().filter(|s| matches!(s, Progress::Installed { result: Err(why), .. } if why.contains("config.json"))).count();
+    assert_eq!((failed, steps.len()), (2, 4), "{steps:?}");
+    assert!(!dir.path().join("apps").exists());
+}

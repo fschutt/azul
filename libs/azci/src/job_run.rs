@@ -55,7 +55,6 @@ use crate::{
 const WORK: &str = ".azci-job";
 /// An artifact larger than this is not copied.
 const MOST_ARTIFACT_BYTES: u64 = 4 << 30;
-const MOST_STEPS: usize = 500;
 /// A longer list of the programs that a step did not find is not read.
 const MOST_MISSING_BYTES: u64 = 1 << 20;
 /// The limit of a step when the job names none: what GitHub gives a job.
@@ -439,11 +438,13 @@ pub fn plan(workflow: &Workflow, job: &Job, unknown: Unknown, root: &Path) -> Re
 /// The plan of a job, with the files of the checkout listed by the caller: the plans of the jobs of a run share the listing.
 pub fn plan_with(workflow: &Workflow, job: &Job, unknown: Unknown, listing: &dircache::Listing) -> Result<Plan, String> {
     let root = listing.root();
-    let mut flat = Vec::new();
-    export::flat(workflow, &job.steps, 0, &mut Scope::of(job), &mut flat);
-    if flat.len() > MOST_STEPS {
-        return Err(format!("job {} has {} steps, more than {MOST_STEPS}", job.id, flat.len()));
-    }
+    let flat = export::flat(workflow, job)?;
+    // what is filled in below: a short text can name a long value many times
+    let mut made = 0;
+    let mut takes = |bytes: usize| {
+        made += bytes;
+        if made > export::MOST_OPENED { Err(export::too_large(job)) } else { Ok(()) }
+    };
     let mut unresolved = Vec::new();
     let mut job_env = Vec::new();
     for (key, value) in &job.env {
@@ -452,6 +453,7 @@ pub fn plan_with(workflow: &Workflow, job: &Job, unknown: Unknown, listing: &dir
     let job_scope = Scope::of(job);
     for (key, text) in &job.env_open {
         let filled = job_scope.fill(text);
+        takes(filled.len())?;
         if filled.contains("${{") {
             unresolved.push(format!("unresolved: job {}, env of the job: {key} = {filled}", job.id));
         } else {
@@ -478,16 +480,21 @@ pub fn plan_with(workflow: &Workflow, job: &Job, unknown: Unknown, listing: &dir
         match &mut filled.what {
             What::Run { script, .. } => {
                 *script = scope.fill(script);
+                takes(script.len())?;
                 for reference in export::open_parts(script) {
                     unresolved.push(format!("unresolved: job {}, step {number}: script = ${{{{ {reference} }}}}", job.id));
                 }
             }
-            What::Uses { with, .. } => *with = scope.fill_all(with),
+            What::Uses { with, .. } => {
+                *with = scope.fill_all(with);
+                takes(with.values().map(String::len).sum())?;
+            }
             What::Nothing => {}
         }
         let mut open_env = Vec::new();
         for (key, text) in std::mem::take(&mut filled.env_open) {
             let value = scope.fill(&text);
+            takes(value.len())?;
             if value.contains("${{") {
                 open_env.push(format!("unresolved: job {}, step {number}: {key} = {value}", job.id));
             } else {
@@ -1668,14 +1675,14 @@ pub fn stays_with_the_repository(workflow: &Workflow, job: &Job, plan: Option<&P
     if plan.is_some_and(|plan| plan.steps.iter().any(asks)) {
         return Some("its steps ask GitHub, and azci answers from the runs of the machine that starts the run".to_string());
     }
-    let mut flat = Vec::new();
-    export::flat(workflow, &job.steps, 0, &mut Scope::of(job), &mut flat);
     let names = |step: &workflow::Step| match &step.what {
         What::Uses { action, with, .. } if action == "actions/checkout" => ["repository", "ref"].iter().any(|input| with.get(*input).is_some_and(|value| !value.trim().is_empty())),
         _ => false,
     };
     let other = plan.is_some_and(|plan| plan.steps.iter().any(|step| matches!(&step.act, Act::CheckoutOther(_) | Act::Checkout { unknown: Some(_), .. })));
-    (other || flat.iter().any(|(step, ..)| names(step))).then(|| "it checks out a repository or a ref by name, and the repository is on the machine that starts the run".to_string())
+    // a job that is too large for a list of its steps runs nowhere
+    let named = export::flat(workflow, job).is_ok_and(|flat| flat.iter().any(|(step, ..)| names(step)));
+    (other || named).then(|| "it checks out a repository or a ref by name, and the repository is on the machine that starts the run".to_string())
 }
 
 /// The one reason of the closed list why a step cannot run in a guest, found by reading its script alone, and what shows it.

@@ -48,6 +48,8 @@ const DEEPEST_SCRIPT: usize = 5;
 const LARGEST_SCRIPT: u64 = 1 << 20;
 /// More findings than this are not kept.
 const MOST_FINDINGS: usize = 200_000;
+/// The bytes of the commands that a check keeps.
+const MOST_KEPT: usize = 64 << 20;
 /// The most calls of scripts that one job of a check follows, all matrix cells of the job together; the calls after that stay unread.
 const MOST_SCRIPT_CALLS: usize = 10_000;
 /// A script that one step calls this often or more is told in one diagnostic with its count.
@@ -492,6 +494,8 @@ struct Checker<'a> {
     /// What the steps need besides programs (`ready.rs`).
     demands: Vec<Demand>,
     commands: Vec<Ran>,
+    /// The bytes of the commands in `evidence` and in `commands`, against [`MOST_KEPT`].
+    kept: usize,
     /// The images that the tools of the store stand in for.
     images: Result<docker_image::Table, String>,
     /// The platform, the cell and the inputs of the local action the step being read is in.
@@ -577,7 +581,7 @@ fn checkout_path_state(root: Option<&Path>, path: &str) -> PathState {
 }
 
 /// What every job is, from the evidence of its commands: the highest class of its steps.
-fn classify_jobs(workflow: &Workflow, evidence: &[Evidence], verdicts: &BTreeMap<String, Verdict>) -> Vec<JobClass> {
+fn classify_jobs(workflow: &Workflow, evidence: &[Evidence], is_full: bool, verdicts: &BTreeMap<String, Verdict>) -> Vec<JobClass> {
     let mut out = Vec::new();
     for job in workflow.defined().into_iter().filter(|job| job.condition != Tri::False) {
         let mine: Vec<&Evidence> = evidence.iter().filter(|e| e.job == job.key).collect();
@@ -648,7 +652,7 @@ fn classify_jobs(workflow: &Workflow, evidence: &[Evidence], verdicts: &BTreeMap
         };
         // a list that is full left something out, and nobody knows what
         let mut found: BTreeSet<Option<Class>> = mine.iter().map(|e| e.counted).collect();
-        if evidence.len() >= MOST_FINDINGS {
+        if is_full {
             found.insert(None);
         }
         out.push(JobClass {
@@ -925,10 +929,16 @@ impl Checker<'_> {
         self.note_counted(site, text, judgement, counted);
     }
 
+    /// Whether the evidence takes no more: something of it can be missing then.
+    fn is_full(&self) -> bool {
+        self.evidence.len() >= MOST_FINDINGS || self.kept > MOST_KEPT
+    }
+
     fn note_counted(&mut self, site: &Site, text: String, judgement: Judgement, counted: Option<Class>) {
-        if self.evidence.len() >= MOST_FINDINGS {
+        if self.is_full() {
             return;
         }
+        self.kept += text.len();
         self.evidence.push(Evidence {
             job: site.job.clone(),
             cell: site.cell.clone(),
@@ -1000,7 +1010,8 @@ impl Checker<'_> {
 
     fn command(&mut self, site: &Site, command: &Command, depth: usize, seen: &mut Vec<String>) {
         self.classify(site, command);
-        if command.kind == Kind::Program && self.commands.len() < MOST_FINDINGS {
+        if command.kind == Kind::Program && self.commands.len() < MOST_FINDINGS && self.kept <= MOST_KEPT {
+            self.kept += command.program.len() + command.args.iter().map(String::len).sum::<usize>();
             self.commands.push(Ran { job: site.job.clone(), step: site.step, via: site.via.clone(), command: command.clone() });
         }
         if let Some(what) = ready::network_of(command).filter(|_| !self.reach.serves(command)) {
@@ -1475,6 +1486,7 @@ fn check_all(workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path>, ac
         artifacts: false,
         demands: Vec::new(),
         commands: Vec::new(),
+        kept: 0,
         images: root.map_or_else(|| Ok(docker_image::Table::built_in()), docker_image::Table::of),
         scope: Scope::default(),
     };
@@ -1510,7 +1522,7 @@ fn check_all(workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path>, ac
         let worst = jobs.entry(finding.job.clone()).or_insert(Verdict::Ok);
         *worst = (*worst).max(finding.verdict);
     }
-    let classes = classify_jobs(workflow, &checker.evidence, &jobs);
+    let classes = classify_jobs(workflow, &checker.evidence, checker.is_full(), &jobs);
     let steps_wasm = steps_wasm(workflow, &checker.findings);
     Report {
         file: workflow.file.clone(),

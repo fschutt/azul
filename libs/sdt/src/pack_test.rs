@@ -246,6 +246,90 @@ fn a_single_page_app_with_a_rewrite_packages_and_a_rewrite_to_a_missing_file_doe
 }
 
 #[test]
+fn rules_for_the_same_paths_are_a_choice_and_one_target_that_is_there_is_enough() {
+    let dir = TempDir::new("sdt-pack");
+    let out_dir = TempDir::new("sdt-pack-out");
+    let out = out_dir.path().join("x.sdt");
+    let rule = |from: &str, to: &str, more: &str| format!("[[rewrite]]\nfrom = \"{from}\"\nto = \"{to}\"\n{more}");
+    put(dir.path(), "index.html", "x");
+    site(dir.path(), &minimal(&[rule("/*", "/shell.html", ""), rule("/*", "/index.html", "")].concat()));
+    run(dir.path(), &out).unwrap();
+    put(dir.path(), "shell.html", "x");
+    run(dir.path(), &out).unwrap();
+    site(dir.path(), &minimal(&[rule("/*", "/a.html", ""), rule("/*", "/b.html", "")].concat()));
+    fails(run(dir.path(), &out), "sdt-pack-file", "azproxy.json rewrites[0]: the target /a.html is not in the folder");
+    site(dir.path(), &minimal(&[rule("/app/*", "/a.html", ""), rule("/*", "/index.html", "")].concat()));
+    fails(run(dir.path(), &out), "sdt-pack-file", "azproxy.json rewrites[0]: the target /a.html is not in the folder");
+    site(dir.path(), &minimal(&[rule("/*", "/a.html", "only_if_missing = false\n"), rule("/*", "/index.html", "")].concat()));
+    fails(run(dir.path(), &out), "sdt-pack-file", "azproxy.json rewrites[0]: the target /a.html is not in the folder");
+    site(dir.path(), &minimal(&[rule("/*", "/*.html", ""), rule("/*", "/a.html", "")].concat()));
+    fails(run(dir.path(), &out), "sdt-pack-file", "azproxy.json rewrites[1]: the target /a.html is not in the folder");
+}
+
+#[test]
+fn the_templates_of_next_and_svelte_find_the_page_beside_its_name_and_warn_of_a_link_to_none() {
+    for (name, root) in [("next", "out"), ("svelte", "build")] {
+        let dir = TempDir::new("sdt-pack");
+        let out_dir = TempDir::new("sdt-pack-out");
+        write_template(dir.path(), name);
+        put(dir.path(), &format!("{root}/index.html"), "<a href=\"/about\">a</a>\n<a href=\"/docs/start\">d</a>\n<a href=\"/gone\">g</a>\n");
+        put(dir.path(), &format!("{root}/about.html"), "x");
+        put(dir.path(), &format!("{root}/docs/start.html"), "x");
+        put(dir.path(), &format!("{root}/404.html"), "x");
+        let made = run(dir.path(), &out_dir.path().join("x.sdt")).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let broken: Vec<&String> = made.warnings.iter().filter(|warning| warning.contains("is not in the folder")).collect();
+        assert_eq!(broken.len(), 1, "{name}: {:?}", made.warnings);
+        assert!(broken[0].ends_with("index.html line 3: /gone is not in the folder"), "{name}: {broken:?}");
+    }
+}
+
+#[test]
+fn the_templates_of_remix_and_angular_take_a_build_with_and_without_the_page_of_the_browser() {
+    // The names of what the build writes, by its settings: a page of the browser alone, both, or no start page that is written before.
+    let builds: [(&str, &str, &[&str]); 5] = [
+        ("remix", "build/client", &["index.html"]),
+        ("remix", "build/client", &["index.html", "__spa-fallback.html"]),
+        ("angular", "dist/APP/browser", &["index.html"]),
+        ("angular", "dist/APP/browser", &["index.html", "index.csr.html"]),
+        ("angular", "dist/APP/browser", &["index.csr.html"]),
+    ];
+    for (name, root, files) in builds {
+        let dir = TempDir::new("sdt-pack");
+        let out_dir = TempDir::new("sdt-pack-out");
+        write_template(dir.path(), name);
+        for file in files {
+            put(dir.path(), &format!("{root}/{file}"), "<a href=\"/a/page/of/the/browser\">x</a>");
+        }
+        let made = run(dir.path(), &out_dir.path().join("x.sdt")).unwrap_or_else(|error| panic!("{name} {files:?}: {error}"));
+        assert_eq!(made.files, files.len(), "{name} {files:?}");
+        assert!(!made.warnings.iter().any(|warning| warning.contains("is not in the folder")), "{name} {files:?}: {:?}", made.warnings);
+    }
+}
+
+#[test]
+fn the_page_of_a_single_page_app_answers_no_link_to_a_file() {
+    let dir = TempDir::new("sdt-pack");
+    let out_dir = TempDir::new("sdt-pack-out");
+    write_template(dir.path(), "spa");
+    put(dir.path(), "dist/index.html", "<a href=\"/users/7\">u</a>\n<script src=\"/assets/gone.js\"></script>\n");
+    let made = run(dir.path(), &out_dir.path().join("x.sdt")).unwrap();
+    let broken: Vec<&String> = made.warnings.iter().filter(|warning| warning.contains("is not in the folder")).collect();
+    assert_eq!(broken, ["dist/index.html line 2: /assets/gone.js is not in the folder"], "{:?}", made.warnings);
+}
+
+#[test]
+fn a_rewrite_whose_star_holds_the_first_slash_answers_a_link() {
+    let dir = TempDir::new("sdt-pack");
+    let out_dir = TempDir::new("sdt-pack-out");
+    put(dir.path(), "index.html", "<a href=\"/about.html\">a</a>\n<a href=\"/gone.html\">g</a>\n");
+    put(dir.path(), "about/index.html", "x");
+    site(dir.path(), &minimal("[[rewrite]]\nfrom = \"*.html\"\nto = \"/*\"\n"));
+    let made = run(dir.path(), &out_dir.path().join("x.sdt")).unwrap();
+    let broken: Vec<&String> = made.warnings.iter().filter(|warning| warning.contains("is not in the folder")).collect();
+    assert_eq!(broken, ["index.html line 2: /gone.html is not in the folder"], "{:?}", made.warnings);
+}
+
+#[test]
 fn error_pages_and_the_health_path_must_exist() {
     let dir = TempDir::new("sdt-pack");
     let out_dir = TempDir::new("sdt-pack-out");

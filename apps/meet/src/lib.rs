@@ -1008,9 +1008,15 @@ struct MeetState {
     record: Option<store::MeetingRecord>,
     /// The files that changed since they were written last (`flush_files`).
     unsaved: Unsaved,
+    /// The files on their way to the disk, and what did not land.
+    files: store::Files,
     /// The rooms whose files of an earlier visit are being read back (`on_history_read`): their
     /// chat and record are not written over meanwhile.
     reading_history: BTreeSet<String>,
+    /// The files of an earlier visit that neither read nor move aside: they are not written over either.
+    blocked: store::Blocked,
+    /// The records of meetings that this side left, until they are written ([`data_tree::keep_record`]).
+    kept_records: BTreeMap<String, store::MeetingRecord>,
     /// The sound check of the waiting room and the settings (`soundcheck.rs`): the speaker
     /// test's chime, the test clip being recorded or played back.
     sound_check: soundcheck::SoundCheck,
@@ -1190,7 +1196,10 @@ impl MeetState {
             share_display: None,
             record: None,
             unsaved: Unsaved::default(),
+            files: store::Files::default(),
             reading_history: BTreeSet::new(),
+            blocked: store::Blocked::default(),
+            kept_records: BTreeMap::new(),
             sound_check: soundcheck::SoundCheck::new(),
             sound_check_ticking: false,
             sound_check_shown: 0,
@@ -1806,7 +1815,7 @@ fn snapshot(s: &MeetState) -> ui::CallView {
         chat_note,
         chat_lines_over,
         screen: ui_screen(s),
-        notice: t_text(&s.notice),
+        notice: data_tree::notice_shown(s),
         name: s.name.clone(),
         lobby,
         waiting,
@@ -2504,6 +2513,7 @@ extern "C" fn pump_link(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerC
     }
     pump_tone(&mut data, &mut info);
     let mut rearm = None;
+    let app = data.clone();
     if let Some(mut s) = data.downcast_mut::<MeetState>() {
         let now = now_ms(&s);
         if !s.remotes.is_empty() && now.saturating_sub(s.stats_at_ms) >= STATS_EVERY_MS {
@@ -2545,12 +2555,12 @@ extern "C" fn pump_link(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerC
             }
         }
         // What the people agreed to be transcribed, the lines the stream gave, the file.
-        refresh |= transcribe::pump_all(&mut s, &mut info.callback_info);
+        refresh |= transcribe::pump_all(&mut s, &mut info.callback_info, &app);
         // Notes are written after a call: one that was going on when this call began is stopped.
         write_notes::stop_for_call(&mut s);
         // The chat that arrived, the people met: into the meeting's folder. A direct call taken
         // on the way is a recent call in the settings.
-        flush_files(&mut s, &mut info.callback_info);
+        flush_files(&mut s, &mut info.callback_info, &app);
         save_prefs(&mut s, &mut info.callback_info);
         // Media flows (or is due) when something arrived, this side sends audio or video to
         // someone, or a stream is being decoded: the pump runs fast; else it slows down.
@@ -3222,7 +3232,10 @@ fn start_rooms(worker: String, from: &str) {
     me.link_status = String::from("not in a meeting");
     me.room = Some(room);
     // The rooms this device is in (their chats come back once its identity is loaded).
-    me.index = files_root().map(store::load_index).unwrap_or_default();
+    match files_root().map(store::load_index) {
+        Some(read) => take_index(&mut me, read),
+        None => {}
+    }
     configure_audio(&mut me);
     // The H.264 probe opens codecs: it runs from the window's create callback (`startup`), not here,
     // where Android runs the library's constructor (no context yet, the linker's lock held).
