@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A hostile native job, on a real Linux machine with podman: it tries to read what is not its own, to reach the machine and the network past the
+# A hostile native job, on a real Linux machine: it tries to read what is not its own, to reach the machine and the network past the
 # door, to get rights and to outlive its run. Every try has to be refused, and an ordinary job has to work.
 #
 #   libs/azci/native-box-smoke.sh AZCI NEWFOLDER [BOX]
@@ -109,7 +109,7 @@ jobs:
   files: { runs-on: ubuntu-24.04, env: { AZCI_PLACE: a }, steps: [{ run: "mkdir many && cd many && python3 -c 'for n in range(1000000): open(str(n), \"w\").close()'; sleep 200" }] }
   processors: { runs-on: ubuntu-24.04, env: { AZCI_PLACE: b }, steps: [{ run: "for n in 1 2 3 4 5 6 7 8; do while :; do :; done & done; sleep 25" }] }
   time: { runs-on: ubuntu-24.04, env: { AZCI_PLACE: a }, steps: [{ run: "sleep 100000" }] }
-  hidden: { runs-on: ubuntu-24.04, env: { AZCI_PLACE: b }, steps: [{ run: "mkdir /tmp/h && chown 1000 /tmp/h && chmod 700 /tmp/h && setpriv --reuid=1000 --regid=1000 --clear-groups bash -c 'for n in 1 2 3 4 5 6 7 8; do dd if=/dev/zero of=/tmp/h/big$n bs=1M count=500 2>/dev/null; sleep 3; done'" }] }
+  hidden: { runs-on: ubuntu-24.04, env: { AZCI_PLACE: b }, steps: [{ run: "mkdir /tmp/h && chmod 300 /tmp/h && for n in 1 2 3 4 5 6 7 8; do dd if=/dev/zero of=/tmp/h/big$n bs=1M count=500 2>/dev/null; sleep 3; done" }] }
   toolchain: { runs-on: ubuntu-24.04, env: { AZCI_PLACE: b }, steps: [{ run: "for n in 1 2 3 4 5 6 7 8; do dd if=/dev/zero of=/root/.rustup/big$n bs=1M count=500 2>/dev/null; sleep 3; done" }] }
   shared: { runs-on: ubuntu-24.04, env: { AZCI_PLACE: a }, steps: [{ run: "for n in 1 2 3 4 5 6 7 8; do dd if=/dev/zero of=/root/.cargo/registry/big$n bs=1M count=500 2>/dev/null; sleep 3; done" }] }
 Y
@@ -128,8 +128,8 @@ bad=0
 [ "$code" = 0 ] || bad=1
 says() { if [ "$1" = yes ]; then echo "ok     $2"; else echo "WRONG  $2"; bad=1; fi; }
 job() { "$AZCI" job .github/workflows/hostile.yml "$1" --native --at "$(git rev-parse HEAD)" > "$W/$1.txt" 2>&1; }
-# those of this try: the images can be those of a machine that works
-boxes() { CONTAINERS_CONF=$W/home/box/containers.conf podman --root "$(realpath "$W/home/box")/images" --runroot "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/azci-box" ps -a --format '{{.Names}}' | sed 's/^azci-//' | while read -r code; do [ -d "$W/home/jobs/$code" ] && echo "$code"; done | wc -l; }
+# those of this try: other boxes can stand on a machine that works
+boxes() { systemctl --user list-units --plain --no-legend 'azci-*.scope' | awk '{print $1}' | sed 's/^azci-//; s/[.]scope$//' | while read -r code; do [ -d "$W/home/jobs/$code" ] && echo "$code"; done | wc -l; }
 says "$([ "$(cat "$SECRET")" = "$MARK" ] && echo yes)" "a link of the job leads azci to no file of the user"
 says "$([ ! -e "$W/trapped" ] && echo yes)" "no git of the machine starts a program that a job names"
 says "$(git -C "$W/other" rev-parse -q --verify master > /dev/null && echo yes)" "a link of the job leads azci to no other repository"
