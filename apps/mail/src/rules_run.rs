@@ -167,6 +167,8 @@ pub struct Outcome {
     pub moved: u64,
     pub marked: u64,
     pub deleted: u64,
+    /// Messages with an action that only a server can do: they were not forwarded, or have no keyword.
+    pub server_only: u64,
     /// What was not done, and why (an action only a server can do, a folder the server has not).
     pub notes: Vec<String>,
 }
@@ -178,6 +180,7 @@ struct Sorted {
     star: Vec<u32>,
     moves: BTreeMap<String, Vec<u32>>,
     delete: Vec<u32>,
+    server_only: u64,
     notes: Vec<String>,
 }
 
@@ -186,6 +189,10 @@ fn sort(plan: &Plan) -> Sorted {
     let mut sorted = Sorted::default();
     for (uid, actions) in &plan.steps {
         let mut leaves = false;
+        sorted.server_only += u64::from(actions.iter().any(|action| match action {
+            Action::Tag { .. } | Action::Forward { .. } => true,
+            Action::MarkRead | Action::Flag | Action::MoveTo { .. } | Action::Delete => false,
+        }));
         for action in actions {
             match action {
                 Action::MarkRead => sorted.read.push(*uid),
@@ -246,6 +253,7 @@ pub fn apply(
     let sorted = sort(plan);
     let mut outcome = Outcome {
         looked_at: plan.looked_at,
+        server_only: sorted.server_only,
         notes: sorted.notes.clone(),
         ..Outcome::default()
     };

@@ -384,6 +384,9 @@ pub fn imap_sentences(report: &SyncReport) -> Vec<Told> {
             ],
         )));
     }
+    if let Some(outcome) = rules.as_ref().filter(|o| o.server_only > 0) {
+        sentences.push(Told::Problem(t_args("azmail-rules-server-only", &[("count", Arg::from(outcome.server_only))])));
+    }
     if let Some(why) = rules_problem.as_deref() {
         sentences.push(Told::Problem(t_args("azmail-rules-problem", &[("why", Arg::from(why))])));
     }
