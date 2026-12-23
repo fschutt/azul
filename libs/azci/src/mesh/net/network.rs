@@ -268,6 +268,14 @@ impl Handed {
         }
     }
 
+    /// The machines that do not have the new list.
+    pub fn not_yet_at(&self) -> Vec<String> {
+        match self {
+            Handed::Nobody => Vec::new(),
+            Handed::Asked(answers) => answers.split().others.into_iter().map(|name| name.to_string()).collect(),
+        }
+    }
+
     fn json(&self) -> Value {
         match self {
             Handed::Nobody => json!({"end": "done", "exit": 0, "servers": []}),
@@ -277,10 +285,8 @@ impl Handed {
 
     /// What is not done, for the `error` of a command in JSON.
     fn error(&self) -> Option<String> {
-        match self {
-            Handed::Asked(answers) if answers.end() != End::Done => Some(format!("these machines do not have the new list yet: {}", answers.split().others.join(", "))),
-            Handed::Nobody | Handed::Asked(_) => None,
-        }
+        let others = self.not_yet_at();
+        (!others.is_empty()).then(|| format!("these machines do not have the new list yet: {}", others.join(", ")))
     }
 
     fn say(&self) {
@@ -409,7 +415,8 @@ pub fn role_command(store: &Store, rest: &[String]) -> Result<u8, String> {
 /// Takes the files of the network away from this machine's folder: the list, the name file and the settings of its machines; an owner
 /// key is kept under the name of its network.
 pub(super) fn forget_files(home: &Home, have: &Summary) -> Result<(), String> {
-    for file in [home.members_file(), home.network_file(), home.rights_file(), home.rights_state_file()] {
+    // the file of the network goes first: without it this machine is in none, whatever stays of the others
+    for file in [home.network_file(), home.members_file(), home.member_keys_file(), home.rights_file(), home.rights_state_file()] {
         if file.is_file() {
             std::fs::remove_file(&file).map_err(|e| format!("{}: {e}", file.display()))?;
         }

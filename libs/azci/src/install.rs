@@ -183,7 +183,8 @@ pub struct MachineList {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RemoveOutcome {
     Ssh { name: String },
-    Mesh { name: String, epoch: u64, handed_to: Vec<(String, Result<(), String>)> },
+    /// `not_yet_at`: the members that do not have the new list, by name. They still believe the old one.
+    Mesh { name: String, epoch: u64, not_yet_at: Vec<String> },
 }
 
 /// Refusal or error from [`remove_machine`].
@@ -981,7 +982,7 @@ pub fn remove_machine(store_root: &Path, home: &MeshHome, name: &str, kind: Opti
                     Ok(removed) => Ok(RemoveOutcome::Mesh {
                         name: removed.name,
                         epoch: removed.epoch,
-                        handed_to: removed.handed_to,
+                        not_yet_at: removed.handed_to.not_yet_at(),
                     }),
                     Err(why) if why.contains("owner key") => Err(RemoveError::Refused(why)),
                     Err(why) if why.starts_with("no member ") => Err(RemoveError::NotFound(why)),

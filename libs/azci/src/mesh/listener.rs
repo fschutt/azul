@@ -28,7 +28,7 @@ use crate::{
 use super::{
     firewall::{self, Mode},
     net::{
-        devices,
+        members,
         util::Home,
     },
     settings,
@@ -97,7 +97,7 @@ pub fn running_port(home: &Home, now: u64) -> Option<u16> {
 
 /// Whether this machine is in a network (it has a list of members).
 pub fn has_network(home: &Home) -> bool {
-    matches!(devices::load(home), Ok(Some(_)))
+    matches!(members::load(home), Ok(Some(_)))
 }
 
 /// The unit of the listener: the program with the hidden word, in the folder of the jobs, with the folders the person's own
