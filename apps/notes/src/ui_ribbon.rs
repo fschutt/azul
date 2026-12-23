@@ -103,6 +103,7 @@ pub(crate) fn ribbon(s: &AppState, app: &RefAny, strip: &Strip) -> Dom {
         .with_item(big("note_add", "aznotes-new-page", Action::NewPage))
         .with_item(page_big("push_pin", if pinned { "aznotes-unpin" } else { "aznotes-pin" }, Action::Pin))
         .with_item(page_small("drive_file_move", "aznotes-move-page", Action::MovePage))
+        .with_item(page_small("group_add", "azshare-title", Action::Share))
         .with_item(page_small("history", "aznotes-version-history", Action::History));
     if in_trash {
         page_group = page_group
