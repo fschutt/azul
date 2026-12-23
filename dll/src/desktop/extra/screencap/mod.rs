@@ -1,9 +1,9 @@
 //! Screen-capture backends for `ScreenCaptureWidget` (used by `azul-screenshare`).
 //!
 //! Registers a per-OS [`CaptureVTable`] via `register_screen_backend` so the widget reads live
-//! frames instead of falling back to its test pattern:
+//! frames; a screen that does not open leaves the tile dark:
 //! - Linux: `xdg-desktop-portal` ScreenCast + PipeWire (`libpipewire-0.3.so.0` loaded via dlopen).
-//! - macOS: ScreenCaptureKit loaded at runtime (macOS 12.3+; older versions use the test pattern).
+//! - macOS: ScreenCaptureKit loaded at runtime (macOS 12.3+).
 //! - Windows: DXGI Desktop Duplication (`dxgi.dll` / `d3d11.dll` loaded at runtime).
 
 #[cfg(target_os = "linux")]

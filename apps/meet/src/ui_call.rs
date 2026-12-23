@@ -36,7 +36,7 @@ use crate::{
     call_layout::{self, Plan, Rect, Wanted},
     call_ui::{self, About, Device, Popup, REACTIONS},
     ids, keys,
-    mic_state::MicState,
+    device_state::DeviceState,
     tiles::{Tile, TileKind},
     ui::{self, Actions, CallView, PanelView, TileView},
     ui_panels,
@@ -266,7 +266,7 @@ pub(crate) fn cam_key(view: &CallView, size: f32) -> Key<'static> {
         command: Some(keys::Command::ToggleCamera),
         look: if view.cam { Look::Plain } else { Look::Off },
         on: None,
-        mark: view.camera_denied.then(|| String::from("!")),
+        mark: view.camera.is_trouble().then(|| String::from("!")),
         w: size,
         h: size,
         tip_above: true,
@@ -726,6 +726,9 @@ const CONTAIN: &str = "position: absolute; left: 0px; top: 0px; width: 100%; hei
 /// This side's own camera, turned as a mirror shows it (what the others get never is).
 const MIRRORED: &str = " transform: scaleX(-1);";
 
+/// A tile narrower than this has no room for words, px.
+const SMALL_TILE: f32 = 260.0;
+
 /// Words in the middle of a tile.
 fn words(s: &str) -> Dom {
     Dom::create_span_with_text(s).with_css("font-size: 0.875rem; padding: 0px 20px; text-align: center; color: #d5d8dc;")
@@ -766,7 +769,7 @@ pub(crate) fn own_picture(view: &CallView, t: &TileView, data: &RefAny, r: Rect)
     match t.kind() {
         // A refused camera is told, not shown as a black box.
         TileKind::Camera if ui::camera_refused(view) => {
-            if r.w < 260.0 {
+            if r.w < SMALL_TILE {
                 face(&t.name, face_px(r))
             } else {
                 words(&l10n::t("azmeet-camera-denied"))
@@ -785,10 +788,21 @@ pub(crate) fn own_picture(view: &CallView, t: &TileView, data: &RefAny, r: Rect)
             for height in &view.camera_renditions {
                 camera = camera.with_consumer(crate::feed_consumer(crate::CAMERA_TRACK, *height));
             }
-            camera
+            let picture = camera
+                .with_consumer(crate::watch_consumer())
                 .with_on_consumer_frame(data.clone(), crate::send_feed_frame)
                 .dom()
                 .with_css(own(COVER).as_str())
+                .with_accessibility_name(label("azmeet-camera"));
+            // The words lie over the camera, which stays where it is and is looked for again.
+            let mut over = Dom::create_div().with_css("position: absolute; left: 0px; right: 0px; bottom: 16px; display: flex; justify-content: center;");
+            if view.camera.is_trouble() && r.w >= SMALL_TILE {
+                over.add_child(words(&l10n::t("azmeet-camera-no-picture")));
+            }
+            Dom::create_div()
+                .with_css("position: absolute; left: 0px; top: 0px; width: 100%; height: 100%; overflow: hidden;")
+                .with_child(picture)
+                .with_child(over)
         }
         TileKind::Camera if view.cam => match &view.pattern_still {
             Some(still) => Dom::create_image(still.clone())
@@ -811,6 +825,7 @@ pub(crate) fn own_picture(view: &CallView, t: &TileView, data: &RefAny, r: Rect)
                 .with_on_consumer_frame(data.clone(), crate::send_feed_frame)
                 .dom()
                 .with_css(CONTAIN)
+                .with_accessibility_name(label("azmeet-your-screen"))
         }
     }
 }
@@ -1132,10 +1147,10 @@ fn refusal(data: &RefAny, words: &str, open: ButtonOnClickCallbackType) -> Vec<D
 pub(crate) fn microphones(view: &CallView, data: &RefAny, actions: &Actions) -> Vec<Dom> {
     let mut rows = Vec::new();
     match view.microphone {
-        MicState::NotAllowed => rows.extend(refusal(data, "azmeet-mic-denied", actions.open_microphone_settings)),
-        MicState::NoDevice => rows.push(menu_title(&t("azmeet-no-microphone"))),
-        MicState::NoSound => rows.push(menu_title(&t("azmeet-mic-no-sound"))),
-        MicState::Off | MicState::Starting | MicState::Runs => {}
+        DeviceState::NotAllowed => rows.extend(refusal(data, "azmeet-mic-denied", actions.open_microphone_settings)),
+        DeviceState::NoDevice => rows.push(menu_title(&t("azmeet-no-microphone"))),
+        DeviceState::Nothing => rows.push(menu_title(&t("azmeet-mic-no-sound"))),
+        DeviceState::Off | DeviceState::Starting | DeviceState::Runs => {}
     }
     let s = &view.settings;
     devices(&mut rows, data, "mic", "azmeet-microphone", &s.mics, s.mic_choice, Device::Microphone);
@@ -1153,7 +1168,7 @@ pub(crate) fn speakers(view: &CallView, data: &RefAny, _actions: &Actions) -> Ve
 /// The menu of the microphone's arrow: the microphones, the level while it is on, the speakers.
 fn mic_menu(view: &CallView, data: &RefAny, actions: &Actions) -> Vec<Dom> {
     let mut rows = microphones(view, data, actions);
-    if view.mic && view.microphone != MicState::NotAllowed {
+    if view.mic && view.microphone != DeviceState::NotAllowed {
         rows.push(Dom::create_div().with_css("padding: 4px 18px 8px 18px; flex-shrink: 0;").with_child(ui::level_meter(view, data)));
     }
     rows.push(menu_line());
@@ -1164,8 +1179,10 @@ fn mic_menu(view: &CallView, data: &RefAny, actions: &Actions) -> Vec<Dom> {
 /// The cameras to choose from, and the mirror.
 pub(crate) fn camera_menu(view: &CallView, data: &RefAny, actions: &Actions) -> Vec<Dom> {
     let mut rows = Vec::new();
-    if view.camera_denied {
-        rows.extend(refusal(data, "azmeet-camera-denied", actions.open_camera_settings));
+    match view.camera {
+        DeviceState::NotAllowed => rows.extend(refusal(data, "azmeet-camera-denied", actions.open_camera_settings)),
+        DeviceState::NoDevice | DeviceState::Nothing => rows.push(menu_title(&t("azmeet-camera-no-picture"))),
+        DeviceState::Off | DeviceState::Starting | DeviceState::Runs => {}
     }
     let s = &view.settings;
     devices(&mut rows, data, "videocam", "azmeet-camera", &s.cameras, s.camera_choice, Device::Camera);

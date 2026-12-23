@@ -373,6 +373,7 @@ azmeet-sound-devices = Microphone and speaker
 azmeet-camera-devices = Choose camera
 azmeet-no-microphone = No microphone found
 azmeet-mic-no-sound = No sound from this microphone
+azmeet-camera-no-picture = No picture from the camera
 azmeet-fullscreen = Full screen
 azmeet-window = Leave full screen
 azmeet-pin = Pin { $name }

@@ -462,7 +462,7 @@ pub enum CaptureRead {
     /// unchanged picture costs no repaint.
     Idle,
     /// The source is gone (device unplugged, stream stopped, error): the
-    /// worker closes and exits.
+    /// worker closes it, and goes on as [`WhenGone`] says.
     Ended,
 }
 
@@ -477,9 +477,9 @@ pub enum CaptureRead {
 /// call, no `extern "C"`/trait-object dance.
 #[derive(Debug, Clone, Copy)]
 pub struct CaptureVTable {
-    /// Open the source described by the request. Returns an opaque handle,
-    /// or `0` on failure (the worker then falls back to the test pattern).
-    pub open: fn(request: &CaptureRequest) -> u64,
+    /// Open the source described by the request: an opaque handle, or why it
+    /// does not open (the tile then shows its dark ground, never a stand-in).
+    pub open: fn(request: &CaptureRequest) -> Result<u64, DeviceClosed>,
     /// Block (bounded, ~1 s) for the next frame, writing it tightly packed
     /// into `out` (resized, or swapped with the backend's own buffer): RGBA8
     /// (`Frame`), or the format the request asked for when the backend has
@@ -566,7 +566,7 @@ pub struct AudioCaptureVTable {
     /// Open the mic called `device` (a name of `AudioDeviceList.inputs`; empty:
     /// the system's own) at `sample_rate` x `channels`: an opaque handle, or why
     /// not. One that is gone is no failure: the system's own is opened.
-    pub open: fn(sample_rate: u32, channels: u16, device: &str) -> Result<u64, MicClosed>,
+    pub open: fn(sample_rate: u32, channels: u16, device: &str) -> Result<u64, DeviceClosed>,
     /// Block for the next chunk, writing interleaved `f32` into `out` (resized),
     /// in the rate and the channels asked for.
     pub read: fn(handle: u64, out: &mut Vec<f32>) -> AudioRead,
@@ -574,20 +574,28 @@ pub struct AudioCaptureVTable {
     pub close: fn(handle: u64),
 }
 
-/// Why a microphone does not open.
+/// Why a camera, a screen or a microphone does not open.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MicClosed {
+#[must_use]
+pub enum DeviceClosed {
     /// The person or the system does not allow it: only they can change that.
     NotAllowed,
-    /// There is no microphone.
+    /// There is none.
     NoDevice,
     /// It is there and does not open: the system's words.
     Refused(String),
-    /// This run has no devices and did not ask for a synthetic microphone.
+    /// This run has no devices and did not ask for a synthetic one.
     NotInThisRun,
 }
 
-impl core::fmt::Display for MicClosed {
+impl DeviceClosed {
+    /// It is there and does not open, with the system's words.
+    pub fn refused(why: impl core::fmt::Display) -> Self {
+        Self::Refused(why.to_string())
+    }
+}
+
+impl core::fmt::Display for DeviceClosed {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::NotAllowed => f.write_str("it is not allowed"),
@@ -650,28 +658,23 @@ fn gated_backend<T>(
     }
 }
 
-/// The handle of a source that opened nothing. Not `0`, which would make the
-/// worker fall back to its test pattern: the stand-in of an unavailable
-/// device is nothing at all.
-const UNAVAILABLE_HANDLE: u64 = 1;
-
-fn unavailable_camera_open(_request: &CaptureRequest) -> u64 {
+fn unavailable_camera_open(_request: &CaptureRequest) -> Result<u64, DeviceClosed> {
     mock::record_unavailable_device(DeviceKind::Camera);
-    UNAVAILABLE_HANDLE
+    Err(DeviceClosed::NotInThisRun)
 }
 
-fn unavailable_screen_open(_request: &CaptureRequest) -> u64 {
+fn unavailable_screen_open(_request: &CaptureRequest) -> Result<u64, DeviceClosed> {
     mock::record_unavailable_device(DeviceKind::Screen);
-    UNAVAILABLE_HANDLE
+    Err(DeviceClosed::NotInThisRun)
 }
 
 const fn unavailable_read(_handle: u64, _out: &mut Vec<u8>) -> CaptureRead {
     CaptureRead::Ended
 }
 
-fn unavailable_mic_open(_sample_rate: u32, _channels: u16, _device: &str) -> Result<u64, MicClosed> {
+fn unavailable_mic_open(_sample_rate: u32, _channels: u16, _device: &str) -> Result<u64, DeviceClosed> {
     mock::record_unavailable_device(DeviceKind::Microphone);
-    Err(MicClosed::NotInThisRun)
+    Err(DeviceClosed::NotInThisRun)
 }
 
 const fn unavailable_mic_read(_handle: u64, _out: &mut Vec<f32>) -> AudioRead {
@@ -899,6 +902,27 @@ pub fn present_captured(
     update
 }
 
+/// What a capture widget's writeback does with a payload that is no
+/// [`CapturedFrames`]: after [`NoPicture`] the tile called `marker` shows its
+/// dark ground again.
+pub fn present_no_picture(info: &mut CallbackInfo, marker: AzString, payload: &mut RefAny) {
+    if payload.downcast_ref::<NoPicture>().is_none() {
+        return;
+    }
+    let Some(node) = info.get_node_id_by_marker(marker) else {
+        return;
+    };
+    if let Some(nid) = node.node.into_crate_internal() {
+        let nothing = ImageRef::null_image(
+            1,
+            1,
+            azul_core::resources::RawImageFormat::BGRA8,
+            b"azul-capture-no-picture".to_vec(),
+        );
+        info.change_node_image(node.dom, nid, nothing, UpdateImageType::Content);
+    }
+}
+
 /// The on-screen tile's size in DEVICE pixels for the callback's hit node:
 /// the laid-out logical size times the window's hidpi factor. `None` before
 /// layout. Logical pixels would undersize a Retina preview by 2x.
@@ -928,14 +952,31 @@ pub fn send_capture_targets(info: &CallbackInfo, thread_id: ThreadId, targets: C
     }
 }
 
+/// What a capture worker does when its source is gone or does not open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhenGone {
+    /// It looks again, each time after so many milliseconds: a camera is
+    /// plugged in again, or the other app lets it go.
+    LookAgain { after_ms: u64 },
+    /// It ends: opening a screen can ask the person each time.
+    Stop,
+}
+
+/// Sent to the widget's writeback when no picture comes any more: the tile
+/// shows its dark ground again instead of the last picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoPicture;
+
 /// Everything a widget's worker needs to run [`run_capture_loop`].
 #[derive(Debug, Clone, Copy)]
 pub struct CaptureSession {
     /// The platform backend, if the dll registered one.
     pub backend: Option<CaptureVTable>,
-    /// The built-in generator shown when there is no backend or it fails to
-    /// open (so a widget is never blank).
+    /// The built-in generator shown in a build without a backend, never in
+    /// place of a source that does not open.
     pub test_pattern: CaptureVTable,
+    /// What the worker does when the source is gone or does not open.
+    pub when_gone: WhenGone,
     /// Source / fps / exclusion; the size is filled in per reopen.
     pub request: CaptureRequest,
     /// See [`required_capture_size`].
@@ -969,24 +1010,36 @@ fn millis_since(since: &azul_core::task::Instant) -> u64 {
         .as_millis_u64()
 }
 
+/// How long after a camera that is not there the widget looks for it again, ms.
+pub const LOOK_AGAIN_MS: u64 = 2000;
+/// The steps of that wait: the widget can go in between, ms.
+const LOOK_AGAIN_STEP_MS: u64 = 100;
+
+/// Why a capture ended.
+#[derive(Debug)]
+#[must_use]
+enum CaptureEnd {
+    /// The widget is gone, or nobody takes the frames.
+    NotWanted,
+    /// Pictures came, and the source is gone or does not open again.
+    Gone,
+    /// It did not open.
+    Closed(DeviceClosed),
+}
+
 /// THE capture worker: one loop for the camera and the screen widgets.
 ///
 /// 1. Learn the targets (wait briefly for the first preview size so the device is opened at the
 ///    size the tile needs, not at a default that is reopened a frame later).
-/// 2. Open the backend at [`required_capture_size`]; on failure the test pattern.
-/// 3. Per frame: poll the control channel (new targets / terminate), reconfigure or reopen when
-///    [`needs_reopen`] says so (rate-limited), read a frame, drop it if the previous one is still
-///    in flight, else cut the preview and every consumer from it OFF the main thread
-///    ([`image_scale::fan_out`]) and queue one [`CapturedFrames`] writeback.
-/// 4. `Ended` / a dead main thread / terminate -> close + return.
-#[allow(clippy::too_many_lines)] // one loop, documented step by step above
+/// 2. Hand on what the source gives ([`capture`]) until the widget goes.
+/// 3. A source that is gone or does not open: the reason goes to the log once, the tile gets its
+///    dark ground back, and the source is looked for again when the session says so.
 pub fn run_capture_loop(
     session: CaptureSession,
     mut targets: CaptureTargets,
     sender: &mut ThreadSender,
     recv: &mut ThreadReceiver,
 ) {
-    // 1. Wait (briefly) for the preview size if we do not have one.
     if targets.preview.is_none() {
         let started = azul_core::task::Instant::now();
         while targets.preview.is_none() && millis_since(&started) < PREVIEW_SIZE_GRACE_MS {
@@ -997,25 +1050,81 @@ pub fn run_capture_loop(
         }
     }
 
-    // 2. Open.
-    let mut required = required_capture_size(session.floor, &targets, session.fallback);
-    let mut request = session.request.with_size(required.0, required.1);
-    let (mut backend, mut handle) = open_with_fallback(&session, &request);
-    if handle == 0 {
-        return;
+    // (a built-in pattern that does not open never will)
+    let when_gone = if session.backend.is_some() { session.when_gone } else { WhenGone::Stop };
+    let mut told = None;
+    loop {
+        match capture(&session, &mut targets, sender, recv) {
+            CaptureEnd::NotWanted => return,
+            CaptureEnd::Gone => {
+                eprintln!("[azul][capture] the source is gone, no picture comes any more");
+                let sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::new(
+                    WriteBackCallback::new(session.writeback),
+                    RefAny::new(NoPicture),
+                )));
+                if !sent {
+                    return;
+                }
+                told = None;
+            }
+            CaptureEnd::Closed(why) => {
+                // (once for each reason, not at every look)
+                if told.as_ref() != Some(&why) {
+                    eprintln!("[azul][capture] no picture is captured: {why}");
+                }
+                match why {
+                    DeviceClosed::NotAllowed | DeviceClosed::NotInThisRun => return,
+                    DeviceClosed::NoDevice | DeviceClosed::Refused(_) => told = Some(why),
+                }
+            }
+        }
+        let mut left = match when_gone {
+            WhenGone::Stop => return,
+            WhenGone::LookAgain { after_ms } => after_ms,
+        };
+        while left > 0 {
+            if poll_capture_control(recv, &mut targets) {
+                return;
+            }
+            let step = left.min(LOOK_AGAIN_STEP_MS);
+            std::thread::sleep(std::time::Duration::from_millis(step));
+            left -= step;
+        }
     }
+}
+
+/// Opens the source and hands on what it gives:
+///
+/// 1. Open the backend at [`required_capture_size`].
+/// 2. Per frame: poll the control channel (new targets / terminate), reconfigure or reopen when
+///    [`needs_reopen`] says so (rate-limited), read a frame, drop it if the previous one is still
+///    in flight, else cut the preview and every consumer from it OFF the main thread
+///    ([`image_scale::fan_out`]) and queue one [`CapturedFrames`] writeback.
+/// 3. `Ended` / a dead main thread / terminate -> close + return.
+fn capture(
+    session: &CaptureSession,
+    targets: &mut CaptureTargets,
+    sender: &mut ThreadSender,
+    recv: &mut ThreadReceiver,
+) -> CaptureEnd {
+    let mut required = required_capture_size(session.floor, targets, session.fallback);
+    let mut request = session.request.with_size(required.0, required.1);
+    let backend = session.backend.unwrap_or(session.test_pattern);
+    let mut handle = match (backend.open)(&request) {
+        Ok(handle) => handle,
+        Err(why) => return CaptureEnd::Closed(why),
+    };
     let mut requested = required;
     let mut delivered: Option<(u32, u32)> = None;
     let mut last_open = azul_core::task::Instant::now();
     let in_flight = Arc::new(AtomicBool::new(false));
     let mut buf: Vec<u8> = Vec::new();
 
-    // 3. Frames.
-    loop {
-        if poll_capture_control(recv, &mut targets) {
-            break;
+    let end = loop {
+        if poll_capture_control(recv, targets) {
+            break CaptureEnd::NotWanted;
         }
-        required = required_capture_size(session.floor, &targets, session.fallback);
+        required = required_capture_size(session.floor, targets, session.fallback);
         let facing = targets.facing.unwrap_or(request.facing);
         let other_side = facing != request.facing;
         if other_side
@@ -1031,12 +1140,13 @@ pub fn run_capture_loop(
                     .is_some_and(|reconfigure| reconfigure(handle, &request));
             if !reconfigured {
                 (backend.close)(handle);
-                let (b, h) = open_with_fallback(&session, &request);
-                if h == 0 {
-                    return;
-                }
-                backend = b;
-                handle = h;
+                handle = match (backend.open)(&request) {
+                    Ok(handle) => handle,
+                    Err(why) => {
+                        eprintln!("[azul][capture] the source does not open again: {why}");
+                        return CaptureEnd::Gone;
+                    }
+                };
             }
             requested = required;
             delivered = None;
@@ -1052,7 +1162,9 @@ pub fn run_capture_loop(
                 height,
                 format,
             } if width > 0 && height > 0 => (width, height, format),
-            CaptureRead::Frame { .. } | CaptureRead::FrameIn { .. } | CaptureRead::Ended => break,
+            CaptureRead::Frame { .. } | CaptureRead::FrameIn { .. } | CaptureRead::Ended => {
+                break CaptureEnd::Gone;
+            }
             CaptureRead::Idle => continue,
         };
         delivered = Some((fw, fh));
@@ -1062,7 +1174,7 @@ pub fn run_capture_loop(
             continue;
         }
         let captured = cut_frame(
-            &targets,
+            targets,
             &mut buf,
             (fw, fh, format),
             session.resample,
@@ -1074,26 +1186,11 @@ pub fn run_capture_loop(
             RefAny::new(captured),
         )));
         if !sent {
-            break;
+            break CaptureEnd::NotWanted;
         }
-    }
-
-    // 4. Done.
+    };
     (backend.close)(handle);
-}
-
-/// Open the platform backend, else the test pattern. `(vtable, handle)`;
-/// handle `0` if even the test pattern refuses (a zero-sized request).
-fn open_with_fallback(session: &CaptureSession, request: &CaptureRequest) -> (CaptureVTable, u64) {
-    if let Some(backend) = session.backend {
-        let handle = (backend.open)(request);
-        if handle != 0 {
-            return (backend, handle);
-        }
-    }
-    let pattern = session.test_pattern;
-    let handle = (pattern.open)(request);
-    (pattern, handle)
+    end
 }
 
 /// Cut the preview and every consumer from the captured frame in `buf`
@@ -1160,16 +1257,16 @@ struct TestPatternState {
 /// Interval between two test-pattern frames (~30 fps).
 static TEST_PATTERN_FRAME: std::time::Duration = std::time::Duration::from_millis(33);
 
-fn test_pattern_open(request: &CaptureRequest, kind: TestPattern) -> u64 {
+fn test_pattern_open(request: &CaptureRequest, kind: TestPattern) -> Result<u64, DeviceClosed> {
     if request.width == 0 || request.height == 0 {
-        return 0;
+        return Err(DeviceClosed::refused("a picture of no size"));
     }
-    Box::into_raw(Box::new(TestPatternState {
+    Ok(Box::into_raw(Box::new(TestPatternState {
         kind,
         width: request.width,
         height: request.height,
         tick: 0,
-    })) as u64
+    })) as u64)
 }
 
 #[allow(clippy::cast_possible_truncation)] // bounded graphics/coord/counter/fixed-point cast
@@ -1224,10 +1321,10 @@ fn test_pattern_close(handle: u64) {
     }
 }
 
-fn colour_cycle_open(request: &CaptureRequest) -> u64 {
+fn colour_cycle_open(request: &CaptureRequest) -> Result<u64, DeviceClosed> {
     test_pattern_open(request, TestPattern::ColourCycle)
 }
-fn moving_band_open(request: &CaptureRequest) -> u64 {
+fn moving_band_open(request: &CaptureRequest) -> Result<u64, DeviceClosed> {
     test_pattern_open(request, TestPattern::MovingBand)
 }
 
@@ -1262,7 +1359,7 @@ struct TestToneState {
 }
 
 #[allow(clippy::cast_precision_loss)] // a sample rate is far below 2^24
-fn test_tone_open(sample_rate: u32, channels: u16, _device: &str) -> Result<u64, MicClosed> {
+fn test_tone_open(sample_rate: u32, channels: u16, _device: &str) -> Result<u64, DeviceClosed> {
     Ok(Box::into_raw(Box::new(TestToneState {
         channels,
         frames: (sample_rate as usize / 50).max(1),
@@ -2382,17 +2479,24 @@ mod autotest_generated {
         deliver: Option<azul_core::resources::RawImageFormat>,
         /// The format every `open` was asked for.
         requested_formats: Vec<azul_core::resources::RawImageFormat>,
+        /// What the next `open`s say, the first one first; then they open.
+        closed: Vec<Option<DeviceClosed>>,
     }
     static FAKE: Mutex<Option<FakeBackend>> = Mutex::new(None);
     static LOOP_GATE: Mutex<()> = Mutex::new(());
 
-    fn fake_open(r: &CaptureRequest) -> u64 {
+    fn fake_open(r: &CaptureRequest) -> Result<u64, DeviceClosed> {
         let mut g = FAKE.lock().unwrap_or_else(PoisonError::into_inner);
         let fake = g.as_mut().expect("fake backend installed");
         fake.opens.push((r.width, r.height));
         fake.sides.push(r.facing);
         fake.requested_formats.push(r.format);
-        u64::from(fake.opens.len() as u32) // never 0
+        if !fake.closed.is_empty() {
+            if let Some(why) = fake.closed.remove(0) {
+                return Err(why);
+            }
+        }
+        Ok(u64::from(fake.opens.len() as u32))
     }
     fn fake_read(handle: u64, out: &mut Vec<u8>) -> CaptureRead {
         let mut g = FAKE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -2515,6 +2619,8 @@ mod autotest_generated {
         sides: Vec<azul_core::camera::CameraFacing>,
         closes: u32,
         requested_formats: Vec<azul_core::resources::RawImageFormat>,
+        /// How often the tile was told that no picture comes any more.
+        no_picture: u32,
     }
 
     /// [`run_fake_loop`] with the backend delivering `deliver` (`None` =
@@ -2526,6 +2632,21 @@ mod autotest_generated {
         floor: Option<(u32, u32)>,
         deliver: Option<azul_core::resources::RawImageFormat>,
         request_format: azul_core::resources::RawImageFormat,
+    ) -> FakeRun {
+        run_fake_loop_with(initial, frames, inject_on_read, floor, deliver, request_format, WhenGone::Stop, Vec::new())
+    }
+
+    /// [`run_fake_loop_in`] with what the worker does when the source is gone, and what the first `open`s say.
+    #[allow(clippy::too_many_arguments)]
+    fn run_fake_loop_with(
+        initial: CaptureTargets,
+        frames: u32,
+        inject_on_read: Option<(u32, CaptureTargets)>,
+        floor: Option<(u32, u32)>,
+        deliver: Option<azul_core::resources::RawImageFormat>,
+        request_format: azul_core::resources::RawImageFormat,
+        when_gone: WhenGone,
+        closed: Vec<Option<DeviceClosed>>,
     ) -> FakeRun {
         let _gate = LOOP_GATE.lock().unwrap_or_else(PoisonError::into_inner);
         let (wb_tx, wb_rx) = channel::<ThreadReceiveMsg>();
@@ -2540,6 +2661,7 @@ mod autotest_generated {
             control_tx: Some(ctl_tx.clone()),
             deliver,
             requested_formats: Vec::new(),
+            closed,
         });
         let mut sender = ThreadSender::new(ThreadSenderInner {
             ptr: Box::new(wb_tx),
@@ -2559,6 +2681,7 @@ mod autotest_generated {
         let session = CaptureSession {
             backend: Some(FAKE_VTABLE),
             test_pattern: test_pattern_vtable(TestPattern::ColourCycle),
+            when_gone,
             request: CaptureRequest::new(0, 0, 0).with_format(request_format),
             floor,
             fallback: (640, 480),
@@ -2570,7 +2693,12 @@ mod autotest_generated {
 
         let mut queued = Vec::new();
         let mut formats = Vec::new();
+        let mut no_picture = 0;
         while let Ok(ThreadReceiveMsg::WriteBack(mut wb)) = wb_rx.try_recv() {
+            if wb.refany.downcast_ref::<NoPicture>().is_some() {
+                no_picture += 1;
+                continue;
+            }
             let Some(mut c) = wb.refany.downcast_mut::<CapturedFrames>() else {
                 panic!("every capture writeback carries CapturedFrames");
             };
@@ -2607,7 +2735,30 @@ mod autotest_generated {
             sides: fake.sides,
             closes: fake.closes,
             requested_formats: fake.requested_formats,
+            no_picture,
         }
+    }
+
+    #[test]
+    fn a_source_that_does_not_open_gives_no_picture_at_all() {
+        let format = azul_core::resources::RawImageFormat::RGBA8;
+        for why in [DeviceClosed::NotAllowed, DeviceClosed::NoDevice, DeviceClosed::refused("busy"), DeviceClosed::NotInThisRun] {
+            let closed = vec![Some(why.clone())];
+            let run = run_fake_loop_with(targets(Some((4, 3)), &[], false), 5, None, None, None, format, WhenGone::Stop, closed);
+            assert_eq!((run.queued.len(), run.no_picture, run.closes), (0, 0, 0), "{why}: no stand-in, and nothing to close");
+            assert_eq!(run.opens.len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_camera_that_is_there_again_goes_on_and_a_refusal_ends_it() {
+        let format = azul_core::resources::RawImageFormat::RGBA8;
+        // in use by another app, then free, then pulled out, then taken away by the system
+        let closed = vec![Some(DeviceClosed::refused("busy")), None, Some(DeviceClosed::NoDevice), Some(DeviceClosed::NotAllowed)];
+        let again = WhenGone::LookAgain { after_ms: 1 };
+        let run = run_fake_loop_with(targets(Some((4, 3)), &[], false), 1, None, None, None, format, again, closed);
+        assert_eq!((run.opens.len(), run.closes), (4, 1));
+        assert_eq!((run.queued.len(), run.no_picture), (1, 1), "the tile shows its dark ground again after the last picture");
     }
 
     #[test]
@@ -2783,13 +2934,11 @@ mod autotest_generated {
     #[test]
     fn a_test_pattern_refuses_a_zero_size_and_cycles_its_colour() {
         let vt = test_pattern_vtable(TestPattern::ColourCycle);
-        assert_eq!(
-            (vt.open)(&CaptureRequest::new(0, 0, 0)),
-            0,
+        assert!(
+            (vt.open)(&CaptureRequest::new(0, 0, 0)).is_err(),
             "a zero-sized pattern is not a frame"
         );
-        let h = (vt.open)(&CaptureRequest::new(0, 2, 3));
-        assert_ne!(h, 0);
+        let h = (vt.open)(&CaptureRequest::new(0, 2, 3)).expect("it opens");
         let mut out = Vec::new();
         assert_eq!(
             (vt.read)(h, &mut out),
@@ -2805,7 +2954,7 @@ mod autotest_generated {
         );
         (vt.close)(h);
         let vt = test_pattern_vtable(TestPattern::MovingBand);
-        let h = (vt.open)(&CaptureRequest::new(0, 3, 20));
+        let h = (vt.open)(&CaptureRequest::new(0, 3, 20)).expect("it opens");
         assert_eq!(
             (vt.read)(h, &mut out),
             CaptureRead::Frame {
@@ -2826,8 +2975,8 @@ mod autotest_generated {
     // address and make the identity assertions vacuous.
     // ==================================================================
 
-    fn open_a(r: &CaptureRequest) -> u64 {
-        u64::from(r.index) + u64::from(r.width) * 3 + u64::from(r.height)
+    fn open_a(r: &CaptureRequest) -> Result<u64, DeviceClosed> {
+        Ok(u64::from(r.index) + u64::from(r.width) * 3 + u64::from(r.height))
     }
     fn read_a(handle: u64, out: &mut Vec<u8>) -> CaptureRead {
         out.clear();
@@ -2839,8 +2988,8 @@ mod autotest_generated {
     }
     fn close_a(_handle: u64) {}
 
-    fn open_b(r: &CaptureRequest) -> u64 {
-        u64::from(r.index) * 7 + u64::from(r.width) + u64::from(r.height) * 11
+    fn open_b(r: &CaptureRequest) -> Result<u64, DeviceClosed> {
+        Ok(u64::from(r.index) * 7 + u64::from(r.width) + u64::from(r.height) * 11)
     }
     fn read_b(_handle: u64, out: &mut Vec<u8>) -> CaptureRead {
         out.push(9);
@@ -2947,7 +3096,7 @@ mod autotest_generated {
         }
     }
 
-    fn mic_open(sample_rate: u32, channels: u16, _device: &str) -> Result<u64, MicClosed> {
+    fn mic_open(sample_rate: u32, channels: u16, _device: &str) -> Result<u64, DeviceClosed> {
         Ok(u64::from(sample_rate) * 2 + u64::from(channels))
     }
     fn mic_read(handle: u64, out: &mut Vec<f32>) -> AudioRead {
@@ -2961,7 +3110,7 @@ mod autotest_generated {
     }
     fn mic_close(_handle: u64) {}
 
-    fn mic_open_other(sample_rate: u32, channels: u16, _device: &str) -> Result<u64, MicClosed> {
+    fn mic_open_other(sample_rate: u32, channels: u16, _device: &str) -> Result<u64, DeviceClosed> {
         Ok(u64::from(sample_rate) ^ u64::from(channels))
     }
     fn mic_read_other(_handle: u64, out: &mut Vec<f32>) -> AudioRead {
@@ -3020,8 +3169,8 @@ mod autotest_generated {
 #[cfg(test)]
 mod headless_device_tests {
     use super::{
-        gated_backend, test_tone_vtable, AudioRead, CaptureRead, MicClosed, MockDevice, UNAVAILABLE_CAMERA,
-        UNAVAILABLE_HANDLE, UNAVAILABLE_MIC, UNAVAILABLE_SCREEN,
+        gated_backend, test_tone_vtable, AudioRead, CaptureRequest, DeviceClosed, MockDevice, UNAVAILABLE_CAMERA,
+        UNAVAILABLE_MIC, UNAVAILABLE_SCREEN,
     };
 
     /// The platform backend a capture widget opens is the registered one
@@ -3047,27 +3196,19 @@ mod headless_device_tests {
         assert_eq!(pick(MockDevice::Unavailable, None), Some(NOTHING));
     }
 
-    /// An unavailable camera, screen or microphone delivers nothing: the
-    /// capture worker ends before its first frame (the tile keeps its
-    /// placeholder) instead of falling back to a test pattern. Its handle is
-    /// not 0, which would mean "open failed, show the test pattern".
+    /// An unavailable camera, screen or microphone does not open: the
+    /// capture worker ends before its first frame, and the tile keeps its
+    /// placeholder.
     #[test]
     fn an_unavailable_capture_source_ends_before_its_first_frame() {
-        assert_ne!(UNAVAILABLE_HANDLE, 0);
         for source in [UNAVAILABLE_CAMERA, UNAVAILABLE_SCREEN] {
-            let mut pixels = Vec::new();
-            assert_eq!(
-                (source.read)(UNAVAILABLE_HANDLE, &mut pixels),
-                CaptureRead::Ended
-            );
-            assert!(pixels.is_empty());
-            (source.close)(UNAVAILABLE_HANDLE);
+            assert_eq!((source.open)(&CaptureRequest::new(0, 4, 3)), Err(DeviceClosed::NotInThisRun));
         }
         let mut samples = Vec::new();
-        assert_eq!((UNAVAILABLE_MIC.open)(48_000, 1, ""), Err(MicClosed::NotInThisRun));
-        assert_eq!((UNAVAILABLE_MIC.read)(UNAVAILABLE_HANDLE, &mut samples), AudioRead::Gone);
+        assert_eq!((UNAVAILABLE_MIC.open)(48_000, 1, ""), Err(DeviceClosed::NotInThisRun));
+        assert_eq!((UNAVAILABLE_MIC.read)(1, &mut samples), AudioRead::Gone);
         assert!(samples.is_empty());
-        (UNAVAILABLE_MIC.close)(UNAVAILABLE_HANDLE);
+        (UNAVAILABLE_MIC.close)(1);
     }
 
     /// A headless run's synthetic microphone is the widget's test tone: a
