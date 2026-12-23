@@ -262,6 +262,14 @@ pub(crate) fn offer(s: &DriveState) -> Offer {
     }
 }
 
+/// Whether `/deploy` without a server's name goes to AzWorkspace. A folder that nobody could look at yet goes there too: AzWorkspace looks itself.
+pub(crate) fn is_for_azworkspace(s: &DriveState) -> bool {
+    match of(s) {
+        Known::Seen(Look::Site(_) | Look::Unnamed) | Known::NotLooked | Known::Looking => STARTS_PROGRAMS && to_start(s).is_ok(),
+        Known::Seen(Look::NoWebsite | Look::Unreadable) => false,
+    }
+}
+
 /// The label of "Deploy to AzPages", with the framework when it is known.
 pub(crate) fn deploy_label(s: &DriveState) -> String {
     match of(s) {

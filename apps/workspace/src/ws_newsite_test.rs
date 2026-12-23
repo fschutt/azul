@@ -187,6 +187,17 @@ fn a_site_is_made_from_a_folder_and_the_next_form_knows_nothing_of_it() {
     press(&stage, &mut st, &mut model, &mut seen, NewAct::Close);
     press(&stage, &mut st, &mut model, &mut seen, NewAct::Open);
     assert_eq!((st.files(), st.title.as_str()), (SiteFiles::Fetched, ""));
+    // the folder is the one of a page that is there: another address would take it away from that page
+    model.pages.list[0].address = "laden.kestrel.test".to_string();
+    press(&stage, &mut st, &mut model, &mut seen, from("de_DE_formal", Some("laden.kestrel.test")));
+    st.set(NewField::Address, "neu.example.org");
+    st.set(NewField::Email, "ada@example.org");
+    st.set(NewField::DbAddress, "mysql://wp@db.example.org/neu");
+    st.set(NewField::DbPassword, "Kestrel-Lagoon-7");
+    press(&stage, &mut st, &mut model, &mut seen, NewAct::Make);
+    assert_eq!((seen.said.as_deref(), st.making), (Some("azworkspace-newsite-folder-other"), false));
+    press(&stage, &mut st, &mut model, &mut seen, NewAct::Close);
+    press(&stage, &mut st, &mut model, &mut seen, NewAct::Open);
     // a site that is being made keeps its form
     st.making = true;
     press(&stage, &mut st, &mut model, &mut seen, from("de_DE_formal", None));

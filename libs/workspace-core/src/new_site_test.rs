@@ -126,3 +126,19 @@ fn a_site_from_a_folder_is_planned_with_it_and_its_first_step_has_its_own_words(
     assert_ne!(fetched[0], folder[0]);
     assert_eq!(fetched[1..], folder[1..]);
 }
+
+#[test]
+fn the_values_that_the_form_does_not_ask_for_stay_as_the_folder_has_them() {
+    let limits = Limits::default();
+    let (workspace, network) = world(&limits);
+    let c = PagesCtx { actor: "account:me", today: 1, limits: &limits };
+    let plan = workspace.plan_new_site(&c, &form(&network)).unwrap();
+    let read = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+    let over = read(&plan.setup_json_over(br#"{"title": "Old", "public": false, "plugins": ["a/a.php"]}"#).unwrap());
+    let mut wanted = read(&plan.setup_json());
+    assert!(wanted["title"] != "Old" && wanted["database"] == "outside");
+    wanted["public"] = false.into();
+    wanted["plugins"] = serde_json::json!(["a/a.php"]);
+    assert_eq!(over, wanted);
+    assert_eq!(plan.setup_json_over(b"[1]"), None);
+}
