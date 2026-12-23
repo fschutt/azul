@@ -368,3 +368,17 @@ fn a_compiler_that_takes_more_memory_than_the_job_may_have_is_ended_and_the_reas
     let calm = fake_engine("calm", "echo fits");
     assert_eq!(started(&calm, Some(64)).unwrap(), b"fits\n");
 }
+
+#[cfg(unix)]
+#[test]
+fn what_azci_says_of_the_limits_is_said_before_the_engine_starts() {
+    let order = std::cell::RefCell::new(Vec::new());
+    let start = |group: Option<&cgroup::Group>| {
+        order.borrow_mut().push(format!("start, in a group: {}", group.is_some()));
+        Command::new("true").spawn()
+    };
+    let mut say = |line: &str| order.borrow_mut().push(line.to_string());
+    let mut started = in_the_group(Some(Err("Permission denied (os error 13)".to_string())), &mut say, &start).unwrap();
+    assert!(started.child.wait().unwrap().success() && started.group.is_none());
+    assert_eq!(*order.borrow(), ["azci: no cgroup limit: Permission denied (os error 13)", "start, in a group: false"]);
+}

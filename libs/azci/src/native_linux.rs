@@ -30,7 +30,7 @@ use azul_crypto::hash::HashRole;
 use crate::{
     clock::now_ms,
     end::Full,
-    job::{Job, Status, Store},
+    job::{Job, Printed, Status, Store},
     native::Allowed,
     cgroup, private, secrets,
 };
@@ -560,6 +560,8 @@ pub struct Done {
     pub full: Option<Full>,
     /// One sentence that says why the step ended as it did, for the log.
     pub why: String,
+    /// Where in the log of the job the program wrote.
+    pub printed: Printed,
 }
 
 /// How the watch over a running step ended.
@@ -715,6 +717,8 @@ impl Place {
             }
             (Err(e), None) => return Err(format!("{}: {e}", entry.name)),
         };
+        // nobody copies what the program prints before this
+        let begins = log.metadata().map_or(0, |log| log.len());
         let pumps: Vec<_> = [child.stdout.take().map(Pipe::Out), child.stderr.take().map(Pipe::Err)]
             .into_iter()
             .flatten()
@@ -748,6 +752,8 @@ impl Place {
         while pumps.iter().any(|p| !p.is_finished()) && drained.elapsed() < DRAIN {
             thread::sleep(POLL);
         }
+        // a log whose length is not known is searched to its end
+        let printed = Printed::Between(begins, log.metadata().map_or(u64::MAX, |log| log.len()));
         let group = group.map(cgroup::Group::end);
         for note in group.iter().flat_map(|end| &end.notes) {
             let _ = writeln!(log, "{note}");
@@ -757,7 +763,7 @@ impl Place {
         if cut.load(Ordering::Relaxed) {
             let _ = writeln!(log, "azci: a line of the output was over {MOST_LINE} bytes and was matched in pieces");
         }
-        let done = judge(step, ended, group.and_then(|end| end.full), seen, limit, ms);
+        let done = Done { printed, ..judge(step, ended, group.and_then(|end| end.full), seen, limit, ms) };
         let _ = writeln!(log, "azci: native step ended: {}", done.why);
         let end = format!("ts_ms={} job={} event=done program={} exit={} ms={ms}", now_ms(), run.code, entry.name, done.exit.map_or("none".to_string(), |c| c.to_string()));
         let mut late = Vec::new();
@@ -773,7 +779,7 @@ impl Place {
 
 /// What the end of the watch means for the job.
 fn judge(step: &Step, ended: Ended, full: Option<Full>, seen: bool, limit: Duration, ms: u64) -> Done {
-    let done = |status, exit, signal, why: String| Done { status, exit, signal, full: None, why };
+    let done = |status, exit, signal, why: String| Done { status, exit, signal, full: None, why, printed: Printed::NotKnown };
     // what is left of a step after the kernel ended a process of it says nothing, whatever its exit code is
     if let (Some(full), Ended::Exited(_) | Ended::Matched | Ended::Limit | Ended::Failed(_)) = (full, &ended) {
         return Done { full: Some(full), ..done(Status::Failed, None, None, full.text()) };
@@ -888,7 +894,7 @@ pub fn supervise(store: &Store, job: &Job, hidden: &[String]) -> Done {
             if let Ok(mut log) = fs::OpenOptions::new().append(true).open(job.log_path()) {
                 let _ = writeln!(log, "AzCI: {why}");
             }
-            Done { status: Status::Failed, exit: Some(127), signal: None, full: None, why }
+            Done { status: Status::Failed, exit: Some(127), signal: None, full: None, printed: Printed::NotStarted(why.clone()), why }
         }
     }
 }
