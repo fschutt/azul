@@ -189,6 +189,16 @@ pub enum Gone {
     EntryStays { item: String, why: String },
 }
 
+impl Gone {
+    /// What the person has to hear, when there is something.
+    pub fn line(&self) -> Option<String> {
+        match self {
+            Gone::All => None,
+            Gone::EntryStays { item, why } => Some(format!("the entry {item} of the keyring is of no use any more, and it could not be taken away: {why}")),
+        }
+    }
+}
+
 /// Takes the keys of this machine away when it leaves its network. The list names it as taken out for ever, so nobody needs them any more, and whoever stole
 /// them gets in nowhere. The next use makes new ones.
 pub fn forget(home: &Home) -> Result<Gone, String> {

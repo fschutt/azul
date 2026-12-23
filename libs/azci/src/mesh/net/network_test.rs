@@ -142,6 +142,36 @@ fn a_machine_whose_list_is_gone_or_damaged_still_leaves_and_says_that_nobody_was
     }
 }
 
+/// The file that names the network is gone, by a clean-up for example, and the others are there. The machine runs no job then, and every word says why and what
+/// helps.
+#[test]
+fn a_machine_that_lost_the_name_of_its_network_says_so_and_leaves() {
+    for keeps_owner_key in [false, true] {
+        let home = home_in(if keeps_owner_key { "network-unnamed-owner" } else { "network-unnamed" }, "home");
+        assert!(status_line_in(&home).unwrap().starts_with("network: home (id "));
+        if !keeps_owner_key {
+            std::fs::remove_file(home.owner_key_file()).unwrap();
+        }
+        std::fs::remove_file(home.network_file()).unwrap();
+        assert!(current(&home).unwrap().is_none());
+        assert_eq!(Unnamed::of(&home), Ok(Unnamed::Rest));
+        let line = status_line_in(&home).unwrap();
+        assert!(["network.json", "no job runs here", "azci join", "azci leave"].iter().all(|part| line.contains(part)), "{line}");
+
+        let (lines, told) = leave_rest(&home).unwrap();
+        if keeps_owner_key {
+            assert_eq!(told, Told::NobodyToTell);
+            assert!(home.owner_key_file().is_file() && lines[0].contains("stays in"), "{lines:?}");
+        } else {
+            assert!(matches!(told, Told::NotTold { end: End::NotDone, .. }), "{told:?}");
+            assert!(lines[0].contains("azci network remove"), "{lines:?}");
+        }
+        assert_eq!(Unnamed::of(&home), Ok(Unnamed::Nothing));
+        assert!(!home.key_file().exists(), "the network may have its keys as taken out");
+        assert_eq!(status_line_in(&home), None);
+    }
+}
+
 #[test]
 fn only_the_id_of_the_network_joins_it() {
     assert!(answered_with_the_id("a1b2c3\n", "a1b2c3"));

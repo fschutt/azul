@@ -276,3 +276,17 @@ fn a_network_that_lost_its_list_is_not_no_network() {
     network::forget_rest(&net.pc).unwrap();
     assert_eq!(applied(&net.pc, &net.box_id), Ok(None));
 }
+
+#[test]
+fn a_machine_that_joins_after_it_lost_its_network_is_not_held_to_the_settings_of_the_old_one() {
+    let (old, new) = (net("rights-lost-old"), net("rights-lost-new"));
+    old.save(Rule::default());
+    let second = old.save(no_tests());
+    assert_eq!(offer(&old.box_, &second.envelope, "pc"), Ok(Offered::Taken(2)));
+    std::fs::remove_file(old.box_.network_file()).unwrap();
+    assert!(applied(&old.box_, &old.box_id).is_err());
+    let first = new.save(no_tests());
+    let view = new.network.now().unwrap();
+    let _ = members::accept_first(&old.box_, &view.name, &view.owner, &new.network.text().unwrap()).unwrap();
+    assert_eq!(offer(&old.box_, &first.envelope, "pc"), Ok(Offered::Taken(1)));
+}

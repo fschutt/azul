@@ -10,7 +10,7 @@
 use crate::fsio::{read_capped, write_private};
 use std::{
     collections::{BTreeMap, HashMap},
-    fs,
+    fmt, fs,
     io::Write,
     net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
@@ -211,17 +211,47 @@ pub fn targets(home: &Home, me: &Id) -> Result<Vec<Target>, String> {
     Ok(all)
 }
 
-/// The member called `name`, or the only other member when `name` is `None`.
-pub fn target_named(home: &Home, me: &Id, name: Option<&str>) -> Result<Target, String> {
-    let all = targets(home, me)?;
-    match name {
-        Some(name) => all.into_iter().find(|t| t.name == name || t.id == name).ok_or_else(|| format!("no member called {name:?}: `azci list` lists them")),
-        None => match all.len() {
-            0 => Err("this machine is the only member of its mesh: `azci join` on another machine adds one".to_string()),
-            1 => all.into_iter().next().ok_or_else(|| "no member".to_string()),
-            _ => Err(format!("more than one member ({}): say which with --node NAME", all.iter().map(|t| t.name.clone()).collect::<Vec<_>>().join(", "))),
-        },
+/// Why there is no machine to send a job to.
+#[must_use]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoTarget {
+    /// The list of the members cannot be read now. It says nothing about the machine.
+    NotRead(String),
+    /// This machine is in no network.
+    NoNetwork,
+    /// The list has no machine of this name or id.
+    NotInList(String),
+    /// Nobody else is in the network.
+    Alone,
+    /// The names of the machines: the person has to say which.
+    Several(Vec<String>),
+}
+
+impl fmt::Display for NoTarget {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NoTarget::NotRead(why) => out.write_str(why),
+            NoTarget::NoNetwork => out.write_str(NO_NETWORK),
+            NoTarget::NotInList(name) => write!(out, "no member called {name:?}: `azci list` lists them"),
+            NoTarget::Alone => out.write_str("this machine is the only member of its mesh: `azci join` on another machine adds one"),
+            NoTarget::Several(names) => write!(out, "more than one member ({}): say which with --node NAME", names.join(", ")),
+        }
     }
+}
+
+/// The member called `name`, or the only other member when `name` is `None`.
+pub fn target_named(home: &Home, me: &Id, name: Option<&str>) -> Result<Target, NoTarget> {
+    let (_, view) = members::load(home).map_err(NoTarget::NotRead)?.ok_or(NoTarget::NoNetwork)?;
+    let mut others = view.others(me);
+    let member = match name {
+        Some(name) => others.find(|member| member.is(name)).ok_or_else(|| NoTarget::NotInList(name.to_string()))?,
+        None => match (others.next(), others.next()) {
+            (None, _) => return Err(NoTarget::Alone),
+            (Some(only), None) => only,
+            (Some(_), Some(_)) => return Err(NoTarget::Several(view.others(me).map(|member| member.name.clone()).collect())),
+        },
+    };
+    Ok(Target::of(home, member))
 }
 
 /// This machine's name for the list: the host name.

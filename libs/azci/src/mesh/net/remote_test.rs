@@ -1,6 +1,7 @@
 use std::fs;
 
 use super::*;
+use crate::ci_remote::fault_of;
 use crate::job::{Spec, Store};
 use crate::mesh::net::scratch;
 
@@ -33,4 +34,31 @@ fn a_file_that_is_gone_from_the_work_folder_is_named_in_the_log() {
     let log = fs::read_to_string(job.log_path()).unwrap();
     assert!(log.contains("missing.txt:"), "{log}");
     assert!(!out.join("missing.txt").exists());
+}
+
+/// This machine cannot read its own key, for example: a job that never left can go elsewhere, one that the other machine has cannot.
+#[test]
+fn a_follower_that_cannot_start_says_it_in_the_job() {
+    let keep3 = scratch("remote-no-follower");
+    let store = Store::open_at(keep3.join("store")).unwrap();
+    let job = |code: Option<&str>| {
+        let job = store.create(&Spec::default()).unwrap();
+        remote::write(&job, &Record { node: "box".to_string(), job: code.map(str::to_string), ..Record::default() }).unwrap();
+        job
+    };
+    let never_left = job(None);
+    cannot_follow(&never_left, "the key cannot be read".to_string(), Duration::ZERO).unwrap();
+    assert_eq!(never_left.state().status, Status::Failed);
+    assert!(matches!(fault_of(&never_left), Some(Fault::TurnedAway(why)) if why.contains("the key cannot be read")));
+
+    let there = job(Some("b0x"));
+    cannot_follow(&there, "the key cannot be read".to_string(), Duration::ZERO).unwrap();
+    assert!(!remote::ended(&there), "the next look at the job asks the box again");
+    assert!(remote::read(&there).unwrap().note.contains("the key cannot be read"));
+
+    // another follower has it: this one says nothing
+    let followed = job(None);
+    let _alone = crate::fsio::lock_file_for(&followed.dir.join("follow.lock"), Duration::ZERO).unwrap().unwrap();
+    cannot_follow(&followed, "the key cannot be read".to_string(), Duration::ZERO).unwrap();
+    assert!(!remote::ended(&followed));
 }
