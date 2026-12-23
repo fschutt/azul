@@ -91,11 +91,12 @@ static FOLLOW_FLAGS: [Flag; 4] = [
     SITE_FLAG,
 ];
 
-static ACCEPT_FLAGS: [Flag; 5] = [
+static ACCEPT_FLAGS: [Flag; 6] = [
     CONFIG_FLAG,
     ROOT_FLAG,
     SITE_FLAG,
     Flag { name: "staged", value: None, help: "set the mode of the site to staged first: the file is kept and nobody sees it until a deploy gives it a share" },
+    Flag { name: "live-elsewhere", value: None, help: "the site is live on another server of its network: take the version as it is there, also with its database in a file" },
     LIMIT_FLAG,
 ];
 

@@ -49,7 +49,7 @@ use super::{
     ticket::{self, Do, Signed},
 };
 use crate::{
-    adopt::{lock_adoption, Adopter},
+    adopt::{lock_adoption, Adopter, Already},
     catchup::{live_of, SIGNED_FILE},
     limits::Limits,
     plan::{Grant, Plan, MAX_GRANTS},
@@ -425,7 +425,7 @@ pub fn take_in(site: &Store, limits: &Limits, now: u64, file: &Path, signed: &Si
     }
     let current = site.current()?.and_then(|dir| Live::read(&dir).ok());
     let size = fs::metadata(file).map_err(|error| Failure::io(&file.display().to_string(), &error))?.len();
-    let adopter = Adopter { store: site, limits, publisher: Some(signed.key), what: "the upload", remember: false, stage: false, now, key: Some(signed) };
+    let adopter = Adopter { store: site, limits, publisher: Some(signed.key), what: "the upload", remember: false, stage: false, now, already: Already::NotKnown, key: Some(signed) };
     let outcome = adopter.adopt(file, &Seen { size, etag: None, modified: None }, current.as_ref());
     let done = match (outcome, signed.ticket.what) {
         (Ok(Outcome::Switched(version)), _) => {

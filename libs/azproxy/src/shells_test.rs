@@ -105,7 +105,7 @@ fn scripts(tree: &Tree) -> Vec<(&'static str, String)> {
     vec![
         ("connect", as_this_user(&connect_script(&folder_bundle(), Some("pages.test"), &instance, &mut rng()).unwrap(), &user, &tree.root, &tree.bin)),
         ("cert", as_this_user(&cert_script(b"-----BEGIN CERTIFICATE-----\n", "ab", Some("pages.test"), &instance, &mut rng()).unwrap(), &user, &tree.root, &tree.bin)),
-        ("push", as_this_user(&accept_script(&stage.display().to_string(), &instance, Some("pages.test"), &[], false).unwrap(), &user, &tree.root, &tree.bin)),
+        ("push", as_this_user(&accept_script(&stage.display().to_string(), &instance, Some("pages.test"), &[], crate::push::Put::AsSet).unwrap(), &user, &tree.root, &tree.bin)),
         ("records", as_this_user(&apply_script("azproxy-records 1\n{}\nsig 00\n", &instance, false, &mut rng()).unwrap(), &user, &tree.root, &tree.bin)),
     ]
 }

@@ -54,7 +54,7 @@ impl Setup {
     }
 
     fn accept(&self, file: &std::path::Path) -> Result<Accepted, Failure> {
-        accept(&self.site, &Limits::default(), NOW, file, false)
+        accept(&self.site, &Limits::default(), NOW, file, crate::push::Put::AsSet)
     }
 
     fn refused(&self, file: &std::path::Path) -> String {
@@ -124,9 +124,9 @@ fn an_older_build_does_not_come_back_by_the_rule_for_later_builds() {
     let limits = Limits { refuse_older: false, ..Limits::default() };
     let (three, root) = setup.file(3, CLOSED);
     setup.approve(&setup.keys, root, true);
-    accept(&setup.site, &limits, NOW, &three, false).unwrap();
+    accept(&setup.site, &limits, NOW, &three, crate::push::Put::AsSet).unwrap();
     let (two, _) = setup.file(2, CLOSED);
-    let failure = accept(&setup.site, &limits, NOW, &two, false).unwrap_err();
+    let failure = accept(&setup.site, &limits, NOW, &two, crate::push::Put::AsSet).unwrap_err();
     assert!(failure.message.contains("not newer than the approved version"), "{}", failure.message);
 }
 
@@ -144,11 +144,11 @@ fn a_build_that_a_rollout_record_names_needs_no_approval_and_off_ends_it() {
         Ok(())
     })
     .unwrap();
-    assert_eq!(setup.accept(&two).unwrap(), Accepted::Staged { version: 2, files: 4 });
+    assert_eq!(setup.accept(&two).unwrap(), Accepted::Staged { version: 2, files: 4, holds: crate::app_database::Holds::Nothing });
     set(&setup.proxy, HOST, None, &SdtLimits::default()).unwrap();
     assert_eq!(load(&setup.proxy, HOST).unwrap(), None);
     let (three, _) = setup.file(3, WIDER);
-    assert_eq!(setup.accept(&three).unwrap(), Accepted::Staged { version: 3, files: 4 });
+    assert_eq!(setup.accept(&three).unwrap(), Accepted::Staged { version: 3, files: 4, holds: crate::app_database::Holds::Nothing });
 }
 
 #[test]

@@ -75,7 +75,7 @@ impl Bed {
         let (bytes, _) = container_with(&self.publisher, authored, SITE, version, files);
         let path = self.dir.path().join(format!("owner-{version}.sdt"));
         std::fs::write(&path, bytes).unwrap();
-        crate::push::accept(site, &Limits::default(), NOW, &path, false).unwrap();
+        crate::push::accept(site, &Limits::default(), NOW, &path, crate::push::Put::AsSet).unwrap();
     }
 
     /// A new key on the list of the proxy.

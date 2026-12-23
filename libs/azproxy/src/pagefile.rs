@@ -30,7 +30,7 @@ pub struct PageFile {
     pub modified: u64,
     /// It is an app: a server needs the app runner.
     pub needs_runner: bool,
-    /// It talks to a database through the relay of the server.
+    /// It talks to a database through the relay of the server, or it has to before it goes live ([`crate::app_database`]).
     pub needs_database: bool,
 }
 
@@ -76,7 +76,7 @@ pub fn read(path: &Path) -> Result<PageFile, Failure> {
         bytes,
         modified,
         needs_runner: file.meta.site.kind == Kind::Wasix,
-        needs_database: file.meta.relay.is_some(),
+        needs_database: file.meta.relay.is_some() || crate::app_database::is_in_a_file(&file.meta),
     })
 }
 

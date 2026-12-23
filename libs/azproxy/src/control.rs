@@ -26,6 +26,7 @@ use azdrive_cli::tools::{
 use azul_crypto::sig::VerifyKeys;
 
 use crate::{
+    app_database::Holds,
     limits::Limits,
     plan::{Grant, Mode, Plan, Rollout},
     records::{self, Body, Entry, PageState, PreviewGrant, Record, Refusal, MAX_SKEW_SECONDS},
@@ -398,9 +399,19 @@ fn site_of(store: &Store, host: &str) -> Result<Store, Refusal> {
     }
 }
 
-/// A failure of a change of the plan as the refusal of the record: the words `record-mode` stay, everything else is `record-apply`.
+/// A failure of a change of the plan as the refusal of the record: the words `record-mode` and `site-needs-database` stay, everything else is `record-apply`.
 fn refusal_of(failure: Failure) -> Refusal {
-    Refusal::new(if failure.code == "record-mode" { "record-mode" } else { "record-apply" }, failure.message)
+    Refusal::new(["record-mode", crate::app_database::NEEDS_ONE].into_iter().find(|code| failure.code == *code).unwrap_or("record-apply"), failure.message)
+}
+
+/// Refuses a version whose app has no database address yet ([`crate::app_database`]).
+fn may_go_live(site: &Store, version: &std::path::Path) -> Result<(), Failure> {
+    match crate::app_database::holds_version(site, version) {
+        Ok(Holds::Nothing) => Ok(()),
+        Ok(holds @ Holds::NoAddress { .. }) => Err(Failure::new(exit::REFUSED, crate::app_database::NEEDS_ONE, holds.to_string())),
+        // The loop of the site loads it before anybody sees it, and says what is wrong with it.
+        Err(_) => Ok(()),
+    }
 }
 
 /// Sets the mode of a site. The mode auto is refused while a share of the visitors gets a new version: finish that first.
@@ -418,6 +429,9 @@ fn set_mode(store: &Store, host: &str, mode: Mode) -> Result<String, Refusal> {
             // was to get, and has not written it there yet.
             let named = plan.rollout.take().and_then(|rollout| if rollout.percent == 100 { Some(rollout.new) } else { rollout.old });
             let dir = named.and_then(|root| site.version_dir(&root));
+            if let Some(dir) = &dir {
+                may_go_live(&site, dir)?;
+            }
             if let Some(name) = dir.as_ref().and_then(|dir| dir.file_name()).and_then(|name| name.to_str()) {
                 site.set_current(name)?;
             }
@@ -436,6 +450,9 @@ fn set_mode(store: &Store, host: &str, mode: Mode) -> Result<String, Refusal> {
 /// Sets the share of the visitors that gets a new version. Only a site in the mode staged takes one.
 fn set_rollout(store: &Store, host: &str, rollout: &Rollout) -> Result<String, Refusal> {
     let site = site_of(store, host)?;
+    if let Some(dir) = site.version_dir(&rollout.new).filter(|_| rollout.percent > 0) {
+        may_go_live(&site, &dir).map_err(refusal_of)?;
+    }
     Plan::update(&site, |plan| {
         if plan.mode != Mode::Staged {
             return Err(Failure::new(exit::REFUSED, "record-mode", format!("{host} takes new versions at once (mode auto). Set the mode staged first: azproxy site mode {host} staged")));
