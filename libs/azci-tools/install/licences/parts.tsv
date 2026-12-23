@@ -5,33 +5,30 @@ engine	ICU, in V8	74	Unicode-3.0 and others	https://github.com/unicode-org/icu	i
 engine	Abseil, in V8	as bundled	Apache-2.0	https://github.com/abseil/abseil-cpp	abseil
 engine	zlib, in V8	as bundled	Zlib	https://github.com/madler/zlib	zlib
 engine	libc++ and libc++abi, in V8	as bundled	Apache-2.0 WITH LLVM-exception	https://github.com/llvm/llvm-project	llvm
-php	PHP	8.3.21 (wasmer.io php/php-64 8.3.2102)	PHP-3.01	https://github.com/wasix-org/php	php
-php	Zend Engine, in PHP	4.3.21	Zend-2.0	https://github.com/wasix-org/php	zend
-php	libmbfl, in PHP	as bundled	LGPL-2.1	https://github.com/wasix-org/php/tree/HEAD/ext/mbstring/libmbfl	libmbfl
-php	libbcmath, in PHP	as bundled	LGPL-2.1	https://github.com/wasix-org/php/tree/HEAD/ext/bcmath/libbcmath	libbcmath
+php	PHP	8.3.38	PHP-3.01	https://github.com/php/php-src, with patches of https://github.com/wasix-org/php and of https://github.com/fschutt/azul (libs/azci-tools/php)	php
+php	Zend Engine, in PHP	4.3.38	Zend-2.0	https://github.com/php/php-src	zend
+php	libmbfl, in PHP	as bundled	LGPL-2.1	https://github.com/php/php-src/tree/PHP-8.3/ext/mbstring/libmbfl	libmbfl
+php	libbcmath, in PHP	as bundled	LGPL-2.1	https://github.com/php/php-src/tree/PHP-8.3/ext/bcmath/libbcmath	libbcmath
 php	PCRE2, in PHP	10.42	BSD-3-Clause	https://github.com/PCRE2Project/pcre2	pcre2
 php	timelib, in PHP	as bundled	MIT	https://github.com/derickr/timelib	timelib
 php	libgd, in PHP	as bundled	GD	https://github.com/libgd/libgd	gd
 php	xxHash, in PHP	as bundled	BSD-2-Clause	https://github.com/Cyan4973/xxHash	xxhash
 php	igbinary	3.2.16	BSD-3-Clause	https://github.com/igbinary/igbinary	igbinary
-php	Imagick for PHP	as bundled	PHP-3.01	https://github.com/Imagick/imagick	imagick
-php	ImageMagick	7.1.1-41	ImageMagick	https://github.com/ImageMagick/ImageMagick	imagemagick
-php	OpenSSL	3.2.0	Apache-2.0	https://github.com/openssl/openssl	openssl
-php	curl	8.4.0	curl	https://github.com/curl/curl	curl
-php	zlib	1.3.1	Zlib	https://github.com/madler/zlib	zlib
-php	libzip	1.11.1	BSD-3-Clause	https://github.com/nih-at/libzip	libzip
-php	liblzma	as bundled	public domain or 0BSD	https://github.com/tukaani-project/xz	xz
-php	ICU	75.1	Unicode-3.0 and others	https://github.com/unicode-org/icu	icu
-php	libpq	16.3	PostgreSQL	https://github.com/postgres/postgres	libpq
-php	SQLite	3.48.0	public domain	https://sqlite.org/copyright.html	
-php	libsodium	1.0.21	ISC	https://github.com/jedisct1/libsodium	libsodium
-php	Oniguruma	6.9.9	BSD-2-Clause	https://github.com/kkos/oniguruma	oniguruma
-php	libxml2	2.13.5	MIT	https://gitlab.gnome.org/GNOME/libxml2	libxml2
-php	libpng	1.6.44	libpng-2.0	https://github.com/pnggroup/libpng	libpng
-php	libjpeg	9f	IJG	https://ijg.org	libjpeg
-php	libwebp	as bundled	BSD-3-Clause	https://chromium.googlesource.com/webm/libwebp	libwebp libwebp-patents
-php	libtiff	4.7.0	libtiff	https://gitlab.com/libtiff/libtiff	libtiff
-php	FreeType	2.13.2	FTL	https://gitlab.freedesktop.org/freetype/freetype	freetype
+php	Imagick for PHP	3.8.1	PHP-3.01	https://github.com/Imagick/imagick	imagick
+php	ImageMagick	7.1.2-37	ImageMagick	https://github.com/ImageMagick/ImageMagick	imagemagick
+php	OpenSSL	3.5.10	Apache-2.0	https://github.com/openssl/openssl	openssl
+php	curl	8.24.0	curl	https://github.com/curl/curl	curl
+php	zlib	1.4	Zlib	https://github.com/madler/zlib	zlib
+php	libzip	1.12.1	BSD-3-Clause	https://github.com/nih-at/libzip	libzip
+php	ICU	79.1	Unicode-3.0 and others	https://github.com/unicode-org/icu	icu-79
+php	libpq	18.7	PostgreSQL	https://github.com/postgres/postgres	libpq
+php	SQLite	3.54.1	public domain	https://sqlite.org/copyright.html	
+php	libsodium	1.0.22	ISC	https://github.com/jedisct1/libsodium	libsodium
+php	Oniguruma	6.9.10	BSD-2-Clause	https://github.com/kkos/oniguruma	oniguruma
+php	libxml2	2.15.4	MIT	https://gitlab.gnome.org/GNOME/libxml2	libxml2
+php	libpng	1.6.59	libpng-2.0	https://github.com/pnggroup/libpng	libpng
+php	libjpeg-turbo, based in part on the work of the Independent JPEG Group	3.2.1	IJG and BSD-3-Clause	https://github.com/libjpeg-turbo/libjpeg-turbo	libjpeg ijg
+php	libwebp	1.6.0	BSD-3-Clause	https://chromium.googlesource.com/webm/libwebp	libwebp libwebp-patents
+php	FreeType	2.15.0	FTL	https://gitlab.freedesktop.org/freetype/freetype	freetype
 php	wasix-libc, with musl	as bundled	MIT, Apache-2.0 WITH LLVM-exception and others	https://github.com/wasix-org/wasix-libc	wasix-libc musl
 php	libc++, libc++abi and compiler-rt	as bundled	Apache-2.0 WITH LLVM-exception	https://github.com/llvm/llvm-project	llvm
-php	the standard library of Rust	as bundled	MIT OR Apache-2.0	https://github.com/rust-lang/rust	rust-mit
