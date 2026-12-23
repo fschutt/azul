@@ -191,6 +191,14 @@ fn every_address_has_the_start_file_once_and_the_app_sees_nothing_else() {
     let ours: Vec<String> = with_prepend(plan.run.command.clone(), &plan, &secrets).iter().map(|word| here(word)).collect();
     assert!(ours.last().unwrap().ends_with(ROUTER_FILE), "{ours:?}");
     let with = Server::start(&ours);
+    // A newer PHP reads the start file before the router by itself. Without the setting only the router of the runner can bring it, so this
+    // server is right on no PHP when that router does not.
+    let mut bare = ours.clone();
+    while let Some(at) = bare.iter().position(|word| word.starts_with("auto_prepend_file=")) {
+        bare.drain(at - 1..=at);
+    }
+    assert!(ours.len() > bare.len() && bare.last() == ours.last(), "{bare:?}");
+    let by_the_router = Server::start(&bare);
     plan.run.command.drain(4..6);
     let without = Server::start(&plan.run.command.iter().map(|word| here(word)).collect::<Vec<_>>());
     for (path, status, runs) in [("/2026/12/a-post/?x=1", "200", true), ("/page.php?x=1", "200", true), ("/note.txt", "200", false), ("/gone/", "404", false)] {
@@ -199,8 +207,10 @@ fn every_address_has_the_start_file_once_and_the_app_sees_nothing_else() {
         if runs {
             let page = before.1.strip_suffix("|no start file").unwrap_or_else(|| panic!("{path}: {before:?}"));
             assert_eq!(now, (before.0.clone(), format!("{page}|started1")), "{path}");
+            assert_eq!(by_the_router.get(path), now, "{path}: the router of the runner brings the start file");
         } else {
             assert_eq!(now, before, "{path}");
+            assert_eq!(by_the_router.get(path), now, "{path}");
         }
     }
 }
