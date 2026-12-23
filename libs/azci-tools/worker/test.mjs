@@ -198,7 +198,11 @@ async function checkStore() {
   assert.ok([...page.matchAll(/\b(?:href|src)="([^"]*)"/g)].every((m) => m[1].startsWith("/")), "tools.azlin.io /: a link to another site");
 
   // The list is the list of the index, row by row, sorted by name, version and platform.
-  const rows = [...index.tools].sort((a, b) => (a.name + "\0" + a.version + "\0" + (a.target || "-") < b.name + "\0" + b.version + "\0" + (b.target || "-") ? -1 : 1));
+  // A withdrawn tool keeps its row in the index and is not in the list; the page names it with the reason.
+  const withdrawn = new Map(JSON.parse(readFileSync(new URL("../tools-withdrawn.json", import.meta.url), "utf8")).withdrawn.map((entry) => [entry.digest, entry.reason]));
+  const gone = index.tools.filter((row) => withdrawn.has(row.digest));
+  for (const row of gone) assert.ok(page.includes(`<li>${row.name} ${row.version}: `), `tools.azlin.io /: the page does not say that ${row.name} ${row.version} is withdrawn`);
+  const rows = index.tools.filter((row) => !withdrawn.has(row.digest)).sort((a, b) => (a.name + "\0" + a.version + "\0" + (a.target || "-") < b.name + "\0" + b.version + "\0" + (b.target || "-") ? -1 : 1));
   const listed = page.slice(page.indexOf("<pre>\n", page.indexOf("<h2>The tools in the store</h2>")) + 6, page.lastIndexOf("</pre>")).trimEnd().split("\n");
   assert.equal(listed.length, rows.length, "tools.azlin.io /: the number of rows of the list");
   rows.forEach((row, i) => {
