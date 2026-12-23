@@ -2323,9 +2323,10 @@ fn default_on_virtual_key_down_inner(
     let container = info.get_hit_node();
     adopt_engine_text(&mut text_input.inner, &info, container);
 
-    // Editing keys (Backspace, Delete, the arrows, Enter) are the engine's
-    // default actions; this handler only forwards the key to the user's hook
-    // and lets a rejection stop the default from running.
+    // The caret's keys (Backspace, Delete, the arrows) are the window's: this
+    // handler hears the ones the field had no use for
+    // (`LayoutWindow::give_back_the_keys_at_the_edge_of_a_line`). It forwards
+    // the key to the user's hook, and a rejection stops the key's default.
     let result = {
         // rustc doesn't understand the borrowing lifetime here
         let text_input = &mut *text_input;

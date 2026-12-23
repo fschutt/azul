@@ -12665,6 +12665,10 @@ mod tests {
     // (`tests/a_text_area_tells_its_app_the_text_it_shows.rs`).
     mod a_text_area_tells_its_app_the_text_it_shows;
 
+    // Down in a field of one line, Backspace in an empty one: the app hears the keys the caret has no
+    // use for (`tests/a_field_hands_on_the_keys_it_has_no_use_for.rs`).
+    mod a_field_hands_on_the_keys_it_has_no_use_for;
+
     // What a phone's keyboard composes is the person's text (`tests/a_phones_keyboard_writes_into_the_field.rs`).
     mod a_phones_keyboard_writes_into_the_field;
 

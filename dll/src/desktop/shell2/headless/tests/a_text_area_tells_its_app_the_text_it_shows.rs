@@ -47,7 +47,7 @@ extern "C" fn on_text(mut data: RefAny, _info: CallbackInfo, state: TextAreaStat
 }
 
 /// `key` goes down and up again, with Shift for `shift`.
-fn press(window: &mut HeadlessWindow, key: VirtualKeyCode, shift: bool) {
+pub(super) fn press(window: &mut HeadlessWindow, key: VirtualKeyCode, shift: bool) {
     for down in [true, false] {
         window.snapshot_window_state_baseline("test.press");
         {
