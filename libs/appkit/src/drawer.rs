@@ -47,7 +47,8 @@ pub fn option_row_css(phone: bool) -> String {
     )
 }
 
-/// A line of an option: its name (the key `name`) at the left, its control at the right end.
+/// A line of an option: its name (the key `name`) at the left, its control at the right end, both on the middle
+/// of the line (a switch of several words says `align-self: start` for the column it stands in elsewhere).
 #[must_use]
 pub fn option_row(name: &str, control: Dom, phone: bool) -> Dom {
     Dom::create_div()
@@ -56,7 +57,7 @@ pub fn option_row(name: &str, control: Dom, phone: bool) -> Dom {
             Dom::create_p_with_text(label(name))
                 .with_css("margin: 0px 12px 0px 0px; flex-shrink: 1; min-width: 0px; font-size: 14px; color: system:text;"),
         )
-        .with_child(control)
+        .with_child(control.with_css("align-self: center;"))
 }
 
 /// The button that deletes what the drawer shows: the theme's danger button with the word alone, at the left under the options.
