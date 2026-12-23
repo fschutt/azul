@@ -143,6 +143,15 @@ fn a_picture_waits_for_the_next_package_when_the_time_is_up_and_a_kept_one_does_
 }
 
 #[test]
+fn how_far_the_pictures_are_is_said_every_ten_seconds() {
+    static SAID: std::sync::Mutex<Vec<(usize, usize)>> = std::sync::Mutex::new(Vec::new());
+    let begun = Instant::now().checked_sub(Duration::from_secs(25)).expect("a computer that runs for 25 seconds");
+    let progress = Progress { tell: Some(|done, all| SAID.lock().unwrap().push((done, all))), begun, all: 3, done: AtomicUsize::new(0), said: AtomicU64::new(0) };
+    (0..3).for_each(|_| progress.one_more());
+    assert_eq!(*SAID.lock().unwrap(), [(1, 3)], "once for these 25 seconds");
+}
+
+#[test]
 fn a_store_that_cannot_be_used_is_said_and_does_not_stop_the_packager() {
     let dir = TempDir::new("smaller");
     let files = walked(&dir, &[("/a.jpg", &"x".repeat(5000))]);

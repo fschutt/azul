@@ -298,7 +298,7 @@ fn package_as(home: &Home, request: &FolderRequest<'_>, limits: &SdtLimits, keys
     };
     let asked = pack::Request { folder: request.folder, out: request.out, version: request.version, allow: request.allow, now: request.now, until, generator: &generator, program_version: PROGRAM_VERSION, browser: browser.as_ref().map(|browser| browser as &dyn pack::ForBrowser) };
     #[cfg(feature = "smaller")]
-    let smaller = azlin_optimize::site::Smaller::new(Some(home.dir()));
+    let smaller = azlin_optimize::site::Smaller::new(Some(home.dir())).telling(pictures_so_far);
     #[cfg(feature = "smaller")]
     let optimizer: Option<&dyn pack::Optimizer> = Some(&smaller);
     #[cfg(not(feature = "smaller"))]
@@ -307,6 +307,13 @@ fn package_as(home: &Home, request: &FolderRequest<'_>, limits: &SdtLimits, keys
     notes.extend(halves.notes);
     notes.extend(made.made.as_deref().map(sitefile::made_text));
     Ok(Built { made, notes })
+}
+
+/// A site with many new pictures takes minutes, and the person sees that it goes on.
+#[cfg(feature = "smaller")]
+fn pictures_so_far(done: usize, all: usize) {
+    // drop: not `eprintln!`, which panics when nobody reads the standard error any more
+    let _ = writeln!(std::io::stderr(), "azproxy: {done} of {all} pictures are done");
 }
 
 /// `azproxy package FOLDER FILE.sdt` and `azproxy package OLD.sdt NEW.sdt`.
