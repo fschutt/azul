@@ -1117,8 +1117,11 @@ impl RealRuns {
         for run in ended {
             children.remove(&run);
             if ci_run::is_going(&self.store, run) {
-                let _ = crate::private::write(&self.folder(run).join(ci_run::DIED), "");
-                let _ = crate::private::write(&self.folder(run).join("cancelled"), "");
+                for mark in [ci_run::DIED, "cancelled"] {
+                    if let Err(why) = crate::private::write(&self.folder(run).join(mark), "") {
+                        eprintln!("AzCI: run {run} ended without a summary, and its folder cannot say so: {why}");
+                    }
+                }
             }
         }
     }
