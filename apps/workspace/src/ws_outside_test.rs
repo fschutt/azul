@@ -43,6 +43,9 @@ impl SiteBackend for Two {
     fn relay(&self, _: &str, _: &str, _: &[&str]) -> Result<Vec<Said>, Words> {
         unreachable!()
     }
+    fn hosts(&self, _: &str, _: &str) -> Result<Vec<Said>, Words> {
+        Err(Words::new("azworkspace-pages-backend-unreachable"))
+    }
     fn mail(&self, _: &str, _: &str, words: &[&str], _: Option<&Secret>) -> Result<Vec<Said>, Words> {
         Ok((0..2).map(|at| Said { server: format!("pages-{}", at + 1), result: (self.0)(words, at) }).collect())
     }
@@ -130,6 +133,20 @@ fn servers_that_differ_are_shown_one_by_one_and_the_one_that_missed_a_change_is_
     assert_eq!(apply(&mut st, HOST, run(&backend, &main_only(), HOST, call)), None);
     let Told::Say(words) = &st.told[HOST] else { panic!() };
     assert_eq!((words.key.as_str(), words.args[0].1.as_str()), ("azworkspace-advdb-missed", "pages-2"));
+}
+
+/// The hosts of all servers stand together, and a server that does not say is no server without hosts.
+#[test]
+fn the_hosts_of_the_app_are_the_ones_of_every_version_and_server() {
+    let said = |versions: Value, refused: Value| Said { server: "pages-1".to_string(), result: Ok(json!({ "ok": true, "versions": versions, "refused": refused })) };
+    let silent = Said { server: "pages-2".to_string(), result: Err("no route".to_string()) };
+    assert_eq!(reach_of(std::slice::from_ref(&silent)), Reach::NotKnown);
+    let one = said(json!([{ "version": 3, "hosts": ["api.example.org"] }, { "version": 4, "hosts": ["api.example.org", "pay.example.org"] }]), json!([{ "at": 5, "host": "a.example.org", "is": "not-listed" }]));
+    let two = said(json!([]), json!([{ "at": 9, "host": "b.example.org", "is": "moved" }]));
+    let refused = vec![NotReached { at: 9, host: "b.example.org".to_string(), why: Why::NotKnown }, NotReached { at: 5, host: "a.example.org".to_string(), why: Why::Known(hosts::Kind::NotListed) }];
+    assert_eq!(reach_of(&[one, two, silent]), Reach::Known { names: ["api.example.org", "pay.example.org"].map(str::to_string).into(), refused });
+    let st = opened(&SampleSite::new(1_800_000_000, false));
+    assert!(matches!(&st.held.unwrap().reach, Reach::Known { names, .. } if names.contains("api.example.org")));
 }
 
 /// One server answers and the other does not: the good one does not stand for both.

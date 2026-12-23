@@ -290,6 +290,10 @@
       },
       {
         "op": "assert_exists",
+        "selector": "#workspace-outside-hosts"
+      },
+      {
+        "op": "assert_exists",
         "selector": "#workspace-outside-password"
       },
       {

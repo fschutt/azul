@@ -1,5 +1,6 @@
-//! What the app of a site reaches outside of its servers: the advanced part of the Health page, closed until a person opens it. It holds the
-//! mail server that the app sends through. The servers keep it (`azproxy mail set, test, status, off`), each of them on its own: a server
+//! What the app of a site reaches outside of its servers: the advanced part of the Health page, closed until a person opens it. It shows the
+//! hosts that the app reaches (they stand in its azproxy.json, so there is nothing to change here), and holds the mail server that the app
+//! sends through. The servers keep it (`azproxy mail set, test, status, off`), each of them on its own: a server
 //! that missed a change is named, and servers with different settings are shown one by one.
 //!
 //! The password is in the field until the servers have it, and in the call. No answer holds it.
@@ -7,6 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use azproxy::outside::{
+    hosts,
     outcome::Kind,
     settings::{Is, MOST_PER_HOUR},
 };
@@ -22,8 +24,10 @@ use crate::{
 const MOST_TYPED: usize = 320;
 /// The most characters of a password; azproxy says no to one that is longer than it takes.
 const MOST_PASSWORD: usize = 4096;
-/// The mails that are shown of the logs.
+/// The mails that are shown of the logs, and the refused hosts.
 pub(crate) const LAST: usize = 5;
+/// The hosts that are shown: a version has at most 32.
+const MOST_NAMES: usize = 256;
 
 /// The mail server of a site as one server keeps it. Whether it has a password is all that is said of it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -73,12 +77,38 @@ pub(crate) struct Line {
     pub(crate) refused: u64,
 }
 
+/// Why the app did not get to a host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Why {
+    Known(hosts::Kind),
+    NotKnown,
+}
+
+/// A host that the app asked for and did not get to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct NotReached {
+    pub(crate) at: u64,
+    pub(crate) host: String,
+    pub(crate) why: Why,
+}
+
+/// The hosts that the app reaches.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Reach {
+    /// No server said.
+    #[default]
+    NotKnown,
+    /// The hosts of the versions on all servers, each once, and the newest ones that were refused.
+    Known { names: BTreeSet<String>, refused: Vec<NotReached> },
+}
+
 /// What the servers hold.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Held {
     pub(crate) stands: Vec<(String, Stand)>,
     /// The newest mails of all servers.
     pub(crate) last: Vec<Line>,
+    pub(crate) reach: Reach,
 }
 
 impl Held {
@@ -333,11 +363,15 @@ impl Heard {
     }
 }
 
-/// Asks the servers of all networks.
+/// Asks the servers of all networks about the mail.
 fn ask(backend: &dyn SiteBackend, networks: &[String], host: &str, words: &[&str], password: Option<&Secret>) -> Heard {
+    ask_each(networks, &|network| backend.mail(network, host, words, password))
+}
+
+fn ask_each(networks: &[String], call: &dyn Fn(&str) -> Result<Vec<Said>, Words>) -> Heard {
     let mut heard = Heard::default();
     for network in networks {
-        match backend.mail(network, host, words, password) {
+        match call(network) {
             Ok(said) => heard.said.extend(said),
             Err(words) => heard.silent.push((network.clone(), words)),
         }
@@ -354,6 +388,25 @@ fn stand_of(answer: &Value) -> Stand {
         Some(Is::Unreadable) => Stand::Unreadable { why: text(&answer["message"]) },
         Some(Is::Set) | None => Stand::NotKnown,
     }
+}
+
+/// The hosts of the app, from the answers of the servers.
+fn reach_of(said: &[Said]) -> Reach {
+    let answers: Vec<&Value> = said.iter().filter_map(|one| one.result.as_ref().ok()).collect();
+    if answers.is_empty() {
+        return Reach::NotKnown;
+    }
+    let short = |value: &Value| value.as_str().unwrap_or("").chars().take(253).collect::<String>();
+    let list = |answer: &Value, name: &str| answer[name].as_array().cloned().unwrap_or_default();
+    let names = answers.iter().flat_map(|answer| list(answer, "versions")).flat_map(|version| list(&version, "hosts")).map(|name| short(&name)).take(MOST_NAMES).collect();
+    let mut refused: Vec<NotReached> = answers
+        .iter()
+        .flat_map(|answer| list(answer, "refused"))
+        .map(|one| NotReached { at: one["at"].as_u64().unwrap_or(0), host: short(&one["host"]), why: one["is"].as_str().and_then(hosts::Kind::of_word).map_or(Why::NotKnown, Why::Known) })
+        .collect();
+    refused.sort_by(|a, b| b.at.cmp(&a.at));
+    refused.truncate(LAST);
+    Reach::Known { names, refused }
 }
 
 fn look(backend: &dyn SiteBackend, networks: &[String], host: &str) -> Result<Held, Words> {
@@ -376,6 +429,7 @@ fn look(backend: &dyn SiteBackend, networks: &[String], host: &str) -> Result<He
     held.stands.extend(heard.silent.into_iter().map(|(network, _)| (network, Stand::Silent { why: String::new() })));
     held.last.sort_by(|a, b| b.at.cmp(&a.at));
     held.last.truncate(LAST);
+    held.reach = reach_of(&ask_each(networks, &|network| backend.hosts(network, host)).said);
     Ok(held)
 }
 

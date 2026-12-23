@@ -5,7 +5,7 @@ use azul_appkit::{
     l10n::{t, t_args, Arg},
     pieces,
 };
-use azproxy::outside::outcome::Kind;
+use azproxy::outside::{hosts, outcome::Kind};
 use azworkspace_core::{admin_model::Workspace, checks::Level};
 
 use crate::{
@@ -14,7 +14,7 @@ use crate::{
     ws_actions::Act,
     ws_groups_ui::gbutton,
     ws_look::{ago_seconds, button, card, controls, danger, dot, field, heading, muted, plain, say, secret_field},
-    ws_outside::{Became, Held, Line, OutAct, OutField, OutUi, Stand, Told, Tried},
+    ws_outside::{Became, Held, Line, OutAct, OutField, OutUi, Reach, Stand, Told, Tried, Why},
     ws_site::{Site, SiteAct, SiteUi},
 };
 
@@ -110,6 +110,39 @@ fn last(lines: &[Line], now: u64) -> Dom {
     pieces::column("gap: 4px; min-width: 0px;", rows).with_id("workspace-outside-last")
 }
 
+/// The words for a host that the app did not get to.
+fn why_not_reached(why: Why) -> &'static str {
+    match why {
+        Why::Known(hosts::Kind::NotListed) => "azworkspace-outside-hosts-not-listed",
+        Why::Known(hosts::Kind::NotPublic) => "azworkspace-outside-hosts-not-public",
+        Why::Known(hosts::Kind::Here) => "azworkspace-outside-hosts-here",
+        Why::Known(hosts::Kind::NoAddress) => "azworkspace-outside-hosts-no-address",
+        Why::Known(hosts::Kind::Silent) => "azworkspace-outside-hosts-silent",
+        Why::Known(hosts::Kind::Port) => "azworkspace-outside-hosts-port",
+        Why::Known(hosts::Kind::NotConnect) => "azworkspace-outside-hosts-not-https",
+        Why::Known(hosts::Kind::NotUnderstood) => "azworkspace-outside-hosts-not-understood",
+        Why::Known(hosts::Kind::OldVersion) => "azworkspace-outside-hosts-old-version",
+        Why::Known(hosts::Kind::SignIn) => "azworkspace-outside-hosts-sign-in",
+        Why::NotKnown => "azworkspace-outside-not-known",
+    }
+}
+
+/// The hosts that the app reaches, and the last ones that it did not get to.
+fn reach(reach: &Reach, now: u64) -> Dom {
+    let lines = match reach {
+        Reach::NotKnown => vec![muted(&t("azworkspace-advdb-unknown"))],
+        Reach::Known { names, refused } => {
+            let mut lines: Vec<Dom> = names.iter().map(|name| line(Level::Ok, name)).collect();
+            if lines.is_empty() {
+                lines.push(muted(&t("azworkspace-outside-hosts-none")));
+            }
+            lines.extend(refused.iter().map(|one| line(Level::Warn, &format!("{}, {}", with_words(&one.host, &t(why_not_reached(one.why))), ago_seconds(now.saturating_sub(one.at))))));
+            lines
+        }
+    };
+    pieces::column("gap: 4px; min-width: 0px;", lines).with_id("workspace-outside-hosts")
+}
+
 /// The form of the mail server, the test, and the last mails.
 fn mail(st: &OutUi, held: &Held, f: &Facts<'_>, app: &RefAny, may: bool, why_not: &'static str) -> Vec<Dom> {
     let text = |which: OutField, label: &str, placeholder: &str, id: &str| field(app, Field::Out(which), st.text(which), label, placeholder, id, FIELD);
@@ -163,7 +196,10 @@ pub(crate) fn part(ui: &SiteUi, shown: &Site, model: &Workspace, f: &Facts<'_>, 
     // What was looked at for another site is not drawn for this one.
     match ui.out.held.as_ref().filter(|_| ui.out.host.as_deref() == Some(shown.host.as_str())) {
         None => rows.push(muted(&t("azworkspace-advdb-unknown")).with_id("workspace-outside-unknown")),
-        Some(held) => rows.extend(mail(&ui.out, held, f, app, may, if running { "azworkspace-outside-running" } else { "azworkspace-pages-not-allowed" })),
+        Some(held) => {
+            rows.extend(mail(&ui.out, held, f, app, may, if running { "azworkspace-outside-running" } else { "azworkspace-pages-not-allowed" }));
+            rows.extend([heading(&t("azworkspace-outside-hosts")), reach(&held.reach, f.now)]);
+        }
     }
     card("workspace-outside", rows)
 }

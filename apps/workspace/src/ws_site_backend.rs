@@ -46,6 +46,10 @@ pub(crate) trait SiteBackend: Send + Sync {
     fn mail(&self, _network: &str, _host: &str, _words: &[&str], _password: Option<&Secret>) -> Result<Vec<Said>, Words> {
         Err(Words::new("azworkspace-pages-backend-unreachable"))
     }
+    /// The hosts that the app of the site reaches, on each server of `network`.
+    fn hosts(&self, _network: &str, _host: &str) -> Result<Vec<Said>, Words> {
+        Err(Words::new("azworkspace-pages-backend-unreachable"))
+    }
     /// Makes every page of the site again on every server of `network`.
     fn refresh(&self, _network: &str, _host: &str) -> Result<Vec<Said>, Words> {
         Err(Words::new("azworkspace-pages-backend-unreachable"))
@@ -165,6 +169,11 @@ impl SiteBackend for AzproxySite {
         each_said(&ran.out).ok_or_else(|| failed(&ran.why))
     }
 
+    fn hosts(&self, network: &str, host: &str) -> Result<Vec<Said>, Words> {
+        let ran = self.call(&["hosts", "--site", host, "--network", network, "--json"])?;
+        each_said(&ran.out).ok_or_else(|| failed(&ran.why))
+    }
+
     fn refresh(&self, network: &str, host: &str) -> Result<Vec<Said>, Words> {
         let ran = self.call(&["refresh", "--site", host, "--network", network, "--json"])?;
         each_said(&ran.out).ok_or_else(|| failed(&ran.why))
@@ -272,6 +281,11 @@ impl SiteBackend for SampleSite {
             _ if set.is_null() => json!({ "is": "not-set-up", "last": [] }),
             _ => json!({ "is": "set", "settings": *set, "last": [{ "at": self.now.saturating_sub(180), "is": "sent", "to": "example.net", "recipients": 1, "words": "" }] }),
         };
+        Ok(["pages-1", "pages-2"].map(|server| Said { server: server.to_string(), result: Ok(answer.clone()) }).to_vec())
+    }
+
+    fn hosts(&self, _network: &str, _host: &str) -> Result<Vec<Said>, Words> {
+        let answer = json!({ "ok": true, "versions": [{ "version": 7, "hosts": ["api.example.org", "pay.example.org"] }], "refused": [{ "at": self.now.saturating_sub(600), "host": "fonts.example.net", "is": "not-listed", "words": "" }] });
         Ok(["pages-1", "pages-2"].map(|server| Said { server: server.to_string(), result: Ok(answer.clone()) }).to_vec())
     }
 
