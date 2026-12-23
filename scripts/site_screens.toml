@@ -168,6 +168,8 @@ steps = [
   # FILE shows its pages inside the frame: the Export row of the list
   { op = "click", text = "Export", text_de = "Exportieren" },
 ]
+# the page names the folder of the exports
+documents = true
 
 # The table of the sample (block 4) with its handles: its first column border dragged 40 px to the right (R-092), then the pointer
 # over the row grip of row 2.
