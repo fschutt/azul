@@ -1515,6 +1515,14 @@ fn servers_with_a_damaged_list_serve_by_themselves_and_talk_when_the_next_one_is
         assert!(get(node, "/hello").starts_with("HTTP/1.1 200"));
         assert!(node.hub().roster().unread.is_empty());
     }
+    // It is damaged while the server runs: the one from before holds, and the status says it until the next one is there.
+    let said = |node: &Node| node.hub().status()["problems"].to_string().contains("the servers of main (proxylist/main.txt) can no longer be read");
+    assert!(!said(&a));
+    std::fs::write(dir_of(&a).join("main.txt"), "torn").unwrap();
+    assert!(a.hub().look_at_lists().is_some());
+    assert!(said(&a) && a.hub().partners().len() == 1 && a.hub().partners()[0].is_up(), "{}", a.hub().status());
+    list(&[&a, &b], &[&a, &b], 2);
+    assert!(a.hub().look_at_lists().is_none() && !said(&a));
 }
 
 /// The list of a second network cannot be read: which of the two an app belongs to, nobody knows.

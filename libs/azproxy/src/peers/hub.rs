@@ -80,6 +80,8 @@ pub struct Roster {
     pub lists: Vec<ProxyList>,
     /// The networks whose list is there and cannot be read, and never could be since the start: nobody can say who is in them.
     pub unread: Vec<String>,
+    /// The networks in `lists` whose file can no longer be read: the list that was read before holds, and no server brings a newer one.
+    pub stale: Vec<String>,
 }
 
 impl Roster {
@@ -129,7 +131,7 @@ impl Roster {
             Ok(networks) => networks,
             Err(failure) => return (before.clone(), Some(failure.message)),
         };
-        let (mut lists, mut unread, mut trouble) = (Vec::new(), Vec::new(), None);
+        let (mut lists, mut unread, mut stale, mut trouble) = (Vec::new(), Vec::new(), Vec::new(), None);
         for network in networks {
             let why = match proxylist::kept(store.root(), &network) {
                 Ok(Kept::Nothing) => continue,
@@ -142,17 +144,22 @@ impl Roster {
             };
             trouble = Some(why);
             match before.lists.iter().find(|list| list.network == network) {
-                Some(list) => lists.push(list.clone()),
+                Some(list) => {
+                    lists.push(list.clone());
+                    stale.push(network);
+                }
                 None => unread.push(network),
             }
         }
         lists.retain(|list: &ProxyList| list.member(own).is_some());
-        (Roster { lists, unread }, trouble)
+        (Roster { lists, unread, stale }, trouble)
     }
 
     /// What the owner reads about the lists that cannot be read.
     fn problems(&self) -> impl Iterator<Item = String> + '_ {
-        self.unread.iter().map(|network| format!("the list of the servers of {network} (proxylist/{network}.txt) cannot be read, so this server talks to none of them: send it again (AzWorkspace: Send server list)"))
+        let unread = self.unread.iter().map(|network| format!("the list of the servers of {network} (proxylist/{network}.txt) cannot be read, so this server talks to none of them: send it again (AzWorkspace: Send server list)"));
+        let stale = self.stale.iter().map(|network| format!("the list of the servers of {network} (proxylist/{network}.txt) can no longer be read, so this server goes by the one from before and learns of no change: send it again (AzWorkspace: Send server list)"));
+        unread.chain(stale)
     }
 }
 
@@ -603,7 +610,11 @@ impl Hub {
     pub fn look_at_lists(&self) -> Option<String> {
         let before = self.roster();
         let (now, trouble) = Roster::read(&self.store, &self.own, &before);
-        if *before != now {
+        let is_same = before.lists == now.lists && before.unread == now.unread;
+        if is_same && before.stale != now.stale {
+            // Nobody joined or left: only the status says something else.
+            *self.roster.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(now);
+        } else if !is_same {
             let had = self.peers();
             {
                 let _seats = lock(&self.seats);

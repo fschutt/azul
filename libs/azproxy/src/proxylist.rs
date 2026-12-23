@@ -21,6 +21,7 @@
 
 use std::{
     fs,
+    io::Read as _,
     net::IpAddr,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
@@ -326,17 +327,26 @@ fn read_bytes(root: &Path, network: &str) -> Result<Option<Vec<u8>>, Failure> {
     if !crate::home::valid_name(network) {
         return Ok(None);
     }
-    match perm::read_capped(&file(root, network), MAX_LIST_BYTES as u64) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(failure) if failure.code == "file-missing" => Ok(None),
-        Err(failure) => Err(failure),
-    }
+    start_of(&file(root, network))
+}
+
+/// What stands in `path`, and `None` when there is no such file. Of one that is longer than a list may be only the start: one byte more than a
+/// list has, so that it reads as damaged ([`Kept::read`]).
+fn start_of(path: &Path) -> Result<Option<Vec<u8>>, Failure> {
+    let wrong = |error: &std::io::Error| Failure::io(&path.display().to_string(), error);
+    let file = match fs::File::open(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        file => file.map_err(|error| wrong(&error))?,
+    };
+    let mut bytes = Vec::new();
+    file.take(MAX_LIST_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(|error| wrong(&error))?;
+    Ok(Some(bytes))
 }
 
 /// The signed text of the list of `network` that the server holds, when it holds one and it can be read.
 #[must_use]
 pub fn held_text(root: &Path, network: &str) -> Option<String> {
-    read_bytes(root, network).ok().flatten().and_then(|bytes| String::from_utf8(bytes).ok())
+    read_bytes(root, network).ok().flatten().filter(|bytes| bytes.len() <= MAX_LIST_BYTES).and_then(|bytes| String::from_utf8(bytes).ok())
 }
 
 /// What the file with the list of a network holds, on a server or on the computer of the owner.
@@ -358,6 +368,9 @@ impl Kept {
     /// Reads what stands in `path` (without the signature).
     fn read(bytes: Option<Vec<u8>>, path: &Path) -> Kept {
         let Some(bytes) = bytes else { return Kept::Nothing };
+        if bytes.len() > MAX_LIST_BYTES {
+            return Kept::Damaged(format!("{} is longer than a list", path.display()));
+        }
         let Ok(text) = String::from_utf8(bytes) else { return Kept::Damaged(format!("{} is not text", path.display())) };
         split_signed(&text).and_then(|(body, _)| ProxyList::parse_body(body)).map_or_else(|refusal| Kept::Damaged(format!("{}: {refusal}", path.display())), Kept::List)
     }
@@ -446,13 +459,14 @@ impl Taken {
     }
 }
 
-/// Checks a signed list against the owner key the server trusts and keeps it when its serial is higher than the one held. The file is
-/// read, compared and written under a lock, so a list from a peer and one from the owner cannot cross.
+/// Checks a signed list against the owner key the server trusts and keeps it when its serial is higher than the one held, or when the one held
+/// is damaged. The file is read, compared and written under a lock, so a list from a peer and one from the owner cannot cross. It goes by the
+/// network that the text names: who asked a peer for one network looks at that first ([`ListPuller::take`]).
 ///
 /// # Errors
 ///
 /// A refusal (2) for a server that trusts no owner key yet, a list that does not verify, an older list (`list-older`) or another list of
-/// the same serial (`list-conflict`); a config failure (78) for a held list that is damaged; an IO failure (74).
+/// the same serial (`list-conflict`); an IO failure (74).
 pub fn accept(store: &Store, text: &str, now: u64) -> Result<Taken, Failure> {
     let owner = control::read_trusted(store)?.ok_or_else(|| Failure::new(exit::REFUSED, "no-owner-control-key", "this server trusts no owner key yet: run azproxy trust with the public control key of the owner"))?;
     let list = open(&owner, text, now).map_err(|refusal| Failure::new(exit::REFUSED, refusal.code, refusal.text))?;
@@ -555,8 +569,16 @@ impl ListPuller<'_> {
 
     /// Takes the list that `peer` has answered with when its serial is higher than the one held here. Returns the line about it when it was taken or refused.
     fn take(&self, network: &str, peer: &str, text: &str, now: u64) -> Option<String> {
-        // Only the serial is read before the signature: a peer that holds the same or an older list costs no check.
-        let serial = split_signed(text).ok().and_then(|(body, _)| body.lines().nth(2).and_then(|line| line.strip_prefix("serial ")).and_then(|serial| serial.parse::<u64>().ok()))?;
+        // Only the network and the serial are read before the signature: a peer that holds the same or an older list costs no check.
+        let (body, _) = split_signed(text).ok()?;
+        let mut head = body.lines().skip(1);
+        let named = head.next()?.strip_prefix("network ")?;
+        let serial = head.next()?.strip_prefix("serial ")?.parse::<u64>().ok()?;
+        // Every list that the owner ever signed is good for its own network. An old one of a network whose list is damaged or missing here has no
+        // serial to be held against, so it comes in only as the answer to a question for that network, or from the owner.
+        if named != network {
+            return Some(format!("proxy list of {network}: {peer} answered with the list of another network, refused"));
+        }
         // A list that can no longer be read has no serial to compare with: only the owner replaces it.
         let Ok(Some(held)) = held(self.store.root(), network) else { return None };
         if serial <= held.serial {
@@ -646,7 +668,7 @@ impl ListPuller<'_> {
 }
 
 #[cfg(feature = "install")]
-pub use owner::{build, publish, publish_change, publish_now, renew, saved, undelivered, Published, Renewed};
+pub use owner::{build, is_current, publish, publish_change, publish_now, renew, saved, undelivered, Published, Renewed};
 
 #[cfg(feature = "install")]
 mod owner {
@@ -674,11 +696,7 @@ mod owner {
     /// The failure of a file that cannot be read.
     pub fn saved(home: &Home, network: &str) -> Result<Kept, Failure> {
         let path = file(home, network);
-        if !path.is_file() {
-            return Ok(Kept::Nothing);
-        }
-        let bytes = perm::read_capped(&path, MAX_LIST_BYTES as u64)?;
-        Ok(Kept::read(Some(bytes), &path))
+        Ok(Kept::read(super::start_of(&path)?, &path))
     }
 
     /// The file that names the servers that did not take the list signed last, one in a line. It goes when all of them have it.
@@ -706,7 +724,8 @@ mod owner {
     }
 
     /// The list of `network` as this computer knows it now: each member with the fingerprint of its key, the addresses of the host of its
-    /// login (looked up when it is a name) and its place. The serial is one above the last one signed here.
+    /// login (looked up when it is a name) and its place. The serial is the time, or one above the last one signed here when that is more: the
+    /// servers take a higher one only, and a computer that lost its copy, or never had one, does not know the last one.
     ///
     /// # Errors
     ///
@@ -727,12 +746,11 @@ mod owner {
                 return Err(Failure::new(exit::REFUSED, "twin-key", format!("{} and {} say that they have the same key, and no list names both. Take out the one that is wrong: azproxy network remove {} NAME", twin.name, member.name, network.name)));
             }
         }
-        let serial = match saved(home, &network.name)? {
-            Kept::Nothing => 1,
-            Kept::List(list) => list.serial.saturating_add(1),
-            // Its number is not known, and the servers take a higher one only: the time is higher than any count.
-            Kept::Damaged(_) => now,
+        let last = match saved(home, &network.name)? {
+            Kept::Nothing | Kept::Damaged(_) => 0,
+            Kept::List(list) => list.serial,
         };
+        let serial = last.saturating_add(1).max(now);
         Ok(ProxyList { network: network.name.clone(), serial, issued: now, members })
     }
 
@@ -777,8 +795,17 @@ mod owner {
         NotSigned(Failure),
     }
 
-    /// Signs the list of `network` anew when there is none, when it is damaged, when a server has another key now, or when a server did not take the last
-    /// one, and gives it to all of them.
+    /// Whether `list` names the servers of `network` with the keys that this computer knows of them, and nobody else. A server is its name and
+    /// both of its keys: one that was installed anew under its old name is another one.
+    #[must_use]
+    pub fn is_current(home: &Home, network: &Network, list: &ProxyList) -> bool {
+        let mut known: Vec<_> = network.members.iter().map(|name| (name, home.record(name).ok().map(|record| (crate::records::fingerprint(&record.bridge_public), record.link)))).collect();
+        known.sort_by_key(|(name, _)| *name);
+        known.into_iter().eq(list.members.iter().map(|member| (&member.name, Some((member.id.clone(), member.link)))))
+    }
+
+    /// Signs the list of `network` anew when there is none, when it is damaged, when it does not name the servers as they are now ([`is_current`]), or
+    /// when a server did not take the last one, and gives it to all of them.
     #[allow(clippy::too_many_arguments)]
     pub fn renew(ssh: &dyn SshTransport, home: &Home, network: &Network, resolve: Resolve, now: u64, rng: &mut dyn Rng, err: &mut dyn Write) -> Renewed {
         let mut look = || -> Result<Renewed, Failure> {
@@ -786,13 +813,7 @@ mod owner {
                 // Without the key of the owner this computer never signs one.
                 Kept::Nothing if home.control_keys(false).is_err() => true,
                 Kept::Nothing | Kept::Damaged(_) => false,
-                Kept::List(list) => {
-                    let mut same = undelivered(home, &network.name).is_empty();
-                    for member in &list.members {
-                        same &= !network.members.contains(&member.name) || home.record(&member.name)?.link == member.link;
-                    }
-                    same
-                }
+                Kept::List(list) => undelivered(home, &network.name).is_empty() && is_current(home, network, &list),
             };
             if is_same {
                 return Ok(Renewed::Same);
@@ -832,7 +853,7 @@ mod owner {
             perm::make_private_dir(parent)?;
         }
         if let Kept::Damaged(_) = saved(home, &network.name)? {
-            super::set_aside(&path, &perm::read_capped(&path, MAX_LIST_BYTES as u64)?)?;
+            super::set_aside(&path, &super::start_of(&path)?.unwrap_or_default())?;
         }
         // Written before the list: a command that is stopped between the two, or before a server took it, is made up for by the next one.
         save_undelivered(home, &network.name, &network.members)?;
