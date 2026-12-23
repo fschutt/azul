@@ -55,7 +55,10 @@ pub(crate) const fn touch_platform() -> bool {
 pub(crate) fn frame(s: &DriveState, app: &RefAny, look: &Look) -> Dom {
     // The sidebar first: the ribbon starts where it leaves off, and clears what it leaves of the
     // window's controls.
-    let sidebar = ui_sidebar::sidebar(s, app, look.window.0);
+    let mut sidebar = ui_sidebar::sidebar(s, app, look.window.0);
+    if is_phone(s.form, look.window.0, touch_platform()) {
+        sidebar = azul_appkit::rail_budget::kept(sidebar, 0, azul_appkit::rail_budget_rules::quick_budget(look.window.1)).0;
+    }
     let strip = Strip {
         left: sidebar.header_left_pad(),
         right: look.insets.right,

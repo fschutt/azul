@@ -26,20 +26,37 @@ pub fn fit(sidebar: Sidebar, fixed: usize, phone: bool, app: &str, note: &RailNo
     fit_to(sidebar, fixed, quick_budget(info), app, note)
 }
 
+/// [`fit`] for an app whose quick buttons are all alike: the last ones stay, nearest the thumb.
+#[must_use]
+pub fn fit_last(sidebar: Sidebar, phone: bool, info: &LayoutCallbackInfo) -> Sidebar {
+    if !phone {
+        return sidebar;
+    }
+    kept(sidebar, 0, quick_budget(info)).0
+}
+
 /// [`fit`] for a window that holds `budget` buttons.
 #[must_use]
 pub fn fit_to(sidebar: Sidebar, fixed: usize, budget: usize, app: &str, note: &RailNote) -> Sidebar {
+    let count = sidebar.quick_access.as_slice().len();
+    let (sidebar, out) = kept(sidebar, fixed, budget);
+    if note.changed(out) {
+        eprintln!("[{app}] rail: the window holds {budget} quick buttons, {out} of {count} are left out (the first of the group)");
+    }
+    sidebar
+}
+
+/// The sidebar with the buttons that stay, and how many are left out.
+#[must_use]
+pub fn kept(sidebar: Sidebar, fixed: usize, budget: usize) -> (Sidebar, usize) {
     let all = sidebar.quick_access.as_slice().to_vec();
     let out = left_out(all.len(), fixed, budget);
-    if note.changed(out) {
-        eprintln!("[{app}] rail: the window holds {budget} quick buttons, {out} of {} are left out (the first of the group)", all.len());
-    }
     if out == 0 {
-        return sidebar;
+        return (sidebar, 0);
     }
-    let mut kept = all[..fixed.min(all.len())].to_vec();
-    kept.extend_from_slice(fit_slice(&all[fixed.min(all.len())..], 0, budget.saturating_sub(fixed)));
-    sidebar.with_quick_access(kept)
+    let mut stay = all[..fixed.min(all.len())].to_vec();
+    stay.extend_from_slice(fit_slice(&all[fixed.min(all.len())..], 0, budget.saturating_sub(fixed)));
+    (sidebar.with_quick_access(stay), out)
 }
 
 #[cfg(test)]

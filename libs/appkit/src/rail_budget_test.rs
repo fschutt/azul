@@ -38,6 +38,13 @@ fn a_group_without_buttons_of_the_app_keeps_the_last_ones() {
 }
 
 #[test]
+fn what_stays_and_how_many_go() {
+    let (sidebar, out) = kept(sidebar_with(&["search", "flag", "done", "new"]), 0, 2);
+    assert_eq!((names_of(&sidebar), out), (vec![String::from("done"), String::from("new")], 2));
+    assert_eq!(kept(sidebar_with(&["search", "new"]), 0, 2).1, 0);
+}
+
+#[test]
 fn the_tags_of_the_kept_buttons_are_their_own() {
     let note = RailNote::default();
     let sidebar = fit_to(sidebar_with(&["a", "b", "c", "d"]), 0, 2, "AzTest", &note);

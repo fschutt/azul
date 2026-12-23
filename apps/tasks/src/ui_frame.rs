@@ -70,7 +70,8 @@ fn body(s: &Tasks, app: &RefAny, now: NaiveDateTime) -> Dom {
 /// strip and the body out and keeps the frame clear of the system's bars and of the keyboard; the pieces are AzTasks'.
 pub fn frame(s: &Tasks, app: &RefAny, info: &LayoutCallbackInfo, now: NaiveDateTime, theme: &str, dark: bool) -> Dom {
     // The sidebar first: the tab strip starts where it leaves off and clears what it leaves of the window's controls.
-    let sidebar = azul_appkit::frame::sidebar_in_window(ui_sidebar::sidebar(s, app, now, dark), info);
+    let sidebar = azul_appkit::rail_budget::fit_last(ui_sidebar::sidebar(s, app, now, dark), s.phone, info);
+    let sidebar = azul_appkit::frame::sidebar_in_window(sidebar, info);
     let shell = Shell::new(info, sidebar, s.phone);
     let header = ui_ribbon::ribbon(s, app, &shell.strip, now, theme, dark);
     // File's pages stand in place of the tasks, and the Preview of a task has no task to show beside them.
