@@ -425,7 +425,9 @@ fn the_words_for_the_caches_a_job_would_find() {
 fn the_caches_of_a_job_are_told_from_its_log_and_its_report() {
     let log = "tools: copied jq 1.7\ntools: this run uses jq 1.7\ntools: this run uses curl 8\n\
                jq:main: the cache of Wasmer has it\ncurl:main: the compiled module for x86_64 (cpu) is in the cache of Wasmer\n\
-               curl:other: the store has no compiled module for x86_64: it is compiled here\nsomething else\n";
+               curl:other: the store has no compiled module for x86_64: the engine compiles it when it first starts\n\
+               coreutils: the store has no compiled module for x86_64, for 101 of its 102 programs: the engine compiles each when it first starts\n\
+               curl:other: the engine compiled it\nsomething else\n";
     let report = serde_json::json!({"caches": [{"key": "deps-1", "what": "hit: 5 bytes restored"}, {"key": "t", "what": "miss; saved 7 bytes"}]});
     assert_eq!(
         cache_note(log, &report),
