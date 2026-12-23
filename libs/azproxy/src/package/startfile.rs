@@ -11,6 +11,9 @@ const APP: &str = "/app/";
 /// The two settings.
 pub static ALL: [When; 2] = [When::Before, When::After];
 
+/// Where a person writes the new line. The old server may still take its files from this repository, and it has no `/app/`.
+const COPY: &str = "in a copy of this settings file in a folder DIR beside the repository, and package with --overlay DIR (or in the file itself, when the old server never gets this change: PHP would stop there)";
+
 /// When PHP runs the file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum When {
@@ -134,19 +137,19 @@ pub fn settle(lines: &[Line], when: When, site: &Site<'_>) -> Result<Option<Stri
         let all: Vec<String> = lines.iter().map(|line| line.text()).collect();
         return Err(refusal(
             format!("{key} is not one file for the whole site, and the package has one for all its scripts: {}", all.join("; ")),
-            "take these lines out, and load the file with require at the top of each script that needs it".to_string(),
+            "package with --overlay DIR, a folder beside the repository with copies of these settings files without the lines and of the scripts that need the file, with a require of it at their top (or change them here, when the old server never gets this change)".to_string(),
         ));
     };
     match value {
         Value::Nothing => Ok(None),
-        Value::Unread => Err(refusal(format!("{path}:{line} says something of {key} that cannot be read"), format!("write the line as {key} = {APP} and the path of the file in the site, or take it out"))),
+        Value::Unread => Err(refusal(format!("{path}:{line} says something of {key} that cannot be read"), format!("write the line as {key} = {APP} and the path of the file in the site {COPY}"))),
         Value::File(name) => match site.at(name) {
             Some(inside) => Ok(Some(format!("{APP}{inside}"))),
             None => Err(refusal(
                 format!("{path}:{line}: {key} is {}, and this is no place of a file in the package", shown(name)),
                 site.guess(name).map_or_else(
-                    || format!("put the file into the repository, and write {APP} and its path there"),
-                    |inside| format!("if {}{inside} is that file, write {APP}{inside} there; if not, put the right one into the repository first", site.app),
+                    || format!("put the file into the repository, and name it by {APP} and its path {COPY}"),
+                    |inside| format!("if {}{inside} is that file, write {APP}{inside} {COPY}; if not, put the right one into the repository first", site.app),
                 ),
             )),
         },

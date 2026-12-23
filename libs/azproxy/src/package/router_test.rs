@@ -422,7 +422,7 @@ fn a_site_escapes_whichever_file_asked_for_it() {
     // Above the served folder, where Apache looked as well.
     let (outcome, _repo) = build("quotes-above", &[(".htaccess", on), ("composer.json", r#"{"require": {"slim/slim": "2.*"}}"#), ("vendor/autoload.php", "<?php\n"), ("public/index.php", say)]);
     assert_eq!(outcome.old_php.escaping.why().as_deref(), Some(".htaccess:1 magic_quotes_gpc on"));
-    assert!(outcome.warnings.iter().any(|line| line == ".htaccess: outside the served folder, only what it says of magic_quotes and of a start file counts"), "{:?}", outcome.warnings);
+    assert!(outcome.warnings.iter().any(|line| line == ".htaccess: outside the served folder, only what it says of who may read, of magic_quotes and of a start file counts"), "{:?}", outcome.warnings);
 }
 
 /// A router file that does not say whether its site needs the escaping, or says nothing that can be read, runs no script without the start file.
@@ -468,7 +468,7 @@ fn a_guard_that_is_not_certain_makes_no_package() {
         ("guard-two-folders", vec![("admin/.htaccess", admin.as_str()), ("members/.htaccess", &members)], "pkg-start-file", vec!["admin/.htaccess:1", "members/.htaccess:1"]),
         ("guard-one-folder", vec![("admin/.user.ini", "auto_prepend_file = /app/admin/auth.php\n")], "pkg-start-file", vec!["admin/.user.ini:1 says /app/admin/auth.php, for a part of the site"]),
         ("guard-one-file", vec![(".htaccess", "<Files admin.php>\nphp_value auto_prepend_file /app/login.php\n</Files>\n")], "pkg-start-file", vec![".htaccess:2 says /app/login.php, for a part of the site"]),
-        ("guard-outside", vec![(".htaccess", "php_value auto_prepend_file /home/shop/private/login.php\n")], "pkg-start-file", vec!["/home/shop/private/login.php", "if login.php is that file, write /app/login.php there"]),
+        ("guard-outside", vec![(".htaccess", "php_value auto_prepend_file /home/shop/private/login.php\n")], "pkg-start-file", vec!["/home/shop/private/login.php", "if login.php is that file, write /app/login.php in a copy of this settings file"]),
         ("guard-relative", vec![(".user.ini", "auto_prepend_file = ../auth.php\n")], "pkg-start-file", vec![".user.ini:1: auto_prepend_file is ../auth.php"]),
         ("guard-unread", vec![("php.ini", "auto_prepend_file = \"/app/login.php\n")], "pkg-start-file", vec!["php.ini:1 says something of auto_prepend_file that cannot be read"]),
     ] {
@@ -479,6 +479,36 @@ fn a_guard_that_is_not_certain_makes_no_package() {
         let said = format!("{} {}", outcome.refusals[0].text, outcome.refusals[0].fix);
         assert!(words.iter().all(|word| said.contains(word)), "{name}: {said}");
         assert!(!outcome.build_dir.join("app").exists(), "{name}: nothing is built");
+    }
+}
+
+/// A file above the served folder guards what is below it: a password and a closed site make no package, a rule for files by name goes with the
+/// site, and the usual pair (the top folder closed, the served one open) is packaged as before.
+#[test]
+fn a_guard_above_the_served_folder_is_kept_or_makes_no_package() {
+    let site = [("composer.json", r#"{"require": {"slim/slim": "2.*"}}"#), ("vendor/autoload.php", "<?php\n"), ("public/index.php", SAY), ("public/keys.txt", "SECRET"), ("public/a.txt", "TEXT")];
+    let with = |more: &[(&'static str, &'static str)]| site.iter().copied().chain(more.iter().copied()).collect::<Vec<_>>();
+    for (name, more, code, said) in [
+        ("above-password", vec![(".htaccess", "AuthType Basic\nAuthUserFile /home/shop/.htpasswd\nRequire valid-user\n")], "pkg-htaccess", vec![".htaccess:1: AuthType", ".htaccess:2: AuthUserFile", ".htaccess:3: Require"]),
+        ("above-closed", vec![(".htaccess", "Order allow,deny\nDeny from all\n"), ("public/.htaccess", "Options -Indexes\n")], "pkg-closed", vec![".htaccess closes the whole site"]),
+        ("above-closed-2", vec![(".htaccess", "Require all denied\n")], "pkg-closed", vec![".htaccess closes the whole site"]),
+    ] {
+        let repo = fixture(name, &with(&more));
+        let outcome = prepare(&request(repo.path())).unwrap();
+        assert!(!outcome.refusals.is_empty() && outcome.refusals.iter().all(|refusal| refusal.code == code), "{name}: {:?}", outcome.refusals);
+        assert!(said.iter().all(|words| outcome.refusals.iter().any(|refusal| refusal.text.starts_with(words))), "{name}: {:?}", outcome.refusals);
+        assert!(!outcome.build_dir.join("app").exists(), "{name}: nothing is built");
+    }
+    for (name, more, keys) in [
+        ("above-none", vec![], 200),
+        ("above-usual", vec![(".htaccess", "Order deny,allow\nDeny from all\n"), ("public/.htaccess", "Order allow,deny\nAllow from all\n")], 200),
+        ("above-rewrites", vec![(".htaccess", "RewriteEngine On\nRewriteRule ^(.*)$ public/$1 [L]\n")], 200),
+        ("above-files", vec![(".htaccess", "<Files keys.txt>\nRequire all denied\n</Files>\n")], 403),
+    ] {
+        let (outcome, _repo) = build(name, &with(&more));
+        if let Some(server) = Server::start(&outcome, "public") {
+            check(&server, &[("/", 200, "RAN /index.php"), ("/a.txt", 200, "TEXT"), ("/keys.txt", keys, if keys == 200 { "SECRET" } else { "403" })]);
+        }
     }
 }
 
