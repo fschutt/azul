@@ -1,0 +1,289 @@
+CPython 3.13.18 for WASIX. configure is not changed: python-wasix/build.sh gives it the answers.
+- Python/wasix_trampoline.c, pycore_emscripten_trampoline.h, pycore_object.h: extensions cast a function f(self) and have it called as f(self, args).
+  Wasm ends the program there, so the number of parameters is asked from the runtime. Taken from the idea of wasix-org/cpython, written anew.
+- Modules/_posixsubprocess.c: children are started with vfork, the only way there is. preexec_fn is refused.
+- Misc/platform_triplet.c: SOABI is wasm32-wasi also with threads, the name that the wheels for WASIX have.
+- Lib/multiprocessing/context.py: spawn is the only start method.
+- Lib/ctypes/util.py: find_library looks for wasm files.
+- Lib/site.py, Lib/sysconfig: no home directory, as for WASI.
+
+diff --git a/Include/internal/pycore_emscripten_trampoline.h b/Include/internal/pycore_emscripten_trampoline.h
+index e519c99..364d3d0 100644
+--- a/Include/internal/pycore_emscripten_trampoline.h
++++ b/Include/internal/pycore_emscripten_trampoline.h
+@@ -60,6 +60,32 @@ _PyEM_TrampolineCall_Reflection(PyCFunctionWithKeywords func,
+     _PyEM_TrampolineCall((PyCFunctionWithKeywords)(get), (obj), (PyObject*)(closure), NULL)
+ 
+ 
++#elif defined(__wasi__)
++
++// WASIX: Python/wasix_trampoline.c
++PyObject*
++_PyWASIX_TrampolineCall(PyCFunctionWithKeywords func,
++                        PyObject* self,
++                        PyObject* args,
++                        PyObject* kw);
++
++#define _Py_EmscriptenTrampoline_Init(runtime)
++
++#define _PyCFunction_TrampolineCall(meth, self, args) \
++    _PyWASIX_TrampolineCall( \
++        (PyCFunctionWithKeywords)(void(*)(void))(meth), (self), (args), NULL)
++
++#define _PyCFunctionWithKeywords_TrampolineCall(meth, self, args, kw) \
++    _PyWASIX_TrampolineCall((meth), (self), (args), (kw))
++
++#define descr_set_trampoline_call(set, obj, value, closure) \
++    ((int)_PyWASIX_TrampolineCall( \
++        (PyCFunctionWithKeywords)(set), (obj), (value), (PyObject*)(closure)))
++
++#define descr_get_trampoline_call(get, obj, closure) \
++    _PyWASIX_TrampolineCall( \
++        (PyCFunctionWithKeywords)(get), (obj), (PyObject*)(closure), NULL)
++
+ #else // defined(__EMSCRIPTEN__) && defined(PY_CALL_TRAMPOLINE)
+ 
+ #define _Py_EmscriptenTrampoline_Init(runtime)
+diff --git a/Include/internal/pycore_object.h b/Include/internal/pycore_object.h
+index cb72528..dae112c 100644
+--- a/Include/internal/pycore_object.h
++++ b/Include/internal/pycore_object.h
+@@ -845,7 +845,7 @@ PyAPI_FUNC(PyObject*) _PyObject_GetState(PyObject *);
+  * Third party code unintentionally rely on problematic fpcasts. The call
+  * trampoline mitigates common occurrences of bad fpcasts on Emscripten.
+  */
+-#if !(defined(__EMSCRIPTEN__) && defined(PY_CALL_TRAMPOLINE))
++#if !(defined(__EMSCRIPTEN__) && defined(PY_CALL_TRAMPOLINE)) && !defined(__wasi__)
+ #define _PyCFunction_TrampolineCall(meth, self, args) \
+     (meth)((self), (args))
+ #define _PyCFunctionWithKeywords_TrampolineCall(meth, self, args, kw) \
+diff --git a/Lib/ctypes/util.py b/Lib/ctypes/util.py
+index 43f10de..8354e5d 100644
+--- a/Lib/ctypes/util.py
++++ b/Lib/ctypes/util.py
+@@ -98,6 +98,35 @@ elif sys.platform == "android":
+         fname = f"{directory}/lib{name}.so"
+         return fname if os.path.isfile(fname) else None
+ 
++elif sys.platform == "wasix":
++    # The C library is a part of the program itself. Other shared libraries are
++    # wasm files that begin with a section named dylink.0.
++    from glob import escape as glob_escape, glob
++
++    def _is_wasm_library(path):
++        try:
++            with open(path, "rb") as file:
++                start = file.read(23)
++        except OSError:
++            return False
++        return (start.startswith(b"\0asm\1\0\0\0\0")
++                and b"\x08dylink.0" in start)
++
++    def _version(path):
++        return [int(n) if n.isdecimal() else -1
++                for n in path.rpartition(".so")[2].split(".")]
++
++    def find_library(name):
++        if name in {"c", "m", "crypt", "dl", "pthread", "resolv", "rt", "util"}:
++            return "libc.so"
++        folders = os.environ.get("LD_LIBRARY_PATH", "").split(":")
++        for folder in filter(None, folders + ["/lib", "/usr/local/lib", "/usr/lib"]):
++            found = glob(f"{glob_escape(folder)}/lib{glob_escape(name)}.so*")
++            for path in sorted(found, key=_version, reverse=True):
++                if _is_wasm_library(path):
++                    return os.path.basename(path)
++        return None
++
+ elif os.name == "posix":
+     # Andreas Degert's find functions, using gcc, /sbin/ldconfig, objdump
+     import re, tempfile
+diff --git a/Lib/multiprocessing/context.py b/Lib/multiprocessing/context.py
+index 07c8a5d..d817d4b 100644
+--- a/Lib/multiprocessing/context.py
++++ b/Lib/multiprocessing/context.py
+@@ -265,7 +265,7 @@ class DefaultContext(BaseContext):
+ 
+     def get_all_start_methods(self):
+         """Returns a list of the supported start methods, default first."""
+-        if sys.platform == 'win32':
++        if sys.platform in ('win32', 'wasix'):
+             return ['spawn']
+         else:
+             methods = ['spawn', 'fork'] if sys.platform == 'darwin' else ['fork', 'spawn']
+@@ -326,7 +326,11 @@ if sys.platform != 'win32':
+         'spawn': SpawnContext(),
+         'forkserver': ForkServerContext(),
+     }
+-    if sys.platform == 'darwin':
++    if sys.platform == 'wasix':
++        # There is no fork.
++        del _concrete_contexts['fork'], _concrete_contexts['forkserver']
++        _default_context = DefaultContext(_concrete_contexts['spawn'])
++    elif sys.platform == 'darwin':
+         # bpo-33725: running arbitrary code after fork() is no longer reliable
+         # on macOS since macOS 10.14 (Mojave). Use spawn by default instead.
+         _default_context = DefaultContext(_concrete_contexts['spawn'])
+diff --git a/Lib/site.py b/Lib/site.py
+index 041dca1..eb2ba5e 100644
+--- a/Lib/site.py
++++ b/Lib/site.py
+@@ -293,7 +293,7 @@ def _getuserbase():
+         return env_base
+ 
+     # Emscripten, iOS, tvOS, VxWorks, WASI, and watchOS have no home directories
+-    if sys.platform in {"emscripten", "ios", "tvos", "vxworks", "wasi", "watchos"}:
++    if sys.platform in {"emscripten", "ios", "tvos", "vxworks", "wasi", "wasix", "watchos"}:
+         return None
+ 
+     def joinuser(*args):
+diff --git a/Lib/sysconfig/__init__.py b/Lib/sysconfig/__init__.py
+index 43edebc..e37739b 100644
+--- a/Lib/sysconfig/__init__.py
++++ b/Lib/sysconfig/__init__.py
+@@ -117,7 +117,7 @@ def _getuserbase():
+         return env_base
+ 
+     # Emscripten, iOS, tvOS, VxWorks, WASI, and watchOS have no home directories
+-    if sys.platform in {"emscripten", "ios", "tvos", "vxworks", "wasi", "watchos"}:
++    if sys.platform in {"emscripten", "ios", "tvos", "vxworks", "wasi", "wasix", "watchos"}:
+         return None
+ 
+     def joinuser(*args):
+diff --git a/Misc/platform_triplet.c b/Misc/platform_triplet.c
+index f5cd73b..a1f6c93 100644
+--- a/Misc/platform_triplet.c
++++ b/Misc/platform_triplet.c
+@@ -269,7 +269,7 @@ PLATFORM_TRIPLET=vxworks
+ #  if defined(__EMSCRIPTEN__)
+ PLATFORM_TRIPLET=wasm32-emscripten
+ #  elif defined(__wasi__)
+-#    if defined(_REENTRANT)
++#    if defined(_REENTRANT) && !__has_include(<wasix/reflection.h>)
+ PLATFORM_TRIPLET=wasm32-wasi-threads
+ #    else
+ PLATFORM_TRIPLET=wasm32-wasi
+diff --git a/Modules/_posixsubprocess.c b/Modules/_posixsubprocess.c
+index 745160e..987253d 100644
+--- a/Modules/_posixsubprocess.c
++++ b/Modules/_posixsubprocess.c
+@@ -50,6 +50,20 @@
+ # define VFORK_USABLE 1
+ #endif
+ 
++#ifdef __wasi__
++/* WASIX has vfork() and no fork(). It is used for every child, and preexec_fn,
++ * which would run Python code in the child, is refused. */
++# include <signal.h>
++# define VFORK_USABLE 1
++# define VFORK_ONLY 1
++# define fork() (errno = ENOSYS, (pid_t)-1)
++# define PyOS_BeforeFork()
++# define PyOS_AfterFork_Parent()
++# define PyOS_AfterFork_Child()
++#else
++# define VFORK_ONLY 0
++#endif
++
+ #if defined(__sun) && defined(__SVR4)
+ /* readdir64 is used to work around Solaris 9 bug 6395699. */
+ # define readdir readdir64
+@@ -752,12 +766,15 @@ child_exec(char *const exec_array[],
+     if (child_umask >= 0)
+         umask(child_umask);  /* umask() always succeeds. */
+ 
+-    if (restore_signals) {
++    /* On WASIX the signal handlers and the mask lie in the memory that the
++     * child shares with the parent, so the child leaves them alone. The new
++     * program gets default ones of its own. */
++    if (restore_signals && !VFORK_ONLY) {
+         _Py_RestoreSignals();
+     }
+ 
+ #ifdef VFORK_USABLE
+-    if (child_sigmask) {
++    if (child_sigmask && !VFORK_ONLY) {
+         reset_signal_handlers(child_sigmask);
+         if ((errno = pthread_sigmask(SIG_SETMASK, child_sigmask, NULL))) {
+             goto error;
+@@ -1036,6 +1053,12 @@ subprocess_fork_exec_impl(PyObject *module, PyObject *process_args,
+     int *c_fds_to_keep = NULL;
+     Py_ssize_t fds_to_keep_len = PyTuple_GET_SIZE(py_fds_to_keep);
+ 
++    if (preexec_fn != Py_None && VFORK_ONLY) {
++        PyErr_SetString(PyExc_NotImplementedError,
++                        "preexec_fn is not supported on WASIX");
++        return NULL;
++    }
++
+     PyInterpreterState *interp = _PyInterpreterState_GET();
+     if ((preexec_fn != Py_None) &&
+         _PyInterpreterState_GetFinalizing(interp) != NULL)
+@@ -1230,8 +1253,8 @@ subprocess_fork_exec_impl(PyObject *module, PyObject *process_args,
+ #ifdef VFORK_USABLE
+     /* Use vfork() only if it's safe. See the comment above child_exec(). */
+     sigset_t old_sigs;
+-    if (preexec_fn == Py_None && allow_vfork &&
+-        uid == (uid_t)-1 && gid == (gid_t)-1 && extra_group_size < 0) {
++    if (VFORK_ONLY || (preexec_fn == Py_None && allow_vfork &&
++        uid == (uid_t)-1 && gid == (gid_t)-1 && extra_group_size < 0)) {
+         /* Block all signals to ensure that no signal handlers are run in the
+          * child process while it shares memory with us. Note that signals
+          * used internally by C libraries won't be blocked by
+diff --git a/Python/wasix_trampoline.c b/Python/wasix_trampoline.c
+new file mode 100644
+index 0000000..99df836
+--- /dev/null
++++ b/Python/wasix_trampoline.c
+@@ -0,0 +1,52 @@
++/* Calls of C functions through a type that is not their own.
++
++   Many extensions declare a method without arguments, or a getter, as f(self)
++   and cast it. Native machines do not mind. Wasm compares the types at each
++   indirect call and ends the program when they differ. So the runtime is
++   asked, once for each function, how many parameters the function has. */
++
++#include "Python.h"
++#include "pycore_emscripten_trampoline.h"
++#include <wasix/reflection.h>
++
++/* Each entry is the number of a function in the function table << 2, and its
++   parameters. Functions that share an entry are asked about again in turns.
++   An entry is one word, so that threads need no lock. */
++static uint32_t known[4096];
++
++static unsigned
++count_parameters(PyCFunctionWithKeywords func)
++{
++    uint32_t number = (uint32_t)(uintptr_t)func;
++    uint32_t *entry = &known[number % Py_ARRAY_LENGTH(known)];
++    uint32_t value = _Py_atomic_load_uint32_relaxed(entry);
++    if (value != 0 && value >> 2 == number) {
++        return value & 3;
++    }
++    wasix_value_type_t parameters[3], results[1];
++    wasix_reflection_result_t found;
++    if (wasix_reflect_signature((wasix_function_pointer_t)func, parameters, 3,
++                                results, 1, &found) != 0) {
++        return 3;
++    }
++    if (found.cacheable) {
++        _Py_atomic_store_uint32_relaxed(entry, number << 2 | found.arguments);
++    }
++    return found.arguments;
++}
++
++PyObject *
++_PyWASIX_TrampolineCall(PyCFunctionWithKeywords func, PyObject *self,
++                        PyObject *args, PyObject *kw)
++{
++    switch (count_parameters(func)) {
++    case 0:
++        return ((PyObject *(*)(void))func)();
++    case 1:
++        return ((PyObject *(*)(PyObject *))func)(self);
++    case 2:
++        return ((PyCFunction)func)(self, args);
++    default:
++        return func(self, args, kw);
++    }
++}
