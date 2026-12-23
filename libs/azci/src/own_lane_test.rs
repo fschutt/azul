@@ -2,7 +2,7 @@
 #![cfg(unix)]
 
 use super::*;
-use crate::scratch::{Held, Scratch};
+use crate::scratch::{Held as HeldJob, Scratch};
 
 const REPO: &str = "alice/shop";
 
@@ -51,19 +51,20 @@ fn a_repository_runs_natively_only_when_it_is_on_the_list_also_from_a_linked_wor
     let base = folder("list");
     let repo = repository(&base);
     let why = admitted(&base, &repo).unwrap_err();
-    assert!(why.contains("azci native allow repo alice/shop"), "{why}");
+    assert_eq!(why, Refused::NotListed { repo: REPO.to_string(), note: None });
+    assert!(why.to_string().contains("azci native allow repo alice/shop"), "{why}");
     allow(&base);
-    assert_eq!(admitted(&base, &repo).unwrap(), REPO);
-    assert_eq!(admitted(&base, &repo.join("src")).unwrap(), REPO);
+    assert_eq!(admitted(&base, &repo).unwrap().repo, REPO);
+    assert_eq!(admitted(&base, &repo.join("src")).unwrap().repo, REPO);
     let linked = base.join("linked");
     in_git(&repo, &["worktree", "add", "-q", "--detach", linked.to_str().unwrap()]);
-    assert_eq!(admitted(&base, &linked).unwrap(), REPO);
+    assert_eq!(admitted(&base, &linked).unwrap().repo, REPO);
     // another repository of the same owner is another line
     in_git(&repo, &["remote", "set-url", "origin", "https://github.com/alice/other"]);
-    assert!(admitted(&base, &repo).unwrap_err().contains("alice/other"));
+    assert_eq!(admitted(&base, &repo).unwrap_err(), Refused::NotListed { repo: "alice/other".to_string(), note: None });
     // a name that only looks like it: another host
     in_git(&repo, &["remote", "set-url", "origin", "https://example.org/alice/shop"]);
-    assert!(admitted(&base, &repo).is_err());
+    assert_eq!(admitted(&base, &repo).unwrap_err(), Refused::NoRepository { remote: "origin".to_string() });
 }
 
 #[test]
@@ -166,7 +167,7 @@ fn command(base: &Path, folder: &Path, text: &str) -> (Store, Job) {
     (store, job)
 }
 
-/// What runs in a box is tried by native-box-smoke.sh on a machine with podman: this test runs inside of one, too.
+/// What runs in a box is tried by native-box-smoke.sh: the program of a test is not azci and makes none.
 #[test]
 fn a_command_runs_in_a_box_or_not_at_all() {
     let base = folder("command");
@@ -181,7 +182,7 @@ fn a_command_runs_in_a_box_or_not_at_all() {
         Err(why) => {
             assert_eq!(ended, (Status::Failed, Some(127), None));
             let log = fs::read_to_string(job.log_path()).unwrap();
-            assert!(why.contains("closed box") && log.contains(&why), "{why}: {log}");
+            assert!(why.to_string().contains("closed box") && log.contains(&why.to_string()), "{why}: {log}");
             assert!(!repo.join("ran").exists(), "it ran on the machine itself");
         }
     }
@@ -204,10 +205,17 @@ fn a_command_begins_in_the_folder_of_the_caller() {
 #[test]
 fn what_a_command_leaves_running_ends_with_it() {
     let base = folder("left");
-    let job = Held::new(Store { root: base.to_path_buf() }.create(&Spec::default()).unwrap(), Scratch::new(base.join("none")));
+    let job = HeldJob::new(Store { root: base.to_path_buf() }.create(&Spec::default()).unwrap(), Scratch::new(base.join("none")));
     let mut bash = Command::new("bash");
     bash.args(["-c", "sleep 300 > /dev/null 2>&1 & echo $! > pid"]).current_dir(&*base);
-    assert_eq!(run_noted(&job, &mut bash, Duration::from_secs(30), None).unwrap(), Ended::Code(0));
+    let ended = noted(&job, |started| {
+        system::run_watched(&mut bash, Duration::from_secs(30), GRACE, &mut |group| {
+            started(group);
+            assert_eq!(fs::read_to_string(job.dir.join(GROUP_FILE)).unwrap(), group.to_string());
+        }, &|| false)
+    });
+    assert_eq!(ended.unwrap(), system::Ended::Code(0));
+    assert!(!job.dir.join(GROUP_FILE).exists());
     let pid = fs::read_to_string(base.join("pid")).unwrap();
     let until = Instant::now() + Duration::from_secs(10);
     while Command::new("kill").args(["-0", pid.trim()]).stderr(Stdio::null()).status().unwrap().success() {
@@ -249,7 +257,7 @@ fn the_compilers_of_a_job_go_through_the_cache_and_say_so_in_a_log_of_the_job() 
 }
 
 #[test]
-fn build_folders_over_the_limit_go_the_oldest_first_and_never_from_a_job_that_runs() {
+fn places_over_the_limit_go_the_oldest_first_and_never_from_a_job_that_runs() {
     let base = folder("limit");
     let repo = repository(&base);
     let sha = head_of(&repo).unwrap();
@@ -266,7 +274,7 @@ fn build_folders_over_the_limit_go_the_oldest_first_and_never_from_a_job_that_ru
         fs::write(place.dir.join("src/target/lib"), vec![0u8; 99]).unwrap();
     };
     let (old, busy, own) = (named("old"), named("busy"), named("own"));
-    [&old, &busy, &own].map(|place| fill(place, 999));
+    [&old, &busy, &own].into_iter().for_each(|place| fill(place, 999));
     let target = |place: &PathBuf| place.join("target/debug/lib").is_file();
     let (old_dir, busy_dir, own_dir) = (old.dir.clone(), busy.dir.clone(), own.dir.clone());
     drop(old);
@@ -274,33 +282,31 @@ fn build_folders_over_the_limit_go_the_oldest_first_and_never_from_a_job_that_ru
         fs::File::options().write(true).open(used_file(dir)).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(age)).unwrap();
     }
     let places = base.join(PLACES);
-    assert!(make_room(&places, &own_dir, 3300, 0).is_empty(), "three times 1100 bytes fit");
+    let of_all: u64 = [&old_dir, &busy_dir, &own_dir].map(|dir| bytes_of(dir)).iter().sum();
+    assert!(make_room(&places, &own_dir, of_all, 0).is_empty(), "all three fit");
     let until = Instant::now() + Duration::from_secs(20);
-    while target(&old_dir) {
+    while old_dir.exists() {
         assert!(Instant::now() < until, "the place that nobody has stays");
         // a program that another test starts has the open lock of `old` until its exec: then that of the job itself goes, and it is filled again
         fill(&own, 999);
-        make_room(&places, &own_dir, 3299, 0);
+        make_room(&places, &own_dir, of_all - 1, 0);
     }
     // `busy` is older, and a job has it
-    assert!(!target(&old_dir) && target(&busy_dir) && target(&own_dir));
-    assert!(!old_dir.join("src/target").exists() && own_dir.join("src/target/lib").is_file());
-    assert!(own_dir.join("src/one").is_file() && old_dir.join("src/one").is_file(), "the checkout stays");
+    assert!(target(&busy_dir) && target(&own_dir) && own_dir.join("src/target/lib").is_file());
     // a disk that is nearly full: the job keeps its own, and takes that of the others
-    assert!(make_room(&places, &own_dir, 3300, 1 << 30).is_empty());
+    assert!(make_room(&places, &own_dir, of_all, 1 << 30).is_empty());
     drop(busy);
-    while target(&busy_dir) {
+    while busy_dir.exists() {
         assert!(Instant::now() < until, "the place that nobody has stays");
-        let said = make_room(&places, &own_dir, 3300, 1);
+        let said = make_room(&places, &own_dir, of_all, 1);
         assert!(said.iter().all(|line| line.contains("nearly full")), "{said:?}");
     }
     assert!(target(&own_dir));
-    assert_eq!(make_room(&places, &own_dir, 500, 0).len(), 1);
-    assert!(!target(&own_dir));
-    // 5 GB of 100, 10 GB of 1000
+    assert_eq!(make_room(&places, &own_dir, bytes_of(&own_dir) - 1, 0).len(), 1);
+    assert!(!target(&own_dir) && own_dir.join("src/one").is_file(), "the checkout of the job that starts stays");
+    // a job starts with 15 GB, however large the disk is
     let gb = 1u64 << 20;
-    assert_eq!((short_of(None), short_of(Some((100 * gb, 5 * gb))), short_of(Some((100 * gb, 4 * gb)))), (0, 0, 1 << 30));
-    assert_eq!((short_of(Some((1000 * gb, 10 * gb))), short_of(Some((1000 * gb, 0)))), (0, 10 << 30));
+    assert_eq!((short_of(None), short_of(Some((100 * gb, 15 * gb))), short_of(Some((27 * gb, 14 * gb)))), (0, 0, 1 << 30));
     let room = Room::of(1000);
     assert_eq!((room.cache, room.places), (200, 700));
 }
@@ -321,10 +327,10 @@ fn a_watcher_of_another_remote_needs_that_repository_on_the_list() {
     let repo = repository(&base);
     allow(&base);
     in_git(&repo, &["remote", "add", "fork", "https://github.com/mallory/shop"]);
-    assert_eq!(admitted_from(&base, &repo, "origin").unwrap(), REPO);
+    assert_eq!(admitted_from(&base, &repo, "origin").unwrap().repo, REPO);
     let why = admitted_from(&base, &repo, "fork").unwrap_err();
-    assert!(why.contains("mallory/shop"), "{why}");
-    assert!(admitted_from(&base, &repo, "--all").is_err());
+    assert_eq!(why, Refused::NotListed { repo: "mallory/shop".to_string(), note: None });
+    assert_eq!(admitted_from(&base, &repo, "--all").unwrap_err(), Refused::NoRepository { remote: "--all".to_string() });
 }
 
 #[test]
@@ -407,6 +413,143 @@ fn a_place_that_a_job_locked_or_filled_with_odd_names_serves_the_next_one() {
     let _place = take(&base, &repo, &sha).unwrap();
     assert!(!dir.join("out").exists() && !(made && odd.exists()));
     assert_eq!(fs::read_to_string(dir.join("src/one")).unwrap(), "1");
+}
+
+/// Deeper than a program may have files open, and with a path that is longer than any call takes.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_of_any_depth_goes_and_a_link_in_it_is_not_followed() {
+    use std::os::unix::fs::PermissionsExt;
+    let base = folder("deep");
+    fs::create_dir_all(base.join("kept")).unwrap();
+    fs::write(base.join("kept/file"), "x").unwrap();
+    let (top, step) = (base.join("top"), base.join("step"));
+    fs::create_dir(&top).unwrap();
+    // made from the bottom up, so that no path here is long
+    for number in 0..3000 {
+        fs::create_dir(&step).unwrap();
+        fs::write(step.join("file"), "x").unwrap();
+        std::os::unix::fs::symlink(base.join("kept"), step.join("link")).unwrap();
+        fs::rename(&top, step.join("a-name-of-some-length")).unwrap();
+        if number % 7 == 0 {
+            fs::set_permissions(&step, fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        fs::rename(&step, &top).unwrap();
+        fs::set_permissions(&top, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    remove_closed(&top).unwrap();
+    assert!(!top.exists());
+    assert_eq!(fs::read_to_string(base.join("kept/file")).unwrap(), "x");
+    // a link in the place of the folder is no folder
+    std::os::unix::fs::symlink(base.join("kept"), &top).unwrap();
+    assert!(remove_closed(&top).is_err());
+    remove_tree(&top).unwrap();
+    assert!(base.join("kept/file").exists() && fs::symlink_metadata(&top).is_err());
+}
+
+#[test]
+fn a_repository_that_a_job_can_have_made_runs_nothing() {
+    let base = folder("planted");
+    let repo = repository(&base);
+    allow(&base);
+    assert!(strangers(&repo).is_empty());
+    let planted = repo.join("sub");
+    fs::create_dir_all(planted.join("below")).unwrap();
+    in_git(&planted, &["init", "-q"]);
+    in_git(&planted, &["remote", "add", "origin", &format!("https://github.com/{REPO}")]);
+    for at in [planted.clone(), planted.join("below")] {
+        assert_eq!(admitted(&base, &at).unwrap_err(), Refused::OfAJob { made: planted.clone(), inside: repo.clone() });
+    }
+    let before = strangers(&repo);
+    assert_eq!(before.keys().collect::<Vec<_>>(), [&planted]);
+    // the outer one runs as before, and so does a worktree of it that lies inside
+    assert_eq!(admitted(&base, &repo).unwrap().repo, REPO);
+    let tree = repo.join("tree");
+    in_git(&repo, &["worktree", "add", "-q", "--detach", tree.to_str().unwrap()]);
+    let inside = admitted(&base, &tree.join("src")).unwrap();
+    assert_eq!((inside.repo.as_str(), &inside.top, inside.below.as_path()), (REPO, &tree, Path::new("src")));
+    // its .git is a file that a job may write: one that names another repository, or a folder that only says that it belongs to this one, is no worktree
+    let refused = Refused::OfAJob { made: tree.clone(), inside: repo.clone() };
+    fs::write(tree.join(".git"), format!("gitdir: {}\n", planted.join(".git").display())).unwrap();
+    assert_eq!(admitted(&base, &tree).unwrap_err(), refused);
+    fs::create_dir_all(repo.join("made")).unwrap();
+    fs::write(repo.join("made/HEAD"), head_of(&repo).unwrap()).unwrap();
+    fs::write(repo.join("made/commondir"), repo.join(".git").display().to_string()).unwrap();
+    fs::write(tree.join(".git"), format!("gitdir: {}\n", repo.join("made").display())).unwrap();
+    assert_eq!(common_folder(&tree).map(|path| fs::canonicalize(path).unwrap()), Some(repo.join(".git")), "git takes it for one, or this shows nothing");
+    assert_eq!(admitted(&base, &tree).unwrap_err(), refused);
+    // a repository of another name around it, such as the one of a home folder, says nothing about it
+    native_linux::write(&base, &native_linux::List { repos: vec!["alice/other".to_string()], ..Default::default() }).unwrap();
+    in_git(&planted, &["remote", "set-url", "origin", "https://github.com/alice/other"]);
+    assert_eq!(admitted(&base, &planted).unwrap().repo, "alice/other");
+    // its settings were changed since the first look; a repository without files is one too
+    in_git(&repo, &["init", "-q", "--bare", "store"]);
+    let after = strangers(&repo);
+    assert!(before[&planted] != after[&planted] && after.contains_key(&repo.join("store")));
+    assert_eq!(after, strangers(&repo));
+}
+
+#[test]
+fn a_repository_that_points_to_another_folder_opens_none() {
+    let base = folder("points");
+    let repo = repository(&base);
+    allow(&base);
+    // another checkout of the same person, and one that a job left in the first
+    let other = base.join("other");
+    in_git(&repo, &["worktree", "add", "-q", "--detach", other.to_str().unwrap()]);
+    let planted = repo.join("sub");
+    fs::create_dir_all(planted.join("below")).unwrap();
+    in_git(&planted, &["init", "-q"]);
+    in_git(&planted, &["remote", "add", "origin", &format!("https://github.com/{REPO}")]);
+    in_git(&planted, &["config", "core.worktree", other.to_str().unwrap()]);
+    assert_eq!(git_line(&planted, &["rev-parse", "--show-toplevel"]).unwrap(), other.display().to_string(), "git goes there, or this shows nothing");
+    let refused = Refused::PointsAway { made: planted.clone(), to: other.clone() };
+    assert_eq!(admitted(&base, &planted).unwrap_err(), refused);
+    assert_eq!(admitted(&base, &planted.join("below")).unwrap_err(), refused);
+    // a folder .git that says that it is a part of the outer repository, with a list of objects of its own
+    in_git(&planted, &["config", "--unset", "core.worktree"]);
+    fs::write(planted.join(".git/commondir"), repo.join(".git").display().to_string()).unwrap();
+    assert!(matches!(admitted(&base, &planted), Err(Refused::PointsAway { .. })));
+    // a link in the place of .git
+    fs::rename(planted.join(".git"), planted.join("mine")).unwrap();
+    std::os::unix::fs::symlink(repo.join(".git"), planted.join(".git")).unwrap();
+    assert!(matches!(admitted(&base, &planted), Err(Refused::PointsAway { .. })));
+    // what lies in the folders where jobs write is the work of a job, also a place itself
+    let place = take(&base, &repo, &head_of(&repo).unwrap()).unwrap();
+    assert!(matches!(admitted(&base, &place.dir), Err(Refused::OfAJob { .. })));
+    assert!(matches!(admitted(&base, &base), Err(Refused::NoCheckout(_)) | Err(Refused::NotListed { .. }) | Err(Refused::NoRepository { .. })));
+}
+
+/// A path that is longer than any call takes: what is below it cannot be counted.
+#[cfg(target_os = "linux")]
+#[test]
+fn what_a_job_leaves_in_its_place_counts_and_what_cannot_be_counted_goes() {
+    let base = folder("counted");
+    let repo = repository(&base);
+    let sha = head_of(&repo).unwrap();
+    let named = |name: &str| Place::take(&base, &repo, REPO, &sha, name, Duration::from_secs(20), &|| false, &mut |_| {}).unwrap();
+    let (old, own) = (named("old"), named("own"));
+    let (old_dir, own_dir, places) = (old.dir.clone(), own.dir.clone(), base.join(PLACES));
+    fs::write(old_dir.join("left"), vec![0u8; 5000]).unwrap();
+    assert!(all_places(&places).iter().any(|(_, dir, held)| *dir == old_dir && held.bytes > 5000 && held.below == Below::Open));
+    let (top, step) = (base.join("top"), base.join("step"));
+    fs::create_dir(&top).unwrap();
+    for _ in 0..30 {
+        fs::create_dir(&step).unwrap();
+        fs::rename(&top, step.join("n".repeat(200))).unwrap();
+        fs::rename(&step, &top).unwrap();
+    }
+    fs::create_dir(old_dir.join("target")).unwrap();
+    fs::write(old_dir.join("target/CACHEDIR.TAG"), "x").unwrap();
+    fs::rename(&top, old_dir.join("target/deep")).unwrap();
+    assert_eq!(walked(&old_dir).below, Below::Uncounted);
+    drop(old);
+    let until = Instant::now() + Duration::from_secs(20);
+    while old_dir.exists() {
+        assert!(Instant::now() < until, "a place that cannot be counted stays");
+        make_room(&places, &own_dir, u64::MAX, 0);
+    }
+    assert!(own_dir.join("src/one").is_file());
 }
 
 #[test]
@@ -564,7 +707,7 @@ fn no_git_of_this_machine_reads_the_settings_that_a_job_left() {
     let dir = place.dir.clone();
     drop(place);
     // the look at the size of all places, the room for another job, and the next job of the place
-    assert_eq!(build_folders(&base.join(PLACES)).iter().map(|(_, _, bytes)| *bytes).sum::<u64>(), 2);
+    assert!(matches!(all_places(&base.join(PLACES))[..], [(_, _, Held { bytes: 3.., below: Below::Open })]));
     let _ = room_line(&base);
     let other = Place::take(&base, &repo, REPO, &sha, "other", Duration::from_secs(20), &|| false, &mut |_| {}).unwrap();
     make_room(&base.join(PLACES), &other.dir, 0, 0);

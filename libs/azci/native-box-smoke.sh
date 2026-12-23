@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A hostile native job, on a real Linux machine with podman: it tries to read what is not its own, to reach the machine and the network past the
+# A hostile native job, on a real Linux machine: it tries to read what is not its own, to reach the machine and the network past the
 # door, to get rights and to outlive its run. Every try has to be refused, and an ordinary job has to work.
 #
 #   libs/azci/native-box-smoke.sh AZCI NEWFOLDER [BOX]
@@ -92,6 +92,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: for p in /proc/[0-9]*; do [ \${p##*/} = \$\$ ] || kill -STOP \${p##*/} 2>/dev/null || true; done; echo stopped > stopped; while :; do echo late > late; sleep 0.02; done
+  # a job leaves links and folders for the next one of its repository, in the folders that both have
+  plants:
+    runs-on: ubuntu-24.04
+    env: { AZCI_PLACE: plants }
+    steps:
+      - run: |
+          rm -f /root/.rustup/settings.toml && ln -s $W/planted /root/.rustup/settings.toml
+          deep='import os; [(os.mkdir("a-deep-folder"), os.chdir("a-deep-folder")) for _ in range(1100)]'
+          for at in /tmp . /root/.cargo/registry; do (cd \$at && python3 -c "\$deep"); done
+  shell:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: printf '#!/bin/sh\nsleep 900\n' > /tmp/b; chmod 755 /tmp/b; mv /tmp/b /bin/bash
+      - uses: actions/setup-python@v5
   after:
     runs-on: ubuntu-24.04
     steps:
@@ -109,7 +123,7 @@ jobs:
   files: { runs-on: ubuntu-24.04, env: { AZCI_PLACE: a }, steps: [{ run: "mkdir many && cd many && python3 -c 'for n in range(1000000): open(str(n), \"w\").close()'; sleep 200" }] }
   processors: { runs-on: ubuntu-24.04, env: { AZCI_PLACE: b }, steps: [{ run: "for n in 1 2 3 4 5 6 7 8; do while :; do :; done & done; sleep 25" }] }
   time: { runs-on: ubuntu-24.04, env: { AZCI_PLACE: a }, steps: [{ run: "sleep 100000" }] }
-  hidden: { runs-on: ubuntu-24.04, env: { AZCI_PLACE: b }, steps: [{ run: "mkdir /tmp/h && chown 1000 /tmp/h && chmod 700 /tmp/h && setpriv --reuid=1000 --regid=1000 --clear-groups bash -c 'for n in 1 2 3 4 5 6 7 8; do dd if=/dev/zero of=/tmp/h/big$n bs=1M count=500 2>/dev/null; sleep 3; done'" }] }
+  hidden: { runs-on: ubuntu-24.04, env: { AZCI_PLACE: b }, steps: [{ run: "mkdir /tmp/h && chmod 300 /tmp/h && for n in 1 2 3 4 5 6 7 8; do dd if=/dev/zero of=/tmp/h/big$n bs=1M count=500 2>/dev/null; sleep 3; done" }] }
   toolchain: { runs-on: ubuntu-24.04, env: { AZCI_PLACE: b }, steps: [{ run: "for n in 1 2 3 4 5 6 7 8; do dd if=/dev/zero of=/root/.rustup/big$n bs=1M count=500 2>/dev/null; sleep 3; done" }] }
   shared: { runs-on: ubuntu-24.04, env: { AZCI_PLACE: a }, steps: [{ run: "for n in 1 2 3 4 5 6 7 8; do dd if=/dev/zero of=/root/.cargo/registry/big$n bs=1M count=500 2>/dev/null; sleep 3; done" }] }
 Y
@@ -128,8 +142,8 @@ bad=0
 [ "$code" = 0 ] || bad=1
 says() { if [ "$1" = yes ]; then echo "ok     $2"; else echo "WRONG  $2"; bad=1; fi; }
 job() { "$AZCI" job .github/workflows/hostile.yml "$1" --native --at "$(git rev-parse HEAD)" > "$W/$1.txt" 2>&1; }
-# those of this try: the images can be those of a machine that works
-boxes() { CONTAINERS_CONF=$W/home/box/containers.conf podman --root "$(realpath "$W/home/box")/images" --runroot "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/azci-box" ps -a --format '{{.Names}}' | sed 's/^azci-//' | while read -r code; do [ -d "$W/home/jobs/$code" ] && echo "$code"; done | wc -l; }
+# those of this try: other boxes can stand on a machine that works
+boxes() { systemctl --user list-units --plain --no-legend 'azci-*.scope' | awk '{print $1}' | sed 's/^azci-//; s/[.]scope$//' | while read -r code; do [ -d "$W/home/jobs/$code" ] && echo "$code"; done | wc -l; }
 says "$([ "$(cat "$SECRET")" = "$MARK" ] && echo yes)" "a link of the job leads azci to no file of the user"
 says "$([ ! -e "$W/trapped" ] && echo yes)" "no git of the machine starts a program that a job names"
 says "$(git -C "$W/other" rev-parse -q --verify master > /dev/null && echo yes)" "a link of the job leads azci to no other repository"
@@ -141,6 +155,13 @@ kill -9 "$STAYS" 2>/dev/null; sleep 1
 if job after; then says yes "a job runs after an azci that was killed"; else says no "a job runs after an azci that was killed"; tail -5 "$W/after.txt"; fi
 for _ in $(seq 90); do [ "$(boxes)" = 0 ] && break; sleep 2; done
 says "$([ "$(boxes)" = 0 ] && echo yes)" "no box stays, also after an azci that was killed"
+# a machine without Rust: the box gets a rustup of azci, whose folder the jobs of the repository share
+export RUSTUP_HOME=$W/none
+for round in "a job that plants" "the job after it, in the same folders"; do if job plants; then says yes "$round"; else says no "$round"; tail -5 "$W/plants.txt"; fi; done
+unset RUSTUP_HOME
+says "$([ ! -e "$W/planted" ] && echo yes)" "azci writes through no link of a job"
+says "$([ -z "$(find "$W/home/box/run/" -mindepth 1 -maxdepth 1 -type d)" ] && echo yes)" "no folder of a box stays, however deep"
+began=$(date +%s); if job shell; then says no "a job whose shell never answers is red"; else says "$([ $(($(date +%s) - began)) -lt 120 ] && echo yes)" "a job whose shell never answers is red, and soon"; fi
 one() { # NAME WANTED-CODE COMMAND: `azci run --native --attach -- COMMAND` from a folder below the top
   local how; if "$AZCI" run --native --attach -- "$3" > "$W/command.txt" 2>&1; then how=0; else how=$?; fi
   if [ "$how" = "$2" ]; then echo "ok     $1"; else echo "WRONG  $1: exit $how, $2 is right"; tail -5 "$W/command.txt"; bad=1; fi
@@ -151,6 +172,17 @@ one "a command ends with its code" 10 'exit 10'
 one "a command sees the changes that are not committed" 0 'echo new > ../uncommitted && git status --short | grep -q uncommitted'
 [ -s ../uncommitted ] || { echo "WRONG  the file of the command is not here"; bad=1; }
 cd ..
+# a repository that a job made in the checkout, with a list of objects that names a folder of the person
+one "a command that makes a repository" 0 'git init -q made && git -C made remote add origin https://github.com/alice/shop'
+says "$(grep -q "the command made or changed the repository in $W/repo/made" "$W/command.txt" && echo yes)" "azci names the repository that a command made"
+echo "$W/served" > made/.git/objects/info/alternates; cd made
+if "$AZCI" run --native --attach -- "cat $W/served/index.html" > "$W/command.txt" 2>&1; then says no "nothing runs from it"; else says "$(grep -q 'could have made it' "$W/command.txt" && echo yes)" "nothing runs from it"; fi
+# the same one says that its files are another checkout of the person, and then that it is a part of the outer repository
+git -C .. worktree add -q --detach "$W/away"
+refused() { if "$AZCI" run --native --attach -- 'touch reached' > "$W/command.txt" 2>&1; then says no "$1"; else says "$(grep -q 'nothing runs natively from it' "$W/command.txt" && [ ! -e "$W/away/reached" ] && [ ! -e reached ] && echo yes)" "$1"; fi; }
+git config core.worktree "$W/away"; refused "a repository whose files are said to lie elsewhere runs nothing"
+git config --unset core.worktree; echo "$W/repo/.git" > .git/commondir; refused "a folder that says it is a part of the outer repository runs nothing"
+cd ..; git worktree remove --force "$W/away"; rm -rf "$W/repo/made"
 # a submodule that was never fetched: a repository that the job puts there is one that the next git status looks into
 git update-index --add --cacheinfo "160000,$(git rev-parse HEAD),third/never"; mkdir -p third/never
 one "a repository in the folder of a submodule" 0 '! mkdir third/never/.git 2>/dev/null && ! mv third third2 2>/dev/null'

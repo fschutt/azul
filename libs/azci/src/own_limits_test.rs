@@ -12,7 +12,7 @@ fn a_setting_names_some_limits_and_a_machine_gives_no_more_than_it_has() {
     let small = Limits::small();
     let more = small.with("cpus=6, memory=7168 minutes=240").unwrap();
     assert_eq!((more.cpus, more.memory, more.minutes, more.disk), (6, 7168, 240, small.disk));
-    assert_eq!(more.text(), "cpus=6 memory=7168 disk=10240 files=500000 processes=512 open=1024 log=50 minutes=240");
+    assert_eq!(more.text(), "cpus=6 memory=7168 disk=10240 files=500000 processes=512 open=768 log=50 minutes=240");
     assert_eq!(small.with(&more.text()).unwrap(), more);
     let most = Limits::most(4, 8000);
     assert_eq!((more.within(most).cpus, more.within(most).memory, more.within(most).minutes), (3, 4000, 240));
@@ -41,7 +41,7 @@ fn a_box_waits_for_room_and_an_azci_that_is_gone_holds_none() {
     let second = room(&base, "two", some(4), &|| false, &mut |_| {}).unwrap();
     let mut said = Vec::new();
     let why = room(&base, "three", some(1), &|| true, &mut |line| said.push(line.to_string())).err().unwrap();
-    assert!(why.contains("cancelled"), "{why}");
+    assert_eq!(why, NoBox::Cancelled);
     drop(second);
     let third = room(&base, "three", some(1), &|| true, &mut |_| {}).unwrap();
     drop((first, third));
@@ -77,11 +77,11 @@ fn files_and_log_over_the_limit_are_a_reason() {
     // a machine whose own disk is nearly full says that first
     if free(&base).unwrap().0 > FLOOR_MB {
         assert_eq!(over(small), None);
-        assert!(over(small.with("log=1").unwrap()).unwrap().contains("log"));
-        assert!(over(small.with("disk=2").unwrap()).unwrap().contains("3 MB, over the 2 MB"));
-        assert!(over(small.with("files=1").unwrap()).unwrap().contains("2 files"));
+        assert_eq!(over(small.with("log=1").unwrap()), Some(Limit::Log { megabytes: 1 }));
+        assert_eq!(over(small.with("disk=2").unwrap()), Some(Limit::Disk { takes: 3, most: 2 }));
+        assert_eq!(over(small.with("files=1").unwrap()), Some(Limit::Files { has: 2, most: 1 }));
     }
-    assert!(disk_has_room(&base, small.with("disk=99999999").unwrap(), &base).unwrap_err().contains("MB free"));
+    assert!(matches!(disk_has_room(&base, small.with("disk=99999999").unwrap(), &base), Err(NoBox::Disk { needs: 99_999_999.., .. })));
 }
 
 #[test]
@@ -91,13 +91,20 @@ fn of_a_shared_folder_only_what_the_job_added_counts() {
     fs::create_dir_all(&own).unwrap();
     fs::create_dir_all(&shared).unwrap();
     fs::write(shared.join("there"), vec![1u8; 4 << 20]).unwrap();
-    let begun = taken(&base, std::slice::from_ref(&shared), u64::MAX).unwrap();
+    let begun = taken(std::slice::from_ref(&shared), u64::MAX).unwrap();
     assert_eq!(begun, (4, 1));
     let writes = Writes { boxes: base.to_path_buf(), own: vec![own.clone()], shared: vec![shared.clone()], begun };
-    assert_eq!(writes.count(u64::MAX).unwrap(), (0, 0));
+    assert_eq!(writes.count(u64::MAX).unwrap(), [(0, 0), (0, 0)]);
     fs::write(shared.join("new"), vec![1u8; 2 << 20]).unwrap();
     fs::write(own.join("one"), vec![1u8; 1 << 20]).unwrap();
-    assert_eq!(writes.count(u64::MAX).unwrap(), (3, 2));
+    assert_eq!(writes.count(u64::MAX).unwrap(), [(1, 1), (2, 1)]);
+    // two boxes of the repository write there, a third writes elsewhere
+    assert_eq!(writes.writers(), 1);
+    for (name, text) in [("one", writes.name()), ("two", writes.name()), ("three", "/elsewhere".to_string())] {
+        fs::create_dir_all(base.join("run").join(name)).unwrap();
+        fs::write(base.join("run").join(name).join(WRITER), text).unwrap();
+    }
+    assert_eq!(writes.writers(), 2);
 }
 
 #[test]
@@ -109,8 +116,17 @@ fn a_closed_folder_is_never_nothing() {
     fs::create_dir_all(&closed).unwrap();
     fs::write(closed.join("large"), vec![1u8; 3 << 20]).unwrap();
     fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
-    let found = taken(&base, &[base.join("job")], u64::MAX);
+    let found = taken(&[base.join("job")], u64::MAX);
+    assert_eq!(fs::metadata(&closed).unwrap().permissions().mode() & 0o777, 0, "it is as the job left it");
     fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
-    // root reads it, a machine with podman counts it as the root of a box, and any other says that it cannot
-    assert!(found.as_ref().is_err() || found == Ok((3, 2)), "{found:?}");
+    // Linux opens it for the look, any other system says that it cannot
+    assert!(found == Ok((3, 2)) || (cfg!(not(target_os = "linux")) && found.is_err()), "{found:?}");
+}
+
+#[test]
+fn one_box_answers_for_what_grows_beside_it_only_when_it_was_alone() {
+    assert_eq!((is_over(60, 40, 1, 100), is_over(60, 41, 1, 100)), (None, Some(101)));
+    // the other one can have written all of it
+    assert_eq!((is_over(60, 100, 2, 100), is_over(60, 200, 2, 100), is_over(0, 201, 2, 100)), (None, None, Some(201)));
+    assert_eq!(is_over(101, 0, 3, 100), Some(101));
 }
