@@ -237,7 +237,7 @@ fn the_templates_that_start_on_a_file_are_known_and_a_program_without_a_database
 fn what_a_site_does_with_its_database_is_said_by_its_file() {
     let of = |text: &str| Need::of(&azlin_sdt::sitefile::parse(text, "0.3.0").unwrap().meta);
     let template = |name: &str| {
-        let (_, text) = azlin_sdt::templates::render(azlin_sdt::templates::find(name).unwrap(), "shop").into_iter().find(|(path, _)| path == azlin_sdt::sitefile::FILE).unwrap();
+        let (_, text) = azlin_sdt::templates::render(azlin_sdt::templates::find(name).unwrap(), "shop", None).into_iter().find(|(path, _)| path == azlin_sdt::sitefile::FILE).unwrap();
         text
     };
     let with = |text: &str, relay: &str| text.trim_end().strip_suffix('}').map(|text| format!("{},\n  \"relay\": {relay}\n}}", text.trim_end())).unwrap();

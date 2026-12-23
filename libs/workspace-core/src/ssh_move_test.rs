@@ -7,10 +7,7 @@ use std::{
 use azul_crypto::pwhash::KdfCost;
 
 use super::*;
-use crate::{
-    key_store::KeyStore,
-    ssh_keys::{fingerprint_of_line, generate_as, strongest_for},
-};
+use crate::ssh_keys::{fingerprint_of_line, generate_as, strongest_for};
 
 /// Files in memory.
 #[derive(Default)]
