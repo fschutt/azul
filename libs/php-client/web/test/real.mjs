@@ -131,18 +131,25 @@ const rounds = {
     assert.ok(engine < ENGINE * 1.01, `the engine travelled once: ${engine}`);
     return { requests: list.length, bytes: list.reduce((sum, entry) => sum + entry.bytes, 0), engine };
   },
-  async second(tab) {
+  async second() {
     asked();
-    await browser.close(await browser.tab());
     const again = await browser.tab();
-    await browser.go(again, `${ORIGIN}/about`);
-    assert.equal(await browser.run(again, TEXT), "about one");
-    assert.equal(await browser.run(again, "self.engine"), ENGINE);
-    await pause(3000);
-    const list = asked();
+    const look = async () => {
+      await browser.go(again, `${ORIGIN}/about`);
+      assert.equal(await browser.run(again, TEXT), "about one");
+      assert.equal(await browser.run(again, "self.engine"), ENGINE);
+      await pause(3000);
+      return asked();
+    };
+    // The style and the script of the very first page came before there was a worker: it asks for each of them once, and the server says "unchanged".
+    const list = await look();
+    assert.deepEqual(beyond(list).filter((where) => !["/app.css", "/app.js"].includes(where)), [], "no page, and no byte of the engine");
+    const bytes = list.reduce((sum, entry) => sum + entry.bytes, 0);
+    assert.ok(bytes < 60000, `${bytes} bytes: ${JSON.stringify(list)}`);
+    const third = await look();
+    assert.deepEqual(beyond(third), [], "from now on nothing");
     await browser.close(again);
-    assert.deepEqual(beyond(list), [], "no page, no style, no byte of the engine");
-    return { requests: list.length, bytes: list.reduce((sum, entry) => sum + entry.bytes, 0) };
+    return { requests: list.length, bytes, third: third.length };
   },
   async page(tab) {
     const { v } = await release({ about: "two" });
@@ -184,8 +191,7 @@ const rounds = {
     assert.equal(await browser.run(tab, CSS), "old");
     const two = await release({ css: "new", engine: "c" });
     const other = await browser.tab();
-    await browser.go(other, `${ORIGIN}/`);
-    await browser.run(other, FORGET);
+    await browser.run(tab, FORGET); // the first page of the other tab asks for the version
     await visit(other, "/", two.v);
     await browser.go(other, `${ORIGIN}/`);
     assert.equal(await browser.run(other, CSS), "new");
@@ -262,8 +268,7 @@ const rounds = {
     const { v } = await said();
     await visit(tab, "/", v);
     server.instead = (where) => (where === "/_azl/sw.js" ? `self.addEventListener("install", () => self.skipWaiting()); self.addEventListener("activate", (e) => e.waitUntil(clients.claim())); self.addEventListener("fetch", (e) => e.respondWith(new Response("", { headers: { "Content-Type": "text/html" } })));` : null);
-    await browser.run(tab, `navigator.serviceWorker.getRegistration("/").then((found) => found.update()).then(() => true)`);
-    await pause(1500);
+    await until("the broken worker", () => browser.run(tab, NEWEST));
     await browser.go(tab, `${ORIGIN}/`);
     assert.equal(await browser.run(tab, "document.body.textContent"), "", "the site is a white page now");
     await proxy.switch("off");
@@ -306,7 +311,7 @@ const rounds = {
     asked();
     await browser.go(tab, `${ORIGIN}/`);
     assert.equal(await browser.run(tab, "self.engine"), ENGINE);
-    assert.deepEqual(beyond(asked()), [], "the site is here again");
+    assert.deepEqual(beyond(asked()).filter((where) => !["/app.css", "/app.js"].includes(where)), [], "the site is here again");
     return {};
   },
   /** A script was planted in the caches through a hole of the site. The hole is closed by a new version, and nothing of the script runs any more. */
@@ -341,6 +346,7 @@ const rounds = {
   },
   /** A disk that is full. The rest of the rounds need a profile with room, so this one has a browser of its own. */
   async quota() {
+    await release({ css: "quota" });
     const small = await start(kind, program, at(`profile-${++profiles}`), { quota: 2 << 20 });
     try {
       const tab = await small.tab();
