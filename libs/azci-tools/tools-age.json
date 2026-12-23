@@ -389,7 +389,8 @@
    },
    {
     "project": "Node",
-    "version": "24.13.2"
+    "version": "24.13.2",
+    "no_release": "the number that EdgeJS 0.2.5 says; Node has 24.13.1 and 24.14.0"
    },
    {
     "project": "OpenSSL",
@@ -403,7 +404,8 @@
    },
    {
     "project": "Node",
-    "version": "24.13.2"
+    "version": "24.13.2",
+    "no_release": "the number that EdgeJS 0.2.5 says; Node has 24.13.1 and 24.14.0"
    },
    {
     "project": "OpenSSL",

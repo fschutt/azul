@@ -10,6 +10,8 @@ ours mends or does not concern the version that we have. For each version it ask
   ADVISORY   NVD names an advisory with --score or more for this version, and no patch of the row mends it
   LINE ENDS  the makers do not mend this line of versions any more
   UNKNOWN    a question had no answer, or a tool has no address to ask: this is no "all right"
+It does not see an advisory that NVD has not tied to a version yet (weeks can pass), nor what a project mends without an advisory: for a program that talks to
+strangers, look into its git too.
 Both sites are public; nothing of ours goes there but the names and versions. NVD answers five questions in 30 seconds, so a whole run takes about fifteen
 minutes. Exit codes: 0 it ran to its end, whatever it found (with --strict: 1 when it found something); 2 wrong use, or a file that cannot be read.
 """
@@ -144,6 +146,9 @@ def newer(project):
     shown = releases(project)
     if not any(in_line(v) for v in shown):
         raise ValueError("no release was found where tools-age.json looks for them")
+    # a list that stopped, or tags in a new form: what it shows says nothing about what came after ours
+    if "no_release" not in project and not any(order(v) == order(ours) for v in shown):
+        raise ValueError("the releases that are shown there do not have ours")
     # 696 is no version after 0.700
     after = sorted((v for v in shown if in_line(v) and order(v) > order(ours) and (len(order(v)) > 1 or len(order(ours)) == 1)), key=order)
     return [(v, shown[v]()) for v in dict.fromkeys(after[:1] + after[-1:])]
@@ -226,8 +231,9 @@ def main(argv=None):
     fixed, today = mended(tools, table), datetime.date.today()
     for project in (found[key] for key in sorted(found)):
         lines += judge(project, fixed, today, args.days, args.score)
+    no_end = sorted({f"{p['name']} {p['line']}" for p in found.values() if "line" in p and "line_ends" not in p})
     if args.json:
-        print(json.dumps([{"kind": kind, "text": text} for kind, text in lines], indent=1))
+        print(json.dumps({"asked": len(found), "lines": [{"kind": kind, "text": text} for kind, text in lines], "lines_without_an_end": no_end, "not_asked": sorted(set(left_out))}, indent=1))
     else:
         for kind in ("ADVISORY", "LINE ENDS", "BEHIND", "UNKNOWN"):
             for text in (t for k, t in lines if k == kind):
@@ -236,8 +242,9 @@ def main(argv=None):
         names = lambda one: ", ".join(sorted(set(one))) or "none"
         print(f"{len(found)} versions asked for, {said} lines")
         print(f"NVD has no name for: {names(text for kind, text in lines if kind == 'NO NAME')}")
-        print(f"followed in one line whose end nobody has entered: {names(p['name'] + ' ' + p['line'] for p in found.values() if 'line' in p and 'line_ends' not in p)}")
+        print(f"followed in one line whose end nobody has entered: {names(no_end)}")
         print(f"not asked: {names(left_out)}")
+        print("not seen: an advisory that NVD has not tied to a version yet")
     return 1 if args.strict and any(kind != "NO NAME" for kind, _ in lines) else 0
 
 

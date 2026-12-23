@@ -327,7 +327,7 @@
    "target": "wasm32-wasix",
    "digest": "sha384:420496b814e3d3585315052c75845f0fe16d003634f1b12e66c343679f5429214d02a499ae7b737a4d58e52a2152e4ef",
    "instead": "wget 1.25.0-r2 wasm32-wasix-e83",
-   "reason": "the package of the Wasmer registry, without the fixes of the four advisories of 2026"
+   "reason": "the package of the Wasmer registry, without the later fixes of its advisories"
   },
   {
    "name": "xz",

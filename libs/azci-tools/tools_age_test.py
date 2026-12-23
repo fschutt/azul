@@ -62,9 +62,12 @@ class ToolsAgeTest(unittest.TestCase):
             self.assertEqual(say({**project, "tag": r"release-(\d+)"}), ["UNKNOWN"])
             self.assertEqual(say({**project, "line": "3"}), ["UNKNOWN"])
             self.assertEqual(say({**project, "version": "3.0.1", "line": "3"}), ["UNKNOWN"])
+            # releases of the line are shown, and ours is not among them: the list stopped before it
+            self.assertEqual(say({**project, "version": "1.2.7", "line": "1.2"}), ["UNKNOWN"])
+            self.assertEqual(say({**project, "version": "1.2.7", "line": "1.2", "no_release": "why"}), [])
 
     def test_a_listing_of_gnu_says_the_days(self):
-        page = '<a href="sed-4.9.tar.gz">sed-4.9.tar.gz</a> 2022-11-06 10:00<br><a href="sed-4.10.tar.xz">sed-4.10.tar.xz</a> 2026-04-21 10:00<br><a href="sed-4.10.tar.xz.sig">sed-4.10.tar.xz.sig</a> 2026-04-21'
+        page = '<a href="sed-4.8.tar.gz">sed-4.8.tar.gz</a> 2020-01-14 10:00<br><a href="sed-4.9.tar.gz">sed-4.9.tar.gz</a> 2022-11-06 10:00<br><a href="sed-4.10.tar.xz">sed-4.10.tar.xz</a> 2026-04-21 10:00<br><a href="sed-4.10.tar.xz.sig">sed-4.10.tar.xz.sig</a> 2026-04-21'
         project = mod.project_of("https://ftp.gnu.org/gnu/sed/sed-4.8.tar.xz", None, TABLE["projects"])
         with mock.patch.object(mod, "ask", return_value=page):
             self.assertEqual(mod.newer(project), [("4.9", "2022-11-06"), ("4.10", "2026-04-21")])
@@ -112,6 +115,13 @@ class ToolsAgeTest(unittest.TestCase):
         project = {"name": "a", "version": "1.0", "cpe": "x:a", "tools": ["a"]}
         with mock.patch.object(mod, "ask", side_effect=OSError), mock.patch.object(mod, "newer", side_effect=OSError):
             self.assertEqual([kind for kind, _ in mod.judge(project, set(), TODAY, 90, 7.0)], ["UNKNOWN", "UNKNOWN"])
+
+    def test_json_says_what_was_not_asked(self):
+        with mock.patch.object(mod, "judge", return_value=[("NO NAME", "a")]), mock.patch("builtins.print") as said:
+            self.assertEqual(mod.main(["--json", "--strict"]), 0)
+        report = json.loads(said.call_args.args[0])
+        self.assertEqual((report["asked"], set(report)), (len(report["lines"]), {"asked", "lines", "lines_without_an_end", "not_asked"}))
+        self.assertTrue(any(line.startswith("gpg-sign (") for line in report["not_asked"]))
 
     def test_every_mend_that_the_table_names_is_in_its_row(self):
         self.assertEqual(len(mod.mended(TOOLS, TABLE)), len(TABLE["mended"] + TABLE["in_release"]))

@@ -3088,7 +3088,7 @@
         "spdx": "GPL-3.0-or-later WITH OpenSSL-exception AND Apache-2.0 AND Zlib",
         "files": "COPYING of the release; the tree holds the licences of OpenSSL and zlib"
       },
-      "needed_by": "wget calls in scripts. GNU wget 1.25.0 (ftp.gnu.org) with 18 fixes from its git (seven advisories, their own mends, and what reads memory it should not or takes a password to another site), built by libs/azci-tools/wget-wasix/build.sh with OpenSSL 3.5.10 and zlib 1.4. It takes the place of the package icedcoffee/wget of the Wasmer registry, which has none of them",
+      "needed_by": "wget calls in scripts. GNU wget 1.25.0 (ftp.gnu.org) with 18 fixes from its git (seven advisories, their own mends, and what reads memory it should not or takes a password to another site), built by libs/azci-tools/wget-wasix/build.sh with OpenSSL 3.5.10 and zlib 1.4. It takes the place of the package icedcoffee/wget of the Wasmer registry, which has none of them. In a job whose network goes through azci, ftp:// does not work: the guest sees a made-up address, and patch 0017 refuses another one for the data",
       "get": "build",
       "source": {
         "url": "https://ftp.gnu.org/gnu/wget/wget-1.25.0.tar.gz",
@@ -3227,7 +3227,7 @@
         "[package]",
         "name = \"azci/wget\"",
         "version = \"1.25.0\"",
-        "description = \"GNU wget 1.25.0 with the fixes of four advisories as WebAssembly (WASIX), built from the release of gnu.org with wasixcc 0.4.7 and OpenSSL 3.5.10\"",
+        "description = \"GNU wget 1.25.0 with later fixes from its git as WebAssembly (WASIX), built from the release of gnu.org with wasixcc 0.4.7 and OpenSSL 3.5.10\"",
         "",
         "[fs]",
         "\"/wget\" = \"wget\"",

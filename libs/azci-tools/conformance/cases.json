@@ -4459,7 +4459,8 @@
     "wget"
    ],
    "tools": [
-    "wget"
+    "wget",
+    "grep"
    ],
    "script": "wget -q -k http://open.test/; echo $?; grep -o '&amp;' index.html | wc -l; grep -c 'href=\"http://open.test/a?x&amp;y' index.html; wget --version | grep -c 'GNU Wget 1.25.0'",
    "want": 0,
@@ -4471,6 +4472,7 @@
    ],
    "stdout": "0\n400\n1\n1\n",
    "programs": [
+    "grep",
     "wget"
    ]
   },
@@ -4480,12 +4482,14 @@
     "openssl"
    ],
    "tools": [
-    "openssl"
+    "openssl",
+    "grep"
    ],
    "script": "echo a > f; openssl req -x509 -newkey rsa:2048 -nodes -keyout k.pem -subj /CN=a -days 1 -out c.pem 2>/dev/null; echo $?; openssl pkcs12 -export -legacy -inkey k.pem -in c.pem -passout pass:a -out l.p12; echo $?; openssl pkcs12 -legacy -in l.p12 -passin pass:a -nokeys | grep -c BEGIN; openssl ecparam -name prime256v1 -genkey -noout -out e.pem; openssl pkeyutl -sign -inkey e.pem -rawin -in f -out s; openssl pkeyutl -verify -inkey e.pem -rawin -in f -sigfile s; openssl genpkey -algorithm ML-KEM-768 -out m.pem; echo $?; openssl list -providers | grep -c 'name: OpenSSL'",
    "want": 0,
    "stdout": "0\n0\n1\nSignature Verified Successfully\n0\n1\n",
    "programs": [
+    "grep",
     "openssl"
    ]
   },
