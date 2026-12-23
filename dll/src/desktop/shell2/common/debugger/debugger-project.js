@@ -321,6 +321,28 @@
         return out;
     }
 
+    /** `v` as text, the same for the same content whatever the order of its keys. */
+    function sameText(v) {
+        return JSON.stringify(v, function (key, value) {
+            if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+            var sorted = {};
+            Object.keys(value).sort().forEach(function (k) { sorted[k] = value[k]; });
+            return sorted;
+        });
+    }
+
+    /** The tests and snapshots of the page that those of a project (`tests`, `snapshots`) would replace with something else. */
+    function lostByLoading(ownTests, tests, ownSnapshots, snapshots) {
+        var lost = (ownTests || []).filter(function (own) {
+            return tests.some(function (t) { return t.name === own.name && sameText(testFile(t)) !== sameText(testFile(own)); });
+        }).map(function (own) { return 'test ' + own.name; });
+        snapshots.forEach(function (s) {
+            var own = ownSnapshots || {};
+            if (Object.prototype.hasOwnProperty.call(own, s.alias) && sameText(own[s.alias]) !== sameText(s.state)) lost.push('snapshot ' + s.alias);
+        });
+        return lost;
+    }
+
     function snapshotPath(alias) { return 'snapshots/' + slug(alias, 'snapshot') + '.json'; }
 
     function snapshotFile(alias, state) { return { alias: alias, state: state }; }
@@ -395,7 +417,7 @@
         flattenTree: flattenTree, findEntry: findEntry, hasPath: hasPath, parentPath: parentPath,
         baseName: baseName, ancestorsOf: ancestorsOf, joinPath: joinPath, renamedPath: renamedPath,
         isValidName: isValidName, slug: slug, testFile: testFile, testFromFile: testFromFile,
-        testPaths: testPaths, mergeTests: mergeTests, snapshotPath: snapshotPath,
+        testPaths: testPaths, mergeTests: mergeTests, lostByLoading: lostByLoading, snapshotPath: snapshotPath,
         snapshotFile: snapshotFile, snapshotFromFile: snapshotFromFile,
         newFileTemplate: newFileTemplate, iconOf: iconOf,
     };
@@ -458,8 +480,15 @@
 
     // ── server ──
 
-    async function call(msg) {
-        var res = await app.api.post(msg);
+    async function call(msg) { return answered(msg, await app.api.post(msg)); }
+
+    /** `call` for what can replace something (`app.api.postAsking`). `null`: cancelled. */
+    async function callAsking(msg, question, yes) {
+        var res = await app.api.postAsking(msg, question, yes);
+        return res && (answered(msg, res) || {});
+    }
+
+    function answered(msg, res) {
         if (!res || res.status !== 'ok') {
             throw new Error((res && res.message) || ('"' + msg.op + '" failed'));
         }
@@ -678,6 +707,19 @@
         return tab;
     }
 
+    /** Files changed on the disk: a tab without changes of its own shows the new text, so that saving it does not bring the old one back. */
+    async function rereadTabs() {
+        var tabs = S.tabs.filter(function (t) { return !t.dirty; });
+        for (var i = 0; i < tabs.length; i++) {
+            try {
+                var f = await call({ op: 'project_read_file', path: tabs[i].path });
+                if (tabs[i].dirty) continue;
+                Object.assign(tabs[i], { size: f.size, binary: !!f.binary, content: f.content || '', text: f.content || '' });
+            } catch (err) { report('Open ' + tabs[i].path, err); }
+        }
+        renderEditor();
+    }
+
     function closeTab(path) {
         var tab = tabOf(path);
         if (!tab) return;
@@ -775,19 +817,13 @@
         } catch (e) { return false; }
     }
 
-    async function loadProject(opts) {
-        opts = opts || {};
+    async function loadProject() {
         if (!isOpen()) { promptOpen(); return; }
-        if (!opts.silent) {
-            var d = root.azDnd && root.azDnd.state.doc;
-            var busy = d && d.active && d.root && (d.root.children || []).length;
-            if (busy && !confirm('Load the project into the window? Its document.json replaces the document you are editing.')) return;
-        }
         try {
-            var res = (await call({ op: 'project_load' })) || {};
             await refreshTree();
             var tests = [];
-            var snapshots = 0;
+            var snapshots = [];
+            var unread = [];
             var files = flattenTree(S.tree, new Set(ancestorsOf('tests/x').concat(['tests', 'snapshots'])))
                 .filter(function (r) { return r.kind === 'file'; });
             for (var i = 0; i < files.length; i++) {
@@ -799,12 +835,16 @@
                     if (role === 'test') {
                         tests.push(testFromFile(json, files[i].path));
                     } else {
-                        var snap = snapshotFromFile(json, files[i].path);
-                        app.state.snapshots[snap.alias] = snap.state;
-                        snapshots++;
+                        snapshots.push(snapshotFromFile(json, files[i].path));
                     }
-                } catch (e) { app.log('Load ' + files[i].path + ': ' + e.message, 'warning'); }
+                } catch (e) { unread.push('Load ' + files[i].path + ': ' + e.message); }
             }
+            var res = await callAsking(
+                { op: 'project_load', also: lostByLoading(app.state.tests, tests, app.state.snapshots, snapshots) },
+                'Replace these in the window with those of the project?', 'Replace');
+            if (!res) return;
+            unread.forEach(function (what) { app.log(what, 'warning'); });
+            snapshots.forEach(function (snap) { app.state.snapshots[snap.alias] = snap.state; });
             if (tests.length) {
                 app.state.tests = mergeTests(app.state.tests, tests);
                 if (app.ui.renderTestList) app.ui.renderTestList();
@@ -820,7 +860,7 @@
                 + (res.components || []).length + ' component(s), '
                 + (res.stylesheets || []).length + ' stylesheet(s), '
                 + (res.document ? 'the document, ' : 'no document.json, ')
-                + tests.length + ' test(s), ' + snapshots + ' snapshot(s)';
+                + tests.length + ' test(s), ' + snapshots.length + ' snapshot(s)';
             app.log(msg, (res.errors || []).length ? 'warning' : 'info');
             setStatus(msg, (res.errors || []).length ? 'error' : 'ok');
         } catch (err) { report('Load project', err); }
@@ -850,10 +890,14 @@
         var reader = new FileReader();
         reader.onload = async function (e) {
             try {
-                var res = await call({ op: 'project_import_zip', data: e.target.result });
+                var res = await callAsking({ op: 'project_import_zip', data: e.target.result },
+                    'Replace these files of the project with those in ' + file.name + '?', 'Replace files');
+                if (!res) return;
                 await refreshTree();
-                app.log('Imported ' + file.name + ': ' + ((res && res.written) || []).length + ' file(s)', 'info');
-                if (confirm('Load the imported project into the window now?')) await loadProject({ silent: true });
+                await rereadTabs();
+                app.log('Imported ' + file.name + ': ' + (res.written || []).length + ' file(s)', 'info');
+                if ((res.left_out || []).length) app.log('Not imported: ' + res.left_out.join(', '), 'warning');
+                if (confirm('Load the imported project into the window now?')) await loadProject();
             } catch (err) { report('Import ZIP', err); }
         };
         reader.readAsDataURL(file);
@@ -1669,9 +1713,10 @@
             params: [P('from', 'a.css'), P('to', 'styles/a.css')] };
         C.project_delete = { desc: 'Delete a file or folder', examples: ['/project_delete path notes'], params: [P('path', 'notes')] };
         C.project_save = { desc: 'Save the document and user components into the project', examples: ['/project_save'], params: [] };
-        C.project_load = { desc: 'Load components, stylesheets and the document', examples: ['/project_load'], params: [] };
+        C.project_load = { desc: 'Load components, stylesheets and the document', examples: ['/project_load', '/project_load replace true'], params: [P('replace', 'true', true)] };
         C.project_export_zip = { desc: 'The project as a ZIP (data URI)', examples: ['/project_export_zip'], params: [] };
-        C.project_import_zip = { desc: 'Unpack a ZIP (base64) into the project', examples: ['/project_import_zip data UEsDB…'], params: [P('data', 'base64')] };
+        C.project_import_zip = { desc: 'Unpack a ZIP (base64) into the project', examples: ['/project_import_zip data UEsDB…'],
+            params: [P('data', 'base64'), P('replace', 'true', true)] };
     }
 
     // ── install ──
@@ -1758,7 +1803,7 @@
             var opened = await call({ op: 'project_open', path: last });
             adopt(opened);
             app.log('Re-opened project ' + (opened.name || '') + ' (' + opened.root + ')', 'info');
-            if (await windowIsFresh()) await loadProject({ silent: true });
+            if (await windowIsFresh()) await loadProject();
         } catch (err) {
             app.log('Could not re-open the last project ' + last + ': ' + err.message, 'warning');
             renderAll();

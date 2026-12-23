@@ -186,6 +186,22 @@ test('the project tests replace browser tests of the same name and keep the othe
     assert.ok(merged[2].id != null && merged[2].id !== 1 && merged[2].id !== 2);
 });
 
+test('the tests and snapshots that a project would replace are named, and equal ones are not', () => {
+    const own = [
+        { id: 1, name: 'Login', steps: [{ op: 'click', params: { x: 1, y: 2 }, breakpoint: true }] },
+        { id: 2, name: 'Same', steps: [{ op: 'click', params: { x: 1, y: 2 } }] },
+        { id: 3, name: 'Mine', steps: [] },
+    ];
+    const loaded = [
+        L.testFromFile({ name: 'Login', steps: [{ op: 'click', x: 9, y: 2 }] }),
+        L.testFromFile({ name: 'Same', steps: [{ y: 2, op: 'click', x: 1 }] }),
+        L.testFromFile({ name: 'New', steps: [] }),
+    ];
+    const snapshots = [{ alias: 'a', state: { n: 2 } }, { alias: 'b', state: { m: 1, n: 1 } }, { alias: 'c', state: 1 }];
+    assert.deepStrictEqual(L.lostByLoading(own, loaded, { a: { n: 1 }, b: { n: 1, m: 1 } }, snapshots), ['test Login', 'snapshot a']);
+    assert.deepStrictEqual(L.lostByLoading(null, loaded, null, snapshots), []);
+});
+
 test('snapshots round-trip through their project files', () => {
     assert.strictEqual(L.snapshotPath('Empty cart!'), 'snapshots/empty-cart.json');
     const f = L.snapshotFile('Empty cart!', { items: [] });
