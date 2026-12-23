@@ -12,7 +12,7 @@
 use std::path::Path;
 
 use crate::{
-    phpwire::{has_lines, php_string, settings, GUEST_SECRETS, PREPEND_FILE},
+    phpwire::{lines, php_string, settings, Lines, GUEST_SECRETS, PREPEND_FILE},
     plan::Plan,
 };
 
@@ -113,14 +113,15 @@ pub fn front(plan: &Plan) -> Front {
     if words.first().is_none_or(|word| word != "php") || router == Router::Absent {
         return Front::Unneeded;
     }
+    let ours = lines(plan);
     let own = match settings(words, plan) {
         Some(found) => found.prepend,
         // With a database behind the relay the start file of the runner is read whatever that file says.
-        None if has_lines(plan) && plan.relay.is_some() => None,
+        None if ours == Lines::WordPress && plan.relay.is_some() => None,
         None => return Front::Missing(Why::Settings),
     };
     match (own, router) {
-        (None, _) if !has_lines(plan) => Front::Unneeded,
+        (None, _) if ours == Lines::Absent => Front::Unneeded,
         (Some(path), _) if !path.starts_with('/') => Front::Missing(Why::Relative(path)),
         (_, Router::Named { path, word }) => Front::Stands { path, word: words[word].clone() },
         (_, Router::Unread(word)) => Front::Missing(Why::Word(word)),
