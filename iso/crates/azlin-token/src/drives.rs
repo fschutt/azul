@@ -2651,6 +2651,10 @@ pub async fn revoke_key<H: HttpPost>(
     if known.is_empty() {
         return Err(Response::error(404, "no_such_key", "unknown key"));
     }
+    // the addresses of a link are signed for the link, not with its key: they end now too (`links.rs`)
+    let link = Some(crate::links::member_of(key));
+    let row = revocation(&master, id, link, UnixSecs::<WorkerClock>::new(now));
+    svc.dbs.ctl.execute(&row.sql, row.args).await.map_err(db_err)?;
     Ok(Response::json(200, json!({"revoked": key})))
 }
 

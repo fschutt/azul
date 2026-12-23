@@ -383,7 +383,8 @@ pub(crate) fn make<D: Drive>(
     let key = world.key(days)?;
     let id = &key.access_key_id;
     // Written down before anything else: whatever happens to this app now, the key does not stay for nothing.
-    let note = page_links::promise(drive, id).map_err(|e| drive_error_text(&e));
+    let key_ends = actions::now_secs() + u64::from(days) * 86_400;
+    let note = page_links::promise(drive, id, key_ends).map_err(|e| drive_error_text(&e));
     let wish = Wish { paths: &paths, ends, password, signer: Some(id) };
     let made = note.as_ref().map_err(Clone::clone).and_then(|_| make_with(world, drive, &page, &wish, &key));
     // Nobody has the secret of a key without a link. When it cannot be taken back now, the note says so later.

@@ -8,13 +8,22 @@
 //!
 //! A device of the drive makes a key that only reads (`POST .../keys`), seals the list of the link's files with a key
 //! this server never sees, and asks for a TICKET. The ticket stands in the link: it names the drive, the key, the list
-//! and the end, and carries a MAC of the token master. This server keeps nothing for it. The key's row is the state: it
-//! is signed, it has an end, and Stop (`DELETE .../keys/{key}`) and a lockdown revoke it, which ends the link.
+//! and the end, has a mark of the device that made it (no name: whoever has the link could read one), and carries a MAC
+//! of the token master. This server keeps nothing for it. The key's row is the state: it is signed, it has an end, and
+//! Stop (`DELETE .../keys/{key}`), a lockdown and a ban revoke it, which ends the link. So does the removal of the
+//! device that made it. A ticket is good as long as this server holds the generation of the master that made it, also
+//! when that one no longer counts for rows: a year is longer than a master counts, and the key's row, which a rotation
+//! signs again, still needs one that counts.
 //!
 //! Whoever opens the link asks here for signed addresses of a quarter of an hour. The one of the list needs the ticket
 //! only. For an object he needs its PASS too, a MAC of the object's name that the device made with `pass_key` and wrote
 //! into the sealed list. So a link gives the sealed bytes of its own files and of nothing else: without it a device that
 //! was removed, with an old index and an old key of the drive, could fetch what it likes through any link of the drive.
+//! `pass_key` is told to any device that asks for the same link again, and is another one for each device: what a
+//! device has kept ends with its removal.
+//!
+//! What it does not hold against: whoever can write the control database can take the end off a key that was stopped,
+//! and its link works again until the end in its ticket.
 //!
 //! What this server learns: that a link of the drive is opened, and which sealed objects are fetched. No name, no key.
 //! What it refuses under `/l/` it refuses with one answer, 404 `no_such_link`: a ticket that was made up, one that is
@@ -57,6 +66,8 @@ struct Ticket {
     list: String,
     /// When the link ends, in seconds since 1970.
     ends: i64,
+    /// The mark of the device that made it ([`mark_of`]).
+    maker: String,
 }
 
 /// What the MACs of this module are made with: a key of its own from the token master.
@@ -64,9 +75,28 @@ fn mac_key(master: &MasterKey) -> [u8; 32] {
     blake3::derive_key("azlin token master links v1", master.key.expose())
 }
 
+/// The mark of the device `member` in the tickets it makes for `drive`: a MAC, which says nothing to whoever has the link.
+fn mark_of(master: &MasterKey, drive: &str, member: &str) -> String {
+    b64url(&hmac_sha256(&mac_key(master), format!("maker {drive} {member}").as_bytes())[..PASS_LEN])
+}
+
+/// The member the addresses of the link with the key `key` are signed for: what Stop revokes too.
+pub(crate) fn member_of(key: &str) -> String {
+    format!("{LINK_MEMBER_PREFIX}{key}")
+}
+
+/// Whether the device that made a link is still one of the drive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+enum Maker {
+    Here,
+    /// Removed, or every sign-in of it was revoked.
+    Gone,
+}
+
 impl Ticket {
     fn text(&self) -> String {
-        format!("{}.{}.{}.{}", self.drive, self.key, self.list, self.ends)
+        format!("{}.{}.{}.{}.{}", self.drive, self.key, self.list, self.ends, self.maker)
     }
 
     fn mac(&self, master: &MasterKey) -> [u8; 32] {
@@ -90,7 +120,7 @@ impl Ticket {
         }
         let mut parts = text.split('.');
         let mut part = || parts.next().filter(|p| !p.is_empty());
-        let (drive, key, list, ends, mac) = (part()?, part()?, part()?, part()?, part()?);
+        let (drive, key, list, ends, maker, mac) = (part()?, part()?, part()?, part()?, part()?, part()?);
         if parts.next().is_some() {
             return None;
         }
@@ -99,11 +129,22 @@ impl Ticket {
             key: key.into(),
             list: list.into(),
             ends: ends.parse().ok()?,
+            maker: maker.into(),
         };
         let mac = b64url_decode(mac)?;
         let master = masters.iter().find(|m| ct_eq(&ticket.mac(m), &mac))?;
         // The number may be written in more than one way, and only one of them was sealed.
         (ticket.sealed(master) == text).then_some((ticket, master))
+    }
+
+    /// What became of the device that made the ticket, which `master` proved.
+    async fn maker<H: HttpPost>(&self, svc: &Service<H>, master: &MasterKey, now: i64) -> Result<Maker, Response> {
+        let members = drives::members(svc, &self.drive, now).await?;
+        let made = members.iter().find(|m| ct_eq(mark_of(master, &self.drive, &m.id).as_bytes(), self.maker.as_bytes()));
+        Ok(match made {
+            Some(device) if device.is_live() => Maker::Here,
+            Some(_) | None => Maker::Gone,
+        })
     }
 
     /// The object the sealed list is.
@@ -200,7 +241,8 @@ pub async fn create<H: HttpPost>(
         return Err(bad("ends: the link's key ends before it"));
     }
     let master = svc.current_master().await?;
-    let ticket = Ticket { drive: drive.id, key, list, ends };
+    let maker = mark_of(&master, &drive.id, &member);
+    let ticket = Ticket { drive: drive.id, key, list, ends, maker };
     Ok(Response::json(
         201,
         json!({
@@ -239,7 +281,8 @@ struct Open {
 impl Open {
     /// The link of `ticket`, when it is good now.
     async fn of<H: HttpPost>(svc: &Service<H>, ticket: &str, now: i64) -> Result<Open, Response> {
-        let masters = svc.verifying_masters(now).await?;
+        // Every generation this server holds, and no question to the database before the MAC is right.
+        let masters = svc.config().masters();
         let (ticket, master) = Ticket::proven(ticket, &masters).ok_or_else(gone)?;
         let pass_key = ticket.pass_key(master);
         if ticket.ends <= now {
@@ -251,15 +294,19 @@ impl Open {
             return Err(gone());
         }
         crate::archive::not_locked(&drive)?;
-        if drive.ban.as_ref().is_some_and(|ban| ban.locked(now)) {
+        // From the ban on, also in its grace: the storage refuses every signed address of the drive then.
+        if drive.ban.is_some() {
             return Err(gone());
         }
         let key = live_key(svc, &drive.bucket, &ticket.key, now).await?;
         if !key.is_some_and(|(perms, _)| perms == Perms::Ro.as_str()) {
             return Err(gone());
         }
+        match ticket.maker(svc, master, now).await? {
+            Maker::Here => {}
+            Maker::Gone => return Err(gone()),
+        }
         let block = drives::verified_block(svc, drive.block_id, now).await?;
-        let member = format!("{LINK_MEMBER_PREFIX}{}", ticket.key);
         let principal = creds::new_principal(
             drive.block_id as u32,
             now,
@@ -267,7 +314,7 @@ impl Open {
             &drive.bucket,
             Perms::Ro,
             None,
-            Some(member),
+            Some(member_of(&ticket.key)),
         );
         let credentials = svc.current_master().await?.issue(principal);
         Ok(Open { ticket, pass_key, drive, endpoint: block.endpoint, credentials, now })

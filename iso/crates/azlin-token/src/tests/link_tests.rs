@@ -31,6 +31,7 @@ fn link(svc: &Server) -> (String, [u8; 32], String) {
     let r = ask(svc, json!({"key": key, "list": LIST, "ends": T + 30 * DAY}));
     let made = body_of(&r);
     assert_eq!(r.status, 201, "{made}");
+    assert!(!made["ticket"].as_str().unwrap().contains("owner"), "no name of a device in a link");
     let pass_key = b64url_decode(made["pass_key"].as_str().unwrap()).unwrap();
     (made["ticket"].as_str().unwrap().into(), pass_key.try_into().unwrap(), key)
 }
@@ -142,11 +143,11 @@ fn everything_else_is_one_refusal() {
     assert_eq!(stranger(&svc, "POST", &objects, &full, T).status, 200);
 }
 
-/// The key's row is the state of the link: Stop, a lockdown, a ban whose grace is over.
+/// The key's row is the state of the link: Stop, a lockdown, a ban.
 #[test]
 fn a_link_ends_with_its_key_its_drive_and_a_lockdown() {
     let opens = |svc: &Server, ticket: &str, at: i64| stranger(svc, "GET", &format!("/l/{ticket}"), "", at);
-    let (svc, _db) = paid_drive();
+    let (svc, db) = paid_drive();
     let ((ticket, passes, key), (other, ..)) = (link(&svc), link(&svc));
     assert_eq!(opens(&svc, &ticket, T).status, 200);
     let r = ready(svc.handle(call("DELETE", &format!("/v1/drives/d_x/keys/{key}"), ""), T));
@@ -154,6 +155,8 @@ fn a_link_ends_with_its_key_its_drive_and_a_lockdown() {
     is_gone(&opens(&svc, &ticket, T), "stopped");
     let body = wants(&[pair(&passes, OBJECT)]);
     is_gone(&stranger(&svc, "POST", &format!("/l/{ticket}/objects"), &body, T), "the objects of a stopped link");
+    // The addresses that were signed before are for the link as a member: a signed row ends them on the nodes.
+    assert_eq!(db.count(&format!("from revocations where drive = 'd_x' and member = 'link:{key}'")), 1);
     assert_eq!(opens(&svc, &other, T).status, 200, "the other link goes on");
     let r = ready(svc.handle(call("POST", "/v1/drives/d_x/lockdown", "{}"), T));
     assert_eq!(r.status, 200, "{}", body_of(&r));
@@ -164,8 +167,70 @@ fn a_link_ends_with_its_key_its_drive_and_a_lockdown() {
     let until = T + 100;
     let mac = rowsig::row_mac(&master(), &rowsig::ban_msg("d_x", "spam", until));
     db.exec(&format!("update drives set ban_reason = 'spam', ban_until = {until}, ban_mac = '{mac}' where id = 'd_x'"));
-    assert_eq!(opens(&svc, &ticket, T).status, 200, "in its grace a banned drive is read");
-    is_gone(&opens(&svc, &ticket, until), "banned");
+    is_gone(&opens(&svc, &ticket, T), "banned: the storage refuses the addresses in the grace too");
+    is_gone(&opens(&svc, &ticket, until), "the grace is over");
+}
+
+/// What a device kept of a link that it made, or asked for again, opens nothing once the device is no longer one of the drive.
+#[test]
+fn a_link_ends_with_the_device_that_made_it() {
+    for gone in [
+        format!("update drive_members set removed_at = {T} where drive = 'd_x' and member = 'owner'"),
+        format!("update drive_tokens set revoked_at = {T}, revoked_reason = 'reuse' where drive = 'd_x' and member = 'owner'"),
+    ] {
+        let (svc, db) = paid_drive();
+        let (ticket, passes, _) = link(&svc);
+        assert_eq!(stranger(&svc, "GET", &format!("/l/{ticket}"), "", T).status, 200);
+        db.exec(&gone);
+        is_gone(&stranger(&svc, "GET", &format!("/l/{ticket}"), "", T), &gone);
+        let body = wants(&[pair(&passes, OBJECT)]);
+        is_gone(&stranger(&svc, "POST", &format!("/l/{ticket}/objects"), &body, T), &gone);
+    }
+    let of = |member: &str| mark_of(&master(), "d_x", member);
+    assert!(of("laptop") != of("phone") && of("laptop") != mark_of(&master(), "d_y", "laptop"));
+}
+
+/// A year is longer than a generation of the token master counts: a ticket is good as long as this server holds the one that made it.
+#[test]
+fn a_rotation_of_the_token_master_ends_no_link() {
+    let (svc, db) = paid_drive();
+    let (ticket, passes, key) = link(&svc);
+    // The first generation stopped counting a day and a half ago.
+    let (old, new, generations) = crate::control_tests::rotated(2 * DAY);
+    for g in &generations {
+        let vouch = g.vouch.as_deref().map_or("null".into(), |v| format!("'{v}'"));
+        let by = g.vouched_by.map_or("null".into(), |v| v.to_string());
+        db.exec(&format!(
+            "insert into master_generations(gen, pubkey, vouched_by, vouch, activated_at, created_at) values({}, '{}', {by}, {vouch}, {}, {})",
+            g.gen, g.pubkey, g.activated_at, g.activated_at
+        ));
+    }
+    svc.cfg.lock().unwrap().token_masters = vec![new.entry().into(), old.entry().into()];
+    // What the rotation signs again: the block, and the key of the link.
+    let rows = ready(svc.dbs.ctl.query("select * from blocks where id = 1", vec![])).unwrap();
+    let block = azlin_proto::control::rows::row_block(rows.first().unwrap());
+    db.exec(&format!("update blocks set sig = '{}' where id = 1", new.sign_row(&rowsig::block_msg(&block))));
+    let opens = || stranger(&svc, "GET", &format!("/l/{ticket}"), "", T);
+    is_gone(&opens(), "the row of the key is signed by a generation that no longer counts");
+    let rows = ready(svc.dbs.ctl.query("select * from access_keys where id = ?", args![key.clone()])).unwrap();
+    let row = rows.first().unwrap();
+    let (bucket, perms, sealed) = (row.str("bucket"), row.str("perms"), row.str("secret_sealed"));
+    let fields = AccessKeyFields {
+        id: &key,
+        bucket: &bucket,
+        perms: &perms,
+        created_at: row.i64("created_at"),
+        expires_at: row.i64("expires_at"),
+        secret_sealed: &sealed,
+    };
+    let sig = new.sign_row(&access_key_message(&fields));
+    db.exec(&format!("update access_keys set sig = '{sig}' where id = '{key}'"));
+    assert_eq!(opens().status, 200, "{}", body_of(&opens()));
+    let body = wants(&[pair(&passes, OBJECT)]);
+    assert_eq!(stranger(&svc, "POST", &format!("/l/{ticket}/objects"), &body, T).status, 200, "its passes are those of before");
+    // A server that was not given the old one cannot know the ticket.
+    svc.cfg.lock().unwrap().token_masters = vec![new.entry().into()];
+    is_gone(&opens(), "no master that made it");
 }
 
 /// Once there are generations a row that no master signed is no key: whoever writes the database makes no link.
@@ -223,7 +288,7 @@ fn a_ticket_is_made_for_a_key_that_only_reads_and_not_past_its_end() {
     assert!(!readable(&r), "only what is under /l/ is for a page");
 }
 
-/// The database is asked for each try: a client has so many of them.
+/// A client has so many tries.
 #[test]
 fn tries_are_counted_and_the_page_can_read_that() {
     let (svc, _db) = paid_drive();

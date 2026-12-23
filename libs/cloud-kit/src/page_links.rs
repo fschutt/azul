@@ -8,6 +8,7 @@
 //! |---|---|
 //! | the password | the key: without it the link opens nothing. Whoever has the whole link can guess, at the cost of Argon2id |
 //! | the end | the bucket: the addresses are signed for at most seven days, and end with the key that signed them. For a link that lasts longer the token server, which signs addresses of a quarter of an hour ([`Signs::Server`]) |
+//! | the device | a link of the token server ends when the device that made it is removed from the drive |
 //! | "Stop" | the bucket. First the list of the files goes ([`close`]): nobody opens the link any more. Whoever opened it before may have kept the list, and with it the addresses of all its files: these work until their end, or until the key that signed them is taken back ([`MyLink::signer`]). A node of Azlin hears of that within half a minute, one that is cut off later |
 //!
 //! Beside each link lies a record of the owner, sealed with the drive's key ([`azul_storage::share_records`]):
@@ -45,7 +46,7 @@ const PROMISE_SECS: u64 = 86_400;
 /// How long a link that has ended is kept before its list is swept.
 const SWEEP_SECS: u64 = 3600;
 /// The same for a link with a key of its own, which works for whole days: until then somebody may still end the key
-/// ([`over`]), and afterwards it has ended by itself.
+/// ([`over`]), and afterwards it has ended by itself. A key without a link may work much longer (`Kept::key_ends`).
 const KEY_SWEEP_SECS: u64 = 86_400 + SWEEP_SECS;
 
 /// Who signs the addresses of a new link.
@@ -140,6 +141,9 @@ struct Kept {
     signer: Option<String>,
     #[serde(default)]
     served: bool,
+    /// When the key `signer` ends by itself: in a note about a key alone ([`promise`]), which stays until then.
+    #[serde(default)]
+    key_ends: Option<u64>,
 }
 
 impl Kept {
@@ -206,12 +210,13 @@ fn keep<D: Drive>(drive: &EncryptedDrive<D>, id: &KeyId, kept: &Kept) -> Result<
 
 /// Writes down that the key `signer` was made for a link that is not there yet. When the link never comes to be
 /// (the app is killed, the network goes), [`over`] names the key a day later, so that it takes no place for ever.
+/// The note stays until the key is taken back, or ends by itself at `key_ends`: a key of a year must not be forgotten.
 /// Answers the id of the note: [`stop`] takes it away, once the link is there or the key is taken back.
 ///
 /// # Errors
 ///
 /// What the bucket says.
-pub fn promise<D: Drive>(drive: &EncryptedDrive<D>, signer: &str) -> Result<String, DriveError> {
+pub fn promise<D: Drive>(drive: &EncryptedDrive<D>, signer: &str, key_ends: u64) -> Result<String, DriveError> {
     let id = ShareKey::generate().map_err(|e| invalid(e.to_string()))?.id();
     let made = now_unix();
     let kept = Kept {
@@ -226,6 +231,7 @@ pub fn promise<D: Drive>(drive: &EncryptedDrive<D>, signer: &str) -> Result<Stri
         hash: None,
         signer: Some(signer.to_string()),
         served: false,
+        key_ends: Some(key_ends),
     };
     keep(drive, &id, &kept)?;
     Ok(id.to_hex())
@@ -284,6 +290,7 @@ pub fn make<D: Drive>(
             hash: entries.first().filter(|_| one).map(|entry| entry.blake3),
             signer: wish.signer.map(ToString::to_string),
             served,
+            key_ends: None,
         };
         keep(drive, &shared.id, &kept)?;
         Ok(kept)
@@ -313,7 +320,8 @@ pub fn mine<D: Drive>(drive: &EncryptedDrive<D>) -> Result<Vec<MyLink>, DriveErr
     for (id, kept) in records {
         let closing = !there.contains(&id);
         let sweep = if kept.signer.is_some() { KEY_SWEEP_SECS } else { SWEEP_SECS };
-        if now.saturating_sub(kept.ends) > sweep || (closing && kept.signer.is_none()) {
+        let late = now.saturating_sub(kept.ends) > sweep && kept.key_ends.is_none_or(|ends| ends + CLOCKS_SECS < now);
+        if late || (closing && kept.signer.is_none()) {
             // The next look does it when this one cannot.
             let _ = revoke_share(drive.inner(), &id);
         } else if kept.ends + CLOCKS_SECS > now && !kept.promised() {

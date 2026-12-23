@@ -211,8 +211,9 @@ fn what_is_no_link_is_refused_and_leaves_nothing_behind() {
 #[test]
 fn a_key_whose_link_never_came_is_named_a_day_later() {
     let lab = Lab::new();
-    let note = promise(&lab.drive, "AZ7LOST").unwrap();
-    let kept = promise(&lab.drive, "AZ7KEY").unwrap();
+    let year = now_unix() + 366 * 86_400;
+    let note = promise(&lab.drive, "AZ7LOST", year).unwrap();
+    let kept = promise(&lab.drive, "AZ7KEY", year).unwrap();
     let made = lab.make(&["c.txt"], None).unwrap();
     let shown = || mine(&lab.drive).unwrap().into_iter().map(|link| link.id).collect::<Vec<_>>();
     assert_eq!((shown(), over(&lab.drive).unwrap()), (vec![made.id.clone()], vec![]));
@@ -227,6 +228,17 @@ fn a_key_whose_link_never_came_is_named_a_day_later() {
     let all = ids(lab.bucket.as_ref()).unwrap();
     assert!(all.len() == 3 && [&note, &kept, &made.id].iter().all(|id| all.contains(id)));
     assert_eq!(signer(&lab.drive, &note).unwrap().as_deref(), Some("AZ7LOST"));
+    // The key could not be taken back for a week: the note stays as long as the key works, and goes after it.
+    let id = KeyId::from_hex(&note).unwrap();
+    let mut old: Kept = serde_json::from_slice(&share_records::one(&lab.drive, &id).unwrap().unwrap()).unwrap();
+    old.ends = now_unix() - 7 * 86_400;
+    keep(&lab.drive, &id, &old).unwrap();
+    assert_eq!(shown(), [made.id.clone()]);
+    assert_eq!(over(&lab.drive).unwrap(), [(String::from("AZ7LOST"), note.clone())]);
+    old.key_ends = Some(now_unix() - CLOCKS_SECS - 1);
+    keep(&lab.drive, &id, &old).unwrap();
+    assert_eq!(shown(), [made.id.clone()]);
+    assert_eq!(over(&lab.drive).unwrap(), []);
 }
 
 /// It is counted before anything is done: each small file of a link gets an object of its own.

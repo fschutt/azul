@@ -19,6 +19,9 @@ class Bad extends Error {
   }
 }
 
+/** The storage takes the signed address no more. */
+class Over extends Bad {}
+
 const program = fetch(new URL("link_page.wasm", self.location.href))
   .then((reply) => {
     if (!reply.ok) throw new Bad("offline");
@@ -94,6 +97,7 @@ async function request(url, more, take) {
       reply = null;
     }
     const again = !reply || reply.status === 429 || reply.status >= 500;
+    if (reply?.status === 403) throw new Over("gone");
     if (!again) throw new Bad("gone");
     if (turn === 2) throw new Bad(reply || self.navigator.onLine === false ? "offline" : "gone");
     await pause(400 * 4 ** turn);
@@ -125,20 +129,34 @@ function tell(url, objects) {
 }
 
 /** The address of a file. Where the list has a pass in its place, the server of the link gives one for it, and at once for the
- * files behind it: whoever saves a folder needs them next. */
+ * files around it: whoever saves a folder needs those behind it next, and whoever looks at them goes either way. */
 async function addressOf(file) {
   const passOf = (at) => /^pass:([\w-]+):(.+)$/s.exec(urls[at] ?? "");
   if (!served || !passOf(file)) return urls[file];
-  const known = signed.get(file);
-  if (known && known.until > performance.now()) return known.url;
+  const good = (at) => (signed.get(at)?.until ?? 0) > performance.now();
+  if (good(file)) return signed.get(file).url;
   const files = [];
-  for (let at = file; at < urls.length && files.length < AT_ONCE; at += 1) if (passOf(at)) files.push(at);
+  // So few before it that the file itself is always one of them.
+  const first = Math.max(0, Math.min(file - AT_ONCE / 4, urls.length - AT_ONCE));
+  for (let at = first; at < urls.length && files.length < AT_ONCE; at += 1) if (passOf(at) && !good(at)) files.push(at);
   const begun = performance.now();
   const { addresses, secs } = await tell(`${address}/objects`, files.map((at) => [passOf(at)[2], passOf(at)[1]]));
   if (!Array.isArray(addresses) || addresses.length !== files.length) throw new Bad("gone");
   // Some seconds less than they work: a request that begins with one must not end behind it.
   files.forEach((at, n) => signed.set(at, { url: addresses[n], until: begun + Math.max(Number(secs) * 1000 - 30_000, 0) }));
-  return addresses[0];
+  return signed.get(file).url;
+}
+
+/** A part of the sealed object of a file. An address can be over before its time here: the clock of a page stands still while the
+ * computer sleeps. Then the server is asked once more. */
+async function partOf(file, from, length, object) {
+  try {
+    return await get(await addressOf(file), from, length, object);
+  } catch (error) {
+    if (!(error instanceof Over) || !signed.has(file)) throw error;
+    signed.clear();
+    return get(await addressOf(file), from, length, object);
+  }
 }
 
 /** The body, or `null` when it is longer than `most` bytes. */
@@ -227,7 +245,7 @@ const calls = {
       const { said, numbers } = ask(az, (out) => az.az_step(one.at, out));
       if (said === NEEDS) {
         const [from, length, object] = numbers;
-        const { whole, bytes } = await get(await addressOf(one.file), from, length, object);
+        const { whole, bytes } = await partOf(one.file, from, length, object);
         // It was closed while the bytes were on their way.
         if (!readings.has(reading)) throw new Bad("stopped");
         if (!bytes.length) throw new Bad("damaged");
