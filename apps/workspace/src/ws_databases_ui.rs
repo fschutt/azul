@@ -295,29 +295,23 @@ fn bind_form(st: &DatabasesUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, i
     rows
 }
 
-/// Form to set or rotate a secret value on a site host (strictly via stdin, wiped immediately).
+/// Form to set or rotate a secret value on the sites of a database (strictly via stdin, wiped immediately).
 fn rotate_form(st: &DatabasesUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, id: &str) -> Vec<Dom> {
     let mut rows: Vec<Dom> = said_words(f.notice).into_iter().collect();
-    if let Some(db) = model.database(id) {
-        if !db.bindings.is_empty() {
-            let chips: Vec<Dom> = db
-                .bindings
-                .iter()
-                .enumerate()
-                .map(|(i, b)| chip(app, &b.host, &format!("workspace-database-rotate-host-{i}"), act(DatabasesAct::PickHost(b.host.clone())), st.drafts.bind_host.eq_ignore_ascii_case(&b.host)))
-                .collect();
-            rows.push(pieces::flex_row("gap: 6px; flex-wrap: wrap;", chips));
-        }
+    let hosts: Vec<&str> = model.database(id).map(|db| db.bindings.iter().map(|b| b.host.as_str()).collect()).unwrap_or_default();
+    if hosts.is_empty() {
+        rows.push(field(
+            app,
+            key(DatabaseField::BindHost),
+            &st.drafts.bind_host,
+            "azworkspace-databases-bind-host",
+            "azworkspace-databases-bind-host-ph",
+            "workspace-database-bind-host",
+            "gap: 3px;",
+        ));
+    } else {
+        rows.push(plain(&t_args("azworkspace-databases-rotate-sites", &[("hosts", Arg::from(hosts.join(", ").as_str()))])).with_id("workspace-database-rotate-sites"));
     }
-    rows.push(field(
-        app,
-        key(DatabaseField::BindHost),
-        &st.drafts.bind_host,
-        "azworkspace-databases-bind-host",
-        "azworkspace-databases-bind-host-ph",
-        "workspace-database-bind-host",
-        "gap: 3px;",
-    ));
     rows.push(field(
         app,
         key(DatabaseField::SecretName),
@@ -412,12 +406,11 @@ fn statements_view(st: &DatabasesUi, model: &Workspace, f: &Facts<'_>, app: &Ref
 }
 
 fn chain_banner(summary: Option<&AuditSummary>, verify: Option<&AuditVerify>) -> Dom {
-    let (broken_at, intact) = match verify {
-        Some(v) => (v.broken_at, v.chain_intact_up_to),
-        None => match summary {
-            Some(s) => (s.broken_at, s.chain_intact_up_to),
-            None => (None, None),
-        },
+    let (broken_at, intact) = match (verify, summary) {
+        (Some(v), _) => (v.broken_at, v.chain_intact_up_to),
+        (None, Some(s)) => (s.broken_at, s.chain_intact_up_to),
+        // no answer is no green light
+        (None, None) => return muted(&t("azworkspace-databases-audit-unread")).with_id("workspace-database-audit-status"),
     };
     let (level, text) = if let Some(seq) = broken_at {
         (Level::Fail, t_args("azworkspace-databases-audit-tampered", &[("seq", Arg::from(seq))]))
@@ -462,7 +455,7 @@ fn audit_view(st: &DatabasesUi, f: &Facts<'_>, app: &RefAny, host: &str) -> Vec<
                 rows.push(plain(&line).with_id(format!("workspace-database-audit-entry-{i}").as_str()));
             }
         }
-    } else {
+    } else if f.running > 0 {
         rows.push(muted(&t("azworkspace-databases-audit-loading")));
     }
     if let Some((_, exported)) = &st.exported {
