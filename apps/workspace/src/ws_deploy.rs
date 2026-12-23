@@ -34,6 +34,7 @@ use crate::{
     ws_backends::Backends,
     ws_lines::{Line, Place},
     ws_notify::Outgoing,
+    ws_sign_out::Kind,
 };
 
 /// What lies over the Pages section for a call to the machines.
@@ -232,6 +233,16 @@ pub(crate) struct Job {
     call: Call,
     /// The networks to look at after the call.
     looks: Vec<String>,
+}
+
+impl Job {
+    /// What it does, as far as a sign-out goes.
+    pub(crate) const fn kind(&self) -> Kind {
+        match &self.call {
+            Call::Look => Kind::Looks,
+            Call::Deploy { .. } | Call::Rollout { .. } | Call::Preview { .. } | Call::Revoke { .. } | Call::Remove { .. } | Call::Pause { .. } | Call::Resend { .. } | Call::Sync { .. } | Call::Pin { .. } | Call::Memory { .. } => Kind::Changes,
+        }
+    }
 }
 
 #[derive(Clone)]

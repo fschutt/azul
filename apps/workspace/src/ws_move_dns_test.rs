@@ -588,3 +588,25 @@ fn the_card_is_offered_for_names_that_are_not_at_cloudflare_and_not_for_names_th
     ws.mover.known.insert("unknown.example".to_string(), CoreStep::Wait);
     assert!(offered(&ws, "unknown.example"), "a move that is known is always offered");
 }
+
+/// The sheet was closed while the work ran: its answer was thrown away, and with it that the state of the move is not on the disk.
+#[test]
+fn what_went_wrong_after_the_sheet_was_closed_is_told() {
+    let (mut ws, _world) = started();
+    let why = Words::new("azworkspace-move-session-write");
+    ws.mover.domain = "another.example".to_string();
+    for answer in [
+        Answer::Kept { domain: SHOP.to_string(), saved: Err(why.clone()) },
+        Answer::KeyKept { domain: SHOP.to_string(), result: Err(why.clone()) },
+        Answer::Failed { domain: SHOP.to_string(), why: why.clone(), phase: None },
+    ] {
+        ws.notice = None;
+        let next = apply(&mut ws, answer);
+        assert!(next.jobs.is_empty());
+        assert_eq!((ws.notice.as_ref(), ws.mover.problem.as_ref()), (Some(&why), None), "not on the sheet of another domain");
+        assert_eq!(ws.activity.first().map(|line| &line.words), Some(&why));
+    }
+    ws.notice = None;
+    apply(&mut ws, Answer::Kept { domain: SHOP.to_string(), saved: Ok(()) });
+    assert_eq!(ws.notice, None);
+}
