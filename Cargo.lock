@@ -1921,6 +1921,8 @@ dependencies = [
  "azlin-tls",
  "rustls",
  "rustls-rustcrypto-azul",
+ "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]
