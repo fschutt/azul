@@ -15,7 +15,7 @@ use azul_core::{
     dom::{DomId, DomNodeId, NodeId, OptionDomNodeId},
     events::{EventType, ProcessEventResult, SyntheticEvent},
     geom::LogicalPosition,
-    styled_dom::{DragState, NodeHierarchyItem},
+    styled_dom::{DragPseudoClass, NodeHierarchyItem},
     window::{OptionVirtualKeyCode, VirtualKeyCode, WindowPosition},
 };
 
@@ -206,7 +206,7 @@ impl Runner {
     /// `:drag-over` on a drop target (the dll's `SystemChange::SetDragOverState`).
     fn set_drag_over(&mut self, target: DomNodeId, active: bool) -> ProcessEventResult {
         match target.node.into_crate_internal() {
-            Some(node) => self.layout_window.change_drag_state(target.dom, node, DragState::DragOver, active),
+            Some(node) => self.layout_window.change_drag_state(target.dom, node, DragPseudoClass::DragOver, active),
             None => ProcessEventResult::DoNothing,
         }
     }

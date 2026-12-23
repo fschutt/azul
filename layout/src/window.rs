@@ -12599,7 +12599,7 @@ impl LayoutWindow {
         &mut self,
         dom_id: DomId,
         node: NodeId,
-        state: azul_core::styled_dom::DragState,
+        state: azul_core::styled_dom::DragPseudoClass,
         on: bool,
     ) -> azul_core::events::ProcessEventResult {
         use azul_core::events::ProcessEventResult;
@@ -12638,7 +12638,7 @@ impl LayoutWindow {
             .map(|drag| (drag.dom_id, drag.node_id));
         let shown = match dragged {
             Some((dom_id, node)) => {
-                self.change_drag_state(dom_id, node, azul_core::styled_dom::DragState::Dragging, true)
+                self.change_drag_state(dom_id, node, azul_core::styled_dom::DragPseudoClass::Dragging, true)
             }
             None => azul_core::events::ProcessEventResult::DoNothing,
         };
@@ -12648,14 +12648,14 @@ impl LayoutWindow {
     /// Ends the drag: the nodes it was about drop its states, what followed the pointer is painted where layout put it
     /// again, and the gesture manager lets the drag go.
     pub fn end_drag(&mut self) -> azul_core::events::ProcessEventResult {
-        use azul_core::{dom::OptionDomNodeId, events::ProcessEventResult, styled_dom::DragState};
+        use azul_core::{dom::OptionDomNodeId, events::ProcessEventResult, styled_dom::DragPseudoClass};
 
-        let mut held: Vec<(DomId, NodeId, DragState)> = Vec::new();
+        let mut held: Vec<(DomId, NodeId, DragPseudoClass)> = Vec::new();
         if let Some(drag) = self.gesture_drag_manager.get_drag_context().and_then(|drag| drag.as_node_drag()) {
-            held.push((drag.dom_id, drag.node_id, DragState::Dragging));
+            held.push((drag.dom_id, drag.node_id, DragPseudoClass::Dragging));
             if let OptionDomNodeId::Some(target) = drag.current_drop_target {
                 if let Some(node) = target.node.into_crate_internal() {
-                    held.push((target.dom, node, DragState::DragOver));
+                    held.push((target.dom, node, DragPseudoClass::DragOver));
                 }
             }
         }
