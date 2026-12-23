@@ -10,7 +10,7 @@ use std::{
 use crate::{
     app,
     error::{Result, SdtError},
-    hashed::{self, keep, Keep, Why},
+    hashed::{self, keep, Keep},
     pack_walk::{is_allowed, Walked},
     path::{content_type, is_page, names_file, secret_name},
     pattern::{expand, Pattern},
@@ -424,8 +424,8 @@ pub fn check_cache(ctx: &Ctx<'_>) -> Result<Vec<String>> {
             if let Some(path) = plain.first() {
                 let kept = keep(path, &meta.optimize.hashed_names);
                 let way = match kept {
-                    Keep::Ask(Why::Page) => "let the pattern hit no page, or use ttl = \"0\" with revalidate = true",
-                    Keep::Ask(Why::ReadByName | Why::Worker | Why::NoHash | Why::NotListed | Why::Off) | Keep::Hash(_) | Keep::Listed => {
+                    Keep::Ask(hashed::Why::Page) => "let the pattern hit no page, or use ttl = \"0\" with revalidate = true",
+                    Keep::Ask(hashed::Why::ReadByName | hashed::Why::Worker | hashed::Why::NoHash | hashed::Why::NotListed | hashed::Why::Off) | Keep::Hash(_) | Keep::Listed => {
                         "use ttl = \"0\" with revalidate = true, or list the folder of hashed files in [optimize] hashed_names = [\"/assets/*\"]"
                     }
                 };
