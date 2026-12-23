@@ -1,9 +1,14 @@
-//! What every PHP app gets besides its environment. PHP reads one more file before each script (`auto_prepend_file`): it makes `mail()` go
-//! to the mail door, and opens the addresses of the hosts that the version may reach through their proxy. It stands beside the secrets of the
-//! app, so it is written new at each start and is part of no version. Then it reads the file that the version itself names there.
+//! What every PHP app gets besides its environment, without a change of its files: one more file that PHP reads before each script
+//! (`auto_prepend_file`). It stands beside the secrets of the app, so it is written new at each start and is part of no version.
 //!
-//! This module knows no app by its name. What one app needs besides (the constants with the database, say) is a file of its version that
-//! comes from its template, and `run.processes` says whether several of its processes may work at once.
+//! - `mail()` hands its mail to the mail door ([`MAIL`]). PHP would start a program for it, and there is none in the sandbox.
+//! - What opens an address of `https` finds the proxy to the hosts that the version may reach ([`HOSTS`]).
+//! - The relay of the database knows a request by the user that its connection signs in with, and gives it the answers that were asked ahead for
+//!   it or that are kept for everybody ([`END`]): the variables with the user get this name for the request that runs.
+//!
+//! Then the file reads the one that the version itself names there. This module knows no app by its name. What one app needs besides (a WordPress
+//! has its database in constants and not in variables) is a file of its version that comes from its template, and `run.processes` says whether
+//! several of its processes may work at once.
 //!
 //! [`tuned`] gives every PHP app what a server needs. PHP keeps the files that it compiled in a cache of fixed size, and when that is full it
 //! compiles the rest again at each page (a shop with 21 plugins needs 180 MB for 5,900 files, PHP takes 128 by itself). The engine takes the
@@ -15,9 +20,13 @@
 
 use std::{fs, path::Path};
 
-use azlin_sdt::sitemeta_run::MountSource;
+use azlin_sdt::sitemeta_run::{MountSource, Processes};
 
-use crate::{engine::Engine, outside::AUTHORITIES_FILE, plan::Plan};
+use crate::{
+    engine::{Engine, DB_USER_ENV, URL_NAME, USER_NAMES},
+    outside::AUTHORITIES_FILE,
+    plan::Plan,
+};
 
 /// The name of the file in the folder of the secrets.
 pub static PREPEND_FILE: &str = "azl-prepend.php";
@@ -35,6 +44,8 @@ static CACHE_SIZE: &str = "opcache.memory_consumption";
 static AUTHORITIES: [&str; 2] = ["curl.cainfo", "openssl.cafile"];
 /// The MiB that PHP takes by itself for its cache of compiled files, and the most that it gets.
 const CACHE_MB: (u64, u64) = (128, 512);
+/// The setting by which the words of a command say that `mail()` is the one of the runner. PHP knows it for this file alone.
+static OWN_MAIL: &str = "azl.mail";
 /// The most bytes read of a settings file of PHP.
 const MAX_INI: u64 = 256 * 1024;
 
@@ -47,7 +58,7 @@ fn runs_php(plan: &Plan) -> bool {
 pub static SESSIONS: &str = "/run/sessions";
 
 /// Whether several processes of this version may work at the same moment. The version says that nothing is lost when two of them do
-/// (`run.processes`), and two things are looked at here: it is on the database of the relay, and each process finds the PHP sessions of the
+/// (`run.processes`), and two things are looked at here: its database is behind the relay, and each process finds the PHP sessions of the
 /// others. The engine has no file locks, so an app on a SQLite file, and one that says nothing, has one process.
 #[must_use]
 pub fn may_have_workers(plan: &Plan) -> bool {
@@ -74,30 +85,31 @@ enum Sessions {
     OfEachProcess,
 }
 
-/// Whether somebody waits for this request who writes, or who is signed in or has a cart. A reader gets most pages from the memory of the proxy.
-#[must_use]
-pub fn is_from_a_person(request: &crate::http::Request) -> bool {
-    static PEOPLE: [&str; 5] = ["wordpress_logged_in_", "wp_woocommerce_session_", "woocommerce_items_in_cart", "PHPSESSID", "laravel_session"];
-    !matches!(request.method.as_str(), "GET" | "HEAD" | "OPTIONS")
-        || request.target.split_once('?').is_some_and(|(_, query)| query.split('&').any(|part| part.starts_with("add-to-cart=")))
-        || request.headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("cookie")).flat_map(|(_, value)| value.split(';')).any(|cookie| PEOPLE.iter().any(|name| cookie.trim_start().starts_with(name)))
-}
-
-/// The file for this version; `None` for an app that is not PHP, and for one that has no way out of its sandbox.
+/// The file for this version; `None` for an app that is no PHP, for one that has no way out of its sandbox, and for one whose settings nobody can
+/// read here: they may name a first file of their own.
 #[must_use]
 pub fn prepend_for(plan: &Plan) -> Option<String> {
-    if (plan.relay.is_none() && plan.outside.is_none()) || !runs_php(plan) {
+    if !runs_php(plan) || (plan.relay.is_none() && plan.outside.is_none()) {
         return None;
     }
+    let found = settings(&plan.run.command, plan)?;
     let mut text = HEAD.to_string();
+    // A name that means something in the pattern is none that the proxy gives.
+    if let Some(user) = plan.relay.as_ref().map(|relay| relay.user.as_str()).filter(|user| !user.is_empty() && user.bytes().all(|byte| byte.is_ascii_alphanumeric())) {
+        let names: Vec<String> = [DB_USER_ENV].into_iter().chain(USER_NAMES).chain([URL_NAME]).map(|name| format!("'{name}'")).collect();
+        text.push_str(&NAME.replace("THE_USER_OF_THE_RELAY", user).replace("END_OF_THE_USER", END).replace("NAMES_WITH_THE_USER", &names.join(", ")));
+    }
     let has_hosts = plan.outside.as_ref().is_some_and(|outside| outside.hosts.is_some());
     for part in [plan.outside.is_some().then_some(MAIL), has_hosts.then_some(HOSTS)].into_iter().flatten() {
         text.push_str(part.trim_start_matches("<?php\n"));
     }
-    let chain = settings(&plan.run.command, plan).unwrap_or_default().prepend.filter(|path| !path.contains(['\'', '\\'])).map_or_else(String::new, |path| format!("require '{path}';\n"));
-    Some(format!("{text}{chain}"))
+    if let Some(path) = found.prepend.filter(|path| !path.contains(['\'', '\\'])) {
+        text.push_str(&format!("require '{path}';\n"));
+    }
+    Some(text)
 }
 
+/// The words take `mail` out of PHP and say so ([`OWN_MAIL`]): PHP has no second function with a name that it has itself.
 static MAIL: &str = include_str!("php_mail.php");
 static HOSTS: &str = include_str!("php_hosts.php");
 
@@ -112,11 +124,39 @@ static HEAD: &str = r"<?php
 })();
 ";
 
+/// The end of the user for the request that runs, as PHP says it: a page that is made for everybody gets the kept answers of the relay, and a request
+/// that has a name there the ones that were asked for it.
+static END: &str = r"($_SERVER['HTTP_X_AZPROXY_EVERYBODY'] ?? '') === '1' ? '.e' : (preg_match('/^[0-9a-f]{20}$/D', $_SERVER['HTTP_X_AZPROXY_AHEAD'] ?? '') === 1 ? '.' . $_SERVER['HTTP_X_AZPROXY_AHEAD'] : '')";
+
+/// The variables with the user get the name of the request. PHP gives them their old values when the request ends; here they never keep the name of an
+/// earlier one, whatever it does.
+static NAME: &str = r"// The relay of the database knows the request by its user.
+(static function (): void {
+    $end = END_OF_THE_USER;
+    foreach ([NAMES_WITH_THE_USER] as $name) {
+        $value = getenv($name);
+        $named = $value === false ? null : preg_replace('~^((?:mysql://)?THE_USER_OF_THE_RELAY)(?:\.[0-9a-z]+)?(?=:|$)~D', '${1}' . $end, $value);
+        if ($named === null || $named === $value) {
+            continue;
+        }
+        function_exists('putenv') && putenv($name . '=' . $named);
+        if (isset($_ENV[$name])) {
+            $_ENV[$name] = $named;
+        }
+        if (isset($_SERVER[$name])) {
+            $_SERVER[$name] = $named;
+        }
+    }
+})();
+";
+
 /// What the settings file of a command (`-c FILE`) and its own words (`-d NAME=VALUE`) say that matters here.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Settings {
     prepend: Option<String>,
     basedir: Option<String>,
+    /// The functions that the settings file takes out of PHP.
+    disabled: Option<String>,
     /// The settings among the ones of [`of_the_server`] that it names.
     named: Vec<String>,
 }
@@ -151,8 +191,7 @@ fn settings(words: &[String], plan: &Plan) -> Option<Settings> {
     } else if words.iter().any(|word| word.starts_with("-c") || word.starts_with("--php-ini")) {
         return None;
     }
-    // `-d NAME=VALUE` and `-dNAME=VALUE` are the same.
-    let own = words.iter().enumerate().filter_map(|(at, word)| word.strip_prefix("-d").and_then(|rest| if rest.is_empty() { words.get(at + 1).map(String::as_str) } else { Some(rest) }));
+    let own = own_settings(words).map(|(_, setting)| setting);
     found.named.extend(own.map(|setting| setting.split_once('=').unwrap_or((setting, ""))).map(|(name, value)| (name.trim(), value.trim())).filter(|(name, value)| of_the_server(name, value)).map(|(name, _)| name.to_string()));
     Some(found)
 }
@@ -174,6 +213,7 @@ fn read_settings(text: &str) -> Settings {
         match name.trim() {
             "auto_prepend_file" => found.prepend = value.filter(|value| value != "none"),
             "open_basedir" => found.basedir = value,
+            "disable_functions" => found.disabled = value,
             name if of_the_server(name, value.as_deref().unwrap_or_default()) => found.named.push(name.to_string()),
             _ => {}
         }
@@ -188,20 +228,53 @@ pub fn with_prepend(mut words: Vec<String>, plan: &Plan, secrets_dir: &Path) -> 
     if words.first().is_none_or(|word| word != "php") || !secrets_dir.join(PREPEND_FILE).is_file() {
         return words;
     }
-    // A command with folders or a first file of its own takes the last word of each. Without a database behind the relay it runs without this
-    // file: its mail is not set up for it, and its pages are there.
-    let names = |setting: &str| ["open_basedir=", "auto_prepend_file="].iter().any(|name| setting.trim_start().starts_with(name));
-    // `-d NAME=...` and `-dNAME=...`.
-    let has_own = words.iter().enumerate().any(|(at, word)| word.strip_prefix("-d").is_some_and(|rest| names(if rest.is_empty() { words.get(at + 1).map_or("", String::as_str) } else { rest })));
-    if plan.relay.is_none() && (has_own || settings(&words, plan).is_none()) {
+    // A command with folders or a first file of its own takes the last word of each, and nobody knows what is in a file that cannot be read here.
+    // It runs without this file: its pages are there, `mail()` is not set up for it, and its questions are not asked ahead.
+    if own_settings(&words).any(|(_, setting)| ["open_basedir=", "auto_prepend_file="].iter().any(|name| setting.starts_with(name))) {
         return words;
     }
-    let mut own = vec!["-d".to_string(), format!("auto_prepend_file={GUEST_SECRETS}/{PREPEND_FILE}")];
-    if let Some(basedir) = settings(&words, plan).unwrap_or_default().basedir.filter(|dirs| !covers(dirs, GUEST_SECRETS)) {
-        own.extend(["-d".to_string(), format!("open_basedir={basedir}:{GUEST_SECRETS}")]);
+    let Some(found) = settings(&words, plan) else { return words };
+    let file = format!("{GUEST_SECRETS}/{PREPEND_FILE}");
+    let mut own = vec![format!("auto_prepend_file={file}")];
+    if plan.outside.is_some() {
+        own.extend(without_mail(&mut words, &found));
     }
-    words.splice(1..1, own);
+    // The list of the version gets this one file, which holds no secret, and not the folder of the secrets.
+    if let Some(basedir) = found.basedir.filter(|dirs| !covers(dirs, &file)) {
+        own.push(format!("open_basedir={basedir}:{file}"));
+    }
+    words.splice(1..1, own.into_iter().flat_map(|setting| ["-d".to_string(), setting]));
     words
+}
+
+/// The settings among the words of a command, each with the place of its word: `-d NAME=...` and `-dNAME=...`.
+fn own_settings(words: &[String]) -> impl DoubleEndedIterator<Item = (usize, &str)> {
+    words.iter().enumerate().filter_map(move |(at, word)| match word.strip_prefix("-d")? {
+        "" => words.get(at + 1).map(|next| (at + 1, next.trim_start())),
+        rest => Some((at, rest.trim_start())),
+    })
+}
+
+/// The settings that take `mail` out of PHP, for the one of the runner to stand in its place. None of what the version takes out itself comes back,
+/// and one that takes `mail` out has none.
+fn without_mail(words: &mut [String], found: &Settings) -> Vec<String> {
+    static NAME: &str = "disable_functions=";
+    let last = own_settings(words).rev().find(|(_, setting)| setting.starts_with(NAME)).map(|(at, setting)| (at, setting[NAME.len()..].to_string()));
+    let list = last.as_ref().map_or_else(|| found.disabled.clone().unwrap_or_default(), |(_, list)| list.clone());
+    let is_plain = list.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_, ".contains(&byte));
+    if !is_plain || list.split([',', ' ']).any(|name| name.eq_ignore_ascii_case("mail")) {
+        return Vec::new();
+    }
+    let mark = format!("{OWN_MAIL}=1");
+    match last {
+        // The last word of a setting counts, so it stands there.
+        Some((at, _)) => {
+            words[at].push_str(",mail");
+            vec![mark]
+        }
+        None if list.is_empty() => vec![format!("{NAME}mail"), mark],
+        None => vec![format!("{NAME}{list},mail"), mark],
+    }
 }
 
 /// Whether the list of `open_basedir` lets PHP into this folder.

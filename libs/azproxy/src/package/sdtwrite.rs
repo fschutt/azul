@@ -160,6 +160,7 @@ pub fn sdt_toml(spec: &Spec<'_>) -> String {
     command.push(docroot.clone());
     command.push(format!("{docroot}/{ROUTER_NAME}"));
     text.push_str(&format!("\ncommand = {}\nport = \"auto\"\nworkdir = {}\nnetwork = \"loopback\"\n", list(&command), toml_string(&docroot)));
+    text.push_str(&frameworks::of_template(detection).run);
     let secrets = own(platform.map_or(&["DB_PASSWORD"], |platform| platform.secrets));
     text.push_str(&format!("# The names of the secrets the app reads with getenv(). Set each on the servers: azproxy set --site HOST --secret NAME --network NAME\n# DB_HOST, DB_PORT, DB_NAME, DB_USER and DB_PASSWORD get their values by themselves once the site has its database: azproxy relay bind\nsecrets = {}\n", list(&secrets)));
     let (memory, seconds) = platform.map_or((768, 30), |platform| (platform.memory_mb, platform.request_seconds));

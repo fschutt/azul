@@ -26,6 +26,8 @@ pub struct Start {
     pub escapes: bool,
     /// The variables of PHP 4 that the site reads (`HTTP_GET_VARS`), with what each is now.
     pub long_arrays: Vec<(String, String)>,
+    /// The file that the template of the app has for this ([`super::frameworks::of_template`]), by its name in the app folder.
+    pub of_template: Option<&'static str>,
     /// The prepend file of the old server, run last.
     pub then: Option<String>,
 }
@@ -52,7 +54,7 @@ impl Start {
     /// Whether there is anything to do besides the prepend file of the old server.
     #[must_use]
     pub fn is_needed(&self) -> bool {
-        !self.server_vars.is_empty() || !self.lines.is_empty() || !self.folders.is_empty() || self.library.is_some() || !self.long_arrays.is_empty()
+        !self.server_vars.is_empty() || !self.lines.is_empty() || !self.folders.is_empty() || self.library.is_some() || !self.long_arrays.is_empty() || self.of_template.is_some()
     }
 }
 
@@ -89,6 +91,9 @@ pub fn start_php(start: &Start) -> String {
     }
     for (old, new) in &start.long_arrays {
         out.push_str(&format!("${old} = &${new};\n"));
+    }
+    if let Some(name) = start.of_template {
+        out.push_str(&format!("require __DIR__ . {};\n", php_string(&format!("/{name}"))));
     }
     if let Some(path) = &start.then {
         out.push_str(&format!("require {};\n", php_string(path)));

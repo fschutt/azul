@@ -140,6 +140,7 @@ pub static TEMPLATES: [Template; 12] = [
         files: &[
             TemplateFile { path: "azproxy.json", text: include_str!("../templates/wordpress/azproxy.json") },
             TemplateFile { path: "app/azrun.ini", text: include_str!("../templates/wordpress/app/azrun.ini") },
+            TemplateFile { path: "app/azrun-wordpress.php", text: include_str!("../templates/wordpress/app/azrun-wordpress.php") },
             TemplateFile { path: "app/azrun-router.php", text: include_str!("../templates/wordpress/app/azrun-router.php") },
             TemplateFile { path: "app/wp-config.php", text: include_str!("../templates/wordpress/app/wp-config.php") },
             TemplateFile { path: "app/wp-content/mu-plugins/azrun.php", text: include_str!("../templates/wordpress/app/wp-content/mu-plugins/azrun.php") },

@@ -682,6 +682,10 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
         if outcome.old_php.code == OldCode::LookedAt {
             start.add_legacy(&outcome.old_php.facts, used_lenient, outcome.old_php.escapes);
         }
+        if let Some((name, text)) = frameworks::of_template(&outcome.detection).first {
+            write(&app_dir.join(name), text.as_bytes())?;
+            start.of_template = Some(name);
+        }
         if start.library.is_some() {
             write(&app_dir.join(compat::LIBRARY_NAME), compat::LIBRARY.as_bytes())?;
         }

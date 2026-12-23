@@ -1,8 +1,8 @@
 <?php
 // The mail() of PHP starts a program that is not in the sandbox. This one hands the mail to the mail door of the app runner, and from there it
 // goes to the mail server that the owner of the site set. An app that speaks SMTP itself finds the door in its environment. The runner takes
-// mail() out of PHP for it (disable_functions); where it cannot, PHP has its own.
-if ((int) getenv('SMTP_PORT') !== 0 && !function_exists('mail')) {
+// mail() out of PHP for it (disable_functions) and says so in azl.mail. PHP reads this file twice for some requests.
+if (!function_exists('mail') && function_exists('get_cfg_var') && get_cfg_var('azl.mail') === '1') {
     function mail($to, $subject, $message, $additional_headers = [], $additional_params = '')
     {
         $door = null;
@@ -85,8 +85,8 @@ if ((int) getenv('SMTP_PORT') !== 0 && !function_exists('mail')) {
             $answer = rtrim($got);
             return $answer !== '' && $answer[0] === $digit;
         };
-        $password = trim((string) @file_get_contents('/run/secrets/SMTP_PASSWORD'));
-        if (!$hears('2') || !$hears('2', 'EHLO localhost') || !$hears('2', 'AUTH PLAIN ' . base64_encode("\0" . getenv('SMTP_USER') . "\0$password")) || !$hears('2', 'MAIL FROM:<>')) {
+        $login = base64_encode("\0" . getenv('SMTP_USER') . "\0" . getenv('SMTP_PASSWORD'));
+        if (!$hears('2') || !$hears('2', 'EHLO localhost') || !$hears('2', "AUTH PLAIN $login") || !$hears('2', 'MAIL FROM:<>')) {
             return $failed($answer);
         }
         $taken = 0;

@@ -38,6 +38,7 @@ pub mod limits;
 pub mod logs;
 pub mod mounts;
 pub mod outside;
+pub mod people;
 pub mod phpwire;
 pub mod plan;
 pub mod ports;

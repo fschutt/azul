@@ -100,6 +100,24 @@ impl Default for RunLimits {
     }
 }
 
+/// How many processes of one version may work at the same moment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Processes {
+    One,
+    /// Two of them write to no file that both have, so nothing is lost: the app keeps its data in its database. The runner still looks whether the
+    /// database is behind the proxy and whether each process finds the sessions of the others.
+    Several,
+}
+
+/// What the cookies of the app say of who sends them. A cookie that is in neither list, and that no counting script sets, may be a sign-in.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Cookies {
+    /// The ones that say who is signed in. A request that has one of them is known by these alone, whatever else changes.
+    pub person: Vec<String>,
+    /// The ones that may change a page and do not say who somebody is: a cart, a language.
+    pub visitor: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Run {
     pub program: Program,
@@ -109,6 +127,8 @@ pub struct Run {
     pub overlap: bool,
     /// The proxy asks the database ahead for a person who is signed in.
     pub ask_ahead: bool,
+    pub cookies: Cookies,
+    pub processes: Processes,
     pub server: bool,
     /// The hosts outside of the sandbox that the app reaches, each at port 443. The proxy connects to them for it, and to no other.
     pub reach: Vec<String>,
@@ -225,7 +245,7 @@ pub struct LimitRule {
     pub app_only: bool,
 }
 
-pub(crate) static RUN_KEYS: [(&str, &str); 16] = [
+pub(crate) static RUN_KEYS: [(&str, &str); 18] = [
     ("runtime", "runtime = { tool = \"php\", version = \"8.3.2102\", sha256 = \"sha256-...\" }"),
     ("module", "module = \"files/app.wasm\""),
     ("command", "command = [\"php\", \"-S\", \"127.0.0.1:${PORT}\", \"-t\", \"/app\"]"),
@@ -236,6 +256,8 @@ pub(crate) static RUN_KEYS: [(&str, &str); 16] = [
     ("overlap", "overlap = false"),
     ("server", "server = true"),
     ("ask_ahead", "ask_ahead = false"),
+    ("cookies", "cookies = { person = [\"sid\"], visitor = [\"currency\"] }"),
+    ("processes", "processes = \"several\""),
     ("secrets", "secrets = [\"WP_SECRET\"]"),
     ("env", "[run.env]"),
     ("limits", "limits = { memory_mb = 512 }"),
@@ -255,6 +277,7 @@ static LIMITS_KEYS: [(&str, &str); 9] = [
     ("start_seconds", "start_seconds = 60"),
     ("drain_seconds", "drain_seconds = 30"),
 ];
+static COOKIES_KEYS: [(&str, &str); 2] = [("person", "person = [\"sid\"]"), ("visitor", "visitor = [\"currency\"]")];
 static MOUNT_KEYS: [(&str, &str); 8] = [
     ("guest", "guest = \"/data/db\""),
     ("from", "from = \"tree\""),
@@ -322,14 +345,15 @@ pub(crate) static RELAY_KEYS: [(&str, &str); 14] = [
     ("allow_write", "allow_write = true"),
 ];
 
-/// Names of cookies that carry a login or a session, which an `allow_cookies` entry must not match (a page made for one visitor
-/// would be shown to the others).
-static SESSION_COOKIES: [&str; 12] = [
+/// Names of cookies of a page that is one visitor's own, though they do not say who he is: `allow_cookies` must not match them either.
+static OWN_PAGE_COOKIES: [&str; 2] = ["comment_author_0a1b2c", "wp_woocommerce_session_0a1b2c"];
+
+/// Names of cookies that carry a login or a session, which an entry of `allow_cookies` (a page made for one visitor would be shown to the
+/// others) or of `cookies.visitor` must not match.
+static SESSION_COOKIES: [&str; 10] = [
     "wordpress_logged_in_0a1b2c",
     "wordpress_sec_0a1b2c",
     "wp-postpass_0a1b2c",
-    "comment_author_0a1b2c",
-    "wp_woocommerce_session_0a1b2c",
     "PHPSESSID",
     "laravel_session",
     "sessionid",
@@ -445,6 +469,12 @@ pub(crate) fn parse_run(rd: &Rd<'_>) -> Result<Run> {
     let reach = parse_hosts(rd)?;
     let overlap = rd.bool_opt("overlap")?.unwrap_or(false);
     let ask_ahead = rd.bool_opt("ask_ahead")?.unwrap_or(true);
+    let cookies = parse_cookies(rd)?;
+    let processes = match rd.str_opt("processes")? {
+        None | Some("one") => Processes::One,
+        Some("several") => Processes::Several,
+        Some(other) => return Err(rd.fail("sdt-toml-value", "processes", format!("processes = {other:?} is one or several"))),
+    };
     let secrets = rd.strs_opt("secrets", 64, 64)?.unwrap_or_default();
     for (at, name) in secrets.iter().enumerate() {
         if !name_ok(name, 64, true) {
@@ -465,7 +495,7 @@ pub(crate) fn parse_run(rd: &Rd<'_>) -> Result<Run> {
     if workdir != "/" && !mounts.iter().any(|mount| workdir == mount.guest || workdir.starts_with(&format!("{}/", mount.guest.trim_end_matches('/')))) {
         return Err(rd.fail("sdt-toml-value", "workdir", format!("workdir {workdir} lies in no mount: it is a folder inside one of the guest paths of [[run.mount]]")));
     }
-    Ok(Run { program, command, port, workdir: workdir.to_string(), overlap, ask_ahead, server, reach, secrets, env, limits, mounts, jobs, setup })
+    Ok(Run { program, command, port, workdir: workdir.to_string(), overlap, ask_ahead, cookies, processes, server, reach, secrets, env, limits, mounts, jobs, setup })
 }
 
 /// The hosts of `reach` in `[run]`: HTTPS at port 443, each once.
@@ -561,6 +591,25 @@ fn parse_limits(rd: &Rd<'_>) -> Result<RunLimits> {
         return Err(table.fail("sdt-toml-value", "site_memory_mb", format!("site_memory_mb = {all} is less than memory_mb = {}: it is the memory of all processes of the app together, and the first one needs its own", limits.memory_mb)));
     }
     Ok(limits)
+}
+
+fn parse_cookies(rd: &Rd<'_>) -> Result<Cookies> {
+    let Some(table) = rd.table_opt("cookies", &COOKIES_KEYS)? else { return Ok(Cookies::default()) };
+    let list = |key: &str| -> Result<Vec<String>> {
+        let list = table.strs_opt(key, 64, 256)?.unwrap_or_default();
+        glob_ok(&table, key, &list)?;
+        if let Some(all) = list.iter().find(|name| matches!(name.as_str(), "" | "*")) {
+            return Err(table.fail("sdt-toml-value", key, format!("{all:?} in {key} is no name of a cookie")));
+        }
+        Ok(list)
+    };
+    let cookies = Cookies { person: list("person")?, visitor: list("visitor")? };
+    for name in &cookies.visitor {
+        if let Some(known) = SESSION_COOKIES.iter().find(|known| glob_matches(name, known)) {
+            return Err(table.fail("sdt-toml-value", "visitor", format!("{name} would match the cookie {known} of a login or a session: remove it")));
+        }
+    }
+    Ok(cookies)
 }
 
 fn parse_mounts(rd: &Rd<'_>) -> Result<Vec<Mount>> {
@@ -725,7 +774,7 @@ fn glob_ok(rd: &Rd<'_>, key: &str, list: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// Whether a name of `ignore_query`, `bypass_query` or `allow_cookies` (a name, a prefix `name*` or a suffix `*name`) takes `text`.
+/// Whether a name of `ignore_query`, `bypass_query`, `allow_cookies` or `cookies` (a name, a prefix `name*` or a suffix `*name`) takes `text`.
 #[must_use]
 pub fn glob_matches(pattern: &str, text: &str) -> bool {
     match (pattern.strip_suffix('*'), pattern.strip_prefix('*')) {
@@ -765,7 +814,7 @@ pub(crate) fn parse_app_cache(rd: &Rd<'_>) -> Result<AppCache> {
         crate::pattern::Pattern::parse(pattern).map_err(|why| rd.fail("sdt-toml-value", "bypass", why))?;
     }
     for allowed in &allow_cookies {
-        if let Some(name) = SESSION_COOKIES.iter().find(|name| glob_matches(allowed, name)) {
+        if let Some(name) = SESSION_COOKIES.iter().chain(&OWN_PAGE_COOKIES).find(|name| glob_matches(allowed, name)) {
             return Err(rd.fail("sdt-toml-value", "allow_cookies", format!("{allowed} would match the cookie {name} of a login or a session and show one visitor's page to others: remove it")));
         }
     }

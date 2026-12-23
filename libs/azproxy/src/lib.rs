@@ -38,6 +38,7 @@ pub mod app_jobs;
 pub mod autoback;
 pub mod approval;
 pub mod args;
+pub mod backstage;
 pub mod bring;
 pub mod builds;
 pub mod catchup;

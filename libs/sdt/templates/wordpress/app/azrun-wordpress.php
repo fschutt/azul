@@ -13,14 +13,12 @@
     if ((string) getenv('AZL_DB_HOST') === '') {
         return;
     }
-    $password = @file_get_contents('/run/secrets/AZL_DB_PASSWORD');
     $values = [
         'DB_ENGINE' => 'mysql',
         'DB_HOST' => (string) getenv('AZL_DB_HOST'),
         'DB_NAME' => (string) getenv('AZL_DB_NAME'),
-        // A page that is made for everybody gets the kept answers of the relay, and a request that has a name there the ones that were asked for it.
-        'DB_USER' => (string) getenv('AZL_DB_USER') . (($_SERVER['HTTP_X_AZPROXY_EVERYBODY'] ?? '') === '1' ? '.e' : (preg_match('/^[0-9a-f]{20}$/D', $_SERVER['HTTP_X_AZPROXY_AHEAD'] ?? '') === 1 ? '.' . $_SERVER['HTTP_X_AZPROXY_AHEAD'] : '')),
-        'DB_PASSWORD' => $password === false ? (string) getenv('AZL_DB_PASSWORD') : trim($password),
+        'DB_USER' => (string) getenv('AZL_DB_USER'),
+        'DB_PASSWORD' => (string) getenv('AZL_DB_PASSWORD'),
     ];
     foreach ($values as $name => $value) {
         defined($name) || define($name, $value);
@@ -61,7 +59,7 @@
         $mailer->SMTPAuth = true;
         $mailer->AuthType = 'PLAIN';
         $mailer->Username = (string) getenv('SMTP_USER');
-        $mailer->Password = trim((string) @file_get_contents('/run/secrets/SMTP_PASSWORD'));
+        $mailer->Password = (string) getenv('SMTP_PASSWORD');
         $mailer->SMTPSecure = '';
         $mailer->SMTPAutoTLS = false;
         // The sender is the one of the owner. The address that WordPress makes up when nobody set one is no address to answer to.
