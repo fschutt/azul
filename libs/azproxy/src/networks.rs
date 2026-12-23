@@ -220,7 +220,7 @@ pub fn for_each_at_once<T: Send>(servers: &[String], out: &mut dyn Write, err: &
         for (_, said, warned) in written.iter().filter(|(name, _, _)| name == server) {
             // drop: a reader that went away ends no command that is under way, and the rows say what came of it
             let _ = err.write_all(warned);
-            // drop: as above
+            // drop: a reader that went away ends no command, as with the line before
             let _ = out.write_all(said);
         }
     }
