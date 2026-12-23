@@ -323,7 +323,8 @@ impl GitRepo {
 
 fn git_in(root: &Path, args: &[&str], envs: &[(&str, &Path)], stdin: Option<&[u8]>) -> Result<String, String> {
     let mut command = Command::new("git");
-    command.arg("-C").arg(root).args(args).stderr(Stdio::piped()).stdout(Stdio::piped());
+    // a look at the files starts the program that this setting names, and a job can have written the settings
+    command.args(["-c", "core.fsmonitor=false", "-C"]).arg(root).args(args).stderr(Stdio::piped()).stdout(Stdio::piped());
     for (name, value) in envs {
         command.env(name, value);
     }

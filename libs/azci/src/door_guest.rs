@@ -216,6 +216,19 @@ impl Provider for Away {
     }
 }
 
+/// A door for the packages of an image: it leads to `hosts` and nowhere else, knows no secret and answers for nobody. With the variables by which
+/// apt finds it.
+pub fn for_packages(hosts: &[&str], seconds: u64) -> Result<(Door, Vec<(String, String)>), String> {
+    let rules = crate::azci_json::Rules { derived: hosts.iter().map(|host| (*host).to_string()).collect(), ..Default::default() };
+    let (vault, _) = Vault::new(&Values::default(), &BTreeMap::new(), BTreeSet::new())?;
+    let setup = Setup { rules, vault: Arc::new(vault), own: Own::default(), provider: None, world: Box::new(Web::new(&[])?), log: None, token: door_secrets::word("ghs_")?, straight: true, public_only: true };
+    let door = Door::open("the image of the boxes", seconds, setup)?;
+    let pass = door.step(1, "packages", false, false)?;
+    let proxy = format!("http://azci:{}@{}", pass.word.trim_start_matches("Bearer "), door.address());
+    let variables = PROXIES[..2].iter().chain([&PLAIN_PROXY]).map(|name| ((*name).to_string(), proxy.clone())).collect();
+    Ok((door, variables))
+}
+
 impl Keeper {
     /// Takes the secrets of a job apart, and opens its door. The second part is what the job gets, with a token for GitHub that is worth
     /// something at this door only.
@@ -407,8 +420,8 @@ fn words_of_the_repository(root: &Path, repository: &str, values: &Values) -> BT
 }
 
 fn stands_in_files(root: &Path, value: &str) -> bool {
-    use std::{io::Write, process::{Command, Stdio}};
-    let child = Command::new("git").arg("-C").arg(root).args(["grep", "-F", "-q", "-f", "-"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    use std::{io::Write, process::Stdio};
+    let child = crate::own_lane::git_command(root).args(["grep", "-F", "-q", "-f", "-"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
     let Ok(mut child) = child else { return false };
     let sent = child.stdin.take().is_some_and(|mut pipe| pipe.write_all(format!("{value}\n").as_bytes()).is_ok());
     child.wait().is_ok_and(|status| status.success()) && sent
