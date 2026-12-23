@@ -63,7 +63,7 @@ pub fn place_of(text: &str) -> Result<Folder, String> {
 // what is kept in the folder of the run
 
 /// Where the log of a job of the run is kept.
-fn log_file(dir: &Path, id: &str) -> PathBuf {
+pub fn log_file(dir: &Path, id: &str) -> PathBuf {
     dir.join("logs").join(format!("{}.log", slug(id)))
 }
 
@@ -130,6 +130,15 @@ fn row_of(value: &Value) -> Result<FileRow, String> {
     Ok(FileRow { path: path.to_string(), bytes: value["s"].as_u64().ok_or("a file of the list has no size")?, digest: digest.to_string() })
 }
 
+/// Takes the log of an unchanged job from the run that it passed in, unless it is here or gone there.
+pub fn take_old_log(dir: &Path, older: &str, id: &str) -> Result<(), String> {
+    let (kept, log) = (log_file(&dir.with_file_name(older), id), log_file(dir, id));
+    if log.is_file() || !kept.is_file() {
+        return Ok(());
+    }
+    crate::private::make_folder(&dir.join("logs")).and_then(|()| masked_copy(&kept, &log, &[])).map_err(|e| io_error(&log, &e))
+}
+
 /// Writes the list of what the run made. The logs are masked in place first.
 pub fn write_list(dir: &Path, run: Code, event: &str, entries: &[Entry], done: &[Done], hidden: &[String]) -> Result<Value, String> {
     let mut jobs = Vec::new();
@@ -148,9 +157,8 @@ pub fn write_list(dir: &Path, run: Code, event: &str, entries: &[Entry], done: &
             | Final::LeftOut(..)
             | Final::Blocked(_) => None,
         };
-        if let Some(kept) = older.as_ref().map(|run| log_file(&dir.with_file_name(run), &entry.id)).filter(|kept| kept.is_file() && !log.is_file()) {
-            crate::private::make_folder(&dir.join("logs")).map_err(|e| io_error(&log, &e))?;
-            masked_copy(&kept, &log, &[]).map_err(|e| io_error(&log, &e))?;
+        if let Some(older) = &older {
+            take_old_log(dir, older, &entry.id)?;
         }
         // one that failed can have ended before it had a job, and one that passed has one
         let ran = done.end.has_a_log() && (done.end.starts_the_next() || done.job.is_some());
