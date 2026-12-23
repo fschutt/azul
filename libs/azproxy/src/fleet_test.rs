@@ -237,6 +237,21 @@ fn a_server_that_leaves_is_in_no_network_and_may_come_back_with_a_new_key() {
     let mesh = home.network("mesh").unwrap();
     assert_eq!((mesh.members, mesh.epoch, home.names()), (vec!["vps1".to_string()], 4, vec!["vps1".to_string()]), "the next page is sealed under a new key");
     assert!(nobody.scripts().is_empty(), "the server is not asked, and no list was ever signed here");
+    // the servers answer again after the removal, and no other command names the one that is gone
+    let (servers, owner) = crate::scripted::Servers::new(&["one", "three", "two"], NOW);
+    let renew = |server: &str| proxylist::renew(&servers, &owner, "main", server, |_: &str| Vec::new(), NOW, &mut OsRng, &mut Vec::new(), &mut Vec::new());
+    owner.save_network(&Network { name: "main".to_string(), epoch: 1, members: vec!["one".to_string(), "three".to_string(), "two".to_string()] }).unwrap();
+    assert!(matches!(renew("one"), proxylist::Renewed::Signed(_)));
+    for name in ["one", "three", "two"] {
+        servers.silence(name, true);
+    }
+    assert_eq!(leave(&servers, &owner, "three", NOW).unwrap(), ["one", "two"], "nobody was told, and it can be let go of all the same");
+    assert_eq!((owner.names(), owner.network("main").unwrap().members), (vec!["one".to_string(), "two".to_string()], vec!["one".to_string(), "two".to_string()]));
+    for name in ["one", "three", "two"] {
+        servers.silence(name, false);
+    }
+    assert!(matches!(renew("two"), proxylist::Renewed::Signed(done) if done.failed.is_empty() && done.list.members.len() == 2));
+    assert_eq!(servers.held("one").unwrap(), (2, vec!["one".to_string(), "two".to_string()]));
     // the same address with another host key: it is confirmed like any new server, and vps1 keeps its key
     let again = Scripted::on("203.0.113.11", 22, 9).answering(vec![output(0, &answer(&public(), "", ""), "")]);
     adopt_at(&again, &home, &Address { login: "root@203.0.113.11".to_string(), ..address(&again) }, &Instance::default(), Some("vps2"), NOW).unwrap();
