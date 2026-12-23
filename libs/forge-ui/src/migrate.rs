@@ -14,6 +14,7 @@ use azul::{
     widgets::{Button, ButtonType},
 };
 use azul_appkit::{
+    help::with_help,
     l10n::{t, t_args, Arg},
     pieces,
 };
@@ -686,13 +687,12 @@ pub fn migrate_dom(view: &MigrateView, now_ms: i64, wide: bool, bound: &Bound) -
         }
     }
     page.push(
-        pieces::text(t_args(
-            "azforge-migrate-title",
-            &[("repo", Arg::from(view.repo.full()))],
-        ))
-        .with_css("font-size: 22px; font-weight: bold; display: block; margin-top: 12px;"),
+        with_help(
+            pieces::text(t_args("azforge-migrate-title", &[("repo", Arg::from(view.repo.full()))])).with_css("font-size: 22px; font-weight: bold;"),
+            "azforge-migrate-intro",
+        )
+        .with_css("margin-top: 12px;"),
     );
-    page.push(muted(t("azforge-migrate-intro")).with_css("display: block; margin-top: 4px;"));
     page.push(step_row(view, bound));
     page.push(match view.step {
         MigrateStep::Source => source_step(view, bound),

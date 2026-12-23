@@ -57,10 +57,10 @@ fn the_public_line_offers_the_sign_in() {
     let source = Source::Public { host: String::from("github.com"), quota: Some((57, 60)) };
     assert_eq!(
         source.text(NOW),
-        "Public view of github.com. 57 of 60 requests left. Sign in for more."
+        "Public view of github.com. 57 of 60 requests left. Sign in to see more."
     );
     let bare = Source::Public { host: String::from("github.com"), quota: None };
-    assert_eq!(bare.text(NOW), "Public view of github.com. Sign in for more.");
+    assert_eq!(bare.text(NOW), "Public view of github.com. Sign in to see more.");
 }
 
 #[test]
@@ -70,13 +70,13 @@ fn the_offline_line_of_the_picture() {
     let source = Source::Offline { host: String::from("github.com"), drained_ms: drained };
     assert_eq!(
         source.text(NOW),
-        "Offline copy from this repository (refs/azlin). Last drained from github.com on 2026-12-08."
+        "Offline copy. Last synced with github.com on 2026-12-08."
     );
     assert_eq!(source.tone(), Tone::Wait);
     let never = Source::Offline { host: String::from("github.com"), drained_ms: None };
     assert_eq!(
         never.text(NOW),
-        "Offline copy from this repository (refs/azlin). Never drained from github.com."
+        "Offline copy. Never synced with github.com."
     );
 }
 
@@ -84,7 +84,7 @@ fn the_offline_line_of_the_picture() {
 fn the_warnings_say_what_to_do() {
     let _words = in_english();
     let attention = Source::NeedsAttention { host: String::from("github.com"), login: String::from("acme-dev") };
-    assert_eq!(attention.text(NOW), "The sign-in of acme-dev on github.com needs your attention.");
+    assert_eq!(attention.text(NOW), "Check the sign-in of acme-dev on github.com.");
     assert_eq!(attention.tone(), Tone::Warn);
     let limited = Source::Limited { host: String::from("github.com"), resets_in_secs: Some(601) };
     assert_eq!(limited.text(NOW), "The request limit of github.com is reached. It resets in 11 minutes.");
@@ -93,7 +93,7 @@ fn the_warnings_say_what_to_do() {
     let unknown = Source::Limited { host: String::from("github.com"), resets_in_secs: None };
     assert_eq!(unknown.text(NOW), "The request limit of github.com is reached.");
     let gone = Source::Unreachable { host: String::from("github.com"), loaded_ms: Some(NOW - 180_000) };
-    assert_eq!(gone.text(NOW), "Could not reach github.com. Showing what was loaded 3 minutes ago.");
+    assert_eq!(gone.text(NOW), "Could not reach github.com. Last loaded 3 minutes ago.");
     let never = Source::Unreachable { host: String::from("github.com"), loaded_ms: None };
     assert_eq!(never.text(NOW), "Could not reach github.com.");
 }
