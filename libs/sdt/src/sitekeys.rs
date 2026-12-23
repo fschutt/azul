@@ -159,8 +159,9 @@ static RUNTIME: [Key; 3] = [
     key("sha256", "sha256- and 64 hexadecimal digits.", Shape::Text("sha256-57e4456fecc2bd3bdc6805e45127cb4e580933d5d87dbc99d65769c179b03da0")).needed(),
 ];
 
-static RUN_LIMITS: [Key; 8] = [
-    key("memory_mb", "The memory of the whole engine process. Default: 512.", Shape::Int(16, 65_536, 1024)),
+static RUN_LIMITS: [Key; 9] = [
+    key("memory_mb", "The memory of each process of the app, the engine included. Default: 512.", Shape::Int(16, 65_536, 1024)),
+    key("site_memory_mb", "The memory of all processes of the app together. Without it the share of the server for all apps counts.", Shape::Int(16, 1_048_576, 4096)),
     key("request_seconds", "Default: 60.", Shape::Int(1, 3600, 60)),
     key("body_mb", "The largest upload. Default: 64.", Shape::Int(1, 4096, 64)),
     key("concurrency", "Requests at the same time. Default: 1.", Shape::Int(1, 256, 1)),
@@ -230,7 +231,7 @@ static REDIRECT: [Key; 3] = [
 
 static REWRITE: [Key; 3] = [
     key("from", "The path that is asked for.", Shape::Text("/*")).needed(),
-    key("to", "The path that answers.", Shape::Text("/index.html")).needed(),
+    key("to", "The path that answers. The name of a file that is not there (/app.js) gets a 404 and never a page, unless only_if_missing is false.", Shape::Text("/index.html")).needed(),
     key("only_if_missing", "false: also when there is a file at the path. Default: true.", Shape::Flag(true)),
 ];
 

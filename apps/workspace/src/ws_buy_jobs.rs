@@ -28,6 +28,7 @@ use azworkspace_core::{
 use crate::{
     ws_buy::{Books, Expiry, KeyState, Seller, SELLERS},
     ws_buy_fakes::BuyServices,
+    ws_sign_out::Kind,
 };
 
 /// The entry of the key store that holds the key of Cloudflare for buying. The key of Epik is the
@@ -74,6 +75,17 @@ pub(crate) enum Job {
     Expiry { env: Env, names: Vec<String> },
     /// Keeps the limits of the spending in the folder of the workspace; `said` is what the cut said.
     Limits { env: Env, settings: BuySettings, said: Option<Words> },
+}
+
+impl Job {
+    /// What it does, as far as a sign-out goes.
+    pub(crate) const fn kind(&self) -> Kind {
+        match self {
+            Job::Limits { .. } => Kind::Writes,
+            Job::Load { .. } | Job::Look { .. } | Job::Keys { .. } | Job::Check { .. } | Job::Poll { .. } | Job::Expiry { .. } => Kind::Looks,
+            Job::Key { .. } | Job::Forget { .. } | Job::Place { .. } | Job::Dismiss { .. } => Kind::Changes,
+        }
+    }
 }
 
 /// What became of a typed key.

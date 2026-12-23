@@ -79,7 +79,7 @@ impl Workspace {
     /// A workspace with the files git tracks in `checkout`.
     pub fn new(store: &Store, checkout: &Path, like: &Spec, name: &str) -> Result<Workspace, String> {
         let spec = Spec { command: name.to_string(), engine: like.engine, ..Spec::default() };
-        let job = runner::prepare(store, &spec, |work| runner::copy_checkout(checkout, work))?;
+        let job = runner::prepare(store, &spec, crate::rights::Asked::Judged, |work| runner::copy_checkout(checkout, work))?;
         let shared = job.make_shared().map_err(|e| format!("the folders of job {}: {e}", job.code))?;
         // the steps run in guests of their own: this job has started when its workspace is ready
         let mut state = State::new(Status::Running);
@@ -93,15 +93,20 @@ impl Workspace {
     }
 
     /// Records how the whole run came out, so that `status` does not show the workspace as preparing for ever.
-    pub fn finish(&self, passed: bool) {
-        let mut state = State::new(if passed { Status::Passed } else { Status::Failed });
+    pub fn finish(&self, status: Status) {
+        let mut state = State::new(status);
         state.started_ms = match self.job.state().started_ms {
             0 => now_ms(),
             began => began,
         };
         state.ended_ms = now_ms();
         let _ = self.job.write_state(&state);
-        drop_work_of_passed(&self.job, passed, "the run passed; its files went to the step cache and the --collect folder");
+        let is_over = match status {
+            Status::Passed | Status::Partly => true,
+            // somebody may look into the files of one that did not
+            Status::Failed | Status::Cancelled | Status::Lost | Status::Preparing | Status::Running => false,
+        };
+        drop_work_of_passed(&self.job, is_over, "the run is over; its files went to the step cache and the --collect folder");
     }
 
     /// Runs `command` in a guest on a copy of the workspace, and puts what it wrote into the workspace. A step that fails
@@ -125,7 +130,7 @@ impl Workspace {
         // a step whose result is dropped leaves nothing in the folders that the others share
         let shared = carry.then(|| self.shared.clone());
         let spec = Spec { command: command.to_string(), trace, shared, ..like.clone() };
-        let job = runner::prepare(store, &spec, |work| copy_tree(&self.work(), work))?;
+        let job = runner::prepare(store, &spec, crate::rights::Asked::Judged, |work| copy_tree(&self.work(), work))?;
         // until its files are in the workspace no sweep takes them, however full the disk is
         let _hold = crate::retention::Hold::on(&job);
         let before = scan(&job.work());

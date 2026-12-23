@@ -115,7 +115,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Found on the server"
+        "text": "Found on server"
       },
       {
         "op": "assert_response",

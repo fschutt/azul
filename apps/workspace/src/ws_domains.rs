@@ -152,8 +152,9 @@ pub(crate) fn names_of(m: &Manager, app: &RefAny, domain: &str) -> Vec<Dom> {
             Some(adv) => (adv.zone_text.clone(), t(&adv.zone_hint.key)),
             None => (ws_dns::zone_file(domain, &records), t("azworkspace-adv-zone-hint")),
         };
-        children.push(code_block("workspace-zone-text", &text));
+        children.push(heading(&t("azworkspace-adv-zone")));
         children.push(muted(&hint));
+        children.push(code_block("workspace-zone-text", &text));
     } else if let (true, Some(adv)) = (view.advanced, &view.adv) {
         children.push(adv_table(ws, app, adv));
         children.push(muted(&ws_look::say(&adv.summary)));

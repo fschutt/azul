@@ -12,7 +12,7 @@ reaches them through `adb reverse`, the Simulator shares the loopback.
     2. The phone is set up through its own pages, as a person does it: Settings > Meetings has the name,
        the address of the meetings service (it must answer) and the relay (Custom, the address of the
        local one).
-    3. The phone joins with the meeting's link in the "Join with a link or a code" field, looks at the
+    3. The phone joins with the meeting's link in the "Join with link or code" field, looks at the
        waiting room, and enters the call.
     4. Over a window of seconds the phone's own report says what it received from each peer (pictures
        a second, size, newest time, pitch of the sound, level, samples against the sample rate); Ada's

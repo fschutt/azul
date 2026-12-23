@@ -155,15 +155,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Add 6 lines"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "Paste the zone file of the old provider."
+        "text": "Add 6 DNS records"
       },
       {
         "op": "assert_response",
@@ -319,7 +311,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The file holds"
+        "text": "The file has"
       },
       {
         "op": "assert_response",
@@ -419,7 +411,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Add 6 lines at Cloudflare"
+        "text": "Add 6 DNS records at Cloudflare"
       },
       {
         "op": "assert_response",
@@ -427,7 +419,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Each line goes in as “DNS only”."
+        "text": "Each one is “DNS only”"
       },
       {
         "op": "assert_response",
@@ -435,7 +427,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "A line with another value is not changed."
+        "text": "DNS records that are at Cloudflare already do not change."
       },
       {
         "op": "assert_response",
@@ -535,7 +527,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Go on to the name servers"
+        "text": "Next: name servers"
       },
       {
         "op": "assert_response",
@@ -615,7 +607,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Turn it off at your registrar first."
+        "text": "Turn it off at your registrar first"
       },
       {
         "op": "assert_response",

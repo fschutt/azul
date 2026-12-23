@@ -125,6 +125,8 @@ fn a_key_names_a_label_or_a_line_under_one_by_its_last_part() {
         "azapp-login-lead",
         "azapp-drive-hint",
         "azapp-card-desc",
+        "azapp-title-sub",
+        "azapp-drive-why",
     ] {
         assert!(is_explainer_key(key), "{key}");
         assert!(!is_label_key(key), "{key}");
@@ -133,6 +135,7 @@ fn a_key_names_a_label_or_a_line_under_one_by_its_last_part() {
         "azapp-send",
         "azapp-title-missing",
         "azapp-notes",
+        "azapp-drive-info",
         "azapp-table",
     ] {
         assert!(!is_label_key(key) && !is_explainer_key(key), "{key}");
@@ -231,6 +234,45 @@ fn a_button_is_short() {
     );
     assert_eq!(shown_len("Open { $name }"), 4);
     assert_eq!(shown_len("Speichern für später"), 20);
+}
+
+#[test]
+fn an_article_in_a_button_or_a_title_is_seen() {
+    for text in [
+        "Add the lines",
+        "Pick up a paid drive",
+        "The Azlin apps are installed",
+        "Take it out",
+        "Send\n    { $n ->\n        [one] One ticket\n       *[other] All the tickets\n    }",
+    ] {
+        assert!(has_article(text, Lang::En), "{text}");
+    }
+    for text in ["Add DNS records", "Thereafter", "Plan A-1", "Remove { $the }", "Add A record", "Edit items"] {
+        assert!(!has_article(text, Lang::En), "{text}");
+    }
+    for text in ["Den Server löschen", "Ein Ticket senden", "Jetzt die Einträge prüfen", "Der Server"] {
+        assert!(has_article(text, Lang::De), "{text}");
+    }
+    // what a preposition or a comma asks for, and what joins two nouns, is no such article
+    for text in [
+        "Zurück zu den Domains",
+        "Aus der Liste entfernen",
+        "Agenten, die Läufe senden dürfen",
+        "Adresse des Servers",
+        "Adresse der Seite",
+        "Seit dem Update",
+        "Entfernen (aus der Liste)",
+        "Server löschen",
+    ] {
+        assert!(!has_article(text, Lang::De), "{text}");
+    }
+    // only a button, a title and another label are asked
+    let read = entries("a-x-title = The end\na-go = Add the page\na-text = The page is gone.\n");
+    let buttons = std::iter::once("a-go".to_string()).collect();
+    assert_eq!(
+        with_article(&read, Lang::En, &buttons),
+        ["a-x-title", "a-go"]
+    );
 }
 
 #[test]

@@ -43,8 +43,8 @@ fn words(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| s.to_string()).collect()
 }
 
-fn step(number: usize, state: &str, exit: Option<i32>, guest: Option<Code>, label: &str) -> StepLine {
-    StepLine { number, state: state.to_string(), ms: 1200, exit, job: guest, label: label.to_string() }
+fn step(number: usize, end: StepEnd, exit: Option<i32>, guest: Option<Code>, label: &str) -> StepLine {
+    StepLine { number, end: Some(end), ms: 1200, exit, job: guest, reason: String::new(), label: label.to_string() }
 }
 
 fn snap(status: Status, exit: Option<i32>, steps: Vec<StepLine>) -> Snapshot {
@@ -116,20 +116,26 @@ fn watch_needs_no_job_and_has_no_any() {
 
 #[test]
 fn a_step_line_survives_its_text_and_a_half_written_line_is_not_read() {
-    let line = step(7, "failed", Some(2), Some(c(31)), "Run the tests\twith a tab");
+    let line = step(7, StepEnd::Failed, Some(2), Some(c(31)), "Run the tests\twith a tab");
     let parsed = StepLine::parse(line.to_text().trim_end()).unwrap();
     assert_eq!(parsed.label, "Run the tests with a tab");
-    assert_eq!((parsed.number, parsed.exit, parsed.job, parsed.state.as_str()), (7, Some(2), Some(c(31)), "failed"));
-    let none = StepLine::parse(&step(1, "skipped", None, None, "x").to_text()).unwrap();
+    assert_eq!((parsed.number, parsed.exit, parsed.job, parsed.end), (7, Some(2), Some(c(31)), Some(StepEnd::Failed)));
+    let none = StepLine::parse(&step(1, StepEnd::Skipped, None, None, "x").to_text()).unwrap();
     assert_eq!((none.exit, none.job), (None, None));
+    // every end goes through the file, with its cause, and one that this azci does not know is no pass
+    for end in StepEnd::all() {
+        assert_eq!(StepLine::parse(step(1, end, None, None, "x").to_text().trim_end()).unwrap().end, Some(end));
+    }
+    let unknown = StepLine::parse("4\tgreen as can be\t12\t-\t-\t\tDeploy").unwrap();
+    assert_eq!((unknown.end, unknown.event_word()), (None, Some("ended in a way that this azci does not know")));
     assert_eq!(StepLine::parse("3\tpassed\t12"), None);
-    assert_eq!(StepLine::parse("three\tpassed\t12\t-\t-\tlabel"), None);
+    assert_eq!(StepLine::parse("three\tpassed\t12\t-\t-\t\tlabel"), None);
 
     let store = store("steps-file");
     let job = job(&store, "job build", Status::Running, None, 0);
     assert!(read_steps(&job).is_empty());
-    append_step(&job, &step(1, "passed", Some(0), Some(c(8)), "Build")).unwrap();
-    append_step(&job, &step(2, "skipped", None, None, "Maybe")).unwrap();
+    append_step(&job, &step(1, StepEnd::Passed, Some(0), Some(c(8)), "Build")).unwrap();
+    append_step(&job, &step(2, StepEnd::Skipped, None, None, "Maybe")).unwrap();
     let mut file = fs::OpenOptions::new().append(true).open(job.steps_path()).unwrap();
     file.write_all(b"3\tpassed\t1").unwrap();
     let steps = read_steps(&job);
@@ -213,9 +219,9 @@ fn a_failed_step_of_a_workflow_job_is_named_and_its_log_is_the_log_of_its_guest(
     let before = job(&store, "cargo fmt", Status::Passed, Some(0), 400);
     let guest = job(&store, "cargo build", Status::Failed, Some(2), 4000);
     fs::write(guest.log_path(), "compiling\nerror: no such crate\n").unwrap();
-    append_step(&workflow, &step(1, "provided", None, None, "Check out")).unwrap();
-    append_step(&workflow, &step(2, "passed", Some(0), Some(before.code), "Fonts")).unwrap();
-    append_step(&workflow, &step(3, "failed", Some(2), Some(guest.code), "Build the binary")).unwrap();
+    append_step(&workflow, &step(1, StepEnd::Provided, None, None, "Check out")).unwrap();
+    append_step(&workflow, &step(2, StepEnd::Passed, Some(0), Some(before.code), "Fonts")).unwrap();
+    append_step(&workflow, &step(3, StepEnd::Failed, Some(2), Some(guest.code), "Build the binary")).unwrap();
     let found = digest(&store, &workflow, &workflow.state()).unwrap();
     assert_eq!(found.step, "Build the binary");
     assert_eq!(found.number, Some(3));
@@ -302,15 +308,15 @@ fn each_change_of_a_job_is_told_once_and_in_order() {
     let mut seen = Seen { what: "cargo test".to_string(), ..Seen::default() };
     assert_eq!(events(&mut seen, &snap(Status::Preparing, None, vec![])), vec![Event::Queued]);
     assert!(events(&mut seen, &snap(Status::Preparing, None, vec![])).is_empty());
-    let one = step(1, "passed", Some(0), Some(c(4)), "Build");
+    let one = step(1, StepEnd::Passed, Some(0), Some(c(4)), "Build");
     assert_eq!(
         events(&mut seen, &snap(Status::Running, None, vec![one.clone()])),
         vec![Event::Started, Event::Step { number: 1, word: "done", ms: 1200, label: "Build".to_string() }]
     );
     assert!(events(&mut seen, &snap(Status::Running, None, vec![one.clone()])).is_empty());
     // a step that was left out ends in no time and is not worth a line; one that failed is
-    let skipped = step(2, "skipped", None, None, "Maybe");
-    let failed = step(3, "failed", Some(2), Some(c(5)), "cargo test");
+    let skipped = step(2, StepEnd::Skipped, None, None, "Maybe");
+    let failed = step(3, StepEnd::Failed, Some(2), Some(c(5)), "cargo test");
     let steps = vec![one.clone(), skipped, failed];
     assert_eq!(
         events(&mut seen, &snap(Status::Running, None, steps.clone())),
@@ -329,7 +335,7 @@ fn a_job_that_is_found_ended_says_how_it_ended_and_nothing_before() {
     let mut seen = Seen::default();
     assert_eq!(events(&mut seen, &snap(Status::Passed, Some(0), vec![])), vec![Event::Finished { status: Status::Passed, ms: 5400 }]);
     let mut seen = Seen::default();
-    let not_run = step(4, "not run", None, None, "Deploy");
+    let not_run = step(4, StepEnd::Held, None, None, "Deploy");
     assert_eq!(
         events(&mut seen, &snap(Status::Passed, Some(0), vec![not_run])),
         vec![Event::Step { number: 4, word: "not run", ms: 1200, label: "Deploy".to_string() }, Event::Finished { status: Status::Passed, ms: 5400 }]
@@ -407,8 +413,8 @@ fn a_log_of_one_line_is_called_the_last_line() {
 fn watching_ends_when_the_jobs_have_ended_and_comes_back_when_the_time_is_out() {
     let store = store("watch");
     let workflow = job(&store, "job build", Status::Passed, Some(0), 5000);
-    append_step(&workflow, &step(1, "passed", Some(0), Some(c(2)), "Build")).unwrap();
-    append_step(&workflow, &step(2, "skipped", None, None, "Maybe")).unwrap();
+    append_step(&workflow, &step(1, StepEnd::Passed, Some(0), Some(c(2)), "Build")).unwrap();
+    append_step(&workflow, &step(2, StepEnd::Skipped, None, None, "Maybe")).unwrap();
     let mut lines = Vec::new();
     let ended = watch_jobs(&[workflow.clone()], false, None, &mut |line: String| lines.push(line));
     assert!(ended);

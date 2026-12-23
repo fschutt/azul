@@ -137,7 +137,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "What the role Member allows"
+        "text": "Rights of the role Member"
       },
       {
         "op": "assert_response",

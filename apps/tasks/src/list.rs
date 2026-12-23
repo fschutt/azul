@@ -133,7 +133,7 @@ pub fn view(s: &Tasks, app: &RefAny, now: NaiveDateTime) -> Dom {
     if let Some(banner) = reminder_banner(s, app, now) {
         pane.add_child(banner);
     }
-    for problem in [&s.load_error, &s.files.last_error] {
+    for problem in [&s.reading.words(), &s.files.last_error] {
         if !problem.is_empty() {
             pane.add_child(
                 Dom::create_div().with_css(BAR_ROW).with_child(
@@ -302,7 +302,7 @@ fn quick_chips(s: &Tasks, app: &RefAny, now: NaiveDateTime) -> Option<Dom> {
 
 /// The sections, or the view's empty state.
 fn body(s: &Tasks, app: &RefAny, now: NaiveDateTime) -> Dom {
-    if !s.loaded {
+    if !s.reading.is_over() {
         return ShellEmptyState::create(label("aztasks-reading-your-tasks")).with_icon("hourglass_empty").dom();
     }
     // The planned month or the board, when the view shows one (`layouts.rs`).

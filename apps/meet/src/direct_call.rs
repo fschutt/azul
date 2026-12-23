@@ -283,6 +283,7 @@ fn on_expect(s: &mut MeetState, handle: u64, peer: RosterPeer) -> bool {
 /// screen, without a meetings service.
 fn start_call(s: &mut MeetState, handle: u64, person: RosterPeer, words: String) -> bool {
     if !s.direct.in_call {
+        closing::call_begins(s);
         s.direct.in_call = true;
         s.direct.open = false;
         s.direct.words = words.clone();

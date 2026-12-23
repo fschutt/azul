@@ -347,6 +347,7 @@ azmail-server-mode-on = Mail from this account now leaves through { $host }.
 azmail-server-mode-password = Mail from this account now leaves through { $host }. Enter the mailbox password under Account Settings, Sending.
 azmail-server-login-differs = Your mail server names the login “{ $login }” for this mailbox. AzMail signs in with the address only, so this account still sends from this computer.
 azmail-server-elsewhere = The team’s drive names the mail server { $server }, which is not at your domain. This account keeps sending as before.
+azmail-server-not-saved = The team’s mail server could not be taken into the account: { $why }
 azmail-server-file-problem = The file about your mail server in the drive cannot be used: { $why }. The account sends as before.
 azmail-reading-server-password = Reading the mailbox password from the system keyring…
 azmail-keyring-no-server-password = The system keyring has no mailbox password for this account ({ $outcome }): mail waits in the Outbox until you enter it under Account Settings, Sending.
@@ -621,6 +622,19 @@ azmail-sync-auth = the server refused the sign-in: { $detail }
 azmail-sync-protocol = unexpected server response: { $detail }
 azmail-sync-storage = could not write the mail folder: { $detail }
 azmail-sync-stopped = stopped
+azmail-sync-drafts-not-filed = Your drafts are not on the server: { $why }
+azmail-sync-old-drafts-stay = Old versions of your drafts are still on the server: { $why }
+azmail-sync-sent-not-filed = Sent mail is missing from the server's Sent folder: { $why }
+azmail-sync-sent-twice = Some sent mail is listed twice: { $why }
+azmail-sync-no-folders = The folders on this computer could not be created: { $why }
+azmail-sync-not-given = { $count ->
+    [one] The server did not give out 1 message. The next Send/Receive asks for it again.
+   *[other] The server did not give out { $count } messages. The next Send/Receive asks for them again.
+ }
+azmail-sync-too-large = { $count ->
+    [one] 1 message is too large for AzMail and stays on the server.
+   *[other] { $count } messages are too large for AzMail and stay on the server.
+ }
 azmail-sent-notice = Sent: { $subject }
 
 ## AzMail's own refusals: a folder command it will not run, and a command that stopped (SyncError::Refused)
@@ -658,6 +672,7 @@ azmail-mailto-cut = The link contained more text than a message allows; the exce
 azmail-more-attachments = ({ $count } more attachments)
 azmail-sidebar-up-to-date = Up to date
 azmail-sidebar-failed = Failed
+azmail-sidebar-partly = Incomplete
 
 azmail-notice-sync-running = Send/Receive is running: try again when it is done.
 azmail-notice-no-such-folder = The server has no such folder.
@@ -671,9 +686,8 @@ azmail-imap-hold-refused = { $count ->
    *[other] The server no longer has { $count } messages you have, and they were left in their folders because { $why }: a later Send/Receive that can date them takes them out of the folders.
  }
 azmail-imap-problem = The server did not take a change in { $folder }: { $why }
+azmail-imap-sweep-failed = Old removed mail could not be cleaned up on this computer: { $why }
 azmail-cmd-save-attachment = Save as...
-azmail-notice-attachment-saved = Saved { $name }
-azmail-notice-attachment-not-saved = The attachment was not saved.
 azmail-option-recent-only = Download only recent mail at first (a year, 5000 messages a folder)
 azmail-option-notify = Notifications for new mail
 azmail-option-notify-content = Show sender and subject
@@ -847,7 +861,12 @@ azmail-rules-then-delete = delete it
 azmail-rules-then-forward = forward it to { $address }
 azmail-rules-summary = If the message { $when }, { $then }.
 azmail-rules-done = Rules: { $moved } filed, { $marked } marked, { $deleted } deleted.
+azmail-rules-server-only = { $count ->
+    [one] 1 message was not forwarded or tagged: only the mail server can do that.
+   *[other] { $count } messages were not forwarded or tagged: only the mail server can do that.
+ }
 azmail-rules-problem = The rules did not run: { $why }
+azmail-rules-folder-gone = A rule files mail in “{ $folder }”, but the folder does not exist. The mail stays in the Inbox.
 azmail-ai-done = On-device sorting: { $labelled } labeled, { $categorised } sorted into a category, { $suggested } suggested.
 azmail-ai-problem = The on-device sorting did not run: { $why }
 azmail-ai-remote-problem = The sorting with { $provider } did not run: { $why }

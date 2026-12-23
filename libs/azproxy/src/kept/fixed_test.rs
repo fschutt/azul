@@ -66,3 +66,11 @@ fn the_runtime_is_held_whatever_its_size_and_once_for_all_sites() {
     drop((first, second, one, two));
     assert_eq!(pins.size(), (0, 0), "nobody holds it any more");
 }
+
+#[test]
+fn a_script_of_the_version_before_is_still_given_by_a_site_with_a_page_for_every_address() {
+    let dir = TempDir::new("kept");
+    let site = version(&dir, 1, &text("static", "[[rewrite]]\nfrom = \"/*\"\nto = \"/index.html\"\n"), &[("index.html", b"x"), ("404.html", b"none")]);
+    assert!(outlives(&site, "/assets/about.0123456789abcdef.js"));
+    assert!(!outlives(&site, "/index.html") && !outlives(&site, "/about"));
+}

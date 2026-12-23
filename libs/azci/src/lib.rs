@@ -55,6 +55,7 @@ mod atoms;
 mod compiled;
 mod context_pack;
 mod encoding;
+mod end;
 mod engine;
 pub mod engine_embedded;
 mod event;
@@ -140,6 +141,8 @@ mod location;
 mod loopback;
 mod lost;
 mod retention;
+pub mod refusal;
+pub mod rights;
 pub mod mesh;
 mod job_memory;
 mod metrics;
@@ -234,6 +237,7 @@ mod tools;
 mod tools_list;
 pub mod update;
 pub mod update_record;
+mod upload_paths;
 mod workaround;
 mod workaround_cmd;
 mod workflow;
@@ -427,6 +431,9 @@ pub fn command(args: &[String]) -> Result<u8, String> {
             let mut spec = run.spec.clone();
             spec.command = tool_use::received_command(&spec.command);
             spec.variables.extend(node::unpack_variables(&runner::read_stdin_start(run.var_bytes)?)?);
+            // before a program or a file is looked for: who sends it, what it is, and which secrets came with it
+            rights::admit(rights::Asked::By(rights::Origin::Ssh), &spec.command)?;
+            rights::admit_secrets(&secrets)?;
             // a native step runs the program of this node's list outside the engine
             if native_linux::is_step(&spec.command) {
                 native_linux::Place::of(&store).admit(&native_linux::Step::parse(&spec.command)?)?;
@@ -434,7 +441,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
                 runner::find_wasmer(&store)?;
                 tool_use::judge_handed(&store, &spec.tools)?;
             }
-            let job = runner::start_from(&store, &spec, &secrets, "ssh", runner::unpack_stdin)?;
+            let job = runner::start_from(&store, &spec, &secrets, rights::Origin::Ssh, runner::unpack_stdin)?;
             say(&job.code.to_string());
         }
         "status" if rest.is_empty() => list(&store, &agent::caller(), None),
@@ -754,14 +761,14 @@ fn run(store: &Store, args: &[String], node: Option<&str>) -> Result<u8, String>
     let copy = |work: &Path| runner::copy_checkout(&checkout, work);
     let job = match node {
         None if run.native => {
-            let job = runner::prepare(store, &run.spec, |_| Ok(()))?;
+            let job = runner::prepare(store, &run.spec, rights::Asked::By(rights::Origin::Here), |_| Ok(()))?;
             own_lane::note_command(&job, &here)?;
             runner::note_origin(&job, "local")?;
             runner::note_repo(&job, &here)?;
             job
         }
         None => {
-            let job = runner::prepare(store, &run.spec, copy)?;
+            let job = runner::prepare(store, &run.spec, rights::Asked::By(rights::Origin::Here), copy)?;
             runner::note_origin(&job, "local")?;
             runner::note_repo(&job, &checkout)?;
             job
@@ -1030,8 +1037,11 @@ fn exit_code(state: &State) -> u8 {
             .and_then(|c| u8::try_from(c).ok())
             .filter(|c| *c != 0)
             .unwrap_or(1),
-        Status::Cancelled => 130,
-        _ => 1,
+        Status::Partly => end::LEFT_OUT_EXIT,
+        Status::Cancelled => end::CANCELLED_EXIT,
+        Status::Lost => 1,
+        // it has not ended: whoever asks for its exit code has none to go by
+        Status::Preparing | Status::Running => 1,
     }
 }
 
@@ -1123,6 +1133,10 @@ fn split_over_nodes(store: &Store, names: &[String], args: &[String]) -> Result<
     for name in &names {
         nodes.push(nodes::ssh_of(store, name)?);
     }
+    // the steps that run on this machine; a node judges its own
+    for step in steps.iter().filter(|step| names.is_empty() || is_native(step)) {
+        rights::admit(rights::Asked::By(rights::Origin::Here), &profile::parse(step).command)?;
+    }
     let checkout = runner::checkout_root()?;
     github::add(&mut like.variables, &checkout);
     like.tools = tool_use::fetch_for_job(store, &tool_names, &mut wanted)?;
@@ -1137,7 +1151,7 @@ fn split_over_nodes(store: &Store, names: &[String], args: &[String]) -> Result<
         command: format!("split over {place}"),
         ..Spec::default()
     };
-    let result = runner::prepare(store, &record, |work| runner::copy_checkout(&checkout, work))?;
+    let result = runner::prepare(store, &record, rights::Asked::Judged, |work| runner::copy_checkout(&checkout, work))?;
     let results = result.work();
     if names.is_empty() {
         runner::announced(store)?;
@@ -1304,7 +1318,7 @@ impl split::Jobs for Detached<'_> {
         let spec = Spec { command: command.to_string(), ..self.like.clone() };
         // the splitter starts the steps in the order of the file, one call for each
         self.started += 1;
-        let code = runner::start_in(self.store, &spec, &self.secrets, "local", Some(&self.checkout), |work| {
+        let code = runner::start_in(self.store, &spec, &self.secrets, rights::Origin::Here, Some(&self.checkout), |work| {
             runner::copy_checkout(&self.checkout, work)
         })
         .map(|job| job.code)?;

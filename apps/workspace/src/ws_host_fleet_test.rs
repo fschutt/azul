@@ -86,7 +86,7 @@ fn a_new_server_is_looked_at_and_what_runs_there_is_taken_over() {
     let mut ws = window();
     ws.services.backends.fleet = std::sync::Arc::new(azworkspace_core::fleet_fake::FakeFleet::new().running_on("203.0.113.10"));
     let id = add(&mut ws, "one", "203.0.113.10");
-    assert!(says(&ws, &id).contains("Not looked at yet") && !says(&ws, &id).contains("Not installed"));
+    assert!(says(&ws, &id).contains("Not checked yet") && !says(&ws, &id).contains("Not installed"));
     look(&mut ws, &id);
     let server = ws.workspace.server(&id).expect("the server");
     assert_eq!(server.programs.iter().map(|p| p.version.as_str()).collect::<Vec<_>>(), ["azproxy 0.2.0"]);

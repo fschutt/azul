@@ -1,6 +1,6 @@
 //! The runs of this machine for a window on another one: `azci __runs look N | steps CODE | log CODE BYTES | stop CODE`.
 //!
-//! The answer is one JSON object on stdout with `"v": 1`. Exit 0: the answer. Exit 4: this machine has no such run or job, and `error` says so. Any
+//! The answer is one JSON object on stdout with `"v": 2`. Exit 0: the answer. Exit 4: this machine has no such run or job, and `error` says so. Any
 //! other exit, or an answer without `v`: the program is too old for the question, or it could not read its folder. How much one answer holds
 //! is limited here, whatever is asked for.
 
@@ -13,7 +13,7 @@ use crate::{
 };
 
 /// The version of the answer.
-const VERSION: u64 = 1;
+const VERSION: u64 = 2;
 /// The most runs of one answer.
 pub const MOST_RUNS: usize = 60;
 /// The most names of failed tests of one job.
@@ -42,7 +42,7 @@ fn run_json(run: &RunRow) -> Value {
         .collect();
     json!({
         "code": run.code, "title": run.title, "repository": run.repository, "branch": run.branch, "commit": run.commit, "subject": run.subject,
-        "state": run.standing.word(), "started_ms": run.started_ms, "seconds": run.seconds, "jobs": jobs,
+        "state": run.standing.word(), "started_ms": run.started_ms, "seconds": run.seconds, "jobs": jobs, "notes": run.notes,
     })
 }
 
@@ -80,7 +80,7 @@ pub fn answer(store: &Store, words: &[&str]) -> Result<(Value, u8), String> {
         }
         ["steps", code] if there(code) => {
             let found = job_steps(store, code);
-            let steps: Vec<Value> = found.steps.iter().map(|s| json!({"number": s.number, "label": s.label, "state": s.standing.word(), "ms": s.ms, "code": s.code})).collect();
+            let steps: Vec<Value> = found.steps.iter().map(|s| json!({"number": s.number, "label": s.label, "state": s.standing.word(), "ms": s.ms, "code": s.code, "reason": s.reason})).collect();
             (json!({"v": VERSION, "steps": steps, "failed": found.failed, "failed_more": found.failed_more}), 0)
         }
         ["log", code, most] if there(code) => {
@@ -161,6 +161,7 @@ pub fn parse_runs(answer: &str) -> Result<Vec<RunRow>, String> {
                         reason: text(&job["reason"]),
                     })
                     .collect(),
+                notes: run["notes"].as_array().into_iter().flatten().take(runs_view::MOST_NOTES).map(text).collect(),
             })
         })
         .collect())
@@ -184,6 +185,7 @@ pub fn parse_steps(answer: &str) -> Result<JobSteps, String> {
                 standing: Standing::named(step["state"].as_str().unwrap_or("")),
                 ms: step["ms"].as_u64().unwrap_or(0),
                 code: code(&step["code"]),
+                reason: text(&step["reason"]),
             })
             .collect(),
         failed: value["failed"].as_array().into_iter().flatten().take(MOST_FAILED).map(text).filter(|name| !name.is_empty()).collect(),

@@ -8,6 +8,7 @@ use azul::{
     widgets::{Segmented, SegmentedState},
 };
 use azul_appkit::{
+    help::with_help,
     l10n::{label, labels, t, t_args, Arg},
     settings::AppSettings,
     ui as kit,
@@ -172,11 +173,14 @@ pub fn settings_section(s: &AppState, app: &RefAny) -> kit::AppSection {
         .with_css("display: flex; flex-direction: column;")
         .with_child(kit::row(
             "azreview-dictation-when",
-            Segmented::create(labels(&INPUT_LABELS))
-                .with_selected_index(Allow::ALL.iter().position(|a| *a == cfg.allow).unwrap_or(1))
-                .with_on_change(app.clone(), on_input as SegmentedOnChangeCallbackType)
-                .dom()
-                .with_id(ids::SETTING_INPUT),
+            with_help(
+                Segmented::create(labels(&INPUT_LABELS))
+                    .with_selected_index(Allow::ALL.iter().position(|a| *a == cfg.allow).unwrap_or(1))
+                    .with_on_change(app.clone(), on_input as SegmentedOnChangeCallbackType)
+                    .dom()
+                    .with_id(ids::SETTING_INPUT),
+                "azreview-dictation-note",
+            ),
         ))
         .with_child(kit::row(
             "azreview-dictation-rest",
@@ -193,8 +197,7 @@ pub fn settings_section(s: &AppState, app: &RefAny) -> kit::AppSection {
                 .with_on_change(app.clone(), on_quiet as SegmentedOnChangeCallbackType)
                 .dom()
                 .with_id(ids::SETTING_QUIET),
-        ))
-        .with_child(kit::note("azreview-dictation-note"));
+        ));
     // Offered where the session can open the microphone ahead of a dictation: a choice that does nothing is not one.
     if s.voice.can_arm {
         let standing = s.voice.arming.config();

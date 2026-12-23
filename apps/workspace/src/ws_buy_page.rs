@@ -145,7 +145,7 @@ pub(crate) fn offer(m: &Manager, app: &RefAny, name: &str) -> Vec<Dom> {
         .iter()
         .map(|each| toggle(app, each.name(), &format!("workspace-buy-seller-{}", each.id()), BuyAct::Seller(*each), *each == seller))
         .collect();
-    let mut inside = vec![heading(&offer_title(name)), muted(&t_args("azworkspace-buy-lead", &[("name", Arg::from(name))])), controls(toggles)];
+    let mut inside = vec![heading(&offer_title(name)), muted(&t("azworkspace-buy-label-seller")), controls(toggles)];
     inside.extend(key_part(ws, app, seller, name));
     if let Some((quoted, quote)) = &ws.buy.quote {
         if *quoted == seller && quote.name == name {

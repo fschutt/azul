@@ -1737,7 +1737,7 @@ def unlock(laptop, drive_id, code):
     app.must("resize", width=1280.0, height=800.0)
     app.frame(3)
     app.until("the drive's row", lambda: app.has(side_drive(drive_id)))
-    drive_menu(app, drive_id, "Unlock with the recovery code…")
+    drive_menu(app, drive_id, "Unlock with recovery code…")
     app.frame(3)
     box = "#" + I("unlock-code")
     app.until("the code's box", lambda: app.has(box) or len(app.window_ids()) > 1)

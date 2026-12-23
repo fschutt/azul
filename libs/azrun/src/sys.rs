@@ -378,6 +378,20 @@ pub fn rules(_walls: &crate::walls::Walls) -> std::io::Result<Option<Rules>> {
     Ok(None)
 }
 
+/// Makes the child that `command` starts go into a control group before its program begins, so that nothing of it is ever outside: `procs` is the open
+/// `cgroup.procs` of the group.
+#[cfg(unix)]
+pub fn enter_group(command: &mut Command, procs: std::fs::File) {
+    use std::{io::Write, os::unix::process::CommandExt};
+    // SAFETY: the closure runs between fork and exec and makes one write(2) on a file that is open already; it takes no lock and allocates nothing.
+    unsafe {
+        command.pre_exec(move || (&procs).write_all(b"0"));
+    }
+}
+
+#[cfg(not(unix))]
+pub fn enter_group(_command: &mut Command, _procs: std::fs::File) {}
+
 /// Makes the child that `command` starts begin with an empty signal mask and in a process group of its own: the engine then gets
 /// TERM and KILL like any process, although the runner blocks them. It gets no file that this process was started with, and on Linux the
 /// system ends it when the thread that started it is gone (the thread that owns a process waits for it, so that is the end of the runner).

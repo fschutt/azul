@@ -31,8 +31,6 @@ azchat-attach = Datei anhängen
 azchat-attach-title = Datei anhängen
 azchat-attach-failed = Die Datei konnte nicht gelesen werden: { $why }
 azchat-file-save = { $name } speichern
-azchat-file-saved = Gespeichert als { $name }
-azchat-file-save-failed = Die Datei konnte nicht gespeichert werden: { $why }
 azchat-file-not-sent = Diese Datei kam nicht mit der Nachricht an.
 azchat-file-in-drive = Die Datei liegt im Team-Laufwerk: { $name }
 azchat-delete = Löschen
@@ -92,7 +90,7 @@ azchat-request-block = Blockieren
 ## New conversation and join
 
 azchat-new-name = Name
-azchat-new-needs-name = Ein Name ist nötig.
+azchat-new-needs-name = Geben Sie einen Namen für die Unterhaltung ein.
 azchat-new-needs-people = Mindestens eine Person auswählen.
 azchat-pick-search = Personen suchen
 azchat-by-link = per Link
@@ -105,7 +103,7 @@ azchat-service-refused = Der Besprechungsdienst hat diese Unterhaltung abgelehnt
 azchat-link-no-secret = Diesem Link fehlt sein Schlüssel. Bitten Sie um den vollständigen Link.
 azchat-no-server = Kein Besprechungsdienst eingestellt. Die Unterhaltung bleibt auf diesem Gerät. Den Dienst stellen Sie in den Azlin-Einstellungen ein.
 azchat-joined-link = Der Unterhaltung beigetreten.
-azchat-no-random = Es gibt keine Zufallszahlen, um einen Schlüssel zu erzeugen.
+azchat-no-random = Es konnte kein Schlüssel erstellt werden: Das System hat keine Zufallszahlen geliefert.
 azchat-call-needs-connection = Ein Anruf braucht einen Besprechungsdienst. Den Dienst stellen Sie in den Azlin-Einstellungen ein.
 azchat-call-not-opened = AzMeet konnte nicht geöffnet werden. Installieren Sie AzMeet, um am Anruf teilzunehmen.
 
@@ -134,15 +132,15 @@ azchat-report-send = Melden
 
 azchat-storage-title = Speicher und Sicherung
 azchat-storage-device = Auf diesem Gerät
-azchat-storage-device-note = Die Chats sind auf diesem Gerät verschlüsselt.
+azchat-storage-device-note = Chats sind auf diesem Gerät verschlüsselt.
 azchat-storage-sample = (Beispieldaten – Änderungen werden nicht gespeichert)
 azchat-storage-drive = Team-Laufwerk
 azchat-drive-signed-in = Team-Laufwerk ist angemeldet.
 azchat-drive-not-signed-in = Kein Team-Laufwerk angemeldet. Ihre Chats bleiben auf diesem Gerät.
-azchat-storage-no-drive-note = Mit einem Team-Laufwerk werden die Chats auch dort gesichert, verschlüsselt. Ein neues Gerät kann sie wiederherstellen.
+azchat-storage-no-drive-note = Mit einem Team-Laufwerk werden die Chats dort verschlüsselt gesichert. Ein neues Gerät kann sie wiederherstellen.
 azchat-backup-choose = Eine Sicherung braucht einen Schlüssel. Starten Sie eine Sicherung, oder geben Sie den Schlüssel eines anderen Geräts ein, um sie wiederherzustellen.
 azchat-backup-start-new = Sicherung starten
-azchat-backup-have-key = Ich habe einen Sicherungsschlüssel
+azchat-backup-have-key = Sicherungsschlüssel eingeben
 azchat-backup-key-field = Sicherungsschlüssel
 azchat-backup-use-key = Diesen Schlüssel verwenden
 azchat-backup-key-note = Schreiben Sie diesen Schlüssel auf. Ein neues Gerät braucht ihn, um die Sicherung zu lesen.
@@ -156,20 +154,51 @@ azchat-backup-key-invalid = Das ist kein Sicherungsschlüssel. Er hat 64 Zeichen
 azchat-backup-cannot = Die Sicherung kann jetzt nicht starten. Sie braucht das Team-Laufwerk und einen Schlüssel, und es darf keine andere laufen.
 azchat-backup-failed = Die Sicherung ist fehlgeschlagen: { $why }
 azchat-restored = { $spaces } Unterhaltungen und { $records } Nachrichten wiederhergestellt.
+azchat-restore-pieces = { $count ->
+    [one] 1 Teil war nicht lesbar.
+   *[other] { $count } Teile waren nicht lesbar.
+ }
+azchat-restore-others = { $count ->
+    [one] 1 Gerät hat einen anderen Schlüssel.
+   *[other] { $count } Geräte haben einen anderen Schlüssel.
+ }
+azchat-restore-wrong-key = Dieser Schlüssel öffnet die Sicherung auf dem Team-Laufwerk nicht.
+azchat-restore-nothing = Auf dem Team-Laufwerk ist keine Sicherung.
+azchat-restore-newer = Ein neueres AzChat hat diese Sicherung geschrieben. Aktualisieren Sie AzChat, um sie wiederherzustellen.
+azchat-restore-newer-pieces = { $count ->
+    [one] 1 Teil stammt von einem neueren AzChat.
+   *[other] { $count } Teile stammen von einem neueren AzChat.
+ }
+azchat-restore-unnamed = { $count ->
+    [one] 1 Unterhaltung steht in keiner Liste und wurde ausgelassen.
+   *[other] { $count } Unterhaltungen stehen in keiner Liste und wurden ausgelassen.
+ }
+azchat-restore-no-store = Die Chats werden auf diesem Gerät nicht behalten.
+azchat-backup-why-drive = der Ordner des Team-Laufwerks: { $detail }
+azchat-backup-why-no-folder = der Ordner des Team-Laufwerks fehlt
+azchat-backup-why-store = die Chats auf diesem Gerät: { $detail }
+azchat-backup-unread = { $count ->
+    [one] In den Ordner des Team-Laufwerks kopiert, bis auf 1 Teil, der auf diesem Gerät nicht lesbar ist
+   *[other] In den Ordner des Team-Laufwerks kopiert, bis auf { $count } Teile, die auf diesem Gerät nicht lesbar sind
+ }
+azchat-backup-unkept = Nicht alle Chats sind auf diesem Gerät gespeichert
+azchat-close-without = Noch einmal schließen, um trotzdem zu beenden.
+azchat-backup-why-key = der Schlüssel passt nicht
 azchat-history-unreadable = Der Sicherungsschlüssel im Schlüsselbund ist nicht lesbar.
 azchat-set-drive-dir = Ordner des Team-Laufwerks
-azchat-drive-dir-placeholder = Der Ordner, den AzDrive abgleicht
+azchat-drive-dir-placeholder = Ordner von AzDrive
 azchat-backup-not-signed-in = Melden Sie sich in AzDrive beim Team-Laufwerk an, um die Chats zu sichern.
-azchat-backup-up-to-date = Alles ist gesichert.
+azchat-backup-up-to-date = Alles ist in den Ordner des Team-Laufwerks kopiert.
 azchat-backup-waiting = { $count ->
     [one] 1 Teil wartet auf das Team-Laufwerk
    *[other] { $count } Teile warten auf das Team-Laufwerk
  }
-azchat-backup-last = Letzte Kopie um { $time }
-azchat-backup-never = Noch nicht kopiert
+azchat-backup-last = Letzte Sicherung um { $time }
+azchat-backup-not-looked = Noch nicht geprüft
+azchat-backup-no-key = Der Sicherung fehlt der Schlüssel
 azchat-status-local = Nur auf diesem Gerät
 azchat-status-backup-off = Sicherung ist ausgeschaltet
-azchat-status-backup-ok-words = Gesichert
+azchat-status-backup-ok-words = In den Ordner des Team-Laufwerks kopiert
 azchat-status-unread = { $count ->
     [one] 1 ungelesene Nachricht
    *[other] { $count } ungelesene Nachrichten
@@ -180,11 +209,11 @@ azchat-status-unread = { $count ->
 azchat-settings = Einstellungen
 azchat-settings-chat = Chat
 azchat-set-name = Name
-azchat-name-placeholder = Der Name, den andere sehen
+azchat-name-placeholder = Name, den andere sehen
 azchat-set-notifications = Benachrichtigungen
-azchat-set-backup = Auf dem Team-Laufwerk sichern
+azchat-set-backup = Auf Team-Laufwerk sichern
 azchat-shortcut-send = Nachricht senden
-azchat-shortcut-cancel = Offenes schließen oder zu den neuesten
+azchat-shortcut-cancel = Schließen oder zu den neuesten
 azchat-shortcut-next-conversation = Nächste oder vorige Unterhaltung
 azchat-shortcut-mute = Unterhaltung stummschalten
 azchat-shortcut-panes = Bereiche
@@ -209,11 +238,11 @@ azchat-segments-skipped = { $count ->
  }
 azchat-identity-file-unused = Die Identitätsdatei konnte nicht benutzt werden: { $why }
 azchat-identity-session = { $why } Diese Sitzung benutzt eine vorläufige Identität.
-azchat-keyring-unavailable = Der Schlüsselspeicher ist nicht verfügbar.
+azchat-keyring-unavailable = Der Schlüsselbund ist nicht verfügbar.
 azchat-locked = Ihre Nachrichten sind gesperrt
 azchat-unlock = Nachrichten entsperren
-azchat-keyring-unreadable = Der Schlüssel im Schlüsselspeicher konnte nicht gelesen werden: { $why }
-azchat-keyring-not-kept = Der Schlüssel konnte nicht im Schlüsselspeicher gespeichert werden. Er gilt nur für diese Sitzung.
+azchat-keyring-unreadable = Der Schlüssel im Schlüsselbund konnte nicht gelesen werden: { $why }
+azchat-keyring-not-kept = Der Schlüssel konnte nicht im Schlüsselbund gespeichert werden. Er gilt nur für diese Sitzung.
 azchat-no-device-key = Es konnte kein Geräteschlüssel erstellt werden: { $why }
 
 ## Teams, voice, pictures, signs
@@ -244,8 +273,8 @@ azchat-channel-out = { $name } gehört nicht mehr zum Team. Die Nachrichten beha
 azchat-call-video = Videoanruf
 azchat-pins = Angeheftete Nachrichten
 azchat-pins-none = Nichts ist angeheftet
-azchat-pin-row = Oben halten
-azchat-unpin-row = Nicht mehr oben halten
+azchat-pin-row = Oben anheften
+azchat-unpin-row = Nicht mehr anheften
 azchat-unmute = Stummschaltung aufheben
 azchat-online = Online
 azchat-mic-on = Mikrofon einschalten

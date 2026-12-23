@@ -97,7 +97,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT The overview: the status line with Check now, the guide, a card per section, and the things to look at"
+        "text": "SHOT The overview: the status line with Check now, the guide, a card per section, and the warnings"
       },
       {
         "op": "take_screenshot"

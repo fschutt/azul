@@ -74,13 +74,21 @@ pub fn owners_in(text: &str) -> (Option<Vec<String>>, Vec<String>) {
 
 /// The owners of this node: the list of `ci.toml` in `root`, else `login` (the GitHub login of the user, when `gh` tells it).
 pub fn owners_of(root: &Path, login: &dyn Fn() -> Option<String>) -> Vec<String> {
-    if let Ok(text) = fs::read_to_string(root.join("ci.toml")) {
-        let (owners, told) = owners_in(&text);
-        for line in told {
-            eprintln!("AzCI: {line}");
+    match crate::mesh::settings::text_in(root) {
+        Ok(None) => {}
+        Ok(Some(text)) => {
+            let (owners, told) = owners_in(&text);
+            for line in told {
+                eprintln!("AzCI: {line}");
+            }
+            if let Some(owners) = owners {
+                return owners;
+            }
         }
-        if let Some(owners) = owners {
-            return owners;
+        // the list may name somebody else, or nobody
+        Err(why) => {
+            eprintln!("AzCI: {why}: this node has no owner until this file can be read");
+            return Vec::new();
         }
     }
     login().filter(|name| is_account(name)).map(|name| vec![name.to_ascii_lowercase()]).unwrap_or_default()

@@ -44,7 +44,7 @@ fn role_words(role: ServerRole) -> &'static str {
 
 /// How a server stands: its worst level and the words that say it.
 fn standing(server: &Server) -> (Level, String) {
-    if server.checked_at == 0 && server.checks.is_empty() {
+    if ws_lines::never_looked(server) {
         return (Level::Warn, t("azworkspace-server-not-looked"));
     }
     let worst = server.checks.iter().map(|c| c.level).max().unwrap_or(Level::Ok);
@@ -291,16 +291,13 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny) -> Option<(&'static str, Dom)> {
 
 /// The part of the form about the key: made and ready (with its public half to copy), or the two
 /// ways to get one.
-pub(crate) fn key_part(ws: &Ws, app: &RefAny, said_above: bool) -> Dom {
+pub(crate) fn key_part(ws: &Ws, app: &RefAny) -> Dom {
     match &ws.pending_key {
         Some(key) => {
             let mut rows = vec![heading(&t("azworkspace-server-key-ready")), controls(vec![button(app, "azworkspace-key-other", "workspace-key-other", Act::DropKey)])];
             match &key.public_line {
                 Some(line) if key.generated => {
-                    // the page of the first setup says it in its own sentence already
-                    if !said_above {
-                        rows.push(muted(&t("azworkspace-server-key-share")));
-                    }
+                    rows.push(muted(&t("azworkspace-server-key-share")));
                     rows.extend(crate::ws_sshkeys_ui::public_key(ws, app, line, ""));
                     rows.push(muted(&t("azworkspace-server-key-put")));
                     rows.push(crate::ws_sshkeys_ui::paste_help(ws, app, line));
@@ -318,7 +315,6 @@ pub(crate) fn key_part(ws: &Ws, app: &RefAny, said_above: bool) -> Dom {
             "gap: 6px;",
             vec![
                 heading(&t("azworkspace-server-key-title")),
-                muted(&t("azworkspace-server-key-choose")),
                 controls(vec![
                     primary(app, "azworkspace-key-make", "workspace-key-make", Act::MakeKey),
                     button(app, "azworkspace-key-paste", "workspace-key-paste", Act::KeySheet),
@@ -369,7 +365,7 @@ fn address_fields(ws: &Ws, app: &RefAny) -> Vec<Dom> {
 
 /// The form of a new server: what it is for, a name, the address, the user, and the key.
 fn add_form(ws: &Ws, app: &RefAny) -> Dom {
-    let key_part = key_part(ws, app, false);
+    let key_part = key_part(ws, app);
     let connect = if ws.pending_key.is_some() {
         primary(app, "azworkspace-server-connect", "workspace-server-connect", Act::SubmitServer)
     } else {

@@ -247,7 +247,6 @@ azmaps-review-next = Other match
 azmaps-review-skip = Skip
 azmaps-export-gpx = Export as GPX
 azmaps-export-geojson = Export as GeoJSON
-azmaps-export-offered = Exported; a copy is kept as { $file }
 azmaps-export-kept = Exported to { $file }
 azmaps-export-failed = The export could not be written: { $why }
 azmaps-speak-destination = Speak the destination

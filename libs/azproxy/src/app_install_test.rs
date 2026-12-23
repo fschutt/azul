@@ -82,7 +82,7 @@ fn the_script_of_the_runner_parses_and_names_the_user_the_unit_the_group_and_the
     let default = Instance::default();
     let names = Names::new(None).unwrap();
     let tools = vec!["ab".repeat(32), "cd".repeat(32)];
-    let script = runner_script("/tmp/stage", &"11".repeat(32), &"22".repeat(32), &tools, &default, &names);
+    let script = runner_script("/tmp/stage", &"11".repeat(32), &"22".repeat(32), &tools, Some(40), &default, &names);
     parses(&script);
     for line in [
         "STAGE='/tmp/stage'",
@@ -95,6 +95,7 @@ fn the_script_of_the_runner_parses_and_names_the_user_the_unit_the_group_and_the
         "DROPIN_DIR=/etc/systemd/system/azproxy.service.d",
         "useradd --system --user-group --home-dir \"$RHOME\" --no-create-home --shell /usr/sbin/nologin azrun",
         "print-unit --engine \"$ENGINE\"",
+        "printf '%s\\n' 40 > \"$STAGE/share\"\n$SUDO install -m 0644 \"$STAGE/share\" /usr/local/lib/azrun/memory-percent\n",
         "SupplementaryGroups=%s\\n' azrun",
         "if ! id -nG azproxy | tr ' ' '\\n' | grep -qx azrun; then",
         "$SUDO usermod -aG azrun azproxy",
@@ -110,12 +111,13 @@ fn the_script_of_the_runner_parses_and_names_the_user_the_unit_the_group_and_the
 
     let blog = Instance::new(Some("blog")).unwrap();
     let blog_names = Names::new(Some("blog")).unwrap();
-    let bare = runner_script("/tmp/stage", &"11".repeat(32), &"22".repeat(32), &[], &blog, &blog_names);
+    let bare = runner_script("/tmp/stage", &"11".repeat(32), &"22".repeat(32), &[], None, &blog, &blog_names);
     parses(&bare);
     assert!(bare.contains("id -nG azproxy-blog | tr ' ' '\\n' | grep -qx azrun-blog") && bare.contains("$SUDO usermod -aG azrun-blog azproxy-blog"), "the user of each instance joins the group of its own runner\n{bare}");
     for line in ["RHOME=/var/lib/azrun-blog", "UNIT=/etc/systemd/system/azrun-blog.service", "DROPIN_DIR=/etc/systemd/system/azproxy-blog.service.d", "print-unit --instance blog --engine \"$ENGINE\"", "/run/azrun-blog/azrun.sock"] {
         assert!(bare.contains(line), "{line}\n{bare}");
     }
+    assert!(!bare.contains("memory-percent"), "the server keeps the share it has");
     assert!(!bare.contains("for H in"), "a server with no package has no loop for them");
 }
 

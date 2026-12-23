@@ -28,11 +28,9 @@ azchat-create = Create
 azchat-join = Join
 azchat-send = Send
 azchat-attach = Attach a file
-azchat-attach-title = Attach a file
+azchat-attach-title = Attach file
 azchat-attach-failed = The file could not be read: { $why }
 azchat-file-save = Save { $name }
-azchat-file-saved = Saved as { $name }
-azchat-file-save-failed = The file could not be saved: { $why }
 azchat-file-not-sent = This file did not come with the message.
 azchat-file-in-drive = The file is in the team drive: { $name }
 azchat-delete = Delete
@@ -47,7 +45,7 @@ azchat-new-messages = { $count ->
 azchat-deleted = This message was deleted
 azchat-edited = (edited)
 azchat-sending = Not sent yet
-azchat-editing = Editing the message
+azchat-editing = Editing message
 azchat-replies = { $count ->
     [one] 1 reply
    *[other] { $count } replies
@@ -63,11 +61,11 @@ azchat-react-check = Done
 azchat-react-question = Question
 azchat-react-fire = Fire
 azchat-react-other = Reaction
-azchat-tool-reply = Reply in a thread
+azchat-tool-reply = Reply in thread
 azchat-tool-react = React
 azchat-tool-edit = Edit
 azchat-tool-delete = Delete
-azchat-tool-copy = Copy the text
+azchat-tool-copy = Copy text
 azchat-tool-report = Report
 azchat-delete-ask = Delete this message for everyone?
 azchat-thread-title = Thread
@@ -92,7 +90,7 @@ azchat-request-block = Block
 ## New conversation and join
 
 azchat-new-name = Name
-azchat-new-needs-name = A name is needed.
+azchat-new-needs-name = Enter a name for the conversation.
 azchat-new-needs-people = Pick at least one person.
 azchat-pick-search = Search people
 azchat-by-link = by link
@@ -105,7 +103,7 @@ azchat-service-refused = The meeting service refused this conversation. Messages
 azchat-link-no-secret = This link is missing its key. Ask for the complete link.
 azchat-no-server = No meeting service is set. The conversation stays on this device. Set one in the Azlin settings.
 azchat-joined-link = You joined the conversation.
-azchat-no-random = No random numbers are available to make a key.
+azchat-no-random = No key could be created: the system gave no random numbers.
 azchat-call-needs-connection = A call needs a meeting service. Set one in the Azlin settings.
 azchat-call-not-opened = AzMeet could not be opened. Install AzMeet to join the call.
 
@@ -121,7 +119,7 @@ azchat-leave-ask = Leave? The messages are removed from this device.
 
 ## Report
 
-azchat-report-title = Report a message
+azchat-report-title = Report message
 azchat-reason-0 = Spam or advertising
 azchat-reason-1 = Harassment or abuse
 azchat-reason-2 = Something illegal
@@ -134,42 +132,73 @@ azchat-report-send = Report
 
 azchat-storage-title = Storage and backup
 azchat-storage-device = On this device
-azchat-storage-device-note = The chats are encrypted on this device.
+azchat-storage-device-note = Chats are encrypted on this device.
 azchat-storage-sample = (sample data — changes are not saved)
 azchat-storage-drive = Team drive
 azchat-drive-signed-in = Your team drive is signed in.
 azchat-drive-not-signed-in = No team drive is signed in. Your chats stay on this device.
-azchat-storage-no-drive-note = With a team drive, the chats are backed up there too, encrypted. A new device can restore them.
+azchat-storage-no-drive-note = With a team drive, encrypted chats are backed up there. A new device can restore them.
 azchat-backup-choose = A backup needs a key. Start a backup, or enter the key of another device to restore.
-azchat-backup-start-new = Start a backup
-azchat-backup-have-key = I have a backup key
+azchat-backup-start-new = Start backup
+azchat-backup-have-key = Enter backup key
 azchat-backup-key-field = Backup key
 azchat-backup-use-key = Use this key
 azchat-backup-key-note = Write this key down. A new device needs it to read the backup.
-azchat-backup-copy-key = Copy the key
-azchat-backup-show-key = Show the key
+azchat-backup-copy-key = Copy key
+azchat-backup-show-key = Show key
 azchat-backup-now = Back up now
-azchat-backup-restore = Restore from the drive
+azchat-backup-restore = Restore from drive
 azchat-backup-key-copied = The key is copied. The clipboard forgets it after a minute.
 azchat-backup-started = The backup is on. Keep the key: you need it on a new device.
 azchat-backup-key-invalid = This is not a backup key. It has 64 characters: 0 to 9 and a to f.
 azchat-backup-cannot = The backup cannot start now. It needs the team drive and a key, and no other backup may be running.
 azchat-backup-failed = The backup failed: { $why }
 azchat-restored = Restored { $spaces } conversations and { $records } messages.
-azchat-history-unreadable = The backup key in the keyring cannot be read.
+azchat-restore-pieces = { $count ->
+    [one] 1 piece could not be read.
+   *[other] { $count } pieces could not be read.
+ }
+azchat-restore-others = { $count ->
+    [one] 1 device uses a different key.
+   *[other] { $count } devices use a different key.
+ }
+azchat-restore-wrong-key = This key does not open the backup on the team drive.
+azchat-restore-nothing = There is no backup on the team drive.
+azchat-restore-newer = A newer AzChat wrote this backup. Update AzChat to restore it.
+azchat-restore-newer-pieces = { $count ->
+    [one] 1 piece is from a newer AzChat.
+   *[other] { $count } pieces are from a newer AzChat.
+ }
+azchat-restore-unnamed = { $count ->
+    [one] 1 conversation is not in any list and was skipped.
+   *[other] { $count } conversations are not in any list and were skipped.
+ }
+azchat-restore-no-store = The chats are not kept on this device.
+azchat-backup-why-drive = the team drive folder: { $detail }
+azchat-backup-why-no-folder = the team drive folder does not exist
+azchat-backup-why-store = the chats on this device: { $detail }
+azchat-backup-unread = { $count ->
+    [one] Copied to the team drive folder, but for 1 piece that cannot be read on this device
+   *[other] Copied to the team drive folder, but for { $count } pieces that cannot be read on this device
+ }
+azchat-backup-unkept = Not all chats are saved on this device
+azchat-close-without = Close the window again to quit anyway.
+azchat-backup-why-key = the key does not match
+azchat-history-unreadable = The backup key in the keychain cannot be read.
 azchat-set-drive-dir = Team drive folder
-azchat-drive-dir-placeholder = The folder AzDrive keeps in sync
+azchat-drive-dir-placeholder = Folder of AzDrive
 azchat-backup-not-signed-in = Sign in to your team drive in AzDrive to back up your chats.
-azchat-backup-up-to-date = Everything is backed up.
+azchat-backup-up-to-date = Everything is copied to the team drive folder.
 azchat-backup-waiting = { $count ->
     [one] 1 piece waits for the team drive
    *[other] { $count } pieces wait for the team drive
  }
-azchat-backup-last = Last copy at { $time }
-azchat-backup-never = Not copied yet
+azchat-backup-last = Last backup at { $time }
+azchat-backup-not-looked = Not checked yet
+azchat-backup-no-key = The backup has no key yet
 azchat-status-local = On this device only
 azchat-status-backup-off = Backup is off
-azchat-status-backup-ok-words = Backed up
+azchat-status-backup-ok-words = Copied to the team drive folder
 azchat-status-unread = { $count ->
     [one] 1 unread message
    *[other] { $count } unread messages
@@ -180,13 +209,13 @@ azchat-status-unread = { $count ->
 azchat-settings = Settings
 azchat-settings-chat = Chat
 azchat-set-name = Name
-azchat-name-placeholder = The name others see
+azchat-name-placeholder = Name others see
 azchat-set-notifications = Notifications
-azchat-set-backup = Back up to the team drive
-azchat-shortcut-send = Send the message
-azchat-shortcut-cancel = Close what is open, or go to the latest
+azchat-set-backup = Back up to team drive
+azchat-shortcut-send = Send message
+azchat-shortcut-cancel = Close, or go to latest
 azchat-shortcut-next-conversation = Next or previous conversation
-azchat-shortcut-mute = Mute the conversation
+azchat-shortcut-mute = Mute conversation
 azchat-shortcut-panes = Panes
 azchat-shortcut-panes-next = Next or previous pane
 
@@ -209,11 +238,11 @@ azchat-segments-skipped = { $count ->
  }
 azchat-identity-file-unused = The identity file could not be used: { $why }
 azchat-identity-session = { $why } This session uses a temporary identity.
-azchat-keyring-unavailable = The key store is not available.
+azchat-keyring-unavailable = The keychain is not available.
 azchat-locked = Your messages are locked
-azchat-unlock = Unlock the messages
-azchat-keyring-unreadable = The key in the key store could not be read: { $why }
-azchat-keyring-not-kept = The key could not be saved in the key store. It is kept for this session only.
+azchat-unlock = Unlock messages
+azchat-keyring-unreadable = The key in the keychain could not be read: { $why }
+azchat-keyring-not-kept = The key could not be saved in the keychain. It is kept for this session only.
 azchat-no-device-key = Could not create device key: { $why }
 
 ## Teams, voice, pictures, signs
@@ -231,31 +260,31 @@ azchat-kind-text = Text
 azchat-kind-voice = Voice
 azchat-no-name = unnamed
 azchat-first-channel = general
-azchat-new-team = Create a team
-azchat-new-channel = Create a channel
-azchat-new-voice = Create a voice channel
+azchat-new-team = Create team
+azchat-new-channel = Create channel
+azchat-new-voice = Create voice channel
 azchat-new-message = New message
 azchat-invite = Invite people
 azchat-invite-none = This conversation has no invite link.
-azchat-leave-team = Leave the team
-azchat-remove-channel = Delete the channel
+azchat-leave-team = Leave team
+azchat-remove-channel = Delete channel
 azchat-remove-channel-ask = Delete this channel for the team, and your copy of it?
 azchat-channel-out = { $name } is no longer in the team. You keep its messages.
 azchat-call-video = Video call
 azchat-pins = Pinned messages
 azchat-pins-none = Nothing is pinned
-azchat-pin-row = Keep at the top
-azchat-unpin-row = No longer at the top
+azchat-pin-row = Pin to top
+azchat-unpin-row = Unpin
 azchat-unmute = Unmute
 azchat-online = Online
-azchat-mic-on = Turn the microphone on
-azchat-mic-off = Turn the microphone off
-azchat-sound-on = Turn the sound on
-azchat-sound-off = Turn the sound off
-azchat-search-close = Close the search
+azchat-mic-on = Turn microphone on
+azchat-mic-off = Turn microphone off
+azchat-sound-on = Turn sound on
+azchat-sound-off = Turn sound off
+azchat-search-close = Close search
 azchat-messages = Messages
 azchat-latest = Jump to latest
-azchat-to-new = Jump to the first new message
+azchat-to-new = Jump to first new message
 azchat-message-to = Message { $name }
 azchat-answering = Replying to
 azchat-quote-gone = The message is not here
@@ -274,8 +303,8 @@ azchat-types-one = { $name } is typing…
 azchat-types-two = { $name } and { $other } are typing…
 azchat-types-many = Several people are typing…
 azchat-voice-message = Voice message
-azchat-voice-record = Record a voice message
-azchat-voice-drop = Discard the recording
+azchat-voice-record = Record voice message
+azchat-voice-drop = Discard recording
 azchat-voice-play = Play
 azchat-voice-stop = Stop
 azchat-voice-refused = The microphone is not allowed. Allow it in the system settings.
@@ -287,7 +316,7 @@ azchat-face-unreadable = This file is not a picture that can be used.
 azchat-limit-teams = This device lists at most { $limit } teams.
 azchat-limit-team-channels = A team can have at most { $limit } channels.
 azchat-shortcut-line = New line
-azchat-shortcut-edit-last = Edit the last message
+azchat-shortcut-edit-last = Edit last message
 azchat-shortcut-next-unread = Next or previous unread
 azchat-react-laugh = Laughing
 azchat-react-sad = Sad

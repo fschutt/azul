@@ -1191,6 +1191,20 @@ fn the_tools_of_a_job_are_the_ones_its_programs_and_actions_need_with_the_first_
 }
 
 #[test]
+fn a_job_that_calls_xargs_gets_the_tool_that_has_it() {
+    let list = |names: &[&str]| {
+        let tools: Vec<_> = names.iter().map(|name| serde_json::json!({"name": name, "version": "1", "get": "build"})).collect();
+        Catalogue::from_manifest(&serde_json::json!({ "tools": tools }).to_string(), "tools.json").unwrap()
+    };
+    let catalogue = list(&["coreutils", "find"]);
+    for (run, wanted) in [("ls | xargs echo", true), ("ls | xargs -n 1 sh -c 'test -f \"$0\"'", true), ("ls | xargs rm", true), ("ls | sort", false)] {
+        let text = format!("jobs:\n  j:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: |\n          {run}\n");
+        let workflow = workflow::read(&text, "t.yml", &Options::default()).unwrap();
+        assert_eq!(tools_of_cell(&check(&workflow, &catalogue, None), &catalogue, "j").contains_key("find"), wanted, "{run}");
+    }
+}
+
+#[test]
 fn a_job_that_calls_gh_gets_git_too() {
     let text = "jobs:\n  j:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: ls\n      - run: gh pr create --fill\n";
     let workflow = workflow::read(text, "t.yml", &Options::default()).unwrap();

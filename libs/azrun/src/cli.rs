@@ -14,6 +14,7 @@ use std::{
 use azlin_sdt::sitemeta::Mode as SdtMode;
 
 use crate::{
+    cap::Caps,
     client,
     engine::Engine,
     instance::Context,
@@ -274,8 +275,11 @@ fn serve(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     if left > 0 {
         let _ = writeln!(out, "azrun: {left} process(es) that an earlier run left were ended");
     }
+    // Before the first app, and after the ones of an earlier run are gone: their groups can be removed now.
+    let (caps, refused) = Caps::take(&|name| std::env::var(name).ok());
+    let _ = writeln!(out, "azrun: memory cap of the apps: {}{}", caps.standing().sentence(), refused.map_or_else(String::new, |error| format!(": {error}")));
     let ports = PortPool::new(limits.port_first, limits.port_last);
-    let context = Arc::new(Context { home: home.clone(), engine, limits, ports });
+    let context = Arc::new(Context { home: home.clone(), engine, limits, ports, crews: Default::default(), caps: Arc::new(caps) });
     let runner = Runner::start(context, if flags.switch("--author-files") { SdtMode::Author } else { SdtMode::Built });
     if let Some(why) = unit::too_old_for_functions(&|name| std::env::var(name).ok()) {
         runner.refuse_functions(&why);
@@ -341,7 +345,9 @@ fn print_unit(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     let flags = Flags::parse("print-unit", args, &["--instance", "--binary", "--engine"], &[])?;
     let names = unit::Names::new(flags.one("--instance"))?;
     let engine = flags.one("--engine").map_or_else(|| format!("{}/engine/wasmer", names.home()), str::to_string);
-    let text = unit::unit_text(&names, flags.one("--binary").unwrap_or(unit::BINARY_PATH), &engine)?;
+    // A share that cannot be read must not stop an update: the usual one is as good.
+    let share = std::fs::read_to_string(names.share_file()).ok().and_then(|text| unit::percent(&text).ok()).unwrap_or(unit::MEMORY_PERCENT);
+    let text = unit::unit_text(&names, flags.one("--binary").unwrap_or(unit::BINARY_PATH), &engine, share, crate::room::total_mib())?;
     let _ = write!(out, "{text}");
     Ok(())
 }

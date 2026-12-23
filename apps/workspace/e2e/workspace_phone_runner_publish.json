@@ -95,7 +95,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-publish-lead"
+        "selector": "#workspace-publish-title"
       },
       {
         "op": "assert_exists",
@@ -115,7 +115,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Your drive has no folder yet. Give one with the inputs of the copy to the drive."
+        "text": "Your drive has no folder yet. Set one under Mail backup."
       },
       {
         "op": "assert_response",
@@ -131,7 +131,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Publish the settings"
+        "text": "Publish settings"
       },
       {
         "op": "assert_response",
@@ -231,7 +231,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Publish the settings"
+        "text": "Publish settings"
       },
       {
         "op": "assert_response",

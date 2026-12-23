@@ -16,6 +16,7 @@ use std::{
 use crate::{
     ci_ask, ci_box,
     job::{Code, Job, Spec, Status, Store},
+    refusal::Fault,
     runner,
 };
 
@@ -43,8 +44,8 @@ pub trait Running: Send {
     fn read_log(&self, offset: u64) -> Vec<u8>;
     /// `Some` once the job has ended.
     fn finished(&mut self) -> Option<Finished>;
-    /// Stops the job.
-    fn cancel(&mut self);
+    /// Stops the job. An error: nobody told it to stop.
+    fn cancel(&mut self) -> Result<(), Fault>;
     /// The machine that sent the job asked for it just now.
     fn heard(&self) {}
     /// The machine that sent the job has its files.
@@ -83,7 +84,7 @@ impl Executor for RunnerExecutor {
         let mut spec = spec.clone();
         // the runner keeps the list of the files the job wrote
         spec.outputs = true;
-        let job = runner::start(&self.store, &spec, secrets, |work| fill(work))?;
+        let job = runner::start(&self.store, &spec, secrets, crate::rights::Asked::By(crate::rights::Origin::Member(sender)), |work| fill(work))?;
         Ok(Box::new(RunnerRunning { store: self.store.clone(), job }))
     }
 
@@ -134,8 +135,8 @@ impl Running for RunnerRunning {
         Some(Finished { status: status.name().to_string(), exit, outputs: written(&self.job, &work), work, seconds: state.duration_ms() / 1000 })
     }
 
-    fn cancel(&mut self) {
-        let _ = runner::cancel(&self.job);
+    fn cancel(&mut self) -> Result<(), Fault> {
+        runner::cancel(&self.job).map(|_| ()).map_err(Fault::System)
     }
 
     fn heard(&self) {

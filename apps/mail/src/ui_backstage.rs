@@ -337,7 +337,7 @@ fn info_page(s: &MailApp, app: &RefAny) -> Dom {
                 "azmail-info-now",
                 &[("status", Arg::from(l10n::t_label(status))), ("percent", Arg::from(format!("{percent:.0}")))],
             ),
-            SyncState::Done(text) | SyncState::Waiting(text) | SyncState::Stopped(text) | SyncState::Failed(text) => l10n::t_label(text).to_string(),
+            SyncState::Done(text) | SyncState::Partly { text, .. } | SyncState::Waiting(text) | SyncState::Stopped(text) | SyncState::Failed(text) => l10n::t_label(text).to_string(),
             SyncState::Idle => String::new(),
         };
         list.push(row("sync", "azmail-info-send-receive", ids::INFO_SEND_RECEIVE, Action::SendReceive).with_detail(&status));

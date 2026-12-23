@@ -1624,10 +1624,8 @@ const XLSX_MIME: &str = "application/vnd.openxmlformats-officedocument.spreadshe
 
 /// The person answered the "Save a copy" dialog (a cancel says nothing).
 extern "C" fn on_copy_saved(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
-    let Some(answer) = azul_appkit::share::copy_answer(result) else {
-        return Update::DoNothing;
-    };
-    with_app(&mut data, &mut info, |_info, _app, s| s.message = azul_appkit::share::copy_sentence(&answer))
+    let answer = azul_appkit::share::copy_answer(result);
+    with_app(&mut data, &mut info, |_info, _app, s| s.message = answer.sentence().unwrap_or_default())
 }
 
 /// The writeback of a reply.

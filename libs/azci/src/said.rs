@@ -9,12 +9,10 @@
 
 use std::{
     fs::File,
-    io::{BufRead, BufReader, Read, Seek, SeekFrom},
+    io::{self, BufRead, BufReader, Read},
     path::Path,
 };
 
-/// This much of the beginning and as much of the end of a log are read; what lies between is counted and said.
-const PART_BYTES: u64 = 64 << 20;
 /// A line is looked at up to here.
 const LINE_BYTES: u64 = 16 << 10;
 /// The most characters of a line that are quoted.
@@ -40,8 +38,16 @@ pub struct Said {
     /// The first greeting of an interpreter that took the script on its input for a person: it prints an error, goes on with the next line
     /// and ends with 0, so its status says nothing.
     pub interactive: Option<String>,
-    /// The bytes in the middle of the log that were not read.
-    pub unread: u64,
+}
+
+/// What came of reading the log of a step.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Heard {
+    /// The log was read to its end.
+    Whole(Said),
+    /// The log is not there, or reading it broke off, and why: a failure can stand in it that nobody saw.
+    Unread(String),
 }
 
 struct Runner {
@@ -297,15 +303,15 @@ impl Said {
         }
     }
 
-    /// Reads the lines of `from`. The first piece of a line that runs on is looked at, and a line that is written over (`\r`) in each state.
-    fn take(&mut self, from: impl Read) {
+    /// Reads the lines of `from` to the end. The first piece of a line that runs on is looked at, and a line that is written over (`\r`) in each
+    /// state.
+    fn take(&mut self, from: impl Read) -> io::Result<()> {
         let mut from = BufReader::new(from);
         let (mut piece, mut before, mut fresh) = (Vec::new(), String::new(), true);
         loop {
             piece.clear();
-            match (&mut from).take(LINE_BYTES).read_until(b'\n', &mut piece) {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {}
+            if (&mut from).take(LINE_BYTES).read_until(b'\n', &mut piece)? == 0 {
+                return Ok(());
             }
             if fresh {
                 for state in String::from_utf8_lossy(&piece).trim_end_matches(['\n', '\r']).split('\r') {
@@ -319,26 +325,13 @@ impl Said {
     }
 }
 
-/// What the log says. A log that is not there says nothing.
-pub fn read(log: &Path) -> Said {
-    read_parts(log, PART_BYTES)
-}
-
-fn read_parts(log: &Path, part: u64) -> Said {
+/// What the whole log says.
+pub fn read(log: &Path) -> Heard {
     let mut said = Said::default();
-    let Ok(mut file) = File::open(log) else { return said };
-    let length = file.metadata().map_or(0, |meta| meta.len());
-    if length <= part * 2 {
-        said.take(file.take(part * 2));
-        return said;
+    match File::open(log).and_then(|file| said.take(file)) {
+        Ok(()) => Heard::Whole(said),
+        Err(why) => Heard::Unread(format!("the output cannot be read: {}", crate::fsio::io_error(log, &why))),
     }
-    said.take((&mut file).take(part));
-    said.unread = length - part * 2;
-    if file.seek(SeekFrom::Start(length - part)).is_ok() {
-        // the first line of the end may be the rest of one: it is read as it stands
-        said.take(file.take(part));
-    }
-    said
 }
 
 #[cfg(test)]

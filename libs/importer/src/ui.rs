@@ -17,7 +17,7 @@ use std::path::PathBuf;
 
 use azul::{
     callbacks::{ButtonOnClickCallbackType, CheckBoxOnToggleCallbackType, LayoutCallbackType},
-    dialog::{ExportResult, FileDialog, FileOpenMultiResult, FileOpenResult},
+    dialog::{FileDialog, FileOpenMultiResult, FileOpenResult},
     file::FilePath,
     option::{OptionFileTypeList, OptionString},
     prelude::*,
@@ -34,6 +34,7 @@ use azul_appkit::{
     l10n::{label, t, t_args, t_text, Arg, Text},
     phrase::Phrase,
     pieces::{button, column, flex_row, primary, text},
+    share::{save_as, CopyAnswer},
     ui as kit,
 };
 
@@ -765,20 +766,18 @@ extern "C" fn on_report(mut data: RefAny, _info: CallbackInfo) -> Update {
         _ => None,
     });
     let Some(said) = said else { return Update::DoNothing };
-    let _request = FileDialog::export_bytes(t("azimport-report-file").as_str(), "text/plain", said.into_bytes(), data, on_report_written);
-    Update::DoNothing
-}
-
-extern "C" fn on_report_written(mut data: RefAny, _info: CallbackInfo, result: RefAny) -> Update {
-    let Some(result) = ExportResult::downcast(result).into_option() else { return Update::DoNothing };
-    if result.saved_as.is_some() {
-        with(&mut data, |w| {
-            w.notice = Some(Text::key("azimport-report-saved"));
+    save_as(&data, &t("azimport-report-file"), "text/plain", said.into_bytes(), |data, _info, answer| {
+        let said = match &answer {
+            CopyAnswer::Saved(_) => Some(Text::key("azimport-report-saved")),
+            CopyAnswer::Cancelled | CopyAnswer::Failed(_) => answer.sentence().map(Text::plain),
+        };
+        let Some(said) = said else { return Update::DoNothing };
+        with(data, |w| {
+            w.notice = Some(said);
             Update::RefreshDom
         })
-    } else {
-        refused(&mut data, result.error)
-    }
+    });
+    Update::DoNothing
 }
 
 /// The system could not do it: its reason. `None` is a cancel, which needs no word.

@@ -11,7 +11,7 @@ fn store(name: &str) -> Held<Store> {
 
 #[test]
 fn state_survives_its_text() {
-    let state = State { status: Status::Failed, exit: Some(7), signal: None, started_ms: 1000, ended_ms: 3500 };
+    let state = State { status: Status::Failed, exit: Some(7), signal: None, full: None, started_ms: 1000, ended_ms: 3500 };
     assert_eq!(State::parse(&state.to_text()), Some(state.clone()));
     assert_eq!(state.describe(), "failed (exit 7), 2.5 s");
     let signalled = State { exit: None, signal: Some(9), ..state.clone() };
@@ -168,7 +168,7 @@ fn the_log_has_the_time_it_was_seen() {
 fn a_silent_running_job_is_lost() {
     let held = store("lost");
     let job = held.create(&Spec::default()).unwrap();
-    let running = State { status: Status::Running, exit: None, signal: None, started_ms: 1, ended_ms: 0 };
+    let running = State { status: Status::Running, exit: None, signal: None, full: None, started_ms: 1, ended_ms: 0 };
     job.write_state(&running).unwrap();
     job.beat();
     assert_eq!(job.state().status, Status::Running);
