@@ -38,8 +38,10 @@ pub(crate) enum Cf {
     /// Nothing asked yet.
     #[default]
     Idle,
-    /// The key works and the domain is in the account (only Cloudflare says the name of the account).
+    /// The key works and the domain is in the account at Cloudflare.
     Ready { zone: String, account: String },
+    /// The key works at another company, and the domain is in its account (none of them says its name).
+    ReadyAt { company: ProviderId },
     /// The lines were written.
     Done(Box<WriteReport>),
     /// Why the last call did not work, in words.
@@ -69,8 +71,9 @@ pub(crate) fn open(ws: &mut Ws, domain: Option<String>) {
     }
     ws.drafts.cf_token.clear();
     if let Some(view) = before.and_then(|name| ws.domains.iter_mut().find(|view| view.name == name)) {
-        if matches!(view.cf, Cf::Ready { .. }) {
-            view.cf = Cf::Idle;
+        match view.cf {
+            Cf::Ready { .. } | Cf::ReadyAt { .. } => view.cf = Cf::Idle,
+            Cf::Idle | Cf::Done(_) | Cf::Problem(_) => {}
         }
     }
 }
@@ -113,24 +116,25 @@ pub(crate) fn native_preset(ws: &Ws, view: &DomainView) -> Option<&'static Prese
     by_servers.or(by_record).filter(|p| p.api == Api::Native || company(p).is_some())
 }
 
+/// Where a key works that was checked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Works {
+    /// At Cloudflare, with what it says about the domain.
+    Cloudflare(Zone),
+    At(ProviderId),
+}
+
 /// Asks the company whether the key works and the domain is in its account.
-pub(crate) fn check(http: &dyn Transport, limits: &Limits, domain: &str, company: Option<ProviderId>, key: Secret) -> Result<Zone, Words> {
+pub(crate) fn check(http: &dyn Transport, limits: &Limits, domain: &str, company: Option<ProviderId>, key: Secret) -> Result<Works, Words> {
     let Some(id) = company else {
         let client = Cloudflare::new(http, key, Endpoints::production(), limits.clone());
         client.verify_token()?;
-        return client.find_zone(domain)?.ok_or_else(|| Words::new("azworkspace-cf-no-zone").arg("domain", domain));
+        return client.find_zone(domain)?.map(Works::Cloudflare).ok_or_else(|| Words::new("azworkspace-cf-no-zone").arg("domain", domain));
     };
     let key = SavedKey::new(id, &pasted_fields(id, key.expose())?)?;
     let pace = SystemPace;
     providers::connect(id, &key, &Site::Production, http, &pace, limits.clone())?.check(domain)?;
-    Ok(Zone {
-        id: String::new(),
-        name: domain.to_string(),
-        status: "active".to_string(),
-        name_servers: Vec::new(),
-        account_id: String::new(),
-        account_name: String::new(),
-    })
+    Ok(Works::At(id))
 }
 
 /// Writes the lines at the company (`replace`: also the lines of the user's that are in the way).
@@ -146,10 +150,11 @@ pub(crate) fn write(http: &dyn Transport, limits: &Limits, wanted: &Wanted, comp
 }
 
 /// What a check of the key found: the domain's zone, or why not.
-pub(crate) fn checked(zone: Result<Zone, Words>) -> Cf {
-    match zone {
-        Ok(zone) if zone.status == "active" => Cf::Ready { zone: zone.name, account: zone.account_name },
-        Ok(zone) => Cf::Problem(Words::new("azworkspace-cf-zone-pending").arg("domain", &zone.name).arg("status", &zone.status)),
+pub(crate) fn checked(works: Result<Works, Words>) -> Cf {
+    match works {
+        Ok(Works::At(company)) => Cf::ReadyAt { company },
+        Ok(Works::Cloudflare(zone)) if zone.status == "active" => Cf::Ready { zone: zone.name, account: zone.account_name },
+        Ok(Works::Cloudflare(zone)) => Cf::Problem(Words::new("azworkspace-cf-zone-pending").arg("domain", &zone.name).arg("status", &zone.status)),
         Err(words) => Cf::Problem(words),
     }
 }
@@ -201,7 +206,7 @@ pub(crate) fn card(ws: &Ws, app: &RefAny, view: &DomainView, preset: &Preset, li
     let mut out = vec![heading(&t_args("azworkspace-cf-title", &[("host", Arg::from(preset.name))]))];
     out.extend(key_part(ws, app, company));
     let running = ws.running > 0;
-    let ready = matches!(view.cf, Cf::Ready { .. } | Cf::Done(_));
+    let ready = matches!(view.cf, Cf::Ready { .. } | Cf::ReadyAt { .. } | Cf::Done(_));
     let check = if running {
         idle_button(app, "azworkspace-cf-check", "workspace-cf-check", Act::CfCheck(domain.clone()), "azworkspace-busy")
     } else {
@@ -220,10 +225,10 @@ pub(crate) fn card(ws: &Ws, app: &RefAny, view: &DomainView, preset: &Preset, li
     out.push(controls(row));
     match &view.cf {
         Cf::Idle => {}
-        Cf::Ready { zone, account } if account.is_empty() => out.push(line(
+        Cf::ReadyAt { company } => out.push(line(
             "workspace-cf-ready",
             Level::Ok,
-            &t_args("azworkspace-cf-ready-plain", &[("domain", Arg::from(zone.as_str())), ("host", Arg::from(preset.name)), ("count", Arg::from(lines))]),
+            &t_args("azworkspace-cf-ready-plain", &[("domain", Arg::from(domain.as_str())), ("host", Arg::from(company.name())), ("count", Arg::from(lines))]),
         )),
         Cf::Ready { zone, account } => out.push(line(
             "workspace-cf-ready",

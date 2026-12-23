@@ -47,5 +47,5 @@ fn the_runners_are_the_machines_and_this_computer() {
     let read = |mesh: FakeMesh| Runners { mesh: Arc::new(mesh), runs: Arc::new(FakeRuns::default()), here: "desk".to_string(), now: NOW }.read();
     let found = read(FakeMesh::sample(NOW)).unwrap();
     assert_eq!(found.len(), FakeMesh::sample(NOW).machines().unwrap().list.len());
-    assert!(found.iter().any(|one| one.online == Some(true)));
+    assert!(found.iter().any(|one| one.reach == azworkspace_core::metrics::source_other::Reach::Answers));
 }
