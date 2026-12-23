@@ -222,9 +222,13 @@ pub fn digits_of(code: &str) -> String {
 impl Server {
     pub fn new(config: Config) -> Result<Arc<Server>, String> {
         let Config { home, identity, owner, name, exec, store, limit_bytes, request_lifetime, quiet } = config;
-        let (network, view) = members::load(&home)?.ok_or("this machine is in no network: `azci network create NAME` makes one, `azci join NAME` joins one")?;
+        let (network, view) = members::load(&home)?.ok_or_else(|| client::no_network(&home))?;
         if view.find(&identity.id()).is_none() {
-            return Err("this machine is not in the list of members of its network (the machine that holds the owner key took it out); `azci leave`, then `azci join NAME`".to_string());
+            return Err(match &owner {
+                // nobody takes this machine out: its own keys are gone
+                Some(_) => format!("{}: {}", members::not_in_own_list(&home, &view.name), members::ANEW),
+                None => "this machine is not in the list of members of its network: it was taken out, or its keys are other ones now; `azci leave`, then `azci join NAME`".to_string(),
+            });
         }
         if owner.as_ref().is_some_and(|owner| owner.verify != view.owner) {
             return Err("the owner key of this machine is not the owner of the mesh in its list".to_string());

@@ -37,8 +37,11 @@ fn the_other_members_are_found_by_name_or_alone() {
     // a list that cannot be read is no word about the machine
     std::fs::write(home.members_file(), "not a list").unwrap();
     assert!(matches!(target_named(&home, &me.id(), Some("mac")), Err(NoTarget::NotRead(_))));
-    std::fs::remove_file(home.members_file()).unwrap();
+    // and neither is one whose network has lost its name
     std::fs::remove_file(home.network_file()).unwrap();
+    assert!(matches!(target_named(&home, &me.id(), Some("mac")), Err(NoTarget::NotRead(why)) if why.contains("azci leave")));
+    assert!(my_view(&home).unwrap_err().contains("azci leave"), "not \"in no network\"");
+    std::fs::remove_file(home.members_file()).unwrap();
     assert_eq!(target_named(&home, &me.id(), Some("mac")).unwrap_err(), NoTarget::NoNetwork);
 }
 

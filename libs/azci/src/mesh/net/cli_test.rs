@@ -124,3 +124,21 @@ fn set_writes_the_keys_of_the_storage_and_of_the_logs_and_refuses_a_value_out_of
     let help = crate::help::text_of("set");
     assert!(help.contains("azci set storage-location LOCATION") && help.contains("azci set logs-shorten N"), "{help}");
 }
+
+/// `azci mesh serve` on a machine that lost the name of its network: the owner key that is here is the one of the list, and none is made.
+#[test]
+fn no_network_is_founded_beside_the_files_of_one_that_lost_its_name() {
+    let keep = crate::mesh::net::scratch("cli-found-beside");
+    let home = Home::at(keep.to_path_buf());
+    let identity = keys::load_or_create(&home).unwrap();
+    let _ = found_here(&home, &identity, "pc").unwrap();
+    std::fs::remove_file(home.network_file()).unwrap();
+    for with_key in [true, false] {
+        if !with_key {
+            std::fs::remove_file(home.owner_key_file()).unwrap();
+        }
+        let why = found_here(&home, &identity, "pc").map(|_| ()).unwrap_err();
+        assert!(why.contains("azci join") && !why.contains("move the file away"), "{why}");
+        assert_eq!(home.owner_key_file().exists(), with_key);
+    }
+}
