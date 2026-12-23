@@ -30,7 +30,7 @@ machine (--sample: 45 processes, 8 cores, 16 GB; nothing on this computer is end
        readings no graph box and no strip changes its rect (the scroll moves the strips'
        transform, never their boxes); NETWORKING: the network graph and its figures; USERS:
        one row per user (root, user);
-    8. SETTINGS: Mod+, -> "2 s" (AZMON_SPEED 2000), "Export the last minute" writes
+    8. SETTINGS: Mod+, -> "2 s" (AZMON_SPEED 2000), "Export last minute" writes
        monitor/history/<date>.csv into the data folder (AZMON_EXPORTED);
     9. a screenshot after each step (flat, light); the mode switched to dark at the end.
 

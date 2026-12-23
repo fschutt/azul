@@ -171,7 +171,7 @@ azerp-run-and-post = Run and post
 
 ## The import
 
-azerp-choose-csv = Choose a CSV file...
+azerp-choose-csv = Choose CSV file...
 azerp-import-help = A CSV file from a spreadsheet or another asset register: a header row naming the columns, one asset per row (comma, semicolon or tab). A row whose asset number is in the register updates that asset.
 azerp-import-summary = { $file }: { $rows } rows — { $new } new, { $changed } changed, { $left } skipped
 azerp-rows-left-out = Skipped rows
@@ -426,7 +426,7 @@ azerp-label-view-category-new-title = New category
 azerp-label-view-checkout-new-title = Check out
 azerp-label-view-checkouts-title = Check-outs
 azerp-label-view-depreciation-run-new-title = Depreciation run
-azerp-label-view-dispose-title = Dispose of the asset
+azerp-label-view-dispose-title = Dispose of asset
 azerp-label-view-fixed-assets-title = Fixed assets
 azerp-label-view-location-edit-title = Edit location
 azerp-label-view-location-new-title = New location
