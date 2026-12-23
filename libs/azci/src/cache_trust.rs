@@ -407,6 +407,8 @@ pub struct Pool {
     hosts: BTreeMap<String, String>,
     /// The release key wrote `lane required`: an entry is believed only when it names the lane `wasm` or `pin`.
     pub lane_required: bool,
+    /// The release key wrote `quorum N`: how many hosts must have made an entry. One is enough only for a list that says so itself.
+    pub quorum: Option<usize>,
 }
 
 impl Pool {
@@ -418,10 +420,10 @@ impl Pool {
 
     #[cfg(test)]
     pub fn new(epoch: u64, issued_s: u64, signers: &[VerifyKeys]) -> Pool {
-        Pool { epoch, issued_s, signers: signers.iter().map(|k| (k.bundle_id().to_hex(), k.clone())).collect(), hosts: BTreeMap::new(), lane_required: false }
+        Pool { epoch, issued_s, signers: signers.iter().map(|k| (k.bundle_id().to_hex(), k.clone())).collect(), hosts: BTreeMap::new(), lane_required: false, quorum: None }
     }
 
-    /// A pool whose signers run on the hosts named (`None`: a host of its own).
+    /// A pool whose signers run on the hosts named (`None`: the list does not say).
     #[cfg(test)]
     pub fn with_hosts(epoch: u64, issued_s: u64, signers: &[(VerifyKeys, Option<&str>)]) -> Pool {
         let mut pool = Pool::new(epoch, issued_s, &signers.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>());
@@ -433,14 +435,20 @@ impl Pool {
         pool
     }
 
-    /// The group a signer counts in: its host when the list names one, else the signer itself.
-    pub fn group_of<'a>(&'a self, id: &'a str) -> &'a str {
-        self.hosts.get(id).map_or(id, String::as_str)
+    /// How many hosts these signers are for a quorum: the hosts that the list names for them. A signer without one may be a second key of any of
+    /// the others, so it is never one more; signers that all have none are one together.
+    pub fn hosts_of<'a>(&self, ids: impl IntoIterator<Item = &'a str>) -> usize {
+        let (mut named, mut some) = (BTreeSet::new(), false);
+        for id in ids {
+            some = true;
+            named.extend(self.hosts.get(id));
+        }
+        named.len().max(usize::from(some))
     }
 
-    /// How many hosts the signers run on (a signer without a host counts as one).
+    /// How many hosts the signers of the list run on ([`Pool::hosts_of`]).
     pub fn groups(&self) -> usize {
-        self.signers.keys().map(|id| self.group_of(id)).collect::<BTreeSet<_>>().len()
+        self.hosts_of(self.signers.keys().map(String::as_str))
     }
 
     pub fn key(&self, id: &str) -> Option<&VerifyKeys> {
@@ -475,17 +483,20 @@ fn host_name_ok(name: &str) -> bool {
 
 /// [`pool_list_text`] with the host each signer runs on: signers of one host count once for a quorum.
 pub fn pool_list_text_with_hosts(serial: u64, issued_s: u64, signers: &[(VerifyKeys, Option<String>)]) -> Result<String, String> {
-    pool_list_text_full(serial, issued_s, signers, false)
+    pool_list_text_full(serial, issued_s, signers, false, None)
 }
 
 /// [`pool_list_text`] with the line `lane required` when `lane_required` is set: readers then believe entries of the lanes `wasm` and `pin` only.
 pub fn pool_list_text_lane(serial: u64, issued_s: u64, signers: &[VerifyKeys], lane_required: bool) -> Result<String, String> {
     let plain: Vec<(VerifyKeys, Option<String>)> = signers.iter().map(|k| (k.clone(), None)).collect();
-    pool_list_text_full(serial, issued_s, &plain, lane_required)
+    pool_list_text_full(serial, issued_s, &plain, lane_required, None)
 }
 
-/// The pool list text with hosts and the lane line.
-pub fn pool_list_text_full(serial: u64, issued_s: u64, signers: &[(VerifyKeys, Option<String>)], lane_required: bool) -> Result<String, String> {
+/// The pool list text with hosts, the lane line and the line `quorum N`. An azci before 0.2.1 refuses a list with that line.
+pub fn pool_list_text_full(serial: u64, issued_s: u64, signers: &[(VerifyKeys, Option<String>)], lane_required: bool, quorum: Option<usize>) -> Result<String, String> {
+    if quorum.is_some_and(|n| !(1..=MOST_QUORUM).contains(&n)) {
+        return Err(format!("the quorum of a pool list is 1 to {MOST_QUORUM}"));
+    }
     if serial == 0 {
         return Err("the serial of a pool list starts at 1".to_string());
     }
@@ -517,6 +528,9 @@ pub fn pool_list_text_full(serial: u64, issued_s: u64, signers: &[(VerifyKeys, O
     let mut text = format!("{}\nnamespace {POOL_SCOPE}\nserial {serial}\nissued {issued_s}\n", pool_first_line());
     if lane_required {
         text.push_str("lane required\n");
+    }
+    if let Some(quorum) = quorum {
+        text.push_str(&format!("quorum {quorum}\n"));
     }
     for (id, line) in &listed {
         text.push_str(&format!("signer {id} {line}\n"));
@@ -576,7 +590,16 @@ fn parse_pool_list_text(bytes: &[u8], least_serial: u64) -> Result<Pool, String>
     let mut signers = BTreeMap::new();
     let mut hosts = BTreeMap::new();
     let mut lane_required = false;
+    let mut quorum = None;
     for line in lines {
+        if let Some(number) = line.strip_prefix("quorum ") {
+            let said = pool_number(number, "quorum")?;
+            let hosts = usize::try_from(said).ok().filter(|n| (1..=MOST_QUORUM).contains(n)).ok_or_else(|| format!("the pool list has the quorum {said}, it is 1 to {MOST_QUORUM}"))?;
+            if quorum.replace(hosts).is_some() {
+                return Err("the pool list says its quorum twice".to_string());
+            }
+            continue;
+        }
         if line == "lane required" {
             lane_required = true;
             continue;
@@ -607,7 +630,7 @@ fn parse_pool_list_text(bytes: &[u8], least_serial: u64) -> Result<Pool, String>
     if signers.is_empty() {
         return Err("the pool list names no signer".to_string());
     }
-    Ok(Pool { epoch: serial, issued_s, signers, hosts, lane_required })
+    Ok(Pool { epoch: serial, issued_s, signers, hosts, lane_required, quorum })
 }
 
 /// Checks a text of the release as the release check does (the bytes of the file, its detached signature, the release key, domain
@@ -814,10 +837,10 @@ impl Trust {
         self.quorum.unwrap_or(1)
     }
 
-    /// How many independent signers must agree for `pool`: `AZCI_POOL_QUORUM` when it is set; else 2 when the list names signers on at
-    /// least two hosts (a signer without a host counts as a host of its own), else 1.
+    /// How many hosts must agree for `pool`: `AZCI_POOL_QUORUM` when it is set; else what the signed list says itself (`quorum N`); else 2
+    /// when the list names signers on at least two hosts, else 1.
     pub fn quorum_for(&self, pool: &Pool) -> usize {
-        self.quorum.unwrap_or_else(|| if pool.groups() >= 2 { 2 } else { 1 })
+        self.quorum.or(pool.quorum).unwrap_or_else(|| if pool.groups() >= 2 { 2 } else { 1 })
     }
 
     /// Whether a pool list is set: a pool read already, or a pool list file that is there.
@@ -884,11 +907,11 @@ impl Trust {
             return Judgement::Disagree(bad, line);
         }
         // signers of one host count once: a host that is taken over signs with every key it holds
-        let signers: BTreeSet<&str> = good.iter().map(|(id, _)| pool.group_of(id)).collect();
+        let signers = pool.hosts_of(good.iter().map(|(id, _)| id.as_str()));
         let quorum = self.quorum_for(&pool);
-        if signers.len() < quorum {
+        if signers < quorum {
             let ids: Vec<&str> = good.iter().map(|(id, _)| id.as_str()).collect();
-            let detail = format!("{} of {} signers agree, which is not enough", signers.len(), quorum);
+            let detail = format!("{signers} of {quorum} signers agree, which is not enough");
             return Judgement::Refused(Self::refusal("quorum", &ids.join(" and "), &detail));
         }
         // the marks outside the signature were written by whoever kept the document; a judged store gives them their start values,
@@ -896,7 +919,7 @@ impl Trust {
         let mut used = first.clone();
         used.bad = false;
         used.verified = 0;
-        let ids: Vec<&str> = signers.iter().copied().collect();
+        let ids: Vec<&str> = good.iter().map(|(id, _)| id.as_str()).collect::<BTreeSet<_>>().into_iter().collect();
         self.note_accepted(key, &used, &ids);
         Judgement::Use(used)
     }

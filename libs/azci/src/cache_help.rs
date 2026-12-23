@@ -145,7 +145,7 @@ pub static COMMANDS: [Command; 22] = [
     Command {
         name: "pool-list",
         sentence: "Writes the text of a pool list from public key files, and checks a signed pool list.",
-        usages: &["text --serial N KEYFILE1 KEYFILE2", "text --serial N --issued SECONDS KEYFILE1 KEYFILE2", "text --serial N --host HOST1 KEYFILE1 --host HOST2 KEYFILE2", "verify FILE SIG"],
+        usages: &["text --serial N KEYFILE1 KEYFILE2", "text --serial N --issued SECONDS KEYFILE1 KEYFILE2", "text --serial N --host HOST1 KEYFILE1 --host HOST2 KEYFILE2", "text --serial N --quorum 1 KEYFILE1 KEYFILE2", "verify FILE SIG"],
         positional: (1, 64),
         remote: false,
         flags: &[
@@ -153,6 +153,7 @@ pub static COMMANDS: [Command; 22] = [
             flag("--issued", "SECONDS", "the time of issue in seconds (default: now)"),
             flag("--host", "NAME", "the host the signer of the next key file runs on; signers of one host count once for the quorum"),
             flag("--lane-required", "", "readers believe only the entries that name the lane wasm or pin"),
+            flag("--quorum", "N", "how many hosts must have made an entry (default: 2 as soon as the list names two hosts); an azci before 0.2.1 refuses a list that says it"),
         ],
         examples: &[("The unsigned text of list number 3 for two machines.", "azci cache pool-list text --serial 3 KEYFILE1 KEYFILE2"), ("Check a list and its signature with the release key of this build.", "azci cache pool-list verify POOLLIST POOLLIST.SIG")],
     },

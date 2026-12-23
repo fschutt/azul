@@ -470,6 +470,7 @@ fn pool_list(args: &[String]) -> Result<u8, String> {
             let mut files: Vec<(String, Option<String>)> = Vec::new();
             let mut host: Option<String> = None;
             let mut lane_required = false;
+            let mut quorum = None;
             let mut at = 0;
             while at < rest.len() {
                 match rest[at].as_str() {
@@ -478,6 +479,10 @@ fn pool_list(args: &[String]) -> Result<u8, String> {
                         host = Some(rest.get(at).cloned().ok_or("--host needs a name")?);
                     }
                     "--lane-required" => lane_required = true,
+                    "--quorum" => {
+                        at += 1;
+                        quorum = Some(rest.get(at).and_then(|v| v.parse::<usize>().ok()).ok_or("--quorum needs a number")?);
+                    }
                     "--serial" => {
                         at += 1;
                         serial = Some(rest.get(at).and_then(|v| v.parse::<u64>().ok()).ok_or("--serial needs a number")?);
@@ -492,7 +497,7 @@ fn pool_list(args: &[String]) -> Result<u8, String> {
             }
             let serial = serial.ok_or("--serial N is needed: the number of this list (a higher one replaces a lower)")?;
             let keys: Vec<_> = files.iter().map(|(f, host)| public_keys_of(f).map(|k| (k, host.clone()))).collect::<Result<_, _>>()?;
-            let text = cache_trust::pool_list_text_full(serial, issued, &keys, lane_required)?;
+            let text = cache_trust::pool_list_text_full(serial, issued, &keys, lane_required, quorum)?;
             io::stdout().write_all(text.as_bytes()).map_err(|e| format!("stdout: {e}"))?;
             Ok(0)
         }
