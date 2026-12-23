@@ -244,20 +244,9 @@ impl Runner<'_> {
         let mut refresh = crate::refresh::Refresh::default();
         let mut functions = crate::functions::service::Service::default();
         let mut mark = crate::app::runner_mark(self.store.proxy_root());
-        // A proxy that was started loads the live versions of its sites here, one site in each thread, after the listeners are up: a site
-        // answers 503 with Retry-After until its version is loaded, and the others answer as before.
-        if self.shared.get().is_none() {
-            let host = self.store.site_name().unwrap_or_default();
-            let loaded = match self.memory {
-                Some(pool) => crate::serve::load_current_with_pool(self.store, self.limits, &host, self.shared.is_pinned(), pool, log),
-                None => crate::serve::load_current(self.store, self.limits, log),
-            };
-            if let Some(site) = loaded {
-                log(&format!("live at the start: version {} ({} files)", site.version, site.files().len()));
-                self.shared.set(site);
-                self.note_memory();
-            }
-        }
+        // A site that is new, or that was not loaded when the ports opened ([`crate::serve::start_with`]).
+        crate::serve::load_first(self.store, self.limits, self.shared, self.memory, log);
+        self.note_memory();
         // The version this server answers with, for `azproxy accept` to wait on ([`crate::serving`]).
         let mut serving = crate::serving::Holder::take(self.store);
         let mut tell = |shared: &Shared| {

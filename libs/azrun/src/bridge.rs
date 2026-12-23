@@ -399,6 +399,8 @@ pub static EVERYBODY: &str = "X-Azproxy-Everybody";
 
 /// The header with the name of a request that the relay asks ahead for: letters and digits.
 pub static AHEAD: &str = "X-Azproxy-Ahead";
+/// Says that the request may wait for an app that starts ([`Visit::patient`]).
+pub static PATIENT: &str = "X-Azrun-Patient";
 
 /// What the proxy knows about one request of a visitor.
 #[derive(Clone, Copy)]
@@ -418,6 +420,8 @@ pub struct Visit<'a> {
     pub error_page: Option<&'a [u8]>,
     /// The name of the request at the relay of the database, when something is asked ahead for it.
     pub ahead: Option<&'a str>,
+    /// No other server can take the request: while the app starts, the runner lets it wait a moment instead of turning it away.
+    pub patient: bool,
 }
 
 /// How a relayed request ended.
@@ -499,6 +503,9 @@ fn runner_head(request: &Request, visit: &Visit<'_>, body: &Framing) -> String {
     }
     if let Some(name) = visit.ahead {
         head.push_str(&format!("{AHEAD}: {name}\r\n"));
+    }
+    if visit.patient {
+        head.push_str(&format!("{PATIENT}: 1\r\n"));
     }
     if visit.peer == RENDERER {
         head.push_str(&format!("{EVERYBODY}: 1\r\n"));

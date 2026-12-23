@@ -108,7 +108,7 @@ fn while_a_version_is_not_loaded_a_pause_of_any_name_holds_for_its_site_and_no_l
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("www.other.test.txt"), format!("{}sig 00\n", word.body())).unwrap();
     let clock: Clock = Arc::new(|| 1_800_000_000);
-    let mut lazy = start_with(&proxy, &local(0), &limits, &clock, &mut |_| {}, true).unwrap();
+    let mut lazy = start_with(&proxy, &local(0), &limits, &clock, &mut |_| {}, Some(std::time::Duration::ZERO)).unwrap();
     let run = lazy.fleet.run("pages.test").expect("the site runs");
     // the site could be the paused one under another name: nobody sees it, and its runner hears it before the version is announced
     lazy.fleet.scan(&mut |_| {});
@@ -121,7 +121,7 @@ fn while_a_version_is_not_loaded_a_pause_of_any_name_holds_for_its_site_and_no_l
 }
 
 #[test]
-fn a_proxy_that_serves_opens_its_listeners_first_and_loads_each_live_version_in_the_thread_of_its_site() {
+fn the_ports_of_a_proxy_that_serves_open_when_its_sites_are_loaded_and_not_much_later() {
     let dir = TempDir::new("azproxy-serve");
     let keys = keyset();
     let proxy = proxy_with_key(&dir, &keys);
@@ -140,9 +140,17 @@ fn a_proxy_that_serves_opens_its_listeners_first_and_loads_each_live_version_in_
     assert!(get(eager.addr, "/").starts_with("HTTP/1.1 200 "));
     eager.stop();
 
-    // `serve` does not: the listeners are up and a site answers 503 with Retry-After until its own thread has loaded the version.
+    // `serve` loads side by side, and the ports open after that.
     let mut log = Vec::new();
-    let lazy = start_with(&proxy, &local(0), &limits, &clock, &mut |line| log.push(line.to_string()), true).unwrap();
+    let served = start_with(&proxy, &local(0), &limits, &clock, &mut |line| log.push(line.to_string()), Some(Duration::from_secs(60))).unwrap();
+    let place = |start: &str| log.iter().position(|line| line.starts_with(start)).unwrap_or_else(|| panic!("no {start}: {log:?}"));
+    assert!(place("pages.test: live at the start: version 1 (4 files)") < place("listening on http://"), "{log:?}");
+    assert!(get(served.addr, "/").starts_with("HTTP/1.1 200 "));
+    served.stop();
+
+    // A site that is not loaded when the time is up answers 503 with Retry-After until its own thread has loaded the version.
+    let mut log = Vec::new();
+    let lazy = start_with(&proxy, &local(0), &limits, &clock, &mut |line| log.push(line.to_string()), Some(Duration::ZERO)).unwrap();
     assert!(!log.iter().any(|line| line.contains("live at the start")), "{log:?}");
     let waiting = get(lazy.addr, "/");
     assert!(waiting.starts_with("HTTP/1.1 503 ") && waiting.contains("Retry-After:"), "{waiting}");

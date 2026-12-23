@@ -21,6 +21,7 @@ use super::{
     hub::Hub,
     pass::{run_here, status_of, Refused},
     peer::{lock, HANDSHAKE_TIME},
+    seat::Place,
 };
 use crate::{app::Reach, http, limits::Limits, server::Wire};
 
@@ -287,7 +288,12 @@ fn admit(hub: &Arc<Hub>, app: &str, text: &str) -> Result<Passed, Refused> {
         return Err(not_here());
     }
     let (state, runs_here) = (hub.app(app).state(), hub.app(app).runs_here());
-    let version = passed.version.or(state.live).filter(|version| state.is_ready(*version)).ok_or_else(not_here)?;
+    let version = match passed.version.or(state.live).filter(|version| state.is_ready(*version)) {
+        Some(version) => Some(version),
+        // Nobody else may run the app, so its runner is asked as for a visitor of this server: the request waits there while the app starts.
+        None if hub.place(app) == Place::Here => passed.version,
+        None => return Err(not_here()),
+    };
     // An app that keeps files runs on one server. The one that asks may not have heard that this one is it no more.
     if !runs_here {
         return Err(not_here());
@@ -303,7 +309,7 @@ fn admit(hub: &Arc<Hub>, app: &str, text: &str) -> Result<Passed, Refused> {
         passed.wait = passed.wait.min(Duration::from_secs(limits.request_seconds.saturating_add(5)));
     }
     // The live version is asked for by no number, as for a visitor of this server.
-    passed.version = Some(version).filter(|version| state.live != Some(*version));
+    passed.version = version.filter(|version| state.live != Some(*version));
     Ok(passed)
 }
 
@@ -330,7 +336,7 @@ fn pass(hub: &Arc<Hub>, channel: &mut Channel, app: &str, text: &str, limits: &L
     let mut back = Back { channel: &link, started: false, failed: false };
     let outcome = match &mut admitted {
         Ok(passed) => {
-            let visit = Visit { site: app, version: passed.version, peer: passed.address, https: passed.https, body_cap: passed.body_cap, wait: passed.wait, add_headers: &passed.add, error_page: None, ahead: None };
+            let visit = Visit { site: app, version: passed.version, peer: passed.address, https: passed.https, body_cap: passed.body_cap, wait: passed.wait, add_headers: &passed.add, error_page: None, ahead: None, patient: hub.place(app) == Place::Here };
             hub.app(app).taken.fetch_add(1, Ordering::Relaxed);
             let missed = hub.missed(app);
             let ran = run_here(hub, app, &passed.request, &mut reader, &mut back, &visit).map_err(|(refused, _)| refused);

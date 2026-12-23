@@ -10,7 +10,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{atomic::AtomicU64, Arc, Condvar, Mutex, MutexGuard, PoisonError},
+    sync::{atomic::{AtomicU64, AtomicUsize, Ordering}, Arc, Condvar, Mutex, MutexGuard, PoisonError},
     thread,
     time::{Duration, Instant},
 };
@@ -108,11 +108,33 @@ pub struct Runner {
     no_functions: Mutex<Option<String>>,
     stopped: Mutex<bool>,
     wake: Condvar,
+    /// When the runner started: right after that the proxy has not told it every site yet.
+    began: Instant,
+    /// The requests that wait for an app that starts.
+    waiting: AtomicUsize,
+}
+
+/// A place among the requests that wait for an app that starts.
+struct Waits<'a>(&'a AtomicUsize);
+
+impl<'a> Waits<'a> {
+    fn take(count: &'a AtomicUsize, most: usize) -> Option<Waits<'a>> {
+        count.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |have| (have < most).then_some(have + 1)).ok().map(|_| Waits(count))
+    }
+}
+
+impl Drop for Waits<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
+
+/// The proxy tells a runner that has just started of every site within seconds. A site that is still unknown after this is not coming.
+const ANNOUNCED_BY: Duration = Duration::from_secs(30);
 
 fn running(instance: &Instance) -> bool {
     matches!(instance.state(), State::Starting | State::Ready)
@@ -123,7 +145,7 @@ impl Runner {
     /// files the proxy has checked, `Author` for a folder that is not packaged.
     #[must_use]
     pub fn start(ctx: Arc<Context>, sdt_mode: SdtMode) -> Arc<Runner> {
-        let runner = Arc::new(Runner { ctx, sdt_mode, file_numbers: AtomicU64::new(0), sites: Mutex::new(BTreeMap::new()), paused: Mutex::new(BTreeMap::new()), books: Mutex::new(BTreeMap::new()), pools: Mutex::new(None), no_functions: Mutex::new(None), stopped: Mutex::new(false), wake: Condvar::new() });
+        let runner = Arc::new(Runner { ctx, sdt_mode, file_numbers: AtomicU64::new(0), sites: Mutex::new(BTreeMap::new()), paused: Mutex::new(BTreeMap::new()), books: Mutex::new(BTreeMap::new()), pools: Mutex::new(None), no_functions: Mutex::new(None), stopped: Mutex::new(false), wake: Condvar::new(), began: Instant::now(), waiting: AtomicUsize::new(0) });
         let housekeeping = Arc::clone(&runner);
         let _ = thread::Builder::new().name("azrun-housekeeping".to_string()).spawn(move || housekeeping.housekeeping());
         runner
@@ -483,6 +505,42 @@ impl Runner {
             None => match site.live.and_then(|number| site.versions.get(&number)) {
                 Some(instance) => Ok(Arc::clone(instance)),
                 None => Err(Refusal { status: 503, retry_after: Some(5), text: format!("no version of {site_name} is live yet: it is starting or its first start failed") }),
+            },
+        }
+    }
+
+    /// [`Runner::lookup`], but while the app starts the request waits, `patience` at most: a visitor gets the page a moment later instead of a
+    /// sentence that asks to try again. An app that failed is not waited for.
+    ///
+    /// # Errors
+    ///
+    /// As [`Runner::lookup`].
+    pub fn lookup_patiently(&self, site_name: &str, version: Option<u64>, patience: Duration) -> Result<Arc<Instance>, Refusal> {
+        let until = Instant::now() + patience;
+        let mut place = None;
+        loop {
+            let found = self.lookup(site_name, version);
+            if Instant::now() >= until || !self.is_coming(site_name, &found) {
+                return found;
+            }
+            if place.is_none() {
+                place = Waits::take(&self.waiting, self.ctx.limits.start_waiting);
+            }
+            if place.is_none() {
+                return found;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Whether what [`Runner::lookup`] found will soon be an app that answers.
+    fn is_coming(&self, site_name: &str, found: &Result<Arc<Instance>, Refusal>) -> bool {
+        match found {
+            Ok(instance) => instance.state() == State::Starting,
+            Err(refusal) if refusal.status != 503 => false,
+            Err(_) => match locked(&self.sites).get(site_name) {
+                Some(site) => site.versions.values().any(|instance| instance.state() == State::Starting),
+                None => self.began.elapsed() < ANNOUNCED_BY,
             },
         }
     }

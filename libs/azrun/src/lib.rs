@@ -45,6 +45,7 @@ pub mod server;
 pub mod sys;
 pub mod unit;
 pub mod walls;
+pub mod watchdog;
 #[cfg(test)]
 #[path = "testkit_test.rs"]
 pub(crate) mod testkit;

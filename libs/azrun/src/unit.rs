@@ -140,10 +140,14 @@ KillMode=control-group
 TimeoutStopSec=30
 Restart=on-failure
 RestartSec=2
+# azrun says that it answers; one that hangs is started again.
+WatchdogSec={watchdog}
+NotifyAccess=main
 
 [Install]
 WantedBy=multi-user.target
 ",
+        watchdog = crate::watchdog::SECONDS,
         runtime_name = runtime.trim_start_matches("/run/")
     ))
 }

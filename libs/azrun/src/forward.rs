@@ -470,7 +470,8 @@ pub fn serve<R: BufRead>(runner: &Runner, request: &Request, reader: &mut R, wri
             }
         },
     };
-    let instance = match runner.lookup(site, version) {
+    let patience = if request.header(crate::bridge::PATIENT).is_some() { Duration::from_secs(limits.start_wait_seconds) } else { Duration::ZERO };
+    let instance = match runner.lookup_patiently(site, version, patience) {
         Ok(instance) => instance,
         Err(refusal) => {
             refuse(writer, refusal.status, &refusal.text, refusal.retry_after);

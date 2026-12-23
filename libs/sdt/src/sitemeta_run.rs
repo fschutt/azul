@@ -253,7 +253,7 @@ pub(crate) static HEALTH_KEYS: [(&str, &str); 5] = [
     ("path", "path = \"/azrun-health.php\""),
     ("expect", "expect = [200]"),
     ("wait_seconds", "wait_seconds = 120"),
-    ("interval_seconds", "interval_seconds = 30"),
+    ("interval_seconds", "interval_seconds = 10"),
     ("fail_after", "fail_after = 3"),
 ];
 pub(crate) static APP_CACHE_KEYS: [(&str, &str); 11] = [
@@ -632,7 +632,7 @@ pub(crate) fn parse_health(rd: &Rd<'_>) -> Result<Health> {
         path: path.to_string(),
         expect,
         wait_seconds: rd.int_opt("wait_seconds", 1, 600)?.unwrap_or(60),
-        interval_seconds: rd.int_opt("interval_seconds", 5, 3600)?.unwrap_or(30),
+        interval_seconds: rd.int_opt("interval_seconds", 5, 3600)?.unwrap_or(10),
         fail_after: rd.int_opt("fail_after", 1, 20)?.unwrap_or(3),
     })
 }

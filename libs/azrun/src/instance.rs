@@ -678,7 +678,8 @@ impl Instance {
                         }
                     }
                 }
-                next_probe = Instant::now() + interval;
+                // From the start of this check: one without an answer takes ten seconds, and three of them are to tell soon that the app hangs.
+                next_probe = now + interval;
             }
             if now >= next_memory {
                 next_memory = now + Duration::from_secs(2);

@@ -436,12 +436,14 @@ pub fn run<R: BufRead>(work: &Work<'_>, reader: &mut R, writer: &mut dyn Write) 
     let mut reader = Once { inner: reader, used: false };
     // The servers that broke off are not asked for the same request again: whatever broke them would do it once more.
     let mut broke: Vec<Arc<Peer>> = Vec::new();
-    for step in hub.steps(app, work.version, &work.root, visit.version.is_some()).into_iter().take(MOST_STEPS) {
+    let mut steps = hub.steps(app, work.version, &work.root, visit.version.is_some()).into_iter().take(MOST_STEPS).peekable();
+    while let Some(step) = steps.next() {
         if matches!(&step, Step::There { peer, .. } if broke.iter().any(|have| Arc::ptr_eq(have, peer))) {
             continue;
         }
         let again = match step {
-            Step::Here => match run_here(hub, app, request, &mut reader, writer, visit) {
+            // Nobody is asked after this server, so the request waits here for an app that starts.
+            Step::Here => match run_here(hub, app, request, &mut reader, writer, &Visit { patient: steps.peek().is_none() && visit.peer != bridge::RENDERER, ..**visit }) {
                 Ok(relayed) => return Ran { relayed, same: true },
                 Err((refused, whole)) => {
                     let again = refused.again;
