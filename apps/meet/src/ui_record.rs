@@ -19,6 +19,7 @@ use crate::{
 const MARK: f32 = 40.0;
 /// A window narrower than this has the words of a line over its buttons.
 const NARROW: f32 = 640.0;
+const ONE_LINE: &str = "font-size: 0.875rem; min-width: 0px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;";
 const WORDS: &str = "font-size: 0.875rem; line-height: 1.2; min-width: 0px; max-height: 34px; overflow: hidden; overflow-wrap: anywhere;";
 
 /// How high a line without a button is.
@@ -61,11 +62,11 @@ pub(crate) fn strip(rec: &View, data: &RefAny, window: &Window) -> Option<Dom> {
         return None;
     }
     let mut words = t_args("azmeet-record-mark", &[("names", Arg::from(rec.mark.as_str()))]);
-    if !rec.missing.is_empty() {
-        words = format!("{words} {}", t_args("azmeet-record-missing", &[("names", Arg::from(rec.missing.as_str()))]));
-    }
     if !rec.unaware.is_empty() {
         words = format!("{words} {}", t_args("azmeet-record-unaware", &[("names", Arg::from(rec.unaware.as_str()))]));
+    }
+    if !rec.missing.is_empty() {
+        words = format!("{words} {}", t_args("azmeet-record-missing", &[("names", Arg::from(rec.missing.as_str()))]));
     }
     if rec.keeps_some {
         words = format!("{words} {}", t("azmeet-record-kept"));
@@ -87,7 +88,8 @@ pub(crate) fn strip(rec: &View, data: &RefAny, window: &Window) -> Option<Dom> {
         )
         .with_child(glyph("fiber_manual_record", 18, "color: #ffffff; flex-shrink: 0;"))
         .with_child(
-            ui::text(&words, "font-size: 0.875rem; min-width: 0px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;")
+            // (two lines have room in the mark of a phone, where one is not enough)
+            ui::text(&words, if window.w < NARROW { WORDS } else { ONE_LINE })
                 .with_id(ids::RECORD_MARK)
                 .with_accessibility_info(said),
         );

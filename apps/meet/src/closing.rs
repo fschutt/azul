@@ -16,10 +16,10 @@ pub(crate) enum Closing {
     /// It is not being closed.
     #[default]
     No,
-    /// The others and the service are being told, until `until_ms` of the app's clock.
+    /// The service is being told, until `until_ms` of the app's clock.
     Telling { until_ms: u64 },
-    /// The service has answered: the window goes when the recording is saved, or at `until_ms`.
-    Told { until_ms: u64 },
+    /// No answer is waited for: the window goes from `from_ms` on when the recording is saved, or at `until_ms`.
+    Told { from_ms: u64, until_ms: u64 },
 }
 
 impl Closing {
@@ -29,7 +29,7 @@ impl Closing {
         match self {
             Self::No => false,
             Self::Telling { until_ms } => now_ms >= until_ms,
-            Self::Told { until_ms } => !saving || now_ms >= until_ms,
+            Self::Told { from_ms, until_ms } => now_ms >= if saving { until_ms } else { from_ms },
         }
     }
 }
@@ -45,19 +45,22 @@ pub(crate) enum OnClose {
 
 /// The window is asked to close, at `now_ms` of the app's clock. Asked a second time it goes at once.
 pub(crate) fn ask(s: &mut MeetState, now_ms: u64) -> OnClose {
-    if s.closing != Closing::No || !accepts_peers(s) {
+    let in_a_call = accepts_peers(s);
+    // (a recording can still be written when the call was left a moment ago)
+    if s.closing != Closing::No || !in_a_call && s.writing.is_none() {
         return OnClose::Go;
     }
-    let job = leave_meeting(s);
-    let at_most = if job.is_some() || s.writing.is_some() { AT_MOST_MS } else { GOODBYE_MS };
-    s.closing = Closing::Telling { until_ms: now_ms + at_most };
+    let job = if in_a_call { leave_meeting(s) } else { None };
+    let until_ms = now_ms + AT_MOST_MS;
+    let goodbye = if in_a_call { GOODBYE_MS } else { 0 };
+    s.closing = if job.is_some() { Closing::Telling { until_ms } } else { Closing::Told { from_ms: now_ms + goodbye, until_ms } };
     OnClose::Wait(job)
 }
 
 /// The service answered the request to leave, whatever it said.
 pub(crate) fn told(s: &mut MeetState) {
     if let Closing::Telling { until_ms } = s.closing {
-        s.closing = Closing::Told { until_ms };
+        s.closing = Closing::Told { from_ms: 0, until_ms };
     }
 }
 

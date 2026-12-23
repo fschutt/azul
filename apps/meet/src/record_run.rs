@@ -358,9 +358,9 @@ impl Question {
         }
     }
 
-    /// A yes to the recording of `key` that is pressed at `now_ms` was meant for it.
-    fn is_meant(&self, key: u64, now_ms: u64) -> bool {
-        self.of.is_some_and(|(of, _)| of == key) && now_ms >= self.since_ms.saturating_add(QUESTION_STANDS_MS)
+    /// A yes that is pressed at `now_ms` was meant for `asked`, a recording's person and number.
+    fn is_meant(&self, asked: (u64, u32), now_ms: u64) -> bool {
+        self.of == Some(asked) && now_ms >= self.since_ms.saturating_add(QUESTION_STANDS_MS)
     }
 }
 
@@ -370,9 +370,9 @@ fn first_question(s: &MeetState) -> Option<(u64, u32)> {
     open.min_by_key(|(_, theirs)| theirs.turn).map(|(key, theirs)| (key, theirs.number))
 }
 
-/// Who records, besides this device, for the system's notice: the id of the recording and the name.
-pub(crate) fn recorders(s: &MeetState) -> Vec<(String, String)> {
-    s.recordings.theirs().map(|(key, theirs)| (format!("{key}_{}", theirs.number), shown_name(&name_of(s, key)))).collect()
+/// Who records, besides this device, for the system's notice: the person, the number of the recording and the name.
+pub(crate) fn recorders(s: &MeetState) -> Vec<(u64, u32, String)> {
+    s.recordings.theirs().map(|(key, theirs)| (key, theirs.number, shown_name(&name_of(s, key)))).collect()
 }
 
 /// "Record this call" and "Stop recording".
@@ -503,6 +503,8 @@ pub(crate) fn on_message(s: &mut MeetState, key: u64, bytes: &[u8]) -> Option<bo
     let at = sound_at(s);
     let changed = s.recordings.heard(key, word, at);
     if changed {
+        let (first, now) = (first_question(s), now_ms(s));
+        s.question.look(first, now);
         say_about(s);
         eprintln!("[azmeet] {}: {} says {word:?}", s.name, name_of(s, key));
     }
@@ -557,7 +559,8 @@ pub(crate) fn pump(s: &mut MeetState) -> bool {
     say_again(s);
     let looked = look(s);
     let first = first_question(s);
-    s.question.look(first, wall_ms());
+    let now = now_ms(s);
+    s.question.look(first, now);
     let Some(end) = s.writing.as_ref().and_then(|writing| lock(&writing.done).take()) else {
         let now = (own_state(s), s.recordings.unaware(sound_at(s)).count());
         let changed = s.writing.as_mut().is_some_and(|writing| std::mem::replace(&mut writing.told, now) != now);
@@ -594,7 +597,8 @@ fn answer(mut data: RefAny, answer: Answer) -> Update {
         return Update::DoNothing;
     };
     for key in keys {
-        if answer == Answer::Yes && !s.question.is_meant(key, wall_ms()) {
+        let asked = s.recordings.theirs().find(|(of, _)| *of == key).map(|(_, theirs)| (key, theirs.number));
+        if answer == Answer::Yes && !asked.is_some_and(|asked| s.question.is_meant(asked, now_ms(&s))) {
             continue;
         }
         if let (Some(word), Some(handle)) = (s.recordings.answer(key, answer), handle_of(&s, key)) {

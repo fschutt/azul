@@ -247,13 +247,8 @@ impl Recordings {
                 theirs.was_in |= theirs.maybe_in;
                 before != *theirs
             }
-            Word::Ended(number) => {
-                let over = self.theirs.get(&key).is_some_and(|t| t.number == number);
-                if over {
-                    self.theirs.remove(&key);
-                }
-                over
-            }
+            // (whatever number it has: one person records one thing, and the beginning of this one may have been lost)
+            Word::Ended(_) => self.theirs.remove(&key).is_some(),
             Word::Seen(number) => {
                 let Some(own) = self.own.as_mut().filter(|own| own.number == number) else { return false };
                 own.people.get_mut(&key).is_some_and(|said| !std::mem::replace(&mut said.seen, true))

@@ -129,11 +129,12 @@ fn the_oldest_question_comes_first_and_a_yes_counts_only_for_one_that_stood_a_mo
     on_message(&mut s, ben, &encode(Word::Started(8)));
     s.question.look(first_question(&s), 1_100);
     assert_eq!(view(&s).asks.iter().map(|(key, _)| *key).collect::<Vec<_>>(), [ada, ben]);
-    assert!(!s.question.is_meant(ada, 1_499) && s.question.is_meant(ada, 1_500) && !s.question.is_meant(ben, 9_000));
+    assert!(!s.question.is_meant((ada, 3), 1_499) && s.question.is_meant((ada, 3), 1_500) && !s.question.is_meant((ben, 8), 9_000));
+    assert!(!s.question.is_meant((ada, 4), 9_000), "another recording of the same person");
     s.recordings.answer(ada, Answer::Yes);
     s.question.look(first_question(&s), 2_000);
-    assert!(!s.question.is_meant(ben, 2_100), "the second click of a double click");
-    assert!(s.question.is_meant(ben, 2_500));
+    assert!(!s.question.is_meant((ben, 8), 2_100), "the second click of a double click");
+    assert!(s.question.is_meant((ben, 8), 2_500));
     assert_eq!(recorders(&s).len(), 2);
 }
 

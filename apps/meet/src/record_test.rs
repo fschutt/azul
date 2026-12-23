@@ -79,9 +79,9 @@ fn the_others_side_knows_who_records_until_it_ends_or_they_leave() {
     assert_eq!(r.answer(CLEO, Answer::Yes), None, "Cleo records nothing");
     assert!(r.heard(BEN, Word::Started(4), 0), "a new recording asks again");
     assert_eq!(r.theirs().next(), Some((BEN, Theirs { number: 4, turn: 2, ..Theirs::default() })));
-    assert!(!r.heard(BEN, Word::Ended(3), 0), "the end of the one before");
-    assert!(r.heard(BEN, Word::Ended(4), 0));
+    assert!(r.heard(BEN, Word::Ended(5), 0), "Ben records one thing at a time: whatever ended, he records no more");
     assert_eq!(r.theirs().count(), 0);
+    assert!(!r.heard(BEN, Word::Ended(5), 0));
     r.heard(CLEO, Word::Started(1), 0);
     r.left(CLEO, 0);
     assert_eq!(r.theirs().count(), 0);

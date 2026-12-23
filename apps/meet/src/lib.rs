@@ -2266,17 +2266,9 @@ fn apply_link_event(s: &mut MeetState, event: &IrohEvent) -> bool {
             }
             s.pending.retain(|p| p.handle != event.peer);
             let direct_changed = direct_call::on_disconnected(s, event.peer);
-            let Some(pos) = s.remotes.iter().position(|r| r.handle == event.peer) else {
+            let Some(gone) = forget_peer(s, event.peer) else {
                 return direct_changed;
             };
-            let gone = s.remotes.remove(pos);
-            drop_audio(s, Some(gone.key));
-            s.speaker.forget(gone.key);
-            forget_relaying(s, &gone);
-            // Dial again on the next poll if the peer is still listed.
-            if let Some(room) = s.room.as_mut() {
-                room.dialed.remove(&gone.node_id);
-            }
             eprintln!(
                 "[azmeet] {}: {} disconnected: {}",
                 s.name,
@@ -2389,10 +2381,39 @@ fn refuse_second_connection(s: &MeetState, handle: u64, node_id: &str) {
     }
 }
 
+/// The peer behind connection `handle` is in the call no more: its sound, its place as the speaker and what this side relays for it.
+fn forget_peer(s: &mut MeetState, handle: u64) -> Option<Remote> {
+    let pos = s.remotes.iter().position(|r| r.handle == handle)?;
+    let gone = s.remotes.remove(pos);
+    drop_audio(s, Some(gone.key));
+    s.speaker.forget(gone.key);
+    forget_relaying(s, &gone);
+    // Dial again on the next poll if the peer is still listed.
+    if let Some(room) = s.room.as_mut() {
+        room.dialed.remove(&gone.node_id);
+    }
+    Some(gone)
+}
+
+/// Somebody who calls again before the end of their first connection was noticed (a direct call) is in the call once: the new
+/// connection takes the place of the old one, whose end would else be taken for the end of the new one.
+fn end_older_connections(s: &mut MeetState, handle: u64, node_id: &str) {
+    let older: Vec<u64> = s.remotes.iter().filter(|r| r.handle != handle && r.node_id == node_id).map(|r| r.handle).collect();
+    for old in older {
+        eprintln!("[azmeet] {}: {} is here again, the older connection ends", s.name, short_id(node_id));
+        direct_call::on_disconnected(s, old);
+        forget_peer(s, old);
+        if let Some(endpoint) = s.endpoint.as_ref() {
+            endpoint.disconnect(old);
+        }
+    }
+}
+
 /// The peer `node_id` behind connection `handle` is in the call: its state, what this side codes,
 /// and a new report for everyone.
 fn accept_peer(s: &mut MeetState, handle: u64, node_id: String) -> bool {
     eprintln!("[azmeet] {}: connected to {}", s.name, short_id(&node_id));
+    end_older_connections(s, handle, &node_id);
     s.link_status = format!("connected to {}", short_id(&node_id));
     if !s.remotes.iter().any(|r| r.handle == handle) {
         s.remotes.push(Remote::new(handle, node_id));
