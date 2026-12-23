@@ -343,7 +343,8 @@ const rounds = {
   /** A script sets a cookie, and the server refuses every request for the worker, the page script and the version from then on. */
   async held() {
     const LONG = "x".repeat(4000);
-    const forms = { "a preview that is over": ["azp-preview=x; path=/_azl/"], "too long": [`a=${LONG}; path=/_azl/`, `b=${LONG}; path=/_azl/`, `c=${LONG}; path=/_azl/`], "the worker alone": ["azp-preview=x; path=/_azl/sw.js"] };
+    const forms = { "a preview that is over": ["azp-preview=x; path=/_azl/"], "too long": [`a=${LONG}; path=/_azl/`, `b=${LONG}; path=/_azl/`, `c=${LONG}; path=/_azl/`], "the worker alone": ["azp-preview=x; path=/_azl/sw.js"], "the connection ends": ["ends=1; path=/_azl/"] };
+    server.ends = (request) => /ends=1/.test(request.headers.cookie || ""); // what HTTP/2 does with cookies that are longer still
     const owns = [];
     try {
       const hole = await release({ about: "with a hole", engine: "h" });
@@ -356,8 +357,8 @@ const rounds = {
         await until("its worker", () => own.run(tab, NEWEST));
         await own.go(tab, `${ORIGIN}/about`);
         for (const cookie of cookies) await own.run(tab, `void (document.cookie = ${JSON.stringify(`${cookie}; max-age=34560000`)})`);
-        const refused = await own.run(tab, `fetch("/_azl/sw.js", { cache: "no-store" }).then((answer) => answer.status)`);
-        assert.ok(refused >= 400 && refused < 500, `${form}: ${refused}`);
+        const refused = await own.run(tab, `fetch("/_azl/sw.js", { cache: "no-store" }).then((answer) => answer.status, () => 0)`);
+        assert.ok(form === "the connection ends" ? refused === 0 : refused >= 400 && refused < 500, `${form}: ${refused}`);
         own.held = { form, tab, cookies };
       }
       const closed = await release({ about: "closed", engine: "h" });
@@ -378,6 +379,7 @@ const rounds = {
       }
       assert.deepEqual(wrong, []);
     } finally {
+      server.ends = () => false;
       for (const own of owns) await own.quit();
     }
     return {};

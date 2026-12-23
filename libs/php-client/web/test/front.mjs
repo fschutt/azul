@@ -6,11 +6,11 @@ import http from "node:http";
 import net from "node:net";
 
 export async function front(target, { page = null, database = null } = {}) {
-  const self = { log: [], away: false, cut: () => false, instead: () => null, connections: 0, questions: 0 };
+  const self = { log: [], away: false, ends: () => false, cut: () => false, instead: () => null, connections: 0, questions: 0 };
   const server = http.createServer({ maxHeaderSize: 1 << 20 }, (request, response) => {
     const at = new URL(request.url, "http://x").pathname;
     const entry = { path: request.url, version: request.headers["azl-version"] || null, status: 0, bytes: 0 };
-    if (self.away) return request.socket.destroy();
+    if (self.away || self.ends(request)) return request.socket.destroy();
     self.log.push(entry);
     const other = self.instead(at);
     if (other !== null) {
