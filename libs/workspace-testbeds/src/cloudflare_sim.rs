@@ -6,7 +6,7 @@
 //! test.
 //!
 //! What it implements: token verify, list zones (filter by name, pages), list records (pages,
-//! filter by type and name), create one record, delete one record, and batch (deletes, then
+//! filter by type and name), read, create, change (PATCH) and delete one record, and batch (deletes, then
 //! patches, then puts, then posts; the whole batch is validated first and nothing is written when
 //! one operation is invalid, the way a database transaction behaves).
 //!
@@ -90,6 +90,20 @@ struct State {
     mirror: Option<Zone>,
     /// A mirrored record shows in DNS only after this many questions.
     propagation_questions: u32,
+    /// Tokens with an end: the token's value and the time `verify` names (`2027-01-01T00:00:00Z`).
+    ends: Vec<(String, String)>,
+    /// Tokens that see the zones and none of their records (Zone / Zone / Read alone).
+    zone_read_only: Vec<String>,
+    /// Tokens with more rights in every zone they see, in the names of the list (`#ssl:edit`).
+    more_rights: Vec<(String, String)>,
+    /// Tokens of an account: `/user/tokens/verify` does not know them.
+    account_tokens: Vec<String>,
+    /// The list of zones names no right about DNS.
+    silent_about_dns: bool,
+    /// Records of a service of Cloudflare (`meta.read_only`), by id.
+    managed: Vec<String>,
+    /// The next this-many writing calls are carried out and answer 502 without JSON.
+    lost_answers: u32,
 }
 
 /// A zone as the API shows it.
@@ -143,6 +157,13 @@ impl CloudflareSim {
                 calls: 0,
                 mirror: None,
                 propagation_questions: 0,
+                ends: Vec::new(),
+                zone_read_only: Vec::new(),
+                more_rights: Vec::new(),
+                account_tokens: Vec::new(),
+                silent_about_dns: false,
+                managed: Vec::new(),
+                lost_answers: 0,
             })),
         }
     }
@@ -171,6 +192,56 @@ impl CloudflareSim {
             s.tokens.push(Token { value: value.to_string(), status: "active".to_string(), can_read: true, can_edit });
             s.scopes.push((value.to_string(), names));
         });
+    }
+
+    /// `verify` names this end for the token.
+    pub fn token_ends(&self, value: &str, at: &str) {
+        self.with(|s| s.ends.push((value.to_string(), at.to_string())));
+    }
+
+    /// The token sees its zones and is refused at their records (it has Zone / Zone / Read alone).
+    pub fn token_reads_zones_only(&self, value: &str) {
+        self.with(|s| s.zone_read_only.push(value.to_string()));
+    }
+
+    /// The token has the right `right` too, in the name of the list (`#ssl:edit`).
+    pub fn token_has_more(&self, value: &str, right: &str) {
+        self.with(|s| s.more_rights.push((value.to_string(), right.to_string())));
+    }
+
+    /// The token belongs to the account and not to a person.
+    pub fn token_of_account(&self, value: &str) {
+        self.with(|s| s.account_tokens.push(value.to_string()));
+    }
+
+    /// The list of zones says nothing about the rights on DNS records.
+    pub fn say_nothing_about_dns(&self) {
+        self.with(|s| s.silent_about_dns = true);
+    }
+
+    /// The record belongs to a service of Cloudflare: it is shown with `meta.read_only` and cannot be changed.
+    pub fn manage_record(&self, record_id: &str) {
+        self.with(|s| s.managed.push(record_id.to_string()));
+    }
+
+    /// The next `n` calls that write are carried out, and their answer is lost on the way (502 without JSON).
+    pub fn lose_answers(&self, n: u32) {
+        self.with(|s| s.lost_answers = n);
+    }
+
+    /// Changes the value of a record as somebody else would, at the page of Cloudflare.
+    pub fn set_content(&self, record_id: &str, content: &str) {
+        self.with(|s| {
+            if let Some(rec) = s.records.iter_mut().find(|r| r.id == record_id) {
+                rec.content = content.to_string();
+            }
+        });
+    }
+
+    /// The name, the TTL and the proxy switch of a record: `(name, ttl, proxied)`.
+    #[must_use]
+    pub fn settings_of(&self, record_id: &str) -> Option<(String, u64, bool)> {
+        self.with(|s| s.records.iter().find(|r| r.id == record_id).map(|r| (r.name.clone(), r.ttl, r.proxied)))
     }
 
     /// A zone of the account (`active`, or `pending` before the name servers are switched).
@@ -556,7 +627,12 @@ impl Site for CloudflareSim {
                 s.failing -= 1;
                 return failure(500, 7003, "Internal error.");
             }
-            route(s, call, path, query)
+            let reply = route(s, call, path, query);
+            if call.method != Method::Get && s.lost_answers > 0 {
+                s.lost_answers -= 1;
+                return HttpReply { status: 502, headers: Vec::new(), body: b"bad gateway".to_vec() };
+            }
+            reply
         })
     }
 }
@@ -582,11 +658,13 @@ fn route(s: &mut State, call: &HttpCall, path: &str, query: &str) -> HttpReply {
         }
     }
     match (call.method, segments.as_slice()) {
-        (Method::Get, ["user", "tokens", "verify"]) => {
-            if token.status != "active" {
-                return success(&json!({ "id": "token-id", "status": token.status }));
+        (Method::Get, ["user", "tokens", "verify"]) if s.account_tokens.contains(&token.value) => failure(401, 1000, "Invalid API Token."),
+        (Method::Get, ["user", "tokens", "verify"] | ["accounts", _, "tokens", "verify"]) => {
+            let mut shown = json!({ "id": "token-id", "status": token.status });
+            if let Some((_, end)) = s.ends.iter().find(|(value, _)| *value == token.value) {
+                shown["expires_on"] = json!(end);
             }
-            success(&json!({ "id": "token-id", "status": "active" }))
+            success(&shown)
         }
         (Method::Get, ["zones"]) => {
             if !token.can_read {
@@ -602,13 +680,13 @@ fn route(s: &mut State, call: &HttpCall, path: &str, query: &str) -> HttpReply {
                 .take(per_page)
                 .map(|z| {
                     json!({ "id": z.id, "name": z.name, "status": z.status, "name_servers": z.name_servers,
-                    "account": { "id": z.account_id, "name": z.account_name }, "paused": false, "type": "full" })
+                    "account": { "id": z.account_id, "name": z.account_name }, "paused": false, "type": "full", "permissions": permissions_of(s, &token) })
                 })
                 .collect();
             paged(&slice, page, per_page, list.len())
         }
         (Method::Get, ["zones", zone_id, "dns_records"]) => {
-            if !token.can_read {
+            if !token.can_read || s.zone_read_only.contains(&token.value) {
                 return failure(403, 10000, "Authentication error.");
             }
             if !s.zones.iter().any(|z| z.id == *zone_id) {
@@ -623,7 +701,7 @@ fn route(s: &mut State, call: &HttpCall, path: &str, query: &str) -> HttpReply {
                 .collect();
             let per_page = query_value(query, "per_page").and_then(|v| v.parse::<usize>().ok()).unwrap_or(100).clamp(5, 5_000_000);
             let page = query_value(query, "page").and_then(|v| v.parse::<usize>().ok()).unwrap_or(1).max(1);
-            let slice: Vec<Value> = list.iter().skip((page - 1) * per_page).take(per_page).map(|r| record_json(r, s.style)).collect();
+            let slice: Vec<Value> = list.iter().skip((page - 1) * per_page).take(per_page).map(|r| shown_record(s, r)).collect();
             paged(&slice, page, per_page, list.len())
         }
         (Method::Post, ["zones", zone_id, "dns_records"]) => {
@@ -649,9 +727,22 @@ fn route(s: &mut State, call: &HttpCall, path: &str, query: &str) -> HttpReply {
                 Err((status, code, message)) => failure(status, code, &message),
             }
         }
+        (Method::Get, ["zones", zone_id, "dns_records", record_id]) => {
+            if !token.can_read || s.zone_read_only.contains(&token.value) {
+                return failure(403, 10000, "Authentication error.");
+            }
+            match s.records.iter().find(|r| r.zone_id == *zone_id && r.id == *record_id) {
+                Some(rec) => success(&shown_record(s, rec)),
+                None => failure(404, 81044, "Record does not exist."),
+            }
+        }
+        (Method::Patch, ["zones", zone_id, "dns_records", record_id]) => patch_record(s, &token, zone_id, record_id, &call.body),
         (Method::Delete, ["zones", zone_id, "dns_records", record_id]) => {
             if !token.can_edit {
                 return failure(403, 10000, "Authentication error.");
+            }
+            if s.managed.iter().any(|id| id == record_id) {
+                return failure(400, 1043, "This record is managed by another service.");
             }
             let at = s.records.iter().position(|r| r.zone_id == *zone_id && r.id == *record_id);
             match at {
@@ -665,6 +756,64 @@ fn route(s: &mut State, call: &HttpCall, path: &str, query: &str) -> HttpReply {
         }
         (Method::Post, ["zones", zone_id, "dns_records", "batch"]) => batch(s, &token, zone_id, &call.body),
         _ => failure(404, 7000, "No route for that URI."),
+    }
+}
+
+/// What the list of zones says about the rights of a token.
+fn permissions_of(s: &State, token: &Token) -> Vec<String> {
+    let mut rights = vec!["#zone:read".to_string()];
+    if !s.silent_about_dns && !s.zone_read_only.contains(&token.value) {
+        rights.push("#dns_records:read".to_string());
+        if token.can_edit {
+            rights.push("#dns_records:edit".to_string());
+        }
+    }
+    rights.extend(s.more_rights.iter().filter(|(value, _)| *value == token.value).map(|(_, right)| right.clone()));
+    rights
+}
+
+/// A record as an answer shows it, with the mark of a service that looks after it.
+fn shown_record(s: &State, rec: &Rec) -> Value {
+    let mut value = record_json(rec, s.style);
+    if s.managed.contains(&rec.id) {
+        value["meta"] = json!({ "read_only": true });
+    }
+    value
+}
+
+/// Changes the fields that the body names; every other field of the record stays.
+fn patch_record(s: &mut State, token: &Token, zone_id: &str, record_id: &str, body: &[u8]) -> HttpReply {
+    if !token.can_edit {
+        return failure(403, 10000, "Authentication error.");
+    }
+    if s.managed.iter().any(|id| id == record_id) {
+        return failure(400, 1043, "This record is managed by another service.");
+    }
+    let Ok(Value::Object(fields)) = serde_json::from_slice::<Value>(body) else {
+        return failure(400, 9207, "Request body is invalid.");
+    };
+    let Some(zone) = s.zones.iter().find(|z| z.id == zone_id).cloned() else {
+        return failure(404, 7003, "Could not route to /zones/dns_records, perhaps your object identifier is invalid?");
+    };
+    let Some(at) = s.records.iter().position(|r| r.zone_id == zone_id && r.id == record_id) else {
+        return failure(404, 81044, "Record does not exist.");
+    };
+    let before = s.records[at].clone();
+    let mut whole = record_json(&before, TxtStyle::Plain);
+    for (field, value) in fields {
+        whole[field.as_str()] = value;
+    }
+    let others: Vec<Rec> = s.records.iter().filter(|r| r.id != record_id).cloned().collect();
+    let mut unused = 0;
+    match validate_new(&zone, &whole, &others, &mut unused) {
+        Ok(rec) => {
+            let now = Rec { id: before.id.clone(), ..rec };
+            s.records[at] = now.clone();
+            sync_mirror(s, &before.name, &before.kind);
+            sync_mirror(s, &now.name, &now.kind);
+            success(&shown_record(s, &now))
+        }
+        Err((status, code, message)) => failure(status, code, &message),
     }
 }
 
