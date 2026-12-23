@@ -595,7 +595,9 @@ pub(crate) fn receive_item(
         if about_itself {
             if let Some(p) = s.pending.iter_mut().find(|p| p.handle == conn) {
                 if p.held.len() == PENDING_HELD {
-                    p.held.remove(0);
+                    // the oldest goes, but not the word that this person is being recorded
+                    let oldest = p.held.iter().position(|held| !record_run::is_about_recording(held)).unwrap_or(0);
+                    p.held.remove(oldest);
                 }
                 p.held.push(bytes.to_vec());
             }
