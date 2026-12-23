@@ -63,6 +63,15 @@ pub const RELEASE_FILE: &str = "release.json";
 /// registration to hand it an "Update now".
 pub const MANAGER_KEY: &str = "installmgr";
 
+/// The program of the app `key` on this computer, from its registration in the Azlin folder. `None`: it was never started here, or the
+/// program is gone.
+#[must_use]
+pub fn program_of(azlin_dir: &Path, key: &str) -> Option<PathBuf> {
+    let registration: Registration = read_json(&azlin_dir.join(APPS_DIR).join(key).join(REGISTRATION_FILE))?;
+    let program = PathBuf::from(registration.binary);
+    program.exists().then_some(program)
+}
+
 /// The folders of one app.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppPaths {
@@ -1070,6 +1079,20 @@ mod tests {
             (r.managed, r.size_bytes, r.updated_unix, r.launched_unix, r.channel.as_str()),
             (true, 7, 20, 40, "stable")
         );
+    }
+
+    #[test]
+    fn the_program_of_an_app_is_the_registered_one_while_it_is_there() {
+        let dir = TempDir::new("update-program-of");
+        assert_eq!(program_of(dir.path(), MANAGER_KEY), None);
+        let program = dir.path().join("AzWorkspace");
+        std::fs::write(&program, b"program").unwrap();
+        let paths = AppPaths::new(dir.path(), &dir.path().join("apps"), MANAGER_KEY);
+        let record = Registration { binary: program.to_string_lossy().into_owned(), ..Registration::default() };
+        write_json(&paths.registration(), &record).unwrap();
+        assert_eq!(program_of(dir.path(), MANAGER_KEY).as_deref(), Some(program.as_path()));
+        std::fs::remove_file(&program).unwrap();
+        assert_eq!(program_of(dir.path(), MANAGER_KEY), None);
     }
 
     #[test]
