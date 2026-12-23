@@ -99,6 +99,7 @@ pub mod numbers;
 pub mod orderer;
 pub mod outage;
 pub mod outcome;
+pub mod pause;
 pub mod package;
 pub mod packager;
 pub mod pagefile;
