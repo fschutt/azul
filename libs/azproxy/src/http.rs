@@ -849,7 +849,7 @@ pub fn respond(site: Option<&Site>, request: &Request, now: u64) -> Response {
             response.extra.extend(site.always().iter().cloned());
             response
         }
-        Route::Denied(page) => match page.filter(|file| !azrun::forward::runs_as_code(&file.path)) {
+        Route::Denied(page) => match page.filter(|file| !azrun::words::runs_as_code(&file.path)) {
             Some(file) => {
                 let mut response = file_answer(site, request, file, 404, now);
                 response.status = 403;

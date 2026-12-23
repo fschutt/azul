@@ -48,6 +48,14 @@ pub fn memory_lines(percent: u64, total_mib: Option<u64>) -> String {
     format!("MemoryHigh={}%\nMemoryMax={percent}%", percent * 9 / 10)
 }
 
+/// `WatchdogSec` of the units. The question is asked six times in it, so one slow answer ends nothing.
+pub const WATCHDOG_SECONDS: u64 = 90;
+/// The files that the unit lets the runner open, and each process that it starts (`LimitNOFILE`). A system gives 1024 when nobody says more, and that
+/// is less than the caps of the runner (`limits`) need.
+pub const UNIT_OPEN_FILES: u64 = 65_536;
+/// The most files that one connection of the proxy holds here: its socket twice (one end reads, one writes), and the one to the app with the body of a
+/// large request, or a picture of the site's folder in three formats.
+pub const FILES_OF_A_CONNECTION: usize = 5;
 /// Where the program is installed.
 pub static BINARY_PATH: &str = "/usr/local/bin/azrun";
 /// The state folder of the default instance of the proxy.
@@ -195,9 +203,9 @@ NotifyAccess=main
 [Install]
 WantedBy=multi-user.target
 ",
-        watchdog = crate::watchdog::SECONDS,
-        each = crate::limits::FILES_OF_A_CONNECTION,
-        open_files = crate::limits::UNIT_OPEN_FILES,
+        watchdog = WATCHDOG_SECONDS,
+        each = FILES_OF_A_CONNECTION,
+        open_files = UNIT_OPEN_FILES,
         memory = memory_lines(percent, total_mib),
         runtime_name = runtime.trim_start_matches("/run/")
     ))

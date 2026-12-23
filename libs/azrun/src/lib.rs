@@ -12,49 +12,89 @@
 //! memory), `host_panic` (a panic of the engine itself, told from the guest's output by the tag of the run), `mounts` (the folders of a site), `phpwire` (the start file and the settings of a PHP app), `phprouter` (the router before the one of a PHP app), `quota`, `instance` (the supervisor of one app: start, health, restart, drain),
 //! `workers` (more processes of an app for requests at the same moment), `room` (the memory for them), `jobs` (wp-cron, backups), `setup` (the step that sets a new site up before its first visitor), `functions` (server functions: a sandbox for each call), `forward` (one visitor's request to the app, with the limits), `runner` (the sites and their
 //! instances), `api` (the calls of the proxy), `server` (the unix socket), `client` (a call over the socket), `bridge` (what the proxy does with the runner: the tree of a version, the calls, one visitor's request) and `cli` (the program).
+//! Without the feature `runner` there are only `words`, `http` and `unit`: what the owner's side of azproxy reads and writes, on every system.
 //!
 //! The crate holds no global state: every table is a field of the value that owns it.
 
 #![deny(unsafe_code)]
 
+#[cfg(all(feature = "runner", not(unix)))]
+compile_error!("the app runner (feature `runner`) starts programs of a server with Linux: take this crate with `default-features = false` for another system");
+
+#[cfg(feature = "runner")]
 pub mod api;
+#[cfg(feature = "runner")]
 pub mod bridge;
+#[cfg(feature = "runner")]
 pub mod cap;
+#[cfg(feature = "runner")]
 pub mod child;
+#[cfg(feature = "runner")]
 pub mod cli;
+#[cfg(feature = "runner")]
 pub mod client;
+#[cfg(feature = "runner")]
 pub mod dbdoor;
+#[cfg(feature = "runner")]
 pub mod engine;
+#[cfg(feature = "runner")]
 pub mod files;
+#[cfg(feature = "runner")]
 pub mod forward;
+#[cfg(feature = "runner")]
 pub mod functions;
+#[cfg(feature = "runner")]
 pub mod gate;
+#[cfg(feature = "runner")]
 pub mod host_panic;
 pub mod http;
+#[cfg(feature = "runner")]
 pub mod instance;
+#[cfg(feature = "runner")]
 pub mod jobs;
+#[cfg(feature = "runner")]
 pub mod leftover;
+#[cfg(feature = "runner")]
 pub mod limits;
+#[cfg(feature = "runner")]
 pub mod logs;
+#[cfg(feature = "runner")]
 pub mod mounts;
+#[cfg(feature = "runner")]
 pub mod outside;
+#[cfg(feature = "runner")]
 pub mod people;
+#[cfg(feature = "runner")]
 pub mod phprouter;
+#[cfg(feature = "runner")]
 pub mod phpwire;
+#[cfg(feature = "runner")]
 pub mod plan;
+#[cfg(feature = "runner")]
 pub mod ports;
+#[cfg(feature = "runner")]
 pub mod quota;
+#[cfg(feature = "runner")]
 pub mod room;
+#[cfg(feature = "runner")]
 pub mod runner;
+#[cfg(feature = "runner")]
 pub mod server;
+#[cfg(feature = "runner")]
 pub mod setup;
+#[cfg(feature = "runner")]
 pub mod sys;
 pub mod unit;
+#[cfg(feature = "runner")]
 pub mod stands;
+#[cfg(feature = "runner")]
 pub mod walls;
+#[cfg(feature = "runner")]
 pub mod watchdog;
+#[cfg(feature = "runner")]
 pub mod workers;
-#[cfg(test)]
+pub mod words;
+#[cfg(all(test, feature = "runner"))]
 #[path = "testkit_test.rs"]
 pub(crate) mod testkit;
 

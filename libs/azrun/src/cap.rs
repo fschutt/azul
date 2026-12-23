@@ -41,7 +41,7 @@ use std::{
 
 use azlin_sdt::sitemeta_run::RunLimits;
 
-use crate::{child, room, sys, unit};
+use crate::{child, room, sys, unit, words::Standing};
 
 pub(crate) static RUNNER: &str = "runner";
 static APP: &str = "app-";
@@ -87,67 +87,6 @@ impl Allowance {
         // One process is always possible.
         let app_cap = site.map(|site| half_more(site).min(most).max(start_cap));
         Allowance { process: limits.memory_mb, process_cap, start_cap, site, app_cap }
-    }
-}
-
-/// Whether the caps are in force on this server, and why not.
-#[must_use]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Standing {
-    InForce,
-    /// In force, and there is so little left now that a process that takes too much would meet the limit of all apps, or the end of the memory of the
-    /// server, before its own cap.
-    LittleRoom,
-    /// In force, and what the apps hold, or the server has left, cannot be read.
-    NotMeasured,
-    /// In force, and the system refused a group to a process that runs now.
-    SomeWithout,
-    /// A person started the runner, not the service manager.
-    ByHand,
-    /// The kernel has no control groups of version 2.
-    NoGroups,
-    /// The system does not hand the control of memory to the runner.
-    NoController,
-    /// The system refused a group.
-    Refused,
-}
-
-impl Standing {
-    pub const ALL: [Standing; 8] = [Standing::InForce, Standing::LittleRoom, Standing::NotMeasured, Standing::SomeWithout, Standing::ByHand, Standing::NoGroups, Standing::NoController, Standing::Refused];
-
-    /// The word in the state of the runner.
-    #[must_use]
-    pub const fn word(self) -> &'static str {
-        match self {
-            Standing::InForce => "in-force",
-            Standing::LittleRoom => "little-room",
-            Standing::NotMeasured => "not-measured",
-            Standing::SomeWithout => "some-without",
-            Standing::ByHand => "by-hand",
-            Standing::NoGroups => "no-groups",
-            Standing::NoController => "no-controller",
-            Standing::Refused => "refused",
-        }
-    }
-
-    #[must_use]
-    pub fn of_word(word: &str) -> Option<Standing> {
-        Standing::ALL.into_iter().find(|standing| standing.word() == word)
-    }
-
-    /// The sentence for the log and the status.
-    #[must_use]
-    pub const fn sentence(self) -> &'static str {
-        match self {
-            Standing::InForce => "in force: an app that takes too much ends alone",
-            Standing::LittleRoom => "in force, with little room: there is so little memory left that an app that takes too much can slow or end another one, too",
-            Standing::NotMeasured => "in force: whether there is memory enough for an app that takes too much to end alone cannot be read",
-            Standing::SomeWithout => "NOT in force for some processes: the system refused them a control group, and the log of their site says why",
-            Standing::ByHand => "not in force: a person started the app runner, not its service",
-            Standing::NoGroups => "NOT in force: this system has no control groups of version 2",
-            Standing::NoController => "NOT in force: the system does not hand the control of memory to the app runner (Delegate=memory)",
-            Standing::Refused => "NOT in force: the system refused a control group to the app runner",
-        }
     }
 }
 

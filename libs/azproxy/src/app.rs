@@ -28,9 +28,9 @@ use std::{
 use azdrive_cli::tools::perm;
 use azrun::{
     bridge::{self, Link, Visit as Passed},
-    forward::runs_as_code,
     http as raw,
     plan::{Announce, Mode as AppMode, RelayLink},
+    words::runs_as_code,
 };
 
 use crate::{

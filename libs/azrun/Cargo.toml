@@ -18,17 +18,20 @@ azlin-sdt = { path = "../sdt" }
 serde_json = "1"
 # kill(2) for a process group and the signal mask: the only unsafe code of this crate, in src/sys.rs. The same crate and
 # version as azci (libs/azci/Cargo.toml); it is in Cargo.lock already.
-libc = "0.2"
+libc = { version = "0.2", optional = true }
 # How much of the disk is free (statvfs), without unsafe code. The same version as libs/azproxy.
-rustix = { version = "1", default-features = false, features = ["std", "fs"] }
+rustix = { version = "1", default-features = false, features = ["std", "fs"], optional = true }
 
 [features]
+default = ["runner"]
+# The runner itself, for a server (Unix only). Without it the crate is the words that a program for a desktop or a phone reads: `words`, `http`, `unit`.
+runner = ["dep:libc", "dep:rustix"]
 # The tests of the server functions that start the real engine (`functions/host_test.rs`, `AZRUN_TEST_PROGRAM`) run; off, they are ignored.
 real-engine-tests = []
 # The engine for server functions, in this program (`azrun sandbox-host`): one process loads it and splits off a process for each sandbox.
 # Without it a site with server functions is refused with a sentence. The release has it; the tests of this crate need it only for the ones
 # that are marked `ignore`.
-sandbox = ["dep:wasmer", "dep:wasmer-types", "dep:wasmer-package", "dep:wasmer-wasix", "dep:virtual-net", "dep:virtual-fs", "dep:virtual-mio", "dep:webc", "dep:tokio", "dep:async-trait", "dep:anyhow"]
+sandbox = ["runner", "dep:wasmer", "dep:wasmer-types", "dep:wasmer-package", "dep:wasmer-wasix", "dep:virtual-net", "dep:virtual-fs", "dep:virtual-mio", "dep:webc", "dep:tokio", "dep:async-trait", "dep:anyhow"]
 
 # The fork of Wasmer, at the commit of the engine file of the release (libs/azci-tools/install/SERVER-FILES.md, licences/engine-commit): both
 # change together. Only the server functions run on this one; an app runs under the file. azci's `embedded` (libs/azci/Cargo.toml) names its own.
@@ -52,5 +55,6 @@ path = "src/lib.rs"
 [[bin]]
 name = "azrun"
 path = "src/main.rs"
+required-features = ["runner"]
 # The program has no test of its own (the tests are those of the library).
 test = false
