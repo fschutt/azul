@@ -1277,6 +1277,8 @@ fn panic_message(info: &std::panic::PanicHookInfo<'_>) -> String {
 ///   is the payload the `crash-mail` backup transport attaches for deployments with no collector at
 ///   all.
 ///
+/// It may be installed before [`init`]: whether a crash is recorded is asked when it happens.
+///
 /// Nothing is uploaded in-hook: a hook that blocks on the network turns a
 /// recoverable panic into a hang. The next launch (or the crash mailer)
 /// drains the queue.

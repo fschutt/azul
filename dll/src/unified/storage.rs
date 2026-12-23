@@ -21,9 +21,12 @@ use azul_storage_sdk::{
 
 /// The seams of this library: the sync state under the data root the Azlin apps share, the keys in
 /// the keyring of the system, in the entries of this program, or in the file a server names for them.
-/// Requests go through azul's HTTP client.
+/// Requests go through azul's HTTP client. Every client and drive begins here, so this is where the wall
+/// around the decoders is made ready: a damaged file is an error of that file, with or without a window.
 #[cfg(feature = "storage")]
 fn seams() -> azul_storage_sdk::Seams {
+    #[cfg(az_desktop)]
+    crate::desktop::panic_hooks::stand();
     let os_data_dir = azul_layout::file::FilePath::get_data_dir()
         .map(|dir| std::path::PathBuf::from(dir.inner.as_str()))
         .filter(|dir| !dir.as_os_str().is_empty());

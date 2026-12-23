@@ -26,10 +26,10 @@
 //! **The hook must be the last one.** `std` holds the lock of the hook while a hook runs, so after a
 //! contained panic nobody may call `set_hook` any more: it would wait for ever. No program does so
 //! late, and the source gate `contain_gate` keeps the list of those that call it at all. The engine
-//! sets its hook in `App::create`. On a computer an app and libazul each have their own `std` and
-//! their own hook, so that is no matter. Where both share one - on a phone, and for the storage engine
-//! inside libazul (feature `waits-for-window`) - the hook of this crate waits for [`window_created`],
-//! and until then a panic ends the program as before.
+//! sets its hooks where an app is made or the Sync SDK opens its first drive. On a computer an app and
+//! libazul each have their own `std` and their own hook, so that is no matter. Where both share one - on a
+//! phone, and for the storage engine inside libazul (feature `waits-for-engine`) - the hook of this crate
+//! waits for [`engine_hooks_are_set`], and until then a panic ends the program as before.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(
@@ -156,25 +156,25 @@ impl Memory {
     }
 }
 
-/// Whether the engine has set its own hook ([`window_created`]); asked only where [`WAITS`].
-static WINDOW_CREATED: AtomicBool = AtomicBool::new(false);
+/// Whether the engine has set its own hooks ([`engine_hooks_are_set`]); asked only where [`WAITS`].
+static ENGINE_HOOKS: AtomicBool = AtomicBool::new(false);
 
-/// The app has created its window, so the engine's panic hook is set: from now on this crate may set
-/// its own above it. Needed on a phone and inside libazul, everywhere else it changes nothing.
-pub fn window_created() {
-    WINDOW_CREATED.store(true, Ordering::SeqCst);
+/// The engine has set its panic hooks and sets no other: from now on this crate may set its own above
+/// them. Needed on a phone and inside libazul, everywhere else it changes nothing.
+pub fn engine_hooks_are_set() {
+    ENGINE_HOOKS.store(true, Ordering::SeqCst);
 }
 
 /// Whether the engine's hook lives in the same `std` as this crate and is still to come.
 const WAITS: bool = cfg!(any(
     target_os = "android",
     target_os = "ios",
-    feature = "waits-for-window"
+    feature = "waits-for-engine"
 ));
 
 /// Whether the hook may be set now (see the crate's doc, "the hook must be the last one").
 fn may_set_hook() -> bool {
-    !WAITS || WINDOW_CREATED.load(Ordering::SeqCst)
+    !WAITS || ENGINE_HOOKS.load(Ordering::SeqCst)
 }
 
 fn install() {

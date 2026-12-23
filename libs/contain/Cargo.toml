@@ -16,6 +16,6 @@ name = "azlin_contain"
 path = "src/lib.rs"
 
 [features]
-# The storage engine inside libazul: libazul sets a panic hook of its own in App::create, and the one of this crate has to come
-# after it (`window_created`).
-waits-for-window = []
+# The storage engine inside libazul: libazul sets panic hooks of its own, and the one of this crate has to come after them
+# (`engine_hooks_are_set`).
+waits-for-engine = []
