@@ -58,7 +58,7 @@ libs)
   ;;
 configure)
   mkdir -p "$TOP/build"; cd "$TOP/build"
-  SITE=(MACHDEP=wasix ac_sys_system=WASIX ac_sys_release=
+  SITE=(MACHDEP=wasix ac_sys_system=WASIX ac_sys_release= MACHDEP_OBJS=Python/wasix_trampoline.o
     # the time and memory rules of this C library and of wasm
     ac_cv_buggy_getaddrinfo=no ac_cv_working_tzset=yes ac_cv_broken_nice=no ac_cv_broken_poll=no ac_cv_wchar_t_signed=yes ac_cv_rshift_extends_sign=yes
     ac_cv_little_endian_double=yes ac_cv_tanh_preserves_zero_sign=yes ac_cv_posix_semaphores_enabled=yes ac_cv_broken_sem_getvalue=no
@@ -79,13 +79,13 @@ configure)
   ;;
 make)
   cd "$TOP/build"
-  run make make -j"$J" PLATFORM_OBJS=Python/wasix_trampoline.o
+  run make make -j"$J"
   [ "$(head -c 4 python | od -An -tx1 | tr -d ' \n')" = 0061736d ] || { echo "python: build/python is no wasm file" >&2; exit 5; }
   ;;
 install)
   : "${AZCI_STAGE:?}"
   cd "$TOP/build"; rm -rf "${TOP:?}/dest"
-  run install make install DESTDIR="$TOP/dest" PLATFORM_OBJS=Python/wasix_trampoline.o
+  run install make install DESTDIR="$TOP/dest"
   S="$AZCI_STAGE"; B="$S/lib/python$V"; H="$TOP/host/python"
   mkdir -p "$S/bin" "$S/share"
   cp "$TOP/dest/python/bin/python$V" "$S/bin/python$V"; chmod 0755 "$S/bin/python$V"
@@ -101,7 +101,7 @@ install)
   # the time zones, for a job without those of /usr/share/zoneinfo
   Z="$TOP/file"; mkdir -p "$TOP/tz" "$S/share/zoneinfo"
   (cd "$TOP/tz"; tar -xzf "$Z"/tzcode*.tar.gz; tar -xzf "$Z"/tzdata*.tar.gz; unset AR RANLIB NM; run zic make zic CC=gcc
-    ./zic -b slim -d "$S/share/zoneinfo" africa antarctica asia australasia europe northamerica southamerica etcetera factory backward; cp tzdata.zi zone.tab zone1970.tab iso3166.tab leapseconds "$S/share/zoneinfo/")
+    ./zic -b slim -d "$S/share/zoneinfo" africa antarctica asia australasia europe northamerica southamerica etcetera factory backward; cp zone.tab zone1970.tab iso3166.tab leapseconds "$S/share/zoneinfo/")
   # the terminals that curses knows
   mkdir -p "$S/share/terminfo"
   "$TOP/host-ncurses/progs/tic" -x -o "$S/share/terminfo" -e ansi,dumb,linux,vt100,vt102,vt220,xterm,xterm-color,xterm-256color,xterm-direct,xterm-kitty,alacritty,foot,wezterm,iterm2,rxvt,rxvt-256color,rxvt-unicode-256color,screen,screen-256color,tmux,tmux-256color,cygwin,konsole-256color,vte-256color,st-256color "$(folder ncurses-)/misc/terminfo.src"
