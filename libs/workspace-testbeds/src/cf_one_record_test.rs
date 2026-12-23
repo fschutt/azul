@@ -120,17 +120,17 @@ fn one_record_is_added_changed_and_deleted_and_the_others_stay() {
     let before = w.sim.records(&w.zone);
     let cf = with(&w, TOKEN);
 
-    let AddEnd::Added(new) = add(&cf, &w.zone, &wanted(RecordKind::A, "wp", "203.0.113.7")).unwrap() else { panic!("not added") };
+    let AddEnd::Added(new) = add(&cf, &w.zone, &wanted(RecordKind::A, "wp", "203.0.113.7"), &[]).unwrap() else { panic!("not added") };
     assert_eq!((new.record.name.as_str(), new.record.content.as_str(), new.record.comment.as_deref()), ("wp.example.org", "203.0.113.7", None));
-    assert!(matches!(add(&cf, &w.zone, &wanted(RecordKind::A, "wp", "203.0.113.7")).unwrap(), AddEnd::AlreadyThere(_)));
+    assert!(matches!(add(&cf, &w.zone, &wanted(RecordKind::A, "wp", "203.0.113.7"), &[]).unwrap(), AddEnd::AlreadyThere(_)));
 
-    assert_eq!(change(&cf, &w.zone, &new, &wanted(RecordKind::A, "wp", "203.0.113.7")).unwrap(), ChangeEnd::Same);
-    let ChangeEnd::Changed(moved) = change(&cf, &w.zone, &new, &wanted(RecordKind::A, "wp", "203.0.113.8")).unwrap() else { panic!("not changed") };
+    assert_eq!(change(&cf, &w.zone, &new, &wanted(RecordKind::A, "wp", "203.0.113.7"), &[]).unwrap(), ChangeEnd::Same);
+    let ChangeEnd::Changed(moved) = change(&cf, &w.zone, &new, &wanted(RecordKind::A, "wp", "203.0.113.8"), &[]).unwrap() else { panic!("not changed") };
     assert_eq!((moved.record.id.as_str(), moved.record.content.as_str()), (new.record.id.as_str(), "203.0.113.8"));
 
     assert_eq!(delete(&cf, &w.zone, &moved).unwrap(), DeleteEnd::Deleted);
     assert_eq!(delete(&cf, &w.zone, &moved).unwrap(), DeleteEnd::Gone);
-    assert_eq!(change(&cf, &w.zone, &moved, &wanted(RecordKind::A, "wp", "203.0.113.9")).unwrap(), ChangeEnd::Gone);
+    assert_eq!(change(&cf, &w.zone, &moved, &wanted(RecordKind::A, "wp", "203.0.113.9"), &[]).unwrap(), ChangeEnd::Gone);
     assert_eq!(w.sim.records(&w.zone), before);
 }
 
@@ -139,7 +139,7 @@ fn a_change_keeps_the_time_and_the_proxy_of_the_record() {
     let w = world();
     let id = w.sim.put_proxied_record(&w.zone, "A", "www.example.org", "203.0.113.1");
     let shown = found(&w, "www.example.org");
-    assert!(matches!(change(&with(&w, TOKEN), &w.zone, &shown, &wanted(RecordKind::A, "www", "203.0.113.2")).unwrap(), ChangeEnd::Changed(_)));
+    assert!(matches!(change(&with(&w, TOKEN), &w.zone, &shown, &wanted(RecordKind::A, "www", "203.0.113.2"), &[]).unwrap(), ChangeEnd::Changed(_)));
     assert_eq!(w.sim.settings_of(&id), Some(("www.example.org".to_string(), 1, true)));
 }
 
@@ -151,7 +151,7 @@ fn a_record_that_is_not_what_was_shown_is_left_alone() {
     w.sim.set_content(&id, "203.0.113.99");
     let cf = with(&w, TOKEN);
     let before = w.sim.records(&w.zone);
-    assert!(matches!(change(&cf, &w.zone, &shown, &wanted(RecordKind::A, "wp", "203.0.113.2")).unwrap(), ChangeEnd::ChangedElsewhere(now) if now.record.content == "203.0.113.99"));
+    assert!(matches!(change(&cf, &w.zone, &shown, &wanted(RecordKind::A, "wp", "203.0.113.2"), &[]).unwrap(), ChangeEnd::ChangedElsewhere(now) if now.record.content == "203.0.113.99"));
     assert!(matches!(delete(&cf, &w.zone, &shown).unwrap(), DeleteEnd::ChangedElsewhere(_)));
     assert_eq!(w.sim.records(&w.zone), before);
 }
@@ -164,7 +164,7 @@ fn a_record_of_a_service_of_cloudflare_is_left_alone() {
     let shown = found(&w, "example.org");
     let cf = with(&w, TOKEN);
     let other = RecordDraft { priority: "5".to_string(), ..RecordDraft::of(&shown).expect("an MX record") }.read("example.org").unwrap();
-    assert_eq!(change(&cf, &w.zone, &shown, &other).unwrap(), ChangeEnd::OfCloudflare);
+    assert_eq!(change(&cf, &w.zone, &shown, &other, &[]).unwrap(), ChangeEnd::OfCloudflare);
     assert_eq!(delete(&cf, &w.zone, &shown).unwrap(), DeleteEnd::OfCloudflare);
     assert_eq!(w.sim.records(&w.zone).len(), 1);
 }
@@ -176,9 +176,9 @@ fn a_name_with_an_alias_takes_no_address() {
     w.sim.put_record(&w.zone, "A", "www.example.org", "203.0.113.1", None, None);
     let cf = with(&w, TOKEN);
     let before = w.sim.records(&w.zone);
-    assert!(matches!(add(&cf, &w.zone, &wanted(RecordKind::A, "wp", "203.0.113.7")).unwrap(), AddEnd::Blocked(list) if list.len() == 1));
+    assert!(matches!(add(&cf, &w.zone, &wanted(RecordKind::A, "wp", "203.0.113.7"), &[]).unwrap(), AddEnd::Blocked(list) if list.len() == 1));
     let shown = found(&w, "www.example.org");
-    assert!(matches!(change(&cf, &w.zone, &shown, &wanted(RecordKind::A, "wp", "203.0.113.1")).unwrap(), ChangeEnd::Blocked(list) if list.len() == 1));
+    assert!(matches!(change(&cf, &w.zone, &shown, &wanted(RecordKind::A, "wp", "203.0.113.1"), &[]).unwrap(), ChangeEnd::Blocked(list) if list.len() == 1));
     assert_eq!(w.sim.records(&w.zone), before);
 }
 
@@ -187,10 +187,10 @@ fn an_answer_that_is_lost_is_not_called_a_failure() {
     let w = world();
     let cf = with(&w, TOKEN);
     w.sim.lose_answers(1);
-    assert_eq!(add(&cf, &w.zone, &wanted(RecordKind::A, "wp", "203.0.113.7")).unwrap(), AddEnd::Unsure);
+    assert_eq!(add(&cf, &w.zone, &wanted(RecordKind::A, "wp", "203.0.113.7"), &[]).unwrap(), AddEnd::Unsure);
     let shown = found(&w, "wp.example.org");
     w.sim.lose_answers(1);
-    assert_eq!(change(&cf, &w.zone, &shown, &wanted(RecordKind::A, "wp", "203.0.113.8")).unwrap(), ChangeEnd::Unsure);
+    assert_eq!(change(&cf, &w.zone, &shown, &wanted(RecordKind::A, "wp", "203.0.113.8"), &[]).unwrap(), ChangeEnd::Unsure);
     let shown = found(&w, "wp.example.org");
     w.sim.lose_answers(1);
     assert_eq!(delete(&cf, &w.zone, &shown).unwrap(), DeleteEnd::Unsure);
@@ -200,7 +200,33 @@ fn an_answer_that_is_lost_is_not_called_a_failure() {
 #[test]
 fn a_token_without_the_right_changes_nothing_and_says_why() {
     let w = world();
+    w.sim.put_record(&w.zone, "A", "www.example.org", "203.0.113.1", None, None);
+    let before = w.sim.records(&w.zone);
     w.sim.add_zone_token("read", &["example.org"], false);
-    assert_eq!(add(&with(&w, "read"), &w.zone, &wanted(RecordKind::A, "wp", "203.0.113.7")).unwrap_err().key, "azworkspace-cf-token-denied");
-    assert!(w.sim.records(&w.zone).is_empty());
+    assert_eq!(add(&with(&w, "read"), &w.zone, &wanted(RecordKind::A, "wp", "203.0.113.7"), &[]).unwrap(), AddEnd::MayNot);
+    let shown = found(&w, "www.example.org");
+    assert_eq!(change(&with(&w, "read"), &w.zone, &shown, &wanted(RecordKind::A, "www", "203.0.113.7"), &[]).unwrap(), ChangeEnd::MayNot);
+    assert_eq!(delete(&with(&w, "read"), &w.zone, &shown).unwrap(), DeleteEnd::MayNot);
+    assert_eq!(w.sim.records(&w.zone), before);
+}
+
+#[test]
+fn a_second_address_is_written_only_beside_the_ones_that_were_agreed_to() {
+    let w = world();
+    w.sim.put_record(&w.zone, "A", "wp.example.org", "203.0.113.1", None, None);
+    w.sim.put_record(&w.zone, "A", "www.example.org", "203.0.113.2", None, None);
+    let cf = with(&w, TOKEN);
+    let before = w.sim.records(&w.zone);
+    let AddEnd::Beside(seen) = add(&cf, &w.zone, &wanted(RecordKind::A, "wp", "203.0.113.7"), &[]).unwrap() else { panic!("not asked") };
+    assert_eq!(seen.len(), 1);
+    // a record that gets the name of another one is the same question
+    let shown = found(&w, "www.example.org");
+    assert_eq!(change(&cf, &w.zone, &shown, &wanted(RecordKind::A, "wp", "203.0.113.2"), &[]).unwrap(), ChangeEnd::Beside(seen.clone()));
+    assert_eq!(w.sim.records(&w.zone), before);
+    // one more came since: it was not agreed to
+    w.sim.put_record(&w.zone, "A", "wp.example.org", "203.0.113.3", None, None);
+    let AddEnd::Beside(seen) = add(&cf, &w.zone, &wanted(RecordKind::A, "wp", "203.0.113.7"), &seen).unwrap() else { panic!("not asked again") };
+    assert_eq!(seen.len(), 2);
+    assert!(matches!(add(&cf, &w.zone, &wanted(RecordKind::A, "wp", "203.0.113.7"), &seen).unwrap(), AddEnd::Added(_)));
+    assert!(matches!(add(&cf, &w.zone, &wanted(RecordKind::Aaaa, "wp", "2001:db8::7"), &[]).unwrap(), AddEnd::Added(_)), "the other kind of address is no question");
 }
