@@ -1095,6 +1095,51 @@ fn two_hosts_of_one_publisher_share_the_app_of_the_first() {
     assert!(fake.seen().iter().any(|line| line.contains("/v1/version") && line.contains("\"site\":\"a.example\"")), "{:?}", fake.seen());
 }
 
+/// Two sites with one app have numbers of their own: a customer of `www.a.example` gets into no preview of `a.example`, and who tries a preview of
+/// the one not into the live app of the other.
+#[test]
+fn a_visitor_of_a_second_host_gets_into_no_preview_of_the_first() {
+    let dir = TempDir::new("app-www-share");
+    let keys = keyset();
+    let files = [(7, "seven"), (8, "eight"), (8, "other")].map(|(number, page)| container_with(&keys, &wasix_text(), SITE, number, &[("index.php", page.as_bytes())]).0);
+    // One file, taken by each of the two sites.
+    let taken = |host: &str, file: usize| {
+        let folder = dir.path().join(format!("{host}-{file}"));
+        if !folder.exists() {
+            crate::fixtures::decode(&open(files[file].clone(), &keys), &folder).unwrap();
+        }
+        Arc::new(Site::load(&folder).unwrap())
+    };
+    let (seven, eight, other) = (taken("a", 0), taken("a", 1), taken("a", 2));
+    let sites = Sites::with_runner(socket_for(dir.path()));
+    let [first, second] = ["a.example", "www.a.example"].map(|host| {
+        let shared = Arc::new(Shared::new(None));
+        sites.add(host, Arc::clone(&shared));
+        shared
+    });
+    let preview = |site: &Arc<Site>| crate::rollout::Preview { token: crate::plan::token_hash("a.example", "tok1"), until: 1_000, site: Arc::clone(site), of_key: false };
+    let show = |shared: &Shared, split: Option<crate::rollout::Split>, previews: Vec<crate::rollout::Preview>| shared.set_picture(crate::rollout::Picture { host: "a.example".to_string(), split, previews, ..crate::rollout::Picture::default() });
+    let ask = |site: &Arc<Site>, stands: Stands| asks(&second, site, stands, 100);
+    let both = || [Stands::OnSite, Stands::Preview].map(|stands| ask(&taken("www", 1), stands));
+    second.set_arc(taken("www", 0));
+    assert_eq!(both(), [Asks::Version(8); 2], "it runs its own app");
+    second.set_app_name(Some("a.example".to_string()));
+    first.set_arc(Arc::clone(&seven));
+    assert_eq!(ask(&second.get().unwrap(), Stands::OnSite), Asks::Live);
+    assert_eq!(both(), [Asks::Live, Asks::Nobody], "the app has no version 8");
+    // The same file, which somebody tries there, and then another file with this number.
+    show(&first, None, vec![preview(&eight)]);
+    assert_eq!(both(), [Asks::Live, Asks::Version(8)]);
+    show(&first, None, vec![preview(&other)]);
+    assert_eq!(both(), [Asks::Live, Asks::Nobody]);
+    // A share there too, and then all visitors.
+    show(&first, Some(crate::rollout::Split { new: Arc::clone(&eight), old: seven, percent: 10 }), Vec::new());
+    assert_eq!(both(), [Asks::Version(8), Asks::Nobody]);
+    first.set_arc(eight);
+    show(&first, None, Vec::new());
+    assert_eq!(both(), [Asks::Live, Asks::Nobody]);
+}
+
 /// A server on loopback for `shared` as the site `HOST`, with the fake runner of the proxy of `dir`; `ask` sends the text and gives the answer.
 fn with_server(dir: &TempDir, shared: Shared, ask: impl FnOnce(&dyn Fn(&str) -> String, &Fake)) {
     let socket = socket_for(proxy_of(dir).root());
