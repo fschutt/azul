@@ -11,7 +11,7 @@
 //! most the drain time of the site), then ends the process with TERM and, ten seconds later, KILL.
 
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     io::Write,
     net::{Ipv4Addr, SocketAddr, TcpStream},
     path::PathBuf,
@@ -23,6 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use azlin_sdt::sitemeta_run::When;
 use serde_json::json;
 
 use crate::{
@@ -32,6 +33,7 @@ use crate::{
     engine::{self, Engine, Line, NoLine},
     gate::Gate,
     http,
+    jobs::{JobStand, LastRun},
     limits::Limits,
     logs::Logs,
     mounts::{self, MountPath},
@@ -194,6 +196,8 @@ pub struct Instance {
     changed: Condvar,
     inflight: Mutex<usize>,
     drained: Condvar,
+    /// How the last run of each job ended, by its name; a job that did not run yet has no entry.
+    jobs: Mutex<BTreeMap<String, JobStand>>,
 }
 
 impl std::fmt::Debug for Instance {
@@ -308,6 +312,7 @@ impl Instance {
             changed: Condvar::new(),
             inflight: Mutex::new(0),
             drained: Condvar::new(),
+            jobs: Mutex::new(BTreeMap::new()),
         });
         ctx.crews.join(&instance.workers);
         instance.site.join(&instance);
@@ -679,7 +684,26 @@ impl Instance {
         if let State::Failed(why) = &live.state {
             value["reason"] = json!(why);
         }
+        drop(live);
+        value["jobs"] = self.view_jobs();
         value
+    }
+
+    /// The jobs of the version that run while it is live, each with how its last run ended ([`LastRun::word`]).
+    fn view_jobs(&self) -> serde_json::Value {
+        let stands = self.jobs.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let rows = self.plan.run.jobs.iter().filter(|job| job.when != When::BeforeSwitch).map(|job| match stands.get(&job.name) {
+            Some(stand) => json!({ "name": job.name, "last": stand.last.word(), "note": stand.note, "seconds": stand.since.elapsed().as_secs() }),
+            None => json!({ "name": job.name, "last": LastRun::NotYet.word(), "note": "", "seconds": 0 }),
+        });
+        rows.collect()
+    }
+
+    /// Notes how a run of the job `name` ended. `since` stays at the first of the runs that ended alike.
+    pub(crate) fn job_stands(&self, name: &str, last: LastRun, note: &str) {
+        let mut stands = self.jobs.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let since = stands.get(name).filter(|stand| stand.last == last).map_or_else(Instant::now, |stand| stand.since);
+        stands.insert(name.to_string(), JobStand { last, note: note.to_string(), since });
     }
 
     /// Whether the version was told to end; its process may still be there.

@@ -76,7 +76,7 @@ The keys of `azproxy.json` for an app, as the WordPress template sets them:
 - `run.limits`: `memory_mb`, `site_memory_mb`, `request_seconds`, `body_mb`, `concurrency`, `queue`, `queue_seconds`, `start_seconds`, `drain_seconds`.
 - `run.env`: environment variables of the app. `${HOST}` is the host of the site and `${secret:NAME}` a secret.
 - `run.mounts`: `guest`, `from` or `persist`, `quota_mb`, `exclusive`, `preview` (`copy`, `ro` or `empty`).
-- `run.jobs`: `name`, `command`, `every` or `when`, `timeout_seconds`.
+- `run.jobs`: `name`, `command`, `every` or `when`, `timeout_seconds`. `azproxy status` shows how the last run of each job ended. A job that failed is a problem of the site in `azproxy site list` and in AzWorkspace until it runs again and ends well.
 - `health`: `path`, `expect`, `wait_seconds`, `interval_seconds`, `fail_after`.
 - `app_cache`: `warm`, `ttl`, `stale_while_revalidate`, `stale_if_error`, `max_entry_kb`, `max_mb`, `max_variants_per_path`, `ignore_query`, `bypass`, `bypass_query`, `allow_cookies`.
 

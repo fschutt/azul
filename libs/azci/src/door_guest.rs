@@ -425,7 +425,8 @@ fn words_of_the_repository(root: &Path, repository: &str, values: &Values) -> BT
 
 fn stands_in_files(root: &Path, value: &str) -> bool {
     use std::{io::Write, process::Stdio};
-    let child = crate::own_lane::git_command(root).args(["grep", "-F", "-q", "-f", "-"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    let Ok(repository) = crate::git::Repository::at(root) else { return false };
+    let child = repository.command().args(["grep", "-F", "-q", "-f", "-"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
     let Ok(mut child) = child else { return false };
     let sent = child.stdin.take().is_some_and(|mut pipe| pipe.write_all(format!("{value}\n").as_bytes()).is_ok());
     child.wait().is_ok_and(|status| status.success()) && sent

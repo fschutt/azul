@@ -16,7 +16,7 @@ fn app() -> RefAny {
     RefAny::new(())
 }
 
-/// A window on "Get a server" (the scene's own folder, named by the test).
+/// A window on "Order server" (the scene's own folder, named by the test).
 fn manager(name: &str, role: Role) -> Manager {
     let (config, _) = AzlinConfig::parse("{}");
     let mut m = Manager::for_test(PathBuf::from("/azworkspace-test-nothing-is-written-here/config.json"), config.updates);

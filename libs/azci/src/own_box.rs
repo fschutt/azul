@@ -771,6 +771,7 @@ impl Sealed {
         let cargo = folder.join("cargo").join(outside.repo.replace('/', "--"));
         let most_cache = crate::own_lane::most_cache_mb(outside.store).saturating_mul(2);
         in_bounds(outside.store, &name, &[(cargo.clone(), MOST_CARGO_MB), (outside.cache.clone(), most_cache)], say)?;
+        // git: a folder of cargo
         for name in ["registry", "git"] {
             private::make_folder(&cargo.join(name)).map_err(|e| fsio::io_error(&cargo, &e))?;
         }
@@ -797,7 +798,7 @@ impl Sealed {
         let own_repository = outside.files.join(".git");
         mounts.extend(repository_of(outside.files, outside.persons.unwrap_or(&own_repository)).into_iter().map(|path| (path.clone(), path.display().to_string(), "ro")));
         if let Some(repository) = outside.persons {
-            let submodules = crate::own_lane::submodules(outside.files);
+            let submodules = crate::own_lane::submodules(outside.files).map_err(|why| NoBox::Made(format!("{}: its submodules are not known: {why}", outside.files.display())))?;
             let worktrees = crate::own_lane::worktrees(repository, outside.files);
             // a folder that something is mounted on cannot be renamed: without this a job puts a repository of its own in the place of a submodule, or of
             // another worktree
@@ -881,6 +882,11 @@ impl Sealed {
         let left = Duration::from_secs(self.limits.minutes * 60).saturating_sub(self.began.elapsed());
         let time = if left < limit { (left, Limit::JobTime { minutes: self.limits.minutes }) } else { (limit, Limit::StepTime { seconds: limit.as_secs() }) };
         self.raised.run(step, time, &self.watch, started, cancelled)
+    }
+
+    /// What a folder of this machine is called inside; `None` for one that the box does not have.
+    pub fn name_inside(&self, folder: &Path) -> Option<PathBuf> {
+        self.names.iter().find_map(|(from, to)| folder.strip_prefix(from).ok().map(|below| Path::new(to).join(below)))
     }
 
     /// The step that runs `script` in bash in the folder where the steps begin.

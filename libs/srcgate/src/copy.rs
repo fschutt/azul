@@ -5,7 +5,8 @@
 //! 1. A line under a title or a button that says it again goes. One that keeps a person from a
 //!    mistake stays and holds one fact ("Times are in UTC.").
 //! 2. A button is a verb and its thing ("Create Account"): at most 24 characters in English and
-//!    36 in German, one action per button.
+//!    36 in German, one action per button. It has no article and no "it" or "them", and neither
+//!    has a title, a tab or a menu entry ("Add DNS records", not "Add the lines").
 //! 3. A label (a title, a button, a tab, a placeholder, a tip, a state of at most three words)
 //!    has no full stop. A sentence keeps its stop.
 //! 4. No filler: "new" before what a button creates, "Your", "simply", "easily", "Please",
@@ -21,8 +22,13 @@
 //! 9. The last part of a key says what the text is: `-title`, `-label`, `-button` and the others
 //!    of [`LABEL_STOP`] are labels; `-note`, `-lead`, `-hint` and the others of [`explainers`] are
 //!    lines under a title. A new line under a title gets a key of the second kind, so it is counted.
+//!    `-info` is what stands behind the (?) beside a title (`azul_appkit::help`): it is in nobody's
+//!    way and is not counted. What is needed to go on, and what happens to data, never goes there.
 //! 10. What is rarely changed stands in one section "Advanced", closed until it is opened. Site
 //!     hosting has three nouns: Runner (Runner), Page (Seite), Database (Datenbank).
+//!
+//! 11. A thing has the name that other products use: DNS record, server, website, certificate,
+//!     token, folder. Not "line", "name", "way" or "place", and not what it is called in the code.
 //!
 //! Rules 1 to 4 and 9 are checked by words; the others are for the person who writes the text.
 //!
@@ -39,8 +45,9 @@
 //!   code hands to a button ([`button_keys`]).
 //!
 //! [`explainers`] counts the keys that name a line under a title or a button (`-note`, `-lead`,
-//! `-intro`, `-subtitle`, `-hint`, `-help`, ...): a gate holds that count per catalog, so a new
-//! one is seen.
+//! `-intro`, `-subtitle`, `-hint`, `-help`, ...), and [`with_article`] names the buttons, titles
+//! and other labels that say an article: a gate holds both counts per catalog, so a new one is
+//! seen.
 //!
 //! All of it reads text: a placeable (`{ $name }`) counts as one word and no characters, a
 //! selector's variants are each a text of their own. `tests/copy_gate.rs` runs it over the tree.
@@ -111,6 +118,25 @@ static EXPLAINER_ENDS: &[&str] = &[
     "blurb",
     "desc",
     "description",
+    "sub",
+    "about",
+    "why",
+];
+
+/// The words no button and no title says, in lower case: the articles, and what stands for a thing instead of its name.
+static EN_ARTICLES: &[&str] = &["the", "a", "an", "it", "them"];
+
+/// The German articles, in lower case. "des" is none here: it only joins two nouns ("Adresse des
+/// Servers"), as "der" and "einer" do between two of them ("Adresse der Seite").
+static DE_ARTICLES: &[&str] = &[
+    "der", "die", "das", "den", "dem", "ein", "eine", "einen", "einem", "einer",
+];
+
+/// The German words after which an article belongs to the phrase ("Aus der Liste entfernen").
+static DE_BEFORE_ARTICLE: &[&str] = &[
+    "ab", "an", "auf", "aus", "bei", "durch", "für", "gegen", "gegenüber", "hinter", "in", "mit",
+    "nach", "neben", "ohne", "seit", "statt", "trotz", "über", "um", "unter", "von", "vor",
+    "während", "wegen", "zu", "zwischen",
 ];
 
 /// The calls that make a button from a key: the key is the first key in their first two arguments.
@@ -258,6 +284,54 @@ pub fn is_explainer_key(key: &str) -> bool {
 #[must_use]
 pub fn explainers(entries: &[Entry]) -> usize {
     entries.iter().filter(|e| is_explainer_key(&e.key)).count()
+}
+
+/// Whether a text of `value` says an article where a label has none, or "it" for the thing. In German an article after a
+/// preposition ("Zurück zu den Domains") and after a comma ("Regeln, die gelten") is none of these.
+#[must_use]
+pub fn has_article(value: &str, lang: Lang) -> bool {
+    shown(value).iter().any(|text| {
+        let words: Vec<&str> = text.split_whitespace().collect();
+        words.iter().enumerate().any(|(i, word)| {
+            let word = bare(word);
+            let before = i.checked_sub(1).map_or("", |b| words[b]);
+            let after = words.get(i + 1).map_or("", |w| bare(w));
+            match lang {
+                // "Add A record": the letter is the kind of the DNS record
+                Lang::En if word == "A" && matches!(after, "record" | "records") => false,
+                Lang::En => EN_ARTICLES.contains(&word.to_lowercase().as_str()),
+                Lang::De => {
+                    let word = word.to_lowercase();
+                    let joins = matches!(word.as_str(), "der" | "einer") && is_noun(bare(before)) && is_noun(after);
+                    DE_ARTICLES.contains(&word.as_str())
+                        && !joins
+                        && !before.ends_with(',')
+                        && !DE_BEFORE_ARTICLE.contains(&bare(before).to_lowercase().as_str())
+                }
+            }
+        })
+    })
+}
+
+/// `word` without the signs around it.
+fn bare(word: &str) -> &str {
+    word.trim_matches(|c: char| !c.is_alphanumeric())
+}
+
+/// German writes a noun with a capital.
+fn is_noun(word: &str) -> bool {
+    word.starts_with(char::is_uppercase)
+}
+
+/// The keys of `entries` that name a button, a title or another label and say an article.
+#[must_use]
+pub fn with_article(entries: &[Entry], lang: Lang, buttons: &BTreeSet<String>) -> Vec<String> {
+    entries
+        .iter()
+        .filter(|e| buttons.contains(&e.key) || is_label_key(&e.key))
+        .filter(|e| has_article(&e.value, lang))
+        .map(|e| e.key.clone())
+        .collect()
 }
 
 /// `value` without its placeables (`{ $name }`, `{ -term }`).

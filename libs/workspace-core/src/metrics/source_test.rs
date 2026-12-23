@@ -542,7 +542,7 @@ fn the_numbers_of_the_runners_come_from_the_machines_and_the_runs() {
     let now = 1_800_000_000;
     let machine = |name: &str, state: MachineState| Machine { kind: MachineKind::Member, id: format!("id-{name}"), name: name.to_string(), login: String::new(), os: String::new(), arch: String::new(), version: None, update: UpdateState::Unknown, state };
     let job = |node: &str, state: RunState, seconds: u64| RunJob { name: "test".to_string(), state, code: None, node: node.to_string(), seconds, reason: String::new() };
-    let run = |started_at: u64, jobs: Vec<RunJob>| Run { code: String::new(), title: String::new(), repository: String::new(), branch: String::new(), state: RunState::Running, started_at, seconds: 0, jobs };
+    let run = |started_at: u64, jobs: Vec<RunJob>| Run { code: String::new(), title: String::new(), repository: String::new(), branch: String::new(), state: RunState::Running, started_at, seconds: 0, jobs, notes: Vec::new() };
     let machines = [machine("box", MachineState::Running(1)), machine("lap", MachineState::Silent(9)), machine("far", MachineState::Unasked)];
     let runs = [
         run(now - 60, vec![job("box", RunState::Waiting, 0), job("box", RunState::Running, 5), job("", RunState::Failed, 7)]),

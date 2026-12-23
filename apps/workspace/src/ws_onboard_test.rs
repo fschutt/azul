@@ -2,12 +2,20 @@ use azworkspace_core::admin_model::{Chapter, Page};
 
 use super::*;
 
+/// The key of the words beside the title of a page, shown or behind the (?).
+fn words_beside(page: Page) -> Option<&'static str> {
+    match beside(page) {
+        Beside::Nothing => None,
+        Beside::Shown(key) | Beside::Help(key) => Some(key),
+    }
+}
+
 #[test]
 fn every_page_has_a_title_and_a_chapter_with_a_name() {
     let mut titles = std::collections::HashSet::new();
     for page in Page::ALL {
         assert!(title(page).starts_with("azworkspace-ob-"), "{page:?}");
-        assert!(lead(page).is_none_or(|key| key.starts_with("azworkspace-ob-")), "{page:?}");
+        assert!(words_beside(page).is_none_or(|key| key.starts_with("azworkspace-ob-")), "{page:?}");
         assert!(titles.insert(title(page)), "two pages with the title {}", title(page));
     }
     for chapter in Chapter::ALL {
@@ -26,13 +34,13 @@ fn the_pages_say_it_in_english_and_in_german_without_a_key_left_over() {
     use azul_appkit::l10n::{set_locale, t};
     let _words = crate::l10n::in_english();
     for page in Page::ALL {
-        for key in std::iter::once(title(page)).chain(lead(page)) {
+        for key in std::iter::once(title(page)).chain(words_beside(page)) {
             assert_ne!(t(key), key, "{key} has no English words");
         }
     }
     let _language = set_locale("de-DE");
     for page in Page::ALL {
-        for key in std::iter::once(title(page)).chain(lead(page)) {
+        for key in std::iter::once(title(page)).chain(words_beside(page)) {
             assert_ne!(t(key), key, "{key} has no German words");
         }
     }

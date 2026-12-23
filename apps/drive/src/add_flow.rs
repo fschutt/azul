@@ -90,7 +90,7 @@ pub(crate) enum AddEvent {
     RetryTiers,
     /// "Try again" after the payment options failed.
     RetryOptions,
-    /// "Tell me when it is back" for the closed tier of the list at this index.
+    /// "Notify me" for the closed tier of the list at this index.
     WaitForTier(usize),
     Test,
     /// A consumer cloud's "Sign in".
@@ -114,13 +114,13 @@ pub(crate) enum AddEvent {
     Consent,
     /// The popover's Pay.
     PayConfirm,
-    /// "Open in browser instead" (the popover), "Open the page again" (waiting for the browser).
+    /// "Open in browser instead" (the popover), "Open page again" (waiting for the browser).
     OpenInBrowser,
     /// The popover's close button.
     ClosePopover,
     /// "Check again" after the dialog stopped waiting.
     CheckAgain,
-    /// Buy storage's "I have a voucher".
+    /// Buy storage's "Redeem voucher".
     VoucherPage,
     /// The voucher page's Redeem.
     RedeemVoucher,
@@ -1008,7 +1008,7 @@ fn buy_parts(s: &mut DriveState) -> Option<(String, String, String, u64)> {
 }
 
 /// "Create test drive": a drive without payment (a development token server).
-/// "I have a voucher"'s Redeem: the voucher's new drive (its tier, else the one chosen), its
+/// "Redeem voucher"'s Redeem: the voucher's new drive (its tier, else the one chosen), its
 /// session into the keyring like a test drive's; the answer is a bought drive's.
 fn redeem_voucher(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
     let token_url = s.token.url.clone();

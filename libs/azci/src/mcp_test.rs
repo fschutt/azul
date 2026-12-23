@@ -524,8 +524,8 @@ fn the_log_of_a_step_is_the_log_of_the_guest_that_ran_it() {
     let guest = job(&store, "bash step 2", Status::Failed, Some(1));
     fs::write(guest.log_path(), "the step says\nthis\n").unwrap();
     let parent = job(&store, "workflow", Status::Failed, Some(1));
-    follow::append_step(&parent, &follow::StepLine { number: 2, state: "failed".into(), ms: 5, exit: Some(1), job: Some(guest.code), label: "cargo build".into() }).unwrap();
-    follow::append_step(&parent, &follow::StepLine { number: 1, state: "provided".into(), ms: 0, exit: None, job: None, label: "checkout".into() }).unwrap();
+    follow::append_step(&parent, &follow::StepLine { number: 2, end: Some(crate::end::StepEnd::Failed), ms: 5, exit: Some(1), job: Some(guest.code), reason: String::new(), label: "cargo build".into() }).unwrap();
+    follow::append_step(&parent, &follow::StepLine { number: 1, end: Some(crate::end::StepEnd::Provided), ms: 0, exit: None, job: None, reason: String::new(), label: "checkout".into() }).unwrap();
     assert_eq!(text_of(&call(&server, "azci_logs", json!({"job": parent.code, "step": 2}))), "the step says\nthis");
     // a step that has no guest, and one that is not there
     for step in [1, 9] {

@@ -1,0 +1,3 @@
+Ada 7 by constant caps deep
+hello Ada and Ada
+name,id,k2,REAL,list,added

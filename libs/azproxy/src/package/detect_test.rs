@@ -64,6 +64,12 @@ fn raw_php_with_short_tags_old_functions_and_a_missing_include() {
 }
 
 #[test]
+fn an_archive_of_php_beside_the_site_is_no_source_of_it() {
+    let found = detected(&[("index.php", "<?php\nrequire 'lib.php';\n"), ("lib.php", "<?php\n"), ("composer.phar", "#!/usr/bin/env php\n<?php\nrequire 'phar://composer.phar/bin/composer';\nrequire 'ClassLoader.php';\n__HALT_COMPILER(); ?>")], &[]);
+    assert_eq!((found.php_files, found.missing_includes), (vec!["index.php".to_string(), "lib.php".to_string()], Vec::new()));
+}
+
+#[test]
 fn the_chain_knows_wordpress_static_js_and_a_packaged_folder() {
     assert_eq!(detected(&[("azproxy.json", "x"), ("index.php", "<?php")], &[]).framework, Framework::Packaged);
     assert_eq!(detected(&[("sdt.toml", "x"), ("index.php", "<?php")], &[]).framework, Framework::Packaged);
@@ -76,7 +82,7 @@ fn the_chain_knows_wordpress_static_js_and_a_packaged_folder() {
 
 #[test]
 fn a_cms_below_the_pages_of_a_site_is_a_part_of_it() {
-    let drupal = [("cms/index.php", "<?php"), ("cms/includes/bootstrap.inc", "<?php"), ("cms/modules/system/system.module", "<?php")];
+    let drupal = [("cms/index.php", "<?php"), ("cms/includes/bootstrap.inc", "<?php"), ("cms/includes/database/database.inc", "<?php"), ("cms/modules/system/system.module", "<?php")];
     let mut files = vec![("index.php", "<?php"), ("cart.php", "<?php")];
     files.extend(drupal);
     let found = detected(&files, &[]);
@@ -89,8 +95,21 @@ fn a_cms_below_the_pages_of_a_site_is_a_part_of_it() {
     assert_eq!((found.framework, found.app_root.as_str()), (Framework::RawPhp, "site"), "a start page in HTML is a site too");
     let blog = detected(&[("index.php", "<?php"), ("blog/wp-load.php", "<?php"), ("blog/wp-includes/version.php", "<?php")], &[]);
     assert_eq!((blog.framework, blog.inner.map(|(dir, _)| dir)), (Framework::RawPhp, Some("blog".to_string())));
-    let alone = detected(&[("README.md", "x"), ("cms/index.php", "<?php"), ("cms/includes/bootstrap.inc", "<?php"), ("cms/modules/system/system.module", "<?php")], &[]);
+    let alone = detected(&[("README.md", "x"), ("cms/index.php", "<?php"), ("cms/includes/bootstrap.inc", "<?php"), ("cms/includes/database/database.inc", "<?php"), ("cms/modules/system/system.module", "<?php")], &[]);
     assert_eq!((alone.app_root.as_str(), alone.inner), ("cms", None));
+}
+
+#[test]
+fn a_start_page_in_html_is_the_top_of_a_site_of_php() {
+    let found = detected(&[("index.html", "<p>"), ("kontakt.php", "<?php"), ("shop/index.php", "<?php"), ("img/a.png", "x")], &[]);
+    assert_eq!((found.framework, found.app_root.as_str(), found.php_files.len()), (Framework::RawPhp, "", 2), "nothing is left out");
+    let found = detected(&[(".htaccess", "DirectoryIndex start.php"), ("start.php", "<?php"), ("sub/index.php", "<?php")], &[]);
+    assert_eq!(found.app_root, "", "the start page has a name of its own");
+    let found = detected(&[("deploy.php", "<?php"), ("htdocs/index.php", "<?php"), ("vendor/a.php", "<?php")], &[]);
+    assert_eq!(found.app_root, "htdocs");
+    assert!(found.facts.iter().any(|fact| fact.code == "php-pages-outside" && fact.text.starts_with("1 pages") && fact.text.ends_with("deploy.php")), "{:?}", found.facts);
+    let found = detected(&[("README.md", "x"), ("site/index.php", "<?php"), ("site/docs/index.html", "x")], &[]);
+    assert_eq!(found.app_root, "site");
 }
 
 #[test]

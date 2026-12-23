@@ -12,13 +12,13 @@ fn rng() -> SeqRng {
 #[test]
 fn a_link_is_read_back_as_it_was_made() {
     let keys = NewKeys::new(None, &mut rng()).unwrap();
-    let text = keys.link(LIST).to_text(PAGE).unwrap();
+    let text = keys.link(LIST, false).to_text(PAGE).unwrap();
     assert!(text.starts_with("https://drive.example.test/open/#m=https%3A%2F%2Fs3.example.test%2Fmy%20bucket%2F"), "{}", text.as_str());
     assert_eq!(text.matches('#').count(), 1);
     for text in [text.as_str(), text.split_once('#').unwrap().1, &format!("  {}\n", text.as_str())] {
         let read = PageLink::parse(text).unwrap();
         assert_eq!(read.list, LIST);
-        assert!(!read.needs_password());
+        assert!(!read.needs_password() && !read.served);
         assert_eq!(*read.list_key(None).unwrap(), *keys.list_key);
         assert!(!format!("{read:?}").contains("s3"), "nothing of a link is in a log");
     }
@@ -27,7 +27,7 @@ fn a_link_is_read_back_as_it_was_made() {
 #[test]
 fn a_password_is_a_part_of_the_key() {
     let keys = NewKeys::new(Some("apfel baum"), &mut rng()).unwrap();
-    let text = keys.link(LIST).to_text(PAGE).unwrap();
+    let text = keys.link(LIST, false).to_text(PAGE).unwrap();
     assert!(!text.contains("apfel"));
     let read = PageLink::parse(&text).unwrap();
     assert!(read.needs_password());
@@ -70,8 +70,19 @@ fn a_damaged_link_says_what_is_missing() {
 
 #[test]
 fn a_page_has_an_address() {
-    let link = NewKeys::new(None, &mut rng()).unwrap().link(LIST);
+    let link = NewKeys::new(None, &mut rng()).unwrap().link(LIST, false);
     for page in ["", "https://x/#a", "https://x/\n"] {
         assert_eq!(link.to_text(page).unwrap_err(), UrlError::BadBase, "{page:?}");
     }
+}
+
+/// The letter says who is asked: a server that is taken for the list itself would be a damaged link.
+#[test]
+fn a_link_says_whether_a_server_knows_where_the_list_is() {
+    let keys = NewKeys::new(None, &mut rng()).unwrap();
+    let text = keys.link("https://token.example.test/l/a.b-c_d", true).to_text(PAGE).unwrap();
+    assert!(text.starts_with("https://drive.example.test/open/#l=https%3A%2F%2Ftoken.example.test%2Fl%2Fa.b-c_d&k="), "{}", text.as_str());
+    let read = PageLink::parse(&text).unwrap();
+    assert_eq!((read.served, read.list.as_str()), (true, "https://token.example.test/l/a.b-c_d"));
+    assert_eq!(*read.list_key(None).unwrap(), *keys.list_key);
 }

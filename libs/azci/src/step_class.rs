@@ -866,6 +866,19 @@ fn is_redirect_word(word: &str) -> bool {
     rest.starts_with('>') || rest.starts_with('<') || rest.starts_with("&>")
 }
 
+/// Whether a command is the shell work around another one: it moves, packs and prints files, or it is git. A build, a test, a setup and a program
+/// that nobody knows are more than that.
+pub fn is_shell_work(command: &Command) -> bool {
+    match command.kind {
+        Kind::Builtin => true,
+        Kind::Dynamic => false,
+        Kind::Program => {
+            let name = program_base(&command.program);
+            is_redirect_word(&command.program) || name == "git" || name == "gh" || GENERATOR_PROGRAMS.contains(&name)
+        }
+    }
+}
+
 /// The class of a step that uses an action.
 pub fn judge_action(action: &str) -> Judgement {
     let matches_name = |name: &&&str| {

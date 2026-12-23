@@ -432,7 +432,9 @@ fn collect_site(store: &Store, host: &str, now: u64, pinned: bool, mem: Option<&
             Some("damaged".to_string())
         }
     };
-    let services = crate::service_state::Services::load(store);
+    let mut services = crate::service_state::Services::load(store);
+    problems.append(&mut services.site);
+    services.site.clone_from(&problems);
     problems.extend(services.problems());
     SiteInfo {
         host: host.to_string(),

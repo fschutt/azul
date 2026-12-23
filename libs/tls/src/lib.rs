@@ -97,6 +97,13 @@ impl ClientTls {
         ClientTls { blocked, ..self }
     }
 
+    /// Another number each time what is blocked changed ([`Blocked::turn`]): what a client remembers of a server from before
+    /// counts no more.
+    #[must_use]
+    pub fn turn(&self) -> u64 {
+        self.blocked.turn()
+    }
+
     /// The provider for a host without an allowance: [`strict_provider`] of this client.
     #[must_use]
     pub fn strict_provider(&self) -> CryptoProvider {

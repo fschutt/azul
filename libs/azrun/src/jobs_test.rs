@@ -202,6 +202,68 @@ fn the_schedule_runs_after_start_once_and_every_job_on_its_clock_until_it_is_sto
     instance.stop();
 }
 
+/// The state of the runner says of each job how its last run ended, and the one before a switch is not among them.
+#[test]
+fn the_view_says_how_the_last_run_of_each_job_ended() {
+    let rig = rig(test_limits());
+    let dir = job_dir(&rig, "stand");
+    let jobs = vec![job("before", "ok", When::BeforeSwitch, 20), job("bad", "fail", When::Every(1), 20), job("good", "ok", When::Every(1), 20), job("daily", "ok", When::Every(86_400), 20)];
+    let instance = with_jobs(&rig, &dir, jobs);
+    let stands = || {
+        let view = instance.view();
+        view["jobs"].as_array().unwrap().iter().map(|row| (row["name"].as_str().unwrap().to_string(), row["last"].as_str().unwrap().to_string(), row["note"].as_str().unwrap().to_string())).collect::<Vec<_>>()
+    };
+    assert_eq!(stands().iter().map(|(name, last, _)| (name.as_str(), last.as_str())).collect::<Vec<_>>(), [("bad", "not-yet"), ("good", "not-yet"), ("daily", "not-yet")]);
+    let schedule = Schedule::start(&instance, Duration::from_secs(1), None);
+    let ran = |stands: &[(String, String, String)]| stands[0].1 == "failed" && stands[1].1 == "done";
+    for _ in 0..200 {
+        if ran(&stands()) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    let seen = stands();
+    assert!(ran(&seen) && seen[0].2.contains("exit code 3") && seen[2].1 == "not-yet", "{seen:?}");
+    schedule.hold(Duration::from_secs(60));
+    for _ in 0..100 {
+        if stands()[0].1 == "elsewhere" {
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(stands()[0].1, "elsewhere", "another server runs it and says how it ends");
+    schedule.stop();
+    instance.stop();
+}
+
+/// The first job after the start fails, so the second never runs: both are named.
+#[test]
+fn a_job_that_never_ran_because_the_one_before_it_failed_says_so() {
+    let rig = rig(test_limits());
+    let dir = job_dir(&rig, "chain");
+    let instance = with_jobs(&rig, &dir, vec![job("first", "fail", When::AfterStart, 20), job("second", "ok", When::AfterStart, 20)]);
+    let schedule = Schedule::start(&instance, Duration::from_secs(1), None);
+    let word = |at: usize| instance.view()["jobs"][at]["last"].as_str().unwrap().to_string();
+    for _ in 0..200 {
+        if word(1) != "not-yet" {
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!((word(0).as_str(), word(1).as_str()), ("failed", "not-started"));
+    assert!(!dir.join("ok.ran").exists());
+    schedule.stop();
+    instance.stop();
+}
+
+#[test]
+fn a_word_for_the_end_of_a_run_is_read_back_and_an_unknown_one_is_none() {
+    for last in LastRun::ALL {
+        assert_eq!(LastRun::of_word(last.word()), Some(last));
+    }
+    assert_eq!(LastRun::of_word("splendid"), None);
+}
+
 #[test]
 fn a_paused_site_runs_no_job_and_the_ones_after_the_start_run_when_the_pause_is_over() {
     let rig = rig(test_limits());

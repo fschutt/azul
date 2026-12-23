@@ -103,15 +103,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "You cannot read what such a job holds. The job cannot read your files or your secrets."
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "The app only records your choice. No runner takes a sealed job yet."
+        "text": "Not active yet: no runner takes a sealed job."
       },
       {
         "op": "assert_response",

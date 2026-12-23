@@ -729,6 +729,37 @@ pub fn take_found(folder: &Path) -> BTreeSet<String> {
     text.lines().map(str::to_string).collect()
 }
 
+/// How the copy of an output ended. What was not read can hold the line of a host panic, and what was not written is missing in the log: a step
+/// whose copy is not whole has no result.
+#[must_use]
+#[derive(Debug)]
+pub enum Copied {
+    Whole,
+    /// Reading stopped before the end.
+    Unread(std::io::Error),
+    /// All of it was read, and not all of it is in the log.
+    Unwritten(std::io::Error),
+    /// The thread that copied it ended without a word.
+    Ended,
+}
+
+impl Copied {
+    /// What the thread of a copy came to.
+    pub fn of(thread: thread::JoinHandle<Copied>) -> Copied {
+        thread.join().unwrap_or(Copied::Ended)
+    }
+
+    /// What is missing, `None` for a whole copy.
+    pub fn trouble(&self) -> Option<String> {
+        match self {
+            Copied::Whole => None,
+            Copied::Unread(why) => Some(format!("the output of the step was not read to its end ({why}), so the step has no result")),
+            Copied::Unwritten(why) => Some(format!("the output of the step is not whole in the log ({why}), so the step has no result")),
+            Copied::Ended => Some("the output of the step was not read to its end, so the step has no result".to_string()),
+        }
+    }
+}
+
 /// Copies a job's output into its log, line by line, with the secrets blanked. With `cap`, no more than that many bytes are
 /// written: the line `trace_cut` ends what was written, and the rest is read and thrown away so that the program never waits.
 /// With `watch`, every line is looked at for the host panic of the engine before it is masked, also past the cap.
@@ -738,8 +769,9 @@ pub fn relay(
     blanks: Arc<Blanks>,
     cap: Option<(u64, &'static str)>,
     watch: Option<crate::host_panic::Watch>,
-) -> thread::JoinHandle<()> {
+) -> thread::JoinHandle<Copied> {
     thread::spawn(move || {
+        let mut end = Copied::Whole;
         let (mut hidden, mut version) = (blanks.texts(), 0);
         let mut from = BufReader::new(from);
         let mut line = Vec::new();
@@ -751,7 +783,13 @@ pub fn relay(
         // whether `line` begins at the start of a line of the stream
         let mut fresh = true;
         loop {
-            let got = (&mut from).take(1 << 20).read_until(b'\n', &mut line).unwrap_or(0);
+            let got = match (&mut from).take(1 << 20).read_until(b'\n', &mut line) {
+                Ok(got) => got,
+                Err(why) => {
+                    end = Copied::Unread(why);
+                    0
+                }
+            };
             let whole = got == 0 || line.ends_with(b"\n");
             if let (Some(watch), true) = (&watch, fresh) {
                 watch.look(&line);
@@ -774,19 +812,23 @@ pub fn relay(
                 blanks.search(&line);
                 let (masked, done) = mask_front(&line, &hidden, upto);
                 line.drain(..done);
-                match cap {
+                let put = match cap {
                     Some((most, trace_cut)) if written + masked.len() as u64 > most => {
                         cut = true;
-                        let _ = log.write_all(trace_cut.as_bytes());
+                        log.write_all(trace_cut.as_bytes())
                     }
-                    _ => {
+                    Some(_) | None => {
                         written += masked.len() as u64;
-                        let _ = log.write_all(&masked);
+                        log.write_all(&masked)
                     }
+                };
+                // the rest is read all the same: the program must not wait, and the line of a host panic may still come
+                if let (Err(why), Copied::Whole) = (put, &end) {
+                    end = Copied::Unwritten(why);
                 }
             }
             if got == 0 {
-                break;
+                return end;
             }
         }
     })

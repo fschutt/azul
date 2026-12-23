@@ -99,7 +99,7 @@ pub fn table(view: &View) -> String {
         }
     }
     if !view.missed.is_empty() {
-        let _ = writeln!(out, "no answer  {}", view.missed.join(", "));
+        let _ = writeln!(out, "not in it  {}", view.missed.join(", "));
     }
     let _ = writeln!(out, "servers    {}", view.each.iter().map(|line: &Line| line.name.as_str()).collect::<Vec<_>>().join(", "));
     out

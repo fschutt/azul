@@ -24,6 +24,7 @@ use serde_json::{json, Value};
 
 use crate::{
     ci_run,
+    end::{self, Basis, Final, StepEnd},
     job::{Code, Job, Status, Store},
     follow, remote, runner,
     terminal::plain,
@@ -33,6 +34,8 @@ use crate::{
 pub const MOST_RUNS: usize = 200;
 /// The most jobs of one run that a look reads.
 pub const MOST_JOBS: usize = 500;
+/// The most lines of [`RunRow::notes`].
+pub const MOST_NOTES: usize = 100;
 /// The most of a log that one look reads.
 pub const MOST_LOG_BYTES: u64 = 1 << 20;
 /// The most characters of a title, a name and a reason.
@@ -46,74 +49,7 @@ const QUIET: Duration = Duration::from_secs(600);
 /// What a run says of itself when it starts, in its folder: the event, the repository, the branch and the names of its jobs.
 const ABOUT_FILE: &str = "about.json";
 
-/// Where a run or a job stands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Standing {
-    /// It waits for another job or for a free slot.
-    Waiting,
-    Running,
-    Passed,
-    /// The same job passed before with the same files: it was not run again.
-    Unchanged,
-    Failed,
-    Cancelled,
-    /// Left out: a condition of the workflow, or only GitHub runs it.
-    Skipped,
-    /// It needs something that is not here.
-    Blocked,
-    /// Its process ended without an answer.
-    Lost,
-}
-
-impl Standing {
-    /// The standing a word of a record names (`Final::word`, `StepState::word`).
-    fn of_word(word: &str) -> Standing {
-        match word {
-            "passed" => Standing::Passed,
-            "unchanged" => Standing::Unchanged,
-            "failed" => Standing::Failed,
-            "blocked" | "not run" => Standing::Blocked,
-            _ => Standing::Skipped,
-        }
-    }
-
-    fn of_status(status: Status) -> Standing {
-        match status {
-            Status::Preparing | Status::Running => Standing::Running,
-            Status::Passed => Standing::Passed,
-            Status::Failed => Standing::Failed,
-            Status::Cancelled => Standing::Cancelled,
-            Status::Lost => Standing::Lost,
-        }
-    }
-
-    /// The word of the standing in an answer to another machine (`runs_answer.rs`).
-    pub fn word(self) -> &'static str {
-        match self {
-            Standing::Waiting => "waiting",
-            Standing::Running => "running",
-            Standing::Passed => "passed",
-            Standing::Unchanged => "unchanged",
-            Standing::Failed => "failed",
-            Standing::Cancelled => "cancelled",
-            Standing::Skipped => "skipped",
-            Standing::Blocked => "blocked",
-            Standing::Lost => "lost",
-        }
-    }
-
-    /// The standing of a [`Standing::word`]. One that is not known here says nothing about the run: it reads as lost.
-    pub fn named(word: &str) -> Standing {
-        const ALL: [Standing; 9] =
-            [Standing::Waiting, Standing::Running, Standing::Passed, Standing::Unchanged, Standing::Failed, Standing::Cancelled, Standing::Skipped, Standing::Blocked, Standing::Lost];
-        ALL.into_iter().find(|one| one.word() == word).unwrap_or(Standing::Lost)
-    }
-
-    /// Whether nothing changes any more.
-    pub fn is_final(self) -> bool {
-        !matches!(self, Standing::Waiting | Standing::Running)
-    }
-}
+pub use crate::end::Standing;
 
 /// One job of a run.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,6 +82,8 @@ pub struct RunRow {
     pub started_ms: u64,
     pub seconds: u64,
     pub jobs: Vec<JobRow>,
+    /// What is said of the run and of no job: a workflow that was left out, a file that did not arrive, a host that was closed.
+    pub notes: Vec<String>,
 }
 
 /// One step of a workflow job.
@@ -157,6 +95,8 @@ pub struct StepRow {
     pub ms: u64,
     /// The code its log is found with.
     pub code: Option<String>,
+    /// Why it ended so; empty when there is nothing to say.
+    pub reason: String,
 }
 
 pub(crate) fn short(text: &str) -> String {
@@ -207,9 +147,10 @@ pub fn note_run(dir: &Path, event: &str, root: &Path, branch: Option<&str>, jobs
 /// A job of the store as a row.
 fn job_row(job: &Job, name: String) -> JobRow {
     let state = job.state();
-    let reason = match (state.status, state.exit) {
-        (Status::Failed, _) => state.describe().split_once('(').and_then(|(_, rest)| rest.split_once(')')).map_or(String::new(), |(why, _)| why.to_string()),
-        _ => String::new(),
+    let reason = match state.status {
+        Status::Failed => state.describe().split_once('(').and_then(|(_, rest)| rest.split_once(')')).map_or(String::new(), |(why, _)| why.to_string()),
+        Status::Partly => short(&job.left_out().map_or_else(|why| why, |left| end::told(&left))),
+        Status::Preparing | Status::Running | Status::Passed | Status::Cancelled | Status::Lost => String::new(),
     };
     JobRow {
         name,
@@ -228,21 +169,31 @@ fn going_jobs(store: &Store, dir: &Path, about: &Value) -> Vec<JobRow> {
         .map(|id| {
             let file = ci_run::slug(id);
             let code = Code::parse(read(&dir.join(format!("{file}.code")), MOST_CONTROL_BYTES).trim());
-            let report = record(&dir.join(format!("{file}.json")));
+            let report = crate::ci_ask::report_in(&read(&dir.join(format!("{file}.json")), MOST_RECORD_BYTES));
             let started = dir.join(format!("{file}.pid")).exists();
             let mut row = code.and_then(|c| store.look(c)).map_or_else(
                 || JobRow { name: short(id), standing: if started { Standing::Running } else { Standing::Waiting }, code: None, node: String::new(), seconds: 0, reason: String::new() },
                 |job| job_row(&job, short(id)),
             );
             // a job that wrote its report has ended, also when its own folder does not say so yet
-            if let Some(result) = report["result"].as_str() {
-                if !row.standing.is_final() {
-                    row.standing = if result.starts_with("passed") { Standing::Passed } else { Standing::Failed };
-                }
+            if report.is_object() && !row.standing.is_final() {
+                row.standing = end::of_report(&report).map_or(Standing::Lost, |verdict| verdict.standing());
             }
             row
         })
         .collect()
+}
+
+/// Where a job of a summary stands, and what is said of it.
+fn end_of(job: &Value) -> (Standing, String) {
+    let (end, without) = match Final::of_row(job) {
+        Ok(found) => found,
+        Err(why) => return (Standing::Lost, short(&why)),
+    };
+    let without = if without.is_empty() { String::new() } else { format!("without: {}", end::told(&without)) };
+    let basis = Basis::of_json(job).map_or_else(|why| why, Basis::text);
+    let parts = [end.reason(), without, basis, job["note"].as_str().unwrap_or("").to_string()];
+    (end.standing(), short(&parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("; ")))
 }
 
 fn ended_jobs(summary: &Value) -> Vec<JobRow> {
@@ -251,15 +202,26 @@ fn ended_jobs(summary: &Value) -> Vec<JobRow> {
         .into_iter()
         .flatten()
         .take(MOST_JOBS)
-        .map(|job| JobRow {
-            name: text_of(&job["id"]),
-            standing: Standing::of_word(job["state"].as_str().unwrap_or("")),
-            code: job["job"].as_str().and_then(Code::parse).map(|c| c.to_string()),
-            node: Some(text_of(&job["node"])).filter(|n| n != "here").unwrap_or_default(),
-            seconds: job["seconds"].as_u64().unwrap_or(0),
-            reason: text_of(&job["reason"]),
+        .map(|job| {
+            let (standing, reason) = end_of(job);
+            JobRow {
+                name: text_of(&job["id"]),
+                standing,
+                code: job["job"].as_str().and_then(Code::parse).map(|c| c.to_string()),
+                node: Some(text_of(&job["node"])).filter(|n| n != "here").unwrap_or_default(),
+                seconds: job["seconds"].as_u64().unwrap_or(0),
+                reason,
+            }
         })
         .collect()
+}
+
+/// What a summary says of the run and of no job of it.
+fn notes_of(summary: &Value) -> Vec<String> {
+    let left = end::left_of_json(&summary["left_out"]).map_or_else(|why| vec![why], |left| left.iter().map(|one| one.told()).collect());
+    let missing = summary["missing"].as_array().into_iter().flatten().map(text_of);
+    let closed = summary["closed"].as_array().into_iter().flatten().map(|one| format!("{}: {} is closed", text_of(&one["job"]), text_of(&one["host"])));
+    left.iter().map(|line| short(line)).chain(missing).chain(closed).take(MOST_NOTES).collect()
 }
 
 /// The newest change of a file in the folder of a run.
@@ -274,19 +236,20 @@ fn ci_run_row(store: &Store, code: Code, dir: &Path, made: SystemTime, now: Syst
     let summary = record(&dir.join("run.json"));
     let ended = summary.is_object();
     let jobs = if ended { ended_jobs(&summary) } else { going_jobs(store, dir, &about) };
-    let any = |standing: Standing| jobs.iter().any(|j| j.standing == standing);
+    let mut notes = if ended { notes_of(&summary) } else { Vec::new() };
     let standing = if dir.join("cancelled").exists() {
         Standing::Cancelled
     } else if !ended {
         let quiet = now.duration_since(last_change(dir)).is_ok_and(|age| age > QUIET);
-        if quiet && !any(Standing::Running) { Standing::Lost } else { Standing::Running }
-    } else if any(Standing::Failed) {
-        Standing::Failed
-    } else if any(Standing::Blocked) || summary["exit"].as_u64().is_some_and(|exit| exit != 0) {
-        // also a job that only GitHub runs: the run said nothing about it, and it did not pass
-        Standing::Blocked
+        if quiet && !jobs.iter().any(|job| job.standing == Standing::Running) { Standing::Lost } else { Standing::Running }
     } else {
-        Standing::Passed
+        end::of_run(&summary).map_or_else(
+            |why| {
+                notes.push(short(&why));
+                Standing::Lost
+            },
+            |verdict| verdict.standing(),
+        )
     };
     // the folder of a run changes while it runs: the file of its process is written once, at its start
     let started = fs::metadata(dir.join("run.pid")).and_then(|m| m.modified()).unwrap_or(made);
@@ -303,6 +266,7 @@ fn ci_run_row(store: &Store, code: Code, dir: &Path, made: SystemTime, now: Syst
         started_ms: millis(started),
         seconds,
         jobs,
+        notes,
     }
 }
 
@@ -314,11 +278,6 @@ pub fn about(dir: &Path) -> Value {
 /// Takes back what [`note_run`] wrote, for a run that did not begin.
 pub fn forget(dir: &Path) {
     let _ = fs::remove_file(dir.join(ABOUT_FILE));
-}
-
-/// The exit code in the summary of a run; `None` when it has none.
-pub fn exit_of_run(dir: &Path) -> Option<u64> {
-    record(&dir.join("run.json"))["exit"].as_u64()
 }
 
 /// One run, by its code.
@@ -362,6 +321,7 @@ pub fn runs(store: &Store, most: usize) -> Vec<RunRow> {
             started_ms: Some(job.state().started_ms).filter(|ms| *ms > 0).or_else(|| job.queued_ms()).unwrap_or(0),
             seconds: row.seconds,
             jobs: vec![row],
+            notes: Vec::new(),
         });
     }
     rows.sort_by(|a, b| b.started_ms.cmp(&a.started_ms).then_with(|| a.code.cmp(&b.code)));
@@ -375,7 +335,7 @@ pub fn steps(store: &Store, code: &str) -> Vec<StepRow> {
     follow::read_steps(&job)
         .into_iter()
         .take(MOST_JOBS)
-        .map(|s| StepRow { number: s.number, label: short(&s.label), standing: Standing::of_word(&s.state), ms: s.ms, code: s.job.map(|c| c.to_string()) })
+        .map(|s| StepRow { number: s.number, label: short(&s.label), standing: s.end.map_or(Standing::Lost, StepEnd::standing), ms: s.ms, code: s.job.map(|c| c.to_string()), reason: short(&s.reason) })
         .collect()
 }
 

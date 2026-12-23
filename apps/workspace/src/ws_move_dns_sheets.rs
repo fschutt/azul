@@ -126,8 +126,7 @@ fn intro(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     let ui = &ws.mover;
     let domain = ui.domain.as_str();
     let say_with = |key: &str| t_args(key, &[("domain", arg(domain))]);
-    let mut out = vec![plain(&say_with("azworkspace-move-intro-lead")).with_id("workspace-move-lead")];
-    out.push(heading(&t("azworkspace-move-does-title")));
+    let mut out = vec![ws_look::heading_help(&t("azworkspace-move-does-title"), &say_with("azworkspace-move-does-info")).with_id("workspace-move-lead")];
     for (index, key) in ["azworkspace-move-does-zone", "azworkspace-move-does-read", "azworkspace-move-does-copy"].into_iter().enumerate() {
         out.push(bullet(&format!("workspace-move-does-{index}"), &say_with(key)));
     }
@@ -237,7 +236,6 @@ fn review(ws: &Ws, app: &RefAny) -> Vec<Dom> {
         out.push(line_row("workspace-move-dnssec", dnssec_level(dnssec), "DNSSEC", &say(&dnssec.words()), Vec::new()));
     }
     out.push(heading(&t("azworkspace-move-paste-title")));
-    out.push(muted(&t("azworkspace-move-paste-lead")));
     out.push(ws_look::area(app, Field::MoveFile, &ws.drafts.move_file, "azworkspace-move-paste-label", "azworkspace-move-paste-placeholder", "workspace-move-paste"));
     if let Some(file) = &ui.file {
         let words = Words::new("azworkspace-move-file-read").arg("lines", file.lines).arg("cannot", file.cannot);
@@ -331,7 +329,6 @@ fn servers(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     }
     let idle = ws.running > 0;
     let ready = ui.ready();
-    out.push(muted(&t("azworkspace-move-switched-note")).with_id("workspace-move-switched-note"));
     let reason = if idle { "azworkspace-busy" } else { "azworkspace-move-not-ready" };
     out.push(controls(vec![
         when(app, !idle && ready.is_ok(), true, "azworkspace-move-switched", "workspace-move-switched", MoveAct::Switched, reason),
@@ -501,7 +498,7 @@ pub(crate) fn card_of(ws: &Ws, app: &RefAny, domain: &str) -> Option<Dom> {
     if !crate::ws_move_dns::offered(ws, domain) {
         return None;
     }
-    let mut rows = vec![heading(&t("azworkspace-move-card-title")), plain(&t_args("azworkspace-move-card-lead", &[("domain", arg(domain))]))];
+    let mut rows = vec![ws_look::heading_help(&t("azworkspace-move-card-title"), &t("azworkspace-move-card-info"))];
     let step = ws.mover.known.get(domain).copied();
     if let Some(step) = step {
         rows.push(muted(&t(state_key(step))).with_id("workspace-move-card-state"));

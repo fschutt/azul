@@ -31,7 +31,9 @@ use super::{
 };
 use crate::{
     answers::{Answers, OwnersWord},
+    config::NetworkPages,
     kept::{Rests, RESTS_IN_TURN_SECONDS, RESTS_SECONDS},
+    peers::told::Hears,
     server::Shared,
     service_state::{ServiceState, Word},
     site::Site,
@@ -590,6 +592,15 @@ impl Service {
 fn rests(shared: &Shared, now: u64) -> Rests {
     let Some(relay) = shared.relay().filter(|relay| relay.app().is_some()) else { return Rests::No };
     let Some(answers) = relay.answers() else { return Rests::No };
+    let hears = match shared.hub() {
+        // While a server is silent, nobody here knows what it writes.
+        Some(hub) if hub.network_pages() == NetworkPages::Shared => hub.hears(&shared.app_name().unwrap_or_else(|| shared.kept.host().to_string())),
+        // Whatever it missed is told by the count of the writes when the other one answers again.
+        Some(_) | None => Hears::All,
+    };
+    if hears == Hears::NotAll {
+        return Rests::No;
+    }
     let others_write = !answers.is_only_ours();
     // The seconds are cut on both sides: one more, and the write was before it for sure.
     Rests::Known { after: now.saturating_sub(answers.quiet_for().as_secs()).saturating_add(1), seconds: if answers.is_visited() && others_write { RESTS_IN_TURN_SECONDS } else { RESTS_SECONDS } }

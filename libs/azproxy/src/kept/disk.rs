@@ -41,8 +41,13 @@ fn name(text: &str, class: Class) -> String {
     hex(&sha256(what.as_bytes())[..16])
 }
 
-/// The bytes of the file of a copy.
-fn encode(text: &str, varies: Varies, copy: &Copy) -> Vec<u8> {
+/// The most bytes of a file, by the most of one body.
+pub(super) fn most_bytes(most_entry: usize) -> usize {
+    most_entry.saturating_mul(3).saturating_add(MOST_LINE + DIGEST)
+}
+
+/// The bytes of the file of a copy; a page goes to another server in the same form ([`super::near`]).
+pub(super) fn encode(text: &str, varies: Varies, copy: &Copy) -> Vec<u8> {
     let parts = &copy.parts;
     let pairs = |list: &[(String, String)]| Value::from(list.iter().map(|(name, value)| json!([name, value])).collect::<Vec<_>>());
     let line = json!({
@@ -64,13 +69,18 @@ fn encode(text: &str, varies: Varies, copy: &Copy) -> Vec<u8> {
 }
 
 /// A copy that was read back.
-struct Read {
-    text: String,
-    varies: Varies,
-    copy: Copy,
+pub(super) struct Read {
+    pub text: String,
+    pub varies: Varies,
+    pub class: Class,
+    pub parts: Parts,
+    /// Without what only the server knew that made it.
+    pub made: Made,
+    /// Whether this version of the program made it.
+    pub is_ours: bool,
 }
 
-fn decode(bytes: &[u8], now: u64) -> Option<Read> {
+pub(super) fn decode(bytes: &[u8], now: u64) -> Option<Read> {
     let (all, digest) = bytes.split_at(bytes.len().checked_sub(DIGEST)?);
     if sha256(all) != digest {
         return None;
@@ -101,12 +111,7 @@ fn decode(bytes: &[u8], now: u64) -> Option<Read> {
     let parts = Parts { tag: String::new(), content_type: text("type")?, cache_control: text("cache")?, headers: pairs(&line["headers"])?, added: pairs(&line["added"])?, varies, no_plain: false, plain, gzip, br };
     // A clock that was ahead when the page was made: the page is as old as it can be at most.
     let made = Made { at: number("at")?.min(now), due: number("due")?, gone: number("gone")?, tick: 0, reads: Reads::default(), on_write: flag("on_write")?, listed: flag("listed")? };
-    let old = made.on_write || text("program")? != env!("CARGO_PKG_VERSION");
-    let copy = parts.copy(class, Kind::Page, made);
-    if old {
-        copy.make_old();
-    }
-    Some(Read { text: text("text")?, varies, copy })
+    Some(Read { text: text("text")?, varies, class, parts, made, is_ours: text("program")? == env!("CARGO_PKG_VERSION") })
 }
 
 /// Brings what changed since the last call to the disk, at most `most` copies. The first error is the answer; the pages in memory are not
@@ -152,7 +157,7 @@ pub fn load(kept: &Kept, site_root: &Path, root: &[u8; 32], now: u64) -> usize {
     let Ok(entries) = fs::read_dir(&folder) else { return 0 };
     let mut files: Vec<(std::time::SystemTime, PathBuf)> = entries.flatten().filter_map(|entry| Some((entry.metadata().ok().filter(fs::Metadata::is_file)?.modified().ok()?, entry.path()))).collect();
     files.sort_by(|a, b| b.0.cmp(&a.0));
-    let most = (rules.most_entry as u64).saturating_mul(3).saturating_add(MOST_LINE as u64 + DIGEST as u64);
+    let most = most_bytes(rules.most_entry) as u64;
     let (mut count, mut held) = (0, 0usize);
     for (at, (_, file)) in files.into_iter().enumerate() {
         let read = (at < MOST_FILES && held < rules.most_bytes).then(|| perm::read_capped(&file, most).ok()).flatten().and_then(|bytes| decode(&bytes, now));
@@ -160,16 +165,20 @@ pub fn load(kept: &Kept, site_root: &Path, root: &[u8; 32], now: u64) -> usize {
             let (path, query) = read.text.split_once('?').unwrap_or((&read.text, ""));
             // The page was kept with this query once, so its names make pages.
             kept.learn_links(root, &[(By::Link, read.text.clone())]);
-            if kept.keeps(root, path, query).is_none() || now >= read.copy.made.gone {
+            if kept.keeps(root, path, query).is_none() || now >= read.made.gone {
                 return false;
             }
-            held += read.copy.bytes();
-            let id = Id { root: *root, text: Arc::from(read.text.as_str()), door: read.copy.class.door };
+            let copy = read.parts.copy(read.class, Kind::Page, read.made);
+            if read.made.on_write || !read.is_ours {
+                copy.make_old();
+            }
+            held += copy.bytes();
+            let id = Id { root: *root, text: Arc::from(read.text.as_str()), door: copy.class.door };
             // A page that a visitor asked for meanwhile is newer.
-            if kept.before(&id, read.copy.class).is_some() {
+            if kept.before(&id, copy.class).is_some() {
                 return true;
             }
-            kept.store_again(&id, read.varies, read.copy)
+            kept.store_again(&id, read.varies, copy)
         });
         if taken {
             count += 1;

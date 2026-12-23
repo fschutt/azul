@@ -1,5 +1,6 @@
 use super::*;
 use crate::{
+    end::{Agreed, Cause, Left, StepEnd},
     job::{Spec, State},
     scratch::{Held, Scratch},
 };
@@ -51,17 +52,62 @@ fn a_run_that_ended_is_read_from_its_summary() {
     let store = store("ended");
     let (_, dir) = new_run(&store);
     let failed = job(&store, "test", Status::Failed, "boom\n");
-    let summary = json!({"v": 1, "event": "ci:push", "seconds": 42, "jobs": [
-        {"id": "build", "state": "unchanged", "seconds": 0, "job": null, "node": "here", "reason": ""},
-        {"id": "test", "state": "failed", "seconds": 40, "job": failed.code.to_string(), "node": "build-1", "reason": "step 3 cargo\u{1b}[31m test\nfailed"},
-        {"id": "publish", "state": "skipped", "seconds": 0, "job": "../../etc", "node": "", "reason": "it publishes"},
-    ]});
+    let mut summary = end::tests::summary("ci.yml", &[
+        ("build", Final::Unchanged(Code::from_value(60).unwrap()), Vec::new()),
+        ("test", Final::Failed("step 3 cargo\u{1b}[31m test\nfailed".to_string()), Vec::new()),
+        ("publish", Final::Skipped("its `if:` is false".to_string()), Vec::new()),
+    ]);
+    summary["seconds"] = json!(42);
+    for (at, job, node) in [(0, Value::Null, "here"), (1, json!(failed.code.to_string()), "build-1"), (2, json!("../../etc"), "")] {
+        (summary["jobs"][at]["job"], summary["jobs"][at]["node"]) = (job, json!(node));
+    }
     fs::write(dir.join("run.json"), summary.to_string()).unwrap();
     let run = runs(&store, 20).remove(0);
     assert_eq!((run.standing, run.seconds, run.title.as_str()), (Standing::Failed, 42, "ci:push"));
-    assert_eq!(run.jobs[0], JobRow { name: "build".into(), standing: Standing::Unchanged, code: None, node: String::new(), seconds: 0, reason: String::new() });
+    assert_eq!(run.jobs[0], JobRow { name: "build".into(), standing: Standing::Unchanged, code: None, node: String::new(), seconds: 3, reason: String::new() });
     assert_eq!((run.jobs[1].node.as_str(), run.jobs[1].reason.as_str()), ("build-1", "step 3 cargo test failed"), "plain text on one line");
     assert_eq!((run.jobs[2].standing, run.jobs[2].code.as_deref()), (Standing::Skipped, None), "a code that is none is no path");
+}
+
+#[test]
+fn the_window_gets_every_reason_that_the_summary_has() {
+    let store = store("reasons");
+    let left = |step: &str, agreed: Agreed| Left { number: Some(4), step: step.to_string(), cause: Cause::Publishes, what: "cargo publish".to_string(), agreed };
+    let row = |summary: &Value| {
+        let (_, dir) = new_run(&store);
+        fs::write(dir.join("run.json"), summary.to_string()).unwrap();
+        ci_run_row(&store, Code::from_value(1).unwrap(), &dir, SystemTime::now(), SystemTime::now())
+    };
+    let mut summary = end::tests::summary("ci.yml", &[
+        ("release", Final::Partly(vec![left("Publish", Agreed::No)]), Vec::new()),
+        ("docs", Final::Passed, vec![left("Upload", Agreed::InAzciJson)]),
+        ("scan", Final::LeftOut(Cause::OnlyOnGitHub, "only GitHub runs it".to_string()), Vec::new()),
+        ("slow", Final::Passed, Vec::new()),
+    ]);
+    summary["jobs"][3]["note"] = json!("(second try: box: no answer)");
+    summary["jobs"][3]["assumed"] = json!(true);
+    summary["closed"] = json!([{"job": "slow", "host": "example.org"}]);
+    let run = row(&summary);
+    assert_eq!(run.standing, Standing::Partly);
+    let said: Vec<(Standing, &str)> = run.jobs.iter().map(|job| (job.standing, job.reason.as_str())).collect();
+    assert_eq!(said, [
+        (Standing::Partly, "left out: step 4 Publish: cargo publish"),
+        (Standing::Passed, "without: step 4 Upload: cargo publish"),
+        (Standing::LeftOut, "only GitHub runs it"),
+        (Standing::Passed, "(assumed); (second try: box: no answer)"),
+    ]);
+    assert_eq!(run.notes, ["slow: example.org is closed"]);
+    // a workflow that nobody knows of whether it is for this branch, and files that did not arrive, are lines of the run
+    let mut summary = end::tests::summary("ci.yml", &[("a", Final::Passed, Vec::new())]);
+    summary["left_out"] = end::left_to_json(&[Left { number: None, step: "nightly.yml".to_string(), cause: Cause::BranchUnknown, what: String::new(), agreed: Agreed::No }]);
+    summary["missing"] = json!(["the logs did not arrive"]);
+    summary["state"] = json!("failed");
+    let run = row(&summary);
+    assert_eq!((run.standing, run.notes.len()), (Standing::Failed, 2), "{:?}", run.notes);
+    // and a summary that says something else than its jobs says why it is not believed
+    summary["state"] = json!("passed");
+    let run = row(&summary);
+    assert_eq!((run.standing, run.notes.len()), (Standing::Lost, 3), "{:?}", run.notes);
 }
 
 #[test]
@@ -82,14 +128,16 @@ fn one_command_is_a_run_of_one_job_and_the_guests_of_steps_are_no_runs() {
     let store = store("command");
     let guest = job(&store, "sh step-1.sh", Status::Failed, "the step\n");
     let whole = job(&store, "job test", Status::Failed, "");
-    let line = |number, state: &str, code| follow::StepLine { number, state: state.to_string(), ms: 1200, exit: None, job: code, label: format!("step {number}") };
-    follow::append_step(&whole, &line(1, "failed", Some(guest.code))).unwrap();
-    follow::append_step(&whole, &line(2, "not run", None)).unwrap();
+    let line = |number, end: StepEnd, code, reason: &str| follow::StepLine { number, end: Some(end), ms: 1200, exit: None, job: code, reason: reason.to_string(), label: format!("step {number}") };
+    follow::append_step(&whole, &line(1, StepEnd::Failed, Some(guest.code), "exit 2")).unwrap();
+    follow::append_step(&whole, &line(2, StepEnd::Held, None, "")).unwrap();
+    follow::append_step(&whole, &line(3, StepEnd::LeftOut(Cause::Publishes), None, "cargo publish")).unwrap();
     let rows = runs(&store, 20);
     assert_eq!(rows.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(), ["job test"]);
     assert_eq!((rows[0].jobs.len(), rows[0].jobs[0].reason.as_str(), rows[0].seconds), (1, "exit 2", 3));
     let steps = steps(&store, &whole.code.to_string());
-    assert_eq!(steps.iter().map(|s| (s.number, s.standing)).collect::<Vec<_>>(), [(1, Standing::Failed), (2, Standing::Blocked)]);
+    let said: Vec<_> = steps.iter().map(|s| (s.number, s.standing, s.reason.as_str())).collect();
+    assert_eq!(said, [(1, Standing::Failed, "exit 2"), (2, Standing::Skipped, ""), (3, Standing::LeftOut, "cargo publish")]);
     assert_eq!(log(&store, steps[0].code.as_deref().unwrap(), 100).unwrap(), "the step\n");
 }
 

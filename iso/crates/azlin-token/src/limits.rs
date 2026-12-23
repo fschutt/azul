@@ -55,14 +55,18 @@ impl Class {
 pub const CLASSES: [Class; 2] = [Class::Strict, Class::Grant];
 
 /// The scope (a counter of its own) and the class of a request; none for a route without a
-/// limit (reads, webhooks, the pages, the owner's own changes behind its drive token). The one
-/// read that is limited is the list of issuer keys: anyone may ask it, and it reads and writes
-/// the control database (REVIEW28 T1-2).
+/// limit (reads, webhooks, the pages, the owner's own changes behind its drive token). Two reads
+/// are limited: the list of issuer keys, which anyone may ask and which reads and writes
+/// the control database (REVIEW28 T1-2), and what a link opens, which reads it.
 #[must_use]
 pub fn of(method: &str, segs: &[&str]) -> Option<(&'static str, Class)> {
     use Class::{Grant, Strict};
     if method == "GET" {
-        return matches!(segs, ["v1", "tokens", "keys"]).then_some(("keys", Grant));
+        return match segs {
+            ["v1", "tokens", "keys"] => Some(("keys", Grant)),
+            ["l", ..] => Some(("link", Grant)),
+            _ => None,
+        };
     }
     if method != "POST" {
         return None;
@@ -79,6 +83,7 @@ pub fn of(method: &str, segs: &[&str]) -> Option<(&'static str, Class)> {
         // a code is 128 random bits; guessing one is slow all the same
         ["v1", "credits", "redeem"] => ("credits-redeem", Strict),
         ["v1", "credits", "limit" | "auto"] => ("credits", Grant),
+        ["l", ..] => ("link", Grant),
         ["v1", "drives", _, "claim"] => ("claim", Strict),
         ["v1", "drives", _, "lockdown", ..] => ("lockdown", Strict),
         ["v1", "drives", _, "close", ..] => ("close", Strict),

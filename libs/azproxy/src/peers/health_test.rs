@@ -11,6 +11,7 @@ fn report() -> Report {
         seats: BTreeMap::from([("blog.example.org".to_string(), Seat { number: 3, server: "ab".repeat(16), said: Said::Alone })]),
         odd_seats: std::collections::BTreeSet::new(),
         cut: false,
+        tells: Tells::Counts,
         sites: vec![
             SiteLine { host: "blog.example.org".to_string(), version: 12, root: [1; 8], app: App::Ready, places: 4, running: 3, need: Need::Files, writes: 6, secrets: vec![Told { name: "A".to_string(), made: Some((50, [3; 16])) }, Told { name: "B".to_string(), made: None }], odd_secrets: Vec::new() },
             SiteLine { host: "www.example.org".to_string(), version: 1, ..SiteLine::default() },
@@ -159,4 +160,14 @@ fn a_question_for_a_later_form_gets_the_highest_one_that_both_know() {
     for question in ["health 0", "health -1", "health two", "health  2"] {
         assert_eq!(form(question), None, "{question}");
     }
+}
+
+#[test]
+fn a_report_says_how_its_server_tells_of_changes() {
+    let counts = Report { boot: 7, ..Report::default() };
+    assert!(!counts.to_text().contains("changes"), "as a server says it that knows no numbers");
+    assert_eq!(Report::parse(&counts.to_text()).unwrap().tells, Tells::Counts);
+    let numbers = Report { boot: 7, tells: Tells::Numbers(12), ..Report::default() };
+    assert_eq!(Report::parse(&numbers.to_text()).unwrap().tells, Tells::Numbers(12));
+    assert!(Report::parse(&numbers.to_text().replace("changes 12", "changes twelve")).is_none());
 }

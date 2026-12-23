@@ -84,7 +84,7 @@ fn the_german_words_of_the_people_and_runners_screens_are_without_du() {
         "azworkspace-people-none-open",
         "azworkspace-groups-none-yet",
         "azworkspace-groups-none-open",
-        "azworkspace-groups-rules-edit-lead",
+        "azworkspace-groups-rules-edit-info",
         "azworkspace-groups-add-already",
         "azworkspace-groups-add-more",
         "azworkspace-groups-pick-person",
@@ -100,8 +100,7 @@ fn the_german_words_of_the_people_and_runners_screens_are_without_du() {
         "azworkspace-runners-offload",
         "azworkspace-secrets-name-note",
         "azworkspace-agents-waiting",
-        "azworkspace-compute-what-2",
-        "azworkspace-compute-what-3",
+        "azworkspace-compute-info",
         "azworkspace-compute-note",
         "azworkspace-compute-empty",
     ];

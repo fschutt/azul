@@ -197,7 +197,7 @@ fn the_usual_variables_of_a_database_name_the_relay_whatever_the_version_says() 
 fn with_mail(dir: &Path, wordpress: bool) -> Plan {
     let mut plan = plan_in(dir, wordpress, "");
     plan.relay = None;
-    let mail = crate::outside::DoorLink { socket: PathBuf::from("/x/mail.sock"), user: "v1".to_string(), password: "the-password-of-the-door".to_string(), port: Some(20_010) };
+    let mail = crate::outside::DoorLink { socket: PathBuf::from("/x/mail.sock"), user: "v1".to_string(), password: "password-of-the-door".to_string(), port: Some(20_010) };
     plan.outside = Some(crate::outside::Outside { mail });
     plan
 }
@@ -208,8 +208,8 @@ fn wordpress_sends_its_mail_through_the_door_without_a_database_too() {
     let plan = with_mail(scratch.path(), true);
     let (words, env) = argv(&plan, scratch.path(), &plan.run.command.clone());
     assert!(words.contains("--env SMTP_HOST=127.0.0.1") && words.contains("--env SMTP_PORT=20010") && words.contains("--env SMTP_USER=v1") && words.contains("auto_prepend_file="), "{words}");
-    assert!(!words.contains("the-password-of-the-door") && env.contains("SMTP_PASSWORD=\"the-password-of-the-door\""), "{words}");
-    assert_eq!(fs::read_to_string(scratch.path().join("run/secrets/SMTP_PASSWORD")).unwrap(), "the-password-of-the-door");
+    assert!(!words.contains("password-of-the-door") && env.contains("SMTP_PASSWORD=\"password-of-the-door\""), "{words}");
+    assert_eq!(fs::read_to_string(scratch.path().join("run/secrets/SMTP_PASSWORD")).unwrap(), "password-of-the-door");
     let text = prepend_for(&plan).unwrap();
     assert!(text.contains("phpmailer_init") && text.contains("'DISALLOW_FILE_MODS' => true") && !text.contains("'DB_ENGINE' => 'mysql'"), "{text}");
     assert_eq!(text.matches("<?php").count(), 1, "one file of PHP: {text}");

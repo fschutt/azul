@@ -1284,7 +1284,7 @@ fn options_of(s: &DriveState, app: &RefAny, category: usize) -> Vec<(String, Dom
         1 => vec![
             section(
                 "azdrive-options-open-in",
-                DropDown::create(l10n::labels(&["azdrive-this-pc", "azdrive-quick-access"]))
+                DropDown::create(l10n::labels(&[browse::THIS_COMPUTER_KEY, "azdrive-quick-access"]))
                 .with_selected(match s.settings.start {
                     StartPlace::ThisPc => 0,
                     StartPlace::QuickAccess => 1,
@@ -1567,7 +1567,7 @@ extern "C" fn on_account_key(mut data: RefAny, mut info: CallbackInfo) -> Update
     })
 }
 
-/// Options > Drives' "Redeem a voucher" of an Azlin drive: its dialog.
+/// Options > Drives' "Redeem voucher" of an Azlin drive: its dialog.
 extern "C" fn on_voucher_drive(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let Some((mut app, index)) = data.downcast_ref::<DriveRef>().map(|d| (d.app.clone(), d.index))
     else {

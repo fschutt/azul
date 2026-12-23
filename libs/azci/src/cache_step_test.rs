@@ -4,6 +4,8 @@
 #[path = "../../../scripts/ci/leave_out.rs"]
 mod leave_out;
 
+use std::process::Command;
+
 use leave_out::{leave_out, Needs};
 use super::*;
 use crate::scratch::Scratch;

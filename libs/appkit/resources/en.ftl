@@ -25,7 +25,7 @@ kit-doc-new = New or open
 kit-doc-section = Open documents
 kit-doc-too-many = { $count } documents are open, which is the most. Close one first.
 kit-own-version = from { $device }, { $time }
-kit-file-open = Open a File…
+kit-file-open = Open File…
 kit-file-changed = Not saved yet
 kit-exported = Exported to { $path }
 kit-open-too-big = This file is { $size } MiB. The largest this app opens is { $cap } MiB.
@@ -118,7 +118,7 @@ kit-background-always = Always
 kit-background-until = Until { $app } is closed.
 kit-background-connected = Connected
 kit-background-stop = Stop
-kit-background-ended = The phone ended { $app }. Open it to hear of news again.
+kit-background-ended = The phone closed { $app }. Open it to get notifications again.
 
 ## Data
 kit-section-data = Data
@@ -144,16 +144,16 @@ kit-about-look = Look changed by
 
 ## Shortcuts: the kit's own, and the names of the keys
 kit-shortcut-group-window = Window
-kit-shortcut-settings = Open the settings
-kit-shortcut-shortcuts = Show the keyboard shortcuts
-kit-shortcut-cancel-settings = Cancel the settings (close them, the changes undone)
+kit-shortcut-settings = Open settings
+kit-shortcut-shortcuts = Show keyboard shortcuts
+kit-shortcut-cancel-settings = Cancel settings (close, undo changes)
 kit-shortcut-group-text = Text
 kit-shortcut-undo = Undo / redo
 kit-shortcut-bold = Bold / italic / underline
 kit-shortcut-headings = Normal text / heading 1 - 3
 kit-shortcut-lists = Numbered / bulleted / check list
-kit-shortcut-tick = Tick a check item
-kit-shortcut-indent = Indent / outdent a list item
+kit-shortcut-tick = Tick checklist item
+kit-shortcut-indent = Indent / outdent list item
 kit-key-ctrl = Ctrl
 kit-key-cmd = Cmd
 kit-key-shift = Shift
@@ -512,8 +512,13 @@ kit-bar-announce-results = { $count ->
     [one] 1 result
    *[other] { $count } results
  }
-kit-bar-help-title = List the commands
-kit-bar-shortcuts-title = Show the keyboard shortcuts
+kit-help = Help
+kit-this-mac = This Mac
+kit-this-pc = This PC
+kit-this-device = This device
+kit-this-computer = This computer
+kit-bar-help-title = List commands
+kit-bar-shortcuts-title = Show keyboard shortcuts
 kit-arrive-too-large = { $name } is too large ({ $size } MiB; the limit is { $limit } MiB)
 kit-arrive-not-text = { $name } is not a text file
 kit-arrive-missing = { $name } does not exist any more

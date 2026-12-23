@@ -170,7 +170,7 @@
    },
    {
     "op": "find_node_by_text",
-    "text": "Add a calendar"
+    "text": "Add calendar"
    },
    {
     "op": "assert_response",

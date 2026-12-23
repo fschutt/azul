@@ -23,6 +23,7 @@ use crate::{
     hook::{self, Hook},
     say,
     clock::{now_ms, seconds},
+    end::{self, Standing, StepEnd},
     job::{Code, Job, State, Status, Store},
 };
 
@@ -63,44 +64,72 @@ pub const WATCH_USAGE: &str = "usage: azci watch [<job>...] [--json] [--timeout 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StepLine {
     pub number: usize,
-    /// The word of `StepState`: passed, failed, skipped, not run ...
-    pub state: String,
+    /// `None`: a word that this azci does not know. It is no pass.
+    pub end: Option<StepEnd>,
     pub ms: u64,
     pub exit: Option<i32>,
     /// The guest job that ran the step: its log is the log of the step.
     pub job: Option<Code>,
+    /// Why it ended so; empty when there is nothing to say.
+    pub reason: String,
     pub label: String,
 }
+
+/// The most characters of a label and of a reason in the `steps` file.
+const MOST_LABEL: usize = 200;
+const MOST_REASON: usize = 400;
 
 fn dash<T: ToString>(value: Option<T>) -> String {
     value.map_or_else(|| "-".to_string(), |v| v.to_string())
 }
 
 impl StepLine {
+    /// The line of a step that has just ended. `exit` and `job`: of the guest that ran it.
+    pub fn of(report: &crate::job_run::StepReport, exit: Option<i32>, job: Option<Code>) -> StepLine {
+        StepLine { number: report.number, end: Some(report.end), ms: report.ms, exit, job, reason: report.reason.clone(), label: report.label.clone() }
+    }
+
     pub fn to_text(&self) -> String {
-        let label: String = self.label.chars().map(|c| if c.is_control() { ' ' } else { c }).take(200).collect();
-        format!("{}\t{}\t{}\t{}\t{}\t{}\n", self.number, self.state, self.ms, dash(self.exit), dash(self.job), label)
+        let line = |text: &str, most: usize| -> String { text.chars().map(|c| if c.is_control() { ' ' } else { c }).take(most).collect() };
+        format!("{}\t{}\t{}\t{}\t{}\t{}\t{}\n", self.number, dash(self.end.map(StepEnd::tag)), self.ms, dash(self.exit), dash(self.job), line(&self.reason, MOST_REASON), line(&self.label, MOST_LABEL))
     }
 
     pub fn parse(line: &str) -> Option<StepLine> {
-        let mut fields = line.splitn(6, '\t');
+        let mut fields = line.splitn(7, '\t');
         Some(StepLine {
             number: fields.next()?.parse().ok()?,
-            state: fields.next()?.to_string(),
+            end: StepEnd::of_tag(fields.next()?),
             ms: fields.next()?.parse().ok()?,
             exit: fields.next()?.parse().ok(),
             job: fields.next()?.parse().ok(),
+            reason: fields.next()?.to_string(),
             label: fields.next()?.to_string(),
         })
     }
 
     /// The word of a line of `watch`, for a step that ran or should have: the others end in no time and say nothing.
     fn event_word(&self) -> Option<&'static str> {
-        match self.state.as_str() {
-            "passed" => Some("done"),
-            "failed" => Some("failed"),
-            "not run" => Some("not run"),
-            _ => None,
+        match self.end {
+            Some(StepEnd::Passed) => Some("done"),
+            Some(
+                end @ (StepEnd::Failed
+                | StepEnd::LetPass
+                | StepEnd::NoResult
+                | StepEnd::TimedOut
+                | StepEnd::OutOfMemory
+                | StepEnd::OutOfMemoryTogether
+                | StepEnd::OutOfMemoryOfMachine
+                | StepEnd::DiskFull
+                | StepEnd::OverLimit
+                | StepEnd::JobTimedOut
+                | StepEnd::Cancelled
+                | StepEnd::Held
+                | StepEnd::NotReached
+                | StepEnd::LeftOut(_)
+                | StepEnd::CouldNotRun),
+            ) => Some(end.word()),
+            Some(StepEnd::Assumed | StepEnd::Provided | StepEnd::Collected | StepEnd::Skipped) => None,
+            None => Some("ended in a way that this azci does not know"),
         }
     }
 }
@@ -108,6 +137,11 @@ impl StepLine {
 /// The steps a job has ended so far. A half-written last line is not read yet.
 pub fn read_steps(job: &Job) -> Vec<StepLine> {
     fs::read_to_string(job.steps_path()).unwrap_or_default().lines().filter_map(StepLine::parse).collect()
+}
+
+/// The step that a failed job ended with: the first that failed, else the first that could not run.
+fn step_at_fault(steps: &[StepLine]) -> Option<&StepLine> {
+    steps.iter().find(|step| step.end.is_some_and(StepEnd::is_failure)).or_else(|| steps.iter().find(|step| step.end == Some(StepEnd::CouldNotRun)))
 }
 
 /// How many steps the job has in all, when the job said so before its first step.
@@ -124,6 +158,13 @@ pub fn write_total(job: &Job, total: usize) -> std::io::Result<()> {
 pub fn append_step(job: &Job, line: &StepLine) -> std::io::Result<()> {
     let mut file = fs::OpenOptions::new().append(true).create(true).open(job.steps_path())?;
     file.write_all(line.to_text().as_bytes())
+}
+
+/// The same for a job that goes on: a line that could not be written is missing in the list of the steps, and the log says so.
+pub fn note_step(job: &Job, line: &StepLine) {
+    if let Err(why) = append_step(job, line) {
+        eprintln!("AzCI: step {} is missing in the list of the steps: {}", line.number, crate::fsio::io_error(&job.steps_path(), &why));
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -304,11 +345,12 @@ fn lines_of(text: String) -> Vec<String> {
 
 /// The digest of a job that failed or was lost, else nothing.
 pub fn digest(store: &Store, job: &Job, state: &State) -> Option<Digest> {
-    if !matches!(state.status, Status::Failed | Status::Lost) {
-        return None;
+    match state.status {
+        Status::Failed | Status::Lost => {}
+        Status::Preparing | Status::Running | Status::Passed | Status::Partly | Status::Cancelled => return None,
     }
     let steps = read_steps(job);
-    let failed = steps.iter().find(|s| s.state == "failed");
+    let failed = step_at_fault(&steps);
     let log = failed.and_then(|s| s.job).and_then(|n| store.job(n).ok()).unwrap_or_else(|| job.clone());
     let (failed_tests, failed_tests_more) = failed_tests(&log.log_end(TEST_LOG_BYTES));
     Some(Digest {
@@ -377,7 +419,7 @@ pub fn failed_tests(log: &str) -> (Vec<String>, usize) {
 
 fn count_words(ended: &[(Job, State)]) -> String {
     let mut parts = Vec::new();
-    for status in [Status::Passed, Status::Failed, Status::Cancelled, Status::Lost] {
+    for status in [Status::Passed, Status::Partly, Status::Failed, Status::Cancelled, Status::Lost] {
         let n = ended.iter().filter(|(_, s)| s.status == status).count();
         if n > 0 {
             parts.push(format!("{n} {}", status.name()));
@@ -386,20 +428,29 @@ fn count_words(ended: &[(Job, State)]) -> String {
     parts.join(", ")
 }
 
+/// What a job says it left out; a list that cannot be read is said too.
+fn left_out_lines(job: &Job) -> Vec<String> {
+    match job.left_out() {
+        Ok(left) => left.iter().map(|one| format!("left out: {}", one.told())).collect(),
+        Err(why) => vec![format!("what it left out cannot be read: {why}")],
+    }
+}
+
 /// The answer of a wait, as text or as one JSON object, and the exit code.
 pub fn answer(store: &Store, outcome: &Outcome, timeout: Option<Duration>, json: bool) -> (String, u8) {
     let digests: Vec<Digest> = outcome.ended.iter().filter_map(|(job, state)| digest(store, job, state)).collect();
-    let first_bad = outcome.ended.iter().find(|(_, s)| s.status != Status::Passed);
+    let bad = |status: Status| !matches!(status, Status::Passed | Status::Partly);
+    let first_bad = outcome.ended.iter().find(|(_, s)| bad(s.status)).or_else(|| outcome.ended.iter().find(|(_, s)| s.status == Status::Partly));
     let code = if outcome.timed_out { STILL_RUNNING } else { first_bad.map_or(0, |(_, s)| exit_code(s)) };
     let running = ids_of(&outcome.running);
     if json {
-        let state = if outcome.timed_out {
-            "running"
-        } else if first_bad.is_some() {
-            "failed"
-        } else {
-            "passed"
-        };
+        let state = match first_bad {
+            _ if outcome.timed_out => Standing::Running,
+            Some((_, state)) if state.status == Status::Partly => Standing::Partly,
+            Some(_) => Standing::Failed,
+            None => Standing::Passed,
+        }
+        .word();
         let jobs: Vec<String> = outcome
             .ended
             .iter()
@@ -416,7 +467,15 @@ pub fn answer(store: &Store, outcome: &Outcome, timeout: Option<Duration>, json:
                     ("failed_tests", json!(d.failed_tests)),
                     ("failed_tests_more", json!(d.failed_tests_more)),
                 ]),
-                None => ordered(&[("id", json!(job.code)), ("state", json!(s.status.name())), ("exit", json!(s.exit)), ("ms", json!(s.duration_ms()))]),
+                None => {
+                    let mut pairs = vec![("id", json!(job.code)), ("state", json!(s.status.name())), ("exit", json!(s.exit)), ("ms", json!(s.duration_ms()))];
+                    match job.left_out() {
+                        Ok(left) if left.is_empty() && s.status != Status::Partly => {}
+                        Ok(left) => pairs.push(("left_out", end::left_to_json(&left))),
+                        Err(why) => pairs.push(("left_out_error", json!(why))),
+                    }
+                    ordered(&pairs)
+                }
             })
             .collect();
         let still: Vec<Code> = outcome.running.iter().map(|j| j.code).collect();
@@ -441,6 +500,10 @@ pub fn answer(store: &Store, outcome: &Outcome, timeout: Option<Duration>, json:
         if !outcome.running.is_empty() {
             out.push_str(&format!("; still running: {running}"));
         }
+    }
+    for (job, _) in &outcome.ended {
+        let front = if outcome.ended.len() == 1 { String::new() } else { format!("{} ", job.code) };
+        left_out_lines(job).iter().for_each(|line| out.push_str(&format!("\n{front}{line}")));
     }
     for d in digests.iter().take(MOST_DIGESTS) {
         // a wait for one job has said which one in its first line
@@ -560,7 +623,7 @@ pub fn events(seen: &mut Seen, now: &Snapshot) -> Vec<Event> {
     seen.steps = now.steps.len();
     if now.status.is_final() && !seen.ended {
         seen.ended = true;
-        let failed = now.steps.iter().find(|s| s.state == "failed");
+        let failed = step_at_fault(&now.steps);
         out.push(match now.status {
             Status::Failed | Status::Lost => Event::Failed {
                 status: now.status,
@@ -630,7 +693,7 @@ pub fn render(id: Code, event: &Event, json: bool) -> String {
         Event::Step { number, word, ms, label } => format!("{id} step {number} {word} {}: {}", seconds(*ms), label_of(label)),
         Event::Failed { status, exit, step, what } => {
             let code = match (status, exit) {
-                (Status::Lost, _) => "lost".to_string(),
+                (Status::Lost, _) => Status::Lost.name().to_string(),
                 (_, Some(code)) => format!("exit {code}"),
                 (_, None) => "no exit code".to_string(),
             };
@@ -702,7 +765,10 @@ pub fn watch_command(store: &Store, args: &[String]) -> Result<u8, String> {
     if !all_ended {
         return Ok(STILL_RUNNING);
     }
-    Ok(u8::from(hook_failed > 0 || jobs.iter().any(|j| j.state().status != Status::Passed)))
+    let ended: Vec<Status> = jobs.iter().map(|job| job.state().status).collect();
+    let partly = ended.contains(&Status::Partly);
+    let bad = hook_failed > 0 || ended.iter().any(|status| !matches!(status, Status::Passed | Status::Partly));
+    Ok(if bad { 1 } else if partly { end::LEFT_OUT_EXIT } else { 0 })
 }
 
 // ---------------------------------------------------------------------------------------------------------------

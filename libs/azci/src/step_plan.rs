@@ -28,7 +28,8 @@ use crate::{
     cache_step::{self, valid_name},
     dircache,
     export::Unknown,
-    job_run::{self, Act, Plan, Report, StepState},
+    end::StepEnd,
+    job_run::{self, Act, Plan, Report},
     speculate,
     workflow::Workflow,
 };
@@ -238,23 +239,21 @@ pub fn into_work(staging: &Path, work: &Path) -> Result<(), String> {
 /// The saves after the last step: for each save step of the plan, when the job passed and the restore of its name was a miss,
 /// the outputs are kept. The step of the report says what came of it.
 pub fn save_all(plan: &Plan, report: &mut Report, done: &[Done], cache: &mut dyn Cache, run: &Run) {
-    let passed = !report.failed() && !report.incomplete();
+    let is_whole = report.verdict().keeps_files();
     for planned in &plan.steps {
         let Act::SaveStep { name } = &planned.act else { continue };
         let Some(step) = report.steps.iter_mut().find(|s| s.number == planned.number) else { continue };
         let restore = done.iter().find(|d| &d.name == name);
-        let (state, reason) = match restore {
-            None => (StepState::Skipped, format!("save {name}: the restore step of this name is missing in this job")),
-            Some(d) if d.outcome.hit => (StepState::Skipped, format!("save {name}: the entry is there already (the restore hit)")),
-            Some(_) if !passed => (StepState::Skipped, format!("save {name}: kept when every step of the job passed")),
+        let (end, reason) = match restore {
+            None => (StepEnd::Provided, format!("save {name}: the restore step of this name is missing in this job")),
+            Some(d) if d.outcome.hit => (StepEnd::Provided, format!("save {name}: the entry is there already (the restore hit)")),
+            Some(_) if !is_whole => (StepEnd::Provided, format!("save {name}: kept when every step of the job passed")),
             Some(_) => match cache.save(name, run) {
-                Ok((true, line)) => (StepState::Passed, line),
-                Ok((false, line)) => (StepState::Skipped, line),
-                Err(why) => (StepState::Skipped, format!("azci step-cache: {name}: skipped: {why}")),
+                Ok((_, line)) => (StepEnd::Provided, line),
+                Err(why) => (StepEnd::Provided, format!("azci step-cache: {name}: skipped: {why}")),
             },
         };
-        step.state = state;
-        step.reason = reason;
+        (step.end, step.reason) = (end, reason);
     }
 }
 

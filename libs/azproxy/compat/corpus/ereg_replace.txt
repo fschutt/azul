@@ -1,0 +1,4 @@
+This was a test
+a|b|c
+abc9 a$0c
+x[aa]x [Ff][Oo][Oo] 1

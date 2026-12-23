@@ -24,11 +24,12 @@ use std::{
 use serde_json::{json, Value};
 
 use crate::{
-    ci_ask::{self, Answer, Ask, Need},
+    ci_ask::{self, Answer, Ask, Ended, Need},
     ci_cache,
     ci_ref::{self, RunRef},
     ci_run::{art_of, not_cancelled, outcome_of, read_log, slug, Done, Entry, Fault, Final, Launcher, NotHere, Running},
     ci_secrets,
+    end::{Basis, Judged},
     fsio::io_error,
     job::{Job, Spec, State, Status, Store},
     remote::{self, Record},
@@ -392,15 +393,16 @@ pub struct AwayRun {
 
 impl AwayRun {
     fn blank(&self, state: &State) -> Done {
-        Done { seconds: state.duration_ms() / 1000, job: Some(self.job.code), ..Done::without_running(Final::Failed("it has no result".to_string())) }
+        Done { seconds: state.duration_ms() / 1000, job: Some(self.job.code), ..Done::without_running(Final::Lost("it has no result".to_string())) }
     }
 
     /// The end of a job whose answer counts, with the artifacts where the jobs after it look.
     fn settle(&self, state: &State, answer: &Answer) -> Done {
         let mut done = self.blank(state);
-        let (mut end, mut note) = match answer.exit {
-            Some(_) => outcome_of(answer.exit, &answer.report.to_string()),
-            None => (Final::Failed(if answer.stopped.is_empty() { "the job ended without an exit code".to_string() } else { crate::terminal::plain(&answer.stopped) }), String::new()),
+        let said = read_log(&self.job.log_path());
+        let Judged { mut end, without, basis } = match &answer.end {
+            Ended::Code(code) => outcome_of(Some(*code), &if answer.report.is_null() { String::new() } else { answer.report.to_string() }, &said.last),
+            Ended::Halted(halt) => Judged { end: halt.end(), without: Vec::new(), basis: Basis::default() },
         };
         let from = self.job.work().join(ci_ask::ART);
         if !answer.artifacts.is_empty() {
@@ -420,17 +422,16 @@ impl AwayRun {
         }
         let log = self.job.log_bytes();
         if log != answer.log_bytes {
-            note = format!("{note} (the log has {log} of {} bytes)", answer.log_bytes).trim_start().to_string();
+            done.note = format!("(the log has {log} of {} bytes)", answer.log_bytes);
         }
-        done.cache = ci_cache::cache_note(&read_log(&self.job.log_path()).about_caches, &answer.report);
+        done.cache = ci_cache::cache_note(&said.about_caches, &answer.report);
         let _ = self.job.remove_work("its files are in the folder of the run");
         crate::ci_outputs::keep_log(&self.dir, &self.id, None, Some(&self.job), true);
         // `azci wait CODE` reads the state of the job alone
-        if state.status == Status::Passed && end != Final::Passed {
+        if matches!(state.status, Status::Passed | Status::Partly) && !end.starts_the_next() {
             let _ = self.job.write_state(&State { status: Status::Failed, exit: Some(1), ..state.clone() });
         }
-        done.end = end;
-        done.note = note;
+        (done.end, done.without, done.basis) = (end, without, basis);
         done
     }
 
@@ -439,7 +440,7 @@ impl AwayRun {
         // the machine stops the job when it hears of this, and after its lease when it does not
         let _ = self.job.request_cancel();
         // nor does a job without a usable result read as passed for `azci wait CODE`
-        if state.status == Status::Passed {
+        if matches!(state.status, Status::Passed | Status::Partly) {
             let _ = self.job.write_state(&State { status: Status::Lost, exit: None, ..state.clone() });
         }
         crate::ci_outputs::keep_log(&self.dir, &self.id, None, Some(&self.job), true);
@@ -475,17 +476,17 @@ impl Running for AwayRun {
                 remote::revive(&self.store, &self.job);
                 None
             }
-            Status::Passed | Status::Failed => match ci_ask::judge(&self.ask, state.status.name(), state.exit, &self.job.work()) {
+            Status::Passed | Status::Partly | Status::Failed => match ci_ask::judge(&self.ask, state.status.name(), state.exit, &self.job.work()) {
                 Ok(answer) => Some(self.settle(&state, &answer)),
                 Err(why) => self.lost(&state, why),
             },
             Status::Cancelled if self.job.cancel_requested() => {
                 let mut done = self.blank(&state);
-                done.end = Final::Failed("it was cancelled".to_string());
+                done.end = Final::Cancelled;
                 Some(done)
             }
             Status::Cancelled => self.lost(&state, "the machine stopped the job".to_string()),
-            _ => self.lost(&state, "the job stopped reporting".to_string()),
+            Status::Lost | Status::Preparing | Status::Running => self.lost(&state, "the job stopped reporting".to_string()),
         }
     }
 
