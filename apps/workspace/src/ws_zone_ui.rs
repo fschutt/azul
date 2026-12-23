@@ -7,7 +7,7 @@ use azul_appkit::{
 };
 use azworkspace_core::{
     admin_model::Workspace,
-    cf_access::{Extent, Inactive, Right, TokenCheck, ValidUntil, ZoneSeen, TOKENS_PAGE},
+    cf_access::{Extent, Inactive, Right, TokenCheck, ValidUntil, ZoneSeen, RIGHT_DNS_EDIT, RIGHT_DNS_READ, RIGHT_ZONE_READ, TOKENS_PAGE},
     cf_records::{zone_is_added, Keeper, RecordKind, ZoneRecord},
     checks::Level,
     cloudflare::Zone,
@@ -49,7 +49,7 @@ pub(crate) fn card_of(ws: &Ws, app: &RefAny, domain: &str) -> Option<Dom> {
     if !is_open {
         return Some(controls(vec![toggle]).with_id("workspace-zone"));
     }
-    let mut rows = vec![controls(vec![toggle]), heading_help(&t("azworkspace-zone-token"), &t_args("azworkspace-zone-token-info", &[("read", Arg::from(ZONE_READ)), ("edit", Arg::from(DNS_EDIT))]))];
+    let mut rows = vec![controls(vec![toggle]), heading_help(&t("azworkspace-zone-token"), &t_args("azworkspace-zone-token-info", &[("read", Arg::from(RIGHT_ZONE_READ)), ("edit", Arg::from(RIGHT_DNS_EDIT))]))];
     rows.extend(token_part(st, app));
     rows.extend(check_rows(st, app, domain));
     rows.extend(records_part(st, app));
@@ -116,11 +116,6 @@ fn row(id: &str, light: Dom, name: &str, text: &str, end: Vec<Dom>) -> Dom {
     pieces::flex_row("gap: 10px; align-items: center; flex-wrap: wrap; min-width: 0px;", parts).with_id(id)
 }
 
-/// A right in Cloudflare's own words, as they stand in the lists of its token page.
-const ZONE_READ: &str = "Zone / Zone / Read";
-const DNS_READ: &str = "Zone / DNS / Read";
-const DNS_EDIT: &str = "Zone / DNS / Edit";
-
 fn missing(right: &str) -> String {
     t_args("azworkspace-zone-missing", &[("right", Arg::from(right))])
 }
@@ -169,14 +164,14 @@ fn check_rows(st: &ZoneUi, app: &RefAny, domain: &str) -> Vec<Dom> {
             rows.push(token(Level::Ok, text));
             match zone {
                 ZoneSeen::NotListed => {
-                    let text = t_args("azworkspace-zone-not-listed", &[("domain", Arg::from(domain)), ("right", Arg::from(ZONE_READ))]);
+                    let text = t_args("azworkspace-zone-not-listed", &[("domain", Arg::from(domain)), ("right", Arg::from(RIGHT_ZONE_READ))]);
                     rows.push(row("workspace-zone-row-zone", dot(Level::Fail), &t("azworkspace-zone-row-zone"), &text, Vec::new()));
                     lacks = true;
                 }
                 ZoneSeen::Found { zone, read, change, extent } => {
                     rows.push(zone_row(zone));
-                    rows.push(right_row("workspace-zone-row-read", "azworkspace-zone-row-read", *read, DNS_READ));
-                    rows.push(right_row("workspace-zone-row-change", "azworkspace-zone-row-change", *change, DNS_EDIT));
+                    rows.push(right_row("workspace-zone-row-read", "azworkspace-zone-row-read", *read, RIGHT_DNS_READ));
+                    rows.push(right_row("workspace-zone-row-change", "azworkspace-zone-row-change", *change, RIGHT_DNS_EDIT));
                     rows.extend(more_line(extent));
                     lacks = *read == Right::No || *change == Right::No;
                 }
