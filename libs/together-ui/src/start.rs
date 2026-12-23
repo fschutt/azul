@@ -39,8 +39,9 @@ pub struct Wish {
     pub id: String,
     pub name: String,
     pub relay: Relay,
-    /// The document as the program has it already, and what its file says it was written from.
+    /// The document as the program has it already; the text of its file, when that is an older one; and what the file says it was written from.
     pub doc: Option<RichTextDoc>,
+    pub file: Option<RichTextDoc>,
     pub mark: Option<TextMark>,
 }
 
@@ -84,7 +85,7 @@ impl Starting {
             let _ = failed.send(Err(e.to_string()));
         }
         let mut wish = wish;
-        let own = wish.doc.take().map(|doc| Own::new(doc, wish.mark));
+        let own = wish.doc.take().map(|doc| Own::new(doc, wish.file.take(), wish.mark));
         Starting { wish: Some(wish), own, keys }
     }
 

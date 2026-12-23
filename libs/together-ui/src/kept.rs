@@ -139,16 +139,16 @@ enum After {
     MadeFrom,
     /// It has nothing that that one has not.
     NothingNew,
-    /// Some of what was new in that one is not in it any more, and something else is.
-    Partly,
-    /// It knows nothing of that one: another device wrote it.
+    /// Most of what was new in that one is in it, and something else stands in the place of the rest: somebody corrected it.
+    Corrected,
+    /// It has little of what was new in that one: another device wrote it, which never had that.
     Apart,
 }
 
 /// `file` and `taken`, both made from `base`.
 fn after(base: &RichTextDoc, taken: &RichTextDoc, file: &RichTextDoc) -> After {
     let both = |one: &RichTextDoc, other: &RichTextDoc| merged(taken, one, other).map(|doc| size(&doc));
-    let (Some(bases), Some(files), Some(together)) = (both(base, base), both(file, file), both(base, file)) else { return After::Partly };
+    let (Some(bases), Some(files), Some(together)) = (both(base, base), both(file, file), both(base, file)) else { return After::Apart };
     let (base, taken, file) = (size(base), size(taken), size(file));
     // (Two equal changes of `taken` put in twice what they put in, and take out once what they take out. So the sizes say how much `base`
     // has not of `taken`, how much `file` has besides it, and how much both have not: that was new in `taken` and is gone in `file`.)
@@ -160,7 +160,7 @@ fn after(base: &RichTextDoc, taken: &RichTextDoc, file: &RichTextDoc) -> After {
         _ if new == 0 => After::Apart,
         (0, _) => After::MadeFrom,
         (_, 0) => After::NothingNew,
-        _ if 2 * gone < new => After::Partly,
+        _ if 2 * gone < new => After::Corrected,
         _ => After::Apart,
     }
 }
@@ -275,10 +275,15 @@ impl Kept {
     }
 
     fn thin_files(&mut self) {
-        let old = self.files.len().saturating_sub(FILES);
-        for file in self.files.drain(..old).filter(|t| t.is == Is::Noted) {
-            // drop: one too many is read the next time, and goes with the next one that is taken in
-            let _ = std::fs::remove_file(self.folder.join(format!("{FILE}{}", file.at)));
+        while self.files.len() > FILES {
+            // (Those that are in no step go first, but for the newest: while the document is not open to the person each save makes one.)
+            let newest = self.files.len() - 1;
+            let old = self.files.iter().position(|t| t.is == Is::Shown).filter(|at| *at < newest).unwrap_or(0);
+            let file = self.files.remove(old);
+            if file.is == Is::Noted {
+                // drop: one too many is read the next time, and goes with the next one that is taken in
+                let _ = std::fs::remove_file(self.folder.join(format!("{FILE}{}", file.at)));
+            }
         }
     }
 
@@ -343,10 +348,9 @@ impl Kept {
         for taken in self.files.iter().rev().filter(|t| t.mark == mark) {
             let taken = doc_of(&taken.text);
             match after(&first, &taken, &file) {
-                After::MadeFrom => return FileIs::ChangedFrom(taken),
-                After::NothingNew => return FileIs::Ours,
+                After::MadeFrom | After::Corrected => return FileIs::ChangedFrom(taken),
                 // (Whether it was removed in it, or another device never had it, nobody can say: so it stays.)
-                After::Partly => return FileIs::Unknown,
+                After::NothingNew => return FileIs::Ours,
                 After::Apart => {}
             }
         }
@@ -412,22 +416,28 @@ mod tests {
         let mut kept = Kept::open(dir.path()).unwrap();
         assert!(matches!(kept.file_is(&doc_of(phone), mark), FileIs::Ours));
         // The phone went on: in its paragraph, behind it, and it took one out that all had.
-        for next in ["one\n\ntwo\n\nthree and four and five", "one\n\ntwo\n\nthree and four\n\nfive", "two\n\nthree and four"] {
+        for next in [
+            "one\n\ntwo\n\nthree and four and five",
+            "one\n\ntwo\n\nthree and four\n\nfive",
+            "two\n\nthree and four",
+            "one\n\ntwo\n\nthree and 4567",
+        ] {
             let FileIs::ChangedFrom(was) = kept.file_is(&doc_of(next), mark) else { panic!("{next}") };
             assert_eq!(was, doc_of(phone), "{next}");
         }
         // Another one never had what the phone wrote: that was not removed there.
         let FileIs::ChangedFrom(was) = kept.file_is(&doc_of("one\n\ntwo\n\n5678"), mark) else { panic!() };
         assert_eq!(was, doc_of("one\n\ntwo"));
-        // Some of its words are not there any more: they stay.
+        // Some of its words are not there any more, and nothing else is: they stay.
         assert!(matches!(kept.file_is(&doc_of("one\n\ntwo\n\nthree and"), mark), FileIs::Ours));
-        assert!(matches!(kept.file_is(&doc_of("one\n\ntwo\n\nthree and 4567"), mark), FileIs::Unknown));
         for n in 0..2 * FILES {
             kept.take(&doc_of(&format!("number {n}")), None);
         }
         kept.are_in_the_steps();
         assert_eq!(kept.note_files(3_000), OnDisk::Yes);
-        assert_eq!(Kept::open(dir.path()).unwrap().files.len(), FILES);
+        let mut kept = Kept::open(dir.path()).unwrap();
+        assert_eq!(kept.files.len(), FILES);
+        assert!(matches!(kept.file_is(&doc_of(phone), mark), FileIs::Ours));
         kept.forget_texts().unwrap();
         assert!(Kept::open(dir.path()).unwrap().files.is_empty());
     }

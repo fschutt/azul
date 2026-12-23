@@ -79,6 +79,7 @@ impl World {
             name: String::from("Anna"),
             relay: Relay::Default,
             doc: file.map(|file| file.doc.clone()),
+            file: None,
             mark: file.and_then(|file| file.mark),
         };
         let mut starting = Starting::new(wish, self.keyring.clone());
@@ -287,8 +288,11 @@ fn what_a_device_that_does_not_take_part_writes_goes_in_once_however_often_its_f
     for _ in 0..2 {
         assert_eq!(w.take(&mut a, &phone("one\n\ntwo\n\nthree and four")), "one\n\ntwo\n\nthree and four");
     }
+    // A word that was corrected there stands here once, beside what somebody else changed since.
+    assert_eq!(a.mine(&doc_of("one!\n\ntwo\n\nthree and four"), w.now()), Taken::Yes);
+    assert_eq!(w.take(&mut a, &phone("one\n\ntwo\n\nthree and bread")), "one!\n\ntwo\n\nthree and bread");
     // A tablet never had the words of the phone: they are not removed by it.
-    let all = ["5678", "one", "three and four", "two"];
+    let all = ["5678", "one!", "three and bread", "two"];
     let tablet = phone("one\n\ntwo\n\n5678");
     assert_eq!(paragraphs(&w.take(&mut a, &tablet)), all);
     w.until(&mut a, "in the log", |a| a.live.together.document().is_some_and(Replica::is_saved));
@@ -376,6 +380,31 @@ fn what_is_written_when_the_document_is_not_open_to_the_person_any_more_goes_in_
     let mut a = w.open("a", Some(&file));
     w.all_have(&mut a, "zero\n\none\n\ntwo\n\nthree");
     w.all_have(&mut b, "zero\n\none\n\ntwo\n\nthree");
+    // It is open to them again, and they may only read now: what they wrote lies beside.
+    a.part(w.now());
+    a.report.as_mut().unwrap().right = Some(Right::Read);
+    let mine = doc_of("zero\n\none\n\ntwo\n\nthree\n\nfour");
+    assert_eq!(a.meet(&mine).map(|doc| text_of(&doc)).as_deref(), Some("zero\n\none\n\ntwo\n\nthree"));
+    // And so does a letter that they typed before they heard of it.
+    let late = doc_of("zero\n\none\n\ntwo\n\nthree!");
+    assert_eq!([a.mine(&late, w.now()), a.mine(&a.shown_doc().unwrap(), w.now())], [Taken::No, Taken::No]);
+    let beside = |trouble: &Trouble| match trouble {
+        Trouble::LeftBehind(at) => std::fs::read_to_string(at).unwrap().trim_end().to_string(),
+        Trouble::NoLink => panic!("nobody asked for a link"),
+    };
+    let troubles = a.take_troubles();
+    assert_eq!(troubles.iter().map(beside).collect::<Vec<_>>(), [text_of(&mine), text_of(&late)]);
+}
+
+#[test]
+fn a_document_with_an_address_too_long_for_the_others_is_kept_beside_when_it_is_opened_to_them() {
+    let w = World::new();
+    let long = format!("one [two](https://example.org/{})", "x".repeat(40_000));
+    let mut a = w.open("a", Some(&file(&long, None)));
+    w.all_have(&mut a, "one two");
+    let troubles = a.take_troubles();
+    let [Trouble::LeftBehind(beside)] = troubles.as_slice() else { panic!("{troubles:?}") };
+    assert_eq!(std::fs::read_to_string(beside).unwrap().trim_end(), long);
 }
 
 #[test]

@@ -33,6 +33,11 @@ impl Program for AppState {
         self.library.get(id).filter(|note| !note.is_trashed()).map(|note| note.doc.clone())
     }
 
+    fn older_file(&self, id: &str) -> Option<RichTextDoc> {
+        let note = self.library.get(id).filter(|note| note.dirty && !note.saved.is_empty())?;
+        Some(crate::markdown::parse_note(&note.saved, note.file_modified).1)
+    }
+
     fn text_mark(&self, id: &str) -> Option<TextMark> {
         self.library.get(id)?.meta.text_mark()
     }

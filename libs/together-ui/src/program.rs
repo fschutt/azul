@@ -67,6 +67,8 @@ pub trait Program: Sized + 'static {
     fn shown(&self) -> Option<String>;
     /// The text of `id`; `None`: it is not open any more.
     fn text(&self, id: &str) -> Option<RichTextDoc>;
+    /// The text of the file of `id`, when the window has a newer one that was not written yet.
+    fn older_file(&self, id: &str) -> Option<RichTextDoc>;
     /// What the file of `id` said it was written from, when it was read or written last ([`WithOthers::saving`]).
     fn text_mark(&self, id: &str) -> Option<TextMark>;
     /// The text of `id` in the window was made from the text of this mark: its file says so when it is written the next time.
@@ -259,13 +261,13 @@ fn begin<P: Program>(app: &mut P, id: &str, how: Option<How>) {
     let typed = all.share.name.trim().to_string();
     let person = Some(typed).filter(|name| !name.is_empty()).or_else(login_name).unwrap_or_else(|| t("azshare-guest"));
     let doc = app.text(id).filter(|d| !is_guest(id) || !d.is_blank());
-    let mark = app.text_mark(id);
+    let (file, mark) = (app.older_file(id), app.text_mark(id));
     let all = app.with_others_mut();
     let keyring = all.keyrings.get_or_insert_with(|| AppKeyrings::opened_for("a document that several people write")).background();
     let how = how.unwrap_or_else(|| {
         How::Home(Home { folder: folder.join("space"), state: folder.join("state"), keyring: keyring.clone(), name: person.clone() })
     });
-    let wish = Wish { how, own: folder, id: id.to_string(), name: person, relay: Relay::Default, doc, mark };
+    let wish = Wish { how, own: folder, id: id.to_string(), name: person, relay: Relay::Default, doc, file, mark };
     all.starting.push((id.to_string(), Starting::new(wish, keyring)));
     app.mark(id, true);
 }

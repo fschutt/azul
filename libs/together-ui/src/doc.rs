@@ -28,6 +28,8 @@ use crate::{
 
 /// How often a link that is to end is asked for again (ms).
 const STOP_AGAIN_MS: u64 = 10_000;
+/// A document that is not open yet is looked at so often when nothing comes (ms).
+const BEGIN_AGAIN_MS: u64 = 400;
 /// In a folder that was left and cannot go: the person was told of it.
 const TOLD: &str = "told";
 
@@ -96,8 +98,9 @@ pub(crate) struct Own {
 }
 
 impl Own {
-    pub(crate) fn new(file: RichTextDoc, mark: Option<TextMark>) -> Own {
-        Own { doc: file.clone(), file, mark }
+    /// `doc`: the text of the program; `file`: that of its file, when that is an older one.
+    pub(crate) fn new(doc: RichTextDoc, file: Option<RichTextDoc>, mark: Option<TextMark>) -> Own {
+        Own { file: file.unwrap_or_else(|| doc.clone()), mark, doc }
     }
 
     /// The person went on writing before the document was open: `doc` is their text now.
@@ -116,7 +119,7 @@ impl Own {
             Own::typed(own, mine);
         }
         let Some(before) = own.as_ref().filter(|own| own.doc != own.file) else {
-            *own = Some(Own::new(file.clone(), mark));
+            *own = Some(Own::new(file.clone(), None, mark));
             return Found::Alone;
         };
         // (What cannot be put together leaves the person their text.)
@@ -180,6 +183,8 @@ pub struct LiveDoc {
     kept: Kept,
     /// The folder of this device for this document: what cannot go into the document is written there.
     folder: PathBuf,
+    /// It could not be opened yet: before this time (ms) that is not tried again, unless something came.
+    begin_at: u64,
     /// What in it is too long for the others: the person has it beside, and was told.
     cut: BTreeSet<String>,
     /// The steps could not be kept: before this time (ms) nobody tries to note a file.
@@ -231,7 +236,7 @@ impl LiveDoc {
             // What was only in the damaged copy may be in the program's file, and nobody else has it.
             kept.forget_texts()?;
         }
-        Ok(LiveDoc { live, own, left, empty: Vec::new(), empty_at: 0, troubles: Vec::new(), kept, folder: folder.to_path_buf(), cut: BTreeSet::new(), note_at: 0, gone: None, gone_at: 0, texts_are: OnDisk::Yes, apart: None, is_apart: false, is_news: false, stops_at: 0, stopped: channel(), shown: None, people: Vec::new(), report: None, revision: 0, unsaid: false, links: Vec::new(), behind: RefCell::new(None), wanted: None, made: channel() })
+        Ok(LiveDoc { live, own, left, empty: Vec::new(), empty_at: 0, troubles: Vec::new(), kept, folder: folder.to_path_buf(), begin_at: 0, cut: BTreeSet::new(), note_at: 0, gone: None, gone_at: 0, texts_are: OnDisk::Yes, apart: None, is_apart: false, is_news: false, stops_at: 0, stopped: channel(), shown: None, people: Vec::new(), report: None, revision: 0, unsaid: false, links: Vec::new(), behind: RefCell::new(None), wanted: None, made: channel() })
     }
 
     fn write(replica: &mut Replica, now: u64, doc: &RichTextDoc, attributes: &[&str]) -> Result<(), Refused> {
@@ -367,12 +372,19 @@ impl LiveDoc {
             return Own::with_file(&mut self.own, file, mark, mine);
         };
         let both = match self.kept.file_is(file, mark) {
-            FileIs::Ours | FileIs::FromSteps => None,
+            FileIs::Ours | FileIs::FromSteps => return Found::Known(here),
             // (Nobody knows what was made from what: then nothing is removed, and what only one of them has is there.)
             FileIs::ChangedFrom(base) => merged(&base, file, &here).or_else(|| added(&here, file)),
             FileIs::Unknown => added(&here, file),
         };
-        let Some(both) = both else { return Found::Known(here) };
+        // (An address that no step can hold is not in the two together.)
+        if self.keep_long(file) == OnDisk::No {
+            self.texts_are = OnDisk::No;
+        }
+        let Some(both) = both else {
+            self.texts_are = self.put_beside(file);
+            return Found::Known(here);
+        };
         // They may only read, and the window goes on showing what the others have: what somebody wrote into the file gets another place.
         let is_reader = !self.may_write() && !self.is_apart && self.says() != Says::Over;
         if is_reader && (both == here || self.put_beside(file) == OnDisk::Yes) {
@@ -407,20 +419,35 @@ impl LiveDoc {
         }
     }
 
+    /// An address in `doc` that no step can hold: the others do not have it, and the window loses it with their next change. So the text is
+    /// written beside the document, once for each.
+    fn keep_long(&mut self, doc: &RichTextDoc) -> OnDisk {
+        let long = too_long(doc);
+        if long.iter().all(|text| self.cut.contains(text)) {
+            return OnDisk::Yes;
+        }
+        let is_beside = self.put_beside(doc);
+        if is_beside == OnDisk::Yes {
+            self.cut.extend(long);
+        }
+        is_beside
+    }
+
     /// The person changed the document: this is it now.
     pub fn mine(&mut self, doc: &RichTextDoc, now: u64) -> Taken {
         if !self.may_write() {
-            return Taken::No;
+            // (What they typed before they heard that they may only read is in no step. When it is over the text is theirs.)
+            let is_another = self.shown.as_ref().is_some_and(|shown| shown.doc.to_markdown() != doc.to_markdown());
+            let has_to_stay = is_another && self.says() != Says::Over && self.put_beside(doc) == OnDisk::No;
+            return if has_to_stay { Taken::Later } else { Taken::No };
         }
         let Some(replica) = self.live.together.replica().filter(|_| self.shown.is_some()) else { return Taken::Later };
         match Self::write(replica, now, doc, &ATTRIBUTES) {
             Ok(()) => {
                 self.shown = Some(from_node(&replica.read()));
                 self.kept.are_in_the_steps();
-                let long = too_long(doc);
-                if long.iter().any(|text| !self.cut.contains(text)) && self.put_beside(doc) == OnDisk::Yes {
-                    // An address that no step can hold: the others do not have it, and this window loses it with their next change.
-                    self.cut.extend(long);
+                if self.keep_long(doc) == OnDisk::No {
+                    self.texts_are = OnDisk::No;
                 }
                 Taken::Yes
             }
@@ -522,7 +549,8 @@ impl LiveDoc {
     /// It is open to them again: the text of the others as it is now with what this person wrote since, in `mine`.
     pub(crate) fn meet(&mut self, mine: &RichTextDoc) -> Option<RichTextDoc> {
         let theirs = self.shown_doc()?;
-        let both = self.apart.as_ref().and_then(|base| Some((Kept::mark_of(base), merged(base, mine, &theirs)?)));
+        // (When they may only read now, what they wrote for themselves goes into no step.)
+        let both = self.apart.as_ref().filter(|_| self.may_write()).and_then(|base| Some((Kept::mark_of(base), merged(base, mine, &theirs)?)));
         if let Some((mark, both)) = both {
             // (The file has what they wrote meanwhile, and says that it was made from the text of then.)
             self.kept.take(mine, Some(mark));
@@ -679,6 +707,10 @@ impl LiveDoc {
         if alone.as_ref().is_some_and(|own| self.put_beside(own) == OnDisk::No) {
             return None;
         }
+        let own = self.own.as_ref().map(|own| own.doc.clone()).filter(|_| alone.is_none());
+        if own.is_some_and(|own| self.keep_long(&own) == OnDisk::No) {
+            return None;
+        }
         for (left, fate) in std::mem::take(&mut self.left).into_iter().zip(fates) {
             let (Left::Nothing { folder } | Left::Steps { folder, .. } | Left::Unreadable { folder }) = left;
             match fate {
@@ -759,9 +791,6 @@ impl LiveDoc {
     /// Sends and hears, and says what the editor has to show.
     pub fn pump(&mut self, now: u64) -> News {
         let mut news = News::default();
-        if self.shown.is_none() {
-            news.doc = self.begin(now);
-        }
         self.end_links(now);
         let report = self.live.pump(now);
         let changed = self.show_texts(now) || report.changed;
@@ -772,8 +801,9 @@ impl LiveDoc {
         }
         self.keep_what_went(now);
         self.report = Some(report);
-        if self.shown.is_none() {
+        if self.shown.is_none() && (changed || now >= self.begin_at) {
             news.doc = self.begin(now);
+            self.begin_at = now + BEGIN_AGAIN_MS;
         }
         if !changed || self.shown.is_none() {
             return news;

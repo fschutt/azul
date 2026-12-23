@@ -454,10 +454,13 @@ impl Session {
     fn read_again(&mut self, links: &mut Links<'_>) -> Result<(), LinkError> {
         let (mut state, origin) = match self.anew.take() {
             Some(begun) => begun,
-            None => match self.snapshot_after(links, 0)? {
-                Some((state, digest)) => (state, Some(digest)),
-                None => (State::new(), None),
-            },
+            None => {
+                self.anew_there = None;
+                match self.snapshot_after(links, 0)? {
+                    Some((state, digest)) => (state, Some(digest)),
+                    None => (State::new(), None),
+                }
+            }
         };
         self.anew_stop = None;
         let line = self.replica.line();

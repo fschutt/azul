@@ -34,6 +34,10 @@ impl Program for AppState {
         self.doc_by_id(id).map(|d| d.doc().clone())
     }
 
+    fn older_file(&self, id: &str) -> Option<RichTextDoc> {
+        self.doc_by_id(id).filter(|d| d.is_dirty() && !d.saved.is_empty()).map(|d| RichTextDoc::create_from_markdown(d.saved.as_str()))
+    }
+
     fn text_mark(&self, id: &str) -> Option<TextMark> {
         self.text_marks.get(id).copied()
     }
