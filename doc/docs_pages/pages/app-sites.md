@@ -10,7 +10,7 @@ The proxy and the app runner are two services on the server. `azproxy install --
 
 The `azproxy.json` of the site names the program (`run`), the folders that stay when a new version is served (`run.mounts`), the health check, the jobs that run on a timer (`run.jobs`), and the cache of answers (`app_cache`). A version of the site is the files of the app. The uploads, the backups and a database in a file stay on the proxy and are not part of a version.
 
-The first version of a WordPress site is kept back with `"first": "staged"`. You install WordPress through a preview link, and then give the version to everybody.
+A site whose app has a setup step (`run.setup`) is closed until the step has run: every request gets the status 503, and no installer page is reached. The step makes the tables and the admin from the values that you give with the deploy. It runs once for a site, on one server, also when the site has several. A database that holds a site already is left as it is.
 
 ## Set up
 
@@ -23,16 +23,15 @@ azproxy install --server pages --public --runner --runner-files ~/azrun-files
 2. Write the folder of the template:
 
 ```bash
-azproxy template init wordpress my-blog
+azproxy template init wordpress my-blog --site blog.example.org --language en_US --database outside --download
 ```
 
-The answer ends in `Next:` lines. They name the two downloads, WordPress and the SQLite plugin, with their sha256 checksums. Download both, check the checksums, and unpack them into `my-blog/app`. The plugin keeps the database in a file on the server, for trying out. A site that goes live gets a database address in step 4.
+`--download` gets WordPress and its language from wordpress.org and checks the checksum of the program. With `--database small` the database is a file on the server, for trying out: the version of a new site then stays a preview.
 
-3. Write your host into `my-blog/azproxy.json`, and package and deploy the folder. The version is on the servers and no visitor sees it:
+3. Write the title, the name and the e-mail address of the admin into `my-blog/setup.json`, and deploy the folder. The version is on the servers and no visitor sees it:
 
 ```bash
-azproxy package my-blog my-blog.sdt
-azproxy deploy my-blog.sdt --proxy pages
+azproxy deploy my-blog --proxy pages --setup-later
 ```
 
 4. Give the site its database, a MySQL server with an empty database for this site. The first command reads the password from a file, the third one signs in from the server:
@@ -43,25 +42,30 @@ azproxy relay bind --site blog.example.org --proxy pages --engine mysql --url my
 azproxy relay check --site blog.example.org --proxy pages
 ```
 
-5. Make a preview link, open it in a browser, and install WordPress on its page `/wp-admin/install.php`:
+5. Give the version to everybody and set the site up. The password of the admin is made and shown once:
 
 ```bash
-azproxy preview --proxy pages
+azproxy deploy --percent 100 --site blog.example.org --proxy pages --setup-later
+azproxy site setup blog.example.org my-blog/setup.json --proxy pages --generate-password
 ```
 
-6. Give the version to everybody:
+The answer names the admin, and the site is open. Between the two commands every visitor gets the status 503. In a CI job with a deploy key, `azproxy deploy FOLDER --setup setup.json` puts the version live and sets the site up. The password comes from the standard input or from `AZPROXY_SETUP_PASSWORD`.
 
-```bash
-azproxy deploy --percent 100
-```
-
-7. Ask for the certificate, as [Connect your domain](/pages/proxy/docs/connect-your-domain) shows.
+6. Ask for the certificate, as [Connect your domain](/pages/proxy/docs/connect-your-domain) shows.
 
 <!-- scene: pages-wordpress-first-install -->
 
 ## Use it
 
 Update the site: package the folder again and deploy it. The database and the uploads stay. One version of a WordPress site runs at a time, because two versions would write to one database file. The proxy takes a snapshot of the database before it switches versions.
+
+Give an admin a new password. It ends every session of the admin:
+
+```bash
+azproxy site password blog.example.org ada --proxy pages --generate-password
+```
+
+AzWorkspace does the same with "New site" and "New admin password" on its page for websites.
 
 Send mail: name your mail server once, and the app sends through it from the next mail on. WordPress needs no plugin for it. The password comes on standard input:
 
@@ -90,6 +94,8 @@ The keys of `azproxy.json` for an app, as the WordPress template sets them:
 - `run.env`: environment variables of the app. `${HOST}` is the host of the site and `${secret:NAME}` a secret.
 - `run.mounts`: `guest`, `from` or `persist`, `quota_mb`, `exclusive`, `preview` (`copy`, `ro` or `empty`).
 - `run.jobs`: `name`, `command`, `every` or `when`, `timeout_seconds`. `azproxy status` shows how the last run of each job ended. A job that failed is a problem of the site in `azproxy site list` and in AzWorkspace until it runs again and ends well.
+- `run.setup`: `command`, `timeout_seconds`, `values`, `secrets`: the step that sets a new site up. It reads one JSON object on its standard input: `do` (`check`, `setup` or `password`), `id`, `holder`, `issued` (when you gave the order), `lease_seconds`, `site`, `values`, `secrets`. It ends with 0 when the site is set up, with 3 when it is empty, with 4 when another server is at it, and with 5 when the database holds something else. The last line that starts with `setup: ` is shown to you. WordPress and Laravel have theirs ready made: `azproxy template init` and `azproxy package` write it.
+- `setup.json` of WordPress: `title`, `admin`, `email`, `language`, `timezone`, `theme`, `plugins`, `public`, `database` (`small` or `outside`). Of Laravel: `admin`, `email`, `columns`, `seed`, `database`. A password does not belong in this file.
 - `health`: `path`, `expect`, `wait_seconds`, `interval_seconds`, `fail_after`.
 - `app_cache`: `warm`, `ttl`, `stale_while_revalidate`, `stale_if_error`, `max_entry_kb`, `max_mb`, `max_variants_per_path`, `ignore_query`, `bypass`, `bypass_query`, `allow_cookies`.
 

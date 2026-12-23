@@ -14,7 +14,7 @@ use azworkspace_core::{admin_model::Action, vm::model::ProviderId, words::Words}
 use crate::{
     ws::{Field, Ws}, ws_login::Step, ws_access::AccessAct, ws_actions::Act, ws_advdb::AdvAct, ws_buy::BuyAct, ws_connect::ConnectAct, ws_databases::DatabasesAct, ws_deploy::DeployAct, ws_drive::DriveAct,
     ws_fleet::FleetAct, ws_groups_file::FileAct as GroupsFileAct, ws_mail_relay::RelayAct, ws_mail_reputation::RepAct, ws_mail_work::MailAct, ws_mesh::MeshAct, ws_monitor::MonitorAct,
-    ws_move_dns::MoveAct, ws_networks::NetworksAct, ws_openfile::FileAct, ws_outside::OutAct, ws_pages::PagesAct, ws_port25::Port25Act, ws_programs::ProgramsAct, ws_requests::RequestsAct,
+    ws_move_dns::MoveAct, ws_networks::NetworksAct, ws_newsite::NewAct, ws_openfile::FileAct, ws_outside::OutAct, ws_pages::PagesAct, ws_port25::Port25Act, ws_programs::ProgramsAct, ws_requests::RequestsAct,
     ws_runners::RunnersAct, ws_secrets::SecretsAct, ws_site::SiteAct, ws_site_keys::KeysAct, ws_sshagent::AgentAct, ws_sshkeys::SshAct, ws_sync::SyncAct, ws_team::TeamAct, ws_upgrade::UpAct, ws_vm_picker::VmAct,
 };
 
@@ -110,6 +110,8 @@ pub(crate) fn needs(act: &Act) -> Need {
         Act::Deploy(_) => servers(PAGES),
         Act::Mesh(MeshAct::Look | MeshAct::Check | MeshAct::OpenRequest(_) | MeshAct::Find | MeshAct::Close) => Need::Person,
         Act::Mesh(_) => servers(RUNNERS),
+        Act::NewSite(NewAct::Copy | NewAct::Close) => Need::Person,
+        Act::NewSite(_) => servers(PAGES),
         Act::File(FileAct::Stamps | FileAct::Close) => Need::Person,
         Act::File(FileAct::Pick | FileAct::Open(_) | FileAct::Again(_) | FileAct::Host(_) | FileAct::Network(_) | FileAct::Push | FileAct::Enter) => servers(PAGES),
         Act::Fleet(FleetAct::Look | FleetAct::OpenApps | FleetAct::Close) => Need::Person,

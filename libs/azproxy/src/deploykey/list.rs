@@ -103,7 +103,7 @@ impl May {
         match what {
             Do::Look | Do::Preview => true,
             Do::Ask => self != May::Preview,
-            Do::Live => self == May::Live,
+            Do::Live | Do::Setup => self == May::Live,
         }
     }
 

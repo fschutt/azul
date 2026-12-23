@@ -31,6 +31,7 @@ use crate::{
     plan::{Grant, Mode, Plan, Rollout},
     records::{self, Body, Entry, PageState, PreviewGrant, Record, Refusal, MAX_SKEW_SECONDS},
     released::Database,
+    site::AppOf,
     store::Store,
 };
 
@@ -41,7 +42,7 @@ pub const LIMITS_HEADER: &str = "azproxy-limits 1";
 /// What `apply` says when settings were written: the sentence a person reads, and the words the owner's side looks for to
 /// restart the service.
 pub const RESTART_HINT: &str = "sudo systemctl restart azproxy";
-/// The most counters the proxy remembers: one for the proxy and up to five for each site.
+/// The most counters the proxy remembers: one for the proxy and up to seven for each site.
 pub const MAX_SEEN: usize = 4096;
 /// The most bytes of the files of this folder that are read.
 const MAX_FILE_BYTES: u64 = 256 * 1024;
@@ -352,6 +353,7 @@ fn one(store: &Store, owner: &VerifyKeys, proxy: &str, seen: &Seen, now: u64, re
             (format!("site {host}: the browsers that keep it are told {}", switch.word()), false)
         }
         Body::AskAgain { host, publisher } => (crate::approval::ask_again(store, host, publisher).map_err(apply_failed)?, false),
+        Body::Setup { host, order } => (crate::firstrun::take(&site_of(store, host)?, host, order, crate::firstrun::Giver::Owner, record.issued, now).map_err(apply_failed)?, false),
         Body::Approval { host, build } => (crate::approval::set(store, host, build.as_ref(), &azlin_sdt::Limits::default()).map_err(apply_failed)?, false),
     };
     Ok((record, said, restart))
@@ -458,6 +460,18 @@ fn set_rollout(store: &Store, host: &str, rollout: &Rollout) -> Result<String, R
         Some(Database::OnAFile) => format!(" {}", crate::app_database::ON_A_FILE),
         Some(Database::NotOnAFile) | None => String::new(),
     };
+    if let (1..=99, Some(old)) = (rollout.percent, &rollout.old) {
+        // The setup of a site belongs to its live version: a share for a version that waits for it would show these visitors a closed site. Beside
+        // an older version of the app the site is there already.
+        let app_of = |root: &[u8; 32]| site.version_dir(root).map(|dir| AppOf::read(&dir)).transpose().map_err(refusal_of);
+        let is_new = match (app_of(&rollout.new)?, app_of(old)?) {
+            (Some(AppOf::WithSetup), Some(AppOf::NoApp) | None) => true,
+            (Some(AppOf::WithSetup), Some(AppOf::App | AppOf::WithSetup)) | (Some(AppOf::NoApp | AppOf::App) | None, _) => false,
+        };
+        if is_new {
+            return Err(Refusal::new("rollout-setup", format!("the new version of {host} is an app that has to be set up, and the old one is none: give it to everybody (azproxy deploy --percent 100)")));
+        }
+    }
     Plan::update(&site, |plan| {
         if plan.mode != Mode::Staged {
             return Err(Failure::new(exit::REFUSED, "record-mode", format!("{host} takes new versions at once (mode auto). Set the mode staged first: azproxy site mode {host} staged")));

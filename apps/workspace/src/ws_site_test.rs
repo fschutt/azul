@@ -145,7 +145,7 @@ fn a_full_day_of_two_servers_is_read() {
     let steps = (0..288u64).map(|at| Step { start: NOW - NOW % 300 - (287 - at) * 300, sums: Sums { requests: 1_234_567, errors: 12_345, cache_hits: 987_654, cache_asks: 1_111_111, app_us: 98_765_432_100, app_count: 123_456, database_us: 45_678_901_234, database_count: 1_234_567, limited: 0, bands: [38_580; 32] }, memory_bytes: 123_456_789, peak: 98_765, peak_at: NOW }).collect();
     let traffic = Report { checked: NOW, versions: Vec::new(), steps }.to_json(true);
     let site = SiteInfo {
-        host: "shop.example.org".to_string(), mode: "staged".to_string(), live: None, staged: Vec::new(), older: Vec::new(), highest: 0, rollout: None, previews: PreviewInfo::default(), bytes: 0, changed: 0, follows: None, certificate: None,
+        host: "shop.example.org".to_string(), mode: "staged".to_string(), live: None, staged: Vec::new(), older: Vec::new(), with_setup: Vec::new(), highest: 0, rollout: None, previews: PreviewInfo::default(), bytes: 0, changed: 0, follows: None, certificate: None,
         problem: None, publisher: None, approval: None, pinned: false, paused: None, memory_index_bytes: 0, memory_body_bytes: 0, app_cache_bytes: 0, services: azproxy::service_state::Services::default(), monitor: Monitor { traffic: Some(traffic), ..Monitor::default() },
     };
     let proxies = ["pages-1", "pages-2"].map(|name| ProxySites { proxy: name.to_string(), address: "example.org".to_string(), sites: Ok(vec![site.clone()]), memory: None, peers: None, disk: None }).to_vec();

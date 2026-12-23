@@ -399,7 +399,7 @@ fn joined(words: &[String]) -> String {
 
 /// What `[run]` asks for.
 fn of_run(run: &Run, list: &mut Vec<Ask>) {
-    let Run { program, command, port, workdir: _, overlap: _, ask_ahead: _, server: _, reach, secrets, env, limits, mounts, jobs } = run;
+    let Run { program, command, port, workdir: _, overlap: _, ask_ahead: _, server: _, reach, secrets, env, limits, mounts, jobs, setup } = run;
     let RunLimits { memory_mb, site_memory_mb: _, request_seconds, body_mb, concurrency, queue: _, queue_seconds: _, start_seconds: _, drain_seconds: _ } = limits;
     match program {
         Program::Package { tool, version, sha256 } => list.push(Ask::new(Group::App, &["program", tool, version, sha256], None)),
@@ -423,6 +423,9 @@ fn of_run(run: &Run, list: &mut Vec<Ask>) {
     }
     for host in reach {
         list.push(Ask::new(Group::Outgoing, &["app", host], None));
+    }
+    if let Some(setup) = setup {
+        list.push(Ask::new(Group::App, &["job", "setup", "before the first visitor", &joined(&setup.command)], Some(setup.timeout_seconds)));
     }
     for name in secrets {
         list.push(Ask::new(Group::Secret, &[name], None));

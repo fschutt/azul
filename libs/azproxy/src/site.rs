@@ -335,6 +335,34 @@ pub(crate) fn meta_in(dir: &Path) -> Result<SiteMeta, Failure> {
     read_header(dir).map(|header| header.meta)
 }
 
+/// What answers for the pages of a version that are no files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppOf {
+    /// Nothing: the version is files only.
+    NoApp,
+    App,
+    /// An app with a setup step (`[run.setup]`): it is closed until the step says that the site is set up.
+    WithSetup,
+}
+
+impl AppOf {
+    /// Reads the head of the version in `dir`. No version of the first form has an app.
+    ///
+    /// # Errors
+    ///
+    /// As [`Live::read`].
+    pub fn read(dir: &Path) -> Result<AppOf, Failure> {
+        if !dir.join(COMPLETE_FILE).exists() {
+            return Ok(AppOf::NoApp);
+        }
+        Ok(match read_header(dir)?.meta.run {
+            None => AppOf::NoApp,
+            Some(run) if run.setup.is_none() => AppOf::App,
+            Some(_) => AppOf::WithSetup,
+        })
+    }
+}
+
 /// What tells one version from another, read without reading its files: the number, the root, the site id and the signed end.
 /// A rule that compares versions (the switch to a newer one, the floor) needs this and not the bytes of the version.
 #[derive(Clone, Debug, PartialEq, Eq)]

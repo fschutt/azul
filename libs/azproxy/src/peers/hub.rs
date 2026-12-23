@@ -161,6 +161,7 @@ impl AppState {
         let read = |word: &str| match word {
             "ready" => Stands::Started,
             "starting" => Stands::Starting,
+            "unset" => Stands::Unset,
             "draining" | "stopped" => Stands::Stopped,
             "failed" => Stands::Failed,
             _ => Stands::NotKnown,
@@ -168,14 +169,15 @@ impl AppState {
         match version.or(self.live) {
             Some(number) => self.versions.iter().find(|(have, _)| *have == number).map_or(Stands::NotKnown, |(_, word)| read(word)),
             // None is live yet. One that is ready goes live in a moment, and the runner knows when.
-            None => [Stands::Starting, Stands::Started, Stands::Failed, Stands::Stopped].into_iter().find(|stands| self.versions.iter().any(|(_, word)| read(word) == *stands)).map_or(Stands::NotKnown, |stands| if stands == Stands::Started { Stands::Starting } else { stands }),
+            None => [Stands::Starting, Stands::Started, Stands::Unset, Stands::Failed, Stands::Stopped].into_iter().find(|stands| self.versions.iter().any(|(_, word)| read(word) == *stands)).map_or(Stands::NotKnown, |stands| if stands == Stands::Started { Stands::Starting } else { stands }),
         }
     }
 
     fn word_of(&self, version: u64) -> App {
         match self.versions.iter().find(|(number, _)| *number == version).map(|(_, word)| word.as_str()) {
             Some("ready") => App::Ready,
-            Some("starting") => App::Starting,
+            // One that waits for its setup answers nobody, so no request goes there.
+            Some("starting" | "unset") => App::Starting,
             Some("failed") => App::Failed,
             _ => App::None,
         }

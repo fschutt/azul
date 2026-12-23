@@ -90,6 +90,8 @@ pub mod what {
     pub static SECRET: &str = "secret";
     /// The mail server of a site; `off` for one that was taken away.
     pub static MAIL: &str = "mail";
+    /// The one-off setup of a site (`setup`), or a new password for its admin (`password`).
+    pub static SETUP: &str = "setup";
 }
 
 /// A change that was made.
@@ -217,6 +219,7 @@ pub(crate) fn note_record(store: &Store, now: u64, owner_key: &VerifyKeys, recor
         Body::Approval { host, build } => (what::APPROVAL, host.as_str(), build.as_ref().map_or_else(|| "off".to_string(), |build| version_of(store, host, &build.root)), String::new()),
         Body::AskAgain { host, publisher } => (what::APPROVAL, host.as_str(), "ask-again".to_string(), format!("publisher {}", &azlin_sdt::text::hex(publisher)[..12])),
         Body::Client { host, switch } => (what::BROWSERS, host.as_str(), switch.word().to_string(), String::new()),
+        Body::Setup { host, order } => (what::SETUP, host.as_str(), order.what.word().to_string(), String::new()),
         Body::Pin { host, pinned } => (what::PINNED, host.as_str(), if *pinned { "on" } else { "off" }.to_string(), String::new()),
     };
     let more = if more.is_empty() { signed } else { format!("{more}; {signed}") };
