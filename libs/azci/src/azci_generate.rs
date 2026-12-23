@@ -327,10 +327,11 @@ impl Reader<'_> {
 
     /// Reads what the files of the repository say about registries.
     fn registries(&mut self) -> Result<(), String> {
-        let list = crate::own_lane::git(self.root, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"])?;
+        let repository = crate::git::Repository::at(self.root)?;
+        let list = repository.out(&["ls-files", "-z", "--cached", "--others", "--exclude-standard"])?;
         let files: Vec<String> = list.split(|b| *b == 0).map(|name| String::from_utf8_lossy(name).into_owned()).filter(|name| !name.is_empty() && !name.split('/').any(|part| part == "node_modules" || part == "vendor")).collect();
         let known: std::collections::HashSet<&String> = files.iter().collect();
-        let tracked: Vec<String> = crate::own_lane::git(self.root, &["ls-files", "-z"])?.split(|b| *b == 0).map(|name| String::from_utf8_lossy(name).into_owned()).filter(|name| known.contains(name)).collect();
+        let tracked: Vec<String> = repository.out(&["ls-files", "-z"])?.split(|b| *b == 0).map(|name| String::from_utf8_lossy(name).into_owned()).filter(|name| known.contains(name)).collect();
         // a folder that was just written has nothing tracked
         let tracked = if tracked.is_empty() { &files } else { &tracked };
         for manager in &MANAGERS {

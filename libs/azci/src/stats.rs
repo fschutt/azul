@@ -10,7 +10,6 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
     time::{Duration, Instant},
 };
 
@@ -145,8 +144,7 @@ fn repository_of(get: &dyn Fn(&str) -> Option<String>, root: &Path) -> String {
     if get(crate::ci_box::SENDER).is_some() {
         return "-".to_string();
     }
-    let asked = Command::new("git").arg("-C").arg(root).args(["remote", "get-url", "origin"]).output();
-    let origin = asked.ok().filter(|out| out.status.success()).map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string());
+    let origin = crate::git::Repository::at(root).and_then(|repository| repository.address("origin")).ok();
     origin.as_deref().and_then(name_in).unwrap_or_else(|| root.file_name().map_or_else(|| "checkout".to_string(), |name| name.to_string_lossy().into_owned()))
 }
 

@@ -1,6 +1,8 @@
 //! The own lane: who may use it, the place of a job from one commit to the next, a command and what ends it.
 #![cfg(unix)]
 
+use std::process::Stdio;
+
 use super::*;
 use crate::scratch::{Held as HeldJob, Scratch};
 
@@ -14,8 +16,7 @@ fn folder(name: &str) -> Scratch {
 }
 
 fn in_git(dir: &Path, args: &[&str]) -> String {
-    let who = ["-c", "user.name=a", "-c", "user.email=a@localhost", "-c", "commit.gpgsign=false"];
-    git_line(dir, &who.iter().chain(args).copied().collect::<Vec<_>>()).unwrap()
+    git::tests::plain_git(dir, args)
 }
 
 /// A repository with one commit and the origin `REPO`.
@@ -538,7 +539,7 @@ fn a_repository_that_points_to_another_folder_opens_none() {
     in_git(&planted, &["init", "-q"]);
     in_git(&planted, &["remote", "add", "origin", &format!("https://github.com/{REPO}")]);
     in_git(&planted, &["config", "core.worktree", other.to_str().unwrap()]);
-    assert_eq!(git_line(&planted, &["rev-parse", "--show-toplevel"]).unwrap(), other.display().to_string(), "git goes there, or this shows nothing");
+    assert_eq!(in_git(&planted, &["rev-parse", "--show-toplevel"]), other.display().to_string(), "git goes there, or this shows nothing");
     let refused = Refused::PointsAway { made: planted.clone(), to: other.clone() };
     assert_eq!(admitted(&base, &planted).unwrap_err(), refused);
     assert_eq!(admitted(&base, &planted.join("below")).unwrap_err(), refused);
@@ -768,7 +769,7 @@ fn a_run_of_another_branch_and_a_login_in_the_address_leave_nothing() {
     let login = concat!("https://x:", "ghp_made0up@github.com/", "alice/shop.git");
     in_git(&repo, &["remote", "set-url", "origin", login]);
     in_git(&repo, &["config", "core.sshCommand", "touch /tmp/x"]);
-    assert_eq!(address_of(&repo).unwrap(), "https://github.com/alice/shop");
+    assert_eq!(address_of(&git::Repository::at(&repo).unwrap()).unwrap(), "https://github.com/alice/shop");
     let settings = plain_settings(&repo);
     assert!(settings.contains("\trepositoryformatversion = 0\n") && settings.contains("url = https://github.com/alice/shop\n") && !settings.contains("ghp_") && !settings.contains("ssh"), "{settings}");
 }

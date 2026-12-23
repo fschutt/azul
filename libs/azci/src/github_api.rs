@@ -18,6 +18,7 @@ use serde_json::{json, Value};
 use crate::{
     door::{Asked, Provided, Provider, Reply},
     door_http::Answer,
+    git::Repository,
     github::Facts,
     github_releases,
     github_rights::{self, Rights},
@@ -274,25 +275,24 @@ impl Local {
     }
 
     /// git in the clone, which reads what jobs have pushed here too.
-    fn in_the_clone(&self) -> Command {
-        let mut command = Command::new("git");
+    fn in_the_clone(&self, clone: &Repository) -> Command {
+        let mut command = clone.command();
         if let Some(objects) = self.pushed_objects() {
             command.env("GIT_ALTERNATE_OBJECT_DIRECTORIES", objects);
         }
         let (name, most) = crate::github_git::LARGEST_IN_MEMORY;
         command.env(name, most);
-        crate::own_lane::starts_little(&mut command, &self.clone);
         command
     }
 
     pub fn git(&self, args: &[&str]) -> Option<Vec<u8>> {
-        let out = self.in_the_clone().args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
-        out.status.success().then_some(out.stdout)
+        crate::git::out(self.in_the_clone(&Repository::at(&self.clone).ok()?).args(args)).ok()
     }
 
     /// What git prints, when it is no more than `most` bytes.
     pub fn git_text(&self, args: &[&str], most: usize) -> Option<Vec<u8>> {
-        let mut child = self.in_the_clone().args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+        let clone = Repository::at(&self.clone).ok()?;
+        let mut child = self.in_the_clone(&clone).args(args).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
         let mut bytes = Vec::new();
         let read = child.stdout.take().map(|out| out.take(most as u64 + 1).read_to_end(&mut bytes));
         let whole = matches!(read, Some(Ok(_))) && bytes.len() <= most;
@@ -335,7 +335,8 @@ impl Local {
             return Default::default();
         }
         let asked: String = ids.iter().map(|id| format!("{id}^{{commit}}\n")).collect();
-        let said = crate::github_git::fed(self.in_the_clone().args(["cat-file", "--batch-check=%(objectname)"]), &asked).ok().flatten().unwrap_or_default();
+        let Ok(clone) = Repository::at(&self.clone) else { return Default::default() };
+        let said = crate::github_git::fed(self.in_the_clone(&clone).args(["cat-file", "--batch-check=%(objectname)"]), &asked).ok().flatten().unwrap_or_default();
         ids.into_iter().zip(said.lines()).filter(|(_, line)| !line.ends_with(" missing")).map(|(id, line)| (id.to_string(), line.to_string())).collect()
     }
 
@@ -525,6 +526,7 @@ impl Local {
 
     /// The hunks of every changed file by its path, from one run of git; `None`: it is too much for an answer.
     pub fn patches(&self, from: &str, to: &str) -> Option<std::collections::HashMap<String, String>> {
+        // git: two commits are compared, and no files
         let text = self.git_text(&["-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", from, to], MOST_OF_PATCHES)?;
         let text = String::from_utf8_lossy(&text);
         // a line of a file has a sign in front, so only git begins one like this
@@ -568,6 +570,7 @@ impl Local {
         // the settings of the person do not change what a client reads
         let form = ["--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"];
         let span = format!("{from}..{head}");
+        // git: two commits are compared, and no files
         let text = if patch { self.git_text(&[&["format-patch", "--stdout"][..], &form, &[&span]].concat(), LARGEST_FILE) } else { self.git_text(&[&["diff"][..], &form, &[&from, &head]].concat(), LARGEST_FILE) };
         let body = text.ok_or_else(|| Answer::error(406, "azci: the diff is too large for this call"))?;
         Ok(Provided::whole(Answer { status: 200, headers: vec![("Content-Type".to_string(), format!("application/vnd.github.v3.{}; charset=utf-8", if patch { "patch" } else { "diff" }))], body }))
@@ -587,7 +590,9 @@ impl Local {
 
     /// The files that changed between two commits.
     pub fn changed(&self, from: &str, to: &str) -> Option<Vec<Value>> {
+        // git: two commits are compared, and no files
         let counted = self.git(&["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--numstat", "-z", from, to])?;
+        // git: two commits are compared, and no files
         let stated = self.git(&["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-status", "-z", from, to])?;
         let stated = String::from_utf8_lossy(&stated).into_owned();
         let mut words = stated.split('\0');

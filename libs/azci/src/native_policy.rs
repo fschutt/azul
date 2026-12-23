@@ -96,7 +96,8 @@ pub fn owners_of(root: &Path, login: &dyn Fn() -> Option<String>) -> Vec<String>
 
 /// The GitHub login of the user of this node, from `gh`.
 pub fn gh_login() -> Option<String> {
-    let out = Command::new("gh").args(["api", "user", "--jq", ".login"]).output().ok()?;
+    // not in the folder that azci was started in: gh asks git there, and that one obeys the settings of the repository
+    let out = Command::new("gh").args(["api", "user", "--jq", ".login"]).current_dir(std::env::temp_dir()).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
@@ -106,11 +107,7 @@ pub static REPO_FILE: &str = "repo";
 
 /// The repository (`owner/name`) that the `origin` remote of a checkout names. The variables of a job and the environment are not read.
 pub fn repo_of_remote(checkout: &Path) -> Option<String> {
-    let out = Command::new("git").arg("-C").arg(checkout).args(["remote", "get-url", "origin"]).output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    crate::github::repository(String::from_utf8_lossy(&out.stdout).trim())
+    crate::github::repository(&crate::git::Repository::at(checkout).and_then(|repository| repository.address("origin")).ok()?)
 }
 
 /// The repository that this node noted for the job in `dir`, if it did.

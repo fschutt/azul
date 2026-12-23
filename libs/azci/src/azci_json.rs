@@ -527,20 +527,19 @@ pub fn of(root: &Path) -> Result<Option<File>, String> {
 
 /// The file as a commit of the repository has it; `None` when the commit has none.
 pub fn at_commit(root: &Path, commit: &str) -> Result<Option<File>, String> {
-    let git = |args: &[&str]| std::process::Command::new("git").arg("-C").arg(root).args(args).stderr(std::process::Stdio::null()).output().map_err(|e| format!("git: {e}"));
-    let object = format!("{commit}:{NAME}");
-    let size = git(&["cat-file", "-s", &object])?;
-    if !size.status.success() {
+    let repository = crate::git::Repository::at(root)?;
+    // of a commit that is there: one that is not says nothing about its files
+    repository.out(&["cat-file", "-e", &format!("{commit}^{{commit}}")])?;
+    // an empty list is the answer for a commit without it; a path by its whole way, also from a folder below the top
+    if repository.out(&["ls-tree", "-z", "--full-tree", commit, "--", NAME])?.is_empty() {
         return Ok(None);
     }
-    if String::from_utf8_lossy(&size.stdout).trim().parse::<u64>().map_or(true, |size| size > LARGEST) {
+    let object = format!("{commit}:{NAME}");
+    if repository.line(&["cat-file", "-s", &object])?.parse::<u64>().map_or(true, |size| size > LARGEST) {
         return Err(format!("{NAME} is larger than {LARGEST} bytes"));
     }
-    let text = git(&["cat-file", "blob", &object])?;
-    if !text.status.success() {
-        return Err(format!("{NAME} of {commit} is not a file"));
-    }
-    read(&String::from_utf8(text.stdout).map_err(|_| format!("{NAME} is not text"))?).map(Some)
+    let text = repository.out(&["cat-file", "blob", &object]).map_err(|_| format!("{NAME} of {commit} is not a file"))?;
+    read(&String::from_utf8(text).map_err(|_| format!("{NAME} is not text"))?).map(Some)
 }
 
 /// What counts: the file with the lines that were approved.

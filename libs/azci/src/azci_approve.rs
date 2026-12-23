@@ -6,7 +6,6 @@
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 use azul_crypto::{hash::sha256_parts, vectors::encode_hex as hex};
@@ -15,6 +14,7 @@ use serde_json::{json, Value};
 use crate::{
     azci_json::{self, Ask, File, Rules},
     ci_ref::RunRef,
+    git::{Repository, Trouble},
     job::Store,
 };
 
@@ -36,8 +36,11 @@ fn name_of(root: &Path) -> Result<String, String> {
         return Ok(origin);
     }
     // the worktrees of one repository share this folder
-    let out = Command::new("git").arg("-C").arg(root).args(["rev-parse", "--path-format=absolute", "--git-common-dir"]).output().map_err(|e| format!("git: {e}"))?;
-    let folder = if out.status.success() { PathBuf::from(String::from_utf8_lossy(&out.stdout).trim()) } else { root.to_path_buf() };
+    let folder = match Repository::at(root) {
+        Ok(repository) => repository.common,
+        Err(Trouble::NoRepository(_)) => root.to_path_buf(),
+        Err(why) => return Err(why.into()),
+    };
     folder.canonicalize().map(|path| path.display().to_string()).map_err(|e| crate::fsio::io_error(&folder, &e))
 }
 
@@ -101,10 +104,8 @@ pub struct Loaded {
 
 /// The commit of the branch that a pull request goes to, as this clone has it.
 pub fn base_commit(root: &Path, base: &str) -> Option<String> {
-    [format!("refs/remotes/origin/{base}"), format!("refs/heads/{base}")].iter().find_map(|name| {
-        let out = Command::new("git").arg("-C").arg(root).args(["rev-parse", "--verify", "-q", "--end-of-options", &format!("{name}^{{commit}}")]).output().ok()?;
-        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
-    })
+    let repository = Repository::at(root).ok()?;
+    [format!("refs/remotes/origin/{base}"), format!("refs/heads/{base}")].iter().find_map(|name| repository.line(&["rev-parse", "--verify", "-q", "--end-of-options", &format!("{name}^{{commit}}")]).ok())
 }
 
 /// The rules for a run in the checkout `root`. `pull` is set for the run of a pull request, with the ref when it is known.
