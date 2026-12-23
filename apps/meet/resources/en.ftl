@@ -401,3 +401,34 @@ azmeet-key-ctrl = Ctrl
 azmeet-key-shift = Shift
 azmeet-own-grid = Show me in grid
 azmeet-own-corner = Show me in corner
+
+## Recording a call (record_run.rs, ui_record.rs)
+
+azmeet-record-title = Recordings
+azmeet-record-start = Record call
+azmeet-record-stop = Stop recording
+azmeet-record-mark = Recording: { $names }.
+azmeet-record-missing = Not being recorded: { $names }. Nobody is while they speak.
+azmeet-record-ask = { $name } records this call. Record your voice too?
+azmeet-record-yes = Record my voice
+azmeet-record-no = Not my voice
+azmeet-record-inside = Your voice is recorded by { $names }.
+azmeet-record-out = Stop recording me
+azmeet-record-saved = Recording saved: { $path }
+azmeet-record-failed = The recording stopped: { $why }
+azmeet-record-full = The file is full. Recording saved: { $path }
+azmeet-record-disk-full = The disk is full. Recorded until then: { $path }
+azmeet-record-not-allowed = AzMeet may not write to { $path }.
+azmeet-record-nothing-heard = Nothing heard yet.
+azmeet-record-leaving = Your voice is still recorded by { $names }.
+azmeet-record-note = Not recorded: { $names }.
+azmeet-record-note-spoke = { $name } ({ $seconds } s)
+azmeet-record-note-others = { $seconds } s of everybody else are missing.
+azmeet-record-kept = What you said before stays in it.
+azmeet-record-unaware = Not shown to: { $names }.
+azmeet-record-alert = Recording
+azmeet-record-finishing = The last recording is still being saved.
+azmeet-record-no-files = This session does not save files.
+azmeet-record-delete = Delete
+azmeet-record-delete-ask = Delete this recording for good?
+azmeet-record-not-deleted = The recording could not be deleted: { $why }

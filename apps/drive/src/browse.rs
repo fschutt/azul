@@ -11,7 +11,7 @@ use azul_appkit::{
 
 use azul_storage::{
     config::{DriveAuth, DriveEntry, DriveLocation},
-    key, sigv4, Credentials, HttpCall, HttpReply, ListPage, S3Config, S3Drive, Transport,
+    key, Credentials, HttpCall, HttpReply, ListPage, S3Config, S3Drive, Transport,
 };
 use serde::{Deserialize, Serialize};
 
@@ -675,29 +675,7 @@ pub fn counted(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// A `file://` URL of a local path, percent-encoded, for the OS to open.
-#[must_use]
-pub fn file_url(path: &Path) -> String {
-    #[cfg(windows)]
-    let text = path.to_string_lossy().replace('\\', "/");
-    #[cfg(not(windows))]
-    let text = path.to_string_lossy().into_owned();
-    // `C:/Users/..`: the drive letter and its colon stay as they are.
-    let bytes = text.as_bytes();
-    if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
-        return format!(
-            "file:///{}{}",
-            &text[..2],
-            sigv4::uri_encode(&text[2..], false)
-        );
-    }
-    let absolute = if text.starts_with('/') {
-        text
-    } else {
-        format!("/{text}")
-    };
-    format!("file://{}", sigv4::uri_encode(&absolute, false))
-}
+pub use azul_appkit::files::file_url;
 
 /// The region an empty "Region" field means.
 pub const DEFAULT_REGION: &str = "us-east-1";
@@ -1173,25 +1151,6 @@ mod tests {
         assert_eq!(counted(2, "drive", "drives"), "2 drives");
         assert_eq!(counted(0, "item", "items"), "0 items");
         assert_eq!(counted(1, "item selected", "items selected"), "1 item selected");
-    }
-
-    #[cfg(not(windows))]
-    #[test]
-    fn a_file_url_percent_encodes_the_path() {
-        assert_eq!(
-            file_url(Path::new("/tmp/a b/\u{fc}.txt")),
-            "file:///tmp/a%20b/%C3%BC.txt"
-        );
-        assert_eq!(file_url(Path::new("/tmp/x#1.pdf")), "file:///tmp/x%231.pdf");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn a_file_url_percent_encodes_the_path() {
-        assert_eq!(
-            file_url(Path::new("C:\\Users\\a b\\x.pdf")),
-            "file:///C:/Users/a%20b/x.pdf"
-        );
     }
 
     fn filled() -> DriveForm {

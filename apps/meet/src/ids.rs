@@ -17,6 +17,16 @@ pub const LEAVE: AzString = AzString::from_const_str("__azmeet_leave");
 /// The button that starts and stops the transcript of the call (the bar, the tools panel).
 pub const TRANSCRIBE: AzString = AzString::from_const_str("__azmeet_transcribe");
 /// The one-line question of a room, "Let the others transcribe your voice?", and its answers.
+pub const RECORD: AzString = AzString::from_const_str("__azmeet_record");
+/// The red mark of a recording; its question with yes and no; the way out of it.
+pub const RECORD_MARK: AzString = AzString::from_const_str("__azmeet_record_mark");
+pub const RECORD_ASK: AzString = AzString::from_const_str("__azmeet_record_ask");
+pub const RECORD_YES: AzString = AzString::from_const_str("__azmeet_record_yes");
+pub const RECORD_NO: AzString = AzString::from_const_str("__azmeet_record_no");
+/// The recordings on a room's page.
+pub const RECORD_SHELF: AzString = AzString::from_const_str("__azmeet_record_shelf");
+pub const RECORD_DELETE_NOW: AzString = AzString::from_const_str("__azmeet_record_delete_now");
+pub const RECORD_OUT: AzString = AzString::from_const_str("__azmeet_record_out");
 pub const TRANSCRIBE_ASK: AzString = AzString::from_const_str("__azmeet_transcribe_ask");
 pub const TRANSCRIBE_ALLOW: AzString = AzString::from_const_str("__azmeet_transcribe_allow");
 pub const TRANSCRIBE_DECLINE: AzString = AzString::from_const_str("__azmeet_transcribe_decline");

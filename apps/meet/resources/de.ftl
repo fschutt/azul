@@ -401,3 +401,34 @@ azmeet-key-ctrl = Strg
 azmeet-key-shift = Umschalt
 azmeet-own-grid = Mich im Raster zeigen
 azmeet-own-corner = Mich in der Ecke zeigen
+
+## Recording a call (record_run.rs, ui_record.rs)
+
+azmeet-record-title = Aufnahmen
+azmeet-record-start = Dieses Gespräch aufnehmen
+azmeet-record-stop = Aufnahme beenden
+azmeet-record-mark = Aufnahme: { $names }.
+azmeet-record-missing = Nicht aufgenommen: { $names }, und niemand, während sie sprechen.
+azmeet-record-ask = { $name } nimmt dieses Gespräch auf. Auch Ihre Stimme?
+azmeet-record-yes = Meine Stimme aufnehmen
+azmeet-record-no = Meine Stimme nicht
+azmeet-record-inside = Ihre Stimme wird aufgenommen von { $names }.
+azmeet-record-out = Mich nicht mehr aufnehmen
+azmeet-record-saved = Aufnahme gespeichert: { $path }
+azmeet-record-failed = Die Aufnahme wurde beendet: { $why }
+azmeet-record-full = Die Datei ist voll. Aufnahme gespeichert: { $path }
+azmeet-record-disk-full = Der Datenträger ist voll. Bis dahin aufgenommen: { $path }
+azmeet-record-not-allowed = AzMeet darf nicht nach { $path } schreiben.
+azmeet-record-nothing-heard = Noch ist nichts zu hören.
+azmeet-record-leaving = Ihre Stimme wird noch aufgenommen von { $names }.
+azmeet-record-note = Nicht aufgenommen: { $names }.
+azmeet-record-note-spoke = { $name } ({ $seconds } s)
+azmeet-record-note-others = Von allen anderen fehlen { $seconds } s.
+azmeet-record-kept = Was Sie vorher gesagt haben, bleibt darin.
+azmeet-record-unaware = Nicht angezeigt bei: { $names }.
+azmeet-record-alert = Aufnahme
+azmeet-record-finishing = Die letzte Aufnahme wird noch gespeichert.
+azmeet-record-no-files = Diese Sitzung speichert keine Dateien.
+azmeet-record-delete = Löschen
+azmeet-record-delete-ask = Diese Aufnahme endgültig löschen?
+azmeet-record-not-deleted = Die Aufnahme konnte nicht gelöscht werden: { $why }
