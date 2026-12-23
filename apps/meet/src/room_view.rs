@@ -178,6 +178,7 @@ pub(crate) extern "C" fn on_verify(data: RefAny, mut info: CallbackInfo) -> Upda
     let Some((room, device)) = key.split_once(' ') else {
         return Update::DoNothing;
     };
+    let handle = app.clone();
     let Some(mut guard) = app.downcast_mut::<MeetState>() else {
         return Update::DoNothing;
     };
@@ -187,7 +188,7 @@ pub(crate) extern "C" fn on_verify(data: RefAny, mut info: CallbackInfo) -> Upda
         s.unsaved.index = true;
         println!("AZMEET_VERIFIED {device}");
     }
-    flush_files(s, &mut info);
+    flush_files(s, &mut info, &handle);
     Update::RefreshDom
 }
 
@@ -392,8 +393,7 @@ pub(crate) fn leave_meeting(s: &mut MeetState) -> Option<HttpJob> {
     close_devices(s);
     s.plan = routes::Plan::default();
     s.relay = Relaying::default();
-    s.record = None;
-    s.unsaved.record = false;
+    data_tree::keep_record(s);
     s.speaker = speaker::ActiveSpeaker::new();
     // The room's chat-only viewers connected for the call's room go with the call.
     if let Some(id) = call_room_id(s) {
@@ -422,10 +422,11 @@ pub(crate) fn leave_meeting(s: &mut MeetState) -> Option<HttpJob> {
 }
 
 pub(crate) extern "C" fn on_leave(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let app = data.clone();
     let job = match data.downcast_mut::<MeetState>() {
         Some(mut guard) => {
             // The chat as it stands goes into the meeting's folder before it is cleared.
-            flush_files(&mut guard, &mut info);
+            flush_files(&mut guard, &mut info, &app);
             call_ui::leave_fullscreen(&mut guard, &mut info);
             leave_meeting(&mut guard)
         }

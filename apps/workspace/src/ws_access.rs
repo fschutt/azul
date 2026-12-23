@@ -205,11 +205,6 @@ pub(crate) enum Answer {
     LogRead(Result<LogPage, Words>),
 }
 
-/// Whether more answers of the same work follow.
-pub(crate) fn is_progress(answer: &Answer) -> bool {
-    matches!(answer, Answer::Looked { .. })
-}
-
 pub(crate) fn run(job: Job, emit: &mut dyn FnMut(Answer)) -> Answer {
     match job {
         Job::Look { systems, places } => {
@@ -367,11 +362,10 @@ fn start(ws: &mut Ws, out: &mut Vec<Effect>) {
     }
 }
 
-/// The work that follows an answer. Whoever takes it counts it as running, so it is not counted twice.
-fn next_of(ws: &mut Ws, effects: Vec<Effect>, save: bool) -> Next {
+/// The work that follows an answer.
+fn next_of(effects: Vec<Effect>, save: bool) -> Next {
     let mut next = Next { save: save || effects.contains(&Effect::Save), ..Next::default() };
     next.jobs.extend(effects.into_iter().filter_map(|e| if let Effect::Job(job) = e { Some(*job) } else { None }));
-    ws.running = ws.running.saturating_sub(next.jobs.len());
     next
 }
 
@@ -396,7 +390,7 @@ pub(crate) fn saved(ws: &mut Ws, result: Result<(), Words>, again: bool) -> Next
         start(ws, &mut out);
         // somebody signed out in between: the timer goes on with the next sign-in
     }
-    next_of(ws, out, false)
+    next_of(out, false)
 }
 
 /// Puts an answer into the window.
@@ -451,7 +445,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
                 Ok(seq) => {
                     ws.access_ui.unlogged = None;
                     ws.workspace.access.logged(seq);
-                    return next_of(ws, out, true);
+                    return next_of(out, true);
                 }
                 Err(words) => {
                     ws.access_ui.unlogged = Some(now);
@@ -460,7 +454,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
             }
         }
     }
-    next_of(ws, out, false)
+    next_of(out, false)
 }
 
 /// Whether a save that failed is to be tried again now. It needs no key and nobody signed in, and it disturbs no other work.

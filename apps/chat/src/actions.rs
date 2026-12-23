@@ -3,12 +3,11 @@
 //! built again afterwards.
 
 use azul::{
-    dialog::{ExportResult, FileDialog, FileOpenResult},
+    dialog::{FileDialog, FileOpenResult},
     dom::{DomId, DomNodeId},
     option::{OptionFileTypeList, OptionString},
     prelude::*,
     str::String as AzString,
-    vec::U8Vec,
     widgets::{SidebarState, TextInput},
 };
 use azul_appkit::l10n::{label, t, t_args, Arg};
@@ -825,10 +824,9 @@ fn step(s: &mut ChatApp, forward: bool, new: bool) {
 
 /// Saves the index of the spaces (a state with no store keeps it in memory only).
 pub(crate) fn save_index(s: &mut ChatApp) {
-    if let Some(store) = s.store.as_ref() {
-        if let Err(e) = store.write_index(&s.index) {
-            s.notice = t_args("azchat-store-failed", &[("why", Arg::from(e.to_string()))]);
-        }
+    let Some(store) = s.store.as_ref() else { return };
+    if let Err(e) = store.write_index(&s.index) {
+        s.notice = t_args("azchat-store-failed", &[("why", Arg::from(e.to_string()))]);
     }
 }
 
@@ -1064,6 +1062,8 @@ pub(crate) fn let_go(s: &mut ChatApp, id: &str) {
     s.net.leave(id, s.now_ms());
     s.index.remove(id);
     s.logs.remove(id);
+    s.unkept.remove(id);
+    s.unkept_changed();
     if let Some(store) = s.store.as_mut() {
         if let Err(e) = store.forget(id) {
             s.notice = t_args("azchat-store-failed", &[("why", Arg::from(e.to_string()))]);
@@ -1297,19 +1297,10 @@ fn open_file(s: &mut ChatApp, app: &RefAny, file: &Attachment) {
         s.notice = t("azchat-file-not-sent");
         return;
     };
-    let _request = FileDialog::export_bytes(attach::save_name(&file.name).as_str(), "", U8Vec::from(bytes), app.clone(), on_file_saved);
-}
-
-extern "C" fn on_file_saved(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
-    let Some(saved) = ExportResult::downcast(result).into_option() else {
-        return Update::DoNothing;
-    };
-    let notice = match (saved.saved_as.into_option(), saved.error.into_option()) {
-        (Some(name), _) => t_args("azchat-file-saved", &[("name", Arg::from(name.as_str().to_string()))]),
-        (None, Some(why)) => t_args("azchat-file-save-failed", &[("why", Arg::from(why.as_str().to_string()))]),
-        (None, None) => return Update::DoNothing, // cancelled
-    };
-    ui::with_app(&mut data, &mut info, |s, _info, _| s.notice = notice)
+    azul_appkit::share::save_as(app, attach::save_name(&file.name).as_str(), "", bytes, |app, info, answer| match answer.sentence() {
+        Some(said) => ui::with_app(app, info, |s, _info, _| s.notice = said),
+        None => Update::DoNothing,
+    });
 }
 
 /// The report of a message is made: an email to the address for abuse opens in the person's mail program ([`azul_appkit::abuse`]); the
@@ -1451,7 +1442,7 @@ fn backup_start_new(s: &mut ChatApp, info: &mut CallbackInfo) {
             s.backup.entering = None;
             s.notice = t("azchat-backup-started");
         }
-        Err(e) => s.notice = t_args("azchat-backup-failed", &[("why", Arg::from(e.to_string()))]),
+        Err(e) => s.notice = backup_run::Why::from(e).words(),
     }
 }
 
@@ -1462,15 +1453,18 @@ fn backup_use_key(s: &mut ChatApp, info: &mut CallbackInfo, app: &RefAny) {
         s.notice = t("azchat-backup-key-invalid");
         return;
     };
-    keep_history_key(s, info, key);
     s.backup.entering = None;
-    if !backup_run::begin(s, info, app, backup_run::Work::Restore) {
+    s.history = Some(key);
+    // it is kept when it opened something of the drive; until then the field has it
+    if !backup_run::begin(s, info, app, backup_run::Work::TryKey) {
+        s.history = None;
+        s.backup.entering = Some(typed);
         s.notice = t("azchat-backup-cannot");
     }
 }
 
 /// `key` is this device's history key from now on: it stays in the keyring (a device without one keeps it for this run).
-fn keep_history_key(s: &mut ChatApp, info: &mut CallbackInfo, key: HistoryKey) {
+pub(crate) fn keep_history_key(s: &mut ChatApp, info: &mut CallbackInfo, key: HistoryKey) {
     if s.keyring_step.is_none()
         && matches!(s.identity_source, Some(azul_room_core::identity::Source::Keyring))
         && s.gate.admit("store").is_ok()
@@ -1481,4 +1475,5 @@ fn keep_history_key(s: &mut ChatApp, info: &mut CallbackInfo, key: HistoryKey) {
     s.history = Some(key);
     s.backup.has_key = true;
     s.backup.on = true;
+    s.backup.forget_copy();
 }

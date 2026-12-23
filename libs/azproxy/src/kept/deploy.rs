@@ -365,7 +365,7 @@ impl Work<'_> {
         let class = Class { door: self.setup.door, phone, ..Class::default() };
         let request = render::request_in(&self.kept.host(), text, class, languages);
         let answer = self.setup.app.ask(self.site, &request, self.setup.door.secure, MOST_LIST);
-        let (head, body) = copy::body_of(&answer.bytes).filter(|_| answer.whole && !answer.refused)?;
+        let (head, body) = copy::body_of(&answer.bytes).filter(|_| answer.whole && answer.by == render::By::App)?;
         head.starts_with(b"HTTP/1.1 200").then(|| body.to_vec())
     }
 

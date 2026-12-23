@@ -77,6 +77,12 @@ fn the_templates_are_the_old_ones_in_the_new_form() {
             assert_eq!(now.meta.min_azproxy.as_deref(), Some(if name == "wordpress" { "0.3.1" } else { "0.3.0" }), "{name}: raised by the packager");
             before.web = now.meta.web.clone();
         }
+        // What the builds of these write has its rules since then.
+        if ["svelte", "next", "remix", "angular"].contains(&name) {
+            assert!(!now.meta.rewrites.is_empty(), "{name}");
+            before.rewrites.clone_from(&now.meta.rewrites);
+            before.routes.index.clone_from(&now.meta.routes.index);
+        }
         // The pictures of WordPress are on every server.
         for mount in before.run.iter_mut().flat_map(|run| &mut run.mounts) {
             match &mut mount.source {

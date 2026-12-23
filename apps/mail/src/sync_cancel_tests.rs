@@ -88,6 +88,8 @@ fn the_footer_has_the_sync_only_while_it_has_something_to_say() {
     assert!(sync_speaks(&SyncState::Waiting(String::from("keyring")), false), "a run that waits for the keychain");
     assert!(sync_speaks(&SyncState::Stopped(String::from("stopped")), false), "a stopped run is no up-to-date one");
     assert!(sync_speaks(&SyncState::Failed(String::from("no")), false), "a failure says so");
+    let partly = SyncState::Partly { text: String::from("no draft was filed"), problem: String::from("no draft was filed") };
+    assert!(sync_speaks(&partly, false), "a run that did not do all of it");
     assert!(sync_speaks(&SyncState::Idle, true), "the passwords were not fetched yet");
 }
 

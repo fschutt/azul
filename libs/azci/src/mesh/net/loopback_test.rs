@@ -162,12 +162,13 @@ impl Running for Shell {
         Some(Finished { status: ended.to_string(), exit: status.code(), work: self.work.clone(), outputs, seconds: self.began.elapsed().as_secs() })
     }
 
-    fn cancel(&mut self) {
+    fn cancel(&mut self) -> Result<(), crate::refusal::Fault> {
         self.cancelled.store(true, Ordering::SeqCst);
         let mut child = self.child.lock().unwrap();
         crate::system::kill_own_group(child.id());
         let _ = child.kill();
         let _ = child.wait();
+        Ok(())
     }
 }
 
@@ -1320,3 +1321,6 @@ async fn the_machines_of_a_network_hand_each_other_the_sums_of_their_jobs() {
     let answer = recv_json(&mut recv).await;
     assert!(answer.as_ref().map_or(true, |answer| text(answer, "t") != Ok("stats")), "{answer:?}");
 }
+
+#[path = "loopback_rights_test.rs"]
+mod settings;

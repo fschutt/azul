@@ -428,9 +428,8 @@ pub(crate) struct CalState {
     pub(crate) print: print::Settings,
     /// The preview of that printout (made on a thread, `print_ui::pump`).
     pub(crate) print_preview: print_ui::Preview,
-    /// What the last Print did, and whether it failed.
-    pub(crate) print_message: String,
-    pub(crate) print_failed: bool,
+    /// What the last Print did.
+    pub(crate) print_note: print_ui::PrintNote,
     // ---- reminders ----
     /// What rang, and what the system was told to ring (`ringing.rs`).
     pub(crate) ringer: ringing::Ringer,
@@ -1881,8 +1880,7 @@ pub fn start() {
         calendar_typed: None,
         print: print::Settings::for_view(view, anchor, week_first),
         print_preview: print_ui::Preview::default(),
-        print_message: String::new(),
-        print_failed: false,
+        print_note: print_ui::PrintNote::Quiet,
         ringer: ringing::Ringer::new(memory),
         keep_running,
         reminder: None,

@@ -232,7 +232,7 @@ fn load_sample(mut data: RefAny, mut info: CallbackInfo) -> CustomE2eOpResult {
         };
     };
     let s = &mut *guard;
-    let did = match nav::sample_step(s.loaded, s.tasks.len()) {
+    let did = match nav::sample_step(s.reading.is_over(), s.tasks.len()) {
         SampleStep::AfterLoad => {
             s.sample_requested = true;
             "after-load"

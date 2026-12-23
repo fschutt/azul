@@ -12,9 +12,9 @@ use crate::{
     error::{Result, SdtError},
     hashed::is_hashed,
     pack_walk::{is_allowed, Walked},
-    path::{content_type, secret_name},
-    pattern::Pattern,
-    sitemeta::{Kind, SiteMeta, Source},
+    path::{content_type, is_page, names_file, secret_name},
+    pattern::{expand, Pattern},
+    sitemeta::{Kind, Rewrite, SiteMeta, Source},
     sitemeta_run::{MountSource, Program},
     source::{read_plain_file, read_plain_prefix},
 };
@@ -184,8 +184,16 @@ fn check_static(ctx: &Ctx<'_>) -> Result<()> {
         return Err(refuse("sdt-pack-index", format!("{} has no {first}; {tail}", root_label(ctx))));
     }
     for (at, rule) in meta.rewrites.iter().enumerate() {
-        if !rule.to.contains(['*', ':']) && !ctx.tree.has_file(&rule.to) && !ctx.tree.dir_has_index(&rule.to, names) {
-            return Err(refuse("sdt-pack-file", format!("sdt.toml [[rewrite]] {}: the target {} is not in the folder (it would be {}): add the file, or change to", at + 1, rule.to, ctx.shown(&rule.to))));
+        match target_of(ctx, rule) {
+            Target::There | Target::ByRequest => {}
+            Target::Missing => {
+                // Rules for the same paths are a choice: the proxy takes the first whose target is there, so one that is there is enough (a
+                // build writes /index.csr.html or not, by its settings).
+                let choice = meta.rewrites.iter().any(|other| other.from == rule.from && other.only_if_missing == rule.only_if_missing && target_of(ctx, other) == Target::There);
+                if !choice {
+                    return Err(refuse("sdt-pack-file", format!("sdt.toml [[rewrite]] {}: the target {} is not in the folder (it would be {}): add the file, or change to", at + 1, rule.to, ctx.shown(&rule.to))));
+                }
+            }
         }
     }
     if let Some(health) = &meta.health {
@@ -196,16 +204,46 @@ fn check_static(ctx: &Ctx<'_>) -> Result<()> {
     Ok(())
 }
 
-/// Whether a request for `path` finds something: a file, the index of a folder, or a redirect or a rewrite.
+/// What the folder says about the target of a rewrite.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Target {
+    There,
+    Missing,
+    /// It has a star or a `:name`, so each request names another file.
+    ByRequest,
+}
+
+fn target_of(ctx: &Ctx<'_>, rule: &Rewrite) -> Target {
+    if rule.to.contains(['*', ':']) {
+        Target::ByRequest
+    } else if is_there(ctx, &rule.to) {
+        Target::There
+    } else {
+        Target::Missing
+    }
+}
+
+/// Whether `path` is a file of the site or a folder with an index.
+fn is_there(ctx: &Ctx<'_>, path: &str) -> bool {
+    ctx.tree.has_file(path) || ctx.tree.dir_has_index(path, &ctx.meta.routes.index)
+}
+
+/// Whether a request for `path` finds something: a file, the index of a folder, a redirect, or a rewrite whose target is there.
 fn resolves(ctx: &Ctx<'_>, path: &str) -> bool {
     let meta = ctx.meta;
-    let names = &meta.routes.index;
-    let bare = path.trim_end_matches('/');
-    if ctx.tree.has_file(path) || ctx.tree.dir_has_index(bare, names) {
+    if is_there(ctx, path) {
         return true;
     }
-    let by_pattern = |text: &str| Pattern::parse(text).ok().is_some_and(|pattern| pattern.matches(path).is_some());
-    if meta.redirects.iter().any(|rule| by_pattern(&rule.from)) || meta.rewrites.iter().any(|rule| by_pattern(&rule.from)) {
+    let captures = |from: &str| Pattern::parse(from).ok().and_then(|pattern| pattern.matches(path));
+    let is_file = names_file(path, &meta.types);
+    let answers = |rule: &Rewrite, to: &str| {
+        // The star of `*.html` holds the first slash of the path as well: `/*` is `//about` then, and the proxy reads that as `/about`.
+        let to = format!("/{}", to.trim_start_matches('/'));
+        // The name of a file that is not there never gets a page; a folder answers with its index, which is one.
+        let page = !ctx.tree.has_file(&to) || is_page(&type_of(meta, &to));
+        is_there(ctx, &to) && !(rule.only_if_missing && is_file && page)
+    };
+    if meta.redirects.iter().any(|rule| captures(&rule.from).is_some()) || meta.rewrites.iter().any(|rule| captures(&rule.from).is_some_and(|found| answers(rule, &expand(&rule.to, &found)))) {
         return true;
     }
     meta.routes.statics.iter().any(|route| matches!(route.from, Source::Mount(_)) && path.starts_with(&route.prefix))

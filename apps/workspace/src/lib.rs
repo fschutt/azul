@@ -48,6 +48,7 @@ mod ws_buy_sheets;
 mod ws_cli;
 mod ws_cloudflare;
 mod ws_connect;
+mod ws_claims;
 mod ws_close;
 mod ws_connect_real;
 #[cfg(test)]
@@ -151,6 +152,7 @@ mod ws_databases;
 mod ws_advdb;
 mod ws_advdb_ui;
 mod ws_host_site;
+mod ws_sign_out;
 mod ws_site;
 mod ws_outside;
 mod ws_outside_ui;
@@ -412,11 +414,10 @@ pub(crate) struct Manager {
     /// What the first page's two fields hold as kept: the storage server and the team drive ID
     /// (both `None`: skipped).
     pub(crate) storage: model::StorageAnswer,
-    /// Why the storage server or the team drive ID last typed was not kept, shown under the
-    /// fields; empty: nothing to say.
-    pub(crate) storage_problem: String,
-    /// The last answer is written: the line under the fields says so.
-    pub(crate) storage_saved: bool,
+    /// Why the storage server or the team drive ID last typed was not taken (a key), shown under the fields.
+    pub(crate) storage_wrong: Option<&'static str>,
+    /// How the last answer that was taken stands.
+    pub(crate) storage_save: storage::Save,
     pub(crate) about_open: bool,
     /// The wizard's "Exit Setup?" question is open.
     pub(crate) confirm_cancel: bool,
@@ -476,8 +477,8 @@ impl Manager {
             notice: String::new(),
             source_problem: String::new(),
             storage: model::StorageAnswer::default(),
-            storage_problem: String::new(),
-            storage_saved: false,
+            storage_wrong: None,
+            storage_save: storage::Save::default(),
             about_open: false,
             confirm_cancel: false,
             confirm_uninstall: None,
@@ -1069,8 +1070,8 @@ pub fn start() {
         notice: String::new(),
         source_problem: String::new(),
         storage,
-        storage_problem: String::new(),
-        storage_saved: false,
+        storage_wrong: None,
+        storage_save: storage::Save::default(),
         about_open: false,
         confirm_cancel: false,
         closing: ws_close::Closing::default(),
