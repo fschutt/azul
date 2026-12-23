@@ -1692,6 +1692,29 @@ fn the_rails_quick_strip_gives_way_before_the_foot_does() {
     assert_eq!(flex_shrink_of(foot), Some(0.0), "the toggle stays in the window");
 }
 
+/// The room the navigation of `sidebar`'s rail keeps in a window too short for it.
+fn kept_navigation(sidebar: Sidebar) -> f32 {
+    let dom = sidebar.with_state(SidebarState::Rail).dom();
+    let list = first(&dom, SIDEBAR_LIST_CLASS).expect("the navigation");
+    list.root
+        .style
+        .iter_inline_properties()
+        .filter_map(|(property, _)| match property {
+            CssProperty::MinHeight(v) => v.get_property().map(|h| h.inner.to_pixels_internal(0.0, 16.0, 16.0)),
+            _ => None,
+        })
+        .last()
+        .expect("a least height")
+}
+
+/// It was two buttons' height whatever was in it: a hole at the top of a rail that has only tools (a calendar's).
+#[test]
+fn a_rail_without_navigation_keeps_no_room_for_it() {
+    let status = || SidebarStatus::badge(AzString::from("Unread"), AzString::from("3"), PieTone::Accent);
+    assert!(kept_navigation(mail()) > 0.0, "buttons keep their room");
+    assert_eq!(kept_navigation(Sidebar::create().with_status(status())), 0.0, "nothing keeps none");
+}
+
 #[test]
 fn an_expanded_status_row_sits_in_blocks_as_wide_as_the_column_and_a_rail_keeps_the_dialogs_own_shape() {
     use azul_css::props::layout::LayoutDisplay;
