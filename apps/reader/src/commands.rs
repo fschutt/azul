@@ -18,7 +18,6 @@ use azul::{
     option::{OptionFileTypeList, OptionString},
     pdf::Pdf,
     str::String as AzString,
-    vec::U8Vec,
 };
 use azul_appkit::{
     docs,
@@ -227,7 +226,7 @@ pub fn run(app: &mut RefAny, cmd: Command, info: &mut CallbackInfo) -> Update {
             };
             jobs::spawn(info, &handle, &st.data_root, job, on_job_done);
         }
-        Command::Print => print_chapter(st, info),
+        Command::Print => print_chapter(st, info, &handle),
         Command::CycleLayout => {
             st.settings.layout = crate::chrome::next_layout(st.settings.layout);
             settings_changed(st, info, &handle);
@@ -279,7 +278,7 @@ const PRINT_MARGIN: f32 = 56.0;
 
 /// The chapter on screen as the PDF to print: black on white paper, the reader's type and
 /// spacing, the engine's slicer cutting the pages. The save dialog asks where it goes.
-fn print_chapter(st: &mut AppState, info: &mut CallbackInfo) {
+fn print_chapter(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
     let (Some(open), Some(chapter)) = (st.open.as_ref(), st.chapter.as_ref()) else {
         return;
     };
@@ -305,14 +304,14 @@ fn print_chapter(st: &mut AppState, info: &mut CallbackInfo) {
     st.notice = if bytes.is_empty() {
         t("azreader-pdf-failed")
     } else {
-        export_file(st, info, &name, "application/pdf", bytes)
+        export_file(st, app, info, &name, "application/pdf", bytes)
     };
 }
 
 /// Hands `bytes` over as the file `name`: a phone (it can show a share sheet, and has no save dialog) writes the copy into the app's own folder and
 /// shares it from there; every other window asks where to save it ([`exports::by_share_sheet`]). The notice says what happened (nothing, when the
-/// share sheet is up).
-fn export_file(st: &AppState, info: &mut CallbackInfo, name: &str, mime: &str, bytes: Vec<u8>) -> String {
+/// share sheet is up or the person is asked).
+fn export_file(st: &AppState, app: &RefAny, info: &mut CallbackInfo, name: &str, mime: &str, bytes: Vec<u8>) -> String {
     if exports::by_share_sheet(st.phone, info.can_share()) {
         return match exports::write(&st.data_root, name, &bytes) {
             Ok(path) => {
@@ -327,11 +326,13 @@ fn export_file(st: &AppState, info: &mut CallbackInfo, name: &str, mime: &str, b
             Err(e) => t_args("azreader-copy-failed", &[("why", Arg::from(e.to_string()))]),
         };
     }
-    if FileDialog::save_bytes(AzString::from(name), AzString::from(mime), U8Vec::from_vec(bytes)) {
-        t_args("azreader-saved-a-copy", &[("name", Arg::from(name.to_string()))])
-    } else {
-        t("azreader-copy-not-saved")
-    }
+    share::save_as(app, name, mime, bytes, |app, _info, answer| {
+        if let Some(mut st) = app.downcast_mut::<AppState>() {
+            st.notice = answer.sentence().unwrap_or_default();
+        }
+        Update::RefreshDom
+    });
+    String::new()
 }
 
 /// The books the file dialog offers.
@@ -976,7 +977,7 @@ pub extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: Callba
         }
         Done::File { name, format, result } => match result {
             Ok(bytes) => {
-                st.notice = export_file(st, &mut info, &name, format.mime(), bytes);
+                st.notice = export_file(st, &handle, &mut info, &name, format.mime(), bytes);
             }
             Err(e) => st.notice = t_args("azreader-copy-failed", &[("why", Arg::from(e))]),
         },

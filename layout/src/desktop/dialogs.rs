@@ -551,20 +551,31 @@ impl ExportResult {
     }
 }
 
-/// The desktop's "save as": the dialog and the write; the name the file was saved under, `None` for a cancel or a failed write.
+/// The desktop's "save as": the dialog and the write. A cancel and a write that failed are two answers.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn desktop_export(suggested_name: &str, bytes: &[u8]) -> Option<String> {
+fn desktop_export(suggested_name: &str, bytes: &[u8]) -> ExportResult {
     let mut dialog = tfd::FileDialog::new("Save");
     if !suggested_name.is_empty() {
         dialog = dialog.with_path(suggested_name);
     }
-    let path = dialog.save_file()?;
-    crate::file::file_write(&path, bytes).ok()?;
-    Some(
-        std::path::Path::new(&path)
-            .file_name()
-            .map_or_else(|| path.clone(), |name| name.to_string_lossy().into_owned()),
-    )
+    match dialog.save_file() {
+        Some(path) => written_export(&path, bytes),
+        None => ExportResult::new(OptionString::None),
+    }
+}
+
+/// Writes the export to the `path` the person chose: the name it has there, or why it is not there.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn written_export(path: &str, bytes: &[u8]) -> ExportResult {
+    match crate::file::file_write(path, bytes) {
+        Ok(_) => {
+            let name = std::path::Path::new(path)
+                .file_name()
+                .map_or_else(|| path.to_string(), |name| name.to_string_lossy().into_owned());
+            ExportResult::new(OptionString::Some(AzString::from(name)))
+        }
+        Err(why) => ExportResult::failed(why.message),
+    }
 }
 
 /// The folder a desktop dialog answered, as a [`FolderPickResult`] (on a desktop a path is the locator).
@@ -1318,8 +1329,7 @@ impl FileDialog {
         {
             drop(mime);
             // the desktop's dialog is modal and answers here, like the other desktop requests
-            let saved = desktop_export(suggested_name.as_str(), bytes.as_ref());
-            request::complete(data, on_result, ExportResult::new(saved.map(AzString::from).into()))
+            request::complete(data, on_result, desktop_export(suggested_name.as_str(), bytes.as_ref()))
         }
         #[cfg(any(target_os = "android", target_os = "ios"))]
         {
@@ -1847,6 +1857,10 @@ pub fn msg_box(content: &str) {
 #[cfg(test)]
 #[path = "dialogs_mobile_test.rs"]
 mod dialogs_mobile_test;
+
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+#[path = "dialogs_export_test.rs"]
+mod dialogs_export_test;
 
 #[cfg(test)]
 mod macos_folder_picker_tests {
