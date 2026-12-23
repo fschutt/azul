@@ -1,12 +1,16 @@
 //! What a change of a site means for what is kept, on every server of a network: pages ([`crate::kept`]) and answers of a database
 //! ([`crate::answers`]).
 //!
-//! A line is a site and what changed: `SITE t TABLE[,TABLE]` tables were written, `SITE r TABLE COLUMN VALUE` rows of one table were,
-//! `SITE p PATH` one page is old, `SITE *` everything of the site, `* *` everything. Each part is percent-encoded, so no name ends a line. How
-//! the lines travel and that none is missed is the matter of [`super::numbers`].
+//! A line is a site and what changed. For the answers: `SITE t TABLE[,TABLE]` tables were written (`SITE t *` nobody can say which ones), `SITE r
+//! TABLE COLUMN VALUE` rows of one table were. For the pages: `SITE s` something was written that pages show, `SITE p PATH` one page is old. For
+//! both: `SITE *`, and `* *` for every site. Each part is percent-encoded, so no name ends a line. How the lines travel and that none is missed
+//! is the matter of [`super::numbers`], and [`super::told`] sends them.
 //!
-//! [`Changes::judge`] says of a kept thing whether it still holds, from the tables that it was made of and the [`Seen`] from before its first
-//! question to the database. It never looks at an age.
+//! An app writes tables with nearly every page that it makes (a count of views, a value that it keeps for an hour), so the tables alone make no
+//! page old on another server: the pages of all servers would be made again for ever.
+//!
+//! [`Changes::judge`] says of a kept thing whether it still holds, from what it is and the [`Seen`] from before its first question to the
+//! database. It never looks at an age.
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -25,9 +29,11 @@ const MOST_SITES: usize = 4_096;
 /// What changed at a site.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum What {
-    /// The names in small letters, as the statements were read.
-    Tables(Vec<String>),
+    /// Tables were written, with names in small letters as the statements were read. This is for the answers of the database.
+    Tables(Tables),
     Row { table: String, column: String, value: String },
+    /// Something was written that pages show, and which ones is not said.
+    Shown,
     /// The address of a page, percent-encoded as visitors ask for it.
     Page(String),
     All,
@@ -80,12 +86,13 @@ impl Change {
         }
         encoded(&self.site, &mut out);
         match &self.what {
-            What::Tables(tables) if !tables.is_empty() && tables.len() <= MOST_TABLES && tables.iter().all(|table| fits(table)) => {
+            What::Tables(Tables::Known(tables)) if !tables.is_empty() && tables.len() <= MOST_TABLES && tables.iter().all(|table| fits(table)) => {
                 for (at, table) in tables.iter().enumerate() {
                     out.push_str(if at == 0 { " t " } else { "," });
                     encoded(table, &mut out);
                 }
             }
+            What::Shown => out.push_str(" s"),
             What::Row { table, column, value } if fits(table) => {
                 let is_short = fits(column) && !value.is_empty() && value.len() <= MOST_VALUE_BYTES;
                 out.push_str(if is_short { " r " } else { " t " });
@@ -95,11 +102,13 @@ impl Change {
                     encoded(part, &mut out);
                 }
             }
+            What::Tables(_) | What::Row { .. } => out.push_str(" t *"),
             What::Page(path) if fits(path) => {
                 out.push_str(" p ");
                 encoded(path, &mut out);
             }
-            _ => out.push_str(" *"),
+            What::Page(_) => out.push_str(" s"),
+            What::All => out.push_str(" *"),
         }
         if out.len() > MOST_LINE_BYTES {
             // Never nothing: a change that nobody hears of is an old page for ever.
@@ -119,7 +128,10 @@ impl Change {
         let what = match parts.as_slice() {
             ["*", "*"] => return Some(Change::all("*")),
             [_, "*"] => What::All,
-            [_, "t", tables] => What::Tables(tables.split(',').map(decoded).collect::<Option<_>>()?),
+            [_, "s"] => What::Shown,
+            // A star in a name is encoded, so this one is none.
+            [_, "t", "*"] => What::Tables(Tables::Unknown),
+            [_, "t", tables] => What::Tables(Tables::Known(tables.split(',').map(decoded).collect::<Option<_>>()?)),
             [_, "r", table, column, value] => What::Row { table: decoded(table)?, column: decoded(column)?, value: decoded(value)? },
             [_, "p", path] => What::Page(decoded(path)?),
             _ => return None,
@@ -153,12 +165,24 @@ impl Last {
     }
 }
 
+/// A kept thing, as far as a change can touch it.
+#[derive(Clone, Copy, Debug)]
+pub enum Of<'a> {
+    /// A page, by its address.
+    Page(&'a str),
+    /// An answer of the database, by the tables that it was made of.
+    Answer(&'a Tables),
+}
+
 /// What was touched at one site.
 #[derive(Debug, Default)]
 struct Touched {
     all: Last,
-    /// Any table, for what was made of tables that nobody could name.
+    /// Every page.
+    shown: Last,
+    /// Any table, for what was made of tables that nobody could name; and all of them, by a write that nobody could read.
     some_table: Last,
+    every_table: Last,
     tables: HashMap<String, Last>,
     pages: HashMap<String, Last>,
 }
@@ -175,8 +199,13 @@ impl Touched {
     fn note(&mut self, what: &What, origin: &Arc<str>, number: u64) {
         match what {
             What::All => self.all.raise(origin, number),
-            What::Page(path) => raise(&mut self.pages, &mut self.all, path, origin, number),
-            What::Tables(tables) => tables.iter().for_each(|table| self.table(table, origin, number)),
+            What::Shown => self.shown.raise(origin, number),
+            What::Page(path) => raise(&mut self.pages, &mut self.shown, path, origin, number),
+            What::Tables(Tables::Known(tables)) => tables.iter().for_each(|table| self.table(table, origin, number)),
+            What::Tables(Tables::Unknown) => {
+                self.some_table.raise(origin, number);
+                self.every_table.raise(origin, number);
+            }
             // Whoever knows its rows is told of the line itself ([`Changes::hear`]); here a row is its table.
             What::Row { table, .. } => self.table(table, origin, number),
         }
@@ -184,11 +213,11 @@ impl Touched {
 
     fn table(&mut self, table: &str, origin: &Arc<str>, number: u64) {
         self.some_table.raise(origin, number);
-        raise(&mut self.tables, &mut self.all, table, origin, number);
+        raise(&mut self.tables, &mut self.every_table, table, origin, number);
     }
 
     fn lasts(&mut self) -> impl Iterator<Item = &mut Last> {
-        [&mut self.all, &mut self.some_table].into_iter().chain(self.tables.values_mut()).chain(self.pages.values_mut())
+        [&mut self.all, &mut self.shown, &mut self.some_table, &mut self.every_table].into_iter().chain(self.tables.values_mut()).chain(self.pages.values_mut())
     }
 }
 
@@ -308,18 +337,18 @@ impl Changes {
         self.numbers.knows(number)
     }
 
-    /// Whether something still holds that was made of `tables` of `site` when `seen` was known; `page` is its address when it is a page.
+    /// Whether something of `site` still holds that was made when `seen` was known.
     #[must_use]
-    pub fn judge(&self, seen: &Seen, site: &str, page: Option<&str>, tables: &Tables) -> Holds {
+    pub fn judge(&self, seen: &Seen, site: &str, of: Of<'_>) -> Holds {
         let Since::After(after) = self.numbers.since(seen) else { return Holds::No };
         let is_touched = self.everything.is_after(&after)
             || self.sites.get(site).is_some_and(|touched| {
-                let names = |last: Option<&Last>| last.is_some_and(|last| last.is_after(&after));
+                let named = |last: Option<&Last>| last.is_some_and(|last| last.is_after(&after));
                 touched.all.is_after(&after)
-                    || names(page.and_then(|page| touched.pages.get(page)))
-                    || match tables {
-                        Tables::Known(tables) => tables.iter().any(|table| names(touched.tables.get(table))),
-                        Tables::Unknown => touched.some_table.is_after(&after),
+                    || match of {
+                        Of::Page(page) => touched.shown.is_after(&after) || named(touched.pages.get(page)),
+                        Of::Answer(Tables::Known(tables)) => touched.every_table.is_after(&after) || tables.iter().any(|table| named(touched.tables.get(table))),
+                        Of::Answer(Tables::Unknown) => touched.some_table.is_after(&after),
                     }
             });
         match (is_touched, self.numbers.has_gaps()) {
@@ -329,10 +358,10 @@ impl Changes {
         }
     }
 
-    /// [`Changes::judge`] for whoever has no use for the difference.
+    /// [`Changes::judge`] of an answer, for whoever has no use for the difference.
     #[must_use]
     pub fn is_good(&self, seen: &Seen, site: &str, tables: &Tables) -> bool {
-        self.judge(seen, site, None, tables) == Holds::Yes
+        self.judge(seen, site, Of::Answer(tables)) == Holds::Yes
     }
 }
 

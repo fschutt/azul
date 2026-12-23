@@ -19,11 +19,15 @@ use azul_crypto::rng::OsRng;
 use azul_storage::testing::TempDir;
 
 use super::{
+    changes::{Holds, Of},
     hub::Hub,
+    peer::lock,
     seat::{self, Place, Said, Seat},
     secrets::{Missing, Secret},
+    told::Pages,
 };
 use crate::{
+    config::NetworkPages,
     fixtures::{container_with, keyset, open, HOST, PROGRAM, SITE},
     limits::Limits,
     proxylist::{dir, Member, ProxyList},
@@ -279,13 +283,18 @@ fn list(nodes: &[&Node], members: &[&Node], serial: u64) {
     }
 }
 
-/// The nodes in one network, each with its hub, after the first looks.
+/// The nodes in one network, each with its hub, after the first looks. Each makes its pages itself.
 fn start(nodes: &mut [&mut Node]) {
+    start_as(nodes, &[NetworkPages::Own; 4]);
+}
+
+/// [`start`] with the setting of each node.
+fn start_as(nodes: &mut [&mut Node], pages: &[NetworkPages]) {
     let all: Vec<&Node> = nodes.iter().map(|node| &**node).collect();
     list(&all, &all, 1);
     let clock: Clock = Arc::new(|| 1_800_000_000);
-    for node in nodes.iter_mut() {
-        let hub = Arc::new(Hub::new(&node.store, &node.sites, &clock).unwrap());
+    for (node, pages) in nodes.iter_mut().zip(pages) {
+        let hub = Arc::new(Hub::new(&node.store, &node.sites, &clock, *pages).unwrap());
         node.sites.set_hub(Arc::clone(&hub));
         node.hub = Some(hub);
     }
@@ -481,6 +490,168 @@ fn a_word_about_a_write_that_did_not_arrive_is_made_up_for_by_the_next_look() {
     assert_eq!(old(), 1);
 }
 
+/// What a visitor without a name gets, and one whom the app may know.
+fn page_of(node: &Node, cookie: &str) -> String {
+    let more = if cookie.is_empty() { String::new() } else { format!("Cookie: {cookie}\r\n") };
+    let answer = talk(node.addr, format!("GET /page HTTP/1.1\r\nHost: {HOST}\r\n{more}Connection: close\r\n\r\n").as_bytes());
+    answer.split("\r\n\r\n").nth(1).unwrap_or_default().to_string()
+}
+
+#[test]
+fn a_page_is_made_once_and_the_other_servers_have_it_from_the_one_that_made_it() {
+    let dir = TempDir::new("peers");
+    let (mut a, mut b, mut c) = (node(&dir, "a", true, ""), node(&dir, "b", true, ""), node(&dir, "c", true, ""));
+    start_as(&mut [&mut a, &mut b, &mut c], &[NetworkPages::Shared; 3]);
+    let made = |nodes: [&Node; 3]| nodes.map(|node| node.seen().iter().filter(|line| line.starts_with("GET /page")).count()).iter().sum::<usize>();
+    // The first one for this page makes it, wherever it is asked for afterwards.
+    let ids = [a.id(), b.id(), c.id()];
+    let first = crate::orderer::ranked(&ids, &format!("{HOST} /page"))[0].to_string();
+    let mut nodes = [&a, &b, &c];
+    nodes.sort_by_key(|node| node.id() != first);
+    let page = page_of(nodes[0], "");
+    assert!(nodes.iter().all(|node| page_of(node, "") == page), "{page}");
+    assert_eq!(made([&a, &b, &c]), 1);
+    // Whoever has written, or has signed in, is answered by the app: no page of another server, and none that is kept.
+    for cookie in [&format!("{}=1", crate::app::FRESH_COOKIE), "login=me"] {
+        assert_ne!(page_of(nodes[1], cookie), page, "{cookie}");
+    }
+    assert_eq!(made([&a, &b, &c]), 3);
+}
+
+#[test]
+fn while_a_server_is_silent_no_page_comes_from_another_one() {
+    let dir = TempDir::new("peers");
+    let (mut a, mut b, mut c) = (node(&dir, "a", true, ""), node(&dir, "b", true, ""), node(&dir, "c", true, ""));
+    start_as(&mut [&mut a, &mut b, &mut c], &[NetworkPages::Shared; 3]);
+    c.goes_down();
+    b.hub().note(b.hub().peers().iter().find(|peer| peer.id == c.id()).unwrap(), Err("silent".to_string()));
+    page_of(&a, "");
+    page_of(&b, "");
+    assert_eq!((a.seen().len(), b.seen().len()), (1, 1), "nobody knows what c wrote meanwhile");
+}
+
+#[test]
+fn what_a_server_missed_is_asked_for_and_touches_only_the_site_that_it_is_about() {
+    let dir = TempDir::new("peers");
+    let (mut a, mut b) = (node(&dir, "a", true, ""), node(&dir, "b", true, ""));
+    start_as(&mut [&mut a, &mut b], &[NetworkPages::Shared; 2]);
+    let old = |node: &Node| node.sites.get(HOST).unwrap().kept.due(1_800_000_000, u64::MAX / 4, 9).len();
+    page_of(&b, "");
+    // Another site is written to while b cannot be told: the page of this one stays.
+    let to_b = Arc::clone(&a.hub().peers()[0]);
+    (0..super::health::DOWN_AFTER).for_each(|_| a.hub().note(&to_b, Err("cut".to_string())));
+    a.hub().wrote("other.example.org");
+    b.look();
+    assert_eq!(old(&b), 0);
+    assert!(!b.hub().of_changes(|changes| changes.numbers().has_gaps()));
+    a.hub().wrote(HOST);
+    b.look();
+    assert_eq!(old(&b), 1);
+}
+
+fn old_pages(node: &Node) -> usize {
+    node.sites.get(HOST).unwrap().kept.due(1_800_000_000, u64::MAX / 4, 9).len()
+}
+
+#[test]
+fn a_write_makes_the_pages_of_all_old_before_its_visitor_has_the_answer_with_numbers_too() {
+    let dir = TempDir::new("peers");
+    let (mut a, mut b, mut c) = (node(&dir, "a", true, ""), node(&dir, "b", true, ""), node(&dir, "c", true, ""));
+    start_as(&mut [&mut a, &mut b, &mut c], &[NetworkPages::Shared; 3]);
+    for node in [&a, &b, &c] {
+        page_of(node, "");
+    }
+    assert_eq!([&a, &b, &c].map(old_pages), [0, 0, 0]);
+    let answer = talk(b.addr, format!("POST /save HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi").as_bytes());
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    assert_eq!([&a, &b, &c].map(old_pages), [1, 1, 1]);
+}
+
+/// The owner asked one server for new pages, or its app has another database: no request says so.
+#[test]
+fn what_only_one_server_knows_makes_the_pages_of_all_old() {
+    let dir = TempDir::new("peers");
+    let (mut a, mut b) = (node(&dir, "a", true, ""), node(&dir, "b", true, ""));
+    start_as(&mut [&mut a, &mut b], &[NetworkPages::Shared; 2]);
+    page_of(&a, "");
+    page_of(&b, "");
+    let before = b.hub().seen();
+    let holds = || b.hub().of_changes(|changes| changes.judge(&before, HOST, Of::Page("/page")));
+    assert_eq!(holds(), Holds::Yes);
+    b.sites.get(HOST).unwrap().everything_changed(|| {
+        assert_eq!((holds(), old_pages(&a)), (Holds::No, 0), "no page of a is taken from now on, and a hears of it when b is ready to make pages");
+    });
+    assert_eq!(old_pages(&a), 1);
+}
+
+/// It is told by numbers, so nothing was said to it about tables: were it started again with a version that knows no numbers, it would keep old answers.
+#[test]
+fn a_server_that_missed_a_word_by_numbers_stays_among_the_ones_that_did() {
+    let dir = TempDir::new("peers");
+    let (mut a, mut b) = (node(&dir, "a", true, ""), node(&dir, "b", true, ""));
+    start_as(&mut [&mut a, &mut b], &[NetworkPages::Shared; 2]);
+    lock(&a.hub().told.missed).insert(b.id().to_string());
+    a.hub().tell_of_changes(Pages::AsTheyWere);
+    assert!(lock(&a.hub().told.missed).contains(b.id().as_str()));
+}
+
+/// One server after the other gets the setting, so for a while a network has both kinds. A word that is lost is made up for by the next look.
+#[test]
+fn a_server_that_shares_its_pages_and_one_that_does_not_hear_each_other() {
+    let both = [[NetworkPages::Shared, NetworkPages::Own], [NetworkPages::Own, NetworkPages::Shared]];
+    for (pages, is_lost) in both.into_iter().flat_map(|pages| [(pages, false), (pages, true)]) {
+        let dir = TempDir::new("peers");
+        let (mut a, mut b) = (node(&dir, "a", true, ""), node(&dir, "b", true, ""));
+        start_as(&mut [&mut a, &mut b], &pages);
+        page_of(&a, "");
+        page_of(&b, "");
+        assert_eq!((a.seen().len(), b.seen().len()), (1, 1), "no page goes from one to the other");
+        if is_lost {
+            let to_b = Arc::clone(&a.hub().peers()[0]);
+            (0..super::health::DOWN_AFTER).for_each(|_| a.hub().note(&to_b, Err("cut".to_string())));
+        }
+        a.hub().wrote(HOST);
+        if is_lost {
+            assert_eq!(old_pages(&b), 0);
+            b.look();
+        }
+        assert_eq!((old_pages(&a), old_pages(&b)), (1, 1), "{pages:?}, the word is lost: {is_lost}");
+    }
+}
+
+#[test]
+fn a_server_that_was_taken_off_the_list_gives_no_page_and_gets_none() {
+    let dir = TempDir::new("peers");
+    let (mut a, mut b) = (node(&dir, "a", true, ""), node(&dir, "b", true, ""));
+    start_as(&mut [&mut a, &mut b], &[NetworkPages::Shared; 2]);
+    page_of(&a, "");
+    page_of(&b, "");
+    // a has the new list, b does not know of it yet.
+    let to_a = Arc::clone(&b.hub().peers()[0]);
+    list(&[&a], &[&a], 2);
+    a.hub().look_at_lists();
+    let site = a.sites.get(HOST).unwrap().get().unwrap();
+    let question = format!("page {HOST} {} has plain 0 computer \n/page", azlin_sdt::text::hex(&site.root));
+    assert!(to_a.ask(b.hub().key(), &question, 1 << 20, Duration::from_secs(5)).is_err());
+    assert!(a.hub().partners().is_empty());
+    assert_eq!(old_pages(&a), 1, "a page may be one that came from the server that left");
+}
+
+#[test]
+fn a_server_that_makes_its_pages_itself_says_nothing_of_numbers_and_gives_no_page() {
+    let dir = TempDir::new("peers");
+    let (mut a, mut b) = (node(&dir, "a", true, ""), node(&dir, "b", true, ""));
+    start(&mut [&mut a, &mut b]);
+    page_of(&a, "");
+    assert!(!a.hub().report().to_text().contains("\nchanges "));
+    let site = a.sites.get(HOST).unwrap().get().unwrap();
+    let question = format!("page {HOST} {} has plain 0 computer \n/page", azlin_sdt::text::hex(&site.root));
+    let to_a = Arc::clone(&b.hub().peers()[0]);
+    let (said, body) = to_a.ask(b.hub().key(), &question, 1 << 20, Duration::from_secs(5)).unwrap();
+    assert_eq!((said.as_str(), body.len()), ("not-allowed", 0));
+    assert_eq!(a.hub().status()["network_pages"], "own");
+}
+
 #[test]
 fn a_server_that_is_taken_off_the_list_is_cut_off() {
     let dir = TempDir::new("peers");
@@ -568,7 +739,7 @@ fn an_app_that_keeps_files_runs_on_the_server_that_has_them_whatever_happens_the
     // b goes down, and a starts again meanwhile: it has only its file to know from.
     b.goes_down();
     let clock: Clock = Arc::new(|| 1_800_000_000);
-    let again = Hub::new(&a.store, &a.sites, &clock).unwrap();
+    let again = Hub::new(&a.store, &a.sites, &clock, NetworkPages::Own).unwrap();
     again.look_at_runner();
     again.settle_seats();
     assert_eq!(again.place(HOST), Place::There(b.id()));
@@ -592,7 +763,7 @@ fn a_new_app_that_keeps_files_starts_on_one_server_and_only_when_all_have_answer
     list(&all, &all, 1);
     let clock: Clock = Arc::new(|| 1_800_000_000);
     for node in [&mut a, &mut b] {
-        let hub = Arc::new(Hub::new(&node.store, &node.sites, &clock).unwrap());
+        let hub = Arc::new(Hub::new(&node.store, &node.sites, &clock, NetworkPages::Own).unwrap());
         node.sites.set_hub(Arc::clone(&hub));
         node.hub = Some(hub);
     }
@@ -645,7 +816,7 @@ fn while_a_server_is_silent_an_app_starts_only_where_its_files_are() {
     let all = [&a, &b];
     list(&all, &all, 1);
     let clock: Clock = Arc::new(|| 1_800_000_000);
-    a.hub = Some(Arc::new(Hub::new(&a.store, &a.sites, &clock).unwrap()));
+    a.hub = Some(Arc::new(Hub::new(&a.store, &a.sites, &clock, NetworkPages::Own).unwrap()));
     a.sites.set_hub(Arc::clone(a.hub()));
     look_around(&[&a]);
     assert!(matches!(a.hub().place(HOST), Place::Stuck(why) if why.contains("--runs-on") && why.contains(" b ")), "{:?}", a.hub().place(HOST));
@@ -660,7 +831,7 @@ fn while_a_server_is_silent_an_app_starts_only_where_its_files_are() {
     // With files of its own it runs without a word from anybody, and gives itself no seat.
     std::fs::remove_file(seat::file(a.store.root(), HOST)).unwrap();
     has_a_file(&a);
-    let again = Hub::new(&a.store, &a.sites, &clock).unwrap();
+    let again = Hub::new(&a.store, &a.sites, &clock, NetworkPages::Own).unwrap();
     again.look_at_runner();
     again.settle_seats();
     assert_eq!(again.place(HOST), Place::Open, "it may hear in a second that it runs elsewhere");
@@ -719,7 +890,7 @@ fn what_was_said_to_a_server_alone_takes_no_app_from_one_that_has_files_and_no_s
     assert_eq!(seat_of(&q), None);
     // Also when q starts again: before its first look it does not know whether it has files.
     let clock: Clock = Arc::new(|| 1_800_000_000);
-    let again = Hub::new(&q.store, &q.sites, &clock).unwrap();
+    let again = Hub::new(&q.store, &q.sites, &clock, NetworkPages::Own).unwrap();
     again.peers().iter().for_each(|peer| again.look_at(peer));
     assert!(again.peers().iter().any(|peer| peer.report().is_some_and(|report| report.seats.contains_key(HOST))));
     again.settle_seats();
@@ -785,7 +956,7 @@ fn a_seat_on_another_server_holds_when_nobody_else_is_in_the_network_any_more() 
     }
     // Also after a restart, and it says so though it has nobody to speak of.
     let clock: Clock = Arc::new(|| 1_800_000_000);
-    let again = Hub::new(&a.store, &a.sites, &clock).unwrap();
+    let again = Hub::new(&a.store, &a.sites, &clock, NetworkPages::Own).unwrap();
     again.settle_seats();
     assert!(again.decides(HOST) && again.status()["problems"].to_string().contains("--runs-on here --proxy"));
     std::fs::write(a.store.root().join(super::STATUS_FILE), again.status().to_string()).unwrap();
@@ -793,7 +964,7 @@ fn a_seat_on_another_server_holds_when_nobody_else_is_in_the_network_any_more() 
     // azproxy starts again: the seats are read before the site is loaded, and the loop of the site is the first to ask.
     let (loaded, late) = (a.sites.get(HOST).unwrap(), Arc::new(Shared::new(None)));
     a.sites.add(HOST, Arc::clone(&late));
-    let first = Arc::new(Hub::new(&a.store, &a.sites, &clock).unwrap());
+    let first = Arc::new(Hub::new(&a.store, &a.sites, &clock, NetworkPages::Own).unwrap());
     first.look_at_runner();
     first.settle_seats();
     late.set_hub(Arc::clone(&first));
@@ -847,7 +1018,7 @@ fn while_nobody_has_decided_a_runner_that_is_away_sends_no_visitor_to_other_file
     }
     // azproxy starts again meanwhile, and remembers nothing.
     let clock: Clock = Arc::new(|| 1_800_000_000);
-    let again = Hub::new(&a.store, &a.sites, &clock).unwrap();
+    let again = Hub::new(&a.store, &a.sites, &clock, NetworkPages::Own).unwrap();
     for _ in 0..2 {
         again.look_at(&again.peers()[0]);
         again.settle_seats();
@@ -862,7 +1033,7 @@ fn a_server_that_ran_alone_brings_its_files_with_it() {
     let clock: Clock = Arc::new(|| 1_800_000_000);
     has_a_file(&b);
     for node in [&mut a, &mut b] {
-        let hub = Arc::new(Hub::new(&node.store, &node.sites, &clock).unwrap());
+        let hub = Arc::new(Hub::new(&node.store, &node.sites, &clock, NetworkPages::Own).unwrap());
         node.sites.set_hub(Arc::clone(&hub));
         node.hub = Some(hub);
         node.look();
@@ -1134,7 +1305,7 @@ fn a_secret_that_a_person_set_is_made_up_nowhere_also_while_its_server_is_away()
     b.stops.iter().for_each(Stop::stop);
     // a starts again and has never heard of b since.
     let clock: Clock = Arc::new(|| 1_800_000_000);
-    let again = Arc::new(Hub::new(&a.store, &a.sites, &clock).unwrap());
+    let again = Arc::new(Hub::new(&a.store, &a.sites, &clock, NetworkPages::Own).unwrap());
     assert!(again.peers()[0].report().is_none());
     assert!(matches!(again.missing_secret(HOST, "MAIL_PASSWORD"), Missing::Set(_)));
     // One that this server made before a person set it on the other one goes.
@@ -1144,7 +1315,7 @@ fn a_secret_that_a_person_set_is_made_up_nowhere_also_while_its_server_is_away()
     let mut c = node(&dir, "c", true, "");
     set_by_a_person(&c, "APP_SECRET", "set there");
     start(&mut [&mut a, &mut c]);
-    let hub = Arc::new(Hub::new(&a.store, &a.sites, &clock).unwrap());
+    let hub = Arc::new(Hub::new(&a.store, &a.sites, &clock, NetworkPages::Own).unwrap());
     hub.look_at(&hub.peers()[0]);
     hub.settle_secrets();
     assert!(hub.held_secrets(HOST).is_empty());
