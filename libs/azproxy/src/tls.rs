@@ -36,14 +36,6 @@ pub fn load(chain_pem: &[u8], key_pem: &[u8], limits: &Limits, _policy: Policy, 
     Ok(loaded)
 }
 
-/// The first host of the leaf certificate of a chain that can be the name of a site (an exact name, not a wildcard),
-/// whether or not the certificate is still valid: where a proxy of the first version, which had one certificate and no
-/// host, finds the name of its only site.
-#[must_use]
-pub fn first_host(chain_pem: &[u8]) -> Option<String> {
-    azlin_tls_server::leaf_names(chain_pem).into_iter().find(|name| !name.starts_with("*.") && crate::store::valid_site_name(name))
-}
-
 /// The names of the two protocols in the handshake.
 pub(crate) static H2: &[u8] = b"h2";
 pub(crate) static HTTP_1: &[u8] = b"http/1.1";

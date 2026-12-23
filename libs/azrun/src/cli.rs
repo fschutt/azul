@@ -281,9 +281,6 @@ fn serve(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     let ports = PortPool::new(limits.port_first, limits.port_last);
     let context = Arc::new(Context { home: home.clone(), engine, limits, ports, crews: Default::default(), caps: Arc::new(caps) });
     let runner = Runner::start(context, if flags.switch("--author-files") { SdtMode::Author } else { SdtMode::Built });
-    if let Some(why) = unit::too_old_for_functions(&|name| std::env::var(name).ok()) {
-        runner.refuse_functions(&why);
-    }
     let server = Arc::new(server::Server::spawn(Arc::clone(&runner), listener, socket.clone()));
     if let Some(watched) = crate::watchdog::Watched::of(&|name| std::env::var(name).ok(), std::process::id()) {
         let socket = socket.clone();

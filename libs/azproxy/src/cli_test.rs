@@ -1606,23 +1606,6 @@ fn node_is_the_server_of_install() {
     assert_eq!(install.value("proxy"), None);
 }
 
-/// A server with an older azproxy never asks the others: the sentence that it will hear of the release is not said of it.
-#[cfg(feature = "install")]
-#[test]
-fn a_server_with_an_older_azproxy_is_named_when_it_missed_a_release() {
-    let dir = TempDir::new("azproxy-cli");
-    let env = env(&dir);
-    let home = Home::new(env.home.clone().unwrap());
-    for (name, version) in [("n1", "azproxy_0.3.0"), ("n2", "azproxy_0.2.0"), ("n3", "0.3.1-night"), ("n4", "v")] {
-        let record = crate::home::ProxyRecord { name: name.to_string(), login: "u@192.0.2.1".to_string(), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: vec![1; 32], version: version.to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System };
-        home.save_record(&record).unwrap();
-    }
-    networks::run(&args::parse(help::find("network").unwrap(), &words("create main n1 n2 n3 n4")).unwrap(), &home, &mut Vec::new()).unwrap();
-    assert_eq!(too_old_to_hear(&home, Some("main"), &["n1".to_string()]), [("n2".to_string(), "azproxy_0.2.0".to_string())], "a version that says no number is not called old");
-    assert!(too_old_to_hear(&home, Some("main"), &["n1".to_string(), "n2".to_string()]).is_empty());
-    assert!(too_old_to_hear(&home, None, &[]).is_empty());
-}
-
 /// The list of a network cannot be signed: the control key of the owner is not on this computer.
 #[cfg(feature = "install")]
 #[test]

@@ -107,8 +107,6 @@ pub struct Runner {
     books: Mutex<BTreeMap<String, Arc<Logs>>>,
     /// The sandboxes of the server functions, made when the first site has some.
     pools: Mutex<Option<Arc<Pools>>>,
-    /// Why this runner runs none.
-    no_functions: Mutex<Option<String>>,
     stopped: Mutex<bool>,
     wake: Condvar,
     /// When the runner started: right after that the proxy has not told it every site yet.
@@ -148,7 +146,7 @@ impl Runner {
     /// files the proxy has checked, `Author` for a folder that is not packaged.
     #[must_use]
     pub fn start(ctx: Arc<Context>, sdt_mode: SdtMode) -> Arc<Runner> {
-        let runner = Arc::new(Runner { ctx, sdt_mode, file_numbers: AtomicU64::new(0), sites: Mutex::new(BTreeMap::new()), paused: Mutex::new(BTreeMap::new()), books: Mutex::new(BTreeMap::new()), pools: Mutex::new(None), no_functions: Mutex::new(None), stopped: Mutex::new(false), wake: Condvar::new(), began: Instant::now(), waiting: AtomicUsize::new(0) });
+        let runner = Arc::new(Runner { ctx, sdt_mode, file_numbers: AtomicU64::new(0), sites: Mutex::new(BTreeMap::new()), paused: Mutex::new(BTreeMap::new()), books: Mutex::new(BTreeMap::new()), pools: Mutex::new(None), stopped: Mutex::new(false), wake: Condvar::new(), began: Instant::now(), waiting: AtomicUsize::new(0) });
         let housekeeping = Arc::clone(&runner);
         let _ = thread::Builder::new().name("azrun-housekeeping".to_string()).spawn(move || housekeeping.housekeeping());
         runner
@@ -161,11 +159,6 @@ impl Runner {
 
     fn book(&self, site: &str) -> Arc<Logs> {
         Arc::clone(locked(&self.books).entry(site.to_string()).or_insert_with(|| Logs::open(Some(self.ctx.home.join("logs").join(site)), &self.ctx.limits)))
-    }
-
-    /// Runs no server functions, for this reason.
-    pub fn refuse_functions(&self, why: &str) {
-        *locked(&self.no_functions) = Some(why.to_string());
     }
 
     /// What the kernel keeps the apps of this runner to.
@@ -182,7 +175,7 @@ impl Runner {
         if self.ctx.engine != Engine::Direct && !cfg!(all(feature = "sandbox", target_os = "linux")) {
             return Some("this azrun was built without the engine for server functions (cargo build --features sandbox)".to_string());
         }
-        locked(&self.no_functions).clone()
+        None
     }
 
     /// The sandboxes of the server functions.

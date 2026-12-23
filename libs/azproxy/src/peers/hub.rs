@@ -380,10 +380,6 @@ impl Hub {
             waits: Mutex::default(),
             handshakes: Places::default(),
         };
-        secrets::mark_old_ones(hub.store.root(), |site, name| {
-            let held = hub.store.site(site).map(|site| crate::relay::store::secrets_named(&site.relay_dir()));
-            crate::app::is_external_db_secret(name) || held.is_ok_and(|held| held.unsure || held.names.iter().any(|have| have == name))
-        });
         hub.match_peers();
         Ok(hub)
     }

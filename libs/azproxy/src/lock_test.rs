@@ -113,7 +113,7 @@ fn a_holder_reads_back_and_a_file_that_is_not_a_lock_names_nobody() {
 
 #[test]
 fn this_process_is_running_and_a_pid_that_nothing_has_is_gone() {
-    assert!(matches!(process(std::process::id()), Process::Running(_)));
+    assert!(matches!(process(std::process::id()), Process::Running));
     assert_eq!(process(NO_SUCH_PID), Process::Gone);
 }
 
@@ -149,50 +149,6 @@ fn writers_take_turns() {
     }
     assert_eq!(turns.load(Ordering::SeqCst), 12);
     assert!(!held(dir.path()));
-}
-
-fn old_text(pid: u32, start: &str) -> String {
-    format!("{OLD_LOCK_HEADER}\npid {pid}\nstart {start}\nprogram azproxy 0.1.0\n")
-}
-
-#[test]
-fn a_lock_file_of_the_older_format_whose_process_has_ended_is_replaced_by_one_of_format_2() {
-    for (text, said) in [(old_text(NO_SUCH_PID, "83647212"), "has ended"), (format!("{OLD_LOCK_HEADER}\npid x\n"), "damaged"), (format!("{OLD_LOCK_HEADER}\n"), "damaged")] {
-        let Older::Stale(why) = older(&text) else { panic!("{text:?} is a file of the older format that nobody holds") };
-        assert!(why.contains(said), "{why}");
-        let dir = TempDir::new("azproxy-lock");
-        fs::write(lock_path(&dir), &text).unwrap();
-        let lock = acquire(dir.path(), "azproxy 0.2.0", SHORT).unwrap();
-        let now = fs::read_to_string(lock_path(&dir)).unwrap();
-        assert!(now.starts_with(&format!("{LOCK_HEADER}\n")), "{now:?}");
-        assert_eq!(Holder::parse(&now).unwrap().pid, std::process::id());
-        drop(lock);
-        assert!(!held(dir.path()));
-    }
-    assert!(matches!(older(""), Older::No) && matches!(older(&gone_holder().to_text()), Older::No), "a file of format 2 or none is no file of the older format");
-}
-
-#[cfg(unix)]
-#[test]
-fn a_lock_file_of_the_older_format_whose_process_lives_stops_the_program_with_a_line_that_names_it_and_stays_as_it_is() {
-    let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
-    let Process::Running(token) = process(child.id()) else { panic!("the child is running") };
-    let dir = TempDir::new("azproxy-lock");
-    let text = old_text(child.id(), &token);
-    fs::write(lock_path(&dir), &text).unwrap();
-    assert!(matches!(older(&text), Older::Alive(_)));
-    let failure = acquire(dir.path(), "azproxy 0.2.0", SHORT).unwrap_err();
-    assert_eq!((failure.exit, failure.code.as_str()), (exit::TRY_LATER, "home-in-use"));
-    assert_eq!(failure.message, format!("the folder is in use by azproxy 0.1.0 (process {}), an older azproxy that locks by file; try again when it has ended", child.id()));
-    assert_eq!(fs::read_to_string(lock_path(&dir)).unwrap(), text, "the file of the older program is left as it is");
-    assert!(!held(dir.path()), "and no lock of this program is left");
-    // The number of the process now belongs to another start: nobody holds the folder.
-    let reused = old_text(child.id(), "another-start");
-    assert!(matches!(older(&reused), Older::Stale(why) if why.contains("another process")));
-    child.kill().unwrap();
-    child.wait().unwrap();
-    drop(acquire(dir.path(), "azproxy 0.2.0", SHORT).unwrap());
-    assert_eq!(fs::read_to_string(lock_path(&dir)).unwrap(), "", "the name of the holder goes with the lock");
 }
 
 #[cfg(unix)]

@@ -959,7 +959,7 @@ fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dy
                     }
                 }
                 (None, None) => {
-                    not_everywhere(host, &format!("azproxy deploy --percent {share} --site {host} --version {}", job.version), scoped, job.home, &seen, sent.told, out)?;
+                    not_everywhere(host, &format!("azproxy deploy --percent {share} --site {host} --version {}", job.version), scoped, &seen, sent.told, out)?;
                     setup_next(job, target, out)?;
                 }
             }
@@ -972,14 +972,11 @@ fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dy
         let spread = tell_site(job, target, standing, &took, err);
         // Of a site in the mode staged the rollout said so above.
         if away && target.standing != folders::Staging::Staged {
-            let (words, deaf) = match spread {
-                Spread::ByTheServers => ("a server that was not reached takes it from the others when it is there again", too_old_to_hear(job.home, scoped.value("network"), &took)),
-                Spread::ByTheOwnerOnly => ("a server that was not reached does not have it: deploy again when it is there", Vec::new()),
+            let words = match spread {
+                Spread::ByTheServers => "a server that was not reached takes it from the others when it is there again",
+                Spread::ByTheOwnerOnly => "a server that was not reached does not have it: deploy again when it is there",
             };
             say(out, &format!("{host}: {words}\n"))?;
-            for (name, version) in &deaf {
-                say(out, &format!("{host}: not {name}: its azproxy {version} does not ask the others. Update it, or deploy again when it is there\n"))?;
-            }
         }
     }
     // The certificate is for the name of the site: one that is closed until its setup has run gets it too.
@@ -3463,7 +3460,7 @@ fn roll_out(parsed: &Parsed, env: &Env, percent: u8, out: &mut dyn Write, err: &
     env.heard.note(&seen);
     let Some(proof) = seen.all_done() else {
         let version = new_number.map_or_else(String::new, |number| format!(" --version {number}"));
-        not_everywhere(&host, &format!("azproxy deploy --percent {percent} --site {host}{version}"), parsed, &home, &seen, sent.told, out)?;
+        not_everywhere(&host, &format!("azproxy deploy --percent {percent} --site {host}{version}"), parsed, &seen, sent.told, out)?;
         return Ok(seen.end().code());
     };
     // A version that sets its site up is live for visitors when its app answers, and not before.
@@ -3490,25 +3487,10 @@ fn roll_out(parsed: &Parsed, env: &Env, percent: u8, out: &mut dyn Write, err: &
     Ok(seen.end().code())
 }
 
-/// The first azproxy that asks the others for the releases of the owner.
-static HEARS_SINCE: (u32, u32) = (0, 3);
-
-/// The servers of `network` that did not take an order (they are not in `done`) and run an azproxy, by the record of this computer, that does
-/// not hear of it from the others.
-fn too_old_to_hear(home: &Home, network: Option<&str>, done: &[String]) -> Vec<(String, String)> {
-    let members = network.and_then(|network| home.network(network).ok()).map(|network| network.members).unwrap_or_default();
-    let old = |version: &str| {
-        let mut numbers = version.trim_start_matches(|c: char| !c.is_ascii_digit()).split(['.', '-', '+']).map(|part| part.parse::<u32>().ok());
-        matches!((numbers.next().flatten(), numbers.next().flatten()), (Some(major), Some(minor)) if (major, minor) < HEARS_SINCE)
-    };
-    let missing = members.into_iter().filter(|name| !done.contains(name));
-    missing.filter_map(|name| home.record(&name).ok().map(|record| (name, record.version))).filter(|(_, version)| old(version)).collect()
-}
-
 /// What is said when visitors do not get it from every server: each server with what it gives them. The sentence of a rollout that is done
 /// (`everybody is back on v3`) would be read in the middle of an incident, while a server that refused still shows the version that has to go.
 /// `again` is the command for one server: the same command for the whole network is refused from now on, because its servers do not agree.
-fn not_everywhere(host: &str, again: &str, parsed: &Parsed, home: &Home, seen: &Answers<()>, told: Told, out: &mut dyn Write) -> Result<(), Failure> {
+fn not_everywhere(host: &str, again: &str, parsed: &Parsed, seen: &Answers<()>, told: Told, out: &mut dyn Write) -> Result<(), Failure> {
     say(out, &shows::words_of(host, seen))?;
     // The servers that never got the order. One that has it and does not give it yet is not among them.
     let without = |answer: &Answer<()>| match answer {
@@ -3524,9 +3506,6 @@ fn not_everywhere(host: &str, again: &str, parsed: &Parsed, home: &Home, seen: &
         };
         if let Some(more) = more {
             say(out, &format!("{host}: a server that was not reached takes it from the others when it is there again{more}\n"))?;
-            for (name, version) in too_old_to_hear(home, parsed.value("network"), &have) {
-                say(out, &format!("{host}: not {name}: its azproxy {version} does not ask the others. Say it to {name} again when it is there, or update it\n"))?;
-            }
         }
         if parsed.value("network").is_some() {
             return next_line(out, &format!("{again} --proxy NAME   (once for each server named above)"));
@@ -3563,7 +3542,7 @@ fn rollback_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut d
     let (seen, door) = look(parsed, env, &home, sent.answers, &shows::Want { host: &host, everybody: Some(old), numbers: &numbers, ..shows::Want::default() });
     env.heard.note(&seen);
     let Some(proof) = seen.all_done() else {
-        not_everywhere(&host, &format!("azproxy rollback --site {host}"), parsed, &home, &seen, sent.told, out)?;
+        not_everywhere(&host, &format!("azproxy rollback --site {host}"), parsed, &seen, sent.told, out)?;
         return Ok(seen.end().code());
     };
     say(out, &format!("{}\n", back.words(&proof, &door.lead(&host))))?;
