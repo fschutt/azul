@@ -5,12 +5,12 @@ The manifest of azproxy can list two files that AzWorkspace puts on a server wit
 | In the manifest | `engine-x86_64-linux` | `package-php` |
 | --- | --- | --- |
 | Program | Wasmer | PHP, as a package for Wasmer |
-| Version | 7.6.0 with our first 10 patches | 8.3.21 (package `php/php-64` 8.3.2102) with one repair |
-| SHA-256 | `8acc8cfe67229d4f1049c435737114ec1f6d8b72373fd5ebafa3f46324b79132` | `57e4456fecc2bd3bdc6805e45127cb4e580933d5d87dbc99d65769c179b03da0` |
-| Size | 133,336,240 bytes | 66,627,849 bytes |
+| Version | 7.6.0 with our 100 patches (`7.6.0-p100` in the tool store) | 8.3.21 (package `php/php-64` 8.3.2102) with one repair |
+| SHA-256 | `147ae1f2682d4d85630f47d74677d429bac3cf0c51acaa60c5a0e75de40cd588` | `57e4456fecc2bd3bdc6805e45127cb4e580933d5d87dbc99d65769c179b03da0` |
+| Size | 135,431,608 bytes | 66,627,849 bytes |
 | Made from | <https://github.com/wasmerio/wasmer>, tag v7.6.0, commit `5684dea91d0d2d70d13ba667b77dcb2ff5ea123c` | <https://cdn.wasmer.io/webcimages/f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407.webc>, published by `php` on wasmer.io on 2025-06-16 |
-| Made by | the row `wasmer` of `../tools.json` at commit 956776c0f3 of this repository, GitHub run 49397929632, SHA-384 `b0ebb7529ddacb2aa77bd8dde18ac3f62b16d9515bffaecf6243a6284f93400e4a455906211a3038463629066b3dd5f0` | the row `wasix-php` of `../tools.json`: `../php/build.sh`, which gives SQLite the function that was missing (`../php/patch_fchmod.py`) |
-| What is changed | `../wasmer-bugs/`: spawn-open-fd, host-hard-link, arm64-far-call, napi-thread-env-ids, napi-busy-thread, readdir-cache, features-remembered, exit-wakes-waiters, exec-cache, host-fs-direct-io | 4 bytes of data in the module `php` |
+| Made by | the row `wasmer` of `../tools.json`, the same file as in the tool store, SHA-384 `bdc9033ae6846630f8bd187863c7ee6fab93cdb56c71efde2a21980d3784900d775acecdb8fbf0c2c884a80cc485ef55`. The source with the patches is commit `b376e8aad00b633abe7c89683b87ea1a4acfb65d` of <https://github.com/fschutt/wasmer>; the three patches named `napi-*` go into its submodule `lib/napi` | the row `wasix-php` of `../tools.json`: `../php/build.sh`, which gives SQLite the function that was missing (`../php/patch_fchmod.py`) |
+| What is changed | the 100 patches that the row `wasmer` names, in `../wasmer-bugs/`, each with its reason | 4 bytes of data in the module `php` |
 | Licence | MIT, with V8 (BSD-3-Clause) and Rust crates | PHP-3.01, with libmbfl and libbcmath (LGPL-2.1, parts of PHP) and about 25 libraries |
 
 The full texts are in the file `licences` of the same manifest (`https://tools.azlin.io/install/azproxy/azproxy-licences`), which `../../azproxy/build-servers.sh` makes: `licences/parts.tsv` names the parts that are no Rust crates, `licences/engine-commit` the commit of the engine, and cargo names the crates.
