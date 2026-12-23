@@ -107,6 +107,8 @@ pub(crate) enum Action {
     NewWebsite(NewIn),
     /// The selected folder (else the open one) as one page for a proxy of azproxy, next to the folder.
     PackageAsPage,
+    /// The folder is a website: AzWorkspace opens its deploy form with it.
+    DeployToAzPages,
     /// The page (a folder, or a `.sdt` file) goes to an admin who approves it ("Send to admin").
     SendPage,
     /// What became of the pages that were sent.
@@ -259,8 +261,13 @@ pub(crate) extern "C" fn on_action(mut data: RefAny, mut info: CallbackInfo) -> 
 
 /// A menu entry running `action`; `disabled` greys it.
 pub(crate) fn menu_item(app: &RefAny, text: &str, action: Action, disabled: bool) -> MenuItem {
+    menu_item_of(app, label(text), action, disabled)
+}
+
+/// The same with words that are made already.
+fn menu_item_of(app: &RefAny, words: AzString, action: Action, disabled: bool) -> MenuItem {
     let mut item =
-        StringMenuItem::create(label(text)).with_callback(action_ref(app, action), on_action);
+        StringMenuItem::create(words).with_callback(action_ref(app, action), on_action);
     if disabled {
         item.menu_item_state = MenuItemState::Greyed;
     }
@@ -318,6 +325,7 @@ pub(crate) fn refused_while_picking(action: &Action) -> bool {
             | Action::Zip
             | Action::NewWebsite(_)
             | Action::PackageAsPage
+            | Action::DeployToAzPages
             | Action::SendPage
             | Action::SentPages
             | Action::Deploy(_)
@@ -356,6 +364,7 @@ pub(crate) fn refused_read_only(action: &Action) -> bool {
             | Action::Zip
             | Action::NewWebsite(_)
             | Action::PackageAsPage
+            | Action::DeployToAzPages
             | Action::SendPage
             | Action::Deploy(_)
     )
@@ -415,6 +424,7 @@ pub(crate) fn why_not(s: &DriveState, action: &Action) -> Option<String> {
         | Action::InvertSelection => need_folder(),
         Action::NewWebsite(into) => crate::new_website::place(s, *into).err().map(String::from),
         Action::SendPage => need_folder().or_else(|| crate::page_send::source(s).err().map(String::from)),
+        Action::DeployToAzPages => need_folder().or_else(|| crate::website_folder::why_not(s).err().map(String::from)),
         Action::PackageAsPage | Action::Deploy(_) => need_folder().or_else(|| page_source(s).err().map(String::from)),
         Action::SelectNone => need_selection(),
         Action::Download => need_selection(),
@@ -620,6 +630,7 @@ pub(crate) fn run_action(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveSta
         Action::Zip => zip_selected(info, app, s),
         Action::NewWebsite(into) => crate::new_website::open(s, into),
         Action::PackageAsPage => package_as_page(info, app, s, false, ""),
+        Action::DeployToAzPages => crate::website_folder::deploy(s),
         Action::SendPage => crate::page_send::open_form(info, app, s),
         Action::SentPages => crate::page_send::open_sent(info, app, s),
         Action::Deploy(args) => package_as_page(info, app, s, true, &args),
@@ -3316,6 +3327,7 @@ pub(crate) fn open_properties(
 /// The selection changed: the preview pane's file (fetched on a thread),
 /// and the details pane's metadata of a cloud file.
 pub(crate) fn request_preview(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
+    crate::website_folder::see_selected(s);
     let Some(entry) = s.preview_subject().cloned() else {
         s.clear_preview();
         return;
@@ -4088,7 +4100,15 @@ pub(crate) fn context_menu(app: &RefAny, s: &DriveState) -> Menu {
         ]);
         if one_folder {
             items.push(item("azdrive-menu-new-website", Action::NewWebsite(NewIn::SelectedFolder)));
-            items.push(item("azdrive-menu-package-page", Action::PackageAsPage));
+            for action in crate::website_folder::entries(s) {
+                items.push(match action {
+                    Action::DeployToAzPages => {
+                        let disabled = why_not(s, &action).is_some();
+                        menu_item_of(app, AzString::from(crate::website_folder::deploy_label(s)), action, disabled)
+                    }
+                    action => item("azdrive-menu-package-page", action),
+                });
+            }
         }
         if crate::page_send::source(s).is_ok() {
             items.push(item("azdrive-menu-send-page", Action::SendPage));
