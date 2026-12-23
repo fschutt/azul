@@ -41,7 +41,7 @@ fn a_refusal_counts_for_nobody_and_says_when_to_come_back() {
     assert_eq!(counts.spend("x", 5, &other, 0), Ok(()));
     let wait = counts.spend("x", 5, &other, 0).unwrap_err();
     assert_eq!(counts.spend("x", 5, &[(address(2), TEN)], 0), Ok(()));
-    assert!((1..=60).contains(&wait));
+    assert_eq!(wait, 80, "the next minute begins with fifteen, and five of them are out of reach after a third of it");
     assert!(counts.spend("y", 1, &other, 0).is_ok(), "another thing has its own count");
 }
 
@@ -130,4 +130,50 @@ fn a_part_has_what_its_sockets_have_and_goes_with_the_last() {
     assert_eq!((shares.of(&one[0]), shares.of(&one[1])), (Use::default(), Use { bytes: 50, sockets: 1 }));
     shares.leave(&two, 50);
     assert!(shares.parts().is_empty());
+}
+
+#[test]
+fn what_cost_nothing_is_given_back_and_a_refusal_says_which_limit_is_full() {
+    let counts = Counts::default();
+    let ask = |now_ms: u64| counts.spend_or_full(&[("wide", 1, Who::Site, Rate::new(3, 60)), ("narrow", 1, address(1), Rate::new(2, 60))], now_ms);
+    let (first, second) = (ask(0).unwrap(), ask(0).unwrap());
+    assert_eq!(ask(0), Err(Full { at: 1, who: address(1), wait_s: 90 }));
+    counts.give_back(&first);
+    let third = ask(0).unwrap();
+    assert_eq!(ask(0), Err(Full { at: 1, who: address(1), wait_s: 90 }));
+    // The window has ended meanwhile, and what was before counts for the part that is still reached.
+    let _fourth = ask(90_000).unwrap();
+    counts.give_back(&second);
+    counts.give_back(&third);
+    let fifth = ask(90_000).unwrap();
+    assert!(ask(90_000).is_err());
+    // Much later there is nothing left to take back.
+    assert!(ask(600_000).is_ok());
+    counts.give_back(&fifth);
+    assert!(ask(600_000).is_ok() && ask(600_000).is_err());
+}
+
+#[test]
+fn what_is_given_back_leaves_no_place_behind() {
+    let counts = Counts::default();
+    for number in 0..MOST_KEYS as u32 + 100 {
+        let charged = counts.spend_or_full(&[("x", 1, address(number), TEN), ("x", 1, Who::Site, Rate::new(u64::MAX, 60))], 0).unwrap();
+        counts.give_back(&charged);
+    }
+    assert!(counts.state().windows.is_empty());
+}
+
+/// An address and its network that both find no room are the same count: charged once, given back once.
+#[test]
+fn who_finds_no_room_is_charged_once_and_all_of_them_have_a_rate_of_their_own() {
+    let counts = Counts::with_rest(3);
+    for number in 0..MOST_KEYS as u32 {
+        counts.spend("x", 1, &[(address(number), TEN)], 0).unwrap();
+    }
+    let network = Who::Network("2001:db8:1::".parse().unwrap());
+    let ask = || counts.spend_or_full(&[("x", 1, address(u32::MAX), TEN), ("x", 1, network.clone(), Rate::new(40, 60))], 0);
+    let charged: Vec<Charged> = (0..30).map(|_| ask().unwrap()).collect();
+    assert!(ask().is_err_and(|full| full.who == Who::Rest), "thirty: three times ten");
+    counts.give_back(&charged[0]);
+    assert!(ask().is_ok() && ask().is_err());
 }
