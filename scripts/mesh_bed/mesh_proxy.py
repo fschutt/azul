@@ -229,7 +229,8 @@ def t_join(rows):
                 assert code == 0, out[-400:]
                 crt, key = certificate(MAIN)
                 az("cert", "--proxy", n, "--site", MAIN, "--cert", crt, "--key", key)
-        hint = next((l.strip() for l in out.splitlines() if "cert" in l.lower()), "install says nothing about it")
+        about = [l.strip() for l in out.splitlines() if "cert" in l.lower()]
+        hint = " / ".join(about) or "install says nothing about it"
         same = until(lambda: len(set(lists().values())) == 1, 90)
         held = lists()
         ends.append(held["n1"][1])
