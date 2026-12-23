@@ -169,7 +169,7 @@ async fn ask(caller: &Caller, target: &Target) -> Result<Value, String> {
 pub fn save(store: &Store, home: &Home, id: &str, was: &Rule, rule: Rule) -> Result<Overview, String> {
     let owner = keys::load_owner(home)?.ok_or("only the machine with the owner key changes the settings of the machines")?;
     // a record that this machine lost comes back from the others first: the settings of the other machines stay in it
-    let known = look(store, home)?.ok_or("this machine is in no network")?;
+    let known = look(store, home)?.ok_or_else(|| client::no_network(home))?;
     if !known.rows.iter().any(|row| row.id == id) {
         return Err("there is no such machine in the network any more".to_string());
     }
@@ -180,21 +180,21 @@ pub fn save(store: &Store, home: &Home, id: &str, was: &Rule, rule: Rule) -> Res
         record.set(id, rule);
         Ok(())
     })?;
-    look(store, home)?.ok_or_else(|| "this machine is in no network".to_string())
+    look(store, home)?.ok_or_else(|| client::no_network(home))
 }
 
 /// Sets every machine back to the defaults and hands that out, also when the settings here cannot be read any more.
 pub fn start_anew(store: &Store, home: &Home) -> Result<Overview, String> {
     let owner = keys::load_owner(home)?.ok_or("only the machine with the owner key changes the settings of the machines")?;
     rights::start_anew(home, &owner)?;
-    look(store, home)?.ok_or_else(|| "this machine is in no network".to_string())
+    look(store, home)?.ok_or_else(|| client::no_network(home))
 }
 
 /// Makes the machine `id` an agent of the network, or a member again.
 pub fn set_agent(store: &Store, home: &Home, id: &str, on: bool) -> Result<Overview, String> {
     // drop: who has the new list; `look` asks every machine again, gives it the list, and each row says how that machine is
     drop(network::change_role(store, home, id, if on { Role::Agent } else { Role::Member })?);
-    look(store, home)?.ok_or_else(|| "this machine is in no network".to_string())
+    look(store, home)?.ok_or_else(|| client::no_network(home))
 }
 
 #[cfg(test)]

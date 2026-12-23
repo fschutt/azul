@@ -19,11 +19,14 @@ pub mod facts;
 pub mod frameworks;
 pub mod functions;
 pub mod history;
+pub mod hostfiles;
 pub mod htaccess;
+pub mod installs;
 pub mod legacy;
 pub mod outline;
 pub mod phpscan;
 pub mod places;
+pub mod project;
 pub mod propose;
 pub mod report;
 pub mod review;
@@ -37,6 +40,9 @@ pub mod skeleton;
 pub mod split;
 pub mod values;
 pub mod walk;
+pub mod workflow;
+
+pub use azlin_sdt::recognise;
 
 use std::{
     fs,
@@ -325,7 +331,10 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
     let overlay_paths: Vec<String> = overlay.iter().flat_map(|laid| laid.files.iter().map(|file| file.path.clone())).collect();
     let mut warnings = Vec::new();
     if tree.capped {
-        warnings.push(format!("the repository has more files than the cap of {}: the rest were not looked at", request.walk.capped().max_files));
+        warnings.push({
+            let caps = request.walk.capped();
+            format!("the repository has more than {} files or more than {} folders: the rest were not looked at", caps.max_files, caps.max_folders)
+        });
     }
     for (path, why) in &tree.skipped {
         warnings.push(format!("{path}: left out, {why}"));
@@ -474,8 +483,8 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
     } else if detection.framework != Framework::Packaged {
         refusals.push(Refusal {
             code: "pkg-not-php",
-            text: format!("the repository is {}: the detection of azproxy package is for PHP sites", detection.framework.name()),
-            fix: "start from a template (azproxy template list), and package that folder".to_string(),
+            text: format!("this is no PHP site ({})", detection.framework.name()),
+            fix: "azproxy package FOLDER FILE.sdt --site HOST packages finished pages".to_string(),
         });
     }
     let mut old_php = OldPhp::default();
@@ -702,10 +711,10 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
         write(&app_dir.join("azrun.ini"), ini.as_bytes())?;
         let meta = author_part(&sdt_text);
         let (deny, preview_only) = meta.as_ref().map_or((&outcome.rules.deny[..], &[][..]), |meta| (&meta.routes.deny[..], &meta.routes.preview_only[..]));
-        let router = sdtwrite::router_php(&outcome.rules, deny, preview_only, platform.map_or(&[], |platform| platform.scripts), &outcome.detection.docroot);
+        let router = sdtwrite::router_php(&outcome.rules, deny, preview_only, platform.map_or(&[], |platform| platform.scripts), &outcome.detection.docroot, start.escapes);
         write(&app_dir.join(format!("{docroot_rel}{}", sdtwrite::ROUTER_NAME)), router.as_bytes())?;
         write(&app_dir.join(sdtwrite::ROUTE_LIBRARY_NAME), sdtwrite::ROUTE_LIBRARY.as_bytes())?;
-        if let Some(ready) = frameworks::setup_of(&outcome.detection.framework) {
+        if let Some(ready) = frameworks::setup_of(&outcome.detection) {
             write(&app_dir.join(azlin_sdt::setups::FILE), ready.text.as_bytes())?;
         }
         outcome.warnings.push(format!("the build has {written} files of the app in {}", app_dir.display()));

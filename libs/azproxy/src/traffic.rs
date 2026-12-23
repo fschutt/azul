@@ -116,7 +116,7 @@ struct VersionCounters {
 }
 
 /// One visitor: an IPv4 address, or an IPv6 network of 48 bits, which is what one customer of a provider can have.
-fn visitor_of(address: IpAddr) -> IpAddr {
+pub(crate) fn visitor_of(address: IpAddr) -> IpAddr {
     match address {
         IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or_else(|| IpAddr::V6((u128::from(v6) >> 80 << 80).into()), IpAddr::V4),
         v4 @ IpAddr::V4(_) => v4,

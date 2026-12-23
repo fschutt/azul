@@ -2406,6 +2406,7 @@ dependencies = [
  "azlin-storage",
  "brotli",
  "flate2",
+ "serde_json",
  "unicode-normalization",
  "zeroize",
 ]
@@ -2843,6 +2844,7 @@ dependencies = [
  "azlin-directory",
  "azlin-keyfind",
  "azlin-metrics",
+ "azlin-sdt",
  "azlin-secrets",
  "azlin-start-mode",
  "azlin-storage",

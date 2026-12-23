@@ -18,6 +18,7 @@ use azworkspace_core::{
 };
 
 use crate::{
+    ws_changes_ui::day_and_clock,
     screen::Facts,
     ws_actions::Act,
     ws_fleet::{group_name, groups, outdated_machines, proxies_of, tally, FleetAct, FleetSheet, FleetUi, Run},
@@ -95,8 +96,9 @@ fn server_row(st: &FleetUi, model: &Workspace, app: &RefAny, network: Option<&Ne
     let mut tags = Vec::new();
     if let Some(Ok(seen)) = seen {
         tags.extend(seen.nodes.iter().map(node_tag));
-        if let Some((_, serial)) = seen.lists.iter().find(|(list, _)| network.is_some_and(|network| *list == network.name)) {
-            tags.push(tag(&t_args("azworkspace-fleet-list-tag", &[("serial", Arg::from(*serial as usize))]), GREY));
+        if let Some((_, signed)) = seen.lists.iter().find(|(list, _)| network.is_some_and(|network| *list == network.name)) {
+            let (day, clock) = day_and_clock(*signed);
+            tags.push(tag(&t_args("azworkspace-fleet-list-tag", &[("date", Arg::from(format!("{day} {clock}")))]), GREY));
         }
         if seen.runs_apps() {
             tags.push(tag(&t("azworkspace-fleet-runs-apps"), GREEN).with_id(format!("{id}-apps").as_str()));
@@ -140,6 +142,10 @@ fn network_card(st: &FleetUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, id
     };
     let mut rows = vec![pieces::flex_row("gap: 10px; align-items: baseline; flex-wrap: wrap;", vec![pieces::block("font-weight: bold; font-size: 16px;", pieces::text(title.as_str())), muted(&state)])];
     let off = why_off(st, model, f);
+    let unsent = network.and_then(|network| crate::ws_networks_ui::unsent(network, model, f, app, &format!("workspace-fleet-{index}-unsent")));
+    // its button does the same as "Send server list"
+    let sends_again = unsent.is_some();
+    rows.extend(unsent);
     rows.extend(proxies.iter().enumerate().map(|(i, proxy)| server_row(st, model, app, network, proxy, run, (id, &format!("workspace-fleet-{index}-server-{i}")), off)));
     let id = id.to_string();
     let mut buttons = Vec::new();
@@ -151,7 +157,7 @@ fn network_card(st: &FleetUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, id
         let off = off.filter(|reason| *reason != "azworkspace-fleet-needs-newer");
         buttons.push(change(app, "azworkspace-fleet-back", &format!("workspace-fleet-{index}-back"), act(FleetAct::AskBack(id.clone())), off));
     }
-    if count.all > 0 && network.is_some() {
+    if count.all > 0 && network.is_some() && !sends_again {
         buttons.push(change(app, "azworkspace-fleet-list", &format!("workspace-fleet-{index}-list"), act(FleetAct::Publish(id.clone())), off.filter(|reason| *reason != "azworkspace-fleet-needs-newer")));
     }
     if !buttons.is_empty() {

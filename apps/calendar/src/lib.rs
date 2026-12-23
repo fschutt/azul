@@ -255,7 +255,7 @@ pub(crate) const CLIPPED_TITLE: &str = "font-weight: bold; white-space: nowrap; 
 pub(crate) const CLIPPED_LINE: &str = "color: system:secondary-text; white-space: nowrap; \
                                        overflow: hidden; text-overflow: ellipsis; flex-shrink: 0;";
 /// The popover's card: the whole of its window.
-pub(crate) const POPOVER: &str = "display: flex; flex-direction: column; width: 320px; padding: \
+pub(crate) const POPOVER: &str = "display: flex; flex-direction: column; width: 360px; padding: \
                                   16px; box-sizing: border-box; background: \
                                   system:window-background; border: 1px solid system:separator; \
                                   border-radius: 8px; font-family: sans-serif; font-size: 0.875rem; \

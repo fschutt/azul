@@ -63,6 +63,9 @@ pub struct DocumentModel {
     /// The number of the opening (`crate::opening`) whose whole file has not replaced this document yet: the document is the first page of
     /// a Word file that is still being read. Such a document is read-only, is not saved, and counts as clean.
     pub opening: Option<u64>,
+    /// The file does not say yet from which text it was made (`crate::together`): it is written again, also when it has the same text. This is no
+    /// change of the person.
+    pub is_mark_old: bool,
 }
 
 impl DocumentModel {
@@ -99,6 +102,7 @@ impl DocumentModel {
             docx_missing: false,
             own: None,
             opening: None,
+            is_mark_old: false,
         }
     }
 

@@ -25,13 +25,25 @@ fn a_password_that_is_refused_is_not_in_the_words() {
 
 #[test]
 fn the_file_holds_values_and_no_password() {
-    let (values, outside) = read_values(br#"{"title":"Mein Laden","plugins":["a/a.php","b.php"],"public":false,"database":"outside"}"#, "setup.json").unwrap();
+    let (values, outside) = read_values(br#"{"title":"Mein Laden","plugins":["a/a.php","b.php"],"public":false,"database":"outside"}"#, None).unwrap();
     assert!(outside);
     let get = |name: &str| values.iter().find(|(known, _)| known == name).map(|(_, value)| value.as_str());
     assert_eq!((get("title"), get("plugins"), get("public"), get("database")), (Some("Mein Laden"), Some("a/a.php,b.php"), Some("0"), None));
-    for bad in [r#"{"password":"Kestrel-9-lagoon"}"#, r#"{"database":"elsewhere"}"#, r#"{"title":5}"#, "[]", "{"] {
-        let failure = read_values(bad.as_bytes(), "setup.json").unwrap_err();
-        assert!(!failure.message.contains("Kestrel"), "{}", failure.message);
+    let (title, admin) = ("title".to_string(), "admin".to_string());
+    let step = Setup { command: vec!["php".to_string()], timeout_seconds: 60, values: vec![title.clone()], secrets: vec![PASSWORD.to_string()] };
+    check_values(br#"{"title":"Mein Laden","database":"outside"}"#, &step).unwrap();
+    for (text, bad) in [
+        (r#"{"password":"Kestrel-9-lagoon"}"#, BadSetup::Password),
+        (r#"{"password":987654321012}"#, BadSetup::Password),
+        (r#"{"database":"elsewhere"}"#, BadSetup::Database),
+        (r#"{"title":5}"#, BadSetup::Kind(title.clone())),
+        (r#"{"title":["a,b"]}"#, BadSetup::List(title.clone())),
+        (r#"{"admin":"ada"}"#, BadSetup::NotTaken { name: admin, known: vec![title.clone()] }),
+        ("[]", BadSetup::NoNames),
+        ("{", BadSetup::NoJson { line: 1 }),
+    ] {
+        assert_eq!(check_values(text.as_bytes(), &step), Err(bad.clone()));
+        assert!(!bad.sentence().contains("Kestrel") && !bad.sentence().contains("987"), "{}", bad.sentence());
     }
 }
 
@@ -57,6 +69,10 @@ fn an_order_is_over_when_the_site_answers() {
     assert_eq!(end(vec![server("a", Word::Ready, Some((2, Stage::Done)))], 0), None);
     assert_eq!(end(vec![server("a", Word::Ready, Some((1, Stage::WasThere))), server("b", Word::Ready, Some((1, Stage::Runs)))], 0), None);
     assert_eq!(end(vec![server("a", Word::Ready, Some((1, Stage::WasThere)))], 0), words(Stage::WasThere));
+    // Another one may still say that it did it.
+    let there = |other: Stage| vec![server("a", Word::Ready, Some((1, Stage::WasThere))), server("b", Word::Unset, Some((1, other)))];
+    assert_eq!((end(there(OTHER), 0), end(there(OTHER), OTHERS_SECONDS)), (None, words(Stage::WasThere)));
+    assert_eq!(end(there(MAYBE), 0), words(MAYBE));
     assert_eq!(end(vec![server("a", Word::Unset, Some((1, STEP))), server("b", Word::Unset, Some((1, OTHER)))], 5), None);
     assert_eq!(end(vec![server("a", Word::Unset, Some((1, STEP))), server("b", Word::Unset, Some((1, OTHER)))], OTHERS_SECONDS), words(STEP));
     // One refused it, and of the other nobody knows whether it did it: that is no refusal.
@@ -112,6 +128,18 @@ fn a_made_password_is_told_only_while_it_can_be_the_one_of_the_site() {
             std::fs::remove_file(&file).unwrap();
         }
     }
+    // No server has the order: the file goes, and the next try can write it.
+    let file = dir.path().join("pw");
+    let order = Prepared { what: Do::Setup, id: [1; 16], wish: Wish { outside: false, values: Vec::new(), secrets: Vec::new() }, made: Some((Zeroizing::new("Kestrel-9-lagoon".to_string()), Some(file.clone()))), seconds: 1 };
+    order.keep().unwrap();
+    assert!(order.keep().is_err() && file.is_file());
+    order.unkeep().unwrap();
+    assert!(!file.exists() && order.keep().is_ok());
+    // Nobody can say it: the file stays, and is named.
+    let (mut out, mut told) = (Vec::new(), Vec::new());
+    order.tell_unsure(&mut out, &mut told).unwrap();
+    let told = String::from_utf8(told).unwrap();
+    assert!(out.is_empty() && file.is_file() && told.contains(&file.display().to_string()) && !told.contains("Kestrel"), "{told}");
 }
 
 /// A deploy without an order asks the servers whether anybody reaches the site.
@@ -140,6 +168,12 @@ fn a_version_with_a_setup_step_is_open_closed_or_not_known() {
     assert_eq!(asked(vec![vec![runs], vec![runs], vec![row(7, Word::Ready, Some(Stage::Done))]], Some(7)), AppStand::Answers, "a setup that runs is waited for");
     assert_eq!(asked(vec![vec![runs]], Some(7)), AppStand::Unset);
     assert_eq!(asked(vec![vec![]], Some(7)), AppStand::NotKnown);
-    assert_eq!([AppStand::Answers, AppStand::Unset, AppStand::NotKnown].map(|one| one.exit() == exit::OK), [true, false, false]);
-    assert_eq!([AppStand::Answers, AppStand::Unset, AppStand::NotKnown].map(|one| one.sentence("a.test", 7).is_none()), [true, false, false]);
+    // A database that does not answer is no site that wants a setup.
+    let mute = row(7, Word::NotSaid, None);
+    assert_eq!(asked(vec![vec![mute]], Some(7)), AppStand::NotSaid);
+    assert_eq!(asked(vec![vec![mute], vec![row(7, Word::Ready, None)]], Some(7)), AppStand::Answers, "it is waited for");
+    assert_eq!(asked(vec![vec![mute, row(7, Word::Unset, None)]], Some(7)), AppStand::Unset);
+    let all = [AppStand::Answers, AppStand::Unset, AppStand::NotSaid, AppStand::NotKnown];
+    assert_eq!(all.map(|one| one.exit() == exit::OK), [true, false, false, false]);
+    assert_eq!(all.map(|one| one.sentence("a.test", 7).is_none()), [true, false, false, false]);
 }

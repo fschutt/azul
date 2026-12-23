@@ -24,7 +24,7 @@ fn bench() -> (TempDir, Store, SigningKeys) {
     commands::keygen(store.root(), &mut Vec::new()).unwrap();
     trust(&store, &public_text(&public), false).unwrap();
     let id = fingerprint(&store.bridge_public().unwrap());
-    let list = ProxyList { network: "main".to_string(), serial: 1, issued: NOW, members: vec![Member { name: "a".to_string(), id, addresses: vec!["203.0.113.1".parse().unwrap()], place: None, port: None }] };
+    let list = ProxyList { network: "main".to_string(), serial: 1, issued: NOW, members: vec![Member { name: "a".to_string(), id, link: crate::fixtures::link(1), addresses: vec!["203.0.113.1".parse().unwrap()], place: None, port: None }] };
     take_list(&store, &sign_list(&list, &owner, NOW, &mut OsRng).unwrap(), NOW).unwrap();
     (dir, store, owner)
 }
@@ -96,7 +96,7 @@ fn neither_a_pause_nor_its_end_gets_old() {
 fn a_server_in_two_networks_holds_a_word_of_each_and_the_latest_counts() {
     let (_dir, store, owner) = bench();
     let id = fingerprint(&store.bridge_public().unwrap());
-    let list = ProxyList { network: "side".to_string(), serial: 1, issued: NOW, members: vec![Member { name: "a".to_string(), id, addresses: vec!["203.0.113.1".parse().unwrap()], place: None, port: None }] };
+    let list = ProxyList { network: "side".to_string(), serial: 1, issued: NOW, members: vec![Member { name: "a".to_string(), id, link: crate::fixtures::link(1), addresses: vec!["203.0.113.1".parse().unwrap()], place: None, port: None }] };
     take_list(&store, &sign_list(&list, &owner, NOW, &mut OsRng).unwrap(), NOW).unwrap();
     let side = |paused, issued| Pause { network: "side".to_string(), ..word(paused, issued) };
     take(&store, &owner, &word(true, NOW)).unwrap();
@@ -142,7 +142,8 @@ fn the_page_says_when_to_come_back_and_nobody_keeps_it() {
         let body = String::from_utf8_lossy(body);
         assert!(answer.status == 503 && body.contains(words) && body.contains(&format!("<html lang=\"{lang}\">")), "{body}");
         let header = |name: &str| answer.headers.iter().find(|(have, _)| *have == name).map(|(_, value)| value.as_str());
-        assert_eq!((header("Retry-After"), header("Cache-Control")), (Some("600"), Some("no-store")));
+        assert_eq!((header("Retry-After"), header("Cache-Control"), header(PAUSED_HEADER)), (Some("600"), Some("no-store"), Some("1")));
+        assert!(crate::webclient::WORKER.contains(&format!("answer.headers.has(\"{PAUSED_HEADER}\")")), "the worker in the browser looks for it");
     }
     assert!(!page(None, true, NOW).send_body);
 }

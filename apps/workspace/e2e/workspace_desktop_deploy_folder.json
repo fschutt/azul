@@ -1,0 +1,227 @@
+[
+  {
+    "name": "azworkspace_desktop_deploy_folder",
+    "description": "Deploy to AzPages of AzDrive on a desktop window (1280 x 800, flora), as dialogs: the folder that was sent, the page it goes to, a page of its own, and a WordPress that is not set up yet.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "net-sheet-folder-pages"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-deploy-into-folder"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-deploy-into-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-deploy-into-new"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-sheet-cancel"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-newsite-folder"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Garden shop"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "deploy-into"
+      },
+      {
+        "op": "print",
+        "text": "SHOT A folder from AzDrive: the pages that can take it, and New page"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "net-sheet-folder-new"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-name"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-address-field"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-save"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-sheet-cancel"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-page-file"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-deploy-into-new"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Garden shop"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "page-add-for"
+      },
+      {
+        "op": "print",
+        "text": "SHOT New page for the folder: a name and an address"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "net-sheet-folder-wordpress"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-newsite-folder"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-newsite-title"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-newsite-address"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-newsite-admin"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-newsite-email"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-newsite-no-servers"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "garden-wordpress"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "new-site"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The folder of a WordPress that is not set up yet: its title, address and admin"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

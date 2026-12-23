@@ -220,6 +220,8 @@ pub struct Monitor {
     /// What the running server gives the visitors. The files (`live`, `rollout`) say what is wanted.
     pub gives: Runs,
     pub traffic: Option<Value>,
+    /// What several visitors ask for now, as [`crate::kept::asked::MostAsked::to_json`] writes it, in a list that names one site.
+    pub asked: Option<Value>,
     pub rolled_back: Option<Value>,
     pub http2: crate::http2::Said,
     /// `None` for a site without an app.
@@ -349,6 +351,7 @@ pub fn collect(proxy: &Store, now: u64, only: Option<&str>) -> Result<Vec<SiteIn
         let store = proxy.site(host)?;
         let mut info = collect_site(&store, host, now, pinned.contains(host), mem);
         info.monitor.traffic = crate::traffic::Report::load(&store).map(|report| report.to_json(only.is_some()));
+        info.monitor.asked = only.and_then(|_| crate::kept::asked::load(&store.asked_file()));
         if info.services.app.is_some() {
             let state = runner.get_or_insert_with(|| crate::app::state_of_runner(proxy.proxy_root()));
             info.monitor.app_memory = Some(crate::app::memory_of_site(state.as_ref(), host));
@@ -471,7 +474,7 @@ fn collect_site(store: &Store, host: &str, now: u64, pinned: bool, mem: Option<&
         memory_body_bytes,
         app_cache_bytes,
         services,
-        monitor: Monitor { gives: serving::given(store).map_or(Runs::NoServer, Runs::Gives), traffic: None, rolled_back, http2: crate::http2::said(store), app_memory: None },
+        monitor: Monitor { gives: serving::given(store).map_or(Runs::NoServer, Runs::Gives), traffic: None, asked: None, rolled_back, http2: crate::http2::said(store), app_memory: None },
     }
 }
 
@@ -540,6 +543,7 @@ impl SiteInfo {
             "services": self.services.to_json(),
             "gives": self.monitor.gives.to_json(),
             "traffic": self.monitor.traffic,
+            "asked": self.monitor.asked,
             "rolled_back": self.monitor.rolled_back,
             "http2": self.monitor.http2.word(),
             "app_memory": self.monitor.app_memory.map(crate::app::AppMemory::to_json),
@@ -579,7 +583,7 @@ impl SiteInfo {
             memory_body_bytes: value.get("memory_body_bytes").and_then(Value::as_u64).unwrap_or(0),
             app_cache_bytes: value.get("app_cache_bytes").and_then(Value::as_u64).unwrap_or(0),
             services: crate::service_state::Services::from_json(value.get("services")),
-            monitor: Monitor { gives: Runs::from_json(value.get("gives")), traffic: value.get("traffic").filter(|row| row.is_object()).cloned(), rolled_back: value.get("rolled_back").filter(|row| row.is_object()).cloned(), http2: crate::http2::Said::of_word(value.get("http2").and_then(Value::as_str)), app_memory: value.get("app_memory").filter(|memory| memory.is_object()).map(crate::app::AppMemory::from_json) },
+            monitor: Monitor { gives: Runs::from_json(value.get("gives")), traffic: value.get("traffic").filter(|row| row.is_object()).cloned(), asked: value.get("asked").filter(|row| row.is_object()).cloned(), rolled_back: value.get("rolled_back").filter(|row| row.is_object()).cloned(), http2: crate::http2::Said::of_word(value.get("http2").and_then(Value::as_str)), app_memory: value.get("app_memory").filter(|memory| memory.is_object()).map(crate::app::AppMemory::from_json) },
         })
     }
 

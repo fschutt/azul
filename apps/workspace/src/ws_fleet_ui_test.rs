@@ -82,3 +82,19 @@ fn a_server_without_the_app_runner_has_the_button_and_the_other_says_that_it_run
     let dom = page(&st, &MeshUi::default(), &model, &stage.facts(), &app());
     assert!(has_id(&dom, "workspace-fleet-0-server-0-runner") && !has_id(&dom, "workspace-fleet-0-server-0-apps"));
 }
+
+#[test]
+fn a_change_that_no_server_knows_has_a_row_with_a_button_on_both_pages() {
+    use azworkspace_core::networks::{NetworkKind, NotYet, Sent};
+    let _words = crate::l10n::in_english();
+    let stage = Stage::new("account:me");
+    let (mut model, st) = world(Standing::Current, false, false);
+    let id = model.networks_of_kind(NetworkKind::Pages)[0].id.clone();
+    for (sent, waits) in [(Sent::NotKnown, false), (Sent::NotYet(NotYet::Silent), true), (Sent::NotYet(NotYet::Other), true), (Sent::Yes, false)] {
+        model.note_sent(NetworkKind::Pages, "mesh", sent);
+        let dom = page(&st, &MeshUi::default(), &model, &stage.facts(), &app());
+        assert_eq!((has_id(&dom, "workspace-fleet-0-unsent-again"), has_id(&dom, "workspace-fleet-0-list")), (waits, !waits), "{sent:?}");
+        let dom = crate::ws_networks_ui::network_card(&model, &stage.facts(), &app(), &id);
+        assert_eq!(has_id(&dom, "workspace-network-unsent-again"), waits, "{sent:?}");
+    }
+}

@@ -3,8 +3,7 @@
 //! changed, and once a second for what an app wrote beside that. The line `! SITES` names the sites whose app is without its database there, for the
 //! servers that have their visitors answered by it ([`crate::outage`]).
 //!
-//! A server that could not be told hears of everything when it answers again. A server of an earlier version knows no such word and keeps no
-//! answers; what it writes is told by its count of writes alone, and then everything counts as written here ([`Hub::wrote_elsewhere`]).
+//! A server that could not be told hears of everything when it answers again.
 //!
 //! This is the way of [`crate::config::NetworkPages::Own`], and of a server that shares its pages towards each one that does not. Servers that
 //! number their changes ([`super::told`]) say only the line `! SITES` in this way.
@@ -125,7 +124,7 @@ impl Hub {
                 continue;
             }
             let text = format!("written {}\n{away}{lines}", self.boot());
-            if peer.ask(self.key(), &text, 1024, WORD_TIME).is_ok() {
+            if peer.ask(self.me(), &text, 1024, WORD_TIME).is_ok() {
                 lock(&self.told.missed_away).remove(&peer.id);
                 match way {
                     Way::Counts => {

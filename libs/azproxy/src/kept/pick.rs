@@ -11,8 +11,13 @@ static FILES: [&str; 46] = [
     ".css", ".js", ".mjs", ".map", ".json", ".xml", ".txt", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg", ".ico", ".bmp", ".woff", ".woff2", ".ttf", ".otf", ".eot", ".mp3", ".mp4", ".webm", ".ogg", ".wav", ".mov", ".pdf", ".zip", ".gz", ".tar", ".7z", ".rar", ".exe",
     ".dmg", ".apk", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".csv", ".ics", ".vcf", ".wasm",
 ];
-/// Parts of an address that do something, or lead behind a login.
-static NOT_FOR_A_LOOK: [&str; 14] = ["/wp-admin", "/wp-login", "/wp-json", "/xmlrpc.php", "/wp-cron.php", "/logout", "/login", "/signin", "/signout", "/admin", "/cart", "/checkout", "/_azl/", "/cgi-bin"];
+/// Parts of an address that do something, or lead behind a login, in the words that most sites have. The ones of one app stand in its template (`bypass`).
+static NOT_FOR_A_LOOK: [&str; 9] = ["/logout", "/login", "/signin", "/signout", "/admin", "/cart", "/checkout", "/_azl/", "/cgi-bin"];
+/// Whole parts of a path that name a deed: a link to `/item/5/delete` or `/like/17` is followed by nobody but a person.
+static DEEDS: [&str; 24] = [
+    "add", "remove", "delete", "edit", "like", "unlike", "vote", "upvote", "downvote", "follow", "unfollow", "subscribe", "unsubscribe", "confirm", "activate", "approve", "cancel", "flag", "toggle", "mark", "reset",
+    "verify", "invite", "join",
+];
 
 /// Where a page was found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -26,6 +31,8 @@ pub enum By {
     Link,
     Sitemap,
     Feed,
+    /// Visitors ask for it more than for others ([`super::crowd`]).
+    Visitors,
 }
 
 impl By {
@@ -39,6 +46,7 @@ impl By {
             By::Link => "link",
             By::Sitemap => "sitemap",
             By::Feed => "feed",
+            By::Visitors => "visitors",
         }
     }
 }
@@ -50,6 +58,8 @@ pub struct Links {
     pub pages: Vec<(By, String)>,
     /// The scripts, styles, fonts and pictures that the page loads.
     pub files: Vec<String>,
+    /// The addresses that crawlers are told to leave alone (`rel="nofollow"`), those with a query.
+    pub left_alone: Vec<String>,
 }
 
 /// A tag: its name in small letters and its attributes as text.
@@ -212,7 +222,7 @@ pub fn resolve(host: &str, on: &str, link: &str) -> Option<String> {
 #[must_use]
 pub fn is_a_page(address: &str) -> bool {
     let path = address.split('?').next().unwrap_or("").to_ascii_lowercase();
-    !FILES.iter().any(|end| path.ends_with(end)) && !NOT_FOR_A_LOOK.iter().any(|part| path.contains(part))
+    !FILES.iter().any(|end| path.ends_with(end)) && !NOT_FOR_A_LOOK.iter().any(|part| path.contains(part)) && !path.split('/').any(|part| DEEDS.contains(&part))
 }
 
 /// What the page `on` of `host` points to.
@@ -229,8 +239,19 @@ pub fn links(host: &str, on: &str, html: &str) -> Links {
             ("nav" | "header", false) => menus += 1,
             ("nav" | "header", true) => menus = menus.saturating_sub(1),
             ("a" | "area", false) => {
-                let nofollow = tag.value("rel").is_some_and(|rel| rel.to_ascii_lowercase().contains("nofollow"));
-                let Some(address) = tag.value("href").filter(|_| !nofollow).and_then(|link| resolve(host, on, &link)).filter(|address| is_a_page(address)) else { continue };
+                let rel = tag.value("rel").unwrap_or_default().to_ascii_lowercase();
+                let nofollow = rel.contains("nofollow") || rel.contains("ugc");
+                let Some(address) = tag.value("href").and_then(|link| resolve(host, on, &link)) else { continue };
+                if nofollow {
+                    // What visitors wrote (`ugc`: a comment) says nothing about the names of the site.
+                    if address.contains('?') && !rel.contains("ugc") && found.left_alone.len() < MOST_LINKS {
+                        found.left_alone.push(address);
+                    }
+                    continue;
+                }
+                if !is_a_page(&address) {
+                    continue;
+                }
                 if seen.insert(address.clone()) {
                     if menus > 0 { found.pages.push((By::Menu, address)) } else { rest.push((By::Link, address)) }
                 }
@@ -258,6 +279,13 @@ pub fn links(host: &str, on: &str, html: &str) -> Links {
     }
     found.pages.extend(rest);
     found
+}
+
+/// The lists of pages that a `robots.txt` names, on the same host.
+#[must_use]
+pub fn sitemaps(host: &str, robots: &str) -> Vec<String> {
+    let named = robots.lines().filter_map(|line| line.split_once(':')).filter(|(word, _)| word.trim().eq_ignore_ascii_case("sitemap"));
+    named.filter_map(|(_, address)| resolve(host, "/", address)).collect()
 }
 
 /// The pages and the further lists of a sitemap: `(address, date)`, the newest first, and the addresses of other sitemaps.

@@ -3,39 +3,54 @@
 //! [`apply`].
 
 use azul::prelude::*;
+use azworkspace_core::networks::MemberChange;
 
 use crate::{
     ws::{Sheet, Ws},
-    ws_actions::{work, Effect},
+    ws_actions::{work, work_quietly, Effect},
     ws_deploy::{self, Answer, DeployAct, DeploySheet, Out},
     ws_deploy_ui,
     ws_host::{carry, facts, next_of, Pre},
     ws_jobs::{Next, WsJob},
     ws_lines::Line,
-    ws_nav::View,
-    ws_pages::PageSheet,
+    ws_nav::{Section, View},
+    ws_newsite::{FromFolder, NewAct},
+    ws_pages::{PageSheet, PagesAct},
 };
 
 /// A sheet of the calls was closed, by whatever way: the links that were made are gone.
 pub(crate) fn closed(ws: &mut Ws) {
     ws.deploy_ui.forget_links();
+    ws.deploy_ui.new_page = None;
 }
 
 /// What the window does with what the screen asks only for itself: a call goes to a worker, a page is shown.
 fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
     match asked {
         Out::Job { busy, job } => work(ws, busy, WsJob::Pages(Box::new(job)), out),
+        Out::Quietly(job) => work_quietly(ws, WsJob::Pages(Box::new(job)), out),
         Out::Page(id) => ws.sheet = Sheet::Pages(PageSheet::Page { id }),
+        // the look at the folder took a moment, and a password may stand on the screen now
+        Out::NewPage { folder, .. } | Out::NewSite { folder, .. } if !crate::ws_waiting::makes_room(ws, &folder) => {}
+        Out::NewPage { folder, address } => crate::ws_host_pages::reduce(ws, PagesAct::Sheet(PageSheet::AddFor { folder, address }), out),
+        Out::NewSite { folder, address, setup } => crate::ws_host_newsite::reduce(ws, NewAct::OpenFor(Box::new(FromFolder { folder, address, setup })), out),
     }
 }
 
-/// The job that makes the machines of a Pages network match the model, then looks at them.
-pub(crate) fn sync_job(ws: &Ws, network: &str) -> Option<WsJob> {
-    ws_deploy::sync_job(&ws.workspace, &ws.services.backends, network).map(|job| WsJob::Pages(Box::new(job)))
+/// The job that carries a change of a Pages network to its machines, then looks at them.
+pub(crate) fn sync_job(ws: &Ws, network: &str, change: MemberChange) -> Option<WsJob> {
+    ws_deploy::sync_job(&ws.workspace, &ws.services.backends, network, change).map(|job| WsJob::Pages(Box::new(job)))
 }
 
-/// The look that runs by itself, once a minute while the window runs.
+/// The looks that run by themselves: at the folder in the form as soon as it stands there, at the machines once a minute.
 pub(crate) fn due(ws: &Ws, now: u64) -> Option<DeployAct> {
+    let sheet = match &ws.sheet {
+        Sheet::Deploy(sheet) => Some(sheet),
+        _ => None,
+    };
+    if let Some(look) = ws_deploy::folder_due(&ws.deploy_ui, sheet) {
+        return Some(look);
+    }
     let mut pre = Pre::of(ws);
     pre.now = now;
     let f = facts!(ws, pre, ws.view() == View::Pages);
@@ -74,6 +89,11 @@ pub(crate) fn commands(ws: &Ws, sheet: &DeploySheet) -> Vec<String> {
 /// What the buttons of the calls to the machines do.
 pub(crate) fn reduce(ws: &mut Ws, act: DeployAct, out: &mut Vec<Effect>) {
     let pre = Pre::of(ws);
+    // a folder that has no page to go to is said where the person is
+    let goes = matches!(act, DeployAct::Folder(_)) && ws_deploy::takes_no_folder(&ws.workspace, &facts!(ws, pre, false)).is_none();
+    if goes {
+        ws.open_section(Section::Pages);
+    }
     let shown = ws.view() == View::Pages;
     let cmds = {
         let f = facts!(ws, pre, shown);

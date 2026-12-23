@@ -1,0 +1,15 @@
+{
+  "name": "website",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vinxi dev",
+    "build": "vinxi build"
+  },
+  "dependencies": {
+    "@solidjs/start": "1.5.1",
+    "solid-js": "1.9.20",
+    "vinxi": "0.5.11"
+  }
+}

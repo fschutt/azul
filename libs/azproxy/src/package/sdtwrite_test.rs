@@ -65,13 +65,18 @@ fn an_installer_in_a_folder_of_the_site_is_reached_by_no_visitor() {
 
 #[test]
 fn a_laravel_app_uses_the_router_of_the_build_and_its_public_folder() {
-    let found = detection(Framework::Laravel { version: Some("5.4.36".into()) }, "public", 0);
+    let mut found = detection(Framework::Laravel { version: Some("5.4.36".into()) }, "public", 0);
     let spec = Spec { name: "maps4print", host: "m4p.example.test", detection: &found, rules: &Rules::default(), statics: Vec::new(), health: "/".into(), allow: vec!["/public/cacert.pem".into()], set_up: false };
     let text = sdt_toml(&spec);
     parses(&text);
     assert!(text.contains("\"-t\", \"/app/public\", \"/app/public/azrun-router.php\"]"), "{text}");
     assert!(text.contains("APP_KEY = \"${secret:APP_KEY}\"") && text.contains("\nallow = [\"/public/cacert.pem\"]\n"));
     assert!(!text.contains("\"/vendor/*\""), "vendor/ is outside the public folder");
+    assert!(!text.contains("[run.setup]"), "without migrations the step has nothing to make");
+    found.php_files.push("database/migrations/2014_10_12_000000_create_users_table.php".to_string());
+    let text = sdt_toml(&Spec { name: "maps4print", host: "m4p.example.test", detection: &found, rules: &Rules::default(), statics: Vec::new(), health: "/".into(), allow: Vec::new(), set_up: false });
+    parses(&text);
+    assert!(text.contains("\n[run.setup]\n"), "{text}");
 }
 
 #[test]
@@ -82,10 +87,11 @@ fn the_router_is_the_rules_of_the_site_as_data() {
     rules.fronts.push(Front { dir: "/blog/".into(), script: "/blog/index.php".into(), param: Some("url".into()) });
     rules.read("a/b/.htaccess", "/a/b/", "Deny from all\n");
     rules.read(".htaccess", "/", "<Files \"it's.php\">\nDeny from all\n</Files>\n");
-    let router = router_php(&rules, &["/x*".into()], &["/install.php".into()], &["/index.php"], "public");
+    let router = router_php(&rules, &["/x*".into()], &["/install.php".into()], &["/index.php"], "public", false);
     for line in ["    'deny' => ['/x*'],", "    'preview' => ['/install.php'],", "    'scripts' => ['/index.php'],", "        '/about' => '/about.php',", "return require __DIR__ . '/../azrun-route.php';", "        ['/', '^it\\\\\\'s\\\\.php$', 'deny'],"] {
         assert!(router.contains(line), "{line} in\n{router}");
     }
+    assert!(router.contains("\n    'escapes' => false,\n") && router_php(&rules, &[], &[], &[], "", true).contains("\n    'escapes' => true,\n"), "{router}");
     assert!(router.find("['/blog/', '/blog/index.php', 'url'],").unwrap() < router.find("['/', '/index.php', null],").unwrap(), "the longer folder is asked first");
     assert!(router.find("['/', '^it").unwrap() < router.find("['/a/b/', null, 'deny']").unwrap(), "the folders from the top down, as Apache reads them");
 }

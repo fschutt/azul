@@ -539,7 +539,7 @@ fn server_fix(services: &Services, target: &Target, domain: &str, fix: Fix, limi
         Fix::OpenPorts => stalwart_ssh::open_ports(ssh, target, &spec, limits).map(|_| ()),
         // the authority writes to this address about the certificate; postmaster is the one every domain has
         Fix::GetCertificate => stalwart_ssh::enable_certificate(ssh, target, &spec, &format!("postmaster@{}", spec.domain), limits).map(|_| ()),
-        Fix::AddDnsRecords | Fix::AtTheHost | Fix::InstallAgain | Fix::AddKey => Err(Words::new("azworkspace-fix-not-here")),
+        Fix::AddDnsRecords | Fix::AtTheHost | Fix::InstallAgain | Fix::AddKey | Fix::SendAgain => Err(Words::new("azworkspace-fix-not-here")),
     }
 }
 
@@ -1457,7 +1457,10 @@ pub(crate) extern "C" fn on_result(mut data: RefAny, mut msg: RefAny, mut info: 
     }
     if let Some(act) = next.act {
         let mut app = app;
-        let _update = crate::ws_actions::run(&mut app, &mut info, act);
+        let _update = crate::ws_actions::run(&mut app, &mut info, act); // drop: the window is drawn anew below
+    } else {
+        let mut app = app;
+        let _update = crate::ws_waiting::go_on(&mut app, &mut info, crate::ws_waiting::When::Later); // drop: the same
     }
     Update::RefreshDom
 }

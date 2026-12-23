@@ -251,7 +251,7 @@ pub(crate) mod remote_issue {
             0 if lines.iter().any(|line| line.contains("(record-replayed)")) => Err(Failure::new(exit::REFUSED, "record-replayed", format!("the proxy {name} had applied a record with this number or a higher one already, so the change did not happen (the lines above name the record): run the command again"))),
             0 => Ok(Delivered { lines, restarted }),
             2 => Err(refusal_of(&lines)),
-            other => Err(Failure::new(exit::FAILED, "apply", format!("the proxy could not apply the records (status {other}): {}", lines.last().map_or("", String::as_str)))),
+            other => Err(Failure::new(exit::FAILED, crate::outcome::HALF_APPLIED, format!("the proxy could not apply the records (status {other}): {}", lines.last().map_or("", String::as_str)))),
         }
     }
 

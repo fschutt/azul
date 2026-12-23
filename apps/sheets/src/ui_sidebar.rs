@@ -138,7 +138,7 @@ fn names_section(s: &AppState) -> Option<Section> {
 /// The SELECTION section: the average, the count and the sum of the selected cells, one in a row. `None` while the selection holds
 /// no cell to count.
 fn selection_section(s: &AppState) -> Option<Section> {
-    let rows: Vec<Row> = crate::model::stats_segments(&s.cache.snapshot.stats)
+    let rows: Vec<Row> = crate::model::stats_segments(&s.cache.snapshot.stats, s.cache.snapshot.decimal_comma)
         .into_iter()
         .map(|text| Row { tag: STATS_TAG, label: text, in_rail: false, ..Row::default() })
         .collect();

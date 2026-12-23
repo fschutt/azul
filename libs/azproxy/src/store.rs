@@ -3,6 +3,7 @@
 //!
 //! ```text
 //! bridge.key                        the proxy's key (mode 0600), made by `azproxy keygen`
+//! link.key                          the key with which it says to the other servers of a network who it is (mode 0600)
 //! connections.txt                   the connections that are open, as the listeners last counted them
 //! memory.txt                        live proxy-wide memory pool status, written every five seconds
 //! sites/<host>/                     one site: everything below is the folder of one site, named by its host
@@ -27,13 +28,22 @@ use std::{
     time::Duration,
 };
 
-use azdrive_cli::tools::{exit::Failure, perm};
+use azdrive_cli::tools::{
+    exit::{self, Failure},
+    perm,
+};
 use azlin_sdt::{keys::MAX_KEY_FILE_BYTES, text::hex, BridgeKey};
+use azul_crypto::{
+    rng::OsRng,
+    sig::{sig_keygen, SigningKeys},
+};
 
-use crate::{place::Place, strict::Lines};
+use crate::{place::Place, records, strict::Lines};
 
 /// The first line of `state/current`.
 pub const CURRENT_HEADER: &str = "azproxy-current 1";
+/// The first line of `link.key`.
+pub const LINK_KEY_HEADER: &str = "azproxy-link-key 1";
 /// The first line of the file of the floor.
 pub const FLOOR_HEADER: &str = "azproxy-floor 1";
 /// The name of the file of the open connections in the folder of the proxy ([`Store::connections_file`]).
@@ -143,6 +153,11 @@ impl Store {
     #[must_use]
     pub fn bridge_key_file(&self) -> PathBuf {
         self.keys.join("bridge.key")
+    }
+
+    #[must_use]
+    pub fn link_key_file(&self) -> PathBuf {
+        self.keys.join("link.key")
     }
 
     #[must_use]
@@ -424,6 +439,12 @@ impl Store {
         self.state_dir().join("traffic.txt")
     }
 
+    /// What several visitors of this site ask for now, and whether memory answers it ([`crate::kept::asked`]).
+    #[must_use]
+    pub fn asked_file(&self) -> PathBuf {
+        self.state_dir().join("asked.json")
+    }
+
     /// The visitors, requests and pages of each hour and day, of all servers of the network ([`crate::numbers`]).
     #[must_use]
     pub fn numbers_dir(&self) -> PathBuf {
@@ -495,6 +516,29 @@ impl Store {
     /// As [`Store::bridge_key`].
     pub fn bridge_public(&self) -> Result<Vec<u8>, Failure> {
         self.bridge_key()?.announced_public().map_err(|error| Failure::config("bridge-key", error.detail))
+    }
+
+    /// The key with which this server says on a link to another one who it is; it is made the first time. The signed list names its id, which the
+    /// owner's computer has from [`crate::commands::keygen`].
+    ///
+    /// # Errors
+    ///
+    /// A failure when the key cannot be made (1) or written (74), is readable by others (78), or is no key file (78).
+    pub fn link_key(&self) -> Result<SigningKeys, Failure> {
+        let path = self.link_key_file();
+        if !path.is_file() {
+            let (_, keys) = sig_keygen(azlin_mesh::SUITE, &mut OsRng).map_err(|error| Failure::new(exit::FAILED, "entropy", format!("the key for the links could not be made: {error:?}")))?;
+            match perm::write_file(&path, records::seed_text(LINK_KEY_HEADER, &keys).as_bytes(), 0o600, false) {
+                Ok(()) => {}
+                // Another process was faster: its key counts.
+                Err(failure) if failure.code == "exists" => {}
+                Err(failure) => return Err(failure),
+            }
+        }
+        let bytes = zeroize::Zeroizing::new(perm::read_capped(&path, MAX_KEY_FILE_BYTES as u64)?);
+        perm::check_private(&path, "it holds the key with which this server speaks to the others")?;
+        let text = std::str::from_utf8(&bytes).map_err(|_| Failure::config("file-line", format!("{} is not text", path.display())))?;
+        records::seed_from_text(LINK_KEY_HEADER, text).map_err(|refusal| Failure::config("link-key", format!("{}: {}", path.display(), refusal.text)))
     }
 
     /// The place this proxy follows.

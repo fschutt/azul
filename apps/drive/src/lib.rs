@@ -347,10 +347,10 @@ mod recovery_keys;
 pub mod recovery_health;
 mod jobs;
 /// "New folder from template", "Package as page" and `/deploy`: a folder of this computer as one page for a proxy of azproxy.
+mod new_website;
 mod page_deploy;
 mod page_send;
 /// The templates of "New folder from template": plain data, capped.
-mod page_templates;
 pub mod keys;
 /// The open folder's listing as it streams in, and the window of it the views build.
 pub mod listing;
@@ -401,6 +401,7 @@ mod ui_overlays;
 mod sync_lookup;
 mod ui_sidebar;
 mod ui_view;
+mod website_folder;
 /// The folder sync on worker threads, and what starts it.
 mod sync_jobs;
 /// The window's readings of the clock and the disk, fixed by a test build's script so that a picture is the same twice.
@@ -1243,6 +1244,8 @@ pub(crate) enum Popup {
         error: azul_appkit::l10n::Text,
         busy: bool,
     },
+    /// "New website": what it is made with, and its name (`new_website`).
+    NewWebsite(Box<new_website::Dialog>),
     /// "Send to admin": the form, and what became of the pages that were sent (`page_send`).
     PageSend(Box<page_send::Dialog>),
     /// Options > Drives > "Receipts": everything this computer paid, newest first, for any
@@ -1588,6 +1591,8 @@ pub(crate) struct DriveState {
     pub(crate) access: access::Seen,
     /// The repository of the folder in view (the address row's chip) and the quick switcher.
     pub git: ui_git::GitView,
+    /// Whether the open folder and the selected one are websites (`website_folder`).
+    pub website: website_folder::Looks,
     /// The repository's page of the open folder ([`forge_place`]).
     pub forge: forge_place::ForgeView,
     /// The command bar at the folder view's foot: its line, history and output.
@@ -2772,6 +2777,7 @@ pub(crate) fn go(
     // The repository's page gives way to the new place's rows.
     forge_place::place_changed(s);
     ui_git::place_changed(info, app, s);
+    website_folder::see_open(info, app, s);
     ui_sidebar::reveal_place(info, app, s);
     if s.place == Place::ThisPc {
         count_drive_roots(info, app, s);
@@ -2814,6 +2820,8 @@ pub(crate) fn refresh(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState)
         start_find(info, app, s);
         return;
     }
+    website_folder::see_open(info, app, s);
+    website_folder::see_selected(info, app, s);
     start_listing(info, app, s, true);
 }
 
@@ -3845,18 +3853,18 @@ pub(crate) extern "C" fn on_job_done(
             Err(e) => s.error(failed("azdrive-zip-failed", &e)),
         },
         Outcome::Page(done) => match done {
-            PageDone::Template(Ok(key)) => {
-                println!("AZDRIVE_DONE template {key}");
-                s.success(Phrase::new("azdrive-page-template-made").arg("name", key::last_segment(&key)));
-                s.selection.set(vec![key]);
-                changed_here(&mut info, &handle, s);
+            PageDone::Website(made) => {
+                if new_website::done(s, made) {
+                    changed_here(&mut info, &handle, s);
+                }
             }
-            PageDone::Template(Err(e)) => s.error(failed("azdrive-page-template-failed", &e)),
             PageDone::Send(done) => {
                 if page_send::done(s, *done) {
                     changed_here(&mut info, &handle, s);
                 }
             }
+            PageDone::Looked(folder, found) => website_folder::heard(&mut info, &handle, s, &folder, found),
+            PageDone::AzWorkspace(end) => website_folder::ended(s, end),
             PageDone::Page(made) => match *made {
                 Ok(made) => {
                     println!("AZDRIVE_DONE page {}", made.plan.out.display());
@@ -4709,6 +4717,7 @@ impl DriveState {
             bans: HashMap::new(),
             access: access::Seen::new(),
             git: ui_git::GitView::default(),
+            website: website_folder::Looks::default(),
             forge: forge_place::ForgeView::default(),
             command_bar: ui_command_bar::CommandBar::default(),
             archives: HashMap::new(),

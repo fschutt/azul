@@ -59,7 +59,7 @@ impl Transport for Net {
 fn two(dir: &TempDir) -> (Store, Store) {
     let (public, secret) = generate_control_key(&mut OsRng).unwrap();
     let (a, b) = (server(dir, "a", &public), server(dir, "b", &public));
-    let member = |name: &str, store: &Store, address: &str| Member { name: name.to_string(), id: fingerprint(&store.bridge_public().unwrap()), addresses: vec![address.parse().unwrap()], place: None, port: None };
+    let member = |name: &str, store: &Store, address: &str| Member { name: name.to_string(), id: fingerprint(&store.bridge_public().unwrap()), link: crate::fixtures::link_of(store), addresses: vec![address.parse().unwrap()], place: None, port: None };
     let list = ProxyList { network: "main".to_string(), serial: 1, issued: NOW, members: vec![member("a", &a, A), member("b", &b, B)] };
     let signed = sign(&list, &secret, NOW, &mut OsRng).unwrap();
     take_list(&a, &signed, NOW).unwrap();
@@ -292,7 +292,7 @@ fn a_version_is_not_taken_while_the_settings_of_its_site_do_not_come() {
 fn staged_two(dir: &TempDir) -> (Store, Store, Keyset, azul_crypto::sig::SigningKeys) {
     let (public, owner) = generate_control_key(&mut OsRng).unwrap();
     let (a, b) = (server(dir, "a", &public), server(dir, "b", &public));
-    let member = |name: &str, store: &Store, address: &str| Member { name: name.to_string(), id: fingerprint(&store.bridge_public().unwrap()), addresses: vec![address.parse().unwrap()], place: None, port: None };
+    let member = |name: &str, store: &Store, address: &str| Member { name: name.to_string(), id: fingerprint(&store.bridge_public().unwrap()), link: crate::fixtures::link_of(store), addresses: vec![address.parse().unwrap()], place: None, port: None };
     let list = ProxyList { network: "main".to_string(), serial: 1, issued: NOW, members: vec![member("a", &a, A), member("b", &b, B)] };
     let signed = sign(&list, &owner, NOW, &mut OsRng).unwrap();
     let keys = keyset();
@@ -504,7 +504,7 @@ fn a_version_that_was_taken_back_is_not_shown_while_the_other_peers_are_still_to
     let dir = TempDir::new("azproxy-catchup");
     let (public, owner) = generate_control_key(&mut OsRng).unwrap();
     let (a, b, c) = (server(&dir, "a", &public), server(&dir, "b", &public), server(&dir, "c", &public));
-    let member = |name: &str, store: &Store, address: &str| Member { name: name.to_string(), id: fingerprint(&store.bridge_public().unwrap()), addresses: vec![address.parse().unwrap()], place: None, port: None };
+    let member = |name: &str, store: &Store, address: &str| Member { name: name.to_string(), id: fingerprint(&store.bridge_public().unwrap()), link: crate::fixtures::link_of(store), addresses: vec![address.parse().unwrap()], place: None, port: None };
     let list = ProxyList { network: "main".to_string(), serial: 1, issued: NOW, members: vec![member("a", &a, A), member("b", &b, B), member("c", &c, C)] };
     let signed = sign(&list, &owner, NOW, &mut OsRng).unwrap();
     let keys = keyset();
@@ -573,7 +573,7 @@ fn a_site_whose_settings_did_not_come_is_taken_from_no_server() {
     let dir = TempDir::new("azproxy-catchup");
     let (public, owner) = generate_control_key(&mut OsRng).unwrap();
     let (a, b, c) = (server(&dir, "a", &public), server(&dir, "b", &public), server(&dir, "c", &public));
-    let member = |name: &str, store: &Store, address: &str| Member { name: name.to_string(), id: fingerprint(&store.bridge_public().unwrap()), addresses: vec![address.parse().unwrap()], place: None, port: None };
+    let member = |name: &str, store: &Store, address: &str| Member { name: name.to_string(), id: fingerprint(&store.bridge_public().unwrap()), link: crate::fixtures::link_of(store), addresses: vec![address.parse().unwrap()], place: None, port: None };
     let list = ProxyList { network: "main".to_string(), serial: 1, issued: NOW, members: vec![member("a", &a, A), member("b", &b, B), member("c", &c, C)] };
     let signed = sign(&list, &owner, NOW, &mut OsRng).unwrap();
     let keys = keyset();
@@ -640,7 +640,7 @@ fn a_new_server_takes_the_highest_version_and_the_next_one_when_that_does_not_co
     let dir = TempDir::new("azproxy-catchup");
     let (public, owner) = generate_control_key(&mut OsRng).unwrap();
     let (a, b, c) = (server(&dir, "a", &public), server(&dir, "b", &public), server(&dir, "c", &public));
-    let member = |name: &str, store: &Store, address: &str| Member { name: name.to_string(), id: fingerprint(&store.bridge_public().unwrap()), addresses: vec![address.parse().unwrap()], place: None, port: None };
+    let member = |name: &str, store: &Store, address: &str| Member { name: name.to_string(), id: fingerprint(&store.bridge_public().unwrap()), link: crate::fixtures::link_of(store), addresses: vec![address.parse().unwrap()], place: None, port: None };
     let list = ProxyList { network: "main".to_string(), serial: 1, issued: NOW, members: vec![member("a", &a, A), member("b", &b, B), member("c", &c, C)] };
     let signed = sign(&list, &owner, NOW, &mut OsRng).unwrap();
     let keys = keyset();

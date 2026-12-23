@@ -1,0 +1,30 @@
+{
+  "name": "website",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build"
+  },
+  "dependencies": {
+    "@analogjs/router": "3.0.1",
+    "@angular/common": "22.3.2",
+    "@angular/compiler": "22.3.2",
+    "@angular/core": "22.3.2",
+    "@angular/platform-browser": "22.3.2",
+    "@angular/platform-server": "22.3.2",
+    "@angular/router": "22.3.2",
+    "rxjs": "7.8.2",
+    "tslib": "2.9.1"
+  },
+  "devDependencies": {
+    "@analogjs/platform": "3.0.1",
+    "@analogjs/vite-plugin-angular": "3.0.1",
+    "@analogjs/vite-plugin-nitro": "3.0.1",
+    "@angular/build": "22.3.0",
+    "@angular/compiler-cli": "22.3.2",
+    "typescript": "6.0.3",
+    "vite": "8.4.2"
+  }
+}

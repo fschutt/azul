@@ -50,6 +50,8 @@ pub const DOMAIN: &str = "azproxy-pause-1";
 pub const MAX_BYTES: usize = 40 * 1024;
 /// The seconds after which a visitor's browser or a search engine may ask again.
 pub const RETRY_SECONDS: u64 = 600;
+/// Says that a 503 is the page of a pause and no fault of the server: a browser that keeps the site (`sw.js`) shows it then as well, and not what it kept.
+pub const PAUSED_HEADER: &str = "Azl-Paused";
 
 /// Whether a site is paused on the servers of a network.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -343,6 +345,7 @@ pub fn page(accept_language: Option<&str>, head_only: bool, now: u64) -> crate::
     let page = format!("<!doctype html><html lang=\"{language}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{title}</title><style>body{{font:1.1rem/1.5 system-ui,sans-serif;max-width:34rem;margin:18vh auto;padding:0 1.5rem}}h1{{font-size:1.5rem}}</style></head><body><h1>{title}</h1><p>{text}</p></body></html>");
     let mut response = crate::http::html(503, page.into_bytes(), now);
     response.headers.push(("Retry-After", RETRY_SECONDS.to_string()));
+    response.headers.push((PAUSED_HEADER, "1".to_string()));
     crate::http::never_stored(&mut response);
     response.send_body = !head_only;
     response

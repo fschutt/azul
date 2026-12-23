@@ -791,6 +791,8 @@ pub(crate) struct Ws {
     pub(crate) home: PathBuf,
     /// Raised when the window opens the workspace of another account: what was found for the one before is not put into this one.
     pub(crate) turn: u64,
+    /// What other programs want of this window, in the order in which they asked ([`crate::ws_waiting`]).
+    pub(crate) waiting: Vec<crate::ws_waiting::Order>,
     pub(crate) workspace: Workspace,
     pub(crate) limits: Limits,
     pub(crate) services: Services,
@@ -1059,6 +1061,7 @@ impl Ws {
         // the pasted key went with the drafts, and whoever comes back may have another one in the keychain
         crate::ws_cloudflare::saved_tokens_changed(self);
         self.databases_ui.clear_secret();
+        self.newsite_ui.closed();
         self.deploy_ui.forget_links();
         self.site_ui.keys.closed();
         self.site_ui.out.forget();
@@ -1094,6 +1097,7 @@ impl Ws {
         (next.watch, next.started, next.updates_ready) = (std::mem::take(&mut self.watch), self.started, self.updates_ready);
         // what still runs of the workspace before ends by itself; a window that closes now waits for it
         next.takes_over(self);
+        next.waiting = std::mem::take(&mut self.waiting);
         *self = next;
     }
 
@@ -1172,6 +1176,7 @@ impl Ws {
             home: dir.clone(),
             turn: 0,
             dir,
+            waiting: Vec::new(),
             onboarding_open: false,
             workspace,
             limits,
@@ -1295,13 +1300,14 @@ impl Ws {
         self.section = section;
         self.tab = 0;
         self.monitor.export = None;
-        self.readable = Field::None;
+        // what was typed or shown of a secret goes with its sheet
+        self.close_sheet();
         // a preview link is held until its sheet is gone, by whatever way
         crate::ws_host_deploy::closed(self);
         crate::ws_host_connect::closed(self);
+        self.newsite_ui.closed();
         // the token and the records of a domain are in memory only while its page is open
         self.zone_ui.forget();
-        self.sheet = Sheet::None;
         self.onboarding_open = false;
     }
 

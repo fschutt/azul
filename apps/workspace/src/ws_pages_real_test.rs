@@ -4,6 +4,7 @@
 
 use std::{path::PathBuf, sync::Arc};
 
+use azlin_sdt::framework::Framework;
 use azproxy::{
     home::{Home, ProxyRecord},
     outcome::{Answer, Cause, Left, Net, Reason, Sent},
@@ -16,19 +17,22 @@ use azul_storage::{
 };
 use azworkspace_core::{
     connect::NO_OWNER_KEY,
-    networks::{NetworkKind, NetworkSync},
+    databases::{DbAccess, Engine},
+    databases_backend::BindPlan,
+    networks::{self, Learned, MemberChange, NetworkKind, NetworkSync, NotYet},
     pages_approve::ApprovePlan,
     pages_backend::{PagesBackend, PagesError},
-    pages_net::{DeployPlan, DeploySource, PageTrouble, SitePlan, Smaller},
+    pages_net::{DeployPlan, DeploySource, FolderLook, FolderSetup, FolderSite, OutputFolder, PageTrouble, SitePages, SitePlan, Smaller, WorkflowFile, WorkflowPlan},
     secret_stores::Zeroizing,
+    stalwart_plan::Secret,
     words::Words,
 };
 
 use azproxy::firstrun::Do;
-use azworkspace_core::new_site::{DomainLook, OrderEnd, OrderWait};
+use azworkspace_core::new_site::{AppKind, DomainLook, MakePlan, MakeSecrets, OrderEnd, OrderWait, SiteFiles};
 
-use super::{approve_with, delivery_of, domain_look, link_of, order_end, same_parts, sites_of_listing, smaller_of, AzproxyPages, ServerAt};
-use crate::ws_connect_real::{AzproxyConnect, Ran};
+use super::{approve_with, delivery_of, domain_look, link_of, order_end, place_of, same_parts, sites_of_listing, smaller_of, took_it, with_certificate, AzproxyPages, Place, ServerAt};
+use crate::ws_connect_real::{notes_of, AzproxyConnect, Ran, LATER};
 
 /// A port on this computer that nothing listens on: an ssh to it is refused at once.
 const CLOSED_PORT: u16 = 9;
@@ -48,6 +52,7 @@ fn bench(name: &str, proxies: &[&str]) -> (TempDir, PathBuf, Arc<CountingKeyring
                 port: 8080,
                 // a list with one key for two servers is refused
                 bridge_public: vec![nr; 32],
+                link: azproxy::proxylist::LinkId::parse(&format!("{nr:02x}").repeat(48)).expect("96 digits"),
                 version: "v".to_string(),
                 object: None,
                 drive: None,
@@ -71,7 +76,7 @@ fn sync(name: &str, members: &[&str]) -> NetworkSync {
 }
 
 fn ran(status: i32, rows: &[(&str, Answer<()>)]) -> Ran {
-    Ran { status, rows: rows.iter().map(|(name, answer)| ((*name).to_string(), answer.clone())).collect(), out: Zeroizing::new(Vec::new()), why: "what azproxy said".to_string() }
+    Ran { status, rows: rows.iter().map(|(name, answer)| ((*name).to_string(), answer.clone())).collect(), out: Zeroizing::new(Vec::new()), why: "what azproxy said".to_string(), notes: Vec::new() }
 }
 
 fn silent(sent: Sent) -> Answer<()> {
@@ -83,23 +88,33 @@ fn names(list: &[&str]) -> Vec<String> {
 }
 
 #[test]
-fn a_network_is_made_to_match_in_the_home_of_azproxy_and_read_back() {
+fn a_change_of_a_network_is_made_in_the_home_of_azproxy_and_nothing_else_is() {
     let (_dir, home, _keyring, pages) = bench("pages-real-sync", &["web1", "web2", "web3"]);
-    let made = pages.sync_network(&sync("main", &["web1", "web2", "elsewhere"])).expect("made");
+    let members = || Home::new(home.clone()).network("main").unwrap().members;
+    let joined = |name: &str| MemberChange::Joined(name.to_string());
+    let made = pages.sync_network(&sync("main", &["web1"]), &joined("web1")).expect("made").delivery;
+    assert!(made.notes.iter().any(|note| note.contains("web1 did not say which server list of main it holds")), "{:?}", made.notes);
     // no server answers here: the network is made in the home, and each one is named that has not got the new list
-    assert_eq!((made.done, made.missed), (names(&[]), names(&["web1", "web2", "elsewhere"])), "a machine azproxy has no record of missed it too");
-    assert_eq!(Home::new(home.clone()).network("main").unwrap().members, names(&["web1", "web2"]));
-    let changed = pages.sync_network(&sync("main", &["web2", "web3"])).expect("changed");
-    assert_eq!((changed.done, changed.missed), (names(&[]), names(&["web2", "web3"])));
-    assert_eq!(Home::new(home).network("main").unwrap().members, names(&["web2", "web3"]));
+    assert_eq!((made.done, made.missed, members()), (names(&[]), names(&["web1"]), names(&["web1"])));
+    assert_eq!((pages.sent("main"), pages.sent("never-made")), (Ok(networks::Sent::NotYet(NotYet::Other)), Ok(networks::Sent::Yes)));
+    // the window does not show web1 and web2, which another computer put in: they stay, and the window is told
+    pages.sync_network(&sync("main", &["web1", "web2"]), &joined("web2")).expect("added");
+    let changed = pages.sync_network(&sync("main", &["web3"]), &joined("web3")).expect("added");
+    assert_eq!((changed.delivery.missed, members()), (names(&["web1", "web2", "web3"]), names(&["web1", "web2", "web3"])));
+    assert_eq!(changed.learned, Learned { joined: names(&["web1", "web2"]), left: Vec::new() });
+    let changed = pages.sync_network(&sync("main", &["elsewhere", "web2", "web3"]), &MemberChange::Left("web1".to_string())).expect("taken out");
+    assert_eq!((members(), changed.learned), (names(&["web2", "web3"]), Learned { joined: Vec::new(), left: names(&["elsewhere"]) }));
     assert_eq!(pages.read_networks().unwrap(), vec![sync("main", &["web2", "web3"])]);
-    assert!(matches!(pages.sync_network(&sync("other", &["nobody"])), Err(PagesError::Unreachable)), "no machine of it is known");
+    // it is out already: that is what the person asked for
+    pages.sync_network(&sync("main", &["web2", "web3"]), &MemberChange::Left("web1".to_string())).expect("out as before");
+    assert!(!home.join("lists/main.txt").exists(), "no list was signed while no server answered");
+    assert_eq!(pages.sync_network(&sync("other", &["nobody"]), &joined("nobody")), Err(PagesError::Unreachable), "this computer has no login for it");
 }
 
 #[test]
 fn a_server_that_does_not_answer_is_unreachable_and_nothing_is_signed() {
     let (_dir, _home, keyring, pages) = bench("pages-real-down", &["web1"]);
-    pages.sync_network(&sync("main", &["web1"])).expect("made");
+    pages.sync_network(&sync("main", &["web1"]), &MemberChange::Joined("web1".to_string())).expect("made");
     let before = keyring.counts().1;
     assert!(matches!(pages.read_sites("main"), Err(PagesError::Unreachable)), "{:?}", pages.read_sites("main"));
     assert!(matches!(pages.read_sites("nothing"), Err(PagesError::Failed(_))), "no such network");
@@ -109,7 +124,7 @@ fn a_server_that_does_not_answer_is_unreachable_and_nothing_is_signed() {
 #[test]
 fn a_folder_is_not_packed_without_the_owner_key_and_no_key_is_made() {
     let (dir, _home, keyring, pages) = bench("pages-real-no-key", &["web1"]);
-    pages.sync_network(&sync("main", &["web1"])).expect("made");
+    pages.sync_network(&sync("main", &["web1"]), &MemberChange::Joined("web1".to_string())).expect("made");
     let before = keyring.names();
     let plan = DeployPlan { site: SitePlan { page: "page-1".to_string(), network: "main".to_string(), host: "www.example.org".to_string() }, version: 1, smaller: None, staged: false };
     let folder = DeploySource::Folder(dir.path().join("site").display().to_string());
@@ -118,6 +133,77 @@ fn a_folder_is_not_packed_without_the_owner_key_and_no_key_is_made() {
         other => panic!("{other:?}"),
     }
     assert_eq!(keyring.names(), before, "no other key in the keyring");
+}
+
+#[test]
+fn a_folder_is_read_and_a_site_that_is_not_built_is_refused_before_a_key_is_asked_for() {
+    let (dir, _home, keyring, pages) = bench("pages-real-look", &["web1"]);
+    pages.sync_network(&sync("main", &["web1"]), &MemberChange::Joined("web1".to_string())).expect("made");
+    let sites = dir.path().join("sites");
+    let blog = sites.join("blog");
+    std::fs::create_dir_all(blog.join("content")).unwrap();
+    std::fs::write(blog.join("hugo.toml"), "title = 'Blog'\n").unwrap();
+    let path = blog.display().to_string();
+    assert_eq!(pages.look_folder(&path).unwrap(), FolderLook::Sites(vec![FolderSite { framework: Framework::Hugo, name: "Hugo".to_string(), output: OutputFolder::Named("public".to_string()), pages: SitePages::NotMade }]));
+    let plan = DeployPlan { site: SitePlan { page: "page-1".to_string(), network: "main".to_string(), host: "blog.example.org".to_string() }, version: 1, staged: false, smaller: None };
+    let before = keyring.counts();
+    match pages.deploy(&plan, &DeploySource::Project { folder: path.clone(), framework: Framework::Hugo, output: OutputFolder::Named("public".to_string()) }) {
+        Err(PagesError::Refused(words)) => assert_eq!(words.key, "azworkspace-pages-deploy-not-built"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(keyring.counts(), before);
+    std::fs::write(blog.join("azproxy.json"), "{}").unwrap();
+    assert_eq!(pages.look_folder(&path).unwrap(), FolderLook::HasSiteFile { workflow: None, address: None, setup: None });
+    assert_eq!(pages.look_folder(&sites.display().to_string()).unwrap(), FolderLook::Sites(vec![FolderSite { framework: Framework::Hugo, name: "Hugo in blog".to_string(), output: OutputFolder::Named("blog/public".to_string()), pages: SitePages::NotMade }]));
+    for path in ["/nowhere/at/all", "/", &dir.path().display().to_string()] {
+        assert!(matches!(pages.look_folder(path), Err(PagesError::Failed(_))), "{path}: not there, or the home of the person lies in it");
+    }
+}
+
+#[test]
+fn the_sentences_beside_an_answer_are_kept_and_what_is_too_much_is_counted() {
+    assert_eq!(notes_of("azproxy: one\nwrote x\nazproxy: two\n"), ["one", "two"]);
+    let many = "azproxy: x\n".repeat(53);
+    let notes = notes_of(&many);
+    assert_eq!((notes.len(), notes[50].as_str()), (51, "3 more lines"));
+}
+
+/// An address of somebody, and not one of an example.
+const HERE: &str = "docs.kestrel.test";
+
+#[test]
+fn the_workflow_of_a_project_is_written_into_its_repository_and_a_reason_has_its_words() {
+    let (dir, _home, _keyring, pages) = bench("pages-real-workflow", &["web1"]);
+    let docs = dir.path().join("sites/docs");
+    std::fs::create_dir_all(docs.join("docs")).unwrap();
+    std::fs::write(docs.join("mkdocs.yml"), "site_name: Docs\n").unwrap();
+    let plan = |framework: Framework, output: &str| WorkflowPlan { folder: docs.display().to_string(), host: HERE.to_string(), framework: Some(framework), output: OutputFolder::Named(output.to_string()) };
+    let refused = |plan: &WorkflowPlan| match pages.write_workflow(plan) {
+        Err(PagesError::Refused(words)) => words.key,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(refused(&plan(Framework::MkDocs, "site")), "azworkspace-pages-workflow-no-repository");
+    std::fs::create_dir_all(docs.join(".git")).unwrap();
+    std::fs::write(docs.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    assert_eq!(refused(&plan(Framework::Hugo, "public")), "azworkspace-pages-workflow-no-program");
+    std::fs::write(docs.join("docs/_redirects"), "/shop /pay 302 Country=de\n").unwrap();
+    let WorkflowFile { path, notes } = pages.write_workflow(&plan(Framework::MkDocs, "site")).unwrap();
+    assert!(notes.iter().any(|note| note.starts_with("_redirects line 1 (/shop) is not used")), "{notes:?}");
+    assert!(path.ends_with(".github/workflows/pages.yml") && std::path::Path::new(&path).is_file(), "{path}");
+    assert_eq!(pages.look_folder(&docs.display().to_string()).unwrap(), FolderLook::HasSiteFile { workflow: None, address: Some(HERE.to_string()), setup: None }, "it has one");
+    assert_eq!(refused(&plan(Framework::MkDocs, "site")), "azworkspace-pages-workflow-there");
+    // one that was removed is written again, and azproxy finds the framework by itself
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(pages.look_folder(&docs.display().to_string()).unwrap(), FolderLook::HasSiteFile { workflow: Some(Framework::MkDocs), address: Some(HERE.to_string()), setup: None });
+    let again = WorkflowPlan { framework: None, output: OutputFolder::NotSaid, ..plan(Framework::MkDocs, "site") };
+    assert_eq!(pages.write_workflow(&again).unwrap().path, path);
+    // what azproxy says of the files is there also when no workflow comes of it
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir_all(docs.join("site")).unwrap();
+    std::fs::write(docs.join("site/_redirects"), "/a /b\n").unwrap();
+    let other = WorkflowPlan { host: "other.example.org".to_string(), ..again };
+    let failed = pages.write_workflow(&other).unwrap_err();
+    assert!(failed.log_text().is_some_and(|text| text.contains("other.example.org")) && failed.notes().iter().any(|note| note.contains("site/_redirects")), "{failed:?}");
 }
 
 #[test]
@@ -300,7 +386,7 @@ fn the_file_goes_only_to_servers_that_took_the_approval() {
 
 #[test]
 fn the_end_of_a_setup_is_the_tag_of_azproxy_and_a_strange_one_is_not_good() {
-    let ran = |status: i32, out: &str, why: &str| Ran { status, rows: Vec::new(), out: Zeroizing::new(out.as_bytes().to_vec()), why: why.to_string() };
+    let ran = |status: i32, out: &str, why: &str| Ran { status, rows: Vec::new(), out: Zeroizing::new(out.as_bytes().to_vec()), why: why.to_string(), notes: Vec::new() };
     let said = |stage: &str, said: &str| {
         let out = format!("vps1: took it\n{}\n", serde_json::json!({ "site": "shop.example.org", "do": "setup", "setup": stage, "said": said }));
         order_end(&ran(1, &out, "exit 1"), "shop.example.org", Do::Setup)
@@ -309,6 +395,7 @@ fn the_end_of_a_setup_is_the_tag_of_azproxy_and_a_strange_one_is_not_good() {
     assert_eq!(said("was-there", ""), Ok(OrderEnd::WasThere));
     assert_eq!(said("waits-database", ""), Ok(OrderEnd::Waits(OrderWait::Database)));
     assert_eq!(said("waits-other-server", ""), Ok(OrderEnd::Waits(OrderWait::Server)));
+    assert_eq!(said("waits-look", ""), Ok(OrderEnd::Waits(OrderWait::Answer)));
     assert_eq!(said("no-answer-maybe-done", ""), Ok(OrderEnd::NoAnswer));
     assert_eq!(said("no-answer-not-sent", ""), Err(PagesError::Unreachable));
     assert_eq!(said("refused-step", "the package has no theme x"), Err(PagesError::Refused(Words::new("azworkspace-newsite-setup-failed").arg("why", "the package has no theme x"))));
@@ -322,6 +409,41 @@ fn the_end_of_a_setup_is_the_tag_of_azproxy_and_a_strange_one_is_not_good() {
     assert!(!same_parts(r#"{"language":"de","database":"small"}"#, r#"{"language":"de","database":"outside"}"#) && !same_parts("{", "{"));
 }
 
+/// A server that is off does not stop a new site, and one that cannot use the database does.
+#[test]
+fn a_call_for_the_database_is_done_when_every_server_that_is_there_did_it() {
+    let refused = || Answer::Refused(Reason::new(Cause::DatabaseCheck, "access denied"));
+    assert!(took_it(&ran(0, &[])) && took_it(&ran(0, &[("web1", Answer::Done(()))])));
+    assert!(took_it(&ran(LATER, &[("web1", Answer::Done(())), ("web2", silent(Sent::No))])));
+    for rows in [vec![], vec![("web1", silent(Sent::No))], vec![("web1", Answer::Done(())), ("web2", refused())]] {
+        assert!(!took_it(&ran(LATER, &rows)), "{rows:?}");
+    }
+    assert!(!took_it(&ran(1, &[("web1", Answer::Done(()))])), "it failed at something else");
+}
+
+/// A site that answers is never given another database.
+#[test]
+fn the_place_of_a_new_site_is_free_begun_or_taken() {
+    let sites = |name: &str, sites| ProxySites { proxy: name.to_string(), address: "a".to_string(), sites, memory: None, peers: None, disk: None };
+    let shop = |live: bool, staged: &[u64], app: Option<Word>| {
+        let mut one = site("shop.example.org", 1, staged);
+        one.live = one.live.filter(|_| live);
+        one.services.app = app.map(|word| ServiceState::new(1, word, 1, ""));
+        one
+    };
+    let place = |proxies: Vec<ProxySites>| place_of(&serde_json::to_vec(&Listing { proxies }.to_json()).unwrap(), "shop.example.org");
+    let one = |site: SiteInfo| place(vec![sites("web1", Ok(vec![site]))]);
+    assert_eq!(place(vec![sites("web1", Ok(vec![site("blog.example.org", 1, &[])]))]), Ok(Place::Free));
+    assert_eq!(one(shop(false, &[], None)), Ok(Place::Free), "only its settings are there");
+    assert_eq!((one(shop(false, &[1], None)), one(shop(true, &[], Some(Word::Unset)))), (Ok(Place::Begun), Ok(Place::Begun)));
+    for app in [Some(Word::Ready), Some(Word::Starting), Some(Word::NotSaid), Some(Word::Failed), None] {
+        assert_eq!(one(shop(true, &[], app)), Ok(Place::Stands), "{app:?}");
+    }
+    let two = |first: SiteInfo, second: SiteInfo| place(vec![sites("web1", Ok(vec![first])), sites("web2", Ok(vec![second])), sites("web3", Err("refused".to_string()))]);
+    assert_eq!(two(shop(true, &[], Some(Word::Unset)), shop(true, &[], Some(Word::Ready))), Ok(Place::Stands), "one server shows it");
+    assert_eq!(place(vec![sites("web1", Err("refused".to_string()))]), Err(PagesError::Unreachable));
+}
+
 #[test]
 fn a_domain_is_here_elsewhere_or_not_there_yet() {
     let ip = |text: &str| text.parse::<std::net::IpAddr>().unwrap();
@@ -333,6 +455,18 @@ fn a_domain_is_here_elsewhere_or_not_there_yet() {
     for nothing in [Ok(Vec::new()), Err("not found".to_string())] {
         assert_eq!(domain_look(&nothing, &here), DomainLook::NotFound);
     }
+}
+
+#[test]
+fn a_site_without_a_certificate_is_not_open_yet() {
+    let list = |one: &str, two: &str| format!(r#"{{"proxies":[{{"name":"vps1","sites":[{{"host":"shop.example.org","certificate":{one}}}]}},{{"name":"vps2","sites":[{{"host":"shop.example.org","certificate":{two}}}]}}]}}"#);
+    let (none, own, serving) = (r#"{"state":"none"}"#, r#"{"state":"none","self_signed":true}"#, r#"{"state":"serving"}"#);
+    let look = |list: &str, servers: &[&str]| with_certificate(DomainLook::Here, list.as_bytes(), &servers.iter().map(ToString::to_string).collect::<Vec<_>>(), "shop.example.org");
+    assert_eq!(look(&list(none, own), &["vps1", "vps2"]), DomainLook::NoCertificate);
+    assert_eq!(look(&list(none, serving), &["vps1", "vps2"]), DomainLook::Here, "one of them has it");
+    assert_eq!(look(&list(none, none), &["vps1", "vps2", "vps3"]), DomainLook::Here, "a silent server may have it");
+    assert_eq!(look("", &["vps1"]), DomainLook::Here);
+    assert_eq!(with_certificate(DomainLook::NotFound, list(none, none).as_bytes(), &["vps1".to_string()], "shop.example.org"), DomainLook::NotFound);
 }
 
 #[test]
@@ -350,4 +484,70 @@ fn the_file_of_a_folder_says_what_is_made_smaller() {
     assert_eq!(smaller_of(&folder).unwrap(), [Smaller::Texts, Smaller::Copies]);
     file(", \"optimise\": 1");
     assert!(matches!(smaller_of(&folder), Err(PagesError::Failed(_))));
+}
+
+/// The folder of a WordPress that AzDrive made: the form knows its title and its language, the site gets the address that is typed, and the
+/// values of the setup do not go into the folder.
+#[test]
+fn a_new_site_from_a_folder_takes_the_folder_as_it_is() {
+    let (dir, _home, _keyring, pages) = bench("pages-real-folder-site", &["web1"]);
+    pages.sync_network(&sync("main", &["web1"]), &MemberChange::Joined("web1".to_string())).expect("made");
+    let own = dir.path().join("my shop");
+    let starter = azlin_sdt::starters::STARTERS.iter().find(|starter| starter.id() == "wordpress").expect("WordPress");
+    for (path, text) in starter.render("My shop", "de_DE_formal").into_iter().chain([("app/wp-login.php".to_string(), "<?php".to_string())]) {
+        let at = own.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    let folder = own.display().to_string();
+    let look = || pages.look_folder(&folder).unwrap();
+    let setup = FolderSetup { title: "My shop".to_string(), language: "de_DE_formal".to_string() };
+    assert_eq!(look(), FolderLook::HasSiteFile { workflow: None, address: None, setup: Some(setup.clone()) }, "the address of the template is nobody's");
+    let bind = BindPlan { host: "shop.kestrel.test".to_string(), alias: "main".to_string(), engine: Engine::MySql, url: "mysql://wp@db.kestrel.test/wp".to_string(), access: DbAccess::ReadWrite, secret_name: None };
+    let plan = MakePlan { kind: AppKind::WordPress, files: SiteFiles::Folder(folder.clone()), host: "shop.kestrel.test".to_string(), network: "main".to_string(), proxies: names(&["web1"]), title: "My shop".to_string(), admin: "ada".to_string(), email: "ada@kestrel.test".to_string(), language: "de_DE_formal".to_string(), database: bind };
+    let secrets = MakeSecrets { database: Secret::new("Kestrel-Lagoon-7") };
+    // no server answers: nobody knows whether the address is free, and the folder stays as it is
+    assert_eq!(pages.make_site(&plan, &secrets, &|_| {}).unwrap_err(), PagesError::Unreachable);
+    assert_eq!(look(), FolderLook::HasSiteFile { workflow: None, address: None, setup: Some(setup.clone()) });
+    // an earlier try got the app from its makers
+    let sites = dir.path().join("Azlin Sites");
+    std::fs::create_dir_all(sites.join("shop.kestrel.test")).unwrap();
+    std::fs::write(sites.join("shop.kestrel.test/setup.json"), plan.setup_json()).unwrap();
+    let before = std::fs::read_to_string(own.join("setup.json")).unwrap();
+    pages.take_folder(&own, "shop.kestrel.test", &sites).unwrap();
+    assert_eq!(look(), FolderLook::HasSiteFile { workflow: None, address: Some("shop.kestrel.test".to_string()), setup: Some(setup) });
+    assert_eq!(std::fs::read_to_string(own.join("setup.json")).unwrap(), before);
+    assert!(!sites.join("shop.kestrel.test/setup.json").exists(), "a later site that is made without the folder starts anew");
+    // what the folder says beside the form goes into the setup
+    std::fs::write(own.join("setup.json"), r#"{"title": "Old", "public": false}"#).unwrap();
+    let values: serde_json::Value = serde_json::from_str(&AzproxyPages::setup_of(&plan).unwrap()).unwrap();
+    assert_eq!((values["title"].as_str(), values["public"].as_bool()), (Some("My shop"), Some(false)));
+    std::fs::write(own.join("setup.json"), "{").unwrap();
+    assert!(matches!(AzproxyPages::setup_of(&plan), Err(PagesError::Refused(words)) if words.key == "azworkspace-newsite-setup-broken"));
+    // what the step would refuse at the end is said before anything is sent, and a password is written nowhere
+    for (text, key, name) in [
+        (r#"{"password": "Kestrel-Lagoon-7"}"#, "azworkspace-newsite-setup-password", None),
+        (r#"{"timezone": 2}"#, "azworkspace-newsite-setup-value", Some("timezone")),
+        (r#"{"colour": "red"}"#, "azworkspace-newsite-setup-value", Some("colour")),
+    ] {
+        std::fs::write(own.join("setup.json"), text).unwrap();
+        let wanted = name.iter().fold(Words::new(key), |words, name| words.arg("name", name));
+        assert_eq!(pages.make_site(&plan, &secrets, &|_| {}).unwrap_err(), PagesError::Refused(wanted));
+        assert!(!sites.join("shop.kestrel.test.setup.json").exists());
+    }
+    // an earlier try made the folder itself, and the person put a theme into it
+    let fetched = sites.join("shop.kestrel.test");
+    for file in ["azproxy.json", "setup.json"] {
+        std::fs::copy(own.join(file), fetched.join(file)).unwrap();
+    }
+    pages.take_folder(&fetched, "shop.kestrel.test", &sites).unwrap();
+    assert!(fetched.join("setup.json").exists());
+    // two addresses are the choice of a person
+    let site_file = std::fs::read_to_string(own.join("azproxy.json")).unwrap().replace("\"shop.kestrel.test\"", "\"www.kestrel.test\", \"kestrel.test\"");
+    std::fs::write(own.join("azproxy.json"), &site_file).unwrap();
+    assert!(matches!(pages.take_folder(&own, "new.kestrel.test", &sites), Err(PagesError::Refused(words)) if words.key == "azworkspace-newsite-folder-other"));
+    pages.take_folder(&own, "kestrel.test", &sites).unwrap();
+    assert_eq!(std::fs::read_to_string(own.join("azproxy.json")).unwrap(), site_file);
+    // the folder with azproxy's keys in it is no site
+    assert!(matches!(pages.take_folder(dir.path(), "shop.kestrel.test", &sites), Err(PagesError::Failed(_))));
 }

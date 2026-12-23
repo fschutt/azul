@@ -210,6 +210,10 @@ fn a_deploy_says_the_next_number_and_whether_the_version_waits() {
     assert_eq!(plans[0].command(&DeploySource::Folder("my site".to_string())), "azproxy deploy 'my site' --network main --site www.example.org --version 4");
     assert_eq!(plans[0].command(&DeploySource::Sdt("Site.sdt".to_string())), "azproxy deploy Site.sdt --network main --site www.example.org");
     assert_eq!(DeploySource::Sdt("Site.sdt".to_string()).path(), "Site.sdt");
+    let project = |output: &str| DeploySource::Project { folder: "blog".to_string(), framework: Framework::Astro, output: OutputFolder::typed(output) };
+    assert_eq!(plans[0].command(&project("my dist")), "azproxy deploy blog --network main --site www.example.org --framework astro --output 'my dist' --version 4");
+    assert_eq!(plans[0].command(&project("")), "azproxy deploy blog --network main --site www.example.org --framework astro --version 4");
+    assert_eq!(project("").path(), "blog");
     ws.note_page_mode(&page, true).expect("staged");
     assert!(ws.plan_page_deploy(&c, &page).expect("a plan")[0].staged, "a page that holds versions back");
 }

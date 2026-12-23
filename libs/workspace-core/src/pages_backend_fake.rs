@@ -12,15 +12,17 @@ use std::{
     sync::{Mutex, MutexGuard, PoisonError},
 };
 
+use azlin_sdt::framework::Framework;
+
 use crate::{
     admin_model::Workspace,
-    networks::{NetworkKind, NetworkSync, DEFAULT_MEMORY_MB, DEFAULT_SURGE_HEADROOM_MB},
-    new_site::{DomainLook, MadePassword, MadeSite, OrderEnd, MakePlan, MakeSecrets, MakeStep, PasswordPlan},
+    networks::{Learned, MemberChange, NetworkKind, NetworkSync, NotYet, Sent, DEFAULT_MEMORY_MB, DEFAULT_SURGE_HEADROOM_MB},
+    new_site::{DomainLook, MadePassword, MadeSite, OrderEnd, MakePlan, MakeSecrets, MakeStep, PasswordPlan, SiteBinding, SiteFiles},
     page_file::{PageFile, PushPlan, PushStep},
     pages::PageMode,
     pages_approve::ApprovePlan,
-    pages_backend::{Delivery, PagesBackend, PagesError, PreviewLink, ProxySite, SiteReport},
-    pages_net::{version_number, DeployPlan, DeploySource, MemoryPlan, ModePlan, PinPlan, PreviewPlan, RolloutPlan, SitePlan, Smaller},
+    pages_backend::{Delivery, PagesBackend, PagesError, PreviewLink, ProxySite, SiteReport, Synced},
+    pages_net::{version_number, DeployPlan, DeploySource, FolderLook, FolderSetup, FolderSite, MemoryPlan, ModePlan, OutputFolder, PinPlan, PreviewPlan, RolloutPlan, SitePages, SitePlan, Smaller, WorkflowFile, WorkflowPlan},
     secret_stores::Zeroizing,
     stalwart_plan::Secret,
     words::Words,
@@ -83,6 +85,8 @@ struct World {
     now: u64,
     token: u32,
     networks: BTreeMap<String, Vec<String>>,
+    /// The networks with a change that no machine knows of.
+    waits: BTreeSet<String>,
     machines: BTreeMap<String, Machine>,
     fail: Option<PagesError>,
     calls: Vec<String>,
@@ -345,9 +349,13 @@ impl PagesBackend for FakePages {
         })
     }
 
-    /// A site whose database has the word `old` in its address was there before; the domain of one whose address begins with `new.` is not there yet.
+    /// A site whose database has the word `old` in its address was there before; the domain of one whose address begins with `new.` is not there yet, and one with `bare.` has no certificate.
     fn make_site(&self, plan: &MakePlan, _secrets: &MakeSecrets, on: &(dyn Fn(MakeStep) + Sync)) -> Result<MadeSite, PagesError> {
-        self.world().start(format!("make {} on {}", plan.host, plan.network))?;
+        let from = match &plan.files {
+            SiteFiles::Fetched => String::new(),
+            SiteFiles::Folder(folder) => format!(" from {folder}"),
+        };
+        self.world().start(format!("make {} on {}{from}", plan.host, plan.network))?;
         for step in MakeStep::ALL {
             on(step);
         }
@@ -357,7 +365,7 @@ impl PagesBackend for FakePages {
         let push = PushPlan { path, host: plan.host.clone(), network: plan.network.clone(), proxies: plan.proxies.clone(), version: file.version, publisher: file.publisher.clone() };
         let delivery = self.push_file(&push, &|_, _| {})?;
         let was_there = plan.database.url.contains("old");
-        Ok(MadeSite { file, delivery, end: if was_there { OrderEnd::WasThere } else { OrderEnd::Done }, password: Secret::new(SAMPLE_PASSWORD), domain: if plan.host.starts_with("new.") { DomainLook::NotFound } else { DomainLook::Here } })
+        Ok(MadeSite { file, delivery, end: if was_there { OrderEnd::WasThere } else { OrderEnd::Done }, password: Secret::new(SAMPLE_PASSWORD), domain: if plan.host.starts_with("new.") { DomainLook::NotFound } else if plan.host.starts_with("bare.") { DomainLook::NoCertificate } else { DomainLook::Here }, binding: SiteBinding::OfTheForm })
     }
 
     fn new_password(&self, plan: &PasswordPlan) -> Result<MadePassword, PagesError> {
@@ -365,17 +373,36 @@ impl PagesBackend for FakePages {
         Ok(MadePassword { end: OrderEnd::Done, password: Secret::new(SAMPLE_PASSWORD) })
     }
 
-    fn sync_network(&self, sync: &NetworkSync) -> Result<Delivery, PagesError> {
+    fn sync_network(&self, sync: &NetworkSync, change: &MemberChange) -> Result<Synced, PagesError> {
         let mut world = self.world();
         world.start(format!("sync {} ({})", sync.name, sync.members.join(" ")))?;
-        world.networks.insert(sync.name.clone(), sync.members.clone());
-        for name in &sync.members {
+        let before = world.networks.get(&sync.name).cloned().unwrap_or_default();
+        let members = world.networks.entry(sync.name.clone()).or_insert_with(|| sync.members.clone());
+        match change {
+            MemberChange::Made => {}
+            MemberChange::Joined(name) if members.contains(name) => {}
+            MemberChange::Joined(name) => members.push(name.clone()),
+            MemberChange::Left(name) => members.retain(|member| member != name),
+        }
+        let members = members.clone();
+        for name in &members {
             world.machines.entry(name.clone()).or_default();
         }
-        if sync.members.is_empty() {
-            return Ok(Delivery::default());
+        let mut all = members.clone();
+        all.extend(before.into_iter().filter(|name| !members.contains(name)));
+        if !all.is_empty() && all.iter().all(|name| world.machines.get(name).is_some_and(|machine| machine.health == Health::Down)) {
+            // nobody knows of it, so a machine that was taken out is still in
+            world.networks.insert(sync.name.clone(), all.clone());
+            world.waits.insert(sync.name.clone());
+            return Ok(Synced { delivery: Delivery { missed: members, ..Delivery::default() }, learned: Learned::of(&sync.members, &all) });
         }
-        world.fan_out(&sync.name, |_, _| Ok(()))
+        world.waits.remove(&sync.name);
+        let delivery = if members.is_empty() { Delivery::default() } else { world.fan_out(&sync.name, |_, _| Ok(()))? };
+        Ok(Synced { delivery, learned: Learned::of(&sync.members, &members) })
+    }
+
+    fn sent(&self, name: &str) -> Result<Sent, PagesError> {
+        Ok(if self.world().waits.contains(name) { Sent::NotYet(NotYet::Other) } else { Sent::Yes })
     }
 
     fn read_networks(&self) -> Result<Vec<NetworkSync>, PagesError> {
@@ -408,13 +435,44 @@ impl PagesBackend for FakePages {
             .collect())
     }
 
+    /// The words of the path say what lies there: `astro`, `two`, `php`, `other`, `gone`, and `new` for pages that are not made; every other folder has its `azproxy.json`: `source` is one with the
+    /// sources beside it, `wordpress` one that is set up on the servers, `named` one with an address.
+    fn look_folder(&self, folder: &str) -> Result<FolderLook, PagesError> {
+        let site = |framework: Framework, name: &str, output: &str| FolderSite { framework, name: name.to_string(), output: OutputFolder::Named(output.to_string()), pages: if folder.contains("new") { SitePages::NotMade } else { SitePages::Made } };
+        let has = |word: &str| folder.contains(word);
+        if has("gone") {
+            return Err(PagesError::Failed(format!("{folder}: not found")));
+        }
+        Ok(if has("astro") {
+            FolderLook::Sites(vec![site(Framework::Astro, "Astro 5.1.0", "dist")])
+        } else if has("two") {
+            FolderLook::Sites(vec![site(Framework::Astro, "Astro 5.1.0 in blog", "blog/dist"), site(Framework::MkDocs, "MkDocs in docs", "docs/site")])
+        } else if has("php") {
+            FolderLook::Php("WordPress".to_string())
+        } else if has("other") {
+            FolderLook::NoneKnown
+        } else {
+            let setup = has("wordpress").then(|| FolderSetup { title: "Kestrel".to_string(), language: "de_DE_formal".to_string() });
+            FolderLook::HasSiteFile { workflow: has("source").then_some(Framework::Astro), address: has("named").then(|| "www.kestrel.test".to_string()), setup }
+        })
+    }
+
+    fn write_workflow(&self, plan: &WorkflowPlan) -> Result<WorkflowFile, PagesError> {
+        Ok(WorkflowFile { path: format!("{}/.github/workflows/pages.yml", plan.folder), notes: vec!["_redirects line 2 (/shop) is not used".to_string()] })
+    }
+
     fn smaller(&self, _folder: &str) -> Result<Vec<Smaller>, PagesError> {
         Ok(self.world().smaller.clone().unwrap_or_else(|| Smaller::ALL.to_vec()))
     }
 
     fn deploy(&self, plan: &DeployPlan, source: &DeploySource) -> Result<Delivery, PagesError> {
         let mut world = self.world();
-        world.start(format!("deploy {} v{} to {} ({})", plan.site.host, plan.version, plan.site.network, if matches!(source, DeploySource::Folder(_)) { "folder" } else { "sdt" }))?;
+        let from = match source {
+            DeploySource::Folder(_) => "folder",
+            DeploySource::Project { framework, .. } => framework.id(),
+            DeploySource::Sdt(_) => "sdt",
+        };
+        world.start(format!("deploy {} v{} to {} ({from})", plan.site.host, plan.version, plan.site.network))?;
         if plan.smaller.is_some() {
             world.smaller.clone_from(&plan.smaller);
         }

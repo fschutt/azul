@@ -756,12 +756,27 @@ fn parse_generated(root: &Rd<'_>, files: &Table, marker_line: u32) -> Result<Gen
     Ok(Generated { version, built_at, valid_until, generator: generator.to_string(), site_id, suite, publisher, files: rows })
 }
 
-/// Chains of redirects: a loop, or more than [`MAX_REDIRECT_CHAIN`] steps, is refused. The packager follows each rule from a path it
-/// matches (the star and every `:name` taken as `x`).
+/// A redirect that sends visitors in a circle, or on a way that is too long.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BadChain {
+    /// The place of the redirect in the list, from 0.
+    pub at: usize,
+    pub why: String,
+}
+
+/// Chains of redirects: a loop, or more than [`MAX_REDIRECT_CHAIN`] steps, is refused.
 fn check_redirect_chains(redirects: &[Redirect]) -> Result<()> {
+    follow_redirects(redirects).map_err(|chain| problem("sdt-toml-route", &format!("[[redirect]] {}", chain.at + 1), 0, chain.why))
+}
+
+/// Follows each redirect from a path it matches (the star and every `:name` taken as `x`).
+///
+/// # Errors
+///
+/// The first redirect from which the way does not end.
+pub fn follow_redirects(redirects: &[Redirect]) -> std::result::Result<(), BadChain> {
     let rules: Vec<(Pattern, &Redirect)> = redirects.iter().filter_map(|redirect| Pattern::parse(&redirect.from).ok().map(|pattern| (pattern, redirect))).collect();
     for (at, (pattern, _)) in rules.iter().enumerate() {
-        let label = format!("[[redirect]] {}", at + 1);
         let mut path = probe(pattern);
         let mut seen = vec![path.clone()];
         for step in 0..=MAX_REDIRECT_CHAIN {
@@ -772,10 +787,10 @@ fn check_redirect_chains(redirects: &[Redirect]) -> Result<()> {
                 break;
             }
             if seen.contains(&next) {
-                return Err(problem("sdt-toml-route", &label, 0, format!("{path} and {next} send visitors to each other (a loop of {}): change one target", seen.len())));
+                return Err(BadChain { at, why: format!("{path} and {next} send visitors to each other (a loop of {}): change one target", seen.len()) });
             }
             if step == MAX_REDIRECT_CHAIN {
-                return Err(problem("sdt-toml-route", &label, 0, format!("{} redirects follow each other from {}, and the most is {MAX_REDIRECT_CHAIN}: point the first one at the last target", step + 1, seen[0])));
+                return Err(BadChain { at, why: format!("{} redirects follow each other from {}, and the most is {MAX_REDIRECT_CHAIN}: point the first one at the last target", step + 1, seen[0]) });
             }
             seen.push(next.clone());
             path = next;
@@ -889,6 +904,7 @@ pub(crate) fn from_table(table: &Table, marker_line: u32, options: &Options) -> 
     let run = run_table.as_ref().map(run::parse_run).transpose()?;
     let health = root.table_opt("health", &HEALTH_KEYS)?.map(|rd| run::parse_health(&rd)).transpose()?;
     let app_cache = root.table_opt("app_cache", &APP_CACHE_KEYS)?.map(|rd| run::parse_app_cache(&rd)).transpose()?;
+    run::check_cookies(&root, run.as_ref(), app_cache.as_ref())?;
     let relay = root.table_opt("relay", &RELAY_KEYS)?.map(|rd| run::parse_relay(&rd)).transpose()?;
     let deploy = parse_deploy(&root)?;
     // A proxy of before refuses a key it does not know, so the file has to say which one it is for.

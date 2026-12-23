@@ -43,6 +43,27 @@ class CheckToolsListSignedTest(unittest.TestCase):
         self.assertEqual(rep["signed_not_in_store"], [])
         self.assertEqual(rep["digest_mismatches"], [])
 
+    def test_a_tool_that_is_left_off_the_list_needs_its_entry(self) -> None:
+        tools = [{"name": n, "version": v, "target": "wasm32-wasix", "digest": d} for n, v, d in (("awk", "20261106", "sha384:aaa"), ("wasix-nasm", "3.02", "sha384:bbb"), ("wasix-nasm", "2", "sha384:old"))]
+        index = {"tools": tools, "tables": {"artifacts": {"rows": [ARTIFACT]}}}
+        gone = {("wasix-nasm", "2", "wasm32-wasix"): {"digest": "sha384:old"}}
+        self.assertEqual([r["version"] for r in mod.compare_store_and_list(index, SAMPLE_LIST)["uploaded_not_signed"]], ["2"])
+        rep = mod.compare_store_and_list(index, SAMPLE_LIST, gone=gone)
+        self.assertEqual((rep["ok"], rep["left_off_the_list"]), (True, ["wasix-nasm 2 wasm32-wasix"]))
+        # another file under the same name and version is not the one of the entry
+        gone[("wasix-nasm", "2", "wasm32-wasix")]["digest"] = "sha384:other"
+        self.assertFalse(mod.compare_store_and_list(index, SAMPLE_LIST, gone=gone)["ok"])
+
+    def test_the_record_of_the_tools_that_are_left_off_says_why_for_each(self) -> None:
+        self.assertGreater(len(mod.left_off()), 30)
+        entry = {"name": "a", "version": "1", "target": "t", "digest": "sha384:1", "instead": "a 2 t", "reason": "older"}
+        with tempfile.TemporaryDirectory() as folder:
+            file = pathlib.Path(folder) / "gone.json"
+            for bad in ([entry, entry], [{**entry, "reason": " "}], [{**entry, "instead": "a 2"}], [{**entry, "digest": ""}]):
+                file.write_text(json.dumps({"gone": bad}))
+                with self.assertRaises(ValueError):
+                    mod.left_off(file)
+
     def test_a_manifest_and_the_programs_it_names_are_off_the_list(self) -> None:
         for name, target, off in (
             ("azci-install", "manifest", True), ("azproxy-install", "manifest.sig", True), ("azproxy-install", "x86_64-unknown-linux-musl", False),
@@ -193,6 +214,14 @@ class CheckToolsListSignedTest(unittest.TestCase):
             release_check.checked_key("ab")
         key = "ab" * 2624
         self.assertEqual(release_check.checked_key(key + "\n", want=release_check.key_id(key)), key)
+
+    def test_a_check_program_that_lies_here_has_to_be_the_pinned_one(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            other = pathlib.Path(folder) / "other"
+            other.write_text("#!/bin/sh\nexit 0\n")
+            with mock.patch.dict("os.environ", {"AZLIN_VERIFY": str(other)}), mock.patch.object(release_check, "fetch", side_effect=AssertionError("nothing is downloaded")):
+                with mock.patch("platform.system", return_value="Linux"), mock.patch("platform.machine", return_value="x86_64"), self.assertRaises(release_check.Refused):
+                    release_check.check_tool(folder)
 
 
 if __name__ == "__main__":

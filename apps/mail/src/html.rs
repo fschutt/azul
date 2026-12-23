@@ -15,7 +15,7 @@
 //!   `@media`), each scoped to the paper (below), its class selectors renamed to the message's
 //!   class prefix; `@import`, `@font-face`, any URL, positioning and the `<!--` / `-->`
 //!   wrapping go;
-//! - images are NOT loaded (remote images are off): each becomes a grey `[image: alt]` text,
+//! - images are NOT loaded (remote images are off): each becomes its words in grey, `[alt]`,
 //!   and a tracking pixel (1x1 or hidden) not even that - except the mail's own pictures (a
 //!   `cid:` naming one of its parts, [`PictureOptions::inline`]), shown at once under a key of
 //!   this message's own ([`Sanitized::inline_key`]), and, after "download pictures", its web
@@ -578,8 +578,8 @@ impl Sanitizer {
             return;
         }
         let label = match alt {
-            Some(alt) => format!("[image: {alt}]"),
-            None => String::from("[image]"),
+            Some(alt) => format!("[{alt}]"),
+            None => String::from("[\u{2026}]"),
         };
         self.out.push_str("<span style=\"");
         self.out.push_str(BLOCKED_IMAGE_STYLE);
@@ -1585,11 +1585,11 @@ mod tests {
         assert!(!s.xhtml.contains("tracker"), "{}", s.xhtml);
         assert_eq!(
             inner("<img src=\"https://tracker.example/p.gif\" alt=\"Logo\">"),
-            "<span style=\"color: #6b7385\">[image: Logo]</span>"
+            "<span style=\"color: #6b7385\">[Logo]</span>"
         );
         assert_eq!(
             inner("<img src=x>"),
-            "<span style=\"color: #6b7385\">[image]</span>"
+            "<span style=\"color: #6b7385\">[\u{2026}]</span>"
         );
     }
 
@@ -1631,7 +1631,7 @@ mod tests {
         );
         assert!(!on.xhtml.contains("t.example"), "a tracking pixel stays out: {}", on.xhtml);
         assert!(!on.xhtml.contains("javascript"), "{}", on.xhtml);
-        assert!(on.xhtml.contains("[image: Inline]"), "an attached picture: {}", on.xhtml);
+        assert!(on.xhtml.contains("[Inline]"), "an attached picture: {}", on.xhtml);
         assert_eq!(on.blocked_images, 3, "the pixel, the attached one and the script one");
     }
 
@@ -1645,7 +1645,7 @@ mod tests {
         // A divider line is an image, not a pixel.
         assert_eq!(
             inner("<img src=x width=600 height=1>"),
-            "<span style=\"color: #6b7385\">[image]</span>"
+            "<span style=\"color: #6b7385\">[\u{2026}]</span>"
         );
     }
 
@@ -1919,8 +1919,8 @@ mod tests {
             "{}",
             s.xhtml
         );
-        assert!(s.xhtml.contains("[image: Gone]"), "{}", s.xhtml);
-        assert!(s.xhtml.contains("[image: Web]"), "{}", s.xhtml);
+        assert!(s.xhtml.contains("[Gone]"), "{}", s.xhtml);
+        assert!(s.xhtml.contains("[Web]"), "{}", s.xhtml);
         assert_eq!(s.blocked_images, 2, "the missing one and the web one");
         assert!(s.remote_images.is_empty());
         // The plain sanitizer knows no parts: every cid: picture is a placeholder.

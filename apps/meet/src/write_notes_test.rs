@@ -33,6 +33,22 @@ fn the_view_keeps_the_first_lines_of_the_notes_and_cuts_what_is_long() {
 }
 
 #[test]
+fn a_line_of_the_notes_is_shown_without_the_signs_of_markdown() {
+    for (line, words, look) in [
+        ("# Release night", "Release night", "font-weight: bold;"),
+        ("## Decisions", "Decisions", "font-weight: bold;"),
+        ("- **Anna**: the release is on Thursday", "\u{2022} Anna: the release is on Thursday", ""),
+        ("_Key sentences_", "Key sentences", "font-style: italic;"),
+        ("#release is the channel", "#release is the channel", ""),
+        ("_", "_", ""),
+    ] {
+        let (said, css) = shown(line);
+        assert_eq!(said, words);
+        assert!(css.starts_with(look) && css.is_empty() == look.is_empty(), "{line}: {css}");
+    }
+}
+
+#[test]
 fn a_run_says_it_writes_and_then_how_it_went_and_only_in_the_room_it_is_about() {
     let _words = crate::l10n::in_english();
     let mut s = MeetState::new("Ada", make_kit());

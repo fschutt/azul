@@ -419,7 +419,7 @@ fn the_time_of_a_step_is_the_shorter_one() {
     let flow = workflow::read(&job("      - name: x\n        timeout-minutes: 2\n        run: exit 0\n      - name: y\n        run: exit 0\n"), "t.yml", &workflow::Options::default()).unwrap();
     let plan = job_run::plan(&flow, &flow.jobs[0], Unknown::Block, &bed.root).unwrap();
     let options = Options::default();
-    let mut live = Live::new(&plan, &flow.jobs[0], &options, Place::Guest, &bed.root.join("work"), None);
+    let mut live = Live::new(&plan, &flow.jobs[0], &options, Place::Guest, Places::of(&crate::upload_paths::Seen::Here, &bed.root.join("work")), &bed.root.join("work"), None);
     live.next(&bed.root.join("work")).unwrap();
     assert_eq!((live.limit(600), live.limit(60)), (120, 60));
     live.next(&bed.root.join("work")).unwrap();

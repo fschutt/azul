@@ -25,11 +25,11 @@ Content-Type: text/html; charset=utf-8
 <body bgcolor="#f6f7f2">
 <!--[if mso]><table><tr><td><![endif]-->
 <center>
-<table width=600 cellpadding=0 cellspacing=0>
+<table width=560 cellpadding=0 cellspacing=0>
 <tr><td bgcolor="#2e7d32" align=center><font color="#ffffff" size=5><b>Garden Weekly</b></font>
 <tr><td style="padding: 16px; color: #1d2330; position: fixed; background: url(https://news.example.org/bg.png)">
 <p>Plant bulbs <i>before</i> the first frost&nbsp;&mdash; tulips need six weeks of cold.
-<p><img src="https://news.example.org/tulips.jpg" alt="Tulips in a row" width=560 height=300>
+<p><img src="https://news.example.org/tulips.jpg" alt="Tulips in a row" width=528 height=283>
 <ul><li>Tulips<li>Daffodils<li>Crocuses</ul>
 <p style="margin-top: -30px">Sale: <strong>20% off</strong> all bulbs until Sunday &amp; free delivery.
 <p><a href="https://news.example.org/sale?utm=mail&amp;id=40">See the sale</a> |

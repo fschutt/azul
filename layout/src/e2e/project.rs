@@ -22,6 +22,11 @@
 //! first byte is written. `\` counts as a separator, so `a\..\..\x` is a `..`
 //! path on every OS.
 //!
+//! **What is there already.** A zip that holds files of the same name, and a
+//! project whose components or document differ from those in the window,
+//! change nothing until the call says `replace` (`replace.rs`). Saving does the
+//! same when a file is not the one that this window loaded or saved last.
+//!
 //! **Live files.** Writing a file the builder uses applies it: a stylesheet
 //! under `styles/` re-mounts the document with the new CSS, a component file
 //! re-registers the component (every instance on screen updates), and
@@ -29,6 +34,8 @@
 //! SAVED — it is the user's text — and the answer says why it did not apply.
 
 use std::{
+    borrow::Cow,
+    collections::{BTreeMap, HashMap},
     fmt::Write as _,
     path::{Path, PathBuf},
 };
@@ -43,7 +50,10 @@ use azul_core::{
 use azul_css::AzString;
 use serde_json::{json, Value};
 
-use super::builder::{self, BuilderDocument, BuilderReply, BuilderSession, Remount};
+use super::{
+    builder::{self, BuilderDocument, BuilderReply, BuilderSession, Remount},
+    replace::{put_all, save_all, Content, NewFile, Outcome, Replace, SavedFile, ASIDE},
+};
 use crate::{
     settings::PlatformEnv,
     zip::{components_below, PathRefusal, ZipReadConfig, ZipReadError},
@@ -57,7 +67,7 @@ const COMPONENTS: &str = "components";
 const STYLES: &str = "styles";
 /// The folders a new project starts with.
 static SKELETON: &[&str] = &["components", "styles", "tests", "snapshots"];
-/// Never listed, zipped or walked into.
+/// Never listed, zipped, unpacked or walked into.
 static SKIP: &[&str] = &[".git", "target", "node_modules", ".DS_Store"];
 
 const MANIFEST_FORMAT: &str = "azul-project";
@@ -106,12 +116,33 @@ pub(super) enum ProjectOp<'a> {
     Delete {
         path: &'a str,
     },
-    Save,
-    Load,
+    Save {
+        /// What the page has of its own.
+        files: &'a [PageFile],
+        /// Only `files`, and nothing of the window.
+        only_files: bool,
+        replace: Replace,
+    },
+    Load {
+        replace: Replace,
+        /// What the page would lose of its own.
+        also: &'a [String],
+    },
     ExportZip,
     ImportZip {
         data: &'a str,
+        replace: Replace,
     },
+}
+
+/// A file of the project as the page has it: an open tab, a test, a snapshot.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct PageFile {
+    pub path: String,
+    pub content: String,
+    /// What was in it when the page loaded or saved it last.
+    #[serde(default)]
+    pub was: Option<String>,
 }
 
 /// Run one op. The answer is the JSON for the UI plus what the window must
@@ -128,12 +159,12 @@ pub(super) fn handle(
     map: &mut ComponentMap,
     live: Option<&StyledDom>,
     platform: &PlatformEnv,
-) -> Result<BuilderReply, String> {
+) -> Result<Outcome<BuilderReply>, String> {
     let keep = |json: Value| BuilderReply {
         json,
         remount: Remount::Keep,
     };
-    match op {
+    let reply = match op {
         ProjectOp::Info => Ok(keep(project.info_json())),
         ProjectOp::Open { path, create } => {
             let created = project.open(path, create, platform)?;
@@ -144,6 +175,7 @@ pub(super) fn handle(
         }
         ProjectOp::Close => {
             project.root = None;
+            project.known.clear();
             let remount = builder.set_project_stylesheet(map, String::new());
             Ok(BuilderReply {
                 json: project.info_json(),
@@ -165,23 +197,7 @@ pub(super) fn handle(
             encoding,
         } => {
             let (norm, size) = project.write_file(path, content, encoding)?;
-            let applied = project.apply_written(&norm, content, builder, map);
-            let mut json = json!({
-                "path": norm,
-                "size": size,
-                "written": true,
-                "applied": applied.what,
-            });
-            if let Some(e) = applied.error {
-                json["apply_error"] = json!(e);
-            }
-            if let Some(doc) = applied.document {
-                json["document"] = doc;
-            }
-            Ok(BuilderReply {
-                json,
-                remount: applied.remount,
-            })
+            Ok(project.apply_written(&norm, content, builder, map).reply(&norm, size))
         }
         ProjectOp::Create {
             path,
@@ -202,15 +218,18 @@ pub(super) fn handle(
             let remount = project.apply_stylesheets(builder, map);
             Ok(BuilderReply { json, remount })
         }
-        ProjectOp::Save => project.save(builder, map, live).map(keep),
-        ProjectOp::Load => project.load(builder, map),
+        ProjectOp::Save { files, only_files, replace } => return project.save(files, only_files, replace, builder, map, live),
+        ProjectOp::Load { replace, also } => return project.load(builder, map, replace, also),
         ProjectOp::ExportZip => project.export_zip().map(keep),
-        ProjectOp::ImportZip { data } => {
-            let json = project.import_zip(data)?;
-            let remount = project.apply_stylesheets(builder, map);
-            Ok(BuilderReply { json, remount })
-        }
-    }
+        ProjectOp::ImportZip { data, replace } => match project.import_zip(data, replace)? {
+            Outcome::WouldReplace(question) => return Ok(Outcome::WouldReplace(question)),
+            Outcome::Done(json) => {
+                let remount = project.apply_stylesheets(builder, map);
+                Ok(BuilderReply { json, remount })
+            }
+        },
+    };
+    reply.map(Outcome::Done)
 }
 
 // ===========================================================================
@@ -222,6 +241,17 @@ pub(super) fn handle(
 pub(super) struct ProjectSession {
     /// The CANONICAL root folder; every resolved path must stay under it.
     root: Option<PathBuf>,
+    /// By its canonical path, each file that the window would save something into and has loaded or saved.
+    known: HashMap<PathBuf, Known>,
+}
+
+/// What the window knows of a file since it loaded or saved it.
+#[derive(Debug, Clone, Copy)]
+struct Known {
+    /// What was in the file; `None` when the window does not have all of that.
+    file: Option<Content>,
+    /// What the window would have saved into it at that time: with something else now it has changes of its own.
+    window: Content,
 }
 
 /// What writing a file did beyond writing it.
@@ -230,6 +260,25 @@ struct Applied {
     error: Option<String>,
     document: Option<Value>,
     remount: Remount,
+}
+
+impl Applied {
+    /// The answer for the file `path`.
+    fn reply(self, path: &str, size: usize) -> BuilderReply {
+        let mut json = json!({
+            "path": path,
+            "size": size,
+            "written": true,
+            "applied": self.what,
+        });
+        if let Some(e) = self.error {
+            json["apply_error"] = json!(e);
+        }
+        if let Some(doc) = self.document {
+            json["document"] = doc;
+        }
+        BuilderReply { json, remount: self.remount }
+    }
 }
 
 impl ProjectSession {
@@ -312,15 +361,13 @@ impl ProjectSession {
                     .map_err(|e| format!("cannot create {dir}/ in the project: {e}"))?;
             }
             if !root.join(MANIFEST).exists() {
-                let manifest = json!({
-                    "format": MANIFEST_FORMAT,
-                    "version": 1,
-                    "name": folder_name(&root),
-                    "created_with": "AzBuilder",
-                });
-                write_json(&root.join(MANIFEST), &manifest)?;
+                write_json(&root.join(MANIFEST), &new_manifest(&root))?;
                 created = true;
             }
+        }
+        if self.root.as_ref() != Some(&root) {
+            // (what the window holds of another project is not what it loaded from this one)
+            self.known.clear();
         }
         self.root = Some(root);
         Ok(created)
@@ -341,6 +388,62 @@ impl ProjectSession {
         }
         ensure_inside(root, &path, rel)?;
         Ok((path, parts.join("/")))
+    }
+
+    /// The file that `rel` really is, links followed: `(path, normalised rel, what is in it)`, the last one `None` when it is not there.
+    fn file_there(&self, rel: &str) -> Result<(PathBuf, String, Option<Content>), String> {
+        let (path, norm) = self.resolve(rel)?;
+        if norm.is_empty() {
+            return Err("the project root is a folder; name a file to write".to_string());
+        }
+        if std::fs::symlink_metadata(&path).is_err() {
+            return Ok((path, norm, None));
+        }
+        let unread = |e: std::io::Error| format!("cannot read {norm:?}: {e}");
+        let path = path.canonicalize().map_err(unread)?;
+        if path.is_dir() {
+            return Err(format!("{norm:?} is a folder, not a file"));
+        }
+        let there = Content::of(&std::fs::read(&path).map_err(unread)?);
+        Ok((path, norm, Some(there)))
+    }
+
+    /// The window took over what it would now save as `now` into `rel`. `read`: the files that this came from, by their canonical path.
+    /// That can be another file than `rel`: a copy of a component file still has the name of the first one in it.
+    fn remember(&mut self, (rel, now): &(String, Value), read: &HashMap<PathBuf, (Value, Content)>) {
+        if let (Ok((path, _, _)), Ok(text)) = (self.file_there(rel), json_text(now)) {
+            let file = read.get(&path).filter(|(json, _)| holds(now, json)).map(|(_, content)| *content);
+            self.known.insert(path, Known { file, window: Content::of(text.as_bytes()) });
+        }
+    }
+
+    /// The window has nothing to do with the saved document any more (`builder_reset`).
+    pub(super) fn forget_the_document(&mut self) {
+        if let Ok((path, _, _)) = self.file_there(DOCUMENT) {
+            self.known.remove(&path);
+        }
+    }
+
+    /// What the text of an open tab for the file `norm` would replace in the window that was changed there since it was loaded or saved.
+    fn changed_in_the_window(&self, norm: &str, content: &str, builder: &BuilderSession, map: &ComponentMap) -> Option<String> {
+        // (what is not JSON, or no component or document, is not taken over)
+        let json = serde_json::from_str::<Value>(content).ok()?;
+        let (name, now) = if norm == DOCUMENT {
+            let new = BuilderDocument::from_file_json(&json).ok()?;
+            let lost = builder.would_lose_its_document(&new);
+            lost.then(|| ("the document in the window".to_string(), document_file(builder, None)))?
+        } else if is_component_file(norm) {
+            let (library, new) = read_component(&json, component_path_names(norm)).ok()?;
+            let name = new.id.name.as_str();
+            in_place_of(&library, component_there(map, &library, name)?, &new)?;
+            (format!("{library}:{name} in the window"), component_file(map, &library, name)?)
+        } else {
+            return None;
+        };
+        let (path, _, _) = self.file_there(&now.0).ok()?;
+        let text = json_text(&now.1).ok()?;
+        let known = self.known.get(&path).map(|known| known.window);
+        (known != Some(Content::of(text.as_bytes()))).then_some(name)
     }
 
     fn read_file(&self, rel: &str) -> Result<Value, String> {
@@ -493,7 +596,7 @@ impl ProjectSession {
     // and `Path::extension` would answer differently for a file named `.css`.
     #[allow(clippy::case_sensitive_file_extension_comparisons)]
     fn apply_written(
-        &self,
+        &mut self,
         norm: &str,
         content: &str,
         builder: &mut BuilderSession,
@@ -509,12 +612,15 @@ impl ProjectSession {
         if lower.starts_with("styles/") && lower.ends_with(".css") {
             applied.what = Some("stylesheet");
             applied.remount = self.apply_stylesheets(builder, map);
-        } else if lower.starts_with("components/") && lower.ends_with(".json") {
+        } else if is_component_file(norm) {
             match serde_json::from_str::<Value>(content)
                 .map_err(|e| format!("not JSON: {e}"))
-                .and_then(|v| apply_component(map, &v, component_path_names(norm)))
+                .and_then(|v| Ok((apply_component(map, &v, component_path_names(norm))?, v)))
             {
-                Ok(_) => {
+                Ok(((library, name), v)) => {
+                    if let Some(now) = component_file(map, &library, &name) {
+                        self.remember(&now, &self.one_read(norm, content, v));
+                    }
                     applied.what = Some("component");
                     applied.remount = builder
                         .remount_xml(map)
@@ -525,10 +631,11 @@ impl ProjectSession {
         } else if norm == DOCUMENT {
             match serde_json::from_str::<Value>(content)
                 .map_err(|e| format!("not JSON: {e}"))
-                .and_then(|v| BuilderDocument::from_file_json(&v))
+                .and_then(|v| Ok((BuilderDocument::from_file_json(&v)?, v)))
             {
-                Ok(doc) => {
+                Ok((doc, v)) => {
                     let reply = builder.load_document(map, doc);
+                    self.remember(&document_file(builder, None), &self.one_read(norm, content, v));
                     applied.what = Some("document");
                     applied.document = Some(reply.json);
                     applied.remount = reply.remount;
@@ -539,73 +646,103 @@ impl ProjectSession {
         applied
     }
 
+    /// The file `norm` with the text `content`, which is `json`, as [`Self::remember`] takes it.
+    fn one_read(&self, norm: &str, content: &str, json: Value) -> HashMap<PathBuf, (Value, Content)> {
+        let there = self.file_there(norm).ok();
+        there.map(|(path, _, _)| (path, (json, Content::of(content.as_bytes())))).into_iter().collect()
+    }
+
     // ── save / load ──
 
+    /// Saves what the page has (`from_page`, open tabs first) and what the window has: its document or, before the first edit, what it
+    /// shows, and every component. What is typed in a tab goes before what the window has for the same file. A file that is not what this
+    /// window loaded or saved last is replaced only after a yes.
     fn save(
-        &self,
-        builder: &BuilderSession,
-        map: &ComponentMap,
+        &mut self,
+        from_page: &[PageFile],
+        only_files: bool,
+        replace: Replace,
+        builder: &mut BuilderSession,
+        map: &mut ComponentMap,
         live: Option<&StyledDom>,
-    ) -> Result<Value, String> {
+    ) -> Result<Outcome<BuilderReply>, String> {
         let root = self.root()?.to_path_buf();
-        let mut written: Vec<String> = Vec::new();
         let mut errors: Vec<String> = Vec::new();
-
-        if !root.join(MANIFEST).exists() {
-            let manifest = json!({
-                "format": MANIFEST_FORMAT,
-                "version": 1,
-                "name": folder_name(&root),
-                "created_with": "AzBuilder",
-            });
-            write_json(&root.join(MANIFEST), &manifest)?;
-            written.push(MANIFEST.to_string());
-        }
-
-        // The document (its stylesheet too), or - before the first edit -
-        // what the window shows.
-        let doc = builder.export_document(live).to_file_json();
-        let text = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
-        self.write_file(DOCUMENT, &text, None)?;
-        written.push(DOCUMENT.to_string());
-
-        for lib in map.libraries.as_ref() {
-            if !lib.modifiable {
+        let mut files: Vec<SavedFile<'_>> = Vec::new();
+        let mut changed: Vec<String> = Vec::new();
+        for file in from_page {
+            let (path, name, there) = self.file_there(&file.path)?;
+            if let Some(first) = files.iter().find(|other| is_one_file(&other.path, &path)) {
+                if first.text != file.content {
+                    errors.push(format!("{name}: two different texts go into this file, and the first one was saved"));
+                }
                 continue;
             }
-            let library = lib.name.as_str();
-            for def in lib.components.as_ref() {
-                let name = def.id.name.as_str();
-                if !is_safe_segment(library) || !is_safe_segment(name) {
-                    errors.push(format!(
-                        "{library}:{name} was not saved: its name cannot be a file name"
-                    ));
+            changed.extend(self.changed_in_the_window(&name, &file.content, builder, map));
+            let known = file.was.as_deref().map(|was| Content::of(was.as_bytes()));
+            files.push(SavedFile { path, name, text: Cow::Borrowed(&file.content), there, known });
+        }
+        let of_page = files.len();
+        if !only_files {
+            for (rel, json) in files_of_the_window(&root, builder, map, live, &mut errors) {
+                let text = json_text(&json)?;
+                let (path, name, there) = self.file_there(&rel)?;
+                if let Some(at) = files.iter().position(|other| is_one_file(&other.path, &path)) {
+                    if at >= of_page {
+                        errors.push(format!("{rel} was not saved: another component has the same file name"));
+                    }
                     continue;
                 }
-                let rel = format!("{COMPONENTS}/{library}/{name}.json");
-                let text = serde_json::to_string_pretty(&component_file_json(library, def))
-                    .map_err(|e| e.to_string())?;
-                match self.write_file(&rel, &text, None) {
-                    Ok(_) => written.push(rel),
-                    Err(e) => errors.push(format!("{rel}: {e}")),
-                }
+                let known = self.known.get(&path).and_then(|known| known.file);
+                files.push(SavedFile { path, name, text: Cow::Owned(text), there, known });
             }
         }
+        if let Some(large) = files.iter().find(|file| file.text.len() > MAX_WRITE) {
+            return Err(format!("{:?} is larger than {MAX_WRITE} bytes; nothing was changed", large.name));
+        }
+        match save_all(&root, &files, changed, replace)? {
+            Outcome::WouldReplace(question) => return Ok(Outcome::WouldReplace(question)),
+            Outcome::Done(()) => {}
+        }
 
-        Ok(json!({
-            "written": written,
-            "errors": errors,
-            "tree": tree(&root),
+        let (of_page, of_window) = files.split_at(of_page);
+        for file in of_window {
+            if let Ok((path, _, _)) = self.file_there(&file.name) {
+                let text = Content::of(file.text.as_bytes());
+                self.known.insert(path, Known { file: Some(text), window: text });
+            }
+        }
+        let mut remount = Remount::Keep;
+        let mut applied: Vec<Value> = Vec::new();
+        for file in of_page {
+            let reply = self.apply_written(&file.name, &file.text, builder, map).reply(&file.name, file.text.len());
+            applied.push(reply.json);
+            if !matches!(reply.remount, Remount::Keep) {
+                remount = reply.remount;
+            }
+        }
+        let written: Vec<&str> = files.iter().map(|file| file.name.as_str()).collect();
+        Ok(Outcome::Done(BuilderReply {
+            json: json!({
+                "written": written,
+                "files": applied,
+                "errors": errors,
+                "tree": tree(&root),
+            }),
+            remount,
         }))
     }
 
     /// Components first (the document uses them), then the stylesheets,
-    /// then the document — which takes the window over.
+    /// then the document — which takes the window over. All files are read
+    /// before anything in the window changes.
     fn load(
-        &self,
+        &mut self,
         builder: &mut BuilderSession,
         map: &mut ComponentMap,
-    ) -> Result<BuilderReply, String> {
+        replace: Replace,
+        also: &[String],
+    ) -> Result<Outcome<BuilderReply>, String> {
         let root = self.root()?.to_path_buf();
         let mut errors: Vec<String> = Vec::new();
 
@@ -613,16 +750,53 @@ impl ProjectSession {
         collect_files(&root.join(COMPONENTS), COMPONENTS, 0, &mut files);
         files.retain(|(rel, _)| rel.to_ascii_lowercase().ends_with(".json"));
         files.sort();
-        let mut components: Vec<String> = Vec::new();
+        let mut read: HashMap<PathBuf, (Value, Content)> = HashMap::new();
+        let mut found: Vec<(String, String, ComponentDef)> = Vec::new();
         for (rel, path) in files {
-            let result = std::fs::read_to_string(&path)
-                .map_err(|e| format!("cannot read: {e}"))
-                .and_then(|s| {
-                    serde_json::from_str::<Value>(&s).map_err(|e| format!("not JSON: {e}"))
-                })
-                .and_then(|v| apply_component(map, &v, component_path_names(&rel)));
-            match result {
-                Ok(key) => components.push(key),
+            match read_json(&path).and_then(|(v, content)| Ok((read_component(&v, component_path_names(&rel))?, (v, content)))) {
+                Ok(((library, def), file)) => {
+                    read.insert(path, file);
+                    found.push((rel, library, def));
+                }
+                Err(e) => errors.push(format!("{rel}: {e}")),
+            }
+        }
+        let doc_path = root.join(DOCUMENT);
+        let mut new_document = None;
+        if doc_path.is_file() {
+            match read_json(&doc_path).and_then(|(v, content)| Ok((BuilderDocument::from_file_json(&v)?, (v, content)))) {
+                Ok((doc, file)) => {
+                    read.insert(doc_path, file);
+                    new_document = Some(doc);
+                }
+                Err(e) => errors.push(format!("{DOCUMENT}: {e}")),
+            }
+        }
+
+        let mut there = components_replaced(map, found.iter().map(|(_, library, def)| (library.as_str(), def)));
+        if new_document.as_ref().is_some_and(|doc| builder.would_lose_its_document(doc)) {
+            there.insert(0, DOCUMENT.to_string());
+        }
+        there.extend_from_slice(also);
+        if let Some(question) = replace.question(there) {
+            return Ok(Outcome::WouldReplace(question));
+        }
+
+        let mut components: Vec<String> = Vec::new();
+        let mut file_of: HashMap<String, String> = HashMap::new();
+        for (rel, library, def) in found {
+            let key = def.id.qualified_name();
+            let name = def.id.name.clone();
+            match upsert_component(map, &library, def) {
+                Ok(()) => {
+                    if let Some(now) = component_file(map, &library, name.as_str()) {
+                        self.remember(&now, &read);
+                    }
+                    if let Some(other) = file_of.insert(key.clone(), rel.clone()) {
+                        errors.push(format!("{other}: {key} is also in {rel}, and the window has that one"));
+                    }
+                    components.push(key);
+                }
                 Err(e) => errors.push(format!("{rel}: {e}")),
             }
         }
@@ -631,22 +805,11 @@ impl ProjectSession {
         let mut remount = builder.set_project_stylesheet(map, css);
 
         let mut document = Value::Null;
-        let doc_path = root.join(DOCUMENT);
-        if doc_path.is_file() {
-            let result = std::fs::read_to_string(&doc_path)
-                .map_err(|e| format!("cannot read: {e}"))
-                .and_then(|s| {
-                    serde_json::from_str::<Value>(&s).map_err(|e| format!("not JSON: {e}"))
-                })
-                .and_then(|v| BuilderDocument::from_file_json(&v));
-            match result {
-                Ok(doc) => {
-                    let reply = builder.load_document(map, doc);
-                    document = reply.json;
-                    remount = reply.remount;
-                }
-                Err(e) => errors.push(format!("{DOCUMENT}: {e}")),
-            }
+        if let Some(doc) = new_document {
+            let reply = builder.load_document(map, doc);
+            self.remember(&document_file(builder, None), &read);
+            document = reply.json;
+            remount = reply.remount;
         }
         // Components changed under a document that stays: show them.
         if matches!(remount, Remount::Keep) && !components.is_empty() {
@@ -655,7 +818,7 @@ impl ProjectSession {
             }
         }
 
-        Ok(BuilderReply {
+        Ok(Outcome::Done(BuilderReply {
             json: json!({
                 "document": document,
                 "components": components,
@@ -663,7 +826,7 @@ impl ProjectSession {
                 "errors": errors,
             }),
             remount,
-        })
+        }))
     }
 
     // ── zip ──
@@ -711,11 +874,52 @@ impl ProjectSession {
         }))
     }
 
+    /// Where an entry of a zip goes in this project. Names that differ only in
+    /// capital letters are one file or folder on a Mac and on Windows, so they
+    /// are one here, and the name on the disk stays.
+    fn place_of(&self, rel: &str, disk: &mut NamesOnDisk) -> Result<Place, String> {
+        let root = self.root()?;
+        let mut dir = root.to_path_buf();
+        let mut parts = rel_components(rel)?;
+        if parts.iter().any(|part| is_skipped(part)) {
+            return Ok(Place::Skipped);
+        }
+        // (there it names a second stream of a file, or a folder in another way)
+        if cfg!(windows) && parts.iter().any(|part| part.contains(':')) {
+            return Err("a file name has no ':' on Windows".to_string());
+        }
+        for part in &mut parts {
+            if let Some(name) = disk.name_in(&dir, part) {
+                *part = name;
+            }
+            dir.push(&*part);
+        }
+        // (a link on the way can lead out under the name it has on the disk)
+        let (path, norm) = self.resolve(&parts.join("/"))?;
+        // (nor into one of the skipped folders, or under a short name of Windows)
+        let real = ensure_inside(root, &path, &norm)?;
+        if real.strip_prefix(root).unwrap_or(&real).iter().any(|part| is_skipped(&part.to_string_lossy())) {
+            return Ok(Place::Skipped);
+        }
+        for above in path.ancestors().skip(1).take_while(|above| above.starts_with(root)) {
+            if above.is_file() {
+                return Err(format!("{} is a file in the project", above.strip_prefix(root).unwrap_or(above).display()));
+            }
+        }
+        if std::fs::symlink_metadata(&path).is_err() {
+            return Ok(Place::At { path, norm, there: false });
+        }
+        // a link is followed: what it leads to is replaced, not the link
+        let path = path.canonicalize().map_err(|e| format!("cannot read {norm:?}: {e}"))?;
+        Ok(Place::At { path, norm, there: true })
+    }
+
     /// Unpack a zip (base64 or a `data:` URI) into the project. Every entry
     /// is checked first; one refused entry refuses the archive and nothing
-    /// is written. A single top-level folder holding the manifest (a project
+    /// is written, nor while a file of the same name is there and nobody was
+    /// asked. A single top-level folder holding the manifest (a project
     /// zipped with its folder) is stripped.
-    fn import_zip(&self, data: &str) -> Result<Value, String> {
+    fn import_zip(&self, data: &str, replace: Replace) -> Result<Outcome<Value>, String> {
         let root = self.root()?.to_path_buf();
         let b64 = match data.trim().split_once(',') {
             Some((head, rest)) if head.starts_with("data:") => rest,
@@ -745,33 +949,87 @@ impl ProjectSession {
         })?;
 
         let prefix = common_project_prefix(&zip.entries);
-        let mut plan: Vec<(PathBuf, String, bool, &[u8])> = Vec::new();
+        let mut disk = NamesOnDisk::default();
+        let mut folders: Vec<PathBuf> = Vec::new();
+        let mut files: Vec<NewFile<'_>> = Vec::new();
+        // The entry that goes to each place, its capital letters aside.
+        let mut places: BTreeMap<String, &str> = BTreeMap::new();
+        let mut left_out: Vec<String> = Vec::new();
         for entry in &zip.entries {
             let name = entry.path.as_str();
             let rel = prefix
                 .as_deref()
                 .and_then(|p| name.strip_prefix(p))
                 .unwrap_or(name);
-            let (path, norm) = self
-                .resolve(rel)
-                .map_err(|e| format!("the archive entry {name:?} is refused: {e}"))?;
-            if norm.is_empty() {
+            let refused = |e: String| format!("the archive entry {name:?} is refused: {e}");
+            let (path, norm, there) = match self.place_of(rel, &mut disk).map_err(refused)? {
+                Place::Skipped => {
+                    left_out.push(rel.to_string());
+                    continue;
+                }
+                Place::At { norm, .. } if norm.is_empty() => continue,
+                Place::At { path, norm, there } => (path, norm, there),
+            };
+            if there && path.is_dir() != entry.is_directory {
+                let (here, new) = if entry.is_directory { ("file", "folder") } else { ("folder", "file") };
+                return Err(refused(format!("{norm:?} is a {here} in the project and a {new} in the archive")));
+            }
+            if entry.is_directory {
+                folders.push(path);
                 continue;
             }
-            plan.push((path, norm, entry.is_directory, entry.data.as_slice()));
+            if let Some(other) = places.insert(path.to_string_lossy().to_lowercase(), name) {
+                return Err(refused(format!("it is the same file as {other:?} on a Mac and on Windows")));
+            }
+            files.push(NewFile { path, name: norm, bytes: entry.data.as_slice(), replaces: there });
         }
 
-        let mut written = Vec::new();
-        for (path, norm, is_dir, data) in plan {
-            if is_dir {
-                std::fs::create_dir_all(&path)
-                    .map_err(|e| format!("cannot create {norm:?}: {e}"))?;
-            } else {
-                write_bytes(&path, &norm, data)?;
-                written.push(norm);
-            }
+        let there = files.iter().filter(|file| file.replaces).map(|file| file.name.clone()).collect();
+        if let Some(question) = replace.question(there) {
+            return Ok(Outcome::WouldReplace(question));
         }
-        Ok(json!({ "written": written, "tree": tree(&root) }))
+        put_all(&root, &folders, &files)?;
+        let written: Vec<&str> = files.iter().map(|file| file.name.as_str()).collect();
+        Ok(Outcome::Done(json!({ "written": written, "left_out": left_out, "tree": tree(&root) })))
+    }
+}
+
+/// Where an entry of a zip goes.
+enum Place {
+    /// `norm`: the path in the project. `there`: something has this name already.
+    At { path: PathBuf, norm: String, there: bool },
+    /// Into a folder that a zip does not bring ([`is_skipped`]).
+    Skipped,
+}
+
+/// Whether a zip does not bring `name`: what a project never lists (a `.git` of somebody else can name programs that git starts), and the
+/// folder of an import, which has the old files in it. Also in the spellings that a Mac or Windows takes for the same name.
+fn is_skipped(name: &str) -> bool {
+    // (some disks of a Mac do not see these characters, Windows no dot or space at the end)
+    let seen = |c: &char| !matches!(*c, '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{206a}'..='\u{206f}' | '\u{feff}');
+    let name: String = name.chars().filter(seen).collect();
+    let name = name.trim_end_matches(['.', ' ']).to_lowercase();
+    name.starts_with(ASIDE) || SKIP.iter().any(|skip| skip.eq_ignore_ascii_case(&name))
+}
+
+/// The names in the folders of the project, each folder read once.
+#[derive(Debug, Default)]
+struct NamesOnDisk(HashMap<PathBuf, HashMap<String, Vec<String>>>);
+
+impl NamesOnDisk {
+    /// What `name` is called in `dir`: the same name, else one that differs only in capital letters.
+    fn name_in(&mut self, dir: &Path, name: &str) -> Option<String> {
+        let names = self.0.entry(dir.to_path_buf()).or_insert_with(|| {
+            let mut names: HashMap<String, Vec<String>> = HashMap::new();
+            // (a folder that is not there yet, or cannot be read, has none: the disk answers when a file is put there)
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                names.entry(name.to_lowercase()).or_default().push(name);
+            }
+            names
+        });
+        let alike = names.get(&name.to_lowercase())?;
+        alike.iter().find(|there| *there == name).or_else(|| alike.first()).cloned()
     }
 }
 
@@ -795,8 +1053,8 @@ pub(super) fn rel_components(rel: &str) -> Result<Vec<String>, String> {
 
 /// Where `path` really leads must be inside `root` (canonical), symlinks
 /// resolved: the longest existing prefix of `path` is canonicalised and
-/// checked (what does not exist yet is created under it).
-pub(super) fn ensure_inside(root: &Path, path: &Path, rel: &str) -> Result<(), String> {
+/// checked (what does not exist yet is created under it), and is the answer.
+pub(super) fn ensure_inside(root: &Path, path: &Path, rel: &str) -> Result<PathBuf, String> {
     let mut existing = path.to_path_buf();
     while std::fs::symlink_metadata(&existing).is_err() {
         if !existing.pop() {
@@ -807,7 +1065,7 @@ pub(super) fn ensure_inside(root: &Path, path: &Path, rel: &str) -> Result<(), S
         .canonicalize()
         .map_err(|e| format!("{rel:?} resolves outside the root folder (cannot resolve: {e})"))?;
     if real.starts_with(root) {
-        Ok(())
+        Ok(real)
     } else {
         Err(format!("{rel:?} resolves outside the root folder"))
     }
@@ -842,8 +1100,94 @@ fn write_bytes(path: &Path, norm: &str, bytes: &[u8]) -> Result<(), String> {
     std::fs::write(path, bytes).map_err(|e| format!("cannot write {norm:?}: {e}"))
 }
 
+fn read_json(path: &Path) -> Result<(Value, Content), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read: {e}"))?;
+    let json = serde_json::from_str(&text).map_err(|e| format!("not JSON: {e}"))?;
+    Ok((json, Content::of(text.as_bytes())))
+}
+
+fn json_text(v: &Value) -> Result<String, String> {
+    serde_json::to_string_pretty(v).map_err(|e| e.to_string())
+}
+
+/// Whether everything that is in `file` is also in `now`: a name that `now` does not have must have nothing in it.
+fn holds(now: &Value, file: &Value) -> bool {
+    match (now, file) {
+        (Value::Object(now), Value::Object(file)) => file.iter().all(|(name, there)| match now.get(name) {
+            Some(now) => holds(now, there),
+            None => match there {
+                Value::Null => true,
+                Value::String(text) => text.is_empty(),
+                Value::Array(list) => list.is_empty(),
+                Value::Object(names) => names.is_empty(),
+                Value::Bool(_) | Value::Number(_) => false,
+            },
+        }),
+        (Value::Array(now), Value::Array(file)) => now.len() == file.len() && now.iter().zip(file).all(|(now, file)| holds(now, file)),
+        _ => now == file,
+    }
+}
+
+/// The window as files, `(path in the project, what goes in)`: the manifest when there is none yet, the document, the components.
+fn files_of_the_window(
+    root: &Path,
+    builder: &BuilderSession,
+    map: &ComponentMap,
+    live: Option<&StyledDom>,
+    errors: &mut Vec<String>,
+) -> Vec<(String, Value)> {
+    let mut files = Vec::new();
+    if !root.join(MANIFEST).exists() {
+        files.push((MANIFEST.to_string(), new_manifest(root)));
+    }
+    files.push(document_file(builder, live));
+    for lib in map.libraries.as_ref().iter().filter(|lib| lib.modifiable) {
+        let library = lib.name.as_str();
+        for def in lib.components.as_ref() {
+            let name = def.id.name.as_str();
+            if is_safe_segment(library) && is_safe_segment(name) {
+                files.push((component_path(library, name), component_file_json(library, def)));
+            } else {
+                errors.push(format!("{library}:{name} was not saved: its name cannot be a file name"));
+            }
+        }
+    }
+    files
+}
+
+/// The document of the window (its stylesheet too) or, before the first edit, what the window shows.
+fn document_file(builder: &BuilderSession, live: Option<&StyledDom>) -> (String, Value) {
+    (DOCUMENT.to_string(), builder.export_document(live).to_file_json())
+}
+
+/// The component of the window with this library and name, as [`files_of_the_window`] has it.
+fn component_file(map: &ComponentMap, library: &str, name: &str) -> Option<(String, Value)> {
+    let def = component_there(map, library, name)?;
+    Some((component_path(library, name), component_file_json(library, def)))
+}
+
+fn component_path(library: &str, name: &str) -> String {
+    format!("{COMPONENTS}/{library}/{name}.json")
+}
+
+/// Whether two paths of the project are one file. Neither has to be there yet.
+fn is_one_file(a: &Path, b: &Path) -> bool {
+    let no_capitals = cfg!(any(target_vendor = "apple", windows));
+    a == b || (no_capitals && a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase())
+}
+
+/// The manifest of the project in the folder `root`.
+fn new_manifest(root: &Path) -> Value {
+    json!({
+        "format": MANIFEST_FORMAT,
+        "version": 1,
+        "name": folder_name(root),
+        "created_with": "AzBuilder",
+    })
+}
+
 fn write_json(path: &Path, v: &Value) -> Result<(), String> {
-    let text = serde_json::to_string_pretty(v).map_err(|e| e.to_string())?;
+    let text = json_text(v)?;
     std::fs::write(path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
@@ -993,6 +1337,11 @@ pub(super) fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
 // File formats
 // ===========================================================================
 
+fn is_component_file(norm: &str) -> bool {
+    let lower = norm.to_ascii_lowercase();
+    lower.starts_with("components/") && lower.ends_with(".json")
+}
+
 /// `components/<library>/<name>.json` → `(library, name)`.
 fn component_path_names(norm: &str) -> Option<(String, String)> {
     let parts: Vec<&str> = norm.split('/').collect();
@@ -1039,14 +1388,9 @@ fn component_file_json(library: &str, def: &ComponentDef) -> Value {
     v
 }
 
-/// Register (or replace) the component a project file describes. `from_path`
-/// is the `(library, name)` its path spells, used when the file leaves them
-/// out. Answers `library:name`.
-fn apply_component(
-    map: &mut ComponentMap,
-    v: &Value,
-    from_path: Option<(String, String)>,
-) -> Result<String, String> {
+/// The component a project file describes, and its library. `from_path` is
+/// the `(library, name)` its path spells, used when the file leaves them out.
+fn read_component(v: &Value, from_path: Option<(String, String)>) -> Result<(String, ComponentDef), String> {
     let obj = v.as_object().ok_or("a component file is a JSON object")?;
     if let Some(f) = obj.get("format").and_then(Value::as_str) {
         if f != COMPONENT_FORMAT {
@@ -1114,8 +1458,57 @@ fn apply_component(
             render_fn_source: None.into(),
         },
     };
+    Ok((library, def))
+}
+
+/// Register (or replace) the component a project file describes. Answers its library and name.
+fn apply_component(map: &mut ComponentMap, v: &Value, from_path: Option<(String, String)>) -> Result<(String, String), String> {
+    let (library, def) = read_component(v, from_path)?;
+    let name = def.id.name.as_str().to_string();
     upsert_component(map, &library, def)?;
-    Ok(format!("{library}:{name}"))
+    Ok((library, name))
+}
+
+/// The component of the window that has this library and name.
+fn component_there<'a>(map: &'a ComponentMap, library: &str, name: &str) -> Option<&'a ComponentDef> {
+    let libraries = map.libraries.as_ref().iter().filter(|lib| lib.modifiable && lib.name.as_str() == library);
+    libraries.flat_map(|lib| lib.components.as_ref().iter()).find(|there| there.id.name.as_str() == name)
+}
+
+/// What goes into the place of `there` when a file brings `new`; `None` when the file says nothing else. A component of the program keeps
+/// what no file has, above all its render function, unless the file brings a template to render instead.
+fn in_place_of(library: &str, there: &ComponentDef, new: &ComponentDef) -> Option<ComponentDef> {
+    let keeps_its_own = new.render_fn_source.is_none() && !builder::fits_in_a_file(there);
+    let same_source = keeps_its_own || there.render_fn_source == new.render_fn_source;
+    let (here, file) = (component_file_json(library, there), component_file_json(library, new));
+    if same_source && here == file {
+        return None;
+    }
+    if !keeps_its_own {
+        return Some(new.clone());
+    }
+    Some(ComponentDef {
+        display_name: new.display_name.clone(),
+        description: new.description.clone(),
+        css: new.css.clone(),
+        data_model: ComponentDataModel {
+            // (a file does not say which of them are required)
+            fields: if here["fields"] == file["fields"] { there } else { new }.data_model.fields.clone(),
+            ..there.data_model.clone()
+        },
+        ..there.clone()
+    })
+}
+
+/// The components of the window that `new` (library and component) would replace with something else, as `library:name`.
+pub(super) fn components_replaced<'a>(map: &ComponentMap, new: impl IntoIterator<Item = (&'a str, &'a ComponentDef)>) -> Vec<String> {
+    let mut names: Vec<String> = new
+        .into_iter()
+        .filter(|(library, def)| component_there(map, library, def.id.name.as_str()).is_some_and(|there| in_place_of(library, there, def).is_some()))
+        .map(|(_, def)| def.id.qualified_name())
+        .collect();
+    names.dedup();
+    names
 }
 
 /// `My Card` → `MyCard`.
@@ -1137,8 +1530,8 @@ fn type_name(display: &str) -> String {
 }
 
 /// Add `def` to `library` (created modifiable + exportable if missing), or
-/// replace the component of the same name.
-fn upsert_component(
+/// put it in the place of the component of the same name ([`in_place_of`]).
+pub(super) fn upsert_component(
     map: &mut ComponentMap,
     library: &str,
     def: ComponentDef,
@@ -1152,7 +1545,11 @@ fn upsert_component(
             let mut comps =
                 core::mem::replace(&mut lib.components, Vec::new().into()).into_library_owned_vec();
             match comps.iter_mut().find(|c| c.id.name.as_str() == name) {
-                Some(slot) => *slot = def,
+                Some(there) => {
+                    if let Some(joined) = in_place_of(library, there, &def) {
+                        *there = joined;
+                    }
+                }
                 None => comps.push(def),
             }
             lib.components = ComponentDefVec::from_vec(comps);
@@ -1263,7 +1660,7 @@ mod tests {
             "css": ".badge { color: red; }",
             "template": "<span class=\"badge\">{text}</span>",
         });
-        assert_eq!(apply_component(&mut map, &file, None).unwrap(), "lib:badge");
+        assert_eq!(apply_component(&mut map, &file, None).unwrap(), ("lib".into(), "badge".into()));
         let def = map.get("lib", "badge").expect("registered");
         let back = component_file_json("lib", def);
         assert_eq!(back["template"], "<span class=\"badge\">{text}</span>");
@@ -1287,11 +1684,80 @@ mod tests {
         let bare = json!({ "fields": [], "template": "<div/>" });
         assert_eq!(
             apply_component(&mut map, &bare, Some(("user".into(), "box".into()))).unwrap(),
-            "user:box"
+            ("user".into(), "box".into())
         );
         let err = apply_component(&mut map, &bare, None).expect_err("no library");
         assert!(err.contains("library"), "{err}");
         let builtin = json!({ "library": "builtin", "name": "div" });
         assert!(apply_component(&mut map, &builtin, None).is_err());
+    }
+
+    /// `AppConfig::add_component` gives a library that a person can add to; a file has no render function for what is in it.
+    #[test]
+    fn a_component_of_the_program_keeps_its_render_function_when_a_file_changes_it() {
+        fn own(_: &ComponentDef, _: &ComponentDataModel, _: &ComponentMap) -> azul_core::xml::ResultStyledDomRenderDomError {
+            unreachable!("nothing is drawn here")
+        }
+        let read = |css: &str, template: Option<&str>| {
+            let file = json!({ "library": "app", "name": "chart", "css": css, "template": template });
+            read_component(&file, None).expect("a component").1
+        };
+        let mut map = ComponentMap::default();
+        let mut chart = read("a { color: red; }", None);
+        assert!(builder::fits_in_a_file(&chart));
+        chart.render_fn = own;
+        chart.data_model.name = AzString::from("ChartProps");
+        upsert_component(&mut map, "app", chart).expect("nothing is there yet");
+        let there = |map: &ComponentMap| component_there(map, "app", "chart").expect("it is there").clone();
+        let is_own = |map: &ComponentMap| there(map).render_fn as *const () as usize == own as *const () as usize;
+        let asked = |map: &ComponentMap, new: &ComponentDef| components_replaced(map, [("app", new)]);
+
+        let same = read("a { color: red; }", None);
+        assert!(asked(&map, &same).is_empty(), "the file says the same");
+        upsert_component(&mut map, "app", same).expect("nothing to do");
+        assert!(is_own(&map));
+
+        let other = read("a { color: blue; }", None);
+        assert_eq!(asked(&map, &other), ["app:chart"]);
+        upsert_component(&mut map, "app", other).expect("joined");
+        assert_eq!(there(&map).css.as_str(), "a { color: blue; }", "what a person wrote into the file is not lost at the next save");
+        assert!(is_own(&map) && there(&map).data_model.name.as_str() == "ChartProps");
+
+        let drawn = read("a { color: blue; }", Some("<p>mine</p>"));
+        assert_eq!(asked(&map, &drawn), ["app:chart"]);
+        upsert_component(&mut map, "app", drawn).expect("replaced");
+        assert!(builder::fits_in_a_file(&there(&map)) && builder::template_of(&there(&map)).is_some());
+    }
+
+    #[test]
+    fn a_file_is_known_only_when_the_window_has_all_that_is_in_it() {
+        let now = json!({ "name": "card", "css": "a", "fields": [{ "name": "text", "description": "" }], "version": 1 });
+        for file in [
+            now.clone(),
+            json!({ "name": "card", "note": "", "more": null }),
+            json!({ "fields": [{ "name": "text" }], "template": "" }),
+        ] {
+            assert!(holds(&now, &file), "{file}");
+        }
+        for file in [
+            json!({ "name": "card", "note": "mine" }),
+            json!({ "css": "b" }),
+            json!({ "fields": [] }),
+            json!({ "fields": [{ "name": "text" }, { "name": "other" }] }),
+            json!({ "name": "card", "locked": false }),
+            json!([]),
+        ] {
+            assert!(!holds(&now, &file), "{file}");
+        }
+    }
+
+    #[test]
+    fn the_names_a_zip_does_not_bring_are_known_in_every_spelling() {
+        for name in [".git", ".GIT", ".git.", ".git ", ".g\u{200c}it", ".azul-import-0", ".Azul-Import-7", "target", ".DS_Store"] {
+            assert!(is_skipped(name), "{name:?}");
+        }
+        for name in [".gitignore", ".github", "git", "targets", "styles", "a.b"] {
+            assert!(!is_skipped(name), "{name:?}");
+        }
     }
 }

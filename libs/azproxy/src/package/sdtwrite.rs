@@ -81,11 +81,11 @@ pub fn sdt_toml(spec: &Spec<'_>) -> String {
     let own = |items: &[&str]| items.iter().map(|item| (*item).to_string()).collect::<Vec<String>>();
     if let Some(platform) = platform {
         exclude.extend(own(platform.exclude));
-        if spec.set_up || (frameworks::setup_of(&detection.framework).is_some() && !platform.setup_needs_installer) {
+        if spec.set_up || (frameworks::setup_of(detection).is_some() && !platform.setup_needs_installer) {
             exclude.extend(own(platform.install_files).iter().map(|item| if detection.docroot.is_empty() { item.clone() } else { format!("{}/{item}", detection.docroot) }));
         }
     }
-    let ready = frameworks::setup_of(&detection.framework);
+    let ready = frameworks::setup_of(detection);
     if detection.framework.is_php() {
         exclude.extend(own(&frameworks::WORDPRESS_INSTALL));
     }
@@ -256,9 +256,9 @@ pub const ROUTE_LIBRARY_NAME: &str = "azrun-route.php";
 pub static ROUTE_LIBRARY: &str = include_str!("../../compat/azrun-route.php");
 
 /// The router for the PHP built-in server: the rules of the site as data. `routes` are the ones of the `azproxy.json` that is packed, so the
-/// router and the proxy refuse the same paths.
+/// router and the proxy refuse the same paths. `escapes`: the start file escapes what a visitor sends, and the router runs no script without it.
 #[must_use]
-pub fn router_php(rules: &Rules, deny: &[String], preview_only: &[String], scripts: &[&str], docroot: &str) -> String {
+pub fn router_php(rules: &Rules, deny: &[String], preview_only: &[String], scripts: &[&str], docroot: &str, escapes: bool) -> String {
     let texts = |items: &[String]| items.iter().map(|item| php_string(item)).collect::<Vec<_>>().join(", ");
     let or_null = |text: Option<&str>| text.map_or_else(|| "null".to_string(), php_string);
     let mut fronts = rules.fronts.clone();
@@ -288,6 +288,7 @@ $azSite = [
     ],
     'fronts' => [{}
     ],
+    'escapes' => {escapes},
 ];
 return require __DIR__ . '{up}/{ROUTE_LIBRARY_NAME}';
 ",

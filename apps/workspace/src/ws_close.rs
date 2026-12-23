@@ -81,13 +81,15 @@ pub(crate) fn holds(job: &WsJob, words: Option<&str>) -> bool {
             Kind::Changes | Kind::Writes => true,
             Kind::Looks => false,
         },
+        WsJob::Pages(job) if job.kind() == Kind::Looks => false,
         _ => !words.is_some_and(|words| LOOKS.contains(&words)),
     }
 }
 
 /// Whether the last thing that was told is that all went well: then the window may go without somebody reading it.
-fn went_well(key: &str) -> bool {
-    key.ends_with("-done") || key.contains("-fix-done-") || (key.ends_with("-saved") && !key.ends_with("-not-saved"))
+pub(crate) fn went_well(key: &str) -> bool {
+    let of_pages = ["azworkspace-pages-done-", "azworkspace-databases-done-"].iter().any(|start| key.starts_with(start));
+    of_pages || key.ends_with("-done") || key.contains("-fix-done-") || (key.ends_with("-saved") && !key.ends_with("-not-saved"))
 }
 
 /// What the window holds of the question.

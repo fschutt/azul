@@ -24,6 +24,7 @@ use std::{
 use serde_json::{json, Value};
 
 use crate::{
+    action_context::Places,
     docker_run,
     action_fetch, action_js, action_live, check, dircache,
     end::{self, Agreed, Basis, Cause, Full, Left, StepEnd, Verdict},
@@ -82,8 +83,9 @@ pub enum Act {
     Checkout { sparse: Vec<String>, whole: bool, unknown: Option<String> },
     /// `actions/checkout` of another repository, or into a folder: fetched from GitHub without a login.
     CheckoutOther(repo_steps::Other),
-    /// An action that sets a program up (`actions/setup-python`): the tools of the store that stand in for it, and the version it asks for.
-    StandIn { action: String, tools: &'static [&'static str], asked: String },
+    /// An action that sets a program up (`actions/setup-python`): its inputs, the tools of the store that stand in for it, and the version it asks
+    /// for in words.
+    StandIn { action: String, with: std::collections::BTreeMap<String, String>, tools: &'static [&'static str], asked: String },
     /// The workflow leaves it out, and why.
     Skip(String),
     /// azci does it in a way of its own that needs nothing here: why, and the outputs of the step.
@@ -421,7 +423,7 @@ fn uses_act(action: &str, version: &str, with: &std::collections::BTreeMap<Strin
     if !tools.is_empty() {
         let versions = with.iter().filter(|(name, value)| name.ends_with("-version") && !value.trim().is_empty());
         let asked = versions.map(|(name, value)| format!("{name} {}", value.trim())).collect::<Vec<_>>().join(", ");
-        return Act::StandIn { action: action.to_string(), tools, asked };
+        return Act::StandIn { action: action.to_string(), with: with.clone(), tools, asked };
     }
     let judgement = step_class::judge_action(action);
     if judgement.class == Some(Class::Publisher) {
@@ -734,6 +736,10 @@ pub trait Exec {
             Place::Guest => Seen::At(PathBuf::from(action_js::GUEST_ROOT)),
             Place::Native => Seen::Here,
         }
+    }
+    /// The folders of the job by their names for the steps, which the expressions of a step give.
+    fn places(&self) -> Places {
+        Places::of(&self.seen(), &self.work())
     }
     /// Runs `command` (a shell command line) in the folder, at most `limit_s` seconds.
     fn run(&mut self, command: &str, limit_s: u64) -> Result<Ran, String>;
@@ -1137,6 +1143,15 @@ impl Exec for NativeExec {
 
     fn seen(&self) -> Seen {
         self.own.as_ref().and_then(|own| own.sealed.name_inside(&self.work)).map_or(Seen::Here, Seen::At)
+    }
+
+    fn places(&self) -> Places {
+        let temp = match &self.own {
+            Some(_) => crate::own_box::TEMPORARY.to_string(),
+            // as the script around a step names it (`export::prelude`)
+            None => ["RUNNER_TEMP", "TMPDIR"].iter().find_map(|name| std::env::var(name).ok().filter(|folder| !folder.is_empty())).unwrap_or_else(|| "/tmp".to_string()),
+        };
+        Places { temp, ..Places::of(&self.seen(), &self.work) }
     }
 
     fn work(&self) -> PathBuf {
@@ -1863,7 +1878,7 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
     let mut told_x_bit = std::collections::BTreeSet::new();
     // the folder of this run below `options.seed_out`; it is removed unread when the steps are done
     let mut seed_folder: Option<PathBuf> = None;
-    let mut live = action_live::Live::new(plan, job, options, place, &work, actions);
+    let mut live = action_live::Live::new(plan, job, options, place, exec.places(), &work, actions);
     exec.begin(live.count());
     let mut asked = false;
     while let Some(mut planned) = live.next(&work) {

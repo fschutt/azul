@@ -10,15 +10,16 @@ use crate::{
     actions::Action,
 };
 
-const WRITES: [Action; 9] = [
+const WRITES: [Action; 10] = [
     Action::Upload,
     Action::NewFolder,
     Action::NewTextDocument,
     Action::Paste,
     Action::Rename,
     Action::Zip,
-    Action::NewFromTemplate(0),
+    Action::NewWebsite(crate::new_website::NewIn::OpenFolder),
     Action::PackageAsPage,
+    Action::DeployToAzPages,
     Action::Deploy(String::new()),
 ];
 const DELETES: [Action; 4] = [

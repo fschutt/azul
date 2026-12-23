@@ -181,7 +181,11 @@ pub(crate) fn take(site: &Store, host: &str, sealed: &Sealed, giver: Giver, issu
     }
     Outcome { at: now, id: hex(&sealed.id), what: sealed.what, state: Stage::Waits(For::Version), said: String::new() }.write(site)?;
     let text = format!("{SEALED_HEADER}\nissued {issued}\ndo {}\nid {}\nsealed {}\n", sealed.what.word(), hex(&sealed.id), hex(&sealed.bytes));
-    perm::write_file(&sealed_file(site), text.as_bytes(), 0o600, true)?;
+    if let Err(failure) = perm::write_file(&sealed_file(site), text.as_bytes(), 0o600, true) {
+        // A full disk: no note stays of an order that is not there. An order that waited before is noted again at the next look.
+        std::fs::remove_file(outcome_file(site)).map_err(|error| Failure::io("setup.txt", &error))?;
+        return Err(failure);
+    }
     Ok(match sealed.what {
         Do::Setup => format!("site {host}: its setup is here, and runs before the first visitor"),
         Do::Password => format!("site {host}: the new password of the admin is here"),
@@ -268,8 +272,8 @@ pub(crate) fn follow(site: &Store, host: &str, link: &Link, stand: &Stand<'_>, n
         Ok(false) => Vec::new(),
         Err(failure) => vec![format!("setup: {host}: how it went cannot be written: {}", failure.message)],
     };
-    // A new password that another server was at when it was tried here is tried again: that one may have ended without having done it.
-    let again = what == Do::Password && matches!(stand.setup, Some((_, Stage::Waits(For::OtherServer), _)));
+    // Beside an app that answers the runner keeps no order: one that another server was at, or whose database did not answer, is tried again.
+    let again = stand.state == "ready" && matches!(stand.setup, Some((_, Stage::Waits(For::OtherServer | For::Look), _)));
     if let Some((_, state, said)) = stand.setup.filter(|(known, _, _)| *known == id && !again) {
         return end(state, said);
     }

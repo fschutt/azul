@@ -12,7 +12,7 @@ use azlin_sdt::setups::{self, Ready};
 use super::{
     detect::{Detection, Framework},
     secrets::{Class, Finding},
-    walk::{self, Tree},
+    walk::{self, under, Tree},
 };
 
 /// A folder that the framework writes to.
@@ -401,28 +401,19 @@ impl Framework {
     }
 }
 
-/// The setup step that is ready made for the framework: the site is closed until it has run, and its installer is never reached.
+/// The setup step that is ready made for the app: the site is closed until it has run, and its installer is never reached.
 #[must_use]
-pub fn setup_of(framework: &Framework) -> Option<&'static Ready> {
-    match framework {
+pub fn setup_of(detection: &Detection) -> Option<&'static Ready> {
+    match detection.framework {
         Framework::WordPress => Some(&setups::WORDPRESS),
-        Framework::Laravel { .. } => Some(&setups::LARAVEL),
+        // One without migrations makes its tables in a way of its own, or has none: the step could not run, and the site would never open.
+        Framework::Laravel { .. } if detection.php_files.iter().any(|file| file.starts_with("database/migrations/")) => Some(&setups::LARAVEL),
         _ => None,
     }
 }
 
 /// The installer of WordPress, its pages and their files, in whatever folder of a site it lies: whoever reaches it first owns the site.
 pub static WORDPRESS_INSTALL: [&str; 2] = ["*/wp-admin/install.php", "*/wp-admin/setup-config.php"];
-
-/// `dir/path`, or `path` when `dir` is the top.
-#[must_use]
-pub fn under(dir: &str, path: &str) -> String {
-    if dir.is_empty() {
-        path.to_string()
-    } else {
-        format!("{dir}/{path}")
-    }
-}
 
 /// The folder that holds all the marks of `platform`: the shallowest, at most two folders deep, outside `vendor/`.
 fn folder_of(tree: &Tree, platform: &Platform) -> Option<String> {

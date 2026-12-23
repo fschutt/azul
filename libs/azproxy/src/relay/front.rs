@@ -34,11 +34,12 @@ use zeroize::Zeroizing;
 use super::{
     backend::{BindValue, RelayError},
     dialect::{self, Reading, Server, Translator},
-    everybody::Reader,
     mysql::{lenenc, native_scramble, read_nul_text, Dialer, Login, MySqlConn, SERVER_MORE_RESULTS_EXISTS},
+    trouble::{Fault, Troubles, Way},
 };
 use crate::{
     answers::{
+        ahead::Reader,
         ends_silently,
         rows::LONGEST_TEXT,
         Answers,
@@ -51,11 +52,9 @@ use crate::{
 /// The name with which the app signs in.
 pub static APP_USER: &str = "azl";
 /// The name for a page that is made for everybody: nothing of any visitor is in the request, so it may get kept answers ([`super::everybody`]).
-/// The runner writes it for a request that says so ([`azrun::bridge::RENDERER`]).
+/// Only an app that never writes its user down has it, for it is the same at each request: a WordPress that is warmed up ([`azrun::workers`]). Every other
+/// request that has a name has one that is drawn by lot and good until it ends ([`crate::peers::ahead`]).
 pub static EVERYBODY: &str = "azl.e";
-/// The name, behind `azl.`, of every request of a visitor who is nobody the app knows ([`crate::peers::ahead`]). It has the form of the other names, which
-/// are drawn by lot ([`azrun::phpwire`]).
-pub const VISITOR: &str = "00000000000000000000";
 /// The most connections of the app that are open at once, whether they have a database connection yet or not.
 const MAX_CLIENTS: usize = 128;
 /// The longest command of the app.
@@ -124,7 +123,7 @@ pub(super) const COM_INIT_DB: u8 = 0x02;
 pub(super) const COM_QUERY: u8 = 0x03;
 const COM_STATISTICS: u8 = 0x09;
 pub(super) const COM_PING: u8 = 0x0E;
-const COM_STMT_PREPARE: u8 = 0x16;
+pub(super) const COM_STMT_PREPARE: u8 = 0x16;
 const COM_STMT_EXECUTE: u8 = 0x17;
 const COM_STMT_SEND_LONG_DATA: u8 = 0x18;
 const COM_STMT_CLOSE: u8 = 0x19;
@@ -196,6 +195,8 @@ pub struct Target {
     took: Option<Box<dyn Fn(Duration) + Send + Sync>>,
     /// The answers that are kept for the pages.
     answers: Option<Arc<Answers>>,
+    /// The questions that ended with an error and are not in the log yet.
+    pub(super) troubles: Troubles,
 }
 
 /// A database connection in use; it counts until it is dropped.
@@ -239,7 +240,7 @@ fn collation(charset: u8) -> Option<&'static str> {
 impl Target {
     #[must_use]
     pub fn new(dialer: Dialer, read_only: bool, most: usize, wait: Duration, wrote: Box<dyn Fn(&str) + Send + Sync>) -> Target {
-        Target { dialer, read_only, most: most.clamp(1, 64), wait, patience: Patience::default(), pool: Mutex::default(), free: Condvar::new(), version: Mutex::new(None), failed: AtomicBool::new(false), last_failure: Mutex::new(None), wrote, foreign: None, took: None, answers: None }
+        Target { dialer, read_only, most: most.clamp(1, 64), wait, patience: Patience::default(), pool: Mutex::default(), free: Condvar::new(), version: Mutex::new(None), failed: AtomicBool::new(false), last_failure: Mutex::new(None), wrote, foreign: None, took: None, answers: None, troubles: Troubles::default() }
     }
 
     /// The same target, which gives the time of each command to `took`.
@@ -939,7 +940,7 @@ fn serve(stream: &UnixStream, shared: &Arc<Shared>, number: u32) -> io::Result<(
     }
     seq = seq.wrapping_add(1);
     let known = ct_eq(&native_scramble(shared.password.as_bytes(), &salt), &hello.auth);
-    // `azl.NAME`: a request that something is asked ahead for, or one of a visitor.
+    // `azl.NAME`: a request that has a name.
     let named = hello.user.strip_prefix(APP_USER).and_then(|rest| rest.strip_prefix('.')).filter(|_| hello.user != EVERYBODY);
     if !known || (hello.user != APP_USER && hello.user != EVERYBODY && named.is_none()) || shared.password.is_empty() {
         shared.refused.fetch_add(1, Ordering::Relaxed);
@@ -952,32 +953,36 @@ fn serve(stream: &UnixStream, shared: &Arc<Shared>, number: u32) -> io::Result<(
     let Some(_place) = shared.enter() else {
         shared.failed.fetch_add(1, Ordering::Relaxed);
         shared.missed();
+        target.troubles.note(Way::App, SIGN_IN, Fault::NoAnswer("AZ_TOO_MANY_CONNECTIONS"));
         return send(&mut out, seq, &error_packet(1040, "08004", "Too many connections"));
     };
     let login = Login { flags: hello.flags & (CLIENT_FOUND_ROWS | CLIENT_IGNORE_SPACE), charset: hello.charset, deprecate_eof: false };
-    let reader = match (&target.answers, named) {
-        (Some(_), _) if hello.user == EVERYBODY => Some(Reader::Everybody),
-        (Some(_), Some(VISITOR)) => Some(Reader::Visitor),
-        (Some(answers), Some(id)) => answers.ahead.find(id).map(Reader::Person),
-        (Some(_) | None, None) | (None, Some(_)) => None,
-    };
-    if let Some(reader) = reader {
+    // A name that nobody knows is the one of a request that is over, or one that the app wrote down then: its questions are asked like any other.
+    let connected = named.zip(target.answers.as_ref()).and_then(|(id, answers)| answers.ahead.connect(id));
+    let everybody = target.answers.as_ref().filter(|_| hello.user == EVERYBODY).map(|_| Reader::Everybody);
+    if let Some(reader) = connected.as_ref().map(|connected| connected.reader().clone()).or(everybody) {
         let line = match super::everybody::line_for(&target, login, &reader) {
             Ok(line) => line,
-            Err(error) => return send(&mut out, seq, &failed(&error)),
+            Err(error) => {
+                target.troubles.note(Way::from(&reader), SIGN_IN, Fault::from(&error));
+                return send(&mut out, seq, &failed(&error));
+            }
         };
         send(&mut out, seq, &ok_packet())?;
         stream.set_read_timeout(Some(SILENT_MOST))?;
-        return super::everybody::serve(&mut input, &mut out, &target, login, (shared, stream), &reader, line);
+        return super::everybody::serve(&mut input, &mut out, &target, login, (shared, stream, connected.as_ref()), &reader, line);
     }
     let mut used = match target.take(login) {
         Ok(used) => used,
-        Err(error) => return send(&mut out, seq, &failed(&error)),
+        Err(error) => {
+            target.troubles.note(Way::App, SIGN_IN, Fault::from(&error));
+            return send(&mut out, seq, &failed(&error));
+        }
     };
     send(&mut out, seq, &ok_packet())?;
     stream.set_read_timeout(Some(SILENT_MOST))?;
     let Some(conn) = used.conn.as_mut() else { return Ok(()) };
-    let clean = commands(&mut input, &mut out, conn, &target, login, (shared, stream), None).unwrap_or(false);
+    let clean = matches!(commands(&mut input, &mut out, conn, &target, login, (shared, stream), None), Ok(Parted::Between));
     // The app is gone; its place is free once the connection is reset.
     if let Some(conn) = used.conn.take().filter(|conn| clean && !conn.is_dirty()) {
         target.rest(login, conn);
@@ -1006,12 +1011,17 @@ pub(super) enum Command {
     Refused,
     /// The app left between two commands.
     Left,
+    /// None came for [`SILENT_MOST`].
+    Silent,
     /// The app would take the answer to this one for the answer to its next.
     Lost,
 }
 
 /// Reads the next command. A long one takes its memory from `held`.
 pub(super) fn next_command(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&UnixStream>, (shared, stream): (&Shared, &UnixStream), held: &mut Held<'_>) -> io::Result<Command> {
+    if input.fill_buf().is_err_and(|error| matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)) {
+        return Ok(Command::Silent);
+    }
     let found = read_with(input, MAX_COMMAND, &mut |bytes| {
         // Until the next command nobody waits ten minutes for the rest of this one.
         stream.set_read_timeout(Some(LONG_TIME))?;
@@ -1042,25 +1052,62 @@ pub(super) fn next_command(input: &mut BufReader<&UnixStream>, out: &mut BufWrit
     }
 }
 
-/// Takes commands until the app leaves, `begun` before all others. Returns whether it left between two commands, so that the database connection
-/// can rest.
-pub(super) fn commands(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&UnixStream>, conn: &mut MySqlConn, target: &Target, login: Login, (shared, stream): (&Shared, &UnixStream), mut begun: Option<(u8, Vec<u8>)>) -> io::Result<bool> {
+/// What a line of the log says of a statement that was prepared before, and of the sign-in of the app.
+static PREPARED: &[u8] = b"EXECUTE";
+static SIGN_IN: &[u8] = b"CONNECT";
+
+/// What a line of the log says of a command: only these two have a text of the app.
+pub(super) fn words_of(message: &[u8]) -> &[u8] {
+    match message {
+        [COM_QUERY | COM_STMT_PREPARE, text @ ..] => text,
+        _ => PREPARED,
+    }
+}
+
+/// A command that began elsewhere, on a connection that was used before.
+pub(super) struct Begun {
+    /// The number of its last packet.
+    pub last: u8,
+    pub message: Vec<u8>,
+    /// What the translator knows of the statement before.
+    pub words: Translator,
+    /// When the transaction began that runs.
+    pub within: Option<Instant>,
+    pub way: Way,
+}
+
+/// How an app left a connection.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Parted {
+    /// Between two commands, so that the connection to the database can rest.
+    Between,
+    /// In the middle of one, or the database did.
+    Within,
+    /// It said nothing for [`SILENT_MOST`].
+    Silent,
+}
+
+/// Takes commands until the app leaves, `begun` before all others.
+pub(super) fn commands(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&UnixStream>, conn: &mut MySqlConn, target: &Target, login: Login, (shared, stream): (&Shared, &UnixStream), mut begun: Option<Begun>) -> io::Result<Parted> {
     // One that is begun may have settings already, which a new connection would lack.
     let mut first = begun.is_none();
+    let way = begun.as_ref().map_or(Way::App, |begun| begun.way);
     // The writes this app prepared: one that runs again changes its tables again, and names only its number.
     let mut prepared: Vec<String> = Vec::new();
-    let mut words = Translator::new(conn.server());
+    let mut words = begun.as_mut().map_or_else(|| Translator::new(conn.server()), |begun| std::mem::take(&mut begun.words));
     // What this app wrote since its last `COMMIT`. What it did before it came here is not known.
-    let mut unseen = if begun.is_some() { Unseen::Since(Instant::now()) } else { Unseen::Nothing };
+    let mut unseen = begun.as_ref().map_or(Unseen::Nothing, |begun| Unseen::Since(begun.within.unwrap_or_else(Instant::now)));
     loop {
         let mut held = Held::of(shared);
         let (last, message) = match begun.take() {
-            Some(begun) => begun,
+            Some(begun) => (begun.last, begun.message),
             None => match next_command(input, out, (shared, stream), &mut held)? {
                 Command::Is(last, message) => (last, message),
                 Command::Refused => continue,
-                Command::Left => return Ok(true),
-                Command::Lost => return Ok(false),
+                Command::Left => return Ok(Parted::Between),
+                Command::Silent => return Ok(Parted::Silent),
+                Command::Lost => return Ok(Parted::Within),
             },
         };
         // An answer goes on from the number of the last packet of the command: a long one has several.
@@ -1068,8 +1115,11 @@ pub(super) fn commands(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&
         shared.commands.fetch_add(1, Ordering::Relaxed);
         let command = message.first().copied().unwrap_or(0);
         let refusal = match command {
-            COM_QUIT => return Ok(true),
-            COM_QUERY | COM_STMT_PREPARE => refused(&message[1..], target, conn.server()).or_else(|| resets(&message[1..], target, &mut words, conn)).map(|what| error_packet(1142, "42000", &format!("{what} is not run for an app of this site"))),
+            COM_QUIT => return Ok(Parted::Between),
+            COM_QUERY | COM_STMT_PREPARE => refused(&message[1..], target, conn.server()).or_else(|| resets(&message[1..], target, &mut words, conn)).map(|what| {
+                target.troubles.note(way, &message[1..], Fault::NotRun(what));
+                error_packet(1142, "42000", &format!("{what} is not run for an app of this site"))
+            }),
             COM_INIT_DB if message[1..] != *target.database().as_bytes() => Some(error_packet(1044, "42000", "Access denied: this site has one database, and it has another name")),
             COM_INIT_DB | COM_STATISTICS | COM_PING | COM_STMT_EXECUTE | COM_STMT_SEND_LONG_DATA | COM_STMT_CLOSE | COM_STMT_RESET | COM_STMT_FETCH | COM_RESET_CONNECTION => None,
             _ => Some(error_packet(1047, "08S01", "Unknown command: the relay of this site does not pass it on")),
@@ -1120,7 +1170,12 @@ pub(super) fn commands(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&
             }
         }
         target.took(started.elapsed());
+        let asked = words_of(&message);
+        if let Ok(Ended::With(fault)) = &passed {
+            target.troubles.note(way, asked, fault.clone());
+        }
         if let Err(error) = passed {
+            target.troubles.note(way, asked, Fault::from(&error));
             // The database went away, or said something that is no answer: the app gets the error that its driver knows as "connect again".
             // It is sent only when nothing of an answer was, else the app would read it as a row.
             shared.failed.fetch_add(1, Ordering::Relaxed);
@@ -1132,13 +1187,13 @@ pub(super) fn commands(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&
                 out.write_all(&frame(reply, &error_packet(2006, "HY000", &format!("MySQL server has gone away: {why}"))))?;
                 out.flush()?;
             }
-            return Ok(false);
+            return Ok(Parted::Within);
         }
         // Before the app knows that it is done: what it asks next is asked after the write.
         wrote();
         out.flush()?;
         if command == COM_RESET_CONNECTION && target.keep_read_only(conn).is_err() {
-            return Ok(false);
+            return Ok(Parted::Within);
         }
     }
 }
@@ -1187,6 +1242,22 @@ pub(super) enum Passed {
     Cut,
 }
 
+impl From<&Passed> for Fault {
+    fn from(passed: &Passed) -> Fault {
+        match passed {
+            Passed::Nothing(why) => Fault::from(why),
+            Passed::Cut => Fault::Cut,
+        }
+    }
+}
+
+/// How an answer that passed whole ended.
+pub(super) enum Ended {
+    Well,
+    /// With an error of the database, which the app has.
+    With(Fault),
+}
+
 impl From<RelayError> for Passed {
     fn from(error: RelayError) -> Passed {
         Passed::Nothing(error)
@@ -1195,7 +1266,8 @@ impl From<RelayError> for Passed {
 
 /// Sends the answer to `command` on to the app, packet by packet, and leaves the connection ready for the next command. `wait` waits for a
 /// packet, which then has to come within `time`.
-pub(super) fn pass_answer(conn: &mut MySqlConn, command: u8, time: Duration, out: &mut impl Write, wait: &mut dyn FnMut(&mut MySqlConn) -> Result<(), RelayError>) -> Result<(), Passed> {
+pub(super) fn pass_answer(conn: &mut MySqlConn, command: u8, time: Duration, out: &mut impl Write, wait: &mut dyn FnMut(&mut MySqlConn) -> Result<(), RelayError>) -> Result<Ended, Passed> {
+    let mut fault = None;
     let mut sent = false;
     let mut next = |conn: &mut MySqlConn, sent: &mut bool| -> Result<Vec<u8>, Passed> {
         let lost = |sent: bool, error: RelayError| if sent { Passed::Cut } else { Passed::Nothing(error) };
@@ -1219,6 +1291,7 @@ pub(super) fn pass_answer(conn: &mut MySqlConn, command: u8, time: Duration, out
         COM_STMT_CLOSE | COM_STMT_SEND_LONG_DATA => {}
         COM_STMT_PREPARE => {
             let head = next(conn, &mut sent)?;
+            fault = Fault::in_packet(&head);
             if head.first() == Some(&0) && head.len() >= 9 {
                 let count = |at: usize| usize::from(u16::from_le_bytes([head[at], head[at + 1]]));
                 for definitions in [count(7), count(5)].into_iter().filter(|count| *count > 0) {
@@ -1233,7 +1306,10 @@ pub(super) fn pass_answer(conn: &mut MySqlConn, command: u8, time: Duration, out
         COM_QUERY | COM_STMT_EXECUTE => loop {
             let head = next(conn, &mut sent)?;
             let status = match head.first() {
-                Some(0xFF) => break,
+                Some(0xFF) => {
+                    fault = Fault::in_packet(&head);
+                    break;
+                }
                 Some(0x00) => ok_status(&head),
                 // The database asks the client for a file: this was never offered, and nobody answers it.
                 Some(0xFB) | None => return Err(Passed::Cut),
@@ -1247,10 +1323,15 @@ pub(super) fn pass_answer(conn: &mut MySqlConn, command: u8, time: Duration, out
                     match end_of_rows(&end) {
                         // Rows that wait in a cursor come with COM_STMT_FETCH.
                         Some(Some(status)) if status & SERVER_STATUS_CURSOR_EXISTS != 0 => 0,
-                        Some(None) => break,
+                        Some(None) => {
+                            fault = Fault::in_packet(&end);
+                            break;
+                        }
                         None => return Err(Passed::Cut),
                         Some(Some(_)) => loop {
-                            if let Some(end) = end_of_rows(&next(conn, &mut sent)?) {
+                            let last = next(conn, &mut sent)?;
+                            if let Some(end) = end_of_rows(&last) {
+                                fault = Fault::in_packet(&last).filter(|_| end.is_none());
                                 break end.unwrap_or(0);
                             }
                         },
@@ -1267,7 +1348,7 @@ pub(super) fn pass_answer(conn: &mut MySqlConn, command: u8, time: Duration, out
         }
     }
     conn.clean();
-    Ok(())
+    Ok(fault.map_or(Ended::Well, Ended::With))
 }
 
 /// Whether a packet ends the rows: with the status of the server, or with `None` for an error.

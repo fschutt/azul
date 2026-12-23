@@ -14,7 +14,7 @@
 //!
 //! The screen reaches nothing but what [`Facts`] and the model give it (`screen`); what lies outside it is a [`Cmd`].
 
-use std::fmt;
+use std::{fmt, path::Path};
 
 use azworkspace_core::{
     admin_model::{Id, ServerRole, Workspace},
@@ -38,6 +38,8 @@ pub(crate) enum PageSheet {
     Page { id: String },
     /// The form that adds a page.
     Add,
+    /// The same for the folder of a website: its first version is deployed next. `address`: the one the folder names already.
+    AddFor { folder: String, address: Option<String> },
     /// The name of a page.
     Rename { id: String },
     /// The address of a Proxy page.
@@ -173,6 +175,8 @@ pub(crate) enum Out {
     AddServer(ServerRole),
     /// The server (its id) is shown where the servers are looked after.
     OpenServer(String),
+    /// The page is there: its first version comes from this folder.
+    Deploy { page: String, folder: String },
 }
 
 /// What the pages ask of their host.
@@ -207,6 +211,15 @@ fn open_sheet(st: &mut PagesUi, model: &Workspace, sheet: PageSheet, cmds: &mut 
     st.drafts.clear();
     cmds.push(Cmd::Unfocus);
     match &sheet {
+        PageSheet::AddFor { folder, address } => {
+            let name = Path::new(folder).file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+            st.mode = PageMode::Proxy;
+            st.vms.clear();
+            st.networks = model.networks_of_kind(NetworkKind::Pages).iter().find(|network| !network.members.is_empty()).map(|network| network.id.clone()).into_iter().collect();
+            st.drafts.file = free_file(model, &name);
+            st.drafts.name = name;
+            st.drafts.address = address.clone().unwrap_or_default();
+        }
         PageSheet::Add => {
             st.mode = PageMode::OFFERED[0];
             st.vms.clear();
@@ -218,6 +231,16 @@ fn open_sheet(st: &mut PagesUi, model: &Workspace, sheet: PageSheet, cmds: &mut 
     }
     cmds.push(Cmd::Notice(None));
     cmds.push(Cmd::Open(sheet));
+}
+
+/// The name of the file of a page that is made from the folder `name`: no other page has it.
+fn free_file(model: &Workspace, name: &str) -> String {
+    let stem: String = name.chars().filter(|c| !matches!(c, '/' | '\\') && !c.is_control()).collect();
+    let stem = stem.trim().trim_start_matches('.');
+    let stem = if stem.is_empty() { "site" } else { stem };
+    let taken = |file: &String| model.pages.list.iter().any(|page| page.file.to_lowercase() == file.to_lowercase());
+    // one of the names is free: there are more of them than pages
+    std::iter::once(format!("{stem}.sdt")).chain((2..=model.pages.list.len() + 2).map(|n| format!("{stem}-{n}.sdt"))).find(|file| !taken(file)).unwrap_or_else(|| format!("{stem}.sdt"))
 }
 
 /// The model's words for a refusal, or its first note.
@@ -291,7 +314,7 @@ pub(crate) fn update(st: &mut PagesUi, model: &mut Workspace, f: &Facts<'_>, she
         }
         PagesAct::SavePage => save_page(st, model, f, sheet, &mut cmds),
         PagesAct::Enter => match sheet {
-            Some(PageSheet::Add) => save_page(st, model, f, sheet, &mut cmds),
+            Some(PageSheet::Add | PageSheet::AddFor { .. }) => save_page(st, model, f, sheet, &mut cmds),
             Some(PageSheet::Rename { .. }) => save_name(st, model, f, sheet, &mut cmds),
             Some(PageSheet::Address { .. }) => save_address(st, model, f, sheet, &mut cmds),
             Some(PageSheet::Link { .. }) => save_link(st, model, f, sheet, &mut cmds),
@@ -378,10 +401,17 @@ fn try_add(
 
 /// "Add the page" of the form: all of it, or none of it.
 fn save_page(st: &mut PagesUi, model: &mut Workspace, f: &Facts<'_>, sheet: Option<&PageSheet>, cmds: &mut Vec<Cmd>) {
-    if !matches!(sheet, Some(PageSheet::Add)) {
+    let folder = match sheet {
+        Some(PageSheet::Add) => None,
+        Some(PageSheet::AddFor { folder, .. }) => Some(folder.clone()),
+        Some(PageSheet::Page { .. } | PageSheet::Rename { .. } | PageSheet::Address { .. } | PageSheet::Link { .. } | PageSheet::Versions { .. } | PageSheet::Remove { .. }) | None => return,
+    };
+    let (file, name, address, link) = (st.drafts.file.clone(), st.drafts.name.clone(), st.drafts.address.clone(), st.drafts.link.clone());
+    // its first version is deployed next, and that needs the address
+    if folder.is_some() && address.trim().is_empty() {
+        cmds.push(Cmd::Notice(Some(Words::new("azworkspace-pages-address-empty"))));
         return;
     }
-    let (file, name, address, link) = (st.drafts.file.clone(), st.drafts.name.clone(), st.drafts.address.clone(), st.drafts.link.clone());
     // the typed link is not kept as text, whatever comes of it
     st.drafts.link.clear();
     let mut trial = model.clone();
@@ -404,8 +434,13 @@ fn save_page(st: &mut PagesUi, model: &mut Workspace, f: &Facts<'_>, sheet: Opti
             st.drafts.address.clear();
             st.vms.clear();
             st.networks.clear();
-            let behind = f.phone.then_some(id);
-            back_to(f, behind.as_deref(), cmds);
+            match folder {
+                Some(folder) => cmds.push(Cmd::Out(Out::Deploy { page: id, folder })),
+                None => {
+                    let behind = f.phone.then_some(id);
+                    back_to(f, behind.as_deref(), cmds);
+                }
+            }
         }
         Err(words) => cmds.push(Cmd::Notice(Some(words))),
     }

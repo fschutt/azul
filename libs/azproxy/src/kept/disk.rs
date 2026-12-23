@@ -21,6 +21,7 @@ use super::{
     copy::{Copy, Kind, Made, Parts, Varies},
     marks::Reads,
     pick::By,
+    rules::Says,
     Id, Kept,
 };
 
@@ -54,7 +55,7 @@ pub(super) fn encode(text: &str, varies: Varies, copy: &Copy) -> Vec<u8> {
         "format": FORMAT, "program": env!("CARGO_PKG_VERSION"), "text": text,
         "secure": copy.class.door.secure, "port": copy.class.door.port, "phone": copy.class.phone, "language": languages_text(&copy.class.language),
         "varies_phone": varies.phone, "varies_language": varies.language,
-        "at": copy.made.at, "due": copy.made.due, "gone": copy.made.gone, "on_write": copy.made.on_write, "listed": copy.made.listed,
+        "at": copy.made.at, "due": copy.made.due, "gone": copy.made.gone, "on_write": copy.made.on_write, "says": copy.made.says.word(),
         "type": parts.content_type, "cache": parts.cache_control, "headers": pairs(&parts.headers), "added": pairs(&parts.added),
         "plain": parts.plain.len(), "br": parts.br.as_ref().map(|body| body.len()), "gzip": parts.gzip.as_ref().map(|body| body.len()), "quality": parts.quality,
     });
@@ -110,7 +111,7 @@ pub(super) fn decode(bytes: &[u8], now: u64) -> Option<Read> {
     let varies = Varies { phone: flag("varies_phone")?, language: flag("varies_language")? };
     let parts = Parts { tag: String::new(), content_type: text("type")?, cache_control: text("cache")?, headers: pairs(&line["headers"])?, added: pairs(&line["added"])?, varies, is_picture: false, no_plain: false, plain, gzip, br, quality: u32::try_from(number("quality")?).ok()? };
     // A clock that was ahead when the page was made: the page is as old as it can be at most.
-    let made = Made { at: number("at")?.min(now), due: number("due")?, gone: number("gone")?, tick: 0, reads: Reads::default(), on_write: flag("on_write")?, listed: flag("listed")? };
+    let made = Made { at: number("at")?.min(now), due: number("due")?, gone: number("gone")?, tick: 0, reads: Reads::default(), on_write: flag("on_write")?, says: Says::of_word(line["says"].as_str()?)? };
     Some(Read { text: text("text")?, varies, class, parts, made, is_ours: text("program")? == env!("CARGO_PKG_VERSION") })
 }
 
@@ -163,17 +164,23 @@ pub fn load(kept: &Kept, site_root: &Path, root: &[u8; 32], now: u64) -> usize {
         let read = (at < MOST_FILES && held < rules.most_bytes).then(|| perm::read_capped(&file, most).ok()).flatten().and_then(|bytes| decode(&bytes, now));
         let taken = read.is_some_and(|read| {
             let (path, query) = read.text.split_once('?').unwrap_or((&read.text, ""));
-            // The page was kept with this query once, so its names make pages.
-            kept.learn_links(root, &[(By::Link, read.text.clone())]);
-            if kept.keeps(root, path, query).is_none() || now >= read.made.gone {
+            match read.made.says {
+                // The page was kept with this query once, so its names make pages.
+                Says::Owner | Says::Site => kept.learn_links(root, &[(By::Link, read.text.clone())]),
+                // Its visitors spoke for this address alone. They have until the end of the window to come again.
+                Says::Visitors => kept.vouch(root, &read.text, now),
+            }
+            if kept.keeps(root, path, query).is_err() || now >= read.made.gone {
                 return false;
             }
+            let id = Id { root: *root, text: Arc::from(read.text.as_str()), door: read.class.door };
+            // What its links say is known by no other page yet.
+            super::render::learn(kept, &id, &read.parts);
             let copy = read.parts.copy(read.class, Kind::Page, read.made);
             if read.made.on_write || !read.is_ours {
                 copy.make_old();
             }
             held += copy.bytes();
-            let id = Id { root: *root, text: Arc::from(read.text.as_str()), door: copy.class.door };
             // A page that a visitor asked for meanwhile is newer.
             if kept.before(&id, copy.class).is_some() {
                 return true;

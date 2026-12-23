@@ -2,7 +2,7 @@
 //! does with what the screen asks. The tab of the networks is there from the second network of a kind on.
 
 use azul::prelude::*;
-use azworkspace_core::{networks::NetworkKind, pages::PageMode};
+use azworkspace_core::{networks::{MemberChange, NetworkKind}, pages::PageMode};
 
 use crate::{
     ws::{Sheet, Ws},
@@ -59,9 +59,9 @@ pub(crate) fn open_networks(ws: &mut Ws, kind: NetworkKind) {
     ws.tab = views.iter().position(|v| *v == View::Networks).or_else(|| views.iter().position(|v| *v == fallback)).unwrap_or(0);
 }
 
-/// The job that makes the machines of a network of pages match the model; none for a network of runners (the program has no verb for it).
-pub(crate) fn sync_job(ws: &Ws, id: &str) -> Option<WsJob> {
-    crate::ws_host_deploy::sync_job(ws, id)
+/// The job that carries a change of a network of pages to its machines; none for a network of runners (the program has no verb for it).
+pub(crate) fn sync_job(ws: &Ws, id: &str, change: MemberChange) -> Option<WsJob> {
+    crate::ws_host_deploy::sync_job(ws, id, change)
 }
 
 /// What the buttons of the networks do.
@@ -81,8 +81,8 @@ pub(crate) fn reduce(ws: &mut Ws, act: NetworksAct, out: &mut Vec<Effect>) {
         cmds,
         Sheet::Networks,
         |ws, asked, out| match asked {
-            Out::Sync(id) => {
-                if let Some(job) = sync_job(ws, &id) {
+            Out::Sync(id, change) => {
+                if let Some(job) = sync_job(ws, &id, change) {
                     work(ws, "azworkspace-busy-network", job, out);
                 }
             }

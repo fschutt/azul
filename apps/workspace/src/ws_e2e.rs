@@ -336,6 +336,9 @@ pub(crate) static SCENES: &[&str] = &[
     "net-pages",
     "net-page-detail",
     "net-sheet-deploy",
+    "net-sheet-folder-pages",
+    "net-sheet-folder-new",
+    "net-sheet-folder-wordpress",
     "net-sheet-rollout",
     "net-sheet-rollback",
     "net-sheet-preview",
@@ -542,29 +545,32 @@ const LOGIN_MONTH_FIRST: u32 = 4;
 /// The month of the pictures of a device that comes back: November, the swineherd.
 const LOGIN_MONTH_BACK: u32 = 11;
 
+/// "Create new account" on a computer that has none: each scene has a home folder of its own. In a folder with the account of an earlier scene
+/// the key of the new one gets another entry, which the sample keyring does not find.
+fn create_account(ws: &mut Ws) {
+    ws.home = scratch().join(format!("account-{}", std::time::UNIX_EPOCH.elapsed().map_or(0, |since| since.as_nanos())));
+    ws.dir = ws.home.clone();
+    let _made = std::fs::create_dir_all(&ws.home);
+    press(ws, Act::Login(crate::ws_login::LoginAct::Create));
+}
+
 /// The login screen of a first start (`login`), of a device that knows its account (`login-returning`, the key made in
 /// the sample keyring), and of a device whose key belongs to another account (`login-refused`). The month is fixed, so
 /// that the picture is the same in every run: April at a first start, November on a device that comes back.
 /// `login-month-7` is a first start in July.
 fn login_scene(ws: &mut Ws, name: &str) {
-    use crate::ws_login::{LoginAct, LoginUi, Refusal, Step};
+    use crate::ws_login::{LoginUi, Refusal, Step};
     reset(ws, admin_model::sample());
     let month = name.strip_prefix("login-month-").and_then(|month| month.parse().ok());
     let first = name == "login" || month.is_some();
     if !first {
-        press(ws, Act::Login(LoginAct::Create));
+        create_account(ws);
         ws.notice = None;
     }
     let file = ws.login.file.clone();
-    // the home folder of the run remembers the accounts of the scenes before: this device knows the one just made, and no other
-    let mut accounts = ws.login.accounts.clone();
-    let others: Vec<String> = accounts.all().map(|known| known.id().to_string()).filter(|id| file.as_ref().is_none_or(|file| file.key_id() != id.as_str())).collect();
-    for id in &others {
-        accounts.forget(id);
-    }
     let step = if name == "login-refused" { Step::Refused(Refusal::OtherKey) } else { Step::Idle };
     let month = month.unwrap_or(if first { LOGIN_MONTH_FIRST } else { LOGIN_MONTH_BACK });
-    ws.login = LoginUi { required: true, file, step, route: azworkspace_core::account::Route::of(azul_appkit::form::touch_platform(), false), month, accounts, ..LoginUi::default() };
+    ws.login = LoginUi { required: true, file, step, route: azworkspace_core::account::Route::of(azul_appkit::form::touch_platform(), false), month, accounts: ws.login.accounts.clone(), ..LoginUi::default() };
     ws.login_art_tried = false;
     account_scene(ws, name);
 }
@@ -625,11 +631,10 @@ fn account_forget_scene(ws: &mut Ws) {
 /// Signed in after a press of Create new account (the key made in the sample keyring): the workspace of the sample
 /// opens on its first page, and no sentence says who signed in.
 fn login_signed_in_scene(ws: &mut Ws) {
-    use crate::ws_login::LoginAct;
     reset(ws, admin_model::sample());
     ws.login.required = true;
     ws.login.month = LOGIN_MONTH_FIRST;
-    press(ws, Act::Login(LoginAct::Create));
+    create_account(ws);
 }
 
 /// The Overview of a company in the middle of its setup, signed in, the sidebar open with every page and the account at
@@ -639,7 +644,6 @@ fn login_signed_in_scene(ws: &mut Ws) {
 /// published and no database is plugged in yet, which are the guide's last two steps.
 /// `dashboard-drawer`: the same with a phone's drawer open.
 fn dashboard_scene(ws: &mut Ws, name: &str) {
-    use crate::ws_login::LoginAct;
     if name == "dashboard-start" {
         let mut workspace = admin_model::sample();
         workspace.domains.clear();
@@ -657,7 +661,7 @@ fn dashboard_scene(ws: &mut Ws, name: &str) {
         server.name = "mail1".to_string();
     }
     ws.login.required = true;
-    press(ws, Act::Login(LoginAct::Create));
+    create_account(ws);
     ws.notice = None;
     ws.open_section(Section::Overview);
     // a desktop shows its sidebar open; a phone's drawer is open only in the scene that says so

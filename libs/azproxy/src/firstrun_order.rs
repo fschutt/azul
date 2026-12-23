@@ -95,30 +95,77 @@ pub struct Prepared {
     pub seconds: u64,
 }
 
-/// What `setup.json` says: names and texts, `database` apart.
-fn read_values(text: &[u8], path: &str) -> Result<(Vec<(String, String)>, bool), Failure> {
-    let bad = |why: &str| Failure::usage(format!("{path}: {why}"));
-    let value: Value = serde_json::from_slice(text).map_err(|error| bad(&format!("not JSON (line {})", error.line())))?;
-    let map = value.as_object().ok_or_else(|| bad("it is an object of names and texts, such as { \"title\": \"My shop\", \"admin\": \"ada\" }"))?;
+/// What is wrong with a `setup.json`.
+#[must_use]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BadSetup {
+    /// It is no JSON, from this line on.
+    NoJson { line: usize },
+    /// It is JSON, and no list of names.
+    NoNames,
+    /// The list with this name holds something that is no text, or a text with a comma.
+    List(String),
+    /// The value with this name is a number, or a list of its own.
+    Kind(String),
+    /// It holds the password of the admin.
+    Password,
+    /// It names a place of the database that is not known.
+    Database,
+    /// The step of the site takes no value with this name; it takes `known`.
+    NotTaken { name: String, known: Vec<String> },
+}
+
+impl BadSetup {
+    /// The sentence for a terminal.
+    #[must_use]
+    pub fn sentence(&self) -> String {
+        match self {
+            BadSetup::NoJson { line } => format!("not JSON (line {line})"),
+            BadSetup::NoNames => "it is an object of names and texts, such as { \"title\": \"My shop\", \"admin\": \"ada\" }".to_string(),
+            BadSetup::List(name) => format!("{name} is a list of texts without a comma"),
+            BadSetup::Kind(name) => format!("{name} is a text, a list of texts, true or false"),
+            BadSetup::Password => "a password does not belong in this file: give it on the standard input, in AZPROXY_SETUP_PASSWORD, or let --generate-password make it".to_string(),
+            BadSetup::Database => "database is \"outside\" (the setup waits for the database that you connect) or \"small\" (the file of the app)".to_string(),
+            BadSetup::NotTaken { name, known } => format!("the setup of this site has no {name:?}; it has {}", if known.is_empty() { "none".to_string() } else { known.join(", ") }),
+        }
+    }
+}
+
+/// Whether the setup `step` takes what `text`, a `setup.json`, says. Asked before anything goes to a server.
+///
+/// # Errors
+///
+/// What is wrong with it.
+pub fn check_values(text: &[u8], step: &Setup) -> Result<(), BadSetup> {
+    read_values(text, Some(step)).map(|_| ())
+}
+
+/// What `setup.json` says: names and texts, `database` apart. `step` is the step of the site, when it is at hand.
+fn read_values(text: &[u8], step: Option<&Setup>) -> Result<(Vec<(String, String)>, bool), BadSetup> {
+    let value: Value = serde_json::from_slice(text).map_err(|error| BadSetup::NoJson { line: error.line() })?;
+    let map = value.as_object().ok_or(BadSetup::NoNames)?;
     let mut outside = false;
     let mut values = Vec::new();
     for (name, value) in map {
+        if name == PASSWORD {
+            return Err(BadSetup::Password);
+        }
         let text = match value {
             Value::String(text) => text.clone(),
             Value::Bool(on) => if *on { "1" } else { "0" }.to_string(),
-            Value::Array(list) => list.iter().map(|one| one.as_str().filter(|one| !one.contains(',')).ok_or_else(|| bad(&format!("{name} is a list of texts without a comma")))).collect::<Result<Vec<_>, _>>()?.join(","),
-            _ => return Err(bad(&format!("{name} is a text, a list of texts, true or false"))),
+            Value::Array(list) => list.iter().map(|one| one.as_str().filter(|one| !one.contains(',')).ok_or_else(|| BadSetup::List(name.clone()))).collect::<Result<Vec<_>, _>>()?.join(","),
+            Value::Null | Value::Number(_) | Value::Object(_) => return Err(BadSetup::Kind(name.clone())),
         };
-        if name == PASSWORD {
-            return Err(bad("a password does not belong in this file: give it on the standard input, in AZPROXY_SETUP_PASSWORD, or let --generate-password make it"));
-        }
         if name == "database" {
             outside = match text.as_str() {
                 "outside" => true,
                 "small" => false,
-                _ => return Err(bad("database is \"outside\" (the setup waits for the database that you connect) or \"small\" (the file of the app)")),
+                _ => return Err(BadSetup::Database),
             };
             continue;
+        }
+        if let Some(step) = step.filter(|step| !step.values.contains(name)) {
+            return Err(BadSetup::NotTaken { name: name.clone(), known: step.values.clone() });
         }
         values.push((name.clone(), text));
     }
@@ -187,12 +234,7 @@ fn new_id() -> Result<Id, Failure> {
 ///
 /// A usage failure (64) for a file or a flag that is wrong, an IO failure (74).
 pub fn setup(parsed: &Parsed, env: &Env, path: &str, step: Option<&Setup>, err: &mut dyn Write) -> Result<Prepared, Failure> {
-    let (values, outside) = read_values(&perm::read_capped(Path::new(path), 64 * 1024)?, path)?;
-    if let Some(step) = step {
-        if let Some((name, _)) = values.iter().find(|(name, _)| !step.values.contains(name)) {
-            return Err(Failure::usage(format!("{path}: the setup of this site has no {name:?}; it has {}", if step.values.is_empty() { "none".to_string() } else { step.values.join(", ") })));
-        }
-    }
+    let (values, outside) = read_values(&perm::read_capped(Path::new(path), 64 * 1024)?, step).map_err(|bad| Failure::usage(format!("{path}: {}", bad.sentence())))?;
     let names = step.map_or_else(|| vec![PASSWORD.to_string()], |step| step.secrets.clone());
     let (secrets, made) = read_secrets(parsed, env, &names, err)?;
     Ok(Prepared { what: Do::Setup, id: new_id()?, wish: Wish { outside, values, secrets }, made, seconds: step.map_or(300, |step| step.timeout_seconds) + MARGIN_SECONDS })
@@ -221,6 +263,32 @@ impl Prepared {
         }
     }
 
+    /// Takes the file with the password away: no server has the order, so it is the password of nothing.
+    ///
+    /// # Errors
+    ///
+    /// An IO failure (74).
+    pub fn unkeep(&self) -> Result<(), Failure> {
+        match &self.made {
+            Some((_, Some(file))) => std::fs::remove_file(file).map_err(|error| Failure::io(&file.display().to_string(), &error)),
+            Some((_, None)) | None => Ok(()),
+        }
+    }
+
+    /// Tells a password that was made here when nobody can say whether a server has the order: the site may get it. One without a file is only
+    /// made for a terminal, and is told there.
+    ///
+    /// # Errors
+    ///
+    /// An IO failure (74).
+    pub fn tell_unsure(&self, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), Failure> {
+        match &self.made {
+            Some((_, Some(file))) => say(err, &format!("azproxy: nobody can say whether the site gets the password in {}: it stays there\n", file.display())),
+            Some((password, None)) => say(out, &format!("nobody can say whether the site gets this password (shown this once): {}\n", password.as_str())),
+            None => Ok(()),
+        }
+    }
+
     /// Says how the order went: as a sentence, or as one line of JSON for a program ([`End::to_json`]). A password that this program made is
     /// told only while it can be the one of the site. Returns the exit status.
     ///
@@ -234,11 +302,11 @@ impl Prepared {
             say(out, &format!("{host}: {}{}\n", sentence(self.what, end.stage), if end.said.is_empty() { String::new() } else { format!(": {}", end.said) }))?;
         }
         match (&self.made, end.password_holds()) {
-            (None, _) | (Some((_, None)), false) => {}
+            (None, _) => {}
             (Some((password, None)), true) => say(out, &format!("password of the admin (shown this once): {}\n", password.as_str()))?,
             (Some((_, Some(_))), true) if as_json => {}
             (Some((_, Some(file))), true) => say(out, &format!("password of the admin: in {}\n", file.display()))?,
-            (Some((_, Some(file))), false) => std::fs::remove_file(file).map_err(|error| Failure::io(&file.display().to_string(), &error))?,
+            (Some(_), false) => self.unkeep()?,
         }
         Ok(end.exit())
     }
@@ -307,7 +375,7 @@ pub fn sentence(what: Do, stage: Stage) -> &'static str {
         (_, Stage::Waits(For::Delivery)) => "the signed records wait until they are carried to the servers",
         (_, Stage::Waits(For::Version)) => "it waits until the version of the site is there",
         (_, Stage::Waits(For::Runner)) => "it waits for the app runner of the server",
-        (_, Stage::Waits(For::Database)) => "it waits for the database of the site: azproxy relay bind",
+        (_, Stage::Waits(For::Database)) => "it waits for the database of the site, for a day at most: azproxy relay bind",
         (_, Stage::Waits(For::Look)) => "it waits: the step of the site cannot say how the site stands",
         (_, Stage::Waits(For::OtherServer)) => "it waits for another server, which is at it",
         (_, Stage::Refused(Why::Step)) => "the setup step of the site refused it",
@@ -330,6 +398,8 @@ pub enum AppStand {
     Answers,
     /// It waits for its setup.
     Unset,
+    /// It is closed, and its database does not say whether it is set up.
+    NotSaid,
     /// No server said either in time.
     NotKnown,
 }
@@ -340,6 +410,7 @@ impl AppStand {
         match self {
             AppStand::Answers => Stage::WasThere,
             AppStand::Unset => Stage::Waits(For::Order),
+            AppStand::NotSaid => Stage::Waits(For::Look),
             AppStand::NotKnown => Stage::NotKnown,
         }
     }
@@ -355,6 +426,7 @@ impl AppStand {
         let why = match self {
             AppStand::Answers => return None,
             AppStand::Unset => "The site is not set up yet, and nobody reaches it before it is",
+            AppStand::NotSaid => "The site is closed, since its database does not say whether it is set up. It opens by itself when the database answers",
             AppStand::NotKnown => "No server says yet whether the app answers or waits for its setup",
         };
         Some(format!("{host}: version {version} is on the servers. {why}\n"))
@@ -391,15 +463,22 @@ pub fn stand(ask: &mut dyn FnMut() -> Vec<AppRow>, version: Option<u64>, pause: 
     loop {
         let rows: Vec<AppRow> = ask().into_iter().filter(|row| version.is_none_or(|version| row.version == version)).collect();
         let is_under_way = rows.iter().any(|row| row.order.is_some_and(|stage| !stage.is_over() && stage != Stage::NotKnown));
-        let is_closed = rows.iter().any(|row| row.word == Word::Unset);
-        if is_closed && !is_under_way {
+        let is = |word: Word| rows.iter().any(|row| row.word == word);
+        let is_closed = is(Word::Unset) || is(Word::NotSaid);
+        if is(Word::Unset) && !is_under_way {
             return AppStand::Unset;
         }
-        if !is_closed && rows.iter().any(|row| row.word == Word::Ready) {
+        if !is_closed && is(Word::Ready) {
             return AppStand::Answers;
         }
         if waited >= if is_under_way { ORDER_SECONDS } else { STAND_SECONDS } {
-            return if is_closed { AppStand::Unset } else { AppStand::NotKnown };
+            return if is(Word::Unset) {
+                AppStand::Unset
+            } else if is_closed {
+                AppStand::NotSaid
+            } else {
+                AppStand::NotKnown
+            };
         }
         waited = pause();
     }
@@ -432,11 +511,8 @@ pub fn end_of_told(told: &[(Outcome, bool)], waited: u64) -> Option<End> {
     if with(&|stage| stage == Stage::Runs).is_some() {
         return None;
     }
-    if let Some(there) = with(&|stage| stage == Stage::WasThere) {
-        return Some(there);
-    }
-    // One of the others may still do it. Where one cannot say whether it did, the refusal of another is not the end of it.
-    let over = with(&|stage| matches!(stage, Stage::NoAnswer(_))).or_else(|| with(&|stage| matches!(stage, Stage::Refused(_))))?;
+    // One of the others may still say that it did it. Where one cannot say whether it did, the word of another is not the end of it.
+    let over = with(&|stage| matches!(stage, Stage::NoAnswer(_))).or_else(|| with(&|stage| stage == Stage::WasThere)).or_else(|| with(&|stage| matches!(stage, Stage::Refused(_))))?;
     (told.iter().all(|(one, _)| one.state.is_over()) || waited >= OTHERS_SECONDS).then_some(over)
 }
 

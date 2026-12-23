@@ -4,6 +4,14 @@
 //! What holds program code is named with its SHA-256. The language files of WordPress are made anew by their translators at any time, so they
 //! have no fixed checksum: only the files with texts are taken from them (`.mo`, `.json`), never a script.
 
+use azul_crypto::hash::sha256_parts;
+
+use crate::{
+    error::{Result, SdtError},
+    text::hex,
+    unzip,
+};
+
 /// One download.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Part {
@@ -90,6 +98,55 @@ pub fn of(name: &str, language: &str, small: bool) -> Option<Vec<&'static Part>>
 #[must_use]
 pub fn fill(text: &str, language: &str) -> String {
     text.replace("@LANGUAGE@", language)
+}
+
+/// Whether the bytes that came for a part are the ones that are known.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Known {
+    Yes,
+    /// Another file: its SHA-256. Nothing of it may be used.
+    Other(String),
+}
+
+/// Compares the bytes that came for `part` with its checksum. A language file has none.
+pub fn known(part: &Part, bytes: &[u8]) -> Known {
+    let sum = hex(&sha256_parts(&[bytes]));
+    match part.sha256 {
+        Some(wanted) if wanted != sum => Known::Other(sum),
+        Some(_) | None => Known::Yes,
+    }
+}
+
+/// Hands each file of the zip file of a part to `put`: its path in the folder of the site, and what is in it. The file that proves the part
+/// comes last, so a folder that has it has all of them.
+///
+/// # Errors
+///
+/// `unzip` for a file that is damaged or does not hold the part, and what `put` answers.
+pub fn unpack(part: &Part, language: &str, bytes: &[u8], put: &mut dyn FnMut(&str, &[u8]) -> Result<()>) -> Result<()> {
+    let proof = fill(part.proof, language);
+    let mut last: Vec<(String, Vec<u8>)> = Vec::new();
+    unzip::each(bytes, unzip::CAPS, &mut |name, body| {
+        let Some(name) = name.strip_prefix(part.strip) else { return Ok(()) };
+        if !part.only.is_empty() && !part.only.iter().any(|end| name.ends_with(end)) {
+            return Ok(());
+        }
+        if let Some((_, target)) = part.again.filter(|(from, _)| *from == name) {
+            last.push((target.to_string(), body.clone()));
+        }
+        let target = format!("{}/{name}", part.into);
+        if target == proof {
+            last.push((target, body));
+            Ok(())
+        } else {
+            put(&target, &body)
+        }
+    })?;
+    if !last.iter().any(|(target, _)| *target == proof) {
+        return Err(SdtError::unzip(format!("it has no {proof}")));
+    }
+    last.iter().try_for_each(|(target, body)| put(target, body))
 }
 
 #[cfg(test)]

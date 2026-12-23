@@ -202,6 +202,8 @@ fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
         // close the keyring gate immediately and forget the signed session marker on disk
         Out::SignOut => {
             ws.lock();
+            // whoever signs in next is asked anew
+            ws.waiting.clear();
             if crate::ws_team::waits_untold(ws) {
                 out.push(Effect::Save);
             }
@@ -212,11 +214,42 @@ fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
     }
 }
 
+fn is_other(ws: &Ws, id: &str) -> bool {
+    ws.login.file.as_ref().is_none_or(|file| file.key_id() != id)
+}
+
+/// Whether a press can open the workspace of another account.
+fn leads_elsewhere(ws: &Ws, act: &LoginAct) -> bool {
+    match act {
+        LoginAct::Choose(id) => is_other(ws, id),
+        // The workspace of the window closes with its account, and the removal of another one can sign in to that.
+        LoginAct::Forget(_) | LoginAct::Create | LoginAct::Recover => true,
+        LoginAct::LogIn
+        | LoginAct::Cancel
+        | LoginAct::Again
+        | LoginAct::SignOut
+        | LoginAct::AskCode
+        | LoginAct::AskCopy
+        | LoginAct::Naming
+        | LoginAct::SaveName
+        | LoginAct::Details
+        | LoginAct::CopyDetails
+        | LoginAct::ForgetWithCode
+        | LoginAct::ForgetNow
+        | LoginAct::ForgetCodeFirst => false,
+    }
+}
+
 /// What the buttons of the login screen do.
 pub(crate) fn reduce(ws: &mut Ws, act: LoginAct, out: &mut Vec<Effect>) {
     // an account that is being removed has the page until that is over
     if ws.accounts_ui.removes() && !matches!(act, LoginAct::SignOut) {
         crate::ws_accounts::reduce(ws, act, out);
+        return;
+    }
+    // The page and the password of a site that is made now are shown in this workspace, and nowhere else.
+    if ws.newsite_ui.making && leads_elsewhere(ws, &act) {
+        ws.notice = Some(Words::new("azworkspace-newsite-wait"));
         return;
     }
     let act = match act {
@@ -250,7 +283,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: LoginAct, out: &mut Vec<Effect>) {
             return;
         }
         LoginAct::Choose(id) => {
-            let is_other = ws.login.file.as_ref().is_none_or(|file| file.key_id() != id);
+            let is_other = is_other(ws, &id);
             // a save of the workspace before is being written this moment: it ends at once, and the next press goes on
             if ws.login.shown() && !ws.login.is_busy() && is_other && !ws.saving {
                 choose(ws, &id);

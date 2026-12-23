@@ -2558,7 +2558,7 @@ pub(crate) fn document(s: &MailApp, html: Option<&html::Sanitized>, text: &str) 
                 if (s.zoom - 100.0).abs() > f32::EPSILON {
                     css.push_str(&format!(" font-size: {:.2}em;", s.zoom / 100.0));
                 }
-                Dom::create_div().with_css(css).with_child(html_body(sanitized))
+                Dom::create_div().with_class(ids::MAIL_SCROLL).with_css(css).with_child(html_body(sanitized))
             }
             None => plain_body(text, s.zoom),
     }
@@ -2606,10 +2606,12 @@ fn plain_body(text: &str, zoom: f32) -> Dom {
     body
 }
 
-/// The sanitized HTML part (already on its paper) through azul's own XML parser.
+/// The sanitized HTML part (already on its paper) through azul's own XML parser. The paper alone, without the document's
+/// `<html>` and `<body>`: these are as wide as the pane, and a mail wider than them would end at the pane's edge with
+/// nothing to scroll.
 fn html_body(sanitized: &html::Sanitized) -> Dom {
     match Xml::from_str(sanitized.xhtml.as_str()) {
-        ResultXmlXmlError::Ok(xml) => Dom::create_from_parsed_xml(xml),
+        ResultXmlXmlError::Ok(xml) => Dom::create_from_parsed_xml_fragment(xml),
         ResultXmlXmlError::Err(e) => Dom::create_span_with_text(t_args(
             "azmail-html-not-shown",
             &[("why", Arg::from(format!("{e:?}")))],

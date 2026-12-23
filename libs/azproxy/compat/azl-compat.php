@@ -77,14 +77,26 @@ if (azl_compat_wants('magic_quotes_runtime')) {
     }
 }
 if (defined('AZL_COMPAT_ESCAPES')) {
-    $azSlash = static function (&$value) {
-        $value = is_string($value) ? addslashes($value) : $value;
+    // As PHP 5: the names of the fields as well as what stands in them, and the name and kind of a file that is sent.
+    $azSlash = static function ($value, bool $texts = true) use (&$azSlash) {
+        if (!is_array($value)) {
+            return $texts && is_string($value) ? addslashes($value) : $value;
+        }
+        $escaped = [];
+        foreach ($value as $name => $item) {
+            $escaped[is_string($name) ? addslashes($name) : $name] = $azSlash($item, $texts);
+        }
+        return $escaped;
     };
-    array_walk_recursive($_GET, $azSlash);
-    array_walk_recursive($_POST, $azSlash);
-    array_walk_recursive($_COOKIE, $azSlash);
-    array_walk_recursive($_REQUEST, $azSlash);
-    unset($azSlash);
+    [$_GET, $_POST, $_COOKIE, $_REQUEST] = [$azSlash($_GET), $azSlash($_POST), $azSlash($_COOKIE), $azSlash($_REQUEST)];
+    foreach ($_FILES as $azName => $azFile) {
+        foreach ($azFile as $azPart => $azValue) {
+            $azFile[$azPart] = $azSlash($azValue, in_array($azPart, ['name', 'full_path', 'type'], true));
+        }
+        unset($_FILES[$azName]);
+        $_FILES[addslashes((string) $azName)] = $azFile;
+    }
+    unset($azSlash, $azName, $azFile, $azPart, $azValue);
 }
 
 if (azl_compat_wants('money_format')) {

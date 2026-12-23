@@ -117,7 +117,7 @@ fn a_page_that_another_server_has_is_not_made_here() {
     assert_eq!((bed.said(), bed.app.count()), (vec![Said::HasIt(Vec::new())], 0));
     let copy = bed.here.copy_of(&id(&bed.site, "/"), &ask("/")).expect("it is kept here now");
     assert_eq!((copy.parts.headers.clone(), copy.parts.varies, copy.made.on_write), (vec![("X-A".to_string(), "b".to_string())], Varies { phone: true, language: false }, true));
-    assert!(bed.here.keeps(&bed.site.root, "/p", "id=1").is_some(), "the links of the page are known here as if it was made here");
+    assert!(bed.here.keeps(&bed.site.root, "/p", "id=1").is_ok(), "the links of the page are known here as if it was made here");
     // The page of a computer is none for a phone. The other server has none for phones, and makes one when nobody waits.
     assert_eq!(bed.gets("/", phone, Haste::Visitor), "made here");
     assert_eq!(bed.said(), [Said::None]);

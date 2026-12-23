@@ -187,7 +187,7 @@ fn a_word_calmet_covers_is_drawn_in_calmet_alone() {
 fn a_character_calmet_lacks_falls_to_the_next_face_and_only_that_character() {
     let calmet = calmet_hash(false);
     let garamond = garamond_hash();
-    for lacking in ['#', '$', '%', '+', '/', '<', '=', '>', '@', '[', ']', '{', '}', '~', 'é', '€'] {
+    for lacking in ['#', '$', '%', '+', '/', '<', '=', '>', '@', '[', ']', '{', '}', '~', 'é', '€', '•'] {
         let text = format!("a{lacking}b");
         let faces = painted_faces(&text);
         assert_eq!(

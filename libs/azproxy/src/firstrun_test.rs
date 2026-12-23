@@ -112,6 +112,34 @@ fn a_look_hands_over_only_what_can_be_done_and_leaves_a_newer_order_alone() {
     assert!(sealed_file(&site).is_file());
 }
 
+/// The runner keeps an order while the site is closed, and none beside an app that answers.
+#[test]
+fn an_order_that_waits_beside_an_app_that_answers_is_given_again() {
+    let (_dir, store) = proxy();
+    let site = store.site(HOST).unwrap();
+    let nowhere = Link::new(site.root().join("no.sock"));
+    take(&site, HOST, &sealed(&store, 1), Giver::Owner, NOW, NOW).unwrap();
+    let id = hex(&[1; 16]);
+    for (state, waits_for, then) in [("unset", For::Look, For::Look), ("ready", For::Look, For::Runner), ("ready", For::OtherServer, For::Runner)] {
+        let stand = Stand { version: 3, state, setup: Some((&id, Stage::Waits(waits_for), "")), has_relay: false };
+        follow(&site, HOST, &nowhere, &stand, NOW);
+        assert_eq!(Outcome::load(&site).unwrap().state, Stage::Waits(then), "{state} {waits_for:?}");
+        assert!(sealed_file(&site).is_file());
+    }
+}
+
+#[test]
+fn an_order_that_cannot_be_written_leaves_no_note_that_it_waits() {
+    let (_dir, store) = proxy();
+    let site = store.site(HOST).unwrap();
+    // Something stands in the place of the file.
+    std::fs::create_dir_all(sealed_file(&site).join("x")).unwrap();
+    assert!(take(&site, HOST, &sealed(&store, 1), Giver::Owner, NOW, NOW).is_err());
+    assert_eq!(Outcome::load(&site), None);
+    std::fs::remove_dir_all(sealed_file(&site)).unwrap();
+    take(&site, HOST, &sealed(&store, 2), Giver::Key, NOW, NOW + 1).unwrap();
+}
+
 #[test]
 fn a_damaged_order_goes_and_the_owner_hears_of_it() {
     let (_dir, store) = proxy();

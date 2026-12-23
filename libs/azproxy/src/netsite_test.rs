@@ -26,7 +26,7 @@ fn bench(owner: &SigningKeys, public: &VerifyKeys, dir: &TempDir) -> Store {
         network: "main".to_string(),
         serial: 1,
         issued: NOW,
-        members: vec![Member { name: "a".to_string(), id: fingerprint(&store.bridge_public().unwrap()), addresses: vec!["203.0.113.1".parse().unwrap()], place: None, port: None }],
+        members: vec![Member { name: "a".to_string(), id: fingerprint(&store.bridge_public().unwrap()), link: crate::fixtures::link_of(&store), addresses: vec!["203.0.113.1".parse().unwrap()], place: None, port: None }],
     };
     take_list(&store, &sign_list(&list, owner, NOW, &mut OsRng).unwrap(), NOW).unwrap();
     store
@@ -130,7 +130,7 @@ fn a_site_goes_when_no_network_of_the_server_has_it_any_more() {
     let dir = TempDir::new("azproxy-netsite");
     let (public, owner) = generate_control_key(&mut OsRng).unwrap();
     let store = bench(&owner, &public, &dir);
-    let member = Member { name: "a".to_string(), id: fingerprint(&store.bridge_public().unwrap()), addresses: vec!["203.0.113.1".parse().unwrap()], place: None, port: None };
+    let member = Member { name: "a".to_string(), id: fingerprint(&store.bridge_public().unwrap()), link: crate::fixtures::link_of(&store), addresses: vec!["203.0.113.1".parse().unwrap()], place: None, port: None };
     let other = ProxyList { network: "other".to_string(), serial: 1, issued: NOW, members: vec![member] };
     take_list(&store, &sign_list(&other, &owner, NOW, &mut OsRng).unwrap(), NOW).unwrap();
     let keys = keyset();
@@ -151,7 +151,7 @@ fn a_site_stays_as_long_as_a_text_or_a_mark_cannot_be_read() {
     let dir = TempDir::new("azproxy-netsite");
     let (public, owner) = generate_control_key(&mut OsRng).unwrap();
     let store = bench(&owner, &public, &dir);
-    let member = Member { name: "a".to_string(), id: fingerprint(&store.bridge_public().unwrap()), addresses: vec!["203.0.113.1".parse().unwrap()], place: None, port: None };
+    let member = Member { name: "a".to_string(), id: fingerprint(&store.bridge_public().unwrap()), link: crate::fixtures::link_of(&store), addresses: vec!["203.0.113.1".parse().unwrap()], place: None, port: None };
     let other = ProxyList { network: "other".to_string(), serial: 1, issued: NOW, members: vec![member] };
     take_list(&store, &sign_list(&other, &owner, NOW, &mut OsRng).unwrap(), NOW).unwrap();
     let keys = keyset();
@@ -287,7 +287,7 @@ fn the_owner_signs_a_site_once_and_again_when_something_changed() {
     let home = crate::home::Home::new(dir.path().join("owner"));
     let owner = home.control_keys(true).unwrap().keys;
     let store = bench(&owner, &owner.verify_keys(), &dir);
-    let record = crate::home::ProxyRecord { name: "a".to_string(), login: "deploy@192.0.2.10".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![4; 32], version: "azproxy_0.3.0".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System };
+    let record = crate::home::ProxyRecord { name: "a".to_string(), login: "deploy@192.0.2.10".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![4; 32], link: crate::fixtures::link(4), version: "azproxy_0.3.0".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System };
     home.save_record(&record).unwrap();
     let ssh = Reached { key: crate::scripted::Scripted::on("192.0.2.10", 22, 1).key, store: &store, given: Mutex::new(Vec::new()) };
     ssh::pin(&home.known_hosts(), &ssh.key).unwrap();

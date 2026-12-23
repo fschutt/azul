@@ -35,7 +35,7 @@ use crate::{
     export::Unknown,
     expr::Tri,
     ci_cache::{self, Memory},
-    ci_pages, ci_secrets, own_lane,
+    ci_handover, ci_pages, ci_secrets, own_lane,
     dircache::Listing,
     end::{self, Basis, Cause, Judged, Left, Part, Silent, Standing, Verdict},
     job::{Code, Status, Store},
@@ -44,6 +44,7 @@ use crate::{
     runner, system,
     plan,
     terminal::plain,
+    tool_version::{self, Ours, Program},
     verdict::{self, JobVerdict, Lane},
     workflow::{Job, Os, Workflow},
 };
@@ -357,7 +358,7 @@ pub fn entries_of(file: &Path, workflow: &Workflow, report: &check::Report, verd
                 id: job.id.clone(),
                 needs: job.needs.clone(),
                 always: job.status_check,
-                fate: fate_of(workflow, job, verdict, listing),
+                fate: fate_of(workflow, job, verdict.map(|verdict| verdict.of_cell(&job.id)), listing),
                 stays: job_run::stays_with_the_repository(workflow, job, planned.as_ref(), &tools),
                 tools: tools.into_iter().collect(),
                 tool_marks: tool_marks.into_iter().collect(),
@@ -366,7 +367,7 @@ pub fn entries_of(file: &Path, workflow: &Workflow, report: &check::Report, verd
                 reads: reads_of(planned.as_ref()),
                 print: None,
                 secrets: ci_secrets::read_by(job).into_iter().collect(),
-                pages: ci_pages::deploy_of(job),
+                pages: ci_pages::deploy_of(workflow, job),
             }
         })
         .collect()
@@ -1931,13 +1932,15 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     let site = if pull || options.pages_to.is_some() { None } else { opened.rules.deploy().cloned() };
     let listing = listing.with_pages(options.pages_to.is_some() || site.is_some());
     // the commit of the files that run, before a job can make another one
-    let started_at = native.clone().or_else(|| crate::github::Facts::of(root).field("sha").map(str::to_string));
+    let head = own_lane::head_of(root);
+    let started_at = native.clone().or_else(|| head.clone().ok()).or_else(|| crate::github::Facts::of(root).field("sha").map(str::to_string));
     let changed = own_lane::changed_files(root);
     // the workflow that makes the pages
     let mut uploads: Option<String> = None;
     let mut entries: Vec<Entry> = Vec::new();
     // what the restore steps of the step cache would say: only a plan that is shown asks the index of the entries
     let mut step_lines: Vec<String> = Vec::new();
+    let mut versions = tool_version::Told::default();
     let mut step_cache = options.dry.then(|| {
         let run_info = crate::step_plan::Run::for_event(root, event.as_ref().map(|e| e.name.as_str()), at.map(RunRef::full), options.bust.clone());
         (crate::step_plan::open_cache(), run_info)
@@ -1948,6 +1951,9 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
         let (workflow, _) = check::read_for(&read, event.as_ref(), at, true)?;
         let reach = if doors { crate::door_reach::Reach::new(opened.rules.clone()) } else { crate::door_reach::Reach::none() };
         let mut report = check::check_reaching(&workflow, &catalogue, Some(root), reach.with_pages(listing.has_pages()).with_services(loopback));
+        if report.is_cut {
+            return Err(format!("{}: too large for a check, and a job of it that cannot run here would start", of_file(file)));
+        }
         // a secret that is handed over is no reason to leave the job to GitHub, where the job reads it in a way that works here
         report.demands.retain(|d| {
             let given = d.kind == crate::ready::Ask::Secret && !opened.rules.keys.contains(&d.what) && ((own_door && d.what == crate::action_context::TOKEN) || options.wanted.names.contains(&d.what) || from_stores.iter().any(|(name, ..)| *name == d.what));
@@ -1971,10 +1977,18 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
                 entry.reads = ci_cache::Reads::Whole;
             }
         }
+        let ours = |program: Program| if native.is_some() { own_lane::own_version(program) } else { catalogue.get(program.tool()).filter(|entry| !entry.version.is_empty()).map(|entry| Ours::of_tool(program, &entry.version)) };
+        for (_, job) in entries[from..].iter().zip(&workflow.jobs).filter(|(entry, _)| entry.fate == Fate::Run) {
+            // a plan that cannot be made has blocked the job already
+            if let Ok(plan) = job_run::plan_with(&workflow, job, Unknown::Skip, &listing) {
+                versions.add(&job.id, &tool_version::of_plan(&plan, &ours));
+            }
+        }
         if let Some((cache, run_info)) = step_cache.as_mut() {
             step_lines.extend(crate::step_plan::lines_for(&workflow, root, &mut **cache, run_info));
         }
     }
+    versions.lines().for_each(|line| eprintln!("AzCI: {}", plain(&line)));
     tell_apart(&mut entries);
     if entries.len() > MOST_JOBS {
         return Err(format!("{} jobs: at most {MOST_JOBS} are run at once", entries.len()));
@@ -2114,6 +2128,23 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
         left.push(pages);
     }
     let site = site.filter(|_| entries.iter().any(|entry| entry.pages.is_some()));
+    // how the pages are served stands in the commit, not in what a job made: read before the jobs start
+    let site_files = if pages.is_some() || site.is_some() {
+        let built = match (&head, &changed) {
+            (Ok(sha), Ok(0)) => ci_handover::Built::Commit { root, sha },
+            // with changes that no commit has, or without a repository: the files as they lie there
+            (Ok(_) | Err(_), _) => ci_handover::Built::Folder(root),
+        };
+        ci_handover::find_all(built, &entries)
+    } else {
+        ci_handover::Files::new()
+    };
+    for file in site_files.values() {
+        match file {
+            Ok(file) => file.note().into_iter().for_each(|note| eprintln!("AzCI: {}", plain(&note))),
+            Err(why) => eprintln!("AzCI: {}", plain(&format!("the pages will not be deployed: {}", why.text()))),
+        }
+    }
     // read apart from the secrets of the jobs: they run without it
     let key = site.as_ref().map(|site| {
         let from: Vec<_> = from_stores.iter().filter(|(name, ..)| *name == site.secret && !options.wanted.names.contains(name)).cloned().collect();
@@ -2186,7 +2217,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     }
     if not_cancelled(dir).is_ok() {
         if let Some(target) = pages {
-            ci_pages::publish(dir, &entries, &mut done, &|folder| ci_pages::azproxy(&target.arguments(folder)));
+            ci_pages::publish(dir, &entries, &site_files, &mut done, &|folder| ci_pages::azproxy(&target.arguments(folder)));
         }
         if let Some(site) = site {
             let to = ci_pages::Site { host: site.site.clone(), how: site.how, commit: started_at };
@@ -2204,7 +2235,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
                     Err(why) => Some(format!("{} is for a commit, and azci cannot say whether the files are those of one: {why}", site.how.word())),
                 }
             };
-            ci_pages::publish(dir, &entries, &mut done, &|folder| match (&shut, &key) {
+            ci_pages::publish(dir, &entries, &site_files, &mut done, &|folder| match (&shut, &key) {
                 (Some(why), _) => Err(why.clone()),
                 (None, Some(Ok(key))) => to.deploy(folder, key, &dir.join("azproxy")),
                 (None, Some(Err(why))) => Err(why.clone()),

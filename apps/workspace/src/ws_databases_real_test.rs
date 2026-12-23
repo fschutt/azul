@@ -16,7 +16,7 @@ use super::{all_of, Found, answer_of, delivery_of, first_of, map_error, needs_in
 use crate::ws_connect_real::{AzproxyConnect, Ran};
 
 fn ran(status: i32, out: &str, why: &str) -> Ran {
-    Ran { status, rows: Vec::new(), out: Zeroizing::new(out.as_bytes().to_vec()), why: why.to_string() }
+    Ran { status, rows: Vec::new(), out: Zeroizing::new(out.as_bytes().to_vec()), why: why.to_string(), notes: Vec::new() }
 }
 
 fn bench(name: &str) -> (TempDir, Arc<CountingKeyring>, AzproxyDatabases) {

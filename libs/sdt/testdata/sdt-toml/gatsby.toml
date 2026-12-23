@@ -18,12 +18,7 @@ root = "public"
 index = ["index.html"]
 not_found = "/404.html"
 
-[[cache]]
-# Gatsby gives the files under /static/ names that change with their content.
-match = "/static/*"
-ttl = "1y"
-immutable = true
-
 [optimize]
 variants = ["br", "gzip"]
-hashed_names = ["/static/*"]
+# Gatsby gives these files names that change with their content.
+hashed_names = ["/static/*", "/app-*", "/component---*", "/framework-*", "/webpack-runtime-*", "/styles.*"]

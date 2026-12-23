@@ -15,7 +15,7 @@ fn a_packed_app_lists_its_files_its_routes_and_what_it_needs_first() {
     assert_eq!((list["azl"].as_u64(), list["kind"].as_str()), (Some(1), Some("app")));
     let names: Vec<&String> = list["files"].as_object().unwrap().keys().collect();
     assert_eq!(names, ["/404.html", "/app.css", "/az/fw/engine-0a1b2c3d.wasm", "/index.html", "/pages/about.html"], "big.bin is no framework file and too large to keep");
-    assert_eq!(list["files"]["/app.css"], json!([azlin_sdt::text::hex(&azul_crypto::compat::sha256(b"a{}")), 3]));
+    assert_eq!(list["files"]["/app.css"], json!([azlin_sdt::text::hex(&azul_crypto::compat::sha256(b"a{}")), 3, "text/css; charset=utf-8"]));
     assert_eq!(list["start"], json!(["/az/fw/engine-0a1b2c3d.wasm", "/index.html", "/pages/about.html"]));
     assert_eq!(list["routes"], json!([["/", "/index.html"], ["/about", "/pages/about.html"], ["/user/:id", "/index.html"]]));
     assert_eq!((list["never"].clone(), list["headers"].clone()), (json!([]), json!([["/*", { "Referrer-Policy": "same-origin" }]])));
@@ -29,7 +29,7 @@ fn a_picture_is_listed_with_its_other_forms_and_a_form_has_no_address() {
     files.extend([("a.png", vec![b'P'; 900]), ("_azl/pic/avif/a.png", vec![b'A'; 90]), ("_azl/pic/webp/a.png", vec![b'W'; 300]), ("b.png", vec![b'B'; 900])]);
     let list = read(&load(dir.path(), APP, 1, &files));
     let digest = |bytes: &[u8]| azlin_sdt::text::hex(&azul_crypto::compat::sha256(bytes));
-    assert_eq!(list["files"]["/a.png"], json!([digest(&[b'P'; 900]), 900]));
+    assert_eq!(list["files"]["/a.png"], json!([digest(&[b'P'; 900]), 900, "image/png"]));
     assert_eq!(list["forms"], json!({ "/a.png": [[digest(&[b'A'; 90]), 90, "image/avif"], [digest(&[b'W'; 300]), 300, "image/webp"]] }));
     assert!(!list["files"].as_object().unwrap().keys().any(|name| name.starts_with("/_azl/pic")));
     assert!(read(&load(dir.path(), APP, 2, &app_files("a{}"))).get("forms").is_none(), "a version without pictures says nothing of forms");

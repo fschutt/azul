@@ -1005,14 +1005,29 @@ impl BuilderSession {
 
     /// Take the window over with a document read back from a file (a
     /// project's `document.json`): its history starts empty, the window
-    /// shows it at once.
-    pub(super) fn load_document(&mut self, map: &ComponentMap, doc: BuilderDocument) -> BuilderReply {
+    /// shows it at once. The window's own document stays when it is the same,
+    /// with its history.
+    pub(super) fn load_document(&mut self, map: &ComponentMap, new: BuilderDocument) -> BuilderReply {
+        let same = |here: &BuilderDocument| here.to_file_json() == new.to_file_json();
+        let doc = match self.doc.take_if(|here| same(here)) {
+            Some(here) => here,
+            None => new,
+        };
         let reply = BuilderReply {
             json: doc.to_json(true),
             remount: Remount::Mount(doc.to_mount_xml_with(map, &self.stylesheet)),
         };
         self.doc = Some(doc);
         reply
+    }
+
+    /// Whether loading `new` takes something away: the window's document is another one, and something is in it or in its history.
+    #[must_use]
+    pub(super) fn would_lose_its_document(&self, new: &BuilderDocument) -> bool {
+        self.doc.as_ref().is_some_and(|doc| {
+            let here = doc.to_file_json();
+            here != new.to_file_json() && (here != BuilderDocument::new().to_file_json() || !doc.undo.is_empty() || !doc.redo.is_empty())
+        })
     }
 
     /// The document — or, before the first edit, what the first edit would
@@ -2306,6 +2321,16 @@ pub(super) fn set_template(def: &mut ComponentDef, template: &str) {
         format!("{TEMPLATE_MARKER}\n{template}").as_str(),
     ))
     .into();
+}
+
+/// Whether a file can describe all of `def`, as it can for what is made in `AzBuilder` or comes from a file. A component that the program
+/// registered has a render function of its own, which no file brings back.
+pub(super) fn fits_in_a_file(def: &ComponentDef) -> bool {
+    let of_a_file: [azul_core::xml::ComponentRenderFn; 2] = [azul_core::xml::user_defined_render_fn, builder_template_render_fn];
+    let renders = def.render_fn as *const () as usize;
+    def.source == ComponentSource::UserDefined
+        && def.codegen == ComponentCodegen::RenderFunction
+        && of_a_file.iter().any(|render_fn| *render_fn as *const () as usize == renders)
 }
 
 /// `create_component {render_tree}` — the UI's live-DOM "create component

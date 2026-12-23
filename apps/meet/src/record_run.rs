@@ -1,8 +1,8 @@
 //! Recording a call: what the window, the call and the disk do with it. Who is in it stands in `record.rs`, the sound in `record_tape.rs`.
 //!
 //! The file is `meet/<room>/recording/<n>.wav` in the person's own data folder (a direct call has no room: `meet/_direct-calls/`), and
-//! `<n>.json` beside it says when it began, who was in it from when to when, and who was not and for how long. The sound file says the last
-//! of these itself, and so does the page of the room. AzMeet sends neither file to anybody.
+//! `<n>.json` beside it says when it began, who was in it from when to when, and how much of whom is missing. The page of the room says the
+//! last of these, and so does the sound file itself when the recording was ended (not when the program was killed). AzMeet sends neither file to anybody.
 
 use std::path::PathBuf;
 
@@ -11,7 +11,7 @@ use azul::dialog::{ShareRequest, ShareStatus};
 use super::*;
 use crate::{
     call_ui::About,
-    record::{decode, encode, Answer, Own, Word},
+    record::{decode, encode, Answer, Own, Stays, Word},
     record_tape::{add_note, write, End, Tape},
 };
 
@@ -131,7 +131,7 @@ pub(crate) struct Kept {
     pub path: PathBuf,
     /// Its day and time, or its number where the file beside it does not say.
     pub title: String,
-    /// Who is not in it, in words ([`note`]); empty when everybody is.
+    /// Who is not in it, in words ([`note`]); empty when everybody is. Without the file beside it nobody knows, and it says so.
     pub note: String,
     /// The person pressed "Delete" and is asked whether it is to go.
     pub to_delete: bool,
@@ -187,7 +187,7 @@ pub(crate) fn kept_in(dir: &std::path::Path) -> Vec<Kept> {
             let path = entry.path();
             let number: u32 = path.file_name()?.to_str()?.strip_suffix(".wav")?.parse().ok()?;
             let about = std::fs::read_to_string(path.with_extension("json")).ok().and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
-            let note = about.as_ref().map(note).unwrap_or_default();
+            let note = about.as_ref().map_or_else(|| t("azmeet-record-note-unknown"), note);
             let begun = about.and_then(|about| about["started_unix_ms"].as_u64()).and_then(|ms| i64::try_from(ms).ok());
             let begun = begun.and_then(chrono::DateTime::from_timestamp_millis).map(|at| at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string());
             Some((number, Kept { path, title: begun.unwrap_or_else(|| number.to_string()), note, to_delete: false }))
@@ -494,23 +494,19 @@ pub(crate) fn stop(s: &mut MeetState) {
 }
 
 /// The file beside the sound. Times of the voices are ms of the sound; `lost_ms` of it are silence because the computer was too slow, and
-/// `left_out_ms` because somebody spoke who did not agree. `not_recorded` are the people whose voice was left out, and those who never
-/// agreed: `spoke_ms` is how long they spoke meanwhile.
+/// `left_out_ms` because somebody spoke who did not agree. `in` is empty for those who were never recorded. `missing_ms` is how long
+/// somebody spoke and was not recorded: before their yes and in the moment after it, after a no, or all the time.
 fn about(me: &str, own: &Own, ended: Option<u64>, tape: Option<&Tape>) -> serde_json::Value {
     let voices: Vec<_> = own
         .people
-        .values()
-        .map(|said| serde_json::json!({ "name": said.name, "in": said.spans.iter().map(|(from, to)| serde_json::json!([from, to])).collect::<Vec<_>>() }))
-        .collect();
-    let left_out: Vec<_> = own
-        .people
         .iter()
-        .map(|(key, said)| (said, tape.map_or(0, |tape| tape.unheard_ms(*key))))
-        .filter(|(said, spoke_ms)| said.spans.is_empty() || *spoke_ms > 0)
-        .map(|(said, spoke_ms)| serde_json::json!({ "name": said.name, "spoke_ms": spoke_ms }))
+        .map(|(key, said)| {
+            let spans: Vec<_> = said.spans.iter().map(|(from, to)| serde_json::json!([from, to])).collect();
+            serde_json::json!({ "name": said.name, "in": spans, "missing_ms": tape.map_or(0, |tape| tape.unheard_ms(*key)) })
+        })
         .collect();
     serde_json::json!({
-        "format": 1, "by": me, "started_unix_ms": own.started_unix_ms, "ended_unix_ms": ended, "voices": voices, "not_recorded": left_out,
+        "format": 1, "by": me, "started_unix_ms": own.started_unix_ms, "ended_unix_ms": ended, "voices": voices,
         "lost_ms": tape.map_or(0, Tape::lost_ms), "left_out_ms": tape.map_or(0, Tape::left_out_ms),
     })
 }
@@ -519,33 +515,36 @@ fn as_text(about: &serde_json::Value) -> String {
     format!("{about:#}\n")
 }
 
-/// Who is not in a recording and for how many seconds of speech, and how much of everybody else is missing because of it: from what stands
-/// beside the sound, in the language of the window. Empty when nothing is missing.
+/// Who is not in a recording, how many seconds are missing of those who are, and how much is silent: from what stands beside the sound, in
+/// the language of the window. Empty when nothing is missing.
 fn note(about: &serde_json::Value) -> String {
     let seconds = |ms: &serde_json::Value| ms.as_u64().unwrap_or(0).div_ceil(1_000);
-    let names: Vec<String> = about["not_recorded"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|left_out| {
-            let name = shown_name(left_out["name"].as_str().unwrap_or_default());
-            match seconds(&left_out["spoke_ms"]) {
-                0 => name,
-                spoke => t_args("azmeet-record-note-spoke", &[("name", Arg::from(name)), ("seconds", Arg::from(spoke))]),
-            }
-        })
-        .collect();
-    if names.is_empty() {
-        return String::new();
+    let (mut nowhere, mut said) = (Vec::new(), Vec::new());
+    for voice in about["voices"].as_array().into_iter().flatten() {
+        let name = shown_name(voice["name"].as_str().unwrap_or_default());
+        let recorded = voice["in"].as_array().is_some_and(|spans| !spans.is_empty());
+        match (recorded, seconds(&voice["missing_ms"])) {
+            (true, 0) => {}
+            (false, 0) => nowhere.push(name),
+            (true, missing) => said.push(t_args("azmeet-record-note-part", &[("name", Arg::from(name)), ("seconds", Arg::from(missing))])),
+            (false, spoke) => nowhere.push(t_args("azmeet-record-note-spoke", &[("name", Arg::from(name)), ("seconds", Arg::from(spoke))])),
+        }
     }
-    let who = t_args("azmeet-record-note-missing", &[("names", Arg::from(azul_appkit::l10n::and_list(names)))]);
-    match seconds(&about["left_out_ms"]) {
-        0 => who,
-        missing => format!("{who} {}", t_args("azmeet-record-note-others", &[("seconds", Arg::from(missing))])),
+    if !nowhere.is_empty() {
+        said.insert(0, t_args("azmeet-record-note-missing", &[("names", Arg::from(azul_appkit::l10n::and_list(nowhere)))]));
     }
+    // (a single turn that was lost is nothing anybody hears)
+    let lost = (about["lost_ms"].as_u64().unwrap_or(0) + 500) / 1_000;
+    for (key, silent) in [("azmeet-record-note-others", seconds(&about["left_out_ms"])), ("azmeet-record-note-lost", lost)] {
+        if silent > 0 {
+            said.push(t_args(key, &[("seconds", Arg::from(silent))]));
+        }
+    }
+    said.join(" ")
 }
 
 /// Keeps the text for the file beside the sound up to date, for a recording that ends by a fault, and tells the tape whose voices go on it.
+/// Nothing while this device does not record.
 fn say_about(s: &mut MeetState) {
     let Some(own) = s.recordings.own() else { return };
     let mut playout = s.playout.as_ref().map(|playout| lock(playout));
@@ -554,7 +553,7 @@ fn say_about(s: &mut MeetState) {
         *lock(&writing.about) = as_text(&about(&s.name, own, None, tape.as_deref()));
     }
     if let Some(tape) = tape {
-        tape.set_voices(&s.recordings.voices());
+        tape.set_voices(&s.recordings.voices(), s.recordings.left_out());
     }
 }
 
@@ -587,6 +586,10 @@ pub(crate) fn connected(s: &mut MeetState, handle: u64, key: u64) {
     let at = sound_at(s);
     if let Some(word) = s.recordings.connected(key, &name, at) {
         say(s, handle, word);
+        // back after a gap: their window asks anew, and says what is in the file already
+        if let Some(word @ Word::Out(_, Stays::WhatWasSaid)) = s.recordings.reply(key) {
+            say(s, handle, word);
+        }
         say_about(s);
     }
 }
@@ -618,6 +621,8 @@ pub(crate) fn tap_mine(s: &MeetState, sample_rate: u32, channels: u16, samples: 
 /// window changes.
 pub(crate) fn pump(s: &mut MeetState) -> bool {
     say_again(s);
+    // the seconds in it grow without a word of anybody
+    say_about(s);
     let looked = look(s);
     let first = first_question(s);
     let now = now_ms(s);
@@ -683,10 +688,11 @@ pub(crate) extern "C" fn on_no(data: RefAny, _info: CallbackInfo) -> Update {
     answer(data, Answer::No)
 }
 
-/// Whether bytes of a connection that is not confirmed yet are worth keeping until it is: that a recording runs, and that it is over.
+/// Whether bytes of a connection that is not confirmed yet are worth keeping until it is: that a recording runs, what is in it of the
+/// person here from before, and that it is over.
 #[must_use]
 pub(crate) fn is_about_recording(bytes: &[u8]) -> bool {
-    matches!(decode(bytes), Some(Word::Started(_) | Word::Ended(_)))
+    matches!(decode(bytes), Some(Word::Started(_) | Word::Out(..) | Word::Ended(_)))
 }
 
 #[cfg(test)]

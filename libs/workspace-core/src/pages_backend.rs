@@ -22,13 +22,13 @@ use std::fmt;
 use crate::{
     admin_model::{Id, Workspace},
     limits::Limits,
-    networks::{NetworkKind, NetworkSync},
+    networks::{Learned, MemberChange, NetworkKind, NetworkSync, Sent},
     new_site::{MadePassword, MadeSite, MakePlan, MakeSecrets, MakeStep, PasswordPlan},
     page_file::{PageFile, PushPlan, PushStep},
     pages::{Page, PageMode, PageVersion},
     pages_approve::ApprovePlan,
     pages_standing::{AskAgainPlan, StandingRead},
-    pages_net::{version_label, version_number, DeployPlan, DeploySource, MemoryPlan, ModePlan, PageTrouble, PinPlan, Preview, PreviewPlan, ProxyReport, Rollout, RolloutPlan, SitePlan, Smaller},
+    pages_net::{version_label, version_number, DeployPlan, DeploySource, FolderLook, MemoryPlan, ModePlan, PageTrouble, PinPlan, Preview, PreviewPlan, ProxyReport, Rollout, RolloutPlan, SitePlan, Smaller, WorkflowFile, WorkflowPlan},
     secret_stores::Zeroizing,
     words::Words,
 };
@@ -45,15 +45,33 @@ pub enum PagesError {
     NotBuilt(&'static str),
     /// Anything else; the text is for the log.
     Failed(String),
+    /// One of the others, and what azproxy said before it, a line each: it says some things once only.
+    Beside { why: Box<PagesError>, notes: Vec<String> },
 }
 
 impl PagesError {
+    /// The error with what azproxy said beside it.
+    #[must_use]
+    pub fn with_notes(self, notes: Vec<String>) -> PagesError {
+        if notes.is_empty() { self } else { PagesError::Beside { why: Box::new(self), notes } }
+    }
+
+    /// What azproxy said beside it.
+    #[must_use]
+    pub fn notes(&self) -> &[String] {
+        match self {
+            PagesError::Beside { notes, .. } => notes,
+            PagesError::Unreachable | PagesError::Refused(_) | PagesError::NotBuilt(_) | PagesError::Failed(_) => &[],
+        }
+    }
+
     /// What the program said, for the activity list.
     #[must_use]
     pub fn log_text(&self) -> Option<&str> {
         match self {
             PagesError::Failed(text) => Some(text),
-            _ => None,
+            PagesError::Beside { why, .. } => why.log_text(),
+            PagesError::Unreachable | PagesError::Refused(_) | PagesError::NotBuilt(_) => None,
         }
     }
 
@@ -65,6 +83,7 @@ impl PagesError {
             PagesError::Refused(words) => words.clone(),
             PagesError::NotBuilt(what) => Words::new("azworkspace-pages-backend-not-built").arg("what", what),
             PagesError::Failed(_) => Words::new("azworkspace-pages-backend-failed"),
+            PagesError::Beside { why, .. } => why.words(),
         }
     }
 }
@@ -73,6 +92,7 @@ impl fmt::Display for PagesError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             PagesError::Failed(text) => write!(f, "pages backend failed: {text}"),
+            PagesError::Beside { why, .. } => fmt::Display::fmt(why, f),
             other => write!(f, "{}", other.words()),
         }
     }
@@ -87,6 +107,15 @@ pub struct Delivery {
     pub missed: Vec<String>,
     /// The machines that may have done it: they got the call, and what came of it is not known (yet).
     pub unsure: Vec<String>,
+    /// What azproxy said beside it, a line each: a rule of the folder that is not used, for example.
+    pub notes: Vec<String>,
+}
+
+/// What became of a network after a change ([`PagesBackend::sync_network`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Synced {
+    pub delivery: Delivery,
+    pub learned: Learned,
 }
 
 impl Delivery {
@@ -120,6 +149,11 @@ impl Delivery {
             for proxy in &part.unsure {
                 if !all.unsure.contains(proxy) {
                     all.unsure.push(proxy.clone());
+                }
+            }
+            for note in &part.notes {
+                if !all.notes.contains(note) {
+                    all.notes.push(note.clone());
                 }
             }
         }
@@ -215,13 +249,24 @@ pub trait PagesBackend: Send + Sync {
     /// Whether this is the stand-in: nothing here reaches a machine, and the window says so.
     fn is_sample(&self) -> bool;
 
-    /// Makes the network on the machines match: it is made when it is not there, the members that are missing are added, the ones
-    /// that are not members any more are taken out.
+    /// Carries `change` to the network on the machines, which is made when it is not there. `sync` is what the window shows after the change; where the
+    /// network is another one, because another computer changed it, that is not undone and comes back as [`Synced::learned`]. A machine is taken out only
+    /// by [`MemberChange::Left`]. When no member answers the change waits on this computer ([`PagesBackend::sent`]), and a machine that was taken out is
+    /// still in the network.
     ///
     /// # Errors
     ///
-    /// [`PagesError::Unreachable`] when no member answers.
-    fn sync_network(&self, sync: &NetworkSync) -> Result<Delivery, PagesError>;
+    /// [`PagesError::Unreachable`] for a machine that this computer has no login for.
+    fn sync_network(&self, sync: &NetworkSync, change: &MemberChange) -> Result<Synced, PagesError>;
+
+    /// Whether the machines of the network `name` know its last change. No machine is asked.
+    ///
+    /// # Errors
+    ///
+    /// [`PagesError::Failed`] when the notes about it cannot be read.
+    fn sent(&self, _name: &str) -> Result<Sent, PagesError> {
+        Ok(Sent::NotKnown)
+    }
 
     /// The networks the machines' side has: their names and members.
     ///
@@ -236,6 +281,25 @@ pub trait PagesBackend: Send + Sync {
     ///
     /// [`PagesError::Unreachable`] when no member answers.
     fn read_sites(&self, network: &str) -> Result<Vec<SiteReport>, PagesError>;
+
+    /// What a folder of this computer holds, read from its files. It asks no machine and writes nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`PagesError::Failed`] when the folder cannot be read; [`PagesError::NotBuilt`] when the backend reads no folder.
+    fn look_folder(&self, _folder: &str) -> Result<FolderLook, PagesError> {
+        Err(PagesError::NotBuilt("azproxy"))
+    }
+
+    /// Writes the workflow with which azci builds a project of this computer, and says where it lies. It asks no machine.
+    ///
+    /// # Errors
+    ///
+    /// [`PagesError::Refused`] for a project that cannot have one (a program that azci does not have, a workflow that is there already);
+    /// [`PagesError::NotBuilt`] when the backend writes no file.
+    fn write_workflow(&self, _plan: &WorkflowPlan) -> Result<WorkflowFile, PagesError> {
+        Err(PagesError::NotBuilt("azproxy"))
+    }
 
     /// Puts a new version on the machines.
     ///

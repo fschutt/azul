@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block main %}
+<h1>{{ SITENAME }}</h1>
+{% for article in articles %}
+<h2><a href="/{{ article.url }}">{{ article.title }}</a></h2>
+{{ article.content }}
+{% endfor %}
+{% endblock %}

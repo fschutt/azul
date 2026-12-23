@@ -1013,7 +1013,8 @@ pub(crate) fn room_facts(page: &RoomPage, data: &RefAny, actions: &Actions, shar
             .with_id(ids::NOTES_EXCERPT)
             .with_css("display: flex; flex-direction: column; gap: 2px; padding-top: 4px;");
         for line in &page.notes.excerpt {
-            excerpt = excerpt.with_child(text(line, "font-size: 0.8125rem; overflow-wrap: anywhere;"));
+            let (words, look) = crate::write_notes::shown(line);
+            excerpt = excerpt.with_child(text(&words, &format!("font-size: 0.8125rem; overflow-wrap: anywhere; {look}")));
         }
         facts = facts.with_child(excerpt);
     }

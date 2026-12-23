@@ -73,13 +73,16 @@ pub extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     let s = &*guard;
     // the frame; File's page (the settings) is its body in place of the note while it is open
     let content = ui_frame::frame(s, &app, &info, look);
-    let area = Dom::create_div()
+    let mut area = Dom::create_div()
         .with_id(ids::NOTES_AREA)
         .with_css("position: relative; display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;")
         .with_child(content)
         .with_child(overlay_dom(s, &app, look))
-        .with_child(about_modal(s, &app))
-        .with_children(azul::vec::DomVec::from_vec(azlin_together_ui::program::sheet(s, &app).into_iter().collect()));
+        .with_child(about_modal(s, &app));
+    // One more child: `with_children` replaces the ones that are there.
+    if let Some(sheet) = azlin_together_ui::program::sheet(s, &app) {
+        area.add_child(sheet);
+    }
     let column = Dom::create_div()
         .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;")
         .with_child(area);
@@ -233,7 +236,7 @@ extern "C" fn on_dropped_file(mut data: RefAny, mut info: CallbackInfo) -> Updat
             // the pages are the main view: a phone's drawer gives way to them
             s.sidebar = azul_appkit::form::after_choice(s.sidebar, ui_frame::phone_now(s));
         }
-        if images.is_empty() {
+        if images.is_empty() || s.may_only_read() {
             return Update::RefreshDom;
         }
         let Some(note) = s.open_note() else {
@@ -791,6 +794,9 @@ fn overlay_dom(s: &AppState, app: &RefAny, look: &Look) -> Dom {
 /// field takes the focus); its address field starts with the link the
 /// selection (or the caret) is on.
 pub fn open_link_sheet(s: &mut AppState, info: &mut CallbackInfo) {
+    if s.may_only_read() {
+        return;
+    }
     let _ = editor::sync(s, info);
     let spans = editor::selection(s, info);
     let (block, at) = spans

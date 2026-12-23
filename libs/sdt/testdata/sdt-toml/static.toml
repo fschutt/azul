@@ -17,6 +17,11 @@ root = "."
 index = ["index.html"]
 not_found = "/404.html"
 
+[[rewrite]]
+# The address of a page has no .html.
+from = "/*"
+to = "/*.html"
+
 [[cache]]
 # Files under /assets/ are fetched again after an hour.
 match = "/assets/*"
@@ -25,3 +30,4 @@ ttl = "1h"
 [optimize]
 # Compressed copies that are made once, when the file is packaged.
 variants = ["br", "gzip"]
+hashed_names = "off"

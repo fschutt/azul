@@ -35,6 +35,9 @@ use azworkspace_core::{
 /// The most characters of what azproxy said that the words of a failure carry.
 const MAX_WHY_CHARS: usize = 300;
 
+/// The most lines beside an answer that are kept.
+const MAX_NOTES: usize = 50;
+
 /// The most bytes of output of one call. A longer one is a failure, never a shorter answer.
 const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 
@@ -98,6 +101,11 @@ impl AzproxyConnect {
     pub(crate) fn watched(&self, proxies: Vec<(String, String)>, say: Sender<(String, PushStep)>) -> AzproxyConnect {
         let inner = self.ssh.clone().unwrap_or_else(|| Arc::new(crate::ws_keyssh::KeySsh::new(None)));
         AzproxyConnect { home: self.home.clone(), ssh_dir: self.ssh_dir.clone(), exe_dir: self.exe_dir.clone(), keyring: self.keyring.clone(), https_port: self.https_port, ssh: Some(Arc::new(WatchedSsh { inner, proxies, say: Mutex::new(say) })) }
+    }
+
+    /// Whether `folder` is the home folder of the person or lies over it. It is no site, and a walk through it asks the system for its documents.
+    pub(crate) fn holds_the_home(&self, folder: &Path) -> bool {
+        self.ssh_dir.as_ref().is_some_and(|dir| dir.starts_with(folder))
     }
 
     /// The keychain azproxy gets for one command: the keyring, never a file.
@@ -164,7 +172,7 @@ impl AzproxyConnect {
         let status = cli::run(args, &env, &mut *out, &mut err);
         drop(env);
         if out.len() > most {
-            return Ran { status: 1, rows: heard.rows(), out: Zeroizing::new(Vec::new()), why: format!("the answer is longer than {most} bytes") };
+            return Ran { status: 1, rows: heard.rows(), out: Zeroizing::new(Vec::new()), why: format!("the answer is longer than {most} bytes"), notes: Vec::new() };
         }
         err.truncate(MAX_ERROR_BYTES);
         let text = String::from_utf8_lossy(&err).to_string();
@@ -180,7 +188,8 @@ impl AzproxyConnect {
                 out = Zeroizing::new(redact(text, &[token.expose()]).into_bytes());
             }
         }
-        Ran { status, rows: heard.rows(), out, why }
+        let notes = if token.is_some() { Vec::new() } else { notes_of(&text) };
+        Ran { status, rows: heard.rows(), out, why, notes }
     }
 
     /// Orders the certificate of `host` with the command `args`; the DNS proof reads `token`.
@@ -252,6 +261,18 @@ pub(crate) struct Ran {
     pub(crate) out: Zeroizing<Vec<u8>>,
     /// The last line of the error output, without the token, or `exit N`.
     pub(crate) why: String,
+    /// What it said beside its answer, a line each. Empty for a command that got a token.
+    pub(crate) notes: Vec<String>,
+}
+
+/// The sentences of azproxy in its error output, at most [`MAX_NOTES`]; the last one counts what is left out.
+pub(crate) fn notes_of(text: &str) -> Vec<String> {
+    let said: Vec<&str> = text.lines().filter_map(|line| line.strip_prefix("azproxy: ")).collect();
+    let mut notes: Vec<String> = said.iter().take(MAX_NOTES).map(|line| line.chars().take(MAX_WHY_CHARS).collect()).collect();
+    if said.len() > MAX_NOTES {
+        notes.push(format!("{} more lines", said.len() - MAX_NOTES));
+    }
+    notes
 }
 
 impl Ran {

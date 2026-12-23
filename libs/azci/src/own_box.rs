@@ -51,7 +51,8 @@ const MOST_WAYS: usize = 512;
 pub const HOLD: &str = "__box-hold";
 
 const HOME: &str = "/root";
-const TEMPORARY: &str = "/home/runner/work/_temp";
+/// The temporary files of a job, as GitHub names their folder: beside the checkout, so no tool takes them for a part of it.
+pub const TEMPORARY: &str = "/home/runner/work/_temp";
 /// Files that azci and the steps hand each other: the log of the compile cache, the trust file and the socket of the door.
 pub const SEEN: &str = "/var/lib/azci";
 const CACHE: &str = "/var/cache/azci-rustc";

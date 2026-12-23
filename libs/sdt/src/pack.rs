@@ -20,6 +20,7 @@ use azul_crypto::rng::Rng;
 
 use crate::{
     browser_check,
+    compared::Compared,
     error::{Result, SdtError},
     fate::{Fate, Fates, Step, Why},
     hashed::{self, Keep, Years},
@@ -36,6 +37,7 @@ use crate::{
     source::{read_plain_file, FileSource},
     statements,
     suite::DIGEST_BYTES,
+    templates,
     zip::{Compress, Variant},
 };
 
@@ -615,9 +617,10 @@ impl Changed {
 }
 
 /// The browser check (DESIGN 5.10): the script, and every HTML page with its tag before `</head>`. A page of more than
-/// [`VARIANT_MAX_BYTES`] and a page without a head or a body (a fragment) are left as they are. The script goes in at the top of the site,
-/// unless a file of the site already holds its bytes under its name (`azproxy package REPO` writes it into the docroot).
-fn browser_check_of(meta: &SiteMeta, files: &[crate::pack_walk::Walked]) -> Result<Changed> {
+/// [`VARIANT_MAX_BYTES`], a page without a head or a body (a fragment) and one whose bytes a service worker compares are left as they are. The
+/// script goes in at the top of the site, unless a file of the site already holds its bytes under its name (`azproxy package REPO` writes it
+/// into the docroot).
+fn browser_check_of(meta: &SiteMeta, files: &[crate::pack_walk::Walked], warnings: &mut Vec<String>) -> Result<Changed> {
     let baseline: Vec<&str> = match (&meta.package.browser_baseline, meta.package.browser_check) {
         (_, false) => Vec::new(),
         (Some(names), true) => names.iter().map(String::as_str).collect(),
@@ -638,13 +641,20 @@ fn browser_check_of(meta: &SiteMeta, files: &[crate::pack_walk::Walked]) -> Resu
         there |= same;
     }
     let tag = browser_check::tag(&script, "/");
+    let compared = Compared::of(files)?;
     let mut pages = Vec::new();
+    let mut without: Vec<&str> = Vec::new();
     for file in files.iter().filter(|file| browser_check::is_page(&file.path) && file.len <= VARIANT_MAX_BYTES) {
         let bytes = read_plain_file(&file.disk, Some(file.len), VARIANT_MAX_BYTES)?;
         if let Some(with) = browser_check::inject(&bytes, &tag) {
-            pages.push((file.path.clone(), with));
+            if compared.holds(&file.path) {
+                without.push(&file.path);
+            } else {
+                pages.push((file.path.clone(), with));
+            }
         }
     }
+    warnings.extend(kept_pages("browser check", &without));
     pages.sort_by(|a, b| a.0.cmp(&b.0));
     let hash = browser_check::hash_source(&script);
     if pages.is_empty() && !there {
@@ -653,8 +663,17 @@ fn browser_check_of(meta: &SiteMeta, files: &[crate::pack_walk::Walked]) -> Resu
     Ok(Changed { pages, script: (!there).then(|| (path, script.into_bytes())), hash: Some(hash) })
 }
 
+/// What the owner hears about pages that keep their bytes, because a service worker compares them.
+fn kept_pages(what: &str, pages: &[&str]) -> Option<String> {
+    let shown = pages.iter().take(5).copied().collect::<Vec<_>>().join(", ");
+    let more = if pages.len() > 5 { format!(" and {} more", pages.len() - 5) } else { String::new() };
+    (!pages.is_empty()).then(|| format!("no {what} in {shown}{more}: the service worker of the site compares the file with a hash"))
+}
+
 /// The page script ([`START_TAG`]) in every HTML page that does not name it yet.
-fn start_tag_into(files: &[crate::pack_walk::Walked], changed: &mut Changed) -> Result<()> {
+fn start_tag_into(files: &[crate::pack_walk::Walked], changed: &mut Changed, warnings: &mut Vec<String>) -> Result<()> {
+    let compared = Compared::of(files)?;
+    let mut without: Vec<&str> = Vec::new();
     for file in files.iter().filter(|file| browser_check::is_page(&file.path) && file.len <= VARIANT_MAX_BYTES) {
         let at = changed.pages.binary_search_by(|(have, _)| have.as_str().cmp(&file.path));
         let bytes = match at {
@@ -664,10 +683,12 @@ fn start_tag_into(files: &[crate::pack_walk::Walked], changed: &mut Changed) -> 
         let with = browser_check::insert(&bytes, START_TAG, b"/_azl/start.js");
         match (at, with) {
             (Ok(at), with) => changed.pages[at].1 = with.unwrap_or(bytes),
+            (Err(_), Some(_)) if compared.holds(&file.path) => without.push(&file.path),
             (Err(at), Some(with)) => changed.pages.insert(at, (file.path.clone(), with)),
             (Err(_), None) => {}
         }
     }
+    warnings.extend(kept_pages("page script", &without));
     Ok(())
 }
 
@@ -868,7 +889,7 @@ fn pack_site(request: &Request<'_>, site: &Site, own: &[(String, Vec<u8>)], opti
     let mut warnings = scanned.warnings;
     warnings.extend(check_cache(&ctx)?);
     for host in &meta.site.hosts {
-        if host == "example.org" || host == "example.com" || host.ends_with(".example.org") || host.ends_with(".example.com") {
+        if templates::is_example(host) {
             warnings.push(format!("sdt.toml [site] hosts: {host} is the example host of the templates: write the host of your site"));
         }
     }
@@ -877,7 +898,7 @@ fn pack_site(request: &Request<'_>, site: &Site, own: &[(String, Vec<u8>)], opti
         return Err(SdtError::input("sdt-pack-version", format!("version {version} is above {MAX_VERSION}, the largest number a package carries")));
     }
     let site_id = ledger.site_id(meta)?;
-    let mut changed = browser_check_of(meta, &found.files)?;
+    let mut changed = browser_check_of(meta, &found.files, &mut warnings)?;
     let mut smaller = match optimizer {
         Some(optimizer) => optimizer.optimize(meta, &found.files)?,
         None => Optimized { fates: not_looked_at(meta, &found.files), ..Optimized::default() },
@@ -894,7 +915,7 @@ fn pack_site(request: &Request<'_>, site: &Site, own: &[(String, Vec<u8>)], opti
             Some(browser) => {
                 // With files for the browser every page gets the start tag, see below.
                 let mut tagged = changed.clone();
-                start_tag_into(&found.files, &mut tagged)?;
+                start_tag_into(&found.files, &mut tagged, &mut Vec::new())?;
                 let sizes = tagged.pages.iter().map(|(path, bytes)| (path.clone(), bytes.len() as u64)).collect();
                 added = browser.add(meta, &found.files, &sizes, limits)?;
             }
@@ -904,7 +925,7 @@ fn pack_site(request: &Request<'_>, site: &Site, own: &[(String, Vec<u8>)], opti
     }
     if meta.web.app || !added.files.is_empty() {
         check_own_worker(&ctx, &found.files, &allow)?;
-        start_tag_into(&found.files, &mut changed)?;
+        start_tag_into(&found.files, &mut changed, &mut warnings)?;
     }
     warnings.append(&mut smaller.warnings);
     let mut built = built_text(&site.signed, meta, &changed, &mut warnings);

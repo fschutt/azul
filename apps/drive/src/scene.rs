@@ -294,6 +294,8 @@ pub(crate) enum SceneDialog {
     },
     /// The versions of `file`, the newest first.
     Versions { file: String, versions: Vec<SceneVersion> },
+    /// "New website" in the open folder, with the row of `starter` chosen (its id: `next`).
+    NewWebsite { starter: String, name: String },
 }
 
 /// A version of a file on an encrypted drive.
@@ -533,6 +535,7 @@ impl DriveScene {
                     .map(|(key, value)| (key.clone(), value.clone()))
                     .collect(),
             }),
+            Some(Popup::NewWebsite(d)) => d.scene().map(|(starter, name)| SceneDialog::NewWebsite { starter, name }),
             _ => None,
         };
         let listed = |key: &String| entries.iter().any(|e| e.name == name_of(key));
@@ -910,6 +913,12 @@ impl DriveScene {
                 state.popups_opened = 1;
                 state.popup.open(Popup::Versions(Box::new(dialog)));
             }
+        }
+
+        if let Some(SceneDialog::NewWebsite { starter, name }) = &self.dialog {
+            let dialog = crate::new_website::Dialog::of_scene(&state.place, starter, name)?;
+            state.popups_opened = 1;
+            state.popup.open(Popup::NewWebsite(Box::new(dialog)));
         }
 
         for text in &self.toasts {

@@ -597,7 +597,7 @@ azmail-ban-sends-nothing = Das Senden ist für dieses Konto deaktiviert; ausgehe
 azmail-options-title = AzMail-Optionen
 azmail-remote-pictures = { $count ->
     [one] 1 Bild
-   *[other] { $count } Bildern
+   *[other] { $count } Bilder
  }
 azmail-remote-fonts = { $count ->
     [one] 1 Schriftart

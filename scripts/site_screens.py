@@ -588,6 +588,13 @@ def said_file(name, lang):
     return own if (ROOT / own).exists() else name
 
 
+def english_file(name):
+    """The English sample that `said_file` put the one of a language in the place of."""
+    for lang in LOCALES:
+        name = name.replace(FOLDER_OF_SAMPLES + lang + "/", FOLDER_OF_SAMPLES)
+    return name
+
+
 def in_language(m, lang):
     """The scene data for a run in another language: the apps start in it, their sample files are the ones in it, and each picture has
     the code in its file name."""
@@ -945,7 +952,9 @@ def run_once(item, bins, out, shots):
     with data_folder(item.get("documents", False)) as data:
         if item.get("data"):
             # the content the scene starts from: files in the layout the app keeps its data in
-            shutil.copytree(ROOT / item["data"], data, dirs_exist_ok=True)
+            # (what a language does not have of its own is the English file)
+            for layer in dict.fromkeys((english_file(item["data"]), item["data"])):
+                shutil.copytree(ROOT / layer, data, dirs_exist_ok=True)
         cmd = [str(binary.resolve()), item.get("data_switch", "--data-dir"), data] + with_data(item["args"], data)
         if item.get("own_shot"):
             env.pop("AZ_E2E")

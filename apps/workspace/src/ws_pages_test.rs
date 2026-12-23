@@ -36,6 +36,7 @@ fn shape(cmds: &[Cmd]) -> Vec<&'static str> {
             Cmd::Out(Out::KeepShare { .. }) => "keep-share",
             Cmd::Out(Out::AddServer(_)) => "add-server",
             Cmd::Out(Out::OpenServer(_)) => "open-server",
+            Cmd::Out(Out::Deploy { .. }) => "deploy",
         })
         .collect()
 }
@@ -244,6 +245,41 @@ fn a_proxy_page_is_added_with_its_address_and_machines() {
     assert!(matches!(cmds.last(), Some(Cmd::Close)));
     assert!(st.vms.is_empty(), "the form is empty again");
     assert_eq!(st.page, Some(id));
+}
+
+#[test]
+fn a_page_for_a_folder_has_its_name_and_its_first_version_is_deployed_next() {
+    let (mut model, stage) = world();
+    let mut st = PagesUi::default();
+    let folder = "/home/anna/Company site".to_string();
+    let sheet = open(&mut st, &mut model, &stage, PageSheet::AddFor { folder: folder.clone(), address: Some("www.kestrel.test".to_string()) });
+    assert_eq!((st.drafts.name.as_str(), st.drafts.address.as_str(), st.mode), ("Company site", "www.kestrel.test", PageMode::Proxy));
+    // another page has the name already: it is said, and nothing is added
+    let before = model.clone();
+    let cmds = update(&mut st, &mut model, &stage.facts(), Some(&sheet), PagesAct::Enter);
+    assert_eq!((said(&cmds), &model), (Some("azworkspace-pages-name-exists"), &before));
+    st.drafts.name = "Blog".to_string();
+    // the deploy that follows needs an address
+    st.drafts.address = " ".to_string();
+    let cmds = update(&mut st, &mut model, &stage.facts(), Some(&sheet), PagesAct::Enter);
+    assert_eq!((said(&cmds), &model), (Some("azworkspace-pages-address-empty"), &before));
+    st.drafts.address = "blog.example.org".to_string();
+    let cmds = update(&mut st, &mut model, &stage.facts(), Some(&sheet), PagesAct::Enter);
+    let id = page(&model, "Blog");
+    assert_eq!(model.page(&id).map(|page| page.address.as_str()), Some("blog.example.org"));
+    assert!(shape(&cmds).contains(&"save"));
+    assert!(matches!(cmds.last(), Some(Cmd::Out(Out::Deploy { page, folder: from })) if *page == id && *from == folder));
+}
+
+#[test]
+fn the_file_of_a_page_for_a_folder_is_a_name_that_no_other_page_has() {
+    let (mut model, _stage) = world();
+    model.pages.list[0].file = "Blog.sdt".to_string();
+    model.pages.list[1].file = "blog-2.sdt".to_string();
+    assert_eq!(free_file(&model, "blog"), "blog-3.sdt");
+    assert_eq!(free_file(&model, "shop"), "shop.sdt");
+    assert_eq!(free_file(&model, "..a/b"), "ab.sdt");
+    assert_eq!(free_file(&model, ""), "site.sdt");
 }
 
 #[test]

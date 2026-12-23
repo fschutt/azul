@@ -166,6 +166,27 @@ fn an_account_goes_after_its_login_and_takes_nothing_of_the_others() {
     assert_eq!(two.ws.login.signed_in_id(), Some(two.anna.as_str()));
 }
 
+/// The page and the password of a site that is made now are shown in this workspace only.
+#[test]
+fn another_account_waits_until_a_site_is_made() {
+    let mut two = two("accounts-site");
+    let (anna, berta) = (two.anna.clone(), two.berta.clone());
+    assert_eq!(two.ws.login.file.as_ref().map(AccountFile::key_id), Some(berta.as_str()));
+    two.ws.newsite_ui.making = true;
+    login(&mut two.ws, LoginAct::Choose(anna.clone()));
+    assert_eq!(two.ws.login.file.as_ref().map(AccountFile::key_id), Some(berta.as_str()));
+    assert_eq!(two.ws.notice.as_ref().map(|words| words.key.as_str()), Some("azworkspace-newsite-wait"));
+    for id in [&berta, &anna] {
+        login(&mut two.ws, LoginAct::Forget(id.clone()));
+        assert!(two.ws.accounts_ui.removal.is_none(), "none is removed in the middle");
+    }
+    login(&mut two.ws, LoginAct::Choose(berta.clone()));
+    assert_eq!(two.ws.login.file.as_ref().map(AccountFile::key_id), Some(berta.as_str()));
+    two.ws.newsite_ui.making = false;
+    login(&mut two.ws, LoginAct::Choose(anna.clone()));
+    assert_eq!(two.ws.login.file.as_ref().map(AccountFile::key_id), Some(anna.as_str()));
+}
+
 /// Anna is signed in and her key was read in this run: for the removal the system is asked again. Refused, nothing goes.
 #[test]
 fn a_removal_wants_the_login_anew_and_a_refusal_changes_nothing() {

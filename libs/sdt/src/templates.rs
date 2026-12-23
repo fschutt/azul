@@ -41,7 +41,7 @@ pub static NEEDS_RUNNER_TEXT: &str = "needs a proxy that has the app runner (azp
 const DEPLOY_NEXT: &str = "Next: write the host of your site in @DIR@/azproxy.json, then: azproxy package @DIR@ @DIR@.sdt";
 
 /// Every template, in the order `template list` prints them.
-pub static TEMPLATES: [Template; 12] = [
+pub static TEMPLATES: [Template; 22] = [
     Template {
         name: "static",
         kind: "static",
@@ -109,6 +109,86 @@ pub static TEMPLATES: [Template; 12] = [
         about: "an Angular app (the build folder dist/APP/browser)",
         files: &[TemplateFile { path: "azproxy.json", text: include_str!("../templates/angular/azproxy.json") }],
         next: &["Next: make the site in @DIR@ with its own tool, for example: npx @angular/cli new APP && ng build (write the name of your app in place of APP, also in @DIR@/azproxy.json)", DEPLOY_NEXT],
+        needs_runner: false,
+    },
+    Template {
+        name: "docusaurus",
+        kind: "static",
+        about: "a Docusaurus site (the build folder build)",
+        files: &[TemplateFile { path: "azproxy.json", text: include_str!("../templates/docusaurus/azproxy.json") }],
+        next: &["Next: make the site in @DIR@ with its own tool, for example: npx create-docusaurus@latest . classic && npm run build", DEPLOY_NEXT],
+        needs_runner: false,
+    },
+    Template {
+        name: "eleventy",
+        kind: "static",
+        about: "an Eleventy site (the build folder _site)",
+        files: &[TemplateFile { path: "azproxy.json", text: include_str!("../templates/eleventy/azproxy.json") }],
+        next: &["Next: make the site in @DIR@ with its own tool, for example: npm init -y && npm install @11ty/eleventy && npx @11ty/eleventy", DEPLOY_NEXT],
+        needs_runner: false,
+    },
+    Template {
+        name: "hexo",
+        kind: "static",
+        about: "a Hexo blog (the build folder public)",
+        files: &[TemplateFile { path: "azproxy.json", text: include_str!("../templates/hexo/azproxy.json") }],
+        next: &["Next: make the site in @DIR@ with its own tool, for example: npx hexo init . && npx hexo generate", DEPLOY_NEXT],
+        needs_runner: false,
+    },
+    Template {
+        name: "hugo",
+        kind: "static",
+        about: "a Hugo site (the build folder public)",
+        files: &[TemplateFile { path: "azproxy.json", text: include_str!("../templates/hugo/azproxy.json") }],
+        next: &["Next: make the site in @DIR@ with its own tool, for example: hugo new site . --force && hugo build --gc --minify", DEPLOY_NEXT],
+        needs_runner: false,
+    },
+    Template {
+        name: "jekyll",
+        kind: "static",
+        about: "a Jekyll site (the build folder _site)",
+        files: &[TemplateFile { path: "azproxy.json", text: include_str!("../templates/jekyll/azproxy.json") }],
+        next: &["Next: make the site in @DIR@ with its own tool, for example: jekyll new . --force && bundle exec jekyll build", DEPLOY_NEXT],
+        needs_runner: false,
+    },
+    Template {
+        name: "mkdocs",
+        kind: "static",
+        about: "a MkDocs site (the build folder site)",
+        files: &[TemplateFile { path: "azproxy.json", text: include_str!("../templates/mkdocs/azproxy.json") }],
+        next: &["Next: make the site in @DIR@ with its own tool, for example: mkdocs new . && mkdocs build", DEPLOY_NEXT],
+        needs_runner: false,
+    },
+    Template {
+        name: "pelican",
+        kind: "static",
+        about: "a Pelican site (the build folder output)",
+        files: &[TemplateFile { path: "azproxy.json", text: include_str!("../templates/pelican/azproxy.json") }],
+        next: &["Next: make the site in @DIR@ with its own tool, for example: pelican-quickstart && pelican content -s publishconf.py", DEPLOY_NEXT],
+        needs_runner: false,
+    },
+    Template {
+        name: "sphinx",
+        kind: "static",
+        about: "Sphinx documentation (the build folder build/html)",
+        files: &[TemplateFile { path: "azproxy.json", text: include_str!("../templates/sphinx/azproxy.json") }],
+        next: &["Next: make the site in @DIR@ with its own tool, for example: sphinx-quickstart --sep && make html", DEPLOY_NEXT],
+        needs_runner: false,
+    },
+    Template {
+        name: "vitepress",
+        kind: "static",
+        about: "a VitePress site (the build folder docs/.vitepress/dist)",
+        files: &[TemplateFile { path: "azproxy.json", text: include_str!("../templates/vitepress/azproxy.json") }],
+        next: &["Next: make the site in @DIR@ with its own tool, for example: npx vitepress init && npx vitepress build docs", DEPLOY_NEXT],
+        needs_runner: false,
+    },
+    Template {
+        name: "zola",
+        kind: "static",
+        about: "a Zola site (the build folder public)",
+        files: &[TemplateFile { path: "azproxy.json", text: include_str!("../templates/zola/azproxy.json") }],
+        next: &["Next: make the site in @DIR@ with its own tool, for example: zola init --force . && zola build", DEPLOY_NEXT],
         needs_runner: false,
     },
     Template {
@@ -196,10 +276,11 @@ pub fn list_line(template: &Template) -> String {
     format!("{:<10} {:<11} {}{more}", template.name, template.kind, template.about)
 }
 
-/// The title of a site made from the name of its folder: the name without a quote, a backslash or a control character.
+/// The title of a site made from the name of its folder: the name without a quote, a backslash, an angle bracket or a control character. It is
+/// written into settings files and into pages.
 #[must_use]
 pub fn title_of(dir_name: &str) -> String {
-    let title: String = dir_name.chars().filter(|c| !c.is_control() && *c != '"' && *c != '\\').take(64).collect();
+    let title: String = dir_name.chars().filter(|c| !c.is_control() && !matches!(c, '"' | '\\' | '<' | '>')).take(64).collect();
     let title = title.trim().to_string();
     if title.is_empty() {
         "My site".to_string()
@@ -216,6 +297,12 @@ pub fn host_of(dir_name: &str) -> String {
     let label: String = label.chars().take(40).collect();
     let label = label.trim_end_matches('-');
     format!("{}.example.org", if label.is_empty() { "site" } else { label })
+}
+
+/// Whether `host` is no address of anybody: the example that [`host_of`] gives a folder, or another one of these names.
+#[must_use]
+pub fn is_example(host: &str) -> bool {
+    ["example.org", "example.com"].iter().any(|name| host.strip_suffix(name).is_some_and(|before| before.is_empty() || before.ends_with('.')))
 }
 
 /// The text of a file with the placeholders of a folder named `dir_name` filled in; `dir` is how the folder is written in the

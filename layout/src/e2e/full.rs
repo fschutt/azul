@@ -766,6 +766,8 @@ pub enum ResponseData {
     ExportedCode(ExportedCodeResponse),
     /// Component library imported successfully
     ImportedLibrary(ImportedLibraryResponse),
+    /// Nothing was imported or loaded: it would replace what is named, and the call did not say `replace`.
+    WouldReplace(super::replace::WouldReplace),
     /// Component library exported as JSON
     ExportedLibrary(ExportedLibraryResponse),
     /// Component preview image (CPU-rendered)
@@ -4394,10 +4396,14 @@ pub enum DebugEvent {
         library: Option<String>,
     },
     /// Import a component library from JSON definition.
-    /// Components are added to the runtime component map as user-defined.
+    /// Components are added to the runtime component map as user-defined, beside those that a library of the same name has already.
     ImportComponentLibrary {
         /// The library definition in JSON form
         library: ExportedLibraryResponse,
+        /// Whether a component takes the place of one of the same name that has something else in it. Without it nothing changes then,
+        /// and the answer is `would_replace` with the names.
+        #[serde(default)]
+        replace: bool,
     },
     /// Export a component library as JSON.
     /// Only user-defined (exportable) libraries can be exported.
@@ -4759,16 +4765,40 @@ pub enum DebugEvent {
         /// Path relative to the project root.
         path: String,
     },
-    /// Save the builder document and every user component into the project.
-    ProjectSave,
+    /// Save the builder document, every user component and `files` into the project, all of them or none. Answers
+    /// `{written, files, errors, tree}`, `files` with what `project_write_file` answers for each.
+    ProjectSave {
+        /// What the page has of its own, open tabs first: `{path, content, was?}`, `was` the text it loaded or saved last.
+        #[serde(default)]
+        files: Vec<super::project::PageFile>,
+        /// Only `files`, and nothing of the window.
+        #[serde(default)]
+        only_files: bool,
+        /// Whether files of the project go that are not what this window loaded or saved last, and changes in the window that a tab
+        /// replaces. Without it nothing is written then, and the answer is `would_replace` with the names.
+        #[serde(default)]
+        replace: bool,
+    },
     /// Load the project's components, stylesheets and document into the builder.
-    ProjectLoad,
+    ProjectLoad {
+        /// Whether components and a document of the window go that have something else in them. Without it nothing changes then, and the
+        /// answer is `would_replace` with the names.
+        #[serde(default)]
+        replace: bool,
+        /// What the page would lose of its own by it, its tests and snapshots: named in the same answer.
+        #[serde(default)]
+        also: Vec<String>,
+    },
     /// The whole project as a zip: `{download_url, filename, size_bytes, file_count}`.
     ProjectExportZip,
     /// Unpack a zip into the project; every entry is checked before one is written.
     ProjectImportZip {
         /// The archive, base64 or a `data:` URI.
         data: String,
+        /// Whether files of the project are replaced. Without it nothing is written while one of the same name is there, and the answer
+        /// is `would_replace` with the names.
+        #[serde(default)]
+        replace: bool,
     },
 
     // ── AzBuilder quick exports (layout/src/e2e/export.rs) ──
@@ -6843,6 +6873,14 @@ fn run_project_op(
         drop(guard);
         drop(map_guard);
         outcome
+    };
+    let result = match result {
+        Ok(super::replace::Outcome::Done(reply)) => Ok(reply),
+        Ok(super::replace::Outcome::WouldReplace(question)) => {
+            send_ok(request, None, Some(ResponseData::WouldReplace(question)));
+            return false;
+        }
+        Err(e) => Err(e),
     };
     finish_builder_op(request, callback_info, result)
 }
@@ -20811,7 +20849,11 @@ fn serve_debug_event(
                 dpi: size.dpi,
                 hidpi_factor: hidpi.inner.get(),
                 focused: window_state.flags.has_focus,
-                dom_node_count: 0,
+                dom_node_count: callback_info
+                    .get_layout_window()
+                    .layout_results
+                    .get(&azul_core::dom::DomId::ROOT_ID)
+                    .map_or(0, |result| result.styled_dom.node_data.as_container().len()),
                 focused_node,
             };
 
@@ -26798,7 +26840,7 @@ fn serve_debug_event(
             }
         }
 
-        DebugEvent::ImportComponentLibrary { library: lib_json } => {
+        DebugEvent::ImportComponentLibrary { library: lib_json, replace } => {
             use azul_core::xml::{
                 ComponentDataFieldVec, ComponentDataModel, ComponentDef, ComponentDefVec,
                 ComponentId, ComponentLibrary, ComponentLibraryVec, ComponentSource,
@@ -26862,14 +26904,10 @@ fn serve_debug_event(
                     enum_models: azul_core::xml::ComponentEnumModelVec::from_const_slice(&[]),
                 };
 
-                // Insert or replace in the component map
                 let mut map_guard = component_map.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                let empty_libs = ComponentLibraryVec::from_const_slice(&[]);
-                let mut libs = core::mem::replace(&mut map_guard.libraries, empty_libs)
-                    .into_library_owned_vec();
+                let there = map_guard.libraries.as_ref().iter().find(|l| l.name.as_str() == lib_name);
                 // A file does not put its components in the place of the built-in ones.
-                if libs.iter().any(|l| l.name.as_str() == lib_name && !l.modifiable) {
-                    map_guard.libraries = ComponentLibraryVec::from_vec(libs);
+                if there.is_some_and(|l| !l.modifiable) {
                     drop(map_guard);
                     send_err(
                         request,
@@ -26877,15 +26915,29 @@ fn serve_debug_event(
                     );
                     return needs_update;
                 }
-                let was_update =
-                    if let Some(existing) = libs.iter_mut().find(|l| l.name.as_str() == lib_name) {
-                        *existing = new_lib;
-                        true
-                    } else {
-                        libs.push(new_lib);
-                        false
-                    };
-                map_guard.libraries = ComponentLibraryVec::from_vec(libs);
+                let was_update = there.is_some();
+                // Nor in the place of the person's own without a word: a file of somebody else can have the same names.
+                let new = new_lib.components.as_ref().iter().map(|def| (lib_name.as_str(), def));
+                let same = super::project::components_replaced(&map_guard, new);
+                if let Some(question) = super::replace::Replace::from(*replace).question(same) {
+                    drop(map_guard);
+                    send_ok(request, None, Some(ResponseData::WouldReplace(question)));
+                    return needs_update;
+                }
+                if was_update {
+                    for def in new_lib.components.into_library_owned_vec() {
+                        if let Err(e) = super::project::upsert_component(&mut map_guard, &lib_name, def) {
+                            drop(map_guard);
+                            send_err(request, e);
+                            return needs_update;
+                        }
+                    }
+                } else {
+                    let empty_libs = ComponentLibraryVec::from_const_slice(&[]);
+                    let mut libs = core::mem::replace(&mut map_guard.libraries, empty_libs).into_library_owned_vec();
+                    libs.push(new_lib);
+                    map_guard.libraries = ComponentLibraryVec::from_vec(libs);
+                }
                 drop(map_guard);
 
                 send_ok(
@@ -27830,7 +27882,11 @@ fn serve_debug_event(
         }
 
         DebugEvent::BuilderReset => {
-            let reply = scratch(callback_info).builder.reset();
+            let reply = {
+                let mut scratch = scratch(callback_info);
+                scratch.project.forget_the_document();
+                scratch.builder.reset()
+            };
             if finish_builder_op(request, callback_info, Ok(reply)) {
                 needs_update = true;
             }
@@ -27995,21 +28051,28 @@ fn serve_debug_event(
             );
         }
 
-        DebugEvent::ProjectSave => {
+        DebugEvent::ProjectSave { files, only_files, replace } => {
             needs_update |= run_project_op(
                 request,
                 callback_info,
                 component_map,
-                super::project::ProjectOp::Save,
+                super::project::ProjectOp::Save {
+                    files,
+                    only_files: *only_files,
+                    replace: (*replace).into(),
+                },
             );
         }
 
-        DebugEvent::ProjectLoad => {
+        DebugEvent::ProjectLoad { replace, also } => {
             needs_update |= run_project_op(
                 request,
                 callback_info,
                 component_map,
-                super::project::ProjectOp::Load,
+                super::project::ProjectOp::Load {
+                    replace: (*replace).into(),
+                    also,
+                },
             );
         }
 
@@ -28022,12 +28085,15 @@ fn serve_debug_event(
             );
         }
 
-        DebugEvent::ProjectImportZip { data } => {
+        DebugEvent::ProjectImportZip { data, replace } => {
             needs_update |= run_project_op(
                 request,
                 callback_info,
                 component_map,
-                super::project::ProjectOp::ImportZip { data },
+                super::project::ProjectOp::ImportZip {
+                    data,
+                    replace: (*replace).into(),
+                },
             );
         }
 

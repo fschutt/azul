@@ -71,9 +71,19 @@ pub enum SiteData {
     New(String),
 }
 
+/// Where the files of a new site come from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SiteFiles {
+    /// From the makers of the app, compared with their checksums.
+    Fetched,
+    /// They lie in this folder: AzDrive made it, and the person has put a theme or plugins into it.
+    Folder(String),
+}
+
 /// What the form says.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewSite {
+    pub files: SiteFiles,
     pub title: String,
     pub address: String,
     pub admin: String,
@@ -87,6 +97,7 @@ pub struct NewSite {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MakePlan {
     pub kind: AppKind,
+    pub files: SiteFiles,
     pub host: String,
     /// The name of the network, and its proxies.
     pub network: String,
@@ -122,13 +133,15 @@ impl MakeStep {
     /// The steps, in order.
     pub const ALL: [MakeStep; 4] = [MakeStep::Files, MakeStep::Servers, MakeStep::Database, MakeStep::Setup];
 
+    /// What the step does, for a site made of `files`.
     #[must_use]
-    pub fn words(self) -> Words {
-        Words::new(match self {
-            MakeStep::Files => "azworkspace-newsite-step-files",
-            MakeStep::Servers => "azworkspace-newsite-step-servers",
-            MakeStep::Database => "azworkspace-newsite-step-database",
-            MakeStep::Setup => "azworkspace-newsite-step-setup",
+    pub fn words(self, files: &SiteFiles) -> Words {
+        Words::new(match (self, files) {
+            (MakeStep::Files, SiteFiles::Fetched) => "azworkspace-newsite-step-files",
+            (MakeStep::Files, SiteFiles::Folder(_)) => "azworkspace-newsite-step-folder",
+            (MakeStep::Servers, _) => "azworkspace-newsite-step-servers",
+            (MakeStep::Database, _) => "azworkspace-newsite-step-database",
+            (MakeStep::Setup, _) => "azworkspace-newsite-step-setup",
         })
     }
 }
@@ -155,6 +168,8 @@ pub enum OrderWait {
     Database,
     /// A server: the version is not there yet, its app runner does not answer, or another one is at it.
     Server,
+    /// An answer of the database, which does not say now how the site stands.
+    Answer,
 }
 
 impl OrderEnd {
@@ -185,6 +200,7 @@ impl OrderEnd {
             OrderEnd::Runs => "azworkspace-newsite-later",
             OrderEnd::Waits(OrderWait::Database) => "azworkspace-newsite-waits-database",
             OrderEnd::Waits(OrderWait::Server) => "azworkspace-newsite-waits-server",
+            OrderEnd::Waits(OrderWait::Answer) => "azworkspace-newsite-waits-answer",
             OrderEnd::NoAnswer => "azworkspace-newsite-no-answer",
             OrderEnd::NotKnown => "azworkspace-newsite-not-known",
         }
@@ -229,6 +245,8 @@ impl OrderEnd {
 pub enum DomainLook {
     /// To a server of the site.
     Here,
+    /// To a server of the site, and none of them has a certificate for it: browsers refuse the site until it is connected.
+    NoCertificate,
     /// To these addresses, which are none of its servers: another server, or a service in front of them.
     Elsewhere(Vec<String>),
     /// This computer does not find it: the site waits for its domain.
@@ -246,6 +264,17 @@ pub struct MadeSite {
     /// The password of the order; it is the one of the admin when [`OrderEnd::password_holds`].
     pub password: Secret,
     pub domain: DomainLook,
+    pub binding: SiteBinding,
+}
+
+/// Which database a site that was made has.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SiteBinding {
+    /// The one of the form.
+    OfTheForm,
+    /// The one it had: the site was on the servers already, and nothing of it was changed.
+    ItsOwn,
 }
 
 /// The page of a site that was made, and what became of its database in the list.
@@ -262,6 +291,8 @@ pub enum DatabaseNote {
     Noted,
     /// The site has it, and the list does not: why.
     LeftOut(Words),
+    /// Nobody asked the servers which one the site has.
+    NotKnown,
 }
 
 /// The order for a new password, and the password.
@@ -328,8 +359,21 @@ impl MakePlan {
     /// The values of the setup (`setup.json`). No password is in them.
     #[must_use]
     pub fn setup_json(&self) -> String {
-        let value = serde_json::json!({ "title": self.title, "admin": self.admin, "email": self.email, "language": self.language, "database": "outside" });
-        serde_json::to_string_pretty(&value).unwrap_or_default() + "\n"
+        self.setup_over(serde_json::Map::new())
+    }
+
+    /// The same for a folder that has values of its own already (`own`): what the form does not ask for stays, as whether search engines may list
+    /// the site, its theme and its plugins. `None`: `own` is no list of values.
+    #[must_use]
+    pub fn setup_json_over(&self, own: &[u8]) -> Option<String> {
+        serde_json::from_slice(own).ok().map(|own| self.setup_over(own))
+    }
+
+    fn setup_over(&self, mut values: serde_json::Map<String, serde_json::Value>) -> String {
+        for (name, value) in [("title", self.title.as_str()), ("admin", &self.admin), ("email", &self.email), ("language", &self.language), ("database", "outside")] {
+            values.insert(name.to_string(), value.into());
+        }
+        serde_json::to_string_pretty(&values).unwrap_or_default() + "\n"
     }
 
     fn on_network(&self, mut args: Vec<String>) -> Vec<String> {
@@ -413,7 +457,7 @@ impl Workspace {
             return Err(Words::new("azworkspace-newsite-database-mysql"));
         }
         let database = BindPlan { host: host.clone(), alias: DATABASE_ALIAS.to_string(), engine, url, access: DbAccess::ReadWrite, secret_name: Some(DATABASE_SECRET.to_string()) };
-        Ok(MakePlan { kind: AppKind::WordPress, network, proxies, title, admin, email, language, database, host })
+        Ok(MakePlan { kind: AppKind::WordPress, files: form.files.clone(), network, proxies, title, admin, email, language, database, host })
     }
 
     /// The site is made: its page, the name of its admin and its database are kept.
@@ -421,7 +465,7 @@ impl Workspace {
     /// # Errors
     ///
     /// As [`Workspace::note_pushed`].
-    pub fn note_new_site(&mut self, c: &PagesCtx<'_>, plan: &MakePlan, form: &NewSite, file: &PageFile) -> Outcome<NotedSite> {
+    pub fn note_new_site(&mut self, c: &PagesCtx<'_>, plan: &MakePlan, form: &NewSite, file: &PageFile, binding: SiteBinding) -> Outcome<NotedSite> {
         let id = self.note_pushed(c, file, &plan.host, &form.network)?;
         let taken = self.pages.list.iter().any(|page| page.id != id && page.name.eq_ignore_ascii_case(&plan.title));
         if let Some(page) = self.pages.list.iter_mut().find(|page| page.id == id) {
@@ -430,7 +474,10 @@ impl Workspace {
             }
             page.app = Some(PageApp { kind: plan.kind, admin: plan.admin.clone() });
         }
-        let database = self.note_database(c, plan, form).map_or_else(DatabaseNote::LeftOut, |()| DatabaseNote::Noted);
+        let database = match binding {
+            SiteBinding::OfTheForm => self.note_database(c, plan, form).map_or_else(DatabaseNote::LeftOut, |()| DatabaseNote::Noted),
+            SiteBinding::ItsOwn => DatabaseNote::NotKnown,
+        };
         Ok(NotedSite { id, database })
     }
 

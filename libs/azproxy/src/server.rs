@@ -347,16 +347,20 @@ impl Shared {
         all
     }
 
-    /// The versions that visitors get today: the live one, the one before it, the two of a share, the previews that are on. The one that waits for
-    /// its hour is not among them.
-    pub(crate) fn open_to_visitors(&self, now: u64) -> Vec<Arc<Site>> {
-        let picture = self.picture();
+    /// The versions that everybody may get today: the live one, the one before it, the two of a share.
+    pub(crate) fn released(&self) -> Vec<Arc<Site>> {
         let mut all: Vec<Arc<Site>> = self.get().into_iter().collect();
         all.extend(self.previous.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone());
-        if let Some(split) = &picture.split {
+        if let Some(split) = &self.picture().split {
             all.extend([Arc::clone(&split.new), Arc::clone(&split.old)]);
         }
-        all.extend(picture.previews.iter().filter(|preview| preview.until > now).map(|preview| Arc::clone(&preview.site)));
+        all
+    }
+
+    /// The versions that visitors get today: the released ones and the previews that are on. The one that waits for its hour is not among them.
+    pub(crate) fn open_to_visitors(&self, now: u64) -> Vec<Arc<Site>> {
+        let mut all = self.released();
+        all.extend(self.picture().previews.iter().filter(|preview| preview.until > now).map(|preview| Arc::clone(&preview.site)));
         all
     }
 
@@ -1241,6 +1245,12 @@ impl Lane {
                 Err(response) => early = Some(response),
             }
         }
+        // Another server of a network opens a link: from here on the connection is one. Nobody else is looked at for that, since a visitor of this port speaks HTTP.
+        if let (Mode::Redirect { .. }, None, Some(hub), Some(address)) = (&self.mode, &early, self.sites.hub(), origin.address) {
+            if hub.is_server_at(address) && crate::peers::answer::is_link(&stream, Duration::from_secs(self.limits.read_seconds)) {
+                return crate::peers::answer::serve(hub, stream, address, &self.limits);
+            }
+        }
         let wire = match self.tls() {
             Some((config, certificates)) => match TlsStream::accept(config, certificates, stream, Instant::now() + Duration::from_secs(self.limits.read_seconds)) {
                 Ok(tls) => {
@@ -1356,7 +1366,7 @@ impl Lane {
         if let (Ok(head), false) = (&head, matches!(mode, Mode::Redirect { .. })) {
             let (mut seat, mut memory) = (crate::kept::serve::Seat::default(), Vec::new());
             let asked = Instant::now();
-            if let Some(given) = seat.give(sites, head, server_name.as_deref(), mode.is_tls(), crate::certs::vouched_over(mode, server_name.as_deref()), now, served + 1 < MOST_REQUESTS_PER_CONNECTION, &mut memory) {
+            if let Some(given) = seat.give(sites, head, address, server_name.as_deref(), mode.is_tls(), crate::certs::vouched_over(mode, server_name.as_deref()), now, served + 1 < MOST_REQUESTS_PER_CONNECTION, &mut memory) {
                 let len = given.body.map_or(0, |body| body.len());
                 let way = if given.copy.kind == crate::kept::copy::Kind::Page { crate::traffic::Way::Cache } else { crate::traffic::Way::File };
                 given.shared.traffic.count(given.version, given.status, asked.elapsed(), way, crate::traffic::Fault::None, address);
@@ -1411,13 +1421,6 @@ impl Lane {
                 if crate::app::serve(&claim, head, std::mem::take(&mut rest), &mut wire, address, mode.is_tls(), limits.read_seconds, now) {
                     wire.finish();
                 }
-                return None;
-            }
-        }
-        // Another server of a network asks for a link: from here on the connection is one.
-        if let (Ok(head), Mode::Redirect { .. }, Some(hub)) = (&head, mode, sites.hub()) {
-            if let Some(network) = http::parse(head).ok().and_then(|request| crate::peers::answer::wanted(&request, head)) {
-                crate::peers::answer::serve(hub, &network, wire, address, rest, limits);
                 return None;
             }
         }

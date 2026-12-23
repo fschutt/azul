@@ -3,16 +3,21 @@
 
 use std::{
     collections::HashMap,
+    net::IpAddr,
     sync::{atomic::Ordering, Arc},
     time::Duration,
 };
 
 use super::{
     ask::{address, Ask, Class},
+    asked::Then,
     copy::{Copy, DateLine, Kind},
+    crowd::Visitor,
     flight::Join,
     render::{self, App, Haste, Times},
-    table::View,
+    rules::Rules,
+    table::{class_of, View},
+    why::Why,
     End, Id, Kept,
 };
 use crate::{server::Shared, site::Site, sites::Sites, traffic::Many};
@@ -55,19 +60,19 @@ enum How {
 impl Seat {
     /// Answers the request with this head when the memory can, and `None` when somebody else has to. `server_name` is the name of the
     /// handshake over TLS, and the request has to be for it; `hsts` says whether somebody vouches for its certificate. `may_keep` says
-    /// whether the connection may carry another request.
+    /// whether the connection may carry another request. `address` is the one of the visitor, who is counted at the page.
     #[allow(clippy::too_many_arguments)]
-    pub fn give<'s>(&'s mut self, sites: &Sites, head: &'s [u8], server_name: Option<&str>, secure: bool, hsts: bool, now: u64, may_keep: bool, out: &mut Vec<u8>) -> Option<Given<'s>> {
-        self.look(sites, head, server_name, secure, hsts, now, How::One { may_keep }, out)
+    pub fn give<'s>(&'s mut self, sites: &Sites, head: &'s [u8], address: Option<IpAddr>, server_name: Option<&str>, secure: bool, hsts: bool, now: u64, may_keep: bool, out: &mut Vec<u8>) -> Option<Given<'s>> {
+        self.look(sites, head, address, server_name, secure, hsts, now, How::One { may_keep }, out)
     }
 
     /// [`Seat::give`] for a request of HTTP/2, whose head was written as one of HTTP/1.1: `out` gets the block of the headers.
-    pub fn give_in_blocks<'s>(&'s mut self, sites: &Sites, head: &'s [u8], server_name: Option<&str>, hsts: bool, now: u64, out: &mut Vec<u8>) -> Option<Given<'s>> {
-        self.look(sites, head, server_name, true, hsts, now, How::Two, out)
+    pub fn give_in_blocks<'s>(&'s mut self, sites: &Sites, head: &'s [u8], address: Option<IpAddr>, server_name: Option<&str>, hsts: bool, now: u64, out: &mut Vec<u8>) -> Option<Given<'s>> {
+        self.look(sites, head, address, server_name, true, hsts, now, How::Two, out)
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn look<'s>(&'s mut self, sites: &Sites, head: &'s [u8], server_name: Option<&str>, secure: bool, hsts: bool, now: u64, how: How, out: &mut Vec<u8>) -> Option<Given<'s>> {
+    fn look<'s>(&'s mut self, sites: &Sites, head: &'s [u8], address: Option<IpAddr>, server_name: Option<&str>, secure: bool, hsts: bool, now: u64, how: How, out: &mut Vec<u8>) -> Option<Given<'s>> {
         let ask = Ask::read(head)?;
         if secure && !server_name.is_some_and(|name| name.eq_ignore_ascii_case(ask.host)) {
             return None;
@@ -97,7 +102,8 @@ impl Seat {
         let copy = view.find(&ask, secure, &mut self.text).filter(|copy| copy.has_form(&ask))?;
         let date = self.date.get_or_insert_with(|| DateLine::at(now));
         date.turn(now);
-        copy.touch(now);
+        // A file has nobody to count: only then the address costs nothing.
+        copy.saw(address.filter(|_| copy.crowd.is_some()).map(|address| view.lot.visitor(address)), now);
         shared.touch(now);
         let (body, keep) = match how {
             How::One { may_keep } => {
@@ -155,43 +161,90 @@ pub enum Found {
 /// The address and the door of a page, when the request is one for a page that is kept for everybody.
 #[must_use]
 pub fn page_of(kept: &Kept, site: &Arc<Site>, ask: &Ask<'_>, secure: bool, now: u64) -> Option<Id> {
+    let rules = rules_of(kept, site, ask)?;
+    let text = text_of(&rules, ask)?;
+    judged(kept, site, &text, (ask, secure), now).ok().filter(|_| ask.only_cookies(&rules.cookies))
+}
+
+/// [`page_of`] for a visitor who asks, and is counted when the memory has nothing for him ([`super::asked`]): when he is one of several that ask for an
+/// address which nobody links to, it is a page from now on.
+#[must_use]
+pub fn page_for(kept: &Kept, site: &Arc<Site>, ask: &Ask<'_>, secure: bool, visitor: Option<Visitor>, now: u64) -> Option<Id> {
+    let rules = rules_of(kept, site, ask)?;
+    let text = text_of(&rules, ask)?;
+    // A port that is none of the site says nothing of the address.
+    kept.ports().door(secure, ask.port)?;
+    let found = judged(kept, site, &text, (ask, secure), now);
+    if let Some(cookie) = ask.other_cookie(&rules.cookies) {
+        // He may be signed in: what he asks for says nothing of what others ask for.
+        if found.is_ok() {
+            kept.came_with(cookie, visitor, now);
+        }
+        return None;
+    }
+    match found {
+        Ok(id) => Some(id),
+        Err(why) => match kept.missed(&site.root, &text, visitor, why, now) {
+            Then::Again => match judged(kept, site, &text, (ask, secure), now) {
+                Ok(id) => Some(id),
+                Err(why) => {
+                    kept.is_not(&site.root, &text, why);
+                    None
+                }
+            },
+            Then::App => None,
+        },
+    }
+}
+
+fn rules_of(kept: &Kept, site: &Arc<Site>, ask: &Ask<'_>) -> Option<Arc<Rules>> {
     if !kept.open(site) || !ask.host.eq_ignore_ascii_case(&kept.host()) {
         return None;
     }
-    let rules = kept.rules(&site.root)?;
-    let mut text = String::new();
-    if !ask.only_cookies(&rules.cookies) || !address(&rules.ignored, ask.path, ask.query, &mut text) {
-        return None;
-    }
-    let (path, query) = text.split_once('?').unwrap_or((&text, ""));
-    kept.keeps(&site.root, path, query)?;
-    let id = Id { root: site.root, text: Arc::from(text), door: kept.ports().door(secure, ask.port)? };
-    kept.refused(&id, now).is_none().then_some(id)
+    kept.rules(&site.root)
 }
 
-/// The way of a request for the page `id`: the copy that is there, or the first render, which everybody who asks at the same time waits for.
-pub fn first(kept: &Kept, app: &dyn App, id: &Id, ask: &Ask<'_>, wait: Duration, times: Times) -> Found {
+fn text_of(rules: &Rules, ask: &Ask<'_>) -> Option<String> {
+    let mut text = String::new();
+    address(&rules.ignored, ask.path, ask.query, &mut text).then_some(text)
+}
+
+/// The page at `text`, or why there is none for everybody.
+fn judged(kept: &Kept, site: &Arc<Site>, text: &str, (ask, secure): (&Ask<'_>, bool), now: u64) -> Result<Id, Why> {
+    let (path, query) = text.split_once('?').unwrap_or((text, ""));
+    let (_plan, _says) = kept.keeps(&site.root, path, query)?;
+    let id = Id { root: site.root, text: Arc::from(text), door: kept.ports().door(secure, ask.port).ok_or(Why::Settings)? };
+    kept.refused(&id, now).map_or(Ok(id), Err)
+}
+
+/// The way of a request for the page `id`: the copy that is there, or the first render, which everybody who asks at the same time waits for. The visitor
+/// is counted at the page that he gets, or with the reason why there is none.
+pub fn first(kept: &Kept, app: &dyn App, id: &Id, ask: &Ask<'_>, visitor: Option<Visitor>, wait: Duration, times: Times) -> Found {
     let wants = Class { door: id.door, phone: ask.on_a_phone(), language: ask.language() };
+    let given = |copy: Arc<Copy>, made: bool| {
+        copy.saw(visitor, times.now);
+        Found::Copy { copy, made }
+    };
+    // Whether he is asked for again or not: this request is on its way already.
+    let not = |why: Why, found: Found| match kept.missed(&id.root, &id.text, visitor, why, times.now) {
+        Then::Again | Then::App => found,
+    };
     // Twice at most: who waited for the page of a computer and holds a phone asks once more.
     for turn in 0..2 {
         if let Some(copy) = kept.copy_of(id, ask) {
-            copy.touch(times.now);
-            return Found::Copy { copy, made: turn > 0 };
+            return given(copy, turn > 0);
         }
         let end = match kept.flights().join(id, wait) {
             Join::Lead(lead) => {
                 // Between the look and the start somebody else may have ended.
                 if let Some(copy) = kept.copy_of(id, ask) {
                     lead.end(End::Kept(Arc::clone(&copy)));
-                    return Found::Copy { copy, made: false };
+                    return given(copy, false);
                 }
                 let rendered = render::page(kept, app, id, wants, Haste::Visitor, times);
                 lead.end(rendered.end.clone());
                 match rendered.end {
-                    End::Kept(copy) => {
-                        copy.touch(times.now);
-                        return Found::Copy { copy, made: true };
-                    }
+                    End::Kept(copy) => return given(copy, true),
                     end => Some(end),
                 }
             }
@@ -200,12 +253,22 @@ pub fn first(kept: &Kept, app: &dyn App, id: &Id, ask: &Ask<'_>, wait: Duration,
         match end {
             // For this visitor it may be of another class: the loop looks.
             Some(End::Kept(_)) => {}
-            Some(End::Public(answer) | End::Failed { answer, .. }) if !answer.is_empty() => return Found::Bytes(answer),
-            Some(End::OverTime) => return Found::OverTime,
-            Some(End::Public(_) | End::Failed { .. } | End::Private(_)) | None => return Found::Ask,
+            Some(End::Passes(copy)) if copy.class == class_of(copy.parts.varies, ask, id.door) => return not(Why::NoRoom, Found::Copy { copy, made: true }),
+            Some(End::Passes(_)) => return not(Why::NoRoom, Found::Ask),
+            Some(End::Public(answer)) if !answer.is_empty() => return not(Why::Answers(status_of(&answer)), Found::Bytes(answer)),
+            Some(End::Failed { answer, .. }) if !answer.is_empty() => return not(Why::Fails, Found::Bytes(answer)),
+            Some(End::OverTime) => return not(Why::OverTime, Found::OverTime),
+            Some(End::Private(why)) => return not(why, Found::Ask),
+            Some(End::Public(_) | End::Failed { .. }) => return not(Why::Fails, Found::Ask),
+            None => return Found::Ask,
         }
     }
     Found::Ask
+}
+
+/// The status of an answer as it goes over the wire; 0 for one that has none.
+fn status_of(answer: &[u8]) -> u16 {
+    answer.get(9..12).and_then(|digits| std::str::from_utf8(digits).ok()).and_then(|digits| digits.parse().ok()).unwrap_or(0)
 }
 
 impl Kept {

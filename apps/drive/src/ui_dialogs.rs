@@ -455,6 +455,7 @@ pub(crate) fn popup_parts(popup: &Popup, s: &DriveState, app: &RefAny) -> (Strin
         Popup::Receipts { records, error } => crate::receipt::dialog_parts(s, app, records, error),
         Popup::Presence(check) => crate::presence::dialog_parts(check, s, app),
         Popup::PageSend(dialog) => crate::page_send::dialog_parts(dialog, app),
+        Popup::NewWebsite(dialog) => crate::new_website::dialog_parts(dialog, app),
         #[cfg(feature = "encryption")]
         Popup::Encryption(dialog) => crate::encryption::dialog_parts(dialog, s, app),
         Popup::Sync(dialog) => crate::sync_view::dialog_parts(dialog, s, app),
@@ -1424,10 +1425,12 @@ fn options_of(s: &DriveState, app: &RefAny, category: usize) -> Vec<(String, Dom
                     if devices.is_empty() {
                         return row;
                     }
+                    // The drive first, its devices below it: `with_children` would replace the drive.
+                    let mut lines = vec![row];
+                    lines.extend(devices);
                     Dom::create_div()
                         .with_css("display: flex; flex-direction: column;")
-                        .with_child(row)
-                        .with_children(azul::vec::DomVec::from(devices))
+                        .with_children(azul::vec::DomVec::from(lines))
                 })
                 .collect();
             let drives_file = s

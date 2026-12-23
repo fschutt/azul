@@ -185,7 +185,7 @@ fn the_own_pair_of_a_server_is_the_same_in_both_forms() {
 
 #[test]
 fn a_limit_of_the_authority_is_later_and_not_a_failed_proof() {
-    let ran = |status: i32| Ran { status, rows: Vec::new(), out: Zeroizing::new(Vec::new()), why: "waiting for the weekly limit".to_string() };
+    let ran = |status: i32| Ran { status, rows: Vec::new(), out: Zeroizing::new(Vec::new()), why: "waiting for the weekly limit".to_string(), notes: Vec::new() };
     assert_eq!(ordered(&ran(0), "wp.example.org"), Ok(()));
     assert_eq!(ordered(&ran(75), "wp.example.org").unwrap_err().key, CERTIFICATE_LATER);
     assert_eq!(ordered(&ran(1), "wp.example.org").unwrap_err().key, "azworkspace-connect-cert-failed");
@@ -197,7 +197,7 @@ fn a_limit_of_the_authority_is_later_and_not_a_failed_proof() {
 
 #[test]
 fn the_reason_of_a_certificate_that_did_not_come_is_what_the_server_said() {
-    let ran = |out: &str, why: &str| Ran { status: 1, rows: Vec::new(), out: Zeroizing::new(out.as_bytes().to_vec()), why: why.to_string() };
+    let ran = |out: &str, why: &str| Ran { status: 1, rows: Vec::new(), out: Zeroizing::new(out.as_bytes().to_vec()), why: why.to_string(), notes: Vec::new() };
     let out = "account of main at acme-v02.api.letsencrypt.org: key abc\nvps1: can answer the authority on port 80\nvps1: no certificate: the authority says connection refused\nmain: 0 of 2 servers have their certificate; the others try again by themselves\nNext: azproxy status --network main\n";
     assert_eq!(reason_of(&ran(out, "[3/4] vps1 orders the certificate")), "vps1: no certificate: the authority says connection refused");
     assert_eq!(reason_of(&ran(out, "azproxy: cert: nothing was changed")), "azproxy: cert: nothing was changed");

@@ -40,7 +40,7 @@ fn a_proxy_that_starts_again_has_its_pages_at_once() {
         assert_eq!((&was.parts, was.digest, was.class, was.made.at, was.made.due), (&is.parts, is.digest, is.class, is.made.at, is.made.due), "{name}");
         assert_eq!(is.is_old(), name != "/calm", "nobody saw what was written meanwhile, and a page that goes by the clock goes on by it");
     }
-    assert!(after.keeps(&site.root, "/p", "id=1").is_some(), "the names of the queries are known again");
+    assert!(after.keeps(&site.root, "/p", "id=1").is_ok(), "the names of the queries are known again");
     // What was read is not written again.
     write(&after, dir.path(), 100).unwrap();
     assert!(after.take_to_disk(100).is_empty());

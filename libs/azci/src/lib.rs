@@ -124,6 +124,7 @@ mod ci_ask;
 mod ci_box;
 mod ci_cache;
 mod ci_files;
+mod ci_handover;
 mod ci_hook_in;
 mod ci_log;
 mod ci_outputs;
@@ -235,6 +236,7 @@ mod step_place;
 mod step_plan;
 mod stepwise;
 mod tool_use;
+mod tool_version;
 mod trace_cmd;
 mod tools;
 mod tools_list;
@@ -363,8 +365,8 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         Some(own_box::TRY) => return own_jail::try_it(),
         _ => {}
     }
-    if own_box_setup::is_asked(args) {
-        return own_box_setup::command();
+    if let Some(way) = own_box_setup::asked(args) {
+        return own_box_setup::command(way);
     }
     let store = open_folders()?;
     // a job that ended while no azci was there to deliver its hook is delivered now, once

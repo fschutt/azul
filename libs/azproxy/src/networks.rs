@@ -131,26 +131,35 @@ fn add(home: &Home, rest: &[&str], out: &mut dyn Write) -> Result<i32, Failure> 
     Ok(exit::OK)
 }
 
+/// Whether the server list of `network` names `proxy`, as this computer has it, or not every server has the list without it yet.
+#[cfg(feature = "install")]
+fn is_listed(home: &Home, network: &str, proxy: &str) -> bool {
+    crate::proxylist::is_leaving(home, network, proxy) || crate::proxylist::saved(home, network).is_ok_and(|kept| kept.list().is_some_and(|list| list.members.iter().any(|member| member.name == proxy)))
+}
+
+#[cfg(not(feature = "install"))]
+fn is_listed(_home: &Home, _network: &str, _proxy: &str) -> bool {
+    false
+}
+
 fn remove(home: &Home, rest: &[&str], out: &mut dyn Write) -> Result<i32, Failure> {
     let (name, proxies) = split("remove", rest, true)?;
     let mut network = home.network(name)?;
     for proxy in proxies {
-        if !network.members.iter().any(|member| member == proxy) {
+        // One that the list names and this computer has no login for, or that could not be taken off the list the last time.
+        if !network.members.iter().any(|member| member == proxy) && !is_listed(home, name, proxy) {
             return Err(Failure::new(exit::REFUSED, "not-a-member", format!("{proxy} is no member of the network {name}{}", if network.members.is_empty() { " (it has none)".to_string() } else { format!(" (its members: {})", network.members.join(", ")) })));
         }
     }
-    let mut taken: Vec<&str> = Vec::new();
     for proxy in proxies {
-        if network.remove(proxy).map_err(|error| proxy_failure(&error))? {
-            taken.push(*proxy);
-        }
+        network.remove(proxy).map_err(|error| proxy_failure(&error))?;
     }
     home.save_network(&network)?;
-    say(out, &format!("network {name}: took out {}. {} now, epoch {}.\n", taken.join(", "), plural(network.members.len(), "proxy", "proxies"), network.epoch))?;
+    say(out, &format!("network {name}: took out {}. {} now, epoch {}.\n", proxies.join(", "), plural(network.members.len(), "proxy", "proxies"), network.epoch))?;
     say(out, "A proxy that is out gets no further file, and the others take nothing from it and send it no visitor, once they hold the list without it. It keeps the files it has and still answers with them. To stop that: azproxy site remove HOST --proxy NAME.\n")?;
     say(out, &format!("Next: azproxy site list --network {name}\n"))?;
     if crate::acme::acme_dir(home).is_dir() {
-        say(out, &crate::cli::acme_key_left(&taken.join(", "), &format!("azproxy cert HOST --acme --network {name} --new-account")))?;
+        say(out, &crate::cli::acme_key_left(&proxies.join(", "), &format!("azproxy cert HOST --acme --network {name} --new-account")))?;
     }
     Ok(exit::OK)
 }
@@ -175,14 +184,32 @@ fn show(home: &Home, rest: &[&str], out: &mut dyn Write) -> Result<i32, Failure>
         return Err(Failure::usage("network show: it takes one name"));
     }
     let network = home.network(name)?;
-    say(out, &format!("network {name}\nepoch {}\nproxies {} of at most {MAX_MEMBERS}\n", network.epoch, network.members.len()))?;
+    let foreign = without_login(home, &network)?;
+    say(out, &format!("network {name}\nepoch {}\nproxies {} of at most {MAX_MEMBERS}\n", network.epoch, network.members.len() + foreign.len()))?;
     for member in &network.members {
         match home.record(member) {
             Ok(record) => say(out, &format!("  {member:<16} {}:{}  http://{}/  {}\n", record.login, record.ssh_port, record.address(), record.object.as_deref().map_or_else(|| "not connected".to_string(), |object| format!("follows {object}"))))?,
             Err(_) => say(out, &format!("  {member:<16} no record on this computer: azproxy network remove {name} {member}\n"))?,
         }
     }
+    for member in foreign {
+        say(out, &format!("  {member:<16} no login on this computer: azproxy install --ssh USER@SERVER --name {member} --network {name}\n"))?;
+    }
     Ok(exit::OK)
+}
+
+/// The servers that another computer of the owner put into `network` and that this one has no login for: they are in the signed list only.
+#[cfg(feature = "install")]
+fn without_login(home: &Home, network: &Network) -> Result<Vec<String>, Failure> {
+    let list = crate::proxylist::saved(home, &network.name)?.list();
+    let names = list.into_iter().flat_map(|list| list.members).map(|member| member.name);
+    Ok(names.filter(|name| !network.members.contains(name) && !crate::proxylist::is_leaving(home, &network.name, name)).collect())
+}
+
+/// A program without `install` signs no list.
+#[cfg(not(feature = "install"))]
+fn without_login(_home: &Home, _network: &Network) -> Result<Vec<String>, Failure> {
+    Ok(Vec::new())
 }
 
 /// The network `name`, which must have at least one proxy.

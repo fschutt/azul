@@ -1,0 +1,6 @@
+title: "@NAME@"
+language: en
+url: "https://@HOST@"
+permalink: :title/
+theme: plain
+skip_render: 404.html

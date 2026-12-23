@@ -260,6 +260,9 @@ extern "C" fn on_browsed(mut data: RefAny, _info: CallbackInfo, result: RefAny) 
     match (m.ws.browsing.take(), picked) {
         (Some(field), Some(path)) => {
             m.ws.keep_draft(&field, path.inner.as_str());
+            if field == Field::Deploy(crate::ws_deploy::DeployField::Path) {
+                m.ws.deploy_ui.give(path.inner.as_str().to_string());
+            }
             Update::RefreshDom
         }
         _ => Update::DoNothing,
@@ -704,9 +707,13 @@ const fn repairs_server(fix: Fix) -> bool {
     matches!(fix, Fix::RestartService | Fix::OpenPorts | Fix::GetCertificate | Fix::InstallAgain | Fix::AddKey)
 }
 
-/// Whether pressing the line `id` starts a repair of a server. The others open the page of the line.
+/// Whether pressing the line `id` changes something on servers. The others open the page of the line.
 pub(crate) fn repairs(ws: &Ws, id: &str) -> bool {
-    ws.lines().iter().any(|line| line.id == id && matches!(line.place, crate::ws_lines::Place::Server(_)) && line.fix.is_some_and(repairs_server))
+    ws.lines().iter().filter(|line| line.id == id).any(|line| match (&line.place, line.fix) {
+        (crate::ws_lines::Place::Server(_), Some(fix)) => repairs_server(fix),
+        (crate::ws_lines::Place::Network(_), Some(fix)) => fix == Fix::SendAgain,
+        _ => false,
+    })
 }
 
 /// Opens what a line is about. A fix the app can run is started; one only the server's company can
@@ -748,6 +755,7 @@ fn fix(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
         }
         crate::ws_lines::Place::Runners => ws.open_section(Section::Runners),
         crate::ws_lines::Place::Fleet => crate::ws_host_fleet::open(ws),
+        crate::ws_lines::Place::Network(id) => crate::ws_host_fleet::reduce(ws, crate::ws_fleet::FleetAct::Publish(id.clone()), out),
         crate::ws_lines::Place::People => ws.open_section(Section::People),
     }
 }
@@ -773,7 +781,7 @@ fn show_view(ws: &mut Ws, index: usize) {
 pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
     let mut out = Vec::new();
     // the timer of the monitor is no act of the user: it leaves what was last said where it is
-    let by_timer = matches!(act, Act::Monitor(crate::ws_monitor::MonitorAct::Tick) | Act::Deploy(crate::ws_deploy::DeployAct::Look) | Act::Site(crate::ws_site::SiteAct::Look) | Act::Times(crate::ws_times::TimesAct::Look) | Act::Mesh(crate::ws_mesh::MeshAct::Look) | Act::Runs(crate::ws_runs::RunsAct::Look) | Act::PageConnect(crate::ws_connect::ConnectAct::Poll) | Act::Requests(crate::ws_requests::RequestsAct::LookAgain) | Act::Team(crate::ws_team::TeamAct::Look));
+    let by_timer = matches!(act, Act::Monitor(crate::ws_monitor::MonitorAct::Tick) | Act::Deploy(crate::ws_deploy::DeployAct::Look | crate::ws_deploy::DeployAct::LookFolder) | Act::Site(crate::ws_site::SiteAct::Look) | Act::Times(crate::ws_times::TimesAct::Look) | Act::Mesh(crate::ws_mesh::MeshAct::Look) | Act::Runs(crate::ws_runs::RunsAct::Look) | Act::PageConnect(crate::ws_connect::ConnectAct::Poll) | Act::Requests(crate::ws_requests::RequestsAct::LookAgain) | Act::Team(crate::ws_team::TeamAct::Look));
     if !by_timer && !matches!(&act, Act::Buy(buy) if buy.by_timer()) {
         ws.notice = None;
     }
@@ -1396,7 +1404,12 @@ pub(crate) fn left(app: &mut RefAny, info: &mut CallbackInfo, field: &Field) -> 
 /// it starts holds the keyring of the person's actions: its first reach for a credential opens the
 /// keyring's gate.
 pub(crate) fn run(app: &mut RefAny, info: &mut CallbackInfo, act: Act) -> Update {
-    carry_out(app, info, act, false)
+    let updated = carry_out(app, info, act, false);
+    // it may have closed what an order of another program waits for
+    match crate::ws_waiting::go_on(app, info, crate::ws_waiting::When::Later) {
+        Update::DoNothing => updated,
+        opened @ (Update::RefreshDom | Update::RefreshDomAllWindows) => opened,
+    }
 }
 
 /// Carries out `act` of the window's timer (a look that is due). The work it starts holds the

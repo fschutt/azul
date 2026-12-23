@@ -198,7 +198,8 @@ pub fn tick(run: &SiteRun, memory: &MemoryStatus, now: u64, log: &mut dyn FnMut(
         }
         Err(failure) => log(&format!("{}: the new version fails and everyone gets the old one, until the proxy starts again: that could not be written ({})", run.host, failure.message)),
     }
-    run.shared.traffic.save(&run.store, now)
+    let asked = run.shared.kept.save_most_asked(&run.store.asked_file(), now);
+    run.shared.traffic.save(&run.store, now).and(asked)
 }
 
 /// Judges the share that is on, and ends it when the new version fails more often.

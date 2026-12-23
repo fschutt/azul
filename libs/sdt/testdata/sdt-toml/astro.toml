@@ -18,6 +18,11 @@ root = "dist"
 index = ["index.html"]
 not_found = "/404.html"
 
+[[rewrite]]
+# The address of a page has no .html.
+from = "/*"
+to = "/*.html"
+
 [[cache]]
 # Astro gives the files under /_astro/ names that change with their content.
 match = "/_astro/*"

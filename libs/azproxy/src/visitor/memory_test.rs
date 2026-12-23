@@ -57,7 +57,7 @@ fn from_memory(seat: &mut Seat, sites: &Sites, target: &str) -> Option<String> {
 
 fn from_memory_of(host: &str, seat: &mut Seat, sites: &Sites, target: &str) -> Option<String> {
     let mut out = Vec::new();
-    let body = seat.give(sites, format!("GET {target} HTTP/1.1\r\nHost: {host}").as_bytes(), None, false, false, NOW, true, &mut out)?.body.map(|body| body.to_vec());
+    let body = seat.give(sites, format!("GET {target} HTTP/1.1\r\nHost: {host}").as_bytes(), None, None, false, false, NOW, true, &mut out)?.body.map(|body| body.to_vec());
     out.extend_from_slice(&body.unwrap_or_default());
     Some(String::from_utf8_lossy(&out).into_owned())
 }
@@ -108,7 +108,7 @@ fn a_page_of_an_app_behind_the_gate_is_not_made_and_one_that_was_kept_before_is_
     let mut seat = Seat::default();
     // While everybody may see it, it is a page like any other.
     for path in ["/members/x", "/news"] {
-        assert!(matches!(first(kept, &app, &id(&site, path), &ask(path), Duration::from_secs(5), times), Found::Copy { .. }));
+        assert!(matches!(first(kept, &app, &id(&site, path), &ask(path), None, Duration::from_secs(5), times), Found::Copy { .. }));
         assert!(from_memory(&mut seat, &sites, path).is_some());
     }
     bed.change(&Change::Settings(users()));

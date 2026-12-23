@@ -271,19 +271,19 @@
           "header": true,
           "rows": [
             [
-              "Stage",
-              "Open",
-              "Note"
+              "Bühne",
+              "Einlass",
+              "Hinweis"
             ],
             [
-              "North pier",
+              "Nordpier",
               "18:00",
-              "Lantern check"
+              "Laternenprobe"
             ],
             [
-              "Boathouse",
+              "Bootshaus",
               "19:30",
-              "String quartet"
+              "Streichquartett"
             ]
           ]
         }

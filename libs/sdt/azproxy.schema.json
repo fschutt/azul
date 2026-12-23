@@ -389,6 +389,23 @@
           "description": "false: the questions of a page of a signed-in person are not asked of the database ahead. Default: true.",
           "type": "boolean"
         },
+        "cookies": {
+          "description": "What the cookies of the app say of who sends them: names, name* or *name.",
+          "type": "object",
+          "properties": {
+            "person": {
+              "description": "The ones that say who is signed in: a request with one of them is known by these alone. Default: every cookie that is not known.",
+              "type": "array",
+              "items": { "type": "string", "examples": ["sid"] }
+            },
+            "visitor": {
+              "description": "The ones that change a page and do not say who somebody is: a cart, a language. The cookie of a login is refused here.",
+              "type": "array",
+              "items": { "type": "string", "examples": ["currency"] }
+            }
+          },
+          "additionalProperties": false
+        },
         "secrets": {
           "description": "The names of the secrets. The values are set on the servers: azproxy set --site HOST --secret NAME.",
           "type": "array",
@@ -780,12 +797,12 @@
           "items": { "type": "string", "examples": ["/wp-admin/*"] }
         },
         "bypass_query": {
-          "description": "Query names whose pages are not kept.",
+          "description": "Query names whose pages are not kept, whoever links to them or asks for them.",
           "type": "array",
           "items": { "type": "string", "examples": ["s"] }
         },
         "allow_cookies": {
-          "description": "Cookies that do not change the page. The cookie of a login is refused here.",
+          "description": "Cookies that change no page: who has one gets the kept page, and a page that sets one is kept without it. The cookie of a login is refused here.",
           "type": "array",
           "items": { "type": "string", "examples": ["_ga*"] }
         },

@@ -363,12 +363,12 @@ fn a_pin_record_round_trips_with_a_bool_and_has_its_own_counter() {
 
 #[test]
 fn a_client_record_round_trips_and_has_its_own_counter() {
-    for switch in crate::webclient::switch::Switch::ALL {
-        let record = Record { proxy: PROXY.to_string(), seq: 4, issued: 1_800_000_000, until: None, body: Body::Client { host: "pages.example.org".to_string(), switch } };
-        assert_eq!(record.to_line(), format!("{{\"v\":1,\"kind\":\"client\",\"proxy\":\"{PROXY}\",\"seq\":4,\"issued\":1800000000,\"host\":\"pages.example.org\",\"switch\":\"{}\"}}", switch.word()));
+    for order in crate::webclient::switch::Order::ALL {
+        let record = Record { proxy: PROXY.to_string(), seq: 4, issued: 1_800_000_000, until: None, body: Body::Client { host: "pages.example.org".to_string(), order } };
+        assert_eq!(record.to_line(), format!("{{\"v\":1,\"kind\":\"client\",\"proxy\":\"{PROXY}\",\"seq\":4,\"issued\":1800000000,\"host\":\"pages.example.org\",\"switch\":\"{}\"}}", order.word()));
         assert_eq!(Record::from_line(&record.to_line()).unwrap(), record);
         assert_eq!((record.kind(), record.counter().as_str()), ("client", "client:pages.example.org"));
-        for bad in [record.to_line().replace(&format!("\"{}\"", switch.word()), "\"maybe\""), record.to_line().replace("}", ",\"extra\":1}"), record.to_line().replace("pages.example.org", "BAD")] {
+        for bad in [record.to_line().replace(&format!("\"{}\"", order.word()), "\"maybe\""), record.to_line().replace("}", ",\"extra\":1}"), record.to_line().replace("pages.example.org", "BAD")] {
             assert_eq!(Record::from_line(&bad).unwrap_err().code, "record-malformed", "{bad}");
         }
     }

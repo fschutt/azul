@@ -15,7 +15,7 @@ fn the_job_knows_where_it_runs() {
     let mut facts = Facts::default();
     facts.set("sha", "a".repeat(40));
     facts.set("ref", "refs/heads/main".to_string());
-    let context = of_job(&job(), &facts, &Places { root: "/work".to_string() }, &words(&["GITHUB_TOKEN", "KEY"]));
+    let context = of_job(&job(), &facts, &Places::of(&Seen::At("/work".into()), Path::new("/on/this/machine")), &words(&["GITHUB_TOKEN", "KEY"]));
     let text = |name: &str| context.get(name).text();
     assert_eq!(text("github.job").as_deref(), Some("build"));
     assert_eq!(text("github.workspace").as_deref(), Some("/work"));
@@ -30,7 +30,7 @@ fn the_job_knows_where_it_runs() {
     for name in ["github.actor", "github.run_number", "secrets.OTHER", "vars.X", "github.event.commits", "needs.a.result", "strategy.job-total"] {
         assert!(context.get(name).is_unknown(), "{name}");
     }
-    let without = of_job(&job(), &facts, &Places { root: "/work".to_string() }, &[]);
+    let without = of_job(&job(), &facts, &Places::of(&Seen::At("/work".into()), Path::new("/on/this/machine")), &[]);
     assert!(without.get("github.token").is_unknown());
 }
 

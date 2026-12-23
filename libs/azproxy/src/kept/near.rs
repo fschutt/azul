@@ -13,15 +13,16 @@
 use std::{sync::Arc, time::Duration};
 
 use super::{
-    ask::{languages_text, Ask, Class},
+    ask::{address, languages_text, Ask, Class},
     copy::{Copy, Kind, Made},
     disk,
     flight::Join,
     marks::Reads,
     render::{self, App, Haste, Times},
-    rules::Again,
+    rules::{Again, Says},
     serve::page_of,
-    Id, Kept,
+    why::Why,
+    Id, Kept, NoRoom,
 };
 use crate::peers::{changes::Holds, numbers::Seen};
 
@@ -117,6 +118,8 @@ pub(super) enum Near {
     Copy(Arc<Copy>),
     /// This server makes it.
     No,
+    /// The page came, and there is no room for it here: whoever waits gets it.
+    Passes(Arc<Copy>),
 }
 
 /// Asks the server that comes first for the page `id`, for a visitor like `wants`, and keeps it here.
@@ -129,7 +132,7 @@ pub(super) fn look(kept: &Kept, app: &dyn App, id: &Id, wants: Class, haste: Has
         Haste::Deploy => return Near::No,
     };
     let (path, query) = id.text.split_once('?').unwrap_or((&id.text, ""));
-    let (Some(site), Some(rules), Some(plan)) = (kept.site(&id.root), kept.rules(&id.root), kept.keeps(&id.root, path, query)) else { return Near::No };
+    let (Some(site), Some(rules), Some((plan, says))) = (kept.site(&id.root), kept.rules(&id.root), kept.keeps(&id.root, path, query).ok()) else { return Near::No };
     let view = kept.view();
     if !view.open || view.root != id.root || !app.is_page(&site, &id.text) {
         return Near::No;
@@ -158,8 +161,9 @@ pub(super) fn look(kept: &Kept, app: &dyn App, id: &Id, wants: Class, haste: Has
         Again::Deploy | Again::Never => (u64::MAX, u64::MAX),
     };
     render::learn(kept, id, &read.parts);
+    let says = if kept.is_listed(id) { Says::Owner } else { says };
     // Which tables it reads is not known here: a write to any of them makes it old.
-    let made = Made { at: times.now.saturating_sub(age), due, gone, tick, reads: Reads { bits: 0, all: true }, on_write: plan.on_write, listed: kept.is_listed(id) };
+    let made = Made { at: times.now.saturating_sub(age), due, gone, tick, reads: Reads { bits: 0, all: true }, on_write: plan.on_write, says };
     let copy = read.parts.copy(class, Kind::Page, made);
     let changed = before.as_ref().is_none_or(|before| before.digest != copy.digest);
     if let Some(before) = &before {
@@ -170,7 +174,11 @@ pub(super) fn look(kept: &Kept, app: &dyn App, id: &Id, wants: Class, haste: Has
             kept.came(id, class, times.now_ms);
             Near::Copy(copy)
         }
-        Err(_) => Near::No,
+        Err(NoRoom::Full(copy)) => {
+            kept.take_away(id, class, Some(Why::NoRoom), (times.now, tick));
+            Near::Passes(copy)
+        }
+        Err(NoRoom::TooLarge | NoRoom::Gone) => Near::No,
     }
 }
 
@@ -202,6 +210,12 @@ pub fn answer(kept: &Kept, app: &dyn App, question: &Question, seen: &dyn Fn() -
         let view = kept.view();
         if !view.open || view.root != question.root {
             return Said::NotAllowed;
+        }
+        // The server that asks keeps the page for its own visitors: several of them, when no link says that it is one.
+        let mut text = String::new();
+        let is_plain = kept.rules(&question.root).is_some_and(|rules| address(&rules.ignored, ask.path, ask.query, &mut text)) && text == question.text;
+        if is_plain && kept.keeps(&question.root, ask.path, ask.query) == Err(Why::NobodyLinks) {
+            kept.vouch(&question.root, &question.text, times.now);
         }
         let Some(id) = page_of(kept, &site, &ask, secure, times.now).filter(|id| *id.text == *question.text) else { return Said::NotAllowed };
         let copy = view.find(&ask, secure, &mut String::new()).filter(|copy| copy.kind == Kind::Page);

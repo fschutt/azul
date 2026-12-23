@@ -704,6 +704,13 @@ key = "html-mail"
 alt = "A mail with pictures that wait, and the bar above it that says how many are held back."
 steps = [
   { op = "click", text = "bulbs, frost and a sale", text_de = "Zwiebeln, Frost und Rabatt" },
+  # the reading pane dragged wide enough for the newsletter
+  { op = "mouse_move", x = 801.0, y = 500.0 },
+  { op = "mouse_down" },
+  { op = "mouse_move", x = 740.0, y = 500.0 },
+  { op = "mouse_move", x = 660.0, y = 500.0 },
+  { op = "mouse_up" },
+  { op = "wait", ms = 300, real = true },
 ]
 
 [[app.scene]]
@@ -894,6 +901,8 @@ args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "
 steps = [
   { op = "click", selector = "#appkit-ai-qwen3-4b-ai-button-download" },
   { op = "wait", ms = 300 },
+  { op = "scroll_into_view", selector = "#appkit-ai-qwen3-4b-ai-button-cancel", block = "center", behavior = "instant" },
+  { op = "wait", ms = 300 },
 ]
 
 [[app.scene]]
@@ -999,16 +1008,25 @@ app_bytes = 500000
 
 [[app.scene]]
 platform = "mobile"
-name = "Week"
+name = "Day"
 key = "week"
-alt = "A week on a phone, with events in colors."
+alt = "A day on a phone, with its events in colors."
 env = { AZCAL_FORM = "phone" }
+# The hours open an hour before now: they start at eight here (48 px an hour), so that a picture taken at night shows the day.
+steps = [
+  { op = "scroll_node_to", selector = "#__azcal_week-scroll", x = 0.0, y = 384.0 },
+  { op = "wait", ms = 300 },
+]
 
 [[app.scene]]
 platform = "desktop"
 name = "Week"
 key = "week"
 alt = "The week view with the date navigator and the calendars at the left, and events in colors."
+steps = [
+  { op = "scroll_node_to", selector = "#__azcal_week-scroll", x = 0.0, y = 384.0 },
+  { op = "wait", ms = 300 },
+]
 
 [[app.scene]]
 platform = "desktop"
@@ -1035,6 +1053,8 @@ alt = "The small form for a new event over the week view, with a title and the b
 # The form is a window of its own on a desktop and holds the keyboard. A scenario step goes to the first window only, so the
 # title stays empty here.
 steps = [
+  { op = "scroll_node_to", selector = "#__azcal_week-scroll", x = 0.0, y = 384.0 },
+  { op = "wait", ms = 300 },
   { op = "click", x = 810.0, y = 410.0 },
 ]
 
@@ -1126,6 +1146,17 @@ name = "Azlin Workspace"
 platforms = ["desktop"]
 # 956748 bytes measured for twelve scenes (run 48400306480): the pages of the sections are 90 to 130 KB each, the sign-in page with its painting more.
 app_bytes = 1500000
+
+[[app.scene]]
+platform = "desktop"
+name = "Install apps"
+key = "welcome"
+strip = false
+alt = "The first page of the wizard that installs the apps, with two fields for a storage server and a team drive ID of your own."
+steps = [
+  { op = "azworkspace_scene", name = "install-open" },
+  { op = "wait_settled" },
+]
 
 [[app.scene]]
 platform = "desktop"

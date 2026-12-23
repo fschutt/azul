@@ -11,8 +11,8 @@ fn author(text: &str) -> crate::error::Result<crate::sitemeta::SiteMeta> {
 }
 
 #[test]
-fn there_are_twelve_templates_with_one_name_each() {
-    assert_eq!(names(), ["static", "spa", "astro", "svelte", "next", "remix", "gatsby", "angular", "az-app", "php", "wordpress", "laravel"]);
+fn every_template_has_one_name() {
+    assert_eq!(names(), ["static", "spa", "astro", "svelte", "next", "remix", "gatsby", "angular", "docusaurus", "eleventy", "hexo", "hugo", "jekyll", "mkdocs", "pelican", "sphinx", "vitepress", "zola", "az-app", "php", "wordpress", "laravel"]);
     assert!(find("static").is_some() && find("hono").is_none() && find("django").is_none() && find("").is_none());
 }
 
@@ -153,6 +153,8 @@ fn the_title_and_the_host_come_from_the_name_of_the_folder() {
     assert_eq!(host_of("docs"), "docs.example.org");
     assert_eq!(host_of("My Docs_2!"), "my-docs-2.example.org");
     assert_eq!(host_of("!!!"), "site.example.org");
+    assert!([host_of("docs").as_str(), "example.com", "a.example.com"].iter().all(|host| is_example(host)));
+    assert!(!["myexample.org", "example.org.test", "docs.test", ""].iter().any(|host| is_example(host)));
     assert_eq!(host_of(&"x".repeat(100)), format!("{}.example.org", "x".repeat(40)));
     for name in ["docs", "My Docs_2!", "!!!", "\u{e9}t\u{e9}"] {
         assert!(valid_host(&host_of(name)), "{name}");

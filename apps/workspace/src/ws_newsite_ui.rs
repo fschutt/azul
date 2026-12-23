@@ -56,6 +56,7 @@ pub(crate) fn sheet(st: &NewUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, 
 
 fn form(st: &NewUi, model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Vec<Dom> {
     let mut rows: Vec<Dom> = said_words(f.notice).into_iter().collect();
+    rows.extend(st.folder.as_deref().map(|folder| muted(folder).with_id("workspace-newsite-folder")));
     rows.push(text(app, NewField::Title, &st.title, "azworkspace-newsite-site-title", "azworkspace-newsite-site-title-ph", "workspace-newsite-title"));
     rows.push(text(app, NewField::Address, &st.address, "azworkspace-pages-address", "azworkspace-pages-address-placeholder", "workspace-newsite-address"));
     rows.push(text(app, NewField::Admin, &st.admin, "azworkspace-newsite-admin", "azworkspace-newsite-admin-ph", "workspace-newsite-admin"));
@@ -79,7 +80,7 @@ fn form(st: &NewUi, model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Vec<Dom> 
             Some(at) if *step == at && !st.making => dot(Level::Fail),
             _ => grey_dot(),
         };
-        rows.push(row(light, &ws_look::say(&step.words())).with_id(format!("workspace-newsite-step-{i}").as_str()));
+        rows.push(row(light, &ws_look::say(&step.words(&st.files()))).with_id(format!("workspace-newsite-step-{i}").as_str()));
     }
     let go = act(NewAct::Make);
     let go = if st.making {
@@ -133,27 +134,44 @@ fn made(st: &NewUi, f: &Facts<'_>, app: &RefAny) -> Vec<Dom> {
         OrderEnd::WasThere | OrderEnd::Runs | OrderEnd::Waits(_) | OrderEnd::NoAnswer | OrderEnd::NotKnown => Level::Warn,
     };
     rows.push(row(dot(level), &t_args(words, &host)).with_id("workspace-newsite-result"));
+    let mut connect = None;
     let leads = match &made.what {
         Ordered::Site(end, domain) => {
             match domain {
                 DomainLook::Here | DomainLook::NotLooked => {}
+                DomainLook::NoCertificate => rows.push(row(dot(Level::Warn), &t_args("azworkspace-newsite-no-certificate", &host)).with_id("workspace-newsite-domain")),
                 DomainLook::NotFound => rows.push(row(dot(Level::Warn), &t_args("azworkspace-newsite-waits-domain", &host)).with_id("workspace-newsite-domain")),
                 DomainLook::Elsewhere(found) => rows.push(row(dot(Level::Warn), &t_args("azworkspace-newsite-domain-elsewhere", &[("host", Arg::from(made.host.as_str())), ("found", Arg::from(found.join(", ").as_str()))])).with_id("workspace-newsite-domain")),
             }
-            end.is_open() && *domain != DomainLook::NotFound
+            let is_reached = match domain {
+                DomainLook::Here | DomainLook::Elsewhere(_) | DomainLook::NotLooked => true,
+                DomainLook::NotFound | DomainLook::NoCertificate => false,
+            };
+            let is_connected = match domain {
+                DomainLook::Here | DomainLook::NotLooked => true,
+                DomainLook::Elsewhere(_) | DomainLook::NotFound | DomainLook::NoCertificate => false,
+            };
+            connect = made.page.clone().filter(|_| !is_connected);
+            end.is_open() && is_reached
         }
         Ordered::Password(_) => true,
     };
     let open = Act::OpenUrl(made.admin_url.clone());
+    let mut last = vec![close];
+    if let Some(page) = connect {
+        last.push(button(app, "azworkspace-pageconnect-button", "workspace-newsite-connect", act(NewAct::Connect(page))));
+    }
     let Some(password) = &made.password else {
-        rows.push(controls(if leads { vec![close, primary(app, "azworkspace-newsite-open-admin", "workspace-newsite-open-admin", open)] } else { vec![close] }));
+        if leads {
+            last.push(primary(app, "azworkspace-newsite-open-admin", "workspace-newsite-open-admin", open));
+        }
+        rows.push(controls(last));
         return rows;
     };
     let fact = |label: &str, value: Dom| pieces::flex_row("gap: 10px; align-items: baseline; min-width: 0px;", vec![pieces::block("width: 90px; flex-shrink: 0; font-size: 12px; opacity: 0.75;", pieces::text(t(label))), value]);
     rows.push(fact("azworkspace-newsite-admin", code(&made.admin).with_id("workspace-newsite-made-admin")));
     rows.push(fact("azworkspace-newsite-password", code(password.expose()).with_id("workspace-newsite-made-password")));
     rows.push(muted(&t("azworkspace-newsite-password-once")));
-    let mut last = vec![close];
     if leads {
         last.push(button(app, "azworkspace-newsite-open-admin", "workspace-newsite-open-admin", open));
     }

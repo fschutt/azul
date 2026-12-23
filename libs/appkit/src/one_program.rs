@@ -2,12 +2,14 @@
 //! back. A second one asks the first to come to the front, and ends.
 //!
 //! The system's file lock says who has the folder ([`begin`]); it is free again when the program ends, however that happens. The question
-//! is a file beside the lock, which the first program takes away: that is its answer.
+//! is a file beside the lock, one for each program that asks, and the first program takes it away: that is its answer. The file can hold a
+//! wish: what the second program was started for (`AzWorkspace --deploy FOLDER`), and the first one does it.
 
 use std::{
     fs::{File, TryLockError},
+    io::Read,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 /// How long the first program has for its answer.
@@ -15,18 +17,95 @@ const ANSWERS_WITHIN: Duration = Duration::from_secs(5);
 /// How often the second one looks for it.
 const LOOK: Duration = Duration::from_millis(50);
 
+/// A question that is older than this has nobody who waits for its answer.
+const FORGOTTEN: Duration = Duration::from_secs(60);
+
+/// The most bytes of a wish: the longest path of any system has room in it.
+const WISH_MAX: usize = 128 * 1024;
+
 /// This program has the folder, as long as this lives.
 #[derive(Debug)]
 pub struct Holder {
     _lock: File,
-    question: PathBuf,
+    questions: Questions,
+}
+
+/// What another program asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Asked {
+    /// The window comes to the front.
+    Front,
+    /// The same, and the window does this.
+    Wish(String),
 }
 
 impl Holder {
-    /// Whether another program has asked for the window since the last look. Asking is answering: it ends then.
+    /// What other programs have asked for since the last look, in the order in which they came. Asking is answering: each of them ends then.
     #[must_use]
-    pub fn is_asked(&self) -> bool {
-        std::fs::remove_file(&self.question).is_ok()
+    pub fn asked(&self) -> Vec<Asked> {
+        self.questions.waiting().into_iter().filter_map(|question| take(&question)).collect()
+    }
+}
+
+/// The questions about one app in one folder: a file for each program that asks.
+#[derive(Clone, Debug)]
+struct Questions {
+    root: PathBuf,
+    /// How the name of each of them begins.
+    begins: String,
+}
+
+impl Questions {
+    fn of(root: &Path, app: &str) -> Questions {
+        Questions { root: root.to_path_buf(), begins: format!(".{app}.to-front-") }
+    }
+
+    /// The one of this program.
+    fn own(&self) -> PathBuf {
+        self.root.join(format!("{}{}", self.begins, std::process::id()))
+    }
+
+    /// The same while it is written: its name is the one of no question.
+    fn unfinished(&self) -> PathBuf {
+        self.root.join(format!("{}{}.new", self.begins, std::process::id()))
+    }
+
+    /// The files that are there, the oldest first. Anything that is no plain file is none of them.
+    fn waiting(&self) -> Vec<PathBuf> {
+        let Ok(entries) = std::fs::read_dir(&self.root) else { return Vec::new() };
+        let mut found: Vec<(SystemTime, PathBuf)> = entries
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_str().is_some_and(|name| name.strip_prefix(self.begins.as_str()).is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))))
+            .filter_map(|entry| {
+                let about = std::fs::symlink_metadata(entry.path()).ok().filter(std::fs::Metadata::is_file)?;
+                Some((about.modified().unwrap_or(SystemTime::UNIX_EPOCH), entry.path()))
+            })
+            .collect();
+        found.sort();
+        found.into_iter().map(|(_, path)| path).collect()
+    }
+
+    /// Takes away what nobody waits for any more: the program that asked was ended before its answer.
+    fn drop_forgotten(&self) {
+        for question in self.waiting() {
+            let age = std::fs::symlink_metadata(&question).and_then(|about| about.modified()).ok().and_then(|at| at.elapsed().ok());
+            if age.is_some_and(|age| age >= FORGOTTEN) {
+                let _ = std::fs::remove_file(&question); // drop: a file that is gone already is not there
+            }
+        }
+    }
+}
+
+/// Reads a question and takes it away. One that cannot be read stays, so that its program hears no yes.
+fn take(question: &Path) -> Option<Asked> {
+    let mut wish = Vec::new();
+    File::open(question).ok()?.take(WISH_MAX as u64).read_to_end(&mut wish).ok()?;
+    std::fs::remove_file(question).ok()?;
+    match String::from_utf8(wish) {
+        Ok(wish) if wish.is_empty() => Some(Asked::Front),
+        Ok(wish) => Some(Asked::Wish(wish)),
+        // no program of ours writes such a file
+        Err(_) => None,
     }
 }
 
@@ -45,23 +124,28 @@ pub enum Start {
 
 /// Asks for the files of the app `app` (a name of its own: "chat") in the data folder `root`.
 pub fn begin(root: &Path, app: &str) -> Start {
-    begin_within(root, app, ANSWERS_WITHIN)
+    begin_within(root, app, "", ANSWERS_WITHIN)
 }
 
-fn begin_within(root: &Path, app: &str, answers_within: Duration) -> Start {
-    let question = root.join(format!(".{app}.to-front"));
+/// The same for a program that was started to do something: a program that has the folder already gets `wish` and does it.
+pub fn begin_with(root: &Path, app: &str, wish: &str) -> Start {
+    begin_within(root, app, wish, ANSWERS_WITHIN)
+}
+
+fn begin_within(root: &Path, app: &str, wish: &str, answers_within: Duration) -> Start {
+    let questions = Questions::of(root, app);
     let lock = match open(root, app) {
         Ok(file) => file,
         Err(e) => return Start::Unguarded(e),
     };
     match lock.try_lock() {
         Ok(()) => {
-            let holder = Holder { _lock: lock, question };
-            let _ = holder.is_asked(); // drop: a question to a program that ended before its answer is not one to this one
-            Start::First(holder)
+            // a question to a program that has just ended is one to this one, as long as somebody waits for the answer
+            questions.drop_forgotten();
+            Start::First(Holder { _lock: lock, questions })
         }
         Err(TryLockError::Error(e)) => Start::Unguarded(e),
-        Err(TryLockError::WouldBlock) => ask(lock, question, answers_within),
+        Err(TryLockError::WouldBlock) => ask(lock, questions, wish, answers_within),
     }
 }
 
@@ -71,8 +155,15 @@ fn open(root: &Path, app: &str) -> std::io::Result<File> {
 }
 
 /// Asks the program that has the folder to come to the front. One that is just ending leaves the folder to this one.
-fn ask(lock: File, question: PathBuf, answers_within: Duration) -> Start {
-    if File::create(&question).is_err() {
+fn ask(lock: File, questions: Questions, wish: &str, answers_within: Duration) -> Start {
+    let question = questions.own();
+    if wish.len() > WISH_MAX {
+        return Start::Hangs;
+    }
+    // It is there with all of the wish, or not at all: the first program may look at any moment.
+    let written = questions.unfinished();
+    if std::fs::write(&written, wish).and_then(|()| std::fs::rename(&written, &question)).is_err() {
+        let _ = std::fs::remove_file(&written); // drop: a file that was not made is not there
         return Start::Hangs;
     }
     let asked = Instant::now();
@@ -82,9 +173,9 @@ fn ask(lock: File, question: PathBuf, answers_within: Duration) -> Start {
             return Start::IsOpen;
         }
         if lock.try_lock().is_ok() {
-            let holder = Holder { _lock: lock, question };
-            let _ = holder.is_asked(); // drop: this program's own question
-            return Start::First(holder);
+            // this program's own question; the ones of other programs are answered by its window
+            let _ = std::fs::remove_file(&question); // drop: it is this program's, and nobody else takes it now
+            return Start::First(Holder { _lock: lock, questions });
         }
     }
     // It is taken back: a program that wakes up later does not jump to the front. When that finds nothing, the answer came just now.
@@ -100,10 +191,17 @@ fn ask(lock: File, question: PathBuf, answers_within: Duration) -> Start {
 #[cfg(feature = "azul")]
 #[must_use]
 pub fn hold_or_end(name: &str, root: &Path, app: &str) -> Option<Holder> {
+    hold_or_hand_over(name, root, app, "")
+}
+
+/// The same for a program that was started to do something: the one that has the files gets `wish` ([`watch_wishes`]).
+#[cfg(feature = "azul")]
+#[must_use]
+pub fn hold_or_hand_over(name: &str, root: &Path, app: &str, wish: &str) -> Option<Holder> {
     if cfg!(any(target_os = "android", target_os = "ios")) {
         return None;
     }
-    match begin(root, app) {
+    match begin_with(root, app, wish) {
         Start::First(holder) => Some(holder),
         Start::IsOpen => {
             println!("{name} is open already: its window comes to the front");
@@ -124,15 +222,37 @@ pub fn hold_or_end(name: &str, root: &Path, app: &str) -> Option<Holder> {
     }
 }
 
+/// What an app does with the wish of a second program: its own state, the window, the wish.
+#[cfg(feature = "azul")]
+pub type OnWish = fn(&mut azul::callbacks::RefAny, &mut azul::callbacks::CallbackInfo, &str) -> azul::callbacks::Update;
+
+/// What the timer keeps.
+#[cfg(feature = "azul")]
+struct Watched {
+    holder: Holder,
+    wishes: Option<(azul::callbacks::RefAny, OnWish)>,
+}
+
 /// Keeps the folder until the app ends, and brings the window to the front when a second program asks for it.
 #[cfg(feature = "azul")]
 pub fn watch(holder: Holder, info: &mut azul::callbacks::CallbackInfo) {
+    watch_with(Watched { holder, wishes: None }, info);
+}
+
+/// The same for an app that takes wishes: `on_wish` gets `app` and what the second program was started for.
+#[cfg(feature = "azul")]
+pub fn watch_wishes(holder: Holder, info: &mut azul::callbacks::CallbackInfo, app: azul::callbacks::RefAny, on_wish: OnWish) {
+    watch_with(Watched { holder, wishes: Some((app, on_wish)) }, info);
+}
+
+#[cfg(feature = "azul")]
+fn watch_with(watched: Watched, info: &mut azul::callbacks::CallbackInfo) {
     use azul::{
         callbacks::RefAny,
         task::{Timer, TimerId},
         time::{Duration as AzDuration, SystemTimeDiff},
     };
-    let timer = Timer::create(RefAny::new(holder), look, info.get_system_time_fn())
+    let timer = Timer::create(RefAny::new(watched), look, info.get_system_time_fn())
         .with_interval(AzDuration::System(SystemTimeDiff::from_millis(ASKED_EVERY_MS)));
     info.add_timer(TimerId::unique(), timer);
 }
@@ -142,11 +262,27 @@ pub fn watch(holder: Holder, info: &mut azul::callbacks::CallbackInfo) {
 const ASKED_EVERY_MS: u64 = 500;
 
 #[cfg(feature = "azul")]
-extern "C" fn look(mut holder: azul::callbacks::RefAny, mut info: azul::callbacks::TimerCallbackInfo) -> azul::callbacks::TimerCallbackReturn {
-    if holder.downcast_ref::<Holder>().is_some_and(|holder| holder.is_asked()) {
-        info.callback_info.raise_window();
+extern "C" fn look(mut watched: azul::callbacks::RefAny, mut info: azul::callbacks::TimerCallbackInfo) -> azul::callbacks::TimerCallbackReturn {
+    use azul::callbacks::{TimerCallbackReturn, Update};
+    let Some((asked, wishes)) = watched.downcast_ref::<Watched>().map(|watched| (watched.holder.asked(), watched.wishes.clone())) else {
+        return TimerCallbackReturn::continue_unchanged();
+    };
+    if asked.is_empty() {
+        return TimerCallbackReturn::continue_unchanged();
     }
-    azul::callbacks::TimerCallbackReturn::continue_unchanged()
+    info.callback_info.raise_window();
+    let mut is_changed = false;
+    for one in asked {
+        let after = match (one, &wishes) {
+            (Asked::Wish(wish), Some((app, on_wish))) => on_wish(&mut app.clone(), &mut info.callback_info, &wish),
+            (Asked::Wish(_), None) | (Asked::Front, _) => Update::DoNothing,
+        };
+        is_changed |= match after {
+            Update::DoNothing => false,
+            Update::RefreshDom | Update::RefreshDomAllWindows => true,
+        };
+    }
+    if is_changed { TimerCallbackReturn::continue_and_refresh_dom() } else { TimerCallbackReturn::continue_unchanged() }
 }
 
 #[cfg(test)]

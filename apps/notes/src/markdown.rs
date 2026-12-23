@@ -55,6 +55,35 @@ impl Meta {
     }
 }
 
+/// Which text of several people the note file `text` says that it was written from.
+#[must_use]
+pub fn mark_in(text: &str) -> Option<TextMark> {
+    split_front_matter(text).0?.iter().find_map(|line| TextMark::read(line.strip_prefix(TOGETHER)?.trim()))
+}
+
+/// The note file `text` without the line that says so.
+fn without_mark(text: &str) -> String {
+    let Some(front) = split_front_matter(text).0 else { return text.to_string() };
+    let lines = text.split_inclusive('\n').enumerate();
+    lines.filter(|(at, line)| *at > front.len() || !line.starts_with(TOGETHER)).map(|(_, line)| line).collect()
+}
+
+/// The mark in the file `there`, when that is the file `base` and says only now, or anew, from which text it was written.
+#[must_use]
+pub fn new_mark(base: &str, there: &str) -> Option<TextMark> {
+    mark_in(there).filter(|mark| mark_in(base) != Some(*mark) && without_mark(base) == without_mark(there))
+}
+
+/// The note file `text` with the line that says that it was written from the text `mark`. (A file that AzNotes writes has a front matter.)
+#[must_use]
+pub fn with_mark(text: &str, mark: TextMark) -> String {
+    const FENCE: &str = "---\n";
+    let text = without_mark(text);
+    let Some(end) = text.strip_prefix(FENCE).and_then(|rest| rest.find("\n---\n")) else { return text };
+    let (front, rest) = text.split_at(FENCE.len() + end + 1);
+    format!("{front}{TOGETHER}{mark}\n{rest}")
+}
+
 // ==== Front matter ====
 
 /// Splits `text` into its front matter lines and the body. A file without
@@ -422,6 +451,21 @@ mod tests {
         meta.set_text_mark(mark('b'));
         let (read, _) = parse_note(&note_to_file(&meta, &RichTextDoc::create_from_markdown("one\n")), 0);
         assert_eq!((read.text_mark(), read.extra.len()), (Some(mark('b')), 2));
+    }
+
+    #[test]
+    fn a_file_that_says_only_now_which_text_it_was_written_from_is_the_same_page() {
+        let mark = |n: char| TextMark::read(&n.to_string().repeat(32)).unwrap();
+        let body = RichTextDoc::create_from_markdown("one\n\nwritten-together: x\n");
+        let mut meta = Meta { extra: vec!["aliases: x".to_string()], ..Meta::default() };
+        let plain = note_to_file(&meta, &body);
+        meta.set_text_mark(mark('a'));
+        let marked = note_to_file(&meta, &body);
+        assert_eq!((with_mark(&plain, mark('a')), with_mark(&marked, mark('a'))), (marked.clone(), marked.clone()));
+        assert_eq!((mark_in(&plain), mark_in(&marked)), (None, Some(mark('a'))));
+        assert_eq!((new_mark(&plain, &marked), new_mark(&marked, &with_mark(&plain, mark('b')))), (Some(mark('a')), Some(mark('b'))));
+        assert_eq!((new_mark(&marked, &marked), new_mark(&marked, &plain)), (None, None));
+        assert_eq!(new_mark(&plain, &marked.replace("one", "two")), None);
     }
 
     #[test]
