@@ -301,11 +301,16 @@ mod calls {
         step(ANSWER, 0, 0, ERROR | libc::EPERM as u32),
     ];
 
+    const SET_FILTER: libc::c_ulong = 1;
+    /// Linux before 5.16 otherwise switches off a guess of the processor (Speculative Store Bypass) for every process with a filter, and PHP
+    /// gets slower. The filter is no wall against such guesses, and without it they were allowed too.
+    const KEEP_SPEED: libc::c_ulong = 4;
+
     /// Puts the filter on this thread, for good, after [`super::no_new_rights`]. Runs between fork and exec: it calls the system and nothing else.
     pub fn enter() -> io::Result<()> {
         let program = libc::sock_fprog { len: 12, filter: FILTER.as_ptr().cast_mut() };
         // SAFETY: the call copies the twelve steps of `FILTER` and changes nothing.
-        if unsafe { libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER as libc::c_ulong, std::ptr::from_ref(&program), 0 as libc::c_ulong, 0 as libc::c_ulong) } != 0 {
+        if unsafe { libc::syscall(libc::SYS_seccomp, SET_FILTER, KEEP_SPEED, std::ptr::from_ref(&program)) } != 0 {
             return Err(io::Error::last_os_error());
         }
         Ok(())
