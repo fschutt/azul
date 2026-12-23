@@ -995,6 +995,7 @@ impl Ws {
         }
         let mut ws = Ws::on(dir, workspace, limits, services, unreadable);
         ws.team.file = team;
+        crate::ws_team::restore(&mut ws);
         ws.releases = releases;
         // the history is kept in the folder of the workspace, but only by a run that looks at the real world
         if real && ws.unreadable.is_none() {

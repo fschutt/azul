@@ -34,7 +34,8 @@ const RECHECK: Duration = Duration::from_secs(5);
 pub(crate) enum Call {
     /// Makes the space. The person here, `name`, is in it first, with the id of the own account.
     Share { name: String, account: String },
-    Join { code: Zeroizing<String> },
+    /// With the id of the own account.
+    Join { code: Zeroizing<String>, account: String },
     /// Reads, and writes what the person here changed.
     Look,
     /// Only reads.
@@ -103,6 +104,12 @@ pub(crate) struct Found {
     pub(crate) computers: Vec<Computer>,
     /// What the person here changed and may not: the entries, and why.
     pub(crate) undone: Vec<(Key, Words)>,
+    /// What this work was given to write, when it came to that.
+    pub(crate) sent: Vec<Change>,
+    /// What of it somebody else changed at the same time, so that it does not hold.
+    pub(crate) overtaken: Vec<Key>,
+    /// The list has another history than this computer had read.
+    pub(crate) is_another: bool,
     /// The code that was asked for, and the address it is for (empty: another computer of the person here).
     pub(crate) code: Option<Zeroizing<String>>,
     pub(crate) code_for: String,
@@ -210,7 +217,7 @@ fn work(job: &Job) -> Result<Found, Words> {
     let said = |e: DriveError| drive_words(&e);
     let service = match (&job.call, &job.service) {
         (Call::Share { name, .. }, _) => Service::connect(host(job)?, name).map_err(said)?,
-        (Call::Join { code }, _) => Service::join(host(job)?, code).map_err(|e| match e {
+        (Call::Join { code, .. }, _) => Service::join(host(job)?, code).map_err(|e| match e {
             DriveError::Denied { .. } | DriveError::InvalidConfig(_) => Words::new("azworkspace-team-code-bad").arg("why", e.to_string()),
             e => drive_words(&e),
         })?,
@@ -218,44 +225,92 @@ fn work(job: &Job) -> Result<Found, Words> {
         _ => Service::open(host(job)?).map_err(said)?,
     };
     let info = service.info().map_err(said)?;
+    let mut members = service.members().map_err(said)?;
     let mut file = match &job.file {
         Some(file) => file.clone(),
         None => {
-            let members = service.members().map_err(said)?;
             let me = members.iter().find(|member| member.devices.contains(&info.device)).ok_or_else(|| Words::new("azworkspace-team-nobody"))?;
-            TeamFile::new(job.place.clone(), &me.id)
+            let account = match &job.call {
+                Call::Share { account, .. } | Call::Join { account, .. } => account.as_str(),
+                _ => "",
+            };
+            TeamFile::new(job.place.clone(), &me.id, account)
         }
     };
     file.read_at = job.now;
     file.ended = !info.active;
-    let mut found = Found { file, service: service.clone(), waits: false, arrivals: Vec::new(), codes: Vec::new(), computers: Vec::new(), undone: Vec::new(), code: None, code_for: String::new(), problem: None };
+    let is_owner = members.iter().any(|member| member.id == file.member && member.rank == Rank::Owner);
+    let mut found = Found {
+        file,
+        service: service.clone(),
+        waits: false,
+        arrivals: Vec::new(),
+        codes: Vec::new(),
+        computers: Vec::new(),
+        undone: Vec::new(),
+        sent: Vec::new(),
+        overtaken: Vec::new(),
+        is_another: false,
+        code: None,
+        code_for: String::new(),
+        problem: None,
+    };
     if found.file.ended {
         return Ok(found);
     }
-    let space = match service.space(team::SPACE, matches!(job.call, Call::Share { .. })) {
+    let is_new = found.file.state.read == 0;
+    let mut space = service.space(team::SPACE, matches!(job.call, Call::Share { .. }));
+    let is_shut = |space: &Result<Space, DriveError>| matches!(space, Err(DriveError::NotFound { .. } | DriveError::Denied { .. }));
+    // An owner of the account whom an administrator put out of the space takes that one out of the account. Then the space is his again.
+    if is_shut(&space) && is_owner && take_out(job, &service, &found.file) {
+        space = service.space(team::SPACE, false);
+    }
+    let space = match space {
         Ok(space) => space,
+        Err(DriveError::NotFound { .. } | DriveError::Denied { .. }) if is_owner && !is_new => {
+            let words = Words::new("azworkspace-team-shut-out");
+            if matches!(job.call, Call::Read) {
+                return Err(words);
+            }
+            found.computers = computers(&service, &found.file.state).unwrap_or_default();
+            found.problem = Some(words);
+            return Ok(found);
+        }
         Err(DriveError::NotFound { .. } | DriveError::Denied { .. }) => {
             // Before the first line: nobody let him in yet. After it: the role was taken.
-            (found.waits, found.file.ended) = (found.file.state.read == 0, found.file.state.read > 0);
+            (found.waits, found.file.ended) = (is_new, !is_new);
             return Ok(found);
         }
         Err(e) => return Err(said(e)),
     };
-    if found.file.state.read == 0 {
+    if is_new {
         found.file.state = Team::new(&space.maker().map_err(said)?);
     }
     if matches!(job.call, Call::Read) {
-        read(&space, &mut found.file)?;
-        return Ok(found);
+        // Nobody looks at the window now who could say that another history is right.
+        return if read(&space, &mut found.file)? { Err(Words::new("azworkspace-team-put-back")) } else { Ok(found) };
     }
-    write(job, &space, &mut found)?;
+    let before = found.file.state.clone();
+    found.is_another = match read(&space, &mut found.file) {
+        Ok(is_another) => is_another,
+        // Somebody signed what nobody can read over, and it stays so until he is out: that does not wait for the list.
+        Err(words) => {
+            found.file.state = before.clone();
+            if !take_out(job, &service, &found.file) {
+                return Err(words);
+            }
+            read(&space, &mut found.file)?
+        }
+    };
+    write(job, &space, &before, &mut found)?;
     // Whoever is among the members has a person in a list that is read after them: an invitation is made for a person that the list has.
-    let members = service.members().map_err(said)?;
+    members = service.members().map_err(said)?;
     read(&space, &mut found.file)?;
     let mut trouble = Trouble(None);
     if found.file.me().is_some_and(|(_, role)| role >= Role::Admin) {
         trouble.of(settle(&service, &space, &found.file, &members));
-        if trouble.of(end_the_old_state(&space)).unwrap_or(false) {
+        let is_behind = found.file.state.is_behind(job.now);
+        if trouble.of(end_the_old_state(&space, is_behind)).unwrap_or(false) {
             read(&space, &mut found.file)?;
         }
         found.arrivals = arrivals(&found.file.state, &members);
@@ -271,7 +326,7 @@ fn work(job: &Job) -> Result<Found, Words> {
         Call::RemoveComputer { device } => {
             trouble.of(service.remove_device(device, true).map_err(said));
             // whoever has that computer signs nothing any more
-            if trouble.of(end_the_old_state(&space)).unwrap_or(false) {
+            if trouble.of(end_the_old_state(&space, false)).unwrap_or(false) {
                 read(&space, &mut found.file)?;
             }
         }
@@ -300,58 +355,75 @@ impl Trouble {
     }
 }
 
-/// Reads the lines that came since, and judges each. A log that does not have the last line of before in its place was put back.
-fn read(space: &Space, file: &mut TeamFile) -> Result<(), Words> {
+/// Takes out of the account whom the person here wants out, before the list is read or written: the people that he took out of it, and the computer that
+/// the call is about. As the list of before allows it. Answers whether somebody went.
+fn take_out(job: &Job, service: &Service, file: &TeamFile) -> bool {
+    let Some((_, mine)) = file.me().filter(|(_, role)| *role >= Role::Admin) else { return false };
+    let people = file.state.members();
+    let goes = |change: &&Change| change.kind == team::Kind::Person && change.value.is_none();
+    let mut went = false;
+    for change in job.send.iter().filter(goes) {
+        if let Some((_, _, member)) = people.iter().find(|(address, role, member)| *address == change.id && *role <= mine && *member != file.member) {
+            went |= service.remove_member(member, true).is_ok();
+        }
+    }
+    if let Call::RemoveComputer { device } = &job.call {
+        went |= service.remove_device(device, true).is_ok();
+    }
+    went
+}
+
+/// Reads the lines that came since, and judges each. Answers whether the list has another history than the one that was judged before: then all of it is
+/// judged anew. The space keeps that history from being an old one ([`azlin_space_kit::log`]).
+fn read(space: &Space, file: &mut TeamFile) -> Result<bool, Words> {
     let said = |e: DriveError| drive_words(&e);
     let log = space.log(team::LOG).map_err(said)?;
     let state = &mut file.state;
-    if state.read > 0 && log.mark(state.read).map_err(said)?.as_deref() != Some(state.mark.as_str()) {
-        return Err(Words::new("azworkspace-team-put-back"));
+    let is_another = state.read > 0 && log.mark(state.read).map_err(said)?.as_deref() != Some(state.mark.as_str());
+    if is_another {
+        *state = Team::new(&space.maker().map_err(said)?);
     }
     let before = state.read;
     loop {
-        // The end first: a line that comes while the others are read is read the next time.
-        let read = log.end().and_then(|end| Ok((end, log.read(state.read + 1, PAGE)?)));
-        let (end, lines) = match read {
+        let lines = match log.read(state.read + 1, PAGE) {
             // The last line is one that nobody can read over. Whoever looks after the list writes one in its place ([`azlin_space_kit::log`]).
-            Err(DriveError::Corrupt { .. }) if state.person_of(&file.member).is_some_and(|(_, role)| role >= Role::Admin) && log.append("").is_ok() => {
-                let end = log.end().map_err(said)?;
-                (end, log.read(state.read + 1, PAGE).map_err(said)?)
-            }
+            Err(DriveError::Corrupt { .. }) if state.person_of(&file.member).is_some_and(|(_, role)| role >= Role::Admin) && log.append("").is_ok() => log.read(state.read + 1, PAGE).map_err(said)?,
             read => read.map_err(said)?,
         };
         for line in &lines {
             state.take(&Said { number: line.number, member: &line.member, at: line.at, text: &line.text });
         }
         if lines.len() < PAGE {
-            // The last lines need not count, and are read all the same.
-            state.read = state.read.max(end);
             break;
         }
     }
+    // Only a line that was judged is remembered. What lies behind it is nobody's yet, and can be something else the next time.
     if state.read > before {
-        state.mark = log.mark(state.read).map_err(said)?.ok_or_else(|| Words::new("azworkspace-team-put-back"))?;
+        state.mark = log.mark(state.read).map_err(said)?.ok_or_else(|| Words::new("azworkspace-team-failed").arg("why", team::LOG))?;
     }
-    Ok(())
+    Ok(is_another)
 }
 
-/// Reads, then writes what the person here changed and nobody else changed meanwhile, and reads again.
-fn write(job: &Job, space: &Space, found: &mut Found) -> Result<(), Words> {
-    let before = found.file.state.clone();
-    read(space, &mut found.file)?;
+/// Writes what the person here changed since `before`, on top of what the others changed meanwhile, and reads again.
+fn write(job: &Job, space: &Space, before: &Team, found: &mut Found) -> Result<(), Words> {
     let value = |state: &Team, change: &Change| state.entry(change.kind, &change.id).map(|held| held.value.clone());
-    let stands = |change: &&Change| {
-        let now = value(&found.file.state, change);
-        now == value(&before, change) && now != change.value
-    };
-    let send: Vec<Change> = job.send.iter().filter(stands).cloned().collect();
+    let me = found.file.member.clone();
     // Whoever shares the workspace is in the list before anything else is: the rest is his to say.
     let own = |change: &Change| matches!(&job.call, Call::Share { name, .. } if change.kind == team::Kind::Person && change.id == *name);
-    let (mut first, rest): (Vec<Change>, Vec<Change>) = send.into_iter().partition(own);
-    if let (Call::Share { account, .. }, Some(value)) = (&job.call, first.first_mut().and_then(|change| change.value.as_mut())) {
-        value["member"] = found.file.member.as_str().into();
-        value["account"] = account.as_str().into();
+    let mut send = Vec::new();
+    for change in &job.send {
+        let mut change = change.clone();
+        if let (true, Call::Share { account, .. }, Some(value)) = (own(&change), &job.call, change.value.as_mut()) {
+            value["member"] = me.as_str().into();
+            value["account"] = account.as_str().into();
+        }
+        let (left, is_lost) = before.rebase(&found.file.state, &change, &me);
+        if is_lost {
+            found.overtaken.push((change.kind, change.id.clone()));
+        }
+        send.extend(left);
     }
+    let (first, rest): (Vec<Change>, Vec<Change>) = send.into_iter().partition(own);
     for part in [first, rest] {
         if part.is_empty() {
             continue;
@@ -361,12 +433,12 @@ fn write(job: &Job, space: &Space, found: &mut Found) -> Result<(), Words> {
             log.append(&line).map_err(|e| drive_words(&e))?;
         }
         let from = found.file.state.read;
-        read(space, &mut found.file)?;
-        let me = found.file.member.clone();
+        found.is_another |= read(space, &mut found.file)?;
         for refused in found.file.state.refused.iter().filter(|refused| refused.line > from && refused.by == me) {
             found.undone.extend(part.iter().filter(|change| value(&found.file.state, change) != change.value).map(|change| ((change.kind, change.id.clone()), refused.why.clone())));
         }
     }
+    found.sent.clone_from(&job.send);
     Ok(())
 }
 
@@ -386,9 +458,10 @@ fn settle(service: &Service, space: &Space, file: &TeamFile, members: &[MemberIn
             if let Err(e) = service.remove_member(&info.id, true) {
                 // Only an owner takes an administrator out. The space is closed for him at once all the same.
                 let closed = here.iter().any(|member| member.id == info.id).then(|| space.revoke(&info.id));
-                if !matches!((&e, closed), (DriveError::Denied { .. }, None | Some(Ok(_)))) {
-                    trouble.of::<()>(Err(said(e)));
-                }
+                trouble.of::<()>(Err(match (&e, closed) {
+                    (DriveError::Denied { .. }, None | Some(Ok(_))) => Words::new("azworkspace-team-owner-finishes").arg("address", &info.name),
+                    _ => said(e),
+                }));
             }
             continue;
         };
@@ -409,11 +482,12 @@ fn settle(service: &Service, space: &Space, file: &TeamFile, members: &[MemberIn
     trouble.0.map_or(Ok(()), Err)
 }
 
-/// Somebody who lost something can sign as of before until the log has a line from after it: this is that line. Answers whether one was written.
-fn end_the_old_state(space: &Space) -> Result<bool, Words> {
+/// Somebody who lost something can sign as of before until the log has a line from after it: this is that line. So does one say that a day has come on which
+/// a right ended (`is_behind`). Answers whether one was written.
+fn end_the_old_state(space: &Space, is_behind: bool) -> Result<bool, Words> {
     let said = |e: DriveError| drive_words(&e);
     let log = space.log(team::LOG).map_err(said)?;
-    if log.is_settled().map_err(said)? {
+    if !is_behind && log.is_settled().map_err(said)? {
         return Ok(false);
     }
     log.append("").map_err(said)?;
@@ -462,7 +536,8 @@ fn computers(service: &Service, state: &Team) -> Result<Vec<Computer>, Words> {
 const LIST_HOLDS_SECS: u64 = 24 * 60 * 60;
 
 /// The workspace that decides who gets a secret of this computer: the signed list as it is now. For a program without a window: the keyring is asked for
-/// the key of the space, and never the person. When the place of the list does not answer, the list of the last day holds.
+/// the key of the space, and never the person. When the place of the list does not answer, the list of the last day holds; a list that is damaged or has
+/// another history gives nobody a secret.
 ///
 /// # Errors
 ///
@@ -478,6 +553,7 @@ fn signed_with(dir: &std::path::Path, file: TeamFile, workspace: &azworkspace_co
     let job = Job { call: Call::Read, place: file.place.clone(), file: Some(file.clone()), send: Vec::new(), service: None, keyring, dir: dir.to_path_buf(), drives, now };
     let file = match work(&job) {
         Ok(found) => found.file,
+        Err(words) if !matches!(words.key.as_str(), "azworkspace-team-place-down" | "azworkspace-team-no-folder") => return Err(words),
         Err(_) if now.saturating_sub(read_at) <= LIST_HOLDS_SECS => file,
         Err(words) => return Err(Words::new("azworkspace-team-too-old").arg("why", words.key)),
     };

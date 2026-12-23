@@ -221,6 +221,9 @@ impl Ws {
     /// The sentence for such an account, with its code.
     pub(crate) fn stranger_words(&self) -> Words {
         if let Some(file) = &self.team.file {
+            if !self.is_of_the_team() {
+                return Words::new("azworkspace-team-other-account");
+            }
             return if file.state.read == 0 { Words::new("azworkspace-team-waiting").arg("code", azworkspace_core::account::short_id(&file.member)) } else { Words::new("azworkspace-team-ended") };
         }
         Words::new("azworkspace-who-unknown").arg("code", self.login.account_label().unwrap_or_default())

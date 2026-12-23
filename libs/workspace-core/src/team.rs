@@ -14,14 +14,22 @@
 //! | entry | who |
 //! |---|---|
 //! | a person | an administrator or an owner; nobody gives or takes a role above the own one; the last owner stays; a person adds the own account |
-//! | a group, a membership | an administrator or an owner; whoever is an admin or an owner of the group or of one above it, as [`Workspace::can`] says |
+//! | a group, a membership | an administrator or an owner; whoever is an admin or an owner of the group or of one above it, as [`Workspace::can`] says; within the limits that the window has |
 //! | everything else | an administrator or an owner |
 //!
 //! A line with one change that its member may not make counts for nothing, whole. It stays in the log, and [`Team::refused`] names it: a program
 //! that was changed wrote it.
 //!
-//! **An old list.** Nobody can tell a log that lost its newest lines from one that never had them, but a computer that has read further: it
-//! remembers how far ([`Team::read`]) and the mark of that line, and takes no log that ends before it or has another line there.
+//! **Which day it is.** Some rights in groups end on a day, and the clock of whoever writes says what he likes. A line is judged by the later one of its
+//! own time and the time of the newest line of an administrator or an owner before it. When a right has ended, the computer of an administrator writes
+//! a line that says nothing but the time ([`Team::is_behind`]).
+//!
+//! **Two changes at once.** Of an entry that two people changed, each field that only one of them changed is as he says. A list of ids has what either
+//! added and not what either took away. Whoever takes something away or gives a lower role is right in any case. The rest is as the first line says, and
+//! the other person is told ([`Merged::overtaken`]).
+//!
+//! **Another history.** `azlin-space-kit` keeps a log from losing lines. A computer remembers the last line that it judged ([`Team::read`]) and its mark:
+//! when another one lies there, everything is judged again from the first line.
 
 use std::collections::BTreeMap;
 
@@ -32,7 +40,7 @@ use crate::{
     admin_model::{ConnectPath, Domain, Id, Mailbox, Person, Role, Server, ServerRole, Workspace},
     dns_records::{DkimKey, DmarcPolicy},
     group_policy::Policy,
-    groups::{day_of, Group, GroupAction, GroupCtx, GroupRole, Groups, Membership},
+    groups::{day_of, Group, GroupAction, GroupCtx, GroupKind, GroupRole, Groups, Membership, EVERYONE_ID},
     limits::Limits,
     networks::Network,
     pages::{Page, PageMode},
@@ -49,6 +57,8 @@ pub static LOG: &str = "entries";
 const VERSION: u32 = 1;
 /// The most bytes of one line: below what a log takes.
 const LINE_BYTES: usize = 48 * 1024;
+/// The longest id of an account that a member may say.
+const ACCOUNT_CHARS: usize = 200;
 /// The most lines that are remembered as refused.
 const MOST_REFUSED: usize = 100;
 
@@ -134,10 +144,12 @@ pub struct Refused {
 pub struct Team {
     /// The id of the member who made the space: the owner until the list of people says who is one.
     pub founder: String,
-    /// How many lines were read.
+    /// The number of the last line that was judged.
     pub read: u64,
-    /// The mark of the last of them, as the log gives it: another line in its place shows.
+    /// Its mark, as the log gives it: another line in its place shows.
     pub mark: String,
+    /// The time that the newest line of an administrator or an owner says.
+    pub said_at: u64,
     #[serde(with = "held_entries")]
     entries: BTreeMap<Key, Held>,
     pub refused: Vec<Refused>,
@@ -220,6 +232,16 @@ fn read<T: DeserializeOwned>(value: &Value) -> Option<T> {
     serde_json::from_value(value.clone()).ok()
 }
 
+/// The same of a value that has nothing but what this form has.
+fn exact<T: Serialize + DeserializeOwned>(value: &Value) -> Option<T> {
+    read(value).filter(|one| value_of(one) == *value)
+}
+
+/// What a workspace says in which nobody has said anything: no change of anybody.
+fn unsaid() -> BTreeMap<Key, Value> {
+    shared(&Workspace::default())
+}
+
 /// Everything of `workspace` that is shared.
 #[must_use]
 pub fn shared(workspace: &Workspace) -> BTreeMap<Key, Value> {
@@ -293,7 +315,13 @@ fn shared_server(server: &Server) -> SharedServer {
 /// `azworkspace-team-too-big` for one entry that no line takes.
 pub fn lines(changes: &[Change]) -> Result<Vec<String>, Words> {
     let (mut set, mut gone): (Vec<&Change>, Vec<&Change>) = changes.iter().partition(|change| change.value.is_some());
-    set.sort_by(|a, b| (a.kind, &a.id).cmp(&(b.kind, &b.id)));
+    // A group comes after the one that it is in.
+    let above: BTreeMap<&str, &str> = set.iter().filter(|change| change.kind == Kind::Group).filter_map(|change| Some((change.id.as_str(), change.value.as_ref()?.get("parent")?.as_str()?))).collect();
+    let depth = |change: &Change| match change.kind {
+        Kind::Group => std::iter::successors(above.get(change.id.as_str()), |up| above.get(**up)).take(above.len()).count(),
+        _ => 0,
+    };
+    set.sort_by_cached_key(|change| (change.kind, depth(change), change.id.clone()));
     gone.sort_by(|a, b| (b.kind, &b.id).cmp(&(a.kind, &a.id)));
     let mut lines = Vec::new();
     let (mut line, mut bytes): (Vec<Change>, usize) = (Vec::new(), 0);
@@ -321,10 +349,98 @@ pub fn lines(changes: &[Change]) -> Result<Vec<String>, Words> {
 pub struct Merged {
     /// Whether the workspace is another one now.
     pub changed: bool,
-    /// The servers that somebody else gave another address, login or host key. This computer's keys go there only after the person here said so.
+    /// The servers that somebody else gave another address or login. This computer's keys go there only after the person here said so.
     pub asks: Vec<Id>,
-    /// What the person here and somebody else changed at the same time: the entry of the other one holds.
+    /// The servers at the same place for which somebody else confirmed another key than this computer has.
+    pub other_keys: Vec<Id>,
+    /// What the person here and somebody else changed at the same time, and not to the same: what the other one said holds.
     pub overtaken: Vec<Key>,
+}
+
+/// What comes out when the person here changed an entry and somebody else changed it, too.
+struct Met {
+    value: Option<Value>,
+    /// Something that the person here said does not hold.
+    is_lost: bool,
+}
+
+/// See [the head of the module](self). `is_later`: the other change is one that the same person made before.
+fn meet(kind: Kind, base: Option<&Value>, mine: Option<&Value>, theirs: Option<&Value>, is_later: bool) -> Met {
+    let met = |value: Option<&Value>, is_lost: bool| Met { value: value.cloned(), is_lost };
+    if theirs == base || theirs == mine {
+        return met(mine, false);
+    }
+    if mine == base {
+        return met(theirs, false);
+    }
+    match (base, mine, theirs) {
+        // Whoever takes it away is right.
+        (_, None, _) => met(None, false),
+        (Some(_), Some(_), None) => met(None, true),
+        (Some(Value::Object(base)), Some(Value::Object(mine)), Some(Value::Object(theirs))) => {
+            let (value, is_lost) = meet_fields(kind, base, mine, theirs, is_later);
+            Met { value: Some(Value::Object(value)), is_lost }
+        }
+        _ if is_later => met(mine, false),
+        _ => met(theirs, true),
+    }
+}
+
+type Fields = serde_json::Map<String, Value>;
+
+fn meet_fields(kind: Kind, base: &Fields, mine: &Fields, theirs: &Fields, is_later: bool) -> (Fields, bool) {
+    // Where a server is and which key it has there belongs together.
+    let place: &[&str] = if kind == Kind::Server { &["host", "port", "user", "host_key"] } else { &[] };
+    let names: std::collections::BTreeSet<&str> = [base, mine, theirs].into_iter().flat_map(|fields| fields.keys().map(String::as_str)).filter(|name| !place.contains(name)).collect();
+    let mut units: Vec<Vec<&str>> = names.into_iter().map(|name| vec![name]).collect();
+    if !place.is_empty() {
+        units.push(place.to_vec());
+    }
+    let (mut out, mut is_lost) = (theirs.clone(), false);
+    for unit in units {
+        let of = |fields: &Fields| unit.iter().map(|name| fields.get(*name).cloned()).collect::<Vec<Option<Value>>>();
+        let (was, here, there) = (of(base), of(mine), of(theirs));
+        let holds = if there == was || there == here {
+            here
+        } else if here == was {
+            there
+        } else if let Some(both) = meet_field(kind, unit[0], [&was[0], &here[0], &there[0]], is_later).filter(|_| unit.len() == 1) {
+            is_lost |= both.is_lost;
+            vec![both.value]
+        } else if is_later {
+            here
+        } else {
+            is_lost = true;
+            there
+        };
+        for (name, value) in unit.iter().zip(holds) {
+            match value {
+                Some(value) => drop(out.insert((*name).to_string(), value)),
+                None => drop(out.remove(*name)),
+            }
+        }
+    }
+    (out, is_lost)
+}
+
+/// One field that both changed, when there is more to say than that one of them holds.
+fn meet_field(kind: Kind, name: &str, [base, mine, theirs]: [&Option<Value>; 3], is_later: bool) -> Option<Met> {
+    let (base, mine, theirs) = (base.as_ref()?, mine.as_ref()?, theirs.as_ref()?);
+    let lower = |mine_is_lower: bool| Met { value: Some(if mine_is_lower { mine } else { theirs }.clone()), is_lost: !mine_is_lower };
+    match (name, base, mine, theirs) {
+        ("role", ..) if kind == Kind::Person => Some(lower(read::<Role>(mine)? <= read::<Role>(theirs)?)),
+        ("role", ..) if kind == Kind::Membership => Some(lower(read::<GroupRole>(mine)? <= read::<GroupRole>(theirs)?)),
+        ("policy", Value::Object(base), Value::Object(mine), Value::Object(theirs)) => {
+            let (value, is_lost) = meet_fields(Kind::GroupRules, base, mine, theirs, is_later);
+            Some(Met { value: Some(Value::Object(value)), is_lost })
+        }
+        (_, Value::Array(base), Value::Array(mine), Value::Array(theirs)) if [base, mine, theirs].into_iter().flatten().all(Value::is_string) => {
+            let stays = theirs.iter().filter(|one| !base.contains(one) || mine.contains(one));
+            let comes = mine.iter().filter(|one| !base.contains(one) && !theirs.contains(one));
+            Some(Met { value: Some(Value::Array(stays.chain(comes).cloned().collect())), is_lost: false })
+        }
+        _ => None,
+    }
 }
 
 impl Team {
@@ -363,13 +479,37 @@ impl Team {
         found.or_else(|| (!member.is_empty() && self.founder == member && !self.people().any(|(_, person)| person.role == Role::Owner)).then(|| (String::new(), Role::Owner)))
     }
 
+    /// Whether a right in a group has ended on the day `now`, and no line of an administrator or an owner says that this day has come: until then
+    /// whoever had the right can sign as of before.
+    #[must_use]
+    pub fn is_behind(&self, now: u64) -> bool {
+        let (said, today) = (day_of(self.said_at), day_of(now));
+        let ends = |value: &Value| value.get("expires_on").and_then(Value::as_u64).is_some_and(|end| end > u64::from(said) && end <= u64::from(today));
+        self.entries.range((Kind::Membership, String::new())..(Kind::Server, String::new())).any(|(_, held)| ends(&held.value))
+    }
+
+    /// What an entry is called, for a sentence to a person. Empty for the entries that there is one of.
+    #[must_use]
+    pub fn name_of(&self, (kind, id): &Key) -> String {
+        match kind {
+            Kind::About | Kind::GroupRules => String::new(),
+            Kind::Membership => id.split_once('|').map_or(id.as_str(), |(_, person)| person).to_string(),
+            Kind::Runner => self.name_of(&(Kind::Server, id.clone())),
+            _ => self.entry(*kind, id).and_then(|held| held.value.get("name")).and_then(Value::as_str).filter(|name| !name.is_empty()).unwrap_or(id).to_string(),
+        }
+    }
+
     /// Takes the next line. A line that does not count is remembered in [`Team::refused`].
     pub fn take(&mut self, said: &Said<'_>) {
         self.read = said.number;
+        let tells_the_time = self.person_of(said.member).is_some_and(|(_, role)| role >= Role::Admin);
         if let Err(why) = self.try_line(said) {
             self.refused.push(Refused { line: said.number, by: said.member.to_string(), why });
             let over = self.refused.len().saturating_sub(MOST_REFUSED);
             self.refused.drain(..over);
+        }
+        if tells_the_time {
+            self.said_at = said.at;
         }
     }
 
@@ -384,7 +524,7 @@ impl Team {
             return Err(Words::new("azworkspace-team-line-newer").arg("version", entry.v));
         }
         let mut undo: Vec<(Key, Option<Held>)> = Vec::new();
-        for change in entry.changes {
+        for mut change in entry.changes {
             let judged = self.judge(said, &change);
             if let Err(why) = judged {
                 // The line is one: what it did before this change goes back.
@@ -396,6 +536,7 @@ impl Team {
                 }
                 return Err(why);
             }
+            self.keep_account(said.member, &mut change);
             let key = (change.kind, change.id);
             let before = match change.value {
                 Some(value) => {
@@ -407,6 +548,18 @@ impl Team {
             undo.push((key, before));
         }
         Ok(())
+    }
+
+    /// Which account somebody has he says himself: whoever could say it for him would act as him on his computer. In what anybody else says of him the
+    /// account stays the one of before, also when he said another one a moment ago.
+    fn keep_account(&self, writer: &str, change: &mut Change) {
+        if change.kind != Kind::Person {
+            return;
+        }
+        let Some(mut person) = change.value.as_ref().and_then(read::<SharedPerson>).filter(|person| person.member.as_deref() != Some(writer)) else { return };
+        let before = self.entry(Kind::Person, &change.id).and_then(|held| read::<SharedPerson>(&held.value));
+        person.account = before.filter(|before| before.member == person.member).and_then(|before| before.account);
+        change.value = Some(value_of(&person));
     }
 
     /// Whether the member who signed the line may make this change now.
@@ -421,14 +574,14 @@ impl Team {
                 let is_one = match (kind, &change.value) {
                     (_, None) => !matches!(kind, Kind::About | Kind::GroupRules),
                     (Kind::About, Some(value)) => value.is_string() && change.id.is_empty(),
-                    (Kind::GroupRules, Some(value)) => read::<SharedRules>(value).is_some() && change.id.is_empty(),
-                    (Kind::Server, Some(value)) => read::<SharedServer>(value).is_some(),
-                    (Kind::Domain, Some(value)) => read::<SharedDomain>(value).is_some(),
-                    (Kind::Network, Some(value)) => read::<Network>(value).is_some_and(|network| network.id == change.id),
-                    (Kind::Page, Some(value)) => read::<SharedPage>(value).is_some(),
-                    (Kind::Secret, Some(value)) => read::<SecretRef>(value).is_some_and(|secret| secret.id == change.id),
-                    (Kind::Agent, Some(value)) => read::<AgentRef>(value).is_some_and(|agent| agent.id == change.id),
-                    (Kind::Runner, Some(value)) => read::<RunnerSetting>(value).is_some_and(|setting| setting.runner == change.id),
+                    (Kind::GroupRules, Some(value)) => exact::<SharedRules>(value).is_some() && change.id.is_empty(),
+                    (Kind::Server, Some(value)) => exact::<SharedServer>(value).is_some(),
+                    (Kind::Domain, Some(value)) => exact::<SharedDomain>(value).is_some(),
+                    (Kind::Network, Some(value)) => exact::<Network>(value).is_some_and(|network| network.id == change.id),
+                    (Kind::Page, Some(value)) => exact::<SharedPage>(value).is_some(),
+                    (Kind::Secret, Some(value)) => exact::<SecretRef>(value).is_some_and(|secret| secret.id == change.id),
+                    (Kind::Agent, Some(value)) => exact::<AgentRef>(value).is_some_and(|agent| agent.id == change.id),
+                    (Kind::Runner, Some(value)) => exact::<RunnerSetting>(value).is_some_and(|setting| setting.runner == change.id),
                     (Kind::Person | Kind::Group | Kind::Membership, Some(_)) => false,
                 };
                 if !is_one {
@@ -447,9 +600,19 @@ impl Team {
         let no = || Words::new("azworkspace-not-allowed");
         let unreadable = || Words::new("azworkspace-team-line-unreadable");
         let before: Option<SharedPerson> = before.and_then(read);
-        let after: Option<SharedPerson> = change.value.as_ref().map(|value| read(value).ok_or_else(unreadable)).transpose()?;
+        let after: Option<SharedPerson> = change.value.as_ref().map(|value| exact(value).ok_or_else(unreadable)).transpose()?;
         if after.as_ref().is_some_and(|person| format!("{}@{}", person.local_part, person.domain) != change.id) {
             return Err(unreadable());
+        }
+        // An account is the one of one person.
+        let said_account = after.as_ref().filter(|person| person.member.as_deref() == Some(writer)).and_then(|person| person.account.clone());
+        if let Some(account) = said_account.filter(|account| before.as_ref().is_none_or(|person| person.account.as_ref() != Some(account))) {
+            if account.len() > ACCOUNT_CHARS {
+                return Err(unreadable());
+            }
+            if self.people().any(|(other, person)| other != change.id && person.account.as_ref() == Some(&account)) {
+                return Err(Words::new("azworkspace-team-account-twice"));
+            }
         }
         // Somebody who joined says which account is the own one, and nothing else.
         if let (Some(before), Some(after)) = (&before, &after) {
@@ -482,11 +645,6 @@ impl Team {
                 return Err(no());
             }
         }
-        // Which account somebody has he says himself: whoever could say it for him would act as him on his computer.
-        let account = |person: &Option<SharedPerson>| person.as_ref().and_then(|person| person.account.clone());
-        if after.is_some() && account(&after).is_some() && account(&after) != account(&before) && member.as_deref() != Some(writer) {
-            return Err(no());
-        }
         if member.is_some() && self.people().any(|(other, person)| other != change.id && person.member == member) {
             return Err(Words::new("azworkspace-team-member-twice"));
         }
@@ -503,9 +661,12 @@ impl Team {
         let mut asked: Vec<(GroupAction, Option<String>)> = Vec::new();
         if change.kind == Kind::Membership {
             let was: Option<Membership> = before.and_then(read);
-            let is: Option<Membership> = change.value.as_ref().map(|value| read(value).ok_or_else(unreadable)).transpose()?;
+            let is: Option<Membership> = change.value.as_ref().map(|value| exact(value).ok_or_else(unreadable)).transpose()?;
             if is.as_ref().is_some_and(|one| format!("{}|{}", one.group, one.person) != change.id) {
                 return Err(unreadable());
+            }
+            if let Some(one) = &is {
+                self.membership_fits(one, was.is_none(), said)?;
             }
             let group = change.id.split_once('|').map(|(group, _)| group.to_string()).ok_or_else(unreadable)?;
             let plain = |one: &Option<Membership>| one.as_ref().is_none_or(|one| one.role == GroupRole::Member);
@@ -517,8 +678,14 @@ impl Team {
             asked.push((action, Some(group)));
         } else {
             let was: Option<Group> = before.and_then(read);
-            let is: Option<Group> = change.value.as_ref().map(|value| read(value).ok_or_else(unreadable)).transpose()?;
+            let is: Option<Group> = change.value.as_ref().map(|value| exact(value).ok_or_else(unreadable)).transpose()?;
             let itself = Some(change.id.clone());
+            if change.id == EVERYONE_ID && is.is_none() {
+                return Err(Words::new("azworkspace-groups-everyone-fixed"));
+            }
+            if let Some(group) = is.as_ref().filter(|group| group.id == change.id) {
+                self.group_fits(group, was.as_ref())?;
+            }
             match (was, is) {
                 (_, Some(is)) if is.id != change.id => return Err(unreadable()),
                 (None, Some(is)) => asked.push((GroupAction::CreateGroup, is.parent)),
@@ -548,9 +715,77 @@ impl Team {
         }
         // The groups as the lines before this one gave them.
         let workspace = Workspace { people: self.people().filter_map(|(address, _)| self.person(address)).collect(), groups: self.groups(), ..Workspace::default() };
-        let (limits, today) = (Limits::default(), day_of(said.at));
-        let c = GroupCtx { actor: address, today, limits: &limits };
+        let limits = Limits::default();
+        let c = GroupCtx { actor: address, today: self.day_for(said), limits: &limits };
         asked.into_iter().try_for_each(|(action, target)| workspace.can(&c, action, target.as_deref()))
+    }
+
+    fn day_for(&self, said: &Said<'_>) -> u32 {
+        day_of(said.at.max(self.said_at))
+    }
+
+    fn parent_of(&self, group: &str) -> Option<&str> {
+        self.entry(Kind::Group, group)?.value.get("parent")?.as_str()
+    }
+
+    fn all_groups(&self) -> impl Iterator<Item = &str> {
+        self.entries.range((Kind::Group, String::new())..(Kind::Membership, String::new())).map(|((_, id), _)| id.as_str())
+    }
+
+    /// How many groups lie above `group`; `None` for more than the window allows, and for a loop.
+    fn depth_of(&self, group: &str, limits: &Limits) -> Option<usize> {
+        let depth = std::iter::successors(self.parent_of(group), |up| self.parent_of(up)).take(limits.group_depth + 1).count();
+        (depth <= limits.group_depth).then_some(depth)
+    }
+
+    /// Whether the window would let anybody make this group. What it would not is dropped when a workspace is loaded, and something else with it.
+    fn group_fits(&self, group: &Group, was: Option<&Group>) -> Result<(), Words> {
+        let (limits, unreadable) = (Limits::default(), || Words::new("azworkspace-team-line-unreadable"));
+        if (group.kind == GroupKind::Everyone) != (group.id == EVERYONE_ID) || (group.id == EVERYONE_ID && group.parent.is_some()) {
+            return Err(unreadable());
+        }
+        if group.name.chars().count() > limits.name_chars || group.id.len() > limits.name_chars || (group.name.trim().is_empty() && group.id != EVERYONE_ID) {
+            return Err(unreadable());
+        }
+        if was.is_none() && self.all_groups().count() >= limits.groups {
+            return Err(Words::new("azworkspace-groups-limit-groups").arg("max", limits.groups));
+        }
+        let Some(parent) = group.parent.as_deref().filter(|parent| was.is_none_or(|was| was.parent.as_deref() != Some(*parent))) else { return Ok(()) };
+        if parent == EVERYONE_ID || self.entry(Kind::Group, parent).is_none() || std::iter::successors(Some(parent), |up| self.parent_of(up)).take(limits.group_depth + 1).any(|up| up == group.id) {
+            return Err(unreadable());
+        }
+        // What lies below it moves with it.
+        let below = |one: &str| std::iter::successors(Some(one), |up| self.parent_of(up)).take(limits.group_depth + 1).position(|up| up == group.id);
+        let height = if was.is_some() { self.all_groups().filter_map(below).max().unwrap_or(0) } else { 0 };
+        match self.depth_of(parent, &limits) {
+            Some(depth) if depth + 1 + height <= limits.group_depth => Ok(()),
+            _ => Err(Words::new("azworkspace-groups-limit-depth").arg("max", limits.group_depth)),
+        }
+    }
+
+    /// The same of a membership.
+    fn membership_fits(&self, one: &Membership, is_new: bool, said: &Said<'_>) -> Result<(), Words> {
+        let limits = Limits::default();
+        if one.group == EVERYONE_ID || self.entry(Kind::Group, &one.group).is_none() || self.entry(Kind::Person, &one.person).is_none() || one.added_by.chars().count() > limits.address_chars {
+            return Err(Words::new("azworkspace-team-line-unreadable"));
+        }
+        if !is_new {
+            return Ok(());
+        }
+        let today = u64::from(self.day_for(said));
+        let (mut all, mut of_person) = (0, 0);
+        for ((_, id), held) in self.entries.range((Kind::Membership, String::new())..(Kind::Server, String::new())) {
+            all += 1;
+            let is_his = id.split_once('|').is_some_and(|(_, person)| person == one.person);
+            of_person += usize::from(is_his && held.value.get("expires_on").and_then(Value::as_u64).is_none_or(|end| end > today));
+        }
+        if of_person >= limits.groups_per_person {
+            return Err(Words::new("azworkspace-groups-limit-person").arg("max", limits.groups_per_person));
+        }
+        if all >= limits.memberships {
+            return Err(Words::new("azworkspace-groups-limit-total").arg("max", limits.memberships));
+        }
+        Ok(())
     }
 
     fn person(&self, address: &str) -> Option<Person> {
@@ -565,9 +800,9 @@ impl Team {
     fn groups(&self) -> Groups {
         let mut groups = Groups::default();
         let all: Vec<Group> = self.of_kind::<Group>(Kind::Group).into_iter().map(|(_, group)| group).collect();
-        if !all.is_empty() {
-            groups.groups = all;
-        }
+        // "Everyone" is always there, also when nobody has said anything of it.
+        groups.groups.retain(|one| all.iter().all(|group| group.id != one.id));
+        groups.groups.extend(all);
         groups.memberships = self.of_kind::<Membership>(Kind::Membership).into_iter().map(|(_, one)| one).collect();
         if let Some(rules) = self.entry(Kind::GroupRules, "").and_then(|held| read::<SharedRules>(&held.value)) {
             (groups.account_policy, groups.guest_membership_goes_up) = (rules.policy, rules.guest_membership_goes_up);
@@ -578,45 +813,66 @@ impl Team {
     /// What the person here changed since this state was put into `workspace`.
     #[must_use]
     pub fn changes(&self, workspace: &Workspace) -> Vec<Change> {
-        let now = shared(workspace);
+        let (now, unsaid) = (shared(workspace), unsaid());
         let gone = self.entries.keys().filter(|key| !now.contains_key(*key)).map(|(kind, id)| Change { kind: *kind, id: id.clone(), value: None });
-        let set = now.iter().filter(|(key, value)| self.entries.get(*key).is_none_or(|held| held.value != **value)).map(|((kind, id), value)| Change { kind: *kind, id: id.clone(), value: Some(value.clone()) });
+        let is_said = |(key, value): &(&Key, &Value)| match self.entries.get(*key) {
+            Some(held) => held.value != **value,
+            None => unsaid.get(*key) != Some(*value),
+        };
+        let set = now.iter().filter(is_said).map(|((kind, id), value)| Change { kind: *kind, id: id.clone(), value: Some(value.clone()) });
         set.chain(gone).collect()
     }
 
-    /// Puts what `newer` says into `workspace`, which has the state of `self` and what the person here changed since. What both changed, and not to
-    /// the same thing, is as `newer` says.
-    pub fn merge(&self, newer: &Team, workspace: &mut Workspace) -> Merged {
-        let mut merged = Merged::default();
-        let mine: BTreeMap<Key, Option<Value>> = self.changes(workspace).into_iter().map(|change| ((change.kind, change.id), change.value)).collect();
-        let keys: std::collections::BTreeSet<&Key> = self.entries.keys().chain(newer.entries.keys()).collect();
+    /// The change that the member `me` still has to sign, when he made `change` in the state `self` and the list is `newer` by now; and whether
+    /// something of it does not hold any more.
+    #[must_use]
+    pub fn rebase(&self, newer: &Team, change: &Change, me: &str) -> (Option<Change>, bool) {
+        let (key, unsaid) = ((change.kind, change.id.clone()), unsaid());
+        let value = |state: &Team| state.entries.get(&key).map(|held| held.value.clone());
+        let or_unsaid = |value: Option<Value>| value.or_else(|| unsaid.get(&key).cloned());
+        let (base, now) = (value(self), value(newer));
+        let is_later = newer.entries.get(&key).is_some_and(|held| held.by == me);
+        let met = meet(change.kind, or_unsaid(base).as_ref(), change.value.as_ref(), or_unsaid(now.clone()).as_ref(), is_later);
+        let left = (met.value != now).then(|| Change { kind: change.kind, id: change.id.clone(), value: met.value });
+        (left, met.is_lost)
+    }
+
+    /// Puts what `newer` says into `workspace`, which has the state of `self`, what the person here changed and signed since (`sent`), and what he
+    /// changed after that. Of an entry that he and somebody else changed both changes hold as far as they go together ([the head](self)).
+    pub fn merge(&self, newer: &Team, sent: &[Change], workspace: &mut Workspace) -> Merged {
+        let (mut merged, unsaid) = (Merged::default(), unsaid());
         let mut wanted = shared(workspace);
+        let sent: BTreeMap<Key, Option<&Value>> = sent.iter().map(|change| ((change.kind, change.id.clone()), change.value.as_ref())).collect();
+        let keys: std::collections::BTreeSet<&Key> = self.entries.keys().chain(newer.entries.keys()).chain(sent.keys()).collect();
         for key in keys {
-            let (old, new) = (self.entries.get(key).map(|held| &held.value), newer.entries.get(key).map(|held| &held.value));
-            if old == new {
-                continue;
-            }
-            if mine.get(key).is_some_and(|here| here.as_ref() != new) {
+            let of = |state: &'_ Team| state.entries.get(key).map(|held| held.value.clone()).or_else(|| unsaid.get(key).cloned());
+            let base = sent.get(key).map_or_else(|| of(self), |value| value.cloned());
+            let mine = wanted.get(key).cloned();
+            let met = meet(key.0, base.as_ref(), mine.as_ref(), of(newer).as_ref(), false);
+            if met.is_lost {
                 merged.overtaken.push(key.clone());
             }
-            match new {
-                Some(value) => drop(wanted.insert(key.clone(), value.clone())),
-                None => drop(wanted.remove(key)),
+            if met.value == mine {
+                continue;
             }
             merged.changed = true;
+            match met.value {
+                Some(value) => drop(wanted.insert(key.clone(), value)),
+                None => drop(wanted.remove(key)),
+            }
         }
         if merged.changed {
-            merged.asks = put(&wanted, workspace);
+            (merged.asks, merged.other_keys) = put(&wanted, workspace);
         }
         merged
     }
 
     /// Puts the entries `keys` of `workspace` back to what this state says: what the person here changed there does not count.
     pub fn undo(&self, keys: &[Key], workspace: &mut Workspace) {
-        let mut wanted = shared(workspace);
+        let (mut wanted, unsaid) = (shared(workspace), unsaid());
         for key in keys {
-            match self.entries.get(key) {
-                Some(held) => drop(wanted.insert(key.clone(), held.value.clone())),
+            match self.entries.get(key).map(|held| &held.value).or_else(|| unsaid.get(key)) {
+                Some(value) => drop(wanted.insert(key.clone(), value.clone())),
                 None => drop(wanted.remove(key)),
             }
         }
@@ -656,15 +912,20 @@ fn copy(person: &SharedPerson) -> SharedPerson {
 }
 
 /// Makes `workspace` have exactly the shared entries `wanted`. What only this computer knows of a server, a domain or a page stays with it.
-/// Answers the servers whose address, login or host key is another one now.
-fn put(wanted: &BTreeMap<Key, Value>, workspace: &mut Workspace) -> Vec<Id> {
+/// Answers the servers whose address or login is another one now, and those that somebody confirmed with another key.
+fn put(wanted: &BTreeMap<Key, Value>, workspace: &mut Workspace) -> (Vec<Id>, Vec<Id>) {
     let of = |kind: Kind| wanted.iter().filter(move |((one, _), _)| *one == kind).map(|((_, id), value)| (id.clone(), value));
     if let Some(name) = wanted.get(&(Kind::About, String::new())).and_then(Value::as_str) {
         workspace.name = name.to_string();
     }
     let whole = Team { entries: wanted.iter().map(|(key, value)| (key.clone(), Held { value: value.clone(), by: String::new(), line: 0, added_by: String::new(), added_at: 0 })).collect(), ..Team::default() };
     // The order of the lists is the one of this computer; what is new comes at the end.
-    let mut people: Vec<Person> = workspace.people.iter().filter_map(|person| Some(Person { mailbox: person.mailbox.clone(), ..whole.person(&person.address())? })).collect();
+    let mut people: Vec<Person> = workspace.people.iter().filter_map(|person| {
+        let said = whole.person(&person.address())?;
+        // Why a mailbox could not be made only this computer knows.
+        let is_known = said.mailbox == Mailbox::No && person.mailbox != Mailbox::Yes;
+        Some(Person { mailbox: if is_known { person.mailbox.clone() } else { said.mailbox.clone() }, ..said })
+    }).collect();
     let known: Vec<String> = people.iter().map(Person::address).collect();
     people.extend(of(Kind::Person).filter(|(address, _)| !known.contains(address)).filter_map(|(address, _)| whole.person(&address)));
     workspace.people = people;
@@ -675,7 +936,7 @@ fn put(wanted: &BTreeMap<Key, Value>, workspace: &mut Workspace) -> Vec<Id> {
         groups.rev = rev.saturating_add(1);
         workspace.groups = groups;
     }
-    let mut asks = Vec::new();
+    let (mut asks, mut other_keys, mut moved) = (Vec::new(), Vec::new(), Vec::new());
     let servers: BTreeMap<String, SharedServer> = of(Kind::Server).filter_map(|(id, value)| Some((id, read(value)?))).collect();
     workspace.servers.retain(|server| servers.contains_key(&server.id));
     for (id, shared) in servers {
@@ -686,12 +947,15 @@ fn put(wanted: &BTreeMap<Key, Value>, workspace: &mut Workspace) -> Vec<Id> {
         let Some(server) = workspace.servers.get_mut(at) else { continue };
         let before = shared_server(server);
         let same_place = (&before.host, before.port, &before.user) == (&shared.host, shared.port, &shared.user);
-        if !same_place || (before.host_key.is_some() && before.host_key != shared.host_key) {
-            asks.push(id);
-        }
         if !same_place {
-            // What was confirmed and seen is about the place that it was.
-            (server.host_key, server.checks, server.checked_at) = (None, Vec::new(), 0);
+            // What was confirmed and seen is about the place that it was, as in [`Workspace::change_server`].
+            (server.host_key, server.kex_rule, server.host_key_from_order) = (None, None, false);
+            (server.ipv4, server.checks, server.checked_at) = (None, Vec::new(), 0);
+            server.openssh.clear();
+            moved.push(id.clone());
+            asks.push(id);
+        } else if before.host_key.is_some() && before.host_key != shared.host_key {
+            other_keys.push(id);
         }
         (server.name, server.host, server.port, server.user, server.roles) = (shared.name, shared.host, shared.port, shared.user, shared.roles);
         server.host_key_record = shared.host_key;
@@ -705,6 +969,9 @@ fn put(wanted: &BTreeMap<Key, Value>, workspace: &mut Workspace) -> Vec<Id> {
         });
         let Some(domain) = workspace.domains.get_mut(at) else { continue };
         (domain.mail_server, domain.path, domain.dmarc, domain.dkim) = (shared.mail_server, shared.path, shared.dmarc, shared.dkim);
+    }
+    for id in moved {
+        workspace.plan_lines_of(&id);
     }
     workspace.networks.list = in_order(workspace.networks.list.iter().map(|network| network.id.clone()).collect(), whole.of_kind::<Network>(Kind::Network));
     let pages: BTreeMap<String, SharedPage> = of(Kind::Page).filter_map(|(id, value)| Some((id, read(value)?))).collect();
@@ -722,7 +989,7 @@ fn put(wanted: &BTreeMap<Key, Value>, workspace: &mut Workspace) -> Vec<Id> {
     runners.secrets = in_order(runners.secrets.iter().map(|one| one.id.clone()).collect(), whole.of_kind::<SecretRef>(Kind::Secret));
     runners.agents = in_order(runners.agents.iter().map(|one| one.id.clone()).collect(), whole.of_kind::<AgentRef>(Kind::Agent));
     runners.settings = in_order(runners.settings.iter().map(|one| one.runner.clone()).collect(), whole.of_kind::<RunnerSetting>(Kind::Runner));
-    asks
+    (asks, other_keys)
 }
 
 /// The entries in the order that this computer has them in; what it does not have yet comes at the end.

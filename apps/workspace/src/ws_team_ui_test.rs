@@ -25,7 +25,7 @@ fn the_card_says_who_can_open_the_workspace_and_who_wants_in() {
     let alone = card_of(&ws, &app);
     has(&alone, &["workspace-team", "workspace-team-share"]);
     assert!(!crate::has_id(&alone, "workspace-team-join"), "this computer has a workspace");
-    ws.team.file = Some(TeamFile::new(Place::Folder("/srv/company".to_string()), "a1"));
+    ws.team.file = Some(TeamFile::new(Place::Folder("/srv/company".to_string()), "a1", "key"));
     ws.team.arrivals = vec![Arrival { address: "ben@example.org".to_string(), member: "0123456789abcdef0123456789abcdef".to_string() }];
     ws.team.codes = vec![OpenCode { id: "1".to_string(), address: "carla@example.org".to_string(), until: 1_800_000_000 }];
     has(&card_of(&ws, &app), &["workspace-team-look", "workspace-team-let-in-0", "workspace-team-withdraw-0"]);

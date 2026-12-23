@@ -19,7 +19,7 @@ fn shared_with(role: Role) -> (Workspace, TeamFile) {
     let new = NewServer { name: "build".to_string(), host: "192.0.2.1".to_string(), port: 22, user: "root".to_string(), roles: Vec::new() };
     let server = workspace.add_server(new, &limits).unwrap().id;
     workspace.runners.settings.push(crate::runners::RunnerSetting::new(&server));
-    let mut file = TeamFile::new(Place::Folder("/srv/team".to_string()), "b2");
+    let mut file = TeamFile::new(Place::Folder("/srv/team".to_string()), "b2", "ben-key");
     file.state = Team::new("a1");
     let changes: Vec<Change> = file.state.changes(&workspace);
     for (at, text) in lines(&changes).unwrap().iter().enumerate() {

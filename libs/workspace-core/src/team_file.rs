@@ -39,6 +39,8 @@ pub struct TeamFile {
     pub place: Place,
     /// The id of the person here as a member of the space.
     pub member: String,
+    /// The account of this computer that shared the workspace or joined it. Another one that signs in here is not this member.
+    pub account: String,
     pub state: Team,
     /// When it was read last, in seconds since 1970.
     pub read_at: u64,
@@ -50,8 +52,8 @@ pub struct TeamFile {
 impl TeamFile {
     /// Of a member who has read nothing yet.
     #[must_use]
-    pub fn new(place: Place, member: &str) -> TeamFile {
-        TeamFile { header: Header::plain(RecordKind::File, VERSION), place, member: member.to_string(), state: Team::default(), read_at: 0, ended: false }
+    pub fn new(place: Place, member: &str, account: &str) -> TeamFile {
+        TeamFile { header: Header::plain(RecordKind::File, VERSION), place, member: member.to_string(), account: account.to_string(), state: Team::default(), read_at: 0, ended: false }
     }
 
     /// The person here, as the signed list says: the address (empty for the one who made the space and is no person of it) and the role.

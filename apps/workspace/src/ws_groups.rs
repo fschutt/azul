@@ -204,7 +204,7 @@ impl Ws {
             let Some(account) = self.login.signed_in_id() else { return String::new() };
             // In a workspace that several people have the signed list says who he is, by the key of his member.
             return match &self.team.file {
-                Some(file) => file.me().map(|(address, _)| if address.is_empty() { self.workspace.known_as(account) } else { address }).unwrap_or_default(),
+                Some(_) => self.team_me().map(|(address, _)| if address.is_empty() { self.workspace.known_as(account) } else { address }).unwrap_or_default(),
                 None => self.workspace.known_as(account),
             };
         }
@@ -251,8 +251,8 @@ impl Ws {
 
     /// The role of the actor in the workspace.
     pub(crate) fn actor_role(&self) -> Option<Role> {
-        if let Some(file) = self.team.file.as_ref().filter(|_| self.has_sign_in()) {
-            return file.me().filter(|_| !self.login.shown()).map(|(_, role)| role);
+        if self.team.file.is_some() && self.has_sign_in() {
+            return self.team_me().filter(|_| !self.login.shown()).map(|(_, role)| role);
         }
         self.workspace.acting_role(&self.actor())
     }

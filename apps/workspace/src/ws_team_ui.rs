@@ -9,7 +9,7 @@ use azworkspace_core::{
     account::short_id,
     admin_model::{Action, Person},
     checks::Level,
-    team_file::{Place, TeamFile},
+    team_file::Place,
 };
 
 use crate::{
@@ -124,9 +124,13 @@ pub(crate) fn of_person(ws: &Ws, app: &RefAny, person: &Person) -> Vec<Dom> {
 
 /// What somebody sees who joined and is not let in yet, or who was taken out. `None` for everybody else.
 pub(crate) fn outside(ws: &Ws, app: &RefAny) -> Option<Vec<Dom>> {
-    let file: &TeamFile = ws.team.file.as_ref().filter(|file| file.me().is_none())?;
-    let words = if file.state.read == 0 { t_args("azworkspace-team-waiting", &[("code", Arg::from(short_id(&file.member)))]) } else { t("azworkspace-team-ended") };
-    let mut rows = vec![plain(&words).with_id("workspace-team-outside")];
+    if ws.team.file.is_none() || ws.team_me().is_some() {
+        return None;
+    }
+    let mut rows = vec![plain(&say(&ws.stranger_words())).with_id("workspace-team-outside")];
+    if !ws.is_of_the_team() {
+        return Some(rows);
+    }
     if let Some(words) = &ws.team.problem {
         rows.push(plain(&say(words)).with_id("workspace-team-problem"));
     }

@@ -24,10 +24,11 @@ fn shared(computer: &Computer, place: &TempDir) -> (Workspace, Found) {
     let mut workspace = admin_model::sample();
     workspace.runners.settings.push(azworkspace_core::runners::RunnerSetting::new(&workspace.servers[0].id.clone()));
     let name = workspace.people[0].address();
-    let job = computer.job(place, Call::Share { name, account: "anna-key".to_string() }, None, Team::default().changes(&workspace), 1_000);
+    let send = Team::default().changes(&workspace);
+    let job = computer.job(place, Call::Share { name, account: "anna-key".to_string() }, None, send.clone(), 1_000);
     let found = work(&job).unwrap();
     assert!(found.undone.is_empty() && found.problem.is_none(), "{:?} {:?}", found.undone, found.problem);
-    Team::default().merge(&found.file.state, &mut workspace);
+    Team::default().merge(&found.file.state, &send, &mut workspace);
     (workspace, found)
 }
 
@@ -79,7 +80,7 @@ fn a_code_is_for_a_person_of_the_list() {
     assert!(first.code.is_some() && first.codes.len() == 1);
     let second = invite(&ben);
     assert_eq!((second.codes.len(), second.problem.clone()), (1, None));
-    let join = |code: &Zeroizing<String>| Computer::new().job(&place, Call::Join { code: code.clone() }, None, Vec::new(), 1_002);
+    let join = |code: &Zeroizing<String>| Computer::new().job(&place, Call::Join { code: code.clone(), account: "ben-key".to_string() }, None, Vec::new(), 1_002);
     assert_eq!(work(&join(&first.code.unwrap())).map(|_| ()).unwrap_err().key, "azworkspace-team-code-bad");
     assert!(work(&join(&second.code.unwrap())).unwrap().waits);
     for address in ["nobody@example.org", workspace.people[0].address().as_str()] {

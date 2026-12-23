@@ -12,7 +12,7 @@ use azul_crypto::rng::{OsRng, Rng as _};
 use azworkspace_core::{
     admin_model::{Id, Role},
     secret_stores::Zeroizing,
-    team::{self, Change, Team},
+    team::{self, Change, Merged, Team},
     team_file::{Place, TeamFile},
     words::Words,
 };
@@ -95,6 +95,17 @@ impl Ws {
     pub(crate) fn waits_for_the_team(&self) -> bool {
         self.team.file.as_ref().is_some_and(|file| file.state.read == 0)
     }
+
+    /// Whether the account that is signed in is the one that shared the workspace on this computer, or joined it. Another account of this computer is a
+    /// stranger here. The samples and the pictures have no account.
+    pub(crate) fn is_of_the_team(&self) -> bool {
+        !self.has_sign_in() || self.team.file.as_ref().is_some_and(|file| self.login.signed_in_id() == Some(file.account.as_str()))
+    }
+
+    /// The person who is signed in, as the signed list says.
+    pub(crate) fn team_me(&self) -> Option<(String, Role)> {
+        self.team.file.as_ref().filter(|_| self.is_of_the_team())?.me()
+    }
 }
 
 /// AzDrive's list of drives on this computer.
@@ -146,6 +157,9 @@ fn start(ws: &mut Ws, call: Call, place: Place, send: Vec<Change>, out: &mut Vec
 
 /// A look at the list of this workspace, with something to do in it.
 fn look(ws: &mut Ws, call: Call, out: &mut Vec<Effect>) {
+    if !ws.is_of_the_team() {
+        return;
+    }
     if let Some(place) = ws.team.file.as_ref().map(|file| file.place.clone()) {
         let send = changes(ws);
         start(ws, call, place, send, out);
@@ -217,7 +231,8 @@ fn join(ws: &mut Ws, out: &mut Vec<Effect>) {
         Ok(place) => {
             ws.team.problem = None;
             let code = Zeroizing::new(ws.drafts.team_code.trim().to_string());
-            start(ws, Call::Join { code }, place, Vec::new(), out);
+            let account = ws.login.signed_in_id().unwrap_or_default().to_string();
+            start(ws, Call::Join { code, account }, place, Vec::new(), out);
         }
         Err(words) => ws.team.problem = Some(words),
     }
@@ -234,31 +249,37 @@ fn own_numbers(ws: &mut Ws) {
 /// Puts the answer into the window and the workspace.
 pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     ws.team.busy = false;
-    let found = match answer.result {
+    // Whoever signed out meanwhile left nothing open: the list is taken, and no key, no code and no sheet comes back.
+    let is_locked = ws.has_sign_in() && ws.login.shown();
+    let mut found = match answer.result {
         Ok(found) => *found,
         Err(words) => {
-            ws.team.problem = Some(words);
+            ws.team.problem = Some(words).filter(|_| !is_locked);
             // The next look opens the space anew.
             ws.team.service = None;
             return Next::nothing();
         }
     };
     let before = ws.team.file.as_ref().filter(|_| !answer.begins).map(|file| file.state.clone()).unwrap_or_default();
-    let had = ws.team.file.replace(found.file);
-    ws.team.service = Some(found.service);
-    (ws.team.waits, ws.team.arrivals, ws.team.codes, ws.team.computers, ws.team.problem) = (found.waits, found.arrivals, found.codes, found.computers, found.problem);
+    ws.team.file = Some(found.file);
+    if is_locked {
+        found.code = None;
+    } else {
+        ws.team.service = Some(found.service);
+        (ws.team.waits, ws.team.arrivals, ws.team.codes, ws.team.computers, ws.team.problem) = (found.waits, found.arrivals, found.codes, found.computers, found.problem);
+    }
     let Some(file) = ws.team.file.clone() else { return Next::nothing() };
-    let mut asks: Vec<Id> = Vec::new();
+    let mut notice = None;
     if file.me().is_some() {
-        if had.is_none() && !file.state.members().is_empty() && ws.workspace.is_empty() {
+        // This computer sees the workspace for the first time.
+        if before.read == 0 {
             own_numbers(ws);
         }
-        let merged = before.merge(&file.state, &mut ws.workspace);
-        asks = merged.asks;
+        let mut merged = before.merge(&file.state, &found.sent, &mut ws.workspace);
+        merged.overtaken.extend(found.overtaken);
         if !found.undone.is_empty() {
             let keys: Vec<team::Key> = found.undone.iter().map(|(key, _)| key.clone()).collect();
             file.state.undo(&keys, &mut ws.workspace);
-            ws.notice = found.undone.first().map(|(_, why)| why.clone());
         }
         // The signed list says who the owner is. The mark of a workspace that somebody made for himself goes.
         if file.state.members().iter().any(|(_, role, _)| *role == Role::Owner) {
@@ -269,11 +290,13 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         for name in names {
             ws.domain_view(&name);
         }
+        let is_another = found.is_another.then(|| Words::new("azworkspace-team-put-back"));
+        notice = what_to_say(ws, &file.state, &merged).or(is_another).or_else(|| found.undone.first().map(|(_, why)| why.clone()));
     }
-    if let Some(server) = asks.first().and_then(|id| ws.workspace.server(id)) {
-        // The first contact with an address asks for its key: nothing of this computer goes there before.
-        ws.notice = Some(Words::new("azworkspace-team-moved").arg("name", &server.name));
+    if is_locked {
+        return Next::save();
     }
+    ws.notice = notice.or(ws.notice.take());
     if answer.begins {
         ws.close_sheet();
         ws.notice = Some(Words::new(if ws.team.waits { "azworkspace-team-joined" } else { "azworkspace-team-shared" }));
@@ -285,19 +308,46 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     Next::save()
 }
 
-/// The person here says which account he has: nobody else may.
+/// What the person here has to know of what the others changed, the most important first.
+fn what_to_say(ws: &Ws, state: &Team, merged: &Merged) -> Option<Words> {
+    let named = |key: &str, names: Vec<String>| (!names.is_empty()).then(|| Words::new(key).arg("name", names.join(", ")));
+    let servers = |ids: &[Id]| ids.iter().filter_map(|id| ws.workspace.server(id)).map(|server| server.name.clone()).collect::<Vec<String>>();
+    // The first contact with an address asks for its key: nothing of this computer goes there before.
+    if let Some(words) = named("azworkspace-team-moved", servers(&merged.asks)).or_else(|| named("azworkspace-team-other-key", servers(&merged.other_keys))) {
+        return Some(words);
+    }
+    let mut names: Vec<String> = merged.overtaken.iter().map(|key| state.name_of(key)).filter(|name| !name.is_empty()).collect();
+    names.sort();
+    names.dedup();
+    named("azworkspace-team-overtaken", names).or_else(|| (!merged.overtaken.is_empty()).then(|| Words::new("azworkspace-team-overtaken-rules")))
+}
+
+/// The person here says which account he has: nobody else may. Of several computers the first one says it, or they would take turns for ever.
 fn say_my_account(ws: &mut Ws, file: &TeamFile) {
-    let Some(account) = ws.login.signed_in_id().map(str::to_string) else { return };
-    let mine = ws.workspace.people.iter_mut().find(|person| person.member.as_deref() == Some(file.member.as_str()));
-    if let Some(person) = mine.filter(|person| person.account.as_deref() != Some(account.as_str())) {
-        person.account = Some(account);
+    if !ws.is_of_the_team() || ws.workspace.people.iter().any(|person| person.member.as_deref() != Some(file.member.as_str()) && person.account.as_deref() == Some(file.account.as_str())) {
+        return;
+    }
+    let is_only_one = |address: &str| ws.team.computers.iter().filter(|computer| computer.address == address).map(|computer| computer.own).eq([true]);
+    let Some(at) = ws.workspace.people.iter().position(|person| person.member.as_deref() == Some(file.member.as_str())) else { return };
+    let is_said = ws.workspace.people.get(at).is_some_and(|person| person.account.as_deref() == Some(file.account.as_str()) || (person.account.is_some() && !is_only_one(&person.address())));
+    if let Some(person) = ws.workspace.people.get_mut(at).filter(|_| !is_said && !file.account.is_empty()) {
+        person.account = Some(file.account.clone());
         ws.team.changed = true;
+    }
+}
+
+/// The file of the workspace is gone or was put aside, and the signed list is there: the workspace is what the list says.
+pub(crate) fn restore(ws: &mut Ws) {
+    let Some(state) = ws.team.file.as_ref().filter(|file| file.state.read > 0).map(|file| file.state.clone()) else { return };
+    if ws.unreadable.is_none() && ws.workspace.is_empty() {
+        own_numbers(ws);
+        state.put_all(&mut ws.workspace);
     }
 }
 
 /// Whether the timer looks now: the key of the account was proven in this run, and the list is a minute old, or the person here changed something.
 pub(crate) fn due(ws: &Ws, now: u64) -> bool {
-    if ws.team.file.is_none() || ws.team.busy || !matches!(ws.login.step, Step::SignedIn(_)) || !ws.services.gate.is_open() {
+    if ws.team.file.is_none() || !ws.is_of_the_team() || ws.team.busy || !matches!(ws.login.step, Step::SignedIn(_)) || !ws.services.gate.is_open() {
         return false;
     }
     let rested = now.saturating_sub(ws.team.asked_at);
