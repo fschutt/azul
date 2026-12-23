@@ -805,3 +805,19 @@ fn a_first_program_on_a_node_is_received_with_mode_0755_and_the_swap_keeps_that_
         assert_eq!(fs::metadata(bin.join("azci")).unwrap().permissions().mode() & 0o777, 0o755);
     }
 }
+
+#[test]
+fn update_all_leaves_an_ignored_node_alone_until_its_time_is_over() {
+    let store = scratch("left-alone");
+    record(&store, &[("box".to_string(), facts(BOX))], 1_000);
+    let alone = |name: &str, reference: &str, now: u64| left_alone(&store, name, reference, now).unwrap();
+    assert!(!alone("box", HERE, 2_000));
+    let mut ignores = BTreeMap::new();
+    ignores.insert("box".to_string(), ignore_entry(IgnoreMode::Build, BOX, HERE, 1_000).unwrap());
+    ignores.insert("far".to_string(), ignore_entry(IgnoreMode::Days(2), "", HERE, 1_000).unwrap());
+    save_ignores(&store, &ignores).unwrap();
+    assert!(alone("box", HERE, 2_000) && !alone("box", "0.1.0+gbbbbbbbbbbbb", 2_000), "this machine got another build");
+    assert!(alone("far", HERE, 2_000) && !alone("far", HERE, 1_000 + 49 * HOUR) && !alone("other", HERE, 2_000));
+    record(&store, &[("box".to_string(), facts("0.1.0+gaaaaaaaaaaaa"))], 3_000);
+    assert!(!alone("box", HERE, 4_000), "the node got another build");
+}
