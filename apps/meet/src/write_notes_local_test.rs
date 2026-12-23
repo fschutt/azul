@@ -9,7 +9,7 @@ use azul_localai::{
     summary::Source,
 };
 
-use crate::write_notes::{write_notes_checked, write_notes_here, Failure};
+use crate::write_notes::{write_notes_checked, write_notes_here, Failure, KeptWriter};
 
 const TRANSCRIPT: &str = concat!(
     r#"{"t0_us":1000000,"t1_us":4000000,"speaker":"Dana","text":"We will ship the new release on Friday after the final review."}"#,
