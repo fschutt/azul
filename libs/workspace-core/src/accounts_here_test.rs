@@ -92,6 +92,14 @@ fn an_account_that_goes_is_not_listed_and_a_line_with_a_strange_folder_is_not_re
     list.know(&anna, ACCOUNT_KEY_NAME, true, false);
     bad.public.key_id = "../../../somewhere".to_string();
     list.know(&bad, &account::own_entry("../../../somewhere"), false, true);
+    // Mallory's own keys under the id of Ben, in the list and in a folder
+    let mut forged = made();
+    let ben = made();
+    forged.public.key_id = ben.key_id().to_string();
+    list.know(&forged, &account::own_entry(ben.key_id()), false, true);
+    let folder = folder_of(dir.path(), ben.key_id());
+    std::fs::create_dir_all(&folder).expect("a folder");
+    account::save_file(&folder, &forged, &Limits::default()).expect("saved");
     list.removes(anna.key_id());
     list.save(dir.path(), &Limits::default()).expect("saved");
     let mut list = AccountsHere::load(dir.path());

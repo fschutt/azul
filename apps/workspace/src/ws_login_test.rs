@@ -17,7 +17,7 @@ fn required() -> LoginUi {
 
 fn job(doing: Doing, file: Option<AccountFile>, keyring: Arc<dyn KeyringStore>, dir: &TempDir) -> Job {
     let home = dir.path().to_path_buf();
-    Job { doing, file, keyring, quiet: None, entry: ACCOUNT_KEY_NAME.to_string(), pause: Duration::ZERO, home: home.clone(), dir: home, now: NOW, any_account: false, is_first: true, recover: None, going: Vec::new(), stop: Stop::default() }
+    Job { doing, file, quiet: keyring.clone(), asking: Asking::User, keyring, entry: ACCOUNT_KEY_NAME.to_string(), pause: Duration::ZERO, home: home.clone(), dir: home, now: NOW, any_account: false, is_first: true, recover: None, going: Vec::new(), stop: Stop::default() }
 }
 
 /// Who signed in by `job`, or why nobody did.
@@ -191,10 +191,17 @@ fn a_clock_that_is_set_back_does_not_make_the_session_longer() {
     let signed_in = expires_at - 8 * hour;
     assert_eq!(st.pass_time(dir.path(), signed_in, start), Session::Runs);
     let right = |after: u64| signed_in - 5 * hour + after;
+    assert!(dir.path().join(account::SIGNED_IN_FILE).exists());
     assert_eq!(st.pass_time(dir.path(), right(7 * hour), start + Duration::from_secs(7 * hour)), Session::Runs);
+    assert!(!dir.path().join(account::SIGNED_IN_FILE).exists(), "the next start would take the time of day for the truth");
     assert_eq!(st.pass_time(dir.path(), right(8 * hour), start + Duration::from_secs(8 * hour)), Session::Ended, "whatever the clock says");
     assert!(st.shown() && !dir.path().join(account::SIGNED_IN_FILE).exists());
     assert_eq!(st.pass_time(dir.path(), right(8 * hour), start), Session::None);
+
+    // set back before the first look, while the system still asked for the key
+    let mut st = LoginUi { required: true, step: Step::Remembered, session_expires_at: Some(expires_at), ..LoginUi::default() };
+    assert_eq!(st.pass_time(dir.path(), right(0), start), Session::Runs);
+    assert_eq!(st.pass_time(dir.path(), right(8 * hour), start + Duration::from_secs(8 * hour)), Session::Ended, "never longer than the most");
 }
 
 #[test]

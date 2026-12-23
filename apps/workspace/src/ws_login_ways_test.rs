@@ -528,3 +528,62 @@ fn details_and_the_log_say_the_step_and_what_the_system_said() {
     let key = mac.peek(ACCOUNT_KEY_NAME).unwrap();
     assert!(!log.contains(&id) && !log.contains(&key), "{log}");
 }
+
+/// The person gives up, and answers the question of the system after it: what it brings is not kept for the next one who sits here.
+#[test]
+fn what_a_question_brings_after_cancel_is_not_kept() {
+    let _english = crate::l10n::in_english();
+    let (mac, home, mut ws, id) = asks("ways-not-kept");
+    mac.person(Person::AllowsOnce);
+    let quiet = begin(&mut ws, login(LoginAct::LogIn)).unwrap();
+    let asking = arrives(&mut ws, quiet).unwrap();
+    let (turn, answer) = (ws.turn, crate::ws_jobs::run(asking, &Limits::default()));
+    press(&mut ws, login(LoginAct::Cancel));
+    crate::ws_jobs::answered(&mut ws, Some(turn), answer);
+    assert!(!is_remembered(&home) && !ws.services.gate.is_open());
+    assert_eq!(mac.questions(), 1);
+    press(&mut ws, login(LoginAct::LogIn));
+    assert_eq!((ws.login.signed_in_id(), mac.questions()), (Some(id.as_str()), 2), "asked anew");
+}
+
+/// The window has gone to another account when the answer comes: the first one is not signed in at the next start.
+#[test]
+fn an_answer_for_the_account_of_before_signs_nobody_in_at_the_next_start() {
+    let _english = crate::l10n::in_english();
+    let (mac, home) = (Mac::new(), TempDir::new("ways-older-turn"));
+    let mut ws = mac.start(&home);
+    let anna = create(&mut ws);
+    press(&mut ws, login(LoginAct::SignOut));
+    let berta = create(&mut ws);
+    press(&mut ws, login(LoginAct::SignOut));
+    press(&mut ws, login(LoginAct::Choose(anna)));
+    let job = begin(&mut ws, login(LoginAct::LogIn)).unwrap();
+    let (turn, answer) = (ws.turn, crate::ws_jobs::run(job, &Limits::default()));
+    assert!(is_remembered(&home), "the work was done before anybody gave up");
+    press(&mut ws, login(LoginAct::Cancel));
+    press(&mut ws, login(LoginAct::Choose(berta)));
+    assert_ne!(ws.turn, turn);
+    assert!(crate::ws_jobs::answered(&mut ws, Some(turn), answer).jobs.is_empty());
+    assert!(ws.login.shown() && !is_remembered(&home));
+    assert!(mac.start(&home).login.shown());
+}
+
+/// Two windows make the first account of a computer in the same moment: one of them does, and no key is written over another.
+#[test]
+fn two_first_accounts_at_once_are_one_account() {
+    let (mac, home) = (Mac::new(), TempDir::new("ways-at-once"));
+    let mut jobs = Vec::new();
+    for _ in 0..2 {
+        let Some(crate::ws_jobs::WsJob::Login(job)) = begin(&mut mac.start(&home), login(LoginAct::Create)) else { panic!("no job") };
+        jobs.push(*job);
+    }
+    let answers: Vec<_> = jobs.into_iter().map(|job| std::thread::spawn(move || crate::ws_login::run(job, &Limits::default()))).collect();
+    for answer in answers {
+        let _done = answer.join().unwrap();
+    }
+    let mut ws = mac.start(&home);
+    press(&mut ws, login(LoginAct::SignOut));
+    press(&mut ws, login(LoginAct::LogIn));
+    assert!(ws.login.signed_in(), "the key is the one of the account that is listed: {}", step_words(&ws));
+    assert_eq!(ws.login.accounts.all().count(), 1);
+}

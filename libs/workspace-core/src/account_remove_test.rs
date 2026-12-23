@@ -97,8 +97,49 @@ fn what_was_cut_off_goes_on_at_the_next_start() {
     // the program was ended here
     let accounts = AccountsHere::load(dir.path());
     assert!(accounts.get(&first).is_none() && accounts.going().count() == 1);
-    go_on(dir.path(), &accounts);
+    {
+        // another window is at it still: it may end with an account that stays
+        let _turn = turn(dir.path(), Duration::ZERO).expect("the turn");
+        go_on(dir.path());
+        assert!(dir.path().join("account.json").exists() && dir.path().join("workspace.json").exists());
+    }
+    go_on(dir.path());
     assert!(!dir.path().join("account.json").exists() && !dir.path().join("workspace.json").exists());
     let accounts = is_gone(dir.path(), &first, &Limits::default()).expect("written");
     assert_eq!((accounts.going().count(), accounts.all().count()), (0, 1));
+}
+
+/// A list as an earlier version wrote it says of no account that it is not at home.
+#[test]
+fn an_account_of_an_older_list_takes_no_files_of_the_one_at_home() {
+    let (dir, _accounts, first, second, _store) = home("remove-older-list");
+    let path = dir.path().join(crate::accounts_here::FILE);
+    let mut list: serde_json::Value = serde_json::from_slice(&fs::read(&path).expect("read")).expect("json");
+    for known in list["accounts"].as_array_mut().expect("a list") {
+        known.as_object_mut().expect("a line").remove("is_apart");
+    }
+    fs::write(&path, serde_json::to_vec(&list).expect("json")).expect("written");
+    let accounts = AccountsHere::load(dir.path());
+    let is_apart = |id: &str| accounts.get(id).map(|known| known.is_apart);
+    assert_eq!((is_apart(&first), is_apart(&second)), (Some(false), Some(true)));
+    let before = names(dir.path());
+    remove_files(dir.path(), accounts.get(&second).expect("known")).expect("removed");
+    assert_eq!(names(dir.path()), before);
+    // and a line that says the wrong thing takes nothing either
+    let wrong = Known { is_apart: false, ..accounts.get(&second).expect("known").clone() };
+    remove_files(dir.path(), &wrong).expect("nothing to do");
+    assert_eq!(names(dir.path()), before);
+}
+
+#[test]
+fn the_older_recovery_file_of_another_account_stays() {
+    let (dir, accounts, first, second, store) = home("remove-older-code");
+    let older = |id: &str, entry: &str, now: u64| {
+        with_code(dir.path(), &store, id, entry);
+        recovery::put_aside(dir.path(), now).expect("aside").expect("a name")
+    };
+    let (his, hers) = (older(&first, ACCOUNT_KEY_NAME, 1), older(&second, &own_entry(&second), 2));
+    fs::remove_file(dir.path().join(recovery::FILE)).expect("removed");
+    remove_files(dir.path(), accounts.get(&first).expect("known")).expect("removed");
+    assert!(!dir.path().join(his).exists() && dir.path().join(hers).exists());
 }

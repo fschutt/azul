@@ -7,10 +7,12 @@
 //! The file of the recovery code stays, in the folder the account has beside the first one. It is sealed with the code, and without it the
 //! code on the paper would open nothing.
 
-use std::{fs, path::Path};
+use std::{fs, path::Path, time::Duration};
+
+use azul_storage::lock::{HeldLock, LockDir, LockError};
 
 use crate::{
-    account,
+    account::{self, AccountFile},
     accounts_here::{folder_of, folders, AccountsHere, Known},
     limits::Limits,
     recovery,
@@ -45,9 +47,22 @@ static OURS: [&str; 23] = [
     "account.json",
 ];
 
-/// How the names begin and end that hold something: the domain that moves, a zone or a dashboard that was saved, the time of an older
-/// recovery file.
-static OURS_LIKE: [(&str, &str); 5] = [("move-", ".json"), ("", ".zone"), ("dashboard-", ".json"), ("recovery-until-", ".json"), ("workspace.json.", "")];
+/// How the names begin and end that hold something: the domain that moves, a zone or a dashboard that was saved.
+static OURS_LIKE: [(&str, &str); 4] = [("move-", ".json"), ("", ".zone"), ("dashboard-", ".json"), ("workspace.json.", "")];
+
+fn is_like(name: &str, (start, end): (&str, &str)) -> bool {
+    name.starts_with(start) && name.ends_with(end)
+}
+
+/// The turn of whoever removes an account of the home folder `home` or brings one back: one at a time, over all windows and programs of this
+/// computer. `wait`: how long another one is waited for.
+///
+/// # Errors
+///
+/// When another one has it still, or the lock cannot be made.
+pub fn turn(home: &Path, wait: Duration) -> Result<HeldLock, LockError> {
+    LockDir::new(home).lock_best_effort("accounts-here", wait)
+}
 
 fn failed(path: &Path) -> Words {
     Words::new("azworkspace-forget-files").arg("path", path.display())
@@ -70,18 +85,24 @@ fn remove(path: &Path) -> Outcome<()> {
 ///
 /// `azworkspace-forget-files` with the first path that cannot be removed.
 pub fn remove_files(home: &Path, known: &Known) -> Outcome<()> {
-    let dir = known.dir_in(home);
-    account::forget(&dir)?;
     let own = folder_of(home, known.id());
-    if !known.is_apart {
-        let file = recovery::load(home).ok().flatten().filter(|file| file.is_of(&known.account.public));
-        if file.is_some() {
+    // whatever the list says: where the file of another account lies, the files are that one's
+    let is_his = |file: &AccountFile| file.key_id() == known.id();
+    let is_at_home = !known.is_apart && account::load_file(home).as_ref().is_none_or(is_his);
+    account::forget(if is_at_home { home } else { own.as_path() })?;
+    if is_at_home {
+        let is_of_him = |name: &str| recovery::load_named(home, name).ok().flatten().is_some_and(|file| file.is_of(&known.account.public));
+        if is_of_him(recovery::FILE) {
             fs::create_dir_all(&own).map_err(|_| failed(&own))?;
             fs::rename(home.join(recovery::FILE), own.join(recovery::FILE)).map_err(|_| failed(&own))?;
         }
         let names = fs::read_dir(home).map_err(|_| failed(home))?.flatten().filter_map(|entry| entry.file_name().into_string().ok());
-        for name in names.filter(|name| OURS_LIKE.iter().any(|(start, end)| name.starts_with(start) && name.ends_with(end))) {
-            remove(&home.join(name))?;
+        for name in names {
+            // the file of an older code may be the only way back of another account that was here
+            let is_older = is_like(&name, ("recovery-until-", ".json"));
+            if OURS_LIKE.iter().any(|like| is_like(&name, *like)) || (is_older && is_of_him(&name)) {
+                remove(&home.join(name))?;
+            }
         }
         return OURS.iter().try_for_each(|name| remove(&home.join(name)));
     }
@@ -98,9 +119,14 @@ pub fn remove_files(home: &Path, known: &Known) -> Outcome<()> {
 }
 
 /// The files of the accounts whose removal was cut off go now, at the start of the program. Their keys go at the next press that opens the
-/// keyring: nothing asks the system for a key by itself.
-pub fn go_on(home: &Path, accounts: &AccountsHere) {
-    for known in accounts.going() {
+/// keyring: nothing asks the system for a key by itself. A removal that another window is at this moment is left to it: it may still end with
+/// an account that stays.
+pub fn go_on(home: &Path) {
+    if AccountsHere::load(home).going().next().is_none() {
+        return;
+    }
+    let Ok(_turn) = turn(home, Duration::ZERO) else { return };
+    for known in AccountsHere::load(home).going() {
         let _next_time = remove_files(home, known);
     }
 }

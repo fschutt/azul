@@ -228,11 +228,11 @@ fn half_a_way_back_does_not_look_like_a_whole_one() {
     let code = write_down(&mut anna(&mac, &dir));
     let (shared, owner) = (Arc::new(MemoryKeyring::new()), Arc::new(MemoryKeyring::new()));
     let broken = Keyrings { shared: shared.clone(), owner: Arc::new(Full(owner.clone())), ci: None };
-    assert!(restore(dir.path(), dir.path(), &code, &broken).is_err());
+    assert!(restore(dir.path(), dir.path(), &code, &broken, &broken, Asking::User).is_err());
     assert_eq!(shared.get(ACCOUNT_KEY_NAME).unwrap(), None);
     let whole = Keyrings { owner: owner.clone(), ..broken };
     owner.set(azproxy::keychain::CONTROL_ITEM, "of another program").unwrap();
-    let said = restore(dir.path(), dir.path(), &code, &whole).unwrap().unwrap();
+    let said = restore(dir.path(), dir.path(), &code, &whole, &whole, Asking::User).unwrap().unwrap();
     assert_eq!((said.key.as_str(), said.get("keys")), ("azworkspace-recovery-not-back", Some(azproxy::keychain::CONTROL_ITEM)));
     assert_eq!(owner.get(azproxy::keychain::CONTROL_ITEM).unwrap().as_deref(), Some("of another program"), "it is not replaced");
     assert!(shared.get(ACCOUNT_KEY_NAME).unwrap().is_some());
@@ -397,4 +397,47 @@ fn a_window_that_shows_an_older_account_removes_no_key() {
     press(&mut old, Act::Login(LoginAct::ForgetNow));
     assert_eq!(mac.shared.get(ACCOUNT_KEY_NAME).unwrap(), Some(key));
     assert!(old.login.shown() && old.login.accounts.get(&made).is_some(), "it shows who is here now");
+}
+
+/// What lies in the entry of the account and is no key is put aside, each time under a name of its own.
+#[test]
+fn two_keys_nobody_can_read_are_both_kept() {
+    let (mac, dir) = (Computer::new(), TempDir::new("recovery-unreadable"));
+    let code = write_down(&mut anna(&mac, &dir));
+    let shared = Arc::new(MemoryKeyring::new());
+    let keyrings = Keyrings { shared: shared.clone(), owner: Arc::new(MemoryKeyring::new()), ci: None };
+    for damaged in ["no key", "no key either"] {
+        shared.set(ACCOUNT_KEY_NAME, damaged).unwrap();
+        let _said = restore(dir.path(), dir.path(), &code, &keyrings, &keyrings, Asking::Never).unwrap();
+    }
+    let kept = shared.names().into_iter().filter(|name| name.contains("unreadable")).count();
+    assert_eq!(kept, 2);
+}
+
+/// A key the system does not show without a question: the page says first what comes, and until then nothing is changed.
+#[test]
+fn the_way_back_asks_nothing_that_was_not_announced() {
+    struct Asks;
+    impl KeyringStore for Asks {
+        fn get(&self, _key: &str) -> Result<Option<String>, KeyringError> {
+            Err(KeyringError::NotAsked)
+        }
+        fn set(&self, _key: &str, _secret: &str) -> Result<(), KeyringError> {
+            Err(KeyringError::NotAsked)
+        }
+        fn delete(&self, _key: &str) -> Result<(), KeyringError> {
+            Err(KeyringError::NotAsked)
+        }
+    }
+    let (mac, dir) = (Computer::new(), TempDir::new("recovery-announced"));
+    let code = write_down(&mut anna(&mac, &dir));
+    let (shared, owner) = (Arc::new(MemoryKeyring::new()), Arc::new(MemoryKeyring::new()));
+    let keyrings = Keyrings { shared: shared.clone(), owner: owner.clone(), ci: None };
+    let quiet = Keyrings { shared: Arc::new(Asks), owner: Arc::new(Asks), ci: None };
+    assert!(matches!(restore(dir.path(), dir.path(), &code, &keyrings, &quiet, Asking::Never), Err(NotBack::HasToAsk(KeyringError::NotAsked))));
+    assert!(shared.names().is_empty() && owner.names().is_empty());
+    // announced: the account is back, and no other entry is asked about
+    let said = restore(dir.path(), dir.path(), &code, &keyrings, &quiet, Asking::User).unwrap().unwrap();
+    assert_eq!(said.key, "azworkspace-recovery-not-back");
+    assert!(shared.get(ACCOUNT_KEY_NAME).unwrap().is_some());
 }

@@ -8,7 +8,7 @@
 //! the recovery code is typed. Then comes the one question, and then the key, the sign-in and the files of the account go. Who cannot log in
 //! removes nothing: the account stays in the list, and a new one can always be made beside it.
 
-use std::{path::PathBuf, sync::Arc, time::{Duration, Instant}};
+use std::{path::{Path, PathBuf}, sync::Arc, time::{Duration, Instant}};
 
 use azul::{
     callbacks::DropDownOnChoiceChangeCallbackType,
@@ -116,10 +116,12 @@ impl Stage {
 pub(crate) enum Stays {
     /// Nobody showed that it is his: as at a login.
     NoLogin(Refusal),
-    /// The keyring did not remove the key, or does not say whether it did.
+    /// The keyring did not remove the key, and it is there: what it said.
     KeyKept(KeyringError),
     /// The keyring says that it removed the key, and it is there.
     KeyThere,
+    /// Another window removes an account this moment, or brings one back.
+    NotItsTurn,
     /// The mark that the account goes could not be written: nothing was begun.
     NotMarked(Words),
     /// The list of this computer does not have the account.
@@ -136,6 +138,7 @@ impl Stays {
             Stays::KeyKept(KeyringError::LockedOut) => Refusal::LockedOut.words(),
             Stays::KeyKept(KeyringError::Denied | KeyringError::NotAsked | KeyringError::Deferred | KeyringError::Unavailable | KeyringError::Failed(_))
             | Stays::KeyThere
+            | Stays::NotItsTurn
             | Stays::NotListed => Words::new("azworkspace-forget-failed"),
             Stays::NotMarked(words) => words.clone(),
         }
@@ -146,18 +149,93 @@ impl Stays {
         match self {
             Stays::NoLogin(refusal) => refusal.code(),
             Stays::NotMarked(words) => words.key.clone(),
-            reason => format!("{reason:?}"),
+            Stays::KeyKept(_) | Stays::KeyThere | Stays::NotItsTurn | Stays::NotListed => format!("{self:?}"),
         }
     }
 }
 
-/// What is left of an account whose key is gone.
+/// What is left of an account that is not listed any more. The next start and the next press go on with it.
 #[must_use]
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Left {
+pub(crate) enum Left {
     Nothing,
-    /// A file, or its line in the list. It goes at the next start: what the person has to know of it.
-    Rest(Words),
+    /// A file could not be removed: which one.
+    File(Words),
+    /// Everything is gone but its line in the list.
+    Line(Words),
+    /// The keyring refused to remove the key: what it said. Whether the key is there is not known, or it is.
+    Key(KeyringError),
+    /// The keyring says that it removed the key, and it is there.
+    KeyThere,
+    /// The key could not be removed, nor the mark that the account goes: it goes at the next press.
+    Everything(Words),
+}
+
+impl Left {
+    /// The sentence the person reads.
+    fn words(self) -> Words {
+        match self {
+            Left::Nothing => Words::new("azworkspace-forget-done"),
+            Left::File(words) | Left::Line(words) | Left::Everything(words) => words,
+            Left::Key(_) | Left::KeyThere => Words::new("azworkspace-forget-key-left"),
+        }
+    }
+
+    /// The line of the log.
+    pub(crate) fn code(&self) -> String {
+        match self {
+            Left::Nothing => String::from("done"),
+            Left::File(words) => format!("a file is left: {}", words.key),
+            Left::Line(words) => format!("its line in the list is left: {}", words.key),
+            Left::Key(error) => format!("the files are gone, the key may be there: {error:?}"),
+            Left::KeyThere => String::from("the files are gone, the key is there"),
+            Left::Everything(words) => format!("the key is there, and so is the mark that it goes: {}", words.key),
+        }
+    }
+}
+
+/// What lies in the entry of the key of an account.
+#[must_use]
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Holds {
+    Nothing,
+    /// The key of the account.
+    His,
+    /// The key of another account.
+    Another,
+    /// Something that is no key.
+    Damaged,
+    /// The keyring did not say.
+    NotKnown(KeyringError),
+}
+
+/// What `keyring` has in the entry of the account `id`.
+fn holds(keyring: &dyn KeyringStore, id: &str) -> Holds {
+    match keyring.get(ACCOUNT_KEY_NAME).map(|key| key.map(Zeroizing::new)) {
+        Ok(None) => Holds::Nothing,
+        Ok(Some(key)) => match keys_of_text(&Secret::new(&key)) {
+            Ok(keys) if keys.verify_keys().bundle_id().to_hex() == id => Holds::His,
+            Ok(_) => Holds::Another,
+            Err(_) => Holds::Damaged,
+        },
+        Err(error) => Holds::NotKnown(error),
+    }
+}
+
+/// What became of the key of an account that goes.
+#[must_use]
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Key {
+    /// It is not in the keyring any more, or it was not there.
+    Gone,
+    /// What lies in the entry is not the key of this account: it stays, whatever it is.
+    Foreign,
+    /// The keyring says that it removed it, and it is there.
+    There,
+    /// The keyring did not remove it, and it is there.
+    Kept(KeyringError),
+    /// The keyring refused, and does not say whether it is there.
+    NotKnown(KeyringError),
 }
 
 /// The first letters of an account: what it is called until it has a name.
@@ -271,7 +349,16 @@ enum What {
     Prove,
     ProveByCode(Zeroizing<String>),
     /// The person showed that the account is his, and said yes.
-    Remove,
+    Remove(By),
+}
+
+/// How the person showed that the account is his.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum By {
+    /// The key in its entry is the one of the account.
+    Key,
+    /// The recovery code. What lies in the entry was not looked at.
+    Code,
 }
 
 /// Work on one account of this computer.
@@ -314,9 +401,8 @@ impl Came {
             Came::Relabelled => String::from("done"),
             Came::LabelWaits(why) => format!("the label of the key waits for the next login: {why:?}"),
             Came::HasToAsk(error) => format!("the system has to ask for the key: {error}"),
+            Came::Gone(left) => left.code(),
             Came::IsHis(way_back) => format!("the account is the person's; the recovery code: {way_back:?}"),
-            Came::Gone(Left::Nothing) => String::from("done"),
-            Came::Gone(Left::Rest(words)) => format!("the key is gone, the rest goes at the next start: {}", words.key),
             Came::Refused(stays) => stays.code(),
             Came::Stopped => String::from("given up"),
         }
@@ -348,7 +434,7 @@ pub(crate) fn run(job: &Job, limits: &Limits) -> Answer {
             Ok(()) => is_his(job),
             Err(words) => Came::Refused(Stays::NoLogin(Refusal::Code(words))),
         }),
-        What::Remove => ("remove", remove(job, limits)),
+        What::Remove(by) => ("remove", remove(job, *by, limits)),
     };
     log::note(&job.home, what, &id, &came.code());
     Answer { id, accounts: AccountsHere::load(&job.home), came, stop: job.stop.clone() }
@@ -378,18 +464,14 @@ fn prove(job: &Job) -> Came {
         return Came::Stopped;
     }
     let refused = |refusal| Came::Refused(Stays::NoLogin(refusal));
-    let found = if job.asks { job.keyring.get(ACCOUNT_KEY_NAME) } else { job.quiet.get(ACCOUNT_KEY_NAME) };
-    let key = match found {
-        Ok(Some(key)) => Zeroizing::new(key),
-        Ok(None) => return refused(Refusal::KeyGone),
+    match holds(if job.asks { job.keyring.as_ref() } else { job.quiet.as_ref() }, job.account.key_id()) {
+        Holds::His => is_his(job),
+        Holds::Nothing => refused(Refusal::KeyGone),
+        Holds::Another => refused(Refusal::OtherKey),
+        Holds::Damaged => refused(Refusal::KeyDamaged),
         // whatever the reason is: the read that may ask is tried, and its answer counts
-        Err(error) if !job.asks => return Came::HasToAsk(error),
-        Err(error) => return refused(Refusal::of(error, Doing::LogIn)),
-    };
-    match keys_of_text(&Secret::new(&key)) {
-        Ok(keys) if keys.verify_keys().bundle_id().to_hex() == job.account.key_id() => is_his(job),
-        Ok(_) => refused(Refusal::OtherKey),
-        Err(_) => refused(Refusal::KeyDamaged),
+        Holds::NotKnown(error) if !job.asks => Came::HasToAsk(error),
+        Holds::NotKnown(error) => refused(Refusal::of(error, Doing::LogIn)),
     }
 }
 
@@ -397,53 +479,134 @@ fn is_his(job: &Job) -> Came {
     Came::IsHis(crate::ws_recovery::way_back(&job.dir, &job.account, job.quiet.as_ref()))
 }
 
-/// Removes the key of the account from the keyring. `quiet` looks whether it is really gone, and asks nobody.
-pub(crate) fn remove_key(keyring: &dyn KeyringStore, quiet: Option<&dyn KeyringStore>) -> Result<(), Stays> {
-    keyring.delete(ACCOUNT_KEY_NAME).map_err(Stays::KeyKept)?;
-    match quiet.map(|quiet| quiet.get(ACCOUNT_KEY_NAME)) {
-        None | Some(Ok(None)) => Ok(()),
+/// Removes the key of the account from the keyring. `quiet` looks what is there after it, and asks nobody: an error can come from what is
+/// noted beside the key, when the key itself is gone.
+fn remove_key(keyring: &dyn KeyringStore, quiet: &dyn KeyringStore) -> Key {
+    let removed = keyring.delete(ACCOUNT_KEY_NAME);
+    let there = quiet.get(ACCOUNT_KEY_NAME).map(|key| key.map(Zeroizing::new));
+    match (removed, there) {
+        // the second: it says that it removed the key, and nothing speaks against it
+        (_, Ok(None)) | (Ok(()), Err(KeyringError::Denied | KeyringError::Deferred | KeyringError::Closed | KeyringError::WrongPassword | KeyringError::LockedOut | KeyringError::Unavailable | KeyringError::Failed(_))) => Key::Gone,
         // the system would have to ask before it hands it out: it is there
-        Some(Ok(Some(_)) | Err(KeyringError::NotAsked)) => Err(Stays::KeyThere),
-        Some(Err(error)) => Err(Stays::KeyKept(error)),
+        (Ok(()), Ok(Some(_)) | Err(KeyringError::NotAsked)) => Key::There,
+        (Err(error), Ok(Some(_)) | Err(KeyringError::NotAsked)) => Key::Kept(error),
+        (Err(error), Err(_)) => Key::NotKnown(error),
     }
+}
+
+/// How long the turn of another window is waited for ([`account_remove::turn`]).
+pub(crate) const TURN: Duration = Duration::from_secs(5);
+
+/// Whether the key in the entry of the account goes with it.
+#[must_use]
+enum Whose {
+    /// It is the account's.
+    His,
+    /// It is another one's, or nobody knows what it is.
+    Foreign,
+    /// Nobody knows before the system asked, or the person did not let it be seen.
+    NotKnown(Came),
+}
+
+/// Whose key lies in the entry of `known`. Who showed the key showed that it is his. With the recovery code it is looked at first: the entry
+/// may hold the key of another account by now.
+fn whose(job: &Job, known: &Known, by: By) -> Whose {
+    let id = known.id();
+    let of = |found| match found {
+        Holds::Nothing | Holds::His => Ok(Whose::His),
+        Holds::Another | Holds::Damaged => Ok(Whose::Foreign),
+        Holds::NotKnown(error) => Err(error),
+    };
+    let asked = |error: KeyringError| match by {
+        By::Key => Whose::His,
+        // the name of an entry of its own is made of the id of its key
+        By::Code if known.entry == account::own_entry(id) => Whose::His,
+        By::Code if !job.asks => Whose::NotKnown(Came::HasToAsk(error)),
+        By::Code => of(holds(job.keyring.as_ref(), id)).unwrap_or_else(|error| Whose::NotKnown(Came::Refused(Stays::NoLogin(Refusal::of(error, Doing::LogIn))))),
+    };
+    of(holds(job.quiet.as_ref(), id)).unwrap_or_else(asked)
 }
 
 /// The account goes: first the mark that it does, then its key, then its files, then its line in the list. A key that cannot be removed leaves
 /// everything as it is. When the program is ended in the middle, the next start goes on ([`account_remove::go_on`]).
-fn remove(job: &Job, limits: &Limits) -> Came {
+fn remove(job: &Job, by: By, limits: &Limits) -> Came {
+    std::thread::sleep(job.pause);
     let id = job.account.key_id();
-    let mut accounts = AccountsHere::load(&job.home);
-    let Some(known) = accounts.get(id).cloned() else { return Came::Refused(Stays::NotListed) };
+    let Ok(_turn) = account_remove::turn(&job.home, TURN) else { return Came::Refused(Stays::NotItsTurn) };
+    let Some(known) = AccountsHere::load(&job.home).get(id).cloned() else { return Came::Refused(Stays::NotListed) };
     if job.stop.is_set() {
         return Came::Stopped;
     }
+    let is_his = match whose(job, &known, by) {
+        Whose::His => true,
+        Whose::Foreign => false,
+        Whose::NotKnown(came) => return came,
+    };
     let way_back = crate::ws_recovery::way_back(&job.dir, &job.account, job.quiet.as_ref());
+    // the last moment of "Cancel": the system may have asked in between
+    if job.stop.is_set() {
+        return Came::Stopped;
+    }
+    let mut accounts = AccountsHere::load(&job.home);
     accounts.removes(id);
     if let Err(words) = accounts.save(&job.home, limits) {
         return Came::Refused(Stays::NotMarked(words));
     }
-    if let Err(stays) = remove_key(job.keyring.as_ref(), Some(job.quiet.as_ref())) {
+    let key = if is_his { remove_key(job.keyring.as_ref(), job.quiet.as_ref()) } else { Key::Foreign };
+    let stays = match key {
+        Key::Gone | Key::Foreign | Key::NotKnown(_) => None,
+        Key::There => Some(Stays::KeyThere),
+        Key::Kept(ref error) => Some(Stays::KeyKept(error.clone())),
+    };
+    if let Some(stays) = stays {
+        // the list as it is now: another window may have written it while the system asked
+        let mut accounts = AccountsHere::load(&job.home);
         accounts.keeps(id);
         return match accounts.save(&job.home, limits) {
             Ok(()) => Came::Refused(stays),
-            // the mark could not be taken away again: the removal goes on at the next start
-            Err(words) => Came::Gone(Left::Rest(words)),
+            Err(words) => Came::Gone(Left::Everything(words)),
         };
     }
     match way_back {
         // the file of the code stays here, and this says which code is its
         WayBack::Works | WayBack::NotKnown => {}
+        // the note of another account's code lies beside its key
+        WayBack::None if !is_his => {}
         WayBack::None => {
             let _only_a_date = job.keyring.delete(NEWEST);
         }
     }
-    if let Err(words) = account_remove::remove_files(&job.home, &known) {
-        return Came::Gone(Left::Rest(words));
+    Came::Gone(rest(&job.home, &known, key, limits))
+}
+
+/// The files of an account that is marked, then its line in the list: the line stays as long as anything is left.
+fn rest(home: &Path, known: &Known, key: Key, limits: &Limits) -> Left {
+    if let Err(words) = account_remove::remove_files(home, known) {
+        return Left::File(words);
     }
-    match account_remove::is_gone(&job.home, id, limits) {
-        Ok(_) => Came::Gone(Left::Nothing),
-        Err(words) => Came::Gone(Left::Rest(words)),
+    match key {
+        Key::There => return Left::KeyThere,
+        Key::Kept(error) | Key::NotKnown(error) => return Left::Key(error),
+        Key::Gone | Key::Foreign => {}
     }
+    match account_remove::is_gone(home, known.id(), limits) {
+        Ok(_) => Left::Nothing,
+        Err(words) => Left::Line(words),
+    }
+}
+
+/// Goes on with the removal of `known`, which is marked: it was cut off. `quiet`, its keyring, asks nobody. The mark was written only after it
+/// was seen that the key is his, so the key goes, unless another account has the entry by now. The caller has the turn
+/// ([`account_remove::turn`]).
+pub(crate) fn goes_on(home: &Path, known: &Known, quiet: &dyn KeyringStore, limits: &Limits) -> Left {
+    let is_taken = AccountsHere::load(home).all().any(|other| other.entry == known.entry);
+    let key = match holds(quiet, known.id()) {
+        Holds::Nothing => Key::Gone,
+        Holds::Another | Holds::Damaged => Key::Foreign,
+        Holds::His | Holds::NotKnown(_) if is_taken => Key::Foreign,
+        Holds::His | Holds::NotKnown(_) => remove_key(quiet, quiet),
+    };
+    rest(home, known, key, limits)
 }
 
 // ---- the buttons ----
@@ -524,7 +687,7 @@ fn removing(ws: &mut Ws, act: LoginAct, out: &mut Vec<Effect>) {
             if ws.login.signed_in_id() == Some(id.as_str()) {
                 sign_out_first(ws);
             }
-            send(ws, What::Remove, During::Going, out);
+            send(ws, What::Remove(if is_by_code { By::Code } else { By::Key }), During::Going, out);
         }
         LoginAct::ForgetCodeFirst if matches!(stage, Stage::Sure(_)) => code_first(ws, &id, out),
         _ => {}
@@ -561,8 +724,11 @@ fn by_code(ws: &mut Ws, out: &mut Vec<Effect>) {
 fn job(ws: &Ws, what: What, asks: bool, stop: Stop) -> Option<Job> {
     let known = ws.login.accounts.get(&ws.accounts_ui.removal.as_ref()?.id)?;
     let _opened = ws.services.gate.open("remove an account");
-    // what this program remembers of the key is no proof: the system is asked again
-    ws.services.gate.forget(&known.entry);
+    match what {
+        // what this program remembers of the key is no proof: the system is asked again
+        What::Prove => ws.services.gate.forget(&known.entry),
+        What::Relabel | What::ProveByCode(_) | What::Remove(_) => {}
+    }
     let dir = known.dir_in(&ws.home);
     let services = ws.services.at(&dir, &known.entry);
     introduce(services.keyring.as_ref(), &ws.login.accounts, known.id());
@@ -597,13 +763,39 @@ fn stop(ws: &mut Ws) {
     }
 }
 
-/// The page or the sheet of the removal closes: nothing goes any more that did not go yet.
+/// The page or the sheet of the removal closes: nothing goes any more that did not go yet, and what was read for it is forgotten.
 pub(crate) fn closed(ws: &mut Ws) {
+    let id = ws.accounts_ui.removal.as_ref().map(|removal| removal.id.clone());
+    leave(ws);
+    let Some(id) = id else { return };
+    if ws.login.shown() {
+        ws.close_keyring();
+    } else if ws.login.signed_in_id() != Some(id.as_str()) {
+        let entry = ws.login.accounts.entry_of(&id).to_string();
+        ws.services.gate.forget(&entry);
+    }
+}
+
+/// The same, and the keyring stays as it is: the login of the account goes on with the key that was read.
+fn leave(ws: &mut Ws) {
     if ws.accounts_ui.removal.is_some() {
         stop(ws);
         ws.drafts.recovery_code.clear();
     }
     ws.accounts_ui = AccountsUi::default();
+}
+
+/// The computer slept while the question before the removal was on the screen: whoever sits here now did not show that the account is his.
+/// Answers whether it was.
+pub(crate) fn slept(ws: &mut Ws) -> bool {
+    let is_shown = ws.accounts_ui.removal.as_ref().is_some_and(|removal| match removal.stage {
+        Stage::Sure(_) => true,
+        Stage::Runs(_) | Stage::NoAnswer(_) | Stage::Code | Stage::Refused(_) => false,
+    });
+    if is_shown {
+        closed(ws);
+    }
+    is_shown
 }
 
 /// A step of the timer: whether the sentence about an answer that does not come is due.
@@ -619,7 +811,7 @@ pub(crate) fn tick(ws: &mut Ws, now: Instant) -> bool {
 /// The recovery code before the removal: the account signs in, and the sheet with a new code opens.
 fn code_first(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
     let is_signed_in = ws.login.signed_in_id() == Some(id);
-    closed(ws);
+    leave(ws);
     if ws.sheet == Sheet::ForgetAccount {
         ws.sheet = Sheet::None;
     }
@@ -680,9 +872,14 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     };
     let stage = match answer.came {
         Came::HasToAsk(_) => {
+            // the proof with the key, or the look whose key goes
+            let what = match removal.stage.during() {
+                Some(During::Going) => What::Remove(By::Code),
+                Some(During::Proving | During::Asking) | None => What::Prove,
+            };
             removal.stage = Stage::Runs(During::Asking);
             let stop = removal.wait.asks();
-            let asked = job(ws, What::Prove, true, stop);
+            let asked = job(ws, what, true, stop);
             return Next { jobs: asked.map(|job| WsJob::Account(Box::new(job))).into_iter().collect(), ..Next::nothing() };
         }
         Came::IsHis(way_back) => Stage::Sure(way_back),
@@ -729,10 +926,7 @@ fn gone(ws: &mut Ws, id: &str, left: Left) -> Next {
     } else {
         ws.login.accounts = AccountsHere::load(&ws.home);
     }
-    ws.notice = Some(match left {
-        Left::Nothing => Words::new("azworkspace-forget-done"),
-        Left::Rest(words) => words,
-    });
+    ws.notice = Some(left.words());
     Next::nothing()
 }
 
@@ -804,7 +998,7 @@ fn reason(ws: &Ws) -> Option<String> {
 /// What went wrong, for whoever helps: the step and what the system said, the letters of the key, the file with the log.
 fn details(ws: &Ws) -> String {
     let id = ws.accounts_ui.removal.as_ref().map(|removal| removal.id.clone()).or_else(|| current(ws)).unwrap_or_default();
-    let mut lines: Vec<String> = reason(ws).into_iter().collect();
+    let mut lines: Vec<String> = reason(ws).map(|said| log::clean(&said)).into_iter().collect();
     if !id.is_empty() {
         lines.push(t_args("azworkspace-login-letters", &[("id", Arg::from(account::short_id(&id)))]));
     }

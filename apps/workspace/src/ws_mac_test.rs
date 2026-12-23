@@ -31,6 +31,8 @@ pub(crate) enum Person {
     /// "Always Allow".
     #[default]
     Allows,
+    /// "Allow": this once.
+    AllowsOnce,
     /// Nobody: a rule of the system says no.
     Refuses,
     /// Closes the question, or "Deny".
@@ -49,6 +51,8 @@ struct State {
     is_locked: bool,
     /// An entry that says it was removed and is there all the same.
     holds_on: bool,
+    /// An entry that goes, and an error is said all the same.
+    complains: bool,
     questions: usize,
 }
 
@@ -87,6 +91,10 @@ impl Mac {
 
     pub(crate) fn holds_on(&self, holds_on: bool) {
         self.state().holds_on = holds_on;
+    }
+
+    pub(crate) fn complains(&self, complains: bool) {
+        self.state().complains = complains;
     }
 
     /// The entry `key` is one of another build of the program from now on.
@@ -133,6 +141,7 @@ impl Mac {
                 state.foreign.remove(&at);
                 Ok(())
             }
+            Person::AllowsOnce => Ok(()),
             Person::Refuses => Err(KeyringError::Denied),
             Person::Closes => Err(KeyringError::Closed),
             Person::Mistypes => Err(KeyringError::WrongPassword),
@@ -190,6 +199,9 @@ impl KeyringStore for Mac {
             if !self.state().holds_on {
                 self.drop_entry(key);
             }
+        }
+        if self.state().complains {
+            return Err(KeyringError::Failed(String::from("the note beside the key could not be removed")));
         }
         Ok(())
     }

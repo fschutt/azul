@@ -1396,7 +1396,15 @@ pub(crate) fn answered(ws: &mut Ws, turn: Option<u64>, result: WsResult) -> Next
     if !progress && !matches!(result, WsResult::Saved(_) | WsResult::InstallStep { .. } | WsResult::ShareKept { .. } | WsResult::Monitor(_) | WsResult::Runs(_)) {
         ws.running = ws.running.saturating_sub(1);
     }
-    let next = if turn.is_none_or(|turn| turn == ws.turn) { settle(ws, result) } else { Next::nothing() };
+    let next = if turn.is_none_or(|turn| turn == ws.turn) {
+        settle(ws, result)
+    } else {
+        if let WsResult::Login(answer) = &result {
+            // what it wrote of the sign-in would open that account at the next start
+            crate::ws_host_login::thrown_away(ws, answer);
+        }
+        Next::nothing()
+    };
     ws.running += next.jobs.len();
     ws.holds |= next.jobs.iter().any(|job| crate::ws_close::holds(job, None));
     if ws.running == 0 {

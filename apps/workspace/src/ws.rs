@@ -931,10 +931,10 @@ impl Ws {
     }
 
     /// The computer slept, or the app was held, for more than five seconds: the person signs in again. Answers whether somebody
-    /// was signed in.
+    /// was signed in, or had shown that an account to remove is his.
     pub(crate) fn suspended(&mut self) -> bool {
         if !self.login.suspend(&self.dir) {
-            return false;
+            return crate::ws_accounts::slept(self);
         }
         self.lock();
         true
@@ -967,6 +967,12 @@ impl Ws {
         self.ssh_ui.agent.drafts = crate::ws_sshagent::SshDrafts::default();
         crate::ws_secrets::closed(self);
         self.let_go();
+        self.close_keyring();
+    }
+
+    /// The keyring is closed, and what was read of it is forgotten, also what a question that is still open brings later. The next press
+    /// opens it again, and the system decides anew whether it asks.
+    pub(crate) fn close_keyring(&mut self) {
         let gate = self.services.gate.clone();
         gate.close();
         self.services.proven.set(None);
@@ -991,7 +997,7 @@ impl Ws {
     /// A window on the workspaces in `home`, read now (at the start, before a window exists): on the one of the account that was used last.
     pub(crate) fn open(home: PathBuf, services: Services) -> Ws {
         if services.is_real() {
-            azworkspace_core::account_remove::go_on(&home, &azworkspace_core::accounts_here::AccountsHere::load(&home));
+            azworkspace_core::account_remove::go_on(&home);
             let login = crate::ws_login::LoginUi::at_start(&home, azul_appkit::form::touch_platform());
             Ws::in_folder(home, login, services)
         } else {

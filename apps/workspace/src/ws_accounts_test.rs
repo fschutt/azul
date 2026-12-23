@@ -272,6 +272,15 @@ fn a_removal_that_is_cut_off_leaves_the_account_whole_or_goes_on() {
     assert!(two.has_berta(), "nothing was changed");
     two.mac.holds_on(false);
 
+    // another window is at a removal still: this one does nothing
+    let turn = account_remove::turn(two.home.path(), Duration::ZERO).unwrap();
+    login(&mut two.ws, LoginAct::Cancel);
+    login(&mut two.ws, LoginAct::Forget(berta.clone()));
+    login(&mut two.ws, LoginAct::ForgetNow);
+    assert_eq!(stage(&two.ws), Stage::Refused(Stays::NotItsTurn));
+    assert!(two.has_berta());
+    drop(turn);
+
     // the power went after the mark, before the key and the files
     let mut accounts = AccountsHere::load(two.home.path());
     accounts.removes(&berta);
@@ -344,4 +353,89 @@ fn after_the_last_account_the_page_is_a_first_start() {
     assert!(has_id(&dom, "workspace-login-create") && !has_id(&dom, "workspace-login-account") && !has_id(&dom, "workspace-login-code"), "{said:?}");
     login(&mut ws, LoginAct::Create);
     assert!(ws.login.signed_in() && ws.dir == home.path());
+}
+
+/// The system reports an error, and the key is gone all the same: the account goes, and nobody is told that nothing was changed.
+#[test]
+fn a_key_that_went_with_an_error_is_gone() {
+    let _english = crate::l10n::in_english();
+    let mut two = two("accounts-error");
+    two.mac.complains(true);
+    login(&mut two.ws, LoginAct::Forget(two.berta.clone()));
+    login(&mut two.ws, LoginAct::ForgetNow);
+    assert_eq!(two.ws.notice.as_ref().map(|words| words.key.as_str()), Some("azworkspace-forget-done"));
+    assert!(!two.has_berta() && two.has_anna());
+}
+
+/// Anna shows with her recovery code that the account is hers, and in its entry lies the key of somebody else by now: that one stays.
+#[test]
+fn a_removal_with_the_code_leaves_the_key_of_another_account() {
+    let _english = crate::l10n::in_english();
+    let mut two = two("accounts-foreign-key");
+    let anna = two.anna.clone();
+    login(&mut two.ws, LoginAct::Choose(anna.clone()));
+    login(&mut two.ws, LoginAct::LogIn);
+    press(&mut two.ws, Act::Recovery(RecoveryAct::Open));
+    let code = two.ws.recovery.code.as_ref().expect("a code").to_string();
+    two.ws.drafts.recovery_code = code.clone();
+    press(&mut two.ws, Act::Recovery(RecoveryAct::Save));
+    login(&mut two.ws, LoginAct::SignOut);
+    let (elsewhere, other) = (Mac::new(), TempDir::new("accounts-foreign-key-2"));
+    login(&mut elsewhere.start(&other), LoginAct::Create);
+    let foreign = elsewhere.peek(ACCOUNT_KEY_NAME).unwrap();
+    two.mac.put(ACCOUNT_KEY_NAME, &foreign);
+    two.mac.of_another_build(ACCOUNT_KEY_NAME);
+
+    // she closes the question about the key: nobody has seen yet whose it is
+    two.mac.person(Person::Closes);
+    login(&mut two.ws, LoginAct::Forget(anna.clone()));
+    assert_eq!(refusal(&two.ws), "azworkspace-login-closed");
+    two.mac.person(Person::Allows);
+    login(&mut two.ws, LoginAct::ForgetWithCode);
+    two.ws.drafts.recovery_code = code;
+    login(&mut two.ws, LoginAct::Recover);
+    assert_eq!(stage(&two.ws), Stage::Sure(WayBack::Works));
+
+    // the page says first that the system asks whose key it is
+    let before = two.mac.questions();
+    let look = begins(&mut two.ws, Act::Login(LoginAct::ForgetNow)).unwrap();
+    let asking = arrives(&mut two.ws, look).expect("the look that asks");
+    assert_eq!((stage(&two.ws), two.mac.questions()), (Stage::Runs(During::Asking), before));
+    assert!(arrives(&mut two.ws, asking).is_none());
+    assert_eq!(two.mac.questions(), before + 1);
+    assert!(two.ws.login.accounts.get(&anna).is_none() && two.has_berta());
+    assert_eq!(two.mac.peek(ACCOUNT_KEY_NAME), Some(foreign), "the key of somebody else");
+}
+
+/// Two windows after a removal that was cut off. One brings the account back; the press in the other one, which was drawn before, takes nothing.
+#[test]
+fn a_window_that_was_drawn_before_removes_no_account_that_came_back() {
+    let _english = crate::l10n::in_english();
+    let two = two("accounts-came-back");
+    let mut accounts = AccountsHere::load(two.home.path());
+    accounts.removes(&two.berta);
+    accounts.save(two.home.path(), &Limits::default()).unwrap();
+    // drawn while the files are held by the window that removes
+    let turn = account_remove::turn(two.home.path(), Duration::ZERO).unwrap();
+    let mut older = two.mac.start(&two.home);
+    drop(turn);
+    assert_eq!(older.login.accounts.going().count(), 1);
+    accounts.keeps(&two.berta);
+    accounts.save(two.home.path(), &Limits::default()).unwrap();
+    login(&mut older, LoginAct::LogIn);
+    assert_eq!(older.login.signed_in_id(), Some(two.anna.as_str()));
+    assert!(two.has_berta() && two.has_anna());
+}
+
+/// The one question is on the screen, and the computer sleeps: who wakes it up did not show that the account is his.
+#[test]
+fn the_question_before_a_removal_does_not_outlast_a_sleep() {
+    let _english = crate::l10n::in_english();
+    let mut two = two("accounts-slept");
+    login(&mut two.ws, LoginAct::Forget(two.berta.clone()));
+    assert_eq!(stage(&two.ws), Stage::Sure(WayBack::None));
+    assert!(two.ws.suspended());
+    assert!(two.ws.accounts_ui.removal.is_none() && !two.ws.services.gate.is_open());
+    login(&mut two.ws, LoginAct::ForgetNow);
+    assert!(two.has_berta() && !two.ws.suspended());
 }

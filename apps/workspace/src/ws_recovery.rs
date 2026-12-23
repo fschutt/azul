@@ -11,7 +11,7 @@ use std::{
 use azul::prelude::*;
 use azul_appkit::{l10n::t, pieces};
 use azul_crypto::rng::OsRng;
-use azul_storage::keyring::{KeyringError, KeyringStore, Protection, Remake};
+use azul_storage::keyring::{Asking, KeyringError, KeyringStore, Protection, Remake};
 use azworkspace_core::{
     account::{self, ACCOUNT_KEY_NAME},
     accounts_here::AccountsHere,
@@ -374,6 +374,8 @@ pub(crate) fn proves(dir: &std::path::Path, account: &account::AccountFile, code
 #[must_use]
 #[derive(Debug)]
 pub(crate) enum NotBack {
+    /// The system has to ask before it says what lies in the entry of the account, and nothing was changed: what the quiet read said.
+    HasToAsk(KeyringError),
     /// The keyring did not give the key of the account or did not take it: as at every other login.
     Key(KeyringError),
     /// The file, the code or another key: what the person has to know.
@@ -382,10 +384,19 @@ pub(crate) enum NotBack {
 
 /// Brings the keys back with the code: each goes into its keyring, unless there is one already. The key of the account goes in last: until then nobody is
 /// signed in, and the code is asked for again. Another account's key that is there is put aside under its own name. Answers what the person has to know.
-/// Blocking.
-pub(crate) fn restore(home: &std::path::Path, dir: &std::path::Path, code: &str, keyrings: &Keyrings) -> Result<Option<Words>, NotBack> {
+/// The system is asked about the entry of the account only, and only when `asking` says that the page announced it; `quiet` are the same keyrings and
+/// ask nobody. Blocking.
+pub(crate) fn restore(home: &std::path::Path, dir: &std::path::Path, code: &str, keyrings: &Keyrings, quiet: &Keyrings, asking: Asking) -> Result<Option<Words>, NotBack> {
     let file = recovery::load(dir).map_err(NotBack::Said)?.ok_or_else(|| NotBack::Said(Words::new("azworkspace-recovery-none-here")))?;
     let opened = file.open(code, (SHARED, ACCOUNT_KEY_NAME)).map_err(NotBack::Said)?;
+    // another window may be removing this account: its key would go right after it came back
+    let _turn = azworkspace_core::account_remove::turn(home, crate::ws_accounts::TURN).map_err(|_| NotBack::Said(Words::new("azworkspace-login-not-read")))?;
+    let there = match (quiet.shared.get(ACCOUNT_KEY_NAME), asking) {
+        (Ok(there), Asking::User | Asking::Never) => there,
+        (Err(error), Asking::Never) => return Err(NotBack::HasToAsk(error)),
+        (Err(_), Asking::User) => keyrings.shared.get(ACCOUNT_KEY_NAME).map_err(NotBack::Key)?,
+    }
+    .map(Zeroizing::new);
     let not_kept = |name: &str| NotBack::Said(failed(name));
     let mut left = opened.broken;
     for key in &opened.keys {
@@ -393,16 +404,19 @@ pub(crate) fn restore(home: &std::path::Path, dir: &std::path::Path, code: &str,
             left.push(key.name.clone());
             continue;
         };
-        match keyring.get(&key.name).map_err(|_| not_kept(&key.name))?.map(Zeroizing::new) {
-            None => keyring.set(&key.name, key.secret.expose()).map_err(|_| not_kept(&key.name))?,
-            Some(there) if there.as_str() == key.secret.expose() => {}
-            Some(_) => left.push(key.name.clone()),
+        match quiet.of(&key.service).unwrap_or(keyring).get(&key.name).map(|there| there.map(Zeroizing::new)) {
+            Ok(None) => keyring.set(&key.name, key.secret.expose()).map_err(|_| not_kept(&key.name))?,
+            Ok(Some(there)) if there.as_str() == key.secret.expose() => {}
+            // another one is there, or one that the system shows only after a question: it is not replaced
+            Ok(Some(_)) | Err(_) => left.push(key.name.clone()),
         }
     }
-    let there = keyrings.shared.get(ACCOUNT_KEY_NAME).map_err(NotBack::Key)?.map(Zeroizing::new);
     if let Some(other) = there.filter(|there| there.as_str() != opened.account.expose()) {
         let keys = keys_of_text(&Secret::new(&other)).ok();
-        let aside = keys.as_ref().map_or_else(|| String::from("unreadable"), |keys| keys.verify_keys().bundle_id().to_hex());
+        // what cannot be read is named after what it is: a second one never replaces the first
+        let digits = || azul_crypto::hash::sha384(other.as_bytes())[..8].iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let unreadable = || format!("unreadable-{}", digits());
+        let aside = keys.as_ref().map_or_else(unreadable, |keys| keys.verify_keys().bundle_id().to_hex());
         let entry = format!("{ACCOUNT_KEY_NAME}-{aside}");
         keyrings.shared.set(&entry, &other).map_err(NotBack::Key)?;
         // the page that signs in lists it under its name

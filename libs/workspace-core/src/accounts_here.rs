@@ -86,6 +86,7 @@ pub(crate) fn folders(home: &Path) -> Vec<String> {
     ids
 }
 
+/// `keys()` compares the id with the keys: a line that somebody wrote by hand is nobody else's account.
 fn is_sound(known: &Known) -> bool {
     account::is_id(known.id()) && known.account.public.keys().is_ok() && (known.entry == ACCOUNT_KEY_NAME || known.entry == account::own_entry(known.id()))
 }
@@ -110,12 +111,14 @@ impl AccountsHere {
     #[must_use]
     pub fn load(home: &Path) -> AccountsHere {
         let mut here = AccountsHere::read(home);
-        if let Some(file) = account::load_file(home) {
+        let file = account::load_file(home);
+        if let Some(file) = &file {
             if !here.accounts.iter().any(|known| known.id() == file.key_id()) {
                 // it signed in before there was a list
-                here.know(&file, ACCOUNT_KEY_NAME, false, false);
+                here.know(file, ACCOUNT_KEY_NAME, false, false);
             }
         }
+        here.home_is_one_accounts(file.as_ref().map(AccountFile::key_id));
         // the list was lost: the folders name their accounts
         for id in folders(home) {
             if !here.accounts.iter().any(|known| known.id() == id) {
@@ -125,6 +128,17 @@ impl AccountsHere {
             }
         }
         here
+    }
+
+    /// The home folder is the workspace of the account whose file lies in it (`owner`). A list of an earlier version does not say which one
+    /// that is, and the removal of another one would take the files of this one.
+    fn home_is_one_accounts(&mut self, owner: Option<&str>) {
+        let at_home = || self.accounts.iter().filter(|known| !known.is_apart);
+        let by_entry = || at_home().find(|known| known.entry == ACCOUNT_KEY_NAME).or_else(|| at_home().next());
+        let Some(owner) = owner.or_else(|| by_entry().map(Known::id)).map(str::to_string) else { return };
+        for other in self.accounts.iter_mut().filter(|known| known.id() != owner) {
+            other.is_apart = true;
+        }
     }
 
     fn read(dir: &Path) -> AccountsHere {

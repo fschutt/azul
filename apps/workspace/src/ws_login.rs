@@ -43,9 +43,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use azul_storage::keyring::{KeyringError, KeyringStore};
+use azul_storage::keyring::{Asking, KeyringError, KeyringStore};
 use azworkspace_core::{
     account::{self, Account, AccountFile, Fault, Route},
+    account_remove,
     accounts_here::AccountsHere,
     key_store::KeyStore,
     limits::Limits,
@@ -156,6 +157,20 @@ pub(crate) enum Step {
     /// An earlier start signed in and the device remembers it: the workspace opens, no key was asked.
     Remembered,
 }
+
+/// The end of a session on the clock of the program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Ends {
+    /// Which session: its end by the time of day.
+    session: u64,
+    /// How long the program will have run then.
+    at: Duration,
+    /// The file that lets the next start open signed in is gone: by a clock that was set back it would hold for longer than the session.
+    is_forgotten: bool,
+}
+
+/// By how many seconds the two clocks may disagree before the one of the day counts as set back.
+const APART: u64 = 60;
 
 /// What the time did to a session.
 #[must_use]
@@ -287,7 +302,7 @@ pub(crate) struct LoginUi {
     pub(crate) session_expires_at: Option<u64>,
     /// The end of that session on the clock of the program, which no change of the time of day moves: which session (its end), and how long
     /// the program will have run then.
-    pub(crate) ends_running: Option<(u64, Duration)>,
+    pub(crate) ends_running: Option<Ends>,
     /// The accounts this computer knows. The one of `file` is chosen.
     pub(crate) accounts: AccountsHere,
     /// The work of a press, or the proof of the key behind the screen.
@@ -377,22 +392,23 @@ impl LoginUi {
     }
 
     /// Ends a live or remembered session at its time, by the time of day (`now`) or by how long the program has run (`running`), whichever
-    /// comes first: a clock that was ahead at the sign-in and is set back later does not make it longer. The end deletes `signed-in.json`
-    /// and shows the screen with its sentence.
+    /// comes first: a clock that was ahead at the sign-in and is set back later does not make it longer, neither in this run nor at the next
+    /// start, which finds no `signed-in.json` then. The end deletes that file too, and shows the screen with its sentence.
     pub(crate) fn pass_time(&mut self, dir: &std::path::Path, now: u64, running: Duration) -> Session {
         let Some(expires_at) = self.session_expires_at.filter(|_| self.required && self.signed_in()) else {
             return Session::None;
         };
-        let ends = match self.ends_running {
-            Some((session, ends)) if session == expires_at => ends,
-            // the first look at this session
-            Some(_) | None => {
-                let ends = running.saturating_add(Duration::from_secs(expires_at.saturating_sub(now)));
-                self.ends_running = Some((expires_at, ends));
-                ends
-            }
+        let left_by_day = expires_at.saturating_sub(now);
+        let mut ends = match self.ends_running {
+            Some(ends) if ends.session == expires_at => ends,
+            // The first look at this session. The clock may have been set back between the sign-in and now: no session is longer than the most.
+            Some(_) | None => Ends { session: expires_at, at: running.saturating_add(Duration::from_secs(left_by_day.min(account::SESSION_MAX_SECONDS))), is_forgotten: false },
         };
-        if now < expires_at && running < ends {
+        if left_by_day > 0 && running < ends.at {
+            let is_set_back = left_by_day > (ends.at - running).as_secs().saturating_add(APART);
+            // one that cannot be deleted is tried again at the next step
+            ends.is_forgotten = ends.is_forgotten || (is_set_back && account::forget(dir).is_ok());
+            self.ends_running = Some(ends);
             return Session::Runs;
         }
         let forgotten = account::forget(dir);
@@ -545,14 +561,17 @@ pub(crate) struct Way {
     pub(crate) dir: PathBuf,
     pub(crate) entry: String,
     pub(crate) keyrings: crate::ws_recovery::Keyrings,
-    pub(crate) quiet: Option<Arc<dyn KeyringStore>>,
+    /// The same, asking the person nothing.
+    pub(crate) quiet: crate::ws_recovery::Keyrings,
 }
 
 /// An account that was removed, and whose key may still be there: the removal was cut off.
 #[derive(Clone)]
 pub(crate) struct Going {
     pub(crate) id: String,
-    pub(crate) keyring: Arc<dyn KeyringStore>,
+    pub(crate) entry: String,
+    /// Its keyring, asking the person nothing: no page says yet that a question comes.
+    pub(crate) quiet: Arc<dyn KeyringStore>,
 }
 
 /// The work of a press, with what the host gave it.
@@ -562,8 +581,10 @@ pub(crate) struct Job {
     pub(crate) file: Option<AccountFile>,
     /// The keyring of the account: "the key of the account" is the entry `entry` in it.
     pub(crate) keyring: Arc<dyn KeyringStore>,
-    /// The same, asking the person nothing. `None`: the system may ask at once (it was said on the screen).
-    pub(crate) quiet: Option<Arc<dyn KeyringStore>>,
+    /// The same, asking the person nothing.
+    pub(crate) quiet: Arc<dyn KeyringStore>,
+    /// Whether the system may ask about the key of the account: it was said on the screen.
+    pub(crate) asking: Asking,
     /// The entry of the account's key.
     pub(crate) entry: String,
     /// How long the line about the question is on the screen before the system asks.
@@ -620,17 +641,18 @@ pub(crate) struct Answer {
     pub(crate) stop: Stop,
 }
 
-/// The key of an account whose removal was cut off goes now: a press opened the keyring.
+/// The accounts whose removal was cut off go now: a press opened the keyring. The list on the disk says which ones: another window may have
+/// brought one back since this one was drawn, or be at it this moment.
 fn finish_removals(job: &Job, limits: &Limits) {
+    if job.going.is_empty() {
+        return;
+    }
+    let Ok(_turn) = account_remove::turn(&job.home, Duration::ZERO) else { return };
     for going in &job.going {
-        match crate::ws_accounts::remove_key(going.keyring.as_ref(), None) {
-            Ok(()) => match azworkspace_core::account_remove::is_gone(&job.home, &going.id, limits) {
-                Ok(_) => log::note(&job.home, "remove", &going.id, "went on after it was cut off: done"),
-                Err(words) => log::note(&job.home, "remove", &going.id, &format!("went on after it was cut off: {}", words.key)),
-            },
-            // the next press tries again
-            Err(stays) => log::note(&job.home, "remove", &going.id, &format!("went on after it was cut off: {}", stays.code())),
-        }
+        let accounts = AccountsHere::load(&job.home);
+        let Some(known) = accounts.going().find(|known| known.id() == going.id && known.entry == going.entry) else { continue };
+        let left = crate::ws_accounts::goes_on(&job.home, known, going.quiet.as_ref(), limits);
+        log::note(&job.home, "remove", &going.id, &format!("went on after it was cut off: {}", left.code()));
     }
 }
 
@@ -655,10 +677,14 @@ impl Proven {
 
 /// The key pair of a new account, in the entry and the folder that are free for it.
 fn create(job: &mut Job, store: &dyn KeyStore, why: &Why) -> Proven {
+    // The look and the new key are one step: another window may make the first account of this computer in the same moment.
+    let held = if job.is_first { job.keyring.hold(account::ACCOUNT_KEY_NAME).ok() } else { None };
+    job.is_first = held.is_some();
     if job.is_first {
-        let quiet = crate::ws_keystore::KeyringKeys::noting(job.quiet.clone().unwrap_or_else(|| job.keyring.clone()), why.clone());
+        let quiet = crate::ws_keystore::KeyringKeys::noting(job.quiet.clone(), why.clone());
         match quiet.get(account::ACCOUNT_KEY_NAME).map_err(|_| why.take()) {
-            Ok(None) => {}
+            // the home folder may have an account all the same, by now or without its key
+            Ok(None) => job.is_first = !AccountsHere::load(&job.home).has_home(),
             // a key without a file, or something the system does not hand out without a question: the person says whether it is his
             Ok(Some(_))
             | Err(Some(KeyringError::NotAsked | KeyringError::Denied | KeyringError::Closed | KeyringError::WrongPassword | KeyringError::LockedOut)) => {
@@ -696,21 +722,24 @@ fn log_in(job: &mut Job, store: &dyn KeyStore, why: &Why) -> Proven {
 }
 
 /// "Use the recovery code": the keys come back into the first place where the code opens the file, and the account of that place signs in.
-fn bring_back(job: &mut Job, code: &str, ways: Vec<Way>) -> Result<Option<Words>, Refusal> {
+/// `Err`: what the press came to instead.
+fn bring_back(job: &mut Job, code: &str, ways: Vec<Way>) -> Result<Option<Words>, Came> {
     let mut refusal = Refusal::Code(Words::new("azworkspace-recovery-none-here"));
     for way in ways {
-        match crate::ws_recovery::restore(&job.home, &way.dir, code, &way.keyrings) {
+        match crate::ws_recovery::restore(&job.home, &way.dir, code, &way.keyrings, &way.quiet, job.asking) {
             Ok(said) => {
-                (job.dir, job.entry, job.keyring, job.quiet) = (way.dir, way.entry, way.keyrings.shared, way.quiet);
+                (job.dir, job.entry, job.keyring, job.quiet) = (way.dir, way.entry, way.keyrings.shared, way.quiet.shared);
                 // The file that is here may be of the account that was made because the key was gone.
                 job.file = None;
                 return Ok(said);
             }
+            // the code opened the file of this place: no other one is its
+            Err(NotBack::HasToAsk(error)) => return Err(Came::HasToAsk(error)),
             Err(NotBack::Key(error)) => refusal = Refusal::of(error, Doing::LogIn),
             Err(NotBack::Said(words)) => refusal = Refusal::Code(words),
         }
     }
-    Err(refusal)
+    Err(Came::Refused(refusal))
 }
 
 /// Runs `job`. Blocking: a worker calls it (the system may ask the person for the key on the way).
@@ -739,13 +768,9 @@ fn work(job: &mut Job, said: &mut Option<Words>, limits: &Limits) -> Came {
     let why = Why::default();
     let keys = |keyring: &Arc<dyn KeyringStore>| crate::ws_keystore::KeyringKeys::noting(keyring.clone(), why.clone());
     finish_removals(job, limits);
-    if job.doing == Doing::LogIn && job.recover.is_none() {
-        if let Some(quiet) = &job.quiet {
-            // whatever the reason is: the read that may ask is tried, and its answer counts
-            if keys(quiet).get(account::ACCOUNT_KEY_NAME).is_err() {
-                return Came::HasToAsk(why.take().unwrap_or(KeyringError::NotAsked));
-            }
-        }
+    // whatever the reason is: the read that may ask is tried, and its answer counts
+    if job.doing == Doing::LogIn && job.recover.is_none() && job.asking == Asking::Never && keys(&job.quiet).get(account::ACCOUNT_KEY_NAME).is_err() {
+        return Came::HasToAsk(why.take().unwrap_or(KeyringError::NotAsked));
     }
     std::thread::sleep(job.pause);
     if job.stop.is_set() {
@@ -754,7 +779,7 @@ fn work(job: &mut Job, said: &mut Option<Words>, limits: &Limits) -> Came {
     if let Some((code, ways)) = job.recover.take() {
         match bring_back(job, &code, ways) {
             Ok(words) => *said = words,
-            Err(refusal) => return Came::Refused(refusal),
+            Err(came) => return came,
         }
     }
     let store = keys(&job.keyring);
@@ -781,7 +806,8 @@ fn work(job: &mut Job, said: &mut Option<Words>, limits: &Limits) -> Came {
         let _ = account::save_session(&job.dir, &session, limits);
     }
     let accounts = crate::ws_accounts::signed_in(job, &account, limits);
-    let quiet = keys(job.quiet.as_ref().unwrap_or(&job.keyring));
+    // the note of the newest code is worth no second question
+    let quiet = keys(&job.quiet);
     let proof = match crate::ws_recovery::Proof::of(&store_of(job), &quiet) {
         Ok(proof) => Some(proof),
         // He is signed in, and no key is copied for the recovery code in this run: he hears why.
