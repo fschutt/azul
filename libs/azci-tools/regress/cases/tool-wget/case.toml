@@ -7,7 +7,7 @@ engine_patch = false
 
 [needs]
 tools = ["wget"]
-network = true
+network = false
 
 [run]
 command = "\"{wasmer}\" run \"$AZCI_TOOL_WGET\" --entrypoint wget -- --version"
@@ -15,7 +15,7 @@ timeout = 180
 
 [pass]
 exit = 0
-stdout_has = ["GNU Wget 1.25.0"]
+stdout_has = ["+ssl/openssl"]
 
 [stock]
 result = "unknown"

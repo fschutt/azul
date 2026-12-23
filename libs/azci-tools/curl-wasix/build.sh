@@ -2,7 +2,7 @@
 # curl-wasix/build.sh <libs|curl|libcurl>: curl as a WASIX program with TLS, HTTP/2, zlib, IPv6 and Unix sockets, run in the unpacked release (row kind
 # "tree"; one build line per step; the releases of zlib, OpenSSL and nghttp2 are unpacked next to it). The row mounts the tree at /curl.
 # The authorities are read from /etc/ssl/certs/ca-certificates.crt, or from the file that SSL_CERT_FILE or CURL_CA_BUNDLE names; none are built in.
-# "libcurl" makes the library for another program instead (git-wasix/build.sh), into the folder libs beside the source; curl is then one of the releases next to it.
+# "libs" is for wget-wasix/build.sh too. "libcurl" makes the library for another program instead (git-wasix/build.sh), into the folder libs beside the source; curl is then one of the releases next to it.
 # Needs: wasixcc on PATH with its pinned toolchain, a host make, perl.
 set -euo pipefail
 SRC=$PWD; TOP="$(cd .. && pwd)"; J="${AZCI_JOBS:-2}"; L="$TOP/libs"
@@ -24,7 +24,10 @@ libs)
   # zlib and OpenSSL ask for -fPIC, which wasixcc has only together with exceptions; everything is linked into one program
   printf '%s\n' '#!/bin/bash' 'a=(); for x in "$@"; do [ "$x" = -fPIC ] || a+=("$x"); done; exec wasixcc "${a[@]}"' > "$TOP/wbin/wcc"; chmod +x "$TOP/wbin/wcc"
   cd "$(folder zlib-)"; CFLAGS="$OPT" run zlib ./configure --static --prefix="$L"; run zlib-make make -j"$J" libz.a; run zlib-install make install
-  cd "$(folder nghttp2-)"; run nghttp2 ./configure "${HOST[@]}" --prefix="$L" --enable-lib-only --disable-shared --enable-static CFLAGS="$OPT"; run nghttp2-make make -j"$J"; run nghttp2-install make install
+  # a program that needs no HTTP/2 (wget-wasix/build.sh) has no nghttp2 beside it
+  if compgen -G "$TOP/nghttp2-*/" > /dev/null; then
+    cd "$(folder nghttp2-)"; run nghttp2 ./configure "${HOST[@]}" --prefix="$L" --enable-lib-only --disable-shared --enable-static CFLAGS="$OPT"; run nghttp2-make make -j"$J"; run nghttp2-install make install
+  fi
   cd "$(folder openssl-)"
   # as for ruby-wasix: C code only; mlock, mprotect and the control messages of sockets are missing
   run openssl env -u CC -u AR -u RANLIB ./Configure linux-generic32 no-asm no-shared no-dso no-engine no-tests no-apps no-docs no-secure-memory no-afalgeng no-async no-dgram no-dtls no-quic no-ui-console \

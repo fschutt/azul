@@ -2826,33 +2826,54 @@
     },
     {
       "name": "openssl",
-      "version": "3.0.17",
-      "needed_by": "the registry set of 14 Dec 2026 (calls in our jobs: not counted)",
-      "get": "package",
-      "package": "icedcoffee/openssl",
-      "url": "https://cdn.wasmer.io/webcimages/986174b66d4a5d53e119a7890b7783540da9e7c58e6797d3f177162b84a9f516.webc",
-      "sha256": "986174b66d4a5d53e119a7890b7783540da9e7c58e6797d3f177162b84a9f516",
+      "version": "3.5.10",
+      "needs_engine": "7.6.0-p83",
+      "license": {
+        "spdx": "Apache-2.0",
+        "files": "LICENSE.txt of the release"
+      },
+      "needed_by": "openssl calls in scripts: keys, certificates, digests, s_client. OpenSSL 3.5.10 (openssl.org, released 2026-12-01, the line with support until 2030) built by libs/azci-tools/openssl-wasix/build.sh. It takes the place of the package icedcoffee/openssl of the Wasmer registry, OpenSSL 3.0.16: that line ended on 2026-09-07 and has 22 advisories of 7.0 or more",
+      "get": "build",
+      "source": {
+        "url": "https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz",
+        "sha256": "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03"
+      },
+      "build": [
+        "bash \"$AZCI_TOOLS_DIR/openssl-wasix/build.sh\""
+      ],
+      "build_timeout": 3600,
+      "wasixcc_pin": "azlin9",
+      "tree": {
+        "top": "openssl"
+      },
+      "manifest": [
+        "[package]",
+        "name = \"azci/openssl\"",
+        "version = \"3.5.10\"",
+        "description = \"The program openssl 3.5.10 as WebAssembly (WASIX), built from the release of openssl.org with wasixcc 0.4.7\"",
+        "",
+        "[fs]",
+        "\"/openssl\" = \"openssl\"",
+        "",
+        "[[module]]",
+        "name = \"openssl\"",
+        "source = \"openssl/bin/openssl\"",
+        "",
+        "[[command]]",
+        "name = \"openssl\"",
+        "module = \"openssl\"",
+        "runner = \"wasi\""
+      ],
       "commands": [
         "openssl"
       ],
-      "publisher": {
-        "name": "icedcoffee",
-        "registry": "https://wasmer.io/icedcoffee/openssl@3.0.17",
-        "released": "2026-11-04",
-        "license": "Apache-2.0",
-        "upstream_version": "3.0.16",
-        "upstream_version_from": "package description",
-        "source_url": "https://github.com/openssl/openssl/releases/download/openssl-3.0.16/openssl-3.0.16.tar.gz",
-        "source_sha256": "57e03c50feab5d31b152af2b764f10379aecd8ee92f16c985983ce4a99f7ef86",
-        "note": "The registry version is 3.0.17; the program reports 3.0.16."
-      },
       "smoke": {
         "entrypoint": "openssl",
         "args": [
           "version",
           "-a"
         ],
-        "expect": "OpenSSL 3.0.16"
+        "expect": "OpenSSL 3.5.10"
       }
     },
     {
@@ -3073,30 +3094,90 @@
     {
       "name": "wget",
       "version": "1.25.0",
-      "needed_by": "the registry set of 14 Dec 2026 (calls in our jobs: not counted)",
-      "get": "package",
-      "package": "icedcoffee/wget",
-      "url": "https://cdn.wasmer.io/webcimages/86b6a295b68eff9b8eef0198dfa1a44f29a8f649fff93a8d1a9f38bdb8e5a736.webc",
-      "sha256": "86b6a295b68eff9b8eef0198dfa1a44f29a8f649fff93a8d1a9f38bdb8e5a736",
+      "revision": 2,
+      "needs_engine": "7.6.0-p83",
+      "license": {
+        "spdx": "GPL-3.0-or-later WITH OpenSSL-exception AND Apache-2.0 AND Zlib",
+        "files": "COPYING of the release; the tree holds the licences of OpenSSL and zlib"
+      },
+      "needed_by": "wget calls in scripts. GNU wget 1.25.0 (ftp.gnu.org) with the fixes of four advisories from its git, built by libs/azci-tools/wget-wasix/build.sh with OpenSSL 3.5.10 and zlib 1.4. It takes the place of the package icedcoffee/wget of the Wasmer registry, which has none of the four",
+      "get": "build",
+      "source": {
+        "url": "https://ftp.gnu.org/gnu/wget/wget-1.25.0.tar.gz",
+        "sha256": "766e48423e79359ea31e41db9e5c289675947a7fcf2efdcedb726ac9d0da3784"
+      },
+      "deps": [
+        {
+          "url": "https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz",
+          "sha256": "02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584"
+        },
+        {
+          "url": "https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz",
+          "sha256": "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03"
+        }
+      ],
+      "patches": [
+        {
+          "file": "libs/azci-tools/wget-wasix/patches/0001-metalink-names-buffer-underflow.patch",
+          "sha384": "00eee63386d7fe6eb45ac7ed282db49efa969bfac10292e38dd471a7159219f6e678a2f77ec1c35f7b38ee6e50559f07",
+          "upstream": "https://gitlab.com/gnuwget/wget/-/commit/37a40fcb450153f69537c7cbc2a7a4fb0b6f7826",
+          "why": "CVE-2026-58469: the name of a file in a Metalink document could be read before its start. In the git of wget since 2026, in no release yet"
+        },
+        {
+          "file": "libs/azci-tools/wget-wasix/patches/0002-convert-links-integer-overflow.patch",
+          "sha384": "ae7dfe3582698b3e6829ed86089c706aec25a5c2b42886223ac30b4c065af80e56b94ade925424b0eeb429af88760bae",
+          "upstream": "https://gitlab.com/gnuwget/wget/-/commit/dd692d9cea5335b181d877ae917fe6e75587a812",
+          "why": "CVE-2026-58472: -k (convert links) could write past its buffer for a very long link. In the git of wget since 2026, in no release yet"
+        },
+        {
+          "file": "libs/azci-tools/wget-wasix/patches/0003-file-names-in-another-character-set.patch",
+          "sha384": "53ac1382c24fa504a7e69f85f75a2438b8c98fa88a671d2ef9a2cce0eeec1543141af4d08acc33fa53d141d9b84e4d89",
+          "upstream": "https://gitlab.com/gnuwget/wget/-/commit/c2640fe5171c59f87c58dc9fcb195b2d18b010ee",
+          "why": "CVE-2026-58471: a file name that is converted to another character set could be written past its buffer. In the git of wget since 2026, in no release yet"
+        },
+        {
+          "file": "libs/azci-tools/wget-wasix/patches/0004-content-range-integer-overflow.patch",
+          "sha384": "a73ca42ba3e64bfb985737b119df3733a65eefbd1854865574b6b7e2edcbdfbf3f5e9193521d96c86117f9bb711b5af2",
+          "upstream": "https://gitlab.com/gnuwget/wget/-/commit/43d3ba9336bc94937e6fae2365c6ffd30c34ffcf",
+          "why": "CVE-2026-58470: a server could send a Content-Range whose numbers do not fit. In the git of wget since 2026, in no release yet"
+        }
+      ],
+      "build": [
+        "bash \"$AZCI_TOOLS_DIR/wget-wasix/build.sh\" libs",
+        "bash \"$AZCI_TOOLS_DIR/wget-wasix/build.sh\" wget"
+      ],
+      "build_timeout": 3600,
+      "wasixcc_pin": "azlin9",
+      "tree": {
+        "top": "wget"
+      },
+      "manifest": [
+        "[package]",
+        "name = \"azci/wget\"",
+        "version = \"1.25.0\"",
+        "description = \"GNU wget 1.25.0 with the fixes of four advisories as WebAssembly (WASIX), built from the release of gnu.org with wasixcc 0.4.7 and OpenSSL 3.5.10\"",
+        "",
+        "[fs]",
+        "\"/wget\" = \"wget\"",
+        "",
+        "[[module]]",
+        "name = \"wget\"",
+        "source = \"wget/bin/wget\"",
+        "",
+        "[[command]]",
+        "name = \"wget\"",
+        "module = \"wget\"",
+        "runner = \"wasi\""
+      ],
       "commands": [
         "wget"
       ],
-      "publisher": {
-        "name": "icedcoffee",
-        "registry": "https://wasmer.io/icedcoffee/wget@1.25.0",
-        "released": "2026-11-05",
-        "license": "GPL-3.0-or-later",
-        "upstream_version": "1.25.0",
-        "upstream_version_from": "package description",
-        "source_url": "https://ftp.gnu.org/gnu/wget/wget-1.25.0.tar.gz",
-        "source_sha256": "766e48423e79359ea31e41db9e5c289675947a7fcf2efdcedb726ac9d0da3784"
-      },
       "smoke": {
         "entrypoint": "wget",
         "args": [
           "--version"
         ],
-        "expect": "GNU Wget 1.25.0"
+        "expect": "+ssl/openssl"
       }
     },
     {
