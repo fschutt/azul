@@ -17,7 +17,7 @@ use std::{
 use azlin_secrets::Zeroizing;
 
 use crate::{
-    artifact_guard, cgroup, compiled,
+    cgroup, compiled,
     end::Full,
     engine::Runtime,
     github, guest_ca,
@@ -697,8 +697,8 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
     }
     // threads that copy the output into the log with the secrets blanked
     let mut relays = Vec::new();
-    // the compiled modules of the store that an engine was given: checked when the job has ended
-    let mut kept = Vec::new();
+    // the compiled modules of the store that the engine was given, and those that were not there: looked at again when the job has ended
+    let mut modules = compiled::Modules::default();
     // the tag of the engine run and the host panic its error output reports
     let mut watch: Option<host_panic::Watch> = None;
     let memory = memory_of(&job.spec());
@@ -745,7 +745,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
                 spec.packages.push(package.display().to_string());
             }
             // the module as the store has it compiled for this machine, where Wasmer looks before it compiles
-            kept.extend(compiled::put(store, &*engine, spec.engine, used, &mut |line| eprintln!("tools: {line}"))?);
+            compiled::put(store, &*engine, spec.engine, used, &mut modules, &mut |line| eprintln!("tools: {line}"))?;
         }
         // the engine of the store has mounts that a guest only reads; one that AZCI_WASMER names is asked
         let read_only = engine.patch_set(store).is_some() || engine.has("volume-ro").unwrap_or(false);
@@ -891,7 +891,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
         channel.event(Kind::End, 0);
         channel.event(Kind::Exit, state.exit.map_or(-1, i64::from));
     }
-    for line in kept.iter().flat_map(artifact_guard::Kept::check) {
+    for line in modules.after() {
         eprintln!("tools: {line}");
     }
     end_job(job, before, state, stream)
