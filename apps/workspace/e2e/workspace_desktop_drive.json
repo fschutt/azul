@@ -561,7 +561,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Only admins and owners of the workspace may set up the copy."
+        "text": "Only admins and owners of the workspace may set up the backup."
       },
       {
         "op": "assert_response",

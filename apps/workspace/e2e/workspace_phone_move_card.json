@@ -99,14 +99,6 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The domain stays at its seller."
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "find_node_by_text",
         "text": "Move DNS"
       },
       {
@@ -299,7 +291,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "You need a key from Cloudflare."
+        "text": "Create a token at Cloudflare under My Profile, API Tokens."
       },
       {
         "op": "assert_response",

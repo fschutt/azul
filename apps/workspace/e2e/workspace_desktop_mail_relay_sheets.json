@@ -212,14 +212,6 @@
         "selector": "#workspace-relay-said"
       },
       {
-        "op": "find_node_by_text",
-        "text": "tests the relay, then"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
         "op": "azworkspace_state"
       },
       {

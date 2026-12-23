@@ -109,7 +109,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The server is asking for the certificate."
+        "text": "The server is getting the certificate."
       },
       {
         "op": "assert_response",

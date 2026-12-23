@@ -419,7 +419,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Each line goes in as “DNS only”."
+        "text": "Each one is “DNS only”"
       },
       {
         "op": "assert_response",
@@ -427,7 +427,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "A line with another value is not changed."
+        "text": "DNS records that are at Cloudflare already do not change."
       },
       {
         "op": "assert_response",
@@ -607,7 +607,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Turn it off at your registrar first."
+        "text": "Turn it off at your registrar first"
       },
       {
         "op": "assert_response",
