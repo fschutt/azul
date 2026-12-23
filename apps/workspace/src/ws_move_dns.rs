@@ -349,6 +349,15 @@ fn key_or_none(services: &Services) -> Secret {
     load_key(services).ok().flatten().unwrap_or_else(|| Secret::new(""))
 }
 
+/// A refused token says what the move needs: more than the DNS page of a domain does.
+pub(crate) fn move_words(why: Words) -> Words {
+    if why.key == "azworkspace-cf-token-denied" {
+        Words::new("azworkspace-move-token-denied").arg("code", why.get("code").unwrap_or("0"))
+    } else {
+        why
+    }
+}
+
 /// Runs `job`. Blocking.
 pub(crate) fn run(job: Job, limits: &Limits) -> Answer {
     match job {
@@ -360,7 +369,7 @@ pub(crate) fn run(job: Job, limits: &Limits) -> Answer {
         Job::Start { domain, key, account, dir, services } => start_job(domain, key, account, &dir, &services, limits),
         Job::Key { domain, key, services } => {
             let cf = client(&services, key.clone(), limits);
-            let result = cf.verify_token().map(|_| ()).and_then(|()| keep_key(&services, &key));
+            let result = cf.verify_token().map(|_| ()).and_then(|()| keep_key(&services, &key)).map_err(move_words);
             Answer::KeyKept { domain, result }
         }
         Job::Paste { session, text, dir, services } => {
@@ -368,7 +377,7 @@ pub(crate) fn run(job: Job, limits: &Limits) -> Answer {
             let cf = client(&services, key_or_none(&services), limits);
             let mover = Mover::new(&cf, services.mover.net.as_ref(), services.mover.pace.as_ref());
             let file = mover.add_file(&mut session, &text);
-            let review = mover.review(&session);
+            let review = mover.review(&session).map_err(move_words);
             let saved = services.mover.sessions.save(&dir, &session);
             Answer::Pasted { session: Box::new(session), file, review, saved }
         }
@@ -376,15 +385,15 @@ pub(crate) fn run(job: Job, limits: &Limits) -> Answer {
             let mut session = *session;
             let cf = client(&services, key_or_none(&services), limits);
             let mover = Mover::new(&cf, services.mover.net.as_ref(), services.mover.pace.as_ref());
-            let result = mover.copy(&mut session);
-            let review = mover.review(&session);
+            let result = mover.copy(&mut session).map_err(move_words);
+            let review = mover.review(&session).map_err(move_words);
             let saved = services.mover.sessions.save(&dir, &session);
             Answer::Copied { session: Box::new(session), result, review, saved }
         }
         Job::Refresh { session, services } => {
             let cf = client(&services, key_or_none(&services), limits);
             let mover = Mover::new(&cf, services.mover.net.as_ref(), services.mover.pace.as_ref());
-            Answer::Refreshed { domain: session.domain.clone(), review: mover.review(&session), dnssec: mover.dnssec(&session) }
+            Answer::Refreshed { domain: session.domain.clone(), review: mover.review(&session).map_err(move_words), dnssec: mover.dnssec(&session) }
         }
         Job::Look { session, switched, dir, services } => {
             let mut session = *session;
@@ -401,7 +410,7 @@ pub(crate) fn run(job: Job, limits: &Limits) -> Answer {
             let mut session = *session;
             let cf = client(&services, key_or_none(&services), limits);
             let mover = Mover::new(&cf, services.mover.net.as_ref(), services.mover.pace.as_ref());
-            let result = mover.verify(&mut session);
+            let result = mover.verify(&mut session).map_err(move_words);
             let saved = services.mover.sessions.save(&dir, &session);
             Answer::Verified { session: Box::new(session), result, saved }
         }
@@ -412,7 +421,7 @@ pub(crate) fn run(job: Job, limits: &Limits) -> Answer {
 /// "Start": the key is checked and kept, the account is found, the zone is made, the old lines are
 /// read, and the state is saved.
 fn start_job(domain: String, key: Option<Secret>, account: Option<String>, dir: &Path, services: &Services, limits: &Limits) -> Answer {
-    let fail = |why: Words| Answer::Failed { domain: domain.clone(), why, phase: Some(Phase::Intro) };
+    let fail = |why: Words| Answer::Failed { domain: domain.clone(), why: move_words(why), phase: Some(Phase::Intro) };
     let typed = key.is_some();
     let key = match key {
         Some(key) => key,
@@ -448,7 +457,7 @@ fn start_job(domain: String, key: Option<Secret>, account: Option<String>, dir: 
         Err(why) => return fail(why),
     };
     let scan = mover.scan(&mut session);
-    let review = mover.review(&session);
+    let review = mover.review(&session).map_err(move_words);
     let dnssec = mover.dnssec(&session);
     let saved = services.mover.sessions.save(dir, &session);
     Answer::Started { domain, session: Box::new(session), scan, review, dnssec, saved }
@@ -873,7 +882,7 @@ fn look(ws: &mut Ws, out: &mut Vec<Effect>) {
     }
 }
 
-/// "Undo move": the old name servers are shown. The zone at Cloudflare stays.
+/// "Undo move": the old name servers are shown. The domain stays at Cloudflare.
 fn go_back(ws: &mut Ws, out: &mut Vec<Effect>) {
     if ws.mover.phase != Phase::ConfirmBack || ws.running > 0 {
         return;

@@ -3080,6 +3080,7 @@ azworkspace-move-key-lost = Das Token ist nicht mehr im Schlüsselbund. Fügen S
 azworkspace-move-key-save = Token speichern
 azworkspace-move-key-needed = Fügen Sie zuerst das Cloudflare-Token ein.
 azworkspace-move-key-keyring = Der Schlüsselbund dieses Geräts hat das Token nicht gespeichert oder nicht gelesen.
+azworkspace-move-token-denied = Cloudflare hat das Token nicht angenommen (Code { $code }). Es braucht die Berechtigungen Zone Edit, DNS Edit und Account Settings Read.
 azworkspace-move-start = Bei Cloudflare hinzufügen
 azworkspace-move-accounts-lead = Cloudflare-Konto
 azworkspace-move-no-account = Das Token hat keinen Zugang zu einem Cloudflare-Konto. Legen Sie eines an, das das Konto lesen darf.

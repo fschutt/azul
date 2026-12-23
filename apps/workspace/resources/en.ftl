@@ -3170,6 +3170,7 @@ azworkspace-move-key-lost = The token is no longer in the keychain. Paste it aga
 azworkspace-move-key-save = Save token
 azworkspace-move-key-needed = Paste the Cloudflare token first.
 azworkspace-move-key-keyring = The keychain of this device did not save or read the token.
+azworkspace-move-token-denied = Cloudflare did not accept the token (code { $code }). It needs the permissions Zone Edit, DNS Edit and Account Settings Read.
 azworkspace-move-start = Add to Cloudflare
 azworkspace-move-accounts-lead = Cloudflare account
 azworkspace-move-no-account = The token has no access to a Cloudflare account. Create one that may read the account.
