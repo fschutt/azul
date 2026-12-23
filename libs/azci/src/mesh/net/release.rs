@@ -27,7 +27,7 @@ pub use crate::update::newer;
 use crate::{artifact, clock::now_s, fsio::read_capped};
 
 use super::{
-    blobs,
+    blobs, client,
     keys::{self, Owner, DOMAIN_RELEASE},
     limits::*,
     members,
@@ -340,7 +340,7 @@ pub fn publish(home: &Home, owner: &Owner, file: &Path, version: &str, target: &
         return Err(format!("{} does not start like a program for {target}", file.display()));
     }
     let id = blobs::id_of_file(file)?;
-    let (network, _) = members::load(home)?.ok_or("this machine is in no network")?;
+    let (network, _) = members::load(home)?.ok_or_else(|| client::no_network(home))?;
     if owner.verify != network.owner {
         return Err("this is not the owner key of this mesh".to_string());
     }

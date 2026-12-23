@@ -29,6 +29,7 @@ use super::{
     firewall::{self, Mode},
     net::{
         members,
+        network::Unnamed,
         util::Home,
     },
     settings,
@@ -249,7 +250,7 @@ pub fn state(env: &Env, unit: &Unit, ask: Ask, now: u64) -> State {
     let installed = service::is_installed(env.manager, env.user_home, unit, ask);
     let beat = beat_of(env.home, now);
     let running = beat.as_ref().map(|beat| beat.port);
-    State { installed, running, lets_in: beat.map_or(LetsIn::Members, |beat| beat.lets_in), waiting: installed && running.is_none() && matches!(members::load(env.home), Ok(None)), port: settings::load(env.store).listener_port() }
+    State { installed, running, lets_in: beat.map_or(LetsIn::Members, |beat| beat.lets_in), waiting: installed && running.is_none() && matches!((members::load(env.home), Unnamed::of(env.home)), (Ok(None), Ok(Unnamed::Nothing))), port: settings::load(env.store).listener_port() }
 }
 
 /// The line `azci status` prints for the listener.

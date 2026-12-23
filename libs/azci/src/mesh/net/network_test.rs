@@ -184,14 +184,44 @@ fn a_network_whose_files_are_damaged_is_left_with_one_word() {
     for said in [status_line_in(&home).unwrap(), current(&home).map(|_| ()).unwrap_err(), summary(&home).map(|_| ()).unwrap_err()] {
         assert!(said.contains("azci leave") && said.contains("network.json"), "{said}");
     }
-    let (lines, told) = leave_rest(&home, "it cannot be read".to_string()).unwrap();
-    assert_eq!(told, Told::NobodyToTell);
+    let Leaving { lines, told, network } = leave_any(None, &home).unwrap().unwrap();
+    assert_eq!((told, network), (Told::NobodyToTell, None));
     assert!(lines[0].contains("is kept in"), "{lines:?}");
-    assert!(![home.network_file(), home.key_file(), home.owner_key_file()].iter().any(|file| file.exists()));
+    assert!(![home.network_file(), home.key_file(), home.owner_key_file(), home.members_file()].iter().any(|file| file.exists()));
+    let kept: Vec<String> = std::fs::read_dir(&home.dir).unwrap().map(|file| file.unwrap().file_name().into_string().unwrap()).filter(|name| name.starts_with(keys::DAMAGED_OWNER)).collect();
+    let [kept] = kept.as_slice() else { panic!("one owner key was here: {kept:?}") };
+    assert_eq!(std::fs::read_to_string(home.dir.join(kept)).unwrap(), "half a key");
+    assert!(leave_any(None, &home).unwrap().is_none(), "it is in no network now");
     // and it makes one again
     let owner = keys::create_owner(&home).unwrap();
     let _ = members::found(&home, &owner, &keys::load_or_create(&home).unwrap(), "pc", "home").unwrap();
     assert_eq!(summary(&home).unwrap().unwrap().name, "home");
+}
+
+/// The owner key and the list are here, so a damaged file with the name costs nobody the network.
+#[test]
+fn the_machine_with_the_owner_key_makes_a_damaged_file_with_the_name_again() {
+    let home = home_in("network-damaged-owner", "home");
+    let id = summary(&home).unwrap().unwrap().id;
+    grown(&home, &["mac"]);
+    let damage = || std::fs::write(home.network_file(), "{\"v\":2,\"na").unwrap();
+    damage();
+    let why = current(&home).map(|_| ()).unwrap_err();
+    assert!(why.contains("azci join with the name"), "{why}");
+    let join = |network: &str| joining(&home, before_joining(&home).unwrap().as_ref(), network, None);
+    assert!(join("office").unwrap_err().contains("network home"), "it says the name that fits");
+    assert_eq!(join("home"), Ok(Joining::Already));
+    let have = summary(&home).unwrap().unwrap();
+    assert_eq!((have.id.as_str(), have.machines, have.owner_here, have.in_list()), (id.as_str(), 2, true, true));
+
+    // without the list or without the key nobody makes it again here
+    damage();
+    let list = home.dir.join("list-aside");
+    std::fs::rename(home.members_file(), &list).unwrap();
+    assert!(before_joining(&home).map(|_| ()).unwrap_err().contains("azci leave"));
+    std::fs::rename(&list, home.members_file()).unwrap();
+    std::fs::remove_file(home.owner_key_file()).unwrap();
+    assert!(before_joining(&home).map(|_| ()).unwrap_err().contains("azci leave"));
 }
 
 /// The machine with the owner key does not ask itself to let it in: its key fits the list, or it joins nothing with that key in its place.
@@ -216,10 +246,11 @@ fn the_machine_with_the_owner_key_names_its_network_again() {
     let _ = refused("home", None);
     std::fs::write(home.members_file(), &list).unwrap();
     // the keys of this machine are other ones than those in the list: it would be written down as in the network, and nobody could let it in
-    let key = std::fs::read(home.key_file()).unwrap();
-    std::fs::remove_file(home.key_file()).unwrap();
+    // (moved aside, because a key file that others can read is refused)
+    let aside = home.dir.join("key-aside");
+    std::fs::rename(home.key_file(), &aside).unwrap();
     assert!(refused("home", None).contains("other keys"));
-    std::fs::write(home.key_file(), key).unwrap();
+    std::fs::rename(&aside, home.key_file()).unwrap();
 
     assert_eq!(joining(&home, None, "home", Some(&id)), Ok(Joining::Already));
     let have = summary(&home).unwrap().unwrap();

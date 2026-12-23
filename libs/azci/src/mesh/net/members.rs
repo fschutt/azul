@@ -323,7 +323,7 @@ impl Network {
         if !path.is_file() {
             return Ok(None);
         }
-        let failed = |why: String| format!("{}: {why}. azci leave takes the network away from this machine, then azci network create NAME or azci join NAME makes it again", path.display());
+        let failed = |why: String| format!("{}: {why}. {}", path.display(), way_out(home, "azci leave takes the network away from this machine, then azci join NAME joins it again"));
         let value: Value = serde_json::from_slice(&read_capped(&path, MAX_KEYS_BYTES * 3)?).map_err(|e| failed(e.to_string()))?;
         if value.get("v").and_then(Value::as_u64) != Some(2) {
             return Err(failed("it is of a version that this azci does not read".to_string()));
@@ -567,6 +567,19 @@ pub fn accept_first(home: &Home, network: &str, owner: &VerifyKeys, text: &str) 
     }
     made.write()?;
     Ok((made, view))
+}
+
+/// The way out of a network that nobody can let this machine into.
+pub static ANEW: &str = "azci leave takes that network away from this machine and keeps its owner key, then azci network create NAME makes a new one or azci join NAME joins another";
+
+/// What a person can do about a network whose file with the name is gone or damaged. `member`: the words for a machine without the owner key, which the one that
+/// holds it lets in again. The machine with the owner key needs its list for that (`name_again`).
+pub fn way_out(home: &Home, member: &'static str) -> &'static str {
+    match (home.owner_key_file().is_file(), home.members_file().is_file()) {
+        (true, true) => "azci join with the name of the network makes that file again, azci leave gives the network up",
+        (true, false) => ANEW,
+        (false, true | false) => member,
+    }
 }
 
 /// What came of naming a network again.

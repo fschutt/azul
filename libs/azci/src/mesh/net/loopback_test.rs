@@ -799,6 +799,51 @@ async fn a_cancel_of_the_job_here_stops_the_job_on_the_box() {
     assert_eq!(job.state().status, Status::Cancelled);
 }
 
+/// How a job ended, written by another program of this machine.
+fn ended_here(job: &Job, status: Status, exit: Option<i32>) {
+    let mut state = job.state();
+    (state.status, state.exit) = (status, exit);
+    job.write_state(&state).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_follower_that_finds_the_end_written_leaves_it() {
+    let kept = founder_home("loop-ended");
+    let home: Home = (*kept).clone();
+    let setup = setup_of(home.clone(), keys::load_or_create(&home).unwrap(), Duration::from_secs(60));
+    // a follower that asked for this machine would write that it is no member; a cancelled job that no box has is as over as the others
+    for (name, status, exit) in [("loop-ended-a", Status::Passed, Some(0)), ("loop-ended-b", Status::Failed, Some(7)), ("loop-ended-c", Status::Cancelled, None)] {
+        let (store, job, _kept) = local_job(name, "stranger", "echo hi", "x");
+        ended_here(&job, status, exit);
+        if status == Status::Cancelled {
+            job.request_cancel().unwrap();
+        }
+        follow_in(&setup, &store, &job).await.unwrap();
+        assert_eq!((job.state().status, job.state().exit), (status, exit));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancel_that_was_written_without_a_follower_still_stops_the_job_on_the_box() {
+    let exec = ShellExecutor::new("loop8c-exec");
+    let kept = founder_home("loop8c-box");
+    let box_node = serve(kept.clone(), "box", exec.clone(), Duration::from_secs(60)).await;
+    let (home, lap, _, _kept) = join_and_accept(&box_node, "mac8c").await;
+    let store = BlobStore::open(home.blobs_dir()).unwrap();
+    let (_caller, conn) = dial(&home, &box_node).await;
+    let tree = scratch("loop8c-tree");
+    let code = client::start_detached(&conn, &lap, &store, tree_with(&tree, "x"), &job("sleep 30"), now_s()).await.unwrap();
+    let (local, job, _kept) = local_job("loop8c-a", &name_of(&box_node), "sleep 30", "x");
+    remote::write(&job, &Record { node: name_of(&box_node), job: Some(code.clone()), ..Record::default() }).unwrap();
+    ended_here(&job, Status::Cancelled, None);
+    job.request_cancel().unwrap();
+    let setup = setup_of(home.clone(), keys::load_or_create(&home).unwrap(), Duration::from_secs(60));
+    tokio::time::timeout(Duration::from_secs(60), follow_in(&setup, &local, &job)).await.expect("the cancel reached the box").unwrap();
+    assert_eq!(client::job_state(&conn, &lap, &code, now_s()).await.unwrap().status, JobStatus::Cancelled);
+    assert_eq!(job.state().status, Status::Cancelled);
+    conn.close();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_follower_that_is_started_again_goes_on_from_the_byte_it_has() {
     let exec = ShellExecutor::new("loop9-exec");

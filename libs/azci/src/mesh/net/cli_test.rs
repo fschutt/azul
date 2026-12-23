@@ -138,7 +138,7 @@ fn no_network_is_founded_beside_the_files_of_one_that_lost_its_name() {
             std::fs::remove_file(home.owner_key_file()).unwrap();
         }
         let why = found_here(&home, &identity, "pc").map(|_| ()).unwrap_err();
-        assert!(why.contains("azci join NAME") && !why.contains("move the file away"), "{why}");
+        assert!(why.contains("azci join") && !why.contains("move the file away"), "{why}");
         assert_eq!(home.owner_key_file().exists(), with_key);
     }
 }
