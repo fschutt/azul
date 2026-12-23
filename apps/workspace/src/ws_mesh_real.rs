@@ -16,9 +16,12 @@ use std::{
 };
 
 use azci::{
-    install::{self, MachineEntry, MachineKind as Kind, MachineUpdate, RemoveError, TransportFleet},
+    install::{self, MachineEntry, MachineKind as Kind, MachineUpdate, RemoveError, RemoveOutcome, TransportFleet},
     install_ask::{self, Asked},
-    mesh::net::util::Home,
+    mesh::net::{
+        relay::{self, RelayState},
+        util::Home,
+    },
     node::{self, Node},
     program_source::{self, Source},
     update::{self, Outcome as UpdateOutcome, Program},
@@ -27,7 +30,7 @@ use azlin_mesh_requests::{digits_of, text_of, Requests};
 use azproxy::lan::{self, DiscoverSettings};
 use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
-    mesh::{clean_text, Found, JoinRequest, Machine, MachineKind, MachineState, Machines, MeshBackend, MeshError, UpdateState, NAME_CHARS},
+    mesh::{clean_text, Found, JoinRequest, Machine, MachineKind, MachineState, Machines, MeshBackend, MeshError, Removed, UpdateState, NAME_CHARS},
     ssh::{check_host_key, HostTrust, OpenSsh, PolicySsh, SshTransport},
     words::Words,
 };
@@ -92,6 +95,8 @@ struct Seen {
     silent_since: BTreeMap<String, u64>,
     /// When the newest release was looked for.
     release_at: u64,
+    /// When the relay was asked, and why it is not used.
+    relay: Option<(u64, Option<Words>)>,
 }
 
 impl Seen {
@@ -280,9 +285,28 @@ impl AzciMesh {
         let (store_root, home) = self.store_and_home()?;
         let listed = install::list_machines(store_root, self.exe_dir.as_deref(), self.release_key(), &Self::mesh_home(home, self.quiet.as_ref()));
         let missing = listed.mesh_error.map(|why| Words::new("azworkspace-mesh-members-unread").arg("why", clean_text(&why, WHY_CHARS)));
+        // only the members of the mesh are reached over a relay
+        let relay = if listed.machines.iter().any(|entry| entry.kind == Kind::Mesh) { self.relay_trouble(store_root, now) } else { None };
         let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
         let list = listed.machines.iter().map(|entry| machine_of(entry, seen.state_of(entry, now))).collect();
-        Ok(Machines { list, missing })
+        Ok(Machines { list, missing, relay })
+    }
+
+    /// Why the relay that the settings of azci name is not used. It is asked again after [`ANSWER_SECS`].
+    fn relay_trouble(&self, store_root: &Path, now: u64) -> Option<Words> {
+        let known = self.seen.lock().unwrap_or_else(PoisonError::into_inner).relay.clone();
+        if let Some((_, trouble)) = known.filter(|(at, _)| now.saturating_sub(*at) < ANSWER_SECS) {
+            return trouble;
+        }
+        let (named, state) = relay::of_this_machine(&azci::job::Store { root: store_root.to_path_buf() });
+        let name = clean_text(named.as_deref().unwrap_or_default(), WHY_CHARS);
+        let trouble = match state {
+            RelayState::NotNamed | RelayState::Reachable => None,
+            RelayState::NoHybrid => Some(Words::new("azworkspace-mesh-relay-no-hybrid").arg("relay", name)),
+            RelayState::NoAnswer(why) => Some(Words::new("azworkspace-mesh-relay-silent").arg("relay", name).arg("why", clean_text(&why, WHY_CHARS))),
+        };
+        self.seen.lock().unwrap_or_else(PoisonError::into_inner).relay = Some((now, trouble.clone()));
+        trouble
     }
 
     /// The transport for a node: only post-quantum key exchanges, unless the node was added with the exception.
@@ -466,7 +490,7 @@ impl MeshBackend for AzciMesh {
         }
     }
 
-    fn remove(&self, id: &str, kind: MachineKind) -> Result<(), MeshError> {
+    fn remove(&self, id: &str, kind: MachineKind) -> Result<Removed, MeshError> {
         let (store_root, home) = self.store_and_home()?;
         // what a person reads: the name, never the key of a member
         let member = (kind == MachineKind::Member).then(|| azci::mesh::net::cli::member_name_at(&Self::mesh_home(home, None), id)).flatten();
@@ -476,7 +500,9 @@ impl MeshBackend for AzciMesh {
             MachineKind::Member => Kind::Mesh,
         };
         match install::remove_machine(store_root, &Self::mesh_home(home, self.quiet.as_ref()), id, Some(kind)) {
-            Ok(_) => Ok(()),
+            Ok(RemoveOutcome::Ssh { .. }) => Ok(Removed::Everywhere),
+            Ok(RemoveOutcome::Mesh { not_yet_at, .. }) if not_yet_at.is_empty() => Ok(Removed::Everywhere),
+            Ok(RemoveOutcome::Mesh { not_yet_at, .. }) => Ok(Removed::NotYetAt(not_yet_at.iter().map(|name| clean_text(name, NAME_CHARS)).collect())),
             Err(RemoveError::NotFound(_)) => Err(MeshError::Refused(Words::new("azworkspace-mesh-no-machine").arg("name", &name))),
             Err(RemoveError::Refused(why)) if why.contains("stays in the list") => {
                 Err(MeshError::Refused(Words::new("azworkspace-mesh-remove-founder").arg("name", &name)))

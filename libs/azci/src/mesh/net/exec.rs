@@ -128,9 +128,9 @@ impl Running for RunnerRunning {
         }
         let work = if ci { ci_box::out_of(&self.job) } else { self.job.work() };
         let (mut status, mut exit) = (state.status, state.exit);
-        // a job whose list of files was not written (a full disk) did not pass: its files would be missing without a word
+        // a job whose list of files was not written (a full disk) passed in part: its files would be missing without a word
         if status == Status::Passed && !self.job.dir.join("outputs").is_file() {
-            (status, exit) = (Status::Failed, None);
+            (status, exit) = (Status::Partly, Some(i32::from(crate::end::LEFT_OUT_EXIT)));
         }
         Some(Finished { status: status.name().to_string(), exit, outputs: written(&self.job, &work), work, seconds: state.duration_ms() / 1000 })
     }

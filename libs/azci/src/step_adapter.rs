@@ -17,7 +17,7 @@ use crate::{
 /// The verify keys of the members of the network of this machine; the list of a machine outside every network is empty.
 #[cfg(feature = "mesh")]
 fn member_keys() -> Vec<VerifyKeys> {
-    crate::mesh::net::util::Home::open().ok().and_then(|home| crate::mesh::net::devices::member_verify_keys(&home).ok()).unwrap_or_default()
+    crate::mesh::net::util::Home::open().ok().and_then(|home| crate::mesh::net::members::member_verify_keys(&home).ok()).unwrap_or_default()
 }
 
 #[cfg(not(feature = "mesh"))]

@@ -11,8 +11,23 @@ fn home_in(folder: &str, network: &str) -> Held<Home> {
     let home = Home::at(keep1.to_path_buf());
     let identity = keys::load_or_create(&home).unwrap();
     let owner = keys::create_owner(&home).unwrap();
-    devices::found_named(&home, &owner, &identity, "pc", network).unwrap();
+    let _ = members::found(&home, &owner, &identity, "pc", network).unwrap();
     Held::new(home, keep1)
+}
+
+/// Adds machines of these names. The number of the list then.
+fn grown(home: &Home, names: &[&str]) -> u64 {
+    let (owner, (network, view)) = (keys::load_owner(home).unwrap().unwrap(), members::load(home).unwrap().unwrap());
+    names.iter().fold(view.serial, |_, name| network.add(&owner, &members::Member::of(&Identity::generate().unwrap(), name, Role::Member)).unwrap().1.serial)
+}
+
+/// A store whose relay is no address, so this machine opens no connection.
+fn store_without_a_way(name: &str) -> Held<Store> {
+    let keep = scratch(name);
+    let store = Store { root: keep.to_path_buf() };
+    std::fs::create_dir_all(&store.root).unwrap();
+    std::fs::write(settings::file(&store), "[mesh]\nrelay = \"https://[\"\n").unwrap();
+    Held::new(store, keep)
 }
 
 #[test]
@@ -20,11 +35,9 @@ fn the_summary_names_the_network_its_short_id_and_its_machines() {
     let home = home_in("network-summary", "home");
     let have = summary(&home).unwrap().unwrap();
     assert_eq!((have.name.as_str(), have.machines, have.owner_here), ("home", 1, true));
-    assert_eq!(have.id.len(), devices::SHORT_ID);
+    assert_eq!(have.id.len(), members::SHORT_ID);
     assert_eq!(have.line(), format!("home (id {}), 1 machine", have.id));
-    let mut list = client::my_list(&home).unwrap().list;
-    list.add(devices::Device::of(&Identity::generate().unwrap(), "mac", devices::ROLE_MEMBER)).unwrap();
-    devices::commit(&home, &keys::load_owner(&home).unwrap().unwrap(), &list).unwrap();
+    grown(&home, &["mac"]);
     assert_eq!(summary(&home).unwrap().unwrap().line(), format!("home (id {}), 2 machines", have.id));
 }
 
@@ -52,7 +65,7 @@ fn the_selection_takes_the_own_network_in_any_case_and_the_hosted_one_with_its_l
 
 #[test]
 fn an_address_is_an_id_and_an_ip_and_a_port() {
-    let id = Identity::generate().unwrap().id_hex();
+    let id = Identity::generate().unwrap().dial().to_string();
     let direct = parse_at(&format!("{id}@192.168.1.5:7477")).unwrap();
     assert_eq!(direct.addr.to_string(), "192.168.1.5:7477");
     assert_eq!(direct.id.to_string(), id);
@@ -81,30 +94,52 @@ fn the_block_names_the_network_and_the_move_and_the_short_id_answers_without_a_t
 #[test]
 fn the_last_machine_that_leaves_ends_the_network_and_keeps_its_owner_key_under_the_name() {
     let home = home_in("network-leave-last", "home");
-    let have = summary(&home).unwrap().unwrap();
-    let lines = leave_here(None, &home, &have).unwrap();
+    let have = current(&home).unwrap().unwrap();
+    let (lines, told) = leave_here(None, &home, &have).unwrap();
+    assert_eq!(told, Told::NobodyToTell);
     assert!(lines[0].contains("ends with its last machine"), "{lines:?}");
-    assert!(devices::load(&home).unwrap().is_none());
-    assert!(!home.network_file().exists() && !home.owner_key_file().exists());
-    let kept = home.dir.join(format!("owner-home-{}.key", have.id));
+    assert!(members::load(&home).unwrap().is_none());
+    assert!(![home.network_file(), home.members_file(), home.member_keys_file(), home.owner_key_file(), home.key_file()].iter().any(|file| file.exists()));
+    let kept = home.dir.join(format!("owner-home-{}.key", have.id()));
     assert!(kept.is_file(), "{}", kept.display());
     assert!(Owner::parse(&std::fs::read_to_string(kept).unwrap()).is_ok(), "the key kept is a key");
     // the machine can create another network
     let again = keys::create_owner(&home).unwrap();
-    devices::found_named(&home, &again, &keys::load_or_create(&home).unwrap(), "pc", "office").unwrap();
+    let _ = members::found(&home, &again, &keys::load_or_create(&home).unwrap(), "pc", "office").unwrap();
     assert_eq!(summary(&home).unwrap().unwrap().name, "office");
 }
 
 #[test]
 fn the_machine_with_the_owner_key_may_leave_while_others_stay() {
     let home = home_in("network-leave-key", "home");
-    let mut list = client::my_list(&home).unwrap().list;
-    list.add(devices::Device::of(&Identity::generate().unwrap(), "mac", devices::ROLE_MEMBER)).unwrap();
-    devices::commit(&home, &keys::load_owner(&home).unwrap().unwrap(), &list).unwrap();
-    let have = summary(&home).unwrap().unwrap();
-    let lines = leave_here(None, &home, &have).unwrap();
+    grown(&home, &["mac"]);
+    let have = current(&home).unwrap().unwrap();
+    let (lines, told) = leave_here(None, &home, &have).unwrap();
+    assert_eq!(told, Told::NobodyToTell);
     assert!(lines[0].contains("the other machines keep their list"), "{lines:?}");
-    assert!(devices::load(&home).unwrap().is_none());
+    assert!(members::load(&home).unwrap().is_none());
+}
+
+/// Such a machine can do nothing else: every other word needs the list. It cannot know who holds the owner key, and it says that nobody was told.
+#[test]
+fn a_machine_whose_list_is_gone_or_damaged_still_leaves_and_says_that_nobody_was_told() {
+    for (name, damage) in [("gone", None), ("damaged", Some("not a list"))] {
+        let home = home_in(&format!("network-leave-{name}"), "home");
+        std::fs::remove_file(home.owner_key_file()).unwrap();
+        let id = summary(&home).unwrap().unwrap().id;
+        match damage {
+            None => std::fs::remove_file(home.members_file()).unwrap(),
+            Some(text) => std::fs::write(home.members_file(), text).unwrap(),
+        }
+        assert!(summary(&home).is_err(), "{name}");
+        let have = current(&home).unwrap().unwrap();
+        assert!(matches!(have, Current::NoList { .. }) && (have.name(), have.id()) == ("home", id.as_str()), "{name}");
+        let (lines, told) = leave_here(None, &home, &have).unwrap();
+        assert!(matches!(&told, Told::NotTold { end: End::NotDone, .. }), "{name}: {told:?}");
+        assert!(lines[0].contains("nobody was told") && lines[0].contains("azci network remove"), "{name}: {lines:?}");
+        assert!(current(&home).unwrap().is_none(), "{name}: it is in no network now");
+        assert!(![home.network_file(), home.members_file(), home.key_file()].iter().any(|file| file.exists()), "{name}");
+    }
 }
 
 #[test]
@@ -119,45 +154,47 @@ fn only_the_id_of_the_network_joins_it() {
 #[test]
 fn a_member_that_was_removed_is_removed_also_when_the_others_cannot_be_reached() {
     let home = home_in("network-remove", "home");
-    let mut list = client::my_list(&home).unwrap().list;
-    for name in ["mac", "box"] {
-        list.add(devices::Device::of(&Identity::generate().unwrap(), name, devices::ROLE_MEMBER)).unwrap();
-    }
-    let before = devices::commit(&home, &keys::load_owner(&home).unwrap().unwrap(), &list).unwrap().list.epoch;
-    let keep = scratch("network-remove-store");
-    let store = Store { root: keep.to_path_buf() };
-    std::fs::create_dir_all(&store.root).unwrap();
-    std::fs::write(settings::file(&store), "[mesh]\nrelay = \"https://[\"\n").unwrap();
+    let before = grown(&home, &["mac", "box"]);
+    let store = store_without_a_way("network-remove-store");
     let removed = remove_member(&store, &home, "mac").unwrap();
     assert_eq!((removed.name.as_str(), removed.epoch), ("mac", before + 1));
-    assert_eq!(removed.handed_to.len(), 1);
-    let (name, outcome) = &removed.handed_to[0];
-    assert_eq!(name, "box");
-    assert!(outcome.as_ref().unwrap_err().contains("relay"), "{outcome:?}");
-    assert!(client::my_list(&home).unwrap().list.devices.iter().all(|d| d.name != "mac"));
+    assert_eq!(removed.handed_to.not_yet_at(), ["box"]);
+    assert_eq!((removed.end(), code(removed.end())), (End::NotDone, 1), "the box still believes that mac is a member");
+    assert!(removed.error().unwrap().contains("box"));
+    let said = removed.handed_to.json();
+    assert_eq!((said["end"].as_str(), said["servers"].as_array().map(Vec::len)), (Some("not-done"), Some(1)), "{said}");
+    let Handed::Asked(answers) = &removed.handed_to else { panic!("{removed:?}") };
+    assert!(answers.rows()[0].1.trouble().unwrap().contains("relay"), "{answers:?}");
+    assert!(client::my_view(&home).unwrap().named("mac").is_none());
+    // the last one goes, and nobody is left who does not know
+    let last = remove_member(&store, &home, "box").unwrap();
+    assert_eq!((&last.handed_to, last.end()), (&Handed::Nobody, End::Done));
 }
 
 #[test]
 fn a_member_becomes_an_agent_also_when_the_others_cannot_be_reached() {
     let home = home_in("network-role", "home");
-    let mut list = client::my_list(&home).unwrap().list;
-    list.add(devices::Device::of(&Identity::generate().unwrap(), "helper", devices::ROLE_MEMBER)).unwrap();
-    let before = devices::commit(&home, &keys::load_owner(&home).unwrap().unwrap(), &list).unwrap().list.epoch;
-    let keep = scratch("network-role-store");
-    let store = Store { root: keep.to_path_buf() };
-    std::fs::create_dir_all(&store.root).unwrap();
-    std::fs::write(settings::file(&store), "[mesh]\nrelay = \"https://[\"\n").unwrap();
-    let role = || client::my_list(&home).unwrap().list.devices.iter().find(|d| d.name == "helper").unwrap().role.clone();
+    let before = grown(&home, &["helper"]);
+    let store = store_without_a_way("network-role-store");
+    let role = || client::my_view(&home).unwrap().named("helper").unwrap().role;
 
-    let (name, epoch, handed_to) = change_role(&store, &home, "helper", devices::ROLE_AGENT).unwrap();
-    assert_eq!((name.as_str(), epoch, role().as_str()), ("helper", before + 1, devices::ROLE_AGENT));
-    assert!(handed_to[0].1.is_err(), "{handed_to:?}");
-    assert_eq!(change_role(&store, &home, "helper", devices::ROLE_AGENT).unwrap(), ("helper".to_string(), before + 1, Vec::new()), "it is one already");
-    assert!(change_role(&store, &home, "pc", devices::ROLE_AGENT).unwrap_err().contains("owner key"));
-    assert!(change_role(&store, &home, "helper", devices::ROLE_FOUNDER).unwrap_err().contains("not a role"));
-    assert!(change_role(&store, &home, "nobody", devices::ROLE_AGENT).unwrap_err().contains("no member"));
+    let first = change_role(&store, &home, "helper", Role::Agent).unwrap();
+    assert_eq!((first.name.as_str(), first.epoch, role()), ("helper", before + 1, Role::Agent));
+    assert_eq!(first.handed_to.not_yet_at(), ["helper"]);
+    let again = change_role(&store, &home, "helper", Role::Agent).unwrap();
+    assert_eq!((again.epoch, again.handed_to.not_yet_at()), (before + 1, vec!["helper".to_string()]), "it is one already, and it still does not have the list that says so");
+    assert!(change_role(&store, &home, "pc", Role::Agent).unwrap_err().contains("owner key"));
+    assert!(change_role(&store, &home, "helper", Role::Founder).unwrap_err().contains("not a role"));
+    assert!(change_role(&store, &home, "nobody", Role::Agent).unwrap_err().contains("no member"));
 
     std::fs::remove_file(home.owner_key_file()).unwrap();
-    assert!(change_role(&store, &home, "helper", devices::ROLE_MEMBER).unwrap_err().contains("owner key"));
-    assert_eq!(role(), devices::ROLE_AGENT);
+    assert!(change_role(&store, &home, "helper", Role::Member).unwrap_err().contains("owner key"));
+    assert_eq!(role(), Role::Agent);
+}
+
+#[test]
+fn a_command_whose_listener_was_not_installed_did_not_do_all_of_its_work() {
+    let failed: Installed = Err("no manager of services is here".to_string());
+    assert_eq!(code_of(&failed), 1);
+    assert_eq!(not_installed("no manager of services is here"), "the listener service was not installed: no manager of services is here");
 }

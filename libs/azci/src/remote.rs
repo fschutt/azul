@@ -34,6 +34,50 @@ pub struct Record {
     pub out: Option<String>,
     /// What the process that follows the job last said about its connection to the box; empty when all is well.
     pub note: String,
+    /// What the box said of the job after the job had ended here without it.
+    pub late: Option<Late>,
+}
+
+/// What a box that had stopped answering said of a job once it was back. The end of the job stays as it was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Late {
+    /// The job had ended there.
+    Ended { status: Status, exit: Option<i32>, at_ms: u64 },
+    /// The job still ran there, and the box stopped it.
+    Stopped { at_ms: u64 },
+    /// The box does not know the job any more, or says something that this azci has no name for.
+    NotKnown { at_ms: u64 },
+}
+
+impl Late {
+    fn to_text(self) -> String {
+        match self {
+            Late::Ended { status, exit, at_ms } => format!("ended {at_ms} {} {}", status.name(), exit.map_or("-".to_string(), |exit| exit.to_string())),
+            Late::Stopped { at_ms } => format!("stopped {at_ms}"),
+            Late::NotKnown { at_ms } => format!("not-known {at_ms}"),
+        }
+    }
+
+    fn parse(text: &str) -> Option<Late> {
+        let words: Vec<&str> = text.split(' ').collect();
+        let at_ms = words.get(1)?.parse().ok()?;
+        match (words[0], words.get(2).and_then(|word| Status::parse(word))) {
+            ("ended", Some(status)) => Some(Late::Ended { status, exit: words.get(3).and_then(|word| word.parse().ok()), at_ms }),
+            ("stopped", _) => Some(Late::Stopped { at_ms }),
+            _ => Some(Late::NotKnown { at_ms }),
+        }
+    }
+
+    /// What a person reads about it.
+    pub fn line(self, node: &str) -> String {
+        let (at_ms, what) = match self {
+            Late::Ended { status, exit, at_ms } => (at_ms, format!("the job had ended there as {}{}", status.name(), exit.map_or(String::new(), |exit| format!(" (exit {exit})")))),
+            Late::Stopped { at_ms } => (at_ms, "the job still ran there and was stopped".to_string()),
+            Late::NotKnown { at_ms } => (at_ms, "nobody knows there how the job ended".to_string()),
+        };
+        format!("late: {node} answered again at {}: {what}. The end of this job stays as it is", crate::clock::iso_time(at_ms))
+    }
 }
 
 impl Record {
@@ -48,6 +92,9 @@ impl Record {
         if !self.note.is_empty() {
             text.push_str(&format!("note={}\n", one_line(&self.note, usize::MAX)));
         }
+        if let Some(late) = self.late {
+            text.push_str(&format!("late={}\n", late.to_text()));
+        }
         text
     }
 
@@ -60,6 +107,7 @@ impl Record {
                 "job" => record.job = Some(value.to_string()).filter(|v| !v.is_empty()),
                 "out" => record.out = Some(value.to_string()).filter(|v| !v.is_empty()),
                 "note" => record.note = value.to_string(),
+                "late" => record.late = Late::parse(value),
                 _ => {}
             }
         }
@@ -100,7 +148,7 @@ pub fn prepare(store: &Store, node: &str, spec: &Spec, out: Option<&Path>, check
     let job = runner::prepare(store, spec, crate::rights::Asked::Elsewhere, |work| runner::copy_files(checkout, work, &names))?;
     let list: String = names.iter().map(|name| format!("{name}\0")).collect();
     let out = out.map(|dir| std::path::absolute(dir).map(|dir| dir.display().to_string())).transpose().map_err(|e| format!("--out: {e}"))?;
-    let kept = fs::write(job.dir.join("sent"), list).and_then(|()| write(&job, &Record { node: node.to_string(), job: None, out, note: String::new() }));
+    let kept = fs::write(job.dir.join("sent"), list).and_then(|()| write(&job, &Record { node: node.to_string(), job: None, out, ..Record::default() }));
     match kept {
         Ok(()) => Ok(job),
         Err(why) => Err(runner::failed(&job, format!("the job folder: {why}"))),

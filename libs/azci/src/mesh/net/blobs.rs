@@ -1,42 +1,36 @@
-//! Files by hash: the store on this machine, the list of the files of a tree (the manifest), and the transfer.
+//! Files by hash: the store on this machine, the list of the files of a tree (the manifest), and the way of the files from one machine to the other.
 //!
 //! A file is named by `sha384:<hex>`, made with the hash of the content role of azlin-crypto, the name the tool store uses
-//! for its files too. A transfer asks for ranges of at most 1 MiB; a file is kept only when ALL its bytes have the hash
-//! that was asked for (a bad file is dropped and fetched once more). A peer serves only the hashes it was told to serve:
-//! the files of one job, nothing else on its disk.
+//! for its files too. A machine gives only the files it was told to give ([`Giving`]): those of one job, nothing else on its disk.
+//!
+//! The bytes go as `azlin-mesh` sends files, in pieces of 1 MiB that are checked one by one. A tree has thousands of small files, so the small
+//! ones travel together: the machine that wants files names their hashes ([`Ask::Files`]), the other one puts the small ones behind each other in a file
+//! that carries them ([`Carrier`]), gives a large one by itself, and says which carrier holds what. A file enters the store only when its bytes have
+//! the hash that was asked for.
 
 use std::{
     collections::{HashMap, HashSet},
     fs,
-    io::{Read, Seek, SeekFrom, Write},
+    io::{Read, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use azul_crypto::hash::{HashAlg, HashRole, Hasher};
-use iroh::endpoint::{Connection, RecvStream, SendStream};
+use azlin_mesh::{
+    files::{self, Finished, Getting, Shelf},
+    open, Digest,
+};
+use azul_crypto::hash::{HashAlg, HashRole};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::{
     limits::*,
-    util::{hex, plain_relative, s},
-    wire::send_json,
+    link::{Link, Question, Talk},
+    talk::{Ask, Said},
+    util::{hex, plain_relative, s, unhex},
 };
-
-/// The hashes a peer may be asked for, and where their bytes are. One value for each connection.
-pub type Served = Arc<Mutex<HashMap<String, PathBuf>>>;
-
-/// A new, empty list of what is served.
-pub fn served() -> Served {
-    Arc::new(Mutex::new(HashMap::new()))
-}
-
-/// The path of `id` in `served`, if it is served.
-fn served_path(served: &Served, id: &str) -> Option<PathBuf> {
-    let map = served.lock().ok()?;
-    map.get(id).cloned()
-}
 
 /// Whether `id` is `sha384:` and 96 hex digits.
 pub fn valid_id(id: &str) -> bool {
@@ -62,10 +56,6 @@ pub fn id_of_bytes(bytes: &[u8]) -> Result<String, String> {
 /// The name of a file.
 pub fn id_of_file(path: &Path) -> Result<String, String> {
     crate::replicate::sha384_of(path)
-}
-
-fn id_of_hasher(hasher: Hasher) -> String {
-    format!("sha384:{}", hex(&hasher.finalize().bytes))
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -95,14 +85,19 @@ impl BlobStore {
         self.dir.join(format!("{}.{}.{random}.part", id.replace(':', "-"), std::process::id()))
     }
 
-    /// Takes away the part files that were left alone for `PART_STALE_S` seconds as of `at`: what a cut transfer or a
+    /// A fresh name for a file that carries others to another machine.
+    fn carrier_path(&self) -> PathBuf {
+        self.part_path("give").with_extension("carrier")
+    }
+
+    /// Takes away the part files that were left alone for `PART_STALE_S` seconds as of `at` (a carrier: for a day): what a cut transfer or a
     /// crash of azci left. How many it took away.
     pub fn sweep_parts(&self, at: SystemTime) -> usize {
         let mut taken = 0;
         let Ok(entries) = fs::read_dir(&self.dir) else { return 0 };
         for entry in entries.flatten() {
             let Ok(meta) = entry.metadata() else { continue };
-            if meta.is_file() && entry.file_name().to_string_lossy().ends_with(".part") && is_stale(&meta, at) && fs::remove_file(entry.path()).is_ok() {
+            if meta.is_file() && is_left(&entry.file_name().to_string_lossy(), &meta, at) == Some(true) && fs::remove_file(entry.path()).is_ok() {
                 taken += 1;
             }
         }
@@ -172,8 +167,8 @@ impl BlobStore {
                     continue;
                 }
                 total += meta.len();
-                if name.ends_with(".part") {
-                    if is_stale(&meta, at) && fs::remove_file(entry.path()).is_ok() {
+                if let Some(left) = is_left(&name, &meta, at) {
+                    if left && fs::remove_file(entry.path()).is_ok() {
                         total -= meta.len();
                         freed += meta.len();
                     }
@@ -199,10 +194,17 @@ impl BlobStore {
     }
 }
 
-/// Whether the part file of `meta` was left alone for `PART_STALE_S` seconds as of `at`.
-fn is_stale(meta: &fs::Metadata, at: SystemTime) -> bool {
+/// Whether the file `name` is one that a transfer needs for a while and was left alone as of `at`; `None` for a file of the store.
+fn is_left(name: &str, meta: &fs::Metadata, at: SystemTime) -> Option<bool> {
+    let most = if name.ends_with(".part") {
+        PART_STALE_S
+    } else if name.ends_with(".carrier") {
+        CARRIER_STALE_S
+    } else {
+        return None;
+    };
     let written = meta.modified().unwrap_or(UNIX_EPOCH);
-    at.duration_since(written).map_or(false, |age| age.as_secs() >= PART_STALE_S)
+    Some(at.duration_since(written).map_or(false, |age| age.as_secs() >= most))
 }
 
 /// A part file that is taken away when it goes out of scope unless it was released: every way out of a write that fails
@@ -429,64 +431,208 @@ pub fn materialize(manifest: &Manifest, store: &BlobStore, to: &Path) -> Result<
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// serving
+// giving
 
-fn read_range(path: &Path, off: u64, n: u64) -> Result<(u64, Vec<u8>), String> {
-    let mut file = fs::File::open(path).map_err(s)?;
-    let size = file.metadata().map_err(s)?.len();
-    if off >= size || n == 0 {
-        return Ok((size, Vec::new()));
-    }
-    file.seek(SeekFrom::Start(off)).map_err(s)?;
-    let mut bytes = Vec::new();
-    file.take(n).read_to_end(&mut bytes).map_err(s)?;
-    Ok((size, bytes))
+/// A file that carries others, or a large file by itself.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Carrier {
+    /// The id of the file for `azlin_mesh::files`, 96 hex digits.
+    pub file: String,
+    /// The files in it, one behind the other: hash and size.
+    pub holds: Vec<(String, u64)>,
 }
 
-async fn send_item(send: &mut SendStream, status: u8, size: u64, bytes: &[u8]) -> Result<(), String> {
-    let mut head = [0u8; 13];
-    head[0] = status;
-    head[1..9].copy_from_slice(&size.to_be_bytes());
-    head[9..13].copy_from_slice(&(bytes.len() as u32).to_be_bytes());
-    send.write_all(&head).await.map_err(s)?;
-    if !bytes.is_empty() {
-        send.write_all(bytes).await.map_err(s)?;
-    }
-    Ok(())
+/// The body of the answer to [`Ask::Files`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Load {
+    pub carriers: Vec<Carrier>,
+    /// The hashes that the machine does not give on this link, or cannot read.
+    pub missing: Vec<String>,
 }
 
-/// Answers one `get` request (already read from the stream): the ranges, in the order they were asked, each with its
-/// status, the size of the whole file and the bytes. A hash that is not in `served` is answered "not served", whatever
-/// is on the disk.
-pub async fn serve_get(send: &mut SendStream, request: &Value, served: &Served) -> Result<(), String> {
-    let items = request.get("items").and_then(Value::as_array).ok_or("a get without items")?;
-    if items.len() > MAX_GET_ITEMS {
-        return Err(format!("a get of {} ranges; the most is {MAX_GET_ITEMS}", items.len()));
+/// The files that the machine at the other end of one link may have.
+#[derive(Debug)]
+pub struct Giving {
+    network: String,
+    /// Where the carriers are made.
+    store: BlobStore,
+    shelf: Shelf,
+    files: Mutex<HashMap<String, PathBuf>>,
+    /// One question for files at a time: what it made is taken away when its asker is done.
+    turn: tokio::sync::Mutex<()>,
+}
+
+/// What was made for one question. The carriers go with it.
+struct Loaded {
+    giving: Arc<Giving>,
+    load: Load,
+    shelved: Vec<Digest>,
+    made: Vec<PathBuf>,
+}
+
+impl Drop for Loaded {
+    fn drop(&mut self) {
+        self.shelved.iter().for_each(|id| self.giving.shelf.take_off(&self.giving.network, id));
+        for path in &self.made {
+            // drop: what cannot be removed now is swept after a day
+            let _ = fs::remove_file(path);
+        }
     }
-    let mut total = 0u64;
-    for item in items {
-        let id = item.get("h").and_then(Value::as_str).unwrap_or("");
-        let off = item.get("o").and_then(Value::as_u64).unwrap_or(0);
-        let n = item.get("n").and_then(Value::as_u64).unwrap_or(0);
-        if n > MAX_RANGE {
-            return Err(format!("a range of {n} bytes; the most is {MAX_RANGE}"));
-        }
-        total += n;
-        if total > MAX_GET_BYTES {
-            return Err(format!("a get of more than {} MiB", MAX_GET_BYTES >> 20));
-        }
-        let Some(path) = served_path(served, id) else {
-            send_item(send, 1, 0, &[]).await?;
-            continue;
-        };
-        match read_range(&path, off, n) {
-            Ok((size, bytes)) => send_item(send, 0, size, &bytes).await?,
-            Err(_) => send_item(send, 2, 0, &[]).await?,
-        }
+}
+
+impl Loaded {
+    fn shelve(&mut self, path: &Path, holds: Vec<(String, u64)>) -> Result<(), String> {
+        let id = self.giving.shelf.put(&self.giving.network, path).map_err(|e| format!("{}: {e}", path.display()))?;
+        self.shelved.push(id);
+        self.load.carriers.push(Carrier { file: hex(&id), holds });
+        Ok(())
     }
-    send.finish().map_err(s)?;
-    let _ = send.stopped().await;
-    Ok(())
+
+    /// Puts small files behind each other in one.
+    fn carry(&mut self, small: Vec<(String, PathBuf)>) -> Result<(), String> {
+        let path = self.giving.store.carrier_path();
+        let failed = |e: std::io::Error| format!("{}: {e}", path.display());
+        let mut carrier = fs::File::create(&path).map_err(failed)?;
+        self.made.push(path.clone());
+        let mut holds = Vec::with_capacity(small.len());
+        for (id, from) in small {
+            // a file that grew since it was looked at does not have its hash any more, and is not read to its end
+            match crate::fsio::read_capped(&from, usize::try_from(OWN_CARRIER_BYTES).unwrap_or(usize::MAX)) {
+                Ok(bytes) => {
+                    carrier.write_all(&bytes).map_err(failed)?;
+                    holds.push((id, bytes.len() as u64));
+                }
+                Err(_) => self.load.missing.push(id),
+            }
+        }
+        drop(carrier);
+        self.shelve(&path, holds)
+    }
+}
+
+/// The hashes in the body of a question, one in each line.
+fn asked(body: &[u8]) -> Result<Vec<String>, String> {
+    let text = std::str::from_utf8(body).map_err(s)?;
+    let ids: Vec<String> = text.lines().map(str::to_string).collect();
+    if ids.len() > MAX_FILES_ASKED {
+        return Err(format!("a question for {} files; the most is {MAX_FILES_ASKED}", ids.len()));
+    }
+    match ids.iter().find(|id| !valid_id(id)) {
+        Some(bad) => Err(format!("{:?} is not the name of a file", crate::textfmt::one_line(bad, 100))),
+        None => Ok(ids),
+    }
+}
+
+impl Giving {
+    /// Nothing is given yet.
+    pub fn new(network: &str, store: &BlobStore) -> Arc<Giving> {
+        Arc::new(Giving { network: network.to_string(), store: store.clone(), shelf: Shelf::default(), files: Mutex::new(HashMap::new()), turn: tokio::sync::Mutex::new(()) })
+    }
+
+    fn files(&self) -> std::sync::MutexGuard<'_, HashMap<String, PathBuf>> {
+        self.files.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Gives the file `path` under its hash `id` from now on.
+    pub fn allow(&self, id: String, path: PathBuf) {
+        self.files().insert(id, path);
+    }
+
+    /// Gives these files no more.
+    pub fn withdraw(&self, ids: &[String]) {
+        let mut files = self.files();
+        ids.iter().for_each(|id| drop(files.remove(id)));
+    }
+
+    /// The size of each asked file, and the ones that are not given.
+    fn sizes(&self, ids: Vec<String>) -> (Vec<(String, u64)>, Vec<String>) {
+        let (mut sizes, mut missing) = (Vec::new(), Vec::new());
+        for id in ids {
+            let path = self.files().get(&id).cloned();
+            match path.and_then(|path| fs::metadata(path).ok()).filter(fs::Metadata::is_file) {
+                Some(meta) => sizes.push((id, meta.len())),
+                None => missing.push(id),
+            }
+        }
+        (sizes, missing)
+    }
+
+    fn load(self: &Arc<Self>, ids: Vec<String>) -> Result<Loaded, String> {
+        let mut seen = HashSet::new();
+        let (sizes, missing) = self.sizes(ids.into_iter().filter(|id| seen.insert(id.clone())).collect());
+        let mut loaded = Loaded { giving: Arc::clone(self), load: Load { carriers: Vec::new(), missing }, shelved: Vec::new(), made: Vec::new() };
+        let (mut small, mut bytes) = (Vec::new(), 0);
+        for (id, size) in sizes {
+            let Some(path) = self.files().get(&id).cloned() else {
+                loaded.load.missing.push(id);
+                continue;
+            };
+            if size >= OWN_CARRIER_BYTES {
+                loaded.shelve(&path, vec![(id, size)])?;
+                continue;
+            }
+            if bytes + size > MAX_CARRIER_BYTES {
+                loaded.carry(std::mem::take(&mut small))?;
+                bytes = 0;
+            }
+            bytes += size;
+            small.push((id, path));
+        }
+        if !small.is_empty() {
+            loaded.carry(small)?;
+        }
+        Ok(loaded)
+    }
+
+    /// Answers a question for a piece of a file.
+    pub async fn piece(self: &Arc<Self>, talk: &mut Talk, question: Vec<u8>) -> Result<(), String> {
+        let giving = Arc::clone(self);
+        // it reads the disk
+        let (first, body) = tokio::task::spawn_blocking(move || giving.shelf.answer(&giving.network, &question)).await.map_err(s)?.ok_or("a question that is not about a file")?;
+        talk.reply_mesh(first, &body).await.map_err(s)
+    }
+
+    /// Answers [`Ask::Sizes`].
+    pub async fn say_sizes(self: &Arc<Self>, talk: &mut Talk, body: &[u8]) -> Result<(), String> {
+        let (giving, ids) = (Arc::clone(self), asked(body)?);
+        let (sizes, missing) = tokio::task::spawn_blocking(move || giving.sizes(ids)).await.map_err(s)?;
+        // each file as a carrier of its own without an id: a size is all that was asked for
+        let load = Load { carriers: vec![Carrier { file: String::new(), holds: sizes }], missing };
+        talk.reply(&Said::Carriers, &serde_json::to_vec(&load).map_err(s)?).await.map_err(s)
+    }
+
+    /// Answers [`Ask::Files`], and keeps what it made until the other side is done with it.
+    pub async fn give(self: &Arc<Self>, talk: &mut Talk, body: &[u8]) -> Result<(), String> {
+        let ids = asked(body)?;
+        let _turn = self.turn.lock().await;
+        let giving = Arc::clone(self);
+        let loaded = tokio::task::spawn_blocking(move || giving.load(ids)).await.map_err(s)??;
+        talk.reply(&Said::Carriers, &serde_json::to_vec(&loaded.load).map_err(s)?).await.map_err(s)?;
+        talk.until_closed(Duration::from_secs(MAX_JOB_S)).await;
+        Ok(())
+    }
+}
+
+/// Answers the questions of the machine at the other end for the files of `giving` and for nothing else, until the task is dropped or the link ends.
+pub async fn give_on(link: Link, giving: Arc<Giving>) {
+    while let Ok(mut talk) = link.next().await {
+        let giving = Arc::clone(&giving);
+        tokio::spawn(async move {
+            // a question that breaks off has nobody who waits for the answer
+            let Ok(question) = talk.question(MAX_CONTROL, Duration::from_secs(60)).await else { return };
+            let answered = match question {
+                Question::Mesh(words) => giving.piece(&mut talk, words).await,
+                Question::Ask(Ask::Files, body) => giving.give(&mut talk, &body).await,
+                Question::Ask(Ask::Sizes, body) => giving.say_sizes(&mut talk, &body).await,
+                Question::Ask(..) => Err("this machine answers questions about the files of its job here, and no others".to_string()),
+            };
+            if let Err(why) = answered {
+                // drop: a machine that is gone does not read why either
+                let _ = talk.reply(&Said::Refused { why }, &[]).await;
+            }
+            talk.read_by_the_other(Duration::from_secs(10)).await;
+        });
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -499,164 +645,204 @@ pub struct Want {
     pub size: u64,
 }
 
-struct Item {
-    id: String,
-    off: u64,
-    n: u64,
-    size: u64,
+/// A file that did not come.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotHere {
+    pub id: String,
+    pub why: String,
 }
 
-/// The file being written: its bytes so far and their hash so far.
-struct Writer {
-    id: String,
-    size: u64,
-    // the file is closed ahead of the removal of its part (Windows keeps an open file from being removed)
-    file: fs::File,
-    part: Part,
-    hasher: Hasher,
-    written: u64,
+/// What came of the files that were asked for: the ones that are not named here are in the store.
+#[must_use]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Fetched {
+    pub not_here: Vec<NotHere>,
 }
 
-async fn read_item(recv: &mut RecvStream) -> Result<(u8, u64, Vec<u8>), String> {
-    let mut head = [0u8; 13];
-    recv.read_exact(&mut head).await.map_err(s)?;
-    let size = u64::from_be_bytes([head[1], head[2], head[3], head[4], head[5], head[6], head[7], head[8]]);
-    let n = u32::from_be_bytes([head[9], head[10], head[11], head[12]]) as u64;
-    if n > MAX_RANGE {
-        return Err(format!("the peer sent a range of {n} bytes; the most is {MAX_RANGE}"));
-    }
-    let mut bytes = vec![0u8; n as usize];
-    if n > 0 {
-        recv.read_exact(&mut bytes).await.map_err(s)?;
-    }
-    Ok((head[0], size, bytes))
-}
-
-/// The size of a file that the peer serves, without its bytes.
-pub async fn stat(conn: &Connection, id: &str) -> Result<u64, String> {
-    let (mut send, mut recv) = conn.open_bi().await.map_err(s)?;
-    send_json(&mut send, &json!({"t": "get", "items": [{"h": id, "o": 0, "n": 0}]})).await?;
-    let _ = send.finish();
-    let (status, size, _) = read_item(&mut recv).await?;
-    match status {
-        0 => Ok(size),
-        1 => Err(format!("the peer does not serve {id}")),
-        _ => Err(format!("the peer could not read {id}")),
+impl Fetched {
+    /// An error when a file is missing: for files of which none can be left out.
+    pub fn all(self) -> Result<(), String> {
+        match self.not_here.as_slice() {
+            [] => Ok(()),
+            [one] => Err(format!("{} did not come: {}", one.id, one.why)),
+            [one, rest @ ..] => Err(format!("{} files did not come: {}: {}", rest.len() + 1, one.id, one.why)),
+        }
     }
 }
 
-/// Fetches the files that the store lacks, from the peer on `conn`, in order. Each file is kept under its hash after its
-/// bytes were checked; a file that does not have its hash is dropped and fetched once more. `progress(done, total)` is
-/// told after each file, with the bytes.
-pub async fn fetch(
-    conn: &Connection,
-    store: &BlobStore,
-    wants: &[Want],
-    progress: &mut (dyn FnMut(u64, u64) + Send),
-) -> Result<(), String> {
+/// The most bytes of the answer that says where the files are: a hash, its size and some signs for each.
+const MOST_LOAD: usize = MAX_FILES_ASKED * 256;
+/// How long the other machine may take to put the files of one question together.
+const LOAD_TIME: Duration = Duration::from_secs(900);
+
+/// The time for the bytes of a file on a slow line, at least two minutes.
+fn time_for(bytes: u64) -> Duration {
+    Duration::from_secs((120 + bytes / (64 << 10)).min(MAX_JOB_S))
+}
+
+fn load_of(said: &Said, body: &[u8]) -> Result<Load, String> {
+    match said {
+        Said::Carriers => serde_json::from_slice(body).map_err(|e| format!("the list of the files that come: {e}")),
+        other => Err(other.instead_of("files")),
+    }
+}
+
+/// The sizes of files that the machine at the other end gives. One that it does not give is an error.
+pub async fn sizes(link: &Link, ids: &[String]) -> Result<Vec<Want>, String> {
+    let mut wants = Vec::new();
+    for ids in ids.chunks(MAX_FILES_ASKED) {
+        let (said, body) = link.ask(&Ask::Sizes, ids.join("\n").as_bytes(), MOST_LOAD, Duration::from_secs(FRAME_WAIT_S)).await?;
+        let load = load_of(&said, &body)?;
+        if let Some(id) = load.missing.first() {
+            return Err(format!("the other machine does not give {id}"));
+        }
+        let told: HashMap<String, u64> = load.carriers.into_iter().flat_map(|carrier| carrier.holds).collect();
+        for id in ids {
+            wants.push(Want { id: id.clone(), size: *told.get(id).ok_or_else(|| format!("the other machine does not say how large {id} is"))? });
+        }
+    }
+    Ok(wants)
+}
+
+/// Fetches the files that the store lacks from the machine at the other end. `progress(done, total)` is told the bytes after each carrier.
+///
+/// # Errors
+///
+/// The link broke, or the other machine or the disk of this one failed. What came until then is in the store.
+pub async fn fetch(link: &Link, store: &BlobStore, wants: &[Want], progress: &mut (dyn FnMut(u64, u64) + Send)) -> Result<Fetched, String> {
     check_role()?;
-    let mut missing: Vec<Want> = Vec::new();
+    let mut lacking: Vec<&Want> = Vec::new();
     let mut seen = HashSet::new();
     for want in wants {
         if !valid_id(&want.id) {
             return Err(format!("{:?} is not the name of a file", want.id));
         }
-        if !store.has(&want.id) && seen.insert(want.id.clone()) {
-            missing.push(want.clone());
+        if !store.has(&want.id) && seen.insert(want.id.as_str()) {
+            lacking.push(want);
         }
     }
-    let total: u64 = missing.iter().map(|w| w.size).sum();
-    let mut done = 0u64;
-    let mut attempt = 0;
-    loop {
-        match fetch_once(conn, store, &missing, &mut done, total, progress).await {
-            Ok(()) => return Ok(()),
-            Err(why) if attempt == 0 && why.contains("does not have its hash") => {
-                attempt += 1;
-                missing.retain(|w| !store.has(&w.id));
-            }
-            Err(why) => return Err(why),
-        }
+    let total: u64 = lacking.iter().map(|want| want.size).sum();
+    let (mut done, mut fetched, mut rest) = (0, Fetched::default(), lacking.as_slice());
+    while !rest.is_empty() {
+        // the other machine makes a copy of the small ones, so it is not asked for all of a large tree at once
+        let mut bytes = 0;
+        let count = rest.iter().take(MAX_FILES_ASKED).take_while(|want| {
+            bytes += want.size;
+            bytes <= MAX_ASKED_BYTES
+        });
+        let (now, later) = rest.split_at(count.count().max(1));
+        rest = later;
+        fetch_some(link, store, now, &mut fetched, &mut |came| {
+            done += came;
+            progress(done, total);
+        })
+        .await?;
     }
+    Ok(fetched)
 }
 
-async fn fetch_once(
-    conn: &Connection,
-    store: &BlobStore,
-    missing: &[Want],
-    done: &mut u64,
-    total: u64,
-    progress: &mut (dyn FnMut(u64, u64) + Send),
-) -> Result<(), String> {
-    let mut items: Vec<Item> = Vec::new();
-    for want in missing {
-        if want.size == 0 {
-            items.push(Item { id: want.id.clone(), off: 0, n: 0, size: 0 });
-            continue;
-        }
-        let mut off = 0;
-        while off < want.size {
-            let n = (want.size - off).min(MAX_RANGE);
-            items.push(Item { id: want.id.clone(), off, n, size: want.size });
-            off += n;
+async fn fetch_some(link: &Link, store: &BlobStore, wants: &[&Want], fetched: &mut Fetched, came: &mut (dyn FnMut(u64) + Send)) -> Result<(), String> {
+    let ids: Vec<&str> = wants.iter().map(|want| want.id.as_str()).collect();
+    // the other machine keeps the carriers for as long as this stream is open
+    let mut talk = link.talk().await?;
+    talk.put(&Ask::Files, ids.join("\n").as_bytes()).await?;
+    let (said, body) = talk.whole(MOST_LOAD, LOAD_TIME).await?;
+    let load = load_of(&said, &body)?;
+    let mut open: HashMap<&str, u64> = wants.iter().map(|want| (want.id.as_str(), want.size)).collect();
+    for id in &load.missing {
+        if open.remove(id.as_str()).is_some() {
+            fetched.not_here.push(NotHere { id: id.clone(), why: "the other machine does not give it".to_string() });
         }
     }
-    let mut writer: Option<Writer> = None;
-    let mut at = 0;
-    while at < items.len() {
-        let mut end = at;
-        let mut bytes = 0u64;
-        while end < items.len() && end - at < MAX_GET_ITEMS && bytes + items[end].n <= MAX_GET_BYTES {
-            bytes += items[end].n;
-            end += 1;
-        }
-        let batch = &items[at..end];
-        let request: Vec<Value> = batch.iter().map(|i| json!({"h": i.id, "o": i.off, "n": i.n})).collect();
-        let (mut send, mut recv) = conn.open_bi().await.map_err(s)?;
-        send_json(&mut send, &json!({"t": "get", "items": request})).await?;
-        let _ = send.finish();
-        for item in batch {
-            let (status, size, chunk) = read_item(&mut recv).await?;
-            if status != 0 {
-                return Err(format!("the peer does not serve {}", item.id));
-            }
-            if size != item.size {
-                return Err(format!("the peer says {} has {size} bytes, the list says {}", item.id, item.size));
-            }
-            if chunk.len() as u64 != item.n {
-                return Err(format!("the peer sent {} bytes of a range of {} bytes of {}", chunk.len(), item.n, item.id));
-            }
-            if item.off == 0 {
-                let part = Part::new(store.part_path(&item.id));
-                let file = fs::File::create(part.path()).map_err(|e| format!("{}: {e}", part.path().display()))?;
-                writer = Some(Writer { id: item.id.clone(), size: item.size, file, part, hasher: Hasher::for_role(HashRole::Content), written: 0 });
-            }
-            let Some(w) = writer.as_mut() else {
-                return Err(format!("a range of {} arrived before its start", item.id));
-            };
-            if w.id != item.id || w.written != item.off {
-                return Err(format!("a range of {} arrived out of order", item.id));
-            }
-            w.file.write_all(&chunk).map_err(|e| format!("{}: {e}", w.part.path().display()))?;
-            w.hasher.update(&chunk);
-            w.written += chunk.len() as u64;
-            *done += chunk.len() as u64;
-            if w.written == w.size {
-                let Some(finished) = writer.take() else { continue };
-                let Writer { id, file, mut part, hasher, .. } = finished;
-                drop(file);
-                if id_of_hasher(hasher) != id {
-                    return Err(format!("what arrived of {id} does not have its hash"));
-                }
-                let target = store.path(&id);
-                fs::rename(part.path(), &target).map_err(|e| format!("{}: {e}", target.display()))?;
-                part.release();
-                progress(*done, total);
+    for carrier in &load.carriers {
+        for (id, size) in &carrier.holds {
+            match open.remove(id.as_str()) {
+                Some(wanted) if wanted == *size => {}
+                Some(wanted) => return Err(format!("the other machine says {id} has {size} bytes, the list says {wanted}")),
+                None => return Err(format!("the other machine sends {id}, which was not asked for or comes twice")),
             }
         }
-        at = end;
+    }
+    fetched.not_here.extend(open.into_keys().map(|id| NotHere { id: id.to_string(), why: "the other machine says nothing about it".to_string() }));
+    for carrier in load.carriers {
+        let bytes = carrier.holds.iter().map(|(_, size)| size).sum();
+        fetched.not_here.extend(fetch_carrier(link, store, carrier, bytes).await?);
+        came(bytes);
     }
     Ok(())
+}
+
+/// Fetches one carrier over a few streams at once and puts the files in it into the store. The ones that do not have their hash.
+async fn fetch_carrier(link: &Link, store: &BlobStore, carrier: Carrier, bytes: u64) -> Result<Vec<NotHere>, String> {
+    let file: Digest = unhex(&carrier.file, 48)?.try_into().map_err(|_| "a file without an id".to_string())?;
+    let answer = link.ask_mesh(&files::ask_sheet(&file), files::MOST_SHEET, Duration::from_secs(FRAME_WAIT_S)).await.map_err(s)?;
+    let sheet = files::sheet_in(&file, &answer).map_err(|why| format!("what a file of the other machine consists of: {why}"))?;
+    if sheet.size() != bytes {
+        return Err(format!("the other machine gives a file of {} bytes for files of {bytes} bytes", sheet.size()));
+    }
+    let to = store.part_path("carrier");
+    // a file that is not split and not renamed goes when this ends
+    let whole = Part::new(to.clone());
+    let own = *link.own();
+    let getting = tokio::task::spawn_blocking(move || Getting::new(sheet, &to, &own)).await.map_err(s)?.map_err(|e| format!("a file of the other machine: {e}"))?;
+    let getting = Arc::new(getting);
+    let until = Instant::now() + time_for(bytes);
+    let streams = usize::try_from(bytes.div_ceil(files::PIECE as u64)).unwrap_or(MAX_FETCHES).clamp(1, MAX_FETCHES);
+    let mut fetching = tokio::task::JoinSet::new();
+    for _ in 0..streams {
+        let (mut talk, getting) = (link.talk().await?, Arc::clone(&getting));
+        fetching.spawn(async move { open::fetch(talk.open(), &getting, until).await });
+    }
+    let mut trouble = None;
+    while let Some(ended) = fetching.join_next().await {
+        if let Err(why) = ended.map_err(s).and_then(|fetched| fetched.map_err(s)) {
+            trouble.get_or_insert(why);
+        }
+    }
+    let store = store.clone();
+    tokio::task::spawn_blocking(move || {
+        if !getting.is_whole() {
+            getting.drop_part().map_err(|e| format!("what came of a file: {e}"))?;
+            return Err(trouble.unwrap_or_else(|| "the file did not come whole".to_string()));
+        }
+        // the store is a cache: a file that is gone after a power cut is fetched again
+        let (Finished::Safe | Finished::NotSafe(..)) = getting.finish().map_err(|e| format!("a file of the other machine: {e}"))?;
+        store.take_carrier(whole, &carrier.holds)
+    })
+    .await
+    .map_err(s)?
+}
+
+impl BlobStore {
+    /// Puts the files of a carrier into the store, each under its hash. The ones that do not have it are named and dropped.
+    fn take_carrier(&self, mut whole: Part, holds: &[(String, u64)]) -> Result<Vec<NotHere>, String> {
+        let mut not_here = Vec::new();
+        let wrong = |id: &str| NotHere { id: id.to_string(), why: "what arrived does not have its hash: the file was changed there".to_string() };
+        if let [(id, _)] = holds {
+            if id_of_file(whole.path())? == *id {
+                let target = self.path(id);
+                fs::rename(whole.path(), &target).map_err(|e| format!("{}: {e}", target.display()))?;
+                whole.release();
+            } else {
+                not_here.push(wrong(id));
+            }
+            return Ok(not_here);
+        }
+        let failed = |e: std::io::Error| format!("{}: {e}", self.dir.display());
+        let mut from = fs::File::open(whole.path()).map_err(failed)?;
+        for (id, size) in holds {
+            let mut bytes = Vec::new();
+            // the size of each is the one of the list, and all of them together are the size of the carrier
+            let size = usize::try_from(*size).ok().filter(|_| *size <= MAX_CARRIER_BYTES).ok_or("a file in a carrier that is larger than a carrier")?;
+            Read::by_ref(&mut from).take(size as u64).read_to_end(&mut bytes).map_err(failed)?;
+            if bytes.len() == size && id_of_bytes(&bytes)? == *id {
+                self.put(&bytes)?;
+            } else {
+                not_here.push(wrong(id));
+            }
+        }
+        Ok(not_here)
+    }
 }
 
 #[cfg(test)]
