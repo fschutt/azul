@@ -6,7 +6,7 @@ AzWorkspace is the desktop app for managing your workspace infrastructure: serve
 
 ![Initial workspace setup flow: sign in, add a server with fingerprint verification, add a domain and DNS records, configure mail, and create the first mailbox](/docs-flow/workspace/setup.svg)
 
-1. Launch AzWorkspace. The first screen offers **Create Account** and **Sign in**.
+1. Launch AzWorkspace. The first screen offers **Create new account** and **Log in**.
 2. On the Overview, the card **Mail on your own address** starts the first setup with **Let's start** (roughly 20 minutes). It walks through seven chapters: Start, Storage, Address, Server, Set up, Connect, and First mail.
 3. Select a goal: **Mail on my own address** or **Only look around**.
 4. Step through configuring storage, domain name, server connection, SSH key and host-key fingerprint check, mail server installation, DNS records, and the first mailbox.

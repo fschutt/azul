@@ -31,13 +31,16 @@ use crate::{
 /// How many organisations or groups the result names.
 pub const MAX_ORGS_SHOWN: usize = 12;
 
-/// The four doors.
+/// The doors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Choice {
     Github,
     GithubEnterprise,
     Gitlab,
     GitlabSelfHosted,
+    Codeberg,
+    /// Forgejo or Gitea on a server of somebody's own.
+    Forgejo,
 }
 
 impl Choice {
@@ -46,6 +49,7 @@ impl Choice {
         match self {
             Choice::Github | Choice::GithubEnterprise => ForgeKind::Github,
             Choice::Gitlab | Choice::GitlabSelfHosted => ForgeKind::Gitlab,
+            Choice::Codeberg | Choice::Forgejo => ForgeKind::Forgejo,
         }
     }
 
@@ -55,7 +59,8 @@ impl Choice {
         match self {
             Choice::Github => Some("github.com"),
             Choice::Gitlab => Some("gitlab.com"),
-            Choice::GithubEnterprise | Choice::GitlabSelfHosted => None,
+            Choice::Codeberg => Some("codeberg.org"),
+            Choice::GithubEnterprise | Choice::GitlabSelfHosted | Choice::Forgejo => None,
         }
     }
 
@@ -71,6 +76,8 @@ impl Choice {
             Choice::GithubEnterprise => "azforge-add-ghe",
             Choice::Gitlab => "azforge-add-gitlab",
             Choice::GitlabSelfHosted => "azforge-add-gitlab-self",
+            Choice::Codeberg => "azforge-add-codeberg",
+            Choice::Forgejo => "azforge-add-forgejo",
         }
     }
 
@@ -80,12 +87,15 @@ impl Choice {
             Choice::GithubEnterprise => "azforge-add-ghe-sub",
             Choice::Gitlab => "azforge-add-gitlab-sub",
             Choice::GitlabSelfHosted => "azforge-add-gitlab-self-sub",
+            Choice::Codeberg => "azforge-add-codeberg-sub",
+            Choice::Forgejo => "azforge-add-forgejo-sub",
         }
     }
 
     fn what_key(self) -> &'static str {
         match self.forge() {
             ForgeKind::Gitlab => "azforge-add-what-gitlab",
+            ForgeKind::Forgejo => "azforge-add-what-forgejo",
             _ => "azforge-add-what-github",
         }
     }
@@ -97,16 +107,20 @@ impl Choice {
             Choice::Github | Choice::Gitlab => "G",
             Choice::GithubEnterprise => "GE",
             Choice::GitlabSelfHosted => "GS",
+            Choice::Codeberg => "C",
+            Choice::Forgejo => "F",
         }
     }
 }
 
 /// Every door, in the order the dialog lists them.
-pub static DOORS: [Choice; 4] = [
+pub static DOORS: [Choice; 6] = [
     Choice::Github,
     Choice::GithubEnterprise,
     Choice::Gitlab,
     Choice::GitlabSelfHosted,
+    Choice::Codeberg,
+    Choice::Forgejo,
 ];
 
 /// A login the person's own CLI already has.

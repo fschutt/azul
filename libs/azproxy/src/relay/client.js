@@ -21,6 +21,12 @@
   function later(seconds) {
     return new Promise(function (go) { setTimeout(go, seconds * 1000); });
   }
+  // The yellow bar of the page (azl-check): it shows when an answer takes longer than a second, and counts down when the site stays busy.
+  var numbers = 0;
+  function bar(call, first, second) {
+    var there = window.__azlBusy;
+    if (there && typeof there[call] === "function") there[call](first, second);
+  }
   azl.sql = function (handle, args, retries) {
     // A number of a browser is exact up to 2^53: a larger id comes as text, and goes back as text or as a BigInt.
     var body = JSON.stringify({ handle: handle, args: args || [] }, function (_, value) { return typeof value === "bigint" ? String(value) : value; });
@@ -44,7 +50,16 @@
         });
       });
     }
-    return run(retries === undefined ? 2 : retries);
+    var id = "sql" + (numbers += 1);
+    bar("wait", id);
+    return run(retries === undefined ? 2 : retries).then(function (result) {
+      bar("done", id);
+      return result;
+    }, function (error) {
+      bar("done", id);
+      if (error.code === "AZ_BUSY") bar("busy", error.retryAfter);
+      throw error;
+    });
   };
   window.dispatchEvent(new Event("azl-sql"));
 })();

@@ -43,6 +43,10 @@ Option of scenarios:
     --dump end|steps   print the HTML and the accessibility tree of the window into the log before the picture
                        (SITE_SCREENS_DUMP). With steps the tree is also printed after every step of the scene. For the
                        try of a new scene: the log names what its next step can click. The result is not for the site.
+Option of scenarios, pack, contact and heroes:
+    --lang <code>      the pictures in another language of the site (SITE_SCREENS_LANG), after those in English. The apps start in it, and
+                       the pictures lie next to the English ones as <platform>-<n>.<code>.webp. `text_<code>` beside the `text` of a step is
+                       the word the step uses then: a button has another word in German, the sample content has not.
 Option of run:
     --jobs <n>         run n scenes at the same time (SITE_SCREENS_JOBS). The default is 1. A loaded machine may
                        settle a frame later, so a picture of a busy run can differ from one of a quiet run.
@@ -104,7 +108,7 @@ MOBILE_ASPECT = (16 / 9, 20 / 9)
 # The scenario ends with the one picture of the scene. A scene must not take its own.
 FORBIDDEN_OPS = ("take_screenshot", "take_native_screenshot")
 # The keys a scene may set.
-SCENE_KEYS = {"platform", "name", "alt", "key", "strip", "steps", "args", "open", "data", "theme", "mode", "env", "preset", "crop_top", "crop_bottom", "app_state", "app_state_file"}
+SCENE_KEYS = {"platform", "name", "alt", "key", "strip", "documents", "steps", "args", "open", "data", "theme", "mode", "env", "preset", "crop_top", "crop_bottom", "app_state", "app_state_file"}
 APP_KEYS = {"package", "bin", "features", "slug", "name", "platforms", "sample", "app_bytes", "prelude_mobile", "prelude_desktop", "scene", "hero_scene"}
 # The name of a binary of a package: `bin` of an app.
 BIN_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]*$")
@@ -296,6 +300,8 @@ def load(path=SCENES):
             if scene.get("mode", look.get("mode")) not in ("light", "dark"):
                 errors.append("%s: mode is light or dark" % at)
             spec = platforms.get(platform, {})
+            if not isinstance(scene.get("documents", False), bool):
+                errors.append("%s: documents is true or false" % at)
             if "env" in scene and not (isinstance(scene["env"], dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in scene["env"].items())):
                 errors.append("%s: env is a table of strings" % at)
             if scene.get("preset", "off") not in PRESETS:
@@ -551,9 +557,37 @@ def op_schema(path=E2E_SOURCE):
 STEP_EXTRAS = {"wait": {"real"}}
 
 
+def spoken(step, lang=None):
+    """The step in a language: `text_de` in the place of `text` for German. Without a language the English step."""
+    out = {k: v for k, v in step.items() if not TEXT_IN.match(k)}
+    if lang and "text_" + lang in step:
+        out["text"] = step["text_" + lang]
+    return out
+
+
+def in_language(m, lang):
+    """The scene data for a run in another language: the apps start in it, and each picture has the code in its file name."""
+    if lang not in LOCALES:
+        raise DataError("--lang takes one of: " + ", ".join(LOCALES))
+
+    def told(scene):
+        stem, _, ending = scene["file"].rpartition(".")
+        return dict(scene, file="%s.%s.%s" % (stem, lang, ending), env=dict(LOCALES[lang], **scene.get("env", {})))
+    apps = [dict(a, scene=[told(s) for s in a["scene"]], hero_scene=[told(s) for s in a.get("hero_scene", [])]) for a in m["app"]]
+    return dict(m, app=apps, lang=lang)
+
+
+def language_files(names):
+    """The names of the files that may lie next to the English pictures `names`: the same in each other language."""
+    return {"%s.%s.webp" % (n[:-len(".webp")], lang) for n in names for lang in LOCALES}
+
+
 def lint_step(step, schema):
     """The problems of one step: an op the runner does not know, a field it does not take, a field it needs."""
     ops, quoted = schema
+    if any(TEXT_IN.match(k) for k in step) and "text" not in step:
+        return ["a text in another language needs the English `text` beside it"]
+    step = spoken(step)
     op = step.get("op")
     if op not in ops and op not in quoted:
         return ["the op %r is not one of the runner's" % op]
@@ -629,6 +663,8 @@ def scenario(m, app, scene, dump=None):
             if scene.get("under_bars"):
                 preset_step["under_bars"] = True
             steps += [preset_step, {"op": "wait_frame"}, {"op": "wait_frame"}, {"op": "wait_settled", "timeout_ms": 3000}]
+        # what the state asks for in the background (the preview of a file) is there after a moment
+        steps.append({"op": "wait", "ms": 1500, "real": True})
         if dump:
             steps += [{"op": "get_html_string"}, {"op": "print_response"}, {"op": "get_accessibility_tree"}, {"op": "print_response"}]
         steps.append({"op": "take_screenshot"})
@@ -665,7 +701,7 @@ def scenario(m, app, scene, dump=None):
     # The steps every scene of the app and platform starts with: they bring the app to a clean state (a status notice
     # such as "Opened <file>" is cleared by switching a UI-only state on and off).
     for number, step in enumerate(app.get("prelude_" + scene["platform"], []) + scene.get("steps", []), 1):
-        step = dict(step)
+        step = spoken(step, m.get("lang"))
         if step["op"] == "simulate_open" and "files" in step:
             # the files of a step are named from the root of the repository, as `open` is
             step["files"] = [str(ROOT / f) for f in step["files"]]
@@ -713,6 +749,7 @@ def cmd_scenarios(m, out, only=None, dump=None):
             "data_switch": data_switch(app["package"]),
             "data": scene.get("data"),
             "env": scene.get("env", {}),
+            "documents": scene.get("documents", False),
         })
     (out / "plan.json").write_text(json.dumps(plan, indent=1) + "\n", encoding="utf-8")
     print("%d scenarios in %s" % (len(plan), out))
@@ -801,11 +838,24 @@ def data_slot_name():
     return "Azlin" if index == 0 else "Azlin%d" % (index + 1)
 
 
+DOCUMENTS_LOCK = threading.Lock()
+
+
 @contextlib.contextmanager
-def data_folder():
+def data_folder(documents=False):
     """A fresh, empty data folder for one scene. It is a folder of the system's temporary place unless SITE_SCREENS_DATA_PARENT
-    names the parent of the folders that a picture may show."""
+    names the parent of the folders that a picture may show. A scene with `documents = true` then has ~/Documents/Azlin, one scene
+    at a time. A folder of that name that is there already belongs to a person: the run stops and leaves it alone."""
     parent = os.environ.get(DATA_PARENT_ENV)
+    if parent and documents:
+        with DOCUMENTS_LOCK:
+            folder = pathlib.Path.home() / "Documents" / "Azlin"
+            folder.mkdir(parents=True)
+            try:
+                yield str(folder)
+            finally:
+                shutil.rmtree(folder, ignore_errors=True)
+        return
     if not parent:
         with tempfile.TemporaryDirectory(prefix="Azlin-") as data:
             yield data
@@ -822,6 +872,10 @@ def data_folder():
 # The language of the pictures: the scenes click the English texts of the apps, so the apps start in English on every host, whatever
 # language the host is set to. A scene that shows another language names it in its own env.
 SCENE_LOCALE = {"LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8", "LANGUAGE": "en_US:en"}
+# The same for a run in another language of the site (`--lang`).
+LOCALES = {"de": {"LANG": "de_DE.UTF-8", "LC_ALL": "de_DE.UTF-8", "LANGUAGE": "de_DE:de"}}
+# `text_de` of a step: its text in German.
+TEXT_IN = re.compile(r"^text_[a-z]{2}$")
 
 
 def scene_env(item, out, folder, base=None):
@@ -851,7 +905,7 @@ def run_once(item, bins, out, shots):
     env = scene_env(item, out, folder)
     started = time.monotonic()
     # An app may show its data folder in the status bar (AzTasks does), so the name is a plain one.
-    with data_folder() as data:
+    with data_folder(item.get("documents", False)) as data:
         if item.get("data"):
             # the content the scene starts from: files in the layout the app keeps its data in
             shutil.copytree(ROOT / item["data"], data, dirs_exist_ok=True)
@@ -970,7 +1024,13 @@ def stand_in_service():
 
 def with_service(plan, url):
     """The plan with the address of the stand-in service in the place of the word {service}."""
-    return [dict(item, args=[a.replace(SERVICE_WORD, url) for a in item["args"]]) for item in plan]
+    # a scripted run asks the network nothing but the addresses of this variable
+    def told(item):
+        env = dict(item.get("env") or {})
+        if any(SERVICE_WORD in a for a in item["args"]):
+            env["AZ_E2E_ALLOW_HTTP"] = "http://127.0.0.1:*"
+        return dict(item, args=[a.replace(SERVICE_WORD, url) for a in item["args"]], env=env)
+    return [told(item) for item in plan]
 
 
 def cmd_run(m, bins, out, shots, jobs=1):
@@ -1161,7 +1221,8 @@ def cmd_pack(m, shots, out, only=None):
     for app in m["app"]:
         if app["slug"] not in touched:
             continue
-        write_manifest(app, out / app["slug"])
+        if not m.get("lang"):
+            write_manifest(app, out / app["slug"])
     if failures:
         print("\n".join("FAIL " + f for f in failures), file=sys.stderr)
         return 1
@@ -1207,7 +1268,11 @@ def cmd_check(m, out, only=None):
         folder = out / app["slug"]
         manifest_path = folder / "screens.json"
         listed = {}
-        if manifest_path.is_file():
+        # the manifest and the list of the files belong to the English pictures
+        english = not m.get("lang")
+        if not english:
+            pass
+        elif manifest_path.is_file():
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             if manifest.get("schema") != SCHEMA or manifest.get("slug") != app["slug"] or manifest.get("name") != app["name"]:
                 errors.append("%s: screens.json names another app or schema" % app["slug"])
@@ -1218,9 +1283,10 @@ def cmd_check(m, out, only=None):
         elif only is None:
             errors.append("%s: screens.json is missing" % app["slug"])
             continue
-        if only is None:
+        if only is None and english:
             files = {p.name for p in folder.iterdir() if p.is_file()}
-            wanted = {s["file"] for s in app["scene"]} | {"screens.json"}
+            shown = {s["file"] for s in app["scene"]}
+            wanted = shown | language_files(shown) | {"screens.json"}
             for extra in sorted(files - wanted):
                 errors.append("%s/%s is in the tree but in no scene" % (app["slug"], extra))
         app_bytes = 0
@@ -1228,7 +1294,7 @@ def cmd_check(m, out, only=None):
             who = "%s %s (%s)" % (app["slug"], scene["id"], scene["name"])
             entry = listed.get(scene["id"])
             path = folder / scene["file"]
-            if not path.is_file() or (entry is None and manifest_path.is_file()):
+            if not path.is_file() or (english and entry is None and manifest_path.is_file()):
                 errors.append("%s: no picture" % who)
                 continue
             size = path.stat().st_size
@@ -1277,7 +1343,11 @@ def cmd_contact(m, out, dest):
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         tiles = []
         for entry in manifest["screens"]:
-            with Image.open(out / app["slug"] / entry["file"]) as img:
+            name = entry["file"]
+            if m.get("lang"):
+                named = "%s.%s.webp" % (name[:-len(".webp")], m["lang"])
+                name = named if (out / app["slug"] / named).is_file() else name
+            with Image.open(out / app["slug"] / name) as img:
                 img = img.convert("RGB")
                 tiles.append(img.resize((round(img.width * height / img.height), height), Image.LANCZOS))
         sheet = Image.new("RGB", (sum(t.width for t in tiles) + gap * (len(tiles) + 1), height + 2 * gap), (214, 218, 224))
@@ -1285,7 +1355,7 @@ def cmd_contact(m, out, dest):
         for tile in tiles:
             sheet.paste(tile, (x, gap))
             x += tile.width + gap
-        sheet.save(dest / (app["slug"] + ".png"))
+        sheet.save(dest / (app["slug"] + ("." + m["lang"] if m.get("lang") else "") + ".png"))
         print("%s: %d pictures, %dx%d" % (app["slug"], len(tiles), sheet.width, sheet.height))
     return 0
 
@@ -1434,13 +1504,16 @@ def cmd_heroes(m, shots, out):
             failures += problems
             continue
         img = compose_hero(product, pictures["desktop"], pictures["phone"], canvas)
-        target = out / (product + ".webp")
+        target = out / (product + ("." + m["lang"] if m.get("lang") else "") + ".webp")
         size, quality = save_hero(img, target, spec["max_bytes"])
         print("hero %s: %d bytes at quality %s" % (product, size, quality if quality is not None else "%d (over the budget)" % HERO_QUALITY_FLOOR), flush=True)
         entries.append({"product": hero["product"], "name": product, "file": target.name, "alt": hero["alt"], "width": canvas[0], "height": canvas[1], "bytes": size})
     if failures:
         print("\n".join("FAIL " + f for f in failures), file=sys.stderr)
         return 1
+    if m.get("lang"):
+        # heroes.json lists the English pictures; those of another language lie next to them
+        return 0
     manifest = {"schema": SCHEMA, "heroes": entries}
     (out / HERO_MANIFEST).write_text(json.dumps(manifest, indent=1) + "\n", encoding="utf-8")
     return cmd_check_heroes(m, out)
@@ -1496,7 +1569,8 @@ def cmd_check_heroes(m, out):
                         errors.append("hero %s: the picture is blank (%d colors)" % (product, colors))
         except (OSError, ValueError) as e:
             errors.append("hero %s: %s is not a picture (%s)" % (product, path.name, e))
-    expected = {hero_name(h) + ".webp" for h in m["hero"]} | {HERO_MANIFEST}
+    shown = {hero_name(h) + ".webp" for h in m["hero"]}
+    expected = shown | language_files(shown) | {HERO_MANIFEST}
     if out.is_dir():
         for extra in sorted({p.name for p in out.iterdir()} - expected):
             errors.append("%s/%s is in the folder but in no hero" % (out.name, extra))
@@ -1530,11 +1604,14 @@ def main(argv):
     only_text = take_option(argv, "--only", "SITE_SCREENS_ONLY")
     jobs_text = take_option(argv, "--jobs", "SITE_SCREENS_JOBS")
     dump = take_option(argv, "--dump", "SITE_SCREENS_DUMP")
+    lang = take_option(argv, "--lang", "SITE_SCREENS_LANG")
     if dump and dump not in DUMPS:
         sys.exit("--dump takes one of: " + ", ".join(DUMPS))
     try:
         m = load()
         only = parse_only(m, only_text)
+        if lang and lang != "en":
+            m = in_language(m, lang)
     except DataError as e:
         print("FAIL scripts/site_screens.toml:\n" + str(e), file=sys.stderr)
         return 1

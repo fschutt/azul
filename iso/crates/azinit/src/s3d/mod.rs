@@ -2364,7 +2364,11 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
 
     // serve
     let handler: Arc<dyn RpcHandler> = node.clone();
-    tokio::spawn(cluster::serve(cluster_listener, Some(server_tls), handler));
+    let door = cluster::Door {
+        tls: server_tls,
+        pins: node.pins.clone(),
+    };
+    tokio::spawn(cluster::serve(cluster_listener, Some(door), handler));
     if node.cfg.tls.enabled {
         let acceptor = tokio_rustls::TlsAcceptor::from(tls::server_config(node.tls.clone()));
         tokio::spawn(tls_loop(node.clone()));

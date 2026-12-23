@@ -3992,7 +3992,8 @@ impl Ribbon {
             // icon pills that do not fit scroll: the last one ends clear of the wider fade at the row's end
             let scrolls = band.is_some() && crate::widgets::tabs::IconPills::scroll(icon_pills.as_ref());
             let trail = strip.trail + crate::widgets::tabs::end_fade_extra(scrolls);
-            self.style = touch_row_style(self.style, theme, lead, trail, base_row);
+            let gap = icon_pills.as_ref().map(|pills| pills.gap);
+            self.style = touch_row_style(self.style, theme, lead, trail, gap, base_row);
         } else if pills {
             // The tab row of the theme's buttons, on one leather surface
             // with the content; a part the caller set stays the caller's.
@@ -4209,10 +4210,10 @@ impl Ribbon {
             let positions = pills.positions.as_ref()?;
             let before = pill.checked_sub(1)?;
             let between = positions.get(pill)? - (positions.get(before)? + pills.side);
-            (between > TOUCH_GAP_PX + 0.5).then(|| {
+            (between > pills.gap + 0.5).then(|| {
                 Dom::create_div().with_css(&format!(
                     "flex-shrink: 0; width: {}px; height: 1px;",
-                    between - 2.0 * TOUCH_GAP_PX
+                    between - 2.0 * pills.gap
                 ))
             })
         };
@@ -4842,6 +4843,7 @@ impl Ribbon {
                         band,
                         theme,
                         chevron.take(),
+                        crate::widgets::tabs::IconPills::fade_px(icon_pills.as_ref()),
                         crate::widgets::tabs::IconPills::scroll(icon_pills.as_ref()),
                     ),
                     _ => tab_bar,
@@ -5003,10 +5005,6 @@ impl RevealView {
         }
     }
 }
-
-/// The room between two touch pills, as a length.
-#[allow(clippy::cast_precision_loss)] // a few px
-const TOUCH_GAP_PX: f32 = crate::widgets::tabs::TOUCH_GAP as f32;
 
 /// The class of the block that holds a tab's location in its band (`RibbonTab::with_location`).
 pub const RIBBON_LOCATION_CLASS: &str = "__azul-native-ribbon-location";
@@ -5319,10 +5317,10 @@ fn leather_surface_style(s: &mut RibbonStyle, sized: bool) {
 }
 
 /// `s` with its tab row made of `theme`'s touch pills (`TabStyle::TouchPills`): a row `row_px` tall
-/// (48 px of 32 px text pills, 62 px of icon squares) of pills 8 px apart, `lead` before the first and `trail` after the last, that does not
+/// (48 px of 32 px text pills, 62 px of icon squares) of pills `gap` apart (none: 8 px), `lead` before the first and `trail` after the last, that does not
 /// shrink and scrolls (the caller adds the overflow); the parts the caller left `None`. Its chrome and band are one
 /// leather surface (a strip in the status bar's band stands on stretches of the same leather).
-fn touch_row_style(mut s: RibbonStyle, theme: UiTheme, lead: f32, trail: f32, row_px: f32) -> RibbonStyle {
+fn touch_row_style(mut s: RibbonStyle, theme: UiTheme, lead: f32, trail: f32, gap: Option<f32>, row_px: f32) -> RibbonStyle {
     use crate::widgets::{
         button::ButtonType,
         tabs::{touch_pill, TOUCH_GAP},
@@ -5343,7 +5341,7 @@ fn touch_row_style(mut s: RibbonStyle, theme: UiTheme, lead: f32, trail: f32, ro
             })),
             Cond::simple(P::const_min_height(LayoutMinHeight::const_px(row))),
             Cond::simple(P::ColumnGap(props::property::LayoutColumnGapValue::Exact(LayoutColumnGap {
-                inner: PixelValue::const_px(TOUCH_GAP),
+                inner: gap.map_or_else(|| PixelValue::const_px(TOUCH_GAP), PixelValue::px),
             }))),
         ];
         v.push(Cond::simple(P::const_padding_left(LayoutPaddingLeft {

@@ -604,6 +604,9 @@ fn without_its_database_a_site_shows_its_kept_pages_and_refuses_the_rest() {
         assert!(page.starts_with("HTTP/1.1 503") && page.contains("Retry-After: 30") && page.contains("no-store"), "{method} {path}: {page}");
         assert_eq!(page.contains("was not saved"), method == "POST", "{page}");
     }
+    // What was typed into a form of the site stands on the page, to be sent again.
+    let form = talk(addr, &format!("POST /page/html/1 HTTP/1.1\r\nHost: {HOST}\r\nOrigin: http://{HOST}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 17\r\nConnection: close\r\n\r\ncomment=two+words"));
+    assert!(form.starts_with("HTTP/1.1 503") && form.contains("two words</textarea>") && form.contains("action=\"/page/html/1\""), "{form}");
     assert_eq!(fake.seen().len(), before, "{:?}", fake.seen());
     assert!(ask("GET", "/static/a.css", "").ends_with("body{}"), "a file needs no database");
     assert!(shared.kept.set_down(false).is_some());
@@ -851,7 +854,7 @@ fn pushed(dir: &TempDir, keys: &crate::fixtures::Keyset, host: &str, hosts: &str
     let (bytes, _) = container_with(keys, &text, SITE, number, &[("index.php", b"<?php echo 1;")]);
     let file = dir.path().join(format!("{host}-{number}.sdt"));
     fs::write(&file, bytes).unwrap();
-    crate::push::accept(&site, &Limits::default(), 1_800_000_100, &file, false)
+    crate::push::accept(&site, &Limits::default(), 1_800_000_100, &file, crate::push::Put::AsSet)
 }
 
 fn shared_of(dir: &TempDir, host: &str) -> (Store, Shared) {
@@ -1279,4 +1282,41 @@ fn a_server_whose_runner_never_kept_a_folder_has_no_files_of_an_app() {
     assert!(!has_folders(dir.path()));
     fs::create_dir(dir.path().join("mounts/blog.example.org")).unwrap();
     assert!(has_folders(dir.path()), "it may have files, whether it runs or not");
+}
+
+#[test]
+fn each_start_of_a_runner_has_a_mark_of_its_own() {
+    let dir = TempDir::new("runner-mark");
+    let socket = socket_for(dir.path());
+    std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    assert_eq!(runner_mark(dir.path()), None);
+    let first = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let mark = runner_mark(dir.path());
+    assert!(mark.is_some() && runner_mark(dir.path()) == mark);
+    std::thread::sleep(Duration::from_millis(20));
+    std::fs::remove_file(&socket).unwrap();
+    let _second = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    assert!(runner_mark(dir.path()).is_some() && runner_mark(dir.path()) != mark);
+    drop(first);
+}
+
+#[test]
+fn the_status_names_a_kernel_that_keeps_no_walls() {
+    let read = |word: &str| Walls::read(&serde_json::json!({ "walls": word }));
+    for (word, kept) in [("files and ports", Kept::FilesAndPorts), ("files", Kept::Files)] {
+        assert_eq!((read(word), read(word).problem()), (Walls::Said(kept), None));
+    }
+    assert!(read("engine only").problem().is_some_and(|why| why.contains("no Landlock")));
+    assert!(read("not asked").problem().is_some_and(|why| why.contains("without an engine")));
+}
+
+#[test]
+fn walls_that_nobody_can_tell_are_never_good_ones() {
+    assert_eq!(Walls::read(&serde_json::json!({ "version": "0.1.0" })), Walls::NotSaid);
+    assert_eq!(Walls::read(&serde_json::json!({ "walls": "all" })), Walls::NotKnown("all".to_string()));
+    for walls in [Walls::NotSaid, Walls::NotKnown("all".to_string())] {
+        assert!(walls.problem().is_some_and(|why| why.contains("not known")), "{walls:?}");
+    }
+    assert!(Walls::NoAnswer("timed out".to_string()).line().is_some_and(|line| line.contains("not known") && line.contains("timed out")));
+    assert_eq!(Walls::ask(TempDir::new("walls-no-runner").path()), Walls::NoRunner);
 }

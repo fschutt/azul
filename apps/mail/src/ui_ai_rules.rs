@@ -36,7 +36,11 @@ pub(crate) fn read_page(s: &MailApp) -> Page {
     };
     match ai_run::read_rules(&s.root, &account.id) {
         Ok((rules, _notes)) if rules.is_empty() => Page { rules: builtin_rules(), unreadable: None },
-        Ok((rules, _notes)) => Page { rules, unreadable: None },
+        Ok((mut rules, _notes)) => {
+            // a rule that came with a later version
+            rules.extend(builtin_rules().into_iter().filter(|new| !rules.iter().any(|r| r.id == new.id)).collect::<Vec<_>>());
+            Page { rules, unreadable: None }
+        }
         Err(why) => Page { rules: Vec::new(), unreadable: Some(why) },
     }
 }
@@ -49,6 +53,7 @@ fn name_key(builtin: Builtin) -> &'static str {
         Builtin::NeedsReply => "azmail-ai-rule-needs-reply",
         Builtin::Meeting => "azmail-ai-rule-meeting",
         Builtin::Personal => "azmail-ai-rule-personal",
+        Builtin::Fraud => "azmail-ai-rule-fraud",
     }
 }
 
@@ -70,6 +75,7 @@ pub(crate) fn describe(action: &Action) -> String {
         Action::Folder { name } => t_args("azmail-ai-then-folder", &[("name", Arg::from(name.as_str()))]),
         Action::Archive => t("azmail-ai-then-archive"),
         Action::MarkRead => t("azmail-ai-then-read"),
+        Action::Suspect => t("azmail-ai-then-suspect"),
     }
 }
 

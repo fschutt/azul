@@ -14,9 +14,9 @@ fn a_name_is_kept_and_two_accounts_never_have_the_same() {
     let dir = azul_storage::testing::TempDir::new("accounts-here");
     let (anna, ben) = (made(), made());
     let mut list = AccountsHere::load(dir.path());
-    assert!(list.all().is_empty(), "no file is an empty list");
-    list.know(&anna, ACCOUNT_KEY_NAME, true);
-    list.know(&ben, "azlin-workspace-account-ben", false);
+    assert!(list.all().next().is_none(), "no file is an empty list");
+    list.know(&anna, ACCOUNT_KEY_NAME, true, false);
+    list.know(&ben, &account::own_entry(ben.key_id()), false, true);
     list.call(anna.key_id(), "  Anna's \t work ").expect("a name");
     assert_eq!(list.get(anna.key_id()).and_then(|known| known.name.as_deref()), Some("Anna's work"));
     let taken = list.call(ben.key_id(), "ANNA'S work").expect_err("the name of another");
@@ -33,22 +33,26 @@ fn a_name_is_kept_and_two_accounts_never_have_the_same() {
 fn the_one_that_was_used_last_is_the_first() {
     let (anna, ben) = (made(), made());
     let mut list = AccountsHere::default();
-    list.know(&anna, ACCOUNT_KEY_NAME, true);
-    list.know(&ben, "azlin-workspace-account-ben", false);
-    list.used(ben.key_id(), 2);
-    list.used(anna.key_id(), 1);
-    assert_eq!(list.all().iter().map(Known::id).collect::<Vec<_>>(), [ben.key_id(), anna.key_id()]);
+    list.know(&anna, ACCOUNT_KEY_NAME, true, false);
+    list.know(&ben, &account::own_entry(ben.key_id()), false, true);
+    list.used(anna.key_id(), 2);
+    // the clock of the computer was set back in between
+    list.used(ben.key_id(), 1);
+    assert_eq!(list.all().map(Known::id).collect::<Vec<_>>(), [ben.key_id(), anna.key_id()]);
 }
 
 #[test]
 fn an_entry_holds_the_key_of_one_account() {
     let (anna, ben) = (made(), made());
     let mut list = AccountsHere::default();
-    list.know(&anna, ACCOUNT_KEY_NAME, true);
+    list.know(&anna, ACCOUNT_KEY_NAME, true, false);
     list.call(anna.key_id(), "Anna").expect("a name");
     // the key of Ben comes to the place of Anna's, which is put aside first
     list.put_aside(anna.key_id(), "azlin-workspace-account-anna");
-    list.know(&ben, ACCOUNT_KEY_NAME, false);
+    list.know(&ben, ACCOUNT_KEY_NAME, false, false);
+    let home = std::path::Path::new("/home");
+    assert_eq!(list.get(ben.key_id()).map(|known| known.dir_in(home)), Some(home.to_path_buf()));
+    assert_eq!(list.get(anna.key_id()).map(|known| known.dir_in(home)), Some(folder_of(home, anna.key_id())), "the home folder is one account's");
     assert_eq!((list.entry_of(anna.key_id()), list.entry_of(ben.key_id())), ("azlin-workspace-account-anna", ACCOUNT_KEY_NAME));
     assert_eq!(list.get(anna.key_id()).and_then(|known| known.name.as_deref()), Some("Anna"), "its name stays");
     // an account nobody noted has the account's own entry
@@ -58,18 +62,48 @@ fn an_entry_holds_the_key_of_one_account() {
 }
 
 #[test]
-fn a_file_that_is_no_list_is_put_aside_and_a_newer_one_is_left_alone() {
+fn a_file_that_is_no_list_of_this_version_is_put_aside() {
     let dir = azul_storage::testing::TempDir::new("accounts-here-broken");
     let path = dir.path().join(FILE);
-    std::fs::write(&path, b"{not json").expect("written");
-    assert!(AccountsHere::load(dir.path()).all().is_empty());
-    assert_eq!(std::fs::read(dir.path().join(format!("{FILE}.broken"))).expect("put aside"), b"{not json");
     let mut newer = serde_json::to_value(AccountsHere::default()).expect("json");
     newer["header"]["fmt_ver"] = (VERSION + 1).into();
-    let newer = serde_json::to_vec(&newer).expect("json");
-    std::fs::write(&path, &newer).expect("written");
+    for bytes in [b"{not json".to_vec(), serde_json::to_vec(&newer).expect("json")] {
+        std::fs::write(&path, &bytes).expect("written");
+        assert!(AccountsHere::load(dir.path()).all().next().is_none());
+        assert_eq!(std::fs::read(dir.path().join(format!("{FILE}.broken"))).expect("put aside"), bytes);
+    }
+}
+
+#[test]
+fn the_account_whose_file_is_there_is_in_the_list_also_without_one() {
+    let dir = azul_storage::testing::TempDir::new("accounts-here-implicit");
+    let anna = made();
+    account::save_file(dir.path(), &anna, &Limits::default()).expect("saved");
+    let list = AccountsHere::load(dir.path());
+    let known = list.get(anna.key_id()).expect("known");
+    assert!(list.has_home() && known.entry == ACCOUNT_KEY_NAME && known.dir_in(dir.path()) == dir.path());
+}
+
+#[test]
+fn an_account_that_goes_is_not_listed_and_a_line_with_a_strange_folder_is_not_read() {
+    let dir = azul_storage::testing::TempDir::new("accounts-here-going");
+    let (anna, mut bad) = (made(), made());
+    let mut list = AccountsHere::default();
+    list.know(&anna, ACCOUNT_KEY_NAME, true, false);
+    bad.public.key_id = "../../../somewhere".to_string();
+    list.know(&bad, &account::own_entry("../../../somewhere"), false, true);
+    // Mallory's own keys under the id of Ben, in the list and in a folder
+    let mut forged = made();
+    let ben = made();
+    forged.public.key_id = ben.key_id().to_string();
+    list.know(&forged, &account::own_entry(ben.key_id()), false, true);
+    let folder = folder_of(dir.path(), ben.key_id());
+    std::fs::create_dir_all(&folder).expect("a folder");
+    account::save_file(&folder, &forged, &Limits::default()).expect("saved");
+    list.removes(anna.key_id());
+    list.save(dir.path(), &Limits::default()).expect("saved");
     let mut list = AccountsHere::load(dir.path());
-    list.know(&made(), ACCOUNT_KEY_NAME, true);
-    list.save(dir.path(), &Limits::default()).expect("nothing to do");
-    assert_eq!(std::fs::read(&path).expect("read"), newer);
+    assert_eq!((list.all().count(), list.going().map(Known::id).collect::<Vec<_>>()), (0, vec![anna.key_id()]));
+    list.keeps(anna.key_id());
+    assert_eq!(list.all().count(), 1);
 }

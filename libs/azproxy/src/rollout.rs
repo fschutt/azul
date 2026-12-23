@@ -29,6 +29,7 @@ use azul_crypto::{
 
 use crate::{
     adopt::lock_adoption,
+    app_database::Holds,
     http,
     limits::Limits,
     plan::{self, Mode, Plan, HASH_BYTES},
@@ -191,6 +192,15 @@ pub fn holds_preview_of_key(shared: &Shared, cookie: Option<&str>, now: u64) -> 
 /// The preview token of a request: the one of the link, else the one of the cookie.
 fn preview_token<'a>(query: Option<&'a str>, cookie: Option<&'a str>) -> Option<&'a str> {
     preview_parameter(query).or_else(|| cookie.and_then(|header| cookie_value(header, PREVIEW_COOKIE)))
+}
+
+/// Whether the request comes with a preview link of the owner, or its cookie, that is open now. One of a deploy key does not count: a CI job
+/// makes those, and it does not decide who sees a paused site.
+#[must_use]
+pub fn has_open_preview(shared: &Shared, query: Option<&str>, cookie: Option<&str>, now: u64) -> bool {
+    let picture = shared.picture();
+    let active: Vec<&Preview> = picture.previews.iter().filter(|preview| preview.until > now && !preview.of_key).collect();
+    preview_token(query, cookie).is_some_and(|token| find_grant(&picture.host, &active, token).is_some())
 }
 
 /// The answer for a request with a preview link, or its cookie, that no open grant of the site has: a page that says so, and never the live
@@ -433,6 +443,13 @@ pub fn take_with_memory(store: &Store, limits: &Limits, shared: &Shared, memory:
                 split = Some(Split { new, old, percent });
             }
             _ => return Some(waiting_note(&missing)),
+        }
+    }
+    // A record can come before its version, so what [`crate::control`] asks is asked again here.
+    if let Some(new) = split.as_ref().map(|split| &split.new).or(live.as_ref()).filter(|new| shared.get().is_none_or(|have| have.root != new.root)) {
+        match crate::app_database::holds(store, new.meta.as_deref()) {
+            Holds::Nothing => {}
+            holds @ Holds::NoAddress { .. } => return Some(format!("version {} is not live: {holds}", new.version)),
         }
     }
     if let Some(site) = &live {

@@ -314,6 +314,8 @@ pub(crate) struct CalState {
     /// The pen of the location is a field now, and what it holds.
     pub(crate) goto_editing: bool,
     pub(crate) goto_text: String,
+    /// What the first line of the Home band holds while the person types in it (`None`: the shown day).
+    pub(crate) jump_draft: Option<String>,
     /// The event the last delete took, or the day its series skips now: Undo puts it back.
     pub(crate) undo: Option<Undo>,
     /// The notice the undo belongs to: another notice offers none ([`CalState::undo_offered`]).
@@ -636,10 +638,11 @@ impl CalState {
     }
 
     /// The link of `event` that this app still has to register. One in a server's calendar may be somebody else's: only a
-    /// link this person's devices made counts, and only for the meeting server that is set here.
+    /// link this person's devices made counts, and only for the meeting server that is set here (or for none yet).
     pub(crate) fn link_to_register<'a>(&self, event: &'a Event) -> Option<&'a event::Meeting> {
         let ours = |m: &&event::Meeting| {
-            !self.from_server.has_calendar(&event.calendar) || (m.server == self.server && self.from_server.made_link(&m.link))
+            !self.from_server.has_calendar(&event.calendar)
+                || ((m.server == self.server || m.server.is_empty()) && self.from_server.made_link(&m.link))
         };
         event.meeting.as_ref().filter(|m| m.pending).filter(ours)
     }
@@ -1163,12 +1166,37 @@ struct SyncReply {
     server: String,
 }
 
+/// The links that still have to be registered wait for `server` from now on: the person saved it. Nobody could have joined them anywhere
+/// yet.
+pub(crate) fn move_links(s: &mut CalState, server: &str) {
+    let moving: Vec<Event> = s
+        .events
+        .iter()
+        // in a server's calendar: those of this app only, no stranger's
+        .filter(|e| s.link_to_register(e).is_some_and(|m| m.server != server))
+        .cloned()
+        .collect();
+    for mut e in moving {
+        if let Some(m) = e.meeting.as_mut() {
+            m.server = server.to_string();
+        }
+        if let Err(message) = s.store_event(e) {
+            eprintln!("[azcalendar] {message}");
+        }
+    }
+}
+
 /// The most links that are registered at the same time; the next ones follow with the timer.
 const LINKS_AT_ONCE: usize = 4;
 
 /// Sends every pending link that is not on its way already and was not refused: one thread
 /// each. The event's times go along in UTC, so the server keeps the room for the meeting.
 pub(crate) fn sync_links(s: &mut CalState, info: &mut CallbackInfo, app: &RefAny) {
+    let server = s.server.clone();
+    if server.is_empty() {
+        // none is set, or it was taken out: nothing is sent, also not to the one a link was made for
+        return;
+    }
     let jobs: Vec<SyncJob> = s
         .events
         .iter()
@@ -1178,7 +1206,8 @@ pub(crate) fn sync_links(s: &mut CalState, info: &mut CallbackInfo, app: &RefAny
             let room_id = meeting::room_id_of(m)?;
             let (starts, ends) = meeting::utc_window(&chrono::Local, e.date, e.start, e.end);
             Some(SyncJob {
-                server: m.server.clone(),
+                // one made while none was set goes to the one of now; its entry names it once it is there (`on_registered`)
+                server: if m.server.is_empty() { server.clone() } else { m.server.clone() },
                 event_id: e.id.clone(),
                 body: meeting::register_body_for(m, &room_id, starts, ends),
                 room_id,
@@ -1318,7 +1347,7 @@ extern "C" fn on_registered(mut data: RefAny, _info: CallbackInfo, result: RefAn
                 .as_ref()
                 .filter(|m| {
                     m.pending
-                        && m.server == server
+                        && (m.server == server || m.server.is_empty())
                         && meeting::room_id_of(m).as_deref() == Some(room_id.as_str())
                 })
                 .map(|m| m.link.clone());
@@ -1345,7 +1374,7 @@ extern "C" fn on_registered(mut data: RefAny, _info: CallbackInfo, result: RefAn
                 e.id == event_id
                     && e.meeting
                         .as_ref()
-                        .is_some_and(|m| m.pending && m.server == server)
+                        .is_some_and(|m| m.pending && (m.server == server || m.server.is_empty()))
             });
             if !still_here {
                 return Update::DoNothing;
@@ -1598,9 +1627,9 @@ fn shared_meeting_server() -> Option<String> {
     let file = loaded
         .as_ref()
         .map(|(path, config)| (path.as_path(), &config.endpoints));
-    // Of the environment only the profile: the meeting server's variable is weighed above.
+    // Of the environment only the profile and whether a scene file drives the run: the meeting server's variable is weighed above.
     let env = |var: &str| {
-        if var == azlin_config::PROFILE_VAR {
+        if var == azlin_config::PROFILE_VAR || var == azlin_config::SCENE_VAR {
             std::env::var(var).ok()
         } else {
             None
@@ -1608,6 +1637,9 @@ fn shared_meeting_server() -> Option<String> {
     };
     let resolved = azlin_config::resolve_endpoints(file, &env, &EndpointFlags::default());
     let meet = resolved.get(Endpoint::Meet);
+    if resolved.is_off(Endpoint::Meet) {
+        return Some(meet_rooms::SERVER_OFF.to_string());
+    }
     // the built-in server is set at build time (`AZMEET_DEFAULT_WORKER`): empty in a build without it,
     // which is the constant's value here and not the answer of every build
     #[allow(clippy::const_is_empty)]
@@ -1793,6 +1825,7 @@ pub fn start() {
         importer: azul_importer::ui::Host::default(),
         goto_editing: false,
         goto_text: String::new(),
+        jump_draft: None,
         undo: None,
         undo_says: azul_appkit::l10n::Text::default(),
         language,

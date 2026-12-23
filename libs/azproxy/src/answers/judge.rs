@@ -14,7 +14,7 @@ use crate::sqlgate::{
 };
 
 /// How MySQL reads a text when nobody set anything.
-static USUAL: Rules = Rules { backslash: true, double_is_text: true, brackets: false, tidb_comments: true };
+pub(super) static USUAL: Rules = Rules { backslash: true, double_is_text: true, brackets: false, tidb_comments: true };
 /// The longest text whose answer is kept.
 const MOST_TEXT: usize = 64 * 1024;
 

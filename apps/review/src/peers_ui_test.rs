@@ -6,7 +6,7 @@ use azul_review_link::{
     frame::Role,
     mock::{Knobs, MockNet},
     pairing::SeededEntropy,
-    session::{Here, Me, Session},
+    session::{Given, Here, Me, Session},
 };
 
 use super::*;
@@ -33,6 +33,8 @@ struct Pair {
     s: AppState,
     ben: Session<Box<dyn azul_review_link::link::Link>>,
     now: Millis,
+    /// The board that came last: its name here, and its document.
+    board: Option<(String, Vec<u8>)>,
 }
 
 fn at(file: &str, page: u32) -> Vec<Here> {
@@ -54,7 +56,7 @@ fn pair() -> Pair {
     }
     let me = Me { computer: "Desk".to_string(), user: "Ben".to_string(), app_version: "0.1.0".to_string(), project: project_hash("p") };
     let ben: Session<Box<dyn azul_review_link::link::Link>> = Session::new(Box::new(net.endpoint("ben")), Box::new(there), me, Box::new(SeededEntropy(4)));
-    let mut pair = Pair { s, ben, now: 1 };
+    let mut pair = Pair { s, ben, now: 1, board: None };
     pair.run("src/deep/b.rs", 2);
     pair
 }
@@ -63,7 +65,8 @@ impl Pair {
     fn run(&mut self, file: &str, page: u32) {
         for _ in 0..40 {
             self.now += 5;
-            self.s.peers.borrow_mut().poll_at(self.now, at("a.rs", 0));
+            let polled = self.s.peers.borrow_mut().poll_at(self.now, at("a.rs", 0));
+            self.board = polled.board.or(self.board.take());
             self.ben.set_here(self.now, at(file, page));
             self.ben.poll(self.now);
         }
@@ -158,6 +161,55 @@ fn a_person_is_asked_for_and_gets_a_screen_only_with_a_yes() {
     assert!(has(&shown, "claim-yes") && has(&shown, "claim-no") && !has(&shown, "take-back"));
     p.act(&Act::Claim(false));
     assert!(!has(&p.bars(), "claim-yes") && !has(&p.bars(), "take-back"));
+}
+
+/// A board is handed over as a copy: it is asked about with its name and its size, and comes in under a name that says whose it is.
+#[test]
+fn a_board_goes_out_when_there_is_one_and_comes_in_as_a_copy_with_its_sender_in_the_name() {
+    use crate::{
+        whiteboard::{CutoutDraft, Source, LIMITS},
+        whiteboard_azboard::{document, Pictures},
+        whiteboard_geom::{Pt, Size},
+    };
+    let _words = crate::l10n::in_english();
+    let mut p = pair();
+    let (anna, ben) = (MockNet::key("anna"), MockNet::key("ben"));
+    p.act(&Act::Join(ben.clone()));
+    p.act(&Act::Answer(ben.clone(), Answer::Person));
+    let now = p.now;
+    p.ben.answer(now, &anna, Answer::Person);
+    p.run("b.rs", 0);
+    assert!(!has(&p.bars(), "send-board"), "an empty board is nothing to send");
+    assert!(crate::whiteboard_plug::board_to_send(&p.s).is_none());
+    let source = Source { rev: String::new(), sha256: String::new(), file: "a.rs".to_string(), page: 0, first_line: 1, last_line: 2, shape: Vec::new(), file_hash: 1, range_hash: 2, lines: vec!["fn a() {}".to_string()] };
+    p.s.wb.get_mut().panel.wb.board.add_cutout(CutoutDraft::pending(Pt::new(0.0, 0.0), Size::new(90.0, 90.0), source)).expect("room");
+    assert!(has(&p.bars(), "send-board"));
+    let (name, request) = crate::whiteboard_plug::board_to_send(&p.s).expect("a board");
+    let bytes = document(&request.data, &request.meta, &Pictures::Embedded).text.into_bytes();
+    assert!(!String::from_utf8_lossy(&bytes).contains(&p.s.root.display().to_string()), "nothing says where the folder is");
+
+    // the same document comes from Ben
+    let now = p.now;
+    assert_eq!(p.ben.give(now, &anna, "Parser", bytes.clone()), Given::Offered);
+    p.run("b.rs", 0);
+    let shown = p.bars();
+    assert!(has(&shown, "board-yes") && has(&shown, "board-no"));
+    assert!(texts(&shown).contains(&"Ben (Desk) sends the board \u{201c}Parser\u{201d} (0.1 MB).".to_string()), "{:?}", texts(&shown));
+    assert!(p.board.is_none());
+    p.act(&Act::TakeBoard(true));
+    let (called, came) = p.board.take().expect("it came");
+    assert_eq!((called.as_str(), came == bytes), ("Parser (Ben (Desk))", true));
+    let loaded = crate::whiteboard_archive::read_sent(&called, &came, &LIMITS).expect("a board");
+    assert_eq!((loaded.meta.board_name.as_str(), loaded.data.items.len()), ("Parser (Ben (Desk))", 1));
+    assert!(crate::whiteboard_archive::read_sent("x", b"{\"format\":", &LIMITS).is_err() && !name.is_empty());
+
+    // one of this side is offered, taken back, and offered again: the strip says so
+    let now = p.now;
+    p.s.peers.borrow_mut().with_room(|room, _| assert_eq!(room.give(now, &ben, "mine", bytes.clone()), Given::Offered));
+    p.run("b.rs", 0);
+    assert!(has(&p.bars(), "board-going") && has(&p.bars(), "board-stop") && !has(&p.bars(), "send-board"));
+    p.act(&Act::StopBoard);
+    assert!(has(&p.bars(), "send-board") && !has(&p.bars(), "board-going"));
 }
 
 #[test]

@@ -18,6 +18,8 @@ pub(in crate::relay) struct Db {
     pub(in crate::relay) seen: mpsc::Receiver<String>,
     /// The connection that closes at its next command, as after a restart of the server.
     pub(in crate::relay) gone: Arc<AtomicUsize>,
+    /// It takes no connection, and ends the ones it has.
+    pub(in crate::relay) away: Arc<AtomicBool>,
     /// Rows for a text that begins like this, before every other answer.
     pub(in crate::relay) says: Says,
     pub(in crate::relay) open: Arc<AtomicUsize>,
@@ -60,7 +62,7 @@ fn answer(sock: &mut TcpStream, id: usize, last: u8, message: &[u8], says: &Says
     let eof = |status: u8| vec![0xFE, 0, 0, status, 0];
     let mut seq = last.wrapping_add(1);
     let text = String::from_utf8_lossy(&message[1..]).to_string();
-    let mut row = |sock: &mut TcpStream, seq: &mut u8, value: &[u8], end: u8| -> io::Result<()> {
+    let row = |sock: &mut TcpStream, seq: &mut u8, value: &[u8], end: u8| -> io::Result<()> {
         put(sock, seq, &[1])?;
         put(sock, seq, &column("n"))?;
         put(sock, seq, &eof(2))?;
@@ -84,6 +86,17 @@ fn answer(sock: &mut TcpStream, id: usize, last: u8, message: &[u8], says: &Says
         put(sock, &mut seq, &eof(2))?;
         for row in rows {
             put(sock, &mut seq, &row.iter().flat_map(|cell| [&[cell.len() as u8][..], cell.as_bytes()].concat()).collect::<Vec<u8>>())?;
+        }
+        put(sock, &mut seq, &eof(2))?;
+        return Ok(true);
+    }
+    // The tables that the tests ask for.
+    if message[0] == COM_QUERY && text.starts_with("SELECT table_name FROM information_schema.tables") {
+        put(sock, &mut seq, &[1])?;
+        put(sock, &mut seq, &column("n"))?;
+        put(sock, &mut seq, &eof(2))?;
+        for name in ["wp_options", "wp_posts", "wp_users", "wp_orders", "wp_stock", "wp_jobs", "wp_x", "wp_y", "settings", "t"] {
+            put(sock, &mut seq, &[&[name.len() as u8][..], name.as_bytes()].concat())?;
         }
         put(sock, &mut seq, &eof(2))?;
         return Ok(true);
@@ -137,10 +150,16 @@ pub(in crate::relay) fn db_as(version: &'static str) -> Db {
     let kept = Arc::clone(&says);
     let (open, slow) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicU64::new(0)));
     let (opens, slows) = (Arc::clone(&open), Arc::clone(&slow));
+    let away = Arc::new(AtomicBool::new(false));
+    let is_away = Arc::clone(&away);
     thread::spawn(move || {
         for (id, sock) in listener.incoming().flatten().enumerate() {
             let (tell, closes, says) = (tell.clone(), Arc::clone(&closes), Arc::clone(&says));
             let (opens, slows) = (Arc::clone(&opens), Arc::clone(&slows));
+            let is_away = Arc::clone(&is_away);
+            if is_away.load(Ordering::SeqCst) {
+                continue;
+            }
             thread::spawn(move || {
                 opens.fetch_add(1, Ordering::SeqCst);
                 let _opened = Opened(opens);
@@ -150,7 +169,7 @@ pub(in crate::relay) fn db_as(version: &'static str) -> Db {
                 let Some(_) = read_message(&mut sock, 1 << 16)? else { return Ok(()) };
                 sock.write_all(&frame(2, &ok_packet()))?;
                 while let Some((last, message)) = read_message(&mut sock, 1 << 26)? {
-                    if closes.load(Ordering::SeqCst) == id {
+                    if closes.load(Ordering::SeqCst) == id || is_away.load(Ordering::SeqCst) {
                         break;
                     }
                     let _ = tell.send(format!("{id}:{:02x} {}", message[0], String::from_utf8_lossy(&message[1..message.len().min(400)])));
@@ -171,7 +190,7 @@ pub(in crate::relay) fn db_as(version: &'static str) -> Db {
             });
         }
     });
-    Db { port, seen, gone, says: kept, open, slow }
+    Db { port, seen, gone, away, says: kept, open, slow }
 }
 
 struct Rig {
@@ -1073,4 +1092,41 @@ fn a_database_that_is_full_for_a_moment_is_not_away() {
     let said = target.check();
     assert!(used.conn.as_mut().unwrap().ping().is_ok());
     assert!(said.is_ok(), "the keeper takes this for an outage: {said:?}");
+}
+
+/// `START TRANSACTION` ends the transaction before it, so what that one wrote is seen by others from then on.
+#[test]
+fn a_transaction_that_begins_ends_the_one_before_it() {
+    let rig = rig(2);
+    let (mut app, _) = App::login(&rig.front, APP_USER, PASSWORD, Some("wp"), "mysql_native_password");
+    let mut told = |text: &str| {
+        rig.wrote.lock().unwrap().clear();
+        app.query(text, 1);
+        rig.wrote.lock().unwrap().clone()
+    };
+    // Each text is told before the statement and after it.
+    assert_eq!(told("START TRANSACTION"), ["START TRANSACTION"; 2], "nothing was written yet");
+    assert_eq!(told("UPDATE t SET a = 1").len(), 2);
+    assert_eq!(told("START TRANSACTION WITH CONSISTENT SNAPSHOT;"), ["COMMIT"; 2]);
+    assert_eq!(told("BEGIN"), ["BEGIN"; 2], "nothing was written since");
+    assert_eq!(told("UPDATE t SET a = 1").len(), 2);
+    assert_eq!(told("ANALYZE TABLE t"), ["COMMIT"; 2]);
+}
+
+/// What a prepared write wrote is not seen either until its transaction ends, and to prepare a `COMMIT` ends none.
+#[test]
+fn a_prepared_write_is_ended_by_the_next_transaction_too() {
+    let nothing = Unseen::Nothing;
+    let (_, now) = nothing.after(COM_STMT_PREPARE, Some("UPDATE t SET a = ?".to_string()), false);
+    assert_eq!(now, Unseen::Nothing, "it did not run");
+    let (_, now) = now.after(COM_STMT_EXECUTE, None, true);
+    assert_ne!(now, Unseen::Nothing);
+    let (text, now) = now.after(COM_STMT_PREPARE, Some("COMMIT".to_string()), true);
+    assert_eq!((text.as_deref(), now == Unseen::Nothing), (Some("COMMIT"), false));
+    let (text, now) = now.after(COM_QUERY, Some("BEGIN".to_string()), true);
+    assert_eq!((text.as_deref(), now), (Some("COMMIT"), Unseen::Nothing));
+    let old = Unseen::Since(Instant::now().checked_sub(Duration::from_secs(3_600)).unwrap());
+    let (text, now) = old.after(COM_QUERY, Some("COMMIT".to_string()), false);
+    assert_eq!((text.as_deref(), now), (Some(""), Unseen::Nothing), "after an hour nobody knows the tables");
+    assert_eq!(old.after(COM_RESET_CONNECTION, None, false).1, Unseen::Nothing);
 }

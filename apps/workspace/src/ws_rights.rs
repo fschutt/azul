@@ -51,7 +51,7 @@ const fn people() -> Need {
 pub(crate) fn needs(act: &Act) -> Need {
     match act {
         // whose workspace it is, it asks itself: once, of a file that names nobody ([`Ws::is_unowned`])
-        Act::Login(_) | Act::CopyText(_) | Act::Dismiss | Act::CloseSheet | Act::Own(_) => Need::Nothing,
+        Act::Login(_) | Act::CopyText(_) | Act::Dismiss | Act::CloseSheet | Act::Reveal(_) | Act::Own(_) => Need::Nothing,
         Act::Ask(inner) | Act::Sure(inner) => needs(inner),
         // looks, and moving about
         Act::Open(_) | Act::OpenView(..) | Act::Start(_) | Act::CheckNow | Act::ReadKeys | Act::OpenDomain(_) | Act::BackToDomains | Act::Discover(_) | Act::Advanced(..) | Act::LinesAs(..) | Act::AskWho(..) | Act::WaitLook => Need::Person,
@@ -75,7 +75,7 @@ pub(crate) fn needs(act: &Act) -> Need {
         Act::Sync(SyncAct::Delete(..) | SyncAct::Delay(..) | SyncAct::Backlog(..) | SyncAct::Hold(..) | SyncAct::Export | SyncAct::AddStorage) => servers(ANY),
         Act::Mail(act) => mail(act),
         Act::Drive(DriveAct::Back | DriveAct::OpenNames | DriveAct::CopyRights) => Need::Person,
-        Act::Drive(DriveAct::Sheet(_) | DriveAct::Save | DriveAct::Run | DriveAct::Remove | DriveAct::GiveKey | DriveAct::TakeKey | DriveAct::AskBack(_) | DriveAct::BringBack) => servers(DRIVE),
+        Act::Drive(DriveAct::Sheet(_) | DriveAct::Save | DriveAct::Run | DriveAct::Remove | DriveAct::GiveKey | DriveAct::TakeKey | DriveAct::AskBack(_) | DriveAct::BringBack | DriveAct::Tell) => servers(DRIVE),
         Act::Publish(_) => servers(RUNNERS),
         Act::Vm(act) => vm(act),
         Act::Upgrade(UpAct::Ask(_) | UpAct::Go) => servers(ANY),
@@ -101,6 +101,7 @@ pub(crate) fn needs(act: &Act) -> Need {
         Act::Databases(_) => servers(DATABASES),
         Act::Site(SiteAct::Pick(_) | SiteAct::Look | SiteAct::Numbers(_) | SiteAct::Changes(_) | SiteAct::Adv(AdvAct::Toggle | AdvAct::Look)) => Need::Person,
         Act::Site(SiteAct::Adv(_)) => servers(DATABASES),
+        Act::Site(SiteAct::Refresh) => servers(PAGES),
         Act::Site(SiteAct::Keys(KeysAct::Look | KeysAct::CopyShown)) => Need::Person,
         Act::Site(SiteAct::Keys(_)) => servers(PAGES),
         Act::Deploy(DeployAct::Look | DeployAct::Back(_) | DeployAct::CopyLink(_)) => Need::Person,
@@ -122,7 +123,7 @@ pub(crate) fn needs(act: &Act) -> Need {
 fn access(act: &AccessAct) -> Need {
     match act {
         AccessAct::Look | AccessAct::Successor(_) | AccessAct::Choose { .. } | AccessAct::GoOn | AccessAct::ShowLog | AccessAct::Tick | AccessAct::PickOwner(_) | AccessAct::PickDevice(_) => Need::Person,
-        AccessAct::TakeStranger { .. } | AccessAct::Allow(_) | AccessAct::TakeForeign { .. } | AccessAct::Remove(_) | AccessAct::Again(_) | AccessAct::Confirm { .. } => people(),
+        AccessAct::TakeStranger { .. } | AccessAct::Allow(_) | AccessAct::TakeForeign { .. } | AccessAct::Remove(_) | AccessAct::Again(_) | AccessAct::Confirm { .. } | AccessAct::DayIsRight => people(),
         AccessAct::AskOwner { .. } | AccessAct::SaveOwner | AccessAct::Lost { .. } | AccessAct::NewPassword(_) | AccessAct::AskRelease(_) | AccessAct::Release(_) => people(),
     }
 }
@@ -183,7 +184,7 @@ fn pages(act: &PagesAct) -> Need {
     match act {
         PagesAct::OpenPage(_) | PagesAct::Back(_) | PagesAct::OpenVm(_) | PagesAct::CopyLines(_) | PagesAct::DraftMode(_) | PagesAct::DraftVm(_) | PagesAct::DraftNetwork(_) | PagesAct::Sheet(_) => Need::Person,
         PagesAct::AddVm | PagesAct::SavePage | PagesAct::Enter | PagesAct::Mode { .. } | PagesAct::Vm { .. } | PagesAct::SaveName | PagesAct::SaveAddress | PagesAct::SaveLink | PagesAct::ClearLink(_) => servers(PAGES),
-        PagesAct::Pause { .. } | PagesAct::RollBack(_) | PagesAct::SetLive { .. } | PagesAct::RemovePage(_) => servers(PAGES),
+        PagesAct::RollBack(_) | PagesAct::SetLive { .. } | PagesAct::RemovePage(_) => servers(PAGES),
     }
 }
 

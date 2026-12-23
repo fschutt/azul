@@ -82,15 +82,23 @@ impl fmt::Display for PagesError {
 pub struct Delivery {
     /// The machines (proxy names) that did it.
     pub done: Vec<String>,
-    /// The machines that did not: down, or did not confirm.
+    /// The machines that did not: refused, failed, or never reached.
     pub missed: Vec<String>,
+    /// The machines that may have done it: they got the call, and what came of it is not known (yet).
+    pub unsure: Vec<String>,
 }
 
 impl Delivery {
     /// Every machine took it.
     #[must_use]
     pub fn complete(&self) -> bool {
-        self.missed.is_empty()
+        self.missed.is_empty() && self.unsure.is_empty()
+    }
+
+    /// The machines that did not confirm it, for whatever is not over before every one did.
+    #[must_use]
+    pub fn unconfirmed(&self) -> Vec<String> {
+        self.missed.iter().chain(&self.unsure).cloned().collect()
     }
 
     /// The deliveries of the networks of one action as one.
@@ -108,19 +116,29 @@ impl Delivery {
                     all.missed.push(proxy.clone());
                 }
             }
+            for proxy in &part.unsure {
+                if !all.unsure.contains(proxy) {
+                    all.unsure.push(proxy.clone());
+                }
+            }
         }
-        all.done.retain(|proxy| !all.missed.contains(proxy));
+        all.unsure.retain(|proxy| !all.missed.contains(proxy));
+        all.done.retain(|proxy| !all.missed.contains(proxy) && !all.unsure.contains(proxy));
         all
     }
 
-    /// A sentence when some machine missed it. `name_of` gives the name to show for a machine by its proxy name.
+    /// A sentence when some machine missed it, or may have. `name_of` gives the name to show for a machine by its proxy name.
     #[must_use]
     pub fn words(&self, name_of: &dyn Fn(&str) -> String) -> Option<Words> {
-        if self.missed.is_empty() {
-            return None;
-        }
-        let names: Vec<String> = self.missed.iter().map(|proxy| name_of(proxy)).collect();
-        Some(Words::new("azworkspace-pages-delivery-missed").arg("done", self.done.len()).arg("total", self.done.len() + self.missed.len()).arg("vms", names.join(", ")))
+        let names = |proxies: &[String]| proxies.iter().map(|proxy| name_of(proxy)).collect::<Vec<_>>().join(", ");
+        let key = match (self.missed.is_empty(), self.unsure.is_empty()) {
+            (true, true) => return None,
+            (false, true) => "azworkspace-pages-delivery-missed",
+            (true, false) => "azworkspace-pages-delivery-unsure",
+            (false, false) => "azworkspace-pages-delivery-missed-and-unsure",
+        };
+        let total = self.done.len() + self.missed.len() + self.unsure.len();
+        Some(Words::new(key).arg("done", self.done.len()).arg("total", total).arg("vms", names(&self.missed)).arg("unsure", names(&self.unsure)))
     }
 }
 
@@ -162,6 +180,8 @@ pub struct ProxySite {
     pub changed: u64,
     /// Whether this host is pinned in memory on the machine.
     pub pinned: bool,
+    /// Whether the machine has the site paused: visitors get a short page and 503.
+    pub paused: bool,
     /// Resident index bytes reported by the machine.
     pub memory_index_bytes: u64,
     /// Resident static body bytes reported by the machine.
@@ -256,6 +276,13 @@ pub trait PagesBackend: Send + Sync {
     /// [`PagesError::Unreachable`] when no machine took it.
     fn remove_site(&self, site: &SitePlan) -> Result<Delivery, PagesError>;
 
+    /// Every machine of the network answers the visitors of the site with a short page and 503, or shows it again.
+    ///
+    /// # Errors
+    ///
+    /// As the calls before it.
+    fn pause_site(&self, site: &SitePlan, paused: bool) -> Result<Delivery, PagesError>;
+
     /// What the `.sdt` file at `path` says of itself. The file is read where it is.
     ///
     /// # Errors
@@ -341,6 +368,7 @@ impl ProxySite {
             previews: u32::try_from(self.previews.len()).unwrap_or(u32::MAX),
             at,
             pinned: self.pinned,
+            paused: self.paused,
             memory_index_bytes: self.memory_index_bytes,
             memory_body_bytes: self.memory_body_bytes,
             app_cache_bytes: self.app_cache_bytes,

@@ -7,7 +7,10 @@
 
 use std::path::PathBuf;
 
-use crate::sitelist::{Listing, SiteInfo};
+use crate::{
+    outcome::End,
+    sitelist::{Listing, SiteInfo},
+};
 
 /// The most sites that one install brings (the cap of the sites of a proxy, so never more than a server holds).
 pub const MOST_SITES: usize = 64;
@@ -24,7 +27,47 @@ pub enum Step {
     /// The new server has this version live already. `acme` names a server that has the certificate of the authority which this one lacks.
     Have { host: String, version: u64, acme: Option<String> },
     /// Not brought, with the reason.
-    Skip { host: String, why: String },
+    Skip { host: String, why: Skipped },
+}
+
+/// Why a site is not brought.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Skipped {
+    /// Its versions need an approval, and what the server `other` holds is not the approval of this computer.
+    Approval { other: String },
+    /// The server `from` follows a place of a drive.
+    PlaceOfDrive { from: String, object: String },
+    /// The build of the version that is live on `from` is not the one that this computer keeps.
+    OtherBuild { from: String, version: u64 },
+    /// This computer keeps no build of the site.
+    NoBuild { from: String, version: u64 },
+    /// One run brings [`MOST_SITES`].
+    TooMany,
+    /// No server has a version of it live, so the new one lacks nothing.
+    NowhereLive,
+}
+
+impl Skipped {
+    /// The reason for a person, with the command that brings the site.
+    #[must_use]
+    pub fn words(&self, host: &str, network: &str) -> String {
+        match self {
+            Skipped::Approval { other } => format!("its versions need an approval, and what {other} holds is not the approval of this computer: azproxy site approve {host} FILE.sdt --network {network}, then azproxy deploy FILE.sdt --network {network}"),
+            Skipped::PlaceOfDrive { from, object } => format!("{from} follows {object}, a place of a drive: connect the new server to it with azproxy connect"),
+            Skipped::OtherBuild { from, version } => format!("version {version} is live on {from}, and the build of it is not on this computer: azproxy deploy FOLDER --site {host} --network {network}"),
+            Skipped::NoBuild { from, version } => format!("version {version} is live on {from}, and this computer keeps no build of {host}: azproxy deploy FOLDER --site {host} --network {network}"),
+            Skipped::TooMany => format!("one run brings {MOST_SITES} sites, and the next run of azproxy install brings the next ones; for this one alone: azproxy deploy FOLDER --site {host} --network {network}"),
+            Skipped::NowhereLive => "no server of the network has a version of it live".to_string(),
+        }
+    }
+
+    /// Whether the new server lacks something that the others have.
+    pub const fn end(&self) -> End {
+        match self {
+            Skipped::NowhereLive => End::Done,
+            Skipped::Approval { .. } | Skipped::PlaceOfDrive { .. } | Skipped::OtherBuild { .. } | Skipped::NoBuild { .. } | Skipped::TooMany => End::NotDone,
+        }
+    }
 }
 
 impl Step {
@@ -39,7 +82,7 @@ impl Step {
     /// The site whose certificate the authority gave the network and which the new server has to get once all sites are there, and the server
     /// that has it now.
     #[must_use]
-    pub fn certificate(&self) -> Option<(String, String)> {
+    fn certificate(&self) -> Option<(String, String)> {
         match self {
             Step::Push { host, from, acme: true, .. } | Step::Have { host, acme: Some(from), .. } => Some((host.clone(), from.clone())),
             _ => None,
@@ -65,10 +108,16 @@ pub fn build_for(host: &str, hosts: &[String], build: &dyn Fn(&str) -> Option<Bu
     build(host).or_else(|| hosts.iter().filter(|other| *other != host).find_map(|other| build(other).filter(named))).map(|kept| (kept.file, kept.root))
 }
 
-/// The plan for the server `new` of `network`. `kept` gives, for a host, the build file of this computer and its root (64 hexadecimal digits).
+/// The servers that did not say which sites they have, with the reason: a site that only one of them has is in no plan.
+#[must_use]
+pub fn unread(listing: &Listing, new: &str) -> Vec<(String, String)> {
+    listing.proxies.iter().filter(|proxy| proxy.proxy != new).filter_map(|proxy| Some((proxy.proxy.clone(), proxy.sites.as_ref().err()?.clone()))).collect()
+}
+
+/// The plan for the server `new` of a network. `kept` gives, for a host, the build file of this computer and its root (64 hexadecimal digits).
 /// `approved` gives the approval of a host that this computer signed, as [`crate::approval::word_of`] writes it.
 #[must_use]
-pub fn plan(listing: &Listing, new: &str, network: &str, kept: &dyn Fn(&str) -> Option<(PathBuf, String)>, approved: &dyn Fn(&str) -> Option<String>) -> Vec<Step> {
+pub fn plan(listing: &Listing, new: &str, kept: &dyn Fn(&str) -> Option<(PathBuf, String)>, approved: &dyn Fn(&str) -> Option<String>) -> Vec<Step> {
     let on_new = |host: &str| -> Option<SiteInfo> { listing.proxies.iter().find(|proxy| proxy.proxy == new)?.sites.as_ref().ok()?.iter().find(|site| site.host == host).cloned() };
     let mut steps: Vec<Step> = Vec::new();
     let mut silent: Vec<String> = Vec::new();
@@ -76,7 +125,7 @@ pub fn plan(listing: &Listing, new: &str, network: &str, kept: &dyn Fn(&str) -> 
         let Ok(sites) = &proxy.sites else { continue };
         for site in sites {
             let host = site.host.clone();
-            if steps.iter().any(|step| step.host() == host) || steps.len() == MOST_SITES {
+            if steps.iter().any(|step| step.host() == host) {
                 continue;
             }
             // A server that has nothing live for the host says nothing about it: another server may.
@@ -92,7 +141,7 @@ pub fn plan(listing: &Listing, new: &str, network: &str, kept: &dyn Fn(&str) -> 
             let ours = approved(&host);
             let other = held.iter().find(|(_, word)| Some(*word) != ours.as_ref()).map(|(name, _)| *name).or_else(|| (ours.is_some() && held.is_empty()).then_some(proxy.proxy.as_str()));
             if let Some(other) = other {
-                let why = format!("its versions need an approval, and what {other} holds is not the approval of this computer: azproxy site approve {host} FILE.sdt --network {network}, then azproxy deploy FILE.sdt --network {network}");
+                let why = Skipped::Approval { other: other.to_string() };
                 steps.push(Step::Skip { host, why });
                 continue;
             }
@@ -107,31 +156,56 @@ pub fn plan(listing: &Listing, new: &str, network: &str, kept: &dyn Fn(&str) -> 
                     continue;
                 }
             }
+            // The ones that are in place already do not count, so the next run brings the next ones.
+            if steps.iter().filter(|step| matches!(step, Step::Follow { .. } | Step::Push { .. })).count() >= MOST_SITES {
+                steps.push(Step::Skip { host, why: Skipped::TooMany });
+                continue;
+            }
             let step = match (&site.follows, kept(&host)) {
                 (Some(link), _) if link.starts_with("https://") || link.starts_with("http://") => Step::Follow { host, link: link.clone(), from },
-                (Some(object), _) => Step::Skip { why: format!("{from} follows {object}, a place of a drive: connect the new server to it with azproxy connect"), host },
+                (Some(object), _) => Step::Skip { why: Skipped::PlaceOfDrive { from, object: object.clone() }, host },
                 (None, Some((file, root))) if root == live.root => {
                     Step::Push { host, file, version: live.version, from, staged: site.mode == "staged", acme, shares }
                 }
-                (None, Some(_)) => Step::Skip { why: format!("version {} is live on {from}, and the build of it is not on this computer: azproxy deploy FOLDER --site {host} --network {network}", live.version), host },
-                (None, None) => Step::Skip { why: format!("version {} is live on {from}, and this computer keeps no build of {host}: azproxy deploy FOLDER --site {host} --network {network}", live.version), host },
+                (None, Some(_)) => Step::Skip { why: Skipped::OtherBuild { from, version: live.version }, host },
+                (None, None) => Step::Skip { why: Skipped::NoBuild { from, version: live.version }, host },
             };
             steps.push(step);
         }
     }
     for host in silent {
-        if !steps.iter().any(|step| step.host() == host) && steps.len() < MOST_SITES {
-            steps.push(Step::Skip { why: "no server of the network has a version of it live".to_string(), host });
+        if !steps.iter().any(|step| step.host() == host) {
+            steps.push(Step::Skip { why: Skipped::NowhereLive, host });
         }
     }
     steps
+}
+
+/// What is done about the certificate of a site that was brought.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Certificate {
+    /// The site needs none from the authority.
+    Nothing,
+    /// It is ordered: the host, and a server that has it.
+    Order { host: String, from: String },
+    /// It is not ordered, because `others` do not say what `from` says: the owner decides.
+    Ask { host: String, from: String, others: Vec<String> },
+}
+
+/// What is done about the certificate of the site of `step` on the server `new`. The one way to an order: no step gives its certificate away
+/// without the question whether the other servers say the same.
+#[must_use]
+pub fn certificate_of(step: &Step, listing: &Listing, new: &str) -> Certificate {
+    let Some((host, from)) = step.certificate() else { return Certificate::Nothing };
+    let others = without_authority(listing, new, &host);
+    if others.is_empty() { Certificate::Order { host, from } } else { Certificate::Ask { host, from, others } }
 }
 
 /// The servers of the network, without `new`, that do not say that they renew a certificate of the authority for `host`: they have the site
 /// with another certificate or with none, or they could not be read. The key of a certificate that is ordered goes to every server, so the
 /// word of one that was broken into is not enough for the order of a site that another one has.
 #[must_use]
-pub fn without_authority(listing: &Listing, new: &str, host: &str) -> Vec<String> {
+fn without_authority(listing: &Listing, new: &str, host: &str) -> Vec<String> {
     let renews = |site: &SiteInfo| site.certificate.as_ref().is_some_and(|certificate| certificate.renewal.is_some() && certificate.shares.is_none());
     let others = listing.proxies.iter().filter(|proxy| proxy.proxy != new);
     others.filter(|proxy| proxy.sites.as_ref().map_or(true, |sites| sites.iter().any(|site| site.host == host && !renews(site)))).map(|proxy| proxy.proxy.clone()).collect()

@@ -105,6 +105,7 @@ pub(crate) fn sheet(st: &FileUi, model: &Workspace, fleet: &crate::ws_fleet::Fle
         let light = match step {
             Some(PushStep::Done) => dot(Level::Ok),
             Some(PushStep::Failed) => dot(Level::Fail),
+            Some(PushStep::Unsure) => dot(Level::Warn),
             _ => grey_dot(),
         };
         let words = step.map(|step| ws_look::say(&step.words())).unwrap_or_default();

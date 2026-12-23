@@ -177,7 +177,7 @@ impl Sandboxes {
         let mut command = Command::new(&self.program);
         command.arg(HOST_COMMAND_WORD).arg("--package").arg(&package).arg("--program").arg(&set.program).arg("--cache").arg(&self.cache).arg("--socket").arg(&self.socket);
         command.env_clear().env("PATH", "/usr/bin:/bin").env("HOME", &self.cache).env("LANG", "C.UTF-8").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
-        sys::own_group(&mut command);
+        sys::own_group(&mut command, None);
         let host = start_host(command)?;
         hosts.insert(key, Arc::clone(&host));
         Ok(host)

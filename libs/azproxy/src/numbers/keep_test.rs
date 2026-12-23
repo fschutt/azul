@@ -39,7 +39,7 @@ fn bed() -> Bed {
     let (bytes, _) = container(&keys, SITE, 1, &small_site());
     let file = dir.path().join("one.sdt");
     std::fs::write(&file, bytes).unwrap();
-    crate::push::accept(&store, &Limits::default(), 1, &file, false).unwrap();
+    crate::push::accept(&store, &Limits::default(), 1, &file, crate::push::Put::AsSet).unwrap();
     let time = Arc::new(AtomicU64::new(NOW));
     let clock: Clock = Arc::new({
         let time = Arc::clone(&time);

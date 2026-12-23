@@ -66,7 +66,7 @@ fn with_no_model_installed_the_words_decide_and_nothing_is_said_of_a_model() {
     watch_from_now(&store).unwrap();
     let bill = file(&dir, "Shop <billing@shop.example>", "Invoice 4711", "Amount due: 120 EUR by 2026-10-15");
     let mut report = SyncReport::default();
-    sort_with_local(&mut report, &store, &rules_on(&["invoice"]), models.path(), &Limits::DEFAULT);
+    sort_with_local(&mut report, &store, &rules_on(&["invoice"]), models.path(), &Limits::DEFAULT, false, &KeptKev::default());
     assert_eq!(report.ai.as_ref().map(|o| o.labelled), Some(1));
     assert_eq!(report.ai_problem, None);
     assert_eq!(tags(&store, bill), vec!["Invoices".to_string()]);
@@ -83,11 +83,34 @@ fn a_model_that_cannot_be_loaded_stops_the_pass_at_its_first_question_and_says_w
     let bill = file(&dir, "Shop <billing@shop.example>", "Invoice 4711", "Amount due: 120 EUR by 2026-10-15");
     let letter = file(&dir, "Cleo <cleo@example.net>", "Dinner", "The Eurovision night was fun, see you at the lake.");
     let mut report = SyncReport::default();
-    sort_with_local(&mut report, &store, &rules_on(&["invoice"]), models.path(), &Limits::DEFAULT);
+    sort_with_local(&mut report, &store, &rules_on(&["invoice"]), models.path(), &Limits::DEFAULT, false, &KeptKev::default());
     let why = report.ai_problem.clone().expect("the pass says why it stopped");
     assert!(why.contains("Kev files"), "{why}");
     assert!(report.ai.is_none());
     assert_eq!(tags(&store, bill), vec!["Invoices".to_string()], "what the words decided before the stop is kept");
+    assert!(tags(&store, letter).is_empty());
+}
+
+#[test]
+fn on_a_battery_the_words_decide_and_the_first_mail_for_the_model_waits_also_on_the_very_first_pass() {
+    let dir = TempDir::new("local-battery");
+    let models = TempDir::new("local-battery-models");
+    hollow(models.path(), &KEV_0_6B_GGUF);
+    let store = MailStore::new(dir.folder());
+    let pass = |waits: bool| {
+        let mut report = SyncReport::default();
+        sort_with_local(&mut report, &store, &rules_on(&["invoice"]), models.path(), &Limits::DEFAULT, waits, &KeptKev::default());
+        report
+    };
+    // The first pass of all is on a battery: from now on every mail counts.
+    assert!(pass(true).ai_problem.is_none());
+    let bill = file(&dir, "Shop <billing@shop.example>", "Invoice 4711", "Amount due: 120 EUR by 2026-10-15");
+    let letter = file(&dir, "Cleo <cleo@example.net>", "Dinner", "The Eurovision night was fun, see you at the lake.");
+    assert!(pass(true).ai_problem.is_none(), "to wait is no fault");
+    assert_eq!(tags(&store, bill), vec!["Invoices".to_string()], "the words need no model");
+    // On the charger the model is asked about the letter: here it cannot be loaded, which proves that the mail was not passed over.
+    let why = pass(false).ai_problem.expect("the model is asked");
+    assert!(why.contains("Kev files"), "{why}");
     assert!(tags(&store, letter).is_empty());
 }
 
@@ -100,7 +123,7 @@ fn a_computer_that_has_only_the_onnx_kev_says_that_this_version_does_not_read_it
     watch_from_now(&store).unwrap();
     let bill = file(&dir, "Shop <billing@shop.example>", "Invoice 4711", "Amount due: 120 EUR by 2026-10-15");
     let mut report = SyncReport::default();
-    sort_with_local(&mut report, &store, &rules_on(&["invoice"]), models.path(), &Limits::DEFAULT);
+    sort_with_local(&mut report, &store, &rules_on(&["invoice"]), models.path(), &Limits::DEFAULT, false, &KeptKev::default());
     let why = report.ai_problem.clone().expect("the sentence");
     assert!(why.contains("ONNX") && why.contains("GGUF"), "{why}");
     assert_eq!(report.ai.as_ref().map(|o| o.labelled), Some(1), "the words still ran");
@@ -156,7 +179,7 @@ fn the_kev_model_sorts_a_small_inbox_in_the_sync_pass() {
     assert_eq!((invoice.id.as_str(), meeting.id.as_str()), ("invoice", "meeting"));
     let started = std::time::Instant::now();
     let mut report = SyncReport::default();
-    sort_with_local(&mut report, &store, &rules, Path::new(&models), &Limits::DEFAULT);
+    sort_with_local(&mut report, &store, &rules, Path::new(&models), &Limits::DEFAULT, false, &KeptKev::default());
     println!("AZLIN_PROOF_MAIL pass took {} ms for 4 mails", started.elapsed().as_millis());
     println!("AZLIN_PROOF_MAIL report ai {:?} problem {:?}", report.ai, report.ai_problem);
     let (p_bill, p_request, p_call, p_thanks) = (chance(&store, bill, invoice), chance(&store, request, invoice), chance(&store, call, meeting), chance(&store, thanks, invoice));
@@ -176,6 +199,6 @@ fn the_kev_model_sorts_a_small_inbox_in_the_sync_pass() {
     assert!(tags(&store, thanks).is_empty());
     // A second pass finds nothing new and asks nothing: the state moved on.
     let mut again = SyncReport::default();
-    sort_with_local(&mut again, &store, &rules, Path::new(&models), &Limits::DEFAULT);
+    sort_with_local(&mut again, &store, &rules, Path::new(&models), &Limits::DEFAULT, false, &KeptKev::default());
     assert_eq!(again.ai.map(|o| o.looked_at), Some(0));
 }

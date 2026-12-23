@@ -1,0 +1,133 @@
+//! The walls of a native box: `azci __box FILE` builds them around itself and becomes the first process inside.
+//!
+//! There is no other program and no daemon behind this: no podman, no crun, no right of the machine. The order of the steps is where such programs
+//! have failed, so it is written down here with the reason of each:
+//!
+//!  1. The scope. The user's systemd has put this process into a cgroup with the limits before it began. Nothing of the box ever ran without them.
+//!  2. Limits that go with a process (open files, no core files, first to go when the memory runs out, the processors where the cgroup cannot).
+//!  3. A new user namespace, alone and first, with one user in it: root inside is this user outside. All rights that the next steps need are rights
+//!     over things of this namespace only. No other user exists, so nothing can be given to one. It gets a small part of what the kernel counts for
+//!     each user of the machine (the watches of files), or a job could take all of them from the person.
+//!  4. The other namespaces: files, processes, network, messages between processes, names, cgroups. The cgroup one after step 1, so that the box sees
+//!     its own limits as the top. Then a fork: the first process of the new process namespace is the one that goes on.
+//!  5. No mount of the box is seen outside, and none from outside comes in later (private, before the first mount).
+//!  6. The files: the image below, an own folder over it. Then every other mount, the outer ones first. What is mounted was opened before by a path
+//!     without a link, and what it is mounted on is opened inside of the new root the same way, and both are used by their handles: a link that an
+//!     earlier job left in the checkout leads nowhere (the mount races of runc: CVE-2025-31133, CVE-2025-52565, CVE-2025-52881). A mount gets
+//!     read-only, no set-id programs and no devices before anybody can see it. No program of a job runs yet.
+//!  7. /proc is that of the new process namespace. What it can change of the machine is read-only, what it tells of the kernel's memory is covered.
+//!     The devices are six handles of the machine that are looked at by their numbers first.
+//!  8. The new root becomes the root and the old one is taken off. Before the next program starts, the working folder is `/` and every handle but
+//!     the four that are named here is closed: a handle or a folder of the machine that is left open is a way out (CVE-2024-21626).
+//!  9. The network of the box is a loopback.
+//! 10. No program gets new rights, and then all rights go, also those that a later program could get back. After the mounts, which need them.
+//! 11. The filter of system calls (`own_filter.rs`), last: it closes what the steps above used.
+//! 12. The next program is the azci in the folder of the box, on a read-only mount: whatever a job does to `/proc/1/exe`, it is not the file of the machine
+//!     (CVE-2019-5736). It looks at the walls from inside before it says that the box stands ([`crate::own_box`]).
+//!
+//! No program enters a box later. A step is started by the first process, which was born inside: it is asked over a socket that lies outside, and gets
+//! two pipes and nothing else ([`step`], [`serve`]). Each step is under Landlock on top, so it cannot look into the first process.
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+/// The hidden words: the program that builds the walls, and the one that asks for a step.
+pub const WORD: &str = "__box";
+pub const STEP: &str = "__box-step";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum How {
+    Write,
+    Read,
+    /// It is read, and what is written over it goes to `upper`.
+    Over,
+}
+
+/// One mount of the box.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Mount {
+    /// A path of the machine that no job has a hand in, without a link.
+    pub from: PathBuf,
+    /// What lies below it, where a job may have been: no part of it may be a link.
+    #[serde(default)]
+    pub below: PathBuf,
+    pub to: String,
+    pub how: How,
+    /// For [`How::Over`]: a folder with `up` and `work`.
+    #[serde(default)]
+    pub upper: PathBuf,
+}
+
+/// What the box is made of.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Plan {
+    /// An empty folder of the machine that the root is mounted on.
+    pub root: PathBuf,
+    /// The layers of the image, the top one first.
+    pub layers: Vec<PathBuf>,
+    /// The folder with `up` and `work`, where the box writes.
+    pub upper: PathBuf,
+    pub mounts: Vec<Mount>,
+    pub open: u64,
+    pub shm_mb: u64,
+    pub cpus: u64,
+    /// The socket that takes the steps, outside of the box.
+    pub socket: PathBuf,
+    /// The first program inside with its words.
+    pub first: Vec<String>,
+}
+
+/// What the first process of a box is asked.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Request {
+    Step(Step),
+    /// Every program of the job ends.
+    EndAll,
+}
+
+/// What a step is.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Step {
+    pub words: Vec<String>,
+    pub variables: Vec<(String, String)>,
+    pub folder: String,
+    /// The bytes that it may print. The rest is read and left out.
+    pub most: u64,
+}
+
+#[cfg(target_os = "linux")]
+#[path = "own_jail_linux.rs"]
+mod walls;
+#[cfg(target_os = "linux")]
+pub use walls::{end_all, enter, has_no_namespaces, is_bound, serve, step, try_it};
+
+/// No other system has these walls, and [`crate::own_box::possible`] refuses native jobs there.
+#[cfg(not(target_os = "linux"))]
+mod nowhere {
+    use crate::own_end::Left;
+    const NO: &str = "a box needs Linux";
+    pub fn enter(_: &[String]) -> Result<u8, String> {
+        Err(NO.to_string())
+    }
+    pub fn step(_: &[String]) -> Result<u8, String> {
+        Err(NO.to_string())
+    }
+    pub fn try_it() -> Result<u8, String> {
+        Err(NO.to_string())
+    }
+    pub fn serve() -> Result<(), String> {
+        Err(NO.to_string())
+    }
+    pub fn end_all(_: &std::path::Path) -> Result<Left, String> {
+        Err(NO.to_string())
+    }
+    pub fn is_bound(_: u64) -> bool {
+        false
+    }
+    pub fn has_no_namespaces() -> bool {
+        false
+    }
+}
+#[cfg(not(target_os = "linux"))]
+pub use nowhere::{end_all, enter, has_no_namespaces, is_bound, serve, step, try_it};

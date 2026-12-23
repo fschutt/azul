@@ -91,6 +91,8 @@ pub enum PushStep {
     Checking,
     Done,
     Failed,
+    /// It got the file and did not answer: the page may be live there.
+    Unsure,
 }
 
 impl PushStep {
@@ -102,6 +104,7 @@ impl PushStep {
             PushStep::Checking => "azworkspace-file-checking",
             PushStep::Done => "azworkspace-file-done",
             PushStep::Failed => "azworkspace-file-failed",
+            PushStep::Unsure => "azworkspace-file-unsure",
         })
     }
 }

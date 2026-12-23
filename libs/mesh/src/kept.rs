@@ -488,8 +488,8 @@ impl Kept {
     fn lacks(&self, taken: &Taken) -> Result<(), Trouble> {
         match taken.news {
             News::Conflict { .. } => Err(Trouble::OtherFile(self.path.clone())),
-            _ if taken.theirs != taken.held.stand() => Err(self.old_file()),
-            _ => Ok(()),
+            News::Same | News::Newer | News::LostChange | News::NewerNotKnown | News::Removal if taken.theirs != taken.held.stand() => Err(self.old_file()),
+            News::Same | News::Newer | News::LostChange | News::NewerNotKnown | News::Removal => Ok(()),
         }
     }
 

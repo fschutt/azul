@@ -20,7 +20,6 @@ use std::{
 
 use azul_storage::{
     keyring::{KeyringError, KeyringStore, Protection, Remake},
-    keyring_places::ELSEWHERE,
     lock::HeldLock,
 };
 use azworkspace_core::{
@@ -34,6 +33,8 @@ use azworkspace_core::{
     words::{Outcome, Words},
 };
 
+use crate::ws_recovery::NEWEST;
+
 /// The key store of a run that reads no key: the SSH that only scans host keys makes its own key and
 /// asks nobody for one.
 struct NoKeys;
@@ -43,11 +44,38 @@ struct NoKeys;
 /// nowhere else.
 pub(crate) struct KeyringKeys {
     keyring: Arc<dyn KeyringStore>,
+    /// What the keyring said when it last refused, for the sign-in.
+    why: Why,
+}
+
+/// The last answer of a keyring that was no answer.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Why(Arc<Mutex<Option<KeyringError>>>);
+
+impl Why {
+    fn is(&self, error: &KeyringError) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(error.clone());
+    }
+
+    /// `None`: it refused nothing since it was asked last.
+    pub(crate) fn take(&self) -> Option<KeyringError> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
 }
 
 impl KeyringKeys {
     pub(crate) fn new(keyring: Arc<dyn KeyringStore>) -> KeyringKeys {
-        KeyringKeys { keyring }
+        KeyringKeys { keyring, why: Why::default() }
+    }
+
+    /// The same; a refusal is also noted in `why`.
+    pub(crate) fn noting(keyring: Arc<dyn KeyringStore>, why: Why) -> KeyringKeys {
+        KeyringKeys { keyring, why }
+    }
+
+    fn failed(&self, name: &str, error: &KeyringError) -> Words {
+        self.why.is(error);
+        failed(name)
     }
 }
 
@@ -55,70 +83,53 @@ fn failed(name: &str) -> Words {
     Words::new("azworkspace-key-store-failed").arg("name", name)
 }
 
-/// The entry of the keyring that holds the key of the account that is chosen. A computer may know more than one account; the
-/// workspace asks for "the key of the account" and gets the one of this entry.
-#[derive(Clone, Debug)]
-pub(crate) struct ChosenEntry(Arc<Mutex<String>>);
-
-impl Default for ChosenEntry {
-    fn default() -> ChosenEntry {
-        ChosenEntry(Arc::new(Mutex::new(ACCOUNT_KEY_NAME.to_string())))
-    }
-}
-
-impl ChosenEntry {
-    pub(crate) fn get(&self) -> String {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).clone()
-    }
-
-    pub(crate) fn set(&self, entry: &str) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = entry.to_string();
-    }
-}
-
-/// A keyring in which the key of the account is the one of the chosen account.
+/// A keyring in which the key of the account is the one of one account: the workspace asks for "the key of the account" and gets the one of
+/// its entry. So does the note about that account's newest recovery code. Every other name is the same for all accounts of this computer.
 pub(crate) struct OfAccount {
     below: Arc<dyn KeyringStore>,
-    chosen: ChosenEntry,
+    entry: String,
+    newest: String,
 }
 
 impl OfAccount {
-    pub(crate) fn new(below: Arc<dyn KeyringStore>, chosen: ChosenEntry) -> Arc<dyn KeyringStore> {
-        Arc::new(OfAccount { below, chosen })
+    /// The keyring of the account whose key is `entry`.
+    pub(crate) fn new(below: Arc<dyn KeyringStore>, entry: &str) -> Arc<dyn KeyringStore> {
+        let newest = entry.strip_prefix(ACCOUNT_KEY_NAME).map_or_else(|| NEWEST.to_string(), |own| format!("{NEWEST}{own}"));
+        Arc::new(OfAccount { below, entry: entry.to_string(), newest })
     }
 
-    fn entry<'a>(&self, key: &'a str) -> std::borrow::Cow<'a, str> {
-        if key == ACCOUNT_KEY_NAME { self.chosen.get().into() } else { key.into() }
+    fn entry<'a>(&'a self, key: &'a str) -> &'a str {
+        match key {
+            ACCOUNT_KEY_NAME => &self.entry,
+            NEWEST => &self.newest,
+            key => key,
+        }
     }
 }
 
 impl KeyringStore for OfAccount {
     fn get(&self, key: &str) -> Result<Option<String>, KeyringError> {
-        self.below.get(&self.entry(key))
+        self.below.get(self.entry(key))
     }
 
     fn set(&self, key: &str, secret: &str) -> Result<(), KeyringError> {
-        self.below.set(&self.entry(key), secret)
+        self.below.set(self.entry(key), secret)
     }
 
     fn delete(&self, key: &str) -> Result<(), KeyringError> {
-        self.below.delete(&self.entry(key))
+        self.below.delete(self.entry(key))
     }
 
     fn called(&self, key: &str, name: &str, reason: &str) {
-        self.below.called(&self.entry(key), name, reason);
+        self.below.called(self.entry(key), name, reason);
     }
 
     fn remake(&self, key: &str, secret: &str, how: Remake) -> Result<(), KeyringError> {
-        self.below.remake(&self.entry(key), secret, how)
+        self.below.remake(self.entry(key), secret, how)
     }
 
     fn could_be_bound(&self, key: &str) -> bool {
-        self.below.could_be_bound(&self.entry(key))
-    }
-
-    fn look(&self, key: &str) -> Result<Option<String>, KeyringError> {
-        self.below.look(&self.entry(key))
+        self.below.could_be_bound(self.entry(key))
     }
 
     fn protection(&self) -> Protection {
@@ -126,24 +137,21 @@ impl KeyringStore for OfAccount {
     }
 
     fn hold(&self, key: &str) -> Result<HeldLock, KeyringError> {
-        self.below.hold(&self.entry(key))
+        self.below.hold(self.entry(key))
     }
 }
 
 impl KeyStore for KeyringKeys {
     fn put(&self, name: &str, key: &Secret) -> Outcome<()> {
-        self.keyring.set(name, key.expose()).map_err(|_| failed(name))
+        self.keyring.set(name, key.expose()).map_err(|error| self.failed(name, &error))
     }
 
     fn get(&self, name: &str) -> Outcome<Option<Secret>> {
-        self.keyring.get(name).map(|found| found.map(Secret::from_string)).map_err(|error| match error {
-            KeyringError::Failed(why) if why == ELSEWHERE => Words::new("azworkspace-login-elsewhere"),
-            _ => failed(name),
-        })
+        self.keyring.get(name).map(|found| found.map(Secret::from_string)).map_err(|error| self.failed(name, &error))
     }
 
     fn remove(&self, name: &str) -> Outcome<()> {
-        self.keyring.delete(name).map_err(|_| failed(name))
+        self.keyring.delete(name).map_err(|error| self.failed(name, &error))
     }
 }
 

@@ -98,6 +98,16 @@ pub enum Talk {
     TakenBack { screen: ScreenId },
     /// Show this page on a screen that is claimed.
     Show { screen: ScreenId, file: String, page: u32 },
+    /// "I have a board for you": its number among this side's gifts, its name, its size and hash (`session_gift.rs`).
+    Offer { gift: u32, name: String, size: u32, hash: [u8; 32] },
+    /// "Yes, and I have it up to here": the next stretch from `from` on.
+    Want { gift: u32, from: u32 },
+    /// A part of it.
+    Part { gift: u32, from: u32, bytes: Vec<u8> },
+    /// It is here, whole.
+    Got { gift: u32 },
+    /// No, or no more: said by either side.
+    NoGift { gift: u32 },
     Ping,
     Pong,
     /// This side leaves the session.
@@ -121,6 +131,11 @@ impl Talk {
             Talk::Release { .. } => "release",
             Talk::TakenBack { .. } => "taken back",
             Talk::Show { .. } => "show",
+            Talk::Offer { .. } => "offer",
+            Talk::Want { .. } => "want",
+            Talk::Part { .. } => "part",
+            Talk::Got { .. } => "got",
+            Talk::NoGift { .. } => "no gift",
             Talk::Ping => "ping",
             Talk::Pong => "pong",
             Talk::Leave => "leave",

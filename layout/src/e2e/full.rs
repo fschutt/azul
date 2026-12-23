@@ -6045,40 +6045,6 @@ pub(crate) fn build_selector_for_node(
     Some(selector)
 }
 
-/// Resolves a node target to center position (x, y) for clicking
-#[cfg(feature = "std")]
-fn resolve_node_center(
-    callback_info: &azul_layout::callbacks::CallbackInfo,
-    dom_id: azul_core::dom::DomId,
-    selector: Option<&str>,
-    node_id: Option<u64>,
-    text: Option<&str>,
-    hints: &TargetHints,
-) -> Option<(f32, f32)> {
-    use azul_core::{
-        dom::{DomId, DomNodeId},
-        id::NodeId,
-    };
-
-    if let Some(nid) = resolve_node_target(callback_info, dom_id, selector, node_id, text, hints) {
-        let dom_node_id = DomNodeId {
-            dom: dom_id,
-            node: Some(nid).into(),
-        };
-        if let Some(rect) = callback_info
-            .get_node_rect(dom_node_id)
-            .map(|r| lift_rect_to_window_space(callback_info, dom_id, r))
-        {
-            return Some((
-                rect.origin.x + rect.size.width / 2.0,
-                rect.origin.y + rect.size.height / 2.0,
-            ));
-        }
-    }
-
-    None
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "std", derive(serde::Deserialize, serde::Serialize))]
 #[serde(rename_all = "snake_case")]
@@ -9446,6 +9412,10 @@ fn lift_rect_to_window_space(
 /// selector click into `AzWriter`'s document could only ever fail. In the
 /// window's own DOM the fallback is the box where it is DRAWN (a label inside
 /// a button has no hit-test area, and a text click lands on the label).
+///
+/// An inline element (a link in a sentence) and the text in it have no box at
+/// all, only the lines they are drawn in: the first of them is clicked.
+/// The click went to the middle of the paragraph around it, and said nothing.
 #[cfg(feature = "std")]
 fn node_centre_for_click(
     callback_info: &azul_layout::callbacks::CallbackInfo,
@@ -9465,6 +9435,14 @@ fn node_centre_for_click(
             } else {
                 // A child DOM: `lift_rect_to_window_space` puts it in its host's place.
                 callback_info.get_node_rect(dom_node_id)
+            }
+        })
+        .or_else(|| {
+            let window = callback_info.get_layout_window();
+            if dom_node_id.dom == ROOT_DOM_ID {
+                window.get_inline_line_on_screen(dom_node_id)
+            } else {
+                window.get_inline_line(dom_node_id)
             }
         })
         .map(|rect| lift_rect_to_window_space(callback_info, dom_node_id.dom, rect))

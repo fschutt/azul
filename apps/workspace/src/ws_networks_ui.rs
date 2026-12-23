@@ -125,7 +125,7 @@ pub(crate) fn network_card(model: &Workspace, f: &Facts<'_>, app: &RefAny, id: &
         }
     }
     if let Some(line) = model.network_sync(id).ok().and_then(|sync| sync.create_command()) {
-        rows.push(ws_cli::command(app, "workspace-network-command", &line));
+        rows.extend(ws_cli::command(app, "workspace-network-command", &line));
     }
     card("workspace-network-detail", rows)
 }
@@ -170,7 +170,7 @@ fn new_form(st: &NetworksUi, f: &Facts<'_>, app: &RefAny, kind: NetworkKind) -> 
     if !typed.is_empty() {
         let sync = NetworkSync { name: typed, kind, members: Vec::new() };
         if let Some(line) = sync.create_command() {
-            rows.push(ws_cli::command(app, "workspace-network-new-command", &line));
+            rows.extend(ws_cli::command(app, "workspace-network-new-command", &line));
         }
     }
     rows.push(foot(app, None, vec![primary(app, "azworkspace-networks-create", "workspace-network-create", act(NetworksAct::Create(kind)))]));
@@ -209,7 +209,7 @@ fn remove_server(model: &Workspace, f: &Facts<'_>, app: &RefAny, id: &str, serve
         let proxy = model.program_name(server, Program::Azproxy);
         sync.remove_command(&[proxy.as_str()])
     }) {
-        rows.push(ws_cli::command(app, "workspace-network-remove-command", &line));
+        rows.extend(ws_cli::command(app, "workspace-network-remove-command", &line));
     }
     rows.push(foot(app, Some(id), vec![danger(app, "azworkspace-networks-remove-go", "workspace-network-remove-go", act(NetworksAct::Member { id: id.to_string(), server: server.to_string(), on: false }))]));
     rows

@@ -7,7 +7,7 @@ use crate::{
     dns::{DnsLookup, Kind, StaticDns, SRV_PRESENT},
     domain_connect::Service,
     dns_records::{
-        checklist, conflicts, counts, dkim_public_key, mail_host, mail_records, page_records, quote_txt, required_ready, verify,
+        checklist, conflicts, counts, dkim_public_key, mail_host, mail_records, page_records, quote_txt, required_ready, to_have, verify,
         zone_text, DkimAlgorithm, DkimKey, DmarcPolicy, Expected, MailSpec, Need, Role, State,
     },
     words::Outcome,
@@ -169,6 +169,37 @@ fn an_spf_record_that_lets_the_mail_server_send_is_right_in_every_usual_form() {
         verify(&dns, &mut records);
         assert_eq!(state_of(&records, Role::Spf), State::Found, "{good}");
     }
+}
+
+#[test]
+fn the_part_of_a_relay_has_to_be_in_the_spf_record_too() {
+    let mut records = mail_records(&spec());
+    crate::mail_relay::with_relay_spf(&mut records, &["mailgun.org"]);
+    let mut dns = dns_with_everything(&records);
+    for (found, right) in [("v=spf1 mx ~all", false), ("v=spf1 mx include:notmailgun.org ~all", false), ("v=spf1 a +include:Mailgun.org -all", true)] {
+        dns.set("example.org", Kind::Txt, &[found]);
+        verify(&dns, &mut records);
+        assert_eq!(state_of(&records, Role::Spf), if right { State::Found } else { State::Wrong(found.to_string()) }, "{found}");
+    }
+}
+
+#[test]
+fn whoever_sends_for_a_domain_today_goes_on_sending_when_a_relay_comes_in() {
+    let line = |found: &str| {
+        let mut records = mail_records(&spec());
+        crate::mail_relay::with_relay_spf(&mut records, &["mailgun.org"]);
+        let mut dns = dns_with_everything(&records);
+        dns.set("example.org", Kind::Txt, &[found]);
+        verify(&dns, &mut records);
+        to_have(&records).into_iter().find(|r| r.role == Role::Spf).map(|r| r.value).expect("a line")
+    };
+    assert_eq!(line("v=spf1 include:_spf.google.com ~all"), "v=spf1 include:_spf.google.com include:mailgun.org ~all");
+    assert_eq!(line("v=spf1 ip4:203.0.113.7 -ALL"), "v=spf1 ip4:203.0.113.7 include:mailgun.org -ALL");
+    assert_eq!(line("v=spf1 mx redirect=_spf.example.net"), "v=spf1 mx include:mailgun.org redirect=_spf.example.net");
+    assert_eq!(line("v=spf1 a"), "v=spf1 a include:mailgun.org");
+    // nothing to keep, nothing to add
+    assert_eq!(line("v=spf1 -all"), "v=spf1 mx include:mailgun.org ~all");
+    assert_eq!(line("v=spf1 a include:mailgun.org -all"), "v=spf1 mx include:mailgun.org ~all");
 }
 
 #[test]

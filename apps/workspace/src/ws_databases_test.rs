@@ -134,3 +134,26 @@ fn a_typed_text_goes_to_its_own_draft() {
     drafts.set(DatabaseField::Address, "mysql://db.example.net/blog");
     assert_eq!((drafts.get(DatabaseField::Name), drafts.get(DatabaseField::Address)), ("Blog", "mysql://db.example.net/blog"));
 }
+
+#[test]
+fn a_change_that_went_through_names_the_network_that_said_nothing() {
+    let (mut model, stage) = world();
+    let mut st = DatabasesUi::default();
+    for (what, all, silent) in [
+        (What::Bind, "azworkspace-databases-done-bind", "azworkspace-databases-bind-silent"),
+        (What::SetSecret, "azworkspace-databases-done-secret", "azworkspace-databases-secret-silent"),
+    ] {
+        let answer = Answer::new(what, "shop.example.org".to_string(), None);
+        let cmds = apply(&mut st, &mut model, &stage.facts(), answer.clone());
+        assert_eq!(said(&cmds), Some(all));
+        let cmds = apply(&mut st, &mut model, &stage.facts(), Answer { silent: vec!["old".to_string()], ..answer });
+        assert_eq!(said(&cmds), Some(silent));
+        assert!(cmds.iter().any(|cmd| matches!(cmd, Cmd::Notice(Some(words)) if words.to_string().contains("old"))));
+    }
+    let taken = |missed: &[&str], silent: &[&str]| {
+        let names = |names: &[&str]| names.iter().map(ToString::to_string).collect::<Vec<_>>();
+        all_took(DbDelivery { done: names(&["web1"]), missed: names(missed), silent: names(silent) })
+    };
+    assert_eq!(taken(&[], &["old"]), Ok(vec!["old".to_string()]));
+    assert!(matches!(taken(&["web2"], &["old"]), Err(DatabasesError::Refused(words)) if words.key == "azworkspace-databases-missed"));
+}

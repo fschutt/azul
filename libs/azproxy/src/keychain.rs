@@ -499,7 +499,7 @@ struct Ring<'a>(&'a dyn KeyringStore);
 fn shelf_error(error: KeyringError) -> ShelfError {
     match error {
         KeyringError::Deferred => ShelfError::Deferred,
-        KeyringError::Denied => ShelfError::Denied,
+        KeyringError::Denied | KeyringError::NotAsked | KeyringError::Closed | KeyringError::WrongPassword | KeyringError::LockedOut => ShelfError::Denied,
         KeyringError::Unavailable => ShelfError::Unavailable,
         KeyringError::Failed(why) => ShelfError::Failed(why),
     }

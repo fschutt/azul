@@ -112,9 +112,13 @@ pub fn meeting_server_line(server: &str) -> String {
 }
 
 /// The meeting server the settings file's text keeps (its last `meeting_server=` line), when it
-/// is a meeting server's address (`meet_rooms::normalize_server`).
+/// is a meeting server's address (`meet_rooms::normalize_server`) or `meet_rooms::SERVER_OFF`.
 pub fn meeting_server(text: &str) -> Option<String> {
-    value(text, MEETING_SERVER_KEY).and_then(meet_rooms::normalize_server)
+    let kept = value(text, MEETING_SERVER_KEY)?;
+    if kept.trim().eq_ignore_ascii_case(meet_rooms::SERVER_OFF) {
+        return Some(meet_rooms::SERVER_OFF.to_string());
+    }
+    meet_rooms::normalize_server(kept)
 }
 
 /// A `1` / `0` setting: `Some(true)` for `1`, `Some(false)` for `0`, `None` for anything else.
@@ -189,6 +193,7 @@ mod tests {
         assert_eq!(meeting_server(&text).as_deref(), Some("http://127.0.0.1:8787"));
         assert_eq!(meeting_server("meeting_server=javascript:alert(1)\n"), None);
         assert_eq!(meeting_server("not a setting"), None);
+        assert_eq!(meeting_server("meeting_server=off\n").as_deref(), Some("off"));
     }
 
     /// The start reads the settings through the data folder's drive, wherever it keeps them; a

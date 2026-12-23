@@ -148,7 +148,7 @@ mod remote_pages {
         let mut proxies = Vec::with_capacity(members.members.len());
         for name in &members.members {
             let (mut out, mut err) = (Vec::new(), Vec::new());
-            let result = pushing::push_remote(ssh, home, name, Some(site), file, &[], cap, false, rng, &mut out, &mut err);
+            let result = pushing::push_remote(ssh, home, name, Some(site), file, &[], cap, crate::push::Put::AsSet, rng, &mut out, &mut err);
             proxies.push(report_of(name, result, &out));
         }
         Ok(Report { network: network.to_string(), proxies })

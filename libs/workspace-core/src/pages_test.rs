@@ -46,7 +46,7 @@ fn a_page_starts_with_no_address_no_vm_no_link_and_no_version() {
     let page = ws.page(&id).expect("the page");
     assert_eq!((page.name.as_str(), page.file.as_str(), page.mode), ("Company site", "Site.sdt", PageMode::Proxy));
     assert!(page.address.is_empty() && page.vms.is_empty() && page.link.is_none());
-    assert!(page.versions.is_empty() && page.live.is_none() && page.follow_newest && !page.paused);
+    assert!(page.versions.is_empty() && page.live.is_none() && page.follow_newest);
     assert_eq!(page.added_on, TODAY);
     assert_eq!(ws.pages.rev, 1);
 }
@@ -148,7 +148,6 @@ fn only_somebody_who_may_manage_servers_changes_pages() {
     assert_eq!(key(ws.set_page_vm(&c, &id, &vms[0], true)), "azworkspace-pages-not-allowed");
     assert_eq!(key(ws.set_page_link(&c, &id, "https://v.example.org#k=1")), "azworkspace-pages-not-allowed");
     assert_eq!(key(ws.clear_page_link(&c, &id)), "azworkspace-pages-not-allowed");
-    assert_eq!(key(ws.set_page_paused(&c, &id, true)), "azworkspace-pages-not-allowed");
     assert_eq!(key(ws.set_page_live(&c, &id, "v1")), "azworkspace-pages-not-allowed");
     assert_eq!(key(ws.roll_back_page(&c, &id)), "azworkspace-pages-not-allowed");
     assert_eq!(key(ws.remove_page(&c, &id)), "azworkspace-pages-not-allowed");
@@ -176,7 +175,6 @@ fn a_page_that_is_not_there_is_said_so_by_every_command() {
     assert_eq!(key(ws.set_page_vm(&c, gone, &vms[0], true)), "azworkspace-pages-unknown");
     assert_eq!(key(ws.set_page_link(&c, gone, "x")), "azworkspace-pages-unknown");
     assert_eq!(key(ws.clear_page_link(&c, gone)), "azworkspace-pages-unknown");
-    assert_eq!(key(ws.set_page_paused(&c, gone, true)), "azworkspace-pages-unknown");
     assert_eq!(key(ws.set_page_live(&c, gone, "v1")), "azworkspace-pages-unknown");
     assert_eq!(key(ws.roll_back_page(&c, gone)), "azworkspace-pages-unknown");
     assert_eq!(key(ws.remove_page(&c, gone)), "azworkspace-pages-unknown");
@@ -395,23 +393,6 @@ fn a_share_link_is_replaced_by_the_next_and_taken_out() {
     assert_eq!(ws.pages.rev, rev + 1, "only the first one changed anything");
 }
 
-// ---- pausing ----
-
-#[test]
-fn a_page_is_paused_and_served_again() {
-    let (mut ws, _, id) = with_page(PageMode::Link);
-    let limits = Limits::default();
-    let c = ctx(ANNA, &limits);
-    let rev = ws.pages.rev;
-    ws.set_page_paused(&c, &id, false).expect("no change");
-    assert_eq!(ws.pages.rev, rev);
-    ws.set_page_paused(&c, &id, true).expect("paused");
-    assert!(ws.page(&id).is_some_and(|p| p.paused));
-    assert_eq!(ws.page_rows(TODAY)[0].state.key, "azworkspace-pages-state-paused");
-    ws.set_page_paused(&c, &id, false).expect("served");
-    assert!(ws.page(&id).is_some_and(|p| !p.paused));
-}
-
 // ---- versions ----
 
 #[test]
@@ -588,14 +569,6 @@ fn a_link_page_is_green_with_a_link_and_a_version_and_says_what_is_missing_witho
     assert_eq!(state(&ws, &id).1, "azworkspace-pages-state-no-version");
     ws.note_page_version(&id, TODAY, &limits).expect("a version");
     assert_eq!(state(&ws, &id), (Level::Ok, "azworkspace-pages-state-link-ok".to_string()));
-}
-
-#[test]
-fn a_paused_page_is_a_warning_whatever_else_is_true() {
-    let (mut ws, _, id) = served();
-    let limits = Limits::default();
-    ws.set_page_paused(&ctx(ANNA, &limits), &id, true).expect("paused");
-    assert_eq!(state(&ws, &id), (Level::Warn, "azworkspace-pages-state-paused".to_string()));
 }
 
 // ---- the rows ----

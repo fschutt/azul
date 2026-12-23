@@ -23,10 +23,13 @@ fn one_wrong_value_changes_nothing() {
     assert!(run(&[], &relay, false).unwrap_err().contains("bind"));
     store::save_config(&relay, &RelayConfig::default()).unwrap();
     let words = |text: &str| text.split(' ').map(str::to_string).collect::<Vec<_>>();
-    for wrong in ["max_running=4 max_running=0", "max_running=4 nothing=1", "max_running=4 row_cap", "max_running=4 secret_columns=a;b"] {
+    for wrong in ["max_running=4 max_running=0", "max_running=4 nothing=1", "max_running=4 row_cap", "max_running=4 secret_columns=a;b", "max_running=4 only_our_writes=1"] {
         assert!(run(&words(wrong), &relay, false).is_err(), "{wrong}");
     }
     assert_eq!(store::load_config(&relay).unwrap().max_running, 8);
     let shown: Json = serde_json::from_str(&run(&words("max_running=4 secret_columns=hash,pin"), &relay, true).unwrap()).unwrap();
     assert_eq!((shown["settings"][0]["value"].as_u64(), shown["settings"][0]["usual"].as_u64(), shown["secret_columns"][1].as_str()), (Some(4), Some(8), Some("pin")));
+    assert_eq!(shown["only_our_writes"], false);
+    assert!(run(&words("only_our_writes=on"), &relay, false).unwrap().contains("only_our_writes=on"));
+    assert!(store::load_config(&relay).unwrap().only_our_writes);
 }

@@ -10,7 +10,7 @@ use super::*;
 use crate::{child, engine::Line, limits::Limits, logs::Logs, testkit::Scratch};
 
 fn sh(script: &str) -> Line {
-    Line { argv: vec!["/bin/sh".to_string(), "-c".to_string(), script.to_string()], env: vec![("PATH".to_string(), "/usr/bin:/bin".to_string())], cwd: None, panic_tag: None }
+    Line { argv: vec!["/bin/sh".to_string(), "-c".to_string(), script.to_string()], env: vec![("PATH".to_string(), "/usr/bin:/bin".to_string())], cwd: None, panic_tag: None, walls: None }
 }
 
 fn logs() -> Arc<Logs> {
@@ -52,6 +52,7 @@ fn an_app_ends_when_its_runner_is_killed() {
         env: vec![("AZRUN_KILLED_RUNNER_DIR".to_string(), scratch.path().display().to_string()), ("PATH".to_string(), "/usr/bin:/bin".to_string())],
         cwd: None,
         panic_tag: None,
+        walls: None,
     };
     let mut runner = child::spawn(&line, &logs(), &[], 4096).unwrap();
     let file = scratch.path().join("app");

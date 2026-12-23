@@ -3,6 +3,7 @@ use crate::ctl::payments::{end_as_shown, ends, money_left};
 use azlin_proto::keys::BoxKey;
 use azlin_proto::master::MasterKey;
 
+const DAY: i64 = 86_400;
 const KEY: &str = "tXH0n1K7xQ0m7n4l8t0q2m3v4b5c6d7e8f9g0h1i2j4=";
 
 fn vars() -> [(&'static str, String); 1] {
@@ -81,7 +82,7 @@ fn the_account_key_and_the_order_show_the_case() {
             d.account
         );
         assert_eq!(d.account.days.len(), 11);
-        assert_eq!(d.account.days[0].bytes, 5_000);
+        assert_eq!(d.account.days[0].bytes.get(), 5_000);
         assert!(d.account.first_upload.is_some() && d.account.end.is_none());
         let settled = d.settled.clone().expect("what it comes to");
         assert_eq!(
@@ -166,7 +167,10 @@ fn the_account_key_and_the_order_show_the_case() {
             let moved = end_as_shown(&ctl, "ck_1", &again, asked, |due| due)
                 .await
                 .expect_err("the money went back");
-            assert!(moved.to_string().contains("no money was asked for"), "{moved}");
+            assert!(
+                moved.to_string().contains("no money was asked for"),
+                "{moved}"
+            );
         }
         assert_eq!(money_left(&ctl, "ck_1").await.unwrap(), 0);
         assert!(again.more_than_due(Some(due), "EUR").is_none());

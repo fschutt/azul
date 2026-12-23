@@ -7077,8 +7077,7 @@
                     "- Per-document undo history, a heading outline, and live word and page counts.",
                     "- Multiple open documents managed in the sidebar.",
                     "- Open Markdown and Word (.docx) files, with clear notices for unsupported Word features.",
-                    "- Export to PDF, Markdown, and Word (.docx).",
-                    "- Built-in spell checking and inline comments for reviewing drafts."
+                    "- Export to PDF, Markdown, and Word (.docx)."
                 ],
                 "sections": [
                     {
@@ -7176,7 +7175,7 @@
                     "",
                     "## Formatting, styles, and lists",
                     "",
-                    "Apply headings, bold, italic, underline, strikethrough, or inline code from the Home and Insert tabs. Add bulleted, numbered, or interactive check lists, block quotes, code blocks, and tables. Set font family, size, and alignment, check spelling, and add inline comments while reviewing drafts.",
+                    "Apply headings, bold, italic, underline, strikethrough, or inline code from the Home and Insert tabs. Add bulleted, numbered, or interactive check lists, block quotes, code blocks, and tables. Set font family, size, and alignment.",
                     "",
                     "<!-- shot:desktop:home -->",
                     "",
@@ -7612,7 +7611,7 @@
                     "- Export any message to A4 PDF.",
                     "- Integrated To-Do bar synced with AzTasks.",
                     "- Optional encrypted Azlin Drive mail storage.",
-                    "- Full-folder search, conversation threading, signatures, mail rules, IMAP/POP3/JMAP, and OpenPGP or S/MIME."
+                    "- Full-folder search, conversation threading, signatures, mail rules, IMAP/POP3/JMAP, and OpenPGP."
                 ],
                 "sections": [
                     {
@@ -7727,7 +7726,7 @@
                     "",
                     "## Sending reliably with the Outbox",
                     "",
-                    "Send messages through your provider, a custom SMTP relay, or directly to recipients, with optional DKIM signing and OpenPGP or S/MIME encryption. Messages that cannot be delivered immediately wait in the Outbox instead of failing silently.",
+                    "Send messages through your provider, a custom SMTP relay, or directly to recipients, with optional DKIM signing and OpenPGP encryption. Messages that cannot be delivered immediately wait in the Outbox instead of failing silently.",
                     "",
                     "<!-- shot:desktop:outbox -->",
                     "",
@@ -7807,7 +7806,7 @@
                     "- Click or drag across time slots to create events, and zoom the hourly grid.",
                     "- Full event editor with location, all-day toggle, recurrence, reminders, attendees, and notes.",
                     "- Update either a single occurrence or an entire repeating series.",
-                    "- Multiple color-coded calendars that you can show, hide, and share.",
+                    "- Multiple color-coded calendars that you can show and hide.",
                     "- Generate AzMeet video links offline and launch calls with Join meeting.",
                     "- Import and export standard .ics calendar files.",
                     "- Print Daily, Weekly Agenda, and Monthly layouts with preview and PDF export.",
@@ -7891,7 +7890,7 @@
                     "",
                     "## Multiple calendars",
                     "",
-                    "Create separate color-coded calendars for work, personal plans, or team projects in the sidebar, toggle their visibility at any time, and share calendars with others. In Month view, overflowing days display a compact summary count.",
+                    "Create separate color-coded calendars for work, personal plans, or team projects in the sidebar, and toggle their visibility at any time. In Month view, overflowing days display a compact summary count.",
                     "",
                     "<!-- shot:desktop:month -->",
                     "",
@@ -8600,7 +8599,7 @@
                     "- Eight folder layouts from extra-large thumbnails to details, with sorting and grouping.",
                     "- Location tabs in one list, and a search and command bar at the top.",
                     "- Ranked search across filenames and document text, grouped by folder.",
-                    "- Preview pane and Space Quick Look for images, text, PDFs, audio, and video.",
+                    "- Preview pane and Space Quick Look for images, text, PDFs, WAV audio, and video.",
                     "- Unified transfer queue for copy, move, and delete with conflict prompts.",
                     "- Run commands directly from the search bar, including /sh inside the open folder.",
                     "- Displays the active git branch chip inside repositories.",
@@ -8667,7 +8666,7 @@
                     "",
                     "AzDrive combines local folders and cloud storage in one window and opens directories immediately regardless of size. Jump between Favorites, local volumes, and cloud drives in the sidebar, or collapse it into an icon rail.",
                     "",
-                    "Switch among eight layouts from extra-large thumbnails to details tables, and sort or group by name, type, size, or date. Open the right preview pane or press Space for Quick Look on photos, text files, PDFs, audio, and video.",
+                    "Switch among eight layouts from extra-large thumbnails to details tables, and sort or group by name, type, size, or date. Open the right preview pane or press Space for Quick Look on photos, text files, PDFs, WAV audio, and video.",
                     "",
                     "<!-- shot:desktop:layouts -->",
                     "",
@@ -103369,6 +103368,12 @@
                                         "Requested capture config (sample rate, channels)."
                                     ]
                                 },
+                                "device": {
+                                    "type": "String",
+                                    "doc": [
+                                        "Which microphone, by its name in `AudioDeviceList.inputs`; empty: the system's own. Read when the node is mounted."
+                                    ]
+                                },
                                 "on_frame": {
                                     "type": "OptionOnAudioFrame",
                                     "doc": [
@@ -103402,6 +103407,52 @@
                             }
                         },
                         "functions": {
+                            "set_device": {
+                                "doc": [
+                                    "Sets which microphone is captured. One that is not there any more: the system's own is captured. A phone always uses the system's.",
+                                    "",
+                                    "The name is read when the node is mounted. To change the microphone of a node that is shown, give the node another key."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "device": "String"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "device": [
+                                        "A name out of `AudioDeviceList.inputs`; empty for the system's own microphone."
+                                    ]
+                                },
+                                "fn_body": "object.set_device(device)"
+                            },
+                            "with_device": {
+                                "doc": [
+                                    "Builder form of `set_device`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "device": "String"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "device": [
+                                        "A name out of `AudioDeviceList.inputs`; empty for the system's own microphone."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "MicrophoneWidget",
+                                    "doc": [
+                                        "Updated `MicrophoneWidget` with `device` configured, allowing chained builder calls."
+                                    ]
+                                },
+                                "fn_body": "object.with_device(device)"
+                            },
                             "with_on_frame": {
                                 "doc": [
                                     "Builder form of `set_on_frame`."
@@ -279805,6 +279856,34 @@
                                     ]
                                 },
                                 "fn_body": "azul_dll::unified::audio::AudioSink::open(config)"
+                            },
+                            "open_on_device": {
+                                "doc": [
+                                    "Opens an audio output stream for `config` on the speaker called `device`. One that is not there any more: the system's own is opened. A phone always uses the system's."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "config": "AudioConfig"
+                                    },
+                                    {
+                                        "device": "String"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "config": [
+                                        "Config parameter (`AudioConfig`, passed as `AudioConfig`)."
+                                    ],
+                                    "device": [
+                                        "A name out of `AudioDeviceList.outputs`; empty for the system's own speaker."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "AudioSink",
+                                    "doc": [
+                                        "A new `AudioSink` instance initialized via `open_on_device` (for example `AudioSink::open_on_device(...)`)."
+                                    ]
+                                },
+                                "fn_body": "azul_dll::unified::audio::AudioSink::open_on_device(config, device)"
                             }
                         },
                         "functions": {

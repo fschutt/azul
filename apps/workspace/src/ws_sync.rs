@@ -444,6 +444,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
                 None => ws.sync.looks.push(look),
             }
             next.jobs.extend(missing_rules(ws));
+            next.jobs.extend(crate::ws_team_mail::job(ws));
         }
         Answer::Written { result, previous } => match result {
             Ok(()) => {
@@ -721,6 +722,7 @@ pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
     if crate::ws_drive_ui::shown(ws) {
         children.push(crate::ws_drive_ui::card_of(ws, app));
     }
+    children.extend(crate::ws_team_mail::card_of(ws, app));
     let server = crate::ws_lines::mail_server(&ws.workspace).map(|s| s.id.clone()).unwrap_or_default();
     match look_of(ws, &server) {
         None => children.push(card("workspace-sync-wait", vec![muted(&t("azworkspace-sync-not-looked"))])),

@@ -8,11 +8,13 @@
 //! is needed. A transaction has its connection for itself until it ends. Anything else that a connection may keep for itself ends this: the rest of the
 //! page goes through as every other request does ([`super::front::commands`]).
 //!
+//! A visitor with a cart or a language ([`crate::peers::ahead`]) gets the kept answers too, and no answer to his request is kept: his questions may name him.
+//!
 //! A person who is signed in comes the same way with a name of his request ([`crate::answers::ahead`]), when the proxy knows what his page asked the last
 //! time: he gets the answers that were asked for this request alone, after it began, and none that is kept.
 
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     io::{self, BufReader, BufWriter, Write},
     os::unix::net::UnixStream,
     sync::{Arc, Mutex, PoisonError},
@@ -27,7 +29,7 @@ use super::{
     mysql::{Login, SERVER_MORE_RESULTS_EXISTS},
 };
 use crate::{
-    answers::{ahead::{Plain, Visit}, judge::{self, Does}, key_of, Answers, Behind, Key, Question, Said, MOST_ANSWER},
+    answers::{ahead::{Plain, Visit}, judge::{self, Does}, key_of, rows::Room, Again, Answers, Behind, Found, Key, Question, Said, MOST_ANSWER},
     sqlgate::{allowlist::Kind, resultcache::{tables_of, Tables}, tokens::{tokens, verb}},
 };
 
@@ -46,6 +48,9 @@ const LOOK_AGAIN: Duration = Duration::from_secs(10);
 const REST_FOR_PERSONS: Duration = Duration::from_secs(240);
 const REST_AS_IT_IS: Duration = Duration::from_secs(30);
 static COUNT: &str = "SELECT FOUND_ROWS()";
+/// What the columns take ([`Room`]); the ones of other types are not in the answer.
+static ROOMS: &str = "SELECT CONCAT(COALESCE(character_maximum_length, data_type), '|', table_name, '|', column_name) FROM information_schema.columns WHERE table_schema = DATABASE() AND data_type IN ('char', 'varchar', 'tinytext', 'text', 'mediumtext', 'longtext', 'tinyint', 'smallint', 'mediumint', 'int', 'bigint')";
+static AWAY: &str = "the database of this site does not answer";
 
 /// Writes on, and keeps a copy of up to [`MOST_ANSWER`] bytes.
 struct Copying<'a, W: Write> {
@@ -90,7 +95,7 @@ fn is_done(bytes: &[u8]) -> bool {
 }
 
 /// A connection to the database that says the settings of its question first.
-struct Line {
+pub(super) struct Line {
     login: Login,
     used: Option<InUse>,
     words: Translator,
@@ -199,6 +204,73 @@ enum Before {
     Counts(Key, u64),
 }
 
+/// Who the page is for that the app makes with a connection.
+pub(super) enum Reader {
+    Everybody,
+    Visitor,
+    Person(Arc<Visit>),
+}
+
+/// The way to the database for a reader. It takes a connection with the first question that needs one. After a connection failed the app of a visitor or
+/// a person has to have one before it hears that it is signed in: WordPress signs in again after a question without an answer, and takes a yes for a
+/// database that is there. What it asks then and does not get it takes for empty, a cart above all, and it would write that down.
+///
+/// # Errors
+///
+/// The database does not answer.
+pub(super) fn line_for(target: &Arc<Target>, login: Login, reader: &Reader) -> Result<Line, RelayError> {
+    let rests = match reader {
+        Reader::Everybody | Reader::Visitor => REST_AS_IT_IS,
+        Reader::Person(_) => REST_FOR_PERSONS,
+    };
+    let mut line = Line::new(login, rests);
+    match reader {
+        // A page of which a question got no answer is thrown away.
+        Reader::Everybody => {}
+        Reader::Visitor | Reader::Person(_) if target.is_in_doubt() => {
+            line.ready(target, &[])?;
+            line.make_sure(target, &[])?;
+        }
+        Reader::Visitor | Reader::Person(_) => {}
+    }
+    Ok(line)
+}
+
+/// Where the answer to a question of the app comes from.
+#[must_use]
+enum Source {
+    /// It is kept, from a page for everybody.
+    Kept(Said),
+    /// It was asked ahead for this request alone.
+    Ahead(Arc<[u8]>),
+    /// It has to be asked now.
+    Database,
+    /// The database does not answer, and nothing is kept that may be given.
+    Nowhere,
+}
+
+/// Finds where the answer for `key` comes from; `is_away`: the database does not answer.
+fn source(answers: &Answers, key: &Key, (tables, counts): (&[String], bool), reader: &Reader, is_away: bool) -> Source {
+    if is_away {
+        return match answers.get_any(key) {
+            Found::Kept(said) => Source::Kept(said),
+            Found::Missing | Found::Written | Found::TooOld => Source::Nowhere,
+        };
+    }
+    match reader {
+        // A question about the server and the settings alone has one answer for all.
+        Reader::Person(visit) if !tables.is_empty() => {
+            // Of a view nobody knows which writes change it.
+            let ahead = if counts || !answers.may_keep(tables) { None } else { visit.take(key) };
+            ahead.map_or(Source::Database, Source::Ahead)
+        }
+        Reader::Person(_) | Reader::Everybody | Reader::Visitor => match answers.get(key) {
+            Found::Kept(said) => Source::Kept(said),
+            Found::Missing | Found::Written | Found::TooOld => Source::Database,
+        },
+    }
+}
+
 /// Whether a page may lack something without the answer to `text`. What it cannot write or set is missing in none, and WordPress asks for the columns of a
 /// table before it writes to it.
 fn asks(text: &str) -> bool {
@@ -210,12 +282,15 @@ fn asks(text: &str) -> bool {
     }
 }
 
-/// Serves a connection until the app leaves: for a page of everybody, or for the request `visit` of a person.
-pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&UnixStream>, target: &Arc<Target>, login: Login, (shared, stream): (&Shared, &UnixStream), visit: Option<&Arc<Visit>>) -> io::Result<()> {
+/// Serves a connection until the app leaves.
+pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&UnixStream>, target: &Arc<Target>, login: Login, (shared, stream): (&Shared, &UnixStream), reader: &Reader, mut line: Line) -> io::Result<()> {
     use std::sync::atomic::Ordering::Relaxed;
     let Some(answers) = target.answers().cloned() else { return Ok(()) };
     let answers: &Answers = &answers;
-    let mut line = Line::new(login, if visit.is_some() { REST_FOR_PERSONS } else { REST_AS_IT_IS });
+    let visit = match reader {
+        Reader::Everybody | Reader::Visitor => None,
+        Reader::Person(visit) => Some(visit),
+    };
     let mut sets: Vec<String> = Vec::new();
     // What a person writes takes the answers of these tables from his own request. After the write they are asked again, where another connection is
     // sure to see it.
@@ -229,7 +304,7 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
             }
         }
     };
-    let written = |text: &str| answers.counted(&tables_of(text)).map_or(Tables::Unknown, Tables::Known);
+    let written = |text: &str| answers.counted(&answers.tables_written(text, tables_of(text))).map_or(Tables::Unknown, Tables::Known);
     let writes_now = |text: &str, is_done: bool| {
         if is_done {
             seen_by_all(&written(text));
@@ -281,32 +356,63 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
         let flags = login.flags.to_le_bytes();
         let own = [login.charset];
         let key = key_of([&flags[..], &own[..]].into_iter().chain(sets.iter().map(String::as_bytes)).chain([&b"|"[..], text.as_bytes()]));
-        let does = judge::does(&text);
+        let does = match judge::does(&text) {
+            Does::Reads { tables, counts } if !tables.is_empty() => match answers.tables_read(&text, &tables) {
+                Some(tables) => Does::Reads { tables, counts },
+                None => Does::Passes,
+            },
+            does => does,
+        };
+        // One that has a transaction has its connection: that one says whether it answers, and nothing of the transaction is left out. The page of a
+        // visitor or a person is not made of old answers: his app hears that the database is gone.
+        let is_away = matches!(reader, Reader::Everybody) && within.is_none() && answers.is_down();
         match &does {
+            Does::Reads { tables, counts } if within.is_none() => match source(answers, &key, (tables, *counts), reader, is_away) {
+                Source::Kept(said) => {
+                    count_it();
+                    out.write_all(&said.rows)?;
+                    out.flush()?;
+                    before = Before::Given(said.count, text);
+                    continue;
+                }
+                Source::Ahead(rows) => {
+                    count_it();
+                    out.write_all(&rows)?;
+                    out.flush()?;
+                    before = Before::Given(None, text);
+                    more_ahead(target, visit);
+                    continue;
+                }
+                Source::Nowhere => {
+                    count_it();
+                    answers.miss();
+                    before = Before::There;
+                    say(out, &error_packet(1105, "HY000", AWAY))?;
+                    continue;
+                }
+                Source::Database => {}
+            },
+            Does::Sets if is_away && answers.knows_set(&key) && sets.len() < MOST_SETS => {
+                count_it();
+                before = Before::There;
+                sets.push(text);
+                say(out, &ok_packet())?;
+                continue;
+            }
             // Without its database the app gets what is kept, and an error for everything else. An answer without rows would say that there are none, and a
             // WordPress without settings offers its installation.
-            // One that has a transaction has its connection: that one says whether it answers, and nothing of the transaction is left out.
-            _ if visit.is_none() && within.is_none() && answers.is_down() => {
+            _ if is_away => {
                 count_it();
-                let is_set = matches!(does, Does::Sets) && answers.knows_set(&key) && sets.len() < MOST_SETS;
-                let said = match (&does, &before) {
-                    (Does::Reads { .. }, _) => answers.get_any(&key),
-                    (Does::FoundRows, Before::Given(Some(count), _)) => Some(Said { rows: Arc::clone(count), count: None }),
-                    _ => None,
-                };
-                before = Before::Given(said.as_ref().and_then(|said| said.count.clone()), String::new());
-                if is_set {
-                    sets.push(text);
-                    say(out, &ok_packet())?;
-                } else if let Some(said) = said {
-                    out.write_all(&said.rows)?;
+                if let (Does::FoundRows, Before::Given(Some(count), _)) = (&does, &before) {
+                    out.write_all(count)?;
                     out.flush()?;
                 } else {
                     if asks(&text) {
                         answers.miss();
                     }
-                    say(out, &error_packet(1105, "HY000", "the database of this site does not answer"))?;
+                    say(out, &error_packet(1105, "HY000", AWAY))?;
                 }
+                before = Before::There;
                 continue;
             }
             Does::Own => break (last, message),
@@ -319,27 +425,7 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
                 say(out, &ok_packet())?;
                 continue;
             }
-            Does::Reads { .. } if within.is_some() => {}
-            Does::Reads { tables, counts } => {
-                // A question about the server and the settings alone has one answer for all.
-                let ahead = visit.filter(|_| !tables.is_empty());
-                // Of a view nobody knows which writes change it.
-                if let Some(rows) = ahead.filter(|_| !counts && answers.may_keep(tables)).and_then(|visit| visit.take(&key)) {
-                    count_it();
-                    out.write_all(&rows)?;
-                    out.flush()?;
-                    before = Before::Given(None, text);
-                    more_ahead(target, visit);
-                    continue;
-                }
-                if let Some(said) = if ahead.is_none() { answers.get(&key) } else { None } {
-                    count_it();
-                    out.write_all(&said.rows)?;
-                    out.flush()?;
-                    before = Before::Given(said.count, text);
-                    continue;
-                }
-            }
+            Does::Reads { .. } => {}
             Does::FoundRows => match &before {
                 Before::Given(Some(count), _) => {
                     count_it();
@@ -458,8 +544,14 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
                     before = Before::There;
                     continue;
                 }
-                answers.put(key, question, Said { rows: Arc::from(copy), count: None }, &tables, tick, took);
-                if counts { Before::Counts(key, tick) } else { Before::There }
+                match reader {
+                    Reader::Visitor => Before::There,
+                    // What a person asks here is about the server and the settings alone.
+                    Reader::Everybody | Reader::Person(_) => {
+                        answers.put(key, question, Said { rows: Arc::from(copy), count: None }, &tables, tick, took);
+                        if counts { Before::Counts(key, tick) } else { Before::There }
+                    }
+                }
             }
             (Does::FoundRows, Some(copy)) => {
                 if let Before::Counts(key, tick) = before {
@@ -495,6 +587,7 @@ pub(super) fn attend(target: &Arc<Target>) {
     let Some(answers) = target.answers().cloned() else { return };
     let weak = Arc::downgrade(target);
     let mut look_at = Instant::now();
+    let mut watch = super::watch::Watch::default();
     let started = thread::Builder::new().name("azl-answers".to_string()).spawn(move || loop {
         answers.wait(Duration::from_millis(500));
         let Some(target) = weak.upgrade() else { return };
@@ -503,12 +596,16 @@ pub(super) fn attend(target: &Arc<Target>) {
         }
         if Instant::now() >= look_at && answers.take_look() {
             let behind = behind(&target).ok();
-            if behind.is_none() {
-                look_at = Instant::now() + LOOK_AGAIN;
-            }
+            // A page may ask for a name that is no table each time.
+            look_at = Instant::now() + LOOK_AGAIN;
             answers.set_behind(behind);
         }
         round(&target, &answers);
+        watch.look(&target, &answers);
+        if answers.is_foreign() {
+            // Which other tables were written nobody knows.
+            target.wrote_past(&[crate::refresh::SOMETHING.to_string()]);
+        }
         drop(target);
         // A write of many statements comes as one round.
         thread::sleep(Duration::from_millis(20));
@@ -592,19 +689,54 @@ fn patient(until: Instant, is_over: impl Fn() -> bool) -> impl FnMut(&mut super:
     }
 }
 
+/// The first column of an answer, in small letters. One that is cut is an error, for what is missing would count as not there.
+fn names(line: &mut Line, sql: &str) -> Result<HashSet<String>, RelayError> {
+    let conn = line.used.as_mut().and_then(|used| used.conn.as_mut()).ok_or_else(|| RelayError::Io("the connection is gone".to_string()))?;
+    let all = conn.com_query(sql, MOST_NAMES)?;
+    if all.truncated {
+        return Err(RelayError::BadConfig("more names than are looked at".to_string()));
+    }
+    Ok(dialect::lines(&all.rows)?.into_iter().map(|name| name.to_ascii_lowercase()).collect())
+}
+
 /// What stands behind the tables of the database.
 fn behind(target: &Arc<Target>) -> Result<Behind, RelayError> {
     let mut line = Line::new(Login { flags: 0, charset: 45, deprecate_eof: false }, REST_AS_IT_IS);
     line.ready(target, &[])?;
-    let mut names = |sql: &str| -> Result<HashSet<String>, RelayError> {
-        let conn = line.used.as_mut().and_then(|used| used.conn.as_mut()).ok_or_else(|| RelayError::Io("the connection is gone".to_string()))?;
-        Ok(dialect::lines(&conn.com_query(sql, MOST_NAMES)?.rows)?.into_iter().map(|name| name.to_ascii_lowercase()).collect())
-    };
-    let views = names("SELECT table_name FROM information_schema.views WHERE table_schema = DATABASE()")?;
-    let mut more = names("SELECT event_object_table FROM information_schema.triggers WHERE trigger_schema = DATABASE()")?;
-    more.extend(names("SELECT referenced_table_name FROM information_schema.referential_constraints WHERE constraint_schema = DATABASE() AND NOT (delete_rule IN ('RESTRICT', 'NO ACTION') AND update_rule IN ('RESTRICT', 'NO ACTION'))")?);
+    let tables = names(&mut line, "SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE()")?;
+    let views = names(&mut line, "SELECT table_name FROM information_schema.views WHERE table_schema = DATABASE()")?;
+    let mut more = names(&mut line, "SELECT event_object_table FROM information_schema.triggers WHERE trigger_schema = DATABASE()")?;
+    more.extend(names(&mut line, "SELECT referenced_table_name FROM information_schema.referential_constraints WHERE constraint_schema = DATABASE() AND NOT (delete_rule IN ('RESTRICT', 'NO ACTION') AND update_rule IN ('RESTRICT', 'NO ACTION'))")?);
+    let mut computed = names(&mut line, "SELECT DISTINCT table_name FROM information_schema.columns WHERE table_schema = DATABASE() AND (extra LIKE '%VIRTUAL%' OR extra LIKE '%STORED%' OR extra LIKE '%PERSISTENT%')")?;
+    // A key over the first letters of a value: two that differ behind them meet.
+    computed.extend(names(&mut line, "SELECT DISTINCT table_name FROM information_schema.statistics WHERE table_schema = DATABASE() AND non_unique = 0 AND sub_part IS NOT NULL")?);
+    // A key that a row does not have to name, and that numbers no row by itself.
+    let shared = names(&mut line, "SELECT CONCAT(column_name, '|', table_name) FROM information_schema.columns WHERE table_schema = DATABASE() AND column_key <> '' AND extra NOT LIKE '%auto_increment%' AND NOT (is_nullable = 'YES' AND COALESCE(column_default, 'NULL') = 'NULL')")?;
+    let mut unique: HashMap<String, HashMap<String, bool>> = HashMap::new();
+    for one in names(&mut line, "SELECT CONCAT(COALESCE(column_name, ''), '|', table_name) FROM information_schema.statistics WHERE table_schema = DATABASE() AND non_unique = 0")? {
+        match one.split_once('|') {
+            // A key over an expression.
+            Some(("", table)) => drop(computed.insert(table.to_string())),
+            Some((column, table)) => drop(unique.entry(table.to_string()).or_default().insert(column.to_string(), shared.contains(&one))),
+            None => {}
+        }
+    }
+    let mut rooms: HashMap<String, HashMap<String, Room>> = HashMap::new();
+    match names(&mut line, ROOMS) {
+        Ok(found) => {
+            for one in &found {
+                let mut parts = one.splitn(3, '|');
+                if let (Some(room), Some(table), Some(column)) = (parts.next().and_then(Room::of), parts.next(), parts.next()) {
+                    drop(rooms.entry(table.to_string()).or_default().insert(column.to_string(), room));
+                }
+            }
+        }
+        // Too many to know them all: every write counts for its table.
+        Err(RelayError::BadConfig(_)) => {}
+        Err(why) => return Err(why),
+    }
     line.rest(target);
-    Ok(Behind { views, more })
+    Ok(Behind { database: target.database().to_string(), tables, views, more, computed, unique, rooms })
 }
 
 /// Asks again what is old, all at the same time as far as there are connections.
@@ -622,10 +754,10 @@ fn round(target: &Arc<Target>, answers: &Answers) {
         loop {
             let Some((key, question)) = queue.lock().unwrap_or_else(PoisonError::into_inner).next() else { break };
             let tick = answers.written.now();
-            let said = if is_down { Ok(None) } else { again(target, &question, &mut line) };
-            // The others are given back unasked.
-            is_down |= said.is_err();
-            answers.came(&key, tick, said.unwrap_or_default());
+            // After one without an answer the others are given back unasked.
+            let again = if is_down { Again::NoAnswer } else { again(target, &question, &mut line) };
+            is_down |= again == Again::NoAnswer;
+            answers.came_again(&key, tick, again);
         }
         if let Some((line, _)) = line.filter(|_| !is_down) {
             line.rest(target);
@@ -641,27 +773,35 @@ fn round(target: &Arc<Target>, answers: &Answers) {
     });
 }
 
-/// The answer to `question` as it is now; `None` when it is one that is not kept.
-fn again(target: &Arc<Target>, question: &Question, kept: &mut Option<(Line, Vec<String>)>) -> Result<Option<Said>, RelayError> {
+/// Asks `question` as it is now, on the connection in `kept` when it has the same settings.
+fn again(target: &Arc<Target>, question: &Question, kept: &mut Option<(Line, Vec<String>)>) -> Again {
     let login = Login { flags: question.flags, charset: question.charset, deprecate_eof: false };
-    if kept.as_ref().is_none_or(|(line, sets)| line.login != login || *sets != question.sets) {
-        if let Some((line, _)) = kept.take() {
-            line.rest(target);
+    let mut line = match kept.take() {
+        Some((line, sets)) if line.login == login && sets == question.sets => line,
+        other => {
+            if let Some((line, _)) = other {
+                line.rest(target);
+            }
+            let mut line = Line::new(login, REST_AS_IT_IS);
+            if line.ready(target, &question.sets).is_err() {
+                return Again::NoAnswer;
+            }
+            line
         }
-        let mut line = Line::new(login, REST_AS_IT_IS);
-        line.ready(target, &question.sets)?;
-        *kept = Some((line, question.sets.clone()));
-    }
-    let Some((line, _)) = kept.as_mut() else { return Ok(None) };
-    let mut wait = patient(Instant::now() + PATIENCE, || false);
-    let mut ask = |text: &str| match line.ask(target, text, &mut io::sink(), &mut wait) {
-        Ok(copy) => Ok(copy.filter(|copy| is_whole(copy)).map(Arc::<[u8]>::from)),
-        Err(Passed::Nothing(why)) => Err(why),
-        Err(Passed::Cut) => Err(RelayError::Io("the answer was cut".to_string())),
     };
-    let Some(rows) = ask(&question.text)? else { return Ok(None) };
-    let count = if question.counts { ask(COUNT)? } else { None };
-    Ok(Some(Said { rows, count }))
+    let mut wait = patient(Instant::now() + PATIENCE, || false);
+    let mut ask = |text: &str| line.ask(target, text, &mut io::sink(), &mut wait).map(|copy| copy.filter(|copy| is_whole(copy)).map(Arc::<[u8]>::from));
+    let said = match ask(&question.text) {
+        Ok(Some(rows)) if question.counts => match ask(COUNT) {
+            Ok(count) => Again::Said(Said { rows, count }),
+            Err(Passed::Nothing(_) | Passed::Cut) => return Again::NoAnswer,
+        },
+        Ok(Some(rows)) => Again::Said(Said { rows, count: None }),
+        Ok(None) => Again::NotToKeep,
+        Err(Passed::Nothing(_) | Passed::Cut) => return Again::NoAnswer,
+    };
+    *kept = Some((line, question.sets.clone()));
+    said
 }
 
 #[cfg(test)]

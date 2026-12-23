@@ -194,9 +194,9 @@ impl Read {
             Ok(None) => Read::Missing,
             // A gate that is closed (the person has not asked for anything yet) is the same as a
             // keychain that would have to ask: the drive waits for the user.
-            Err(KeyringError::Deferred) => Read::NeedsUser,
+            Err(KeyringError::Deferred | KeyringError::NotAsked) => Read::NeedsUser,
             Err(KeyringError::Denied) if asking == Asking::Never => Read::NeedsUser,
-            Err(KeyringError::Denied) => Read::Refused,
+            Err(KeyringError::Denied | KeyringError::Closed | KeyringError::WrongPassword | KeyringError::LockedOut) => Read::Refused,
             Err(KeyringError::Unavailable) => Read::Unavailable,
             Err(KeyringError::Failed(_)) => Read::Failed,
         }

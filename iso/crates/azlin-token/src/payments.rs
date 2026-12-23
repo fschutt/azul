@@ -2703,7 +2703,7 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
                 before.cas(step, drives::entitlement::MOVED);
                 before.push(crate::ending::given(
                     &id,
-                    after.period_until.map_or(0, |t| t.get()),
+                    after.period_until.unwrap_or_default(),
                 ));
                 before.extend(spend.iter().cloned());
                 let guard = if spend.is_empty() {
@@ -2862,7 +2862,10 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
                 let mut before = Tx::new();
                 picked.claim(&mut before);
                 before.cas(period, drives::entitlement::MOVED);
-                before.push(crate::ending::given(&drive.id, until));
+                before.push(crate::ending::given(
+                    &drive.id,
+                    drives::entitlement::day(until),
+                ));
                 before.extend(spend);
                 match once
                     .commit_why(svc, before, guard, Vec::new(), &kept, now)

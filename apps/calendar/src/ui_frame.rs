@@ -177,6 +177,7 @@ pub(crate) fn take_back_step(s: &mut CalState, step: BackStep) {
         BackStep::GoTo => {
             s.goto_editing = false;
             s.goto_text.clear();
+            s.jump_draft = None;
         }
         BackStep::Selection => s.selected = None,
     }
@@ -227,7 +228,8 @@ pub(crate) fn window(s: &CalState, app: &RefAny, info: &LayoutCallbackInfo) -> D
     // The sidebar first: the tab strip starts where it leaves off and clears what it leaves of
     // the window's controls.
     let dark = matches!(info.get_mode(), azul::css::DarkLightMode::Dark);
-    let sidebar = azul_appkit::frame::sidebar_in_window(ui_sidebar::sidebar(s, app, dark, phone), info);
+    let sidebar = azul_appkit::rail_budget::fit_last(ui_sidebar::sidebar(s, app, dark, phone), phone, info);
+    let sidebar = azul_appkit::frame::sidebar_in_window(sidebar, info);
     let strip = Strip {
         left: azul_appkit::frame::tab_row_left_pad(&sidebar),
         right: insets.right,

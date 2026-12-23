@@ -218,6 +218,7 @@ mod l10n;
 mod l10n_tests;
 mod pace;
 mod peer_chat;
+mod mic_state;
 mod nav;
 mod notes;
 mod rate;
@@ -490,6 +491,11 @@ struct RoomSession {
     server_pending: bool,
     /// Counts the checks of the meeting server; the answer to an older one is ignored.
     checks: u32,
+    /// The person typed this address: it is saved once it answers. One from the profile, the configuration or the command line is not:
+    /// saved, it would win over them for good.
+    server_typed: bool,
+    /// The person took the service out: no room asks its own service either.
+    server_out: bool,
     /// Where the iroh endpoint relays (`relay_for`): `--relay`, the settings' choice, the shared
     /// config, else by the meetings service's host.
     relay: Relay,
@@ -582,6 +588,8 @@ impl RoomSession {
             server_ok: false,
             server_pending: false,
             checks: 0,
+            server_typed: false,
+            server_out: false,
             relay,
             worker,
             stage: Stage::Start,
@@ -863,6 +871,8 @@ struct MeetState {
     camera_denied: bool,
     /// The system refused the microphone: the level meter says so instead of sitting at zero.
     mic_denied: bool,
+    /// When it was switched on and heard last (`mic_state.rs`).
+    mic_clock: mic_state::MicClock,
     /// A still of the test pattern, made once with `pattern_video`: the own camera tile and the
     /// waiting room's preview show it as a camera would show its picture.
     pattern_still: Option<ImageRef>,
@@ -1011,6 +1021,8 @@ struct MeetState {
     transcribe_answers: transcribe::Answers,
     /// The room view's "Write notes": how the last run went (`write_notes.rs`).
     notes: write_notes::Notes,
+    /// The model that writes notes on this device, kept between two notes for the idle time of the settings.
+    kept_writer: write_notes::KeptWriter,
 }
 
 /// What the keyring was asked (`identity.rs`).
@@ -1050,6 +1062,11 @@ impl MeetState {
                 .map_or_else(std::path::PathBuf::new, |k| azul_appkit::ai_page::models_root(&k));
             azul_appkit::ai_page::AiPanel::create(&kit, root, keyrings.clone())
         };
+        let kept_writer = write_notes::KeptWriter::default();
+        azul_appkit::ai_page::AiPanel::on_delete(&ai, {
+            let kept = kept_writer.clone();
+            std::sync::Arc::new(move || kept.let_go())
+        });
         MeetState {
             ai,
             kit,
@@ -1102,6 +1119,7 @@ impl MeetState {
             pattern_video: false,
             camera_denied: false,
             mic_denied: false,
+            mic_clock: mic_state::MicClock::default(),
             pattern_still: None,
             pattern_clocks: [
                 video_wire::PatternClock::new(video_wire::PATTERN_FPS),
@@ -1172,6 +1190,7 @@ impl MeetState {
             transcribe_me: false,
             transcribe_answers: transcribe::Answers::default(),
             notes: write_notes::Notes::default(),
+            kept_writer,
         }
     }
 }
@@ -1821,7 +1840,7 @@ fn snapshot(s: &MeetState) -> ui::CallView {
         tone_mic: s.tone_mic,
         pattern_video: s.pattern_video,
         camera_denied: s.camera_denied,
-        mic_denied: s.mic_denied,
+        microphone: mic_state::state(s),
         pattern_still: s.pattern_still.clone(),
         mirror: s.mirror,
         screen_renditions: my_renditions(s, SCREEN_TRACK),
@@ -1833,6 +1852,7 @@ fn snapshot(s: &MeetState) -> ui::CallView {
         settings: ui::SettingsView {
             mics: device_choices(&s.mics),
             mic_choice: s.mic_choice,
+            mic_name: s.mic_name.clone().unwrap_or_default(),
             speakers: device_choices(&s.speakers),
             speaker_choice: s.speaker_choice,
             cameras: CAMERAS.iter().map(|c| t(c)).collect(),
@@ -1884,7 +1904,6 @@ fn snapshot(s: &MeetState) -> ui::CallView {
             form: s.form,
         },
         call: stage_view(s),
-        no_microphone: s.devices_listed && s.mics.is_empty() && !s.tone_mic,
         room_title: current_room_title(s),
         link_strength: link_strength_now(s),
         transcribe: transcribe::view(s),
@@ -2687,7 +2706,8 @@ fn sound_check_state(s: &MeetState, now: u64) -> ui::SoundCheckState {
 /// Hands the sound check's packets to the playout thread, in place of any it still plays.
 fn play_check(s: &mut MeetState, rate: u32, packets: Vec<Vec<i16>>) {
     let play = s.play_audio;
-    let shared = s.playout.get_or_insert_with(|| start_playout(play));
+    let speaker = s.speaker_name.clone();
+    let shared = s.playout.get_or_insert_with(|| start_playout(play, speaker));
     let mut playout = lock(shared);
     playout.check = packets.into();
     playout.check_rate = rate;
@@ -2944,7 +2964,7 @@ fn server_address(url: &str) -> Option<(String, u16)> {
 
 /// Where the Azlin services are for this run, as azlin-appkit's shared config resolves them
 /// (`azlin_config::resolve_endpoints`): the profile's addresses (`local`, the default: the local
-/// stack's; `production`: n0's relays, no meeting server yet), under the config file's
+/// stack's; `production`: n0's relays and the live meetings service), under the config file's
 /// `endpoints` (`AZLIN_CONFIG`, else `~/.azlin/config.json`), under the environment
 /// (`AZMEET_WORKER`, `AZMEET_RELAY`, `AZLIN_PROFILE`), under the switches (`--worker`,
 /// `--relay`). A `--shot` run (a screenshot fixture) reads no config file, as the kit does.
@@ -2999,6 +3019,9 @@ fn azlin_endpoints() -> &'static azlin_config::EffectiveEndpoints {
 /// its switches itself). With where it came from.
 fn shared_endpoint(endpoint: azlin_config::Endpoint) -> Option<(&'static str, String)> {
     let resolved = azlin_endpoints().get(endpoint);
+    if azlin_endpoints().is_off(endpoint) {
+        return Some((rooms::SERVER_OFF, resolved.source.label()));
+    }
     let value = resolved.value.as_deref()?;
     let shot = launch_args().kit.shot.is_some();
     match resolved.source {
@@ -3044,6 +3067,14 @@ fn meeting_server() -> (String, String) {
         rooms::ServerSource::Unset => t("azmeet-server-none-set"),
     };
     (url, from)
+}
+
+/// Whether [`meeting_server`] found none because somebody said so (`off`), the closest word to the person first.
+fn server_taken_out() -> bool {
+    let off = |value: Option<&str>| value.is_some_and(|v| v.trim().eq_ignore_ascii_case(rooms::SERVER_OFF));
+    let saved = store::Prefs::read(saved_settings()).server;
+    let flag = launch_args().switch("AZMEET_WORKER");
+    off(flag) || (flag.is_none() && (off(saved.as_deref()) || (saved.is_none() && azlin_endpoints().is_off(azlin_config::Endpoint::Meet))))
 }
 
 /// The command line this run was started with (`args.rs`), read once by [`start`].
@@ -3146,6 +3177,7 @@ fn room_at_start(worker: String, relay: Relay, from: &str) -> RoomSession {
     // Never checked: the first room tick (and the window's start) asks at once.
     room.checked_at = 0;
     room.server_pending = !room.worker.is_empty();
+    room.server_out = room.worker.is_empty() && server_taken_out();
     room.server_status = if room.worker.is_empty() {
         no_server_notice()
     } else {

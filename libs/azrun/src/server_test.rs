@@ -73,7 +73,7 @@ fn a_runner_full_of_visitors_refuses_the_next_with_its_mark_and_still_answers_th
     thread::sleep(Duration::from_millis(200));
     let visitor = || client::call(&running.socket, "GET", "/", &[("X-Azrun-Site", "blog.test")], &[], Duration::from_secs(10)).unwrap();
     let refused = visitor();
-    assert_eq!((refused.status, refused.header("Retry-After"), refused.header(crate::forward::REFUSAL_HEADER)), (503, Some("5"), Some("yes")), "the mark says that another server may be asked");
+    assert_eq!((refused.status, refused.header("Retry-After"), refused.header(crate::forward::REFUSAL_HEADER)), (503, Some("5"), Some("not-known")), "the mark says that another server may be asked");
     assert!(refused.text().contains("as many connections"), "{}", refused.text());
     assert_eq!(client::get(&running.socket, "/v1/health").unwrap().status, 200, "a call has a place of its own");
     // The places for calls have an end too.

@@ -88,7 +88,7 @@ fn a_member_who_presses_is_told_by_the_model_and_nothing_changes() {
     ws.groups_ui.actor = Some("clara@example.org".to_string());
     let id = page(&ws, "Company site");
     let before = ws.workspace.clone();
-    let out = go(&mut ws, PagesAct::Pause { page: id, on: true });
+    let out = go(&mut ws, PagesAct::RemovePage(id));
     assert_eq!(notice_key(&ws), Some("azworkspace-pages-not-allowed"));
     assert_eq!(ws.workspace, before);
     assert!(!out.contains(&Effect::Save));
@@ -425,16 +425,6 @@ fn the_link_of_a_page_is_taken_out_and_the_key_store_forgets_it() {
 // ---- pausing, versions, removing ----
 
 #[test]
-fn a_page_is_paused_and_served_again() {
-    let mut ws = window();
-    let id = page(&ws, "Company site");
-    go(&mut ws, PagesAct::Pause { page: id.clone(), on: true });
-    assert!(ws.workspace.page(&id).is_some_and(|p| p.paused));
-    go(&mut ws, PagesAct::Pause { page: id.clone(), on: false });
-    assert!(ws.workspace.page(&id).is_some_and(|p| !p.paused));
-}
-
-#[test]
 fn rolling_back_goes_one_version_back_and_the_last_one_says_there_is_no_older() {
     let mut ws = window();
     let id = page(&ws, "Product launch");
@@ -513,4 +503,14 @@ fn the_lines_of_the_window_hold_the_page_lines_and_a_press_on_one_opens_the_page
     let _effects = crate::ws_actions::reduce(&mut ws, Act::Fix(line.id.clone()));
     assert_eq!(ws.section, Section::Pages);
     assert_eq!(ws.pages_ui.page, Some(page(&ws, "Press kit")));
+}
+
+/// The key of a share link was on its way to the key store, and the window closed: the link was kept without it.
+#[test]
+fn a_share_link_on_its_way_to_the_key_store_counts_and_holds_the_window() {
+    let mut ws = window();
+    let page = page(&ws, "Product launch");
+    let mut out = Vec::new();
+    carry_out(&mut ws, Out::KeepShare { page, part: None }, &mut out);
+    assert_eq!((ws.running, ws.holds, keeps(&out).len()), (1, true, 1));
 }

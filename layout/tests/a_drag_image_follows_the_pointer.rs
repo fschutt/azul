@@ -156,8 +156,11 @@ fn the_drag_image_ends_with_the_drag() {
         offset: OFFSET,
     });
     move_pointer(&mut lw);
-    lw.end_drag_visual();
-    lw.gesture_drag_manager.end_drag();
+    assert_eq!(
+        lw.end_drag(),
+        ProcessEventResult::ShouldUpdateDisplayListCurrentWindow,
+        "the list still opens the ghost's frame"
+    );
     assert!(lw.gesture_drag_manager.drag_image().is_none(), "the next drag starts without one");
     let after = origin(&lw, GHOST_NAME);
     assert!(

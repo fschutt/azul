@@ -146,7 +146,7 @@ fn a_full_day_of_two_servers_is_read() {
     let traffic = Report { checked: NOW, versions: Vec::new(), steps }.to_json(true);
     let site = SiteInfo {
         host: "shop.example.org".to_string(), mode: "staged".to_string(), live: None, staged: Vec::new(), older: Vec::new(), highest: 0, rollout: None, previews: PreviewInfo::default(), bytes: 0, changed: 0, follows: None, certificate: None,
-        problem: None, publisher: None, approval: None, pinned: false, memory_index_bytes: 0, memory_body_bytes: 0, app_cache_bytes: 0, services: azproxy::service_state::Services::default(), monitor: Monitor { traffic: Some(traffic), ..Monitor::default() },
+        problem: None, publisher: None, approval: None, pinned: false, paused: None, memory_index_bytes: 0, memory_body_bytes: 0, app_cache_bytes: 0, services: azproxy::service_state::Services::default(), monitor: Monitor { traffic: Some(traffic), ..Monitor::default() },
     };
     let proxies = ["pages-1", "pages-2"].map(|name| ProxySites { proxy: name.to_string(), address: "example.org".to_string(), sites: Ok(vec![site.clone()]), memory: None, peers: None, disk: None }).to_vec();
     let text = serde_json::to_string_pretty(&Listing { proxies }.to_json()).unwrap();
@@ -221,4 +221,14 @@ fn a_slow_answer_does_not_make_the_page_due_at_once() {
     st.ask("a.example", 1_000);
     st.answered("a.example", 30, 1_090);
     assert!(!st.is_due("a.example", 1_091) && st.is_due("a.example", 1_150));
+}
+
+#[test]
+fn show_changes_now_reaches_every_server_and_ends_with_a_word() {
+    let (model, first, _) = two_sites();
+    let (stage, mut st) = (stage(&model), SiteUi::default());
+    let cmds = update(&mut st, &model, &stage.facts(), SiteAct::Refresh);
+    let asked = job(&cmds).unwrap();
+    assert!(matches!(asked.call, Call::Refresh) && asked.site.host == first.host);
+    assert_eq!(key(&apply(&mut st, &model, run(asked))).as_deref(), Some("azworkspace-site-refreshed"));
 }

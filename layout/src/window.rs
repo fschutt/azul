@@ -12553,15 +12553,95 @@ impl LayoutWindow {
         }
     }
 
+    /// `node` takes or drops a state of the drag (`:dragging`, `:drag-over`), and what that changes is shown: its own look,
+    /// the nodes a rule with the state left of its subject is about, and what its children inherit. (The state was written
+    /// into the node and nothing below it cascaded: the words in a dragged row kept their colour.)
+    pub fn change_drag_state(
+        &mut self,
+        dom_id: DomId,
+        node: NodeId,
+        state: azul_core::styled_dom::DragState,
+        on: bool,
+    ) -> azul_core::events::ProcessEventResult {
+        use azul_core::events::ProcessEventResult;
+
+        // The states before the change: a declared `animation` fades from them.
+        let before = self.node_states(dom_id, [node]);
+        let Some(layout_result) = self.layout_results.get_mut(&dom_id) else {
+            return ProcessEventResult::DoNothing;
+        };
+        if before.is_empty() {
+            return ProcessEventResult::DoNothing;
+        }
+        let restyled = layout_result.styled_dom.restyle_on_drag_state(node, state, on);
+        let _faded = self.seed_state_change_transitions(dom_id, &before, &restyled.changed_nodes);
+        if restyled.changed_nodes.is_empty() {
+            return ProcessEventResult::ShouldReRenderCurrentWindow;
+        }
+        self.stage_css_dirty(dom_id, &restyled);
+        if restyled.needs_layout {
+            return ProcessEventResult::ShouldIncrementalRelayout;
+        }
+        if restyled.gpu_only_changes && self.publish_gpu_only_restyle(dom_id, &restyled.changed_nodes) {
+            self.serve_paint_dirt(dom_id);
+        } else if !self.patch_restyled_decorations(dom_id, &restyled.changed_nodes) {
+            self.regenerate_display_list_for_dom(dom_id);
+        }
+        ProcessEventResult::ShouldReRenderCurrentWindow
+    }
+
+    /// `:dragging` on the node that is dragged, as the drag of a node begins.
+    pub fn raise_dragging_state(&mut self) -> azul_core::events::ProcessEventResult {
+        let dragged = self
+            .gesture_drag_manager
+            .get_drag_context()
+            .and_then(|drag| drag.as_node_drag())
+            .map(|drag| (drag.dom_id, drag.node_id));
+        let shown = match dragged {
+            Some((dom_id, node)) => {
+                self.change_drag_state(dom_id, node, azul_core::styled_dom::DragState::Dragging, true)
+            }
+            None => azul_core::events::ProcessEventResult::DoNothing,
+        };
+        shown.max(azul_core::events::ProcessEventResult::ShouldReRenderCurrentWindow)
+    }
+
+    /// Ends the drag: the nodes it was about drop its states, what followed the pointer is painted where layout put it
+    /// again, and the gesture manager lets the drag go.
+    pub fn end_drag(&mut self) -> azul_core::events::ProcessEventResult {
+        use azul_core::{dom::OptionDomNodeId, events::ProcessEventResult, styled_dom::DragState};
+
+        let mut held: Vec<(DomId, NodeId, DragState)> = Vec::new();
+        if let Some(drag) = self.gesture_drag_manager.get_drag_context().and_then(|drag| drag.as_node_drag()) {
+            held.push((drag.dom_id, drag.node_id, DragState::Dragging));
+            if let OptionDomNodeId::Some(target) = drag.current_drop_target {
+                if let Some(node) = target.node.into_crate_internal() {
+                    held.push((target.dom, node, DragState::DragOver));
+                }
+            }
+        }
+        // Before the states go: a list they build opens no frame for the dragged node any more.
+        let mut result = self.end_drag_visual().max(ProcessEventResult::ShouldReRenderCurrentWindow);
+        for (dom_id, node, state) in held {
+            result = result.max(self.change_drag_state(dom_id, node, state, false));
+        }
+        if self.gesture_drag_manager.is_dragging() {
+            self.gesture_drag_manager.end_drag();
+        }
+        result
+    }
+
     /// Ends what [`Self::update_drag_visual`] moved, when a node drag ends
     /// (before its context goes): the node it keyed is painted where layout
-    /// put it again, and the drag image is forgotten. Returns whether
-    /// anything moved back (then the display list needs a rebuild: it still
-    /// opens the node's reference frame).
-    pub fn end_drag_visual(&mut self) -> bool {
+    /// put it again, and the drag image is forgotten. When anything moved
+    /// back, its list needs a rebuild: it still opens the node's reference
+    /// frame.
+    fn end_drag_visual(&mut self) -> azul_core::events::ProcessEventResult {
+        use azul_core::events::ProcessEventResult;
+
         self.gesture_drag_manager.drag_image = None;
         let Some((dom, node)) = self.gesture_drag_manager.drag_visual_node.take() else {
-            return false;
+            return ProcessEventResult::DoNothing;
         };
         if let Some(cache) = self.gpu_state_manager.caches.get_mut(&dom) {
             cache.anim_transform_keys.remove(&node);
@@ -12572,8 +12652,9 @@ impl LayoutWindow {
         // the list of a DOM that is not the window's.
         if dom != DomId::ROOT_ID {
             self.regenerate_display_list_for_dom(dom);
+            return ProcessEventResult::ShouldReRenderCurrentWindow;
         }
-        true
+        ProcessEventResult::ShouldUpdateDisplayListCurrentWindow
     }
 
     /// The CONTENT half of [`Self::prepare_frame_cpu`]: journal frame clock +
@@ -17058,6 +17139,72 @@ impl LayoutWindow {
             &|d, n| self.scroll_manager.get_current_offset(d, n),
             &|d, n| self.painted_transform_of(d, n),
         ))
+    }
+
+    /// The first line of an inline element (`<a>`, `<span>`, `<b>`), or of a text in one, in CONTENT coordinates like
+    /// [`Self::get_node_position`]: such a node has no box, its text is laid out in the lines of the block around it.
+    /// `None` for a text that stands straight in its block, whose place is the block's, and for a node that shows no text.
+    pub fn get_inline_line(&self, node_id: DomNodeId) -> Option<LogicalRect> {
+        use azul_core::hit_test::TAG_TYPE_CURSOR;
+        use azul_css::props::layout::LayoutDisplay;
+
+        use crate::solver3::{display_list::DisplayListItem, getters::get_display_property};
+
+        let layout_result = self.layout_results.get(&node_id.dom)?;
+        let styled_dom = &layout_result.styled_dom;
+        let nid = node_id.node.into_crate_internal()?;
+        let hierarchy = styled_dom.node_hierarchy.as_container();
+        let is_text = matches!(
+            styled_dom.node_data.as_container().get(nid)?.get_node_type(),
+            NodeType::Text(_)
+        );
+        let element = if is_text { hierarchy.get(nid)?.parent_id()? } else { nid };
+        if get_display_property(styled_dom, Some(element)).unwrap_or_default() != LayoutDisplay::Inline {
+            return None;
+        }
+        let last = nid.index() + hierarchy.subtree_len(nid);
+        // The areas the display list has for the cursor, one per line and style of a text, named by the text's node
+        // (`headless::push_inline_fragment_entries` makes a link clickable of the same ones).
+        layout_result.display_list.items.iter().find_map(|item| {
+            let DisplayListItem::HitTestArea { bounds, tag } = item else {
+                return None;
+            };
+            let text = (tag.0 & 0xFFFF_FFFF) as usize;
+            let is_ours = tag.1 & 0xFF00 == TAG_TYPE_CURSOR
+                && (tag.0 >> 32) as usize == node_id.dom.inner
+                && (nid.index()..=last).contains(&text);
+            (is_ours && bounds.0.size.width > 0.0 && bounds.0.size.height > 0.0).then_some(bounds.0)
+        })
+    }
+
+    /// [`Self::get_inline_line`] where it is on the screen right now, as [`Self::get_node_laid_out_bounds_on_screen`]
+    /// says it for a box.
+    pub fn get_inline_line_on_screen(&self, node_id: DomNodeId) -> Option<LogicalRect> {
+        let line = self.get_inline_line(node_id)?;
+        let layout_result = self.layout_results.get(&node_id.dom)?;
+        let boxes = &layout_result.layout_tree.dom_to_layout;
+        // The node's own entry in the layout tree, or the nearest one above it: the line is content there, moved by its
+        // scrolling and by all around it.
+        let mut node = Some(node_id);
+        while let Some(at) = node {
+            if let Some(&idx) = at
+                .node
+                .into_crate_internal()
+                .and_then(|nid| boxes.get(&nid))
+                .and_then(|indices| indices.first())
+            {
+                return Some(crate::headless::content_rect_to_screen(
+                    layout_result,
+                    node_id.dom,
+                    idx.index(),
+                    line,
+                    &|d, n| self.scroll_manager.get_current_offset(d, n),
+                    &|d, n| self.painted_transform_of(d, n),
+                ));
+            }
+            node = self.get_parent(at);
+        }
+        Some(line)
     }
 
     /// Get the parent of a node
@@ -27555,6 +27702,7 @@ impl LayoutWindow {
             self.layout_cache.reset_incremental();
             self.system_style_notice.raise();
         }
+        self.gesture_drag_manager.set_system_long_press(system_style.preferences.long_press_ms);
         self.system_style = Some(system_style);
     }
 
@@ -38632,6 +38780,19 @@ mod autotest_generated {
             ],
             "the caret's block must be searched first"
         );
+    }
+
+    /// The touch-and-hold time of the system's accessibility settings reaches the gestures with the style.
+    #[test]
+    fn the_long_press_time_of_the_system_is_the_one_of_the_gestures() {
+        let mut w = window_with_fixture();
+        let own = w.gesture_drag_manager.long_press_after_ms();
+        let mut style = azul_css::system::SystemStyle::default();
+        style.preferences.long_press_ms = azul_css::OptionU32::Some(1_500);
+        w.set_system_style(Arc::new(style));
+        assert_eq!(w.gesture_drag_manager.long_press_after_ms(), 1_500);
+        w.set_system_style(Arc::new(azul_css::system::SystemStyle::default()));
+        assert_eq!(w.gesture_drag_manager.long_press_after_ms(), own, "the system says none again");
     }
 
     #[test]

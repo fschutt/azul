@@ -18,7 +18,7 @@ use azlin_sdt::{
     sitemeta_run::{MountSource, PreviewMode},
     BridgeKey,
 };
-use azrun::bridge::Link;
+use azrun::{bridge::Link, stands::Stands};
 use azul_crypto::{rng::OsRng, Rng};
 use serde_json::{json, Value};
 
@@ -32,6 +32,7 @@ use super::{
     secrets::{self, Missing, Secret, Told},
 };
 use crate::{
+    app::Walls,
     kept::word::What,
     limits::spread,
     orderer,
@@ -54,6 +55,8 @@ pub(super) const WORD_TIME: Duration = patient(1000);
 /// The seconds for which the jobs of an app are left to another server, and how often that is said again.
 const HOLD_SECONDS: u64 = 90;
 const HOLD_EVERY: u64 = 20;
+/// The same for a site that is paused.
+pub(crate) const PAUSE_SECONDS: u64 = 120;
 /// The seconds an app waits for its secrets from another server.
 const SECRET_SECONDS: u64 = 60;
 /// The time the runner has to answer a call of this file. It needs a millisecond; one that hangs must not stand as ready for long.
@@ -149,6 +152,22 @@ impl AppState {
     #[must_use]
     pub fn is_ready(&self, version: u64) -> bool {
         self.versions.iter().any(|(number, word)| *number == version && word == "ready")
+    }
+
+    /// How the app stands for a request of `version`, or of whatever is live.
+    pub fn stands(&self, version: Option<u64>) -> Stands {
+        let read = |word: &str| match word {
+            "ready" => Stands::Started,
+            "starting" => Stands::Starting,
+            "draining" | "stopped" => Stands::Stopped,
+            "failed" => Stands::Failed,
+            _ => Stands::NotKnown,
+        };
+        match version.or(self.live) {
+            Some(number) => self.versions.iter().find(|(have, _)| *have == number).map_or(Stands::NotKnown, |(_, word)| read(word)),
+            // None is live yet. One that is ready goes live in a moment, and the runner knows when.
+            None => [Stands::Starting, Stands::Started, Stands::Failed, Stands::Stopped].into_iter().find(|stands| self.versions.iter().any(|(_, word)| read(word) == *stands)).map_or(Stands::NotKnown, |stands| if stands == Stands::Started { Stands::Starting } else { stands }),
+        }
     }
 
     fn word_of(&self, version: u64) -> App {
@@ -272,6 +291,8 @@ pub struct Hub {
     peers: RwLock<Vec<Arc<Peer>>>,
     apps: Mutex<BTreeMap<String, Arc<LocalApp>>>,
     runner_version: RwLock<Option<String>>,
+    /// What the kernel keeps the apps of this server to: for its own status, and no word for the others.
+    walls: Mutex<Walls>,
     runner_misses: AtomicU32,
     running: AtomicU32,
     turn: AtomicUsize,
@@ -279,6 +300,8 @@ pub struct Hub {
     heard: Mutex<BTreeMap<(String, String), (u64, u64)>>,
     /// When the jobs of an app were last left to another server, or taken back.
     jobs: Mutex<BTreeMap<String, (bool, Instant)>>,
+    /// The apps whose jobs the runner was told to pause, and when.
+    paused_jobs: Mutex<BTreeMap<String, Instant>>,
     notes: Mutex<Vec<String>>,
     /// Where the apps that keep files run. Held while the roster changes and while a seat is given, so both see one list.
     seats: Mutex<Seats>,
@@ -325,12 +348,14 @@ impl Hub {
             peers: RwLock::default(),
             apps: Mutex::default(),
             runner_version: RwLock::new(None),
+            walls: Mutex::new(Walls::NotLooked),
             runner_misses: AtomicU32::new(0),
             running: AtomicU32::new(0),
             turn: AtomicUsize::new(0),
             heard: Mutex::default(),
             told: super::tables::Told::default(),
             jobs: Mutex::default(),
+            paused_jobs: Mutex::default(),
             notes: Mutex::default(),
             seats: Mutex::default(),
             files: Mutex::default(),
@@ -506,6 +531,11 @@ impl Hub {
         }
         let states: BTreeMap<String, AppState> = answer.as_ref().and_then(|value| value["sites"].as_object()).map(|sites| sites.iter().map(|(name, site)| (name.clone(), AppState::read(site))).collect()).unwrap_or_default();
         *self.runner_version.write().unwrap_or_else(PoisonError::into_inner) = answer.as_ref().and_then(|value| value["version"].as_str()).map(str::to_string);
+        *lock(&self.walls) = match &answer {
+            Some(state) => Walls::read(state),
+            None if self.runner.exists() => Walls::NoAnswer("several times in a row".to_string()),
+            None => Walls::NoRunner,
+        };
         let mut apps = lock(&self.apps);
         for (name, app) in apps.iter() {
             *app.state.write().unwrap_or_else(PoisonError::into_inner) = states.get(name).cloned().unwrap_or_default();
@@ -1184,6 +1214,23 @@ impl Hub {
         orderer::orderer(&able, name) == Some(self.own.as_str())
     }
 
+    /// Tells the runner which apps are paused: with other servers or alone, and for a site that is paused under another of its names too.
+    fn pause_jobs(&self) {
+        let Some(sites) = self.sites.upgrade() else { return };
+        let paused: Vec<String> = sites.hosts().into_iter().filter_map(|host| sites.get(&host)).filter(|shared| shared.is_paused()).filter_map(|shared| shared.app_name()).collect();
+        let told = lock(&self.paused_jobs).clone();
+        for name in told.keys().filter(|name| !paused.contains(name)) {
+            if Link::new(self.runner.clone()).pause_jobs(name, 0, RUNNER_TIME).is_ok() {
+                lock(&self.paused_jobs).remove(name);
+            }
+        }
+        for name in paused {
+            if told.get(&name).is_none_or(|at| at.elapsed() >= Duration::from_secs(HOLD_EVERY)) && Link::new(self.runner.clone()).pause_jobs(&name, PAUSE_SECONDS, RUNNER_TIME).is_ok() {
+                lock(&self.paused_jobs).insert(name, Instant::now());
+            }
+        }
+    }
+
     /// Tells the runner which apps leave their jobs to another server.
     pub fn settle_jobs(&self) {
         let ready: Vec<String> = lock(&self.apps).iter().filter(|(_, app)| app.state().live.is_some()).map(|(name, _)| name.clone()).collect();
@@ -1317,6 +1364,7 @@ impl Hub {
         let mut problems = self.seat_problems();
         problems.extend(lock(&self.files).iter().flat_map(|(name, files)| files.problems().into_iter().map(move |why| format!("{name}: {why}"))).collect::<Vec<_>>());
         problems.extend(self.secrets_to_set());
+        problems.extend(lock(&self.walls).problem());
         if !self.shares_apps() {
             problems.push(format!("this server is in {} networks, so it runs its apps by itself: a server takes part with one network only", self.roster().lists.len()));
         }
@@ -1331,6 +1379,7 @@ impl Hub {
         self.settle_seats();
         self.tell_of_writes();
         self.tell_of_tables();
+        self.pause_jobs();
         if !self.partners().is_empty() {
             self.settle_jobs();
             if all {

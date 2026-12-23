@@ -183,6 +183,8 @@ pub(crate) enum DriveAct {
     AskBack(String),
     /// Puts them back (after the question).
     BringBack,
+    /// Tell the AzMail of the team where the mailboxes are, once more.
+    Tell,
 }
 
 /// A button of the card as an action of the window.
@@ -229,7 +231,10 @@ fn setup_of(ws: &Ws) -> Outcome<DriveSetup> {
     let form = &ws.drafts.drive;
     let drop = if form.key.trim().is_empty() { ws.workspace.drive.drop.clone() } else { Some(drive_setup::parse_drop_key(&form.key, &ws.workspace.onboarding.storage.drive, &ws.limits)?) };
     let region = if form.region.trim().is_empty() { "auto" } else { form.region.trim() };
-    Ok(DriveSetup { bucket: form.bucket.trim().to_string(), region: region.to_string(), drop, folder: checked_folder(ws, &form.folder)?, upload: ws.workspace.drive.upload.clone() })
+    let bucket = form.bucket.trim().to_string();
+    // another bucket has not been told the mailboxes
+    let mail_told = if bucket == ws.workspace.drive.bucket { ws.workspace.drive.mail_told.clone() } else { String::new() };
+    Ok(DriveSetup { bucket, region: region.to_string(), drop, folder: checked_folder(ws, &form.folder)?, upload: ws.workspace.drive.upload.clone(), mail_told })
 }
 
 // ---- what a button does ----
@@ -303,7 +308,8 @@ fn open_names(ws: &mut Ws) {
     let domain = mail_server_id(ws).and_then(|id| ws_jobs::mail_domain_of(ws, &id));
     ws.open_section(Section::Domains);
     ws.tab = 1;
-    ws.domain_open = domain.or_else(|| ws.workspace.domains.first().map(|d| d.name.clone()));
+    let domain = domain.or_else(|| ws.workspace.domains.first().map(|d| d.name.clone()));
+    crate::ws_cloudflare::open(ws, domain);
 }
 
 /// Everything the four steps need, checked here so that a refusal costs no connection.
@@ -322,6 +328,7 @@ fn steps_job(ws: &mut Ws) -> Outcome<WsJob> {
     let entry = ws.workspace.server_mut(&server).ok_or_else(|| Words::new("azworkspace-sync-needs-server"))?;
     entry.install.set_storage(true);
     entry.install.reset_unfinished();
+    entry.install.storage_again();
     let install = entry.install.clone();
     Ok(WsJob::Drive(Box::new(Job::Steps(Box::new(Steps { server, target, domain, install, link, drop, rules, binaries, records, services })))))
 }
@@ -342,6 +349,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: DriveAct, out: &mut Vec<Effect>) {
             ws.drive_ui.back = Some(address);
         }
         DriveAct::BringBack => crate::ws_mail_back::start(ws, out),
+        DriveAct::Tell => crate::ws_team_mail::again(ws, out),
         DriveAct::Run => {
             if refused(ws) {
                 return;
@@ -379,12 +387,14 @@ pub(crate) struct Steps {
 /// A piece of work of the card.
 #[derive(Clone)]
 pub(crate) enum Job {
-    /// The four steps that are not done.
+    /// The four steps that are not done; all four when none is open.
     Steps(Box<Steps>),
     /// The upload key: put on the server, or taken off.
     Key(Box<crate::ws_drive_key::KeyJob>),
     /// The copies of a mailbox, back into it.
     Back(Box<crate::ws_mail_back::BackJob>),
+    /// The mail server and the mailboxes, into the drive for the AzMail of the team.
+    Tell(Box<crate::ws_team_mail::TellJob>),
 }
 
 /// What a piece of work found.
@@ -396,6 +406,8 @@ pub(crate) enum Answer {
     Key(crate::ws_drive_key::KeyAnswer),
     /// How far a mailbox is, or what came of it.
     Back(crate::ws_mail_back::BackAnswer),
+    /// What came of the settings for AzMail.
+    Told(crate::ws_team_mail::Told),
 }
 
 /// Whether `answer` is sent while the job still runs.
@@ -420,6 +432,7 @@ pub(crate) fn run(job: Job, limits: &Limits, emit: &mut dyn FnMut(WsResult)) -> 
     let job = match job {
         Job::Steps(job) => job,
         Job::Key(job) => return Answer::Key(crate::ws_drive_key::run(*job, limits)),
+        Job::Tell(job) => return Answer::Told(crate::ws_team_mail::run(*job)),
         Job::Back(job) => return Answer::Back(crate::ws_mail_back::run(*job, limits, &mut |answer| emit(WsResult::Drive(Box::new(Answer::Back(answer)))))),
     };
     let Steps { server, target, domain, mut install, link, drop: drop_file, rules, binaries, records, services } = *job;
@@ -446,6 +459,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         Answer::Stepped { server, install, result } => (server, install, result),
         Answer::Key(answer) => return crate::ws_drive_key::apply(ws, answer),
         Answer::Back(answer) => return crate::ws_mail_back::apply(ws, answer),
+        Answer::Told(told) => return crate::ws_team_mail::apply(ws, told),
     };
     let mut next = Next { save: true, ..Next::default() };
     if let Some(entry) = ws.workspace.server_mut(&server) {

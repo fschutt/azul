@@ -111,3 +111,43 @@ pub fn put(drive: &Path, name: &str, bytes: &[u8], stamp: u64) {
     let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
     file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(stamp)).unwrap();
 }
+
+/// A server of the sites in a folder, as far as the commands see it: it follows the plans that signed records left, and says what it gives.
+pub struct Visited {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    turns: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for Visited {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(turns) = self.turns.take() {
+            let _ = turns.join();
+        }
+    }
+}
+
+pub fn visited(root: &Path) -> Visited {
+    let proxy = crate::store::Store::new(root);
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let ended = stop.clone();
+    let turns = std::thread::spawn(move || {
+        let mut holders: Vec<(String, Option<crate::serving::Holder>)> = Vec::new();
+        while !ended.load(std::sync::atomic::Ordering::SeqCst) {
+            for host in proxy.site_names() {
+                let Ok(store) = proxy.site(&host) else { continue };
+                let live = store.current().ok().flatten().and_then(|dir| crate::site::Site::load(&dir).ok());
+                let shared = crate::server::Shared::new(live);
+                let _ = crate::rollout::take(&store, &crate::limits::Limits::default(), &shared);
+                if !holders.iter().any(|(name, _)| *name == host) {
+                    holders.push((host.clone(), crate::serving::Holder::take(&store)));
+                }
+                if let Some((_, Some(holder))) = holders.iter_mut().find(|(name, _)| *name == host) {
+                    holder.tell(crate::serving::Gives::of(&shared));
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    });
+    Visited { stop, turns: Some(turns) }
+}

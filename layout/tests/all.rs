@@ -134,6 +134,8 @@ mod a_dom_drawn_by_faces_in_memory_needs_no_system_font;
 mod a_family_behind_a_matched_one_is_not_reported_missing;
 #[path = "a_drag_selection_owns_the_scroll_of_its_field.rs"]
 mod a_drag_selection_owns_the_scroll_of_its_field;
+#[path = "a_drag_shows_its_states_and_hands_their_colour_down.rs"]
+mod a_drag_shows_its_states_and_hands_their_colour_down;
 #[path = "a_hundred_and_twenty_nested_blocks_lay_out_on_a_two_megabyte_thread.rs"]
 mod a_hundred_and_twenty_nested_blocks_lay_out_on_a_two_megabyte_thread;
 #[path = "a_numeric_font_weight_draws_the_variable_font_at_exactly_that_weight.rs"]
@@ -1428,6 +1430,12 @@ mod a_virtual_view_follows_its_windows_mode;
 mod focus_within_reaches_the_host_of_a_virtual_view;
 #[path = "a_card_that_faded_into_its_hover_look_drops_it_with_the_pointer.rs"]
 mod a_card_that_faded_into_its_hover_look_drops_it_with_the_pointer;
+#[path = "a_row_as_wide_as_its_content_counts_the_items_that_start_from_nothing.rs"]
+mod a_row_as_wide_as_its_content_counts_the_items_that_start_from_nothing;
+#[path = "a_mail_wider_than_its_pane_scrolls_sideways_and_shows_it.rs"]
+mod a_mail_wider_than_its_pane_scrolls_sideways_and_shows_it;
+#[path = "a_box_as_tall_as_its_content_has_room_for_the_bar_at_its_foot.rs"]
+mod a_box_as_tall_as_its_content_has_room_for_the_bar_at_its_foot;
 #[path = "a_descendant_restyled_by_its_ancestors_hover_fades.rs"]
 mod a_descendant_restyled_by_its_ancestors_hover_fades;
 #[path = "a_laid_out_tree_is_shared_with_the_layout_cache.rs"]

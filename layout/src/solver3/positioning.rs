@@ -1180,7 +1180,32 @@ pub fn position_out_of_flow_elements_with_sticky<T: ParsedFontTrait>(
                             }
                         }
                     }
-                    let height = interior.as_ref().ok().map(|res| res.output.overflow_size.height);
+                    // A flex or grid container has taken its bar into its own layout.
+                    let is_container = matches!(
+                        tree.nodes[node_index].formatting_context,
+                        azul_core::dom::FormattingContext::Flex
+                            | azul_core::dom::FormattingContext::Grid
+                    );
+                    let height = interior.as_ref().ok().map(|res| {
+                        let content = res.output.overflow_size;
+                        if is_container {
+                            return content.height;
+                        }
+                        let state = ctx
+                            .styled_dom
+                            .styled_nodes
+                            .as_container()
+                            .get(dom_id)
+                            .map_or_default(|n| n.styled_node_state);
+                        content.height
+                            + super::cache::horizontal_bar_at_the_foot(
+                                ctx,
+                                dom_id,
+                                &state,
+                                content.width,
+                                inner.width,
+                            )
+                    });
                     if let (Some(run), Some(kept_state)) = (kept_run, kept_state) {
                         assert!(
                             height.map(f32::to_bits) == Some(run.overflow_height.to_bits())

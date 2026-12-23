@@ -515,7 +515,7 @@ impl World {
                 }
                 Err(error) => {
                     // a network that did not take it is said by its name; the ones that did serve the page by now
-                    parts.push(Delivery { done: Vec::new(), missed: vec![network.clone()] });
+                    parts.push(Delivery { missed: vec![network.clone()], ..Delivery::default() });
                     put.trouble.get_or_insert_with(|| error.words());
                 }
             }

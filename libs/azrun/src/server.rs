@@ -32,6 +32,7 @@ use crate::{
     forward,
     http::{self, ReadError},
     runner::Runner,
+    stands::Stands,
 };
 
 /// The bytes of a request body that the runner reads and drops after it has refused the request.
@@ -115,7 +116,7 @@ fn accept_loop(runner: &Arc<Runner>, listener: &UnixListener, stopping: &Arc<Ato
         if before >= limit.saturating_add(CALLS) {
             active.fetch_sub(1, Ordering::SeqCst);
             let mut stream = stream;
-            forward::refuse(&mut stream, 503, FULL, Some(5));
+            forward::refuse(&mut stream, 503, FULL, Some(5), Stands::NotKnown);
             continue;
         }
         let full = before >= limit;
@@ -175,7 +176,7 @@ fn connection(runner: &Arc<Runner>, stream: UnixStream, full: bool, counted: Cou
     };
     let consumed = if request.header("X-Azrun-Site").is_some() {
         if full {
-            forward::refuse(&mut writer, 503, FULL, Some(5));
+            forward::refuse(&mut writer, 503, FULL, Some(5), Stands::NotKnown);
             false
         } else {
             forward::serve(runner, &request, &mut reader, &mut writer)

@@ -31,6 +31,15 @@ fn a_value_that_is_no_number_or_no_bool_is_the_default_and_a_wild_one_is_capped_
 }
 
 #[test]
+fn a_model_waits_only_on_a_battery_and_only_when_the_person_said_so() {
+    let set = Settings { only_charging: true, ..Settings::DESKTOP };
+    assert!(set.waits(true, false));
+    assert!(!set.waits(true, true), "on the charger");
+    assert!(!set.waits(false, false), "a computer without a battery");
+    assert!(!Settings::DESKTOP.waits(true, false));
+}
+
+#[test]
 fn a_fraction_of_a_download_is_a_number_of_bytes() {
     assert_eq!(done_bytes(0.0, 1_000), 0);
     assert_eq!(done_bytes(0.5, 1_000), 500);

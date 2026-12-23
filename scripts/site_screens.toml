@@ -11,6 +11,9 @@
 # and be built for linux, where the pictures are taken. `python3 scripts/site_screens.py check-data`
 # says what is missing. The library of the job has the engine's E2E scripting. The app needs no scripted build.
 #
+# The scenes run a second time in German (`--lang de`). A step that names a word of the app has the German word in `text_de`.
+# The sample content is the same in both, and so are the names of the commands behind a slash.
+#
 # `name` and `alt` are the only words this file adds to the site. Keep them plain and short.
 # The sample content is fake. It has no real names, addresses, keys or prices.
 
@@ -25,7 +28,7 @@ schema = 1
 # They are the insets of the preset: ANDROID_STATUS and ANDROID_NAVIGATION in core/src/display_features.rs.
 # A test holds them to it.
 # `under_bars` puts the window under the status bar: the preset hides the bar and the app draws its own strip in the band.
-# The picture then keeps the band, so `crop_top` is 0. The gesture bar stays cropped.
+# The picture then keeps both bands: the app has its last row in the band of the gesture bar, and a crop would cut it.
 #
 # `quality` is the lossy WebP quality. `max_bytes` is the budget of one picture.
 [platform.mobile]
@@ -35,7 +38,7 @@ scale = 2
 preset = "pixel8"
 under_bars = true
 crop_top = 0
-crop_bottom = 24
+crop_bottom = 0
 quality = 75
 max_bytes = 100000
 
@@ -129,9 +132,10 @@ alt = "A trip plan with the outline and the styles in the sidebar and the first 
 platform = "desktop"
 name = "Home"
 key = "home"
+strip = false
 alt = "The Home tab of the ribbon above the trip plan."
 steps = [
-  { op = "click", text = "HOME" },
+  { op = "click", text = "HOME", text_de = "START" },
 ]
 
 [[app.scene]]
@@ -160,10 +164,12 @@ name = "Export"
 key = "export"
 alt = "The Export page of the File tab, with the buttons for PDF and Markdown."
 steps = [
-  { op = "click", text = "FILE" },
+  { op = "click", text = "FILE", text_de = "DATEI" },
   # FILE shows its pages inside the frame: the Export row of the list
-  { op = "click", text = "Export" },
+  { op = "click", text = "Export", text_de = "Exportieren" },
 ]
+# the page names the folder of the exports
+documents = true
 
 # The table of the sample (block 4) with its handles: its first column border dragged 40 px to the right (R-092), then the pointer
 # over the row grip of row 2.
@@ -258,9 +264,10 @@ alt = "A budget workbook with the sheets in the sidebar and the first tab above 
 platform = "desktop"
 name = "Home"
 key = "home"
+strip = false
 alt = "The Home tab of the ribbon with the font, alignment and number formats above the workbook."
 steps = [
-  { op = "click", text = "HOME" },
+  { op = "click", text = "HOME", text_de = "START" },
 ]
 
 [[app.scene]]
@@ -299,7 +306,9 @@ name = "Styles"
 key = "styles"
 alt = "The Home tab with the cell styles as chips, and every style in the drawer at the right."
 steps = [
-  { op = "click", text = "HOME" },
+  { op = "click", text = "HOME", text_de = "START" },
+  # beside the open sidebar the group is one button: the chips need the width
+  { op = "click", selector = ".__azul-native-sidebar-toggle" },
   # "All styles": the last place of the chips, under the fourth column
   { op = "click", selector = "#__azsheets_style-chips > div:nth-child(4) > button:nth-child(2)" },
 ]
@@ -325,7 +334,7 @@ steps = [
   { op = "text_input", text = "Rent" },
   { op = "key_down", key = "Return" },
   { op = "key_up", key = "Return" },
-  { op = "click", text = "New or open" },
+  { op = "click", text = "New or open", text_de = "Neu oder öffnen" },
   { op = "click", selector = "#__azsheets_backstage-new-row" },
   { op = "click", selector = "#__azsheets_new-blank" },
   { op = "click", text = "Budget 2027" },
@@ -369,7 +378,7 @@ steps = [
   { op = "key_down", key = "Return" },
   { op = "key_up", key = "Return" },
   { op = "assert_exists", selector = "#__azsheets_rule-code" },
-  { op = "click", text = "Apply" },
+  { op = "click", text = "Apply", text_de = "Anwenden" },
 ]
 
 # ---------------------------------------------------------------------------------------------------
@@ -450,7 +459,7 @@ open = "scripts/site_screens/samples/show-insert.show"
 steps = [
   { op = "wait", ms = 2000, real = true },
   { op = "click", text = "Harbor pavilion" },
-  { op = "click", text = "INSERT" },
+  { op = "click", text = "INSERT", text_de = "EINFÜGEN" },
 ]
 
 # ---------------------------------------------------------------------------------------------------
@@ -704,7 +713,7 @@ key = "outbox"
 alt = "The Outbox folder with a waiting mail and the reason and time of the next try."
 data = "scripts/site_screens/samples/mail-outbox"
 steps = [
-  { op = "click", text = "Outbox" },
+  { op = "click", text = "Outbox", text_de = "Postausgang" },
   { op = "click", text = "Invoice 2026-118" },
 ]
 
@@ -1084,7 +1093,7 @@ strip = false
 alt = "A list as a board with three columns and cards in them."
 steps = [
   { op = "click", text = "Work" },
-  { op = "click", text = "View" },
+  { op = "click", text = "View", text_de = "Ansicht" },
   { op = "click", text = "Board" },
 ]
 
@@ -1115,18 +1124,8 @@ package = "AzWorkspace"
 slug = "workspace"
 name = "Azlin Workspace"
 platforms = ["desktop"]
-# 956748 bytes measured for the twelve scenes (run 48400306480): the pages of the sections are 90 to 130 KB each.
+# 956748 bytes measured for twelve scenes, eleven are left (run 48400306480): the pages of the sections are 90 to 130 KB each.
 app_bytes = 1100000
-
-[[app.scene]]
-platform = "desktop"
-name = "Welcome"
-key = "welcome"
-alt = "The first step of the install, in the window of the workspace. It asks for the address of a storage server and a team drive ID."
-steps = [
-  { op = "azworkspace_scene", name = "install-open" },
-  { op = "wait_settled" },
-]
 
 [[app.scene]]
 platform = "desktop"

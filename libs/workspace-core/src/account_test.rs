@@ -12,8 +12,8 @@ fn rng(seed: u8) -> SeqRng {
     SeqRng::counting(seed, 16_384)
 }
 
-fn key(result: Outcome<Account>) -> String {
-    result.expect_err("refused").key
+fn fault(result: Result<Account, Fault>) -> Fault {
+    result.expect_err("refused")
 }
 
 #[test]
@@ -36,7 +36,7 @@ fn a_second_create_is_refused_and_the_first_key_stays() {
     let store = MemoryKeyStore::new();
     let first = create(&store, &Policy::default(), &mut rng(1), NOW).expect("an account");
     let before = store.get(ACCOUNT_KEY_NAME).expect("asked").expect("kept").expose().to_string();
-    assert_eq!(key(create(&store, &Policy::default(), &mut rng(2), NOW)), "azworkspace-login-exists");
+    assert_eq!(fault(create(&store, &Policy::default(), &mut rng(2), NOW)), Fault::Exists);
     assert_eq!(store.get(ACCOUNT_KEY_NAME).expect("asked").expect("kept").expose(), before);
     let again = log_in(&store, Some(&first.file), &Policy::default(), &mut rng(3), NOW + 9).expect("logged in");
     assert_eq!(again.key_id, first.key_id);
@@ -47,7 +47,7 @@ fn a_second_create_is_refused_and_the_first_key_stays() {
 #[test]
 fn log_in_without_a_key_says_so() {
     let store = MemoryKeyStore::new();
-    assert_eq!(key(log_in(&store, None, &Policy::default(), &mut rng(1), NOW)), "azworkspace-login-no-key");
+    assert_eq!(fault(log_in(&store, None, &Policy::default(), &mut rng(1), NOW)), Fault::NoKey);
 }
 
 #[test]
@@ -56,7 +56,7 @@ fn log_in_with_the_key_of_another_account_is_refused() {
     let other = create(&theirs, &Policy::default(), &mut rng(1), NOW).expect("an account");
     let ours = MemoryKeyStore::new();
     let _ = create(&ours, &Policy::default(), &mut rng(2), NOW).expect("an account");
-    assert_eq!(key(log_in(&ours, Some(&other.file), &Policy::default(), &mut rng(3), NOW)), "azworkspace-login-other-key");
+    assert_eq!(fault(log_in(&ours, Some(&other.file), &Policy::default(), &mut rng(3), NOW)), Fault::OtherKey);
 }
 
 #[test]
@@ -72,34 +72,46 @@ fn log_in_without_the_file_takes_the_key_as_the_account() {
 fn what_is_not_a_key_is_refused_by_name() {
     let store = MemoryKeyStore::new();
     store.put(ACCOUNT_KEY_NAME, &Secret::new("3:not base64")).expect("put");
-    let refused = log_in(&store, None, &Policy::default(), &mut rng(1), NOW).expect_err("refused");
-    assert_eq!(refused.key, "azworkspace-login-failed");
-    assert_eq!(refused.get("why"), Some("key-bad"));
+    assert_eq!(fault(log_in(&store, None, &Policy::default(), &mut rng(1), NOW)), Fault::BadKey);
 }
 
 #[test]
 fn the_file_is_written_read_and_a_broken_one_put_aside() {
     let dir = TempDir::new("account-file");
-    assert_eq!(load_file(dir.path()), Ok(None));
+    assert_eq!(load_file(dir.path()), None);
     let store = MemoryKeyStore::new();
     let account = create(&store, &Policy::default(), &mut rng(1), NOW).expect("an account");
     save_file(dir.path(), &account.file, &Limits::default()).expect("saved");
-    assert_eq!(load_file(dir.path()).expect("read").as_ref(), Some(&account.file));
+    assert_eq!(load_file(dir.path()).as_ref(), Some(&account.file));
     assert_eq!(account.file.key_id(), account.key_id);
     fs::write(path_in(dir.path()), b"{ not json").expect("written");
-    assert_eq!(load_file(dir.path()), Ok(None));
+    assert_eq!(load_file(dir.path()), None);
     assert!(dir.path().join("account.json.broken").exists(), "the broken file is kept beside");
 }
 
 #[test]
-fn a_file_of_a_newer_version_is_left_alone() {
+fn a_file_of_another_version_is_put_aside_and_locks_nobody_out() {
     let dir = TempDir::new("account-newer");
     let store = MemoryKeyStore::new();
     let mut file = create(&store, &Policy::default(), &mut rng(1), NOW).expect("an account").file;
     file.header.fmt_ver = ACCOUNT_FILE_FMT + 1;
     save_file(dir.path(), &file, &Limits::default()).expect("saved");
-    assert_eq!(load_file(dir.path()).expect_err("newer").key, "azworkspace-login-file-newer");
-    assert!(path_in(dir.path()).exists());
+    assert_eq!(load_file(dir.path()), None);
+    assert!(!path_in(dir.path()).exists() && dir.path().join("account.json.broken").exists());
+    // the key is where it was, and signs in without the file
+    assert_eq!(log_in(&store, None, &Policy::default(), &mut rng(2), NOW).expect("signed in").key_id, file.public.key_id);
+}
+
+#[test]
+fn an_account_beside_the_first_has_an_entry_of_its_own_and_touches_no_other() {
+    let store = MemoryKeyStore::new();
+    let first = create_now(&store, NOW).expect("an account");
+    assert_eq!(create_now(&store, NOW).expect_err("there is one"), Fault::Exists);
+    let (second, _session) = create_beside_now(&store, NOW, 3600).expect("another account");
+    assert!(is_id(&second.key_id) && !is_id("../../etc") && !is_id(""));
+    let text = |entry: &str| store.get(entry).expect("read").expect("there");
+    assert_eq!(keys_of_text(&text(ACCOUNT_KEY_NAME)).expect("a key").verify_keys().bundle_id().to_hex(), first.key_id);
+    assert_eq!(keys_of_text(&text(&own_entry(&second.key_id))).expect("a key").verify_keys().bundle_id().to_hex(), second.key_id);
 }
 
 #[test]
@@ -121,7 +133,7 @@ fn a_sign_in_is_remembered_for_its_own_account_only_until_expiry() {
     let dir = TempDir::new("account-remember");
     let store = MemoryKeyStore::new();
     let (account, session) =
-        create_with_session(&store, &Policy::default(), &mut rng(1), NOW, SESSION_MAX_SECONDS).expect("an account");
+        create_with_session(&store, Place::First, &Policy::default(), &mut rng(1), NOW, SESSION_MAX_SECONDS).expect("an account");
     assert_eq!(remembered_now(dir.path(), Some(&account.file), NOW), None, "nothing remembered yet");
     save_session(dir.path(), &session, &Limits::default()).expect("remembered");
     #[cfg(unix)]
@@ -146,7 +158,7 @@ fn a_sign_in_is_remembered_for_its_own_account_only_until_expiry() {
 fn unsigned_v1_tampered_stretched_and_expired_markers_are_rejected_and_deleted() {
     let dir = TempDir::new("account-marker-security");
     let store = MemoryKeyStore::new();
-    let (account, session) = create_with_session(&store, &Policy::default(), &mut rng(1), NOW, 3600).expect("an account");
+    let (account, session) = create_with_session(&store, Place::First, &Policy::default(), &mut rng(1), NOW, 3600).expect("an account");
     let marker = dir.path().join(SIGNED_IN_FILE);
 
     // 1. Legacy unsigned v1 JSON is rejected and deleted.
@@ -169,7 +181,7 @@ fn unsigned_v1_tampered_stretched_and_expired_markers_are_rejected_and_deleted()
 
     // 3. Tampered key_id fails verification and is deleted.
     let (other, other_session) =
-        create_with_session(&MemoryKeyStore::new(), &Policy::default(), &mut rng(2), NOW, 3600).expect("other");
+        create_with_session(&MemoryKeyStore::new(), Place::First, &Policy::default(), &mut rng(2), NOW, 3600).expect("other");
     let mut wrong_sig = other_session.clone();
     wrong_sig.key_id = account.key_id.clone();
     save_session(dir.path(), &wrong_sig, &Limits::default()).expect("saved");
@@ -178,7 +190,7 @@ fn unsigned_v1_tampered_stretched_and_expired_markers_are_rejected_and_deleted()
     assert_ne!(other.key_id, account.key_id);
 
     // 4. Even a legitimately signed marker exceeding SESSION_MAX_SECONDS is refused.
-    assert!(create_with_session(&MemoryKeyStore::new(), &Policy::default(), &mut rng(3), NOW, SESSION_MAX_SECONDS + 1).is_err());
+    assert!(create_with_session(&MemoryKeyStore::new(), Place::First, &Policy::default(), &mut rng(3), NOW, SESSION_MAX_SECONDS + 1).is_err());
     let text = store.get(ACCOUNT_KEY_NAME).expect("get").expect("key");
     let keys = keys_of_text(&text).expect("keys");
     let stretched_exp = NOW + SESSION_MAX_SECONDS + 1;
@@ -209,7 +221,7 @@ fn unsigned_v1_tampered_stretched_and_expired_markers_are_rejected_and_deleted()
 #[test]
 fn sign_out_forgets_and_a_second_sign_out_is_fine() {
     let dir = TempDir::new("account-forget");
-    let (account, session) = create_with_session(&MemoryKeyStore::new(), &Policy::default(), &mut rng(1), NOW, 3600).expect("an account");
+    let (account, session) = create_with_session(&MemoryKeyStore::new(), Place::First, &Policy::default(), &mut rng(1), NOW, 3600).expect("an account");
     save_session(dir.path(), &session, &Limits::default()).expect("remembered");
     forget(dir.path()).expect("signed out");
     assert_eq!(remembered_now(dir.path(), Some(&account.file), NOW), None);
@@ -219,7 +231,7 @@ fn sign_out_forgets_and_a_second_sign_out_is_fine() {
 #[test]
 fn a_broken_or_newer_marker_remembers_nothing() {
     let dir = TempDir::new("account-marker-broken");
-    let (account, session) = create_with_session(&MemoryKeyStore::new(), &Policy::default(), &mut rng(1), NOW, 3600).expect("an account");
+    let (account, session) = create_with_session(&MemoryKeyStore::new(), Place::First, &Policy::default(), &mut rng(1), NOW, 3600).expect("an account");
     let marker = dir.path().join(SIGNED_IN_FILE);
     fs::create_dir_all(dir.path()).expect("dir");
     fs::write(&marker, b"{ not json").expect("written");

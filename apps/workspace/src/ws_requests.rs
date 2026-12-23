@@ -459,11 +459,15 @@ pub(crate) fn said(did: &Did) -> Words {
         (_, _, true) => "azworkspace-requests-did-unsaid",
         (false, _, _) => "azworkspace-requests-did-refuse",
         (true, None, _) => "azworkspace-requests-did-no-server",
-        (true, Some(delivery), _) if !delivery.complete() => "azworkspace-requests-did-missed",
-        (true, Some(_), _) => "azworkspace-requests-did-approve",
+        (true, Some(delivery), _) => match (delivery.missed.is_empty(), delivery.unsure.is_empty()) {
+            (true, true) => "azworkspace-requests-did-approve",
+            (false, true) => "azworkspace-requests-did-missed",
+            (true, false) => "azworkspace-requests-did-unsure",
+            (false, false) => "azworkspace-requests-did-missed-and-unsure",
+        },
     };
-    let missed = did.delivery.as_ref().map(|delivery| delivery.missed.join(", ")).unwrap_or_default();
-    Words::new(key).arg("host", &did.host).arg("version", did.version).arg("missed", missed)
+    let (missed, unsure) = did.delivery.as_ref().map(|delivery| (delivery.missed.join(", "), delivery.unsure.join(", "))).unwrap_or_default();
+    Words::new(key).arg("host", &did.host).arg("version", did.version).arg("missed", missed).arg("unsure", unsure)
 }
 
 /// A sheet was closed, by whatever way.

@@ -1,5 +1,5 @@
 use super::*;
-use crate::s3d::cluster::{bind, serve, tls, Peer, Pins, RpcHandler};
+use crate::s3d::cluster::{bind, serve, tls, Door, Peer, Pins, RpcHandler};
 use crate::s3d::store::faults::Faults;
 use crate::s3d::store::shard::index::IndexConfig;
 use crate::s3d::store::shard::reader::ReadConfig;
@@ -381,7 +381,11 @@ async fn a_shard_goes_to_another_server_and_back_over_the_cluster_s_mutual_tls()
         pins: pins.clone(),
         refusals: Refusals::default(),
     });
-    tokio::spawn(serve(listener, Some(server_cfg), handler));
+    let door = Door {
+        tls: server_cfg,
+        pins: pins.clone(),
+    };
+    tokio::spawn(serve(listener, Some(door), handler));
     let (cert, key) = tls::node_identity(&caller_id, "n2").unwrap();
     let client_cfg = tls::client_config(cert, key, pins.clone()).unwrap();
     let box_secret = caller_seed.box_key();

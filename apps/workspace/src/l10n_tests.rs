@@ -174,8 +174,8 @@ fn the_buttons_of_the_login_are_two_short_labels_in_english_and_german() {
     let line = |ftl: &str, key: &str| -> String {
         ftl.lines().find_map(|l| l.strip_prefix(key).and_then(|r| r.strip_prefix(" = "))).unwrap_or_else(|| panic!("{key} is missing")).to_string()
     };
-    assert_eq!(line(EN, "azworkspace-login-create"), "Create Account");
-    assert_eq!(line(EN, "azworkspace-login-log-in"), "Sign in");
-    assert_eq!(line(DE, "azworkspace-login-create"), "Konto erstellen");
+    assert_eq!(line(EN, "azworkspace-login-create"), "Create new account");
+    assert_eq!(line(EN, "azworkspace-login-log-in"), "Log in");
+    assert_eq!(line(DE, "azworkspace-login-create"), "Neues Konto anlegen");
     assert_eq!(line(DE, "azworkspace-login-log-in"), "Anmelden");
 }

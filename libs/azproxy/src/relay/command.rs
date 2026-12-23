@@ -253,6 +253,12 @@ fn bind(parsed: &Parsed, env: &Env, relay_dir: &Path, host: &str) -> Result<(Rel
         Some(other) => return Err(Failure::usage(format!("relay bind: --browser-text is on or off, not {other:?}"))),
         None => {}
     }
+    match parsed.value("only-our-writes") {
+        Some("on") => cfg.only_our_writes = true,
+        Some("off") => cfg.only_our_writes = false,
+        Some(other) => return Err(Failure::usage(format!("relay bind: --only-our-writes is on or off, not {other:?}"))),
+        None => {}
+    }
     if let Some(word) = parsed.value("browser") {
         cfg.browser = BrowserAccess::from_word(word).ok_or_else(|| Failure::usage("relay bind: --browser is off, read or write"))?;
     }
