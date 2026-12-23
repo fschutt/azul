@@ -42,15 +42,21 @@ fn press(ws: &mut Ws, act: Act) {
     }
 }
 
+/// Pastes `text` into the field of the card of `domain`.
+fn paste(ws: &mut Ws, domain: &str, text: &str) {
+    let company = company_of(ws, domain).expect("a company that takes a key");
+    ws.keep_draft(&Field::CfToken(KeyFor { domain: domain.to_string(), company }), text);
+}
+
 #[test]
 fn a_key_is_one_word_of_a_sane_length() {
     let mut ws = window();
     for bad in ["", "   ", "two words", "a\nb", &"x".repeat(300)] {
-        ws.drafts.cf_token = bad.to_string();
-        assert!(token(&ws, None).is_err(), "{bad:?}");
+        paste(&mut ws, CASE_CONNECT, bad);
+        assert!(token(&ws, CASE_CONNECT).is_err(), "{bad:?}");
     }
-    ws.drafts.cf_token = format!("  {SAMPLE_CF_TOKEN}  ");
-    assert_eq!(token(&ws, None).map(|s| s.expose().to_string()), Ok(SAMPLE_CF_TOKEN.to_string()));
+    paste(&mut ws, CASE_CONNECT, &format!("  {SAMPLE_CF_TOKEN}  "));
+    assert_eq!(token(&ws, CASE_CONNECT).map(|(company, key)| (company, key.expose().to_string())), Ok((Company::Cloudflare, SAMPLE_CF_TOKEN.to_string())));
 }
 
 #[test]
@@ -58,7 +64,7 @@ fn a_domain_at_a_company_the_app_can_write_to_is_offered_the_key_and_one_elsewhe
     let ws = window();
     let view = ws.domain_view_of(CASE_CONNECT).expect("a view");
     assert_eq!(native_preset(&ws, view).map(|p| p.id), Some("cloudflare"));
-    assert_eq!(company_of(&ws, CASE_CONNECT), None);
+    assert_eq!(company_of(&ws, CASE_CONNECT), Some(Company::Cloudflare));
     let mut other = window();
     let services = other.services.clone();
     let _added = other.workspace.add_domain(CASE_NO_TEMPLATE, &Limits::default());
@@ -66,17 +72,19 @@ fn a_domain_at_a_company_the_app_can_write_to_is_offered_the_key_and_one_elsewhe
     ws_jobs::apply(&mut other, answer);
     let view = other.domain_view_of(CASE_NO_TEMPLATE).expect("a view");
     assert_eq!(native_preset(&other, view).map(|p| p.id), Some("godaddy"));
-    assert_eq!(company_of(&other, CASE_NO_TEMPLATE), Some(ProviderId::GoDaddy));
+    assert_eq!(company_of(&other, CASE_NO_TEMPLATE), Some(Company::Other(ProviderId::GoDaddy)));
     // Strato has no way in for a program: the checklist stays the page
     let mut by_hand = at("Strato");
     let view = by_hand.domain_view(CASE_NO_TEMPLATE).clone();
     assert_eq!(native_preset(&by_hand, &view), None);
+    assert_eq!(company_of(&by_hand, CASE_NO_TEMPLATE), None, "a company that takes no key is not Cloudflare");
+    assert_eq!(token(&by_hand, CASE_NO_TEMPLATE).map_err(|words| words.key).err().as_deref(), Some("azworkspace-cf-no-company"));
 }
 
 #[test]
 fn the_key_is_checked_and_the_zone_of_the_domain_is_found() {
     let mut ws = window();
-    ws.drafts.cf_token = SAMPLE_CF_TOKEN.to_string();
+    paste(&mut ws, CASE_CONNECT, SAMPLE_CF_TOKEN);
     press(&mut ws, Act::CfCheck(CASE_CONNECT.to_string()));
     match &ws.domain_view_of(CASE_CONNECT).expect("a view").cf {
         Cf::Ready { zone, account } => {
@@ -90,7 +98,7 @@ fn the_key_is_checked_and_the_zone_of_the_domain_is_found() {
 #[test]
 fn a_key_the_account_does_not_know_is_said_in_words_and_the_page_stays_calm() {
     let mut ws = window();
-    ws.drafts.cf_token = "not-the-key-of-this-account".to_string();
+    paste(&mut ws, CASE_CONNECT, "not-the-key-of-this-account");
     press(&mut ws, Act::CfCheck(CASE_CONNECT.to_string()));
     match &ws.domain_view_of(CASE_CONNECT).expect("a view").cf {
         Cf::Problem(words) => assert_eq!(words.key, "azworkspace-cf-token-denied"),
@@ -110,7 +118,7 @@ fn nothing_runs_without_a_key_and_the_card_says_so() {
 #[test]
 fn the_lines_are_written_a_line_of_the_user_in_the_way_is_left_and_replacing_is_asked_for() {
     let mut ws = window();
-    ws.drafts.cf_token = SAMPLE_CF_TOKEN.to_string();
+    paste(&mut ws, CASE_CONNECT, SAMPLE_CF_TOKEN);
     press(&mut ws, Act::CfCheck(CASE_CONNECT.to_string()));
     press(&mut ws, Act::CfWrite { domain: CASE_CONNECT.to_string(), replace: false });
     let Cf::Done(first) = ws.domain_view_of(CASE_CONNECT).expect("a view").cf.clone() else {
@@ -133,7 +141,7 @@ fn the_lines_are_written_a_line_of_the_user_in_the_way_is_left_and_replacing_is_
 fn the_spf_line_that_is_written_keeps_who_sends_for_the_domain_today() {
     use azworkspace_core::dns_records::{Role, State};
     let mut ws = window();
-    ws.drafts.cf_token = SAMPLE_CF_TOKEN.to_string();
+    paste(&mut ws, CASE_CONNECT, SAMPLE_CF_TOKEN);
     press(&mut ws, Act::CfCheck(CASE_CONNECT.to_string()));
     assert!(ws.workspace.set_spf_include(CASE_CONNECT, Some("mailgun.org")));
     let entry = ws.workspace.domain_mut(CASE_CONNECT).expect("the domain");
@@ -152,7 +160,7 @@ fn the_spf_line_that_is_written_keeps_who_sends_for_the_domain_today() {
 #[test]
 fn after_the_writing_the_lines_are_read_back_from_dns_and_turn_green() {
     let mut ws = window();
-    ws.drafts.cf_token = SAMPLE_CF_TOKEN.to_string();
+    paste(&mut ws, CASE_CONNECT, SAMPLE_CF_TOKEN);
     press(&mut ws, Act::CfCheck(CASE_CONNECT.to_string()));
     press(&mut ws, Act::CfWrite { domain: CASE_CONNECT.to_string(), replace: true });
     let view = ws.domain_view_of(CASE_CONNECT).expect("a view");
@@ -164,7 +172,7 @@ fn after_the_writing_the_lines_are_read_back_from_dns_and_turn_green() {
 #[test]
 fn the_key_is_in_no_saved_file_and_no_job_name() {
     let mut ws = window();
-    ws.drafts.cf_token = SAMPLE_CF_TOKEN.to_string();
+    paste(&mut ws, CASE_CONNECT, SAMPLE_CF_TOKEN);
     let effects = reduce(&mut ws, Act::CfCheck(CASE_CONNECT.to_string()));
     for effect in &effects {
         assert!(!format!("{effect:?}").contains(SAMPLE_CF_TOKEN), "{effect:?}");
@@ -176,10 +184,10 @@ fn the_key_is_in_no_saved_file_and_no_job_name() {
 #[test]
 fn taking_the_key_away_empties_the_field_and_the_card() {
     let mut ws = window();
-    ws.drafts.cf_token = SAMPLE_CF_TOKEN.to_string();
+    paste(&mut ws, CASE_CONNECT, SAMPLE_CF_TOKEN);
     press(&mut ws, Act::CfCheck(CASE_CONNECT.to_string()));
     press(&mut ws, Act::CfForget(CASE_CONNECT.to_string()));
-    assert!(ws.drafts.cf_token.is_empty());
+    assert!(ws.drafts.cf_token.text().is_empty());
     assert_eq!(ws.domain_view_of(CASE_CONNECT).expect("a view").cf, Cf::Idle);
 }
 
@@ -265,12 +273,12 @@ impl Transport for Gandi {
 fn the_lines_of_a_domain_at_gandi_are_written_with_the_key_of_gandi() {
     let mut ws = at("Gandi");
     let gandi = Arc::new(Gandi::default());
-    gandi.sets.lock().expect("the sets").insert("@/TXT".to_string(), vec!["\"v=spf1 include:_spf.old.example -all\"".to_string()]);
+    gandi.sets.lock().expect("the sets").insert("@/TXT".to_string(), vec!["\"google-site-verification=abc\"".to_string(), "\"v=spf1 include:_spf.old.example -all\"".to_string()]);
     ws.services.http = gandi.clone();
-    ws.drafts.cf_token = "another-key".to_string();
+    paste(&mut ws, CASE_NO_TEMPLATE, "another-key");
     press(&mut ws, Act::CfCheck(CASE_NO_TEMPLATE.to_string()));
     assert!(matches!(&ws.domain_view_of(CASE_NO_TEMPLATE).expect("a view").cf, Cf::Problem(words) if words.get("provider") == Some("Gandi")), "the wrong key");
-    ws.drafts.cf_token = GANDI_KEY.to_string();
+    paste(&mut ws, CASE_NO_TEMPLATE, GANDI_KEY);
     press(&mut ws, Act::CfCheck(CASE_NO_TEMPLATE.to_string()));
     assert_eq!(ws.domain_view_of(CASE_NO_TEMPLATE).expect("a view").cf, Cf::ReadyAt { company: ProviderId::Gandi });
     press(&mut ws, Act::CfWrite { domain: CASE_NO_TEMPLATE.to_string(), replace: false });
@@ -286,28 +294,56 @@ fn the_lines_of_a_domain_at_gandi_are_written_with_the_key_of_gandi() {
     };
     assert!(second.written.conflicts.is_empty() && second.written.kept.len() >= first.written.created.len(), "{second:?}");
     assert!(!gandi.sets.lock().expect("the sets")["@/TXT"].iter().any(|v| v.contains("_spf.old.example")), "it was replaced");
+    let sets = gandi.sets.lock().expect("the sets");
+    assert!(sets["@/TXT"].iter().any(|v| v.contains("google-site-verification")), "the other line of the same set stays: {:?}", sets["@/TXT"]);
+    assert_eq!(sets["@/TXT"].iter().filter(|v| v.contains("v=spf1")).count(), 1, "{:?}", sets["@/TXT"]);
 }
 
 #[test]
 fn a_company_with_a_key_of_several_parts_says_which_one_is_missing() {
     let mut ws = at("OVHcloud");
-    assert_eq!(company_of(&ws, CASE_NO_TEMPLATE), Some(ProviderId::Ovh));
-    ws.drafts.cf_token = "app-key app-secret".to_string();
-    assert_eq!(token(&ws, Some(ProviderId::Ovh)).map_err(|words| words.key.clone()).err().as_deref(), Some("azworkspace-prov-key-missing"));
-    ws.drafts.cf_token = "app-key app-secret consumer-key".to_string();
-    assert!(token(&ws, Some(ProviderId::Ovh)).is_ok(), "the region has a default");
+    assert_eq!(company_of(&ws, CASE_NO_TEMPLATE), Some(Company::Other(ProviderId::Ovh)));
+    paste(&mut ws, CASE_NO_TEMPLATE, "app-key app-secret");
+    assert_eq!(token(&ws, CASE_NO_TEMPLATE).map_err(|words| words.key.clone()).err().as_deref(), Some("azworkspace-prov-key-missing"));
+    paste(&mut ws, CASE_NO_TEMPLATE, "app-key app-secret consumer-key");
+    assert!(token(&ws, CASE_NO_TEMPLATE).is_ok(), "the region has a default");
 }
 
 #[test]
 fn a_key_pasted_for_one_domain_is_not_in_the_field_of_the_next_one() {
     let mut ws = window();
     press(&mut ws, Act::OpenDomain(CASE_CONNECT.to_string()));
-    ws.drafts.cf_token = SAMPLE_CF_TOKEN.to_string();
+    paste(&mut ws, CASE_CONNECT, SAMPLE_CF_TOKEN);
     press(&mut ws, Act::CfCheck(CASE_CONNECT.to_string()));
     press(&mut ws, Act::OpenDomain(CASE_CONNECT.to_string()));
-    assert_eq!(ws.drafts.cf_token, SAMPLE_CF_TOKEN, "the same domain once more");
+    assert_eq!(ws.drafts.cf_token.text(), SAMPLE_CF_TOKEN, "the same domain once more");
     let _added = ws.workspace.add_domain(CASE_NO_TEMPLATE, &Limits::default());
     press(&mut ws, Act::OpenDomain(CASE_NO_TEMPLATE.to_string()));
-    assert!(ws.drafts.cf_token.is_empty(), "the key of Cloudflare is not sent to GoDaddy");
+    assert!(ws.drafts.cf_token.text().is_empty(), "the key of Cloudflare is not sent to GoDaddy");
     assert_eq!(ws.domain_view_of(CASE_CONNECT).expect("a view").cf, Cf::Idle, "without its key it is to be checked again");
+}
+
+#[test]
+fn a_key_is_sent_only_for_the_domain_and_to_the_company_it_was_pasted_for() {
+    let mut ws = at("Gandi");
+    paste(&mut ws, CASE_NO_TEMPLATE, GANDI_KEY);
+    assert!(token(&ws, CASE_NO_TEMPLATE).is_ok());
+    assert!(token(&ws, CASE_CONNECT).is_err(), "the domain at Cloudflare does not get it");
+    ws.domain_view(CASE_NO_TEMPLATE).cf = Cf::ReadyAt { company: ProviderId::Gandi };
+    // its names moved to another company while the key was in the field
+    ws.workspace.domain_mut(CASE_NO_TEMPLATE).expect("the domain").provider = Some("Hetzner".to_string());
+    assert_eq!(company_of(&ws, CASE_NO_TEMPLATE), Some(Company::Other(ProviderId::Hetzner)));
+    assert!(token(&ws, CASE_NO_TEMPLATE).is_err(), "Hetzner does not get the key of Gandi");
+    assert!(reduce(&mut ws, Act::CfWrite { domain: CASE_NO_TEMPLATE.to_string(), replace: true }).is_empty());
+}
+
+#[test]
+fn a_page_that_opens_the_names_of_a_domain_empties_the_field_too() {
+    let mut ws = window();
+    press(&mut ws, Act::OpenDomain(CASE_CONNECT.to_string()));
+    paste(&mut ws, CASE_CONNECT, SAMPLE_CF_TOKEN);
+    let _added = ws.workspace.add_domain(CASE_NO_TEMPLATE, &Limits::default());
+    press(&mut ws, Act::Mail(crate::ws_mail_work::MailAct::Reputation(crate::ws_mail_reputation::RepAct::FixDns(CASE_NO_TEMPLATE.to_string()))));
+    assert_eq!(current_domain(&ws).as_deref(), Some(CASE_NO_TEMPLATE));
+    assert!(ws.drafts.cf_token.text().is_empty());
 }

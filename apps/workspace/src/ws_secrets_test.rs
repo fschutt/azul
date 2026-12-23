@@ -618,6 +618,32 @@ fn show_opens_the_dialog_of_the_system_and_only_a_yes_brings_the_value() {
 }
 
 #[test]
+fn a_value_that_comes_after_a_sign_out_is_not_shown_to_whoever_is_here_now() {
+    let (mut b, system) = with_system();
+    let mut out = Vec::new();
+    reduce(&mut b.ws, SecretsAct::Show(local("NPM_TOKEN")), &mut out);
+    system.answered(BiometricResult::Authenticated);
+    let job = out.into_iter().find_map(|effect| if let Effect::Job(job) = effect { Some(*job) } else { None }).expect("the work");
+    let answer = crate::ws_jobs::run(job, &b.ws.limits);
+    // the store took its time, and the screen was locked meanwhile
+    b.ws.lock();
+    crate::ws_jobs::apply(&mut b.ws, answer);
+    assert!(b.ws.secrets_ui.shown.is_none(), "the value is gone");
+    assert_eq!((b.ws.sheet.clone(), notice(&b.ws)), (Sheet::None, None));
+}
+
+#[test]
+fn a_second_show_waits_until_the_dialog_of_the_first_one_is_answered() {
+    let (mut b, _system) = with_system();
+    let mut out = Vec::new();
+    reduce(&mut b.ws, SecretsAct::Show(local("NPM_TOKEN")), &mut out);
+    out.clear();
+    reduce(&mut b.ws, SecretsAct::Show(local("NPM_TOKEN")), &mut out);
+    assert!(out.is_empty(), "no second dialog and no second work: {out:?}");
+    assert_eq!(notice(&b.ws), Some("azworkspace-kept-check-open"));
+}
+
+#[test]
 fn an_edit_on_a_computer_that_turns_out_to_have_no_question_goes_on_without_the_old_value() {
     let (mut b, system) = with_system();
     press_and_answer(&mut b, &system, SecretsAct::EditOpen(local("NPM_TOKEN")), BiometricResult::Unavailable);
