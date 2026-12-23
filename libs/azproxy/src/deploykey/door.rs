@@ -41,6 +41,7 @@ use super::{
     list,
     take::{self, Done, Shown, Use, NUMBER_ROOM},
     ticket::{self, Do, Signed, FRESH_SECONDS},
+    PATH,
 };
 use crate::{
     catchup::MOST_FILE_BYTES,
@@ -56,8 +57,6 @@ use crate::{
     visitor::throttle::{Action, Throttle},
 };
 
-/// The address, on every site.
-pub static PATH: &str = "/.well-known/azproxy-deploy";
 /// The signatures of listed keys that did not hold, of one address: at one site, and at all. Good ones are not counted, so whoever deploys often
 /// is not held up; behind a balancer that hides the visitors all of them are one address.
 pub static UPLOAD: Action = Action { word: "deploy", pair: 100, address: 200, account: u32::MAX };
@@ -189,7 +188,7 @@ impl Uploads {
     }
 
     fn read(&self, address: Option<IpAddr>) -> Option<Reading<'_>> {
-        let address = address.map(crate::server::address_key);
+        let address = address.map(crate::address::address_key);
         let mut unproven = locked(&self.unproven);
         if unproven.len() >= MOST_UNPROVEN || (address.is_some() && unproven.iter().filter(|other| **other == address).count() >= MOST_OF_ADDRESS) {
             return None;

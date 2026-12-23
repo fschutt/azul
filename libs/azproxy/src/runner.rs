@@ -21,11 +21,12 @@ use azul_storage::Transport;
 
 use crate::{
     certs::Keeper,
+    clock::Clock,
     drive,
     follow::LinkSyncer,
     limits::Limits,
     place::Source,
-    server::{Clock, Shared},
+    server::Shared,
     site::Site,
     status::{State, Status},
     store::Store,
@@ -135,7 +136,7 @@ impl Runner<'_> {
 
     /// Whether a version may go live now, or is held back until its pages are made ([`crate::kept::deploy`]).
     fn may_go_live(&self, site: &Arc<Site>) -> bool {
-        self.shared.kept.may_go_live(site, self.shared.get().as_ref(), crate::app::has_runner(self.store), false)
+        self.shared.kept.may_go_live(site, self.shared.get().as_ref(), crate::runner_says::has_runner(self.store), false)
     }
 
     /// A version that is held back goes live because `state/current` or the plan names it. When neither does any more (the rollout was taken

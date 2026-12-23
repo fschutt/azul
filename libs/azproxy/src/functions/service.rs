@@ -27,6 +27,7 @@ use crate::{
     app,
     door::Door,
     relay::audit::AuditLog,
+    runner_says::{missing_runner, socket_for},
     server::Shared,
     service_state::{ServiceState, Word},
     site::Site,
@@ -129,7 +130,7 @@ impl Service {
         let state_file = store.functions_state_file();
         let Some(host) = self.shown.first().and_then(|shown| app::host_of(&shown.site)) else {
             if self.desk.is_some() {
-                let link = Link::new(app::socket_for(store.proxy_root()));
+                let link = Link::new(socket_for(store.proxy_root()));
                 if let Some(desk) = &self.desk {
                     for version in self.told.keys() {
                         let _ = link.stop_functions(desk.host(), *version);
@@ -167,7 +168,7 @@ impl Service {
         }
         let audit = AuditLog::open(store.functions_audit_file(), AUDIT_BYTES, AUDIT_FILES).ok();
         let say: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(|line: &str| eprintln!("azproxy: {line}"));
-        let desk = Arc::new(Functions::new(host, Arc::new(Link::new(app::socket_for(store.proxy_root()))), audit, say).counted_in(Arc::clone(&shared.numbers)));
+        let desk = Arc::new(Functions::new(host, Arc::new(Link::new(socket_for(store.proxy_root()))), audit, say).counted_in(Arc::clone(&shared.numbers)));
         shared.set_functions(Some(Arc::clone(&desk)));
         self.desk = Some(Arc::clone(&desk));
         desk
@@ -179,7 +180,7 @@ impl Service {
         desk.set_versions(
             self.shown.iter().map(|shown| Version { root: shown.site.root, number: shown.site.version, live: Some(shown.site.root) == live, list: Arc::new(functions_of(&shown.site).to_vec()) }).collect(),
         );
-        if let Some(why) = app::missing_runner(store.proxy_root()) {
+        if let Some(why) = missing_runner(store.proxy_root()) {
             return Err(why);
         }
         let group = app::runner_group(store);
@@ -188,7 +189,7 @@ impl Service {
             let (may, line) = (Arc::clone(&desk), Arc::new(|line: &str| eprintln!("azproxy: {line}")));
             self.door = Some(reach::open(&store.reach_socket(host), group, Arc::new(move |asked| may.may_reach(asked)), Arc::new(connect_public), line)?);
         }
-        let link = Link::new(app::socket_for(store.proxy_root()));
+        let link = Link::new(socket_for(store.proxy_root()));
         let state = link.state(None).map_err(|note| format!("app runner: {note}"))?;
         if state["server_functions"].as_bool() != Some(true) {
             return Err(state["no_functions"].as_str().unwrap_or("the app runner of this server runs no server functions: update it (azproxy update)").to_string());

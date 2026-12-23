@@ -3,7 +3,7 @@
 
 use crate::{relay::VisitorClaims, sqlgate::normalize::Value};
 
-use super::counts::Rate;
+use crate::edge::Rate;
 
 /// Who may use something.
 #[derive(Clone, Debug, PartialEq, Eq)]

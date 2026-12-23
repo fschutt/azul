@@ -1,7 +1,7 @@
 use azul_storage::testing::TempDir;
 
 use super::*;
-use crate::{cli::Vars, keychain::Keychain, line::Line, limits::Limits, serve::start, server::Clock};
+use crate::{cli::Vars, clock::Clock, keychain::Keychain, line::Line, limits::Limits, serve::start};
 
 fn go(line: &str) -> (Result<i32, i32>, String) {
     let words: Vec<String> = line.split_whitespace().map(str::to_string).collect();

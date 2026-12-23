@@ -11,7 +11,7 @@ use std::{collections::HashMap, net::IpAddr};
 
 use azul_crypto::hash::blake3_256;
 
-use crate::server::address_key;
+use crate::address::address_key;
 
 /// The seconds a count goes back.
 pub const WINDOW_SECONDS: u64 = 900;
