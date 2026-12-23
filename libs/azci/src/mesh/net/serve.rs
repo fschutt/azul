@@ -1355,8 +1355,12 @@ impl Server {
             }
         };
         let code = running.code();
-        let goes_on = |code: &str| self.exec.open(code).is_some_and(|mut running| running.finished().is_none());
-        if let Err(why) = locked(&self.senders).note(&code, &device.id, &goes_on) {
+        // out of the lock before anything is sent
+        let noted = {
+            let goes_on = |code: &str| self.exec.open(code).is_some_and(|mut running| running.finished().is_none());
+            locked(&self.senders).note(&code, &device.id, &goes_on)
+        };
+        if let Err(why) = noted {
             // nobody could end it when its sender goes out
             self.say(&format!("job {code} of {} ends, because its sender could not be noted: {why}", device.name));
             self.stop(running.as_mut());
