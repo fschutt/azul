@@ -301,7 +301,7 @@ pub fn runner_mark(root: &Path) -> Option<(u64, i64, i64)> {
 
 /// The version that a runner says, for the status of a server; with a word when its kernel keeps no walls around the apps.
 #[must_use]
-pub fn runner_name(state: &Value) -> Option<String> {
+pub fn runner_name(state: &serde_json::Value) -> Option<String> {
     let version = state["version"].as_str()?;
     Some(if state["walls"].as_str() == Some("none") { format!("{version} without Landlock") } else { version.to_string() })
 }

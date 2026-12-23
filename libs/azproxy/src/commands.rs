@@ -307,7 +307,7 @@ pub fn status(proxy: &Store, config: &Config, limits: &Limits, now: u64, only: O
         )?;
     }
     say(out, &format!("disk          {}", crate::deploykey::room::describe(proxy, limits)))?;
-    if let Some(kept) = crate::app::walls_of_runner(proxy) {
+    if let Some(kept) = crate::app::walls_of_runner(proxy.proxy_root()) {
         say(out, &format!("app walls     {kept}"))?;
     }
     if let Some(count) = crate::status::Connections::load_fresh(proxy, now) {
