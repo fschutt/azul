@@ -162,7 +162,7 @@ fn links_in_a_circle_end_and_what_a_link_leaves_behind_is_told() {
     assert_eq!(guest("**/*.js").map(|chosen| (chosen.files.len(), chosen.outside.len(), chosen.system)), Ok((1, 0, 2)));
     assert!(matches!(guest("venv"), Err(Refused::Link { .. })));
     // what a step can have put there itself is told
-    for (count, place) in ["/tmp/build", "/opt/sdk", "/usr/local/include", "/home/runner/cache"].iter().enumerate() {
+    for (count, place) in ["/tmp/build", "/tmp/build/bin/Release", "/opt/sdk", "/usr/local/include", "/home/runner/cache"].iter().enumerate() {
         symlink(place, inside.join(format!("venv/link{count}"))).unwrap();
         assert_eq!(guest("**/*.js").map(|chosen| (chosen.files.len(), chosen.outside.len(), chosen.system)), Ok((1, count + 1, 2)), "{place}");
     }
