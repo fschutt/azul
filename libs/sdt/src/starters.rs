@@ -34,6 +34,8 @@ impl Group {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MadeWith {
     Framework(Framework),
+    /// An app written with azul that runs in the browser.
+    AzulApp,
     Laravel,
     Php,
     WordPress,
@@ -45,6 +47,7 @@ impl MadeWith {
     pub fn id(self) -> &'static str {
         match self {
             MadeWith::Framework(framework) => framework.id(),
+            MadeWith::AzulApp => "az-app",
             MadeWith::Laravel => "laravel",
             MadeWith::Php => "php",
             MadeWith::WordPress => "wordpress",
@@ -101,10 +104,16 @@ pub enum NotYet {
     YoungPackages,
     /// Its pages are made on a server that runs JavaScript, and no proxy runs that yet.
     ServerForm,
+    /// Its folder would hold an empty page: no released tool builds the app for the browser yet. `azproxy template init` has its `azproxy.json`.
+    NoBuild,
 }
 
 /// What is not offered.
-pub static NOT_OFFERED: [(MadeWith, NotYet); 2] = [(MadeWith::Framework(Framework::Hono), NotYet::ServerForm), (MadeWith::Laravel, NotYet::YoungPackages)];
+pub static NOT_OFFERED: [(MadeWith, NotYet); 3] = [
+    (MadeWith::Framework(Framework::Hono), NotYet::ServerForm),
+    (MadeWith::Laravel, NotYet::YoungPackages),
+    (MadeWith::AzulApp, NotYet::NoBuild),
+];
 
 /// The languages that a WordPress starts in: the language of the app, and the word of WordPress for it.
 static WORDPRESS_LANGUAGES: [(&str, &str); 1] = [("de", "de_DE_formal")];
@@ -134,7 +143,7 @@ impl Starter {
     pub fn template(&self) -> Option<&'static Template> {
         match self.with {
             MadeWith::Framework(framework) => framework.template(),
-            MadeWith::Laravel | MadeWith::Php | MadeWith::WordPress => templates::find(self.id()),
+            MadeWith::AzulApp | MadeWith::Laravel | MadeWith::Php | MadeWith::WordPress => templates::find(self.id()),
         }
     }
 

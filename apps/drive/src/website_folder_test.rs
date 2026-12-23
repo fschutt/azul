@@ -27,7 +27,7 @@ fn every_website_that_the_window_makes_is_one_with_its_framework() {
         put(dir.path(), &files.iter().map(|(path, text)| (path.as_str(), text.as_str())).collect::<Vec<_>>());
         match starter.with {
             MadeWith::Framework(framework) => assert_eq!(look(dir.path()), Look::Site(framework), "{}", starter.name),
-            MadeWith::Laravel | MadeWith::Php | MadeWith::WordPress => assert_eq!(look(dir.path()), Look::Unnamed, "{}", starter.name),
+            MadeWith::AzulApp | MadeWith::Laravel | MadeWith::Php | MadeWith::WordPress => assert_eq!(look(dir.path()), Look::Unnamed, "{}", starter.name),
         }
     }
 }

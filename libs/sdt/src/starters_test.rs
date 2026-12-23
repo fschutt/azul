@@ -35,6 +35,15 @@ fn every_framework_is_offered_or_has_its_reason() {
 }
 
 #[test]
+fn every_template_is_offered_or_has_its_reason() {
+    for template in templates::names() {
+        let offered = STARTERS.iter().any(|starter| starter.id() == template || starter.template().is_some_and(|own| own.name == template));
+        let left = NOT_OFFERED.iter().any(|(with, _)| with.id() == template);
+        assert!(offered != left, "{template}: offered {offered}, left out {left}");
+    }
+}
+
+#[test]
 fn every_folder_of_files_has_its_row_and_every_row_has_files() {
     let folders: BTreeSet<&str> = FILES.iter().map(|(starter, _, _)| *starter).collect();
     let ids: BTreeSet<&str> = STARTERS.iter().map(Starter::id).collect();

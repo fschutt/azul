@@ -491,7 +491,7 @@ fn the_file_of_a_folder_says_what_is_made_smaller() {
 #[test]
 fn a_new_site_from_a_folder_takes_the_folder_as_it_is() {
     let (dir, _home, _keyring, pages) = bench("pages-real-folder-site", &["web1"]);
-    pages.sync_network(&sync("main", &["web1"])).expect("made");
+    pages.sync_network(&sync("main", &["web1"]), &MemberChange::Joined("web1".to_string())).expect("made");
     let own = dir.path().join("my shop");
     let starter = azlin_sdt::starters::STARTERS.iter().find(|starter| starter.id() == "wordpress").expect("WordPress");
     for (path, text) in starter.render("My shop", "de_DE_formal").into_iter().chain([("app/wp-login.php".to_string(), "<?php".to_string())]) {
