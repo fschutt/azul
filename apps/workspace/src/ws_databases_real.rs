@@ -202,8 +202,28 @@ fn is_unsure(answer: &Answer<Value>) -> bool {
     }
 }
 
+/// The servers that did what they were asked and may have the password still, with the names of the secrets that are there.
+fn may_have_password(answers: &Answers) -> Option<DatabasesError> {
+    let mut servers: Vec<&str> = Vec::new();
+    let mut secrets: Vec<&str> = Vec::new();
+    for (server, answer) in answers {
+        let Answer::Partly { did, left } = answer else { continue };
+        if left.iter().any(|part| part.reason().why == Cause::SecretsStay) {
+            servers.push(server);
+            secrets.extend(did["secrets"].as_array().into_iter().flatten().filter_map(Value::as_str));
+        }
+    }
+    secrets.sort_unstable();
+    secrets.dedup();
+    (!servers.is_empty()).then(|| DatabasesError::Refused(Words::new("azworkspace-databases-password-may-stay").arg("servers", servers.join(", ")).arg("secrets", secrets.join(", "))))
+}
+
 /// Whether every server took a change. The ones that did not are named, and so are the ones of which nobody knows it.
 pub(crate) fn all_of(answers: Answers) -> Result<(), DatabasesError> {
+    // First: a second try does not say it again.
+    if let Some(stays) = may_have_password(&answers) {
+        return Err(stays);
+    }
     let count = answers.len();
     let not_done: Vec<(String, Answer<Value>)> = answers.into_iter().filter(|(server, answer)| error_of(server, answer).is_some()).collect();
     let Some((first, why)) = not_done.first() else { return Ok(()) };

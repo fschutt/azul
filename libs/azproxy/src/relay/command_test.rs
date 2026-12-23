@@ -175,8 +175,8 @@ fn unbind_finds_the_password_of_a_damaged_configuration_and_names_what_stays() {
     std::fs::create_dir_all(site.relay_dir()).unwrap();
     std::fs::write(site.relay_dir().join("config.toml"), "engine = \"what\"\nsecret_name = \"SHOP_DB\"\n[broken\n").unwrap();
     let (code, out, err) = go(&dir, None, "relay unbind --site wp.example.org --root ROOT");
-    assert_eq!(code, 75, "nobody can say whether WP_SECRET is the password: {err}");
-    assert!(out.contains("WP_SECRET") && !out.contains("SHOP_DB") && out.contains("not known yet"), "{out}");
+    assert_eq!(code, 1, "a second try does not find it out: {err}");
+    assert!(out.contains("WP_SECRET") && !out.contains("SHOP_DB") && out.contains("the password may be one of the secrets that stay"), "{out}");
     assert!(!root.join("secrets").join(SITE).join("SHOP_DB").exists());
 }
 

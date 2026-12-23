@@ -94,6 +94,17 @@ fn a_network_is_asked_server_by_server_and_the_one_that_is_down_is_named() {
     assert_eq!(view.missed, ["web3"]);
     let asked = std::fs::read_to_string(dir.path().join("web1/args")).unwrap();
     assert!(asked.starts_with("numbers\n--site\npages.example.org\n--days\n30\n--json\n--root\n"), "{asked}");
+    // A site that is not there is no reason to update the server.
+    let refusal = view(dir.path(), "other.example.org", 30, NOW).unwrap_err();
+    assert_eq!((refusal.exit, refusal.code.as_str()), (2, "no-site"));
+    let not_here = outcome::failure_to_value(&refusal).to_string();
+    let homes = vec![server(&dir, "web1", &of(1), 0), server(&dir, "web2", &not_here, 2)];
+    let ssh = LocalServer { keys: Scripted::new(1), homes, scripts: std::sync::Mutex::default() };
+    let home = home_with(&dir, &["web1", "web2"], &ssh.keys);
+    let (_, answers) = fetch(&ssh, &home, &Servers::Network("main".to_string()), "pages.example.org", 30).unwrap();
+    assert_eq!(answers.end().code(), 1);
+    let trouble = answers.rows()[1].1.trouble().unwrap();
+    assert!(trouble.contains("is not a site of this server") && !trouble.contains("update"), "{trouble}");
     let none = LocalServer { keys: Scripted::new(1), homes: Vec::new(), scripts: std::sync::Mutex::default() };
     assert_eq!(fetch(&none, &home, &Servers::Network("main".to_string()), "pages.example.org", 30).unwrap_err().exit, 75);
 }

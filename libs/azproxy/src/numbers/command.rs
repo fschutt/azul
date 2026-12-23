@@ -57,11 +57,11 @@ pub static COLUMNS: [(&str, What); 24] = [
 ///
 /// # Errors
 ///
-/// A usage failure (64) for a site that is not there, an IO failure (74) for a folder that cannot be read.
+/// A refusal for a site that is not there, an IO failure (74) for a folder that cannot be read.
 pub fn view(root: &Path, host: &str, days: u32, now: u64) -> Result<View, Failure> {
     let site = Store::new(root).site(host)?;
     if !site.root().is_dir() {
-        return Err(Failure::usage(format!("{host} is not a site of this server")));
+        return Err(Failure::new(azdrive_cli::tools::exit::REFUSED, "no-site", format!("{host} is not a site of this server")));
     }
     let ask = Ask::last(days, azlin_metrics::tally::cell::hour_of(now));
     let dir = site.numbers_dir();
@@ -157,12 +157,14 @@ fn remote(_parsed: &Parsed, _env: &Env, _host: &str, _days: u32) -> Result<(View
 pub fn fetch(ssh: &dyn azworkspace_core::ssh::SshTransport, home: &crate::home::Home, servers: &crate::relay::remote::Servers, host: &str, days: u32) -> Result<(View, Answers<()>), Failure> {
     let days = days.to_string();
     let of = |name: &str| {
-        let value = crate::relay::remote::ask(ssh, home, name, &["numbers", "--site", host, "--days", &days, "--json"], None)?;
-        View::of_json(&value).ok_or_else(|| Failure::new(azdrive_cli::tools::exit::FAILED, "numbers", format!("the answer of {name} is not the one of this command: update it (azproxy update {name})")))
+        crate::relay::remote::shown(ssh, home, name, &["numbers", "--site", host, "--days", &days, "--json"]).then(|value| {
+            let view = View::of_json(&value).ok_or_else(|| Failure::new(azdrive_cli::tools::exit::FAILED, "numbers", format!("the answer of {name} is not the one of this command: update it (azproxy update {name})")));
+            outcome::of(view)
+        })
     };
     let mut views = Vec::new();
     let answers = Answers::ask(&crate::relay::remote::names_of(home, servers)?, |name| {
-        outcome::of(of(name)).then(|mut view| {
+        of(name).then(|mut view| {
             // A server that is in no signed list does not know its name.
             if let [line] = &mut view.each[..] {
                 line.name = name.to_string();
@@ -172,7 +174,10 @@ pub fn fetch(ssh: &dyn azworkspace_core::ssh::SshTransport, home: &crate::home::
         })
     });
     let answers = outcome::somebody(answers, "numbers", "the question")?;
-    let mut view = View::joined(&views).ok_or_else(|| Failure::new(azdrive_cli::tools::exit::TRY_LATER, "numbers", "no server gave its numbers"))?;
+    let mut view = View::joined(&views).ok_or_else(|| {
+        let why: Vec<String> = answers.rows().iter().filter_map(|(name, answer)| Some(format!("{name}: {}", answer.trouble()?))).collect();
+        Failure::new(azdrive_cli::tools::exit::TRY_LATER, "numbers", format!("no server gave its numbers. {}", why.join("; ")))
+    })?;
     view.missed.extend(answers.split().others.into_iter().map(str::to_string));
     Ok((view, answers))
 }

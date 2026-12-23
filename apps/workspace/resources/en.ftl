@@ -4260,6 +4260,7 @@ azworkspace-databases-access-rw = Read-write
 azworkspace-databases-alias-invalid = Enter an alias using letters, digits, _ or - (up to 40 characters, not starting with -).
 azworkspace-databases-audit = Audit
 azworkspace-databases-unsure = It is not known whether { $servers } took the change. Try again.
+azworkspace-databases-password-may-stay = The website no longer uses the database on { $servers }. The settings there were damaged, so the password may still be among these secrets: { $secrets }. Delete the ones that you do not need.
 azworkspace-databases-unbind = Unbind
 azworkspace-databases-unbind-ask = { $host } no longer uses { $name }. Its servers forget the address and the password, and the app goes back to its own SQLite file. The database stays at its provider.
 azworkspace-databases-done-unbind = { $host } no longer uses the database.
