@@ -56,7 +56,16 @@ fn a_page_whose_writes_are_known_waits_for_a_visitor_or_a_write_when_its_time_is
     make(&kept, &app, &a, T);
     assert_eq!(due(&kept, T + 200), ["/a idle"], "nobody tells what the app writes");
     kept.rested(0, 0);
-    kept.set_rests(true);
+    kept.set_rests(Rests::Known { after: T, seconds: RESTS_SECONDS });
+    assert_eq!(due(&kept, T + 200), ["/a idle"], "a write may have come while it was made");
+    kept.rested(0, 0);
+    kept.set_rests(Rests::Known { after: T - 1, seconds: 540 });
+    let copy = kept.before(&a, Class::default()).unwrap();
+    assert_eq!(Rests::Known { after: T - 600, seconds: 540 }.times_of(&copy, T - 500).0, copy.made.due, "the clock was set back");
+    assert!(due(&kept, T + 539).is_empty());
+    assert_eq!(due(&kept, T + 540), ["/a idle"], "somebody else may have written");
+    kept.rested(0, 0);
+    kept.set_rests(Rests::Known { after: T - 1, seconds: RESTS_SECONDS });
     let gone = kept.before(&a, Class::default()).unwrap().made.gone;
     assert!(due(&kept, T + 200).is_empty() && due(&kept, gone.min(T + RESTS_SECONDS - 1)).is_empty());
     assert!(body(&kept, &a).is_some(), "it is there for the next visitor");

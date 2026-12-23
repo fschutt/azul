@@ -3,7 +3,7 @@
 //!
 //! Every kept answer is asked again in turn within ten minutes while the site has visitors ([`Answers::take_old`]): one that is another one, though
 //! nobody wrote its tables, was changed by somebody else. MySQL and MariaDB also say for each table when it was written last. A time that moved without
-//! a write that came through a proxy says the same after half a minute; a table that an app wrote in between hides it, and then the turn finds it. TiDB
+//! a write that came through a proxy says the same within a minute; a table that an app wrote in between hides it, and then the turn finds it. TiDB
 //! has no such question for the user of one database.
 
 use std::{
@@ -25,6 +25,8 @@ pub(super) const LOOK_EVERY: Duration = Duration::from_secs(30);
 static TIMES: &str = "SELECT CONCAT(COALESCE(update_time, '-'), '|', table_name) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE'";
 /// MySQL 8 keeps the times for a day unless a connection says otherwise; MariaDB does not know the word, and does not keep them.
 static FRESH: &str = "SET SESSION information_schema_stats_expiry = 0";
+/// How long after a time that moved the word of another server may come, that it was an app that wrote.
+const WORD_TIME: Duration = Duration::from_secs(5);
 /// The most tables that are looked at.
 const MOST_TABLES: usize = 5_000;
 
@@ -54,11 +56,21 @@ struct Seen {
 pub(super) struct Watch {
     next: Option<Instant>,
     seen: Option<Seen>,
+    doubt: Option<Doubt>,
+}
+
+/// Tables whose time moved, and nobody has said yet that he wrote them.
+struct Doubt {
+    since: Instant,
+    /// The moment after which a write of them is known to be the one.
+    tick: u64,
+    tables: Vec<String>,
 }
 
 /// The tables whose time moved since `before` without a write that `is_known`.
 fn foreign(before: &Seen, now: &HashMap<String, String>, is_known: impl Fn(&str) -> bool) -> Vec<String> {
-    let mut found: Vec<String> = now.iter().filter(|(name, time)| before.times.get(*name) != Some(time) && !is_known(name)).map(|(name, _)| name.clone()).collect();
+    // A server that was started again, or that let a table go from its memory, has no time for it any more: nobody wrote it.
+    let mut found: Vec<String> = now.iter().filter(|(name, time)| before.times.get(*name) != Some(time) && !(*time == "-" && before.times.contains_key(*name)) && !is_known(name)).map(|(name, _)| name.clone()).collect();
     found.extend(before.times.keys().filter(|name| !now.contains_key(*name) && !is_known(name)).cloned());
     found.sort();
     found
@@ -104,7 +116,14 @@ fn times_of(conn: &mut MySqlConn) -> Result<(Looked, bool), RelayError> {
 impl Watch {
     /// Looks when it is time, and only while the site has visitors: what was written in a quiet time is found at the first look after it.
     pub(super) fn look(&mut self, target: &Arc<Target>, answers: &Answers) {
-        if answers.is_only_ours() || !answers.is_visited() || self.next.is_some_and(|next| Instant::now() < next) {
+        if answers.is_only_ours() || !answers.is_visited() {
+            return;
+        }
+        if let Some(doubt) = self.doubt.take_if(|doubt| doubt.since.elapsed() >= WORD_TIME) {
+            let found: Vec<String> = doubt.tables.into_iter().filter(|name| answers.written.last(&[Arc::from(name.as_str())]) <= doubt.tick).collect();
+            target.wrote_past(&word_of(&found));
+        }
+        if self.next.is_some_and(|next| Instant::now() < next) {
             return;
         }
         self.next = Some(Instant::now() + LOOK_EVERY);
@@ -113,8 +132,10 @@ impl Watch {
         match looked {
             Ok(Looked::Times(now)) => {
                 if let Some(before) = &self.seen {
-                    let found = foreign(before, &now, |name| answers.written.last(&[Arc::from(name)]) > before.tick);
-                    target.wrote_past(&word_of(&found));
+                    let tables = foreign(before, &now, |name| answers.written.last(&[Arc::from(name)]) > before.tick);
+                    if !tables.is_empty() {
+                        self.doubt = Some(Doubt { since: Instant::now(), tick: before.tick, tables });
+                    }
                 }
                 self.seen = Some(Seen { tick, times: now });
                 answers.set_watched(Watched::Told);

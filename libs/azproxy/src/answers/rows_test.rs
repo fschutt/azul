@@ -92,3 +92,16 @@ fn two_sets_of_rows_are_apart_when_a_column_would_need_two_values() {
     assert!(!rows("n = 'a'").is_apart_from(&rows("n = 'A'")) && !rows("n = 'a'").is_apart_from(&rows("x = 'b'")) && !rows("n IN (1, 2)").is_apart_from(&rows("n IN (2, 3)")));
     assert!(!rows("n = 1").is_apart_from(&rows("n = 'pending'")), "the first word of an ENUM");
 }
+
+/// Without its strict mode a database cuts a long text and takes the largest number for a larger one.
+#[test]
+fn a_value_that_a_column_does_not_take_as_it_is_says_nothing() {
+    let rooms: HashMap<String, Room> = [("code", "10"), ("id", "int"), ("small", "smallint")].iter().map(|(name, word)| ((*name).to_string(), Room::of(word).unwrap())).collect();
+    let fits = |text: &str| written(text, None).unwrap().that_fit(&rooms).map(|rows| rows.0.into_iter().map(|one| one.column).collect::<Vec<_>>());
+    assert_eq!(fits("INSERT INTO t (code, id) VALUES ('abcdefghij', 5)"), Some(vec!["code".to_string(), "id".to_string()]));
+    assert_eq!(fits("INSERT INTO t (code, id) VALUES ('abcdefghijkl', 5)"), Some(vec!["id".to_string()]));
+    assert_eq!(fits("INSERT INTO t (small) VALUES (99999)"), None);
+    assert_eq!(fits("UPDATE t SET a = 1 WHERE id = 'abc'"), None, "every word is the number 0");
+    assert_eq!(fits("UPDATE t SET a = 1 WHERE state = 'open'"), None, "a type that is compared in another way");
+    assert_eq!((Room::of("enum"), Room::of("decimal"), Room::of("")), (None, None, None));
+}

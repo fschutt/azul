@@ -15,7 +15,7 @@ fn key(text: &str) -> Key {
 fn answers(most: usize) -> Answers {
     let answers = Answers::new(most);
     assert!(!answers.may_keep(&[]), "nothing is known of the tables yet");
-    answers.set_behind(Some(Behind { database: "shop".to_string(), tables: ["posts", "options", "sales", "orders", "terms"].map(str::to_string).into(), views: ["sales".to_string()].into(), more: ["orders".to_string()].into(), unique: [("options".to_string(), [("id".to_string(), false), ("name".to_string(), true)].into())].into(), ..Behind::default() }));
+    answers.set_behind(Some(Behind { database: "shop".to_string(), tables: ["posts", "options", "sales", "orders", "terms"].map(str::to_string).into(), views: ["sales".to_string()].into(), more: ["orders".to_string()].into(), unique: [("options".to_string(), [("id".to_string(), false), ("name".to_string(), true)].into())].into(), rooms: [("options".to_string(), [("name".to_string(), rows::Room::Letters(10))].into())].into(), ..Behind::default() }));
     answers
 }
 
@@ -284,6 +284,9 @@ fn a_write_to_one_row_leaves_the_answers_about_other_rows_alone() {
     answers.ran("INSERT INTO options (name, value) VALUES ('cron', '2') ON DUPLICATE KEY UPDATE value = VALUES(value)");
     assert_eq!(good(), [true, false, false]);
     ask_all();
+    answers.ran("DELETE FROM options WHERE name = 'title_and_more'");
+    assert_eq!(good(), [false, false, false], "the column takes ten letters: it may be another name");
+    ask_all();
     answers.ran("UPDATE options SET value = '1'");
     assert_eq!(good(), [false, false, false]);
     ask_all();
@@ -331,4 +334,27 @@ fn an_answer_that_is_too_old_is_told_apart_from_one_that_a_write_made_old() {
     answers.lock().entries.get_mut(&key("the post")).unwrap().at = Instant::now().checked_sub(LONGEST).unwrap();
     assert_eq!(answers.get(&key("the post")), Found::TooOld);
     assert_eq!(answers.get_any(&key("the post")), Found::Kept(said(10)), "good enough while the database is away");
+}
+
+/// A page that is made while something is written may be from before it.
+#[test]
+fn the_last_write_is_known_whoever_wrote() {
+    let answers = answers(1 << 20);
+    let long_ago = || answers.last_write_ms.store(0, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(30));
+    let is_quiet = || answers.quiet_for() >= Duration::from_millis(20);
+    assert!(is_quiet());
+    let transient = "UPDATE wp_options SET option_value = '1' WHERE option_name = '_transient_doing_cron'";
+    for sql in ["SELECT 1", "SET NAMES utf8mb4", "COMMIT", transient, "COMMIT"] {
+        answers.ran(sql);
+        assert!(is_quiet(), "{sql}");
+    }
+    answers.ran("UPDATE options SET value = '1' WHERE name = 'cron'");
+    assert!(!is_quiet());
+    long_ago();
+    answers.heard(&Tables::Known(vec!["posts".to_string()]));
+    assert!(!is_quiet(), "another server wrote");
+    long_ago();
+    answers.ran("COMMIT");
+    assert!(!is_quiet(), "what a transaction wrote is seen from now on");
 }

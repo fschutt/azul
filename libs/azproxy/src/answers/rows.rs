@@ -39,6 +39,45 @@ impl Rows {
     }
 }
 
+/// What a column takes without making another value of it: a longer one is cut or set to the largest, and is the value of another row then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Room {
+    /// A text of so many characters.
+    Letters(usize),
+    /// A whole number of so many digits.
+    Digits(usize),
+}
+
+impl Room {
+    /// Reads the length of a text column, or the type of a number column. `None` for a type whose values are compared in another way.
+    #[must_use]
+    pub fn of(word: &str) -> Option<Room> {
+        match word {
+            "tinyint" => Some(Room::Digits(2)),
+            "smallint" => Some(Room::Digits(4)),
+            "mediumint" => Some(Room::Digits(6)),
+            "int" => Some(Room::Digits(9)),
+            "bigint" => Some(Room::Digits(MOST_DIGITS)),
+            length => length.parse().ok().map(Room::Letters),
+        }
+    }
+
+    fn takes(self, value: &str) -> bool {
+        match self {
+            Room::Letters(most) => value.len() <= most,
+            Room::Digits(most) => value.len() <= most && value.bytes().all(|byte| byte.is_ascii_digit()),
+        }
+    }
+}
+
+impl Rows {
+    /// The conditions whose values are in the database as they are written here; `None` when none is left: then it may be any row.
+    #[must_use]
+    pub fn that_fit(self, columns: &HashMap<String, Room>) -> Option<Rows> {
+        some(self.0.into_iter().filter(|one| columns.get(&one.column).is_some_and(|room| one.values.iter().all(|value| room.takes(value)))).collect())
+    }
+}
+
 /// The only rows that the question `text` about one table can give.
 #[must_use]
 pub fn read(text: &str) -> Option<Rows> {
@@ -183,7 +222,8 @@ fn inserted(text: &str, tokens: &Placed, unique: Option<&HashMap<String, bool>>)
             _ => cells.last_mut()?.push(one),
         }
     }
-    if cells.len() != columns.len() {
+    // The list did not end, or it is a list of something else.
+    if depth != 0 || cells.len() != columns.len() {
         return None;
     }
     let after: Vec<&(Token, Range<usize>)> = rest.collect();

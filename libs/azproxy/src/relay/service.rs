@@ -31,6 +31,7 @@ use super::{
 };
 use crate::{
     answers::{Answers, Watched},
+    kept::{Rests, RESTS_IN_TURN_SECONDS, RESTS_SECONDS},
     server::Shared,
     service_state::{ServiceState, Word},
     site::Site,
@@ -382,7 +383,7 @@ impl Service {
                 let audit = self.audit.take();
                 *self = Service { audit, ..Service::default() };
                 shared.set_relay(None);
-                shared.kept.set_rests(false);
+                shared.kept.set_rests(Rests::No);
                 log("relay: the site has no database any more");
             }
             let _ = std::fs::remove_file(store.relay_state_file());
@@ -405,7 +406,7 @@ impl Service {
             self.offered.clear();
         }
         self.offer(shared);
-        shared.kept.set_rests(shared.relay().is_some_and(|relay| relay.app().is_some() && relay.answers().is_some()));
+        shared.kept.set_rests(rests(shared, now));
         shared.kept.set_down(crate::app::is_away(shared)).into_iter().for_each(&mut *log);
         let (mut state, key) = self.state(shared, now);
         if self.counted.as_ref().is_none_or(|(at, _)| at.elapsed() >= COUNT_EVERY) {
@@ -578,6 +579,15 @@ impl Service {
     pub fn app_counts(&self) -> Option<super::front::AppCounts> {
         self.front.as_ref().map(Front::counts)
     }
+}
+
+/// How the pages of a site rest now, `now` in seconds since 1970.
+fn rests(shared: &Shared, now: u64) -> Rests {
+    let Some(relay) = shared.relay().filter(|relay| relay.app().is_some()) else { return Rests::No };
+    let Some(answers) = relay.answers() else { return Rests::No };
+    let others_write = !answers.is_only_ours();
+    // The seconds are cut on both sides: one more, and the write was before it for sure.
+    Rests::Known { after: now.saturating_sub(answers.quiet_for().as_secs()).saturating_add(1), seconds: if answers.is_visited() && others_write { RESTS_IN_TURN_SECONDS } else { RESTS_SECONDS } }
 }
 
 #[cfg(test)]

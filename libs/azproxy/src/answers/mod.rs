@@ -216,6 +216,8 @@ pub struct Behind {
     pub computed: HashSet<String>,
     /// The columns of the keys whose value a table has once only, and whether a row that names none gets one that others may have too.
     pub unique: HashMap<String, HashMap<String, bool>>,
+    /// What the columns of a table take. One that is not here may make another value of any.
+    pub rooms: HashMap<String, HashMap<String, rows::Room>>,
 }
 
 #[derive(Default)]
@@ -271,6 +273,10 @@ pub struct Answers {
     down: AtomicBool,
     /// A [`Watched`].
     watched: RwLock<Watched>,
+    /// When something was written last that a page may show, as far as anybody here knows, in milliseconds since `started`; and the same without the ends of
+    /// transactions.
+    last_write_ms: AtomicU64,
+    last_statement_ms: AtomicU64,
     visited: AtomicBool,
     /// How many questions of pages got no answer.
     missed: AtomicU64,
@@ -325,7 +331,7 @@ impl Answers {
     #[must_use]
     pub fn new(most: usize) -> Answers {
         Answers {
-            written: written::Written::default(), ahead: ahead::Ahead::default(), inner: Mutex::new(Inner { seen: vec![0; SEEN], untold: Some(BTreeSet::new()), ..Inner::default() }), turned: Condvar::new(), behind: RwLock::new(None), look: AtomicBool::new(true), most, down: AtomicBool::new(false), watched: RwLock::new(Watched::NotYet), visited: AtomicBool::new(true), missed: AtomicU64::new(0),
+            written: written::Written::default(), ahead: ahead::Ahead::default(), inner: Mutex::new(Inner { seen: vec![0; SEEN], untold: Some(BTreeSet::new()), ..Inner::default() }), turned: Condvar::new(), behind: RwLock::new(None), look: AtomicBool::new(true), most, down: AtomicBool::new(false), watched: RwLock::new(Watched::NotYet), last_write_ms: AtomicU64::new(0), last_statement_ms: AtomicU64::new(0), visited: AtomicBool::new(true), missed: AtomicU64::new(0),
             given: AtomicU64::new(0), asked: AtomicU64::new(0), again: AtomicU64::new(0), same: AtomicU64::new(0), started: Instant::now(),
         }
     }
@@ -358,6 +364,17 @@ impl Answers {
 
     pub fn set_watched(&self, watched: Watched) {
         *self.watched.write().unwrap_or_else(PoisonError::into_inner) = watched;
+    }
+
+    /// How long ago something was written that a page may show, by an app or a visitor of any server of the network; what was written before this start of the proxy counts as
+    /// written at its start.
+    #[must_use]
+    pub fn quiet_for(&self) -> Duration {
+        self.started.elapsed().saturating_sub(Duration::from_millis(self.last_write_ms.load(Ordering::SeqCst)))
+    }
+
+    fn note_write(&self) {
+        self.last_write_ms.fetch_max(self.ms(), Ordering::SeqCst);
     }
 
     /// Whether somebody looked at a page of the site in the last minutes: only then the database is asked for the sake of time. Who comes after a quiet
@@ -515,7 +532,7 @@ impl Answers {
         let [name] = names.as_slice() else { return None };
         let behind = self.behind.read().unwrap_or_else(PoisonError::into_inner);
         let behind = behind.as_ref().filter(|behind| behind.tables.contains(name) && !behind.views.contains(name) && !behind.more.contains(name) && !behind.computed.contains(name))?;
-        Some((name.clone(), rows::written(text, behind.unique.get(name))?))
+        Some((name.clone(), rows::written(text, behind.unique.get(name))?.that_fit(behind.rooms.get(name)?)?))
     }
 
     /// Whether an answer over these tables may be kept.
@@ -604,9 +621,13 @@ impl Answers {
 
     /// The app or a visitor of this server runs this statement, or ran it. It is told before and after.
     pub fn ran(&self, sql: &str) {
-        use crate::kept::marks::{effect, Effect};
+        use crate::kept::marks::{effect, shows, Effect};
         match effect(sql) {
             Effect::Writes(tables) => {
+                if shows(sql) {
+                    self.note_write();
+                    self.last_statement_ms.fetch_max(self.ms(), Ordering::SeqCst);
+                }
                 let tables = self.tables_written(sql, tables);
                 match self.rows_written(sql, &tables) {
                     Some((table, rows)) if !self.is_down() => {
@@ -614,7 +635,7 @@ impl Answers {
                         self.turned.notify_all();
                         self.note_untold(Some(&[table]));
                     }
-                    _ => self.wrote(&tables),
+                    _ => self.counts_as_written(&tables),
                 }
                 // Not a write of rows: the tables, views or triggers themselves.
                 if tables == Tables::Unknown {
@@ -624,6 +645,11 @@ impl Answers {
             // `SET autocommit = 1` ends a transaction as `COMMIT` does.
             effect if effect == Effect::Commits || (effect == Effect::Nothing && ends_silently(sql)) => {
                 let names = self.written.commits(self.ms());
+                // Every page may end with one: it shows something only when a write came before it.
+                let last = self.last_statement_ms.load(Ordering::SeqCst);
+                if last > 0 && self.ms().saturating_sub(last) <= written::TRANSACTION_MS {
+                    self.note_write();
+                }
                 self.note_untold(names.map(|names| names.iter().map(|name| name.to_string()).collect::<Vec<_>>()).as_deref());
                 self.turned.notify_all();
             }
@@ -635,12 +661,18 @@ impl Answers {
     /// the visitors ([`Answers::get_any`]); the other servers hear of it all the same, for it may be back already. Then everything here is
     /// asked again ([`Answers::set_down`]).
     pub fn wrote(&self, tables: &Tables) {
+        self.note_write();
+        self.counts_as_written(tables);
+    }
+
+    fn counts_as_written(&self, tables: &Tables) {
         let names = if self.is_down() { self.counted(tables) } else { self.mark(tables, self.ms()) };
         self.note_untold(names.as_deref());
     }
 
     /// Another server says that these tables were written, and everybody sees it already.
     pub fn heard(&self, tables: &Tables) {
+        self.note_write();
         self.mark(tables, 0);
         // It may be a change of the tables themselves.
         if *tables == Tables::Unknown {
@@ -775,11 +807,8 @@ impl Answers {
         self.again.fetch_add(1, Ordering::Relaxed);
         // The count is asked for every time, and the page may never have wanted it.
         let is_new = said.rows != entry.said.rows || said.count.as_ref().zip(entry.said.count.as_ref()).is_some_and(|(now, before)| now != before);
-        let has_more = said.count.is_some() && entry.said.count.is_none();
         let before = entry.size();
-        if is_new || has_more {
-            entry.said = said;
-        }
+        entry.said = said;
         (entry.tick, entry.at) = (tick, Instant::now());
         inner.bytes = (inner.bytes + entry.size()).saturating_sub(before);
         if is_new {

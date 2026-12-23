@@ -27,7 +27,7 @@ use super::{
     mysql::{Login, SERVER_MORE_RESULTS_EXISTS},
 };
 use crate::{
-    answers::{ahead::{Plain, Visit}, judge::{self, Does}, key_of, Again, Answers, Behind, Found, Key, Question, Said, MOST_ANSWER},
+    answers::{ahead::{Plain, Visit}, judge::{self, Does}, key_of, rows::Room, Again, Answers, Behind, Found, Key, Question, Said, MOST_ANSWER},
     sqlgate::{allowlist::Kind, resultcache::{tables_of, Tables}, tokens::{tokens, verb}},
 };
 
@@ -46,6 +46,8 @@ const LOOK_AGAIN: Duration = Duration::from_secs(10);
 const REST_FOR_PERSONS: Duration = Duration::from_secs(240);
 const REST_AS_IT_IS: Duration = Duration::from_secs(30);
 static COUNT: &str = "SELECT FOUND_ROWS()";
+/// What the columns take ([`Room`]); the ones of other types are not in the answer.
+static ROOMS: &str = "SELECT CONCAT(COALESCE(character_maximum_length, data_type), '|', table_name, '|', column_name) FROM information_schema.columns WHERE table_schema = DATABASE() AND data_type IN ('char', 'varchar', 'tinytext', 'text', 'mediumtext', 'longtext', 'tinyint', 'smallint', 'mediumint', 'int', 'bigint')";
 static AWAY: &str = "the database of this site does not answer";
 
 /// Writes on, and keeps a copy of up to [`MOST_ANSWER`] bytes.
@@ -643,25 +645,31 @@ fn patient(until: Instant, is_over: impl Fn() -> bool) -> impl FnMut(&mut super:
     }
 }
 
+/// The first column of an answer, in small letters. One that is cut is an error, for what is missing would count as not there.
+fn names(line: &mut Line, sql: &str) -> Result<HashSet<String>, RelayError> {
+    let conn = line.used.as_mut().and_then(|used| used.conn.as_mut()).ok_or_else(|| RelayError::Io("the connection is gone".to_string()))?;
+    let all = conn.com_query(sql, MOST_NAMES)?;
+    if all.truncated {
+        return Err(RelayError::BadConfig("more names than are looked at".to_string()));
+    }
+    Ok(dialect::lines(&all.rows)?.into_iter().map(|name| name.to_ascii_lowercase()).collect())
+}
+
 /// What stands behind the tables of the database.
 fn behind(target: &Arc<Target>) -> Result<Behind, RelayError> {
     let mut line = Line::new(Login { flags: 0, charset: 45, deprecate_eof: false }, REST_AS_IT_IS);
     line.ready(target, &[])?;
-    let mut names = |sql: &str| -> Result<HashSet<String>, RelayError> {
-        let conn = line.used.as_mut().and_then(|used| used.conn.as_mut()).ok_or_else(|| RelayError::Io("the connection is gone".to_string()))?;
-        Ok(dialect::lines(&conn.com_query(sql, MOST_NAMES)?.rows)?.into_iter().map(|name| name.to_ascii_lowercase()).collect())
-    };
-    let tables = names("SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE()")?;
-    let views = names("SELECT table_name FROM information_schema.views WHERE table_schema = DATABASE()")?;
-    let mut more = names("SELECT event_object_table FROM information_schema.triggers WHERE trigger_schema = DATABASE()")?;
-    more.extend(names("SELECT referenced_table_name FROM information_schema.referential_constraints WHERE constraint_schema = DATABASE() AND NOT (delete_rule IN ('RESTRICT', 'NO ACTION') AND update_rule IN ('RESTRICT', 'NO ACTION'))")?);
-    let mut computed = names("SELECT DISTINCT table_name FROM information_schema.columns WHERE table_schema = DATABASE() AND (extra LIKE '%VIRTUAL%' OR extra LIKE '%STORED%' OR extra LIKE '%PERSISTENT%')")?;
+    let tables = names(&mut line, "SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE()")?;
+    let views = names(&mut line, "SELECT table_name FROM information_schema.views WHERE table_schema = DATABASE()")?;
+    let mut more = names(&mut line, "SELECT event_object_table FROM information_schema.triggers WHERE trigger_schema = DATABASE()")?;
+    more.extend(names(&mut line, "SELECT referenced_table_name FROM information_schema.referential_constraints WHERE constraint_schema = DATABASE() AND NOT (delete_rule IN ('RESTRICT', 'NO ACTION') AND update_rule IN ('RESTRICT', 'NO ACTION'))")?);
+    let mut computed = names(&mut line, "SELECT DISTINCT table_name FROM information_schema.columns WHERE table_schema = DATABASE() AND (extra LIKE '%VIRTUAL%' OR extra LIKE '%STORED%' OR extra LIKE '%PERSISTENT%')")?;
     // A key over the first letters of a value: two that differ behind them meet.
-    computed.extend(names("SELECT DISTINCT table_name FROM information_schema.statistics WHERE table_schema = DATABASE() AND non_unique = 0 AND sub_part IS NOT NULL")?);
+    computed.extend(names(&mut line, "SELECT DISTINCT table_name FROM information_schema.statistics WHERE table_schema = DATABASE() AND non_unique = 0 AND sub_part IS NOT NULL")?);
     // A key that a row does not have to name, and that numbers no row by itself.
-    let shared = names("SELECT CONCAT(column_name, '|', table_name) FROM information_schema.columns WHERE table_schema = DATABASE() AND column_key <> '' AND extra NOT LIKE '%auto_increment%' AND NOT (is_nullable = 'YES' AND COALESCE(column_default, 'NULL') = 'NULL')")?;
+    let shared = names(&mut line, "SELECT CONCAT(column_name, '|', table_name) FROM information_schema.columns WHERE table_schema = DATABASE() AND column_key <> '' AND extra NOT LIKE '%auto_increment%' AND NOT (is_nullable = 'YES' AND COALESCE(column_default, 'NULL') = 'NULL')")?;
     let mut unique: HashMap<String, HashMap<String, bool>> = HashMap::new();
-    for one in names("SELECT CONCAT(COALESCE(column_name, ''), '|', table_name) FROM information_schema.statistics WHERE table_schema = DATABASE() AND non_unique = 0")? {
+    for one in names(&mut line, "SELECT CONCAT(COALESCE(column_name, ''), '|', table_name) FROM information_schema.statistics WHERE table_schema = DATABASE() AND non_unique = 0")? {
         match one.split_once('|') {
             // A key over an expression.
             Some(("", table)) => drop(computed.insert(table.to_string())),
@@ -669,8 +677,22 @@ fn behind(target: &Arc<Target>) -> Result<Behind, RelayError> {
             None => {}
         }
     }
+    let mut rooms: HashMap<String, HashMap<String, Room>> = HashMap::new();
+    match names(&mut line, ROOMS) {
+        Ok(found) => {
+            for one in &found {
+                let mut parts = one.splitn(3, '|');
+                if let (Some(room), Some(table), Some(column)) = (parts.next().and_then(Room::of), parts.next(), parts.next()) {
+                    drop(rooms.entry(table.to_string()).or_default().insert(column.to_string(), room));
+                }
+            }
+        }
+        // Too many to know them all: every write counts for its table.
+        Err(RelayError::BadConfig(_)) => {}
+        Err(why) => return Err(why),
+    }
     line.rest(target);
-    Ok(Behind { database: target.database().to_string(), tables, views, more, computed, unique })
+    Ok(Behind { database: target.database().to_string(), tables, views, more, computed, unique, rooms })
 }
 
 /// Asks again what is old, all at the same time as far as there are connections.
