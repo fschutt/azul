@@ -14,18 +14,18 @@ while IFS=: read -r name dir; do
   names="$o/names"; : > "$names"
   for f in $list; do echo "$PWD/$dir/$f" >> "$M/objects"; wasixnm --defined-only "$dir/$f" 2>> "$o/nm.log" | awk '$2 ~ /[TD]/ { print $3 }' >> "$names"; done
   # a function that is announced and not there (btree_gist has one) is left out
-  sed -n 's/^pg_finfo_//p' "$names" | sort -u | grep -Fx -f "$names" > "$o/functions" || true
+  sed -n 's/^pg_finfo_//p' "$names" | sort -u | { grep -Fx -f "$names" || [ $? = 1 ]; } > "$o/functions"
   {
     echo "extern const Pg_magic_struct *${id}_Pg_magic_func(void);"
-    grep -qx "${id}_PG_init" "$names" && echo "extern void ${id}_PG_init(void);"
-    grep -qx "${id}_PG_output_plugin_init" "$names" && echo "extern void ${id}_PG_output_plugin_init(OutputPluginCallbacks *);"
-    grep -qx "${id}_PG_archive_module_init" "$names" && echo "extern const ArchiveModuleCallbacks *${id}_PG_archive_module_init(void);"
+    if grep -qx "${id}_PG_init" "$names"; then echo "extern void ${id}_PG_init(void);"; fi
+    if grep -qx "${id}_PG_output_plugin_init" "$names"; then echo "extern void ${id}_PG_output_plugin_init(OutputPluginCallbacks *);"; fi
+    if grep -qx "${id}_PG_archive_module_init" "$names"; then echo "extern const ArchiveModuleCallbacks *${id}_PG_archive_module_init(void);"; fi
     sed 's/.*/FN(&);/' "$o/functions"
     echo "static const struct sym ${id}_syms[] = {{\"Pg_magic_func\", (void *) ${id}_Pg_magic_func},"
-    for f in $COMMON; do grep -qx "$id$f" "$names" && echo "  {\"$f\", (void *) $id$f},"; done
+    for f in $COMMON; do if grep -qx "$id$f" "$names"; then echo "  {\"$f\", (void *) $id$f},"; fi; done
     sed 's/.*/  ROW(&),/' "$o/functions"
     echo "  {NULL, NULL}};"
-  } >> "$M/decl" || true
+  } >> "$M/decl"
   echo "  {\"$name.so\", ${id}_syms}," >> "$M/libs"
 done
 { cat "$M/decl"; echo "static const struct lib libs[] = {"; cat "$M/libs"; echo "  {NULL, NULL}};"; } > "$M/modules.inc"
