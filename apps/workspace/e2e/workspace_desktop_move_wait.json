@@ -625,7 +625,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The old DNS records at your registrar are unchanged."
+        "text": "The DNS records at your old provider are unchanged."
       },
       {
         "op": "assert_response",
@@ -633,7 +633,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The zone at Cloudflare stays."
+        "text": "The domain stays at Cloudflare."
       },
       {
         "op": "assert_response",
@@ -749,7 +749,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The zone at Cloudflare stays."
+        "text": "The domain stays at Cloudflare."
       },
       {
         "op": "assert_response",
@@ -865,7 +865,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The zone at Cloudflare stays until you delete it there."
+        "text": "The domain stays at Cloudflare until you delete it there."
       },
       {
         "op": "assert_response",
