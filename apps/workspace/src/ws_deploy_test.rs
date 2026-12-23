@@ -377,7 +377,8 @@ fn a_removal_that_no_machine_heard_of_is_not_shown_as_done() {
     assert_eq!((found.source.as_str(), found.fix, found.place), ("main", Some(azworkspace_core::checks::Fix::SendAgain), crate::ws_lines::Place::Network(main.clone())));
     // they answer again, and nobody sent it yet
     everybody(Health::Up);
-    apply(&mut DeployUi::default(), &mut model, &f, run(look_job(&model, &stage.backends).expect("a look")));
+    let looked = run(look_job(&model, &stage.backends).expect("a look"));
+    apply(&mut DeployUi::default(), &mut model, &f, looked);
     assert_eq!(line(&model).expect("it still waits").words.key, "azworkspace-networks-unsent");
     let (gone, cmds) = take_out(&mut model);
     assert_eq!((said(&cmds), line(&model)), (None, None));
