@@ -26,6 +26,10 @@ use crate::{
 
 const LARGEST_FILE: u64 = 4 << 20;
 const DEEPEST_YAML: usize = 64;
+/// The most characters of a name in a file. The reader of YAML takes no longer one either, but for a name after `?`.
+const LONGEST_NAME: usize = 1_024;
+/// The most characters of the id of a cell, which has the values of the matrix in it.
+const LONGEST_ID: usize = 1_000;
 const MOST_JOBS: usize = 1_000;
 const MOST_EXPANDED: usize = 5_000;
 const MOST_STEPS: usize = 2_000;
@@ -391,6 +395,16 @@ fn depth_within(yaml: &Yaml, left: usize) -> bool {
         Yaml::Sequence(items) => left > 0 && items.iter().all(|i| depth_within(i, left - 1)),
         Yaml::Mapping(map) => left > 0 && map.values().all(|v| depth_within(v, left - 1)),
         Yaml::Tagged(_) => false,
+        _ => true,
+    }
+}
+
+/// Whether no name in it is longer than [`LONGEST_NAME`]: a name stands in front of all that is under it, once for each. Its depth is known
+/// to be fine.
+fn names_fit(yaml: &Yaml) -> bool {
+    match yaml {
+        Yaml::Sequence(items) => items.iter().all(names_fit),
+        Yaml::Mapping(map) => map.iter().all(|(name, value)| name.as_str().is_none_or(|name| name.chars().count() <= LONGEST_NAME) && names_fit(value)),
         _ => true,
     }
 }
@@ -771,6 +785,10 @@ impl Reader<'_> {
             self.note(format!("{path}: action.yml is nested too deep"));
             return;
         }
+        if !names_fit(&yaml) {
+            self.note(format!("{path}: action.yml has a name of more than {LONGEST_NAME} characters"));
+            return;
+        }
         self.room.take(weight(&yaml));
         if self.room.is_full() {
             return;
@@ -1110,6 +1128,9 @@ fn read_inner(text: &str, file: &str, options: &Options, top: bool) -> Result<Wo
     if !depth_within(&yaml, DEEPEST_YAML) {
         return Err(format!("{file}: nested deeper than {DEEPEST_YAML} levels"));
     }
+    if !names_fit(&yaml) {
+        return Err(format!("{file}: a name in it is longer than {LONGEST_NAME} characters"));
+    }
     let jobs = get(&yaml, "jobs")
         .and_then(Yaml::as_mapping)
         .ok_or_else(|| format!("{file}: no jobs"))?;
@@ -1218,6 +1239,11 @@ fn read_inner(text: &str, file: &str, options: &Options, top: bool) -> Result<Wo
             let job_env = env_of(job_env_yaml, &context, &reader.room);
             let job_env_open = env_open_of(job_env_yaml, &context, &reader.room);
             put_env(&mut context, job_env_yaml, &job_env);
+            // the values of its cell and of its services, by their full names
+            reader.room.take(context.size().saturating_sub(base.size()));
+            if reader.room.is_full() {
+                return Err(too_large(file, key, cells.len()));
+            }
             let mut env = out.env.clone();
             env.extend(job_env);
             let mut env_open = workflow_env_open.clone();
@@ -1230,7 +1256,7 @@ fn read_inner(text: &str, file: &str, options: &Options, top: bool) -> Result<Wo
             let steps = reader.steps(get(job, "steps"), &context, &defaults, 0);
             let suffix = cell_name(cell);
             let id = if suffix.is_empty() { key.to_string() } else { format!("{key} ({suffix})") };
-            let id = unique_id(&out.jobs, id);
+            let id = unique_id(&out.jobs, crate::textfmt::cut(&id, LONGEST_ID));
             let name = match get(job, "name").and_then(text_of) {
                 Some(name) => reader.room.known(&name, &context).unwrap_or_else(|| reader.room.fill(&name, &context)),
                 None => id.clone(),
