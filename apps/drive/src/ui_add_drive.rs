@@ -309,7 +309,7 @@ pub(crate) fn dialog(
     app: &RefAny,
 ) -> (String, Dom) {
     let (title, page) = match d.page {
-        AddPage::Choose => (t("azdrive-add-title"), choose(app)),
+        AddPage::Choose => (t("azdrive-add-title"), choose(d, app)),
         AddPage::Buy => {
             let development = match &d.operator {
                 Some(operator) => v1_page_allowed(&operator.address),
@@ -352,10 +352,10 @@ pub(crate) fn dialog(
     (title, content)
 }
 
-/// The two choices.
-fn choose(app: &RefAny) -> Dom {
+/// The two choices, and why one of them did not open.
+fn choose(d: &AddDialog, app: &RefAny) -> Dom {
     let css = "width: 100%; margin-bottom: 10px; padding: 10px;";
-    column(vec![
+    let mut children = vec![
         tile(
             app,
             "shopping_cart",
@@ -376,34 +376,37 @@ fn choose(app: &RefAny) -> Dom {
             css,
         )
         .with_id(ids::ADD_CHOICE_CONNECT),
-        buttons(vec![
-            button(
-                app,
-                "azdrive-add-claim-button",
-                ButtonType::Default,
-                AddEvent::ClaimCodePage,
-                ids::ADD_CHOICE_CLAIM,
-                None,
-            ),
-            button(
-                app,
-                "azdrive-operators-title",
-                ButtonType::Default,
-                AddEvent::OperatorsPage,
-                ids::ADD_CHOICE_OPERATORS,
-                None,
-            ),
-            button(
-                app,
-                "kit-button-cancel",
-                ButtonType::Default,
-                AddEvent::Cancel,
-                ids::ADD_CANCEL,
-                None,
-            ),
-        ]),
-    ])
-    .with_id(ids::ADD_CHOOSE)
+    ];
+    if !d.error.is_empty() {
+        children.push(error_line(&d.error));
+    }
+    children.push(buttons(vec![
+        button(
+            app,
+            "azdrive-add-claim-button",
+            ButtonType::Default,
+            AddEvent::ClaimCodePage,
+            ids::ADD_CHOICE_CLAIM,
+            None,
+        ),
+        button(
+            app,
+            "azdrive-operators-title",
+            ButtonType::Default,
+            AddEvent::OperatorsPage,
+            ids::ADD_CHOICE_OPERATORS,
+            None,
+        ),
+        button(
+            app,
+            "kit-button-cancel",
+            ButtonType::Default,
+            AddEvent::Cancel,
+            ids::ADD_CANCEL,
+            None,
+        ),
+    ]));
+    column(children).with_id(ids::ADD_CHOOSE)
 }
 
 /// "Pick up a paid drive with a claim code": the code from the buyer's copy of a cash order,

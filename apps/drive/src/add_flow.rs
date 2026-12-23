@@ -405,6 +405,12 @@ pub(crate) fn event(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, e
         AddEvent::ChooseBuy => {
             // The next months of a drive are its own operator's to sell.
             if d.renew.is_none() {
+                // Not while an order at another seller is being ended: its page would open here as Azlin's.
+                if d.busy() && d.operator.is_some() {
+                    d.error = t("azdrive-add-wait-step");
+                    return;
+                }
+                d.error.clear();
                 sell_for(s, None);
             }
             let Some(d) = dialog(s) else {

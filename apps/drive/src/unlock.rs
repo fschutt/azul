@@ -420,7 +420,8 @@ pub(crate) fn round_read(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveSta
         refused |= matches!(answer, Read::Refused);
         answered(info, app, s, &drive_id, answer, by_user);
     }
-    if std::mem::take(&mut s.unlocks.pressed) {
+    // A "No" to this round's prompt is the answer to an Unlock pressed before it, too.
+    if std::mem::take(&mut s.unlocks.pressed) && !refused {
         unlock_waiting(info, app, s);
     }
     flush(info, app, s);
@@ -460,9 +461,15 @@ pub(crate) fn answered(
             println!("AZDRIVE_KEYS_WAIT {drive_id}");
         }
         Read::NoOperator(why) => {
-            // Added while the round ran: the drive is read again.
-            let operator = s.slots[index].entry.operator();
-            if operator.is_some_and(|id| s.keyrings.operators().get(id).is_some()) {
+            // The card the round missed was added while it ran: the drive is read again. A card that cannot be read is
+            // not asked for in a loop: the drive waits for the person.
+            let added = match &why {
+                OperatorProblem::NotAdded { id } | OperatorProblem::CardMissing { id, .. } => {
+                    s.keyrings.operators().get(id).is_some()
+                }
+                OperatorProblem::Unreadable(_) => false,
+            };
+            if added {
                 s.unlocks.unlocked(drive_id);
                 s.unlocks.want(drive_id);
                 return;
