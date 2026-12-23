@@ -365,8 +365,7 @@ fn start(ws: &mut Ws, words: &str, job: Job, out: &mut Vec<Effect>) {
 
 /// Starts `job` on a worker without a line at the foot: the timer's looks are not work the user asked for.
 fn start_quietly(ws: &mut Ws, job: Job, out: &mut Vec<Effect>) {
-    ws.running += 1;
-    out.push(Effect::Job(Box::new(job_of(job))));
+    crate::ws_actions::work_quietly(ws, job_of(job), out);
 }
 
 /// Why this person may not buy, when they may not. Somebody who is not in the workspace yet is the

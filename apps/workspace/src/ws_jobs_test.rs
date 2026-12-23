@@ -689,21 +689,3 @@ fn the_release_cache_and_a_saved_text_are_0600_in_folders_of_0700_under_umask_00
         },
     );
 }
-
-/// Finding 2 of the second review: the lid was closed for ten seconds while a relay was switched on. The server sent through the relay, and
-/// the file here said "direct" for ever, because the job that writes it was thrown away with the others.
-#[test]
-fn a_sign_out_keeps_the_writes_and_lets_go_of_the_rest() {
-    let mut ws = Ws::with(std::path::PathBuf::from("/nonexistent"), sample(), Limits::default(), crate::ws::Services::sample(), None);
-    let keep = |name: &str| std::path::PathBuf::from("/nonexistent").join(name);
-    let mut next = Next::default();
-    next.jobs.push(WsJob::Mail(Box::new(crate::ws_mail_work::Job::Relay(crate::ws_mail_relay::Job::Keep { path: keep("relay"), text: String::new() }))));
-    next.jobs.push(WsJob::MakeKey { label: "a key".to_string(), keyring: None });
-    next.jobs.push(WsJob::Mail(Box::new(crate::ws_mail_work::Job::Port25(crate::ws_port25::Job::Keep { path: keep("port25"), text: String::new() }))));
-    (ws.vm.following, ws.vm.loaded, ws.vm.sending) = (Some(3), true, true);
-    hold_back(&mut ws, &mut next);
-    assert_eq!(next.jobs.iter().filter(|job| job.only_writes()).count(), 2);
-    assert_eq!(next.jobs.len(), 2, "no work that needs a key or asks a server");
-    // the order is in the journal: the next sign-in reads it and goes on. One that is being sent is not sent twice
-    assert_eq!((ws.vm.following, ws.vm.loaded, ws.vm.sending), (None, false, true));
-}

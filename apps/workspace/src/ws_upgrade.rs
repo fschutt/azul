@@ -34,6 +34,7 @@ use crate::{
     ws::{Services, Sheet, Ws},
     ws_actions::{work, Act, Effect},
     ws_jobs::{self, Next, WsJob},
+    ws_sign_out::Kind,
     ws_upgrade_sheets::UpSheet,
 };
 
@@ -239,6 +240,16 @@ pub(crate) enum Job {
     Run { plan: Plan, server: String, target: Target, domain: String, release: Release, services: Services },
 }
 
+impl Job {
+    /// What it does, as far as a sign-out goes.
+    pub(crate) const fn kind(&self) -> Kind {
+        match self {
+            Job::Look { .. } => Kind::Looks,
+            Job::Run { .. } => Kind::Changes,
+        }
+    }
+}
+
 /// What a job found.
 #[derive(Clone, Debug)]
 pub(crate) enum Answer {
@@ -247,11 +258,6 @@ pub(crate) enum Answer {
     Step { server: String, step: UpStep, mark: Mark },
     /// The work ended, with the steps as they went.
     Ended { server: String, plan: Plan, steps: Vec<(UpStep, Mark)>, result: Result<Box<Finish>, Words> },
-}
-
-/// Whether the answer is a message while the job runs (it does not end the work).
-pub(crate) fn is_progress(answer: &Answer) -> bool {
-    matches!(answer, Answer::Step { .. })
 }
 
 /// Keeps how `step` went: the mark of a step that is in the list is replaced.

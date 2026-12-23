@@ -294,25 +294,6 @@ pub(crate) enum Kept {
     NotMoved(String),
 }
 
-/// Whether an answer ends no "running": `Started` ended it, and what comes after it is of an agent that serves. An agent that could not
-/// start says only `Stopped(Err)`, and that ends it.
-pub(crate) fn is_progress(answer: &AgentAnswer) -> bool {
-    match answer {
-        AgentAnswer::Asked(_) | AgentAnswer::Stopped(Ok(())) => true,
-        AgentAnswer::Stopped(Err(_))
-        | AgentAnswer::Started(_)
-        | AgentAnswer::Kept { .. }
-        | AgentAnswer::BackedUp(_)
-        | AgentAnswer::Tested(_)
-        | AgentAnswer::Configured(_)
-        | AgentAnswer::Deleted { .. }
-        | AgentAnswer::WrittenBack { .. }
-        | AgentAnswer::Rotated { .. }
-        | AgentAnswer::FirstLogin { .. }
-        | AgentAnswer::Password { .. } => false,
-    }
-}
-
 fn home() -> Option<PathBuf> {
     azul::file::FilePath::get_home_dir().into_option().map(|p| PathBuf::from(p.inner.as_str()))
 }

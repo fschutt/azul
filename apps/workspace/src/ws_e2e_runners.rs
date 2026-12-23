@@ -97,7 +97,7 @@ fn times(ws: &mut Ws, act: TimesAct) {
             }
         }
     }
-    ws.running = 0;
+    let _none = ws.recount(&[]);
 }
 
 /// Puts the window into the scene `name`.

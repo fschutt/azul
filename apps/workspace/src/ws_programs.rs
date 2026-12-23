@@ -109,11 +109,6 @@ pub(crate) enum Answer {
     Ended { plan: InstallPlan, result: Result<Installed, InstallError>, at: u64 },
 }
 
-/// Whether the answer is a message while the job runs (it does not end the work).
-pub(crate) fn is_progress(answer: &Answer) -> bool {
-    matches!(answer, Answer::Step { .. })
-}
-
 /// Runs `job`. Blocking: a worker calls it. `emit` is handed each step as it begins.
 pub(crate) fn run(job: Job, emit: &mut dyn FnMut(Answer)) -> Answer {
     let (server, program) = (job.plan.server.clone(), job.plan.program);

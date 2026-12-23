@@ -37,6 +37,7 @@ use crate::{
     ws_actions::{work, Act, Effect},
     ws_jobs::{self, Next, WsJob, WsResult},
     ws_nav::Section,
+    ws_sign_out::Kind,
 };
 
 /// The list of programs the repository pins: one entry of `azdrive` for each CPU, with its address
@@ -397,6 +398,17 @@ pub(crate) enum Job {
     Tell(Box<crate::ws_team_mail::TellJob>),
 }
 
+impl Job {
+    /// What it does, as far as a sign-out goes.
+    pub(crate) const fn kind(&self) -> Kind {
+        match self {
+            // every look at the copy makes the settings for the team anew
+            Job::Tell(_) => Kind::Looks,
+            Job::Steps(_) | Job::Key(_) | Job::Back(_) => Kind::Changes,
+        }
+    }
+}
+
 /// What a piece of work found.
 #[derive(Clone, Debug)]
 pub(crate) enum Answer {
@@ -408,11 +420,6 @@ pub(crate) enum Answer {
     Back(crate::ws_mail_back::BackAnswer),
     /// What came of the settings for AzMail.
     Told(crate::ws_team_mail::Told),
-}
-
-/// Whether `answer` is sent while the job still runs.
-pub(crate) fn is_progress(answer: &Answer) -> bool {
-    matches!(answer, Answer::Back(crate::ws_mail_back::BackAnswer::Going(..)))
 }
 
 /// Whether the lines of `domain` are all in the zone, read from the zone's own name servers. The
