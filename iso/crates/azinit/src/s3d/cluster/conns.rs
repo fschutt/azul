@@ -356,6 +356,11 @@ impl Conns {
                 Ok(Ok(body)) => body,
                 Ok(Err(why)) => {
                     self.silent(node, &line, fault_of_body(&why));
+                    let why = match why {
+                        BodyError::Over(Over::TooBig) => format!("more than {RPC_BODY_MAX} bytes"),
+                        BodyError::Over(over) => over.name().to_string(),
+                        BodyError::Broken(why) => why,
+                    };
                     return Err(ClusterError::Unreachable(format!(
                         "the answer of n{node}: {why}"
                     )));
