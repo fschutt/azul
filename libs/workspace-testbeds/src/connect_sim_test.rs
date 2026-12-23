@@ -68,7 +68,7 @@ fn every_step_is_green_with_a_zone_token() {
     assert_eq!(resolves(&dns, &plan(false), 100, 100), Ok(Resolved::Done));
     let fake = FakeConnect::new();
     let serve = Serve::Network("main".to_string());
-    register(&fake, &serve, HOST, &Points::Folder("site".to_string())).expect("registered");
+    register(&fake, &serve, HOST, Some(&Points::Folder("site".to_string()))).expect("registered");
     let token = Secret::new(ZONE_TOKEN);
     assert_eq!(certify(&fake, &serve, HOST, true, Some(&token), Yes::default()).map(|(proof, _)| proof), Ok(Proof::Http));
 }
@@ -89,19 +89,32 @@ fn a_token_of_another_zone_does_not_see_the_host() {
     let cf = client(&w, "other-token");
     let stop = Connector::new(&cf).token(&plan(false)).unwrap_err();
     assert_eq!((stop.step, stop.fix), (Step::Token, ConnectFix::AddZone));
-    assert_eq!(stop.words.key, "azworkspace-connect-no-zone");
+    assert_eq!((stop.words.key.as_str(), stop.words.get("right")), ("azworkspace-connect-not-listed", Some("Zone / Zone / Read")));
     // and its calls on the zone it does not see are refused
     assert_eq!(cf.records(&w.zone_id).unwrap_err().key, "azworkspace-cf-token-denied");
     assert!(cf.records(&w.other_id).is_ok());
 }
 
 #[test]
-fn a_token_without_dns_edit_stops_on_the_token_row() {
+fn a_token_without_dns_edit_stops_on_the_token_row_before_anything_is_written() {
     let w = world();
     w.sim.add_zone_token("read-only", &["example.org"], false);
     let cf = client(&w, "read-only");
+    let stop = Connector::new(&cf).token(&plan(false)).unwrap_err();
+    assert_eq!((stop.step, stop.fix), (Step::Token, ConnectFix::TokenPermission));
+    assert_eq!(stop.words.get("right"), Some("Zone / DNS / Edit"));
+    assert!(at_host(&w).is_empty());
+}
+
+/// Where Cloudflare does not tell the right to change records, the token counts as good, and the first write says it.
+#[test]
+fn a_right_that_cloudflare_does_not_tell_is_seen_at_the_records() {
+    let w = world();
+    w.sim.add_zone_token("read-only", &["example.org"], false);
+    w.sim.say_nothing_about_dns();
+    let cf = client(&w, "read-only");
     let connector = Connector::new(&cf);
-    let zone = connector.token(&plan(false)).expect("it reads the zone");
+    let zone = connector.token(&plan(false)).expect("nothing speaks against it");
     let stop = connector.records(&plan(false), &zone).unwrap_err();
     assert_eq!((stop.step, stop.fix), (Step::Token, ConnectFix::TokenPermission));
     assert!(at_host(&w).is_empty());
