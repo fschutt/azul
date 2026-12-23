@@ -15,9 +15,11 @@
 //! - a button's text of more than 24 characters in English or 36 in German, for every key the
 //!   app's code hands to a button (`Button::create(label("key"))`, `primary(app, "key", ..)`);
 //! - one more key that names a line under a title or a button (`-note`, `-lead`, `-intro`,
-//!   `-subtitle`, `-hint`, `-help`, `-tagline`, `-explain`, `-blurb`, `-desc`, `-description`)
-//!   than [`EXPLAINERS`] counts for the catalog. The count only goes down: take a line out and
-//!   lower the number.
+//!   `-subtitle`, `-sub`, `-hint`, `-help`, `-about`, `-why`, `-tagline`, `-explain`, `-blurb`,
+//!   `-desc`, `-description`) than [`KNOWN`] counts for the catalog. The count only goes down:
+//!   take a line out, or put it behind the (?) (`-info`), and lower the number;
+//! - one more button, title or other label with an article ("Add the lines", "Den Server
+//!   löschen") than [`KNOWN`] counts for the catalog, English and German together.
 //!
 //! What it cannot know stands in `copy_allow.txt` with its reason, one line each: a sentence
 //! whose key ends in `-title`, the stop of an abbreviation, a short sentence among sentences. A
@@ -25,6 +27,7 @@
 //!
 //! The rules' own cases are in `src/copy_test.rs`; the cases of the list are here.
 
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
@@ -39,48 +42,48 @@ const RULE: &str =
 /// The allow-list: `file | key | rule | reason`, one per line, `#` for a comment.
 const ALLOW: &str = include_str!("copy_allow.txt");
 
-/// Every catalog, and how many of its keys name a line under a title or a button. The count only
-/// goes down.
-static EXPLAINERS: &[(&str, usize)] = &[
-    ("apps/azctl", 40),
-    ("apps/calculator", 3),
-    ("apps/calendar", 0),
-    ("apps/chat", 6),
-    ("apps/clock", 2),
-    ("apps/code", 4),
-    ("apps/companion", 5),
-    ("apps/contacts", 1),
-    ("apps/dashboard", 0),
-    ("apps/drive", 15),
-    ("apps/erp", 3),
-    ("apps/mail", 26),
-    ("apps/maps", 1),
-    ("apps/meet", 9),
-    ("apps/monitor", 2),
-    ("apps/music", 2),
-    ("apps/news", 3),
-    ("apps/notes", 3),
-    ("apps/paint", 1),
-    ("apps/password-manager", 17),
-    ("apps/pdf", 1),
-    ("apps/photo", 2),
-    ("apps/player", 10),
-    ("apps/reader", 1),
-    ("apps/review", 11),
-    ("apps/setup", 10),
-    ("apps/sheets", 0),
-    ("apps/show", 2),
-    ("apps/tasks", 2),
-    ("apps/term", 1),
-    ("apps/videocut", 3),
-    ("apps/workspace", 98),
-    ("apps/writer", 1),
-    ("apps/widgets", 1),
-    ("libs/appkit", 9),
-    ("libs/dav-ui", 0),
-    ("libs/forge-ui", 18),
-    ("libs/importer", 0),
-    ("libs/room-core", 0),
+/// Every catalog: its keys that name a line under a title or a button, and its buttons, titles and
+/// other labels with an article. Both numbers only go down.
+static KNOWN: &[Known] = &[
+    known("apps/azctl", 51, 903),
+    known("apps/calculator", 3, 0),
+    known("apps/calendar", 3, 4),
+    known("apps/chat", 6, 16),
+    known("apps/clock", 2, 0),
+    known("apps/code", 5, 9),
+    known("apps/companion", 6, 5),
+    known("apps/contacts", 2, 1),
+    known("apps/dashboard", 0, 0),
+    known("apps/drive", 22, 92),
+    known("apps/erp", 5, 3),
+    known("apps/mail", 27, 5),
+    known("apps/maps", 4, 3),
+    known("apps/meet", 9, 4),
+    known("apps/monitor", 2, 2),
+    known("apps/music", 2, 4),
+    known("apps/news", 3, 4),
+    known("apps/notes", 3, 2),
+    known("apps/paint", 2, 0),
+    known("apps/password-manager", 17, 11),
+    known("apps/pdf", 1, 0),
+    known("apps/photo", 3, 0),
+    known("apps/player", 12, 3),
+    known("apps/reader", 2, 1),
+    known("apps/review", 14, 16),
+    known("apps/setup", 11, 3),
+    known("apps/sheets", 1, 3),
+    known("apps/show", 3, 4),
+    known("apps/tasks", 4, 4),
+    known("apps/term", 2, 4),
+    known("apps/videocut", 4, 1),
+    known("apps/widgets", 1, 4),
+    known("apps/workspace", 71, 18),
+    known("apps/writer", 3, 0),
+    known("libs/appkit", 11, 0),
+    known("libs/dav-ui", 0, 0),
+    known("libs/forge-ui", 37, 11),
+    known("libs/importer", 0, 0),
+    known("libs/room-core", 0, 0),
 ];
 
 /// One finding in the tree.
@@ -102,6 +105,33 @@ struct Allowed {
     key: String,
     rule: String,
     why: String,
+}
+
+/// What the gate says a catalog holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Known {
+    catalog: &'static str,
+    /// Its keys that name a line under a title or a button.
+    explainers: usize,
+    /// Its buttons, titles and other labels with an article, English and German together.
+    articles: usize,
+}
+
+const fn known(catalog: &'static str, explainers: usize, articles: usize) -> Known {
+    Known {
+        catalog,
+        explainers,
+        articles,
+    }
+}
+
+/// What a catalog holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Counted {
+    catalog: String,
+    explainers: usize,
+    /// The labels with an article: language and key.
+    articles: Vec<String>,
 }
 
 /// What was read, so that a gate that read nothing does not pass.
@@ -257,31 +287,56 @@ fn judge(hits: &[Hit], allow: &[Allowed]) -> Vec<String> {
     wrong
 }
 
-/// What is wrong with the counts of the lines under titles and buttons: `counted` is what the
-/// catalogs hold, `known` what the gate says they hold.
-fn judge_explainers(counted: &[(String, usize)], known: &[(&str, usize)]) -> Vec<String> {
-    let mut wrong = Vec::new();
-    for (catalog, n) in counted {
-        match known.iter().find(|(name, _)| name == catalog) {
-            None => wrong.push(format!(
-                "{catalog} is a new catalog: add (\"{catalog}\", {n}) to EXPLAINERS, {n} being its keys that name a \
-                 line under a title or a button (0 is best)"
-            )),
-            Some((_, max)) if n > max => wrong.push(format!(
-                "{catalog} holds {n} keys that name a line under a title or a button, {max} are counted: say it in \
-                 the label, or leave it out"
-            )),
-            Some((_, max)) if n < max => wrong.push(format!(
-                "{catalog} holds {n} keys that name a line under a title or a button, {max} are counted: lower its \
-                 number in EXPLAINERS to {n}"
-            )),
-            Some(_) => {}
-        }
+/// What is wrong with one count of a catalog: `n` is what it holds, `max` what the gate says.
+fn judge_count(catalog: &str, n: usize, max: usize, what: &str, instead: &str) -> Option<String> {
+    match n.cmp(&max) {
+        Ordering::Greater => Some(format!(
+            "{catalog} holds {n} {what}, {max} are counted: {instead}"
+        )),
+        Ordering::Less => Some(format!(
+            "{catalog} holds {n} {what}, {max} are counted: lower its number in KNOWN to {n}"
+        )),
+        Ordering::Equal => None,
     }
-    for (name, _) in known {
-        if !counted.iter().any(|(catalog, _)| catalog == name) {
+}
+
+/// What is wrong with the counts of the lines under titles and of the labels with an article:
+/// `counted` is what the catalogs hold, `known` what the gate says they hold.
+fn judge_counts(counted: &[Counted], known: &[Known]) -> Vec<String> {
+    let mut wrong = Vec::new();
+    for c in counted {
+        let catalog = c.catalog.as_str();
+        let (lines, articles) = (c.explainers, c.articles.len());
+        let Some(k) = known.iter().find(|k| k.catalog == catalog) else {
             wrong.push(format!(
-                "{name} is in EXPLAINERS and has no resources/en.ftl: take it out"
+                "{catalog} is a new catalog: add known(\"{catalog}\", {lines}, {articles}) to KNOWN, its keys that name \
+                 a line under a title or a button and its labels with an article (0 is best)"
+            ));
+            continue;
+        };
+        wrong.extend(judge_count(
+            catalog,
+            lines,
+            k.explainers,
+            "keys that name a line under a title or a button",
+            "say it in the label, put it behind the (?), or leave it out",
+        ));
+        wrong.extend(judge_count(
+            catalog,
+            articles,
+            k.articles,
+            "buttons, titles and other labels with an article",
+            &format!(
+                "take the article out (\"Add DNS records\", not \"Add the lines\"). All of them: {}",
+                c.articles.join(", ")
+            ),
+        ));
+    }
+    for k in known {
+        if !counted.iter().any(|c| c.catalog == k.catalog) {
+            wrong.push(format!(
+                "{} is in KNOWN and has no resources/en.ftl: take it out",
+                k.catalog
             ));
         }
     }
@@ -302,17 +357,34 @@ fn no_catalog_of_the_apps_says_filler_or_ends_a_label_in_a_full_stop() {
     assert!(read.buttons > 300, "{read:?}");
 }
 
-/// The lines under titles and buttons are counted per catalog, and the count only goes down.
+/// The lines under titles and the labels with an article are counted per catalog, and the counts
+/// only go down.
 #[test]
-fn the_lines_under_titles_and_buttons_only_get_fewer() {
+fn the_lines_under_titles_and_the_articles_in_labels_only_get_fewer() {
     let base = workspace();
     let mut counted = Vec::new();
     for catalog in catalogs(&base) {
-        let file = format!("{catalog}/resources/en.ftl");
-        let text = fs::read_to_string(base.join(&file)).unwrap_or_else(|e| panic!("{file}: {e}"));
-        counted.push((catalog, copy::explainers(&copy::entries(&text))));
+        let keys = buttons(&base, &catalog);
+        let read = |name: &str| {
+            let file = format!("{catalog}/resources/{name}.ftl");
+            let text =
+                fs::read_to_string(base.join(&file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+            copy::entries(&text)
+        };
+        let (en, de) = (read("en"), read("de"));
+        let mut articles = Vec::new();
+        for (entries, lang, name) in [(&en, Lang::En, "en"), (&de, Lang::De, "de")] {
+            for key in copy::with_article(entries, lang, &keys) {
+                articles.push(format!("{name} {key}"));
+            }
+        }
+        counted.push(Counted {
+            explainers: copy::explainers(&en),
+            articles,
+            catalog,
+        });
     }
-    let wrong = judge_explainers(&counted, EXPLAINERS);
+    let wrong = judge_counts(&counted, KNOWN);
     assert!(wrong.is_empty(), "{RULE}\n{}", wrong.join("\n"));
 }
 
@@ -380,22 +452,37 @@ fn an_allow_list_line_names_a_rule_and_gives_a_reason() {
     assert!(wrong[0].ends_with("has no reason"), "{wrong:?}");
 }
 
+/// A catalog with that many lines under titles, and labels with an article.
+fn counted(catalog: &str, explainers: usize, articles: &[&str]) -> Counted {
+    Counted {
+        catalog: catalog.to_string(),
+        explainers,
+        articles: articles.iter().map(ToString::to_string).collect(),
+    }
+}
+
 #[test]
-fn one_line_more_and_one_line_fewer_are_both_seen() {
-    let known = [("apps/a", 2), ("apps/b", 0)];
-    let same = [("apps/a".to_string(), 2), ("apps/b".to_string(), 0)];
-    assert!(judge_explainers(&same, &known).is_empty());
-    let more = [("apps/a".to_string(), 3), ("apps/b".to_string(), 0)];
-    assert!(judge_explainers(&more, &known)[0].contains("say it in the label, or leave it out"));
-    let fewer = [("apps/a".to_string(), 1), ("apps/b".to_string(), 0)];
-    assert!(judge_explainers(&fewer, &known)[0].contains("lower its number in EXPLAINERS to 1"));
+fn one_more_and_one_fewer_are_both_seen() {
+    let list = [known("apps/a", 2, 1), known("apps/b", 0, 0)];
+    let b = || counted("apps/b", 0, &[]);
+    let same = [counted("apps/a", 2, &["en a-go"]), b()];
+    assert!(judge_counts(&same, &list).is_empty());
+    let more = [counted("apps/a", 3, &["en a-go", "de a-go"]), b()];
+    let wrong = judge_counts(&more, &list);
+    assert_eq!(wrong.len(), 2, "{wrong:?}");
+    assert!(wrong[0].contains("say it in the label"), "{wrong:?}");
+    assert!(wrong[1].ends_with("All of them: en a-go, de a-go"), "{wrong:?}");
+    let fewer = [counted("apps/a", 1, &[]), b()];
+    let wrong = judge_counts(&fewer, &list);
+    assert!(wrong[0].contains("lower its number in KNOWN to 1"), "{wrong:?}");
+    assert!(wrong[1].contains("lower its number in KNOWN to 0"), "{wrong:?}");
     let new = [
-        ("apps/a".to_string(), 2),
-        ("apps/b".to_string(), 0),
-        ("apps/c".to_string(), 4),
+        counted("apps/a", 2, &["en a-go"]),
+        b(),
+        counted("apps/c", 4, &[]),
     ];
-    assert!(judge_explainers(&new, &known)[0].contains("add (\"apps/c\", 4) to EXPLAINERS"));
-    let gone = [("apps/a".to_string(), 2)];
-    assert!(judge_explainers(&gone, &known)[0]
-        .contains("apps/b is in EXPLAINERS and has no resources/en.ftl"));
+    assert!(judge_counts(&new, &list)[0].contains("add known(\"apps/c\", 4, 0) to KNOWN"));
+    let gone = [counted("apps/a", 2, &["en a-go"])];
+    assert!(judge_counts(&gone, &list)[0]
+        .contains("apps/b is in KNOWN and has no resources/en.ftl"));
 }
