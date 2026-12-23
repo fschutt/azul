@@ -344,6 +344,14 @@ azmeet-notes-failed = Die Notizen konnten nicht gespeichert werden: { $why }
 azmeet-notes-no-folder = In dieser Sitzung werden keine Dateien gespeichert, daher können keine Notizen erstellt werden.
 azmeet-notes-not-saved = Die Notizen wurden erstellt, werden in dieser Sitzung aber nicht gespeichert.
 azmeet-notes-local-problem = Das Modell auf diesem Computer hat die Notizen nicht geschrieben, darum stehen dort die wichtigen Sätze. Grund: { $why }
+azmeet-files-not-saved = { $count ->
+    [one] 1 Datei konnte nicht gespeichert werden: { $why }
+   *[other] { $count } Dateien konnten nicht gespeichert werden: { $why }
+}
+azmeet-files-close-without = { $count ->
+    [one] 1 Datei ist nicht gespeichert. Noch einmal schließen, um ohne sie zu beenden.
+   *[other] { $count } Dateien sind nicht gespeichert. Noch einmal schließen, um ohne sie zu beenden.
+}
 azmeet-transcribe-title = Transkript
 
 # The call's window, the start page and the lobby.
