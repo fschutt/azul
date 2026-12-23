@@ -1,7 +1,7 @@
 //! Writes to the database of a site that go past every proxy of its network: a console, another program, a copy that was put back. What the apps write
 //! is known at once ([`crate::answers::written`]), so nothing that is kept has to be asked again because it got old; this is for the rest.
 //!
-//! Every kept answer is asked again in turn within ten minutes while the site has visitors ([`Answers::take_old`]): one that is another one, though
+//! Every kept answer is asked again in turn within ten minutes while the site has visitors ([`Answers::old`]): one that is another one, though
 //! nobody wrote its tables, was changed by somebody else. MySQL and MariaDB also say for each table when it was written last. A time that moved without
 //! a write that came through a proxy says the same within a minute; a table that an app wrote in between hides it, and then the turn finds it. TiDB
 //! has no such question for the user of one database.
@@ -142,7 +142,7 @@ impl Watch {
             }
             Ok(Looked::NoTimes | Looked::OldTimes | Looked::TooMany) => self.goes_in_turn(answers),
             // No answer this time: what was seen before stays, and the next look finds what was written since.
-            Err(RelayError::Busy { .. } | RelayError::Io(_) | RelayError::Timeout(_)) => {}
+            Err(RelayError::Busy { .. } | RelayError::Full(_) | RelayError::Io(_) | RelayError::Timeout(_)) => {}
             // This user may not ask, or the server says it in another way.
             Err(RelayError::BadConfig(_) | RelayError::BadRequest(_) | RelayError::Denied { .. } | RelayError::RateLimited { .. } | RelayError::Auth(_) | RelayError::Tls(_) | RelayError::Protocol(_) | RelayError::Backend(_)) => self.goes_in_turn(answers),
         }

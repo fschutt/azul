@@ -20,10 +20,15 @@ fn bed() -> Bed {
 }
 
 fn bed_as(version: &'static str) -> Bed {
+    bed_with(version, 4)
+}
+
+/// With a word of the owner about the number of connections.
+fn bed_with(version: &'static str, most: usize) -> Bed {
     let (dir, db, answers) = (TempDir::new("everybody"), db_as(version), Arc::new(Answers::new(1 << 20)));
     let dialer = Dialer::new("127.0.0.1", db.port, "real-user", Zeroizing::new("real password".into()), Some("wp"), &TlsMode::Disabled, Duration::from_secs(2)).unwrap();
     let told = Arc::clone(&answers);
-    let target = Arc::new(Target::new(dialer, false, 4, Duration::from_secs(2), Box::new(move |text| told.ran(text))).answering(Arc::clone(&answers)));
+    let target = Arc::new(Target::new(dialer, false, most, Duration::from_secs(2), Box::new(move |text| told.ran(text))).answering(Arc::clone(&answers)));
     attend(&target);
     let front = Front::open(&dir.path().join("relay").join("a.sock"), None, Zeroizing::new(PASSWORD.to_string()), Ok(target)).unwrap();
     until("what stands behind the tables is known", || answers.may_keep(&[]));
@@ -45,6 +50,12 @@ fn until(what: &str, mut check: impl FnMut() -> bool) {
 const OPTIONS: &str = "SELECT option_value FROM wp_options WHERE option_name = 'blogname' LIMIT 1";
 const POSTS: &str = "SELECT SQL_CALC_FOUND_ROWS ID FROM wp_posts LIMIT 0, 10";
 
+fn signed_in(front: &Front, user: &str) -> App {
+    let (app, said) = App::login(front, user, PASSWORD, Some("wp"), "mysql_native_password");
+    assert_eq!(said[0], 0, "{}", String::from_utf8_lossy(&said));
+    app
+}
+
 impl Bed {
     fn says(&self, start: &'static str, value: &'static str) {
         let mut says = self.db.says.lock().unwrap();
@@ -53,9 +64,7 @@ impl Bed {
     }
 
     fn app(&self, user: &str) -> App {
-        let (app, said) = App::login(&self.front, user, PASSWORD, Some("wp"), "mysql_native_password");
-        assert_eq!(said[0], 0, "{}", String::from_utf8_lossy(&said));
-        app
+        signed_in(&self.front, user)
     }
 
     /// What a page of WordPress asks, and the answers.
@@ -525,6 +534,91 @@ fn a_visitor_gets_a_connection_while_a_person_opens_a_page() {
     own.query("SELECT a FROM wp_y", 5);
     let (_visitor, said) = App::login(&bed.front, APP_USER, PASSWORD, Some("wp"), "mysql_native_password");
     assert_eq!(said[0], 0, "{}", String::from_utf8_lossy(&said));
+}
+
+/// There is more to ask again than there are connections, and somebody comes.
+#[test]
+fn a_page_waits_no_longer_than_one_question_while_the_kept_answers_are_asked_again() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let bed = bed_with("11.4.2-MariaDB-test", 3);
+    let slow: Vec<String> = (0..12).map(|n| format!("SELECT SLOW FROM wp_x WHERE id = {n}")).collect();
+    for _ in 0..2 {
+        let mut app = bed.app(EVERYBODY);
+        slow.iter().for_each(|text| drop(app.query(text, 5)));
+        app.send(COM_QUIT, b"");
+    }
+    assert_eq!(bed.answers.counts().entries, 12);
+    bed.db.slow.store(600, SeqCst);
+    let again = bed.answers.counts().again;
+    bed.answers.ran("UPDATE wp_x SET a = 1");
+    thread::sleep(Duration::from_millis(200));
+    let front = &bed.front;
+    let waits: Vec<Duration> = thread::scope(|scope| {
+        let pages: Vec<_> = (0..3)
+            .map(|_| {
+                scope.spawn(move || {
+                    let began = Instant::now();
+                    let _app = signed_in(front, APP_USER);
+                    let waited = began.elapsed();
+                    thread::sleep(Duration::from_millis(1_500));
+                    waited
+                })
+            })
+            .collect();
+        pages.into_iter().map(|page| page.join().unwrap()).collect()
+    });
+    assert!(waits.iter().all(|wait| *wait < Duration::from_millis(1_000)), "one question takes 600 ms: {waits:?}");
+    bed.db.slow.store(0, SeqCst);
+    until("the rest is asked again when the pages are gone", || bed.answers.counts().again >= again + 12);
+    let words = bed.front.target().unwrap().places.words().unwrap();
+    assert!(words.contains("a page waited") && words.contains("pool_max allows 3"), "{words}");
+}
+
+#[test]
+fn a_database_that_takes_ten_connections_serves_all_pages_with_them() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let bed = bed_with("11.4.2-MariaDB-test", 64);
+    bed.db.most.store(10, SeqCst);
+    let most = std::sync::atomic::AtomicUsize::new(0);
+    let (front, open) = (&bed.front, &bed.db.open);
+    thread::scope(|scope| {
+        for _ in 0..30 {
+            scope.spawn(|| {
+                let mut app = signed_in(front, APP_USER);
+                most.fetch_max(open.load(SeqCst), SeqCst);
+                assert_eq!(app.query("WAIT 100", 1)[0][0], 0);
+                app.send(COM_QUIT, b"");
+            });
+        }
+    });
+    let most = most.load(SeqCst);
+    assert!((6..=10).contains(&most), "{most} at the same time");
+    let words = bed.front.target().unwrap().places.words().unwrap();
+    assert!(words.contains("the database refused more than"), "{words}");
+    // It says nothing against the database.
+    assert!(!bed.front.target().unwrap().is_in_doubt());
+}
+
+/// The background gets no place here at all: the visitor holds the only one.
+#[test]
+fn what_a_visitor_asks_makes_the_kept_answer_new_for_everybody() {
+    let bed = bed_with("11.4.2-MariaDB-test", 1);
+    bed.says("SELECT option_value", "before");
+    for _ in 0..2 {
+        bed.page(EVERYBODY);
+    }
+    let mut visitor = bed.app(&format!("{APP_USER}.{}", super::super::front::VISITOR));
+    visitor.query("SET NAMES utf8mb4", 1);
+    visitor.query("SET SESSION sql_mode='NO_ZERO_DATE'", 1);
+    visitor.query("SELECT a FROM wp_y", 5);
+    bed.says("SELECT option_value", "after");
+    bed.answers.ran("UPDATE wp_options SET option_value = 'after'");
+    assert!(text_of(&visitor.query(OPTIONS, 5)).contains("after"));
+    let mut page = bed.app(EVERYBODY);
+    page.query("SET NAMES utf8mb4", 1);
+    page.query("SET SESSION sql_mode='NO_ZERO_DATE'", 1);
+    assert!(text_of(&page.query(OPTIONS, 5)).contains("after"), "the page has it without a connection");
+    assert_eq!(bed.answers.missed(), 0);
 }
 
 fn blog_name(bed: &Bed) -> String {
