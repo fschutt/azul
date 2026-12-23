@@ -73,6 +73,10 @@ pub enum Cause {
     TooOld,
     /// Another command works on this server.
     Busy,
+    /// Nobody who answered knows whether the visitors of the site have to sign in: it does not go out open.
+    AccessUnsure,
+    /// The visitors of the site have to sign in, and the server has no settings for it.
+    AccessMissing,
     /// This computer has no record of the server and cannot ask it.
     Stranger,
     /// A failure that ends a command and that no reader of a row acts on. Its word goes to scripts as it is, and a program that finds it treats
@@ -100,6 +104,8 @@ impl Cause {
             "secrets-may-stay" => Cause::SecretsStay,
             LOG_BROKEN => Cause::LogBroken,
             TOO_OLD => Cause::TooOld,
+            "access-unsure" => Cause::AccessUnsure,
+            "access-missing" => Cause::AccessMissing,
             other => Cause::Unlisted(other.to_string()),
         }
     }
@@ -137,6 +143,8 @@ impl answer::Cause for Cause {
             Cause::LogBroken => LOG_BROKEN,
             Cause::TooOld => TOO_OLD,
             Cause::Busy => "server-busy",
+            Cause::AccessUnsure => "access-unsure",
+            Cause::AccessMissing => "access-missing",
             Cause::Stranger => "unknown-server",
             Cause::Unlisted(code) => code,
         }
