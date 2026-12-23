@@ -142,15 +142,20 @@ fn says_hash(text: &[u8]) -> bool {
 }
 
 /// Where a text writes a hash as `integrity` has it.
-fn hashes_in(text: &[u8]) -> impl Iterator<Item = &[u8]> {
-    text.windows(7).filter(|part| [b"sha256-", b"sha384-", b"sha512-"].iter().any(|hash| part.eq_ignore_ascii_case(*hash)))
+fn hashes_in(text: &[u8]) -> impl Iterator<Item = usize> + '_ {
+    text.windows(7).enumerate().filter(|(_, part)| [b"sha256-", b"sha384-", b"sha512-"].iter().any(|hash| part.eq_ignore_ascii_case(*hash))).map(|(at, _)| at)
 }
 
-/// Whether a text has more hashes than styles and scripts that it names: one of them is of a file whose name stands elsewhere.
+/// The shortest hash has so many signs before its `=`.
+const HASH_SIGNS: usize = 43;
+
+/// Whether a text has more hashes than styles and scripts that it names: one of them is of a file whose name stands elsewhere. Only a hash that
+/// is written out counts, not the beginning of one that the program makes, and not a word with the same letters.
 fn hash_without_name(text: &[u8]) -> bool {
     let mut names = HashSet::new();
     names_in(text, &mut names);
-    hashes_in(text).count() > names.iter().filter(|name| ends(name, &[".css", ".js", ".mjs"])).count()
+    let written = |at: usize| text.get(at..at + HASH_SIGNS).is_some_and(|signs| signs.iter().all(|sign| sign.is_ascii_alphanumeric() || matches!(sign, b'+' | b'/')));
+    hashes_in(text).filter(|&at| written(at + 7)).count() > names.iter().filter(|name| ends(name, &[".css", ".js", ".mjs"])).count()
 }
 
 /// What npm writes about its packages: their hashes are of no file of the site.

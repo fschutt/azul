@@ -174,18 +174,23 @@ fn a_script_that_knows_hashes_keeps_the_texts_around_it() {
 #[test]
 fn php_that_knows_hashes_by_handle_keeps_its_theme() {
     let dir = TempDir::new("smaller-handle");
+    let hash = "aB3/".repeat(16);
+    let by_handle = format!("<?php $integrity = ['main' => 'sha384-{hash}'];");
+    let by_name = format!("<?php style('https://cdn.test/grid.min.css', ['integrity' => 'sha384-{hash}']);");
     let all = [
-        ("/wp-content/themes/a/inc/sri.php", "<?php $integrity = ['main' => 'sha384-x'];"),
+        ("/wp-content/themes/a/inc/sri.php", by_handle.as_str()),
         ("/wp-content/themes/a/js/main.js", "let a  =  1;"),
-        ("/wp-content/themes/b/functions.php", "<?php style('https://cdn.test/grid.min.css', ['integrity' => 'sha384-x']);"),
+        ("/wp-content/themes/b/functions.php", by_name.as_str()),
         ("/wp-content/themes/b/b.css", "a  {  }"),
-        ("/inc/sri.php", "<?php $integrity = ['main' => 'sha384-x'];"),
+        ("/wp-content/themes/c/pay.php", "<?php // integrity: WECHATPAY2-SHA256-RSA2048, 'sha256-' . $made"),
+        ("/wp-content/themes/c/c.css", "a  {  }"),
+        ("/inc/sri.php", by_handle.as_str()),
     ];
     let files = walked(&dir, &all);
     let mut out = Optimized::default();
     texts(&files, &Named::of(&files).unwrap(), &mut out).unwrap();
     let changed: Vec<&str> = out.changed.iter().map(|(path, _)| path.as_str()).collect();
-    assert_eq!(changed, ["/wp-content/themes/b/b.css"], "the hash of b is of a file elsewhere, and named beside it");
+    assert_eq!(changed, ["/wp-content/themes/b/b.css", "/wp-content/themes/c/c.css"], "the hash of b is of a file elsewhere and named beside it, and c has none");
 }
 
 #[test]
