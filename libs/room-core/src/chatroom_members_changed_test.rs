@@ -297,7 +297,7 @@ fn a_member_that_another_one_leaves_out_finds_out_and_can_register_again() {
     }
     assert_eq!(says(&ben, "without Ben"), 0);
     assert_eq!(ben.room.own_record(), OwnRecord::LeftOut);
-    assert_eq!(ben.room.left_out_by.keys().map(|d| ben.room.shown_name(d)).collect::<Vec<_>>(), ["Ada"], "whose word it is");
+    assert_eq!(ben.room.left_out_by.keys().map(|d| ben.room.shown_name(d)).collect::<Vec<_>>(), [format!("Ada ({})", &ada.me.device()[..8])], "whose word it is");
     assert_eq!(way_outs(&ben), [Some(WayOut::RegisterAgain)]);
     ben.room.take(WayOut::RegisterAgain);
     assert_eq!(ben.room.own_record(), OwnRecord::Fine);
@@ -583,4 +583,138 @@ fn a_message_whose_key_the_service_does_not_keep_stands_with_that_reason() {
     }
     assert_eq!(ada.room.standing(&sent.id), Standing::NotSent(NotSent::KeyNotKept));
     assert_eq!(way_outs(&ada), [Some(WayOut::SendAgain)]);
+}
+
+/// The copy of a key for Ben does not open. He says that a message is damaged, blames nobody, and makes a key for all of them.
+#[test]
+fn a_device_whose_copy_of_a_key_is_broken_makes_a_new_one_for_everybody() {
+    let (id, invite) = room();
+    let mut service = Service::new(&id, &invite);
+    let (mut ada, mut ben) = ada_and_ben(&mut service, &id, &invite);
+    ada.room.send(&ada.me, "lost", service.now);
+    settle(&mut ada, &mut service);
+    let keys = service.keys.len();
+    for (_, _, recipient, sealed) in &mut service.envelopes {
+        if recipient == ben.me.device() {
+            let at = sealed.len() / 2;
+            let other = if sealed.as_bytes()[at] == b'A' { "B" } else { "A" };
+            sealed.replace_range(at..=at, other);
+        }
+    }
+    for _ in 0..4 {
+        settle(&mut ben, &mut service);
+    }
+    assert_eq!((ben.room.unopened(), ben.room.own_record()), (Unopened { on_their_way: 0, damaged: 1 }, OwnRecord::Fine));
+    assert_eq!(service.keys.len(), keys + 1, "one new key");
+    settle(&mut ada, &mut service);
+    ada.room.send(&ada.me, "found", service.now);
+    settle(&mut ada, &mut service);
+    settle(&mut ben, &mut service);
+    assert_eq!((says(&ben, "lost"), says(&ben, "found")), (0, 1));
+}
+
+/// The service was set back to an earlier day: its numbers are lower than the ones this device has read.
+#[test]
+fn a_room_goes_on_with_a_service_that_was_set_back() {
+    let (id, invite) = room();
+    let mut service = Service::new(&id, &invite);
+    let (mut ada, ben, cleo) = three(&mut service, &id, &invite);
+    service.rows.remove(cleo.me.device());
+    service.rev = 1;
+    service.keys.clear();
+    service.envelopes.clear();
+    service.messages.clear();
+    let sent = ada.room.send(&ada.me, "still here", service.now).unwrap();
+    for _ in 0..6 {
+        service.now += 5000;
+        settle(&mut ada, &mut service);
+    }
+    assert_eq!(ada.room.standing(&sent.id), Standing::Sent);
+    assert_eq!(readers(&service, 0), linked(&[&ada, &ben]));
+}
+
+/// Ben gets the message over the connection first, and its copy in the log after that.
+#[test]
+fn the_line_goes_when_a_member_writes_for_this_device_again_whichever_way_it_comes() {
+    for over_the_connection_alone in [true, false] {
+        let (id, invite) = room();
+        let mut service = Service::new(&id, &invite);
+        let (mut ada, mut ben) = ada_and_ben(&mut service, &id, &invite);
+        settle(&mut ben, &mut service);
+        let ts = service.rows[ben.me.device()].body["ts"].as_u64().unwrap();
+        ada.room.departed.insert(ben.me.device().to_string(), ts);
+        service.rev += 1;
+        settle(&mut ada, &mut service);
+        ada.room.send(&ada.me, "without Ben", service.now);
+        settle(&mut ada, &mut service);
+        for _ in 0..4 {
+            settle(&mut ben, &mut service);
+        }
+        assert_eq!(ben.room.own_record(), OwnRecord::LeftOut);
+        ada.room.departed.clear();
+        service.rev += 1;
+        settle(&mut ada, &mut service);
+        let sent = ada.room.send(&ada.me, "and with him", service.now).unwrap();
+        settle(&mut ada, &mut service);
+        // Ben has the key, and the message not yet.
+        let mut keys_alone = watched(&ben, &service);
+        keys_alone["messages"] = json!([]);
+        keys_alone["next"] = json!(ben.room.seen().after);
+        ben.room.on_watched(&ben.me, 200, Some(keys_alone), service.now);
+        for mut record in ada.room.peer_records(&ada.me).into_iter().filter(|r| r.id == sent.id) {
+            record.handed = if over_the_connection_alone { Handed::New } else { Handed::History };
+            ben.room.take_record(&ben.me, record);
+        }
+        assert_eq!(says(&ben, "and with him"), 1);
+        if !over_the_connection_alone {
+            assert_eq!(ben.room.own_record(), OwnRecord::LeftOut, "one from before says nothing about now");
+            settle(&mut ben, &mut service);
+        }
+        assert_eq!(ben.room.own_record(), OwnRecord::Fine, "over the connection alone: {over_the_connection_alone}");
+    }
+}
+
+/// A picture is too large for the service, and everybody it is for has it: it is not reported as not sent because of a broken device.
+#[test]
+fn a_large_message_everybody_has_stays_sent_while_a_device_is_not_accepted() {
+    let (id, invite) = room();
+    let mut service = Service::new(&id, &invite);
+    let (mut ada, mut ben, cleo) = three(&mut service, &id, &invite);
+    break_the_second_half(&mut service, cleo.me.device());
+    settle(&mut ada, &mut service);
+    ada.room.set_linked(linked(&[&ben]));
+    let mut large = Entry::message("a picture", None, 0);
+    large.files = vec![crate::entry::Attachment {
+        name: String::from("picture.png"),
+        size: 60_000,
+        data: "AAAA".repeat(20_000),
+        ..crate::entry::Attachment::default()
+    }];
+    let sent = ada.room.send_entry(&ada.me, large, service.now).unwrap();
+    settle(&mut ada, &mut service);
+    for record in ada.room.peer_records(&ada.me) {
+        ben.room.take_record(&ben.me, record);
+    }
+    ada.room.confirm(&ada.me, ben.me.device(), &[sent.id.clone()]);
+    settle(&mut ada, &mut service);
+    assert_eq!((ada.room.standing(&sent.id), says(&ada, "a picture")), (Standing::Sent, 1));
+    assert!(service.messages.iter().all(|m| m["id"] != json!(sent.id)));
+}
+
+/// The refused record is not given to somebody who asks for what it lacks.
+#[test]
+fn a_refused_record_is_not_handed_on() {
+    let (id, invite) = room();
+    let mut service = Service::new(&id, &invite);
+    let (mut ada, _, cleo) = three(&mut service, &id, &invite);
+    ada.room.set_linked(linked(&[]));
+    let sent = ada.room.send(&ada.me, "without Cleo", service.now).unwrap();
+    assert!(ada.room.peer_records(&ada.me).iter().any(|r| r.id == sent.id), "harness: Ada holds it");
+    remove(&mut service, cleo.me.device());
+    post_and_be_refused(&mut ada, &mut service);
+    let lacks = |ada: &Device| ada.room.missing_for(&cleo.room.have()).into_iter().find(|r| r.id == sent.id);
+    assert_eq!(lacks(&ada), None);
+    settle(&mut ada, &mut service);
+    let handed = lacks(&ada).expect("the one of the log");
+    assert_eq!(json!(handed.key_id), service.messages.last().unwrap()["key_id"]);
 }

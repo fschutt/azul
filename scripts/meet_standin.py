@@ -530,6 +530,9 @@ class Service:
             raise Refuse(401, "bad_key_signature")
         if len(members) > self.limits["members"]:
             raise Refuse(409, "room_full", limit=self.limits["members"])
+        # one sealed copy for each of the members, as the service wants it
+        if sorted(str(e.get("recipient", "")) for e in body.get("envelopes", [])) != sorted(str(m) for m in members):
+            raise Refuse(400, "invalid_key")
         for envelope in body.get("envelopes", []):
             if len(str(envelope.get("sealed", ""))) > MAX_SEALED_CHARS:
                 raise Refuse(400, "invalid_sealed", limit=MAX_SEALED_CHARS)

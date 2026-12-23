@@ -167,7 +167,7 @@ class AllRoomsInOneRequest(unittest.TestCase):
                       "proof": invite.sign(standin.proof_input(room, device.id, dh))}
             self.assertEqual(self.client.call("PUT", "/rooms/%s/members/%s" % (room, device.id), record, device)[0], 200)
         members = sorted(d.id for d in devices)
-        key = {"key_id": "a" * 32, "epoch": 1, "members": members, "envelopes": [],
+        key = {"key_id": "a" * 32, "epoch": 1, "members": members, "envelopes": [{"recipient": m, "sealed": "c2VhbGVk"} for m in members],
                "sig": devices[0].sign(standin.key_input(room, "a" * 32, 1, members))}
         self.assertEqual(self.client.call("POST", "/rooms/%s/keys" % room, key, devices[0])[0], 201)
         return room
@@ -263,7 +263,7 @@ class AllRoomsInOneRequest(unittest.TestCase):
 
     def key(self, room, device, key_id, *members):
         listed = sorted(d.id for d in members)
-        key = {"key_id": key_id, "epoch": 1, "members": listed, "envelopes": [],
+        key = {"key_id": key_id, "epoch": 1, "members": listed, "envelopes": [{"recipient": m, "sealed": "c2VhbGVk"} for m in listed],
                "sig": device.sign(standin.key_input(room, key_id, 1, listed))}
         self.assertEqual(self.client.call("POST", "/rooms/%s/keys" % room, key, device)[0], 201)
 
