@@ -11471,7 +11471,7 @@ fn params_dom(params: &serde_json::Value) -> azul_core::dom::DomId {
 }
 
 #[cfg(feature = "std")]
-fn reject_unknown_params(
+pub(super) fn reject_unknown_params(
     op: &str,
     params: &serde_json::Value,
     allowed: &[&str],
