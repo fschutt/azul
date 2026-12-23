@@ -227,6 +227,14 @@ impl Shared {
         self.hub.get()
     }
 
+    /// Everything that is kept of the site is old for a reason that no request of the app tells; `mark` marks it here ([`Hub::everything_changed`]).
+    pub(crate) fn everything_changed(&self, mark: impl FnOnce()) {
+        match self.hub() {
+            Some(hub) => hub.everything_changed(&self.app_name().unwrap_or_else(|| self.kept.host().to_string()), mark),
+            None => mark(),
+        }
+    }
+
     /// Has the loop of the site look at once.
     pub fn nudge(&self) {
         self.nudges.fetch_add(1, Ordering::Relaxed);

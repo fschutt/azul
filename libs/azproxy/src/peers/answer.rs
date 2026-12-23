@@ -1,5 +1,5 @@
-//! The side of a link that answers: another server of the network asks how this one stands, says that a site was written to, or passes a
-//! request of an app. What it passes runs here or is refused; it is never passed on.
+//! The side of a link that answers: another server of the network asks how this one stands, says what changed there, asks for a page, or passes
+//! a request of an app. What it passes runs here or is refused; it is never passed on.
 
 use std::{
     cell::{Cell, RefCell},
@@ -20,6 +20,8 @@ use super::{
     channel::{self, Channel, Kind, MOST_QUESTION, PIECE},
     health,
     hub::Hub,
+    neighbour,
+    numbers::Word,
     pass::{run_here, status_of, Refused},
     peer::{lock, HANDSHAKE_TIME},
 };
@@ -134,6 +136,25 @@ fn answer(hub: &Arc<Hub>, channel: &mut Channel, question: &str, limits: &Limits
                 hub.heard(&peer, app, boot, writes);
             }
             say(channel, "ok", b"", "")
+        }
+        // Each server speaks for itself alone.
+        ["changed", _, _, _, _] => match Word::parse(question).filter(|word| *word.origin == *channel.peer) {
+            Some(word) => {
+                hub.hear(&word);
+                say(channel, "ok", b"", "")
+            }
+            None => say(channel, "no", b"", ""),
+        },
+        ["missed", boot, first, last] => match (boot.parse(), first.parse(), last.parse()) {
+            (Ok(boot), Ok(first), Ok(last)) => match hub.missed_by(boot, first, last).filter(|_| hub.shares_apps()) {
+                Some(word) => say(channel, "ok", word.text().as_bytes(), ""),
+                None => say(channel, "gone", b"", ""),
+            },
+            _ => say(channel, "no", b"", ""),
+        },
+        ["page", host, words @ ..] => {
+            let (first, body) = neighbour::words(hub.page_for(host, words, rest));
+            say(channel, first, &body, "")
         }
         ["written", boot] => {
             if let Ok(boot) = boot.parse() {
