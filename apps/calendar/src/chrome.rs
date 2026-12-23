@@ -1472,7 +1472,7 @@ extern "C" fn on_server_save(mut data: RefAny, mut info: CallbackInfo) -> Update
     let app = data.clone();
     with_state(&mut data, |s| {
         let typed = s.server_text.trim();
-        if typed.is_empty() || typed.eq_ignore_ascii_case(meet_rooms::SERVER_OFF) {
+        if (typed.is_empty() && !s.server.is_empty()) || typed.eq_ignore_ascii_case(meet_rooms::SERVER_OFF) {
             // none from now on; the links that wait stay as they are
             s.save_setting(&settings::meeting_server_line(meet_rooms::SERVER_OFF));
             eprintln!("[azcalendar] meeting server: none");
@@ -1487,7 +1487,7 @@ extern "C" fn on_server_save(mut data: RefAny, mut info: CallbackInfo) -> Update
         };
         s.save_setting(&settings::meeting_server_line(&server));
         eprintln!("[azcalendar] meeting server: {server}");
-        crate::move_links(s, &server, |_| true);
+        crate::move_links(s, &server);
         s.server = server.clone();
         s.server_text = server;
         s.server_error.clear();

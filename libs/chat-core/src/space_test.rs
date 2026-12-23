@@ -209,5 +209,6 @@ fn only_the_link_of_a_meeting_is_one() {
 fn a_conversation_kept_before_the_flag_counts_as_not_registered() {
     let kept = r#"{"id":"r1","kind":"channel","title":"general"}"#;
     let space: Space = serde_json::from_str(kept).expect("an older file is read");
-    assert!(!space.registered);
+    assert_eq!(space.registered, "");
+    assert!(!serde_json::to_string(&space).expect("text").contains("registered"));
 }
