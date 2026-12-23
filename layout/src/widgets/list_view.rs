@@ -871,8 +871,9 @@ impl ListView {
             row_style = stacked(row_style, &windowed_row_extra(row_px));
         }
         let stripe_style = stacked(row_style.clone(), &look.row_alternate);
-        let selected_style = stacked(row_style.clone(), &look.row_selected);
-        let selected_stripe_style = stacked(stripe_style.clone(), &look.row_selected);
+        let selected = [look.row_selected.as_slice(), &decl::selected_mark()].concat();
+        let selected_style = stacked(row_style.clone(), &selected);
+        let selected_stripe_style = stacked(stripe_style.clone(), &selected);
         let cell_style = part(CELL_BASE, &look.cell);
         // The last column closes the table: its title and its cells carry no
         // separator on their right.
