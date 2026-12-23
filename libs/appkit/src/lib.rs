@@ -163,11 +163,13 @@ pub mod oauth_clients;
 pub mod options;
 pub mod qr;
 pub mod rail_budget_rules;
+pub mod sample;
 pub mod settings;
 pub mod shared_endpoint;
 pub mod shortcuts;
 pub mod sidebar_rules;
 pub mod spelling_rules;
+pub mod this_computer;
 pub mod size_class_rules;
 pub mod tool_groups;
 pub mod update;
@@ -234,6 +236,8 @@ pub mod shared_folder;
 pub mod scrub;
 #[cfg(feature = "look")]
 pub mod l10n;
+#[cfg(feature = "look")]
+pub mod help;
 #[cfg(feature = "look")]
 pub mod look;
 #[cfg(feature = "look")]

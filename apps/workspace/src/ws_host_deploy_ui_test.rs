@@ -7,7 +7,7 @@ use azworkspace_core::{
     networks_sample::{sample_world, SAMPLE_SECONDS},
     pages_backend_fake::{FakePages, Health},
     pages::PageRow,
-    pages_net::ProxyReport,
+    pages_net::{PageTrouble, ProxyReport},
 };
 
 use super::*;
@@ -216,6 +216,24 @@ fn what_a_server_reported_is_one_line() {
     assert!(line.contains("v4") && line.contains("v5, v6") && line.contains("25"), "{line}");
     let bare = ProxyReport { proxy: "p".to_string(), reachable: true, ..ProxyReport::default() };
     assert!(report_line(&bare).contains('-'), "no live version: a dash");
+}
+
+#[test]
+fn what_does_not_work_on_a_server_stands_under_its_line_and_is_a_chip_of_the_row() {
+    let _words = crate::l10n::in_english();
+    let (mut ws, _machines) = window();
+    let id = page_id(&ws, "Company site");
+    let page = ws.workspace.pages.list.iter_mut().find(|p| p.id == id).unwrap();
+    for report in &mut page.reports {
+        report.reachable = true;
+        report.troubles = vec![PageTrouble::Job { name: "backup".to_string(), note: "failed: exit code 1".to_string() }];
+    }
+    assert!(!page.reports.is_empty());
+    let dom = part_of(&ws, "Company site");
+    assert_ids(&dom, &["workspace-page-trouble-0-0"], &["workspace-page-trouble-0-1"]);
+    let said = said_on(&dom);
+    assert!(said.contains("backup") && said.contains("exit code 1"), "{said}");
+    assert!(said_on(&pieces::column("", ws_deploy_ui::chips(&row_of(&ws, "Company site")))).contains("problem"));
 }
 
 // ---- the sheets ----

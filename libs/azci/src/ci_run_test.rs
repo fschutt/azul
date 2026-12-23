@@ -13,6 +13,8 @@ use crate::{
     check::check,
     ci_cache::Recalled,
     dircache::Hit,
+    end::tests::{report, report_with},
+    end::{Agreed, Cause, StepEnd},
     job::{Spec, State, Status},
     workflow::{self, Options},
 };
@@ -66,7 +68,7 @@ struct Memo {
 
 impl Memo {
     fn knows(&self, node: &str, id: &str, run: u64) {
-        let recalled = Recalled { run: c(run), job: Some(c(run + 1)), art: None, seconds: 9 };
+        let recalled = Recalled { run: c(run), job: Some(c(run + 1)), art: None, seconds: 9, basis: Basis::default() };
         self.known.borrow_mut().insert((node.to_string(), format!("print-{id}")), recalled);
     }
 }
@@ -83,7 +85,7 @@ impl Memory for Memo {
 
     fn remember(&self, node: &str, entry: &Entry, done: &Done) {
         if let Some(print) = &entry.print {
-            let recalled = Recalled { run: c(1000), job: done.job, art: done.art.clone(), seconds: done.seconds };
+            let recalled = Recalled { run: c(1000), job: done.job, art: done.art.clone(), seconds: done.seconds, basis: done.basis };
             self.known.borrow_mut().insert((node.to_string(), print.clone()), recalled);
         }
     }
@@ -135,10 +137,11 @@ const FLOW: &str = "jobs:
 
 fn planned(text: &str) -> Vec<Entry> {
     let workflow = workflow::read(text, "w.yml", &Options::default()).unwrap();
-    let catalogue = sample();
-    let report = check(&workflow, &catalogue, None);
+    let (catalogue, listing) = (sample(), Listing::new(Path::new(".")));
+    let mut report = check(&workflow, &catalogue, None);
+    without_what_stays_out(&workflow, &mut report, &listing);
     let verdicts = verdict::judge(&workflow, &report, &apt::Table::builtin(), &catalogue, None);
-    entries_of(Path::new("w.yml"), &workflow, &report, &verdicts, &catalogue, &Listing::new(Path::new(".")))
+    entries_of(Path::new("w.yml"), &workflow, &report, &verdicts, &catalogue, &listing)
 }
 
 fn fate<'a>(entries: &'a [Entry], id: &str) -> &'a Fate {
@@ -150,11 +153,11 @@ fn each_job_is_run_left_out_or_blocked_and_says_why() {
     let entries = planned(FLOW);
     assert_eq!(fate(&entries, "build"), &Fate::Run);
     assert_eq!(fate(&entries, "test"), &Fate::Run);
-    let Fate::Skip(why) = fate(&entries, "publish") else { panic!("{:?}", fate(&entries, "publish")) };
-    assert!(why.contains("publishes") && why.contains("step 1"), "{why}");
+    // a step that publishes does not take its job with it: the job runs, and its verdict says what was left out
+    assert_eq!(fate(&entries, "publish"), &Fate::Run);
     let Fate::Block(why) = fate(&entries, "mac") else { panic!("{:?}", fate(&entries, "mac")) };
     assert!(why.contains("runs on macOS") && why.contains("node of that system"), "{why}");
-    let Fate::Lane(why) = fate(&entries, "secret") else { panic!("{:?}", fate(&entries, "secret")) };
+    let Fate::LeaveOut(Cause::OnlyOnGitHub, why) = fate(&entries, "secret") else { panic!("{:?}", fate(&entries, "secret")) };
     assert!(why.starts_with("GitHub-only") && why.contains("step 1") && why.contains("DEPLOY_TOKEN"), "{why}");
     let Fate::Skip(why) = fate(&entries, "gone") else { panic!("{:?}", fate(&entries, "gone")) };
     assert!(why.contains("`if:` is false"), "{why}");
@@ -166,7 +169,7 @@ fn each_job_is_run_left_out_or_blocked_and_says_why() {
 fn a_blocked_or_left_out_job_never_has_an_empty_reason() {
     for entry in planned(FLOW) {
         match &entry.fate {
-            Fate::Skip(why) | Fate::Lane(why) | Fate::Block(why) => assert!(why.len() > 10, "{}: {why:?}", entry.id),
+            Fate::Skip(why) | Fate::LeaveOut(_, why) | Fate::Block(why) => assert!(why.len() > 10, "{}: {why:?}", entry.id),
             Fate::Run => {}
         }
     }
@@ -242,8 +245,8 @@ fn a_job_that_waits_for_one_that_is_left_out_is_left_out_in_the_dry_plan() {
     let mut entries = vec![entry("a", &[]), entry("b", &["a"]), entry("c", &["b"])];
     entries[0].fate = Fate::Skip("its `if:` is false for this event".to_string());
     let fates = effective(&entries);
-    assert_eq!(fates[1], Fate::Skip("it needs a, which was left out".to_string()));
-    assert_eq!(fates[2], Fate::Skip("it needs b, which was left out".to_string()));
+    assert_eq!(fates[1], Fate::Skip("it needs a, which was skipped".to_string()));
+    assert_eq!(fates[2], Fate::Skip("it needs b, which was skipped".to_string()));
     // a job that always runs is not left out
     entries[1].always = true;
     assert_eq!(effective(&entries)[1], Fate::Run);
@@ -281,7 +284,7 @@ impl Running for FakeRun {
             return None;
         }
         self.log.borrow_mut().live -= 1;
-        Some(Done { end: self.end.clone(), seconds: 3, job: Some(c(7)), node: String::new(), note: String::new(), cache: String::new(), art: None })
+        Some(Done { seconds: 3, job: Some(c(7)), ..Done::without_running(self.end.clone()) })
     }
 }
 
@@ -299,6 +302,16 @@ impl Launcher for Fake {
         let end = if self.fail.contains(&entry.id.as_str()) { Final::Failed("step 2 cargo test".to_string()) } else { Final::Passed };
         Ok(Box::new(FakeRun { log: self.log.clone(), left: self.ticks, end }))
     }
+}
+
+/// The exit code of a run with these jobs and nothing else.
+fn code_of(done: &[Done]) -> u8 {
+    end::judge(done.iter().flat_map(|one| one.end.parts("a", &one.without))).exit_code()
+}
+
+/// The summary of such a run.
+fn doc_of(run: Code, entries: &[Entry], done: &[Done], seconds: u64) -> Value {
+    summary_json(run, "ci:push", entries, done, &verdict_of(entries, done, []), &[], &[], seconds)
 }
 
 fn go(entries: &[Entry], slots: usize, fail: &[&'static str]) -> (Vec<Done>, Rc<RefCell<Log>>) {
@@ -342,17 +355,62 @@ fn a_job_that_needs_a_failed_job_is_left_out_unless_it_always_runs() {
     let (done, log) = go(&entries, 4, &["build"]);
     assert_eq!(done[0].end, Final::Failed("step 2 cargo test".to_string()));
     assert_eq!(done[1].end, Final::Skipped("it needs build, which failed".to_string()));
-    assert_eq!(done[2].end, Final::Skipped("it needs test, which was left out".to_string()));
+    assert_eq!(done[2].end, Final::Skipped("it needs test, which was skipped".to_string()));
     assert_eq!(done[3].end, Final::Passed);
     assert_eq!(log.borrow().started, ["build", "cleanup"]);
 }
 
+/// A job that left out its step `actions/deploy-pages`, among jobs that pass.
+struct Deploys(Fake);
+struct LeavesPages(Box<dyn Running>, Vec<Left>);
+
+impl Running for LeavesPages {
+    fn poll(&mut self) -> Option<Done> {
+        let mut done = self.0.poll()?;
+        done.judge_again(|left| left.append(&mut self.1));
+        Some(done)
+    }
+}
+
+impl Launcher for Deploys {
+    fn start(&mut self, entry: &Entry, needed: &[String]) -> Result<Box<dyn Running>, String> {
+        let started = self.0.start(entry, needed)?;
+        let agreed = match entry.id.as_str() {
+            "deploy" => Agreed::No,
+            "agreed" => Agreed::InAzciJson,
+            _ => return Ok(started),
+        };
+        Ok(Box::new(LeavesPages(started, vec![Left { number: Some(1), step: "Deploy".to_string(), cause: Cause::DeploysPages, what: "actions/deploy-pages".to_string(), agreed }])))
+    }
+}
+
 #[test]
-fn a_job_that_does_not_start_is_failed_with_the_reason() {
+fn a_job_behind_the_deploy_of_the_pages_does_not_look_at_the_old_ones() {
+    let mut gate = entry("gate", &["build", "deploy"]);
+    gate.always = true;
+    let entries = vec![entry("build", &[]), entry("deploy", &["build"]), entry("smoke", &["deploy"]), entry("after", &["smoke"]), gate, entry("agreed", &["build"]), entry("look", &["agreed"])];
+    let log = Rc::new(RefCell::new(Log::default()));
+    let mut fake = Deploys(Fake { name: "here", log: log.clone(), ticks: 1, fail: Vec::new() });
+    let mut nodes = [Node { name: "here".to_string(), slots: 4, launcher: &mut fake }];
+    let mut done = drive(&entries, &mut nodes, &|_, _| 0, &Memo::default(), true, &mut || {});
+    let waits = |of: &str| Final::LeftOut(Cause::NeedsLeftOut, format!("it needs {of}, whose pages are not deployed while jobs run"));
+    assert_eq!(log.borrow().started, ["build", "deploy", "agreed"]);
+    assert_eq!((&done[2].end, &done[4].end, &done[6].end), (&waits("deploy"), &waits("deploy"), &waits("agreed")));
+    assert_eq!(done[3].end, Final::LeftOut(Cause::NeedsLeftOut, "it needs smoke, which was left out".to_string()));
+    // the pages go out after all: the job that deploys them passed, and the run is still no pass
+    done[1].judge_again(|left| left.clear());
+    assert_eq!(done[1].end, Final::Passed);
+    let verdict = end::judge(entries.iter().zip(&done).flat_map(|(entry, done)| done.end.parts(&entry.id, &done.without)));
+    assert_eq!(verdict.exit_code(), end::LEFT_OUT_EXIT);
+}
+
+#[test]
+fn a_job_that_does_not_start_could_not_run_and_says_why() {
     let entries = vec![entry("nostart", &[]), entry("after", &["nostart"])];
     let (done, _) = go(&entries, 2, &[]);
-    assert_eq!(done[0].end, Final::Failed("it did not start: no wasmer".to_string()));
-    assert_eq!(done[1].end.word(), "skipped");
+    assert_eq!(done[0].end, Final::Blocked("it did not start: no wasmer".to_string()));
+    // GitHub would have run both
+    assert_eq!(done[1].end, Final::Blocked("it needs nostart, which could not run".to_string()));
 }
 
 #[test]
@@ -390,17 +448,17 @@ fn left_out_and_blocked_jobs_stay_unstarted() {
 #[test]
 fn a_job_that_only_github_runs_and_the_jobs_after_it_end_the_run_with_exit_3() {
     let mut lane = entry("scan", &[]);
-    lane.fate = Fate::Lane("GitHub-only: step 1 `uses: vendor/scan@v1`: a marketplace action".to_string());
+    lane.fate = Fate::LeaveOut(Cause::OnlyOnGitHub, "GitHub-only: step 1 `uses: vendor/scan@v1`: a marketplace action".to_string());
     let entries = vec![lane, entry("deploy", &["scan"]), entry("lint", &[])];
     let (done, log) = go(&entries, 2, &[]);
-    assert!(matches!(&done[0].end, Final::Lane(why) if why.contains("marketplace action")), "{:?}", done[0].end);
-    assert_eq!(done[1].end, Final::Lane("it needs scan, which was left out".to_string()));
+    assert!(matches!(&done[0].end, Final::LeftOut(Cause::OnlyOnGitHub, why) if why.contains("marketplace action")), "{:?}", done[0].end);
+    assert_eq!(done[1].end, Final::LeftOut(Cause::NeedsLeftOut, "it needs scan, which was left out".to_string()));
     assert_eq!(done[2].end, Final::Passed);
     assert_eq!(log.borrow().started, ["lint"]);
-    assert_eq!(done[0].end.word(), "skipped");
-    assert_eq!(exit_code(&done), 3);
+    assert_eq!(done[0].end.word(), "left out");
+    assert_eq!(code_of(&done), 3);
     let fates = effective(&entries);
-    assert!(matches!(&fates[1], Fate::Lane(why) if why == "it needs scan, which was left out"), "{:?}", fates[1]);
+    assert!(matches!(&fates[1], Fate::LeaveOut(Cause::NeedsLeftOut, why) if why == "it needs scan, which was left out"), "{:?}", fates[1]);
 }
 
 #[test]
@@ -411,12 +469,12 @@ fn a_job_left_out_by_its_workflow_keeps_the_exit_code_at_0() {
     let (done, _) = go(&entries, 2, &[]);
     assert_eq!(done[0].end.word(), "skipped");
     assert_eq!(done[1].end.word(), "skipped");
-    assert_eq!(exit_code(&done), 0);
+    assert_eq!(code_of(&done), 0);
     let mut failed_and_lane = done.clone();
-    failed_and_lane[2] = Done::without_running(Final::Lane("only GitHub runs it".to_string()));
-    assert_eq!(exit_code(&failed_and_lane), 3);
+    failed_and_lane[2] = Done::without_running(Final::LeftOut(Cause::OnlyOnGitHub, "only GitHub runs it".to_string()));
+    assert_eq!(code_of(&failed_and_lane), 3);
     failed_and_lane[1] = Done::without_running(Final::Failed("exit 1".to_string()));
-    assert_eq!(exit_code(&failed_and_lane), 1);
+    assert_eq!(code_of(&failed_and_lane), 1);
 }
 
 #[test]
@@ -509,9 +567,9 @@ fn an_unchanged_job_takes_no_slot() {
 fn finished() -> (Vec<Entry>, Vec<Done>) {
     let entries = vec![entry("build", &[]), entry("test", &["build"]), entry("deploy", &[]), entry("mac", &[])];
     let done = vec![
-        Done { end: Final::Passed, seconds: 41, job: Some(c(214)), node: "here".to_string(), note: "(approximated)".to_string(), cache: "tools 2, 0 fetched".to_string(), art: None },
-        Done { end: Final::Failed("step 3 cargo test: exit 101".to_string()), seconds: 140, job: Some(c(215)), node: "here".to_string(), note: String::new(), cache: String::new(), art: None },
-        Done::without_running(Final::Skipped("GitHub-only: step 4 `echo ${{ secrets.T }}`: reads the secret T".to_string())),
+        Done { seconds: 41, job: Some(c(214)), node: "here".to_string(), basis: Basis { approximated: true, ..Basis::default() }, cache: "tools 2, 0 fetched".to_string(), ..Done::without_running(Final::Passed) },
+        Done { seconds: 140, job: Some(c(215)), node: "here".to_string(), ..Done::without_running(Final::Failed("step 3 cargo test: exit 101".to_string())) },
+        Done::without_running(Final::LeftOut(Cause::OnlyOnGitHub, "GitHub-only: step 4 `echo ${{ secrets.T }}`: reads the secret T".to_string())),
         Done::without_running(Final::Blocked("it runs on macOS: that needs a node of that system".to_string())),
     ];
     (entries, done)
@@ -526,9 +584,9 @@ fn the_summary_has_a_line_for_each_job_with_its_reason_and_ends_with_the_counts(
     assert!(lines[1].starts_with("  build   passed ") && lines[1].contains("41 s") && lines[1].contains(&format!("job {} on here", c(214))) && lines[1].contains("(approximated)"), "{}", lines[1]);
     assert!(lines[1].ends_with("[tools 2, 0 fetched]"), "the caches of the job are on its line: {}", lines[1]);
     assert!(lines[2].contains("failed") && lines[2].contains("2 m 20 s") && lines[2].contains(&format!("step 3 cargo test: exit 101  (azci logs {})", c(215))), "{}", lines[2]);
-    assert!(lines[3].contains("skipped") && lines[3].contains("reads the secret T"), "{}", lines[3]);
+    assert!(lines[3].contains("left out") && lines[3].contains("reads the secret T"), "{}", lines[3]);
     assert!(lines[4].contains("blocked") && lines[4].contains("node of that system"), "{}", lines[4]);
-    assert_eq!(lines[5], "1 passed, 0 unchanged, 1 failed, 1 skipped, 1 blocked in 2 m 30 s");
+    assert_eq!(lines[5], "1 passed, 0 unchanged, 1 failed, 0 skipped, 1 blocked, 1 left out in 2 m 30 s");
     assert_eq!(lines.len(), 6, "{text}");
 }
 
@@ -537,7 +595,7 @@ fn the_summary_of_a_run_with_a_blocked_job_ends_with_the_counts() {
     let (entries, mut done) = finished();
     done[1] = Done { end: Final::Passed, seconds: 5, job: Some(c(216)), ..Done::without_running(Final::Passed) };
     let text = summary(c(8), "ci:pr", &entries, &done, 2, 50);
-    assert!(text.ends_with("1 blocked in 50 s"), "{text}");
+    assert!(text.ends_with("1 blocked, 1 left out in 50 s"), "{text}");
     let (entries, done) = (vec![entry("a", &[])], vec![Done { seconds: 1, job: Some(c(1)), node: "here".to_string(), ..Done::without_running(Final::Passed) }]);
     assert!(!summary(c(9), "ci:push", &entries, &done, 2, 1).contains("Next:"));
 }
@@ -545,10 +603,9 @@ fn the_summary_of_a_run_with_a_blocked_job_ends_with_the_counts() {
 #[test]
 fn a_step_name_with_an_escape_sequence_reaches_the_summary_as_plain_text() {
     let clip = "\u{1b}]52;c;aGVsbG8=\u{7}";
-    let report = serde_json::json!({"steps": [{"n": 3, "label": format!("deploy{clip}here"), "state": "failed", "reason": "exit 1\u{1b}[2J"}]});
-    let (outcome, _) = outcome_of(Some(1), &report.to_string());
-    let Final::Failed(why) = &outcome else { panic!("{outcome:?}") };
-    assert_eq!(why, "step 3 deployhere: exit 1");
+    let name = format!("deploy{clip}here");
+    let outcome = outcome_of(Some(1), &report(&[(name.as_str(), StepEnd::Failed, "exit 1\u{1b}[2J")]).to_string(), "").end;
+    assert_eq!(outcome, Final::Failed("step 1 deployhere: exit 1".to_string()));
     let (entries, mut done) = finished();
     done[1].end = outcome;
     let text = summary(c(7), "ci:push", &entries, &done, 4, 150);
@@ -560,7 +617,7 @@ fn a_step_name_with_an_escape_sequence_reaches_the_summary_as_plain_text() {
 
 #[test]
 fn the_last_line_of_a_log_reaches_the_reason_as_plain_text() {
-    let (end, _) = outcome_with_log(Some(1), "", "start\n\u{1b}]0;owned\u{7}panic: it broke\u{1b}[0m\n");
+    let end = outcome_of(Some(1), "", "start\n\u{1b}]0;owned\u{7}panic: it broke\u{1b}[0m\n").end;
     assert_eq!(end, Final::Failed("azci job ended with exit 1: panic: it broke".to_string()));
 }
 
@@ -569,7 +626,7 @@ fn the_status_of_a_run_shows_job_ids_and_reasons_as_plain_text() {
     let store = store_in("statusplain");
     let dir = store.root.join("ci").join(c(5).to_string());
     fs::create_dir_all(&dir).unwrap();
-    let doc = serde_json::json!({"event": "ci:push", "jobs": [{"id": "lint\u{1b}]52;c;AAAA\u{7}", "state": "failed", "reason": "step 2\u{1b}[2J", "job": null}]});
+    let doc = end::tests::summary("w.yml", &[("lint\u{1b}]52;c;AAAA\u{7}", Final::Failed("step 2\u{1b}[2J".to_string()), Vec::new())]);
     fs::write(dir.join("run.json"), doc.to_string()).unwrap();
     let text = status_text(&store, Some(c(5))).unwrap();
     assert!(!text.contains('\u{1b}') && !text.contains('\u{7}'), "{text:?}");
@@ -587,8 +644,8 @@ fn an_unchanged_job_says_since_which_run_and_is_counted_apart() {
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines[1], format!("  build  unchanged         -  unchanged since run {} on here", c(60)));
     assert_eq!(lines[3], "1 passed, 1 unchanged, 0 failed, 0 skipped, 0 blocked in 6 s");
-    assert_eq!(exit_code(&done), 0);
-    let doc = summary_json(c(70), "ci:push", &entries, &done, 6);
+    assert_eq!(code_of(&done), 0);
+    let doc = doc_of(c(70), &entries, &done, 6);
     assert_eq!(doc["jobs"][0]["state"], "unchanged");
     assert_eq!(doc["jobs"][0]["unchanged_since"], c(60).to_string());
     assert_eq!(doc["jobs"][1]["unchanged_since"], Value::Null);
@@ -597,18 +654,22 @@ fn an_unchanged_job_says_since_which_run_and_is_counted_apart() {
 #[test]
 fn the_exit_code_is_0_1_or_3() {
     let (_, mut done) = finished();
-    assert_eq!(exit_code(&done), 1, "a failed job");
+    assert_eq!(code_of(&done), 1, "a failed job");
     done.remove(1);
-    assert_eq!(exit_code(&done), 3, "a job that could not run");
+    assert_eq!(code_of(&done), 3, "a job that could not run");
     done.remove(2);
-    assert_eq!(exit_code(&done), 0, "passed and left out on purpose");
+    assert_eq!(code_of(&done), 3, "azci left a job out that GitHub runs");
+    done.remove(1);
+    assert_eq!(code_of(&done), 0, "all that is left passed");
 }
 
 #[test]
 fn the_json_has_every_job_with_its_state_and_reason() {
     let (entries, done) = finished();
-    let doc = summary_json(c(7), "ci:push", &entries, &done, 150);
-    assert_eq!(doc["v"], 1);
+    let doc = doc_of(c(7), &entries, &done, 150);
+    assert_eq!((&doc["v"], &doc["state"], &doc["exit"]), (&json!(2), &json!("failed"), &json!(1)));
+    assert_eq!((&doc["jobs"][0]["approximated"], &doc["jobs"][0]["assumed"]), (&json!(true), &json!(false)));
+    assert_eq!((&doc["jobs"][2]["state"], &doc["jobs"][2]["cause"]), (&json!("left out"), &json!("only-on-github")));
     assert_eq!(doc["run"], c(7).to_string());
     assert_eq!(doc["jobs"][0]["cache"], "tools 2, 0 fetched");
     assert_eq!(doc["jobs"][1]["state"], "failed");
@@ -619,52 +680,83 @@ fn the_json_has_every_job_with_its_state_and_reason() {
 }
 
 #[test]
-fn a_run_says_why_a_job_stayed_out_and_only_the_event_makes_that_fine() {
-    use crate::forge_status::verdict;
+fn a_run_says_why_a_job_stayed_out_and_only_the_workflow_makes_that_fine() {
     use crate::forge_source::Mark;
-    let kinds = |more: Entry, end: Final| {
-        let entries = vec![entry("a", &[]), more];
-        let passed = Done { note: "(approximated)".to_string(), ..Done::without_running(Final::Passed) };
-        let doc = summary_json(c(7), "ci:push", &entries, &[passed, Done::without_running(end)], 1);
-        let file = entries[0].file.file_name().unwrap().to_str().unwrap().to_string();
-        (doc["jobs"][1]["left_out"].as_str().map(str::to_string), verdict(&doc, &file).0)
+    use crate::forge_status::verdict;
+    // the word and the cause of the second job in the summary, the exit code of the run, and the mark beside the commit
+    let told = |end: Final| {
+        let entries = vec![entry("a", &[]), entry("b", &["a"])];
+        let doc = doc_of(c(7), &entries, &[Done::without_running(Final::Passed), Done::without_running(end)], 1);
+        let job = &doc["jobs"][1];
+        (job["state"].as_str().unwrap().to_string(), job["cause"].as_str().map(str::to_string), doc["exit"].as_u64().unwrap(), verdict(&doc, "w.yml").0)
     };
-    let with = |fate: Fate| Entry { fate, ..entry("b", &["a"]) };
-    let skip = |why: &str| (with(Fate::Skip(why.to_string())), Final::Skipped(why.to_string()));
-    let (own, end) = skip(NOT_FOR_THE_EVENT);
-    assert_eq!(kinds(own, end), (Some("if".to_string()), Mark::Success));
-    assert_eq!(kinds(with(Fate::Run), Final::Skipped("it needs a, which was left out".to_string())), (Some("need".to_string()), Mark::Success));
-    let (publishes, end) = skip("step 3 publishes, and a run here never publishes: codecov/codecov-action sends data out");
-    assert_eq!(kinds(publishes, end), (Some("publishes".to_string()), Mark::Error));
-    // the words of a step cannot make it fine
-    let (named, end) = skip("step 3 its `if:` is false for this event publishes");
-    assert_eq!(kinds(named, end).1, Mark::Error);
-    assert_eq!(kinds(with(Fate::Lane("GitHub-only".to_string())), Final::Lane("GitHub-only".to_string())), (Some("github".to_string()), Mark::Error));
-    let lost = Entry { needs: vec!["x".to_string()], ..entry("b", &[]) };
-    assert_eq!(kinds(lost, Final::Skipped("it needs x, which is not in this run".to_string())), (Some("missing".to_string()), Mark::Error));
-    assert_eq!(kinds(entry("b", &[]), Final::Passed), (None, Mark::Success));
+    let row = |word: &str, cause: Option<&str>, exit: u64, mark: Mark| (word.to_string(), cause.map(str::to_string), exit, mark);
+    assert_eq!(told(Final::Passed), row("passed", None, 0, Mark::Success));
+    assert_eq!(told(Final::Skipped(NOT_FOR_THE_EVENT.to_string())), row("skipped", None, 0, Mark::Success));
+    // the words of a reason decide nothing
+    let same = "step 3 its `if:` is false for this event publishes";
+    assert_eq!(told(Final::LeftOut(Cause::Publishes, same.to_string())), row("left out", Some("publishes"), 3, Mark::Error));
+    assert_eq!(told(Final::LeftOut(Cause::OnlyOnGitHub, same.to_string())), row("left out", Some("only-on-github"), 3, Mark::Error));
+    assert_eq!(told(Final::Blocked("it needs x, which is not in this run".to_string())), row("blocked", None, 3, Mark::Error));
+}
+
+const PUBLISHES: &str = "jobs:
+  release:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: ls
+      - run: cargo publish
+      - run: ls -l
+  after:
+    needs: release
+    runs-on: ubuntu-22.04
+    steps:
+      - run: ls
+";
+
+#[test]
+fn a_step_that_publishes_leaves_its_job_in_the_run_and_the_run_is_not_green_until_azci_json_names_it() {
+    let entries = planned(PUBLISHES);
+    assert!(entries.iter().all(|entry| entry.fate == Fate::Run), "the build and the tests of the job run: {entries:?}");
+    // the job ran, and its report says what it left out
+    let steps = [("Build", StepEnd::Passed, "exit 0"), ("Publish", StepEnd::LeftOut(Cause::Publishes), "it publishes"), ("List", StepEnd::Passed, "exit 0")];
+    let judged = outcome_of(Some(3), &report(&steps).to_string(), "");
+    let ran = |judged: Judged| Done { without: judged.without, basis: judged.basis, ..Done::without_running(judged.end) };
+    let mut done = vec![ran(judged), Done::without_running(Final::Passed)];
+    assert_eq!((done[0].end.word(), code_of(&done)), ("partly", 3));
+    assert!(!done[0].end.may_be_remembered(), "it runs again the next time");
+    let text = summary(c(7), "ci:push", &entries, &done, 2, 3);
+    assert!(text.contains("partly") && text.contains("left out: step 2 Publish"), "{text}");
+    // azci.json names another step, then this one
+    done[0].judge_again(|left| left.iter_mut().for_each(|one| one.agree(&["Upload".to_string()])));
+    assert_eq!(code_of(&done), 3);
+    done[0].judge_again(|left| left.iter_mut().for_each(|one| one.agree(&["Publish".to_string()])));
+    assert_eq!((done[0].end.word(), code_of(&done)), ("passed", 0));
+    let text = summary(c(7), "ci:push", &entries, &done, 2, 3);
+    assert!(text.contains("passed without: step 2 Publish"), "a pass says what is missing: {text}");
+    assert_eq!(end::of_run(&doc_of(c(7), &entries, &done, 3)).unwrap().text(), "passed without: step 2 release, Publish: curl sends");
 }
 
 #[test]
-fn a_passed_job_names_the_step_that_was_left_out_for_an_unknown_condition() {
-    let report = r#"{"result": "approximated", "steps": [{"n": 1, "label": "tools", "state": "provided", "approximated": true, "reason": "stands in"}, {"n": 3, "label": "test", "state": "skipped", "approximated": true, "reason": "its `if` is not known, so it is left out (--unknown run runs it)"}]}"#;
-    let (end, note) = outcome_of(Some(0), report);
-    assert_eq!((end, note), (Final::Passed, format!("(approximated) {STEP_LEFT_OUT}step 3 test")));
-    let (_, note) = outcome_of(Some(0), r#"{"result": "approximated", "steps": [{"n": 1, "label": "its `if` is not known", "state": "provided", "approximated": true, "reason": "stands in"}]}"#);
-    assert_eq!(note, "(approximated)");
+fn a_step_with_a_condition_that_is_not_known_keeps_its_job_from_passing() {
+    let steps = [("tools", StepEnd::Provided, "stands in"), ("test", StepEnd::LeftOut(Cause::IfUnknown), "its `if` is not known")];
+    assert_eq!(outcome_of(Some(3), &report(&steps).to_string(), "").end.reason(), "left out: step 2 test: curl sends");
+    // azci.json cannot name it: nobody knows whether GitHub runs it
+    let agreed = report_with(&steps, Agreed::InAzciJson);
+    assert_eq!(agreed["result"], "passed", "the sample says so, and azci never writes it: `Left::agree` takes only what sends");
 }
 
 #[test]
 fn the_dry_plan_shows_the_groups_that_start_together_and_what_is_left_out() {
     let mut entries = vec![entry("a", &[]), entry("b", &[]), entry("c", &[]), entry("d", &["a", "b"]), entry("e", &["x"])];
-    entries.push(Entry { fate: Fate::Skip("it publishes".to_string()), ..entry("x", &[]) });
+    entries.push(Entry { fate: Fate::LeaveOut(Cause::OnlyOnGitHub, "only GitHub runs it".to_string()), ..entry("x", &[]) });
     let text = dry_text("ci:push", &entries, 2, &["here"], &Memo::default(), true);
     assert!(text.starts_with("6 jobs for ci:push; 2 at a time on here"), "{text}");
     assert!(text.contains("start 1: a (node here, slot 1, no directory cache), b (node here, slot 2, no directory cache)"), "{text}");
     assert!(text.contains("start 2: c (node here, slot 1, no directory cache)"), "{text}");
     assert!(text.contains("start 3: d (node here, slot 1, no directory cache)"), "{text}");
-    assert!(text.contains("skipped  x: it publishes"), "{text}");
-    assert!(text.contains("skipped  e: it needs x, which was left out"), "{text}");
+    assert!(text.contains("left out  x: only GitHub runs it"), "{text}");
+    assert!(text.contains("left out  e: it needs x, which was left out"), "{text}");
 }
 
 #[test]
@@ -754,11 +846,11 @@ fn a_call_of_a_workflow_that_is_absent_from_the_checkout_is_blocked_and_the_job_
     let Fate::Block(why) = fate(&entries, "scan") else { panic!("{:?}", fate(&entries, "scan")) };
     assert!(why.contains("owner/repo/.github/workflows/scan.yml@v1") && why.contains("whose jobs are not in this run"), "{why}");
     let fates = effective(&entries);
-    assert_eq!(fates[1], Fate::Skip("it needs scan, which could not run".to_string()));
+    assert_eq!(fates[1], Fate::Block("it needs scan, which could not run".to_string()));
     let (done, log) = go(&entries, 2, &[]);
     assert!(matches!(&done[0].end, Final::Blocked(why) if why.contains("scan.yml@v1")), "{:?}", done[0].end);
     assert!(log.borrow().started.is_empty(), "{:?}", log.borrow().started);
-    assert_eq!(exit_code(&done), 3);
+    assert_eq!(code_of(&done), 3);
     let text = dry_text("ci:push", &entries, 2, &["here"], &Memo::default(), true);
     assert!(text.contains("blocked  scan: it calls owner/repo/.github/workflows/scan.yml@v1"), "{text}");
     let _ = fs::remove_dir_all(&root);
@@ -772,7 +864,7 @@ fn a_called_file_that_fails_to_read_blocks_the_call_with_the_cause() {
     let entries = planned_called(&text, &root);
     let Fate::Block(why) = fate(&entries, "scan") else { panic!("{:?}", fate(&entries, "scan")) };
     assert!(why.contains("./.github/workflows/bad.yml") && !why.contains("that file is not read"), "{why}");
-    assert_eq!(exit_code(&go(&entries, 2, &[]).0), 3);
+    assert_eq!(code_of(&go(&entries, 2, &[]).0), 3);
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -800,47 +892,57 @@ fn clock_words_are_short() {
 // ---------------------------------------------------------------------------------------------------------------
 // the report of one job
 
+fn ended(exit: Option<i32>, report: &str, log: &str) -> Final {
+    outcome_of(exit, report, log).end
+}
+
+fn failed(why: &str) -> Final {
+    Final::Failed(why.to_string())
+}
+
 #[test]
 fn a_job_that_passed_says_when_it_was_approximated() {
-    let (end, note) = outcome_of(Some(0), r#"{"result":"approximated","steps":[]}"#);
-    assert_eq!((end, note.as_str()), (Final::Passed, "(approximated)"));
-    let (end, note) = outcome_of(Some(0), r#"{"result":"passed","steps":[]}"#);
-    assert_eq!((end, note.as_str()), (Final::Passed, ""));
+    let passed = [("Build", StepEnd::Passed, "exit 0")];
+    let judged = outcome_of(Some(0), &report(&passed).to_string(), "");
+    assert_eq!((judged.end, judged.basis.text().as_str()), (Final::Passed, ""));
+    let mut approximated = report(&passed);
+    approximated["approximated"] = json!(true);
+    let judged = outcome_of(Some(0), &approximated.to_string(), "");
+    assert_eq!((judged.end, judged.basis.text().as_str()), (Final::Passed, "(approximated)"));
 }
 
 #[test]
 fn a_failed_job_names_the_step_and_a_job_that_did_not_run_completely_names_the_step_too() {
-    let report = r#"{"result":"failed","steps":[{"n":1,"label":"checkout","state":"passed","reason":""},{"n":2,"label":"cargo test","state":"failed","reason":"the program is not there: cargo"}]}"#;
-    let (end, _) = outcome_of(Some(1), report);
-    assert_eq!(end, Final::Failed("step 2 cargo test: the program is not there: cargo".to_string()));
-    let report = r#"{"steps":[{"n":3,"label":"build","state":"not run","reason":"the action x is not run here"}]}"#;
-    let (end, _) = outcome_of(Some(2), report);
-    assert_eq!(end, Final::Failed("did not run completely: step 3 build: the action x is not run here".to_string()));
+    let steps = [("checkout", StepEnd::Provided, ""), ("cargo test", StepEnd::Failed, "the program is not there: cargo"), ("after", StepEnd::Held, "")];
+    assert_eq!(ended(Some(1), &report(&steps).to_string(), ""), failed("step 2 cargo test: the program is not there: cargo"));
+    let steps = [("build", StepEnd::CouldNotRun, "the action x is not run here"), ("after", StepEnd::NotReached, "")];
+    assert_eq!(ended(Some(3), &report(&steps).to_string(), ""), Final::Blocked("step 1 build: the action x is not run here".to_string()));
+    let steps = [("build", StepEnd::JobTimedOut, "the 2 minutes of the job were over")];
+    assert_eq!(ended(Some(1), &report(&steps).to_string(), ""), Final::TimedOut("step 1 build: the 2 minutes of the job were over".to_string()));
 }
 
 #[test]
-fn a_job_that_ended_in_another_way_points_at_its_log() {
-    let (end, _) = outcome_of(None, "");
-    assert_eq!(end, Final::Failed("azci job ended with a signal: see the log".to_string()));
-    let (end, _) = outcome_of(Some(101), "not json");
-    assert_eq!(end, Final::Failed("azci job ended with exit 101: see the log".to_string()));
-    let (end, _) = outcome_of(Some(1), "{}");
-    assert_eq!(end, Final::Failed("a step failed".to_string()));
+fn a_job_that_ended_without_a_report_that_can_be_read_is_never_a_pass() {
+    assert_eq!(ended(None, "", ""), failed("azci job ended with a signal, but it gave no report of its steps"));
+    assert_eq!(ended(Some(101), "not json", ""), failed("azci job ended with exit 101, but it gave no report of its steps"));
+    assert_eq!(ended(Some(1), "{}", ""), failed("azci job ended with exit 1, but it gave no report of its steps"));
+    for report in ["", "{}", "{\"result\":\"pas", "{\"result\":\"failed\",\"steps\":[]}", "{\"result\":\"passed\",\"steps\":[]}"] {
+        assert!(matches!(ended(Some(0), report, ""), Final::Failed(why) if why.starts_with("azci job ended with exit 0, but")), "{report}");
+    }
+    assert_eq!(code_of(&[]), 3, "a run without a job is not green");
 }
 
 #[test]
 fn a_job_that_ended_without_a_report_says_the_last_line_of_its_log() {
     let log = "warning: a patch\nAzCI: /node/tools.sqlite.db: Locking error: the file is locked by another process\n\n";
-    let (end, _) = outcome_with_log(Some(2), "", log);
-    assert_eq!(end, Final::Failed("azci job ended with exit 2: /node/tools.sqlite.db: Locking error: the file is locked by another process".to_string()));
-    let (end, _) = outcome_with_log(None, "  ", "AzCI: stopped");
-    assert_eq!(end, Final::Failed("azci job ended with a signal: stopped".to_string()));
+    assert_eq!(ended(Some(2), "", log), failed("azci job ended with exit 2: /node/tools.sqlite.db: Locking error: the file is locked by another process"));
+    assert_eq!(ended(None, "  ", "AzCI: stopped"), failed("azci job ended with a signal: stopped"));
     // a report that is there names the step
-    let (end, _) = outcome_with_log(Some(1), r#"{"steps":[{"n":2,"label":"t","state":"failed","reason":"x"}]}"#, "AzCI: other");
-    assert_eq!(end, Final::Failed("step 2 t: x".to_string()));
+    let steps = [("t", StepEnd::Failed, "x")];
+    assert_eq!(ended(Some(1), &report(&steps).to_string(), "AzCI: other"), failed("step 1 t: x"));
     // exit 0 without a report is no pass either
-    assert_eq!(outcome_with_log(Some(0), "", "AzCI: x").0, Final::Failed("azci job ended with exit 0: x".to_string()));
-    assert_eq!(outcome_with_log(Some(2), "", "").0, Final::Failed("did not run completely: a step could not run here".to_string()));
+    assert_eq!(ended(Some(0), "", "AzCI: x"), failed("azci job ended with exit 0: x"));
+    assert_eq!(ended(Some(i32::from(end::CANCELLED_EXIT)), "", "AzCI: x"), Final::Cancelled);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -938,9 +1040,11 @@ fn fake_azci(dir: &Path) -> PathBuf {
     fs::create_dir_all(dir).unwrap();
     let exe = dir.join("fake-azci");
     let code = c(99);
+    let mut answer = report(&[("Build", StepEnd::Passed, "exit 0")]);
+    answer["caches"] = json!([{"key": "k1", "what": "hit: 5 bytes restored"}]);
     crate::scratch::write_exe(
         &exe,
-        &format!("#!/bin/sh\necho \"$@\" > \"$AZCI_CI_CODE_FILE.args\"\necho \"[$GITHUB_EVENT_NAME] [$GITHUB_REF] [$GITHUB_REF_NAME]\" > \"$AZCI_CI_CODE_FILE.env\"\necho {code} > \"$AZCI_CI_CODE_FILE\"\necho '{{\"result\":\"passed\",\"steps\":[],\"caches\":[{{\"key\":\"k1\",\"what\":\"hit: 5 bytes restored\"}}]}}'\necho 'tools: this run uses jq' >&2\necho a line of the log >&2\nexit 0\n"),
+        &format!("#!/bin/sh\necho \"$@\" > \"$AZCI_CI_CODE_FILE.args\"\necho \"[$GITHUB_EVENT_NAME] [$GITHUB_REF] [$GITHUB_REF_NAME]\" > \"$AZCI_CI_CODE_FILE.env\"\necho {code} > \"$AZCI_CI_CODE_FILE\"\necho '{answer}'\necho 'tools: this run uses jq' >&2\necho a line of the log >&2\nexit 0\n"),
     )
     .unwrap();
     exe
@@ -957,7 +1061,7 @@ fn run_fake_for(name: &str, no_cache: bool, event: Option<&str>, reference: Opti
     let exe = fake_azci(&dir);
     let run = dir.join("run");
     fs::create_dir_all(run.join("art/build")).unwrap();
-    let mut spawner = Spawner { exe, root: dir.clone(), dir: run.clone(), no_cache, event: event.map(str::to_string), reference: reference.map(|full| RunRef::parse(full).unwrap()), bust: Vec::new(), jobserver: None, store: None, secrets: ci_secrets::Held::default(), inputs: None, native_at: None };
+    let mut spawner = Spawner { exe, root: dir.clone(), dir: run.clone(), no_cache, event: event.map(str::to_string), reference: reference.map(|full| RunRef::parse(full).unwrap()), bust: Vec::new(), jobserver: None, store: None, secrets: ci_secrets::Held::default(), inputs: None, native_at: None, judge: Rc::default() };
     let mut job = entry("test[linux]", &["build", "unseen"]);
     job.key = "test".to_string();
     job.file = PathBuf::from("/w/rust.yml");
@@ -983,7 +1087,7 @@ fn a_job_is_started_as_azci_job_with_its_cell_its_tools_and_what_it_needs() {
     assert_eq!(done.job, Some(c(99)), "the code of the job is what it wrote to its code file");
     let art = run.join("art").join(slug("test[linux]"));
     assert!(art.is_dir(), "the folder for what the job uploads is made before it starts");
-    let want = format!("job /w/rust.yml test --cell test[linux] --json --collect {} --tool jq --tool curl --assume build={}", art.display(), run.join("art/build").display());
+    let want = format!("job /w/rust.yml test --cell test[linux] --json --collect {} --tool jq --tool curl --assume build={} --ran build --ran unseen", art.display(), run.join("art/build").display());
     assert_eq!(args, want, "a need that left no folder is not given");
     assert_eq!(fs::read_to_string(run.join(format!("{}.log", slug("test[linux]")))).unwrap().trim(), "tools: this run uses jq\na line of the log");
     assert!(fs::read_to_string(run.join(format!("{}.json", slug("test[linux]")))).unwrap().contains("\"passed\""));
@@ -1229,7 +1333,7 @@ fn a_job_that_asks_for_the_branch_in_another_way_starts_for_no_other_branch() {
 fn a_program_that_is_not_there_is_a_job_that_did_not_start() {
     let dir = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-ci-nospawn-{}", std::process::id())));
     fs::create_dir_all(&dir).unwrap();
-    let mut spawner = Spawner { exe: dir.join("not-there"), root: dir.clone(), dir: dir.clone(), no_cache: false, event: None, reference: None, bust: Vec::new(), jobserver: None, store: None, secrets: ci_secrets::Held::default(), inputs: None, native_at: None };
+    let mut spawner = Spawner { exe: dir.join("not-there"), root: dir.clone(), dir: dir.clone(), no_cache: false, event: None, reference: None, bust: Vec::new(), jobserver: None, store: None, secrets: ci_secrets::Held::default(), inputs: None, native_at: None, judge: Rc::default() };
     let why = spawner.start(&entry("a", &[]), &[]).err().unwrap();
     assert!(why.contains("not-there"), "{why}");
 }
@@ -1287,8 +1391,7 @@ fn the_end_of_a_job_reads_the_last_lines_and_the_lines_about_caches_of_a_big_log
     assert_eq!(log.about_caches, "tools: this run uses jq\n");
     assert!(log.last.ends_with("AzCI: the last line\n"), "{}", &log.last[log.last.len().saturating_sub(40)..]);
     assert!(log.last.len() <= LAST_LINES * 1100, "{}", log.last.len());
-    let (end, _) = outcome_with_log(Some(1), "", &log.last);
-    assert_eq!(end, Final::Failed("azci job ended with exit 1: the last line".to_string()));
+    assert_eq!(ended(Some(1), "", &log.last), failed("azci job ended with exit 1: the last line"));
     assert_eq!(read_log(&dir.join("missing.log")).last, "");
     let _ = fs::remove_dir_all(&dir);
 }
@@ -1326,7 +1429,7 @@ fn two_jobs_that_differ_in_punctuation_have_two_sets_of_files() {
     let exe = fake_azci(&dir);
     let run = dir.join("run");
     fs::create_dir_all(&run).unwrap();
-    let mut spawner = Spawner { exe, root: dir.clone(), dir: run.clone(), no_cache: false, event: None, reference: None, bust: Vec::new(), jobserver: None, store: None, secrets: ci_secrets::Held::default(), inputs: None, native_at: None };
+    let mut spawner = Spawner { exe, root: dir.clone(), dir: run.clone(), no_cache: false, event: None, reference: None, bust: Vec::new(), jobserver: None, store: None, secrets: ci_secrets::Held::default(), inputs: None, native_at: None, judge: Rc::default() };
     let mut running = Vec::new();
     for id in ["Build (linux, x64)", "Build (linux_x64)"] {
         let mut job = entry(id, &[]);
@@ -1384,7 +1487,7 @@ fn cancel_stops_the_processes_of_the_run_and_marks_the_jobs() {
 fn the_status_lists_the_runs_and_names_the_jobs_of_one() {
     let store = store_in("status");
     let (entries, done) = finished();
-    let doc = summary_json(c(7), "ci:push", &entries, &done, 150);
+    let doc = doc_of(c(7), &entries, &done, 150);
     let dir_of = |n: u64| store.root.join("ci").join(c(n).to_string());
     fs::create_dir_all(dir_of(7)).unwrap();
     fs::write(dir_of(7).join("run.json"), serde_json::to_string(&doc).unwrap()).unwrap();
@@ -1396,10 +1499,10 @@ fn the_status_lists_the_runs_and_names_the_jobs_of_one() {
     fs::write(dir_of(9).join("cancelled"), "").unwrap();
     assert_eq!(
         status_text(&store, None).unwrap(),
-        format!("run {}  cancelled\nrun {}  running\nrun {}  done  1 passed, 0 unchanged, 1 failed, 1 skipped, 1 blocked", c(9), c(8), c(7))
+        format!("run {}  cancelled\nrun {}  running\nrun {}  failed  1 passed, 0 unchanged, 1 failed, 0 skipped, 1 blocked, 1 left out", c(9), c(8), c(7))
     );
     let one = status_text(&store, Some(c(7))).unwrap();
-    assert!(one.starts_with(&format!("run {}: done (ci:push)\n  build  passed  job {}", c(7), c(214))), "{one}");
+    assert!(one.starts_with(&format!("run {}: failed (ci:push)\n  build  passed  job {}", c(7), c(214))), "{one}");
     assert!(one.contains(&format!("  test  failed  job {}  step 3 cargo test: exit 101", c(215))), "{one}");
     assert!(one.contains("  mac  blocked  it runs on macOS"), "{one}");
     assert!(status_text(&store, Some(c(8))).unwrap().starts_with(&format!("run {}: running", c(8))));
@@ -1441,7 +1544,7 @@ fn watching_a_run_ends_with_the_exit_code_of_its_jobs() {
     let store = store_in("watchrun");
     let dir_of = |n: u64| store.root.join("ci").join(c(n).to_string());
     let (entries, done) = finished();
-    let doc = summary_json(c(61), "ci:push", &entries, &done, 150);
+    let doc = doc_of(c(61), &entries, &done, 150);
     fs::create_dir_all(dir_of(61)).unwrap();
     fs::write(dir_of(61).join("run.json"), serde_json::to_string(&doc).unwrap()).unwrap();
     assert_eq!(watch_run(&store, &[c(61).to_string()]).unwrap(), 1, "a job of the sample failed");
@@ -1449,7 +1552,7 @@ fn watching_a_run_ends_with_the_exit_code_of_its_jobs() {
     fs::write(dir_of(62).join("cancelled"), "").unwrap();
     assert_eq!(watch_run(&store, &[c(62).to_string()]).unwrap(), 130);
     fs::create_dir_all(dir_of(63)).unwrap();
-    fs::write(dir_of(63).join("run.json"), "{\"jobs\":[{\"id\":\"a\",\"state\":\"passed\"}]}").unwrap();
+    fs::write(dir_of(63).join("run.json"), end::tests::summary("w.yml", &[("a", Final::Passed, Vec::new())]).to_string()).unwrap();
     assert_eq!(watch_run(&store, &[c(63).to_string()]).unwrap(), 0);
     // a run that goes on: the time is out after the first look
     fs::create_dir_all(dir_of(64)).unwrap();
@@ -1531,9 +1634,9 @@ impl Launcher for Machine {
         Ok(Box::new(OneTry { word, fault: None }))
     }
 
-    fn takes(&self, entry: &Entry) -> Result<(), String> {
+    fn takes(&self, entry: &Entry) -> Result<(), NotHere> {
         self.secrets.serves(entry)?;
-        if self.takes { Ok(()) } else { Err("another version".to_string()) }
+        if self.takes { Ok(()) } else { Err(NotHere::OtherAzci) }
     }
 
     fn open(&mut self) -> Result<(), String> {
@@ -1580,8 +1683,8 @@ fn a_job_that_is_lost_twice_is_red_and_is_not_tried_again() {
     let mut machines = [machine("box", &log, &["lost"]), machine("pc", &log, &["lost"]), machine("mac", &log, &["passes"])];
     let done = spread_with(&[entry("a", &[])], &mut machines, 1, quick(), &Memo::default());
     assert_eq!(log.borrow().len(), 2);
-    assert!(matches!(&done[0].end, Final::Failed(why) if why.contains("lost twice: box: no answer; pc: no answer")), "{:?}", done[0]);
-    assert_eq!(exit_code(&done), 1);
+    assert!(matches!(&done[0].end, Final::Lost(why) if why.contains("two machines lost it: box: no answer; pc: no answer")), "{:?}", done[0]);
+    assert_eq!(code_of(&done), 1);
 }
 
 #[test]
@@ -1589,12 +1692,12 @@ fn a_lost_job_with_no_other_machine_is_red_and_never_goes_back() {
     let log = Rc::default();
     let done = spread_with(&[entry("a", &[])], &mut [machine("box", &log, &["lost", "passes"])], 4, quick(), &Memo::default());
     assert_eq!(*log.borrow(), ["a on box"]);
-    assert!(matches!(&done[0].end, Final::Failed(why) if why.contains("no other machine takes it")), "{:?}", done[0]);
+    assert!(matches!(&done[0].end, Final::Lost(why) if why.contains("no other machine takes it")), "{:?}", done[0]);
     // the other machine is there and closed: the wait ends, and the run is red
     let mut pc = machine("pc", &log, &["passes"]);
     pc.open = false;
     let done = spread_with(&[entry("a", &[])], &mut [machine("box", &log, &["lost"]), pc], 1, quick(), &Memo::default());
-    assert_eq!(exit_code(&done), 1, "{:?}", done[0]);
+    assert_eq!(code_of(&done), 1, "{:?}", done[0]);
 }
 
 #[test]
@@ -1615,7 +1718,7 @@ fn a_job_that_is_turned_away_goes_on_and_uses_no_try() {
     // a machine that never has room ends the job, and the run is not green
     let done = spread_with(&[entry("a", &[])], &mut [machine("box", &log, &["busy"])], 1, Limits { rest: Duration::ZERO, ..quick() }, &Memo::default());
     assert!(matches!(&done[0].end, Final::Blocked(why) if why.contains("runs 4 jobs already")), "{:?}", done[0]);
-    assert_eq!(exit_code(&done), 3);
+    assert_eq!(code_of(&done), 3);
 }
 
 /// A job that reads a secret, and two machines beside `good`: `bad` may not see it.
@@ -1656,7 +1759,7 @@ fn a_job_that_only_a_machine_without_its_secret_could_take_does_not_start_and_na
     let mut machines = [machine("box", &log, &["lost"]), that_may_not_see(machine("bad", &log, &["passes"]))];
     let done = spread_with(&[with_a_secret()], &mut machines, 1, quick(), &Memo::default());
     assert_eq!(*log.borrow(), ["a on box"]);
-    assert!(matches!(&done[0].end, Final::Failed(why) if why.contains("no other machine takes it") && why.contains("GH_TOKEN")), "{:?}", done[0]);
+    assert!(matches!(&done[0].end, Final::Lost(why) if why.contains("no other machine takes it") && why.contains("GH_TOKEN")), "{:?}", done[0]);
     // a job that reads none runs there
     let done = spread_with(&[entry("b", &[])], &mut [that_may_not_see(machine("bad", &log, &["passes"]))], 1, quick(), &Memo::default());
     assert_eq!(done[0].end, Final::Passed);
@@ -1668,13 +1771,13 @@ fn a_job_that_no_machine_takes_is_blocked_with_every_reason() {
     let (mut a, mut b) = (machine("box", &log, &["passes"]), machine("pc", &log, &["passes"]));
     (a.takes, b.takes) = (false, false);
     let done = spread_with(&[entry("a", &[])], &mut [a, b], 1, quick(), &Memo::default());
-    assert_eq!(done[0].end, Final::Blocked("no machine takes it: box: another version; pc: another version".to_string()));
+    assert_eq!(done[0].end, Final::Blocked(format!("no machine takes it: box: {0}; pc: {0}", NotHere::OtherAzci)));
     let mut shut = machine("box", &log, &["passes"]);
     shut.open = false;
     let done = spread_with(&[entry("a", &[])], &mut [shut], 1, quick(), &Memo::default());
     assert!(matches!(&done[0].end, Final::Blocked(why) if why.contains("box: it does not answer")), "{:?}", done[0]);
     assert!(log.borrow().is_empty());
-    assert_eq!(exit_code(&done), 3);
+    assert_eq!(code_of(&done), 3);
 }
 
 #[test]
@@ -1702,14 +1805,6 @@ fn the_jobs_at_one_time_are_counted_over_all_machines() {
 }
 
 #[test]
-fn an_exit_code_of_0_without_a_report_is_a_failure() {
-    for report in ["", "{}", "{\"result\":\"pas", "{\"result\":\"failed\",\"steps\":[]}"] {
-        assert!(matches!(outcome_of(Some(0), report).0, Final::Failed(why) if why.contains("ended with 0, but")), "{report}");
-    }
-    assert_eq!(exit_code(&[]), 3, "a run without a job is not green");
-}
-
-#[test]
 fn a_run_whose_process_was_killed_is_lost_and_a_broken_summary_is_no_pass() {
     let store = store_in("lostrun");
     let dir = store.root.join("ci").join(c(71).to_string());
@@ -1723,7 +1818,12 @@ fn a_run_whose_process_was_killed_is_lost_and_a_broken_summary_is_no_pass() {
     assert!(!is_going(&store, c(71)));
     assert_eq!(watch_run(&store, &[c(71).to_string()]).unwrap(), 1);
     assert!(status_text(&store, Some(c(71))).unwrap().contains("lost"));
-    for (text, exit) in [("", 1), ("{\"jobs\":", 1), ("{}", 1), ("{\"exit\":3,\"jobs\":[]}", 3), ("{\"jobs\":[]}", 3), ("{\"jobs\":[{\"state\":\"blocked\"}]}", 3), ("{\"jobs\":[{\"id\":\"a\"}]}", 3)] {
+    let mut blocked = end::tests::summary("w.yml", &[("a", Final::Blocked("no node".to_string()), Vec::new())]);
+    // a summary that says less than all, or that says something else than its jobs, is a run that nobody knows of
+    let red = blocked.to_string();
+    (blocked["state"], blocked["exit"]) = (json!("passed"), json!(0));
+    let green = blocked.to_string();
+    for (text, exit) in [("", 1), ("{\"jobs\":", 1), ("{}", 1), ("{\"exit\":0,\"jobs\":[]}", 1), ("{\"jobs\":[{\"id\":\"a\",\"state\":\"passed\"}]}", 1), (green.as_str(), 1), (red.as_str(), 3)] {
         fs::write(dir.join("run.json"), text).unwrap();
         assert_eq!(watch_run(&store, &[c(71).to_string()]).unwrap(), exit, "{text:?}");
     }
@@ -1850,8 +1950,9 @@ fn inputs_make_a_run_of_a_file_a_dispatch_with_a_print_of_its_own() {
     assert_ne!(print(&["mode=fast"]), print(&["mode=slow"]));
     assert_ne!(print(&["mode=fast"]), print(&[]));
     assert_eq!(given_inputs(Path::new("")).unwrap(), None);
-    let report = |asked: bool| json!({"result": "passed", "steps": [], "asked": asked}).to_string();
-    assert_eq!((outcome_of(Some(0), &report(false)).1.as_str(), outcome_of(Some(0), &report(true)).1.as_str()), ("", ASKED));
+    let mut asked = report(&[("Ask", StepEnd::Passed, "exit 0")]);
+    asked["asked"] = json!(true);
+    assert!(outcome_of(Some(0), &asked.to_string(), "").basis.asked, "such a job is not given for a later one");
     let pull = RunRef::parse("refs/pull/7/merge").unwrap();
     assert!(is_pull(None, Some(&pull)) && is_pull(Some("pull_request_target"), None) && !is_pull(Some("push"), Some(&RunRef::parse("refs/heads/main").unwrap())));
 }
@@ -1869,6 +1970,6 @@ fn a_job_that_deploys_its_own_pages_runs_when_the_run_has_a_place_for_them() {
     let options = workflow::Options { root: Some(root.to_path_buf()), ..workflow::Options::default() };
     let flow = workflow::read_file(&root.join(".github/workflows/site.yml"), &options).unwrap();
     let fate = |pages: bool| fate_of(&flow, &flow.jobs[0], None, &Listing::new(&root).with_pages(pages));
-    assert!(matches!(fate(true), Fate::Run), "{:?}", fate(true));
-    assert!(matches!(fate(false), Fate::Skip(why) if why.contains("publishes")));
+    // without a place the job runs too: its pages stay here, and its verdict says so
+    assert_eq!((fate(true), fate(false)), (Fate::Run, Fate::Run));
 }

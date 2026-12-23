@@ -148,6 +148,7 @@ fn k8_a_node_s_heartbeat_age_is_read_on_the_control_database_s_clock() {
         slot: 0,
         name: "n1".into(),
         sign_pubkey: String::new(),
+        mesh_id: String::new(),
         box_pubkey: String::new(),
         cluster_addr: String::new(),
         public_url: String::new(),

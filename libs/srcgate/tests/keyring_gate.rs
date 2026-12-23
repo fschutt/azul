@@ -126,6 +126,13 @@ const ALLOWED: &[Allow] = &[
         "read_test_switches: a run without a window (`AzWorkspace ci-secrets`) makes no app, so a libazul built for tests would \
          never read its switches; it only looks whether AZ_KEYRING is there, and a shipped libazul does nothing with it",
     ),
+    Allow::exactly(
+        "libs/together-ui/src/program.rs",
+        READ,
+        1,
+        "a run without a window (AZ_BACKEND=headless) says who has a document open and writes its text into a file, for the script \
+         that drives it (TO SHRINK: read in every build; not yet behind a test-hooks feature)",
+    ),
     // ---- C. AZ_BACKEND as the windowing / rendering choice; e2e runners' own reads ----
     Allow::exactly(
         "dll/src/desktop/shell_settings.rs",

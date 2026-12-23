@@ -198,10 +198,11 @@ impl Ws {
     }
 
     /// Who acts: the person whose account key this computer holds and has proven, by address; an account that is none of the people by its id
-    /// ([`azworkspace_core::admin_model::Workspace::known_as`]). Empty while nobody is signed in.
+    /// ([`azworkspace_core::admin_model::Workspace::known_as`]). Empty while nobody is signed in, but for an answer to work that was
+    /// started before.
     pub(crate) fn actor(&self) -> String {
         if self.has_sign_in() {
-            let Some(account) = self.login.signed_in_id() else { return String::new() };
+            let Some(account) = self.who_works() else { return String::new() };
             // In a workspace that several people have the signed list says who he is, by the key of his member.
             return match &self.team.file {
                 Some(_) => self.team_me().map(|(address, _)| if address.is_empty() { self.workspace.known_as(account) } else { address }).unwrap_or_default(),
@@ -252,7 +253,7 @@ impl Ws {
     /// The role of the actor in the workspace.
     pub(crate) fn actor_role(&self) -> Option<Role> {
         if self.team.file.is_some() && self.has_sign_in() {
-            return self.team_me().filter(|_| !self.login.shown()).map(|(_, role)| role);
+            return self.team_me().filter(|_| !self.login.shown() || self.answers_for.is_some()).map(|(_, role)| role);
         }
         self.workspace.acting_role(&self.actor())
     }

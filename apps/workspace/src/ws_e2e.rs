@@ -490,7 +490,8 @@ pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
     ws.mail_ui = crate::ws_mail_work::MailUi::default();
     ws.access_ui = crate::ws_access::AccessUi::default();
     ws.busy = None;
-    ws.running = 0;
+    // no job of a scenario has a thread: nothing runs
+    let _none = ws.recount(&[]);
     ws.notice = None;
     ws.updates_ready = 0;
     ws.onboard = Transient::default();
@@ -555,7 +556,7 @@ fn account_scene(ws: &mut Ws, name: &str) {
     use crate::ws_login::{Doing, LoginAct, Refusal, Step, LATE};
     let Some(id) = ws.login.file.as_ref().map(|file| file.key_id().to_string()) else { return };
     if name != "login-returning" && name != "login-refused" {
-        let _named = ws.login.accounts.call(&id, "Anna's work");
+        let _named = ws.login.accounts.call(&id, &crate::ws_sample_de::said("Anna's work"));
     }
     match name {
         "login-works" => ws.login.step = Step::Working(Doing::LogIn),
@@ -575,7 +576,7 @@ fn account_scene(ws: &mut Ws, name: &str) {
             let store = azworkspace_core::key_store::MemoryKeyStore::new();
             if let Ok(other) = azworkspace_core::account::create_now(&store, azul_appkit::update::unix_now()) {
                 ws.login.accounts.know(&other.file, &azworkspace_core::account::own_entry(&other.key_id), true, true);
-                let _named = ws.login.accounts.call(&other.key_id, "Garden club");
+                let _named = ws.login.accounts.call(&other.key_id, &crate::ws_sample_de::said("Garden club"));
             }
             if name == "login-forget-refused" {
                 let _gone = ws.services.keyring.delete(azworkspace_core::account::ACCOUNT_KEY_NAME);
@@ -700,9 +701,9 @@ pub(crate) fn press(ws: &mut Ws, act: Act) {
     // an answer may ask for more work (the lines read back after they were written)
     while let Some(job) = queue.pop() {
         let answer = ws_jobs::run(job, &ws.limits);
-        ws.running = ws.running.saturating_sub(1);
+        ws.one_less();
         let next = ws_jobs::settle(ws, answer);
-        ws.running += next.jobs.len();
+        ws.waits_for_all(&next.jobs);
         queue.extend(next.jobs);
         if let Some(act) = next.act {
             queue.extend(ws_actions::reduce(ws, act).into_iter().filter_map(|effect| if let Effect::Job(job) = effect { Some(*job) } else { None }));
@@ -816,7 +817,7 @@ fn look(ws: &mut Ws, domain: &str, found: usize, seconds_ago: u64) {
     for effect in crate::ws_actions::reduce(ws, crate::ws_actions::Act::LookNow(domain.to_string())) {
         if let crate::ws_actions::Effect::Job(job) = effect {
             let answer = ws_jobs::run(*job, &ws.limits);
-            ws.running = ws.running.saturating_sub(1);
+            ws.one_less();
             ws_jobs::apply(ws, answer);
         }
     }
@@ -1079,7 +1080,7 @@ fn onboarding_at(ws: &mut Ws, page: Page) {
         ws.workspace.onboarding.domain = String::new();
     }
     if page == Page::WebAddress {
-        // "Look it up" pressed for example.org: sold by Namecheap, its DNS at Cloudflare
+        // "Look up" pressed for example.org: sold by Namecheap, its DNS at Cloudflare
         press(ws, Act::QuickAddress);
     }
     if page == Page::FirstAddress {
@@ -1554,7 +1555,7 @@ pub(crate) fn state_json(ws: &Ws) -> String {
         "pages_vms": ws.workspace.pages_vm_servers().len(),
         "test_mail": ws.mail_test.as_ref().map(|t| t.check.as_ref().map_or("running", |c| c.words.key.as_str())),
     });
-    // the keys of "Get a server" are put in beside the others: one literal this long would pass the macro recursion limit
+    // the keys of "Order server" are put in beside the others: one literal this long would pass the macro recursion limit
     crate::ws_e2e_vm::add_state(&mut state, ws);
     crate::ws_drive::add_state(&mut state, ws);
     crate::ws_publish::add_state(&mut state, ws);
@@ -1656,7 +1657,10 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
                     m.sample_apps = false;
                 }
                 match scene(&mut m.ws, &wanted).map(|()| manager_scene(m, &wanted)) {
-                    Ok(()) => serde_json::json!({ "success": true, "scene": wanted }).to_string(),
+                    Ok(()) => {
+                        crate::ws_sample_de::say(&azul_appkit::l10n::locale(), &mut m.ws.workspace);
+                        serde_json::json!({ "success": true, "scene": wanted }).to_string()
+                    }
                     Err(why) => failure(&why),
                 }
             }

@@ -111,6 +111,9 @@ pub enum End {
     Private(&'static str),
     /// The app could not answer: this is what it said, or nothing when that is for nobody else.
     Failed { answer: Arc<[u8]>, why: String },
+    /// The app had the request until its time was over. Whoever waited is told so: asked again for him, the page would hold up the next process
+    /// of the app for as long, and everybody else with it.
+    OverTime,
 }
 
 /// What is known of a page besides its copies.
@@ -213,11 +216,6 @@ impl Inner {
     }
 
     fn to_disk(&mut self, id: &Id, class: Class, copy: Option<Arc<Copy>>) {
-        // A page with a query that a visitor may have made up is not worth a file: it is made again when somebody asks.
-        let made_up = |set: &Set| id.text.contains('?') && set.rules.as_ref().is_some_and(|rules| rules.names == rules::Names::Any) && !set.listed.contains(&id.text);
-        if self.set(&id.root).is_some_and(made_up) {
-            return;
-        }
         // Only the last state of a page matters.
         self.to_disk.retain(|(have, of, _)| have != id || *of != class);
         // A disk that is slower than the renders gets the newest pages, and every deletion.

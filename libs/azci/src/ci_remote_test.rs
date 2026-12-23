@@ -1,5 +1,10 @@
 use super::*;
-use crate::scratch::{Held, Scratch};
+use crate::{
+    ci_ask::Halt,
+    end::{tests::report, Cause, StepEnd},
+    refusal::Refusal,
+    scratch::{Held, Scratch},
+};
 
 fn store_in(name: &str) -> Held<Store> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-away-{name}-{}", std::process::id()));
@@ -20,8 +25,8 @@ fn arrived(store: &Store) -> AwayRun {
     fs::write(job.log_path(), "12345").unwrap();
     let answer = Answer {
         ask: "q".to_string(),
-        exit: Some(0),
-        report: json!({"result": "passed", "steps": []}),
+        end: Ended::Code(0),
+        report: report(&[("Build", StepEnd::Passed, "exit 0")]),
         artifacts: vec!["out".to_string()],
         files: ci_ask::rows_of(&work.join("art"), 9).unwrap(),
         log_bytes: 5,
@@ -69,8 +74,8 @@ fn a_failed_job_is_failed_and_its_node_has_no_fault() {
     let store = store_in("failed");
     let mut run = arrived(&store);
     answer_with(&run, |a| {
-        a.exit = Some(1);
-        a.report = json!({"result": "failed", "steps": [{"n": 2, "label": "cargo test", "state": "failed", "reason": "exit 101"}]});
+        a.end = Ended::Code(1);
+        a.report = report(&[("Build", StepEnd::Passed, "exit 0"), ("cargo test", StepEnd::Failed, "exit 101")]);
     });
     end(&run.job, Status::Failed, Some(1));
     assert_eq!(run.poll().unwrap().end, Final::Failed("step 2 cargo test: exit 101".to_string()));
@@ -78,12 +83,30 @@ fn a_failed_job_is_failed_and_its_node_has_no_fault() {
     // a job that the machine stopped says why, and it is not run again
     let mut run = arrived(&store);
     answer_with(&run, |a| {
-        a.exit = None;
-        a.stopped = "the disk is full".to_string();
+        a.end = Ended::Halted(Halt::Full("the disk is full".to_string()));
     });
     end(&run.job, Status::Failed, Some(1));
     assert_eq!(run.poll().unwrap().end, Final::Failed("the disk is full".to_string()));
     assert_eq!(run.fault(), None);
+    let mut run = arrived(&store);
+    answer_with(&run, |a| a.end = Ended::Halted(Halt::Time("the job ran over 6 hours".to_string())));
+    end(&run.job, Status::Failed, Some(1));
+    assert_eq!(run.poll().unwrap().end, Final::TimedOut("the job ran over 6 hours".to_string()));
+}
+
+#[test]
+fn a_job_that_ran_in_part_over_there_is_not_green_here_and_says_what_was_left_out() {
+    let store = store_in("partly");
+    let mut run = arrived(&store);
+    answer_with(&run, |a| {
+        a.end = Ended::Code(3);
+        a.report = report(&[("Build", StepEnd::Passed, "exit 0"), ("Publish", StepEnd::LeftOut(Cause::Publishes), "")]);
+    });
+    end(&run.job, Status::Partly, Some(3));
+    let done = run.poll().unwrap();
+    assert_eq!((done.end.word(), done.end.reason().as_str()), ("partly", "left out: step 2 Publish: curl sends"));
+    assert_eq!(run.fault(), None, "the machine did what it was asked");
+    assert!(done.art.is_some(), "the files of the other steps are there");
 }
 
 /// The ways in which a result gets lost between the two machines. None of them is a pass, and each one says that the node lost the job.
@@ -91,9 +114,12 @@ fn a_failed_job_is_failed_and_its_node_has_no_fault() {
 fn a_lost_or_broken_result_is_never_a_pass() {
     let store = store_in("lost");
     type Spoil = fn(&AwayRun);
-    let ways: [(&str, Spoil); 9] = [
+    let ways: [(&str, Spoil); 11] = [
+        // a report that does not say 0 makes the answer a failure, and the machine said that the job passed
+        ("the answer says 0 and has no report", |r| answer_with(r, |a| a.report = Value::Null)),
+        ("the answer says 0 and its report failed", |r| answer_with(r, |a| a.report = report(&[("Test", StepEnd::Failed, "exit 1")]))),
         ("the answer is missing", |r| fs::remove_file(r.job.work().join(ci_ask::RESULT)).unwrap()),
-        ("the answer is cut", |r| fs::write(r.job.work().join(ci_ask::RESULT), "{\"v\":1,\"ask\":\"q\"").unwrap()),
+        ("the answer is cut", |r| fs::write(r.job.work().join(ci_ask::RESULT), "{\"v\":2,\"ask\":\"q\"").unwrap()),
         ("the answer of the first try", |r| answer_with(r, |a| a.ask = "first".to_string())),
         ("a file is missing", |r| fs::remove_file(r.job.work().join("art/out/app")).unwrap()),
         ("a file is another", |r| fs::write(r.job.work().join("art/out/app"), "other").unwrap()),
@@ -119,10 +145,12 @@ fn a_lost_or_broken_result_is_never_a_pass() {
 #[test]
 fn an_answer_that_says_0_with_a_report_that_does_not_is_failed() {
     let store = store_in("badreport");
-    for report in [Value::Null, json!({"result": "failed", "steps": []})] {
+    // the machine says failed too: it judged the same answer
+    for report in [Value::Null, report(&[("Test", StepEnd::Failed, "exit 1")])] {
         let mut run = arrived(&store);
         answer_with(&run, |a| a.report = report.clone());
-        assert!(matches!(run.poll().unwrap().end, Final::Failed(why) if why.contains("ended with 0, but")), "{report}");
+        end(&run.job, Status::Failed, Some(1));
+        assert!(matches!(run.poll().unwrap().end, Final::Failed(why) if why.contains("ended with exit 0, ")), "{report}");
         assert_eq!(run.job.state().status, Status::Failed, "azci wait CODE says the same");
     }
 }
@@ -164,6 +192,8 @@ fn a_member_takes_jobs_while_it_answers_and_runs_the_same_build() {
     assert!(member.fits().is_err());
     member.set(Facts { engine: "azci 0.0.1".to_string(), ..good.clone() });
     assert!(member.fits().is_err());
+    member.set(Facts { takes: Takes::None(Refusal::Agent), ..good.clone() });
+    assert_eq!(member.fits(), Err(NotHere::Refused(Refusal::Agent)));
     if let Some(old) = Instant::now().checked_sub(FRESH * 2) {
         member.set(Facts { seen: Some(old), ..good });
         member.silent("timed out".to_string());

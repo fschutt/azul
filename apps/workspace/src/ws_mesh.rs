@@ -29,6 +29,7 @@ use crate::{
     screen::{self, Facts},
     ws_lines::{Line, Place},
     ws_notify::Outgoing,
+    ws_sign_out::{Kind, Left},
 };
 
 /// A machine that a button means: the id is what is sent, the name what a person reads.
@@ -119,6 +120,24 @@ pub(crate) const LOOK_EVERY_SECS: u64 = 15;
 pub(crate) struct Job {
     backend: Arc<dyn MeshBackend>,
     call: Call,
+}
+
+impl Job {
+    /// What is not done when it does not come to run.
+    pub(crate) const fn left(&self) -> Left {
+        match &self.call {
+            Call::Update { .. } => Left::Update,
+            Call::Look | Call::Check | Call::Find | Call::Accept { .. } | Call::Refuse { .. } | Call::Ask { .. } | Call::Trust { .. } | Call::Remove { .. } => Left::Servers,
+        }
+    }
+
+    /// What it does, as far as a sign-out goes.
+    pub(crate) const fn kind(&self) -> Kind {
+        match &self.call {
+            Call::Look | Call::Check | Call::Find => Kind::Looks,
+            Call::Accept { .. } | Call::Refuse { .. } | Call::Ask { .. } | Call::Update { .. } | Call::Trust { .. } | Call::Remove { .. } => Kind::Changes,
+        }
+    }
 }
 
 #[derive(Clone)]

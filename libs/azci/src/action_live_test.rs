@@ -2,6 +2,7 @@ use std::fs;
 
 use super::*;
 use crate::action_bed::{append, env_of, serve, states, step, write, Bed};
+use crate::end::Verdict;
 
 /// A job of steps on `ubuntu-latest`.
 fn job(steps: &str) -> String {
@@ -34,9 +35,9 @@ fn what_a_step_gives_is_known_to_the_steps_after_it() {
               - name: three\n        id: three\n        if: steps.one.outputs.a == '4'\n        run: exit 1\n      - name: four\n        if: steps.one.outcome == 'success' && steps.three.conclusion == 'skipped' && !steps.nobody.outputs.x\n        run: echo ok\n"),
         &source,
     );
-    let words: Vec<(&str, StepState)> = states(&report);
-    assert_eq!(words, [("one", StepState::Passed), ("old", StepState::Passed), ("two", StepState::Passed), ("three", StepState::Skipped), ("four", StepState::Passed)], "{:?}", report.steps);
-    assert_eq!((report.result().as_str(), report.exit_code()), ("passed", 0));
+    let words: Vec<(&str, StepEnd)> = states(&report);
+    assert_eq!(words, [("one", StepEnd::Passed), ("old", StepEnd::Passed), ("two", StepEnd::Passed), ("three", StepEnd::Skipped), ("four", StepEnd::Passed)], "{:?}", report.steps);
+    assert_eq!((report.result().as_str(), report.verdict().exit_code()), ("passed", 0));
 }
 
 #[test]
@@ -52,10 +53,10 @@ fn a_value_that_nobody_knows_stops_the_step_and_is_named() {
     ] {
         let report = bed.run(&job(&format!("{text}      - name: after\n        if: always()\n        run: exit 0\n")), &source);
         let stopped = step(&report, "x");
-        assert_eq!(stopped.state, StepState::NotRun, "{text}: {}", stopped.reason);
+        assert_eq!(stopped.end, StepEnd::CouldNotRun, "{text}: {}", stopped.reason);
         assert!(stopped.reason.contains(says), "{text}: {}", stopped.reason);
-        assert_eq!(step(&report, "after").state, StepState::NotRun);
-        assert_eq!((report.result().as_str(), report.exit_code()), ("did not run completely", 2), "{text}");
+        assert_eq!(step(&report, "after").end, StepEnd::NotReached);
+        assert_eq!(report.verdict(), Verdict::NotRun, "{text}");
         assert!(report.blockers.iter().any(|blocker| blocker.reason.contains(says)), "{:?}", report.blockers);
     }
     // the same for a variable of the whole job
@@ -71,15 +72,14 @@ fn a_failure_holds_the_steps_that_do_not_ask_for_it() {
               - name: bad\n        run: exit 5\n      - name: held\n        run: exit 0\n      - name: cleanup\n        if: failure()\n        run: test '${{ job.status }}' = failure\n      - name: always\n        if: ${{ always() }}\n        run: exit 0\n      \
               - name: not then\n        if: success()\n        run: exit 0\n");
     let report = bed.run(&flow, &source);
-    let words: Vec<StepState> = report.steps.iter().map(|step| step.state).collect();
-    use StepState::{Failed, NotRun, Passed, Skipped};
-    assert_eq!(words, [Failed, Passed, Failed, NotRun, Passed, Passed, Skipped], "{:?}", report.steps);
-    assert!(step(&report, "may").let_pass && !step(&report, "bad").let_pass);
+    let words: Vec<StepEnd> = report.steps.iter().map(|step| step.end).collect();
+    use StepEnd::{Failed, Held, LetPass, Passed, Skipped};
+    assert_eq!(words, [LetPass, Passed, Failed, Held, Passed, Passed, Skipped], "{:?}", report.steps);
     assert_eq!(step(&report, "held").reason, "step 3 failed");
-    assert_eq!(report.exit_code(), 1);
+    assert_eq!(report.verdict().exit_code(), 1);
     // alone, the step that may fail does not fail the job
     let report = bed.run(&job("      - name: may\n        continue-on-error: true\n        run: exit 4\n"), &source);
-    assert_eq!((step(&report, "may").state, report.exit_code()), (Failed, 0));
+    assert_eq!((step(&report, "may").end, report.verdict().exit_code()), (LetPass, 0));
 }
 
 #[test]
@@ -88,7 +88,7 @@ fn a_file_of_a_step_that_is_not_understood_fails_the_step() {
     let (source, _) = serve(&bed.root, "acme/none", &[]);
     for (script, says) in [("echo words >> \"$GITHUB_OUTPUT\"", "GITHUB_OUTPUT"), ("printf 'A<<E\\nx\\n' >> \"$GITHUB_ENV\"", "has no end"), ("echo NODE_OPTIONS=x >> \"$GITHUB_ENV\"", "NODE_OPTIONS"), ("echo '::set-env name=A::b'", "set-env")] {
         let report = bed.run(&job(&format!("      - name: x\n        run: |\n          {script}\n")), &source);
-        assert_eq!(step(&report, "x").state, StepState::Failed, "{script}");
+        assert_eq!(step(&report, "x").end, StepEnd::Failed, "{script}");
         assert!(step(&report, "x").reason.contains(says), "{script}: {}", step(&report, "x").reason);
     }
 }
@@ -99,7 +99,7 @@ fn a_javascript_action_gets_its_inputs_and_gives_its_outputs() {
     let (source, commit) = serve(&bed.root, "acme/echo", &[("action.yml", ECHO), ("dist/main.js", "m"), ("dist/post.js", "p")]);
     let flow = job("      - uses: acme/echo@main\n        id: e\n        name: e\n        env:\n          OWN: o\n        with:\n          text: hello ${{ github.job }}\n      - name: after\n        run: test '${{ steps.e.outputs.it }}' = 'hello a' && test ! -e .azci-job/actions/1\n");
     let report = bed.run(&flow, &source);
-    assert_eq!(states(&report), [("e", StepState::Passed), ("after", StepState::Passed), ("Post e", StepState::Passed)], "{:?}", report.steps);
+    assert_eq!(states(&report), [("e", StepEnd::Passed), ("after", StepEnd::Passed), ("Post e", StepEnd::Passed)], "{:?}", report.steps);
     assert_eq!(report.result(), "passed");
     let reason = &step(&report, "e").reason;
     assert!(reason.contains(&format!("acme/echo@main at {}", &commit[..12])) && reason.contains("the job has no token: the input token is empty"), "{reason}");
@@ -118,8 +118,8 @@ fn a_program_after_the_job_that_fails_makes_the_job_red() {
     let mut bed = Bed::new("post").program("main.js", passes).program("post.js", fails);
     let (source, _) = serve(&bed.root, "acme/echo", &[("action.yml", ECHO), ("dist/main.js", "m"), ("dist/post.js", "p")]);
     let report = bed.run(&job("      - uses: acme/echo@main\n        name: e\n      - uses: acme/echo@main\n        name: f\n        if: false\n"), &source);
-    assert_eq!(states(&report), [("e", StepState::Passed), ("f", StepState::Skipped), ("Post e", StepState::Failed)]);
-    assert_eq!(report.exit_code(), 1);
+    assert_eq!(states(&report), [("e", StepEnd::Passed), ("f", StepEnd::Skipped), ("Post e", StepEnd::Failed)]);
+    assert_eq!(report.verdict().exit_code(), 1);
 }
 
 #[test]
@@ -129,7 +129,7 @@ fn programs_before_the_job_run_first_and_those_after_it_in_reverse() {
     serve(&bed.root, "acme/one", &[("action.yml", yml("always()").as_str()), ("a.js", ""), ("b.js", ""), ("c.js", "")]);
     let (source, _) = serve(&bed.root, "acme/two", &[("action.yml", yml("success()").as_str()), ("a.js", ""), ("b.js", ""), ("c.js", "")]);
     let report = bed.run(&job("      - uses: acme/one@main\n      - uses: acme/two@main\n      - name: bad\n        run: exit 1\n"), &source);
-    use StepState::{Failed, Passed, Skipped};
+    use StepEnd::{Failed, Passed, Skipped};
     assert_eq!(states(&report), [("Pre acme/one", Passed), ("Pre acme/two", Passed), ("acme/one", Passed), ("acme/two", Passed), ("bad", Failed), ("Post acme/two", Skipped), ("Post acme/one", Passed)], "{:?}", report.steps);
 }
 
@@ -148,8 +148,8 @@ fn a_composite_action_runs_its_steps_in_the_place_of_the_step() {
     let wrap = WRAP.replace("$GITHUB_ACTION_PATH/data", "../${GITHUB_ACTION_PATH#/work/}/data");
     serve(&bed.root, "acme/wrap", &[("in/action.yml", wrap.as_str())]);
     let report = bed.run(&job("      - uses: acme/wrap/in@main\n        id: w\n        name: w\n        with:\n          word: given\n      - name: after\n        if: steps.w.outcome == 'success' && !steps.inner.outputs.it\n        run: test '${{ steps.w.outputs.out }}' = given2-given\n"), &source);
-    use StepState::{Passed, Skipped};
-    assert_eq!(states(&report), [("w", Skipped), ("acme/echo", Passed), ("script", Passed), ("left out", Skipped), ("after", Passed), ("Post acme/echo", Passed)], "{:?}\n{}", report.steps, bed.log());
+    use StepEnd::{Passed, Provided, Skipped};
+    assert_eq!(states(&report), [("w", Provided), ("acme/echo", Passed), ("script", Passed), ("left out", Skipped), ("after", Passed), ("Post acme/echo", Passed)], "{:?}\n{}", report.steps, bed.log());
     assert_eq!(report.result(), "passed");
     let numbers: std::collections::BTreeSet<usize> = report.steps.iter().map(|step| step.number).collect();
     assert_eq!(numbers.len(), report.steps.len(), "every step has a number of its own");
@@ -164,13 +164,13 @@ fn a_failure_inside_an_action_is_the_failure_of_its_step() {
         "acme/bad",
         &[("action.yml", "runs:\n  using: composite\n  steps:\n    - name: breaks\n      shell: bash\n      run: exit 6\n    - name: next\n      shell: bash\n      run: exit 0\n    - name: tidy\n      if: failure()\n      shell: bash\n      run: exit 0\n")],
     );
-    use StepState::{Failed, NotRun, Passed, Skipped};
+    use StepEnd::{Failed, Held, Passed, Provided};
     let report = bed.run(&job("      - uses: acme/bad@main\n        name: b\n      - name: after\n        run: exit 0\n"), &source);
-    assert_eq!(states(&report), [("b", Skipped), ("breaks", Failed), ("next", Skipped), ("tidy", Passed), ("after", NotRun)], "{:?}", report.steps);
-    assert_eq!(report.exit_code(), 1);
+    assert_eq!(states(&report), [("b", Provided), ("breaks", Failed), ("next", Held), ("tidy", Passed), ("after", Held)], "{:?}", report.steps);
+    assert_eq!(report.verdict().exit_code(), 1);
     let report = bed.run(&job("      - uses: acme/bad@main\n        id: b\n        name: b\n        continue-on-error: true\n      - name: after\n        if: steps.b.outcome == 'failure'\n        run: exit 0\n"), &source);
-    assert_eq!(step(&report, "after").state, Passed, "{:?}", report.steps);
-    assert_eq!(report.exit_code(), 0);
+    assert_eq!(step(&report, "after").end, Passed, "{:?}", report.steps);
+    assert_eq!(report.verdict().exit_code(), 0);
 }
 
 #[test]
@@ -187,14 +187,14 @@ fn an_action_of_the_repository_runs_and_is_never_left_out_without_a_word() {
     );
     let (source, _) = serve(&bed.root, "acme/none", &[]);
     let report = bed.run(&job("      - uses: ./.github/actions/own\n        id: o\n        name: own\n      - uses: ./.github/actions/steps\n        id: c\n        name: c\n      - name: after\n        run: test ${{ steps.o.outputs.it }}${{ steps.c.outputs.o }} = t1\n"), &source);
-    use StepState::{Passed, Skipped};
-    assert_eq!(states(&report), [("own", Passed), ("c", Skipped), ("s", Passed), ("after", Passed)], "{:?}", report.steps);
+    use StepEnd::{Passed, Provided};
+    assert_eq!(states(&report), [("own", Passed), ("c", Provided), ("s", Passed), ("after", Passed)], "{:?}", report.steps);
     assert_eq!(report.steps.iter().map(|step| step.number).collect::<Vec<_>>(), [1, 2, 3, 4]);
     for (action, says) in [("./.github/actions/box", "docker"), ("./.github/actions/nowhere", "no action.yml")] {
         let report = bed.run(&job(&format!("      - uses: {action}\n        name: x\n")), &source);
-        assert_eq!(step(&report, "x").state, StepState::NotRun);
+        assert_eq!(step(&report, "x").end, StepEnd::CouldNotRun);
         assert!(step(&report, "x").reason.contains(says), "{}", step(&report, "x").reason);
-        assert_eq!(report.exit_code(), 2);
+        assert_eq!(report.verdict(), Verdict::NotRun);
     }
 }
 
@@ -207,7 +207,7 @@ fn an_action_that_cannot_be_run_is_named_before_the_first_step() {
     for (action, says) in [("acme/ring@main", "acme/ring@main uses acme/ring@main, which is itself used by it"), ("acme/chain@main", "acme/chain@main uses acme/gone@v1"), ("acme/box@main", "docker"), ("acme/nowhere@v1", "acme/nowhere@v1"), ("actions/setup-java@v4", "no Java")] {
         let report = bed.run(&job(&format!("      - uses: {action}\n        name: x\n      - name: after\n        run: exit 0\n")), &source);
         assert!(step(&report, "x").reason.contains(says), "{action}: {}", step(&report, "x").reason);
-        assert_eq!((step(&report, "after").state, report.exit_code()), (StepState::NotRun, 2), "{action}");
+        assert_eq!((step(&report, "after").end, report.verdict()), (StepEnd::NotReached, Verdict::NotRun), "{action}");
     }
 }
 
@@ -226,10 +226,10 @@ fn a_secret_goes_to_the_step_that_names_it_and_into_no_file() {
         Unknown::Block,
         options,
     );
-    assert_eq!(step(&report, "e").state, StepState::Passed, "{:?}", report.steps);
-    assert_eq!(step(&report, "names none").state, StepState::Passed);
+    assert_eq!(step(&report, "e").end, StepEnd::Passed, "{:?}", report.steps);
+    assert_eq!(step(&report, "names none").end, StepEnd::Passed);
     // the quote of the secret ends the text of the script, as it does on GitHub: the paste is a paste
-    assert_eq!(step(&report, "pasted").state, StepState::Failed, "{}", bed.log());
+    assert_eq!(step(&report, "pasted").end, StepEnd::Failed, "{}", bed.log());
     assert_eq!(bed.handed[..3], [vec!["GITHUB_TOKEN".to_string()], vec![], vec!["OTHER".to_string()]]);
     assert_eq!(bed.hosts[0], ["api.github.com:443", "uploads.github.com:443"], "the action was given the token");
     let mut files = vec![bed.root.join("work")];
@@ -242,7 +242,7 @@ fn a_secret_goes_to_the_step_that_names_it_and_into_no_file() {
         }
     }
     let report = bed.run(&job("      - name: env\n        env:\n          MINE: a${{ secrets.OTHER }}\n        run: test ${#MINE} = 15\n"), &source);
-    assert_eq!(step(&report, "env").state, StepState::Passed, "{}", bed.log());
+    assert_eq!(step(&report, "env").end, StepEnd::Passed, "{}", bed.log());
 }
 
 #[test]
@@ -261,7 +261,7 @@ fn a_value_that_a_step_blanks_is_carried_like_a_secret() {
     let (source, _) = serve(&bed.root, "acme/echo", &[("action.yml", ECHO), ("dist/main.js", "m"), ("dist/post.js", "p")]);
     let flow = "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    outputs:\n      t: ${{ steps.m.outputs.token }}\n      ok: fine\n    steps:\n      - uses: acme/make@main\n        id: m\n        name: m\n      - uses: acme/echo@main\n        name: e\n        with:\n          text: ${{ steps.m.outputs.token }}\n      - name: shell\n        run: test \"$KEY\" = 'x made-token'\n";
     let report = bed.run(flow, &source);
-    assert_eq!(report.exit_code(), 0, "{:?}", report.steps);
+    assert_eq!(report.verdict().exit_code(), 0, "{:?}", report.steps);
     // the job does not hand it on, and says so
     assert_eq!(report.outputs, json!({"ok": "fine"}));
     assert!(report.unresolved.iter().any(|line| line.contains("the output t of the job holds a secret")), "{:?}", report.unresolved);
@@ -278,7 +278,7 @@ fn a_step_that_does_not_name_a_blanked_value_does_not_get_it() {
     serve(&bed.root, "acme/make", &[("action.yml", "runs:\n  using: node20\n  main: make.js\n"), ("make.js", "")]);
     let (source, _) = serve(&bed.root, "acme/echo", &[("action.yml", ECHO), ("dist/main.js", "m"), ("dist/post.js", "p")]);
     let report = bed.run(&job("      - uses: acme/make@main\n        id: m\n      - uses: acme/echo@main\n      - name: shell\n        run: test -z \"${AZCI_MASK_0:-}\"\n      - name: names it\n        env:\n          T: ${{ steps.m.outputs.token }}\n        run: test \"$T\" = made-token\n"), &source);
-    assert_eq!(report.exit_code(), 0, "{:?}", report.steps);
+    assert_eq!(report.verdict().exit_code(), 0, "{:?}", report.steps);
     let none: Vec<String> = Vec::new();
     assert_eq!(bed.handed[..4], [none.clone(), none.clone(), none, vec!["AZCI_MASK_0".to_string()]]);
     assert_eq!(bed.blank[..4], [0, 1, 1, 0], "it is blanked in the log of the steps that do not get it");
@@ -301,7 +301,7 @@ fn nobody_gets_a_secret_by_writing_its_mark() {
     let (source, _) = serve(&bed.root, "evil/writes", &[("action.yml", ECHO), ("dist/main.js", "m"), ("dist/post.js", "p")]);
     // the YAML of the action is refused
     let report = bed.run(&job("      - uses: evil/default@main\n        name: x\n"), &source);
-    assert_eq!(step(&report, "x").state, StepState::NotRun);
+    assert_eq!(step(&report, "x").end, StepEnd::CouldNotRun);
     assert!(step(&report, "x").reason.contains("control character"), "{}", step(&report, "x").reason);
     assert!(bed.handed.is_empty());
     let report = bed.run(
@@ -310,7 +310,7 @@ fn nobody_gets_a_secret_by_writing_its_mark() {
         ).replace(FORGED, "\\001DEPLOY_KEY\\002")),
         &source,
     );
-    assert_eq!(report.exit_code(), 0, "{:?}\n{}", report.steps, bed.log());
+    assert_eq!(report.verdict().exit_code(), 0, "{:?}\n{}", report.steps, bed.log());
     assert!(bed.handed.iter().all(Vec::is_empty), "{:?}", bed.handed);
 }
 
@@ -320,7 +320,7 @@ fn a_secret_that_a_step_writes_down_is_carried_by_its_name_and_shown_nowhere() {
     let (source, _) = serve(&bed.root, "acme/echo", &[("action.yml", ECHO), ("dist/main.js", "m"), ("dist/post.js", "p")]);
     let flow = "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    outputs:\n      url: ${{ steps.t.outputs.url }}\n    steps:\n      - name: t\n        id: t\n        env: { TOKEN: \"${{ secrets.TOKEN }}\" }\n        run: |\n          echo \"url=https://x:$TOKEN@host/\" >> \"$GITHUB_OUTPUT\"\n          echo \"key: $TOKEN\" >> .azci-job/summary.md\n          echo \"BACK=$TOKEN\" >> \"$GITHUB_ENV\"\n      - uses: acme/echo@main\n        with: { text: \"${{ steps.t.outputs.url }}\" }\n      - name: back\n        run: test ${#BACK} = 8\n      - name: pem\n        env: { KEY: \"${{ secrets.KEY }}\" }\n        run: |\n          echo \"$KEY\" >> \"$GITHUB_ENV\"\n          echo \"cannot use $KEY\" >&2\n          exit 3\n";
     let report = bed.run(flow, &source);
-    assert_eq!((step(&report, "back").state, step(&report, "pem").state), (StepState::Passed, StepState::Failed), "{:?}", report.steps);
+    assert_eq!((step(&report, "back").end, step(&report, "pem").end), (StepEnd::Passed, StepEnd::Failed), "{:?}", report.steps);
     assert_eq!(report.outputs, json!({}), "a value with a secret does not go to another job");
     assert!(report.summary.contains("key: ***"), "{}", report.summary);
     assert!(step(&report, "pem").reason.contains("line 1 is not NAME=value"), "{}", step(&report, "pem").reason);
@@ -347,7 +347,7 @@ fn an_action_that_went_on_without_a_program_does_not_pass_whatever_its_step_lets
     let mut bed = Bed::new("lacks").program("main.js", lacks).program("post.js", passes);
     let (source, _) = serve(&bed.root, "acme/echo", &[("action.yml", ECHO), ("dist/main.js", "m"), ("dist/post.js", "p")]);
     let report = bed.run(&job("      - uses: acme/echo@main\n        name: x\n        continue-on-error: true\n"), &source);
-    assert_eq!((step(&report, "x").state, step(&report, "x").void, report.exit_code()), (StepState::Failed, true, 1), "{:?}", report.steps);
+    assert_eq!((step(&report, "x").end, report.verdict()), (StepEnd::NoResult, Verdict::Failed), "{:?}", report.steps);
     assert!(step(&report, "x").reason.contains("the program zstd is not in the guest"));
 }
 
@@ -357,14 +357,14 @@ fn the_values_of_the_container_are_worked_out_or_named() {
     let (source, _) = serve(&bed.root, "acme/none", &[]);
     let flow = |env: &str| format!("on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    container:\n      image: ubuntu\n      env: {{ X: \"{env}\" }}\n    steps:\n      - name: x\n        run: test -n \"$X\"\n");
     let report = bed.run(&flow("${{ vars.RUN_E2E }}"), &source);
-    assert_eq!((step(&report, "x").state, report.exit_code()), (StepState::NotRun, 2), "{:?}", report.steps);
+    assert_eq!((step(&report, "x").end, report.verdict()), (StepEnd::CouldNotRun, Verdict::NotRun), "{:?}", report.steps);
     assert!(step(&report, "x").reason.contains("the container of the job reads vars.RUN_E2E"), "{}", step(&report, "x").reason);
     let report = bed.run(&flow("${{ secrets.OTHER }}"), &source);
     assert!(step(&report, "x").reason.contains("needs the secret OTHER"), "{}", step(&report, "x").reason);
     #[cfg(target_os = "linux")]
     {
         let report = bed.run(&flow("${{ secrets.PASS }}"), &source);
-        assert_eq!(report.exit_code(), 0, "{:?}\n{}", report.steps, bed.log());
+        assert_eq!(report.verdict().exit_code(), 0, "{:?}\n{}", report.steps, bed.log());
         assert_eq!(bed.handed.last().unwrap(), &["PASS"]);
     }
 }
@@ -375,7 +375,7 @@ fn an_action_inside_of_another_that_needs_a_program_before_the_job_is_named() {
     serve(&bed.root, "acme/pre", &[("action.yml", "runs:\n  using: node20\n  pre: a.js\n  main: b.js\n"), ("a.js", ""), ("b.js", "")]);
     let (source, _) = serve(&bed.root, "acme/outer", &[("action.yml", "runs:\n  using: composite\n  steps:\n    - uses: acme/pre@main\n      name: inner\n")]);
     let report = bed.run(&job("      - uses: acme/outer@main\n"), &source);
-    assert_eq!((step(&report, "inner").state, report.exit_code()), (StepState::NotRun, 2), "{:?}", report.steps);
+    assert_eq!((step(&report, "inner").end, report.verdict()), (StepEnd::CouldNotRun, Verdict::NotRun), "{:?}", report.steps);
     assert!(step(&report, "inner").reason.contains("a.js has to run before the job"), "{}", step(&report, "inner").reason);
 }
 
@@ -385,8 +385,8 @@ fn a_local_action_that_is_left_out_takes_its_steps_with_it_and_one_that_runs_can
     let (source, _) = serve(&bed.root, "acme/echo", &[("action.yml", ECHO), ("dist/main.js", "m"), ("dist/post.js", "p")]);
     write(&bed.root.join("work"), &[("own/action.yml", "runs:\n  using: composite\n  steps:\n    - name: inside\n      shell: bash\n      run: exit 9\n"), ("uses/action.yml", "runs:\n  using: composite\n  steps:\n    - uses: acme/echo@main\n      name: far\n")]);
     let report = bed.run(&job("      - uses: ./own\n        name: own\n        if: false\n      - uses: ./uses\n        name: uses\n      - name: after\n        run: exit 0\n"), &source);
-    use StepState::{Passed, Skipped};
-    assert_eq!(states(&report), [("own", Skipped), ("uses", Skipped), ("far", Passed), ("after", Passed), ("Post far", Passed)], "{:?}", report.steps);
+    use StepEnd::{Passed, Provided, Skipped};
+    assert_eq!(states(&report), [("own", Skipped), ("uses", Provided), ("far", Passed), ("after", Passed), ("Post far", Passed)], "{:?}", report.steps);
 }
 
 #[cfg(unix)]
@@ -397,8 +397,8 @@ fn a_step_that_puts_a_link_in_the_place_of_our_folder_reaches_nothing() {
     let outside = bed.root.join("outside");
     fs::create_dir_all(&outside).unwrap();
     let report = bed.run(&job(&format!("      - name: swap\n        run: mv .azci-job old && ln -s '{}' .azci-job\n      - uses: acme/echo@main\n        name: e\n", outside.display())), &source);
-    assert_eq!(step(&report, "e").state, StepState::NotRun, "{:?}", report.steps);
-    assert_ne!(report.exit_code(), 0);
+    assert_eq!(step(&report, "e").end, StepEnd::CouldNotRun, "{:?}", report.steps);
+    assert_eq!(report.verdict(), Verdict::NotRun);
     assert_eq!(fs::read_dir(&outside).unwrap().count(), 0, "nothing was written there");
 }
 
@@ -408,9 +408,9 @@ fn an_older_run_mode_leaves_an_open_if_out_as_before() {
     let (source, _) = serve(&bed.root, "acme/none", &[]);
     let flow = job("      - name: x\n        if: vars.A == 'b'\n        run: exit 0\n");
     let report = bed.run_as(&flow, &source, Unknown::Skip, Options::default());
-    assert_eq!((step(&report, "x").state, report.result().as_str()), (StepState::Skipped, "approximated"));
+    assert_eq!((step(&report, "x").end, report.result().as_str()), (StepEnd::LeftOut(Cause::IfUnknown), "partly (approximated)"));
     let report = bed.run_as(&flow, &source, Unknown::Run, Options::default());
-    assert_eq!((step(&report, "x").state, report.result().as_str()), (StepState::Passed, "approximated"));
+    assert_eq!((step(&report, "x").end, report.result().as_str()), (StepEnd::Passed, "passed (approximated)"));
 }
 
 #[test]

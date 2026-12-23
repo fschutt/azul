@@ -23,10 +23,16 @@ pub enum RunState {
     Passed,
     /// It passed before with the same files and was not run again.
     Unchanged,
+    /// Nothing failed, and AzCI left something out that GitHub would have run.
+    Partly,
     Failed,
+    /// The time that its workflow gives it was over.
+    TimedOut,
     Cancelled,
-    /// Left out on purpose.
+    /// The workflow leaves it out.
     Skipped,
+    /// AzCI leaves it out, and GitHub would have run it.
+    LeftOut,
     /// It needs something this computer does not have.
     Blocked,
     /// Its process ended without an answer.
@@ -35,14 +41,17 @@ pub enum RunState {
 
 impl RunState {
     /// Every state, for the tests of the words.
-    pub const ALL: [RunState; 9] = [
+    pub const ALL: [RunState; 12] = [
         RunState::Waiting,
         RunState::Running,
         RunState::Passed,
         RunState::Unchanged,
+        RunState::Partly,
         RunState::Failed,
+        RunState::TimedOut,
         RunState::Cancelled,
         RunState::Skipped,
+        RunState::LeftOut,
         RunState::Blocked,
         RunState::Lost,
     ];
@@ -55,21 +64,24 @@ impl RunState {
             RunState::Running => "azworkspace-runs-state-running",
             RunState::Passed => "azworkspace-runs-state-passed",
             RunState::Unchanged => "azworkspace-runs-state-unchanged",
+            RunState::Partly => "azworkspace-runs-state-partly",
             RunState::Failed => "azworkspace-runs-state-failed",
+            RunState::TimedOut => "azworkspace-runs-state-timed-out",
             RunState::Cancelled => "azworkspace-runs-state-cancelled",
             RunState::Skipped => "azworkspace-runs-state-skipped",
+            RunState::LeftOut => "azworkspace-runs-state-left-out",
             RunState::Blocked => "azworkspace-runs-state-blocked",
             RunState::Lost => "azworkspace-runs-state-lost",
         })
     }
 
-    /// The colour of its mark: `None` for a state that is neither good nor bad (it waits, it was left out).
+    /// The colour of its mark: `None` for a state that is neither good nor bad (it waits, its workflow leaves it out).
     #[must_use]
     pub const fn level(self) -> Option<Level> {
         match self {
             RunState::Passed | RunState::Unchanged => Some(Level::Ok),
-            RunState::Running | RunState::Blocked | RunState::Lost => Some(Level::Warn),
-            RunState::Failed => Some(Level::Fail),
+            RunState::Running | RunState::Partly | RunState::LeftOut | RunState::Blocked | RunState::Lost => Some(Level::Warn),
+            RunState::Failed | RunState::TimedOut => Some(Level::Fail),
             RunState::Waiting | RunState::Cancelled | RunState::Skipped => None,
         }
     }
@@ -108,6 +120,8 @@ pub struct Run {
     pub started_at: u64,
     pub seconds: u64,
     pub jobs: Vec<RunJob>,
+    /// What AzCI says of the run and of none of its jobs: a workflow that it left out, a file that did not arrive.
+    pub notes: Vec<String>,
 }
 
 /// One step of a job.
@@ -118,6 +132,8 @@ pub struct RunStep {
     pub seconds: u64,
     /// What its log is asked for with.
     pub code: Option<String>,
+    /// Why it failed or did not run, as AzCI says it.
+    pub reason: String,
 }
 
 /// Why the runs could not be read or stopped. `Failed` keeps what AzCI said.
@@ -180,8 +196,8 @@ pub trait RunsBackend: Send + Sync {
 }
 
 fn worth<T>(list: &[T], state: impl Fn(&T) -> RunState, has_code: impl Fn(&T) -> bool) -> Option<usize> {
-    let with = |wanted: RunState| list.iter().position(|item| state(item) == wanted && has_code(item));
-    with(RunState::Failed).or_else(|| with(RunState::Running)).or_else(|| list.iter().rposition(has_code))
+    let with = |is: fn(RunState) -> bool| list.iter().position(|item| is(state(item)) && has_code(item));
+    with(|state| state.level() == Some(Level::Fail)).or_else(|| with(|state| state == RunState::Running)).or_else(|| list.iter().rposition(has_code))
 }
 
 /// The job of a run that is shown when none was picked: the first that failed, else the first that runs, else the last that started.

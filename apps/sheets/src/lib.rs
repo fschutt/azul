@@ -59,6 +59,7 @@ pub mod ops;
 pub mod page_layout;
 pub mod refs;
 pub mod sample;
+mod sample_de;
 pub mod storage;
 mod ui_band;
 mod ui_chart;
@@ -1338,7 +1339,7 @@ const fn may_push_steps(command: &Command) -> bool {
             | Command::Redo
             | Command::New { .. }
             | Command::Load { .. }
-            | Command::Sample
+            | Command::Sample { .. }
     )
 }
 
@@ -1623,10 +1624,8 @@ const XLSX_MIME: &str = "application/vnd.openxmlformats-officedocument.spreadshe
 
 /// The person answered the "Save a copy" dialog (a cancel says nothing).
 extern "C" fn on_copy_saved(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
-    let Some(answer) = azul_appkit::share::copy_answer(result) else {
-        return Update::DoNothing;
-    };
-    with_app(&mut data, &mut info, |_info, _app, s| s.message = azul_appkit::share::copy_sentence(&answer))
+    let answer = azul_appkit::share::copy_answer(result);
+    with_app(&mut data, &mut info, |_info, _app, s| s.message = answer.sentence().unwrap_or_default())
 }
 
 /// The writeback of a reply.
@@ -4691,7 +4690,7 @@ fn new_workbook(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, sample:
     s.screen = Screen::Workbook;
     s.panel = Panel::None;
     let command = if sample {
-        Command::Sample
+        Command::Sample { language: azul_appkit::l10n::locale() }
     } else {
         Command::New { name: title }
     };

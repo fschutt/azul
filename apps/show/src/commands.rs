@@ -35,7 +35,7 @@ use crate::{
     editor::Editor,
     flow_ui, limits,
     markdown::{ExportOptions, ImportOptions},
-    model::{showcase_deck, Align, Deck, FontScheme, LayoutKind, ObjectKind, ShowMove, ShowState},
+    model::{showcase_deck_in, Align, Deck, FontScheme, LayoutKind, ObjectKind, ShowMove, ShowState},
     quick,
     render::{self, RenderOptions},
     storage::Job,
@@ -977,13 +977,11 @@ const PPTX_MIME: &str = "application/vnd.openxmlformats-officedocument.presentat
 
 /// The person answered the "Save a copy" dialog (a cancel says nothing).
 extern "C" fn on_copy_saved(mut data: RefAny, _info: CallbackInfo, result: RefAny) -> Update {
-    let Some(answer) = azul_appkit::share::copy_answer(result) else {
-        return Update::DoNothing;
-    };
+    let answer = azul_appkit::share::copy_answer(result);
     let Some(mut s) = data.downcast_mut::<AppState>() else {
         return Update::DoNothing;
     };
-    s.message = azul_appkit::share::copy_sentence(&answer);
+    s.message = answer.sentence().unwrap_or_default();
     Update::RefreshDom
 }
 
@@ -1086,7 +1084,7 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
         }
         C::OpenSample => {
             save_if_dirty(s, info, app);
-            let deck = showcase_deck(&new_deck_id());
+            let deck = showcase_deck_in(&new_deck_id(), &azul_appkit::l10n::locale());
             if open_deck(s, deck, HashMap::new(), false) {
                 s.message = t("azshow-sample-opened");
             }

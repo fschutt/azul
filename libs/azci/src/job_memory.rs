@@ -9,6 +9,8 @@
 
 use std::time::Duration;
 
+use crate::end::Full;
+
 /// The limit of one job, in its own variables: `8G`, `512M`.
 pub const JOB_VARIABLE: &str = "AZCI_MEMORY";
 /// The limit of every job on this machine that names none, in the environment of azci. `0` takes the limit away.
@@ -58,7 +60,7 @@ pub fn limit_mb(job: Option<&str>, machine: Option<&str>, machine_mb: u64) -> Re
     Ok(Some(if asked == 0 { most } else { asked.min(most) }))
 }
 
-fn shown(mb: u64) -> String {
+pub fn shown(mb: u64) -> String {
     if mb % 1024 == 0 { format!("{} GB", mb / 1024) } else { format!("{mb} MB") }
 }
 
@@ -68,6 +70,14 @@ pub fn sentence(limit_mb: u64) -> String {
         "AzCI: this job used more than {} of memory and was ended. Files that it writes outside /work count as well. Give it more with {JOB_VARIABLE}=8G in its env, or {MACHINE_VARIABLE} for every job of this machine.",
         shown(limit_mb)
     )
+}
+
+/// The line of the log of a job that was ended because something of this machine was used up.
+pub fn line(full: Full) -> String {
+    match full {
+        Full::Memory(limit_mb) => sentence(limit_mb),
+        Full::MemoryTogether(_) | Full::MemoryOfMachine | Full::Disk => format!("AzCI: {}", full.text()),
+    }
 }
 
 /// Anonymous, shared and swapped-out memory of one process in kilobytes, from its `/proc/<pid>/status`: a compiled module that is read from a file is

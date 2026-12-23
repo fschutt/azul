@@ -61,6 +61,7 @@ pub(crate) fn report(proxy: &str, live: &str, staged: &[&str], rollout: Option<(
         memory_index_bytes: 0,
         memory_body_bytes: 0,
         app_cache_bytes: 0,
+        troubles: Vec::new(),
     }
 }
 
@@ -629,6 +630,27 @@ fn a_row_of_the_list_has_the_networks_the_staged_versions_and_the_rollout() {
     assert_eq!(row.rollout, Some(("v4".to_string(), 25)));
     assert_eq!((row.agree.key.as_str(), row.agree_level), ("azworkspace-pages-agree-all", Level::Ok));
     assert_eq!(row.vms.len(), 2);
+}
+
+/// Two servers that serve the same version agree, and the page is still not well when the app of one does not answer or its backup fails.
+#[test]
+fn what_does_not_work_on_a_server_is_the_state_of_the_page_although_all_agree() {
+    let (mut ws, ids, _, page) = staged();
+    let limits = Limits::default();
+    quiet_ok(&mut ws, &ids[..2]);
+    let mut look = |first: Vec<PageTrouble>, second: ProxyReport| {
+        ws.note_page_reports(&page, vec![ProxyReport { troubles: first, ..report("proxy-1", "v3", &["v4"], None) }, second], &limits).expect("noted");
+        let row = ws.page_rows(TODAY).into_iter().find(|r| r.id == page).expect("the row");
+        (row.level, row.state.key, row.agree_level, row.trouble_level)
+    };
+    let well = report("proxy-2", "v3", &["v4"], None);
+    let backup = PageTrouble::Job { name: "backup".to_string(), note: "failed: exit code 1".to_string() };
+    assert_eq!(look(Vec::new(), well.clone()).3, Level::Ok);
+    assert_eq!(look(vec![backup.clone()], well.clone()), (Level::Warn, "azworkspace-pages-trouble-job".to_string(), Level::Ok, Level::Warn));
+    let app = ProxyReport { troubles: vec![PageTrouble::App { note: "ended 5 times".to_string() }], ..well.clone() };
+    assert_eq!(look(vec![backup.clone()], app.clone()), (Level::Fail, "azworkspace-pages-trouble-app".to_string(), Level::Ok, Level::Fail));
+    assert_eq!(look(Vec::new(), ProxyReport { reachable: false, ..app }).3, Level::Ok, "a server that did not answer said nothing");
+    assert_eq!(backup.words().get("name"), Some("backup"));
 }
 
 #[test]

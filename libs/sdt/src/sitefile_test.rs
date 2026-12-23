@@ -63,6 +63,8 @@ fn a_site_that_wants_nothing_asked_ahead_needs_a_proxy_that_knows_the_word() {
     let text = crate::templates::fill(template.files.iter().find(|file| file.path == FILE).unwrap().text, "x", "x");
     let site = read(&text.replacen("\"overlap\": false,", "\"overlap\": false, \"ask_ahead\": false,", 1));
     assert_eq!((site.meta.min_azproxy.as_deref(), site.meta.run.map(|run| run.ask_ahead)), (Some("0.3.2"), Some(false)));
+    let site = read(&text.replacen("\"memory_mb\": 1024", "\"memory_mb\": 1024, \"site_memory_mb\": 4096", 1));
+    assert_eq!((site.meta.min_azproxy.as_deref(), site.meta.run.map(|run| run.limits.site_memory_mb)), (Some("0.3.2"), Some(Some(4096))));
 }
 
 #[test]
@@ -76,6 +78,12 @@ fn the_templates_are_the_old_ones_in_the_new_form() {
             assert!(now.meta.web.php.is_some() && now.meta.site.kind == Kind::Wasix, "{name}");
             assert_eq!(now.meta.min_azproxy.as_deref(), Some(if name == "wordpress" { "0.3.1" } else { "0.3.0" }), "{name}: raised by the packager");
             before.web = now.meta.web.clone();
+        }
+        // What the builds of these write has its rules since then.
+        if ["svelte", "next", "remix", "angular"].contains(&name) {
+            assert!(!now.meta.rewrites.is_empty(), "{name}");
+            before.rewrites.clone_from(&now.meta.rewrites);
+            before.routes.index.clone_from(&now.meta.routes.index);
         }
         // The pictures of WordPress are on every server.
         for mount in before.run.iter_mut().flat_map(|run| &mut run.mounts) {

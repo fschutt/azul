@@ -17,6 +17,7 @@ use crate::{
     spam,
     store::{self, FolderState, IndexEntry, MailStore},
     sync::{self, MailSource, SyncError, SyncOptions, SyncReport},
+    told::{self, Told},
 };
 
 /// The longest keyword AzMail sets. RFC 8621 allows 255; the ones AzMail makes are far shorter.
@@ -308,15 +309,37 @@ fn catch_panic<E>(work: impl FnOnce() -> Result<u64, E>, canceled: impl FnOnce()
     }
 }
 
-/// What the window says after a Send/Receive of an IMAP account about mail the server no longer
-/// has and about changes it refused: one sentence each, none when nothing of the kind happened.
+/// What the window says after a Send/Receive of an account with a mail server about mail the server no longer
+/// has, about changes it refused and about steps that did not do their work: one sentence each, none when nothing of
+/// the kind happened.
 #[must_use]
-pub fn imap_sentences(report: &SyncReport) -> Vec<String> {
+pub fn imap_sentences(report: &SyncReport) -> Vec<Told> {
     use azul_appkit::l10n::{t, t_args, Arg};
-    let mut sentences = Vec::new();
-    for folder in &report.folders {
+    let SyncReport {
+        folders,
+        problems: _, // `told::steps`
+        sweep_failed,
+        rules,
+        rules_problem,
+        sieve,
+        sieve_problem,
+        ai,
+        ai_problem,
+        ai_problem_said,
+        ai_remote,
+        // of an Azlin account's drive
+        restore_unknown: _,
+        drops_waiting: _,
+        hold_refused: _,
+        server: _,
+        apps_read: _,
+        apps_shared: _,
+        server_problem: _,
+    } = report;
+    let mut sentences = told::steps(report);
+    for folder in folders {
         if folder.removed > 0 {
-            sentences.push(t_args(
+            sentences.push(Told::News(t_args(
                 "azmail-imap-removed-held",
                 &[
                     ("count", Arg::from(folder.removed)),
@@ -327,79 +350,85 @@ pub fn imap_sentences(report: &SyncReport) -> Vec<String> {
                     ),
                     ("days", Arg::from(crate::azlin_sync::HOLD_DAYS)),
                 ],
-            ));
+            )));
         }
         if let (true, Some(why)) = (folder.kept_undated > 0, folder.clock_refused.as_deref()) {
-            sentences.push(t_args(
+            sentences.push(Told::Problem(t_args(
                 "azmail-imap-hold-refused",
                 &[
                     ("count", Arg::from(folder.kept_undated)),
                     ("why", Arg::from(why)),
                 ],
-            ));
+            )));
         }
         if let Some(why) = folder.problem.as_deref() {
-            sentences.push(t_args(
+            sentences.push(Told::Problem(t_args(
                 "azmail-imap-problem",
                 &[
                     ("folder", Arg::from(folder.display.as_str())),
                     ("why", Arg::from(why)),
                 ],
-            ));
+            )));
         }
     }
-    if let Some(outcome) = report.rules.as_ref().filter(|o| o.moved + o.marked + o.deleted > 0) {
-        sentences.push(t_args(
+    if let Some(why) = sweep_failed {
+        sentences.push(Told::Problem(t_args("azmail-imap-sweep-failed", &[("why", Arg::from(why.as_str()))])));
+    }
+    if let Some(outcome) = rules.as_ref().filter(|o| o.moved + o.marked + o.deleted > 0) {
+        sentences.push(Told::News(t_args(
             "azmail-rules-done",
             &[
                 ("moved", Arg::from(outcome.moved)),
                 ("marked", Arg::from(outcome.marked)),
                 ("deleted", Arg::from(outcome.deleted)),
             ],
-        ));
+        )));
     }
-    if let Some(why) = report.rules_problem.as_deref() {
-        sentences.push(t_args("azmail-rules-problem", &[("why", Arg::from(why))]));
+    if let Some(outcome) = rules.as_ref().filter(|o| o.server_only > 0) {
+        sentences.push(Told::Problem(t_args("azmail-rules-server-only", &[("count", Arg::from(outcome.server_only))])));
     }
-    if let Some(ai) = report.ai.as_ref().filter(|a| a.labelled + a.categorised + a.suggested > 0) {
-        sentences.push(t_args(
+    if let Some(why) = rules_problem.as_deref() {
+        sentences.push(Told::Problem(t_args("azmail-rules-problem", &[("why", Arg::from(why))])));
+    }
+    if let Some(ai) = ai.as_ref().filter(|a| a.labelled + a.categorised + a.suggested > 0) {
+        sentences.push(Told::News(t_args(
             "azmail-ai-done",
             &[
                 ("labelled", Arg::from(ai.labelled)),
                 ("categorised", Arg::from(ai.categorised)),
                 ("suggested", Arg::from(ai.suggested)),
             ],
-        ));
+        )));
     }
-    if let Some(why) = report.ai_problem.as_deref() {
+    if let Some(why) = ai_problem.as_deref() {
         // A reason that has words of its own (the runtime library is missing) is said in the language of the window.
-        let said = report.ai_problem_said.as_ref().map(|said| {
+        let said = ai_problem_said.as_ref().map(|said| {
             let args: Vec<(&str, Arg)> = said.args.iter().map(|(name, value)| (*name, Arg::from(value.as_str()))).collect();
             t_args(said.key, &args)
         });
-        sentences.push(t_args("azmail-ai-problem", &[("why", Arg::from(said.as_deref().unwrap_or(why)))]));
+        sentences.push(Told::Problem(t_args("azmail-ai-problem", &[("why", Arg::from(said.as_deref().unwrap_or(why)))])));
     }
-    if let Some(remote) = report.ai_remote.as_ref() {
+    if let Some(remote) = ai_remote {
         // The badge: the text of mail left this device, and where it went.
         if remote.sent > 0 {
-            sentences.push(t_args("ai-remote-sent-to", &[("provider", Arg::from(remote.provider.as_str()))]));
+            sentences.push(Told::News(t_args("ai-remote-sent-to", &[("provider", Arg::from(remote.provider.as_str()))])));
         }
         if let Some(error) = remote.problem.as_ref() {
-            sentences.push(t_args(
+            sentences.push(Told::Problem(t_args(
                 "azmail-ai-remote-problem",
                 &[("provider", Arg::from(remote.provider.as_str())), ("why", Arg::from(azul_appkit::ai_remote::said_string(error)))],
-            ));
+            )));
         }
     }
-    match report.sieve.as_ref() {
-        Some(crate::sieve_run::Outcome::Uploaded(_)) => sentences.push(t("azmail-sieve-uploaded")),
+    match sieve {
+        Some(crate::sieve_run::Outcome::Uploaded(_)) => sentences.push(Told::News(t("azmail-sieve-uploaded"))),
         Some(crate::sieve_run::Outcome::Declined(name)) => {
-            sentences.push(t_args("azmail-sieve-declined", &[("name", Arg::from(name.as_str()))]));
+            sentences.push(Told::News(t_args("azmail-sieve-declined", &[("name", Arg::from(name.as_str()))])));
         }
-        _ => {}
+        Some(crate::sieve_run::Outcome::Current | crate::sieve_run::Outcome::Unavailable) | None => {}
     }
-    if let Some(why) = report.sieve_problem.as_deref() {
-        sentences.push(t_args("azmail-sieve-problem", &[("why", Arg::from(why))]));
+    if let Some(why) = sieve_problem.as_deref() {
+        sentences.push(Told::Problem(t_args("azmail-sieve-problem", &[("why", Arg::from(why))])));
     }
     sentences
 }

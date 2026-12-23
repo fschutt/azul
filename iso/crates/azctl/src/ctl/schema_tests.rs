@@ -622,6 +622,10 @@ const V7_SQL: &str = include_str!("../../../../schema/fixtures/control-v7.sql");
 /// The five files as version 8 had them, before the end of an order by hand (version 9). Never edited: [`FIXTURES`] pins its hash.
 const V8_SQL: &str = include_str!("../../../../schema/fixtures/control-v8.sql");
 
+/// The five files as version 9 had them (every statement; one comment is shorter), before the links between the servers (version 10). Never
+/// edited: [`FIXTURES`] pins its hash.
+const V9_SQL: &str = include_str!("../../../../schema/fixtures/control-v9.sql");
+
 /// tax.sql as version 4 had it: the file the five tax tables were in until version 5 moved them into biz.sql, which a database of
 /// version 4 (or older: the file did not change) has beside the tables of [`V4_SQL`]. Never edited: its hash is pinned in
 /// [`t2_12_every_step_starts_from_a_fixture_that_is_never_edited`].
@@ -668,6 +672,11 @@ const FIXTURES: &[(i64, &str, &str)] = &[
         8,
         V8_SQL,
         "40dcd022c92969c81a8a95cfc585b68b422fdab6e916aebedacc42a81ab0b929",
+    ),
+    (
+        9,
+        V9_SQL,
+        "07d359dc38e5542577aa6738cc0d87bdee1eb06aaba20e22e532870ec5f7562b",
     ),
 ];
 
@@ -954,10 +963,10 @@ fn arch31_4p_a_split_ctl_applies_its_own_schema_file_only() {
     });
 }
 
-/// The steps from version 5 on add tables and columns (the credits, the seals and the closings, the end of an order), and
-/// version 9 takes the one of version 8 away: from each of their fixtures a database comes to the schema a fresh one has, object for object.
+/// The steps from version 5 on add tables and columns (the credits, the seals and the closings, the end of an order, the
+/// links between the servers), and version 9 takes the one of version 8 away: from each of their fixtures a database comes to the schema a fresh one has, object for object.
 #[test]
-fn t2_12_a_database_migrated_from_version_5_to_8_has_the_schema_a_fresh_one_has() {
+fn t2_12_a_database_migrated_from_version_5_to_9_has_the_schema_a_fresh_one_has() {
     let shape_of = |from: Option<(i64, &'static str)>| -> Vec<String> {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let dir = tempfile::tempdir().unwrap();
@@ -985,7 +994,13 @@ fn t2_12_a_database_migrated_from_version_5_to_8_has_the_schema_a_fresh_one_has(
         seen
     };
     let fresh = shape_of(None);
-    for from in [(5, V5_SQL), (6, V6_SQL), (7, V7_SQL), (8, V8_SQL)] {
+    for from in [
+        (5, V5_SQL),
+        (6, V6_SQL),
+        (7, V7_SQL),
+        (8, V8_SQL),
+        (9, V9_SQL),
+    ] {
         let migrated = shape_of(Some(from));
         let only_in = |a: &[String], b: &[String]| -> Vec<String> {
             a.iter().filter(|x| !b.contains(x)).cloned().collect()

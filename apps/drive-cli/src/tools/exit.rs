@@ -19,7 +19,7 @@ pub const OK: i32 = 0;
 pub const FAILED: i32 = 1;
 /// A local file is missing or refused. Nothing changed.
 pub const REFUSED: i32 = 2;
-/// The backup is stored, and something in the folder could not be read.
+/// The backup is stored, or restored, and something in the folder could not be read when it was made.
 pub const INCOMPLETE: i32 = 3;
 /// A dump or restore tool exited with an error. Nothing was uploaded.
 pub const TOOL_FAILED: i32 = 10;
@@ -49,7 +49,7 @@ pub static TABLE: [(i32, &str, &str); 15] = [
     (OK, "ok", "done"),
     (FAILED, "failed", "failed while running"),
     (REFUSED, "refused", "a local file is missing or refused, and the command leaves everything as it is"),
-    (INCOMPLETE, "incomplete", "the folder backup is stored, and some files of the folder were unreadable: their names are printed"),
+    (INCOMPLETE, "incomplete", "the folder backup is stored, or restored, and some files of the folder were unreadable when it was made: their names are printed"),
     (TOOL_FAILED, "tool-failed", "a dump or restore tool exited with an error, and the upload is dropped"),
     (STORAGE_FULL, "storage-full", "the drive is full or the object is too large"),
     (EXISTS, "exists", "the object is there already and the command was told to create only"),

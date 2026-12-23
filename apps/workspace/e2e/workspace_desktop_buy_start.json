@@ -94,7 +94,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Get a domain"
+        "text": "Buy domain"
       },
       {
         "op": "assert_response",

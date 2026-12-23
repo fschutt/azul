@@ -48,6 +48,7 @@ mod ws_buy_sheets;
 mod ws_cli;
 mod ws_cloudflare;
 mod ws_connect;
+mod ws_claims;
 mod ws_close;
 mod ws_connect_real;
 #[cfg(test)]
@@ -151,6 +152,7 @@ mod ws_databases;
 mod ws_advdb;
 mod ws_advdb_ui;
 mod ws_host_site;
+mod ws_sign_out;
 mod ws_site;
 mod ws_site_backend;
 mod ws_site_keys;
@@ -200,6 +202,7 @@ mod ws_runs;
 mod ws_runs_real;
 mod ws_runs_ui;
 mod ws_person;
+mod ws_sample_de;
 mod ws_save;
 mod ws_secrets;
 mod ws_secrets_ui;
@@ -409,11 +412,10 @@ pub(crate) struct Manager {
     /// What the first page's two fields hold as kept: the storage server and the team drive ID
     /// (both `None`: skipped).
     pub(crate) storage: model::StorageAnswer,
-    /// Why the storage server or the team drive ID last typed was not kept, shown under the
-    /// fields; empty: nothing to say.
-    pub(crate) storage_problem: String,
-    /// The last answer is written: the line under the fields says so.
-    pub(crate) storage_saved: bool,
+    /// Why the storage server or the team drive ID last typed was not taken (a key), shown under the fields.
+    pub(crate) storage_wrong: Option<&'static str>,
+    /// How the last answer that was taken stands.
+    pub(crate) storage_save: storage::Save,
     pub(crate) about_open: bool,
     /// The wizard's "Exit Setup?" question is open.
     pub(crate) confirm_cancel: bool,
@@ -473,8 +475,8 @@ impl Manager {
             notice: String::new(),
             source_problem: String::new(),
             storage: model::StorageAnswer::default(),
-            storage_problem: String::new(),
-            storage_saved: false,
+            storage_wrong: None,
+            storage_save: storage::Save::default(),
             about_open: false,
             confirm_cancel: false,
             confirm_uninstall: None,
@@ -1034,9 +1036,11 @@ pub fn start() {
     let sample = args.sample;
     // `--sample`: the invented workspace of the core crate, in a folder of its own, nothing real asked.
     let mut ws = if sample {
+        let mut workspace = azworkspace_core::admin_model::sample();
+        ws_sample_de::say(&azul_appkit::l10n::locale(), &mut workspace);
         ws::Ws::with(
             ws_e2e::scratch(),
-            azworkspace_core::admin_model::sample(),
+            workspace,
             azworkspace_core::limits::Limits::default(),
             ws::Services::sample(),
             None,
@@ -1064,8 +1068,8 @@ pub fn start() {
         notice: String::new(),
         source_problem: String::new(),
         storage,
-        storage_problem: String::new(),
-        storage_saved: false,
+        storage_wrong: None,
+        storage_save: storage::Save::default(),
         about_open: false,
         confirm_cancel: false,
         closing: ws_close::Closing::default(),

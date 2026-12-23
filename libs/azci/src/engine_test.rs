@@ -61,6 +61,15 @@ fn a_job_with_node_gets_the_engine_of_the_store_unless_somebody_chose() {
 }
 
 #[test]
+fn a_program_that_somebody_named_is_the_engine_unless_the_choice_says_another() {
+    let of = |engine: Option<&str>, wasmer: Option<&str>| asked_by(engine.map(str::to_string), wasmer.map(Into::into));
+    assert_eq!(of(None, Some("/opt/wasmer")).as_deref(), Some("binary"));
+    assert_eq!(of(Some(" "), Some("/opt/wasmer")).as_deref(), Some("binary"));
+    assert_eq!(of(Some("embedded"), Some("/opt/wasmer")).as_deref(), Some("embedded"));
+    assert_eq!((of(None, Some("")), of(None, None)), (None, None));
+}
+
+#[test]
 fn the_command_is_the_program_with_the_arguments_and_nothing_else() {
     let engine = WasmerChild::new("/opt/wasmer/bin/wasmer");
     let command = engine.command(&["run".to_string(), "--cranelift".to_string(), "wasmer/bash".to_string()]);

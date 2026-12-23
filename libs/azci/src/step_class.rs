@@ -109,6 +109,8 @@ pub struct Evidence {
     pub via: Option<String>,
     pub text: String,
     pub judgement: Judgement,
+    /// What the settings of a runner count it as (`rights::counted`).
+    pub counted: Option<Class>,
 }
 
 /// Programs that write or read data and are portable: the shell's own tools, archives, text tools.
@@ -130,7 +132,7 @@ static GENERATOR_PROGRAMS: &[&str] = &[
 ];
 
 /// Programs that install packages or a toolchain: setup, not a product.
-static INSTALLER_PROGRAMS: &[&str] = &[
+pub static INSTALLER_PROGRAMS: &[&str] = &[
     "apt-get", "apt", "apt-cache", "dpkg", "dnf", "yum", "apk", "pacman", "snap", "brew", "choco", "winget", "scoop",
     "rustup", "rustup-init", "opam", "conda", "mamba", "asdf", "nvm", "sdkmanager", "update-alternatives",
     "pipx", "uv", "ghcup", "shards", "cpanm", "cpan", "luarocks-admin", "dotnet-install",
@@ -753,7 +755,12 @@ fn execute_edge(command: &Command, cx: &Context<'_>) -> Judgement {
 pub fn judge(command: &Command, cx: &Context<'_>) -> Option<Judgement> {
     match command.kind {
         Kind::Dynamic => return Some(Judgement::unknown("the program is made up when the script runs")),
-        Kind::Builtin => return None,
+        // `command cargo test` starts cargo, `command -v cargo` only asks where it is
+        Kind::Builtin => {
+            let starts = matches!(command.program.as_str(), "command" | "builtin") && command.args.first().is_some_and(|word| !word.starts_with('-'));
+            let (Some((program, args)), true) = (command.args.split_first(), starts) else { return None };
+            return judge(&Command { program: program.clone(), kind: Kind::Program, args: args.to_vec(), env: Vec::new(), wrappers: Vec::new() }, cx);
+        }
         Kind::Program => {}
     }
     let program = command.program.as_str();
@@ -859,6 +866,19 @@ fn is_redirect_word(word: &str) -> bool {
     rest.starts_with('>') || rest.starts_with('<') || rest.starts_with("&>")
 }
 
+/// Whether a command is the shell work around another one: it moves, packs and prints files, or it is git. A build, a test, a setup and a program
+/// that nobody knows are more than that.
+pub fn is_shell_work(command: &Command) -> bool {
+    match command.kind {
+        Kind::Builtin => true,
+        Kind::Dynamic => false,
+        Kind::Program => {
+            let name = program_base(&command.program);
+            is_redirect_word(&command.program) || name == "git" || name == "gh" || GENERATOR_PROGRAMS.contains(&name)
+        }
+    }
+}
+
 /// The class of a step that uses an action.
 pub fn judge_action(action: &str) -> Judgement {
     let matches_name = |name: &&&str| {
@@ -917,6 +937,8 @@ pub struct JobClass {
     pub os: String,
     /// Steps by class (`None`: unknown).
     pub steps: Vec<(Option<Class>, usize)>,
+    /// Every class that a command of the job has (`None`: unknown), where `steps` has the highest of each step.
+    pub found: BTreeSet<Option<Class>>,
     /// `(step number from 1, command, why)`
     pub unknown: Vec<(usize, String, String)>,
     /// The verdict of the tool check for the job: whether every program has a tool.

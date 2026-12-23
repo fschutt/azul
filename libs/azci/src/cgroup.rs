@@ -1,10 +1,12 @@
-//! Limits of cgroup v2 for a native step: memory.max, pids.max and cpu.max, set by plain writes in a folder below the cgroup that the
-//! service of this node owns (`Delegate=yes` in its unit).
+//! Limits of cgroup v2 for a step, a native one or the engine of one in Wasmer: memory.max, pids.max and cpu.max, set by plain writes in a folder
+//! below the cgroup that the service of this node owns (`Delegate=yes` in its unit).
 //!
-//! The folder of the step is `azci-step-CODE` below the cgroup of azci itself. The step enters it before its program starts, the
-//! limits come from the node (three quarters of its memory, 4096 processes, all its cores but one), and when the step has ended the
-//! folder is emptied with `cgroup.kill` and removed. A node that delegates fewer controllers says which one is missing in the log of
-//! the job, as `no cgroup limit: WHY`, and the step runs with the limits that the node gives.
+//! The folder of the step is `azci-steps/azci-step-CODE` below the cgroup of azci itself. The step enters it before its program starts, the
+//! limits come from the node (three quarters of its memory for a native step, the limit of the job for one in Wasmer, 4096 processes, all its
+//! cores but one), and when the step has ended the folder is emptied with `cgroup.kill` and removed. `azci-steps` holds all steps that run at
+//! the same time and has a limit of its own, 85 percent of the memory of the node: azci is outside of it, so it lives when the steps together
+//! ask for too much. A node that delegates fewer controllers says which one is missing in the log of the job, as `no cgroup limit: WHY`, and
+//! the step runs with the limits that the node gives.
 
 use std::{
     collections::BTreeSet,
@@ -15,6 +17,8 @@ use std::{
     thread,
     time::Duration,
 };
+
+use crate::end::Full;
 
 /// The words of the diagnostic in the log of a job when a limit is not set.
 pub static DIAGNOSTIC: &str = "no cgroup limit";
@@ -37,6 +41,12 @@ static OWN: &str = "/proc/self/cgroup";
 
 /// A step may hold this share of the memory of the node, in percent.
 const MEMORY_PERCENT: u64 = 75;
+
+/// The folder of all steps that run at the same time, below the cgroup of azci.
+static ALL_STEPS: &str = "azci-steps";
+
+/// All steps together may hold this share of the memory of the node, in percent.
+const TOGETHER_PERCENT: u64 = 85;
 
 /// A step may hold at least this much memory (MiB), however small the node.
 const MEMORY_FLOOR_MB: u64 = 256;
@@ -76,6 +86,30 @@ impl Source {
             cores: std::thread::available_parallelism().map_or(1, usize::from) as u32,
         }
     }
+
+    /// This node, when its system has cgroups at all. `azci check` says what another system does ([`WITHOUT`]).
+    pub fn of_linux() -> Option<Source> {
+        cfg!(target_os = "linux").then(Source::here)
+    }
+
+    /// What all steps together may hold, in MiB; 0 when the memory of the node is not known.
+    fn together_mb(&self) -> u64 {
+        self.memory_mb * TOGETHER_PERCENT / 100
+    }
+}
+
+/// The line of `azci check` on a system without cgroups.
+pub static WITHOUT: &str = "memory: this system has no cgroups, so azci looks at the memory of each step five times a second and ends one that is over its limit";
+
+/// The memory that a step may hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Memory {
+    /// The share of the node that a native step gets.
+    OfNode,
+    /// The limit of the job, in megabytes.
+    Megabytes(u64),
+    /// The owner of this machine took the limit away: only the limit of all steps together holds.
+    NoLimit,
 }
 
 /// What a step may hold.
@@ -140,6 +174,10 @@ fn remove(dir: &Path) -> io::Result<()> {
 pub struct Group {
     pub dir: PathBuf,
     procs: fs::File,
+    /// The `memory.max` of the step in MiB, where it is set.
+    memory_mb: Option<u64>,
+    /// The folder of all steps with their `memory.max` in MiB, and how often that was reached before this step began.
+    together: Option<(PathBuf, u64, u64)>,
     /// The limits that are set, as `memory.max 6144 MiB`.
     pub set: Vec<String>,
     /// The limits that are not set, each with the reason: `cpu: ...`.
@@ -193,7 +231,8 @@ fn home_of(source: &Source, change: bool) -> Result<Home, String> {
         let above = own_dir.parent().filter(|parent| parent.starts_with(&source.mount) && *parent != source.mount.as_path());
         if let Some(parent) = above {
             let second = hand_down(parent.to_path_buf(), change);
-            if second.complete() && (!change || may_make_in(parent)) {
+            // more is enough: the systemd of Ubuntu 22.04 gives a user memory and pids, and never cpu
+            if second.enabled.len() > first.enabled.len() && (!change || may_make_in(parent)) {
                 return Ok(second);
             }
         }
@@ -201,20 +240,70 @@ fn home_of(source: &Source, change: bool) -> Result<Home, String> {
     Ok(first)
 }
 
-/// Makes the folder of the step `code` in the cgroup of azci (or the one above it) and sets the limits the node gives. An error is
-/// the reason that no limit is set at all.
-pub fn make(source: &Source, code: &str) -> Result<Group, String> {
-    let Home { base, enabled, refused } = home_of(source, true)?;
-    let dir = base.join(format!("azci-step-{}", clean(code)));
-    match fs::create_dir(&dir) {
-        Ok(()) => {}
-        // the folder of an earlier start with the same code is used again
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && dir.is_dir() => {}
-        Err(e) => return Err(format!("{}: {e}; the unit of this node needs Delegate=yes", dir.display())),
+/// Makes the folder `dir`; one that is there is used again.
+fn folder(dir: &Path) -> Result<(), String> {
+    match fs::create_dir(dir) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && dir.is_dir() => Ok(()),
+        Err(e) => Err(format!("{}: {e}; the unit of this node needs Delegate=yes", dir.display())),
     }
-    let limits = Limits::of_node(source.memory_mb, source.cores);
+}
+
+/// How often the event `name` happened in this cgroup itself, and not in one below it. `None`: the kernel does not tell.
+fn events(dir: &Path, name: &str) -> Option<u64> {
+    let text = fs::read_to_string(dir.join("memory.events.local")).ok()?;
+    text.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(' ')?.trim().parse().ok())
+}
+
+/// The folder of all steps in `base`, with the limit that they have together: the folder of the next step goes there. The folder stays when the
+/// steps have ended, because another azci may be about to use it.
+fn all_steps(source: &Source, above: &Home) -> Result<(Home, u64), String> {
+    let dir = above.base.join(ALL_STEPS);
+    folder(&dir)?;
+    let most = source.together_mb();
+    if most == 0 {
+        return Err("the memory of this node is unknown".to_string());
+    }
+    fs::write(dir.join("memory.max"), (most << 20).to_string()).map_err(|e| format!("{}: {e}", dir.join("memory.max").display()))?;
+    let home = hand_down(dir, true);
+    // it hands down whatever it gets, or a step would lose a limit for it
+    match above.enabled.iter().find(|controller| !home.enabled.contains(*controller)) {
+        None => Ok((home, most)),
+        Some(controller) => Err(format!("{} does not hand down {controller}", home.base.display())),
+    }
+}
+
+/// [`make_with`] for a native step: its memory is the share of the node.
+pub fn make(source: &Source, code: &str) -> Result<Group, String> {
+    make_with(source, code, Memory::OfNode)
+}
+
+/// Makes the folder of the step `code` in the folder of all steps, which is in the cgroup of azci (or the one above it), and sets the limits the
+/// node gives. An error is the reason that no limit is set at all.
+pub fn make_with(source: &Source, code: &str, memory: Memory) -> Result<Group, String> {
+    let mut home = home_of(source, true)?;
     let mut set = Vec::new();
     let mut lost = Vec::new();
+    let mut together = None;
+    if home.enabled.contains("memory") {
+        match all_steps(source, &home) {
+            Ok((all, most)) => {
+                together = Some((all.base.clone(), most, events(&all.base, "oom").unwrap_or(0)));
+                home = all;
+            }
+            Err(why) => lost.push(format!("memory of all steps together: {why}")),
+        }
+    }
+    let Home { base, enabled, refused } = home;
+    let dir = base.join(format!("azci-step-{}", clean(code)));
+    folder(&dir)?;
+    let mut limits = Limits::of_node(source.memory_mb, source.cores);
+    match memory {
+        Memory::OfNode => {}
+        Memory::Megabytes(mb) => limits.memory_mb = mb,
+        Memory::NoLimit => limits.memory_mb = 0,
+    }
+    let mut memory_mb = None;
     for controller in CONTROLLERS {
         if !enabled.contains(controller) {
             let why = refused.iter().find(|(name, _)| *name == controller).map_or(String::new(), |(_, e)| format!(" ({e})"));
@@ -222,6 +311,7 @@ pub fn make(source: &Source, code: &str) -> Result<Group, String> {
             continue;
         }
         let (file, value, said) = match controller {
+            "memory" if memory == Memory::NoLimit => continue,
             "memory" if limits.memory_mb == 0 => {
                 lost.push("memory: the memory of this node is unknown".to_string());
                 continue;
@@ -231,16 +321,31 @@ pub fn make(source: &Source, code: &str) -> Result<Group, String> {
             _ => ("cpu.max", limits.cpu_text(source.cores), format!("cpu.max {} percent", limits.cpu_percent)),
         };
         match fs::write(dir.join(file), value) {
-            Ok(()) => set.push(said),
+            Ok(()) => {
+                set.push(said);
+                if controller == "memory" {
+                    memory_mb = Some(limits.memory_mb);
+                }
+            }
             Err(e) => lost.push(format!("{file}: {e}")),
         }
     }
-    if set.is_empty() {
+    if enabled.contains("memory") {
+        // the kernel ends the whole step and not one process of it, and swap is not more memory. An older kernel without the files does the rest.
+        for (file, value) in [("memory.oom.group", "1"), ("memory.swap.max", "0")] {
+            if dir.join(file).exists() {
+                if let Err(e) = fs::write(dir.join(file), value) {
+                    lost.push(format!("{file}: {e}"));
+                }
+            }
+        }
+    }
+    if set.is_empty() && together.is_none() {
         let _ = fs::remove_dir(&dir);
         return Err(lost.join("; "));
     }
     match fs::File::create(dir.join("cgroup.procs")) {
-        Ok(procs) => Ok(Group { dir, procs, set, lost }),
+        Ok(procs) => Ok(Group { dir, procs, memory_mb, together, set, lost }),
         Err(e) => {
             let _ = fs::remove_dir(&dir);
             Err(format!("{}: {e}", dir.join("cgroup.procs").display()))
@@ -270,22 +375,36 @@ impl Group {
 
     /// The line of the log of the job: what is limited, and what is not with the reason.
     pub fn lines(&self) -> Vec<String> {
-        let mut lines = vec![format!("azci: cgroup limits of the step: {} ({})", self.set.join(", "), self.dir.display())];
+        let all = self.together.as_ref().map(|(_, mb, _)| format!("memory.max {mb} MiB for all steps together"));
+        let limits: Vec<String> = self.set.iter().cloned().chain(all).collect();
+        let mut lines = vec![format!("azci: cgroup limits of the step: {} ({})", limits.join(", "), self.dir.display())];
         for why in &self.lost {
             lines.push(format!("azci: {DIAGNOSTIC}: {why}"));
         }
         lines
     }
 
+    /// Whose memory was used up when the kernel ended a process of the step. `None`: it ended none.
+    fn full(&self) -> Option<Full> {
+        let kills = events(&self.dir, "oom_kill").unwrap_or(0);
+        if kills == 0 {
+            return None;
+        }
+        let own = events(&self.dir, "oom").unwrap_or(0);
+        let more = |(dir, _, before): &&(PathBuf, u64, u64)| events(dir, "oom").unwrap_or(0) > *before;
+        Some(match (self.memory_mb.filter(|_| own > 0), self.together.as_ref().filter(more)) {
+            (Some(mb), _) => Full::Memory(mb),
+            (None, Some((_, mb, _))) => Full::MemoryTogether(*mb),
+            (None, None) => Full::MemoryOfMachine,
+        })
+    }
+
     /// Ends what is left in the folder, removes it, and tells what the kernel did to the step.
-    pub fn end(self) -> Vec<String> {
+    pub fn end(self) -> GroupEnd {
         let mut notes = Vec::new();
-        let kills = fs::read_to_string(self.dir.join("memory.events"))
-            .ok()
-            .and_then(|text| text.lines().find_map(|line| line.strip_prefix("oom_kill ").and_then(|n| n.trim().parse::<u64>().ok())))
-            .unwrap_or(0);
-        if kills > 0 {
-            notes.push(format!("azci: the kernel ended {kills} process(es) of the step at its memory limit"));
+        let full = self.full();
+        if let Some(full) = full {
+            notes.push(format!("azci: {}", full.text()));
         }
         if let Some(peak) = fs::read_to_string(self.dir.join("memory.peak")).ok().and_then(|text| text.trim().parse::<u64>().ok()) {
             notes.push(format!("azci: the step held at most {} MiB of memory", peak >> 20));
@@ -295,8 +414,18 @@ impl Group {
         if let Err(e) = remove(&self.dir) {
             notes.push(format!("azci: the folder {} stays: {e}", self.dir.display()));
         }
-        notes
+        GroupEnd { full, notes }
     }
+}
+
+/// What the kernel did to a step.
+#[must_use]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupEnd {
+    /// The memory that was used up, when the kernel ended a process of the step for it.
+    pub full: Option<Full>,
+    /// Lines for the log of the job.
+    pub notes: Vec<String>,
 }
 
 /// Whether this user may make a folder in `dir`.

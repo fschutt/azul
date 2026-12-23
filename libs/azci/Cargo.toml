@@ -144,3 +144,8 @@ path = "src/main.rs"
 # The binary has no tests of its own (all tests are in the library): without this, `cargo test` builds an
 # empty harness for it, and the strict zero-test guard of the azci_tests job refuses a harness that runs nothing.
 test = false
+
+# The Save button of AzWorkspace without its window, for the runs that try the settings of a machine on real programs.
+[[example]]
+name = "runner_settings"
+required-features = ["mesh"]

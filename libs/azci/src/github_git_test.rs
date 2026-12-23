@@ -43,7 +43,7 @@ impl Job {
     /// Runs git in the job: whether it ended well, and what it said.
     fn git(&self, words: &[&str]) -> (bool, String) {
         let mut command = Command::new("git");
-        repo_steps::without_settings(&mut command);
+        command.env("GIT_TERMINAL_PROMPT", "0").env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", "/dev/null").env("HOME", "/dev/null").env("LC_ALL", "C");
         let proxy = format!("http://azci:{}@{}", self.pass.word.trim_start_matches("Bearer "), self.door.address());
         let out = command
             .arg("-C")

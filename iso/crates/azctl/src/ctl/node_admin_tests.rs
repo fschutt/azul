@@ -35,6 +35,7 @@ fn a_node(name: &str) -> Node {
         slot: 1,
         name: name.into(),
         sign_pubkey: String::new(),
+        mesh_id: String::new(),
         box_pubkey: String::new(),
         cluster_addr: String::new(),
         public_url: String::new(),

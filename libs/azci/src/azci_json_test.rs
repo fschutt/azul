@@ -158,7 +158,7 @@ fn a_line_counts_only_when_it_was_approved_word_for_word() {
 fn the_schema_knows_the_keys_that_the_reader_knows() {
     let schema: Value = serde_json::from_str(SCHEMA).unwrap();
     let keys = |value: &Value| value["properties"].as_object().unwrap().keys().cloned().collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
-    assert_eq!(keys(&schema), ["$schema", "hooks", "images", "native", "network", "pages", "secrets", "version"]);
+    assert_eq!(keys(&schema), ["$schema", "hooks", "images", "native", "network", "pages", "pass_without", "secrets", "version"]);
     assert_eq!(keys(&schema["properties"]["network"]), ["allow", "default", "github", "providers", "redirects"]);
     let network = &schema["properties"]["network"]["properties"];
     assert_eq!(keys(&network["github"]["oneOf"][1]), KINDS.iter().map(|kind| (*kind).to_string()).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>());
@@ -206,5 +206,30 @@ fn more_of_the_machine_is_a_line_that_waits_for_a_yes() {
     assert_eq!((got.cpus, got.memory, got.disk, got.minutes, got.processes), (6, 7168, 25_600, 240, 1536));
     for wrong in [r#"{"cpus": 0}"#, r#"{"memory": "7 GB"}"#, r#"{"ram": 7}"#, r#"{"minutes": 5000}"#] {
         assert!(read(&format!(r#"{{"version": 1, "native": {wrong}}}"#)).is_err(), "{wrong}");
+    }
+}
+
+#[test]
+fn a_job_passes_without_a_step_only_after_the_line_was_approved_and_only_where_the_line_says() {
+    let file = read(r#"{"version": 1, "pass_without": [{"file": "release.yml", "job": "publish", "step": "Publish to npm"}, {"step": "Sign"}]}"#).unwrap();
+    assert_eq!(
+        lines(&file),
+        [
+            "pass although the step \"Publish to npm\" of the job publish in release.yml is left out here, when it only sends something away",
+            "pass although the step \"Sign\" of any job is left out here, when it only sends something away",
+        ]
+    );
+    // whoever commits can change the file: nothing counts before the owner of this machine said yes
+    let waiting = Rules::of(Some(&file), &BTreeSet::new());
+    assert_eq!((waiting.waiting.len(), waiting.passes_without(".github/workflows/release.yml", "publish")), (2, Vec::new()));
+    let approved: BTreeSet<String> = lines(&file).into_iter().collect();
+    let rules = Rules::of(Some(&file), &approved);
+    let mut both = rules.passes_without(".github/workflows/release.yml", "publish");
+    both.sort();
+    assert_eq!(both, ["Publish to npm", "Sign"]);
+    assert_eq!(rules.passes_without("release.yml", "build"), ["Sign"]);
+    assert_eq!(rules.passes_without("other.yml", "publish"), ["Sign"]);
+    for bad in [r#"[{"job": "publish"}]"#, r#"[{"step": "x", "file": "../release.yml"}]"#, r#"[{"step": "x", "why": "y"}]"#, r#"{"step": "x"}"#] {
+        assert!(read(&format!(r#"{{"version": 1, "pass_without": {bad}}}"#)).is_err(), "{bad}");
     }
 }

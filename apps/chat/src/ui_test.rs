@@ -190,7 +190,7 @@ fn a_new_team_has_a_first_channel_and_a_channel_and_a_voice_channel_join_it() {
     assert!(app.current.is_some(), "another conversation is open");
 }
 
-/// "Delete the channel" of one member erased what every other member kept of it.
+/// "Delete channel" of one member erased what every other member kept of it.
 #[test]
 fn a_channel_somebody_else_deletes_leaves_the_team_and_keeps_its_messages() {
     use azul_room_core::entry::place;

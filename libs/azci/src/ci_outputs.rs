@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 use crate::{
     args::Cursor,
     ci_ask::{self, FileRow},
-    ci_run::{slug, Done, Entry},
+    ci_run::{slug, Done, Entry, Final},
     clock::now_ms,
     fsio::io_error,
     job::{Code, Job, Store},
@@ -92,6 +92,14 @@ pub fn keep_log(dir: &Path, id: &str, notes: Option<&Path>, job: Option<&Job>, w
     }
 }
 
+/// What is said of a log that the list has no file for.
+fn no_log(job: &Value) -> String {
+    match job["log_of"].as_str() {
+        Some(run) => format!("run {run} made it and does not have it any more; --no-cache runs the job again"),
+        None => "it was not kept".to_string(),
+    }
+}
+
 /// Copies a log with the texts `hidden` blanked.
 fn masked_copy(from: &Path, to: &Path, hidden: &[String]) -> std::io::Result<()> {
     let mut reader = BufReader::new(fs::File::open(from)?);
@@ -127,7 +135,25 @@ pub fn write_list(dir: &Path, run: Code, event: &str, entries: &[Entry], done: &
     let mut jobs = Vec::new();
     for (entry, done) in entries.iter().zip(done) {
         let log = log_file(dir, &entry.id);
-        let ran = matches!(done.end, crate::ci_run::Final::Passed) || (matches!(done.end, crate::ci_run::Final::Failed(_)) && done.job.is_some());
+        // an unchanged job did not run: its log is the one of the run that it passed in
+        let older = match &done.end {
+            Final::Unchanged(run) => Some(run.to_string()),
+            Final::Passed
+            | Final::Partly(_)
+            | Final::Failed(_)
+            | Final::TimedOut(_)
+            | Final::Cancelled
+            | Final::Lost(_)
+            | Final::Skipped(_)
+            | Final::LeftOut(..)
+            | Final::Blocked(_) => None,
+        };
+        if let Some(kept) = older.as_ref().map(|run| log_file(&dir.with_file_name(run), &entry.id)).filter(|kept| kept.is_file() && !log.is_file()) {
+            crate::private::make_folder(&dir.join("logs")).map_err(|e| io_error(&log, &e))?;
+            masked_copy(&kept, &log, &[]).map_err(|e| io_error(&log, &e))?;
+        }
+        // one that failed can have ended before it had a job, and one that passed has one
+        let ran = done.end.has_a_log() && (done.end.starts_the_next() || done.job.is_some());
         let log_row = if log.is_file() {
             if !hidden.is_empty() {
                 let part = log.with_extension("masked");
@@ -149,7 +175,7 @@ pub fn write_list(dir: &Path, run: Code, event: &str, entries: &[Entry], done: &
         }
         jobs.push(json!({
             "id": entry.id, "folder": slug(&entry.id), "state": done.end.word(), "job": done.job.map(|c| c.to_string()), "node": done.node,
-            "log": log_row, "log_missing": ran && !log.is_file(), "artifacts": artifacts,
+            "log": log_row, "log_of": older, "log_missing": (ran || older.is_some()) && !log.is_file(), "artifacts": artifacts,
         }));
     }
     let list = json!({"v": 1, "run": run.to_string(), "event": event, "made_ms": now_ms(), "jobs": jobs});
@@ -212,7 +238,7 @@ pub fn send(store: &Store, dir: &Path, list: &mut Value, logs: Option<&Folder>, 
             }
         }
         if logs.is_some() && job["log_missing"] == true {
-            lost(&format!("the log of {id}"), "it was not kept".to_string());
+            lost(&format!("the log of {id}"), no_log(job));
         }
         let Some(place) = files else { continue };
         for artifact in job["artifacts"].as_array_mut().into_iter().flatten() {
@@ -438,7 +464,7 @@ fn with_run(asked: &Arguments, run: Code, dir: &Path, scratch: &Path) -> Result<
     let (mut count, mut missing) = (0, Vec::new());
     for job in jobs {
         if asked.logs && job["log_missing"] == true {
-            missing.push(format!("{}: its log was not kept", job["id"].as_str().unwrap_or("")));
+            missing.push(format!("the log of {}: {}", job["id"].as_str().unwrap_or(""), no_log(job)));
         }
         let artifacts = job["artifacts"].as_array().into_iter().flatten().filter(|a| asked.name.as_deref().is_none_or(|name| a["name"] == name)).map(Some);
         let log = (asked.logs && job["log"].is_object()).then_some(None);

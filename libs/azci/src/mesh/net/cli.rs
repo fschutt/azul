@@ -8,6 +8,7 @@
 //!                                       hidden `azci __serve`
 //! azci network [--json]                 the name, the short id and the machines of the network of this machine
 //! azci network remove MACHINE           the machine with the owner key takes a machine out of the list
+//! azci network role MACHINE agent       .. or makes it an agent: it sends runs and takes none
 //! azci leave                            this machine leaves its network
 //! azci set port N                       the UDP port of the listener service
 //! azci join NAME [--lan | --ssh USER@HOST | --at ID@IP:PORT] [--id SHORT] [--name M]
@@ -61,14 +62,16 @@ pub fn command(store: &Store, name: &str, args: &[String]) -> Result<u8, String>
     } else {
         (name, args)
     };
-    let json_out = rest.iter().any(|a| a == "--json") && matches!(sub, "join" | "requests" | "accept" | "refuse" | "ask" | "leave" | "ls" | "list" | "set" | "status" | "update" | "create" | "show" | "remove");
+    let json_out = rest.iter().any(|a| a == "--json") && matches!(sub, "join" | "requests" | "accept" | "refuse" | "ask" | "leave" | "ls" | "list" | "set" | "status" | "update" | "create" | "show" | "remove" | "role" | "defaults");
     let result = match sub {
         "serve" => serve_command(store, rest),
         "__serve" => daemon_command(store, rest),
         "create" if name == "network" => network::create_command(store, rest),
         "show" if name == "network" => network::show_command(rest),
         "remove" if name == "network" => network::remove_command(store, rest),
-        _ if name == "network" => Err(format!("usage: azci network [--json]; azci network create NAME; azci network remove MACHINE; azci join NAME; azci leave; not `network {sub}`")),
+        "role" if name == "network" => network::role_command(store, rest),
+        "defaults" if name == "network" => network::defaults_command(store, rest),
+        _ if name == "network" => Err(format!("usage: azci network [--json]; azci network create NAME; azci network remove MACHINE; azci network role MACHINE agent|member; azci network defaults; azci join NAME; azci leave; not `network {sub}`")),
         "join" => network::join_command(store, rest),
         "leave" => network::leave_command(store, rest),
         "requests" => requests_command(rest),
@@ -264,6 +267,7 @@ fn serve_loop(store: &Store, how: Serve) -> Result<u8, String> {
         crate::lan::answer_in_the_background(store, &name, quiet.clone());
         let watching = tokio::spawn(server.clone().watch());
         let sums = tokio::spawn(super::stats_net::watch(server.clone(), bound.endpoint.clone()));
+        let step = tokio::spawn(server.clone().keep_in_step(bound.endpoint.clone()));
         tokio::select! {
             _ = server.clone().run(bound.endpoint.clone()) => {}
             _ = stop.notified() => {}
@@ -271,6 +275,7 @@ fn serve_loop(store: &Store, how: Serve) -> Result<u8, String> {
         quiet.store(true, std::sync::atomic::Ordering::Relaxed);
         watching.abort();
         sums.abort();
+        step.abort();
         if let Some(beating) = beating {
             beating.abort();
             listener::clear_beat(&server.home);
@@ -477,6 +482,7 @@ pub fn view_at(store: &Store, home: &Home) -> Result<Option<View>, String> {
                 "os": std::env::consts::OS, "arch": std::env::consts::ARCH, "azci": env!("CARGO_PKG_VERSION"),
                 "target": release::target(), "releases": release::summary(home, &signed.list.owner_keys),
                 "epoch": signed.list.epoch, "why": Value::Null, "kvm": here.usable, "kvm_why": here.why,
+                "settings": super::rights::pong_part(home, &me),
             }));
         }
     }
@@ -530,7 +536,7 @@ pub fn view_at(store: &Store, home: &Home) -> Result<Option<View>, String> {
                         "free_mb": number("free_mb"), "jobs": number("jobs"), "azci": word("azci"), "epoch": number("epoch"),
                         "target": pong.get("target").cloned().unwrap_or(Value::Null), "releases": pong.get("releases").cloned().unwrap_or(Value::Null),
                         "kvm": pong.get("kvm").cloned().unwrap_or(Value::Null), "kvm_why": pong.get("kvm_why").cloned().unwrap_or(Value::Null),
-                        "list_moved": moved, "why": Value::Null,
+                        "settings": pong.get("rights").cloned().unwrap_or(Value::Null), "list_moved": moved, "why": Value::Null,
                     }));
                 }
                 Err(why) => machines.push(json!({
@@ -879,6 +885,7 @@ fn status_command(store: &Store, rest: &[String]) -> Result<u8, String> {
         });
         crate::say(&json!({
             "v": 1, "folder": home.dir.display().to_string(), "id": id, "mesh": mesh,
+            "settings": signed.is_some().then(|| super::rights::status_json(&home)),
             "keys": custody.as_ref().map(|(word, sentence)| json!({"in": word, "text": sentence})),
             "disk_max_mb": limit >> 20, "disk_max_source": source, "disk_floor_mb": settings::MIN_DISK_MB, "disk_ceiling_percent": settings::MAX_DISK_PERCENT,
             "relay": conf.relay, "request_minutes": conf.request_minutes(), "port": conf.listener_port(),
@@ -908,6 +915,11 @@ fn status_command(store: &Store, rest: &[String]) -> Result<u8, String> {
             ));
         }
         None => crate::say("network:             none (`azci network create NAME` makes one, `azci join NAME` asks to join one)"),
+    }
+    if signed.is_some() {
+        for line in super::rights::status_lines(&home) {
+            crate::say(&format!("settings:            {line}"));
+        }
     }
     crate::say(&format!("disk maximum:        {} MiB, from {source} (floor {} MiB, ceiling {} percent of the disk)", limit >> 20, settings::MIN_DISK_MB, settings::MAX_DISK_PERCENT));
     crate::say(&format!("relay:               {}", conf.relay.clone().unwrap_or_else(|| "none (local network only)".to_string())));

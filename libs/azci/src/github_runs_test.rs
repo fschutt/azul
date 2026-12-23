@@ -1,7 +1,7 @@
 use serde_json::{json, Value};
 
 use super::*;
-use crate::github_api::tests::bed;
+use crate::{end::Standing, github_api::tests::bed};
 
 #[test]
 fn a_run_is_told_with_its_jobs_and_its_artifact_comes_as_a_zip() {
@@ -125,6 +125,6 @@ fn a_run_that_goes_on_is_not_told_as_ended() {
     std::fs::remove_file(bed.local.store.root.join("ci").join(run.to_string()).join("run.json")).unwrap();
     let told = bed.get(&format!("/actions/runs/{}", run.value()));
     assert_eq!((&told["status"], &told["conclusion"]), (&json!("in_progress"), &Value::Null));
-    assert_eq!(state_of(Standing::Blocked), ("completed", Some("failure")), "a job that could not run is not green");
-    assert_eq!(state_of(Standing::Lost), ("completed", Some("failure")));
+    assert_eq!(Standing::Blocked.answer(), ("completed", Some("failure")), "a job that could not run is not green");
+    assert_eq!(Standing::Lost.answer(), ("completed", Some("failure")));
 }

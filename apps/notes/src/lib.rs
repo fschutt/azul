@@ -51,6 +51,7 @@ pub mod look;
 pub mod markdown;
 pub mod model;
 pub mod sample;
+mod sample_de;
 pub mod store;
 mod actions;
 mod arrive;

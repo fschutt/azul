@@ -19,6 +19,14 @@ use azworkspace_core::{
 
 use crate::{ws_backends::Backends, ws_notify::Outgoing};
 
+/// Whether the person who started some work still sits there when its answer comes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Seat {
+    Taken,
+    /// He signed out meanwhile: what was found is written down, and nothing that follows it runs.
+    Left,
+}
+
 /// What the host tells a screen about the world around it, read only. It is cheap to copy: it holds borrows.
 #[derive(Clone, Copy)]
 pub(crate) struct Facts<'a> {
@@ -27,6 +35,7 @@ pub(crate) struct Facts<'a> {
     pub(crate) limits: &'a Limits,
     /// The address of the person who acts (empty while there is nobody).
     pub(crate) actor: &'a str,
+    pub(crate) seat: Seat,
     /// Now, in seconds since 1970. The screens never read a clock themselves.
     pub(crate) now: u64,
     /// Today, as the day number the model counts in.
@@ -101,6 +110,7 @@ pub(crate) struct Stage {
     pub(crate) backends: Backends,
     pub(crate) limits: Limits,
     pub(crate) actor: String,
+    pub(crate) seat: Seat,
     pub(crate) phone: bool,
     pub(crate) notice: Option<Words>,
 }
@@ -111,7 +121,7 @@ impl Stage {
     pub(crate) const NOW: u64 = azworkspace_core::networks_sample::SAMPLE_SECONDS;
 
     pub(crate) fn new(actor: &str) -> Stage {
-        Stage { backends: Backends::sample(Stage::NOW), limits: Limits::default(), actor: actor.to_string(), phone: false, notice: None }
+        Stage { backends: Backends::sample(Stage::NOW), limits: Limits::default(), actor: actor.to_string(), seat: Seat::Taken, phone: false, notice: None }
     }
 
     pub(crate) fn facts(&self) -> Facts<'_> {
@@ -119,6 +129,7 @@ impl Stage {
             backends: &self.backends,
             limits: &self.limits,
             actor: &self.actor,
+            seat: self.seat,
             now: Stage::NOW,
             today: azworkspace_core::groups::day_of(Stage::NOW),
             phone: self.phone,

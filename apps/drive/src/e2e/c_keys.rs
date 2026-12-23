@@ -273,7 +273,7 @@ pub(crate) fn recover(s: &mut DriveState, args: &Args) -> Answer {
 // ==== Joining with another device's approval ====
 
 /// `drive_join`: the device joins with a join code from `approver` (a device that holds the
-/// key), AzDrive's "Add a device": the approver seals the drive key to a one-time invite key in
+/// key), AzDrive's "Add device": the approver seals the drive key to a one-time invite key in
 /// the bucket, the joining device opens it, enrols itself and deletes the invite. With
 /// `pause_at: "approve"` the approval waits until `drive_cont` (a step can cut the approver
 /// off meanwhile).

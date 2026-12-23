@@ -20,6 +20,7 @@ use azul_chat_core::{backup::HistoryKey, limits, record::Record, space::{SpaceKi
 use azul_room_core::entry::{Attachment, Entry};
 
 use crate::{
+    backup_run::LastCopy,
     over::Over,
     snapshot::{quoted, Snapshot},
     ui::{self, ChatApp, Reading, Side},
@@ -420,7 +421,7 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
                     s.backup.signed_in = stage != "none";
                     s.backup.has_key = stage == "ready";
                     s.backup.waiting = if stage == "ready" { number_of(args.as_str(), "waiting") } else { 0 };
-                    s.backup.last_ms = if stage == "ready" { s.now_ms().saturating_sub(12 * 60_000) } else { 0 };
+                    s.backup.last = if stage == "ready" { LastCopy::At { ms: s.now_ms().saturating_sub(12 * 60_000) } } else { LastCopy::NotLooked };
                     s.history = (stage == "ready").then(|| HistoryKey::from_bytes(SAMPLE_HISTORY_KEY));
                     format!("{{\"success\":true,\"stage\":{}}}", quoted(stage))
                 }

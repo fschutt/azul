@@ -14,7 +14,7 @@ use azul_appkit::{
 use azworkspace_core::{
     admin_model::Workspace,
     checks::Level,
-    site_day::{per_mille, Certificate, ServerDay, SiteDay, Step},
+    site_day::{per_mille, AppMemory, Certificate, ServerDay, SiteDay, Step},
 };
 
 use crate::{
@@ -284,6 +284,30 @@ fn service_fact(label: &str, service: &azworkspace_core::site_day::Service) -> D
     fact(Some(level), label, &text)
 }
 
+/// `1312 MB, 3 processes`, or `1312 MB of 2048 MB, 3 processes` for a site with a limit for all of them. A warning, when the system ended a process
+/// because of the memory.
+fn app_memory_fact(memory: &AppMemory) -> Dom {
+    let with_ends = |text: String, ends: u64| match ends {
+        0 => (None, text),
+        1.. => (Some(Level::Warn), t_args("azworkspace-site-app-memory-ended", &[("memory", Arg::from(text)), ("count", Arg::from(ends))])),
+    };
+    let (level, text) = match *memory {
+        AppMemory::Holds { held_bytes, limit_bytes, processes, ends_for_memory } => {
+            let held = size_text(held_bytes);
+            let of = match limit_bytes {
+                Some(limit) => t_args("azworkspace-site-memory-of", &[("used", Arg::from(held)), ("total", Arg::from(size_text(limit)))]),
+                None => held,
+            };
+            with_ends(t_args("azworkspace-site-app-memory-now", &[("memory", Arg::from(of)), ("count", Arg::from(processes))]), ends_for_memory)
+        }
+        AppMemory::NoProcess { ends_for_memory } => with_ends(t("azworkspace-site-app-memory-no-process"), ends_for_memory),
+        AppMemory::NotAtRunner => (Some(Level::Warn), t("azworkspace-site-app-memory-not-started")),
+        AppMemory::NoAnswer => (Some(Level::Warn), t("azworkspace-site-app-memory-no-answer")),
+        AppMemory::NotKnown => (Some(Level::Warn), t("azworkspace-site-app-memory-not-known")),
+    };
+    fact(level, "azworkspace-site-app-memory", &text)
+}
+
 fn server_card(server: &ServerDay, at: usize, now: u64) -> Dom {
     let id = format!("workspace-site-server-{at}");
     let mut rows = vec![pieces::block("font-size: 15px; font-weight: bold;", pieces::text(server.name.as_str()))];
@@ -296,6 +320,9 @@ fn server_card(server: &ServerDay, at: usize, now: u64) -> Dom {
     rows.push(fact(Some(fresh), "azworkspace-site-server", &if server.counts { t_args("azworkspace-site-reported", &[("ago", Arg::from(ago_seconds(now.saturating_sub(server.checked))))]) } else { t("azworkspace-site-no-numbers") }));
     if let Some(app) = &server.app {
         rows.push(service_fact("azworkspace-site-app", app));
+    }
+    if let Some(memory) = &server.app_memory {
+        rows.push(app_memory_fact(memory));
     }
     if let Some(relay) = &server.relay {
         rows.push(service_fact("azworkspace-site-database", relay));

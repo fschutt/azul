@@ -152,8 +152,9 @@ pub(crate) fn names_of(m: &Manager, app: &RefAny, domain: &str) -> Vec<Dom> {
             Some(adv) => (adv.zone_text.clone(), t(&adv.zone_hint.key)),
             None => (ws_dns::zone_file(domain, &records), t("azworkspace-adv-zone-hint")),
         };
-        children.push(code_block("workspace-zone-text", &text));
+        children.push(heading(&t("azworkspace-adv-zone")));
         children.push(muted(&hint));
+        children.push(code_block("workspace-zone-text", &text));
     } else if let (true, Some(adv)) = (view.advanced, &view.adv) {
         children.push(adv_table(ws, app, adv));
         children.push(muted(&ws_look::say(&adv.summary)));
@@ -297,6 +298,11 @@ fn check_button(ws: &Ws, app: &RefAny, domain: &str) -> Dom {
     }
 }
 
+/// The column of a Copy, in the head and in the rows. It is as wide as the longest word on the button ("Kopieren").
+const COPY_COLUMN: &str = "width: 100px; flex-shrink: 0;";
+/// The column with the two buttons of a row ("Namen kopieren", "Wert kopieren").
+const COPIES_COLUMN: &str = "width: 144px; flex-shrink: 0; gap: 4px;";
+
 /// The table: one row per line, with its state in words and a Copy.
 fn table(ws: &Ws, app: &RefAny, domain: &str, records: &[azworkspace_core::dns_records::Expected]) -> Dom {
     let rows = ws_dns::rows(records);
@@ -310,7 +316,7 @@ fn table(ws: &Ws, app: &RefAny, domain: &str, records: &[azworkspace_core::dns_r
                     pieces::block("width: 56px; flex-shrink: 0;", pieces::text(t("azworkspace-col-type"))),
                     pieces::block("flex-grow: 1; min-width: 0px;", pieces::text(t("azworkspace-col-should"))),
                     pieces::block("width: 120px; flex-shrink: 0;", pieces::text(t("azworkspace-col-state"))),
-                    pieces::block("width: 70px; flex-shrink: 0;", Dom::create_div()),
+                    pieces::block(COPY_COLUMN, Dom::create_div()),
                 ],
             ),
         );
@@ -360,7 +366,7 @@ fn table_row(ws: &Ws, app: &RefAny, domain: &str, index: usize, row: &Row) -> Do
             pieces::block("width: 56px; flex-shrink: 0; font-size: 12px;", pieces::text(row.kind)),
             pieces::column("flex-grow: 1; min-width: 0px; gap: 2px;", value),
             pieces::block("width: 120px; flex-shrink: 0;", state_pill(row)),
-            pieces::block("width: 70px; flex-shrink: 0;", copy),
+            pieces::block(COPY_COLUMN, copy),
         ],
     )
     .with_id(id.as_str())
@@ -388,7 +394,7 @@ fn adv_table(ws: &Ws, app: &RefAny, adv: &AdvancedView) -> Dom {
                     pieces::block("width: 56px; flex-shrink: 0;", pieces::text(t("azworkspace-col-type"))),
                     pieces::block("flex-grow: 1; min-width: 0px;", pieces::text(t("azworkspace-col-should"))),
                     pieces::block("width: 150px; flex-shrink: 0;", pieces::text(t("azworkspace-col-state"))),
-                    pieces::block("width: 110px; flex-shrink: 0;", Dom::create_div()),
+                    pieces::block(COPIES_COLUMN, Dom::create_div()),
                 ],
             ),
         );
@@ -447,7 +453,7 @@ fn adv_row(ws: &Ws, app: &RefAny, index: usize, row: &AdvancedRow) -> Dom {
             pieces::block("width: 56px; flex-shrink: 0; font-size: 12px;", pieces::text(row.type_label)),
             pieces::column("flex-grow: 1; min-width: 0px; gap: 2px;", value),
             pieces::block("width: 150px; flex-shrink: 0;", state),
-            pieces::column("width: 110px; flex-shrink: 0; gap: 4px;", vec![copy_name, copy_value]),
+            pieces::column(COPIES_COLUMN, vec![copy_name, copy_value]),
         ],
     )
     .with_id(id.as_str())

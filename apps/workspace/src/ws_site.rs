@@ -20,6 +20,7 @@ use crate::{
     ws_advdb::{AdvAct, AdvAnswer, AdvCall, AdvUi, End},
     ws_changes::{ChangesAct, ChangesUi, Scope, Seen},
     ws_numbers::{NumbersAct, NumbersUi},
+    ws_sign_out::Kind,
     ws_site_backend::SiteBackend,
     ws_site_keys::{self, After, KeySheet, KeysAct, KeysAnswer, KeysCall, KeysUi, Step},
 };
@@ -130,6 +131,15 @@ impl Job {
     /// Whether a closed window would stop it in the middle.
     pub(crate) fn is_change(&self) -> bool {
         matches!(&self.call, Call::Keys(call) if call.is_change())
+    }
+
+    /// What it does, as far as a sign-out goes.
+    pub(crate) fn kind(&self) -> Kind {
+        if self.is_change() {
+            Kind::Changes
+        } else {
+            Kind::Looks
+        }
     }
 }
 

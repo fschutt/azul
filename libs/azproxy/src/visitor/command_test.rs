@@ -36,14 +36,14 @@ fn the_settings_of_a_proxy_on_this_computer_are_set_shown_and_changed() {
     std::fs::write(&file, r#"{"mode":"team","team":[{"id":"anna","email":"anna@example.org"}],"mail":{"host":"smtp.example.org","user":"u","password":"mail-pw","from":"a@example.org"}}"#).unwrap();
     let path = file.display().to_string();
     let (status, out, err) = here(&["set", "--file", &path]);
-    assert_eq!((status, out.as_str()), (0, "access of site.example.org: taken, serial 1\n"), "{err}");
-    assert_eq!(here(&["rotate"]).1, "access of site.example.org: taken, serial 2\n");
+    assert_eq!((status, out.as_str()), (0, "access of site.example.org: taken, serial 1800000000\n"), "{err}");
+    assert_eq!(here(&["rotate"]).1, "access of site.example.org: taken, serial 1800000001\n");
     let (_, shown, _) = here(&["show"]);
     assert!(shown.contains("\"mode\": \"team\"") && shown.contains("\"keys\": 2") && !shown.contains("mail-pw"), "{shown}");
     let (status, address, err) = here(&["invite", "--member", "anna"]);
     assert!(status == 0 && address.starts_with("https://site.example.org/_azl/auth/sign-in?invite="), "{address}{err}");
     assert_eq!(here(&["invite", "--member", "zoe"]).0, 2);
-    assert_eq!(here(&["sign-out"]).1, "access of site.example.org: taken, serial 3\n");
+    assert_eq!(here(&["sign-out"]).1, "access of site.example.org: taken, serial 1800000002\n");
     assert!(here(&["raw"]).1.starts_with("azproxy-access-raw 1 held\nazproxy-access 1\n"));
     assert_eq!(run(&env, &["raw", "--site", "other.example.org", "--root", &root]).1, "azproxy-access-raw 1 no-site\n");
     std::fs::write(&file, "{\"mode\":\"users\"}").unwrap();

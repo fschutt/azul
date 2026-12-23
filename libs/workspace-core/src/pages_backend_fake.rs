@@ -237,6 +237,7 @@ fn proxy_site(proxy: &str, health: Health, site: Option<&SiteState>, now: u64) -
         memory_index_bytes: site.memory_index_bytes,
         memory_body_bytes: site.memory_body_bytes,
         app_cache_bytes: site.app_cache_bytes,
+        troubles: Vec::new(),
     }
 }
 

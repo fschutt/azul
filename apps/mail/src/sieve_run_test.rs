@@ -139,6 +139,12 @@ fn a_server_with_no_sieve_is_asked_once_for_the_same_rules_and_again_when_they_c
     assert_eq!(after_sync(&target(&account, &secret, port), &store, &rules), Ok(Outcome::Unavailable));
     let state = State::read(&store).expect("what was tried is noted");
     assert_eq!(state.via, "unavailable");
+    assert!(!is_on_the_server(&store, &rules), "the rules run here");
+    // one that took the script forwards and tags the mail itself: nobody has to be told that it was not done here
+    let taken = State { via: String::from("managesieve"), ..state.clone() };
+    taken.write(&store).unwrap();
+    assert!(is_on_the_server(&store, &rules) && !is_on_the_server(&store, &RuleSet::default()));
+    state.write(&store).unwrap();
     assert_eq!(state.script, rules::to_sieve(&rules));
     // The same rules: no connection is made, whatever listens now.
     assert_eq!(after_sync(&target(&account, &secret, port), &store, &rules), Ok(Outcome::Current));

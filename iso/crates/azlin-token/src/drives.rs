@@ -3906,6 +3906,7 @@ mod tests {
             slot: (id - 1) as u32,
             name: format!("n{id}"),
             sign_pubkey: azlin_proto::b64(&[id as u8; 32]),
+            mesh_id: String::new(),
             box_pubkey: String::new(),
             cluster_addr: format!("10.0.0.{id}:7000"),
             public_url: format!("https://n{id}.s3.example"),

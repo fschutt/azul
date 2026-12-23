@@ -688,7 +688,10 @@ fn cgroups_of(base: &Path) -> cgroup::Source {
     let mount = sub(base, "cgroups");
     let own_folder = mount.join("own.service");
     fs::create_dir_all(&own_folder).unwrap();
-    fs::write(own_folder.join("cgroup.subtree_control"), "cpu memory pids\n").unwrap();
+    fs::create_dir_all(own_folder.join("azci-steps")).unwrap();
+    for folder in [own_folder.clone(), own_folder.join("azci-steps")] {
+        fs::write(folder.join("cgroup.subtree_control"), "cpu memory pids\n").unwrap();
+    }
     let own = base.join("proc-self-cgroup");
     fs::write(&own, "0::/own.service\n").unwrap();
     cgroup::Source { mount, own, memory_mb: 8192, cores: 4 }
@@ -704,8 +707,8 @@ fn a_step_runs_inside_the_folder_of_its_cgroup_and_the_log_names_the_limits() {
     let done = scene.go("@linux true");
     assert_eq!((done.status, done.exit), (Status::Passed, Some(0)), "{}", scene.log());
     let log = scene.log();
-    assert!(log.contains("azci: cgroup limits of the step: memory.max 6144 MiB, pids.max 4096, cpu.max 300 percent ("), "{log}");
-    let step = source.mount.join("own.service/azci-step-abc-defg-hij");
+    assert!(log.contains("azci: cgroup limits of the step: memory.max 6144 MiB, pids.max 4096, cpu.max 300 percent, memory.max 6963 MiB for all steps together ("), "{log}");
+    let step = source.mount.join("own.service/azci-steps/azci-step-abc-defg-hij");
     assert_eq!(fs::read_to_string(step.join("memory.max")).unwrap(), (6144u64 << 20).to_string());
     assert_eq!(fs::read_to_string(step.join("cpu.max")).unwrap(), "300000 100000");
     // the program wrote its own number into the file of the folder before it started
@@ -735,7 +738,7 @@ fn a_step_that_fails_to_start_inside_its_folder_starts_on_the_limits_of_the_node
     scene.allow("true");
     let source = cgroups_of(scene.work.parent().unwrap());
     // the file that takes the number of the new process refuses every write
-    let step = source.mount.join("own.service/azci-step-abc-defg-hij");
+    let step = source.mount.join("own.service/azci-steps/azci-step-abc-defg-hij");
     fs::create_dir_all(&step).unwrap();
     std::os::unix::fs::symlink("/dev/full", step.join("cgroup.procs")).unwrap();
     scene.place.cgroup = Some(source);
@@ -744,6 +747,31 @@ fn a_step_that_fails_to_start_inside_its_folder_starts_on_the_limits_of_the_node
     let log = scene.log();
     assert!(log.contains("azci: no cgroup limit: the step could not start inside "), "{log}");
     assert!(log.contains("it runs on the node's own limits"), "{log}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_step_whose_memory_was_used_up_fails_with_that_reason_whatever_its_exit_code_is() {
+    for (events, together, full) in [
+        ("oom 1\noom_kill 3\n", "oom 0\n", Full::Memory(6144)),
+        ("oom 0\noom_kill 1\n", "oom 1\n", Full::MemoryTogether(6963)),
+        ("oom 0\noom_kill 1\n", "oom 0\n", Full::MemoryOfMachine),
+    ] {
+        let mut scene = scene("cgroup-full");
+        scene.allow("sh");
+        let source = cgroups_of(scene.work.parent().unwrap());
+        let all = source.mount.join("own.service/azci-steps");
+        let step = all.join("azci-step-abc-defg-hij");
+        fs::create_dir_all(&step).unwrap();
+        // the script writes what the kernel would: the files count from the moment on that the step runs
+        fs::write(scene.work.join("events"), events).unwrap();
+        fs::write(scene.work.join("together"), together).unwrap();
+        fs::write(scene.work.join("full.sh"), format!("cp events {}/memory.events.local; cp together {}/memory.events.local; exit 0\n", step.display(), all.display())).unwrap();
+        scene.place.cgroup = Some(source);
+        let done = scene.go("@linux sh full.sh");
+        assert_eq!((done.status, done.exit, done.signal, done.full), (Status::Failed, None, None, Some(full)), "{}", scene.log());
+        assert!(scene.log().contains(&full.text()), "{}", scene.log());
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -926,21 +954,26 @@ fn a_job_with_a_native_command_runs_the_program_of_the_list_and_a_program_off_th
     fs::write(store.root.join("ci.toml"), "[native]\nowners = [\"octocat\"]\n").unwrap();
     let job = noted_as(&store, "@linux echo from the list", Some("octocat/hello"));
     crate::runner::note_origin(&job, "ssh").unwrap();
-    assert_eq!(supervise(&store, &job, &[]), (Status::Passed, Some(0), None));
+    assert_eq!(told(&supervise(&store, &job, &[])), (Status::Passed, Some(0), None));
     let log = fs::read_to_string(job.log_path()).unwrap();
     assert!(log.contains("from the list\n") && log.contains("asked by ssh"), "{log}");
     assert!(fs::read_to_string(store.root.join(AUDIT)).unwrap().contains("requester=ssh"));
     let other = noted_as(&store, "@linux true", Some("octocat/hello"));
-    assert_eq!(supervise(&store, &other, &[]), (Status::Failed, Some(127), None));
+    assert_eq!(told(&supervise(&store, &other, &[])), (Status::Failed, Some(127), None));
     let log = fs::read_to_string(other.log_path()).unwrap();
     assert!(log.contains("On the node, run: azci native allow linux true"), "{log}");
     let shell = noted_as(&store, "@linux echo $HOME", Some("octocat/hello"));
-    assert_eq!(supervise(&store, &shell, &[]), (Status::Failed, Some(127), None));
+    assert_eq!(told(&supervise(&store, &shell, &[])), (Status::Failed, Some(127), None));
     assert!(fs::read_to_string(shell.log_path()).unwrap().contains("starts a feature of a shell"));
     // a job with an unrecorded origin gets the word unrecorded in its audit line
     let nameless = noted_as(&store, "@linux echo again", Some("octocat/hello"));
-    assert_eq!(supervise(&store, &nameless, &[]).0, Status::Passed);
+    assert_eq!(supervise(&store, &nameless, &[]).status, Status::Passed);
     assert!(fs::read_to_string(store.root.join(AUDIT)).unwrap().contains("requester=unrecorded"));
+}
+
+#[cfg(target_os = "linux")]
+fn told(done: &Done) -> (Status, Option<i32>, Option<i32>) {
+    (done.status, done.exit, done.signal)
 }
 
 /// A job that the node noted as one of the repository `repo`, the way `runner::note_repo` does for a job of its own checkout.
@@ -960,7 +993,7 @@ fn a_native_step_of_a_repository_that_no_owner_has_fails_the_job_with_the_one_li
     crate::native::command(&store, &strings(&["allow", "linux", "echo"])).unwrap();
     fs::write(store.root.join("ci.toml"), "[native]\nowners = [\"octocat\"]\n").unwrap();
     let job = noted_as(&store, "@linux echo ran", Some("mallory/fork"));
-    assert_eq!(supervise(&store, &job, &[]), (Status::Failed, Some(127), None));
+    assert_eq!(told(&supervise(&store, &job, &[])), (Status::Failed, Some(127), None));
     let log = fs::read_to_string(job.log_path()).unwrap();
     assert!(log.contains("AzCI: native steps run for the repositories of the owners of this node (octocat); mallory/fork runs in the WASM lane"), "{log}");
     assert!(!log.contains("ran\n"), "{log}");
@@ -971,10 +1004,10 @@ fn a_native_step_of_a_repository_that_no_owner_has_fails_the_job_with_the_one_li
         ..crate::job::Spec::default()
     };
     let spoofed = store.create(&spoofed).unwrap();
-    assert_eq!(supervise(&store, &spoofed, &[]), (Status::Failed, Some(127), None));
+    assert_eq!(told(&supervise(&store, &spoofed, &[])), (Status::Failed, Some(127), None));
     assert!(fs::read_to_string(spoofed.log_path()).unwrap().contains("a job of an unknown repository"));
     let own = noted_as(&store, "@linux echo ran", Some("octocat/hello"));
-    assert_eq!(supervise(&store, &own, &[]).0, Status::Passed);
+    assert_eq!(supervise(&store, &own, &[]).status, Status::Passed);
 }
 
 // ---------------------------------------------------------------------------------------------

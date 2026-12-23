@@ -106,9 +106,7 @@ fn compute(st: &RunnersUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, runne
     let name = title_of(model, &RunnerSheet::Compute { runner: runner.to_string() });
     let mut rows = vec![
         heading(&t_args("azworkspace-compute-sheet-lead", &[("runner", Arg::from(name.as_str()))])),
-        plain(&t("azworkspace-compute-what-1")),
-        plain(&t("azworkspace-compute-what-2")),
-        plain(&t("azworkspace-compute-what-3")),
+        plain(&t("azworkspace-compute-info")),
         muted(&t("azworkspace-compute-note")),
         switch(app, "workspace-compute-understood", &t("azworkspace-compute-understand"), st.understood, act(RunnersAct::Understood(!st.understood)), true),
     ];

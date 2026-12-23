@@ -14,12 +14,14 @@ use std::time::{Duration, Instant};
 use azlin_proto::placement::liveness::OutSet;
 use azlin_proto::placement::map::{ClusterMap, Dc, Disk, DiskState, Rule, Server};
 use azlin_proto::placement::{pg_of, ServerId, DATA_SHARDS};
-use azlin_proto::shard::{data_ranges, GetReply, GetShard, PutReply, PutShard};
+use azlin_proto::receipt::Receipt;
+use azlin_proto::shard::{data_ranges, GetReply, GetShard, PutShard};
 use bytes::Bytes;
 use ed25519_dalek::SigningKey;
 
 use super::{read_part, write_body, Placed, Shards, StoreShards, Views, Written};
 use crate::s3d::cluster::shards::{get_reply, put_reply};
+use crate::s3d::cluster::{NotStored, Wrote};
 use crate::s3d::store::faults::{DiskFault, Faults};
 use crate::s3d::store::shard::index::IndexConfig;
 use crate::s3d::store::shard::reader::ReadConfig;
@@ -59,6 +61,7 @@ fn map(servers: u32, epoch: u64) -> ClusterMap {
             dc: id,
             name: format!("s{id}"),
             sign_pubkey: azlin_proto::b64(key().verifying_key().as_bytes()),
+            state: Default::default(),
             cluster_addr: format!("127.0.0.1:{id}"),
             public_url: String::new(),
         });
@@ -199,20 +202,15 @@ struct PeersAhead {
 }
 
 impl Shards for PeersAhead {
-    async fn put(
-        &self,
-        server: ServerId,
-        req: PutShard,
-        payload: Bytes,
-    ) -> Result<PutReply, String> {
+    async fn put(&self, server: ServerId, req: PutShard, payload: Bytes) -> Wrote<Receipt> {
         if server != 1 && req.epoch < self.newer.epoch() {
             self.stale.lock().unwrap().insert(req.disk);
-            return Ok(PutReply::StaleMap {
+            return Wrote::NotStored(NotStored::StaleMap {
                 epoch: self.newer.epoch(),
                 hash: [2; 32],
             });
         }
-        put_reply(self.store.put(&req, payload).await)
+        Wrote::here(put_reply(self.store.put(&req, payload).await))
     }
 
     async fn get(&self, _server: ServerId, req: GetShard) -> Result<(GetReply, Bytes), String> {

@@ -132,6 +132,7 @@ fn three_servers() -> ClusterMap {
             dc: 1,
             name: format!("s{s}"),
             sign_pubkey: String::new(),
+            state: Default::default(),
             cluster_addr: String::new(),
             public_url: String::new(),
         });

@@ -49,7 +49,6 @@ fn form(ws: &Ws, app: &RefAny) -> Vec<Dom> {
         rows.push(muted(&t_args("azworkspace-drive-key-kept", &[("key", Arg::from(short.as_str()))])).with_id("workspace-drive-key-kept"));
     }
     rows.push(path_field(app, Field::Drive(DriveField::Folder), &drafts.folder, "azworkspace-drive-folder", "azworkspace-drive-folder-placeholder", "workspace-drive-folder", PathKind::Folder));
-    rows.push(muted(&t("azworkspace-drive-folder-note")));
     rows.push(foot(app, primary(app, "azworkspace-drive-save", "workspace-drive-save", act(DriveAct::Save))));
     rows
 }
@@ -66,7 +65,7 @@ pub(crate) fn card_of(ws: &Ws, app: &RefAny) -> Dom {
     let busy = ws.running > 0;
     let may = ws.may_change_drive();
     let setup = &ws.workspace.drive;
-    let mut rows = vec![heading(&t("azworkspace-drive-title"))];
+    let mut rows = vec![ws_look::heading_help(&t("azworkspace-drive-title"), &t("azworkspace-drive-info")).with_id("workspace-drive-title")];
     let not_allowed = "azworkspace-drive-not-allowed";
     if setup.is_complete() {
         let key = setup.key_short().unwrap_or_default();
@@ -93,7 +92,6 @@ pub(crate) fn card_of(ws: &Ws, app: &RefAny) -> Dom {
         buttons.push(gbutton(app, "azworkspace-drive-remove", "workspace-drive-remove", act(DriveAct::Sheet(DriveSheet::Remove)), may, not_allowed));
         rows.push(controls(buttons));
     } else {
-        rows.push(plain(&t("azworkspace-drive-lead")).with_id("workspace-drive-lead"));
         rows.push(controls(vec![gbutton(app, "azworkspace-drive-enter", "workspace-drive-open", act(DriveAct::Sheet(DriveSheet::Form)), may, not_allowed)]));
     }
     if !may {

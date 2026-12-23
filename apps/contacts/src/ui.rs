@@ -1858,7 +1858,7 @@ pub(crate) fn load_sample(s: &mut ContactsApp, info: &mut CallbackInfo, app: &Re
     if !s.book.is_empty() {
         return false;
     }
-    s.book = sample::sample_book();
+    s.book = sample::sample_book_in(&azul_appkit::l10n::locale());
     mark_sample_added(&mut s.book, now_secs());
     s.sample_writes = true;
     let writes = s.book.iter().map(put_contact).collect();

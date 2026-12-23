@@ -21,6 +21,7 @@ use crate::{
     ws_mail_relay::{self, RelayAct, RelayUi},
     ws_mail_reputation::{self, RepAct, RepUi},
     ws_port25::{self, Port25Act, Port25Ui},
+    ws_sign_out::Kind,
 };
 
 /// What the parts of the tab know.
@@ -196,9 +197,13 @@ pub(crate) enum Job {
 }
 
 impl Job {
-    /// Whether it only writes a settings file of this computer ([`WsJob::only_writes`](crate::ws_jobs::WsJob::only_writes)).
-    pub(crate) const fn only_writes(&self) -> bool {
-        matches!(self, Job::Port25(ws_port25::Job::Keep { .. }) | Job::Relay(ws_mail_relay::Job::Keep { .. }))
+    /// What it does, as far as a sign-out goes.
+    pub(crate) const fn kind(&self) -> Kind {
+        match self {
+            Job::Port25(ws_port25::Job::Keep { .. }) | Job::Relay(ws_mail_relay::Job::Keep { .. }) => Kind::Writes,
+            Job::Port25(ws_port25::Job::Probe { .. } | ws_port25::Job::KeyLook { .. }) | Job::Relay(ws_mail_relay::Job::Test { .. }) | Job::Reputation(ws_mail_reputation::Job::Look { .. }) => Kind::Looks,
+            Job::Port25(ws_port25::Job::KeySave { .. } | ws_port25::Job::KeyForget { .. } | ws_port25::Job::Send { .. }) | Job::Relay(ws_mail_relay::Job::SwitchOn { .. } | ws_mail_relay::Job::SwitchOff { .. }) => Kind::Changes,
+        }
     }
 }
 

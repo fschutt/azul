@@ -32,7 +32,7 @@ use crate::{
     home::Home,
     http::http_date,
     limits::Limits,
-    outcome::{self, Answer, Answers},
+    outcome::{self, Answer, Answers, End},
     store::Store,
 };
 
@@ -91,6 +91,7 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write)
                 return Err(Failure::usage("deploy-key list takes no name"));
             }
             let mut seen = read(&home, env, &place, site)?;
+            let end = seen.end();
             seen.only_by(parsed.value("by"));
             let shown = shown(site, &seen, env.now);
             if parsed.has("json") {
@@ -98,7 +99,7 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write)
             } else {
                 say(out, &lines(site, &seen, env.now))?;
             }
-            Ok(if seen.servers.iter().all(|(_, state)| state.is_ok()) { exit::OK } else { exit::TRY_LATER })
+            Ok(end.code())
         }
         "create" => create(parsed, env, &home, &place, site, need("a name for the key, as in: deploy-key create GitHub")?, out, err),
         "rotate" => {
@@ -212,6 +213,15 @@ fn change_servers(_home: &Home, _env: &Env, _names: &[String], _site: &str, _cha
 }
 
 impl Seen {
+    /// How the look ended: whole when every server that has the site showed the newest list, and this computer knows all that the list names. What
+    /// a server with an older list lets in is not in it.
+    fn end(&self) -> End {
+        let newest = self.held.as_ref().map_or(0, |held| held.serial);
+        let shows_it = |state: &Value| state.is_null() || state["serial"].as_u64() == Some(newest);
+        let whole = self.unknown.is_empty() && self.servers.iter().all(|(_, state)| state.as_ref().is_ok_and(shows_it));
+        if whole { End::Done } else { End::NotKnown }
+    }
+
     /// Leaves the keys that the account `by` made.
     fn only_by(&mut self, by: Option<&str>) {
         if let (Some(by), Some(held)) = (by, &mut self.held) {
@@ -238,7 +248,7 @@ fn everywhere(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Fa
     for host in listing.hosts() {
         let names: Vec<String> = listing.proxies.iter().filter(|proxy| proxy.sites.as_ref().is_ok_and(|sites| sites.iter().any(|site| site.host == host))).map(|proxy| proxy.proxy.clone()).collect();
         let mut seen = read_servers(&home, env, &names, &host)?;
-        whole &= seen.servers.iter().all(|(_, state)| state.is_ok());
+        whole &= seen.end() == End::Done;
         seen.only_by(Some(by));
         if seen.held.as_ref().is_some_and(|held| !held.keys.is_empty()) {
             all.push((host, seen));

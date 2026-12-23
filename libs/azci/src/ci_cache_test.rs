@@ -1,6 +1,8 @@
+use std::process::Command;
+
 use super::*;
 use crate::scratch::Scratch;
-use crate::{ci_run::{CacheUse, Fate}, dircache::DirCache};
+use crate::{ci_run::{CacheUse, Fate, Final}, dircache::DirCache, end::{Agreed, Cause, Left}};
 
 fn c(n: u64) -> Code {
     Code::from_value(n).unwrap()
@@ -219,7 +221,7 @@ fn files_in(name: &str) -> (Files, Scratch) {
 }
 
 fn passed(job: u64, art: Option<PathBuf>) -> Done {
-    Done { end: Final::Passed, seconds: 12, job: Some(c(job)), node: "here".to_string(), note: String::new(), cache: String::new(), art }
+    Done { seconds: 12, job: Some(c(job)), node: "here".to_string(), art, ..Done::without_running(Final::Passed) }
 }
 
 fn printed(id: &str) -> Entry {
@@ -237,14 +239,38 @@ fn a_job_that_passed_is_recalled_on_the_node_that_ran_it() {
     assert_eq!(memory.recall("box", &build), None, "another node has not run it");
     assert_eq!(memory.recall("here", &printed("test")), None, "another print is another job");
     assert_eq!(memory.recall("here", &entry("build", &[])), None, "a job without a print is never recalled");
+    // what the pass rested on is remembered with it
+    for basis in [Basis::default(), Basis { approximated: true, ..Basis::default() }, Basis { assumed: true, ..Basis::default() }] {
+        memory.remember("here", &build, &Done { basis, ..passed(11, None) });
+        assert_eq!(memory.recall("here", &build).unwrap().basis, basis);
+    }
+    // a record that does not say it is none
+    let record = fs::read_dir(memory.of_node("here")).unwrap().flatten().map(|entry| entry.path()).find(|path| path.file_name().unwrap().to_string_lossy().starts_with("print-")).unwrap();
+    let text = fs::read_to_string(&record).unwrap();
+    fs::write(&record, text.lines().filter(|line| !line.starts_with("approximated=")).map(|line| format!("{line}\n")).collect::<String>()).unwrap();
+    assert_eq!(memory.recall("here", &build), None);
 }
 
 #[test]
 fn a_job_that_failed_or_has_no_print_is_not_remembered() {
     let (memory, _root) = files_in("forget");
     let build = printed("build");
-    memory.remember("here", &build, &Done { end: Final::Failed("step 1".to_string()), ..passed(11, None) });
-    assert_eq!(memory.recall("here", &build), None);
+    let left = vec![Left { number: Some(4), step: "Publish".to_string(), cause: Cause::Publishes, what: "npm publish".to_string(), agreed: Agreed::No }];
+    // every end but a pass: a second run would call what never ran unchanged
+    for end in [
+        Final::Partly(left),
+        Final::Failed("step 1".to_string()),
+        Final::TimedOut("5 minutes".to_string()),
+        Final::Cancelled,
+        Final::Lost("box".to_string()),
+        Final::Skipped("its if".to_string()),
+        Final::LeftOut(Cause::OnlyOnGitHub, "a service".to_string()),
+        Final::Blocked("no machine".to_string()),
+    ] {
+        let word = end.word();
+        memory.remember("here", &build, &Done { end, ..passed(11, None) });
+        assert_eq!(memory.recall("here", &build), None, "{word}");
+    }
     memory.remember("here", &entry("lint", &[]), &passed(12, None));
     assert_eq!(memory.last_node(&entry("lint", &[])), None);
     let (none, _root) = files_in("forget-plan");

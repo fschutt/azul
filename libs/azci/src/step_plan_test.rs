@@ -1,6 +1,7 @@
 use super::*;
 use crate::scratch::Scratch;
 use crate::{
+    end::Cause,
     expr::Value,
     job_run::StepReport,
     workflow::{self, Options as ReadOptions},
@@ -228,18 +229,7 @@ fn report_of(plan: &Plan) -> Report {
         steps: plan
             .steps
             .iter()
-            .map(|p| StepReport {
-                number: p.number,
-                label: p.label.clone(),
-                state: StepState::Passed,
-                ms: 1,
-                reason: String::new(),
-                guess: false,
-                tail: Vec::new(),
-                lane: String::new(),
-                let_pass: false,
-                void: false,
-            })
+            .map(|p| StepReport { ms: 1, ..StepReport::new(p.number, &p.label, StepEnd::Passed, "") })
             .collect(),
         blockers: Vec::new(),
         needs: Vec::new(),
@@ -247,6 +237,7 @@ fn report_of(plan: &Plan) -> Report {
         wall_ms: 1,
         caches: Vec::new(),
         outputs: serde_json::Value::Null,
+        outputs_open: Vec::new(),
         summary: String::new(),
     }
 }
@@ -270,22 +261,22 @@ fn the_outputs_are_kept_after_the_last_step_when_every_step_passed_and_the_resto
     let (mut report, mut cache) = (report_of(&plan), Listed::default());
     save_all(&plan, &mut report, &done_with(false), &mut cache, &run);
     assert_eq!(cache.saved, ["codegen"]);
-    assert_eq!((at(&report).state, at(&report).reason.as_str()), (StepState::Passed, "azci step-cache: codegen: saved 1 file"));
+    assert_eq!((at(&report).end, at(&report).reason.as_str()), (StepEnd::Provided, "azci step-cache: codegen: saved 1 file"));
 
     // the entry is there already
     let (mut report, mut cache) = (report_of(&plan), Listed::default());
     save_all(&plan, &mut report, &done_with(true), &mut cache, &run);
     assert!(cache.saved.is_empty());
-    assert_eq!(at(&report).state, StepState::Skipped);
+    assert_eq!(at(&report).end, StepEnd::Provided);
     assert!(at(&report).reason.contains("the restore hit"), "{}", at(&report).reason);
 
     // a failed step, and a step that stopped the job
-    for state in [StepState::Failed, StepState::NotRun] {
+    for end in [StepEnd::Failed, StepEnd::CouldNotRun, StepEnd::LeftOut(Cause::NotSupported)] {
         let (mut report, mut cache) = (report_of(&plan), Listed::default());
-        report.steps[1].state = state;
+        report.steps[1].end = end;
         report.steps[1].reason = "x".to_string();
         save_all(&plan, &mut report, &done_with(false), &mut cache, &run);
-        assert!(cache.saved.is_empty(), "{state:?}");
+        assert!(cache.saved.is_empty(), "{end:?}");
         assert!(at(&report).reason.contains("kept when every step of the job passed"), "{}", at(&report).reason);
     }
 
@@ -298,12 +289,12 @@ fn the_outputs_are_kept_after_the_last_step_when_every_step_passed_and_the_resto
     // the cache declines the save with a line: the step is skipped and says it
     let (mut report, mut cache) = (report_of(&plan), Listed { decline_save: Some("azci step-cache: codegen: not saved: the outputs are over 500 MB".to_string()), ..Listed::default() });
     save_all(&plan, &mut report, &done_with(false), &mut cache, &run);
-    assert_eq!((at(&report).state, at(&report).reason.as_str()), (StepState::Skipped, "azci step-cache: codegen: not saved: the outputs are over 500 MB"));
+    assert_eq!((at(&report).end, at(&report).reason.as_str()), (StepEnd::Provided, "azci step-cache: codegen: not saved: the outputs are over 500 MB"));
 
     // the cache refuses the save and says why
     let (mut report, mut cache) = (report_of(&plan), Listed { refuse_save: Some("the outputs are over 500 MB".to_string()), ..Listed::default() });
     save_all(&plan, &mut report, &done_with(false), &mut cache, &run);
-    assert_eq!(at(&report).state, StepState::Skipped);
+    assert_eq!(at(&report).end, StepEnd::Provided);
     assert_eq!(at(&report).reason, "azci step-cache: codegen: skipped: the outputs are over 500 MB");
 }
 

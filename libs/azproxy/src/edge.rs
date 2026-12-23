@@ -5,7 +5,7 @@
 //!
 //! The order in which a request meets them: a denied path (403), a redirect, a rewrite that has no condition, a file of the
 //! version (or the index of a folder), a rewrite that applies only when no file is there, the page for a missing path (404).
-//! The first rule that matches in each list wins.
+//! The first rule that matches in each list wins. The name of a file that is not there (`/app.js`) gets no page of such a rewrite: it is a 404.
 
 use azlin_sdt::{
     hashed::is_hashed,

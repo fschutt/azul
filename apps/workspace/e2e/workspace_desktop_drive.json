@@ -77,7 +77,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-drive-lead"
+        "selector": "#workspace-drive-title"
       },
       {
         "op": "assert_exists",
@@ -90,14 +90,6 @@
       {
         "op": "assert_not_exists",
         "selector": "#workspace-drive-summary"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "The server needs the bucket, the region and the public key of the drive."
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
       },
       {
         "op": "assert_not_exists",
@@ -181,7 +173,7 @@
       },
       {
         "op": "assert_not_exists",
-        "selector": "#workspace-drive-lead"
+        "selector": "#workspace-drive-title"
       },
       {
         "op": "assert_not_exists",
@@ -293,7 +285,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Not all lines of your domain are in the zone yet. Add them, then run the steps again."
+        "text": "Not all DNS records of your domain are visible yet. Add them, then run the steps again."
       },
       {
         "op": "assert_response",
@@ -397,7 +389,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Run the steps again"
+        "text": "Run again"
       },
       {
         "op": "assert_response",
@@ -569,7 +561,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Only admins and owners of the workspace may set up the copy."
+        "text": "Only admins and owners of the workspace may set up the backup."
       },
       {
         "op": "assert_response",

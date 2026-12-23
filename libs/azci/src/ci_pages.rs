@@ -1,7 +1,7 @@
 //! The pages of a workflow (`azci run ci:push --pages-to NETWORK[/HOST]`): the folder that `actions/upload-pages-artifact` takes is an
 //! artifact of the run like any other, and where `actions/deploy-pages` would hand it to GitHub, azci hands it to `azproxy deploy`, which
 //! packs it for the servers of the network and puts it on each of them with the keys that azproxy holds. Without `--pages-to` a job that
-//! deploys pages is left out, as every job that publishes.
+//! deploys pages runs without that step, as every job that publishes.
 //!
 //! `pages.deploy` of azci.json names a site and the secret with its deploy key instead. `azproxy deploy` signs with it on this machine, after the
 //! jobs: none of them gets the key.
@@ -20,7 +20,8 @@ use serde_json::Value;
 
 use crate::{
     azci_json::How,
-    ci_run::{art_of, Done, Entry, Fate, Final},
+    ci_run::{art_of, Done, Entry, Final},
+    end::{Cause, Left},
     expr::Tri,
     workflow::{Job, What},
 };
@@ -125,19 +126,23 @@ impl Site {
     }
 }
 
-/// What a job that deploys pages takes: the name of the artifact, and whether its `if:` is known to be true.
+/// What a job that deploys pages takes: the name of the artifact, and whether the `if:` of the job is known to be true. The one of the step is
+/// looked at when the job runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Deploy {
     pub artifact: String,
     pub wanted: bool,
 }
 
+/// The action that hands the pages to GitHub.
+pub static DEPLOYS: &str = "actions/deploy-pages";
+
 /// The deploy of a job, when it has a step `actions/deploy-pages`.
 pub fn deploy_of(job: &Job) -> Option<Deploy> {
     job.steps.iter().find_map(|step| match &step.what {
-        What::Uses { action, with, .. } if action == "actions/deploy-pages" => Some(Deploy {
+        What::Uses { action, with, .. } if action == DEPLOYS => Some(Deploy {
             artifact: with.get("artifact_name").filter(|name| !name.is_empty()).cloned().unwrap_or_else(|| ARTIFACT.to_string()),
-            wanted: job.condition == Tri::True && step.condition == Tri::True,
+            wanted: job.condition == Tri::True,
         }),
         _ => None,
     })
@@ -148,14 +153,9 @@ pub fn uploads(job: &Job) -> bool {
     job.steps.iter().any(|step| matches!(&step.what, What::Uses { action, .. } if action == "actions/upload-pages-artifact"))
 }
 
-/// Whether the step at `index` of a job is only the deploy of what the job made itself: the job runs, and azci deploys after it.
-pub fn is_own_deploy(job: &Job, index: usize) -> bool {
-    uploads(job) && matches!(job.steps.get(index).map(|step| &step.what), Some(What::Uses { action, .. }) if action == "actions/deploy-pages")
-}
-
 /// The actions of GitHub's pages that a run with `--pages-to` does itself. Without it a job that has them is left to GitHub.
 pub fn serves(action: &str) -> bool {
-    ["actions/upload-pages-artifact", "actions/configure-pages", "actions/deploy-pages"].contains(&action)
+    ["actions/upload-pages-artifact", "actions/configure-pages", DEPLOYS].contains(&action)
 }
 
 /// The files that `actions/upload-pages-artifact` takes: the name of the artifact and the folder.
@@ -181,14 +181,14 @@ pub fn azproxy(arguments: &[String]) -> Result<String, String> {
     if out.status.success() { Ok(said(&out.stdout)) } else { Err(format!("{program} deploy: {}", said(&out.stderr))) }
 }
 
-/// Deploys the pages of every job of the run that asks for it, and puts how it went in place of the end of that job. `to`: the network or the site;
-/// `put` brings a folder there.
-pub fn publish(dir: &Path, entries: &[Entry], done: &mut [Done], to: &str, put: &dyn Fn(&Path) -> Result<String, String>) {
+/// Deploys the pages of every job of the run whose deploy step was left out for it, and judges the job again without that step. `put` brings a folder
+/// to the servers.
+pub fn publish(dir: &Path, entries: &[Entry], done: &mut [Done], put: &dyn Fn(&Path) -> Result<String, String>) {
+    let deploys = |left: &Left| left.cause == Cause::DeploysPages;
     for at in 0..entries.len() {
         let Some(deploy) = &entries[at].pages else { continue };
-        // a job that is left out for another reason, or that waits for one that did not pass, has its own end already
-        let runs = matches!(&entries[at].fate, Fate::Run) && done[at].end == Final::Passed;
-        if !runs && !matches!(&entries[at].fate, Fate::Skip(why) if why.contains("publishes")) {
+        // the `if` of the step was false, or the job has its own end already
+        if !done[at].has_pages_ahead() {
             continue;
         }
         let end = |id: &str| entries.iter().position(|e| e.id == id).map(|k| &done[k].end);
@@ -207,18 +207,14 @@ pub fn publish(dir: &Path, entries: &[Entry], done: &mut [Done], to: &str, put: 
                 _ => Err(format!("the pages were not deployed: {} jobs made an artifact {}", folders.len(), deploy.artifact)),
             }
         };
-        if runs {
-            let note = [std::mem::take(&mut done[at].note), result.as_ref().map(|said| crate::terminal::plain(said)).unwrap_or_default()];
-            done[at].note = note.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("; ");
-            if let Err(why) = result {
-                done[at].end = Final::Failed(why);
+        match result {
+            Ok(said) => {
+                let note = [std::mem::take(&mut done[at].note), crate::terminal::plain(&said)];
+                done[at].note = note.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("; ");
+                done[at].judge_again(|left| left.retain(|one| !deploys(one)));
             }
-            continue;
+            Err(why) => done[at].end = Final::Failed(why),
         }
-        done[at] = match result {
-            Ok(said) => Done { note: crate::terminal::plain(&said), node: to.to_string(), ..Done::without_running(Final::Passed) },
-            Err(why) => Done::without_running(Final::Failed(why)),
-        };
     }
 }
 

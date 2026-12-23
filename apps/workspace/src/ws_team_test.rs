@@ -272,6 +272,60 @@ fn a_workspace_of_one_person_stays_as_it_is() {
     assert_eq!(ws.unreadable.as_ref().map(|words| words.key.as_str()), Some("azworkspace-team-not-read"));
 }
 
+/// The file of the workspace could not be read, the window had an empty one, and the next look took every server and every person away from
+/// everybody.
+#[test]
+fn a_workspace_that_cannot_be_read_takes_nothing_from_the_others() {
+    let (at_anna, folder) = (Desk::new("team-anna"), TempDir::new("team-folder"));
+    let ws = anna(&at_anna, &folder);
+    at_anna.save(&ws);
+    let before = list_of(&folder).1;
+    std::fs::write(at_anna.dir.path().join(azworkspace_core::admin_model::FILE), r#"{"format": 9999}"#).unwrap();
+    let mut again = at_anna.start();
+    assert!(again.unreadable.is_some() && again.workspace.is_empty() && again.team.file.is_some());
+    // she is signed in, and the timer comes
+    (again.login, again.team.changed) = (ws.login, true);
+    assert!(!due(&again, u64::MAX));
+    let mut out = Vec::new();
+    reduce(&mut again, TeamAct::Look, &mut out);
+    assert!(out.is_empty() && !again.team.busy);
+    assert_eq!((&again.team.problem, list_of(&folder).1), (&again.unreadable, before));
+}
+
+/// The file of the workspace came back out of a backup, or a version that knows no list had saved it: whatever was missing in it was signed as
+/// taken away.
+#[test]
+fn an_older_workspace_beside_the_list_takes_nothing_from_the_others() {
+    let (at_anna, at_ben, folder) = (Desk::new("team-anna"), Desk::new("team-ben"), TempDir::new("team-folder"));
+    let mut anna = anna(&at_anna, &folder);
+    at_anna.save(&anna);
+    let path = at_anna.dir.path().join(azworkspace_core::admin_model::FILE);
+    let backup = std::fs::read(&path).unwrap();
+    let _ben = ben(&at_ben, &folder, &mut anna);
+    anna.workspace.servers[0].name = "Website".to_string();
+    look(&mut anna);
+    // changed since, and not in the list yet: a start does not lose it
+    anna.workspace.add_domain("example.net", &Limits::default()).unwrap();
+    at_anna.save(&anna);
+    let mut again = at_anna.start();
+    assert_eq!((&again.workspace.domains, waits_untold(&again)), (&anna.workspace.domains, false));
+
+    let mut no_list: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    no_list.as_object_mut().unwrap().remove("list_read");
+    no_list["people"].as_array_mut().unwrap().iter_mut().for_each(|person| drop(person.as_object_mut().unwrap().remove("member")));
+    look(&mut anna);
+    at_anna.save(&anna);
+    for older in [backup, serde_json::to_vec(&no_list).unwrap()] {
+        std::fs::write(&path, older).unwrap();
+        again = at_anna.start();
+        let list = &again.team.file.as_ref().unwrap().state;
+        assert_eq!(list.changes(&again.workspace), Vec::new());
+        assert!(again.workspace.people.iter().all(|person| person.member.is_some()) && again.workspace.people.len() == 2);
+        assert_eq!((again.workspace.servers[0].name.as_str(), again.workspace.list_read), ("Website", list.read));
+        assert!(waits_untold(&again), "she is told");
+    }
+}
+
 #[test]
 fn the_timer_looks_after_a_change_and_once_a_minute() {
     let (at_anna, folder) = (Desk::new("team-anna"), TempDir::new("team-folder"));
@@ -715,4 +769,40 @@ fn a_list_that_is_not_whole_takes_nobody_out() {
     // Her own word takes him out.
     act(&mut ws, TeamAct::TakeOut(his));
     assert_eq!((count(&ws), ws.team.strangers.len()), (1, 0));
+}
+
+/// The first look of a new administrator saw a list without the line that lets him in (a program that copies files brings them one by one). With the
+/// next one everything in the list was taken for something that he had taken away.
+#[test]
+fn an_administrator_whose_line_comes_late_takes_nothing_away() {
+    let (at_anna, at_ben, folder) = (Desk::new("team-anna"), Desk::new("team-ben"), TempDir::new("team-folder"));
+    let mut anna = anna(&at_anna, &folder);
+    anna.workspace.set_role("ben@example.org", Role::Admin).unwrap();
+    look(&mut anna);
+    act(&mut anna, TeamAct::Invite("ben@example.org".to_string()));
+    let (_, code) = anna.team.code.clone().unwrap();
+    let mut ben = at_ben.start();
+    press(&mut ben, Act::Login(LoginAct::Create));
+    act(&mut ben, TeamAct::OpenJoin);
+    ben.drafts.team_folder = folder.path().display().to_string();
+    ben.drafts.team_code = code.to_string();
+    act(&mut ben, TeamAct::Join);
+    look(&mut anna);
+    let (log, last) = list_of(&folder);
+    let one = anna.team.arrivals.first().cloned().unwrap();
+    act(&mut anna, TeamAct::LetIn { address: one.address, member: one.member });
+    // the lines that let him in are not there yet
+    let aside = TempDir::new("team-late");
+    let late: Vec<(PathBuf, PathBuf)> = (last + 1..=list_of(&folder).1).map(|number| line_in(&log, number)).map(|line| (aside.path().join(line.file_name().unwrap()), line)).collect();
+    late.iter().for_each(|(there, line)| std::fs::rename(line, there).unwrap());
+    act(&mut ben, TeamAct::Look);
+    assert!(ben.team.file.as_ref().is_some_and(|file| file.state.read > 0 && file.me().is_none()) && ben.workspace.servers.is_empty());
+    late.iter().for_each(|(there, line)| std::fs::rename(there, line).unwrap());
+    look(&mut ben);
+    look(&mut ben);
+    look(&mut anna);
+    for ws in [&anna, &ben] {
+        assert_eq!((ws.workspace.people.len(), ws.workspace.servers.len()), (2, 1));
+    }
+    assert_eq!(ben.actor_role(), Some(Role::Admin));
 }

@@ -135,7 +135,7 @@ fn the_standby_rows_are_offered_only_where_the_session_can_open_the_microphone_a
         assert!(with_id(&section.content, id).is_some(), "{id}");
     }
     let said = texts(&section.content);
-    for word in ["When the pen is near", "Always", "Close after the pen was away", "microphone indicator"] {
+    for word in ["While pen is near", "Always", "Close when pen is away", "microphone indicator"] {
         assert!(said.iter().any(|t| t.contains(word)), "{word}: {said:?}");
     }
     assert_eq!(nearest(&IDLE_PRESETS, crate::standby::DEFAULT_IDLE_MS), 1, "30 s is a preset");

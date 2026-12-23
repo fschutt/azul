@@ -758,3 +758,16 @@ fn nothing_runs_any_more_when_a_flow_is_over() {
     assert_eq!(rows(&ws), ["done"; 5]);
     assert_eq!(ws.running, 0);
 }
+
+/// The sheet was closed while the key was on its way to the keychain, which refused it: nobody was told.
+#[test]
+fn a_key_that_was_not_kept_is_told_after_the_sheet_was_closed() {
+    let (mut ws, _page, _cf, _fake) = shop();
+    let flow = ws.connect_ui.flow;
+    ws.connect_ui.forget();
+    let why = Words::new("azworkspace-key-store-failed").arg("name", "the keychain");
+    let _nothing = crate::ws_host_connect::apply(&mut ws, flow, Answer::KeySaved(Err(why.clone())));
+    assert_eq!(ws.notice.take(), Some(why));
+    let _nothing = crate::ws_host_connect::apply(&mut ws, flow, Answer::KeySaved(Ok(())));
+    assert_eq!((ws.notice.take(), ws.connect_ui.key_saved), (None, false));
+}

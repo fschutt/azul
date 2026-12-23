@@ -71,12 +71,13 @@ fn a_watch_sees_the_tagged_line_at_the_start_of_a_line_only() {
         line(TAG, "src/in/the/middle.rs:1:1", "no"),
         line(TAG, "src/c.rs:9:9", "first")
     );
-    watch.pass(input.as_bytes(), &mut copied);
+    assert!(matches!(watch.pass(input.as_bytes(), &mut copied), Copied::Whole));
     assert_eq!(copied, input.as_bytes(), "the stream is copied whole");
     assert_eq!(watch.found().as_deref(), Some("the engine panicked (host): panicked at src/c.rs:9:9: first"));
 
     let guest = Watch::with_tag(TAG.to_string());
-    guest.pass(format!("thread 'main' panicked at src/lib.rs:3:5:\n{}\n", line("fedcba9876543210fedcba9876543210", "x:1:1", "y")).as_bytes(), std::io::sink());
+    let panicked = format!("thread 'main' panicked at src/lib.rs:3:5:\n{}\n", line("fedcba9876543210fedcba9876543210", "x:1:1", "y"));
+    assert!(matches!(guest.pass(panicked.as_bytes(), std::io::sink()), Copied::Whole));
     assert_eq!(guest.found(), None);
 }
 

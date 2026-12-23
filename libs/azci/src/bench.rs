@@ -148,7 +148,7 @@ fn commit() -> String {
     std::env::var("GITHUB_SHA")
         .ok()
         .filter(|s| !s.is_empty())
-        .or_else(|| command_output("git", &["rev-parse", "HEAD"]))
+        .or_else(|| crate::git::line_in(Path::new("."), &["rev-parse", "HEAD"]).ok())
         .unwrap_or_else(|| "unknown".to_string())
 }
 
@@ -219,6 +219,8 @@ fn time(store: &crate::job::Store, args: &[String]) -> Result<u8, String> {
     }
     runs = capped;
     let name = name.unwrap_or_else(|| Path::new(program).file_name().map_or_else(|| "command".to_string(), |n| n.to_string_lossy().into_owned()));
+    let command = std::iter::once(program).chain(rest).map(|word| if word.chars().all(|c| c.is_ascii_alphanumeric() || "_./=:+,@%-".contains(c)) { word.clone() } else { crate::shell::quote(word) }).collect::<Vec<_>>().join(" ");
+    crate::rights::admit(crate::rights::Asked::By(crate::rights::Origin::Here), &command)?;
     let mut seconds = Vec::new();
     for round in 1..=runs {
         let began = Instant::now();

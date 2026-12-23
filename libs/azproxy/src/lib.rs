@@ -34,6 +34,7 @@ pub mod adopt;
 pub mod answers;
 pub mod app;
 pub mod app_database;
+pub mod app_jobs;
 pub mod autoback;
 pub mod approval;
 pub mod args;

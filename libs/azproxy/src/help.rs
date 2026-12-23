@@ -14,7 +14,7 @@ const LIMIT_FLAG: Flag = Flag { name: "limit", value: Some("NAME=VALUE"), help: 
 
 const INSTANCE_HELP: &str = "an instance name: from 1 to 24 lower case letters, digits and dashes, the first a letter, no dash last, no two dashes in a row";
 
-static INSTALL_FLAGS: [Flag; 24] = [
+static INSTALL_FLAGS: [Flag; 25] = [
     Flag { name: "ssh", value: Some("USER@HOST[:PORT]"), help: "the server to install on (this or --server)" },
     Flag { name: "server", value: Some("NAME"), help: "a server of the list that AzWorkspace keeps in the folder of azproxy (servers/NAME): the login, the ssh port, the host key and the key come from it, and the proxy is called after it; a flag you give wins" },
     Flag { name: "key", value: Some("FILE"), help: "the private key that signs in to the server (default: the first of id_ed25519, id_ecdsa and id_rsa in your .ssh folder)" },
@@ -32,6 +32,7 @@ static INSTALL_FLAGS: [Flag; 24] = [
     Flag { name: "runner", value: None, help: "put the app runner (azrun) on the server too: the service that starts the apps of the sites of the kind wasix, under Wasmer. A proxy with a runner takes such a site; see azproxy help install" },
     Flag { name: "mode", value: Some("system|user"), help: MODE_HELP },
     Flag { name: "runner-files", value: Some("DIR"), help: "the folder with azrun-<triple> and wasmer-<triple> for the server and a folder tools with the packages of the tools store that the sites name (default: the folder of this program)" },
+    Flag { name: "runner-memory", value: Some("PERCENT"), help: "with --runner: the share of the memory of the server that all apps together may take, from 10 to 90 (default: 60, at least 1 GB). The server keeps it when it is updated" },
     Flag { name: "network", value: Some("NAME"), help: "after the install, put the server in this network (made when there is none): the pages of the network go to it, and the picture of status --network and the order of the certificates take it in. Run again on a server that is a member and it stays one" },
     Flag { name: "location", value: Some("LAT,LON"), help: "where the server is, in decimal degrees (37.77,-122.42; the latitude is from -90 to 90, the longitude from -180 to 180). status --network shows the places and the nearest servers of each server" },
     Flag { name: "label", value: Some("TEXT"), help: "with --location: a name for the place, for people (\"San Francisco\"; at most 64 characters)" },
@@ -559,7 +560,7 @@ pub static COMMANDS: [Command; 43] = [
     },
     Command {
         name: "refresh",
-        summary: "makes every page of a site again, for a change that no server saw",
+        summary: "makes every page of a site again, for a change made straight in its database",
         usage: "refresh --site HOST (--proxy NAME | --network NAME | --root DIR)",
         details: "What an app of the network writes to its database is in its pages at once, and this command is not needed for it. It is for a change by another way: a console of the database, a program elsewhere, a file that was put into the folder of the site. A second later every page and every answer of the database that is kept is old: each page is made again, and the visitors get the one of before until then.",
         flags: &REFRESH_FLAGS,
@@ -688,7 +689,7 @@ pub static COMMANDS: [Command; 43] = [
         name: "update",
         summary: "bring the program on your servers to the one on this computer (install again)",
         usage: "update [NAME...] [--binary FILE] [--json] | update --network NAME [--check | --rollback]",
-        details: "Runs azproxy install again for each named proxy, or for every proxy of this computer when no name is given, with the login, the port, the key and the instance of its record. The program on the server is replaced when it differs (its SHA-256 is compared after the copy) and the service is restarted; the settings stay as they are. A proxy that fails does not stop the others; the last line says how many were done, and the exit status is 1 when one refused or failed and 75 when one did not answer.\n\nWith --network the servers get the newest signed release (azproxy, and azrun where it is): the first server alone, 20 seconds and a second look with a request to each of its sites, then the others. The programs that ran are kept on each server. A service that does not stay up, or a site that answered before and does not any more, brings them back there and on every server of the run. --rollback does it by hand.",
+        details: "Runs azproxy install again for each named proxy, or for every proxy of this computer when no name is given, with the login, the port, the key and the instance of its record. The program on the server is replaced when it differs (its SHA-256 is compared after the copy) and the service is restarted; the settings stay as they are. A proxy that fails does not stop the others; the last line says how many were done, and the exit status is 1 when one refused or failed and 75 when one did not answer.\n\nWith --network the servers get the newest signed release (azproxy, and where the app runner is azrun with its engine and its PHP): the first server alone, 20 seconds and a second look with a request to each of its sites, then the others. The programs that ran are kept on each server. A service that does not stay up, or a site that answered before and does not any more, brings them back there and on every server of the run. --rollback does it by hand.",
         flags: &UPDATE_FLAGS,
         positionals: 40,
         examples: &["azproxy update", "azproxy update --network main --check", "azproxy update pages --binary target/x86_64-unknown-linux-musl/release/azproxy"],

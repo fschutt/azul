@@ -70,7 +70,6 @@ pub(crate) fn card_of(ws: &Ws, app: &RefAny, domain: &str) -> Option<Dom> {
     };
     let mut rows = vec![
         pieces::flex_row("gap: 8px; align-items: center;", vec![dot(level), heading(&t("azworkspace-cert-title"))]),
-        plain(&t("azworkspace-cert-lead")),
     ];
     match state {
         State::Valid => rows.push(plain(&t("azworkspace-check-certificate-ok"))),

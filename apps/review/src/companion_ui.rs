@@ -13,6 +13,7 @@ use azul::{
     widgets::{OnTextInputReturn, Segmented, SegmentedState, TextInput, TextInputState, TextInputValid},
 };
 use azul_appkit::{
+    help::with_help,
     l10n::{label, labels, t_args, Arg},
     secret_clipboard,
     ui as kit,
@@ -321,8 +322,10 @@ pub fn buttons_block(s: &AppState, app: &RefAny) -> Option<Dom> {
     let mut block = Dom::create_div()
         .with_id(ids::COMPANION_BUTTONS)
         .with_css("display: flex; flex-direction: column; gap: 6px; padding: 12px 0px 0px 0px;")
-        .with_child(Dom::create_span_with_text(label("azreview-companion-buttons-title")).with_css("font-size: 13px; font-weight: 600;"))
-        .with_child(kit::note("azreview-companion-buttons-note"));
+        .with_child(with_help(
+            Dom::create_span_with_text(label("azreview-companion-buttons-title")).with_css("font-size: 13px; font-weight: 600;"),
+            "azreview-companion-buttons-note",
+        ));
     for (index, button) in g.draft_buttons().buttons.iter().enumerate() {
         let tag = |field: Field| RefAny::new(ButtonTag { app: app.clone(), index, field });
         let n = index + 1;

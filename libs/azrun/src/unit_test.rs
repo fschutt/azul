@@ -18,7 +18,7 @@ fn a_name_that_could_change_a_path_is_refused_with_the_rule() {
 
 #[test]
 fn the_unit_gives_the_runner_the_loopback_network_the_jit_and_the_folders_it_needs() {
-    let text = unit_text(&Names::new(None).unwrap(), BINARY_PATH, "/var/lib/azrun/engine/wasmer").unwrap();
+    let text = unit_text(&Names::new(None).unwrap(), BINARY_PATH, "/var/lib/azrun/engine/wasmer", 60, Some(16_000)).unwrap();
     for line in [
         "User=azrun",
         "ExecStart=/usr/local/bin/azrun serve --home /var/lib/azrun --engine /var/lib/azrun/engine/wasmer --socket /run/azrun/azrun.sock",
@@ -33,7 +33,12 @@ fn the_unit_gives_the_runner_the_loopback_network_the_jit_and_the_folders_it_nee
         "LimitCORE=0",
         "KillMode=control-group",
         "OOMPolicy=continue",
-        "Environment=AZRUN_UNIT=2",
+        "OOMScoreAdjust=200",
+        "MemoryHigh=54%",
+        "MemoryMax=60%",
+        "Environment=AZRUN_UNIT=3",
+        "Delegate=memory pids",
+        "DelegateSubgroup=runner",
         "Restart=on-failure",
         "WatchdogSec=90",
         "NotifyAccess=main",
@@ -45,8 +50,8 @@ fn the_unit_gives_the_runner_the_loopback_network_the_jit_and_the_folders_it_nee
 
 #[test]
 fn the_unit_of_an_instance_has_its_own_user_runtime_folder_and_proxy_state() {
-    let text = unit_text(&Names::new(Some("shop")).unwrap(), BINARY_PATH, "/var/lib/azrun-shop/engine/wasmer").unwrap();
-    for line in ["User=azrun-shop", "Group=azrun-shop", "RuntimeDirectory=azrun-shop", "ReadOnlyPaths=/var/lib/azproxy-shop", "ReadWritePaths=/var/lib/azrun-shop"] {
+    let text = unit_text(&Names::new(Some("shop")).unwrap(), BINARY_PATH, "/var/lib/azrun-shop/engine/wasmer", 40, None).unwrap();
+    for line in ["User=azrun-shop", "Group=azrun-shop", "RuntimeDirectory=azrun-shop", "ReadOnlyPaths=/var/lib/azproxy-shop", "ReadWritePaths=/var/lib/azrun-shop", "MemoryHigh=36%", "MemoryMax=40%"] {
         assert!(text.lines().any(|have| have == line), "{line}: {text}");
     }
     assert!(text.contains("(instance shop)"));
@@ -56,8 +61,8 @@ fn the_unit_of_an_instance_has_its_own_user_runtime_folder_and_proxy_state() {
 fn a_path_with_a_space_or_a_percent_is_refused_before_it_reaches_a_line_of_the_unit() {
     let names = Names::new(None).unwrap();
     for bad in ["relative/azrun", "/opt/my azrun", "/opt/%h/azrun", "/opt/../azrun", "/opt/a;b"] {
-        assert!(unit_text(&names, bad, "/e").unwrap_err().contains("must be an absolute path"), "{bad}");
-        assert!(unit_text(&names, BINARY_PATH, bad).unwrap_err().contains("must be an absolute path"), "{bad}");
+        assert!(unit_text(&names, bad, "/e", 60, None).unwrap_err().contains("must be an absolute path"), "{bad}");
+        assert!(unit_text(&names, BINARY_PATH, bad, 60, None).unwrap_err().contains("must be an absolute path"), "{bad}");
     }
 }
 
@@ -65,6 +70,19 @@ fn a_path_with_a_space_or_a_percent_is_refused_before_it_reaches_a_line_of_the_u
 fn a_service_with_an_old_unit_runs_no_server_functions_and_says_what_to_do() {
     let with = |list: &'static [(&'static str, &'static str)]| too_old_for_functions(&move |name| list.iter().find(|(have, _)| *have == name).map(|(_, value)| (*value).to_string()));
     assert!(with(&[("INVOCATION_ID", "ab")]).unwrap().contains("azproxy install --runner"));
-    assert_eq!(with(&[("INVOCATION_ID", "ab"), ("AZRUN_UNIT", "2")]), None);
+    assert!(with(&[("INVOCATION_ID", "ab"), ("AZRUN_UNIT", "1")]).is_some());
+    assert_eq!((with(&[("INVOCATION_ID", "ab"), ("AZRUN_UNIT", "2")]), with(&[("INVOCATION_ID", "ab"), ("AZRUN_UNIT", "3")])), (None, None));
     assert_eq!(with(&[]), None, "a runner that a person starts");
+}
+
+#[test]
+fn the_apps_get_their_share_of_the_memory_and_never_less_than_one_app_needs() {
+    assert_eq!(memory_lines(60, Some(16_000)), "MemoryHigh=54%\nMemoryMax=60%");
+    assert_eq!(memory_lines(60, Some(1_700)), "MemoryHigh=921M\nMemoryMax=1024M", "60 percent would be under a gigabyte");
+    assert_eq!(memory_lines(60, Some(1_707)), "MemoryHigh=54%\nMemoryMax=60%");
+    assert_eq!((percent("40\n"), percent(" 90 ")), (Ok(40), Ok(90)));
+    for bad in ["", "9", "91", "40%", "-1", "4e1", "40; rm"] {
+        assert!(percent(bad).unwrap_err().contains("from 10 to 90"), "{bad}");
+    }
+    assert_eq!((Names::default().share_file().as_str(), Names::new(Some("shop")).unwrap().share_file().as_str()), ("/usr/local/lib/azrun/memory-percent", "/usr/local/lib/azrun/memory-percent-shop"));
 }

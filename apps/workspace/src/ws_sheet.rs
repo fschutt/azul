@@ -118,7 +118,6 @@ fn check_sheet(ws: &Ws, app: &RefAny, domain: &str) -> Dom {
     } else if ws.running > 0 {
         children.push(muted(&t("azworkspace-busy-names")));
     }
-    children.push(muted(&t("azworkspace-adv-silent-note")));
     children.push(controls(vec![
         primary(app, "azworkspace-adv-check-again", "workspace-sheet-check", Act::CheckLines(domain.to_string())),
         button(app, "azworkspace-adv-back-to-lines", "workspace-sheet-close", Act::CloseSheet),

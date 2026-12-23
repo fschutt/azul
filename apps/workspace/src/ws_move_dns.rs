@@ -38,6 +38,7 @@ use crate::{
     ws_actions::{work, Act, Effect},
     ws_jobs::{Next, WsJob},
     ws_move_dns_sheets::MoveSheet,
+    ws_sign_out::Kind,
 };
 
 /// The name of the entry of the key store that holds the Cloudflare key of the moves.
@@ -294,6 +295,17 @@ pub(crate) enum Job {
     Keep { session: Box<MoveSession>, dir: std::path::PathBuf, services: Services },
 }
 
+impl Job {
+    /// What it does, as far as a sign-out goes.
+    pub(crate) const fn kind(&self) -> Kind {
+        match self {
+            Job::Keep { .. } => Kind::Writes,
+            Job::Open { .. } | Job::Refresh { .. } | Job::Look { .. } | Job::Verify { .. } => Kind::Looks,
+            Job::Start { .. } | Job::Key { .. } | Job::Paste { .. } | Job::Copy { .. } => Kind::Changes,
+        }
+    }
+}
+
 /// What a job found.
 #[derive(Clone, Debug)]
 pub(crate) enum Answer {
@@ -459,13 +471,30 @@ fn note_saved(ws: &mut Ws, saved: Outcome<()>) {
     }
 }
 
+/// What did not go well while the person was elsewhere (the sheet is closed, or shows another domain).
+fn note_apart(ws: &mut Ws, went: Outcome<()>) {
+    if let Err(why) = went {
+        ws.tell_apart(why);
+    }
+}
+
 fn job_of(ws: &Ws, build: impl FnOnce(Box<MoveSession>, Services, std::path::PathBuf) -> Job) -> Option<WsJob> {
     let session = ws.mover.session.clone()?;
     Some(WsJob::Move(Box::new(build(Box::new(session), ws.services.clone(), ws.dir.clone()))))
 }
 
-/// The answers of the jobs, put into the state.
+/// The answers of the jobs, put into the state. What did not go well is told in the window when the sheet is closed.
 pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
+    let before = ws.mover.problem.clone();
+    let next = put_in(ws, answer);
+    let is_open = matches!(ws.sheet, crate::ws::Sheet::Move(_));
+    if let Some(why) = ws.mover.problem.clone().filter(|why| !is_open && before.as_ref() != Some(why)) {
+        note_apart(ws, Err(why));
+    }
+    next
+}
+
+fn put_in(ws: &mut Ws, answer: Answer) -> Next {
     let mut next = Next::default();
     match answer {
         Answer::Opened { domain, key, session } => {
@@ -510,6 +539,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         }
         Answer::Started { domain, session, scan, review, dnssec, saved } => {
             if ws.mover.domain != domain || ws.mover.phase != Phase::Starting {
+                note_apart(ws, review.map(|_| ()).and(saved));
                 return next;
             }
             ws.mover.key_kept = true;
@@ -525,6 +555,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         }
         Answer::KeyKept { domain, result } => {
             if ws.mover.domain != domain {
+                note_apart(ws, result);
                 return next;
             }
             match result {
@@ -537,6 +568,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         }
         Answer::Pasted { session, file, review, saved } => {
             if ws.mover.domain != session.domain || ws.mover.phase != Phase::Review {
+                note_apart(ws, review.map(|_| ()).and(saved));
                 return next;
             }
             keep(ws, *session);
@@ -552,6 +584,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         }
         Answer::Copied { session, result, review, saved } => {
             if ws.mover.domain != session.domain || ws.mover.phase != Phase::Copying {
+                note_apart(ws, result.map(|_| ()).and(saved));
                 return next;
             }
             keep(ws, *session);
@@ -575,6 +608,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         }
         Answer::Looked { session, wait, saved } => {
             if ws.mover.domain != session.domain || !matches!(ws.mover.phase, Phase::Waiting) {
+                note_apart(ws, saved);
                 return next;
             }
             let verify = session.step == CoreStep::Verify;
@@ -590,6 +624,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         }
         Answer::Verified { session, result, saved } => {
             if ws.mover.domain != session.domain || ws.mover.phase != Phase::Verify {
+                note_apart(ws, result.map(|_| ()).and(saved));
                 return next;
             }
             let done = session.step == CoreStep::Done;
@@ -611,10 +646,13 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         Answer::Kept { domain, saved } => {
             if ws.mover.domain == domain {
                 note_saved(ws, saved);
+            } else {
+                note_apart(ws, saved);
             }
         }
         Answer::Failed { domain, why, phase } => {
             if ws.mover.domain != domain {
+                note_apart(ws, Err(why));
                 return next;
             }
             ws.mover.problem = Some(why);
@@ -666,6 +704,8 @@ pub(crate) fn reduce(ws: &mut Ws, act: MoveAct, out: &mut Vec<Effect>) {
         MoveAct::CheckAgain => {
             if matches!(ws.mover.phase, Phase::Review | Phase::Servers) && ws.running == 0 {
                 if let Some(job) = job_of(ws, |session, services, _| Job::Refresh { session, services }) {
+                    // what was said is of the look before
+                    ws.mover.problem = None;
                     work(ws, "azworkspace-move-busy-check", job, out);
                 }
             }
@@ -675,6 +715,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: MoveAct, out: &mut Vec<Effect>) {
         MoveAct::Verify => {
             if ws.mover.phase == Phase::Verify && ws.running == 0 {
                 if let Some(job) = job_of(ws, |session, services, dir| Job::Verify { session, dir, services }) {
+                    ws.mover.problem = None;
                     work(ws, "azworkspace-move-busy-verify", job, out);
                 }
             }

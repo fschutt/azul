@@ -164,6 +164,7 @@ fn node(seed: &Seed, name: &str) -> Node {
         slot: 0,
         name: name.into(),
         sign_pubkey,
+        mesh_id: String::new(),
         box_pubkey,
         cluster_addr: "10.0.0.1:7000".into(),
         public_url: format!("https://{name}.s3-trial.azlin.io"),

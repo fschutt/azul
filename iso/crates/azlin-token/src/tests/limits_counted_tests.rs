@@ -387,6 +387,7 @@ fn plant_node(db: &Sqlite, id: i64, signed: bool) {
         slot: 0,
         name: format!("n{id}"),
         sign_pubkey: node_key(),
+        mesh_id: String::new(),
         box_pubkey: "box".into(),
         cluster_addr: "10.0.0.1:7000".into(),
         public_url: "http://n.test".into(),

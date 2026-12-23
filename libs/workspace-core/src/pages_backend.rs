@@ -27,7 +27,7 @@ use crate::{
     pages::{Page, PageMode, PageVersion},
     pages_approve::ApprovePlan,
     pages_standing::{AskAgainPlan, StandingRead},
-    pages_net::{version_label, version_number, DeployPlan, DeploySource, MemoryPlan, ModePlan, PinPlan, Preview, PreviewPlan, ProxyReport, Rollout, RolloutPlan, SitePlan},
+    pages_net::{version_label, version_number, DeployPlan, DeploySource, MemoryPlan, ModePlan, PageTrouble, PinPlan, Preview, PreviewPlan, ProxyReport, Rollout, RolloutPlan, SitePlan},
     secret_stores::Zeroizing,
     words::Words,
 };
@@ -188,6 +188,8 @@ pub struct ProxySite {
     pub memory_body_bytes: u64,
     /// Resident dynamic app cache bytes reported by the machine.
     pub app_cache_bytes: u64,
+    /// What does not work at the site on this machine.
+    pub troubles: Vec<PageTrouble>,
 }
 
 /// One site of a network, as every machine of the network holds it.
@@ -372,6 +374,7 @@ impl ProxySite {
             memory_index_bytes: self.memory_index_bytes,
             memory_body_bytes: self.memory_body_bytes,
             app_cache_bytes: self.app_cache_bytes,
+            troubles: self.troubles.clone(),
         }
     }
 }

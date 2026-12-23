@@ -31,6 +31,13 @@ fn names(selection: &Selection) -> Vec<String> {
     selection.files.iter().map(|f| f.file_name().unwrap().to_string_lossy().into_owned()).collect()
 }
 
+/// The files of which nobody knows whether they are for this commit.
+fn open(selection: &Selection) -> Vec<String> {
+    let mut names: Vec<String> = selection.open.iter().map(|(file, _)| file.file_name().unwrap().to_string_lossy().into_owned()).collect();
+    names.sort();
+    names
+}
+
 #[test]
 fn the_words_of_an_event_are_named_as_github_names_them() {
     assert_eq!(event_of("ci:push").unwrap(), "push");
@@ -57,6 +64,9 @@ fn a_push_starts_the_files_that_list_it_and_the_branch_filter_is_applied() {
     assert_eq!(names(&bare), ["both.yml"]);
     assert!(bare.notes.iter().any(|n| n.contains("master.yml") && n.contains("is not known here") && n.contains("--as refs/heads/NAME")), "{:?}", bare.notes);
     assert!(bare.notes.iter().any(|n| n.contains("tags.yml") && n.contains("not known here")), "{:?}", bare.notes);
+    // the run has to say that it left them out: nobody knows whether they are for this commit
+    assert_eq!(open(&bare), ["master.yml", "tags.yml"]);
+    assert!(open(&on_master).is_empty() && open(&feature).is_empty(), "a filter that keeps a file out is an answer");
 }
 
 #[test]
@@ -83,7 +93,8 @@ fn a_pull_request_is_filtered_by_the_branch_it_goes_into() {
     let of = |at: Option<&RunRef>| names(&select(&root, "pull_request", at).unwrap());
     assert_eq!(of(Some(&into("main"))), ["any.yml", "main.yml", "opened.yml"]);
     assert_eq!(of(Some(&into("other"))), ["any.yml", "opened.yml"]);
-    // the base is not known: the file that asks for it stays out
+    // the base is not known: the file that asks for it stays out, and that is said
+    assert_eq!(open(&select(&root, "pull_request", None).unwrap()), ["main.yml"]);
     assert_eq!(of(Some(&at("refs/pull/7/merge"))), ["any.yml", "opened.yml"]);
     assert_eq!(of(None), ["any.yml", "opened.yml"]);
     // GitHub starts a file for new pull requests once, and not again for each commit

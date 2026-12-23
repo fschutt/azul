@@ -1,4 +1,4 @@
-//! The scenes of the requests: the page before requests are taken, the list, and the sheet "What this page asks for" for a first page with
+//! The scenes of the requests: the page before requests are taken, the list, and the sheet "Requested rights" for a first page with
 //! an app, for a later version, for a refusal and for a page that did not hold. The facts are made up and lie in memory: no drive is
 //! read, no key is asked for, and the people and hosts are of `example.org`.
 

@@ -65,6 +65,7 @@
 a.guide-link,
 .docs-content a.guide-link {
     display: inline-block;
+    max-width: 100%;
     padding: 1px 10px;
     border: 1px solid var(--fl-bd2);
     border-radius: var(--fl-r);
@@ -78,7 +79,6 @@ a.guide-link,
     letter-spacing: 0.06em;
     line-height: 1.45;
     text-decoration: none;
-    white-space: nowrap;
     transition: background var(--fl-dur) var(--fl-ease),
                 border-color var(--fl-dur) var(--fl-ease),
                 color var(--fl-dur) var(--fl-ease);

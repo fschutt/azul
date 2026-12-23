@@ -141,7 +141,7 @@ pub(crate) enum KeyAction {
 
 /// The dialog's pages.
 pub(crate) enum Page {
-    /// "Recover a drive with its emergency kit": the code typed.
+    /// "Recover drive with emergency kit": the code typed.
     Kit {
         typed: Zeroizing<String>,
         error: String,

@@ -359,7 +359,7 @@ pub fn start(store: &Store, like: &Spec, services: &[Service], in_container: boo
         }
         let tools = crate::tool_use::fetch_for_job(store, &[kind.tool.to_string()], &mut crate::secrets::Wanted::default())?;
         let spec = Spec { command: (kind.script)(service)?, tools, packages: Vec::new(), variables: Vec::new(), seed: None, outputs: false, trace: false, ..like.clone() };
-        let job = runner::prepare(store, &spec, |_| Ok(()))?;
+        let job = runner::prepare(store, &spec, crate::rights::Asked::Judged, |_| Ok(()))?;
         job.ends_with(&loopback.folder.join("alive")).map_err(|e| e.to_string())?;
         crate::door_guest::note(&job.work(), Some(&crate::door_guest::Via { loopback: Some(folder), ..via(&format!("service {}", service.key))? }))?;
         runner::launch(store, &job, &[])?;

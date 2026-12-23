@@ -181,7 +181,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Not quite. The public half is safe to share."
+        "text": "Not quite. The public key is safe to share."
       },
       {
         "op": "assert_response",

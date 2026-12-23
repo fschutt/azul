@@ -295,8 +295,9 @@ fn discover_settings(dns: &dyn DnsLookup, http: &dyn Transport, input: &str, lim
     if !name.contains('.') {
         return Err(Words::new("azworkspace-dns-name-invalid").arg("name", name));
     }
+    // a name with a dot is no bare ending: nobody has it, it is mistyped, or it has no name servers yet
     let Some((zone, name_servers)) = find_zone(dns, &name)? else {
-        return Err(Words::new("azworkspace-dc-no-zone").arg("name", name));
+        return Err(Words::new("azworkspace-dc-no-servers").arg("name", name));
     };
     let host = name.strip_suffix(&format!(".{zone}")).map(str::to_string).filter(|h| !h.is_empty());
     let mut found = Discovery {

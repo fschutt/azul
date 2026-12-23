@@ -179,6 +179,28 @@ pub struct Dc {
     pub metro: String,
 }
 
+/// Whether a server is one of the cluster. Its disks do not say so: a server whose only disk is being
+/// replaced has none in either, and goes on.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ServerState {
+    #[default]
+    Member,
+    /// The operator took it out (`server remove`, a replace). It stays in the map for the ids of its
+    /// disks; the others let it in no more and do not call it.
+    Removed,
+}
+
+impl ServerState {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ServerState::Member => "member",
+            ServerState::Removed => "removed",
+        }
+    }
+}
+
 /// A server as placement and dialing need it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Server {
@@ -190,6 +212,9 @@ pub struct Server {
     pub name: String,
     /// The node's Ed25519 identity, base64: what shard RPCs and receipts are checked against.
     pub sign_pubkey: String,
+    /// Whether it is still a server of the cluster.
+    #[serde(default)]
+    pub state: ServerState,
     /// host:port of its cluster RPC.
     pub cluster_addr: String,
     /// Its direct URL for clients.
@@ -411,6 +436,25 @@ impl ClusterMap {
             if !servers.insert(s.id) {
                 return invalid(format!("server {} is listed twice", s.id));
             }
+            match s.state {
+                ServerState::Member => {}
+                ServerState::Removed => {
+                    if let Some(k) = self.disks_of(s.id).find(|k| k.state != DiskState::Out) {
+                        return invalid(format!(
+                            "server {} is removed, and its disk {} is still {}",
+                            s.id,
+                            k.id,
+                            k.state.as_str()
+                        ));
+                    }
+                    if self.meta_voters.contains(&s.id) {
+                        return invalid(format!(
+                            "server {} is removed, and still a voter of the metadata group",
+                            s.id
+                        ));
+                    }
+                }
+            }
         }
         let mut disks = BTreeSet::new();
         let mut tags: BTreeMap<(ServerId, &str), DiskId> = BTreeMap::new();
@@ -527,6 +571,16 @@ impl ClusterMap {
             .max()
             .unwrap_or(0)
             .saturating_add(1)
+    }
+
+    /// The servers of the cluster: every one of the map but the removed ones, which it goes on listing.
+    /// Whoever is asked, waited for or counted is one of these. The map's disks do not say who is one: a
+    /// server whose only disk is being replaced goes on.
+    pub fn members(&self) -> impl Iterator<Item = &Server> {
+        self.servers.iter().filter(|s| match s.state {
+            ServerState::Member => true,
+            ServerState::Removed => false,
+        })
     }
 
     /// The next epoch's map: the same content, `epoch + 1`, `prev` = this epoch's hash.

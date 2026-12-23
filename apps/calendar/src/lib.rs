@@ -93,6 +93,7 @@ pub mod print;
 pub mod reminders;
 pub use azul_pim::rrule;
 pub mod sample;
+mod sample_de;
 pub mod settings;
 pub mod store;
 pub mod tasks;
@@ -427,9 +428,8 @@ pub(crate) struct CalState {
     pub(crate) print: print::Settings,
     /// The preview of that printout (made on a thread, `print_ui::pump`).
     pub(crate) print_preview: print_ui::Preview,
-    /// What the last Print did, and whether it failed.
-    pub(crate) print_message: String,
-    pub(crate) print_failed: bool,
+    /// What the last Print did.
+    pub(crate) print_note: print_ui::PrintNote,
     // ---- reminders ----
     /// What rang, and what the system was told to ring (`ringing.rs`).
     pub(crate) ringer: ringing::Ringer,
@@ -1719,7 +1719,7 @@ pub fn start() {
     // data folder today, the user's bucket later.
     let drive = azul_storage::LocalDrive::new(&data_dir);
     if args.sample {
-        match sample::write(&drive, today) {
+        match sample::write(&drive, today, args.language.unwrap_or_default().tag()) {
             Ok(0) => eprintln!("[azcalendar] --sample: the calendar has events, nothing added"),
             Ok(n) => eprintln!("[azcalendar] --sample: {n} sample events written"),
             Err(e) => eprintln!("[azcalendar] --sample: {e}"),
@@ -1880,8 +1880,7 @@ pub fn start() {
         calendar_typed: None,
         print: print::Settings::for_view(view, anchor, week_first),
         print_preview: print_ui::Preview::default(),
-        print_message: String::new(),
-        print_failed: false,
+        print_note: print_ui::PrintNote::Quiet,
         ringer: ringing::Ringer::new(memory),
         keep_running,
         reminder: None,

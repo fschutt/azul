@@ -84,13 +84,19 @@ pub(crate) fn section_with(m: &Manager, app: &RefAny, titled: bool) -> Dom {
         "gap: 3px; flex-grow: 1; min-width: 0px;",
     );
     // a field is kept when it is left, without a button: the line under the fields says that it was, or why not
-    let help = if m.storage_problem.is_empty() && m.storage_saved { t("azworkspace-storage-saved") } else { m.storage_problem.clone() };
+    let help = match (m.storage_wrong, &m.storage_save) {
+        (Some(why), _) => t(why),
+        (None, Save::Failed(why)) => why.clone(),
+        (None, Save::Done) => t("azworkspace-storage-saved"),
+        (None, Save::Nothing | Save::Runs) => String::new(),
+    };
     let mut rows = Vec::new();
     if titled {
         rows.push(pieces::block("font-weight: bold;", pieces::text(t("azworkspace-storage-title"))));
     }
-    rows.push(pieces::block("font-size: 12px; opacity: 0.8;", pieces::text(t("azworkspace-storage-intro"))));
     rows.push(pieces::flex_row("gap: 12px;", vec![server, drive]));
+    // where the mail goes when nobody types a server
+    rows.push(pieces::block("font-size: 12px; opacity: 0.8;", pieces::text(t("azworkspace-storage-default"))));
     rows.push(pieces::block("font-size: 11px; opacity: 0.8;", pieces::text(help)).with_id(s("workspace-storage-help")));
     pieces::column("gap: 6px; padding: 8px 16px 12px 16px; flex-shrink: 0;", rows)
 }
@@ -127,6 +133,36 @@ fn keep_from(data: &mut RefAny, info: &mut CallbackInfo, text: &str) -> Update {
     keep(&app, info, which, text)
 }
 
+/// How an answer stands on its way to the disk.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Save {
+    /// Nothing was typed in this run.
+    #[default]
+    Nothing,
+    Runs,
+    Done,
+    /// Why it is not on the disk, in words.
+    Failed(String),
+}
+
+/// What a text that was taken asks for.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Taken {
+    /// It is kept already.
+    Same,
+    Write,
+}
+
+/// Whether `answer` has to be written: it is a new one, or the same one and it is not on the disk.
+pub(crate) fn taken(kept: &StorageAnswer, save: &Save, answer: &StorageAnswer) -> Taken {
+    match save {
+        Save::Failed(_) => Taken::Write,
+        Save::Nothing | Save::Runs | Save::Done if answer == kept => Taken::Same,
+        Save::Nothing | Save::Runs | Save::Done => Taken::Write,
+    }
+}
+
 /// Keeps `text` as the field's answer: at once in the manager, and in the config on the worker.
 /// A text the field does not take is not kept; the line under the fields says why.
 fn keep(app: &RefAny, info: &mut CallbackInfo, which: Field, text: &str) -> Update {
@@ -138,21 +174,18 @@ fn keep(app: &RefAny, info: &mut CallbackInfo, which: Field, text: &str) -> Upda
     let answer = match changed(&kept, which, text) {
         Ok(answer) => answer,
         Err(key) => {
-            m.storage_problem = t(key);
+            m.storage_wrong = Some(key);
             return Update::RefreshDom;
         }
     };
-    let had_problem = !m.storage_problem.is_empty();
-    m.storage_problem.clear();
-    if answer == kept {
-        return if had_problem {
-            Update::RefreshDom
-        } else {
-            Update::DoNothing
-        };
+    let was_wrong = m.storage_wrong.take().is_some();
+    match taken(&kept, &m.storage_save, &answer) {
+        Taken::Same if was_wrong => return Update::RefreshDom,
+        Taken::Same => return Update::DoNothing,
+        Taken::Write => {}
     }
     m.storage = answer.clone();
-    m.storage_saved = false;
+    m.storage_save = Save::Runs;
     // the first setup keeps the same answer in the workspace
     m.ws.workspace.onboarding.storage = azworkspace_core::admin_model::StorageAnswer {
         skipped: false,
@@ -192,7 +225,7 @@ pub(crate) fn describe(answer: &StorageAnswer) -> String {
 /// The worker wrote the answer, or could not: the line under the fields says why.
 pub(crate) fn saved(m: &mut Manager, result: Result<(), String>) {
     match result {
-        Ok(()) => m.storage_saved = true,
-        Err(why) => m.storage_problem = why,
+        Ok(()) => m.storage_save = Save::Done,
+        Err(why) => m.storage_save = Save::Failed(why),
     }
 }

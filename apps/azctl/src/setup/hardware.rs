@@ -5,7 +5,7 @@
 //! approver list they accept); and, once a GitHub token is stored on this computer (the owner's
 //! choice), the button that has CI build the release's images.
 
-use azul::{dialog::FileDialog, prelude::*};
+use azul::prelude::*;
 
 use super::calls::{body, SetupBody, SetupCall};
 use super::{
@@ -318,7 +318,7 @@ fn view(col: &mut Dom, s: &AzCtl, app: &RefAny) {
 
 /// Reads the capture file, makes the type's file from it through the library and offers it to
 /// save: the new type becomes part of the system with the next version of its source.
-fn capture(s: &mut AzCtl) {
+fn capture(app: &RefAny, s: &mut AzCtl) {
     let path = s.setup.forms.get("hardware.capture").trim().to_string();
     let slug = s.setup.forms.get("hardware.slug").trim().to_string();
     if slug.is_empty() {
@@ -335,8 +335,9 @@ fn capture(s: &mut AzCtl) {
     };
     match azctl::api::profile_from_capture(&text, &slug) {
         Ok(file) => {
-            let saved = FileDialog::save_bytes(format!("{slug}.toml"), "text/plain", file.into_bytes());
-            s.say(t(if saved { "azctl-setup-hw-capture-saved" } else { "azctl-setup-hw-capture-not-saved" }));
+            azul_appkit::share::save_as(app, &format!("{slug}.toml"), "text/plain", file.into_bytes(), |app, _info, answer| {
+                crate::say_saved(app, &answer, "azctl-setup-hw-capture-saved")
+            });
         }
         Err(why) => super::refuse(s, &why),
     }
@@ -352,7 +353,7 @@ fn act(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, a: &SetupAct) {
         ),
         "register-all" => plan_call(app, s, info, &SetupCall::ProfileRegister { slugs: Vec::new(), dry_run: true }),
         "browse" => browse(app, "hardware.capture"),
-        "capture" => capture(s),
+        "capture" => capture(app, s),
         "prepare" => {
             let f = &s.setup.forms;
             let approvers = if f.get("hardware.approvers").trim().is_empty() {

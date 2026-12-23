@@ -1331,6 +1331,10 @@ jobs:
           git rev-parse -q --verify "$BEFORE^{commit}" > /dev/null || git fetch -q --no-tags --depth=2 origin "${BEFORE%\~1}"
           python3 scripts/ci/outcome_gate.py --exact --base "$BEFORE"
 
+      # A git that azci starts anywhere else would start the programs that the settings of somebody else's repository name.
+      - name: azci starts git in one place
+        run: python3 scripts/ci/git_gate.py
+
       # The code index inside AzCode: the scanners of Rust and Go, the persistent index, the
       # queries and the parsers of compiler diagnostics. Std only, no libazul. Its tests also read
       # the real files of css/ and core/ and expect no unclosed group in any of them.

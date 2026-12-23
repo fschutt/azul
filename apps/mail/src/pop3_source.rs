@@ -34,7 +34,7 @@ use crate::{
     folders::ServerMailbox,
     imap_client::{connect_tcp, tls_stream_remembering, Transport},
     store::MailStore,
-    sync::{MailSource, MessageMeta, Selected, SyncError},
+    sync::{LeftThere, MailSource, MessageMeta, Selected, SyncError},
 };
 
 /// The file of the ids and their UIDs, in the account's mail folder.
@@ -131,6 +131,7 @@ pub struct Pop3Source<S: Read + Write = Transport> {
     sizes: HashMap<u32, u64>,
     /// The most a message may weigh.
     max_message: u64,
+    left_there: LeftThere,
 }
 
 impl Pop3Source<Transport> {
@@ -256,6 +257,7 @@ impl<S: Read + Write> Pop3Source<S> {
             numbers: HashMap::new(),
             sizes: HashMap::new(),
             max_message: MAX_MESSAGE,
+            left_there: LeftThere::default(),
         })
     }
 
@@ -405,21 +407,42 @@ impl<S: Read + Write> MailSource for Pop3Source<S> {
 
     fn fetch_bodies(&mut self, uids: &[u32]) -> Result<Vec<(u32, Vec<u8>)>, SyncError> {
         let mut out = Vec::with_capacity(uids.len());
+        let mut left = Vec::new();
         for uid in uids {
             let Some(number) = self.numbers.get(uid).copied() else {
                 continue;
             };
+            if self.sizes.get(uid).is_some_and(|size| *size > self.max_message) {
+                self.left_there.too_large += 1;
+                left.push(*uid);
+                continue;
+            }
             match self.pop.retr(number, self.max_message) {
                 Ok(bytes) => out.push((*uid, bytes)),
-                // The message is gone, or too big: it is left on the server and out of this sync.
-                Err(Pop3Error::Negative(_)) => {}
+                Err(Pop3Error::Negative(why)) => {
+                    eprintln!("[azmail] the POP3 server did not give out message {number}: {why}");
+                    self.left_there.refused += 1;
+                    left.push(*uid);
+                }
+                // The size of the list was wrong.
                 Err(Pop3Error::Protocol(why)) if why.contains("larger") => {
                     eprintln!("[azmail] message {number} of the POP3 server stays there: {why}");
+                    self.left_there.too_large += 1;
+                    left.push(*uid);
                 }
                 Err(e) => return Err(failed("RETR")(e)),
             }
         }
+        if !left.is_empty() {
+            // The sync does not look again at a UID it is past. Without its entry the message gets a new one in the next session.
+            self.map.ids.retain(|_, entry| !left.contains(&entry.uid));
+            self.save_map()?;
+        }
         Ok(out)
+    }
+
+    fn left_there(&self) -> LeftThere {
+        self.left_there
     }
 
     fn stored(&mut self, server_name: &str, uids: &[u32]) -> Result<(), SyncError> {

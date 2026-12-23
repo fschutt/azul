@@ -13,7 +13,12 @@ fn every_key_the_ssh_layer_returns_has_a_sentence_and_an_exit_status() {
     assert_eq!(failure_of(&words("azworkspace-ssh-auth-failed")).exit, 77);
     assert_eq!(failure_of(&words("azworkspace-ssh-unreachable")).exit, 75);
     assert_eq!(failure_of(&words("azworkspace-ssh-key-unusable")).exit, 78);
-    assert_eq!(failure_of(&words("azworkspace-ssh-failed")).exit, 1);
+    // ssh ended or ran out of time without a reason: the script may have done its work, so it is "look again", not "failed"
+    for key in ["azworkspace-ssh-failed", "azworkspace-ssh-timeout"] {
+        let failure = failure_of(&words(key));
+        assert_eq!((failure.code.as_str(), failure.exit), (outcome::SSH_LOST, exit::TRY_LATER), "{key}");
+    }
+    assert_eq!(failure_of(&words("azworkspace-other")).exit, exit::FAILED);
     // a server or an ssh without a post-quantum key exchange is a refusal that names the flag for the exception
     for key in ["azworkspace-ssh-kex-refused", "azworkspace-ssh-local-no-pq-kex"] {
         let failure = failure_of(&words(key));

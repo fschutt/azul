@@ -9,6 +9,7 @@ use azul::{
     widgets::{OnTextInputReturn, Switch, TextInputState, TextInputValid},
 };
 use azul_appkit::{
+    help::with_help,
     l10n::{label, t, t_args, Arg},
     look::NARROW,
     pieces::{block, clickable_as, text},
@@ -17,6 +18,7 @@ use azul_appkit::{
 use azul_chat_core::space::SpaceKind;
 
 use crate::{
+    backup_run::{LastCopy, Standing},
     actions::{self, Action},
     field, ids,
     look::{button, div, face, icon, icon_button, words},
@@ -64,8 +66,9 @@ pub(crate) fn dialog(s: &ChatApp, app: &RefAny) -> Vec<Dom> {
     );
     let mut inside = body;
     // what went wrong is said where the person looks
-    if !s.notice.is_empty() {
-        inside.push(words("c-warn", s.notice.as_str()).with_id(ids::DIALOG_NOTICE));
+    let said = crate::ui_composer::said(s);
+    if !said.is_empty() {
+        inside.push(words("c-warn", said).with_id(ids::DIALOG_NOTICE));
     }
     vec![shade, dialog_box(s, 460.0, (s.window.1 * 0.14).max(24.0), vec![head, div("c-dialogbody", inside)]).with_id(id)]
 }
@@ -303,14 +306,16 @@ fn report(s: &ChatApp, app: &RefAny, form: &ReportForm) -> Vec<Dom> {
 /// The words for where the chats are kept.
 #[must_use]
 pub(crate) fn storage_words(backup: &BackupState) -> String {
-    if !backup.signed_in {
-        t("azchat-status-local")
-    } else if !backup.on {
-        t("azchat-status-backup-off")
-    } else if backup.waiting > 0 {
-        t_args("azchat-backup-waiting", &[("count", Arg::from(backup.waiting))])
-    } else {
-        t("azchat-status-backup-ok-words")
+    match backup.standing() {
+        Standing::NoDrive => t("azchat-status-local"),
+        Standing::Off => t("azchat-status-backup-off"),
+        Standing::NoKey => t("azchat-backup-no-key"),
+        Standing::NotLooked => t("azchat-backup-not-looked"),
+        Standing::Failed(why) => why.words(),
+        Standing::Unkept => t("azchat-backup-unkept"),
+        Standing::Unread(count) => t_args("azchat-backup-unread", &[("count", Arg::from(count))]),
+        Standing::Behind(count) => t_args("azchat-backup-waiting", &[("count", Arg::from(count))]),
+        Standing::Whole => t("azchat-status-backup-ok-words"),
     }
 }
 
@@ -321,18 +326,19 @@ pub(crate) fn storage_page(s: &ChatApp, app: &RefAny) -> Dom {
     let place = if s.sample { t("azchat-storage-sample") } else { s.data_root.join("chat").display().to_string() };
     let drive = if s.backup.signed_in { t("azchat-drive-signed-in") } else { t("azchat-drive-not-signed-in") };
     let mut parts = vec![
-        block("font-size: 0.875rem; font-weight: 600; margin: 4px 0px;", text(t("azchat-storage-device"))),
-        kit::note(&t("azchat-storage-device-note")),
+        with_help(
+            block("font-size: 0.875rem; font-weight: 600; margin: 4px 0px;", text(t("azchat-storage-device"))),
+            "azchat-storage-device-note",
+        ),
         block("font-size: 0.75rem; overflow-wrap: anywhere; color: system:secondary-text; margin-bottom: 12px;", text(place)),
-        block("font-size: 0.875rem; font-weight: 600; margin: 4px 0px;", text(t("azchat-storage-drive"))),
+        with_help(
+            block("font-size: 0.875rem; font-weight: 600; margin: 4px 0px;", text(t("azchat-storage-drive"))),
+            "azchat-storage-no-drive-note",
+        ),
         kit::note(&drive),
     ];
-    if !s.backup.signed_in {
-        parts.push(kit::note(&t("azchat-storage-no-drive-note")));
-    } else if s.backup.has_key {
-        parts.extend(backup_with_key(s, app));
-    } else {
-        parts.extend(backup_without_key(s, app));
+    if s.backup.signed_in {
+        parts.extend(if s.backup.has_key { backup_with_key(s, app) } else { backup_without_key(s, app) });
     }
     parts.extend(crate::ui_composer::notice_words(s));
     let head = div(
@@ -348,10 +354,9 @@ pub(crate) fn storage_page(s: &ChatApp, app: &RefAny) -> Dom {
 
 /// The backup has its key: the switch, what it did last, the key (hidden until asked for) and the commands.
 fn backup_with_key(s: &ChatApp, app: &RefAny) -> Vec<Dom> {
-    let last = if s.backup.last_ms == 0 {
-        t("azchat-backup-never")
-    } else {
-        t_args("azchat-backup-last", &[("time", Arg::from(ui::clock_text(s.backup.last_ms, s.clock.offset(s.backup.last_ms))))])
+    let last = match s.backup.last {
+        LastCopy::At { ms } | LastCopy::Partly { ms, .. } | LastCopy::Failed { before: Some(ms), .. } => Some(ms),
+        LastCopy::NotLooked | LastCopy::Failed { before: None, .. } => None,
     };
     let backup_switch = Switch::create(s.backup.on)
         .with_accessibility_name(label("azchat-set-backup"))
@@ -361,9 +366,12 @@ fn backup_with_key(s: &ChatApp, app: &RefAny) -> Vec<Dom> {
     let mut parts = vec![
         kit::row("azchat-set-backup", backup_switch),
         block("font-size: 0.8125rem; margin-top: 4px;", text(storage_words(&s.backup))).with_id(ids::STORAGE_STATUS),
-        block("font-size: 0.75rem; color: system:secondary-text;", text(last)),
-        kit::note(&t("azchat-backup-key-note")),
     ];
+    if let Some(ms) = last {
+        let copied = t_args("azchat-backup-last", &[("time", Arg::from(ui::clock_text(ms, s.clock.offset(ms))))]);
+        parts.push(block("font-size: 0.75rem; color: system:secondary-text;", text(copied)));
+    }
+    parts.push(kit::note(&t("azchat-backup-key-note")));
     if s.backup.reveal {
         if let Some(key) = s.history.as_ref() {
             parts.push(

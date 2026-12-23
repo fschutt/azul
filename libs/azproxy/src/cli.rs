@@ -1703,6 +1703,7 @@ fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
         instance: parsed.value("instance").map(str::to_string),
         runner: parsed.has("runner"),
         runner_files: parsed.value("runner-files").map(PathBuf::from),
+        runner_memory: parsed.value("runner-memory").map(|share| azrun::unit::percent(share).map_err(|why| Failure::usage(format!("--runner-memory: {why}")))).transpose()?,
         mode: parsed.value("mode").map(mode_of).transpose()?,
         server_source: Some(server_source(&home, env)),
     };
@@ -3672,8 +3673,14 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         "line" => crate::line::command::run(&parsed, env, out),
         "http2" => crate::http2::run(&parsed, env, out),
         "refresh" => crate::refresh::run(&parsed, env, out),
-        "numbers" => crate::numbers::command::run(&parsed, env, out),
-        "changes" => changes::run(&parsed, env, out),
+        "numbers" => {
+            let done = crate::numbers::command::run(&parsed, env, out);
+            crate::relay::command::said(&parsed, out, done)
+        }
+        "changes" => {
+            let done = changes::run(&parsed, env, out);
+            crate::relay::command::said(&parsed, out, done)
+        }
         "package" => packager::package_command(&parsed, env, out, err),
         "template" => packager::template_command(&parsed, out),
         "cert" => cert_command(&parsed, env, out, err),

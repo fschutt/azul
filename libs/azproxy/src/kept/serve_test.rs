@@ -5,6 +5,7 @@ use azul_storage::testing::TempDir;
 use super::{
     super::{
         bed::{app_version, ask, html, id, kept, rules, told},
+        render::{Answer, By},
         rules::Again,
     },
     *,
@@ -121,6 +122,39 @@ fn many_who_ask_for_a_page_that_is_not_there_wait_for_one_render() {
         }
     });
     assert_eq!(app.count(), 1);
+}
+
+/// An app that has each request until its time is over.
+struct Hangs(std::sync::atomic::AtomicUsize);
+
+impl App for Hangs {
+    fn is_page(&self, _site: &Arc<Site>, _text: &str) -> bool {
+        true
+    }
+
+    fn ask(&self, _site: &Arc<Site>, _request: &azrun::http::Request, _secure: bool, _most: usize) -> Answer {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        thread::sleep(Duration::from_millis(200));
+        Answer { by: By::OverTime, ..Answer::default() }
+    }
+}
+
+#[test]
+fn who_waits_for_a_page_that_runs_over_its_time_is_told_so_and_does_not_ask_the_app_himself() {
+    let dir = TempDir::new("kept");
+    let site = app_version(&dir, 1);
+    let kept = kept(&site, rules(Again::Every(100)));
+    let app = Hangs(Default::default());
+    let barrier = Barrier::new(10);
+    thread::scope(|scope| {
+        for _ in 0..10 {
+            scope.spawn(|| {
+                barrier.wait();
+                assert!(matches!(first(&kept, &app, &id(&site, "/a"), &ask("/a"), WAIT, times()), Found::OverTime));
+            });
+        }
+    });
+    assert_eq!(app.0.load(Ordering::SeqCst), 1);
 }
 
 #[test]

@@ -5,6 +5,7 @@
 //! ```text
 //! azproxy-visitors 1
 //! out SESSION TIME UNTIL     this session has ended; it would have ended by itself at UNTIL
+//! every TIME                 every session of everybody that began at TIME or before has ended: the owner signed everybody out
 //! all PERSON TIME            every session of the person that began at TIME or before has ended
 //! key CREDENTIAL PERSON KEY TIME INVITE NAME
 //! gone CREDENTIAL PERSON TIME   the passkey was removed
@@ -76,6 +77,8 @@ pub struct Passkey {
 /// The facts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Journal {
+    /// The time up to which every session of everybody has ended, 0 for none.
+    everybody: u64,
     /// Session: when it was ended, and when it would have ended.
     sessions: HashMap<String, (u64, u64)>,
     /// Person: the time up to which every session has ended.
@@ -104,7 +107,12 @@ impl Journal {
     /// Whether the session `session` of the person `subject`, which began at `began`, has been ended.
     #[must_use]
     pub fn is_out(&self, session: &str, subject: &str, began: u64) -> bool {
-        self.sessions.contains_key(session) || self.people.get(subject).is_some_and(|time| began <= *time)
+        self.sessions.contains_key(session) || (self.everybody > 0 && began <= self.everybody) || self.people.get(subject).is_some_and(|time| began <= *time)
+    }
+
+    /// Ends every session of everybody that began at `time` or before.
+    pub fn end_everybody(&mut self, time: u64) {
+        self.everybody = self.everybody.max(time);
     }
 
     /// Ends one session that would have ended at `until`. `false` when there is no room: it is not ended then.
@@ -145,6 +153,9 @@ impl Journal {
     pub fn prune(&mut self, now: u64) {
         self.sessions.retain(|_, (_, until)| *until > now);
         self.people.retain(|_, time| time.saturating_add(MAX_SESSION_HOURS * 3_600) >= now);
+        if self.everybody.saturating_add(MAX_SESSION_HOURS * 3_600) < now {
+            self.everybody = 0;
+        }
         self.gone.retain(|_, (_, time)| time.saturating_add(GONE_SECONDS) >= now);
         self.used.retain(|_, time| time.saturating_add(GONE_SECONDS) >= now);
     }
@@ -225,8 +236,9 @@ impl Journal {
                 self.end_session(session, *time, *until, now);
             }
         }
+        // A time in the future would end sessions that have not begun: a clock that is wrong does not get to do that.
+        self.end_everybody(other.everybody.min(now));
         for (subject, time) in &other.people {
-            // A time in the future would end sessions that have not begun: a clock that is wrong does not get to do that.
             self.end_person(subject, (*time).min(now), now);
         }
         for (id, (subject, time)) in &other.gone {
@@ -272,6 +284,9 @@ impl Journal {
     #[must_use]
     pub fn to_text(&self) -> String {
         let mut text = format!("{HEADER}\n");
+        if self.everybody > 0 {
+            text.push_str(&format!("every {}\n", self.everybody));
+        }
         let mut sessions: Vec<_> = self.sessions.iter().collect();
         sessions.sort_unstable();
         for (session, (time, until)) in sessions {
@@ -329,6 +344,11 @@ impl Journal {
                 ("out", [session, time, until]) if word(session) => {
                     let value = (time.parse().ok()?, until.parse().ok()?);
                     self.sessions.len() < MOST_SESSIONS && self.sessions.insert((*session).to_string(), value).is_none()
+                }
+                ("every", [time]) => {
+                    let twice = self.everybody > 0;
+                    self.everybody = time.parse().ok()?;
+                    !twice
                 }
                 ("all", [subject, time]) if word(subject) => {
                     let time = time.parse().ok()?;
@@ -402,6 +422,19 @@ pub fn update<T>(site: &Store, change: impl FnOnce(&mut Journal) -> Result<T, &'
 /// As [`update`].
 pub fn join(site: &Store, theirs: &Journal, now: u64) -> Result<bool, Failure> {
     update(site, |journal| Ok(journal.merge(theirs, now))).map(|(new, _)| new.unwrap_or(false))
+}
+
+/// Notes that the owner signed everybody out at `time`, by the clock of the owner's computer.
+///
+/// # Errors
+///
+/// As [`update`].
+pub fn end_everybody(site: &Store, time: u64, now: u64) -> Result<(), Failure> {
+    update(site, |journal| {
+        journal.end_everybody(time.min(now));
+        Ok(())
+    })
+    .map(|(_, _)| ())
 }
 
 #[cfg(test)]
