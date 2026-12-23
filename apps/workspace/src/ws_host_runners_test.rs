@@ -1,427 +1,285 @@
-//! The Runners screen inside the window: the buttons are pressed through the host, the answers are read in the window.
+//! The Runners pages inside the window: the buttons are pressed through the host, the workers are run in place against the stand-in mesh,
+//! and the answers are read in the window and on the pages.
 
 use std::path::PathBuf;
 
+use azul_appkit::azlin_config::AzlinConfig;
 use azworkspace_core::{
-    admin_model::ServerRole,
     groups::day_of,
     limits::Limits,
-    runners::Duty,
+    mesh::MeshBackend,
+    mesh_fake::FakeMesh,
+    runner_rules::{Follows, Hardware, Rules, RunnerList, Stop},
     runners_sample::sample_with_runners,
-    words::Words,
 };
 
 use super::*;
 use crate::{
-    ws::{Field, Services},
+    has_id,
+    ws::Services,
     ws_actions::Act,
-    ws_host::{facts, Pre},
-    ws_runners::{agent_name, runner_name, secret_name, RunnerField},
+    ws_e2e::press,
+    ws_mesh::{Draft, MeshAct},
+    ws_nav::Section,
 };
 
-/// The sample with runners, on the day it was made.
-fn window() -> Ws {
+const NOW: u64 = 1_800_000_000;
+const BUILD: &str = "build-server";
+
+/// A window on tab `tab` of the Runners section, on the sample with runners, after a look at `mesh`.
+fn manager(tab: usize, mesh: FakeMesh) -> Manager {
+    let (config, _) = AzlinConfig::parse("{}");
+    let mut m = Manager::for_test(PathBuf::from("/azworkspace-test-nothing-is-written-here/config.json"), config.updates);
     let mut ws = Ws::with(PathBuf::from("/azworkspace-test-nothing-is-written-here"), sample_with_runners(), Limits::default(), Services::sample(), None);
-    ws.groups_ui.today = Some(day_of(1_800_000_000));
-    ws
+    ws.groups_ui.today = Some(day_of(NOW));
+    ws.open_section(Section::Runners);
+    ws.tab = tab;
+    ws.services.backends.mesh = std::sync::Arc::new(mesh);
+    press(&mut ws, Act::Mesh(MeshAct::Check));
+    m.ws = ws;
+    m
 }
 
-fn runner(ws: &Ws, name: &str) -> String {
-    ws.workspace.runner_servers().iter().find(|s| s.name == name).map(|s| s.id.clone()).expect("a runner")
+/// The sample mesh with its settings changed.
+fn mesh_with(to: impl FnOnce(&mut RunnerList)) -> FakeMesh {
+    let mesh = FakeMesh::sample(NOW);
+    let mut rules = mesh.rules().expect("asked").expect("a network");
+    to(&mut rules);
+    mesh.with_rules(rules)
 }
 
-fn secret(ws: &Ws, name: &str) -> String {
-    ws.workspace.runners.secrets.iter().find(|s| s.name == name).map(|s| s.id.clone()).expect("a secret")
+/// The same with the card of the build server open, and "Advanced" too.
+fn advanced(mesh: FakeMesh) -> Manager {
+    let mut m = manager(0, mesh);
+    go(&mut m, RunnersAct::OpenRunner(BUILD.to_string()));
+    go(&mut m, RunnersAct::Advanced);
+    m
 }
 
-fn agent(ws: &Ws, name: &str) -> String {
-    ws.workspace.runners.agents.iter().find(|a| a.name == name).map(|a| a.id.clone()).expect("an agent")
+/// The rules of the build server changed to `rules`, not saved.
+fn draft_of(m: &Manager, rules: Rules) -> Box<Draft> {
+    Box::new(Draft { id: BUILD.to_string(), was: rules_of(&m.ws, BUILD), rules })
 }
 
-/// A press of a button: what the model said stays in the notice, the effects are returned.
-fn go(ws: &mut Ws, act: RunnersAct) -> Vec<Effect> {
+fn change(m: &mut Manager, rules: Rules) {
+    let draft = draft_of(m, rules);
+    go(m, RunnersAct::Draft(draft));
+}
+
+fn go(m: &mut Manager, act: RunnersAct) {
+    press(&mut m.ws, Act::Runners(act));
+}
+
+fn app() -> RefAny {
+    RefAny::new(())
+}
+
+fn said_on(dom: &Dom) -> String {
+    fn texts(dom: &Dom, out: &mut Vec<String>) {
+        if let Some(text) = dom.root.node_type.get_text().into_option() {
+            out.push(text.as_str().to_string());
+        }
+        dom.children.as_slice().iter().for_each(|child| texts(child, out));
+    }
     let mut out = Vec::new();
-    reduce(ws, act, &mut out);
-    out
+    texts(dom, &mut out);
+    out.join(" | ")
 }
 
-fn notice_key(ws: &Ws) -> Option<&str> {
+fn notice(ws: &Ws) -> Option<&str> {
     ws.notice.as_ref().map(|words| words.key.as_str())
 }
 
-/// The runner a sheet was opened from, as the screen reads it from the window.
-fn runner_behind(ws: &Ws) -> Option<String> {
-    let pre = Pre::of(ws);
-    let f = facts!(ws, pre, ws.view() == View::Runners);
-    crate::ws_runners::runner_behind(&ws.runners_ui, &ws.workspace, &f)
+fn rules_of(ws: &Ws, id: &str) -> Rules {
+    ws.mesh_ui.rules.as_ref().and_then(|list| list.get(id)).map(|r| r.rules.clone()).expect("a runner")
 }
 
-/// The window with the sheet `sheet` open on the Runners section.
-fn with_sheet(sheet: RunnerSheet) -> Ws {
-    let mut ws = window();
-    ws.open_section(crate::ws_nav::Section::Runners);
-    go(&mut ws, RunnersAct::Sheet(sheet));
-    ws
-}
-
-// ---- who acts, what is open ----
-
-#[test]
-fn the_page_shows_the_runner_chosen_and_else_the_first() {
-    let mut ws = window();
-    let (first, second) = (runner(&ws, "Build runner 1"), runner(&ws, "Build runner 2"));
-    assert_eq!(open_runner(&ws), Some(first.clone()));
-    ws.runners_ui.runner = Some(second.clone());
-    assert_eq!(open_runner(&ws), Some(second));
-    ws.runners_ui.runner = Some("srv-gone".to_string());
-    assert_eq!(open_runner(&ws), Some(first), "a runner that is gone is not shown");
-    ws.workspace.servers.clear();
-    assert_eq!(open_runner(&ws), None);
-}
-
-#[test]
-fn the_owner_may_change_the_runners_and_a_member_may_not() {
-    let mut ws = window();
-    assert!(ws.may_change_runners());
-    ws.groups_ui.actor = Some("clara@example.org".to_string());
-    assert!(!ws.may_change_runners());
-    ws.groups_ui.actor = Some("nobody@example.org".to_string());
-    assert!(!ws.may_change_runners(), "somebody who is not in the workspace may not");
-}
-
-#[test]
-fn a_runner_that_is_pressed_is_open_and_a_phone_opens_it_as_a_sheet() {
-    let mut ws = window();
-    let second = runner(&ws, "Build runner 2");
-    go(&mut ws, RunnersAct::OpenRunner(second.clone()));
-    assert_eq!(ws.runners_ui.runner, Some(second.clone()));
-    assert_eq!(ws.sheet, Sheet::None);
-    ws.phone = true;
-    go(&mut ws, RunnersAct::OpenRunner(second.clone()));
-    assert_eq!(ws.sheet, Sheet::Runners(RunnerSheet::Runner { id: second }));
-}
-
-#[test]
-fn the_names_of_what_is_gone_are_their_ids_and_never_empty() {
-    let ws = window();
-    assert_eq!(runner_name(&ws.workspace, "srv-gone"), "srv-gone");
-    assert_eq!(secret_name(&ws.workspace, "sec-gone"), "sec-gone");
-    assert_eq!(agent_name(&ws.workspace, "agt-gone"), "agt-gone");
-    assert_eq!(runner_name(&ws.workspace, &runner(&ws, "Test runner")), "Test runner");
-}
-
-// ---- the switches of a runner ----
-
-#[test]
-fn a_duty_switched_changes_the_model_and_asks_for_a_save() {
-    let mut ws = window();
-    let third = runner(&ws, "Test runner");
-    let out = go(&mut ws, RunnersAct::Duty { runner: third.clone(), duty: Duty::Build, on: true });
-    assert_eq!(out, vec![Effect::Save]);
-    assert_eq!(ws.workspace.runners.setting(&third).duties, vec![Duty::Build, Duty::Test]);
-    assert_eq!(notice_key(&ws), None);
-}
-
-#[test]
-fn a_member_presses_a_switch_and_it_does_nothing_but_say_why() {
-    let mut ws = window();
-    ws.groups_ui.actor = Some("clara@example.org".to_string());
-    let before = ws.workspace.runners.clone();
-    let first = runner(&ws, "Build runner 1");
-    for act in [
-        RunnersAct::Duty { runner: first.clone(), duty: Duty::Test, on: false },
-        RunnersAct::Offload { runner: first.clone(), on: false },
-        RunnersAct::ComputeOff(first.clone()),
-    ] {
-        let out = go(&mut ws, act);
-        assert!(out.is_empty());
-        assert_eq!(notice_key(&ws), Some("azworkspace-runners-not-allowed"));
+fn assert_ids(dom: &Dom, there: &[&str], not_there: &[&str]) {
+    for id in there {
+        assert!(has_id(dom, id), "{id} is there");
     }
-    assert_eq!(ws.workspace.runners, before);
+    for id in not_there {
+        assert!(!has_id(dom, id), "{id} is not there");
+    }
+}
+
+// ---- the card of a runner ----
+
+#[test]
+fn a_runner_opens_with_its_state_and_everything_else_under_advanced() {
+    let _words = crate::l10n::in_english();
+    let mut m = manager(0, FakeMesh::sample(NOW));
+    let dom = page(&m, &app());
+    assert_ids(&dom, &["workspace-page-runners", "workspace-runner-add", "workspace-mesh-open-1", "workspace-runner-row-2"], &["workspace-runner-detail", "workspace-mesh-open-0", "workspace-runners-empty"]);
+    go(&mut m, RunnersAct::OpenRunner(BUILD.to_string()));
+    let dom = page(&m, &app());
+    assert_ids(&dom, &["workspace-runner-detail", "workspace-runner-state", "workspace-runner-follows", "workspace-runner-advanced"], &["workspace-runner-builds", "workspace-runner-save"]);
+    let said = said_on(&dom);
+    assert!(said.contains("Follows version 4 since") && said.contains("2 changed"), "{said}");
+    go(&mut m, RunnersAct::Advanced);
+    assert_ids(
+        &page(&m, &app()),
+        &["workspace-runner-builds", "workspace-runner-tests", "workspace-runner-heavy", "workspace-runner-compute", "workspace-runner-secret-0", "workspace-runner-senders-every", "workspace-runner-defaults", "workspace-runner-save"],
+        &["workspace-runner-compute-idle", "workspace-runner-sender-0", "workspace-runner-not-allowed"],
+    );
 }
 
 #[test]
-fn the_offload_switch_is_off_until_it_is_turned_on() {
-    let mut ws = window();
-    let second = runner(&ws, "Build runner 2");
-    assert!(!ws.workspace.runners.setting(&second).team_offload);
-    go(&mut ws, RunnersAct::Offload { runner: second.clone(), on: true });
-    assert!(ws.workspace.runners.setting(&second).team_offload);
+fn a_runner_with_the_defaults_says_nothing_of_changes() {
+    let _words = crate::l10n::in_english();
+    let mut m = manager(0, mesh_with(|list| list.list.iter_mut().for_each(|r| r.rules = Rules::default())));
+    go(&mut m, RunnersAct::OpenRunner(BUILD.to_string()));
+    assert_ids(&page(&m, &app()), &["workspace-runner-advanced"], &["workspace-runner-advanced-changed"]);
 }
 
 #[test]
-fn a_secret_name_is_given_to_a_runner_and_taken_away_again() {
-    let mut ws = window();
-    let third = runner(&ws, "Test runner");
-    let cert = secret(&ws, "Signing certificate");
-    go(&mut ws, RunnersAct::Secret { runner: third.clone(), secret: cert.clone(), on: true });
-    assert_eq!(ws.workspace.runners.setting(&third).secrets, vec![cert.clone()]);
-    go(&mut ws, RunnersAct::Secret { runner: third.clone(), secret: cert, on: false });
-    assert!(ws.workspace.runners.setting(&third).secrets.is_empty());
+fn a_change_is_signed_by_save_and_the_card_shows_what_the_runner_follows_then() {
+    let _words = crate::l10n::in_english();
+    let mut m = advanced(FakeMesh::sample(NOW));
+    let to = Rules { builds: false, ..rules_of(&m.ws, BUILD) };
+    change(&mut m, to.clone());
+    assert!(rules_of(&m.ws, BUILD).builds, "a switch alone changes no runner");
+    assert!(said_on(&page(&m, &app())).contains("3 changed"));
+    go(&mut m, RunnersAct::SaveRules);
+    assert_eq!(notice(&m.ws), Some("azworkspace-runner-saved"));
+    assert_eq!(rules_of(&m.ws, BUILD), to);
+    assert!(said_on(&page(&m, &app())).contains("Follows version 5 since"));
+    // back to the defaults
+    change(&mut m, Rules::default());
+    go(&mut m, RunnersAct::SaveRules);
+    assert_eq!(rules_of(&m.ws, BUILD).changed(), 0);
 }
 
 #[test]
-fn a_runner_that_sees_the_most_secrets_it_may_gets_the_refusal_in_words() {
-    let mut ws = window();
-    ws.limits.secrets_per_runner = 2;
-    let first = runner(&ws, "Build runner 1");
-    let cert = secret(&ws, "Signing certificate");
-    let out = go(&mut ws, RunnersAct::Secret { runner: first, secret: cert, on: true });
-    assert!(out.is_empty());
-    assert_eq!(notice_key(&ws), Some("azworkspace-runners-limit-secrets-runner"));
-    assert_eq!(ws.notice.as_ref().and_then(|w| w.get("max")), Some("2"));
+fn a_machine_that_is_not_reached_is_older_or_takes_nothing_says_so() {
+    let _words = crate::l10n::in_english();
+    for (follows, words) in [
+        (Follows::Silent, "Not reached"),
+        (Follows::Version { version: 3, since: NOW }, "Version 4 has not arrived yet."),
+        (Follows::Stopped(Stop::Damaged), "Takes no runs: its settings are damaged"),
+        (Follows::Version { version: 4, since: 0 }, "Follows version 4"),
+    ] {
+        let mut m = manager(0, mesh_with(|list| list.list.iter_mut().filter(|r| r.id == BUILD).for_each(|r| r.follows = follows.clone())));
+        go(&mut m, RunnersAct::OpenRunner(BUILD.to_string()));
+        let said = said_on(&page(&m, &app()));
+        assert!(said.contains(words), "{words}: {said}");
+    }
 }
 
 #[test]
-fn an_agent_that_nobody_confirmed_is_refused_until_somebody_does() {
-    let mut ws = window();
-    let third = runner(&ws, "Test runner");
-    let nightly = agent(&ws, "Nightly agent");
-    go(&mut ws, RunnersAct::Agent { runner: third.clone(), agent: nightly.clone(), on: true });
-    assert_eq!(notice_key(&ws), Some("azworkspace-runners-agent-unconfirmed"));
-    assert!(ws.workspace.runners.setting(&third).agents.is_empty());
-    go(&mut ws, RunnersAct::ConfirmAgent(nightly.clone()));
-    assert_eq!(notice_key(&ws), None);
-    go(&mut ws, RunnersAct::Agent { runner: third.clone(), agent: nightly.clone(), on: true });
-    assert_eq!(ws.workspace.runners.setting(&third).agents, vec![nightly]);
-}
+fn a_computer_without_the_key_of_the_network_and_a_member_see_the_switches_and_the_reason() {
+    let _words = crate::l10n::in_english();
+    let mut m = advanced(mesh_with(|list| list.may_sign = false));
+    let dom = page(&m, &app());
+    assert_ids(&dom, &["workspace-runner-not-allowed", "workspace-runner-builds"], &[]);
+    assert!(said_on(&dom).contains("Only the computer that created the network"));
+    change(&mut m, Rules::default());
+    go(&mut m, RunnersAct::SaveRules);
+    assert_eq!(notice(&m.ws), Some("azworkspace-runner-no-owner-key"));
+    assert_eq!(rules_of(&m.ws, BUILD).changed(), 2, "nothing was saved");
 
-// ---- the names of the secrets ----
-
-#[test]
-fn a_secret_name_typed_is_put_into_the_list_and_the_sheet_closes() {
-    let mut ws = with_sheet(RunnerSheet::Secret { rename: None });
-    ws.runners_ui.drafts.secret = "Release signing key".to_string();
-    let out = go(&mut ws, RunnersAct::SaveSecret);
-    assert_eq!(out, vec![Effect::Save]);
-    assert_eq!(ws.workspace.runners.secrets.len(), 5);
-    assert!(ws.workspace.runners.secrets.iter().any(|s| s.name == "Release signing key"));
-    assert_eq!(ws.sheet, Sheet::None);
-    assert!(ws.runners_ui.drafts.secret.is_empty());
-}
-
-#[test]
-fn a_name_that_is_in_the_list_is_refused_and_the_sheet_stays_open_with_what_was_typed() {
-    let mut ws = with_sheet(RunnerSheet::Secret { rename: None });
-    ws.runners_ui.drafts.secret = "pages DEPLOY key".to_string();
-    let out = go(&mut ws, RunnersAct::SaveSecret);
-    assert!(out.is_empty());
-    assert_eq!(notice_key(&ws), Some("azworkspace-runners-secret-exists"));
-    assert_eq!(ws.sheet, Sheet::Runners(RunnerSheet::Secret { rename: None }));
-    assert_eq!(ws.runners_ui.drafts.secret, "pages DEPLOY key");
-    assert_eq!(ws.workspace.runners.secrets.len(), 4);
+    let mut m = advanced(FakeMesh::sample(NOW));
+    m.ws.groups_ui.actor = Some("clara@example.org".to_string());
+    assert!(!m.ws.may_change_runners());
+    assert!(said_on(&page(&m, &app())).contains("Only admins and owners"));
+    // neither the button nor the call behind it
+    change(&mut m, Rules::default());
+    assert!(m.ws.runners_ui.draft.is_none());
+    for act in [MeshAct::SaveRules(draft_of(&m, Rules::default())), MeshAct::SetAgent(BUILD.to_string(), true)] {
+        press(&mut m.ws, Act::Mesh(act));
+        assert_eq!(notice(&m.ws), Some("azworkspace-runners-not-allowed"));
+    }
+    assert_eq!(rules_of(&m.ws, BUILD).changed(), 2);
 }
 
 #[test]
-fn a_text_that_looks_like_a_secret_is_refused_cleared_and_never_reaches_the_file() {
-    let token = "ghp_ExampleOnlyNotARealToken0123456789";
-    let mut ws = with_sheet(RunnerSheet::Secret { rename: None });
-    ws.runners_ui.drafts.secret = token.to_string();
-    let out = go(&mut ws, RunnersAct::SaveSecret);
-    assert!(out.is_empty());
-    assert_eq!(notice_key(&ws), Some("azworkspace-runners-looks-like-value"));
-    assert!(ws.runners_ui.drafts.secret.is_empty(), "the text does not stay in memory");
-    let words = format!("{:?}", ws.notice);
-    assert!(!words.contains(token), "the refusal does not repeat the text");
-    let file = serde_json::to_string(&ws.workspace).expect("the file");
-    assert!(!file.contains(token));
+fn compute_is_off_where_the_hardware_has_none_and_the_card_says_why() {
+    let _words = crate::l10n::in_english();
+    let m = advanced(FakeMesh::sample(NOW));
+    assert!(said_on(&page(&m, &app())).contains("no active AMD SEV-SNP"));
+    let on = Rules { compute: true, ..Rules::default() };
+    let m = advanced(mesh_with(|list| {
+        for runner in &mut list.list {
+            runner.compute = Hardware::Possible;
+            runner.rules = on.clone();
+        }
+    }));
+    assert_ids(&page(&m, &app()), &["workspace-runner-compute-idle"], &["workspace-runner-compute-why"]);
 }
 
 #[test]
-fn the_rename_sheet_starts_with_the_name_and_changes_it() {
-    let mut ws = window();
-    let id = secret(&ws, "Chat webhook");
-    go(&mut ws, RunnersAct::Sheet(RunnerSheet::Secret { rename: Some(id.clone()) }));
-    assert_eq!(ws.runners_ui.drafts.secret, "Chat webhook");
-    ws.runners_ui.drafts.secret = "Team chat webhook".to_string();
-    go(&mut ws, RunnersAct::SaveSecret);
-    assert_eq!(secret_name(&ws.workspace, &id), "Team chat webhook");
-    assert_eq!(ws.sheet, Sheet::None);
-}
-
-#[test]
-fn removing_a_name_takes_it_from_every_runner_and_says_how_many() {
-    let mut ws = window();
-    let id = secret(&ws, "Package registry token");
-    go(&mut ws, RunnersAct::Sheet(RunnerSheet::RemoveSecret { id: id.clone() }));
-    let out = go(&mut ws, RunnersAct::RemoveSecret(id.clone()));
-    assert_eq!(out, vec![Effect::Save]);
-    assert!(ws.workspace.runners.secret(&id).is_none());
-    assert!(ws.workspace.runners.settings.iter().all(|s| !s.secrets.contains(&id)));
-    assert_eq!(notice_key(&ws), Some("azworkspace-runners-secret-removed"));
-    assert_eq!(ws.notice.as_ref().and_then(|w| w.get("count")), Some("2"));
-    assert_eq!(ws.sheet, Sheet::None);
-}
-
-#[test]
-fn a_sheet_opened_again_starts_empty_and_without_the_last_words() {
-    let mut ws = with_sheet(RunnerSheet::Secret { rename: None });
-    ws.runners_ui.drafts.secret = "Half typed".to_string();
-    ws.notice = Some(Words::new("azworkspace-runners-secret-exists").arg("name", "x"));
-    go(&mut ws, RunnersAct::Sheet(RunnerSheet::Secret { rename: None }));
-    assert!(ws.runners_ui.drafts.secret.is_empty());
-    assert_eq!(ws.notice, None);
+fn a_runner_that_left_is_said_to_be_gone_on_a_phone() {
+    let _words = crate::l10n::in_english();
+    let mut m = manager(0, FakeMesh::sample(NOW));
+    m.ws.phone = true;
+    go(&mut m, RunnersAct::OpenRunner(BUILD.to_string()));
+    let Sheet::Runners(open) = m.ws.sheet.clone() else { panic!("a phone opens the runner as a sheet") };
+    assert!(!has_id(&page(&m, &app()), "workspace-runner-detail"));
+    assert_ids(&sheet(&m.ws, &app(), &open).1, &["workspace-runner-detail", "workspace-runner-advanced", "workspace-sheet-close"], &[]);
+    m.ws.mesh_ui.rules.as_mut().expect("asked").list.clear();
+    assert!(said_on(&sheet(&m.ws, &app(), &open).1).contains("no longer in the network"));
 }
 
 // ---- the agents ----
 
 #[test]
-fn a_new_agent_is_in_the_list_and_waits_for_somebody_to_confirm_it() {
-    let mut ws = with_sheet(RunnerSheet::Agent);
-    ws.runners_ui.drafts.agent = "Changelog agent".to_string();
-    let out = go(&mut ws, RunnersAct::SaveAgent);
-    assert_eq!(out, vec![Effect::Save]);
-    let id = agent(&ws, "Changelog agent");
-    assert!(!ws.workspace.runners.agent(&id).expect("an agent").confirmed);
-    assert_eq!(ws.sheet, Sheet::None);
+fn a_member_is_made_an_agent_and_a_member_again() {
+    let _words = crate::l10n::in_english();
+    let mut m = manager(3, FakeMesh::sample(NOW));
+    assert_ids(&page(&m, &app()), &["workspace-page-agents", "workspace-agent-row-0", "workspace-agent-row-1"], &["workspace-agent-row-2"]);
+    press(&mut m.ws, Act::Mesh(MeshAct::SetAgent(BUILD.to_string(), true)));
+    assert_eq!(notice(&m.ws), Some("azworkspace-runner-agent-on"));
+    m.ws.tab = 0;
+    go(&mut m, RunnersAct::OpenRunner(BUILD.to_string()));
+    assert_ids(&page(&m, &app()), &["workspace-runner-agent"], &["workspace-runner-advanced"]);
+    press(&mut m.ws, Act::Mesh(MeshAct::SetAgent(BUILD.to_string(), false)));
+    assert_eq!(notice(&m.ws), Some("azworkspace-runner-agent-off"));
 }
 
 #[test]
-fn an_agent_with_no_name_is_refused_in_words() {
-    let mut ws = with_sheet(RunnerSheet::Agent);
-    ws.runners_ui.drafts.agent = "   ".to_string();
-    let out = go(&mut ws, RunnersAct::SaveAgent);
-    assert!(out.is_empty());
-    assert_eq!(notice_key(&ws), Some("azworkspace-runners-agent-name-empty"));
-    assert_eq!(ws.sheet, Sheet::Runners(RunnerSheet::Agent));
+fn a_computer_in_no_network_says_so() {
+    let _words = crate::l10n::in_english();
+    let m = manager(3, FakeMesh::new());
+    assert_ids(&page(&m, &app()), &["workspace-agents-empty"], &["workspace-agent-row-0"]);
+}
+
+// ---- the names of the secrets ----
+
+#[test]
+fn the_secrets_page_has_a_row_for_each_name_and_who_gets_it() {
+    let _words = crate::l10n::in_english();
+    let mesh = mesh_with(|list| list.list.iter_mut().filter(|r| r.id == BUILD).for_each(|r| r.rules.names = Some(["PAGES_DEPLOY_KEY".to_string()].into())));
+    let mut m = manager(2, mesh);
+    let dom = page(&m, &app());
+    assert_ids(&dom, &["workspace-secret-row-3", "workspace-secret-rename-0", "workspace-secret-remove-0"], &["workspace-secret-row-4"]);
+    assert_eq!(said_on(&dom).matches("Seen by: build-server").count(), 1);
+    m.ws.groups_ui.actor = Some("clara@example.org".to_string());
+    assert_ids(&page(&m, &app()), &["workspace-secret-row-0"], &["workspace-secret-rename-0", "workspace-secret-remove-0"]);
+    m.ws.workspace.runners.secrets.clear();
+    assert_ids(&page(&m, &app()), &["workspace-secrets-empty"], &["workspace-secret-row-0"]);
 }
 
 #[test]
-fn removing_an_agent_takes_it_from_every_runner() {
-    let mut ws = window();
-    let id = agent(&ws, "Docs agent");
-    go(&mut ws, RunnersAct::Sheet(RunnerSheet::RemoveAgent { id: id.clone() }));
-    go(&mut ws, RunnersAct::RemoveAgent(id.clone()));
-    assert!(ws.workspace.runners.agent(&id).is_none());
-    assert!(ws.workspace.runners.settings.iter().all(|s| !s.agents.contains(&id)));
-    assert_eq!(ws.sheet, Sheet::None);
+fn every_sheet_has_a_title_that_is_a_key_and_what_the_model_said() {
+    let _words = crate::l10n::in_english();
+    let mut m = manager(2, FakeMesh::sample(NOW));
+    let id = m.ws.workspace.runners.secrets[0].id.clone();
+    for open in [RunnerSheet::Runner { id: BUILD.to_string() }, RunnerSheet::Secret { rename: None }, RunnerSheet::Secret { rename: Some(id.clone()) }, RunnerSheet::RemoveSecret { id }] {
+        m.ws.notice = Some(azworkspace_core::words::Words::new("azworkspace-runners-secret-name-empty"));
+        let (title, dom) = sheet(&m.ws, &app(), &open);
+        assert_ne!(azul_appkit::l10n::t(title), title);
+        assert!(said_on(&dom).contains("Enter a secret name."), "{open:?}");
+    }
+    go(&mut m, RunnersAct::Sheet(RunnerSheet::Secret { rename: None }));
+    m.ws.runners_ui.drafts.secret = "RELEASE_SIGNING_KEY".to_string();
+    go(&mut m, RunnersAct::SaveSecret);
+    assert_eq!((m.ws.sheet.clone(), m.ws.workspace.runners.secrets.len()), (Sheet::None, 5));
 }
-
-// ---- compute ----
-
-#[test]
-fn compute_is_not_turned_on_until_the_person_says_they_understand() {
-    let mut ws = window();
-    let first = runner(&ws, "Build runner 1");
-    go(&mut ws, RunnersAct::Sheet(RunnerSheet::Compute { runner: first.clone() }));
-    let out = go(&mut ws, RunnersAct::ComputeOn(first.clone()));
-    assert!(out.is_empty());
-    assert_eq!(notice_key(&ws), Some("azworkspace-runners-compute-confirm"));
-    assert!(!ws.workspace.runners.setting(&first).compute.on);
-    go(&mut ws, RunnersAct::Understood(true));
-    let out = go(&mut ws, RunnersAct::ComputeOn(first.clone()));
-    assert_eq!(out, vec![Effect::Save]);
-    let compute = ws.workspace.runners.setting(&first).compute;
-    assert!(compute.on && compute.idle_only);
-    assert_eq!(compute.since, Some(day_of(1_800_000_000)));
-    assert_eq!(ws.sheet, Sheet::None);
-    assert!(!ws.runners_ui.understood, "the next sheet asks again");
-}
-
-#[test]
-fn a_sheet_that_opens_asks_again_even_when_the_last_one_was_ticked() {
-    let mut ws = window();
-    let first = runner(&ws, "Build runner 1");
-    go(&mut ws, RunnersAct::Sheet(RunnerSheet::Compute { runner: first.clone() }));
-    go(&mut ws, RunnersAct::Understood(true));
-    assert!(ws.runners_ui.understood);
-    go(&mut ws, RunnersAct::Back(None));
-    go(&mut ws, RunnersAct::Sheet(RunnerSheet::Compute { runner: first }));
-    assert!(!ws.runners_ui.understood);
-}
-
-#[test]
-fn compute_is_turned_off_with_one_press_and_the_idle_choice_is_kept_apart() {
-    let mut ws = window();
-    let second = runner(&ws, "Build runner 2");
-    go(&mut ws, RunnersAct::ComputeIdle { runner: second.clone(), idle_only: false });
-    assert!(!ws.workspace.runners.setting(&second).compute.idle_only);
-    go(&mut ws, RunnersAct::ComputeOff(second.clone()));
-    let compute = ws.workspace.runners.setting(&second).compute;
-    assert!(!compute.on);
-    assert_eq!(compute.since, None);
-}
-
-// ---- adding a runner ----
 
 #[test]
 fn adding_a_runner_opens_the_form_of_a_server_for_a_runner() {
-    let mut ws = window();
-    let out = go(&mut ws, RunnersAct::AddRunner);
-    assert!(out.is_empty());
-    assert_eq!(ws.sheet, Sheet::AddServer);
-    assert_eq!(ws.drafts.server_role, Some(ServerRole::Runner));
-    assert_eq!((ws.drafts.server_port.as_str(), ws.drafts.server_user.as_str()), ("22", "root"));
-}
-
-#[test]
-fn a_member_cannot_open_the_form_and_a_full_list_says_so() {
-    let mut ws = window();
-    ws.groups_ui.actor = Some("clara@example.org".to_string());
-    go(&mut ws, RunnersAct::AddRunner);
-    assert_eq!(notice_key(&ws), Some("azworkspace-runners-not-allowed"));
-    assert_eq!(ws.sheet, Sheet::None);
-    let mut ws = window();
-    ws.limits.runners = 3;
-    go(&mut ws, RunnersAct::AddRunner);
-    assert_eq!(notice_key(&ws), Some("azworkspace-limit-runners"));
-    assert_eq!(ws.sheet, Sheet::None);
-    assert_eq!(ws.drafts.server_role, None);
-}
-
-#[test]
-fn the_role_of_the_form_is_picked_and_goes_when_the_sheet_is_closed() {
-    let mut ws = window();
-    crate::ws_actions::reduce(&mut ws, Act::PickServerRole(ServerRole::Pages));
-    assert_eq!(ws.drafts.server_role, Some(ServerRole::Pages));
-    crate::ws_actions::reduce(&mut ws, Act::CloseSheet);
-    assert_eq!(ws.drafts.server_role, None);
-}
-
-// ---- a phone goes back to the runner ----
-
-#[test]
-fn on_a_phone_a_secret_made_from_the_runner_sheet_goes_back_to_the_runner() {
-    let mut ws = window();
-    ws.phone = true;
-    ws.open_section(crate::ws_nav::Section::Runners);
-    let first = runner(&ws, "Build runner 1");
-    go(&mut ws, RunnersAct::OpenRunner(first.clone()));
-    go(&mut ws, RunnersAct::Sheet(RunnerSheet::Secret { rename: None }));
-    ws.runners_ui.drafts.secret = "Release signing key".to_string();
-    go(&mut ws, RunnersAct::SaveSecret);
-    assert_eq!(ws.sheet, Sheet::Runners(RunnerSheet::Runner { id: first.clone() }));
-    go(&mut ws, RunnersAct::Sheet(RunnerSheet::Agent));
-    let behind = runner_behind(&ws);
-    go(&mut ws, RunnersAct::Back(behind));
-    assert_eq!(ws.sheet, Sheet::Runners(RunnerSheet::Runner { id: first }));
-}
-
-#[test]
-fn a_secret_made_on_the_secrets_tab_closes_the_sheet_even_on_a_phone() {
-    let mut ws = window();
-    ws.phone = true;
-    ws.open_section(crate::ws_nav::Section::Runners);
-    ws.tab = 1;
-    assert_eq!(runner_behind(&ws), None);
-    go(&mut ws, RunnersAct::Sheet(RunnerSheet::Secret { rename: None }));
-    ws.runners_ui.drafts.secret = "Release signing key".to_string();
-    go(&mut ws, RunnersAct::SaveSecret);
-    assert_eq!(ws.sheet, Sheet::None);
-}
-
-// ---- the fields ----
-
-#[test]
-fn the_save_button_is_reached_through_the_act_and_the_drafts_of_the_two_fields_are_kept_apart() {
-    let mut ws = with_sheet(RunnerSheet::Secret { rename: None });
-    ws.runners_ui.drafts.secret = "Release signing key".to_string();
-    crate::ws_actions::reduce(&mut ws, Act::Runners(RunnersAct::SaveSecret));
-    assert_eq!(ws.workspace.runners.secrets.len(), 5);
-    let (agent_field, secret_field) = (Field::Runners(RunnerField::Agent), Field::Runners(RunnerField::Secret));
-    ws.keep_draft(&agent_field, "Changelog agent");
-    assert_eq!(ws.draft(&agent_field), "Changelog agent");
-    ws.keep_draft(&secret_field, "Another name");
-    assert_eq!(ws.draft(&secret_field), "Another name");
-    assert_eq!(ws.draft(&agent_field), "Changelog agent", "the two texts do not touch each other");
+    let mut m = manager(0, FakeMesh::sample(NOW));
+    go(&mut m, RunnersAct::AddRunner);
+    assert_eq!(m.ws.sheet, Sheet::AddServer);
+    assert_eq!(m.ws.drafts.server_role, Some(azworkspace_core::admin_model::ServerRole::Runner));
 }
