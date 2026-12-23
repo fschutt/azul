@@ -714,7 +714,7 @@ pub(crate) mod owner_side {
         assert!(refused.code == "access-unsure" && refused.message.contains("a, b, c did not answer"), "{}", refused.message);
         assert_eq!(serial_on(&ssh, "d"), 0);
         // The owner says that everybody may see it: that word goes to the server first, and then the site may.
-        let open = Change::Settings(access::Settings { mode: access::Mode::Anonymous, ..access::Settings::default() });
+        let open = Change::Settings(json!({ "mode": "anonymous" }));
         let report = change(&ssh, &home, &["d"], &open, Trust::Nothing).unwrap();
         assert!(report.answers.all_done().is_some() && serial_on(&ssh, "d") > 0);
         owner::before_push(&ssh, &home, "d", HOST, NOW, &mut OsRng, &mut said).unwrap();

@@ -143,6 +143,7 @@ pub mod sync;
 pub mod tickets;
 pub mod tls;
 pub mod traffic;
+pub mod typed;
 pub mod unit;
 pub mod unknown;
 pub mod visitor;

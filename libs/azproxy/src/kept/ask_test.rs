@@ -108,9 +108,12 @@ fn the_form_of_the_body_is_the_one_that_the_files_get() {
 
 #[test]
 fn a_cookie_that_nobody_names_may_be_a_login() {
-    let allowed = vec!["azp-bucket".to_string(), "_ga*".to_string()];
+    let allowed = vec!["seen_banner".to_string(), "theme*".to_string()];
     let with = |cookie: &'static str| Ask { cookie, ..Ask::default() }.only_cookies(&allowed);
-    assert!(with("") && with("azp-bucket=4; _ga_X=1") && with(" ; "));
+    assert!(with("") && with("azp-bucket=4; _ga_X=1") && with(" ; ") && with("seen_banner=1; theme_dark=1"));
+    // What the scripts of a shop give to everybody from his second page on.
+    assert!(with("sbjs_migrations=1418474375998%3D1; sbjs_session=pgs%3D2; tk_ai=x; __stripe_mid=1"));
+    assert!(!with("woocommerce_cart_hash=1") && !with("cookie_notice_accepted=true"));
     assert!(!with("azp-bucket=1; wordpress_logged_in_abc=me") && !with("flag") && !with("Azp-Bucket=1"));
 }
 

@@ -14,6 +14,7 @@ use std::{
         atomic::{AtomicU32, AtomicU64, Ordering},
         PoisonError, RwLock,
     },
+    time::Duration,
 };
 
 use crate::sqlgate::resultcache::{tables_of, Tables};
@@ -82,8 +83,8 @@ fn first_word(sql: &str) -> String {
 
 pub(crate) fn effect(sql: &str) -> Effect {
     match first_word(sql).as_str() {
-        // `WITH a AS (...) DELETE ...`
-        "WITH" if [&b"update"[..], b"delete", b"insert", b"replace"].iter().any(|word| sql.as_bytes().windows(word.len()).any(|part| part.eq_ignore_ascii_case(word))) => Effect::Writes(Tables::Unknown),
+        // `WITH a AS (...) DELETE ...`, `ANALYZE DELETE ...`, `BEGIN NOT ATOMIC UPDATE ...`
+        "WITH" | "ANALYZE" | "EXPLAIN" | "DESCRIBE" | "DESC" | "BEGIN" if [&b"update"[..], b"delete", b"insert", b"replace"].iter().any(|word| sql.as_bytes().windows(word.len()).any(|part| part.eq_ignore_ascii_case(word))) => Effect::Writes(Tables::Unknown),
         "SELECT" | "WITH" | "TABLE" | "VALUES" => {
             let from = sql.as_bytes().windows(4).any(|word| word.eq_ignore_ascii_case(b"from"));
             match tables_of(sql) {
@@ -98,6 +99,33 @@ pub(crate) fn effect(sql: &str) -> Effect {
         // A change of the tables themselves, a call of a procedure, something new.
         _ => Effect::Writes(Tables::Unknown),
     }
+}
+
+/// What a statement means for what its connection wrote before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Before {
+    /// Others see it from now on: a `COMMIT`, a transaction that begins, a statement that cannot run inside one, or the switch that makes
+    /// each statement one of its own.
+    Ends,
+    /// This one writes as well.
+    Grows,
+    /// It is as it was.
+    Stays,
+}
+
+pub(crate) fn before(sql: &str) -> Before {
+    match effect(sql) {
+        Effect::Commits => Before::Ends,
+        Effect::Writes(_) => Before::Grows,
+        Effect::Nothing if ["START", "BEGIN", "CHECK", "ANALYZE", "OPTIMIZE"].contains(&first_word(sql).as_str()) || crate::answers::ends_silently(sql) => Before::Ends,
+        Effect::Nothing | Effect::Reads(_) => Before::Stays,
+    }
+}
+
+/// The text to tell when a transaction ends whose first write was `age` ago: after a long one nobody knows which tables it wrote to, so it is a write that
+/// may be to any.
+pub(crate) fn end_of(age: Duration) -> &'static str {
+    if age.as_millis() < u128::from(TRANSACTION_MS / 2) { "COMMIT" } else { "" }
 }
 
 /// Whether a statement may have changed what a page shows: a write, or the end of a transaction that may hold one.

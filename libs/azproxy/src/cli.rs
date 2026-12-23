@@ -34,7 +34,7 @@ use crate::{
     lan,
     limits::Limits,
     machines, networks,
-    outcome::{self, AllDone, Answer, Answers, Cause, End, Left, Reason, Sent},
+    outcome::{self, AllDone, Answer, Answers, Cause, End, Left, Reason},
     packager,
     plan::{self, MAX_GRANTS, MAX_GRANT_SECONDS, MIN_GRANT_SECONDS},
     pull, push, random,
