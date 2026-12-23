@@ -289,6 +289,28 @@ fn a_server_that_leaves_is_out_at_once_and_only_its_owner_brings_it_back() {
     assert!(matches!(kept.held(), Held::List(known) if *known == *one));
 }
 
+/// A list that could not be stored holds without a file, so there is none to take away: who leaves then is out all the same.
+#[cfg(unix)]
+#[test]
+fn a_server_that_leaves_before_its_list_is_stored_is_out_as_well() {
+    let folder = Folder::new("leave-early");
+    let (public, secret) = keys();
+    let kept = Kept::new(&folder.path().join("servers"), "main", public);
+    let one = Known::alone(signed(list(1, &[server("a", id(1))]), &secret));
+    rights(folder.path(), 0o500);
+    if File::create(folder.path().join("probe")).is_ok() {
+        rights(folder.path(), 0o700);
+        return; // root writes everywhere
+    }
+    drop(kept.offer(&one.text()).unwrap());
+    rights(folder.path(), 0o700);
+    assert!(matches!(kept.held(), Held::NotStored(..)) && kept.held().member(&id(1)) == Member::Yes);
+    assert_eq!(kept.leave().unwrap(), Left::Before);
+    assert!(matches!(kept.held(), Held::NoFile) && kept.held().member(&id(1)) == Member::No);
+    drop(kept.question());
+    assert!(matches!(kept.held(), Held::NoFile), "and no turn stores it afterwards");
+}
+
 /// A command of the owner signs number 3 while the service knows of another number 3 that it could not store.
 #[cfg(unix)]
 #[test]
