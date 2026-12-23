@@ -1,7 +1,7 @@
 use super::*;
 use crate::mesh::net::{
-    devices,
     keys::{Identity, Owner},
+    members,
     scratch,
 };
 
@@ -9,16 +9,12 @@ fn release(version: &str) -> Release {
     Release { version: version.to_string(), target: "x86_64-unknown-linux-musl".to_string(), id: format!("sha384:{}", "ab".repeat(48)), size: 2 << 20, issued: 1_765_000_000 }
 }
 
-fn owner_keys(owner: &Owner) -> String {
-    hex(&owner.verify.to_bytes())
-}
-
 #[test]
 fn a_signed_record_opens_for_its_owner_and_for_nobody_else() {
     let (owner, other) = (Owner::generate().unwrap(), Owner::generate().unwrap());
     let envelope = release("0.1.1").sign(&owner).unwrap();
-    assert_eq!(Release::open(&envelope, &owner_keys(&owner)).unwrap(), release("0.1.1"));
-    assert!(Release::open(&envelope, &owner_keys(&other)).unwrap_err().contains("another owner"));
+    assert_eq!(Release::open(&envelope, &owner.verify).unwrap(), release("0.1.1"));
+    assert!(Release::open(&envelope, &other.verify).unwrap_err().contains("another owner"));
 }
 
 #[test]
@@ -28,30 +24,30 @@ fn a_record_that_was_changed_does_not_open() {
     let body = unhex(envelope["body"].as_str().unwrap(), MAX_RELEASE_RECORD).unwrap();
     let changed = String::from_utf8(body).unwrap().replace("0.1.1", "9.9.9");
     envelope["body"] = json!(hex(changed.as_bytes()));
-    assert!(Release::open(&envelope, &owner_keys(&owner)).unwrap_err().contains("verify"));
+    assert!(Release::open(&envelope, &owner.verify).unwrap_err().contains("verify"));
     let mut no_sig = release("0.1.1").sign(&owner).unwrap();
     no_sig.as_object_mut().unwrap().remove("sig");
-    assert!(Release::open(&no_sig, &owner_keys(&owner)).is_err());
-    assert!(Release::open(&json!({"v": 2}), &owner_keys(&owner)).is_err());
+    assert!(Release::open(&no_sig, &owner.verify).is_err());
+    assert!(Release::open(&json!({"v": 2}), &owner.verify).is_err());
 }
 
 #[test]
 fn a_record_with_a_size_or_a_name_out_of_range_is_refused_even_when_signed() {
     let owner = Owner::generate().unwrap();
-    let keys = owner_keys(&owner);
+    let keys = &owner.verify;
     let mut small = release("0.1.1");
     small.size = 10;
-    assert!(Release::open(&small.sign(&owner).unwrap(), &keys).unwrap_err().contains("bytes"));
+    assert!(Release::open(&small.sign(&owner).unwrap(), keys).unwrap_err().contains("bytes"));
     let mut huge = release("0.1.1");
     huge.size = MAX_RELEASE_BYTES + 1;
-    assert!(Release::open(&huge.sign(&owner).unwrap(), &keys).is_err());
+    assert!(Release::open(&huge.sign(&owner).unwrap(), keys).is_err());
     let mut id = release("0.1.1");
     id.id = "sha384:abc".to_string();
-    assert!(Release::open(&id.sign(&owner).unwrap(), &keys).is_err());
+    assert!(Release::open(&id.sign(&owner).unwrap(), keys).is_err());
     let mut target = release("0.1.1");
     target.target = "../etc".to_string();
-    assert!(Release::open(&target.sign(&owner).unwrap(), &keys).is_err());
-    assert!(Release::open(&release("v1").sign(&owner).unwrap(), &keys).is_err(), "a version starts with a digit");
+    assert!(Release::open(&target.sign(&owner).unwrap(), keys).is_err());
+    assert!(Release::open(&release("v1").sign(&owner).unwrap(), keys).is_err(), "a version starts with a digit");
 }
 
 #[test]
@@ -152,7 +148,7 @@ fn founded(name: &str) -> (Home, Owner, PathBuf, crate::scratch::Scratch) {
     let keep1 = scratch(name);
     let home = Home::at(keep1.to_path_buf());
     let (owner, founder) = (Owner::generate().unwrap(), Identity::generate().unwrap());
-    devices::found(&home, &owner, &founder, "pc").unwrap();
+    let _ = members::found(&home, &owner, &founder, "pc", "home").unwrap();
     let file = home.dir.join("azci-x86_64-unknown-linux-musl");
     let mut bytes = b"\x7fELF".to_vec();
     bytes.resize(2 << 20, 7);
@@ -163,36 +159,36 @@ fn founded(name: &str) -> (Home, Owner, PathBuf, crate::scratch::Scratch) {
 #[test]
 fn the_founder_publishes_and_every_record_is_found_again() {
     let (home, owner, file, _kept) = founded("release-publish");
-    let keys = owner_keys(&owner);
+    let keys = &owner.verify;
     let (envelope, published) = publish(&home, &owner, &file, "0.1.1", "x86_64-unknown-linux-musl").unwrap();
     assert_eq!(published.size, 2 << 20);
     assert!(blob_file(&home, &published.id).is_file(), "the file is kept by its hash");
-    let (again, held) = load(&home, &keys, "x86_64-unknown-linux-musl").unwrap().unwrap();
+    let (again, held) = load(&home, keys, "x86_64-unknown-linux-musl").unwrap().unwrap();
     assert_eq!(held, published);
     assert_eq!(again, envelope);
-    assert!(load(&home, &keys, "aarch64-apple-darwin").unwrap().is_none());
-    let said = summary(&home, &keys);
+    assert!(load(&home, keys, "aarch64-apple-darwin").unwrap().is_none());
+    let said = summary(&home, keys);
     assert_eq!(said["x86_64-unknown-linux-musl"]["version"], "0.1.1");
     assert_eq!(said["x86_64-unknown-linux-musl"]["id"], published.id.as_str());
-    assert!(load(&home, &owner_keys(&Owner::generate().unwrap()), "x86_64-unknown-linux-musl").is_err(), "another owner's key does not open it");
+    assert!(load(&home, &Owner::generate().unwrap().verify, "x86_64-unknown-linux-musl").is_err(), "another owner's key does not open it");
 }
 
 #[test]
 fn the_file_of_each_processor_level_is_its_own_record() {
     let (home, owner, file, _kept) = founded("release-levels");
-    let keys = owner_keys(&owner);
+    let keys = &owner.verify;
     let (v2, v3) = ("x86_64-unknown-linux-musl-x86-64-v2", "x86_64-unknown-linux-musl-x86-64-v3");
     publish(&home, &owner, &file, "0.1.1", v2).unwrap();
     publish(&home, &owner, &file, "0.1.1", v3).unwrap();
-    assert_eq!(load(&home, &keys, v2).unwrap().unwrap().1.target, v2);
-    assert_eq!(load(&home, &keys, v3).unwrap().unwrap().1.target, v3);
-    assert!(load(&home, &keys, "x86_64-unknown-linux-musl").unwrap().is_none(), "no record without a level");
-    let said = summary(&home, &keys);
+    assert_eq!(load(&home, keys, v2).unwrap().unwrap().1.target, v2);
+    assert_eq!(load(&home, keys, v3).unwrap().unwrap().1.target, v3);
+    assert!(load(&home, keys, "x86_64-unknown-linux-musl").unwrap().is_none(), "no record without a level");
+    let said = summary(&home, keys);
     assert_eq!(said[v2]["version"], "0.1.1");
     assert_eq!(said[v3]["version"], "0.1.1");
     // a record is kept for its own kind only
-    let (envelope, _) = load(&home, &keys, v2).unwrap().unwrap();
-    assert_ne!(Release::open(&envelope, &keys).unwrap().target, v3);
+    let (envelope, _) = load(&home, keys, v2).unwrap().unwrap();
+    assert_ne!(Release::open(&envelope, keys).unwrap().target, v3);
 }
 
 #[test]
@@ -227,11 +223,11 @@ fn a_record_that_is_taken_over_does_not_replace_a_newer_one() {
     let old = release("0.2.0");
     let envelope = old.sign(&owner).unwrap();
     assert_eq!(keep(&home, &envelope, &old, None), Ok(false));
-    let held = load(&home, &owner_keys(&owner), "x86_64-unknown-linux-musl").unwrap().unwrap().1;
+    let held = load(&home, &owner.verify, "x86_64-unknown-linux-musl").unwrap().unwrap().1;
     assert_eq!(held, newest);
     let newer_one = release("0.4.0");
     assert_eq!(keep(&home, &newer_one.sign(&owner).unwrap(), &newer_one, None), Ok(true));
-    assert_eq!(load(&home, &owner_keys(&owner), "x86_64-unknown-linux-musl").unwrap().unwrap().1.version, "0.4.0");
+    assert_eq!(load(&home, &owner.verify, "x86_64-unknown-linux-musl").unwrap().unwrap().1.version, "0.4.0");
 }
 
 #[cfg(unix)]

@@ -874,9 +874,9 @@ fn a_folder_with_only_an_sdt_toml_gets_an_azproxy_json_once_and_the_same_bytes_a
     assert_eq!((again.made.clone(), again.build_id), (None, first.build_id));
     assert!(again.warnings.iter().any(|warning| warning.contains("sdt.toml is not read: azproxy.json beside it is the file of the site")), "{:?}", again.warnings);
     assert_eq!(first.files, 1, "index.html, and neither of the two site files");
-    // A change in the old file changes nothing any more.
+    // What is written into the old file later is refused, not lost.
     put(old.path(), "sdt.toml", "broken");
-    assert_eq!(go(old.path(), "third.sdt").build_id, first.build_id);
+    fails(run(old.path(), &out_dir.path().join("third.sdt")), "sdt-two-files", "sdt.toml was changed after azproxy.json");
 }
 
 #[test]

@@ -3,8 +3,6 @@
 
 use std::time::Duration;
 
-/// The protocol name of the mesh on iroh. The number changes with a protocol that does not read the old one.
-pub const ALPN: &[u8] = b"azci/mesh/1";
 /// The mDNS service of a serving machine, apart from the `irohv1` of every other iroh program: only AzCI looks for it.
 pub const MDNS_SERVICE: &str = "azcimesh1";
 /// The user data a serving machine announces; a machine that joins asks only these endpoints.
@@ -12,28 +10,28 @@ pub const BOX_TAG: &str = "azci1:box";
 
 /// One control message (JSON): a request, an answer, a signed job. Larger is refused.
 pub const MAX_CONTROL: usize = 1 << 20;
-/// The most bytes of a file in one range of a transfer.
-pub const MAX_RANGE: u64 = 1 << 20;
-/// Ranges in one `get`.
-pub const MAX_GET_ITEMS: usize = 256;
-/// Bytes in all the ranges of one `get`.
-pub const MAX_GET_BYTES: u64 = 64 << 20;
+/// The most bytes of the small files that go together in one file.
+pub const MAX_CARRIER_BYTES: u64 = 64 << 20;
+/// A file of this size goes by itself.
+pub const OWN_CARRIER_BYTES: u64 = 4 << 20;
+/// Files that are asked for in one question.
+pub const MAX_FILES_ASKED: usize = 4096;
+/// The bytes of the files of one question, unless it is one file. The machine that gives them needs so much of its disk for a while.
+pub const MAX_ASKED_BYTES: u64 = 512 << 20;
+/// Streams on which the pieces of one file come at the same time.
+pub const MAX_FETCHES: usize = 4;
 /// Files in a source tree.
 pub const MAX_TREE_FILES: usize = 200_000;
 /// Bytes of a source tree.
 pub const MAX_TREE_BYTES: u64 = 8 << 30;
 /// Files a job sends back.
 pub const MAX_OUTPUT_FILES: usize = 20_000;
-/// Files a job sends back that are named in the message that ends it. A longer list is a file of its own.
-pub const MAX_LISTED_OUTPUTS: usize = 2_000;
-/// The most bytes of such a list.
-pub const MAX_OUTPUT_LIST: u64 = 16 << 20;
+/// The most bytes of the list of them.
+pub const MAX_OUTPUT_LIST: usize = 16 << 20;
 /// Bytes of the files a job sends back.
 pub const MAX_OUTPUT_BYTES: u64 = 4 << 30;
 /// The longest path of a file in a tree.
 pub const MAX_PATH_BYTES: usize = 1024;
-/// The most bytes of a log in one message.
-pub const LOG_CHUNK: usize = 32 << 10;
 /// Members in one list: the founder and the machines that joined.
 pub const MAX_DEVICES: usize = 16;
 /// Connections at once from members: a workflow run holds one for each of its jobs here and one to ask how the machine is.
@@ -50,16 +48,16 @@ pub const JOIN_PER_MINUTE: usize = 30;
 pub const JOIN_PER_ADDRESS: usize = 6;
 /// Connections at once from machines that are not members (they may ask to join and do nothing else).
 pub const MAX_STRANGERS: usize = 4;
-/// Connections that are on their way up (the handshake is still going): one place each.
-pub const MAX_HANDSHAKES: usize = 64;
-/// How long (seconds) a connection may take to come up.
-pub const HANDSHAKE_S: u64 = 10;
 /// How long (seconds) a stranger connection may sit idle with every stream closed.
 pub const STRANGER_IDLE_S: u64 = 30;
 /// How long (seconds) a submitter waits for the first answer of a box.
 pub const FRAME_WAIT_S: u64 = 120;
-/// How long (seconds) a submitter waits between two frames of a box that took the job and pulls its files.
-pub const START_WAIT_S: u64 = 3600;
+/// How long (seconds) a submitter waits between two words of a box that took the job and pulls its files. As long as the box works on it, it says so every
+/// `SAY_EVERY`: one that is silent for this long has stopped, and the job ends with "not known whether it began".
+pub const START_WAIT_S: u64 = 180;
+pub const SAY_EVERY: Duration = Duration::from_secs(30);
+/// The longest that a box may take for both, although it says that it works on it. In that time the largest tree comes over a line of 5 Mbit/s.
+pub const START_MOST: Duration = Duration::from_secs(4 * 3600);
 /// The longest text a machine may say about itself (its system, its architecture, its version).
 pub const MAX_ABOUT: usize = 32;
 /// A job is valid for this long when it is signed.
@@ -74,6 +72,8 @@ pub const MAX_NONCES: usize = 100_000;
 pub const MAX_NONCES_PER_MEMBER: usize = 25_000;
 /// A part file of a transfer that was left alone for this long (seconds) is what a cut transfer or a crash left.
 pub const PART_STALE_S: u64 = 600;
+/// A carrier that was left alone for this long (seconds) belongs to no transfer any more: a day.
+pub const CARRIER_STALE_S: u64 = 24 * 3600;
 /// The longest code of a job that a box names in a message.
 pub const MAX_JOB_CODE: usize = 64;
 /// Jobs of which a box remembers the machine that sent them: the others may not follow or stop a job.
@@ -98,8 +98,10 @@ pub const MAX_CANDIDATES: usize = 8;
 pub const LOG_POLL: Duration = Duration::from_millis(150);
 /// How often the log of a job goes to a machine that asked for it compressed.
 pub const PACK_EVERY: Duration = Duration::from_secs(1);
-/// How long the machine with a job of a workflow run may stay silent before the run counts it as lost.
+/// How long the machine with a job of a workflow run may stay silent before the run ends the job without it.
 pub const CI_GIVE_UP: Duration = Duration::from_secs(180);
+/// How long such a machine is asked after that. It ends the job by itself when nobody has asked for 15 minutes (`ci_box::LEASE`).
+pub const CI_LATE: Duration = Duration::from_secs(20 * 60);
 /// The most bytes of a job's log that the machine that sent it takes. A workflow job is stopped by its own machine a little earlier.
 pub const MAX_LOG_BYTES: u64 = (1 << 30) + (64 << 20);
 /// How long the machine that sent a job waits for its end, in seconds: longer than a job may run there. After that the job is lost,

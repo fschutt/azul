@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use azul_storage::transport::{HttpCall, HttpReply, Method};
 use azworkspace_core::{
-    mesh::{Found, JoinRequest, Machines},
+    mesh::{Found, JoinRequest, Machines, Removed},
     mesh_fake::FakeMesh,
 };
 use serde_json::json;
@@ -264,7 +264,7 @@ impl MeshBackend for Partly {
     fn update(&self, name: &str, host_key: Option<&str>) -> Result<(), MeshError> {
         self.0.update(name, host_key)
     }
-    fn remove(&self, name: &str, kind: MachineKind) -> Result<(), MeshError> {
+    fn remove(&self, name: &str, kind: MachineKind) -> Result<Removed, MeshError> {
         self.0.remove(name, kind)
     }
 }

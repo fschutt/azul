@@ -5,7 +5,7 @@ use std::{path::PathBuf, process::Command, sync::Arc, time::Duration};
 
 use azworkspace_core::{
     installs::{InstallBackend, InstallError, InstallPlan, InstallStage, Program},
-    mesh::{MachineKind, MachineState, MeshBackend, UpdateState},
+    mesh::{MachineKind, MachineState, MeshBackend, Removed, UpdateState},
 };
 
 use super::AzciMesh;
@@ -85,7 +85,7 @@ fn a_runner_is_installed_listed_asked_updated_and_removed_with_real_programs() {
     assert!(Command::new("sh").arg(bed.join("stop-sshd.sh")).status().unwrap().success());
     assert_eq!(next.ask_machines().unwrap().list[0].state, MachineState::Silent(0));
 
-    assert_eq!(next.remove(&name, MachineKind::Ssh), Ok(()));
+    assert_eq!(next.remove(&name, MachineKind::Ssh), Ok(Removed::Everywhere));
     assert_eq!(next.machines().unwrap().list, Vec::new());
     println!("RUNNER-BED passed");
 }

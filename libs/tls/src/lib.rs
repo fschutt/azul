@@ -44,6 +44,8 @@ pub use azul_crypto::{
 
 #[cfg(feature = "ureq")]
 pub mod agents;
+#[cfg(feature = "quic")]
+pub mod quic;
 #[cfg(feature = "run-ca")]
 pub mod run_ca;
 pub mod trust;

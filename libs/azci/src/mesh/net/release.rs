@@ -20,6 +20,7 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
+use azul_crypto::sig::VerifyKeys;
 use serde_json::{json, Value};
 
 pub use crate::update::newer;
@@ -29,6 +30,7 @@ use super::{
     blobs,
     keys::{self, Owner, DOMAIN_RELEASE},
     limits::*,
+    members,
     util::{hex, unhex, Home},
 };
 
@@ -198,9 +200,9 @@ impl Release {
         Ok(json!({"v": 1, "body": hex(&body), "sig": hex(&signature)}))
     }
 
-    /// Reads a signed record and checks it: the signature is the owner's, whose keys are exactly `pinned_owner_keys` (the owner of this
-    /// mesh), and every field is of its kind and under its cap.
-    pub fn open(envelope: &Value, pinned_owner_keys: &str) -> Result<Release, String> {
+    /// Reads a signed record and checks it: the signature is the one of `owner` (the owner of this mesh), and every field is of its kind and
+    /// under its cap.
+    pub fn open(envelope: &Value, owner: &VerifyKeys) -> Result<Release, String> {
         if envelope.get("v").and_then(Value::as_u64) != Some(1) {
             return Err("the record of the release is of a version this AzCI does not read".to_string());
         }
@@ -212,13 +214,11 @@ impl Release {
         if value.get("v").and_then(Value::as_u64) != Some(1) || value.get("kind").and_then(Value::as_str) != Some("azci-release") {
             return Err("the body of the record is not a release of azci that this AzCI reads".to_string());
         }
-        let owner = value.get("owner").ok_or("the record names no owner")?;
-        let suite = owner.get("suite").and_then(Value::as_u64).and_then(|n| u16::try_from(n).ok()).ok_or("the owner of the record has no suite")?;
-        let owner_keys = owner.get("keys").and_then(Value::as_str).ok_or("the owner of the record has no keys")?;
-        if owner_keys != pinned_owner_keys {
+        let named = value.get("owner").ok_or("the record names no owner")?;
+        if named["suite"].as_u64() != Some(u64::from(owner.suite.0)) || named["keys"].as_str() != Some(hex(&owner.to_bytes()).as_str()) {
             return Err("the record is signed by another owner than the one of this mesh".to_string());
         }
-        keys::verify(&keys::verify_keys_of(suite, owner_keys)?, DOMAIN_RELEASE, &body, &signature)?;
+        keys::verify(owner, DOMAIN_RELEASE, &body, &signature)?;
         let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_string).ok_or_else(|| format!("the record has no {key}"));
         let number = |key: &str| value.get(key).and_then(Value::as_u64).ok_or_else(|| format!("the record has no {key}"));
         let release = Release { version: text("version")?, target: text("target")?, id: text("id")?, size: number("size")?, issued: number("issued")? };
@@ -252,7 +252,7 @@ pub fn blob_file(home: &Home, id: &str) -> PathBuf {
 }
 
 /// The record this machine holds for `target` and what it says; `None` when it holds none. A record that does not check is an error.
-pub fn load(home: &Home, pinned_owner_keys: &str, target: &str) -> Result<Option<(Value, Release)>, String> {
+pub fn load(home: &Home, owner: &VerifyKeys, target: &str) -> Result<Option<(Value, Release)>, String> {
     if !valid_target(target) {
         return Err(format!("{target:?} is not a target"));
     }
@@ -262,7 +262,7 @@ pub fn load(home: &Home, pinned_owner_keys: &str, target: &str) -> Result<Option
     }
     let bytes = read_capped(&path, MAX_RELEASE_RECORD * 3)?;
     let envelope: Value = serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-    let release = Release::open(&envelope, pinned_owner_keys).map_err(|why| format!("{}: {why}", path.display()))?;
+    let release = Release::open(&envelope, owner).map_err(|why| format!("{}: {why}", path.display()))?;
     if release.target != target {
         return Err(format!("{}: the record is for {}", path.display(), release.target));
     }
@@ -271,8 +271,8 @@ pub fn load(home: &Home, pinned_owner_keys: &str, target: &str) -> Result<Option
 
 /// Keeps a record that checked (and, when `file` is given, its file) unless this machine holds one that is as new or newer. True when kept.
 pub fn keep(home: &Home, envelope: &Value, release: &Release, file: Option<&Path>) -> Result<bool, String> {
-    let owner_keys = envelope_owner_keys(envelope)?;
-    if let Ok(Some((_, held))) = load(home, &owner_keys, &release.target) {
+    let owner = keys::verify_keys_of(&envelope_owner_keys(envelope)?)?;
+    if let Ok(Some((_, held))) = load(home, &owner, &release.target) {
         let same = held.version == release.version && held.issued >= release.issued;
         if same || newer(&held.version, &release.version) {
             return Ok(false);
@@ -302,7 +302,7 @@ fn envelope_owner_keys(envelope: &Value) -> Result<String, String> {
 
 /// What this machine holds, for the answer to a ping: `{target: {"version":..,"id":..}}`, only the records that check, at most
 /// [`MAX_RELEASES`].
-pub fn summary(home: &Home, pinned_owner_keys: &str) -> Value {
+pub fn summary(home: &Home, owner: &VerifyKeys) -> Value {
     let mut all: BTreeMap<String, Value> = BTreeMap::new();
     if let Ok(entries) = fs::read_dir(home.releases_dir()) {
         for entry in entries.flatten() {
@@ -311,7 +311,7 @@ pub fn summary(home: &Home, pinned_owner_keys: &str) -> Value {
             if all.len() >= MAX_RELEASES {
                 break;
             }
-            if let Ok(Some((_, release))) = load(home, pinned_owner_keys, target) {
+            if let Ok(Some((_, release))) = load(home, owner, target) {
                 if blob_file(home, &release.id).is_file() {
                     all.insert(release.target, json!({"version": release.version, "id": release.id}));
                 }
@@ -340,12 +340,12 @@ pub fn publish(home: &Home, owner: &Owner, file: &Path, version: &str, target: &
         return Err(format!("{} does not start like a program for {target}", file.display()));
     }
     let id = blobs::id_of_file(file)?;
-    let signed = super::devices::load(home)?.ok_or("this machine is in no network")?;
-    if hex(&owner.verify.to_bytes()) != signed.list.owner_keys {
+    let (network, _) = members::load(home)?.ok_or("this machine is in no network")?;
+    if owner.verify != network.owner {
         return Err("this is not the owner key of this mesh".to_string());
     }
     let release = Release { version: version.to_string(), target: target.to_string(), id, size: meta.len(), issued: now_s() };
-    if let Some((_, held)) = load(home, &signed.list.owner_keys, target).ok().flatten() {
+    if let Some((_, held)) = load(home, &network.owner, target).ok().flatten() {
         if newer(&held.version, version) {
             return Err(format!("the mesh holds {} for {target} already; {version} is older", held.version));
         }

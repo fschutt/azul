@@ -12,12 +12,16 @@ use std::{
     time::Duration,
 };
 
-use azci::mesh::net::{devices, keys, util::Home};
+use azci::mesh::net::{
+    keys,
+    members::{self, Member, Role},
+    util::Home,
+};
 use azlin_mesh_requests::{write_private, Requests};
 use azproxy::lan::{announce_on, Announcement, DiscoverSettings};
 use azul_storage::testing::TempDir;
 use azworkspace_core::{
-    mesh::{MachineKind, MachineState, Machines, MeshBackend, MeshError, UpdateState},
+    mesh::{MachineKind, MachineState, Machines, MeshBackend, MeshError, Removed, UpdateState},
     ssh::{self, HostKey, Output, SshTransport, Target},
     words::{Outcome, Words},
 };
@@ -200,9 +204,9 @@ fn update_and_remove_handle_ssh_and_mesh_machines() {
     let founder = keys::Identity::generate().unwrap();
     let worker = keys::Identity::generate().unwrap();
     let owner = keys::create_owner(&home).unwrap();
-    let mut list = devices::List::new(&owner, &founder, "pc").named("office");
-    list.add(devices::Device::of(&worker, "worker", devices::ROLE_MEMBER)).unwrap();
-    devices::commit(&home, &owner, &list).unwrap();
+    let (network, _) = members::found(&home, &owner, &founder, "pc", "office").unwrap();
+    let (_, view) = network.add(&owner, &Member::of(&worker, "worker", Role::Member)).unwrap();
+    let list = network.text().unwrap();
 
     let facts = "azci=0.1.0+g000000000001\ntarget=x86_64-unknown-linux-musl\nos=linux\narch=x86_64\nproto=3\n";
     let ssh = Arc::new(ScriptedSsh::new(FP, vec![ok(facts), ok("0\n"), ok(&format!("{sha384}  azci\n"))]));
@@ -226,17 +230,17 @@ fn update_and_remove_handle_ssh_and_mesh_machines() {
     // Remove: founder refused, one of two with the same name, missing refused, ssh removed, mesh removed.
     assert_eq!(mesh.remove("pc", MachineKind::Member), Err(MeshError::Refused(Words::new("azworkspace-mesh-remove-founder").arg("name", "pc"))));
     std::fs::write(store_root.join("nodes/worker"), "login=me@10.0.0.3\nport=22\nkey=/k\n").unwrap();
-    assert_eq!(mesh.remove("worker", MachineKind::Ssh), Ok(()), "the row of the SSH node");
+    assert_eq!(mesh.remove("worker", MachineKind::Ssh), Ok(Removed::Everywhere), "the row of the SSH node");
     assert!(!store_root.join("nodes/worker").exists());
-    assert_eq!(devices::load(&home).unwrap().unwrap().list.devices.len(), 2, "the member stays");
+    assert_eq!(members::load(&home).unwrap().unwrap().1.members.len(), 2, "the member stays");
     assert_eq!(mesh.remove("nobody", MachineKind::Ssh), Err(MeshError::Refused(Words::new("azworkspace-mesh-no-machine").arg("name", "nobody"))));
-    assert_eq!(mesh.remove("vm", MachineKind::Ssh), Ok(()));
+    assert_eq!(mesh.remove("vm", MachineKind::Ssh), Ok(Removed::Everywhere));
     assert!(!store_root.join("nodes/vm").exists());
-    assert_eq!(mesh.remove("worker", MachineKind::Member), Ok(()));
+    assert_eq!(mesh.remove("worker", MachineKind::Member), Ok(Removed::Everywhere));
 
     // Missing owner key refuses mesh removal.
     let no_owner_dir = dir.path().join("no-owner");
-    devices::commit(&Home::without_keyring(no_owner_dir.clone()), &owner, &list).unwrap();
+    members::accept_first(&Home::without_keyring(no_owner_dir.clone()), "office", &view.owner, &list).unwrap();
     let mesh_no_owner = AzciMesh::at(no_owner_dir, Duration::from_millis(100), None);
     assert_eq!(mesh_no_owner.remove("worker", MachineKind::Member), Err(MeshError::Refused(Words::new("azworkspace-mesh-remove-owner-only").arg("name", "worker"))));
 }
@@ -274,13 +278,12 @@ fn a_damaged_member_list_is_said_beside_the_machines_that_can_be_read() {
     let home = Home::without_keyring(home_dir.clone());
     let founder = keys::Identity::generate().unwrap();
     let owner = keys::create_owner(&home).unwrap();
-    devices::commit(&home, &owner, &devices::List::new(&owner, &founder, "pc").named("office")).unwrap();
-    let members = home_dir.join("members.json");
-    let text = std::fs::read_to_string(&members).unwrap();
-    // the list is kept as the hex of what was signed: `"pc"` becomes `"pd"`, and the signature no longer fits
-    let damaged = text.replace("22706322", "22706422");
+    let _ = members::found(&home, &owner, &founder, "pc", "office").unwrap();
+    let text = std::fs::read_to_string(home.members_file()).unwrap();
+    // another name for the machine, and the signature no longer fits
+    let damaged = text.replace("\nserver pc ", "\nserver pd ");
     assert_ne!(damaged, text);
-    std::fs::write(&members, damaged).unwrap();
+    std::fs::write(home.members_file(), damaged).unwrap();
 
     let ssh = Arc::new(ScriptedSsh::new(FP, Vec::new()));
     let found = AzciMesh::at(home_dir, Duration::from_millis(100), None).with_store_ssh(store_root, ssh).machines().unwrap();
@@ -330,7 +333,7 @@ fn a_machine_is_not_asked_until_a_person_asks_and_silence_is_counted() {
     assert_eq!(mesh.trust(&names[0], Some(FP)), Ok(()));
     let asked = mesh.ask_machines().unwrap().list;
     assert_eq!(asked.iter().map(|m| &m.state).collect::<Vec<_>>(), [&MachineState::Running(1), &MachineState::Running(1)]);
-    assert_eq!(mesh.remove(&asked[1].id, MachineKind::Ssh), Ok(()));
+    assert_eq!(mesh.remove(&asked[1].id, MachineKind::Ssh), Ok(Removed::Everywhere));
     assert_eq!(mesh.machines().unwrap().list.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), [names[0].as_str()]);
 
     let entry = |online: Option<bool>| azci::install::MachineEntry {

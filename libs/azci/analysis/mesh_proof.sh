@@ -34,7 +34,7 @@ passed=$(grep -h '^test result:' "$OUT/test-mesh.txt" | awk '{p += $4; f += $6} 
 note "tests (features test-hooks,$FEATURES) exit $code seconds $((e - s)): $passed; warnings in libs/azci/src: $(grep -c -e '--> libs/azci/src/' "$OUT/test-mesh.txt")"
 note "mesh tests ok: $(grep -c '^test mesh::.* ok$' "$OUT/test-mesh.txt"), failed: $(grep -c '^test mesh::.* FAILED$' "$OUT/test-mesh.txt")"
 grep -h -e '^test .* FAILED$' -e '^error\[' -e '^error: could not compile' -A6 "$OUT/test-mesh.txt" | head -80 | sed 's/^/MESHPROOF fail: /'
-grep -h '^test mesh::net::loopback_tests' "$OUT/test-mesh.txt" | sed 's/^/MESHPROOF loopback: /'
+grep -h '^test mesh::net::loopback' "$OUT/test-mesh.txt" | sed 's/^/MESHPROOF loopback: /'
 
 # the program: static for a Linux PC (musl), plain for the Mac
 if [ "$MODE" = linux ]; then

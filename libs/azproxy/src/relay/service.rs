@@ -413,6 +413,10 @@ impl Service {
             self.offered.clear();
         }
         self.offer(shared);
+        if let Some(answers) = shared.relay().and_then(|relay| relay.answers()) {
+            let name = || shared.app_name().unwrap_or_else(|| shared.kept.host().to_string());
+            answers.set_hears(shared.hub().map_or(Hears::All, |hub| hub.hears_everyone(&name())));
+        }
         shared.kept.set_rests(rests(shared, now));
         shared.kept.set_down(crate::app::is_away(shared)).into_iter().for_each(&mut *log);
         let (mut state, key) = self.state(shared, now);

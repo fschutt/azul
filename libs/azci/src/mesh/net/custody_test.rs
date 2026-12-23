@@ -70,7 +70,7 @@ fn the_key_files_of_an_earlier_version_move_into_the_keyring() {
     let ring = Arc::new(CountingKeyring::new());
     for command in 1..=2 {
         let home = Home::with_keys(keep.to_path_buf(), of_the_system(&ring));
-        assert_eq!(keys::load_or_create(&home).unwrap().id_hex(), identity.id_hex());
+        assert_eq!(keys::load_or_create(&home).unwrap().id(), identity.id());
         assert_eq!(keys::load_owner(&home).unwrap().unwrap().verify.to_bytes(), owner.verify.to_bytes());
         if command == 1 {
             assert_eq!(secrets_in(&home), secrets, "the first command leaves the files");
@@ -80,7 +80,7 @@ fn the_key_files_of_an_earlier_version_move_into_the_keyring() {
     }
     let home = Home::with_keys(keep.to_path_buf(), of_the_system(&ring));
     let owner_id = owner.verify.bundle_id().to_hex();
-    assert_eq!(ring.names(), [format!("mesh/node/{}", identity.id_hex()), format!("mesh/owner/{owner_id}")]);
+    assert_eq!(ring.names(), [format!("mesh/node/{}", identity.dial()), format!("mesh/owner/{owner_id}")]);
     for path in [home.key_file(), home.owner_key_file()] {
         let left = text(&path);
         assert!(secrets.iter().all(|secret| !left.contains(secret.as_str())), "{}", path.display());
@@ -89,7 +89,7 @@ fn the_key_files_of_an_earlier_version_move_into_the_keyring() {
 
     // a command reads each key once, however often it needs it, and its id without the keyring
     let (before, _, _) = ring.counts();
-    assert_eq!(keys::own_id(&home).unwrap(), Some(identity.id_hex()));
+    assert_eq!(keys::own_dial(&home).unwrap(), Some(identity.dial().to_string()));
     assert_eq!(ring.counts().0, before);
     keys::load_or_create(&home).unwrap();
     keys::load_owner(&home).unwrap().unwrap();
@@ -103,7 +103,7 @@ fn the_key_files_of_an_earlier_version_move_into_the_keyring() {
 fn a_keyring_that_does_not_answer_is_an_error_and_not_a_new_machine() {
     let keep = scratch("custody-locked");
     let ring = Arc::new(CountingKeyring::new());
-    let first = keys::load_or_create(&Home::with_keys(keep.to_path_buf(), of_the_system(&ring))).unwrap().id_hex();
+    let first = keys::load_or_create(&Home::with_keys(keep.to_path_buf(), of_the_system(&ring))).unwrap();
     let reference = text(&keep.join("node.key"));
     assert!(reference.starts_with(key_file::REFERENCE_HEADER), "a new key never touches the disk");
     let locked = Home::with_keys(keep.to_path_buf(), Arc::new(GatedKeyring::new(OfTheSystem(ring.clone()), KeyringGate::closed())));
@@ -111,10 +111,10 @@ fn a_keyring_that_does_not_answer_is_an_error_and_not_a_new_machine() {
     for home in [locked, empty, Home::without_keyring(keep.to_path_buf())] {
         let why = keys::load_or_create(&home).err().unwrap();
         assert!(why.contains("No new key was made"), "{why}");
-        assert_eq!(keys::own_id(&home).unwrap(), Some(first.clone()), "the id is still known");
+        assert_eq!(keys::own_dial(&home).unwrap(), Some(first.dial().to_string()), "the id is still known");
     }
     assert_eq!(text(&keep.join("node.key")), reference);
-    assert_eq!(keys::load_or_create(&Home::with_keys(keep.to_path_buf(), of_the_system(&ring))).unwrap().id_hex(), first);
+    assert_eq!(keys::load_or_create(&Home::with_keys(keep.to_path_buf(), of_the_system(&ring))).unwrap().id(), first.id());
 }
 
 /// AzWorkspace reads the keys of azci with its own keyring. It moves none, because the azci of the computer may not find them there.
@@ -129,7 +129,7 @@ fn another_program_reads_the_keys_and_moves_none() {
     for _ in 0..2 {
         time_passes(&old);
         let home = Home::for_reading(keep.to_path_buf(), of_the_system(&ring));
-        assert_eq!(keys::load_or_create(&home).unwrap().id_hex(), identity.id_hex());
+        assert_eq!(keys::load_or_create(&home).unwrap().id(), identity.id());
         assert!(keys::load_owner(&home).unwrap().is_some());
     }
     assert_eq!(ring.operations(), 0);
@@ -152,7 +152,7 @@ fn the_listener_moves_no_key() {
     for _ in 0..3 {
         time_passes(&old);
         let home = Home::with_keys(keep.to_path_buf(), of_the_system(&ring)).quiet();
-        assert_eq!(keys::load_or_create(&home).unwrap().id_hex(), identity.id_hex());
+        assert_eq!(keys::load_or_create(&home).unwrap().id(), identity.id());
     }
     assert_eq!((ring.operations(), secrets_in_node(&old)), (0, secrets));
 }
@@ -189,7 +189,7 @@ fn the_keys_go_into_the_keyring_and_come_back() {
     keys::settle(&home(), KeysIn::File).unwrap();
     assert_eq!([text(&old.key_file()), text(&old.owner_key_file()), text(&ended_file)], before);
     // a build without a keyring works again
-    assert_eq!(keys::load_or_create(&old).unwrap().id_hex(), identity.id_hex());
+    assert_eq!(keys::load_or_create(&old).unwrap().id(), identity.id());
     assert_eq!(keys::load_owner(&old).unwrap().unwrap().verify.to_bytes(), owner.verify.to_bytes());
     assert_ne!(owner.verify.to_bytes(), ended.verify.to_bytes());
 }
@@ -243,7 +243,7 @@ fn under_a_rule_for_files_keys_are_read_everywhere_and_go_into_files() {
     for _ in 0..3 {
         time_passes(&old);
         let sudo = Home::by_rule(keep.to_path_buf(), of_the_system(&ring), Some("this command runs under sudo"));
-        assert_eq!(keys::load_or_create(&sudo).unwrap().id_hex(), identity.id_hex());
+        assert_eq!(keys::load_or_create(&sudo).unwrap().id(), identity.id());
         assert_eq!(keys::load_owner(&sudo).unwrap().unwrap().verify.to_bytes(), owner.verify.to_bytes());
     }
     assert_eq!((ring.names().len(), text(&old.owner_key_file())), (1, in_file));
@@ -290,6 +290,45 @@ fn a_way_back_that_is_refused_half_way_goes_on_with_the_next_try() {
     assert!(keys::load_owner(&Home::without_keyring(keep.to_path_buf())).unwrap().is_some());
 }
 
+/// A machine that leaves its network has no keys any more, in the file and in the keyring. A keyring that does not let go is told, and the machine is out all the same.
+#[test]
+fn the_keys_of_a_machine_that_leaves_go_from_the_file_and_from_the_keyring() {
+    struct Keeps(OfTheSystem);
+    impl KeyringStore for Keeps {
+        fn get(&self, key: &str) -> Result<Option<String>, KeyringError> {
+            self.0.get(key)
+        }
+        fn set(&self, key: &str, secret: &str) -> Result<(), KeyringError> {
+            self.0.set(key, secret)
+        }
+        fn delete(&self, _: &str) -> Result<(), KeyringError> {
+            Err(KeyringError::Denied)
+        }
+        fn protection(&self) -> Protection {
+            Protection::Os
+        }
+    }
+    let keep = scratch("custody-leave");
+    let ring = Arc::new(CountingKeyring::new());
+    let home = Home::with_keys(keep.to_path_buf(), of_the_system(&ring));
+    let first = keys::load_or_create(&home).unwrap();
+    assert_eq!(ring.names().len(), 1);
+    assert_eq!(keys::forget(&home), Ok(keys::Gone::All));
+    assert!(ring.names().is_empty() && !home.key_file().exists());
+    assert_eq!(keys::forget(&home), Ok(keys::Gone::All), "there are none any more");
+
+    let next = keys::Identity::generate().unwrap();
+    keys::keep(&home, &next).unwrap();
+    assert_eq!(keys::load_or_create(&home).unwrap().id(), next.id());
+    assert_ne!(next.id(), first.id());
+    assert!(keys::keep(&home, &first).unwrap_err().contains("never overwritten"));
+
+    let holds = Home::with_keys(keep.to_path_buf(), Arc::new(Keeps(OfTheSystem(ring.clone()))));
+    assert!(matches!(keys::forget(&holds), Ok(keys::Gone::EntryStays { .. })));
+    assert!(!holds.key_file().exists());
+    assert_ne!(keys::load_or_create(&holds).unwrap().id(), next.id(), "nothing refers to the entry that stayed");
+}
+
 /// The owner key of a network that ended is kept under another name, and it is still found in the keyring.
 #[test]
 fn a_renamed_owner_key_is_still_the_same_key() {
@@ -328,13 +367,13 @@ fn a_locked_keyring_leaves_a_new_key_in_the_file() {
         }
     }
     let home = || Home::with_keys(keep.to_path_buf(), Arc::new(Locked(ring.clone(), gate.clone())));
-    let first = keys::load_or_create(&home()).unwrap().id_hex();
+    let first = keys::load_or_create(&home()).unwrap().id();
     let owner = keys::create_owner(&home()).unwrap();
     assert!(!has_reference(&keep) && ring.names().is_empty());
     assert_eq!(state(&home()).unwrap().0, "file");
     gate.open("the person logged in");
     for _ in 0..2 {
-        assert_eq!(keys::load_or_create(&home()).unwrap().id_hex(), first);
+        assert_eq!(keys::load_or_create(&home()).unwrap().id(), first);
         assert_eq!(keys::load_owner(&home()).unwrap().unwrap().verify.to_bytes(), owner.verify.to_bytes());
         time_passes(&home());
     }

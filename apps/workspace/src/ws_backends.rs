@@ -20,7 +20,7 @@ use azworkspace_core::{
     fleet_fake::FakeFleet,
     installs::{InstallBackend, InstallError, InstallPlan, InstallStage, Installed},
     installs_fake::FakeInstall,
-    mesh::{Found, JoinRequest, MachineKind, Machines, MeshBackend, MeshError},
+    mesh::{Found, JoinRequest, MachineKind, Machines, MeshBackend, MeshError, Removed},
     mesh_fake::FakeMesh,
     networks::NetworkSync,
     ssh::SshTransport,
@@ -186,7 +186,7 @@ impl MeshBackend for Unbuilt {
         Err(MeshError::NotBuilt(MESH))
     }
 
-    fn remove(&self, _name: &str, _kind: MachineKind) -> Result<(), MeshError> {
+    fn remove(&self, _name: &str, _kind: MachineKind) -> Result<Removed, MeshError> {
         Err(MeshError::NotBuilt(MESH))
     }
 }

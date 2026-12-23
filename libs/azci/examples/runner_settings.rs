@@ -13,9 +13,8 @@ use std::{collections::BTreeSet, net::SocketAddr, path::Path, process::ExitCode}
 use azci::{
     job::Store,
     mesh::net::{
-        client,
-        devices::{self, Device},
-        keys,
+        client, keys,
+        members::{self, Member, Role},
         rights_net::{self, Follows, Overview},
         util::Home,
     },
@@ -56,18 +55,18 @@ fn found(dir: &Path) -> Result<(), String> {
     }
     let (_, pc, founder) = &homes[0];
     let owner = keys::create_owner(pc)?;
-    let mut list = devices::found_named(pc, &owner, founder, "pc", "bed")?.list;
+    let (network, mut view) = members::found(pc, &owner, founder, "pc", "bed")?;
     for (name, _, identity) in &homes[1..] {
-        list.add(Device::of(identity, name, devices::ROLE_MEMBER))?;
+        (_, view) = network.add(&owner, &Member::of(identity, name, Role::Member))?;
     }
-    let signed = devices::commit(pc, &owner, &list)?;
+    let list = network.text().ok_or("the new network has no list")?;
     for (name, home, _) in &homes {
         if *name != "pc" {
-            devices::offer(home, &signed.envelope)?;
+            drop(members::accept_first(home, &view.name, &view.owner, &list)?);
         }
         for (port, (other, _, identity)) in (base..).zip(&homes) {
             if other != name {
-                client::remember(home, &identity.id_hex(), &[SocketAddr::from(([127, 0, 0, 1], port))])?;
+                client::remember(home, &identity.id_text(), &[SocketAddr::from(([127, 0, 0, 1], port))])?;
             }
         }
     }

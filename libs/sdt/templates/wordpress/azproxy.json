@@ -115,7 +115,7 @@
   "limits": [
     { "match": "/wp-login.php", "method": "POST", "per_address": "5/min", "per_site": "600/min" },
     { "match": "/wp-comments-post.php", "method": "POST", "per_address": "6/min" },
-    { "match": "/wp-json/*", "method": "POST", "per_address": "30/min" },
+    { "match": "/wp-json/*", "method": "POST", "per_address": "120/min" },
     { "match": "/*", "scope": "app", "per_address": "600/min" }
   ],
   "cache": [

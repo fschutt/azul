@@ -14,27 +14,33 @@ use std::{
     time::{Duration, Instant},
 };
 
-use iroh::endpoint::Connection;
-
 use crate::{
     ci_remote::{self, Parts},
     ci_run::Fault,
     clock::{now_ms, now_s},
+    end::{self, Agreed, Cause, HadBegun, Left, Silent},
     job::{Job, State, Status, Store},
     refusal::{self, Refusal},
-    remote::{self, Record},
+    remote::{self, Late, Record},
 };
+
+use azlin_mesh::Member as Membership;
 
 use super::{
     blobs::{self, BlobStore},
     ci_net,
-    client::{self, Files, Follow, Outcome, Secrets, SubmitError, Target},
-    endpoint::{self, Bound, Lan},
+    client::{self, Caller, Files, Follow, NoTarget, Outcome, Pong, Secrets, SubmitError, Target},
+    endpoint::{self, Lan},
     keys::{self, Identity},
     limits::*,
+    link::Link,
     rights, seal,
+    talk::{Begun, JobStatus},
     util::Home,
 };
+
+/// The most files that did not come and that the list of the job names one by one; the log names all of them.
+const MOST_NAMED: usize = 1000;
 
 /// What the follower takes from the machine: the folder of the mesh files, the key, and how it looks for the box.
 pub struct Setup {
@@ -44,6 +50,8 @@ pub struct Setup {
     pub lan: Lan,
     /// How long the box may stay silent before the follower ends with no answer.
     pub give_up: Duration,
+    /// How long the box of a workflow job is asked after that. What it says then is kept as late.
+    pub late: Duration,
     /// How long a second follower waits for the lock of the job until it takes the holder as a follower that runs.
     pub alone_wait: Duration,
     /// The packed secrets of the job, when this follower is the one that sends it.
@@ -52,13 +60,30 @@ pub struct Setup {
 
 /// `azci __remote CODE`. The secrets of the job come over the standard input.
 pub fn follow(store: &Store, job: &Job) -> Result<(), String> {
+    match ready_to_follow(store, job) {
+        Ok((setup, runtime)) => runtime.block_on(follow_in(&setup, store, job)),
+        Err(why) => cannot_follow(job, why, crate::fsio::LOCK_GRACE),
+    }
+}
+
+/// What the follower needs of this machine before it asks anybody.
+fn ready_to_follow(store: &Store, job: &Job) -> Result<(Setup, tokio::runtime::Runtime), String> {
     let mut secrets = azlin_secrets::Zeroizing::new(Vec::new());
     std::io::Read::read_to_end(&mut std::io::Read::take(std::io::stdin(), crate::secrets::LARGEST_PACK as u64), &mut secrets).map_err(|e| format!("reading the job's secrets: {e}"))?;
     let home = Home::open_quietly()?;
     let identity = keys::load_or_create(&home)?;
     let relay = crate::mesh::settings::load(store).relay;
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().map_err(|e| e.to_string())?;
-    runtime.block_on(follow_in(&Setup { home, identity, relay, lan: Lan::Look, give_up: if ci_remote::is_one(job) { CI_GIVE_UP } else { FOLLOW_GIVE_UP }, alone_wait: crate::fsio::LOCK_GRACE, secrets }, store, job))
+    let give_up = if ci_remote::is_one(job) { CI_GIVE_UP } else { FOLLOW_GIVE_UP };
+    Ok((Setup { home, identity, relay, lan: Lan::Look, give_up, late: CI_LATE, alone_wait: crate::fsio::LOCK_GRACE, secrets }, runtime))
+}
+
+/// A follower that could not start (this machine cannot read its own key, for example) says it in the job, unless another one follows the job already.
+fn cannot_follow(job: &Job, why: String, alone_wait: Duration) -> Result<(), String> {
+    let Some(_alone) = crate::fsio::lock_file_for(&job.dir.join("follow.lock"), alone_wait)? else { return Ok(()) };
+    let mut record = remote::read(job).ok_or_else(|| format!("job {} runs on no member of the mesh", job.code))?;
+    cannot_ask(job, &mut record, why);
+    Ok(())
 }
 
 /// The follower of one job folder. Only one runs for a folder: a second one ends at once. The lock on `follow.lock` goes with the
@@ -78,26 +103,29 @@ pub fn state_on_box(store: &Store, job: &Job) -> Result<String, String> {
     let code = record.job.ok_or("the box has not started the job")?;
     let home = Home::open()?;
     let identity = keys::load_or_create(&home)?;
-    let target = client::target_named(&home, &identity.id_hex(), Some(&record.node))?;
+    let target = client::target_named(&home, &identity.id(), Some(&record.node)).map_err(|why| why.to_string())?;
     let relay = crate::mesh::settings::load(store).relay;
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().map_err(|e| e.to_string())?;
     let state = runtime.block_on(async {
         let bound = endpoint::bind(&identity, relay.as_deref(), Lan::Look).await?;
+        let caller = Caller::new(&bound.endpoint, &home, &identity)?;
         let asking = async {
-            let conn = endpoint::connect(&bound.endpoint, target.endpoint_id()?, &target.hints).await?;
-            let state = client::job_state(&conn, &identity, &target.id, &code, now_s()).await.map_err(|e| e.why().to_string());
-            conn.close(0u32.into(), b"done");
+            let link = caller.call(&target).await?;
+            let state = client::job_state(&link, &identity, &code, now_s()).await.map_err(|e| e.why().to_string());
+            link.close();
             state
         };
         let answer = tokio::time::timeout(Duration::from_secs(20), asking).await.unwrap_or_else(|_| Err("no answer within 20 seconds".to_string()));
         bound.endpoint.close().await;
         answer
     })?;
-    if state.status == "running" {
-        return Ok("running".to_string());
-    }
     let exit = state.exit.map_or(String::new(), |exit| format!(" (exit {exit})"));
-    Ok(format!("{}{exit}, {} s there", state.status, state.seconds))
+    Ok(match state.status {
+        JobStatus::Running => "running".to_string(),
+        JobStatus::Passed | JobStatus::Partly | JobStatus::Failed | JobStatus::Cancelled | JobStatus::Lost | JobStatus::NotKnown => {
+            format!("{}{exit}, {} s there", state.status.word(), state.seconds)
+        }
+    })
 }
 
 /// Tells the job folder that its follower is there, once a second.
@@ -127,11 +155,10 @@ fn end(job: &Job, status: Status, exit: Option<i32>, line: Option<&str>) {
     let _ = job.write_state(&state);
 }
 
-/// The end of a job that says nothing about the job: a workflow run reads the fault and sends the job elsewhere.
+/// The end of a job that says nothing about the job: a workflow run reads the fault, and only a job that never began goes elsewhere.
 fn end_fault(job: &Job, fault: &Fault, status: Status, exit: Option<i32>) {
-    let (Fault::TurnedAway(line) | Fault::Lost(line)) = fault;
     ci_remote::note_fault(job, fault);
-    end(job, status, exit, Some(line));
+    end(job, status, exit, Some(&fault.text()));
 }
 
 fn note(job: &Job, record: &mut Record, text: &str) {
@@ -142,34 +169,74 @@ fn note(job: &Job, record: &mut Record, text: &str) {
 }
 
 async fn run(setup: &Setup, store: &Store, job: &Job, record: &mut Record) -> Result<(), String> {
-    let me = setup.identity.id_hex();
-    let target = match client::target_named(&setup.home, &me, Some(&record.node)) {
+    let target = match client::target_named(&setup.home, &setup.identity.id(), Some(&record.node)) {
         Ok(target) => target,
-        Err(why) => {
-            let line = format!("{why}\nNext: azci list shows the machines this one can send a job to");
-            end_fault(job, &Fault::TurnedAway(line), Status::Failed, Some(127));
+        // a list that cannot be read just now says nothing about the machine
+        Err(NoTarget::NotRead(why)) => {
+            cannot_ask(job, record, why);
+            return Ok(());
+        }
+        Err(why @ (NoTarget::NoNetwork | NoTarget::NotInList(_) | NoTarget::Alone | NoTarget::Several(_))) => {
+            if record.job.is_some() {
+                // its code is here, so it had begun: a machine that is not in the list any more says nothing that counts
+                end_fault(job, &Fault::Lost(format!("the job ran on {}, and its result does not count: {why}", record.node)), Status::Lost, None);
+            } else {
+                let line = format!("{why}\nNext: azci list shows the machines this one can send a job to");
+                end_fault(job, &Fault::TurnedAway(line), Status::Failed, Some(127));
+            }
             return Ok(());
         }
     };
     let bound = match endpoint::bind(&setup.identity, setup.relay.as_deref(), setup.lan).await {
         Ok(bound) => bound,
         Err(why) => {
-            end_fault(job, &Fault::TurnedAway(format!("no connection can be made from this machine: {why}")), Status::Failed, Some(127));
+            cannot_ask(job, record, format!("no connection can be made from this machine: {why}"));
             return Ok(());
         }
     };
-    let blob_store = BlobStore::open(setup.home.blobs_dir())?;
-    let gone = if record.job.is_none() { send(setup, store, job, record, &bound, &target, &blob_store).await } else { false };
-    if !gone {
-        attach_until_ended(setup, job, record, &bound, &target, &blob_store).await;
+    let ready = BlobStore::open(setup.home.blobs_dir()).and_then(|blobs| Caller::new(&bound.endpoint, &setup.home, &setup.identity).map(|caller| (blobs, caller)));
+    let (blob_store, caller) = match ready {
+        Ok(ready) => ready,
+        Err(why) => {
+            cannot_ask(job, record, why);
+            bound.endpoint.close().await;
+            return Ok(());
+        }
+    };
+    let sent = if record.job.is_none() { send(setup, store, job, record, &caller, &target, &blob_store).await } else { Start::Runs };
+    match sent {
+        Start::Runs => attach_until_ended(setup, job, record, &caller, &target, &blob_store).await,
+        Start::Ended => {}
     }
     bound.endpoint.close().await;
     Ok(())
 }
 
-/// Sends the files and the job to the box and writes its code into the record. Returns true when the job ended here (it could
-/// not be sent, or it was cancelled first): the state says how.
-async fn send(setup: &Setup, store: &Store, job: &Job, record: &mut Record, bound: &Bound, target: &Target, blob_store: &BlobStore) -> bool {
+/// This machine cannot talk to the box at all. A job that never left goes to another machine. One with a code has begun, and it does not, whatever is wrong
+/// here.
+fn cannot_ask(job: &Job, record: &mut Record, why: String) {
+    if record.job.is_none() {
+        end_fault(job, &Fault::TurnedAway(why), Status::Failed, Some(127));
+    } else if ci_remote::is_one(job) {
+        let silent = Silent { machine: record.node.clone(), last_ms: None, began: HadBegun::Yes, why };
+        end_fault(job, &Fault::StoppedAnswering(silent), Status::Lost, None);
+    } else {
+        let text = format!("{why}; `azci status {}` asks {} again", job.code, record.node);
+        note(job, record, &text);
+    }
+}
+
+/// What came of sending a job.
+#[must_use]
+enum Start {
+    /// The box has it, and its code is in the record.
+    Runs,
+    /// The job ended here (it could not be sent, it was cancelled first, or nobody knows whether it began): the state says how.
+    Ended,
+}
+
+/// Sends the files and the job to the box and writes its code into the record.
+async fn send(setup: &Setup, store: &Store, job: &Job, record: &mut Record, caller: &Caller, target: &Target, blob_store: &BlobStore) -> Start {
     let mut spec = job.spec();
     // a workflow job is a question, not a command: a machine that does not know it fails it
     if !crate::ci_ask::is_ask(&spec.command) {
@@ -183,78 +250,105 @@ async fn send(setup: &Setup, store: &Store, job: &Job, record: &mut Record, boun
         Ok(pair) => pair,
         Err(why) => {
             end(job, Status::Failed, Some(127), Some(&format!("the files of the job: {why}")));
-            return true;
+            return Start::Ended;
         }
     };
     let tools: Vec<(String, PathBuf)> = spec.tools.iter().map(|used| (used.digest.clone(), crate::tool_use::blob(store, used))).collect();
+    // when the box was asked to start the job: from then on it may have begun
+    let asked = std::cell::Cell::new(None);
+    let not_known = |why: String| Fault::StoppedAnswering(Silent { machine: target.name.clone(), last_ms: asked.get(), began: HadBegun::NotKnown, why });
     let sending = async {
-        let never = |why: String| (false, why);
-        let conn = endpoint::connect(&bound.endpoint, target.endpoint_id().map_err(never)?, &target.hints).await.map_err(|why| {
-            (false, format!("{} cannot be reached: {why}. The job did not run\nNext: start the listener on {} (azci mesh serve), and check that both machines are on one network or share a relay", target.name, target.name))
+        let never = |why: String| (Begun::No, format!("{}: {why}", target.name));
+        // a machine that was taken out of the network meanwhile gets no file: the call below looks at the list again
+        let keeper = caller.ask_keeper(&target.member).await;
+        let link = caller.call(target).await.map_err(|why| {
+            (Begun::No, format!("{} cannot be reached: {why}. The job did not run\nNext: start the listener on {} (azci mesh serve), and check that both machines are on one network or share a relay", target.name, target.name))
         })?;
         let secrets = if setup.secrets.is_empty() {
             None
         } else {
-            may_have(setup, bound, &conn, target).await.map_err(|why| (false, format!("{}: {why}", target.name)))?;
-            let verify = client::my_list(&setup.home).and_then(|signed| signed.list.find(&target.id).ok_or_else(|| format!("{} is no member any more", target.name))?.verify_keys()).map_err(never)?;
-            let key = seal::ask_key(&conn, &setup.identity.id_hex(), &target.id, &verify).await.map_err(|why| (false, format!("{}: {why}", target.name)))?;
+            let box_keys = may_have(setup, caller, &link, target).await.map_err(never)?.keys;
+            let key = seal::ask_key(&link, &setup.identity.id_text(), &box_keys).await.map_err(never)?;
             Some(Secrets { key, pack: &setup.secrets })
         };
-        let started = client::start_sealed(&conn, &setup.identity, &target.id, blob_store, Files { manifest, paths, tools }, &spec, now_s(), secrets).await;
-        conn.close(0u32.into(), b"started");
-        started.map_err(|SubmitError { why, ran }| (ran, if ran && !ci_remote::is_one(job) { format!("{why}. The job may have begun on {} and is NOT run again here", target.name) } else { why }))
+        asked.set(Some(now_ms()));
+        // should this program end before the answer is here, whoever looks at the job reads that it may have begun: a run in the fault, a person in the note
+        ci_remote::note_fault(job, &not_known("the program that sent it ended before the machine answered".to_string()));
+        note(job, record, &format!("sent to {}, which has not said yet that it started it: it may have begun there", target.name));
+        let started = client::start_sealed(&link, &setup.identity, blob_store, Files { manifest, paths, tools }, &spec, now_s(), secrets).await;
+        link.close();
+        started.map(|code| (code, keeper)).map_err(|SubmitError { why, begun }| (begun, why))
     };
     let code = tokio::select! {
         sent = sending => sent,
         () = cancel_asked(job) => {
-            end(job, Status::Cancelled, None, None);
-            return true;
+            ci_remote::forget_fault(job);
+            let line = format!("cancelled while it was sent to {}, where it may have begun", target.name);
+            end(job, Status::Cancelled, None, asked.get().map(|_| line.as_str()));
+            return Start::Ended;
+        }
+        // a box says that it works on it for as long as it does, also when its disk hangs
+        () = tokio::time::sleep(START_MOST) => {
+            Err((if asked.get().is_some() { Begun::Maybe } else { Begun::No }, format!("the job did not start within {} hours", START_MOST.as_secs() / 3600)))
         }
     };
     match code {
-        Ok(code) => {
+        Ok((code, keeper)) => {
             record.job = Some(code);
+            record.note = keeper.note(&target.name);
             let _ = remote::write(job, record);
+            ci_remote::forget_fault(job);
             let mut state = State::new(Status::Running);
             state.started_ms = now_ms();
             let _ = job.write_state(&state);
-            false
+            Start::Runs
         }
-        Err((ran, why)) => {
-            // a job that may have begun is lost, not turned away: that counts as a try
-            let fault = if ran { Fault::Lost(why) } else { Fault::TurnedAway(why) };
-            end_fault(job, &fault, Status::Failed, Some(127));
-            true
+        Err((Begun::No, why)) => {
+            note(job, record, "");
+            end_fault(job, &Fault::TurnedAway(why), Status::Failed, Some(127));
+            Start::Ended
+        }
+        // nobody knows how it ends there, and nobody starts it a second time by himself
+        Err((Begun::Maybe | Begun::NotKnown, why)) => {
+            end_fault(job, &not_known(why), Status::Lost, None);
+            Start::Ended
         }
     }
 }
 
-/// Whether the box may have every secret of `pack`, by the newest settings that this machine, the box and the machine with the owner key
-/// have. A box that follows newer ones than it hands over gets none.
-async fn may_have(setup: &Setup, bound: &Bound, conn: &Connection, target: &Target) -> Result<(), String> {
-    let home = &setup.home;
-    client::ask_keeper(&bound.endpoint, home, &setup.identity.id_hex(), &target.id).await;
-    let pong = client::ping(conn).await?;
+/// Whether the box may have every secret of `pack`, by the newest settings that this machine, the box and the machine with the owner key (it was asked
+/// before the call) have. A box that follows newer ones than it hands over gets none. The answer of a box that may have them holds its keys.
+async fn may_have(setup: &Setup, caller: &Caller, link: &Link, target: &Target) -> Result<Pong, String> {
+    let pong = caller.ping(link).await?;
     // drop: only a line to print; a box with newer settings than the ones that came is refused below
-    let _ = client::sync_list(conn, home, &pong).await;
-    let applied = rights::applied(home, &target.id)?.ok_or(Refusal::Unreadable(refusal::Fault::NoNetwork))?;
-    if let Some(version) = pong["rights"]["epoch"].as_u64().filter(|version| *version > applied.version) {
+    let _ = caller.sync(link, &pong).await;
+    let applied = rights::applied(&setup.home, &target.id)?.ok_or(Refusal::Unreadable(refusal::Fault::NoNetwork))?;
+    if let Some(version) = pong.about["rights"]["epoch"].as_u64().filter(|version| *version > applied.version) {
         return Err(Refusal::Withheld { version }.into());
     }
     let values = crate::secrets::unpack(&setup.secrets)?;
-    Ok(applied.may_see_all(values.keys().map(String::as_str))?)
+    applied.may_see_all(values.keys().map(String::as_str))?;
+    Ok(pong)
 }
 
 /// Asks the box for the log of the job, and for its end, until it has them, or until the box has not answered for
 /// `give_up` (then the follower ends with no answer).
-async fn attach_until_ended(setup: &Setup, job: &Job, record: &mut Record, bound: &Bound, target: &Target, blob_store: &BlobStore) {
+async fn attach_until_ended(setup: &Setup, job: &Job, record: &mut Record, caller: &Caller, target: &Target, blob_store: &BlobStore) {
     let Some(code) = record.job.clone() else { return };
     let (mut wait, mut last_answer) = (FOLLOW_RETRY[0], Instant::now());
     loop {
-        match attach_once(setup, job, bound, target, blob_store, &code, &mut last_answer).await {
+        match attach_once(setup, job, caller, target, blob_store, &code, &mut last_answer).await {
             Ok(outcome) => {
-                note(job, record, "");
-                finish(job, record, &outcome);
+                // what a machine says that was taken out while it ran the job does not count
+                let keeper = caller.ask_keeper(&target.member).await;
+                match caller.member(target) {
+                    Membership::Yes => {
+                        note(job, record, &keeper.note(&target.name));
+                        finish(job, record, &outcome);
+                    }
+                    Membership::No => end_fault(job, &Fault::Lost(format!("{} was taken out of the network while it ran the job, so its result does not count", target.name)), Status::Lost, None),
+                    Membership::NotKnown => end_fault(job, &Fault::Lost(format!("this machine cannot say whether {} is still in the network, so its result does not count", target.name)), Status::Lost, None),
+                }
                 return;
             }
             Err(Follow::Refused(why)) => {
@@ -263,12 +357,16 @@ async fn attach_until_ended(setup: &Setup, job: &Job, record: &mut Record, bound
             }
             Err(Follow::Broken(why)) => {
                 if last_answer.elapsed() > setup.give_up {
-                    let line = format!("{} did not answer for {} s ({why}); `azci status {}` asks it again", target.name, setup.give_up.as_secs(), job.code);
-                    note(job, record, &line);
-                    if ci_remote::is_one(job) {
-                        // the run gives the job up now: a written end keeps every later command from following it again
-                        end_fault(job, &Fault::Lost(format!("no answer for {} s ({why})", setup.give_up.as_secs())), Status::Lost, None);
+                    let text = format!("{} did not answer for {} s ({why})", target.name, setup.give_up.as_secs());
+                    if !ci_remote::is_one(job) {
+                        note(job, record, &format!("{text}; `azci status {}` asks it again", job.code));
+                        return;
                     }
+                    note(job, record, &text);
+                    // the run ends the job now: a written end keeps every later command from following it again
+                    let last_ms = now_ms().saturating_sub(u64::try_from(last_answer.elapsed().as_millis()).unwrap_or(u64::MAX));
+                    end_fault(job, &Fault::StoppedAnswering(Silent { machine: target.name.clone(), last_ms: Some(last_ms), began: HadBegun::Yes, why }), Status::Lost, None);
+                    hear_late(setup, job, record, caller, target, &code).await;
                     return;
                 }
                 note(job, record, &format!("{} does not answer ({why}); asking again", target.name));
@@ -279,16 +377,58 @@ async fn attach_until_ended(setup: &Setup, job: &Job, record: &mut Record, bound
     }
 }
 
+/// Asks a box that stopped answering for its word about a job that has ended here without it. The end stays as it was written.
+async fn hear_late(setup: &Setup, job: &Job, record: &mut Record, caller: &Caller, target: &Target, code: &str) {
+    let (mut wait, began) = (FOLLOW_RETRY[0], Instant::now());
+    while began.elapsed() < setup.late {
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(FOLLOW_RETRY[1]);
+        // drop: it does not answer yet, or its answer broke off, and it is asked again
+        let Ok(late) = late_word(setup, caller, target, code).await else { continue };
+        end_note(job, &late.line(&target.name));
+        record.late = Some(late);
+        if let Err(why) = remote::write(job, record) {
+            end_note(job, &format!("the record of the job: {why}"));
+        }
+        return;
+    }
+    end_note(job, &format!("{} said nothing about the job for {} more minutes, and it is not asked any more", target.name, setup.late.as_secs() / 60));
+}
+
+/// How the job is on a box that answers again. One that still runs is stopped: nobody waits for it, and a person may have started it a second time.
+pub(super) async fn late_word(setup: &Setup, caller: &Caller, target: &Target, code: &str) -> Result<Late, String> {
+    let link = caller.call(target).await?;
+    let state = match client::job_state(&link, &setup.identity, code, now_s()).await {
+        Ok(state) if state.status == JobStatus::Running => client::cancel_job(&link, &setup.identity, code, now_s()).await,
+        other => other,
+    };
+    link.close();
+    let at_ms = now_ms();
+    let state = match state {
+        Ok(state) => state,
+        Err(Follow::Refused(_)) => return Ok(Late::NotKnown { at_ms }),
+        Err(Follow::Broken(why)) => return Err(why),
+    };
+    let exit = state.exit.and_then(|exit| i32::try_from(exit).ok());
+    Ok(match state.status {
+        JobStatus::Running | JobStatus::Cancelled => Late::Stopped { at_ms },
+        JobStatus::Passed => Late::Ended { status: Status::Passed, exit, at_ms },
+        JobStatus::Partly => Late::Ended { status: Status::Partly, exit, at_ms },
+        JobStatus::Failed => Late::Ended { status: Status::Failed, exit, at_ms },
+        JobStatus::Lost => Late::Ended { status: Status::Lost, exit, at_ms },
+        JobStatus::NotKnown => Late::NotKnown { at_ms },
+    })
+}
+
 /// One connection: the log from the byte this folder has, until the box says the job has ended. A cancel that is asked for goes
 /// to the box over the same connection.
-async fn attach_once(setup: &Setup, job: &Job, bound: &Bound, target: &Target, blob_store: &BlobStore, code: &str, last_answer: &mut Instant) -> Result<Outcome, Follow> {
-    let id = target.endpoint_id().map_err(Follow::Refused)?;
-    let conn = endpoint::connect(&bound.endpoint, id, &target.hints).await.map_err(Follow::Broken)?;
+async fn attach_once(setup: &Setup, job: &Job, caller: &Caller, target: &Target, blob_store: &BlobStore, code: &str, last_answer: &mut Instant) -> Result<Outcome, Follow> {
+    let link = caller.call(target).await.map_err(|none| Follow::Broken(none.into()))?;
     *last_answer = Instant::now();
     let mut log = fs::OpenOptions::new().create(true).append(true).open(job.log_path()).map_err(|e| Follow::Refused(format!("the log of the job: {e}")))?;
     let offset = log.metadata().map_or(0, |m| m.len());
     let work = job.work();
-    let attaching = client::attach(&conn, &setup.identity, &target.id, blob_store, code, offset, Some(&work), &mut log, now_s());
+    let attaching = client::attach(&link, &setup.identity, blob_store, code, offset, Some(&work), &mut log, now_s());
     tokio::pin!(attaching);
     let mut cancelled: Option<Instant> = None;
     let queued = job.queued_ms().unwrap_or_else(now_ms);
@@ -299,7 +439,8 @@ async fn attach_once(setup: &Setup, job: &Job, bound: &Bound, target: &Target, b
             () = tokio::time::sleep(Duration::from_millis(200)) => {
                 if cancelled.is_none() && job.cancel_requested() {
                     cancelled = Some(Instant::now());
-                    let _ = tokio::time::timeout(CANCEL_WAIT, client::cancel_job(&conn, &setup.identity, &target.id, code, now_s())).await;
+                    // drop: a cancel that did not get there is the error below, once the time for it is over
+                    let _ = tokio::time::timeout(CANCEL_WAIT, client::cancel_job(&link, &setup.identity, code, now_s())).await;
                 }
                 // what the other machine does or says is not waited for without an end
                 if cancelled.is_some_and(|at| at.elapsed() > CANCEL_WAIT) {
@@ -314,33 +455,86 @@ async fn attach_once(setup: &Setup, job: &Job, bound: &Bound, target: &Target, b
             }
         }
     };
-    conn.close(0u32.into(), b"done");
+    // a workflow job that ends here while the box is still there does not go on there without anybody who wants it
+    if ci_remote::is_one(job) && cancelled.is_none() && matches!(outcome, Err(Follow::Refused(_))) {
+        // drop: a box that does not hear it ends the job after its lease
+        let _ = tokio::time::timeout(CANCEL_WAIT, client::cancel_job(&link, &setup.identity, code, now_s())).await;
+    }
+    link.close();
     // the box was there until now, however long the connection held: the time to give up is counted from here
     *last_answer = Instant::now();
     outcome
 }
 
+/// How a job reads here that ended on the box. It passed only when the box says so and every file is here (`missing`).
+fn end_of(status: JobStatus, exit: Option<i32>, missing: &[String]) -> (Status, Option<i32>) {
+    // no command that reads the code takes such an end for a pass
+    let bad = exit.filter(|code| *code != 0);
+    match status {
+        JobStatus::Passed if missing.is_empty() => (Status::Passed, exit),
+        JobStatus::Passed | JobStatus::Partly => (Status::Partly, bad.or(Some(i32::from(end::LEFT_OUT_EXIT)))),
+        JobStatus::Failed => (Status::Failed, bad),
+        JobStatus::Cancelled => (Status::Cancelled, bad),
+        JobStatus::Lost => (Status::Lost, bad),
+        JobStatus::Running | JobStatus::NotKnown => (Status::Failed, bad.or(Some(1))),
+    }
+}
+
 /// The job has ended on the box: the state says how, after the files it wrote are here.
 fn finish(job: &Job, record: &Record, outcome: &Outcome) {
+    let mut missing = outcome.missing.clone();
+    let mut left = Vec::new();
     if let Some(dir) = &record.out {
-        copy_out(job, Path::new(dir), &outcome.written);
+        missing.extend(copy_out(job, Path::new(dir), &outcome.written));
     }
-    let status = Status::parse(&outcome.status).filter(|status| status.is_final()).unwrap_or(Status::Failed);
+    for line in &missing {
+        end_note(job, line);
+    }
     let exit = outcome.exit.and_then(|exit| i32::try_from(exit).ok());
     // the answer to a workflow job is judged before the job reads as passed for anybody
-    if ci_remote::is_one(job) && matches!(status, Status::Passed | Status::Failed) {
-        if let Err(why) = crate::ci_ask::judge(&crate::ci_ask::digest_of(&job.spec().command), status.name(), exit, &job.work()) {
-            end_fault(job, &Fault::Lost(why), Status::Lost, None);
+    if ci_remote::is_one(job) && matches!(outcome.status, JobStatus::Passed | JobStatus::Partly | JobStatus::Failed) {
+        match crate::ci_ask::judge(&crate::ci_ask::digest_of(&job.spec().command), outcome.status.word(), exit, &job.work()) {
+            // an answer whose report cannot be read is a failure (`Answer::status`) and has nothing to name here
+            Ok(answer) => left.extend(end::of_report(&answer.report).map_or_else(|_| Vec::new(), |verdict| verdict.left().to_vec())),
+            Err(why) => {
+                end_fault(job, &Fault::Lost(why), Status::Lost, None);
+                return;
+            }
+        }
+    }
+    let (status, exit) = end_of(outcome.status, exit, &missing);
+    if status == Status::Partly {
+        left.extend(files_not_here(&missing));
+        if left.is_empty() {
+            left.push(files_left("the machine does not say what was left out".to_string()));
+        }
+        // before the state, as `azci job` does it: whoever sees the end finds the list
+        if let Err(why) = job.note_left_out(&left) {
+            end(job, Status::Failed, exit, Some(&format!("what is not here could not be written down: {why}")));
             return;
         }
     }
     end(job, status, exit, None);
 }
 
-/// The files the job wrote, copied to the folder `--out` named. A link is left in the work folder and named in the log:
-/// the file it points at is a file of this machine, and the copy would carry its bytes into the folder.
-fn copy_out(job: &Job, dir: &Path, written: &[String]) {
+/// The files that did not come, for the list of what was left out.
+fn files_not_here(missing: &[String]) -> Vec<Left> {
+    let mut left: Vec<Left> = missing.iter().take(MOST_NAMED).cloned().map(files_left).collect();
+    if missing.len() > MOST_NAMED {
+        left.push(files_left(format!("{} more files, the log names them", missing.len() - MOST_NAMED)));
+    }
+    left
+}
+
+fn files_left(what: String) -> Left {
+    Left { number: None, step: String::new(), cause: Cause::FilesNotHere, what, agreed: Agreed::No }
+}
+
+/// The files the job wrote, copied to the folder `--out` named; a line for each file that could not be. A link is left in the work folder and named
+/// in the log: the file it points at is a file of this machine, and the copy would carry its bytes into the folder.
+fn copy_out(job: &Job, dir: &Path, written: &[String]) -> Vec<String> {
     let work = job.work();
+    let mut missing = Vec::new();
     for name in written {
         let (from, to) = (work.join(name), dir.join(name));
         match fs::symlink_metadata(&from) {
@@ -350,16 +544,17 @@ fn copy_out(job: &Job, dir: &Path, written: &[String]) {
             }
             Ok(found) if !found.is_file() => continue,
             Err(e) => {
-                end_note(job, &format!("{name}: {e}"));
+                missing.push(format!("{name}: {e}"));
                 continue;
             }
             Ok(_) => {}
         }
         let copied = to.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::copy(&from, &to).map(|_| ()));
         if let Err(e) = copied {
-            end_note(job, &format!("{}: {e}", to.display()));
+            missing.push(format!("{}: {e}", to.display()));
         }
     }
+    missing
 }
 
 /// A last line for the log of the job.
