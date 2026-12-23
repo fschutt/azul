@@ -66,7 +66,7 @@ static REFUSED: [&str; 31] = [
 /// More refused names, kept apart from the table above. The package programs of Node start the scripts of packages.
 static REFUSED_MORE: [&str; 4] = ["setpriv", "npm", "npx", "corepack"];
 
-/// The one program of the table above that a list may hold, and only as the `node` of the folder `node22` of the store: see
+/// The one program of the table above that a list may hold, and only as the `node` of a pinned archive in the store: see
 /// [`resolve_own_node`].
 pub const OWN_NODE: &str = "node";
 
@@ -345,7 +345,7 @@ fn judge_file(name: &str, real: PathBuf, me: u32) -> Result<Entry, String> {
     Ok(Entry { name: name.to_string(), path: real, size: f.size, mtime_ns: f.mtime_ns, inode: f.inode })
 }
 
-/// The entry for the `node` of the folder `node22` of the store at `root`: the one program that a list holds although the name is on
+/// The entry for the `node` of the folder of `pin` in the store at `root`: the one program that a list holds although the name is on
 /// the refused list. The path is the one that [`crate::nodejs::verified_program`] returns (the pinned archive, with the tree that was
 /// unpacked), and that one path alone counts: a `node` of the path of the node, of another folder or of a link stays refused.
 pub fn resolve_own_node(root: &Path, pin: &crate::nodejs::Pin, me: u32) -> Result<Entry, String> {
@@ -580,11 +580,11 @@ impl Place {
 
     /// The entry of the list for the step, or the sentence that says what to do.
     pub fn admit(&self, step: &Step) -> Result<Entry, String> {
-        self.admit_with(step, crate::nodejs::pin_here(crate::runtime::MANIFEST))
+        self.admit_with(step, &crate::nodejs::pins_here(crate::runtime::MANIFEST).unwrap_or_default())
     }
 
-    /// [`Place::admit`] with the pin of Node 22 given: the answer of `pin_here` for this machine.
-    pub(crate) fn admit_with(&self, step: &Step, pin: Result<crate::nodejs::Pin, String>) -> Result<Entry, String> {
+    /// [`Place::admit`] with the pins of Node given: the answer of `pins_here` for this machine.
+    pub(crate) fn admit_with(&self, step: &Step, pins: &[crate::nodejs::Pin]) -> Result<Entry, String> {
         if self.me == 0 {
             return Err("a native step does not start as root: run azci as a user of its own on this node".to_string());
         }
@@ -595,11 +595,9 @@ impl Place {
         };
         let real = entry.path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         if refused(&entry.name) || refused(real) {
-            // the one exception: the `node` of the folder node22 of this store, with the tree that was unpacked, read in full at every start
-            let own = match (&pin, entry.name == OWN_NODE) {
-                (Ok(pin), true) => pin.program(&self.root).canonicalize().is_ok_and(|path| path == entry.path).then_some(pin),
-                _ => None,
-            };
+            // the one exception: the `node` of a pinned archive in this store, with the tree that was unpacked, read in full at every start
+            let is_of = |pin: &&crate::nodejs::Pin| pin.program(&self.root).canonicalize().is_ok_and(|path| path == entry.path);
+            let own = pins.iter().find(|pin| entry.name == OWN_NODE && is_of(pin));
             return match own {
                 Some(pin) => crate::nodejs::verified_program(&self.root, pin).map(|_| entry.clone()),
                 None => Err(refusal(&entry.name, real)),

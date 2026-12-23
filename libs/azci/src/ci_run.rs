@@ -1977,7 +1977,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
                 entry.reads = ci_cache::Reads::Whole;
             }
         }
-        let ours = |program: Program| if native.is_some() { own_lane::own_version(program) } else { catalogue.get(program.tool()).filter(|entry| !entry.version.is_empty()).map(|entry| Ours::of_tool(program, &entry.version)) };
+        let ours = |program: Program| if native.is_some() { own_lane::own_versions(program) } else { catalogue.get(program.tool()).filter(|entry| !entry.version.is_empty()).map(|entry| Ours::of_tool(program, &entry.version)).into_iter().collect() };
         for (_, job) in entries[from..].iter().zip(&workflow.jobs).filter(|(entry, _)| entry.fate == Fate::Run) {
             // a plan that cannot be made has blocked the job already
             if let Ok(plan) = job_run::plan_with(&workflow, job, Unknown::Skip, &listing) {

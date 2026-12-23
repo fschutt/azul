@@ -185,19 +185,21 @@ for section in ("wasmer", "wasixcc"):
         if k.endswith("_url") and k[:-4] + "_sha256" not in pins:
             fail(f"tools.json {section}: {k} has no sha256")
 print("tools.json: wasmer and wasixcc have a pin with a sha256 for linux_amd64, linux_aarch64 and darwin_arm64")
-# the archive of Node 22 (azci unpacks it into the folder node22 of a node): a nodejs.org address that ends in the file name, and a sha256
-node22 = tools["node22"]
-for key in ("linux_amd64",):
-    file, url, sha = node22.get(key + "_file", ""), node22.get(key + "_url", ""), node22.get(key + "_sha256", "")
-    if not file.endswith(".tar.xz") or "/" in file:
-        fail(f"tools.json node22: {key}_file is a file name that ends in .tar.xz")
-    if not url.startswith("https://nodejs.org/dist/") or not url.endswith("/" + file):
-        fail(f"tools.json node22: {key}_url is an address of https://nodejs.org/dist/ that ends in the file name")
-    if len(sha) != 64 or any(c not in "0123456789abcdef" for c in sha):
-        fail(f"tools.json node22: {key}_sha256 needs 64 lower-case hex characters")
-if not isinstance(node22.get("floor"), int):
-    fail("tools.json node22: floor is the lowest major version, a number")
-print("tools.json: node22 has an archive of nodejs.org with a sha256 for linux_amd64")
+# the archives of Node (azci unpacks each into the folder nodeMAJOR of a node): a nodejs.org address that ends in the file name, and a sha256
+for major in (22, 24):
+    row = f"node{major}"
+    pin = tools[row]
+    if not pin.get("version", "").startswith(f"{major}."):
+        fail(f"tools.json {row}: version begins with {major}.")
+    for key in ("linux_amd64",):
+        file, url, sha = pin.get(key + "_file", ""), pin.get(key + "_url", ""), pin.get(key + "_sha256", "")
+        if not file.endswith(".tar.xz") or "/" in file:
+            fail(f"tools.json {row}: {key}_file is a file name that ends in .tar.xz")
+        if not url.startswith("https://nodejs.org/dist/") or not url.endswith("/" + file):
+            fail(f"tools.json {row}: {key}_url is an address of https://nodejs.org/dist/ that ends in the file name")
+        if len(sha) != 64 or any(c not in "0123456789abcdef" for c in sha):
+            fail(f"tools.json {row}: {key}_sha256 needs 64 lower-case hex characters")
+print("tools.json: node22 and node24 have an archive of nodejs.org with a sha256 for linux_amd64")
 wasmer = next(t for t in tools["tools"] if t["name"] == "wasmer")
 for t in tools["tools"]:
     need = re.fullmatch(r"7\.6\.0-p(\d+)", str(t.get("needs_engine", "7.6.0-p0")))

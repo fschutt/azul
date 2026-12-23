@@ -838,3 +838,21 @@ fn the_submodules_that_are_there_are_found_also_below_each_other() {
     let found: Vec<(PathBuf, bool)> = [("third/absent", false), ("third/lib", true), ("third/lib/deep/inner", true)].map(|(name, there)| (PathBuf::from(name), there)).to_vec();
     assert_eq!(submodules(&repo).unwrap(), found);
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn the_box_of_a_job_gets_the_node_that_its_step_asks_for() {
+    let base = folder("node-of");
+    let node = |steps: &str| {
+        let flow = crate::workflow::read(&format!("on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n{steps}"), "x.yml", &crate::workflow::Options::default()).unwrap();
+        node_of(&job_run::plan(&flow, &flow.jobs[0], Unknown::Skip, &base).unwrap()).map(|pin| pin.map(|pin| pin.major))
+    };
+    let setup = |version: &str| format!("      - uses: actions/setup-node@v7\n        with:\n          node-version: '{version}'\n");
+    assert_eq!(node("      - run: node --version\n"), Ok(None));
+    assert_eq!(node("      - uses: actions/setup-node@v7\n"), Ok(Some(24)));
+    assert_eq!(node(&setup("24")), Ok(Some(24)));
+    assert_eq!(node(&setup("22.9.1")), Ok(Some(22)));
+    assert_eq!(node(&(setup("22") + &setup("22.9.1"))), Ok(Some(22)));
+    assert_eq!(node(&setup("20")).unwrap_err(), "node-version 20 is asked, and azci has Node 24.24.0 and Node 22.24.0");
+    assert_eq!(node(&(setup("22") + &setup("24"))).unwrap_err(), "its steps ask for Node 22.24.0 and Node 24.24.0, and the box of a native job has one");
+}

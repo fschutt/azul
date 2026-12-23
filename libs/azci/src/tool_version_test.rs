@@ -47,7 +47,8 @@ fn another_major_version_another_program_and_what_is_no_version_are_refused() {
     for asked in ["jruby", "truffleruby", "head", "4.0", "jruby-9.4"] {
         assert_eq!(ruby(asked), Fit::Other { asked: asked.to_string() }, "{asked}");
     }
-    assert_eq!(refusal(Program::Node, &node("20"), &ours("22.24.0")).unwrap(), "node-version 20 is asked, and azci has Node 22.24.0");
+    assert_eq!(refusal(Program::Node, &node("20"), &[ours("22.24.0")]).unwrap(), "node-version 20 is asked, and azci has Node 22.24.0");
+    assert_eq!(refusal(Program::Node, &node("20"), &[ours("24.24.0"), ours("22.24.0")]).unwrap(), "node-version 20 is asked, and azci has Node 24.24.0 and Node 22.24.0");
     // of several versions the worst one decides
     let several = |list: &[&str]| fit(Program::Python, &Asked::Stated(list.iter().map(ToString::to_string).collect()), &ours("3.13.20"));
     assert_eq!(several(&["3.13", "3.12"]), Fit::Instead { asked: "3.12".to_string() });
@@ -67,7 +68,7 @@ fn the_number_of_a_package_is_not_taken_for_the_version_of_node() {
     assert_eq!(newer, Ours::NotKnown { package: "0.3.0".to_string() });
     // what cannot be compared refuses nothing, and the run says it
     let found = fit(Program::Node, &Asked::Stated(vec!["22".to_string()]), &newer);
-    assert_eq!((found.clone(), refusal(Program::Node, &found, &newer)), (Fit::OursNotKnown { asked: "22".to_string() }, None));
+    assert_eq!((found.clone(), refusal(Program::Node, &found, std::slice::from_ref(&newer))), (Fit::OursNotKnown { asked: "22".to_string() }, None));
     assert!(line(Program::Node, &found, &newer).is_some());
     // we build these two ourselves, and their rows name the version
     for program in [Program::Ruby, Program::Go] {
@@ -122,7 +123,7 @@ fn a_version_file_shows_no_file_of_this_machine() {
     for asked in found {
         assert!(matches!(&asked, Asked::FileNotRead { why, .. } if !why.contains("ghp_")), "{asked:?}");
         let have = ours("22.24.0");
-        assert_eq!(refusal(Program::Node, &fit(Program::Node, &asked, &have), &have), None);
+        assert_eq!(refusal(Program::Node, &fit(Program::Node, &asked, &have), &[have]), None);
     }
 }
 
@@ -160,8 +161,28 @@ fn a_step_of_a_local_action_is_compared_and_one_that_does_not_run_is_not() {
     let flow = "jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - uses: ./.github/actions/setup\n      - uses: actions/setup-python@v5\n        if: false\n        with:\n          python-version: '2.7'\n";
     let flow = workflow::read(flow, "w.yml", &Options { root: Some(dir.to_path_buf()), ..Options::default() }).unwrap();
     let plan = crate::job_run::plan(&flow, &flow.jobs[0], crate::export::Unknown::Skip, &dir).unwrap();
-    let found = of_plan(&plan, &|program| Some(ours(if program == Program::Node { "22.24.0" } else { "3.13.20" })));
+    let found = of_plan(&plan, &|program| vec![ours(if program == Program::Node { "22.24.0" } else { "3.13.20" })]);
     assert_eq!(found, [(Program::Node, Fit::Other { asked: "20".to_string() }, ours("22.24.0"))]);
+}
+
+#[test]
+fn of_several_versions_the_one_that_fits_best_is_taken() {
+    let have = [ours("24.24.0"), ours("22.24.0")];
+    let taken = |asked: Asked| best(Program::Node, &asked, &have).map(|(fit, ours)| (fit, ours.text(Program::Node))).unwrap();
+    let stated = |text: &str| Asked::Stated(vec![text.to_string()]);
+    for (asked, fit, version) in [
+        (stated("22"), Fit::Same, "Node 22.24.0"),
+        (stated("24"), Fit::Same, "Node 24.24.0"),
+        (stated("lts/jod"), Fit::Same, "Node 22.24.0"),
+        (stated("22.9.1"), Fit::Instead { asked: "22.9.1".to_string() }, "Node 22.24.0"),
+        // both fit, and the first is the newest
+        (stated(">=20"), Fit::Same, "Node 24.24.0"),
+        (Asked::NotStated, Fit::NotStated, "Node 24.24.0"),
+        (stated("20"), Fit::Other { asked: "20".to_string() }, "Node 24.24.0"),
+    ] {
+        assert_eq!(taken(asked), (fit, version.to_string()));
+    }
+    assert_eq!(best(Program::Go, &Asked::NotStated, &[]), None);
 }
 
 #[test]
@@ -171,9 +192,9 @@ fn the_start_of_the_run_says_each_version_once() {
     let flow = "jobs:\n  a: &job\n    runs-on: ubuntu-22.04\n    steps:\n      - uses: actions/setup-node@v4\n        with:\n          node-version: 22.9.1\n      - uses: actions/setup-python@v5\n  b: *job\n";
     let flow = workflow::read(flow, "w.yml", &Options::default()).unwrap();
     let have = |program: Program| match program {
-        Program::Node => Some(ours("22.24.0")),
-        Program::Python => Some(ours("3.13.20")),
-        Program::Ruby | Program::Go => None,
+        Program::Node => vec![ours("22.24.0")],
+        Program::Python => vec![ours("3.13.20")],
+        Program::Ruby | Program::Go => Vec::new(),
     };
     let mut told = Told::default();
     let plan = |at: usize| crate::job_run::plan(&flow, &flow.jobs[at], crate::export::Unknown::Skip, &dir).unwrap();

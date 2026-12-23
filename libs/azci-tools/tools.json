@@ -40,11 +40,18 @@
   },
   "node22": {
     "version": "22.24.0",
-    "floor": 22,
     "linux_amd64_file": "node-v22.24.0-linux-x64.tar.xz",
     "linux_amd64_url": "https://nodejs.org/dist/v22.24.0/node-v22.24.0-linux-x64.tar.xz",
     "linux_amd64_sha256": "d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2",
     "checked_against": "the SHASUMS256.txt of https://nodejs.org/dist/v22.24.0/, approved by the owner on 2026-12-17; other platforms get a pin with a new approval",
+    "license": "MIT"
+  },
+  "node24": {
+    "version": "24.24.0",
+    "linux_amd64_file": "node-v24.24.0-linux-x64.tar.xz",
+    "linux_amd64_url": "https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-x64.tar.xz",
+    "linux_amd64_sha256": "e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17",
+    "checked_against": "the SHASUMS256.txt of https://nodejs.org/dist/v24.24.0/ and its signature by the release key 5BE8A3F6C8A5C01D106C0AD820B1A390B168D356 of github.com/nodejs/release-keys, on 2026-12-23; released on 2026-12-07; the approval of the owner is open",
     "license": "MIT"
   },
   "wasixcc": {

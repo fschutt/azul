@@ -1,6 +1,6 @@
 //! The version of a program that a workflow asks for (`actions/setup-node`, `-python`, `-go`, `ruby/setup-ruby`) against the one that azci has.
 //!
-//! azci has one version of each program. The same major version builds the project, and the first lines of the run say which one it was. Another
+//! azci has one version of each program in the WASM lane, and more than one Node for native jobs: the one that fits best is taken. The same major version builds the project, and the first lines of the run say which one it was. Another
 //! major version refuses the job before it starts. A project that states no version gets the one of azci, and the run says that too.
 
 use std::{
@@ -382,6 +382,28 @@ pub fn fit(program: Program, asked: &Asked, have: &Ours) -> Fit {
     worst
 }
 
+/// How well a fit is: the best of several versions of azci is taken.
+fn rank(fit: &Fit) -> u8 {
+    match fit {
+        Fit::Same => 2,
+        Fit::Instead { .. } => 1,
+        // what does not depend on the version of azci is the same for all of them
+        Fit::NotStated | Fit::InTheRun { .. } | Fit::FileNotRead { .. } | Fit::OursNotKnown { .. } | Fit::Other { .. } => 0,
+    }
+}
+
+/// The version of azci that fits best, and how; of two that fit the same the first. `None`: azci has none.
+pub fn best<'a>(program: Program, asked: &Asked, have: &'a [Ours]) -> Option<(Fit, &'a Ours)> {
+    let mut best: Option<(Fit, &Ours)> = None;
+    for ours in have {
+        let fit = fit(program, asked, ours);
+        if best.as_ref().is_none_or(|(found, _)| rank(&fit) > rank(found)) {
+            best = Some((fit, ours));
+        }
+    }
+    best
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // what the run says
 
@@ -399,22 +421,25 @@ fn line(program: Program, fit: &Fit, have: &Ours) -> Option<String> {
     }
 }
 
-/// Why a job is refused before it starts.
-pub fn refusal(program: Program, fit: &Fit, have: &Ours) -> Option<String> {
+/// Why a job is refused before it starts. `have`: every version of azci.
+pub fn refusal(program: Program, fit: &Fit, have: &[Ours]) -> Option<String> {
     match fit {
-        Fit::Other { asked } => Some(format!("{} {asked} is asked, and azci has {}", program.input(), have.text(program))),
+        Fit::Other { asked } => Some(format!("{} {asked} is asked, and azci has {}", program.input(), have.iter().map(|ours| ours.text(program)).collect::<Vec<_>>().join(" and "))),
         Fit::Same | Fit::Instead { .. } | Fit::NotStated | Fit::InTheRun { .. } | Fit::FileNotRead { .. } | Fit::OursNotKnown { .. } => None,
     }
 }
 
 /// How the programs that the steps of a job set up fit, with the steps inside of its local actions. A step whose `if:` is false sets up nothing.
-/// `have` gives the version of azci; a program without one is left out.
-pub fn of_plan(plan: &Plan, have: &dyn Fn(Program) -> Option<Ours>) -> Vec<(Program, Fit, Ours)> {
+/// `have` gives the versions of azci; a program without one is left out.
+pub fn of_plan(plan: &Plan, have: &dyn Fn(Program) -> Vec<Ours>) -> Vec<(Program, Fit, Ours)> {
     let steps = plan.steps.iter().filter_map(|step| match &step.act {
         Act::StandIn { action, with, .. } => Some((Program::of_action(action)?, with)),
         _ => None,
     });
-    steps.filter_map(|(program, with)| have(program).map(|have| (program, fit(program, &asked(program, with, Some(&plan.root)), &have), have))).collect()
+    steps.filter_map(|(program, with)| {
+        let have = have(program);
+        best(program, &asked(program, with, Some(&plan.root)), &have).map(|(fit, ours)| (program, fit, ours.clone()))
+    }).collect()
 }
 
 /// The lines for the start of a run, each once, with the jobs that it is about.

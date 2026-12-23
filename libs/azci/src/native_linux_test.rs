@@ -1083,19 +1083,19 @@ fn the_names_of_a_store_are_the_names_of_its_list_and_a_refused_list_gives_an_em
 }
 
 // ---------------------------------------------------------------------------------------------
-// the node of the folder node22
+// the node of a pinned archive
 
-/// A folder node22 in `store` that holds an unpacked archive of the pin: a program that answers like Node, a header, and the two digest
+/// The folder of the pin in `store` with its unpacked archive: a program that answers like Node, a header, and the two digest
 /// files that an install writes. The path of the program is returned.
 fn own_tree(store: &Path, pin: &crate::nodejs::Pin) -> PathBuf {
-    use crate::nodejs::{tree_digest, DIGEST_FILE, FOLDER, TREE_FILE};
-    let folder = store.join(FOLDER);
+    use crate::nodejs::{tree_digest, DIGEST_FILE, TREE_FILE};
+    let folder = pin.folder(store);
     let top = folder.join(pin.top());
     for dir in [&folder, &top, &top.join("bin"), &top.join("include")] {
         fs::create_dir_all(dir).unwrap();
         set_mode(dir, 0o700);
     }
-    fs::write(top.join("bin/node"), "#!/bin/sh\necho v22.24.0\n").unwrap();
+    fs::write(top.join("bin/node"), format!("#!/bin/sh\necho v{}\n", pin.version)).unwrap();
     set_mode(&top.join("bin/node"), 0o700);
     fs::write(top.join("bin/npm"), "#!/bin/sh\necho 10.0.0\n").unwrap();
     set_mode(&top.join("bin/npm"), 0o700);
@@ -1107,30 +1107,32 @@ fn own_tree(store: &Path, pin: &crate::nodejs::Pin) -> PathBuf {
 }
 
 #[test]
-fn the_node_of_the_folder_node22_is_the_one_node_that_a_list_holds_and_only_with_its_unpacked_tree() {
+fn the_node_of_a_pinned_archive_is_the_one_node_that_a_list_holds_and_only_with_its_unpacked_tree() {
     let base = folder("own-node");
     let store = sub(&base, "store");
-    let pin = crate::nodejs::pin_of(crate::runtime::MANIFEST, "linux_amd64").unwrap();
+    let pin = crate::nodejs::pin_of(crate::runtime::MANIFEST, 22, "linux_amd64").unwrap();
     let program = own_tree(&store, &pin);
+    // the list was written when this one was the newest
+    let pins = [crate::nodejs::pin_of(crate::runtime::MANIFEST, 24, "linux_amd64").unwrap(), pin.clone()];
     let place = Place { root: store.clone(), folders: Vec::new(), me: current_uid(), cgroup: None };
     let step = Step::parse("@linux node test.mjs").unwrap();
     // the entry of the allow command: the name node and the resolved path of the program of the folder
     let own = resolve_own_node(&store, &pin, current_uid()).unwrap();
     assert_eq!((own.name.as_str(), own.path.clone()), ("node", program.canonicalize().unwrap()));
     write(&store, &List { macos: None, linux: vec![own.clone()], repos: Vec::new() }).unwrap();
-    assert_eq!(place.admit_with(&step, Ok(pin.clone())).unwrap(), own);
+    assert_eq!(place.admit_with(&step, &pins).unwrap(), own);
     // the digest of the tree is read at every start: a changed file, a changed mode and an added file each refuse the step
-    let header = store.join("node22").join(pin.top()).join("include/node.h");
+    let header = pin.folder(&store).join(pin.top()).join("include/node.h");
     fs::write(&header, "headeR").unwrap();
-    assert!(place.admit_with(&step, Ok(pin.clone())).unwrap_err().contains("the tree has the digest"));
+    assert!(place.admit_with(&step, &pins).unwrap_err().contains("the tree has the digest"));
     fs::write(&header, "header").unwrap();
-    assert!(place.admit_with(&step, Ok(pin.clone())).is_ok());
+    assert!(place.admit_with(&step, &pins).is_ok());
     fs::write(header.with_file_name("added.h"), "x").unwrap();
-    assert!(place.admit_with(&step, Ok(pin.clone())).unwrap_err().contains("the tree has the digest"));
+    assert!(place.admit_with(&step, &pins).unwrap_err().contains("the tree has the digest"));
     fs::remove_file(header.with_file_name("added.h")).unwrap();
-    assert!(place.admit_with(&step, Ok(pin.clone())).is_ok());
+    assert!(place.admit_with(&step, &pins).is_ok());
     // a machine whose archive is unapproved keeps the name refused
-    let why = place.admit_with(&step, Err("an archive for linux x86_64 only".to_string())).unwrap_err();
+    let why = place.admit_with(&step, &[]).unwrap_err();
     assert!(why.contains("may not be on the list"), "{why}");
 }
 
@@ -1138,8 +1140,10 @@ fn the_node_of_the_folder_node22_is_the_one_node_that_a_list_holds_and_only_with
 fn a_node_of_the_path_or_of_another_folder_and_every_other_node_name_stay_refused() {
     let base = folder("own-node-others");
     let store = sub(&base, "store");
-    let pin = crate::nodejs::pin_of(crate::runtime::MANIFEST, "linux_amd64").unwrap();
+    let pin = crate::nodejs::pin_of(crate::runtime::MANIFEST, 22, "linux_amd64").unwrap();
     let program = own_tree(&store, &pin);
+    // the list was written when this one was the newest
+    let pins = [crate::nodejs::pin_of(crate::runtime::MANIFEST, 24, "linux_amd64").unwrap(), pin.clone()];
     let place = Place { root: store.clone(), folders: vec![PathBuf::from("/usr/bin")], me: current_uid(), cgroup: None };
     let other = sub(&base, "other");
     fs::write(other.join("node"), "#!/bin/sh\n").unwrap();
@@ -1163,7 +1167,7 @@ fn a_node_of_the_path_or_of_another_folder_and_every_other_node_name_stay_refuse
     ] {
         write(&store, &List { macos: None, linux: vec![line(name, &path)], repos: Vec::new() }).unwrap();
         let step = Step::parse(&format!("@linux {name} x")).unwrap();
-        let why = place.admit_with(&step, Ok(pin.clone())).unwrap_err();
+        let why = place.admit_with(&step, &pins).unwrap_err();
         assert!(why.contains("may not be on the list"), "{name} {}: {why}", path.display());
     }
     for name in ["npm", "npx", "corepack", "nodejs", "node22", "node"] {

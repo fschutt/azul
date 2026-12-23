@@ -233,7 +233,7 @@ pub fn own_commit(checkout: &Path, sha: &str) -> Result<(), String> {
 /// runs. What only GitHub has stays with GitHub.
 pub fn fate(workflow: &Workflow, job: &workflow::Job, verdict: Option<&JobVerdict>, listing: &Listing) -> Fate {
     match crate::ci_run::fate_of(workflow, job, None, listing) {
-        Fate::Run => match (unmet(job).or_else(|| job_run::plan_with(workflow, job, Unknown::Skip, listing).map_or_else(Some, |plan| other_version(&plan))), verdict.map(|verdict| verdict.of_cell(&job.id))) {
+        Fate::Run => match (unmet(job).or_else(|| job_run::plan_with(workflow, job, Unknown::Skip, listing).map_or_else(Some, |plan| node_of(&plan).err())), verdict.map(|verdict| verdict.of_cell(&job.id))) {
             (Some(why), _) => Fate::Block(why),
             (None, Some(v)) if v.lane == Lane::GitHubOnly => Fate::LeaveOut(Cause::OnlyOnGitHub, format!("{}: {}", v.lane.phrase(), crate::ci_run::first_blocker(v))),
             (None, _) => Fate::Run,
@@ -242,17 +242,39 @@ pub fn fate(workflow: &Workflow, job: &workflow::Job, verdict: Option<&JobVerdic
     }
 }
 
-/// The version of a program that azci itself puts into a native job: Node, the pinned one. What the system of the box brings is not known here.
-pub fn own_version(program: Program) -> Option<Ours> {
+/// The versions of a program that azci itself can put into a native job: of Node the pinned ones. What the system of the box brings is not
+/// known here.
+pub fn own_versions(program: Program) -> Vec<Ours> {
     match program {
-        Program::Node => nodejs::pin_here(crate::runtime::MANIFEST).ok().map(|pin| Ours::Known(pin.version)),
-        Program::Python | Program::Ruby | Program::Go => None,
+        Program::Node => nodejs::pins_here(crate::runtime::MANIFEST).unwrap_or_default().into_iter().map(|pin| Ours::Known(pin.version)).collect(),
+        Program::Python | Program::Ruby | Program::Go => Vec::new(),
     }
 }
 
-/// Why a job that asks for another major version than the one of azci is not started.
-fn other_version(plan: &job_run::Plan) -> Option<String> {
-    tool_version::of_plan(plan, &own_version).iter().find_map(|(program, fit, have)| tool_version::refusal(*program, fit, have))
+/// The Node that the box of a job gets; `None` when no step sets one up.
+///
+/// # Errors
+///
+/// Why the job is not started: it asks for a major version that azci does not have, or for two, or no Node is pinned for this machine.
+fn node_of(plan: &job_run::Plan) -> Result<Option<nodejs::Pin>, String> {
+    if !plan.steps.iter().any(|step| matches!(&step.act, job_run::Act::StandIn { tools, .. } if tools.contains(&"node"))) {
+        return Ok(None);
+    }
+    let pins = nodejs::pins_here(crate::runtime::MANIFEST)?;
+    let mut taken: Option<String> = None;
+    for (program, fit, ours) in tool_version::of_plan(plan, &own_versions) {
+        if let Some(why) = tool_version::refusal(program, &fit, &own_versions(program)) {
+            return Err(why);
+        }
+        let Ours::Known(version) = ours else { continue };
+        match &taken {
+            Some(first) if *first != version => return Err(format!("its steps ask for Node {first} and Node {version}, and the box of a native job has one")),
+            Some(_) => {}
+            None => taken = Some(version),
+        }
+    }
+    let wanted = |pin: &nodejs::Pin| taken.as_ref().is_none_or(|version| pin.version == *version);
+    Ok(pins.into_iter().find(wanted))
 }
 
 /// What a job asks for that a machine itself does not give: its steps would run without it, and their result would say nothing.
@@ -1161,17 +1183,16 @@ pub fn folder_of(program: &str) -> Option<PathBuf> {
     path.split(':').filter(|folder| !folder.is_empty()).map(PathBuf::from).find(|folder| is_name(program) && folder.join(program).is_file())
 }
 
-/// The pinned Node of azci, which is fetched once from nodejs.org and checked. The folder above its `bin`.
-fn node(store: &Path) -> Result<PathBuf, String> {
-    let pin = nodejs::pin_here(crate::runtime::MANIFEST)?;
-    let program = match nodejs::verified_program(store, &pin) {
+/// A pinned Node of azci, which is fetched once from nodejs.org and checked. The folder above its `bin`.
+fn node(store: &Path, pin: &nodejs::Pin) -> Result<PathBuf, String> {
+    let program = match nodejs::verified_program(store, pin) {
         Ok(program) => program,
         Err(_) => {
             // two jobs that start together fetch it once
             let folder = store.join(PLACES);
             private::make_folder(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-            crate::fsio::locked(&folder.join(nodejs::FOLDER), || {
-                nodejs::verified_program(store, &pin).or_else(|_| nodejs::install(store, &pin, &nodejs::Host::here(), &nodejs::fetch_archive).and_then(|_| nodejs::verified_program(store, &pin)))
+            crate::fsio::locked(&folder.join(pin.name()), || {
+                nodejs::verified_program(store, pin).or_else(|_| nodejs::install(store, pin, &nodejs::Host::here(), &nodejs::fetch_archive).and_then(|_| nodejs::verified_program(store, pin)))
             })?
         }
     };
@@ -1211,11 +1232,8 @@ pub struct Own {
 fn needs(store: &Path, of: &workflow::Job, plan: &job_run::Plan) -> Result<own_box::Needs, String> {
     let scripts = plan.steps.iter().filter_map(|step| step.act.script()).map(|(script, _)| script);
     // a job that is started by itself was not looked at before
-    if let Some(why) = other_version(plan) {
-        return Err(why);
-    }
-    let with_node = plan.steps.iter().any(|step| matches!(&step.act, job_run::Act::StandIn { tools, .. } if tools.contains(&"node")));
-    Ok(own_box::Needs { label: of.runs_on.clone(), packages: own_box::packages_in(scripts), node: with_node.then(|| node(store)).transpose()? })
+    let pin = node_of(plan)?;
+    Ok(own_box::Needs { label: of.runs_on.clone(), packages: own_box::packages_in(scripts), node: pin.as_ref().map(|pin| node(store, pin)).transpose()? })
 }
 
 /// The limits of the line `native` of azci.json, when the owner of this machine has approved it.
