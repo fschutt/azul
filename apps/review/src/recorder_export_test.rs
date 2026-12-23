@@ -937,7 +937,7 @@ mod e2e {
         tmp: Tmp,
     }
 
-    /// The rig, or `None` (said, and a failure under `AZ_REQUIRE_FFMPEG=1`) where ffmpeg cannot do it.
+    /// The rig, or `None` (said by [`skipped`]) where ffmpeg cannot do it.
     fn rig(name: &str) -> Option<Rig> {
         rig_sized(name, (640, 360), (320, 240))
     }
