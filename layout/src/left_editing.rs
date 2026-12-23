@@ -76,6 +76,16 @@ pub enum PlacedCarets {
     Left,
 }
 
+/// What becomes of the caret when the app applied a structural edit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CaretAfterEdit {
+    /// It goes to where the edit ends: it was made there.
+    GoesToTheEdit,
+    /// An assistive technology made the edit, in a text nobody has the caret in.
+    #[cfg_attr(not(feature = "a11y"), allow(dead_code))]
+    StaysWhereItIs,
+}
+
 impl LeftEditing {
     /// The same places in the next build of `dom`; `None` when the caret's block is gone.
     pub(crate) fn remapped(mut self, dom: DomId, map: &NodeIdMap) -> Option<Self> {
@@ -129,7 +139,7 @@ impl LayoutWindow {
 
     /// Whether `host` is one of blocks: its app applies the edits that split and join them. A field has text
     /// alone.
-    fn is_host_of_blocks(&self, host: EditHost) -> bool {
+    pub(crate) fn is_host_of_blocks(&self, host: EditHost) -> bool {
         self.layout_results.get(&host.dom()).is_some_and(|lr| {
             lr.styled_dom.node_data.as_container().get(host.node()).is_some_and(|node| {
                 let edits = EventFilter::Focus(FocusEventFilter::DocumentEdit);
