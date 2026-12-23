@@ -86,8 +86,14 @@ fn meaning(code: Option<i32>) -> Option<KeyringError> {
     match code {
         // errSecItemNotFound, -25300
         Some(44) => None,
-        // errSecInteractionNotAllowed -25308, errSecAuthFailed -25293, errSecUserCanceled -128, and a tool that was ended
-        Some(36 | 51 | 128) | None => Some(KeyringError::Denied),
+        // errSecInteractionNotAllowed -25308
+        Some(36) => Some(KeyringError::NotAsked),
+        // errSecAuthFailed -25293
+        Some(51) => Some(KeyringError::WrongPassword),
+        // errSecUserCanceled -128
+        Some(128) => Some(KeyringError::Closed),
+        // the tool was ended
+        None => Some(KeyringError::Denied),
         // errSecNotAvailable -25291, errSecNoSuchKeychain -25294, errSecNoDefaultKeychain -25307
         Some(53 | 50 | 37) => Some(KeyringError::Unavailable),
         Some(other) => Some(KeyringError::Failed(format!("the login keychain answered {other}"))),

@@ -3,9 +3,7 @@
 use azul_crypto::{policy::Policy, rng::testing::SeqRng};
 
 use super::*;
-use crate::{
-    account::{create, log_in, AccountFile},
-};
+use crate::account::{create, log_in, AccountFile, Fault};
 
 const NOW: u64 = 1_800_000_000;
 const PRF: [u8; PRF_BYTES] = [7; PRF_BYTES];
@@ -38,9 +36,9 @@ fn another_prf_output_or_another_passkey_opens_nothing() {
     let made = create(&keys, &Policy::default(), &mut rng(1), NOW).expect("an account");
     let file = made.file.clone().with_passkey(keys.wrap().expect("sealed"));
     let wrong_prf = store([8; PRF_BYTES], b"credential-1", Some(&file));
-    assert_eq!(log_in(&wrong_prf, Some(&file), &Policy::default(), &mut rng(2), NOW).expect_err("refused").key, "azworkspace-login-other-key");
+    assert_eq!(log_in(&wrong_prf, Some(&file), &Policy::default(), &mut rng(2), NOW).expect_err("refused"), Fault::OtherKey);
     let other_passkey = store(PRF, b"credential-2", Some(&file));
-    assert_eq!(log_in(&other_passkey, Some(&file), &Policy::default(), &mut rng(2), NOW).expect_err("refused").key, "azworkspace-login-no-key");
+    assert_eq!(log_in(&other_passkey, Some(&file), &Policy::default(), &mut rng(2), NOW).expect_err("refused"), Fault::NoKey);
 }
 
 #[test]

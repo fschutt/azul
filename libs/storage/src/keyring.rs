@@ -29,8 +29,17 @@ pub enum KeyringError {
     /// the keyring so far, so no operation reached it. Not the system's answer: no prompt was
     /// shown, no entry was read.
     Deferred,
-    /// The user refused (a biometric prompt cancelled or failed).
+    /// The system refused: a rule of it, or the person who said no where the system does not tell which.
     Denied,
+    /// The system would have to ask the person, and nobody was asked: a quiet operation.
+    NotAsked,
+    /// The person closed the question of the system, or said no to it.
+    Closed,
+    /// The person answered the question, and the password or the finger was not accepted. The login keychain of a Mac gives this
+    /// answer for a program it does not let in, too.
+    WrongPassword,
+    /// Too many wrong answers: the system asks nobody for a while.
+    LockedOut,
     /// There is no keyring on this system (none installed, none running).
     Unavailable,
     /// The keyring failed: why (locked, an I/O error, an answer that is no text).
@@ -44,6 +53,10 @@ impl fmt::Display for KeyringError {
                 "the keyring is not opened yet (it opens with the first action that needs it)",
             ),
             KeyringError::Denied => f.write_str("the keyring refused (the prompt was declined)"),
+            KeyringError::NotAsked => f.write_str("the keyring would have to ask, and nobody was asked"),
+            KeyringError::Closed => f.write_str("the question of the keyring was closed or declined"),
+            KeyringError::WrongPassword => f.write_str("the keyring did not accept the password"),
+            KeyringError::LockedOut => f.write_str("the keyring is locked after too many wrong answers"),
             KeyringError::Unavailable => f.write_str("no keyring is available on this system"),
             KeyringError::Failed(why) => write!(f, "the keyring failed: {why}"),
         }
@@ -61,9 +74,8 @@ impl std::error::Error for KeyringError {}
 pub struct KeyringNamespace(String);
 
 impl KeyringNamespace {
-    /// The name of the entries the Azlin apps share: of their locks, and of the service all of them lay in before
-    /// each purpose had its own ([`crate::keyring_places`] says where an entry is).
-    pub const AZLIN_SHARED: &'static str = crate::keyring_places::BEFORE;
+    /// The name of the entries the Azlin apps share ([`crate::keyring_places`] says in which service each of them is).
+    pub const AZLIN_SHARED: &'static str = crate::keyring_places::OTHERS;
 
     /// The entries every Azlin app reads and writes.
     #[must_use]
@@ -142,16 +154,6 @@ pub trait KeyringStore: Send + Sync {
     /// Whether the system could bind the entry `key` to the person (Touch ID, the password of the computer) and has not.
     fn could_be_bound(&self, _key: &str) -> bool {
         false
-    }
-
-    /// The text under `key` as [`KeyringStore::get`] gives it, for a program that only looks at what belongs to another one: a store
-    /// that puts its entries in order leaves this one where it is.
-    ///
-    /// # Errors
-    ///
-    /// As [`KeyringStore::get`].
-    fn look(&self, key: &str) -> Result<Option<String>, KeyringError> {
-        self.get(key)
     }
 
     /// What keeps the entries safe from the other programs of this device
@@ -302,6 +304,12 @@ impl KeyringGate {
         // under the door: nothing of the ended session is put in after this
         self.known_entries().clear();
         door.opened_by.take().is_some()
+    }
+
+    /// The next read of `key` asks the system again, also when it was read in this session: for a moment in which the person has to
+    /// show anew who it is.
+    pub fn forget(&self, key: &str) {
+        self.known_entries().remove(key);
     }
 
     fn known_entries(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Zeroizing<String>>> {
@@ -497,11 +505,6 @@ impl<K: KeyringStore> KeyringStore for GatedKeyring<K> {
         self.gate.is_open() && self.inner.could_be_bound(key)
     }
 
-    fn look(&self, key: &str) -> Result<Option<String>, KeyringError> {
-        self.admit("get")?;
-        self.inner.look(key)
-    }
-
     fn protection(&self) -> Protection {
         self.inner.protection()
     }
@@ -559,13 +562,6 @@ impl KeyringStore for SessionKeyring {
 
     fn could_be_bound(&self, key: &str) -> bool {
         self.check("get").is_ok() && self.inner.could_be_bound(key)
-    }
-
-    fn look(&self, key: &str) -> Result<Option<String>, KeyringError> {
-        self.check("get")?;
-        let answer = self.inner.look(key);
-        self.check("get")?;
-        answer
     }
 
     fn protection(&self) -> Protection {
@@ -799,10 +795,6 @@ impl<T: KeyringStore + ?Sized> KeyringStore for Arc<T> {
 
     fn could_be_bound(&self, key: &str) -> bool {
         (**self).could_be_bound(key)
-    }
-
-    fn look(&self, key: &str) -> Result<Option<String>, KeyringError> {
-        (**self).look(key)
     }
 }
 

@@ -85,7 +85,8 @@ impl PublicKeyFile {
     ///
     /// # Errors
     ///
-    /// `azworkspace-runners-settings-bad` when the file is not one of this layout or its keys are not base64.
+    /// `azworkspace-runners-settings-bad` when the file is not one of this layout, its keys are not base64, or its id is not the one of
+    /// its keys: whoever writes a file can write any id into it.
     pub fn keys(&self) -> Outcome<VerifyKeys> {
         let bad = || Words::new("azworkspace-runners-settings-bad");
         if self.header.kind()? != Kind::File || self.header.fmt_ver == 0 || self.header.fmt_ver > KEY_FILE_FMT {
@@ -96,7 +97,11 @@ impl PublicKeyFile {
             .iter()
             .map(|part| STANDARD.decode(&part.public).map(|public| VerifyKey { alg: AlgId(part.alg), ver: part.ver, public }).map_err(|_| bad()))
             .collect::<Outcome<Vec<VerifyKey>>>()?;
-        Ok(VerifyKeys { suite: SuiteId(self.suite), parts })
+        let keys = VerifyKeys { suite: SuiteId(self.suite), parts };
+        if keys.bundle_id().to_hex() != self.key_id {
+            return Err(bad());
+        }
+        Ok(keys)
     }
 }
 
