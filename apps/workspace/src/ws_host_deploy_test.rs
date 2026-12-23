@@ -258,6 +258,17 @@ fn a_removed_page_leaves_its_servers_first_and_then_the_list() {
 }
 
 #[test]
+fn the_question_before_a_served_page_goes_offers_its_servers_and_the_list_alone() {
+    let _words = crate::l10n::in_english();
+    let (ws, _machines) = world();
+    let company = page(&ws, "Company site");
+    let (_, dom) = crate::ws_host_pages::sheet(&ws, &RefAny::new(()), &PageSheet::Remove { id: company });
+    for id in ["workspace-page-remove-go", "workspace-page-remove-list", "workspace-sheet-cancel"] {
+        assert!(crate::has_id(&dom, id), "{id}");
+    }
+}
+
+#[test]
 fn a_page_that_one_server_still_has_stays_in_the_list() {
     let (mut ws, machines) = world();
     let company = page(&ws, "Company site");
