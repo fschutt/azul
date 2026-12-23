@@ -42,6 +42,9 @@ use crate::{
     token::{check_id, TokenError, TokenServer},
 };
 
+mod leave;
+pub use leave::Left;
+
 /// The `format` of `azlin.json`.
 pub const ACCOUNT_FORMAT: &str = "azcloud.account";
 /// Credentials are renewed when less than this is left (12-hour credentials,
@@ -100,6 +103,30 @@ pub struct DriveRecord {
     /// fingerprint of the key, never the key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_id: Option<String>,
+    /// This device leaves the drive, and the token server has not ended its membership yet ([`Account::leave`]): nothing
+    /// opens the drive any more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leaving: Option<Leaving>,
+}
+
+/// How far it is with a drive that this device leaves.
+#[must_use]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Leaving {
+    /// The token server was not asked yet.
+    NotAsked,
+    /// The last try did not end the membership: why.
+    NotEnded(String),
+}
+
+impl std::fmt::Display for Leaving {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Leaving::NotAsked => write!(f, "the token server was not asked yet"),
+            Leaving::NotEnded(why) => write!(f, "{why}"),
+        }
+    }
 }
 
 impl DriveRecord {
@@ -153,13 +180,18 @@ impl AccountFile {
         write_json(path, self, false)
     }
 
-    /// The drive `id`, else the current one, else the only one.
+    /// The drive `id`, else the current one, else the only one that this device does not leave.
     #[must_use]
     pub fn get(&self, id: Option<&str>) -> Option<&DriveRecord> {
         match id.or(self.current.as_deref()) {
             Some(id) => self.drives.iter().find(|d| d.id == id),
-            None if self.drives.len() == 1 => self.drives.first(),
-            None => None,
+            None => {
+                let mut kept = self.drives.iter().filter(|d| d.leaving.is_none());
+                match (kept.next(), kept.next()) {
+                    (Some(only), None) => Some(only),
+                    (Some(_), Some(_)) | (None, _) => None,
+                }
+            }
         }
     }
 
@@ -169,12 +201,20 @@ impl AccountFile {
     /// What the device wrote down of the drive's encryption is kept across the replacement: a
     /// grant answer (a refresh, a lockdown) knows nothing of it, and a drive found encrypted is
     /// never taken for a plain one because a record was written anew.
+    ///
+    /// A drive that this device leaves stays one, and is not the current one: a refresh of before that ends now does not
+    /// take it back.
     pub fn put(&mut self, record: DriveRecord) {
-        self.current = Some(record.id.clone());
+        let leaving = self.drives.iter().any(|d| d.id == record.id && d.leaving.is_some());
+        if !leaving {
+            self.current = Some(record.id.clone());
+        }
         match self.drives.iter_mut().find(|d| d.id == record.id) {
             Some(existing) => {
                 let (encrypted, key_id) = (existing.encrypted, existing.key_id.take());
+                let leaving = existing.leaving.take();
                 *existing = record;
+                existing.leaving = leaving;
                 existing.encrypted |= encrypted;
                 if existing.key_id.is_none() {
                     existing.key_id = key_id;
@@ -258,6 +298,7 @@ pub fn grant_of(
         restore: bundle.restore.clone(),
         encrypted: false,
         key_id: None,
+        leaving: None,
         id,
     };
     let mut credentials = Credentials::new(&creds.access_key_id, &creds.secret_access_key);
@@ -535,6 +576,10 @@ impl Account {
         let base = base_of(token_url);
         // The code's token is spent once, under the lock every refresh of this state folder holds.
         let lock = state.lock("refresh", REFRESH_LOCK_WAIT)?;
+        // The new session would push out the one that the membership of before is ended with.
+        if AccountFile::load(&state.account_file())?.drives.iter().any(|d| d.id == code.drive_id && d.leaving.is_some()) {
+            fail!("this device has not left the drive {} yet, which it joined before", code.drive_id);
+        }
         let spend = SpendOnce::given(&code.drive_id, DriveToken::new(&code.drive_token), lock);
         let rotation = with_server(&base, &transports, |server| {
             server.refresh(spend, Some(&code.name)).rotated()

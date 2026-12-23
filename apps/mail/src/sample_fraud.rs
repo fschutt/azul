@@ -50,5 +50,5 @@ pub(crate) fn install(root: &crate::store::DriveFolder, now: i64) -> std::io::Re
     let filed: Vec<sample::Filed<'_>> = messages.iter().map(|bytes| (bytes.as_slice(), &sample::NO_FLAGS[..])).collect();
     sample::file_folder(&store, "inbox", "INBOX", "Inbox", &filed)?;
     // what the pass behind a Send/Receive writes about the bill: the sender used another account before
-    fraud_run::mark_for_sample(root, SAMPLE_EMAIL, &bill).map_err(std::io::Error::other)
+    fraud_run::mark_for_sample(root, SAMPLE_EMAIL, &store, &bill).map_err(std::io::Error::other)
 }
