@@ -785,7 +785,9 @@ fn covers(patterns: &[Pattern], path: &str, pages: &Pages) -> bool {
     found.push(&path);
     found.iter().any(|page| {
         let folder = page.rsplit_once('/').filter(|(_, name)| index(name)).map(|(folder, _)| folder);
-        (pages.app && named_index(page)) || [Some(*page), folder].into_iter().flatten().any(|page| named(page) || named(&format!("{page}/")) || named(page.trim_end_matches('/')))
+        // `/members` may be answered with `/members.html` (a rewrite of `/*` to `/*.html`): who closes the one closes the other.
+        let bare = page.strip_suffix(".html").or_else(|| page.strip_suffix(".htm"));
+        (pages.app && named_index(page)) || [Some(*page), folder, bare].into_iter().flatten().any(|page| named(page) || named(&format!("{page}/")) || named(page.trim_end_matches('/')))
     })
 }
 
