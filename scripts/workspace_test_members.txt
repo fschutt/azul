@@ -44,6 +44,8 @@ tested: azlin-mail               # dll_tests (sync, listing, sending page, the H
 tested: azlin-office-core     # dll_tests (package limits, bombs, the report of what is not kept, the Word and PowerPoint writers and readers; no libazul)
 tested: azlin-mail-core       # dll_tests (accounts, folder keys, mUTF-7, the store's files, the Azlin layout, sending, DKIM, submission; no libazul)
 tested: azlin-doc-sync      # app_tests (random edits of several people with faults and crashes, rights, snapshots, damaged bytes; no libazul)
+tested: azlin-together      # counted_tests (several people in one document: the frames, the files of the own copy, two people and guests with links in one process; no libazul)
+tested: azlin-together-ui   # counted_tests (the rich text to and from the merge, the texts that a program's file was written from; links libazul)
 tested: azlin-groupkeys     # app_tests (the group key state, member changes, rotation; no libazul)
 tested: azlin-directory      # app_tests (the directory of a team; no libazul)
 tested: azlin-crypto         # app_tests (the roles, the numbered suites, the versioned envelopes, the vectors, hashes in pieces; no libazul)
