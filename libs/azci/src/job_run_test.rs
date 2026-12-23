@@ -796,22 +796,49 @@ fn the_workarounds_of_the_record_are_those_of_the_steps_that_ran_in_this_job() {
 
 #[cfg(feature = "metrics-db")]
 #[test]
-fn a_job_that_came_across_workarounds_makes_a_record_that_explain_reads_and_one_that_did_not_makes_none() {
+fn the_record_of_a_job_has_the_numbers_of_its_steps_and_its_workarounds_and_names_only_what_it_has() {
+    use crate::metrics::{Event, Kind, Record, Ring, Sample};
     // a folder of this process: a run of the tests that came before, with another build, left its records
     let root = scratch(&format!("record-{}", std::process::id()));
     let runs = root.join("runs");
     let store = Store { root: root.join("store") };
     let places = runs.display().to_string();
-    assert_eq!(record_workarounds(&store, &root, Some(&places), &[]).unwrap(), None);
-    assert!(!runs.exists(), "no record for a job without workarounds");
+    assert!(record_job(&store, &root, None, Vec::new(), &[], &[]).unwrap().is_none(), "nobody asked, and there is nothing to explain");
     let used = vec![(4, "apt-from-store".to_string(), 0), (4, "rustc-wrapper-cache".to_string(), 1)];
-    let run = record_workarounds(&store, &root, Some(&places), &used).unwrap().expect("a run is made");
-    let args = vec![run.clone(), "--runs".to_string(), places.clone()];
-    let text = crate::workaround_cmd::explain_text(&store, &args).unwrap();
-    assert!(text.starts_with(&format!("run {run}: ran with 2 workarounds (1 same, 1 approximated)\n")), "{text}");
-    assert!(text.contains("step 4 on this machine:"), "{text}");
-    assert!(text.contains("apt-from-store (same): "), "{text}");
-    assert!(text.contains("rustc-wrapper-cache (approximate): "), "{text}");
+    // the ring that the supervisor of the step left in the folder of its guest job: more samples than one answer to a node holds
+    let guest = store.create(&Spec { command: "bash step.4.sh".to_string(), ..Spec::default() }).unwrap();
+    let mut ring = Ring::open(&guest.dir.join("metrics"), 1 << 20, Vec::new());
+    let mut put = |record| ring.push(&record).unwrap();
+    put(Record::Event(Event { program: "bash".to_string(), ..Event::new(Kind::Start, 1_000) }));
+    for second in 1..=300 {
+        put(Record::Sample(Sample { t_ms: 1_000 + second * 1_000, wall_ms: second * 1_000, cpu_user_ms: second * 400, ..Sample::default() }));
+    }
+    put(Record::Event(Event::new(Kind::End, 301_000)));
+    put(Record::Event(Event { value: 1, ..Event::new(Kind::Exit, 301_000) }));
+    let report_of = |run: &str| {
+        let file = metrics_cmd::locate(Some(run), Some(runs.clone())).unwrap();
+        let data = metrics_cmd::load(&file).unwrap();
+        (crate::metrics_report::build(&data), data)
+    };
+    let open = |name: &str| Some(metrics_flow::Recorder::new(name, metrics_flow::open_places(&places, name).unwrap(), Vec::new(), 5));
+    let recorded = record_job(&store, &root, open("both"), Vec::new(), &[(4, guest.code)], &used).unwrap().expect("a run is made");
+    assert_eq!(recorded.lines(), ["run both: 1 steps, 300 samples: azci report both", "run both: 2 workaround records of the steps: azci explain both"]);
+    let (report, _) = report_of("both");
+    let step = &report.steps[0];
+    assert_eq!((report.steps.len(), step.step, step.job, step.samples, step.wall_ms, step.cpu_ms, step.exit), (1, Some(4), guest.code.value(), 300, 300_000, 120_000, Some(1)));
+    let text = crate::workaround_cmd::explain_text(&store, &["both".to_string(), "--runs".to_string(), places.clone()]).unwrap();
+    assert!(text.starts_with("run both: ran with 2 workarounds (1 same, 1 approximated)\n"), "{text}");
+    assert!(text.contains("step 4") && text.contains("apt-from-store (same): ") && text.contains("rustc-wrapper-cache (approximate): "), "{text}");
+    // the steps of a native job are not measured: no line sends anybody to a report without numbers
+    let recorded = record_job(&store, &root, open("native"), Vec::new(), &[], &used).unwrap().expect("a run is made");
+    assert_eq!(recorded.lines(), ["run native: no step was measured", "run native: 2 workaround records of the steps: azci explain native"]);
+    let (report, data) = report_of("native");
+    assert!(report.steps.is_empty());
+    assert_eq!(metrics_cmd::without_numbers(&data), "run native: no numbers were recorded, only 2 workaround records: azci explain native");
+    // whoever asks for the numbers of a job that measured nothing hears it
+    let recorded = record_job(&store, &root, open("nothing"), Vec::new(), &[], &[]).unwrap().expect("a run is made");
+    assert_eq!(recorded.lines(), ["run nothing: no step was measured"]);
+    assert_eq!(metrics_cmd::without_numbers(&report_of("nothing").1), "run nothing: no numbers were recorded");
 }
 
 #[test]
