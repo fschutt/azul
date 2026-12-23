@@ -350,6 +350,9 @@ pub const KEYS_GONE_VIEW: AzString = AzString::from_const_str("__azdrive_keys_go
 /// button, the code's box, Pick up), the posted order's waiting line and claim code, its pages'
 /// buttons.
 pub const ADD_CHOICE_CLAIM: AzString = AzString::from_const_str("__azdrive_add_choice_claim");
+pub const ADD_CHOICE_OPERATORS: AzString = AzString::from_const_str("__azdrive_add_choice_operators");
+/// Buy storage's line with the storage operator that sells, when it is not Azlin.
+pub const ADD_SELLER: AzString = AzString::from_const_str("__azdrive_add_seller");
 pub const ADD_CLAIM_CODE: AzString = AzString::from_const_str("__azdrive_add_claim_code");
 pub const ADD_PICK_UP: AzString = AzString::from_const_str("__azdrive_add_pick_up");
 /// "Pay with cash by post" (the token server's tier list names cash, no pill offers it).

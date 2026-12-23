@@ -125,6 +125,19 @@ fn an_account_that_the_workspace_does_not_know_sees_its_code_and_nothing_else() 
     assert_eq!(refused(&ws, &Act::CopyText(carla)), None);
 }
 
+/// Somebody without a role here tries a recovery code and gives up: the page asks for a login, and so does the next start.
+#[test]
+fn a_stranger_who_gives_up_the_recovery_code_is_signed_out() {
+    let dir = TempDir::new("rights-stranger-code");
+    account_on(&dir);
+    save(&dir, &team(Some("anna-key"), Some("ben-key")));
+    let mut ws = start(&dir);
+    assert!(ws.is_stranger());
+    reduce(&mut ws, Act::Login(LoginAct::Recover));
+    reduce(&mut ws, Act::Login(LoginAct::Cancel));
+    assert!(ws.login.shown() && start(&dir).login.shown());
+}
+
 /// A copy of the owner's folder without his key: an account that is made there stays a stranger, also after a restart.
 #[test]
 fn a_new_account_in_a_copy_of_the_folder_stays_a_stranger() {

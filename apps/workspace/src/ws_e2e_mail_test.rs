@@ -20,7 +20,7 @@ fn shown_of(name: &str) -> (Ws, serde_json::Value) {
 
 #[test]
 fn every_scene_of_the_mail_tabs_is_in_the_list_of_all_scenes_and_shows_its_tab() {
-    for name in SCENES {
+    for &name in SCENES {
         assert!(crate::ws_e2e::SCENES.contains(&name), "{name} is in the list of the scenes");
         let (ws, state) = shown_of(name);
         assert_eq!(ws.section, Section::Mail, "{name}");
@@ -94,7 +94,7 @@ fn the_sent_scene_has_the_number_of_the_ticket_and_the_failed_scene_has_none_and
 
 #[test]
 fn a_scene_never_writes_to_the_folder_of_the_user_and_keeps_its_made_up_key_in_memory() {
-    for name in SCENES {
+    for &name in SCENES {
         let (ws, _) = shown_of(name);
         assert!(ws.dir.to_string_lossy().contains("azworkspace-scene-"), "{name}");
         assert!(ws.services.sample_dns.is_some(), "{name}: a sample run");

@@ -22,7 +22,7 @@ use crate::{
 };
 
 /// The scenes of this file.
-pub(crate) const SCENES: [&str; 6] = ["requests-off", "requests", "sheet-request-first", "sheet-request-update", "sheet-request-refuse", "sheet-request-failed"];
+pub(crate) static SCENES: &[&str] = &["requests-off", "requests", "sheet-request-first", "sheet-request-update", "sheet-request-refuse", "sheet-request-failed"];
 
 const NOW: u64 = 1_800_000_000;
 const DAY: u64 = 86_400;

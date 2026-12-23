@@ -34,7 +34,7 @@ use crate::{
 };
 
 /// The scenes this file makes.
-const SCENES: [&str; 13] = [
+static SCENES: &[&str] = &[
     "order",
     "order-pages",
     "order-offers",

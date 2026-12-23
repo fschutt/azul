@@ -3819,6 +3819,7 @@ azworkspace-forget-needs-login = Ein Konto wird nur nach seiner Anmeldung entfer
 azworkspace-forget-files = { $path } ließ sich nicht entfernen. AzWorkspace versucht es beim nächsten Start erneut.
 azworkspace-forget-key-left = Das Konto wurde entfernt. Sein Schlüssel liegt vielleicht noch auf diesem Computer. AzWorkspace entfernt ihn bei der nächsten Anmeldung.
 azworkspace-forget-key-unknown = Ihr Computer hat nicht gemeldet, ob der Schlüssel entfernt wurde. Die Dateien des Kontos sind noch da.
+azworkspace-forget-mark-left = Der Schlüssel ließ sich nicht entfernen, und die Liste der Konten ließ sich nicht schreiben. Beim nächsten Start werden die Dateien dieses Kontos entfernt.
 azworkspace-login-signed-out = Abgemeldet
 azworkspace-login-session-expired = Ihre Sitzung ist abgelaufen. Melden Sie sich erneut an.
 azworkspace-login-sign-out-failed = Abmelden fehlgeschlagen: Die Datei in { $path } ließ sich nicht löschen.

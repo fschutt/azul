@@ -17,7 +17,7 @@ fn sheet(ws: &Ws) -> Dom {
 #[test]
 fn every_scene_is_in_the_list_of_all_scenes_and_opens_the_requests() {
     let _words = crate::l10n::in_english();
-    for name in SCENES {
+    for &name in SCENES {
         assert!(crate::ws_e2e::SCENES.contains(&name), "{name} is in the list of the scenes");
         assert_eq!(window(name).view(), View::Requests, "{name}");
     }

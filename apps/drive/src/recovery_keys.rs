@@ -55,7 +55,6 @@ use azul_storage::{config::DriveEntry, crypto::{
         keys::{RecoveryCode, RecoveryKdf},
         Zeroizing,
     }, encrypted::AutoEncrypted, time::now_unix};
-use azul_storage_azul::azul_transport::AzulTransport;
 
 use crate::{
     encryption::{Dialog, EncryptionJob, Sheet},
@@ -67,6 +66,7 @@ use crate::{
     },
     save_settings, spawn,
     ui_dialogs::{button, buttons, label, line, typed_button},
+    way::Way,
     with_state, DriveState, Popup,
 };
 
@@ -1151,19 +1151,28 @@ fn finish(
     Ok((entry, kept.session.to_keyring_secret()))
 }
 
+/// What the token server at `token_url` answers to `ask`.
+fn asked<T>(
+    token_url: &str,
+    keyring: &SharedKeyring,
+    ask: impl FnOnce(&TokenServer<'_>) -> Result<T, TokenError>,
+) -> Result<T, TokenError> {
+    let way = Way::to(token_url, keyring)?;
+    let server = way.server()?;
+    ask(&server)
+}
+
 /// Runs on a worker thread.
-pub(crate) fn run(job: KeysJob) -> KeysDone {
-    let transport = AzulTransport::azlin(crate::USER_AGENT);
+pub(crate) fn run(job: KeysJob, keyrings: &crate::keyrings::Keyrings) -> KeysDone {
     match job {
         KeysJob::Lookup { code, token_url } => {
             let key = findable_key_of(&code);
-            let result = TokenServer::new(&token_url, &transport)
-                .and_then(|server| {
-                    server.recovery_lookup(&key.public_base64(), |message| {
-                        Ok(key.sign_base64(message))
-                    })
+            let result = asked(&token_url, keyrings.user(), |server| {
+                server.recovery_lookup(&key.public_base64(), |message| {
+                    Ok(key.sign_base64(message))
                 })
-                .map(|found| found.into_iter().map(|d| d.drive_id).collect())
+            })
+            .map(|found| found.into_iter().map(|d| d.drive_id).collect())
                 .map_err(|e| token_text(&e));
             KeysDone::Found {
                 code: code.to_text(),
@@ -1190,9 +1199,15 @@ pub(crate) fn run(job: KeysJob) -> KeysDone {
             keyring,
             name,
         } => {
-            let result = TokenServer::new(&token_url, &transport)
+            // The window opens the drive next: its operator is kept for that.
+            let result = keyrings
+                .operators()
+                .way(&token_url, &keyring)
                 .map_err(|e| e.to_string())
-                .and_then(|server| finish(&drive_id, &server, &keyring, &token_url, &name));
+                .and_then(|way| {
+                    let server = way.server().map_err(|e| e.to_string())?;
+                    finish(&drive_id, &server, &keyring, &token_url, &name)
+                });
             KeysDone::Finished { drive_id, result }
         }
         KeysJob::List {
@@ -1200,13 +1215,12 @@ pub(crate) fn run(job: KeysJob) -> KeysDone {
             token_url,
             keyring,
         } => {
-            let result = TokenServer::new(&token_url, &transport)
-                .and_then(|server| {
-                    with_token(&keyring, &drive_id, |token| {
-                        server.recovery_keys(&drive_id, token)
-                    })
+            let result = asked(&token_url, &keyring, |server| {
+                with_token(&keyring, &drive_id, |token| {
+                    server.recovery_keys(&drive_id, token)
                 })
-                .map_err(|e| token_text(&e));
+            })
+            .map_err(|e| token_text(&e));
             KeysDone::Listed { drive_id, result }
         }
         KeysJob::AddCode {
@@ -1217,7 +1231,8 @@ pub(crate) fn run(job: KeysJob) -> KeysDone {
             keyring,
         } => {
             let result = (|| -> Result<(Zeroizing<String>, String, String), String> {
-                let server = TokenServer::new(&token_url, &transport).map_err(|e| e.to_string())?;
+                let way = Way::to(&token_url, &keyring).map_err(|e| e.to_string())?;
+                let server = way.server().map_err(|e| e.to_string())?;
                 let kdf = RecoveryKdf::fresh().map_err(|e| e.to_string())?;
                 // The wrap's file is named by the code's key at the token server, so that a removal of
                 // the key from another computer finds it (X-DELTA-AZDRIVE-KEYS-28).
@@ -1264,22 +1279,21 @@ pub(crate) fn run(job: KeysJob) -> KeysDone {
             token_url,
             keyring,
         } => {
-            let result = TokenServer::new(&token_url, &transport)
-                .and_then(|server| {
-                    let what = format!("add:{findable_public}");
-                    with_token_keyed(&keyring, &drive_id, &what, |token, key| {
-                        server.add_recovery_key(
-                            &drive_id,
-                            token,
-                            &findable_public,
-                            FINDABLE_LABEL,
-                            key,
-                            |message| Ok(signer.sign_base64(message)),
-                        )
-                    })
+            let result = asked(&token_url, &keyring, |server| {
+                let what = format!("add:{findable_public}");
+                with_token_keyed(&keyring, &drive_id, &what, |token, key| {
+                    server.add_recovery_key(
+                        &drive_id,
+                        token,
+                        &findable_public,
+                        FINDABLE_LABEL,
+                        key,
+                        |message| Ok(signer.sign_base64(message)),
+                    )
                 })
-                .map(|_| ())
-                .map_err(|e| token_text(&e));
+            })
+            .map(|_| ())
+            .map_err(|e| token_text(&e));
             KeysDone::MadeFindable {
                 drive_id,
                 findable_public,
@@ -1327,7 +1341,7 @@ pub(crate) fn run(job: KeysJob) -> KeysDone {
                     (None, _, _) => Ok(None),
                 },
                 || {
-                    TokenServer::new(&token_url, &transport).and_then(|server| {
+                    asked(&token_url, &keyring, |server| {
                         let what = format!("remove:{key_id}");
                         with_token_keyed(&keyring, &drive_id, &what, |token, key| {
                             server.remove_recovery_key(&drive_id, token, &key_id, key, |message| {
@@ -1351,7 +1365,7 @@ pub(crate) fn run(job: KeysJob) -> KeysDone {
             // key, one whose key went earlier) is read from the storage and the server's list as
             // they are NOW, never from a flag.
             .map(|()| {
-                let listed = TokenServer::new(&token_url, &transport).and_then(|server| {
+                let listed = asked(&token_url, &keyring, |server| {
                     with_token(&keyring, &drive_id, |token| {
                         server.recovery_keys(&drive_id, token)
                     })
@@ -1844,7 +1858,7 @@ mod tests {
             // never reached: the copy is looked for first
             token_url: String::from("https://token.invalid"),
             keyring,
-        });
+        }, &crate::keyrings::test_keyrings());
         let KeysDone::Removed { result, .. } = done else {
             panic!("a removal answers Removed");
         };
@@ -2169,7 +2183,7 @@ mod tests {
 
         let (_, next) = device::rotation_key_entries(drive);
         let _planted = device::stash(held.as_ref(), &next, &DriveKey::generate().unwrap()).unwrap();
-        let KeysDone::Removed { result, .. } = run(removal(&file)) else {
+        let KeysDone::Removed { result, .. } = run(removal(&file), &crate::keyrings::test_keyrings()) else {
             panic!("a removal answers Removed");
         };
         let sentence = Refusal::WrapMayChange.sentence(drive);
@@ -2186,7 +2200,7 @@ mod tests {
         // The control: with the key change over (the planted key gone) the same job takes the wrap out and
         // goes on to the token server - which it cannot reach here: the answer is the server's.
         held.delete(&next).unwrap();
-        let KeysDone::Removed { result, .. } = run(removal(&file)) else {
+        let KeysDone::Removed { result, .. } = run(removal(&file), &crate::keyrings::test_keyrings()) else {
             panic!("a removal answers Removed");
         };
         assert!(

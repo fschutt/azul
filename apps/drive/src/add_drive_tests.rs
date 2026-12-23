@@ -1116,6 +1116,47 @@ fn x_delta_azdrive_money_6_a_renewal_waits_while_the_price_lock_could_not_be_loo
     assert_eq!(unread.order_waits_for(), None);
 }
 
+/// An open order at a storage operator that does not answer any more stops no order at Azlin, and one at Azlin none at the
+/// operator: each dialog asks first about the order of its own seller.
+#[test]
+fn an_open_order_stops_only_orders_at_its_own_seller() {
+    use azul_pay::State as PayState;
+
+    let row = |id: &str| crate::operators::Row {
+        id: String::from(id),
+        name: String::from("Example Storage"),
+        address: String::from("https://token.example.com"),
+        fingerprint: String::new(),
+        contact: String::new(),
+        test: false,
+    };
+    let order = |id: &str, place: &str| {
+        let claim = azcloud_kit::ClaimKey::generate().expect("a claim key");
+        azcloud_kit::PendingCheckout::new(id, &claim, "100GB", place, "Photos")
+    };
+    let theirs = order("ck_theirs", &crate::way::place_of("aa"));
+    let azlins = order("ck_azlins", "https://token.azlin.io");
+    let asks_about = |dialog: &AddDialog| match &dialog.pay {
+        PayState::InFlight { checkout_id } => Some(checkout_id.clone()),
+        _ => None,
+    };
+
+    let mut dialog = AddDialog::new(1);
+    dialog.take_open_order(&[theirs.clone()]);
+    assert_eq!((asks_about(&dialog), dialog.kept.is_none()), (None, true));
+    dialog.take_open_order(&[theirs.clone(), azlins.clone()]);
+    assert_eq!(asks_about(&dialog).as_deref(), Some("ck_azlins"));
+    dialog.voucher_code = String::from("AZ-1234-5678");
+    dialog.set_operator(Some(row("aa")));
+    dialog.take_open_order(&[theirs, azlins.clone()]);
+    assert_eq!(asks_about(&dialog).as_deref(), Some("ck_theirs"));
+    assert_eq!(dialog.buy_name, "Example Storage");
+    assert!(dialog.voucher_code.is_empty(), "a voucher of Azlin's is not sent to another seller");
+    dialog.set_operator(Some(row("bb")));
+    dialog.take_open_order(&[azlins]);
+    assert_eq!(asks_about(&dialog), None);
+}
+
 /// AZ-P4 (the v1 page's wiring): the order button ends a checkout the dialog has in flight before
 /// it orders again - it may be paid already or any moment. A dialog with nothing in flight orders
 /// at once, one whose checkout is being ended waits for the end and does not end it twice. Before,

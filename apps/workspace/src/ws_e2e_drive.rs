@@ -26,7 +26,7 @@ use crate::{
 };
 
 /// The scenes this file makes.
-const SCENES: [&str; 16] = [
+static SCENES: &[&str] = &[
     "drive-need",
     "drive-set",
     "drive-waiting",

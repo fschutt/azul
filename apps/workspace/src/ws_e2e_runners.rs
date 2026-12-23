@@ -25,7 +25,7 @@ use crate::{
 };
 
 /// The scenes this file makes.
-const SCENES: [&str; 29] = [
+static SCENES: &[&str] = &[
     "runners",
     "runners-empty",
     "runners-limited",

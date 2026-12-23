@@ -29,7 +29,7 @@ use crate::{
 };
 
 /// The scenes this file makes.
-static SCENES: [&str; 25] = [
+static SCENES: &[&str] = &[
     "buy",
     "buy-key",
     "buy-dns-only",
