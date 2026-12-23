@@ -114,6 +114,7 @@ fn a_call_goes_on_with_the_words_of_the_version_the_callee_showed() {
         words: words_for(ADA, BEN, SAFETY_V2),
         words_v1: words_for(ADA, BEN, SAFETY_V1),
         since_ms: 0,
+        accepted_meanwhile: Vec::new(),
     };
     assert_eq!(out.words_after(SAFETY_V2).split(' ').count(), 16);
     assert_eq!(out.words_after(0).split(' ').count(), 4, "an Accept of version 1 has no version");
