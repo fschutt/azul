@@ -8,6 +8,7 @@ use crate::{
     commands,
     control::{trust, Trusted},
     fixtures::link,
+    mesh::Resolve,
     records::{fingerprint, generate_control_key, public_text},
 };
 
@@ -384,6 +385,44 @@ fn the_list_is_signed_anew_when_a_server_is_not_as_it_says_and_when_nobody_has_i
     silence(false);
     assert!(matches!(again().0, Renewed::Signed(published) if published.list.serial == 6 && published.failed.is_empty()));
     assert_eq!(servers.held("two"), servers.held("one"));
+}
+
+/// The same list is given again only while the servers take it: one that all of them refuse would be refused for ever.
+#[cfg(feature = "install")]
+#[test]
+fn a_list_that_no_server_takes_any_more_is_signed_anew() {
+    /// Another address at each question.
+    fn turns(_: &str) -> Vec<IpAddr> {
+        static ASKED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+        vec![IpAddr::from([192, 0, 2, 100 + ASKED.fetch_add(1, std::sync::atomic::Ordering::SeqCst)])]
+    }
+
+    use azlin_sdt::network::Network;
+
+    use crate::scripted::Servers;
+    let (servers, home) = Servers::new(&["one", "two"], NOW);
+    home.save_network(&Network { name: "main".to_string(), epoch: 1, members: vec!["one".to_string(), "two".to_string()] }).unwrap();
+    let at = |now: u64, resolve: Resolve| match renew(&servers, &home, "main", "two", resolve, now, &mut OsRng, &mut Vec::new(), &mut Vec::new()) {
+        Renewed::Signed(done) => (done.list.serial, done.given.len(), done.failed.len()),
+        done => panic!("{done:?}"),
+    };
+    let numbers = |_: &str| -> Vec<IpAddr> { panic!("the logins name addresses") };
+    // The clock of this computer is two days ahead, then it is set right.
+    let ahead = NOW + 2 * crate::records::MAX_SKEW_SECONDS;
+    assert_eq!([at(ahead, numbers), at(ahead, numbers)], [(1, 0, 2); 2], "the servers refuse a list of the day after tomorrow");
+    assert_eq!(last_change(&home, "main").unwrap(), Change::HereOnly);
+    assert_eq!(at(NOW, numbers), (2, 2, 0));
+    assert_eq!(last_change(&home, "main").unwrap(), Change::OnServers);
+    // The control key is lost, and the servers are told to trust the new one.
+    std::fs::rename(home.control_key_file(), home.dir().join("lost")).unwrap();
+    home.control_keys(true).unwrap();
+    for name in ["one", "two"] {
+        servers.trusts(name, &home);
+    }
+    assert_eq!(at(NOW, numbers), (3, 2, 0));
+    // A name with many addresses: each look-up may say others, and the servers have the list all the same.
+    servers.moves("two", "two.example.org", &home);
+    assert_eq!(at(NOW, turns), (4, 2, 0));
 }
 
 /// What [`catch_up`] says when every server was asked and none knew anything new.
