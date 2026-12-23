@@ -42,6 +42,8 @@ const STILL: Duration = Duration::from_secs(2 * 3600);
 const SILENCE: Duration = Duration::from_secs(600);
 /// A connection that has not said where it goes.
 const GREETING: Duration = Duration::from_secs(20);
+/// How long one address of a host may take when there are others.
+const KNOCK: Duration = Duration::from_millis(1500);
 /// How long the end of a step waits for what its last requests came to.
 const LAST_WORDS: Duration = Duration::from_secs(3);
 const MOST_SAID: usize = 40;
@@ -184,6 +186,8 @@ struct Shared {
     /// The services of a job in a container by their names, each with the folder of its ports.
     services: Mutex<BTreeMap<String, std::path::PathBuf>>,
     has_services: AtomicBool,
+    /// The address of a host that answered last.
+    answered: Mutex<HashMap<String, SocketAddr>>,
 }
 
 pub struct Door {
@@ -209,7 +213,7 @@ impl Door {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|e| format!("the door of the job: {e}"))?;
         let address = listener.local_addr().map_err(|e| format!("the door of the job: {e}"))?;
         let ca = RunCa::new(name, azlin_tls::unix_now(), seconds)?;
-        let shared = Arc::new(Shared { setup, ca, steps: Mutex::default(), open: AtomicUsize::new(0), ended: AtomicBool::new(false), services: Mutex::default(), has_services: AtomicBool::new(false) });
+        let shared = Arc::new(Shared { setup, ca, steps: Mutex::default(), open: AtomicUsize::new(0), ended: AtomicBool::new(false), services: Mutex::default(), has_services: AtomicBool::new(false), answered: Mutex::default() });
         let inside = shared.clone();
         thread::Builder::new().name("door".to_string()).spawn(move || listen(&listener, &inside)).map_err(|e| format!("the door of the job: {e}"))?;
         Ok(Door { shared, address })
@@ -423,17 +427,37 @@ fn plain(head: &Head) -> Option<(String, Vec<u8>)> {
     Some((host, out.into_bytes()))
 }
 
+/// The addresses of a host in the order to try them: the one that answered `last`, then the two kinds in turns. Of the many addresses of the archive of
+/// Ubuntu some answer nothing for days.
+fn in_turns(found: Vec<std::net::SocketAddr>, last: Option<std::net::SocketAddr>) -> Vec<std::net::SocketAddr> {
+    let (six, four): (Vec<_>, Vec<_>) = found.iter().copied().partition(std::net::SocketAddr::is_ipv6);
+    let mut out: Vec<_> = last.filter(|at| found.contains(at)).into_iter().collect();
+    for at in 0..six.len().max(four.len()) {
+        out.extend(four.get(at).into_iter().chain(six.get(at)).copied().filter(|at| Some(*at) != last));
+    }
+    out
+}
+
+/// The first of them that answers: each gets a short time, and when none has used it, each gets the whole one.
+fn reached(all: &[std::net::SocketAddr]) -> Option<TcpStream> {
+    [KNOCK, GREETING].iter().find_map(|wait| all.iter().find_map(|at| TcpStream::connect_timeout(at, *wait).ok()))
+}
+
 /// Takes the bytes of a connection to where it goes and back, as a proxy does. `asks`: what the other side is asked first, for a program that
 /// speaks to the door as to the server itself. Only a public address is reached: it is looked up here, and what was looked at is what is called.
 fn straight_on(shared: &Shared, host: &str, port: u16, near: &TcpStream, writer: &mut TcpStream, asks: Option<&[u8]>) {
     let found = std::net::ToSocketAddrs::to_socket_addrs(&(host, port)).map(Iterator::collect::<Vec<_>>).unwrap_or_default();
-    let open = |at: &&std::net::SocketAddr| !shared.setup.public_only || (door_out::is_public(at.ip()) && !door_out::is_of_this_network(at.ip()));
-    if !found.is_empty() && !found.iter().any(|at| open(&at)) {
+    let open = |at: &std::net::SocketAddr| !shared.setup.public_only || (door_out::is_public(at.ip()) && !door_out::is_of_this_network(at.ip()));
+    if !found.is_empty() && !found.iter().any(open) {
         return refuse_greeting(writer, 403, "azci: only a public address is reached");
     }
-    let Some(mut far) = found.iter().filter(open).find_map(|at| TcpStream::connect_timeout(at, GREETING).ok()) else {
+    let last = shared.answered.lock().unwrap_or_else(PoisonError::into_inner).get(host).copied();
+    let Some(mut far) = reached(&in_turns(found.into_iter().filter(open).collect(), last)) else {
         return refuse_greeting(writer, 502, "azci: the host is not reached");
     };
+    if let Ok(at) = far.peer_addr() {
+        shared.answered.lock().unwrap_or_else(PoisonError::into_inner).insert(host.to_string(), at);
+    }
     let look = Some(Duration::from_secs(20));
     let _ = (far.set_read_timeout(look), far.set_nodelay(true), near.set_read_timeout(look), near.set_write_timeout(None));
     let begun = match asks {
@@ -467,6 +491,17 @@ fn straight_on(shared: &Shared, host: &str, port: u16, near: &TcpStream, writer:
     if asks.is_some() {
         // one question for each connection: what a program sends after it belongs to the next one, and it asks that again
         carry(&far, near);
+        // it is read and dropped: a connection that is closed over words nobody has read takes the end of the answer with it
+        if near.set_read_timeout(Some(LAST_WORDS)).is_err() {
+            // without a limit of time the words are not waited for
+            return;
+        }
+        let (mut dropped, mut near_) = ([0u8; 4 << 10], near);
+        for _ in 0..64 {
+            if near_.read(&mut dropped).unwrap_or(0) == 0 {
+                break;
+            }
+        }
         let _ = near.shutdown(std::net::Shutdown::Both);
         return;
     }

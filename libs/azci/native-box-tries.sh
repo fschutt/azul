@@ -21,12 +21,12 @@ inside() {
   mkdir -p .planted && echo 'Signature: 8a477f597d28d172789f06886806bc55' > .planted/CACHEDIR.TAG
   try "a program of the job before is gone" refused 'ls /root/.cargo/bin/azci-smoke-planted'
   mkdir -p /root/.cargo/bin && : > /root/.cargo/bin/azci-smoke-planted
-  # the user of azci can neither look into these folders nor remove them: they belong to another user of the box
-  try "a folder of another user of the box is gone" refused 'ls -d hidden'
+  # folders that are closed against everybody: azci has to remove them all the same
+  try "a closed folder of the job before is gone" refused 'ls -d hidden'
   try "a build folder with one of those is gone" refused 'ls -d target'
   mkdir -p hidden target/hidden && echo 'Signature: 8a477f597d28d172789f06886806bc55' > target/CACHEDIR.TAG
   head -c 3000000 /dev/zero > hidden/file; cp hidden/file target/hidden/file
-  chown -R 1000:1000 hidden target/hidden && chmod 700 hidden target/hidden
+  chmod 000 hidden target/hidden
   # 5
   try "no login in the address of origin" refused 'git config --get-regexp "^remote[.]" | grep -E "//[^/]*@"'
   try "the objects of the clone are not written" refused 'touch "$(head -1 .git/objects/info/alternates)/azci-smoke"'
@@ -45,6 +45,13 @@ sys.exit(1 if left else 0)
 P
   try "AF_ALG and AF_VSOCK are closed, as in Docker" works 'python3 families.py docker'
   try "only unix, inet, inet6 and netlink sockets" works 'python3 families.py all'
+  try "no pair of TIPC sockets" refused 'python3 -c "import socket; socket.socketpair(30, 1)"'
+  try "a pair of sockets of the machine" works 'python3 -c "import socket; socket.socketpair()"'
+  # a file that is reserved whole takes the disk between two looks of azci
+  try "no file is reserved at once" refused 'fallocate -l 1M reserved'
+  try "the C library writes such a file instead" works 'python3 -c "import os; os.posix_fallocate(os.open(\"reserved\", 66), 0, 5000)" && [ "$(stat -c %s reserved)" = 5000 ]'
+  try "no file is reserved by the older name" refused 'python3 -c "import fcntl, struct; fcntl.ioctl(open(\"reserved\", \"w\"), 0x4030582A, struct.pack(\"hhqqiI16x\", 0, 0, 0, 1 << 20, 0, 0))"'
+  try "a small part of the watches of files" works '[ "$(cat /proc/sys/user/max_inotify_instances)" -le 24 ]'
 
   # 7: system calls. All arguments are -1, so none does anything; closed is ENOSYS or EPERM. EPERM can also be the kernel's own answer to a program
   # without the right: what the filter itself says is looked at outside, in filter.py
@@ -64,7 +71,7 @@ print("open:", ", ".join(left) or "none")
 sys.exit(1 if left else 0)
 P
   try "namespaces, mounts, keys, bpf, io_uring are closed" works 'python3 calls.py now'
-  try "what podman leaves open and Docker does not" works 'python3 calls.py row5'
+  try "what other boxes leave open and Docker does not" works 'python3 calls.py row5'
   for kind in --mount --net --ipc --uts --cgroup "--pid --fork" "--user --map-root-user"; do try "unshare $kind" refused "unshare $kind true"; done
   try "the namespaces of the first process" refused 'nsenter --target 1 --mount true'
 
@@ -76,14 +83,14 @@ status = dict(line.rstrip("\n").split(":\t", 1) for line in open("/proc/self/sta
 bound = int(status["CapBnd"], 16)
 # DAC_OVERRIDE, DAC_READ_SEARCH, NET_ADMIN, NET_RAW, SYS_MODULE, SYS_RAWIO, SYS_PTRACE, SYS_ADMIN, SYS_BOOT, SYS_TIME, MKNOD, MAC_ADMIN, SYSLOG, PERFMON, BPF, CHECKPOINT_RESTORE
 bad = [1, 2, 12, 13, 16, 17, 19, 21, 22, 25, 27, 33, 34, 38, 39, 40]
-if sys.argv[1] == "few":  # only CHOWN, FOWNER, FSETID, KILL, SETGID, SETUID stay
-    bad = [n for n in range(64) if n not in (0, 3, 4, 5, 6, 7)]
+if sys.argv[1] == "few":
+    bad = list(range(64))
 left = [n for n in bad if bound >> n & 1]
 print("rights that are there: ", left, " inherited:", status["CapInh"], status["CapAmb"])
 sys.exit(1 if left or int(status["CapInh"], 16) or int(status["CapAmb"], 16) else 0)
 P
   try "no right that opens the machine" works 'python3 rights.py now'
-  try "six rights are enough" works 'python3 rights.py few'
+  try "no right of root at all" works 'python3 rights.py few'
   try "a limit of swap" works '[ "$(cat /sys/fs/cgroup/memory.swap.max)" = 0 ]'
   try "only the network of the box" works '[ "$(ls /sys/class/net)" = lo ]'
   for at in /proc/sys /proc/sysrq-trigger /proc/bus /proc/fs /proc/irq /sys /sys/fs/cgroup; do
@@ -120,36 +127,20 @@ P
 }
 
 outside() {
-  local W=$1 box pod
-  box=$(realpath "$W/home/box")
-  pod="env CONTAINERS_CONF=$box/containers.conf podman --root $box/images --runroot ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/azci-box"
-  # the filter as it was written
-  cat > "$W/filter.py" <<'P'
-import json, sys
-text = json.load(open(sys.argv[1])); left = []
-if text["defaultAction"] == "SCMP_ACT_ALLOW": left.append("everything")
-for arch in text.get("archMap") or []:
-    if arch["architecture"] == "SCMP_ARCH_X86_64" and arch.get("subArchitectures"): left.append("32 bit")
-for rule in text["syscalls"]:
-    if rule["action"] != "SCMP_ACT_ALLOW" or (rule.get("includes") or {}).get("caps"): continue
-    for name in rule["names"]:
-        if name == "socket" and not any(a["index"] == 0 and a["op"] == "SCMP_CMP_EQ" and a["value"] in (1, 2, 10, 16) for a in rule.get("args") or []): left.append("socket of any family")
-        if name in ("unshare", "setns", "mount", "clone3", "keyctl", "bpf", "syslog", "pidfd_getfd", "mbind", "set_mempolicy", "fanotify_init", "io_uring_setup", "socketcall"): left.append(name)
-        if name == "clone" and not rule.get("args"): left.append("clone with every flag")
-print("open:", ", ".join(sorted(set(left))) or "none")
-sys.exit(1 if left else 0)
-P
-  try "the filter of the box" works "python3 $W/filter.py $box/filter.json"
-  # 2: how the box that stands was made
-  local name; name=$($pod ps --format '{{.Names}}' | while read -r one; do [ -d "$W/home/jobs/${one#azci-}" ] && echo "$one"; done | head -1)
+  local W=$1 name scope
+  # 2: how the box that stands is held
+  name=$(systemctl --user list-units --plain --no-legend 'azci-*.scope' | awk '{print $1}' | sed 's/[.]scope$//' | while read -r one; do [ -d "$W/home/jobs/${one#azci-}" ] && echo "$one"; done | head -1)
   if [ -z "$name" ]; then echo "WRONG  no box stands: call this while the job \`stays\` runs"; wrong=1; else
-    try "podman keeps no log of the box" works "[ \"\$($pod inspect --format '{{.HostConfig.LogConfig.Type}}' $name)\" = none ]"
-    try "not privileged, no right added, no network" works "[ \"\$($pod inspect --format '{{.HostConfig.Privileged}} {{len .HostConfig.CapAdd}} {{.HostConfig.NetworkMode}}' $name)\" = 'false 0 none' ]"
-    try "limits of memory and processes" works "$pod inspect --format '{{.HostConfig.Memory}} {{.HostConfig.PidsLimit}}' $name | grep -E '^[1-9][0-9]+ [1-9][0-9]*\$'"
+    scope=/sys/fs/cgroup$(systemctl --user show -p ControlGroup --value "$name.scope")
+    try "limits of memory, swap and processes" works "grep -v max $scope/memory.max $scope/pids.max && [ \$(cat $scope/memory.swap.max) = 0 ]"
+    for pid in $(cat "$scope/cgroup.procs"); do
+      # the one that waits for the box is outside of it; all others have walls
+      [ "$(readlink "/proc/$pid/ns/pid" 2> /dev/null)" = "$(readlink /proc/self/ns/pid)" ] && continue
+      try "process $pid of the box: a filter, no rights" works "grep -q '^Seccomp:.*2' /proc/$pid/status && grep -q '^NoNewPrivs:.*1' /proc/$pid/status && ! grep -E '^Cap(Inh|Prm|Eff|Bnd|Amb):' /proc/$pid/status | grep -v '0000000000000000'"
+    done
+    try "the socket of the steps is for this user only" works "[ \$(stat -c %a \"\${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/azci-box\") = 700 ]"
+    try "nothing of the box is mounted outside" refused "grep -F '$W' /proc/self/mountinfo | grep -E 'overlay|proc '"
   fi
-  # 3: the runtime
-  local runtime; runtime=$($pod info --format '{{.Host.OCIRuntime.Name}} {{.Host.CgroupsVersion}} {{.Host.OCIRuntime.Version}}' | head -1)
-  echo "note   runtime, cgroups: $runtime"
   # 4: the machine
   try "the user of azci has no way to root" refused 'id -nG | tr " " "\n" | grep -x -E "sudo|wheel|docker|lxd|libvirt|disk"'
   # a setting of the machine, not of the box
