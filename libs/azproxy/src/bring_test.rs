@@ -132,6 +132,17 @@ fn a_certificate_is_ordered_for_the_network_when_every_server_with_the_site_rene
 }
 
 #[test]
+fn a_step_orders_a_certificate_only_when_the_other_servers_say_the_same() {
+    let step = Step::Have { host: "bank.test".to_string(), version: 7, acme: Some("web2".to_string()) };
+    let with = |acme| Ok(vec![site("bank.test", Some((7, 'a')), None, "auto", acme)]);
+    let asked = |other: bool| certificate_of(&step, &listing(vec![("web2", with(true)), ("web1", with(other)), ("new1", Ok(Vec::new()))]), "new1");
+    let (host, from) = ("bank.test".to_string(), "web2".to_string());
+    assert_eq!(asked(true), Certificate::Order { host: host.clone(), from: from.clone() });
+    assert_eq!(asked(false), Certificate::Ask { host, from, others: vec!["web1".to_string()] });
+    assert_eq!(certificate_of(&Step::Have { host: "bank.test".to_string(), version: 7, acme: None }, &listing(Vec::new()), "new1"), Certificate::Nothing);
+}
+
+#[test]
 fn a_site_with_an_approval_is_brought_only_with_the_one_of_this_computer() {
     let word = format!("{} {} single", root('1'), root('a'));
     let approved = |approval: Option<&str>| SiteInfo { approval: approval.map(str::to_string), ..site("link.test", Some((3, 'c')), Some("https://drive.example.org/l/abc#pk=00"), "auto", false) };

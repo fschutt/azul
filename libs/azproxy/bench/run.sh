@@ -52,35 +52,22 @@ trap end EXIT
 # The site: an app with two pages, which the proxy keeps.
 cp "$HERE/app.py" "$OUT/site/tree/app.py"
 cp "$HERE/app.py" "$OUT/app.py"
-cat > "$OUT/site/sdt.toml" <<T
-format = 2
-min_azproxy = "0.3.0"
-[site]
-name = "Bench"
-hosts = ["$HOST"]
-kind = "wasix"
-[package]
-root = "tree"
-[routes]
-[run]
-module = "files/app.py"
-command = ["python3", "$OUT/app.py"]
-workdir = "/app"
-limits = { concurrency = 2, memory_mb = 512, queue = 64, request_seconds = 30 }
-[run.env]
-PORT = "\${PORT}"
-[[run.mount]]
-guest = "/app"
-from = "tree"
-[app_cache]
-ttl = "1h"
-warm = ["/", "/1k", "/12k", "/200k"]
-max_entry_kb = 1024
-bypass = ["/work"]
-[health]
-path = "/ok"
-expect = [200]
-interval_seconds = 30
+cat > "$OUT/site/azproxy.json" <<T
+{
+  "format": 3,
+  "site": { "name": "Bench", "hosts": ["$HOST"], "kind": "wasix" },
+  "package": { "root": "tree" },
+  "run": {
+    "module": "files/app.py",
+    "command": ["python3", "$OUT/app.py"],
+    "workdir": "/app",
+    "limits": { "concurrency": 2, "memory_mb": 512, "queue": 64, "request_seconds": 30 },
+    "env": { "PORT": "\${PORT}" },
+    "mounts": [{ "guest": "/app", "from": "tree" }]
+  },
+  "app_cache": { "ttl": "1h", "warm": ["/", "/1k", "/12k", "/200k"], "max_entry_kb": 1024, "bypass": ["/work"] },
+  "health": { "path": "/ok", "expect": [200], "interval_seconds": 30 }
+}
 T
 "$BIN/azproxy" package "$OUT/site" "$OUT/site.sdt" > "$OUT/logs/package.txt" 2>&1 || { cat "$OUT/logs/package.txt" >&2; exit 1; }
 if [ ! -d "$ROOT" ]; then

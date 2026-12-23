@@ -272,8 +272,8 @@ impl Renewer<'_> {
             }
         }
         let Decision::Order(why) = decision else { return };
-        if asked {
-            if let Err(failure) = Request::take(site) {
+        if asked || open {
+            if let Err(failure) = if asked { Request::take(site) } else { Request::can_end(site) } {
                 // Not the wait of a person's request but of a failure: a folder that cannot be written would make it a new one at every pass.
                 if !(state.outcome == acme_site::Outcome::Failed && state.next > now) {
                     state.failed(now, &failure.message);

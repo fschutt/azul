@@ -39,7 +39,7 @@ impl Step {
     /// The site whose certificate the authority gave the network and which the new server has to get once all sites are there, and the server
     /// that has it now.
     #[must_use]
-    pub fn certificate(&self) -> Option<(String, String)> {
+    fn certificate(&self) -> Option<(String, String)> {
         match self {
             Step::Push { host, from, acme: true, .. } | Step::Have { host, acme: Some(from), .. } => Some((host.clone(), from.clone())),
             _ => None,
@@ -127,11 +127,31 @@ pub fn plan(listing: &Listing, new: &str, network: &str, kept: &dyn Fn(&str) -> 
     steps
 }
 
+/// What is done about the certificate of a site that was brought.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Certificate {
+    /// The site needs none from the authority.
+    Nothing,
+    /// It is ordered: the host, and a server that has it.
+    Order { host: String, from: String },
+    /// It is not ordered, because `others` do not say what `from` says: the owner decides.
+    Ask { host: String, from: String, others: Vec<String> },
+}
+
+/// What is done about the certificate of the site of `step` on the server `new`. The one way to an order: no step gives its certificate away
+/// without the question whether the other servers say the same.
+#[must_use]
+pub fn certificate_of(step: &Step, listing: &Listing, new: &str) -> Certificate {
+    let Some((host, from)) = step.certificate() else { return Certificate::Nothing };
+    let others = without_authority(listing, new, &host);
+    if others.is_empty() { Certificate::Order { host, from } } else { Certificate::Ask { host, from, others } }
+}
+
 /// The servers of the network, without `new`, that do not say that they renew a certificate of the authority for `host`: they have the site
 /// with another certificate or with none, or they could not be read. The key of a certificate that is ordered goes to every server, so the
 /// word of one that was broken into is not enough for the order of a site that another one has.
 #[must_use]
-pub fn without_authority(listing: &Listing, new: &str, host: &str) -> Vec<String> {
+fn without_authority(listing: &Listing, new: &str, host: &str) -> Vec<String> {
     let renews = |site: &SiteInfo| site.certificate.as_ref().is_some_and(|certificate| certificate.renewal.is_some() && certificate.shares.is_none());
     let others = listing.proxies.iter().filter(|proxy| proxy.proxy != new);
     others.filter(|proxy| proxy.sites.as_ref().map_or(true, |sites| sites.iter().any(|site| site.host == host && !renews(site)))).map(|proxy| proxy.proxy.clone()).collect()

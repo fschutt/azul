@@ -42,5 +42,16 @@ for (const file of files) vm.runInContext(fs.readFileSync(file, "utf8"), context
     await assert.rejects(azl.sql("a"), (error) => error.code === code);
     assert.strictEqual(page.answers.length, 0);
   }
+  // The bar of the page hears of each statement, and that the site stays busy; a page without one works as before.
+  const said = [];
+  window.__azlBusy = { wait: (id) => said.push("wait " + id), done: (id) => said.push("done " + id), busy: (seconds) => said.push("busy " + seconds) };
+  await azl.sql("a");
+  page.answers = [busy(), busy(), busy()];
+  await assert.rejects(azl.sql("a"));
+  page.answers = [reply(403, { error: "AZ_DENIED_HANDLE", message: "no" })];
+  await assert.rejects(azl.sql("a"));
+  const id = (at) => said[at].split(" ")[1];
+  assert.deepStrictEqual(said, ["wait " + id(0), "done " + id(0), "wait " + id(2), "done " + id(2), "busy 2", "wait " + id(5), "done " + id(5)]);
+  assert.strictEqual(new Set([id(0), id(2), id(5)]).size, 3, "each statement has its own number");
   console.log("ok " + files.length);
 })().catch((error) => { console.error(error); process.exit(1); });

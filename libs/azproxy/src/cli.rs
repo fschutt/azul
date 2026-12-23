@@ -1659,12 +1659,16 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
         match done {
             Ok(line) => {
                 say(out, &format!("{line}\n"))?;
-                if let Some((host, from)) = step.certificate() {
-                    let others = crate::bring::without_authority(&listing, new, &host);
-                    if others.is_empty() {
-                        orders.push((host, from));
-                    } else {
-                        say(out, &format!("{host}: no certificate was ordered for {new}: {from} says that it renews one, and {} does not say so. When it is right: azproxy cert {host} --acme --network {network} --accept-terms\n", others.join(", ")))?;
+                match crate::bring::certificate_of(&step, &listing, new) {
+                    crate::bring::Certificate::Nothing => {}
+                    crate::bring::Certificate::Order { host, from } => orders.push((host, from)),
+                    crate::bring::Certificate::Ask { host, from, others } => {
+                        let command = cert_command(home, network, &host)?.join(" ");
+                        say(out, &format!("{host}: no certificate was ordered for {new}: {from} says that it renews one, and {} does not say so. When it is right: azproxy cert {command}\n", others.join(", ")))?;
+                        // The site is there and has no certificate that a browser takes: the install is not done.
+                        if status == exit::OK {
+                            status = exit::TRY_LATER;
+                        }
                     }
                 }
             }
@@ -1717,24 +1721,30 @@ fn bring_certificates(orders: &[(String, String)], new: &str, order: BringOrder<
     Ok(status)
 }
 
+/// The words after `azproxy cert` that order the certificate of `host` for `network`: with `--staging` when this computer has only an account at
+/// the staging service for it.
+#[cfg(feature = "install")]
+fn cert_command(home: &Home, network: &str, host: &str) -> Result<Vec<String>, Failure> {
+    let mut words = vec![host.to_string(), "--acme".to_string(), "--network".to_string(), network.to_string(), "--accept-terms".to_string()];
+    if !acme::account_file(home, network, acme::LETS_ENCRYPT)?.is_file() && acme::account_file(home, network, acme::LETS_ENCRYPT_STAGING)?.is_file() {
+        words.push("--staging".to_string());
+    }
+    Ok(words)
+}
+
 /// The certificate that the authority gave `network` for `host`, on every server of it: the command that the person would type. It reads the
 /// proof and the names from the servers that have them.
 #[cfg(feature = "install")]
 fn bring_certificate(home: &Home, env: &Env, network: &str, host: &str, from: &str, out: &mut dyn Write, err: &mut dyn Write) -> Result<String, Failure> {
     // The account of the network on this computer is the one whose terms were accepted when it was made.
-    let production = acme::account_file(home, network, acme::LETS_ENCRYPT)?.is_file();
-    let staging = acme::account_file(home, network, acme::LETS_ENCRYPT_STAGING)?.is_file();
-    if !production && !staging {
+    if !acme::account_file(home, network, acme::LETS_ENCRYPT)?.is_file() && !acme::account_file(home, network, acme::LETS_ENCRYPT_STAGING)?.is_file() {
         return Ok(format!("{host}: the certificate of {from} comes from an authority account that is not on this computer: azproxy cert {host} --acme --network {network}"));
     }
-    let mut words = vec![host.to_string(), "--acme".to_string(), "--network".to_string(), network.to_string(), "--accept-terms".to_string()];
-    if !production {
-        words.push("--staging".to_string());
-    }
+    let words = cert_command(home, network, host)?;
     let cert = help::find("cert").ok_or_else(|| Failure::usage("cert is no command of this program"))?;
     match cert_acme_command(&args::parse(cert, &words)?, env, out, err)? {
         exit::OK => Ok(format!("{host}: every server of {network} has its certificate")),
-        status => Err(Failure::new(status, "acme", format!("not every server of {network} has it yet: azproxy cert {host} --acme --network {network} --accept-terms"))),
+        status => Err(Failure::new(status, "acme", format!("not every server of {network} has it yet: azproxy cert {}", words.join(" ")))),
     }
 }
 

@@ -1171,6 +1171,32 @@ fn a_request_that_cannot_be_kept_is_not_ordered_at_every_pass() {
     assert_eq!((orders(&authority), said), (1, 1));
 }
 
+#[cfg(unix)]
+#[test]
+fn an_open_request_that_cannot_be_taken_away_orders_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("azproxy-acme-serve");
+    let (proxy, authority) = wildcard_asked(&dir);
+    let site = site_of(&proxy);
+    std::fs::rename(site.acme_now_file(), Request::open_file(&site)).unwrap();
+    let mode = |bits: u32| std::fs::set_permissions(site.state_dir(), std::fs::Permissions::from_mode(bits)).unwrap();
+    mode(0o500);
+    // root may write everywhere
+    if std::fs::write(site.state_dir().join("probe"), "").is_ok() {
+        mode(0o700);
+        return;
+    }
+    let before = orders(&authority);
+    let mut said = 0;
+    for step in 0..5 {
+        said += pass_dns(&proxy, &authority, NOW + 70 + 10 * step, 2).iter().filter(|line| line.contains("the request cannot be kept")).count();
+    }
+    assert_eq!((orders(&authority) - before, said), (0, 1), "each pass would order one, until the limit of the week");
+    mode(0o700);
+    pass_dns(&proxy, &authority, NOW + 70 + 86_400, 2);
+    assert!(orders(&authority) == before + 1 && !Request::is_open(&site), "the folder can be written again");
+}
+
 #[test]
 fn servers_that_failed_at_one_moment_try_again_at_different_ones() {
     let down = |_: &str, _: u64| -> Result<Box<dyn Transport>, String> { Err("connection refused".to_string()) };
