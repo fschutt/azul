@@ -243,6 +243,20 @@ fn a_date_left_out_and_undo() {
     assert!(text(0).contains("EXDATE:20260602T090000") && !text(1).contains("EXDATE"), "{} {}", text(0), text(1));
 }
 
+/// The calendar took no change any more: "Restored" was said, nothing came back and the button was gone.
+#[test]
+fn an_undo_that_is_refused_says_why_and_stays_offered() {
+    let _words = crate::l10n::in_english();
+    let dir = TempDir::create();
+    let mut s = with(&dir.0, entries(2, "a", SERIES));
+    let shown = series(&s);
+    s.undo = Some(crate::Undo::Skipped(shown.clone(), day(2)));
+    crate::chrome::undo(&mut s);
+    assert!(s.undo_offered(), "{:?}", s.notice);
+    assert_ne!(s.notice, crate::l10n::say("azcalendar-restored-event", &[("title", azul_appkit::l10n::Arg::from(shown.title.clone()))]));
+    assert!(steps(&s).is_empty());
+}
+
 #[test]
 fn a_deleted_event_comes_back_with_undo() {
     let dir = TempDir::create();

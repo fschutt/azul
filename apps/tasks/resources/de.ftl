@@ -141,6 +141,8 @@ aztasks-exported = { $count ->
    *[other] { $count } Aufgaben nach { $path } exportiert.
  }
 aztasks-load-failed = Die Aufgaben konnten nicht gelesen werden: { $why }
+aztasks-folder-away = Der Ordner der Aufgaben fehlt: { $why }
+aztasks-open-failed = Die Datei lässt sich nicht öffnen: { $why }
 aztasks-attach-failed = „{ $name }“ konnte nicht angehängt werden: { $why }
 aztasks-files-failed = Das Verschieben oder Löschen der Anhänge ist fehlgeschlagen: { $why }
 aztasks-changes-not-written = { $count ->
