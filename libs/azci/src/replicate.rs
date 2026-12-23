@@ -1749,7 +1749,7 @@ pub fn fetch(names: &[String]) -> Result<(), String> {
     }
     let (setup, say) = (Setup::from_env()?, &mut |line: String| crate::say(&line));
     refresh_list(&setup, say);
-    let guard = guard_by(&setup, tools_list::Rules::of(&crate::settings::load(&crate::job::Store::open_default()?)));
+    let guard = guard_by(&setup, tools_list::Rules::of(&crate::mesh::settings::load(&crate::job::Store::open_default()?)));
     let tools = ensure_with(&setup, &Bundled, names, &guard, say)?;
     for line in tools::table(&tools) {
         crate::say(&line);
