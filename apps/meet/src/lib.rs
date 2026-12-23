@@ -222,7 +222,7 @@ mod l10n;
 mod l10n_tests;
 mod pace;
 mod peer_chat;
-mod mic_state;
+mod device_state;
 mod nav;
 mod notes;
 mod rate;
@@ -233,6 +233,9 @@ mod sample_picture;
 mod share;
 mod speaker;
 mod soundcheck;
+mod record;
+mod record_run;
+mod record_tape;
 mod store;
 mod tiles;
 mod times;
@@ -244,6 +247,7 @@ mod ui_frame;
 mod ui_home;
 mod ui_panels;
 mod ui_parts;
+mod ui_record;
 mod ui_transcribe;
 mod video_wire;
 mod watch;
@@ -305,6 +309,7 @@ use azul::{
 use azul_appkit::{
     azlin_config,
     l10n::{t, t_args, t_text, Arg, Phrase, Text},
+    one_program,
     ui as kit,
 };
 use identity::Describe;
@@ -877,8 +882,10 @@ struct MeetState {
     camera_denied: bool,
     /// The system refused the microphone: the level meter says so instead of sitting at zero.
     mic_denied: bool,
-    /// When it was switched on and heard last (`mic_state.rs`).
-    mic_clock: mic_state::MicClock,
+    /// When it was switched on and heard last (`device_state.rs`).
+    mic_clock: device_state::DeviceClock,
+    /// The same of the camera and its pictures.
+    cam_clock: device_state::DeviceClock,
     /// A still of the test pattern, made once with `pattern_video`: the own camera tile and the
     /// waiting room's preview show it as a camera would show its picture.
     pattern_still: Option<ImageRef>,
@@ -979,6 +986,8 @@ struct MeetState {
     /// This participant's azlin-appkit kit (`make_kit`): the settings page (open or not, its
     /// category) and `meet/settings.json` - the one copy of the settings, which the kit writes.
     kit: RefAny,
+    /// This program alone writes in the data folder; from the start on until the window is up, which keeps it then.
+    holder: Option<one_program::Holder>,
     /// The On-device AI page's state (azlin-appkit `ai_page`): shown in the settings, kept for the whole run.
     ai: RefAny,
     /// AzMeet's settings changed in the kit since they were written last (`save_prefs`).
@@ -1028,6 +1037,15 @@ struct MeetState {
     sound_check_shown: u64,
     /// The transcript of the call: who agreed, the stream that listens, the lines (`transcribe.rs`).
     transcription: transcribe::Transcription,
+    /// The recordings of the call, this device's and the others' (`record.rs`), and the file of this one's (`record_run.rs`).
+    recordings: record::Recordings,
+    writing: Option<record_run::Writing>,
+    /// What a connection did not take of the words about recordings.
+    unsaid: record_run::Unsaid,
+    /// The question about this person's voice that the window shows.
+    question: record_run::Question,
+    /// The recordings that the page of the open room lists.
+    shelf: record_run::Shelf,
     /// The setting "Let others transcribe my voice", and what was answered in each room.
     transcribe_me: bool,
     transcribe_answers: transcribe::Answers,
@@ -1084,6 +1102,7 @@ impl MeetState {
         MeetState {
             ai,
             kit,
+            holder: None,
             prefs_unsaved: false,
             name: name.to_string(),
             endpoint: None,
@@ -1133,7 +1152,8 @@ impl MeetState {
             pattern_video: false,
             camera_denied: false,
             mic_denied: false,
-            mic_clock: mic_state::MicClock::default(),
+            mic_clock: device_state::DeviceClock::default(),
+            cam_clock: device_state::DeviceClock::default(),
             pattern_still: None,
             pattern_clocks: [
                 video_wire::PatternClock::new(video_wire::PATTERN_FPS),
@@ -1204,6 +1224,11 @@ impl MeetState {
             sound_check_ticking: false,
             sound_check_shown: 0,
             transcription: transcribe::Transcription::new(),
+            recordings: record::Recordings::default(),
+            writing: None,
+            shelf: record_run::Shelf::default(),
+            unsaid: record_run::Unsaid::default(),
+            question: record_run::Question::default(),
             transcribe_me: false,
             transcribe_answers: transcribe::Answers::default(),
             notes: write_notes::Notes::default(),
@@ -1324,6 +1349,14 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         s.window_width = info.get_window_width();
     }
     meet_layout(data, &info)
+}
+
+/// The "track" of the camera's pictures that nobody gets: they say that the camera runs, also while no one looks at it.
+const CAMERA_WATCH: u32 = 0xff;
+
+/// The capture consumer behind [`CAMERA_WATCH`], 16 by 9 pixels.
+fn watch_consumer() -> FrameConsumer {
+    feed_consumer(CAMERA_WATCH, 9)
 }
 
 /// The capture consumer cutting `track`'s frames at the `height` rendition (16:9).
@@ -1719,6 +1752,7 @@ fn room_page(s: &MeetState) -> Option<ui::RoomPage> {
         unopened: chat.unopened().texts().iter().map(t_text).collect(),
         key_line,
         notes: write_notes::view(s, id),
+        recordings: s.shelf.of(id),
     })
 }
 
@@ -1848,8 +1882,8 @@ fn snapshot(s: &MeetState) -> ui::CallView {
         speaker_view: s.view == ViewMode::Speaker,
         tone_mic: s.tone_mic,
         pattern_video: s.pattern_video,
-        camera_denied: s.camera_denied,
-        microphone: mic_state::state(s),
+        microphone: device_state::microphone(s),
+        camera: device_state::camera(s),
         pattern_still: s.pattern_still.clone(),
         mirror: s.mirror,
         screen_renditions: my_renditions(s, SCREEN_TRACK),
@@ -1916,6 +1950,7 @@ fn snapshot(s: &MeetState) -> ui::CallView {
         room_title: current_room_title(s),
         link_strength: link_strength_now(s),
         transcribe: transcribe::view(s),
+        recording: record_run::view(s),
     }
 }
 
@@ -2158,7 +2193,7 @@ fn meet_layout(mut data: RefAny, info: &LayoutCallbackInfo) -> Dom {
         let _request = AudioDeviceList::enumerate(data.clone(), on_devices_enumerated);
     }
     let window = ui_frame::window_of(view.frame.form, info);
-    let geometry = place_tiles(&mut data, &view, &window);
+    let geometry = place_tiles(&mut data, &view, &ui_record::below(&view.recording, &window));
     ui_frame::window(&view, &data, &kit_ref, &ACTIONS, &window, &geometry)
 }
 
@@ -2185,7 +2220,12 @@ extern "C" fn send_feed_frame(
 ) -> Update {
     if let Some(mut s) = data.downcast_mut::<MeetState>() {
         let (track, height) = consumer_stream(frame.consumer.id);
-        send_video(&mut s, track, height, frame.frame);
+        if track == CAMERA_WATCH {
+            let now = now_ms(&s);
+            s.cam_clock.heard(now);
+        } else {
+            send_video(&mut s, track, height, frame.frame);
+        }
     }
     Update::DoNothing
 }
@@ -2256,17 +2296,9 @@ fn apply_link_event(s: &mut MeetState, event: &IrohEvent) -> bool {
             }
             s.pending.retain(|p| p.handle != event.peer);
             let direct_changed = direct_call::on_disconnected(s, event.peer);
-            let Some(pos) = s.remotes.iter().position(|r| r.handle == event.peer) else {
+            let Some(gone) = forget_peer(s, event.peer) else {
                 return direct_changed;
             };
-            let gone = s.remotes.remove(pos);
-            drop_audio(s, Some(gone.key));
-            s.speaker.forget(gone.key);
-            forget_relaying(s, &gone);
-            // Dial again on the next poll if the peer is still listed.
-            if let Some(room) = s.room.as_mut() {
-                room.dialed.remove(&gone.node_id);
-            }
             eprintln!(
                 "[azmeet] {}: {} disconnected: {}",
                 s.name,
@@ -2333,6 +2365,9 @@ fn replay_held(s: &mut MeetState, conn: u64, bytes: &[u8]) -> bool {
     if let Some(kind) = transcript::decode_consent(bytes) {
         return transcribe::on_consent(s, sender, kind);
     }
+    if let Some(changed) = record_run::on_message(s, sender, bytes) {
+        return changed;
+    }
     match video_wire::decode_message(bytes) {
         Some(Message::Control(control)) => apply_video_control(s, conn, sender, None, control),
         Some(Message::Packet(..)) => false,
@@ -2376,10 +2411,39 @@ fn refuse_second_connection(s: &MeetState, handle: u64, node_id: &str) {
     }
 }
 
+/// The peer behind connection `handle` is in the call no more: its sound, its place as the speaker and what this side relays for it.
+fn forget_peer(s: &mut MeetState, handle: u64) -> Option<Remote> {
+    let pos = s.remotes.iter().position(|r| r.handle == handle)?;
+    let gone = s.remotes.remove(pos);
+    drop_audio(s, Some(gone.key));
+    s.speaker.forget(gone.key);
+    forget_relaying(s, &gone);
+    // Dial again on the next poll if the peer is still listed.
+    if let Some(room) = s.room.as_mut() {
+        room.dialed.remove(&gone.node_id);
+    }
+    Some(gone)
+}
+
+/// Somebody who calls again before the end of their first connection was noticed (a direct call) is in the call once: the new
+/// connection takes the place of the old one, whose end would else be taken for the end of the new one.
+fn end_older_connections(s: &mut MeetState, handle: u64, node_id: &str) {
+    let older: Vec<u64> = s.remotes.iter().filter(|r| r.handle != handle && r.node_id == node_id).map(|r| r.handle).collect();
+    for old in older {
+        eprintln!("[azmeet] {}: {} is here again, the older connection ends", s.name, short_id(node_id));
+        direct_call::on_disconnected(s, old);
+        forget_peer(s, old);
+        if let Some(endpoint) = s.endpoint.as_ref() {
+            endpoint.disconnect(old);
+        }
+    }
+}
+
 /// The peer `node_id` behind connection `handle` is in the call: its state, what this side codes,
 /// and a new report for everyone.
 fn accept_peer(s: &mut MeetState, handle: u64, node_id: String) -> bool {
     eprintln!("[azmeet] {}: connected to {}", s.name, short_id(&node_id));
+    end_older_connections(s, handle, &node_id);
     s.link_status = format!("connected to {}", short_id(&node_id));
     if !s.remotes.iter().any(|r| r.handle == handle) {
         s.remotes.push(Remote::new(handle, node_id));
@@ -2390,6 +2454,10 @@ fn accept_peer(s: &mut MeetState, handle: u64, node_id: String) -> bool {
     send_state(s, &[handle]);
     // Whether this person lets the peer transcribe their voice (a peer that hears nothing never does).
     transcribe::send_consent(s, &[handle]);
+    // Nobody is recorded by surprise: who joins while this device records hears so and is asked.
+    if let Some(key) = s.remotes.iter().find(|r| r.handle == handle).map(|r| r.key) {
+        record_run::connected(s, handle, key);
+    }
     // What this side decodes and encodes; until the peer's answer arrives it gets JPEG.
     send_caps(s, &[handle]);
     // The new peer's tiles change what this side shows: everyone hears the new report.
@@ -3215,7 +3283,9 @@ fn start_rooms(worker: String, from: &str) {
         "AZMEET_TRANSPORT {}",
         rooms::transport_label(&relay, relay_only())
     );
+    let holder = files_root().and_then(|root| one_program::hold_or_end("AzMeet", root, "meet"));
     let mut me = MeetState::new(&name, make_kit());
+    me.holder = holder;
     let room = room_at_start(worker.clone(), relay.clone(), from);
     if worker.is_empty() {
         me.notice = no_server_notice();

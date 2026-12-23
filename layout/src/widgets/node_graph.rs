@@ -8,8 +8,7 @@
 //! - [`NodeTypeInfo`] / [`InputOutputInfo`] — metadata describing node types and their I/O ports
 //! - [`NodeGraphCallbacks`] — user-provided callbacks for add, remove, drag, connect, etc.
 //!
-//! **Known limitation:** Connection curves between nodes are currently not rendered
-//! (`draw_connection` returns a null image pending `RenderImageCallbackInfo` support).
+//! A wire between two nodes is five straight pieces (`wire_corners`): a drag moves and stretches them, and draws nothing anew.
 
 use alloc::vec::Vec;
 use core::fmt;
@@ -20,11 +19,8 @@ use azul_core::{
     dom::{Dom, EventFilter, HoverEventFilter, IdOrClass, IdOrClass::Class, IdOrClassVec, TabIndex},
     events::FocusEventFilter,
     geom::{LogicalPosition, LogicalRect, LogicalSize, PhysicalSizeU32},
-    gl::Texture,
     menu::{Menu, MenuItem, StringMenuItem},
     refany::{OptionRefAny, RefAny},
-    resources::{ImageRef, RawImageFormat},
-    svg::{SvgPath, SvgPathElement, SvgStrokeStyle, TessellatedGPUSvgNode},
     window::CursorPosition::InWindow,
 };
 use azul_css::css::BoxOrStatic;
@@ -3376,12 +3372,9 @@ fn render_connections(
                     }
                 }
 
-                let cld_refany = RefAny::new(cld);
-                let connection_div = Dom::create_image(ImageRef::callback(
-                    draw_connection as usize,
-                    cld_refany.clone(),
-                ))
-                .with_dataset(Some(cld_refany).into())
+                let connection_div = Dom::create_div()
+                .with_children(wire_dom(&rect, &cld))
+                .with_dataset(Some(RefAny::new(cld)).into())
                 .with_css_props(
                     vec![
                         CssPropertyWithConditions::simple(CssProperty::Transform(
@@ -3417,7 +3410,7 @@ fn render_connections(
 
                 children.push(
                     Dom::create_div()
-                        .with_css("flex-grow: 1; position: absolute; overflow: hidden;")
+                        .with_css("flex-grow: 1; position: absolute;")
                         .with_children(vec![connection_div].into())
                         .with_key(connection_key(&cld)),
                 );
@@ -3427,23 +3420,112 @@ fn render_connections(
         })
 }
 
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // bounded layout/render numeric
-                                                                   // cast
-extern "C" fn draw_connection(mut refany: RefAny, _info: ()) -> ImageRef {
-    // RenderImageCallbackInfo not available in memtest
-    // let size = info.get_bounds().get_physical_size();
-    let size = LogicalSize {
-        width: 100.0,
-        height: 100.0,
-    };
+/// How thick a wire is, px.
+const WIRE_WIDTH: f32 = 2.0;
+/// How long each piece of a wire is built, px: its transform stretches it to the length it has, so a drag writes no layout property.
+const WIRE_PIECE: f32 = 100.0;
+/// How far a wire leads straight out of a port at least before it turns, px.
+const WIRE_STUB: f32 = 20.0;
+/// How far below the top of its dot a wire meets a port, px: the middle, on a whole pixel, so that a wire of 2 px is sharp.
+const WIRE_PORT: f32 = 7.0;
 
-    // Cannot call draw_connection_inner without RenderImageCallbackInfo
-    ImageRef::null_image(
-        size.width as usize,
-        size.height as usize,
-        RawImageFormat::R8,
-        Vec::new(),
-    )
+/// Which way a piece of a wire runs. Its transform stretches it along its run alone: its thickness stays.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+enum WireRun {
+    Level,
+    Upright,
+}
+
+/// The pieces of a wire, from the output port to the input port.
+const WIRE_RUNS: [WireRun; 5] = [
+    WireRun::Level,
+    WireRun::Upright,
+    WireRun::Level,
+    WireRun::Upright,
+    WireRun::Level,
+];
+
+/// The two ends and the four corners of a wire in its own rect (`size` and the swap flags of [`connection_rect`]), from the output port
+/// to the input port.
+///
+/// It leaves the output to the right and comes to the input from the left. When the input is to the right, it turns halfway between
+/// them, and the middle piece has no length. Else it leads out of each port by [`WIRE_STUB`] and runs back halfway between their heights.
+/// The dot of the upper port stands at the top of the rect, the one of the lower port at its bottom.
+fn wire_corners(size: LogicalSize, swap_vert: bool, swap_horz: bool) -> [LogicalPosition; 6] {
+    let finite = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
+    let (w, h) = (finite(size.width), finite(size.height));
+    let (top, bottom) = (WIRE_PORT, h - CONNECTION_DOT_HEIGHT + WIRE_PORT);
+    let (x_out, x_in) = if swap_horz { (w, 0.0) } else { (0.0, w) };
+    let (y_out, y_in) = if swap_vert { (top, bottom) } else { (bottom, top) };
+    let lead = f32::max((x_in - x_out) / 2.0, WIRE_STUB);
+    let halfway = f32::midpoint(y_out, y_in);
+    [
+        (x_out, y_out),
+        (x_out + lead, y_out),
+        (x_out + lead, halfway),
+        (x_in - lead, halfway),
+        (x_in - lead, y_in),
+        (x_in, y_in),
+    ]
+    .map(|(x, y)| LogicalPosition { x, y })
+}
+
+/// The `transform` of each piece of a wire ([`WIRE_RUNS`]) in the wire's rect: what the builder declares and what a step of a node drag
+/// writes, so the wire stands where the next build puts it.
+///
+/// A scale acts about the centre of a box, so the middle of the piece is laid on the middle between its two corners. Each piece reaches
+/// half a [`WIRE_WIDTH`] past both, which fills the corners.
+fn wire_piece_transforms(size: LogicalSize, swap_vert: bool, swap_horz: bool) -> [CssProperty; 5] {
+    let corners = wire_corners(size, swap_vert, swap_horz);
+    core::array::from_fn(|i| {
+        let (from, to) = (corners[i], corners[i + 1]);
+        let middle = (f32::midpoint(from.x, to.x), f32::midpoint(from.y, to.y));
+        let stretch = |length: f32| PercentageValue::new((length.abs() + WIRE_WIDTH) / WIRE_PIECE * 100.0);
+        let (built, stretch) = match WIRE_RUNS[i] {
+            WireRun::Level => ((WIRE_PIECE, WIRE_WIDTH), StyleTransform::ScaleX(stretch(to.x - from.x))),
+            WireRun::Upright => ((WIRE_WIDTH, WIRE_PIECE), StyleTransform::ScaleY(stretch(to.y - from.y))),
+        };
+        CssProperty::transform(
+            vec![
+                StyleTransform::Translate(StyleTransformTranslate2D {
+                    x: PixelValue::px(middle.0 - built.0 / 2.0),
+                    y: PixelValue::px(middle.1 - built.1 / 2.0),
+                }),
+                stretch,
+            ]
+            .into(),
+        )
+    })
+}
+
+/// The pieces of the wire `wire`, drawn in `rect`.
+fn wire_dom(rect: &LogicalRect, wire: &ConnectionLocalDataset) -> azul_core::dom::DomVec {
+    let transforms = wire_piece_transforms(rect.size, wire.swap_vert, wire.swap_horz);
+    WIRE_RUNS
+        .into_iter()
+        .zip(transforms)
+        .map(|(run, transform)| {
+            let (width, height) = match run {
+                WireRun::Level => (WIRE_PIECE, WIRE_WIDTH),
+                WireRun::Upright => (WIRE_WIDTH, WIRE_PIECE),
+            };
+            Dom::create_div().with_css_props(
+                vec![
+                    CssPropertyWithConditions::simple(CssProperty::position(LayoutPosition::Absolute)),
+                    CssPropertyWithConditions::simple(CssProperty::const_top(LayoutTop::const_px(0))),
+                    CssPropertyWithConditions::simple(CssProperty::const_left(LayoutLeft::const_px(0))),
+                    CssPropertyWithConditions::simple(CssProperty::Width(LayoutWidthValue::Exact(LayoutWidth::Px(PixelValue::px(width))))),
+                    CssPropertyWithConditions::simple(CssProperty::Height(LayoutHeightValue::Exact(LayoutHeight::Px(PixelValue::px(height))))),
+                    CssPropertyWithConditions::simple(CssProperty::background_content(
+                        vec![StyleBackgroundContent::Color(wire.color)].into(),
+                    )),
+                    CssPropertyWithConditions::simple(transform),
+                ]
+                .into(),
+            )
+        })
+        .collect::<Vec<_>>()
+        .into()
 }
 
 const NODE_WIDTH: f32 = 250.0;
@@ -3870,11 +3952,11 @@ fn container_props(
 ///
 /// Not the box's `width` and `height`: two layout properties per connection
 /// per mouse move, each a relayout of the window. The box keeps the size it
-/// was built with until the graph is built again, and nothing reads that size
-/// as long as [`draw_connection`] draws nothing: a connection's nodes carry
-/// no callback (nothing is hit-tested on them), and [`connection_rect`], the cull
-/// test and the builder read the graph, not the DOM. Once connections are
-/// drawn their size has to follow a drag - when the drag ends, not per move.
+/// was built with until the graph is built again, and nothing reads that size:
+/// the pieces of the wire follow by their own transforms
+/// ([`wire_piece_transforms`]), a connection's nodes carry no callback (nothing
+/// is hit-tested on them), and [`connection_rect`], the cull test and the builder
+/// read the graph, not the DOM.
 #[allow(clippy::float_cmp)] // intentional exact compare: at scale 1 the transform carries no scale
 fn connection_drag_writes(
     graph: &NodeGraph,
@@ -3978,8 +4060,8 @@ extern "C" fn nodegraph_set_active_node(mut refany: RefAny, _info: CallbackInfo)
 ///
 /// A3-solver-35b: what is cleared is what the gesture wrote on. A pan (`panned`) wrote on
 /// the two containers when they carry the offset (`pan`), two clears; a node drag
-/// (`node_dragged`) wrote on node boxes and wires, and so did a pan that moved every box
-/// itself ([`PanMode::Nodes`]): one clear per node box and wire.
+/// (`node_dragged`) wrote on node boxes, wires and the pieces of the wires; a pan that moved
+/// every box itself ([`PanMode::Nodes`]) on node boxes and wires: one clear for each.
 fn release_gesture_transforms(
     info: &mut CallbackInfo,
     graph_box: azul_core::dom::DomNodeId,
@@ -4000,7 +4082,15 @@ fn release_gesture_transforms(
         let mut next = info.get_first_child(connections);
         while let Some(holder) = next {
             next = info.get_next_sibling(holder);
-            written.extend(info.get_first_child(holder));
+            let Some(wire) = info.get_first_child(holder) else {
+                continue;
+            };
+            written.push(wire);
+            let mut piece = if node_dragged { info.get_first_child(wire) } else { None };
+            while let Some(node) = piece {
+                piece = info.get_next_sibling(node);
+                written.push(node);
+            }
         }
         if let Some(nodes) = nodes {
             let mut next = info.get_first_child(nodes);
@@ -4198,6 +4288,14 @@ extern "C" fn nodegraph_drag_graph_or_nodes(mut refany: RefAny, mut info: Callba
                     connection_drag_writes(&refany.node_graph, &new_rect, refany.pan)
                 {
                     info.set_css_property(first_child, property);
+                }
+                let mut piece = info.get_first_child(first_child);
+                for transform in wire_piece_transforms(new_rect.size, swap_vert, swap_horz) {
+                    let Some(node) = piece else {
+                        break;
+                    };
+                    info.set_css_property(node, transform);
+                    piece = info.get_next_sibling(node);
                 }
             }
 
@@ -4945,7 +5043,10 @@ mod autotest_generated {
     };
     use rust_fontconfig::FcFontCache;
 
-    use super::*;
+    use super::{
+        audit_a3_solver_tests::{graph_of, wire},
+        *,
+    };
     #[cfg(feature = "icu")]
     use crate::icu::IcuLocalizerHandle;
     use crate::{
@@ -6779,50 +6880,81 @@ mod autotest_generated {
     }
 
     // ==================================================================
-    // 11. draw_connection
+    // 11. The wires
     // ==================================================================
 
-    #[test]
-    fn draw_connection_returns_a_fixed_100x100_null_image() {
-        // The real curve rendering is stubbed out pending `RenderImageCallbackInfo`;
-        // until then the size is a constant and must not depend on the payload.
-        let img = draw_connection(RefAny::new(connection(N1, 0, N3, 0)), ());
-        assert_eq!(img.get_size().width, 100.0);
-        assert_eq!(img.get_size().height, 100.0);
+    /// Where the piece `at` of a wire is painted in the wire's rect under `transform`: the scale acts about the centre of its box.
+    fn painted(at: usize, transform: &CssProperty) -> LogicalRect {
+        let CssProperty::Transform(value) = transform else { panic!("a transform: {transform:?}") };
+        let (built, along) = match WIRE_RUNS[at] {
+            WireRun::Level => ((WIRE_PIECE, WIRE_WIDTH), (1.0, 0.0)),
+            WireRun::Upright => ((WIRE_WIDTH, WIRE_PIECE), (0.0, 1.0)),
+        };
+        let (moved, scale) = match value.get_property().expect("a value").as_ref() {
+            [StyleTransform::Translate(t), StyleTransform::ScaleX(p)] if along.0 == 1.0 => (t, p.normalized()),
+            [StyleTransform::Translate(t), StyleTransform::ScaleY(p)] if along.1 == 1.0 => (t, p.normalized()),
+            other => panic!("a piece is moved, and stretched along its run alone: {other:?}"),
+        };
+        let size = LogicalSize {
+            width: if along.0 == 1.0 { built.0 * scale } else { built.0 },
+            height: if along.1 == 1.0 { built.1 * scale } else { built.1 },
+        };
+        LogicalRect {
+            origin: LogicalPosition {
+                x: moved.x.number.get() + (built.0 - size.width) / 2.0,
+                y: moved.y.number.get() + (built.1 - size.height) / 2.0,
+            },
+            size,
+        }
     }
 
+    fn near(a: f32, b: f32) -> bool {
+        (a - b).abs() < 0.02
+    }
+
+    /// Node 2 beside, above, below and behind node 1, near and far.
     #[test]
-    fn draw_connection_ignores_a_payload_of_the_wrong_type() {
-        for payload in [
-            RefAny::new(1_u16),
-            RefAny::new(0_u8),
-            RefAny::new(String::new()),
-        ] {
-            let img = draw_connection(payload, ());
-            assert_eq!(img.get_size().width, 100.0);
+    fn a_wire_runs_from_port_to_port_in_pieces_that_meet_and_keep_their_thickness() {
+        for (x, y) in [(600.0, 300.0), (600.0, -300.0), (-600.0, 300.0), (-600.0, -300.0), (600.0, 0.0), (260.0, 5.0), (0.0, 0.0)] {
+            let mut g = graph_of(&[(0.0, 0.0), (x, y)]);
+            wire(&mut g, 1, 2);
+            let (cld, rect) = drawn_connections(&g, &GraphIndex::of(&g))[0];
+            let corners = wire_corners(rect.size, cld.swap_vert, cld.swap_horz);
+            let port = V_OFFSET + WIRE_PORT;
+            let on_graph = |p: LogicalPosition| (rect.origin.x + p.x, rect.origin.y + p.y);
+            assert_eq!(on_graph(corners[0]), (NODE_WIDTH, port), "the output of node 1, node 2 at {x}, {y}");
+            assert_eq!(on_graph(corners[5]), (x, y + port), "the input of node 2 at {x}, {y}");
+            assert!(corners[1].x - corners[0].x >= WIRE_STUB && corners[5].x - corners[4].x >= WIRE_STUB, "out to the right, in from the left");
+            for (at, transform) in wire_piece_transforms(rect.size, cld.swap_vert, cld.swap_horz).iter().enumerate() {
+                let (from, to, piece) = (corners[at], corners[at + 1], painted(at, transform));
+                let half = WIRE_WIDTH / 2.0;
+                assert!(
+                    near(piece.origin.x, from.x.min(to.x) - half)
+                        && near(piece.origin.y, from.y.min(to.y) - half)
+                        && near(piece.size.width, (to.x - from.x).abs() + WIRE_WIDTH)
+                        && near(piece.size.height, (to.y - from.y).abs() + WIRE_WIDTH),
+                    "node 2 at {x}, {y}: piece {at} from {from:?} to {to:?} is painted {piece:?}"
+                );
+            }
         }
     }
 
     #[test]
-    fn draw_connection_does_not_consume_or_corrupt_its_payload() {
-        let cld = RefAny::new(connection(N1, 2, N3, 5));
-        let _ = draw_connection(cld.clone(), ());
-        let _ = draw_connection(cld.clone(), ());
-
-        let mut probe = cld.clone();
-        let read_back = probe
-            .downcast_ref::<ConnectionLocalDataset>()
-            .expect("payload must still be downcastable after the callback ran");
-        assert_eq!(read_back.out_idx, 2);
-        assert_eq!(read_back.in_idx, 5);
+    fn nothing_cuts_a_wire_that_leaves_the_rect_it_was_built_in() {
+        let mut g = graph();
+        g.connect_input_output(N3, 0, N1, 0).expect("N1 -> N3");
+        let wires = render_connections(&g, &GraphIndex::of(&g), marker(), None, PanMode::Containers);
+        let holder = &wires.children.as_ref()[0];
+        assert!(!format!("{:?}", holder.root).to_lowercase().contains("overflow"));
+        assert_eq!(holder.children.as_ref()[0].children.len(), WIRE_RUNS.len());
     }
 
     #[test]
-    fn draw_connection_returns_distinct_image_handles_per_call() {
-        let cld = RefAny::new(connection(N1, 0, N3, 0));
-        let a = draw_connection(cld.clone(), ());
-        let b = draw_connection(cld.clone(), ());
-        assert_ne!(a, b, "each call must mint a fresh ImageRef id");
+    fn a_wire_with_an_end_nowhere_stays_finite() {
+        for size in [(f32::INFINITY, f32::NAN), (f32::NAN, f32::NEG_INFINITY), (-5.0, 0.0)] {
+            let size = LogicalSize { width: size.0, height: size.1 };
+            assert!(wire_corners(size, true, true).iter().all(|p| p.x.is_finite() && p.y.is_finite()), "{size:?}");
+        }
     }
 
     // ==================================================================
@@ -7039,9 +7171,9 @@ mod autotest_generated {
 
         for (mode, pan, cleared) in [
             (PanMode::Containers, true, 2),
-            (PanMode::Containers, false, boxes + wires),
+            (PanMode::Containers, false, boxes + wires + wires * WIRE_RUNS.len()),
             (PanMode::Nodes, true, boxes + wires),
-            (PanMode::Nodes, false, boxes + wires),
+            (PanMode::Nodes, false, boxes + wires + wires * WIRE_RUNS.len()),
         ] {
             let gd = graph_dataset_as(&g, mode);
             {
@@ -7148,8 +7280,8 @@ mod autotest_generated {
                 assert_eq!(update, Update::DoNothing, "pan {pan}: a graph shown whole needs no rebuild");
                 assert_eq!(
                     changes.len(),
-                    boxes + wires,
-                    "pan {pan}, button down before {was_down}: one clear per box and wire"
+                    boxes + wires + if pan { 0 } else { wires * WIRE_RUNS.len() },
+                    "pan {pan}, button down before {was_down}: one clear per box, wire and piece that was written"
                 );
                 for change in &changes {
                     let clears = matches!(
@@ -7352,10 +7484,12 @@ mod autotest_generated {
             let moved = dataset_graph(&gd);
             let node = moved.nodes.as_ref()[1].node.position;
             assert_eq!((node.x, node.y), (10.0, 495.0), "{mode:?}: the model takes the step");
-            transform_writes(changes)
+            let (boxes, pieces): (Vec<_>, Vec<_>) = transform_writes(changes)
                 .into_iter()
                 .map(|write| write.1)
-                .collect::<Vec<_>>()
+                .partition(|write| matches!(write.as_slice(), [CssProperty::Transform(t)] if t.get_property().is_some_and(|t| t.as_ref().len() == 1)));
+            assert_eq!(pieces.len(), 2 * WIRE_RUNS.len(), "{mode:?}: the pieces of the two wires follow");
+            boxes
         };
         assert_eq!(
             dragged(PanMode::Containers),
@@ -8427,7 +8561,7 @@ mod audit_a3_solver_tests {
     /// A graph of one node type (one input and one output of one port type,
     /// no field: a node's box is bound by 250 x 136 px) with a node at each
     /// of `at`, ids from 1.
-    fn graph_of(at: &[(f32, f32)]) -> NodeGraph {
+    pub(super) fn graph_of(at: &[(f32, f32)]) -> NodeGraph {
         let mut g = NodeGraph {
             node_types: vec![NodeTypeIdInfoMap {
                 node_type_id: KIND,
@@ -8470,7 +8604,7 @@ mod audit_a3_solver_tests {
     }
 
     /// Wires output 0 of node `from` to input 0 of node `to`.
-    fn wire(g: &mut NodeGraph, from: u64, to: u64) {
+    pub(super) fn wire(g: &mut NodeGraph, from: u64, to: u64) {
         g.connect_input_output(
             NodeGraphNodeId { inner: to },
             0,
@@ -8637,8 +8771,8 @@ mod audit_a3_solver_tests {
 
     /// A3-solver-35c. A step of a node drag wrote three properties on every
     /// connection of the dragged node, `width` and `height` among them: two
-    /// relayouts of the window per connection per mouse move, for a box
-    /// nothing is drawn in. It writes the `transform` alone.
+    /// relayouts of the window per connection per mouse move. It writes the
+    /// `transform` of the box and of the pieces of the wire alone.
     ///
     /// Mutation: the `width` / `height` of the box pushed onto the list again
     /// makes it 3 writes, 2 of them layout properties.
@@ -8653,6 +8787,8 @@ mod audit_a3_solver_tests {
             assert_eq!(drawn.len(), 1, "harness: the wire is drawn");
             let writes = connection_drag_writes(&g, &drawn[0].1, PanMode::Containers);
             assert_eq!(writes.len(), 1, "scale {scale}: one write a connection a step");
+            let (cld, rect) = drawn[0];
+            let writes = [writes, wire_piece_transforms(rect.size, cld.swap_vert, cld.swap_horz).to_vec()].concat();
             let batch: CssPropertyVec = writes.clone().into();
             assert!(
                 !crate::callbacks::css_properties_need_relayout(&batch),
@@ -9335,6 +9471,61 @@ mod audit_a3_solver_tests {
         g
     }
 
+    /// The wire of [`three_nodes`] leaves node 1 at (270, 30 + 71 + 7) and meets node 2 at (320, 60 + 71 + 7): it is level at y = 108
+    /// and 138 and upright at x = 295, 2 px thick. A drag of node 2 by (15, 60) then writes on the boxes and pieces what the builder would
+    /// have declared there: the frame is the one of the graph built with node 2 at (335, 120).
+    #[cfg(feature = "cpurender")]
+    #[test]
+    fn a_wire_is_seen_and_a_drag_paints_it_where_the_next_build_does() {
+        let g = three_nodes();
+        let mut lw = window_of(&g, PanMode::Containers);
+        let colour = |frame: &crate::cpurender::AzulPixmap, x: usize, y: usize| {
+            let at = (y * frame.width as usize + x) * 4;
+            <[u8; 4]>::try_from(&frame.data()[at..at + 4]).expect("a pixel")
+        };
+        let at_rest = frame_of(&lw);
+        for (x, y) in [(290, 108), (294, 115), (295, 123), (300, 138)] {
+            assert_eq!(colour(&at_rest, x, y), [1, 2, 3, 255], "the wire at ({x}, {y})");
+        }
+        for (x, y) in [(280, 104), (290, 123), (300, 123), (310, 142)] {
+            assert_ne!(colour(&at_rest, x, y), [1, 2, 3, 255], "beside the wire at ({x}, {y})");
+        }
+
+        let mut moved = g.clone();
+        moved.nodes.as_mut()[1].node.position = NodeGraphNodePosition { x: 335.0, y: 120.0 };
+        let (cld, rect) = drawn_connections(&moved, &GraphIndex::of(&moved))[0];
+        let node_box = nodes_of_class(&lw, "node_graph_node")[1];
+        let container = nodes_of_class(&lw, "nodegraph-connections-container")[0];
+        let (wire_box, pieces) = {
+            let hierarchy = lw.layout_results[&azul_core::dom::DomId::ROOT_ID].styled_dom.node_hierarchy.as_container();
+            let first = |n: azul_core::dom::NodeId| hierarchy[n].first_child_id(n).expect("harness: a child");
+            let wire_box = first(first(container));
+            let pieces: Vec<_> = core::iter::successors(Some(first(wire_box)), |n| hierarchy[*n].next_sibling_id()).collect();
+            (wire_box, pieces)
+        };
+        assert_eq!(pieces.len(), WIRE_RUNS.len());
+        let to_node = CssProperty::transform(
+            vec![StyleTransform::Translate(StyleTransformTranslate2D { x: PixelValue::px(335.0), y: PixelValue::px(120.0) })].into(),
+        );
+        let mut writes = vec![(node_box, to_node)];
+        writes.extend(connection_drag_writes(&moved, &rect, PanMode::Containers).into_iter().map(|p| (wire_box, p)));
+        writes.extend(pieces.into_iter().zip(wire_piece_transforms(rect.size, cld.swap_vert, cld.swap_horz)));
+        for (node_id, transform) in writes {
+            let tier = lw
+                .apply_content_change(crate::overlay::ContentChange::NodeCss {
+                    dom_id: azul_core::dom::DomId::ROOT_ID,
+                    node_id,
+                    props: vec![transform],
+                    override_only: false,
+                })
+                .tier;
+            assert_eq!(tier, crate::overlay::ContentDirtyTier::Paint, "a step of a drag is a value, not a layout");
+        }
+        let dragged = frame_of(&lw);
+        assert_eq!(differing(&dragged, &frame_of(&window_of(&moved, PanMode::Containers))), 0);
+        assert_eq!(colour(&dragged, 302, 138), [1, 2, 3, 255], "upright at x = 302.5 now");
+    }
+
     /// A3-solver-35b, the picture and the hits (the CPU renderer and the hit tester, the
     /// product path: a laid-out window, its backend, its tester).
     ///
@@ -9432,8 +9623,7 @@ mod audit_a3_solver_tests {
     /// it is painted now.
     ///
     /// Mutation: a pan that writes one container only (the nodes') leaves the wires
-    /// behind - nothing to see while wires are not drawn, so the tier and the picture
-    /// are checked per write: each of the two writes must be a paint, not a layout.
+    /// behind. The tier is checked per write: each of the two must be a paint, not a layout.
     #[cfg(feature = "cpurender")]
     #[test]
     fn a_pan_written_on_the_two_containers_paints_the_graph_built_at_that_offset() {

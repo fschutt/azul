@@ -544,7 +544,7 @@ struct Photo {
 
 /// Something that several pictures share: takes a part of it when there is as much.
 fn takes(left: &AtomicU64, bytes: usize) -> Taken {
-    match left.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(bytes as u64)) {
+    match left.try_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(bytes as u64)) {
         Ok(_) => Taken::In,
         Err(_) => Taken::NoRoom,
     }

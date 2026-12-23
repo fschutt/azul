@@ -259,6 +259,9 @@ impl Service {
         if members.iter().any(|m| !self.rows.contains_key(m)) {
             return reply(400, json!({ "error": "unknown_recipient" }));
         }
+        if epoch > self.keys.iter().filter_map(|k| k["epoch"].as_u64()).max().unwrap_or(0) + 1000 {
+            return reply(400, json!({ "error": "invalid_key" }));
+        }
         for e in body["envelopes"].as_array().unwrap() {
             let sealed = text_of(e, "sealed").unwrap();
             if sealed.len() > limits::SEALED_CHARS {

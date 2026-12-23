@@ -443,7 +443,7 @@ fn preview(view: &CallView, data: &RefAny, actions: &Actions, r: Rect) -> Dom {
     if listening && !view.tone_mic {
         column.add_child(ui::microphone(view, data));
     }
-    if listening || view.microphone == crate::mic_state::MicState::NotAllowed {
+    if listening || view.microphone == crate::device_state::DeviceState::NotAllowed {
         column.add_child(Dom::create_div().with_css("width: 100%; max-width: 360px;").with_child(ui::level_meter(view, data)));
     }
     column
@@ -638,8 +638,11 @@ fn room_side(page: &RoomPage, data: &RefAny, actions: &Actions, phone: bool, lea
     let side = Dom::create_div()
         .with_id(ids::ROOM_FACTS)
         .with_css(format!("display: flex; flex-direction: column; overflow-y: auto; box-sizing: border-box; {place}").as_str());
-    side.with_child(ui::room_facts(page, data, actions, phone, leaving))
-        .with_child(Dom::create_div().with_css(pad).with_child(ui::participants(page, data, actions)))
+    let mut side = side.with_child(ui::room_facts(page, data, actions, phone, leaving));
+    if let Some(shelf) = crate::ui_record::shelf(&page.recordings, data) {
+        side.add_child(shelf);
+    }
+    side.with_child(Dom::create_div().with_css(pad).with_child(ui::participants(page, data, actions)))
         .with_child(Dom::create_div().with_css(pad).with_child(ui::security(page)))
 }
 

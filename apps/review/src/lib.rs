@@ -144,6 +144,7 @@ pub mod review_session;
 pub mod seen_watch;
 pub mod session;
 pub mod session_io;
+pub mod session_merge;
 pub mod slash;
 pub mod speech_gate;
 pub mod standby;
@@ -856,6 +857,19 @@ impl AppState {
     }
 
     /// Every conversation of the open file has its chip (a file was opened, an archive came back).
+    /// The note `id` is taken away: what listens or works on it stops, and its chip and its popover go with it.
+    pub(crate) fn note_gone(&mut self, id: u64) {
+        if self.voice.running_note() == Some(id) {
+            self.voice.request_stop(dictation::Cause::Button);
+        }
+        self.hub.pool.cancel_conversation(id);
+        self.notes.retain(|n| n.id != id);
+        if self.open_conv == Some(id) {
+            self.open_conv = None;
+        }
+        self.sync_chip(id);
+    }
+
     pub fn sync_chips(&mut self) {
         let ids: Vec<u64> = self.notes.iter().map(|n| n.id).collect();
         for id in ids {

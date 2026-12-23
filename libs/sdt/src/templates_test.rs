@@ -84,7 +84,7 @@ fn the_wordpress_template_names_the_two_downloads_with_their_checksums_and_carri
     assert!(next.contains("931fb6767b8296e69eb6e681725f4b194cc7faabb9b0976150553d14277bf798"));
     assert!(next.contains("blog/app/wp-content/db.php") && next.contains("azproxy deploy blog --setup blog/setup.json --generate-password"));
     let paths: Vec<&str> = wordpress.files.iter().map(|file| file.path).collect();
-    assert_eq!(paths.len(), 11);
+    assert_eq!(paths.len(), 12);
     for path in &paths {
         assert!(!path.contains("wp-includes") && !path.contains("wp-admin") && !path.ends_with("wp-load.php") && !path.contains("wp-content/plugins/"), "{path}");
     }

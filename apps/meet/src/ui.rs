@@ -29,7 +29,7 @@ use azul_room_core::posting::{RoomLine, Standing, WayOut};
 
 use crate::{
     ids,
-    mic_state::MicState,
+    device_state::DeviceState,
     nav,
     tiles::{self, TileKind},
     ui_parts::{Ground, PAGE_GROUND},
@@ -191,6 +191,8 @@ pub(crate) struct RoomPage {
     pub key_line: String,
     /// The notes of the room: whether they are being written, how it went, and their first lines.
     pub notes: crate::write_notes::View,
+    /// The recordings of the room on this device, the newest first.
+    pub recordings: Vec<crate::record_run::Kept>,
 }
 
 /// One section of the statistics panel: a title and its lines.
@@ -352,10 +354,11 @@ pub(crate) struct CallView {
     pub tone_mic: bool,
     /// The camera and the screen share are test patterns, so no capture widget is mounted.
     pub pattern_video: bool,
-    /// The system refused the camera: the camera tile says so (and mounts no capture widget).
-    pub camera_denied: bool,
+    /// What this device's camera does: a refusal is told on the own tile (which mounts no capture widget then), and every trouble on the
+    /// tile, on its button and in its menu.
+    pub camera: DeviceState,
     /// What this device's microphone does: a refusal is told on the level meter, every trouble on its button and in its menu.
-    pub microphone: crate::mic_state::MicState,
+    pub microphone: DeviceState,
     /// A still of the test pattern: this side's own camera tile and the waiting room's preview
     /// show it where a camera would show its picture.
     pub pattern_still: Option<ImageRef>,
@@ -384,6 +387,8 @@ pub(crate) struct CallView {
     pub link_strength: nav::Strength,
     /// The transcript of the call: the button, the banner, the question of the room.
     pub transcribe: crate::transcribe::View,
+    /// Who records, and what this person said to it.
+    pub recording: crate::record_run::View,
 }
 
 /// The battery, for the statistics.
@@ -450,6 +455,8 @@ pub(crate) struct DirectView {
     pub status: String,
     /// The recent direct calls, newest first.
     pub recents: Vec<RecentRow>,
+    /// The recordings of the direct calls on this device, the newest first.
+    pub recordings: Vec<crate::record_run::Kept>,
 }
 
 /// One recent direct call.
@@ -643,12 +650,12 @@ const DEVICE_ID_CHARS: usize = 16;
 
 /// The camera the screen shows is refused by the system (the own tile says so).
 pub(crate) fn camera_refused(view: &CallView) -> bool {
-    view.cam && !view.pattern_video && view.camera_denied
+    view.cam && !view.pattern_video && view.camera == DeviceState::NotAllowed
 }
 
 /// The microphone whose level the screen shows is refused by the system (the meter says so).
 pub(crate) fn mic_refused(view: &CallView) -> bool {
-    view.microphone == MicState::NotAllowed && !view.tone_mic && (view.mic || view.sound_check.records())
+    view.microphone == DeviceState::NotAllowed && !view.tone_mic && (view.mic || view.sound_check.records())
 }
 
 /// The line over the screen: what the meeting server said, why nothing can be reached; a refusal of
@@ -1462,6 +1469,9 @@ pub(crate) fn direct_screen(view: &CallView, data: &RefAny, actions: &Actions) -
             );
         }
         card = card.with_child(list);
+    }
+    if let Some(shelf) = crate::ui_record::shelf(&d.recordings, data) {
+        card = card.with_child(shelf);
     }
     Dom::create_div()
         .with_css(PAGE)

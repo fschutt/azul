@@ -1,8 +1,8 @@
 # AzMeet roadmap: recording, transcript, summary, mail
 
 What a meeting leaves behind once it ends: the recording, a transcript made on this computer, a
-summary, and that summary sent to the people who were there. None of it is built yet; this is the
-plan. The settings page already has the Recording category, which says where recordings will go.
+summary, and that summary sent to the people who were there. The sound of a call is recorded today
+(section 1); the picture and what follows from the file are the plan.
 
 ## Where it all goes: the meeting's folder
 
@@ -12,7 +12,7 @@ holds transient state and access links) gives every meeting ONE folder, keyed by
 ```
 meet/<room id>/meeting.json      the record (exists: link, server, joined, people)
 meet/<room id>/chat.jsonl        the chat (exists)
-meet/<room id>/recording/        audio.wav, video.mp4 (or one file once muxed), recording.json
+meet/<room id>/recording/        1.wav and 1.json (exist: the sound, who was in it), 2.wav ...; the picture
 meet/<room id>/transcript.jsonl  one line per utterance: start, end, speaker, text
 meet/<room id>/transcript.vtt    the same as WebVTT, for a player
 meet/<room id>/summary.md        the summary, as mailed
@@ -36,20 +36,31 @@ keys do not change, so AzDrive browses a meeting's folder like any other.
 
 ## 1. Recording
 
-- Consent first: starting a recording sends a control message to every peer (a new
-  `audio::Control` kind next to mute / deafen); every window shows "Recording" on the recorder's
-  tile and in the people list. A peer that leaves stops being recorded.
-- Audio: each peer's audio already arrives as its own stream (one jitter buffer per origin,
-  `Playout` in `lib.rs`). The recorder writes the mix to `audio.wav` (48 kHz mono 16-bit PCM,
-  plain Rust, no new crate) and keeps per-origin timestamps in `recording.json` - the transcript
-  needs no speaker detection that way.
-- Video: the active speaker's decoded stream (or this side's camera) goes through the H.264
-  encoder that exists and azul's `Mp4Muxer` into `video.mp4`.
-- Engine gap: `Mp4Muxer` writes an H.264 track only (`writeAnnexb`). An audio track (Opus or AAC)
-  is needed for one playable file; until then audio and video are two files, with the offset in
-  `recording.json`.
-- Recording runs on its own Thread fed from the playout and decode paths; the UI thread only
-  hands buffers over (the pump must not grow).
+Built (`record.rs`, `record_tape.rs`, `record_run.rs`, `ui_record.rs`; `scripts/azmeet_call_proof.py
+--phases record` checks it with three programs):
+
+- "Record this call" in the menu More. Every window shows a red mark with the name of who records, as
+  long as it runs, and the system says it when the window is not in front. Everybody is asked; a voice is
+  on the tape from a second after its person says yes, and off it again with "Stop recording me" (what was
+  said until then stays in the file, and the mark says so). Somebody who joins later hears of it and is
+  asked. Who records sees whose window has not shown the mark.
+- While somebody speaks who said no or nothing, and for a second after, nobody is on the tape: their voice
+  can come back through any microphone of the call, and an echo canceller leaves a rest of it.
+- The recorder's own AzMeet leaves the voices out: the others trust that program, as they trust anybody
+  who can hear them. A person with another program can always record.
+- The page of the room lists the recordings, each with "Open" and "Delete".
+- The mix of the voices goes to `<n>.wav` (48 kHz mono 16-bit PCM) on a thread of its own; the header is
+  brought up to date each second, so a file that broke off can be played. `<n>.json` says when it began
+  and ended and from when to when each voice was in it: the transcript needs no speaker detection.
+- Who was not recorded, for how many seconds they spoke, and how much of everybody else is missing because
+  of it stands in `<n>.json`, as a comment in the sound file itself, and under the recording on the page of
+  the room.
+
+Not built:
+
+- Picture: the active speaker's decoded stream (or this side's camera) through the H.264 encoder that
+  exists and azul's `Mp4Muxer`. It writes an H.264 track only (`writeAnnexb`); one playable file needs
+  an audio track (Opus or AAC) too.
 
 ## 2. Transcript (local)
 

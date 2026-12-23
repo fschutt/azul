@@ -3975,11 +3975,16 @@ pub fn form(children: azul_core::dom::DomVec) -> Dom {
 pub fn badge(b: crate::widgets::badge::Badge) -> Dom {
     // Resolved before `b.string` is moved out below.
     let style = b.resolved_badge_style();
-    crate::widgets::widget_p_with_text(b.string)
+    let sign = crate::widgets::badge::sign_of(b.kind);
+    let pill = crate::widgets::widget_p_with_text(b.string)
         .with_ids_and_classes(IdOrClassVec::from_const_slice(
             crate::widgets::badge::BADGE_CLASS,
         ))
-        .with_css_props(style)
+        .with_css_props(style);
+    match sign {
+        Some(sign) => pill.with_child(sign),
+        None => pill,
+    }
 }
 
 // ==== divider ====

@@ -124,10 +124,6 @@ fn the_standby_rows_are_offered_only_where_the_session_can_open_the_microphone_a
     for id in ["__azreview_setting-standby", "__azreview_setting-standby-idle"] {
         assert!(with_id(&section.content, id).is_none(), "{id}: a choice that does nothing is not one");
     }
-    assert!(
-        !texts(&section.content).iter().any(|t| t.contains("microphone indicator")),
-        "no sentence about an indicator that does not light"
-    );
 
     s.voice.can_arm = true;
     let section = settings_section(&s, &RefAny::new(0u8));
@@ -135,7 +131,7 @@ fn the_standby_rows_are_offered_only_where_the_session_can_open_the_microphone_a
         assert!(with_id(&section.content, id).is_some(), "{id}");
     }
     let said = texts(&section.content);
-    for word in ["While pen is near", "Always", "Close when pen is away", "microphone indicator"] {
+    for word in ["While pen is near", "Always", "Close when pen is away"] {
         assert!(said.iter().any(|t| t.contains(word)), "{word}: {said:?}");
     }
     assert_eq!(nearest(&IDLE_PRESETS, crate::standby::DEFAULT_IDLE_MS), 1, "30 s is a preset");

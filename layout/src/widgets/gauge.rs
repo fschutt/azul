@@ -24,7 +24,9 @@
 //! colour; the track shows them washed, and the value's arc (or bar) takes
 //! the colour of the band the value is in (the LAST band listed that holds
 //! it), the accent outside every band. The colour is never the only signal:
-//! the accessible value names the band ("73% (warning)").
+//! the accessible value names the band ("73% (warning)"), and the band's sign
+//! stands at the value while the user has the system tell things apart
+//! without colour.
 //!
 //! DRAWING: the dial is a box with an SVG user space of one unit per px and
 //! every arc is ONE node with an SVG path FILL (the chart's
@@ -837,7 +839,8 @@ impl Gauge {
         // The middle: the value over the label, centred.
         let value_px = scaled(size, 0.2, 11.0, 40.0);
         let label_px = scaled(size, 0.1, 10.0, 14.0);
-        let mut middle_kids = alloc::vec![text_line(
+        let mut middle_kids: Vec<Dom> = self.sign("font-size: 18px;").into_iter().collect();
+        middle_kids.push(text_line(
             self.shown_value(),
             GAUGE_VALUE_TEXT_CLASS,
             part_of(skins, |s| {
@@ -845,7 +848,7 @@ impl Gauge {
                 v.extend(s.value_text.iter().cloned());
                 v
             }),
-        )];
+        ));
         if !self.label.as_str().is_empty() {
             middle_kids.push(text_line(
                 self.label.clone(),
@@ -906,6 +909,17 @@ impl Gauge {
                 v
             }))
             .with_child(dial)
+    }
+
+    /// The sign of the band the value is in, `None` where the band says nothing of good or bad (`alert::kind_sign`).
+    fn sign(&self, place: &str) -> Option<Dom> {
+        use crate::widgets::alert::{kind_sign_in, AlertKind};
+        match band_of(self.bands.as_slice(), self.value)?.kind {
+            GaugeBandKind::Ok => kind_sign_in(AlertKind::Success, place),
+            GaugeBandKind::Warn => kind_sign_in(AlertKind::Warning, place),
+            GaugeBandKind::Bad => kind_sign_in(AlertKind::Danger, place),
+            GaugeBandKind::Neutral => None,
+        }
     }
 
     /// The bar: the label and the value over the track, the bands washed
@@ -988,11 +1002,22 @@ impl Gauge {
                 part_of(skins, |s| s.label.clone()),
             ));
         }
-        head_kids.push(text_line(
+        let value = text_line(
             self.shown_value(),
             GAUGE_VALUE_TEXT_CLASS,
             part_of(skins, |s| s.value_text.clone()),
-        ));
+        );
+        head_kids.push(match self.sign("font-size: 16px; margin-right: 4px;") {
+            // The sign and the value stay together at the end of the line.
+            Some(sign) => Dom::create_div()
+                .with_css_props(CssPropertyWithConditionsVec::from_vec(alloc::vec![
+                    decl::display_flex(),
+                    decl::flex_direction(LayoutFlexDirection::Row),
+                    decl::simple(CssProperty::const_align_items(LayoutAlignItems::Center)),
+                ]))
+                .with_children(alloc::vec![sign, value].into()),
+            None => value,
+        });
         let head = Dom::create_div()
             .with_css_props(CssPropertyWithConditionsVec::from_vec(alloc::vec![
                 decl::display_flex(),
@@ -1263,6 +1288,19 @@ mod dom_tests {
     }
 
     #[test]
+    fn the_band_of_the_value_has_a_sign_beside_its_colour() {
+        let signs = |dom: &Dom| tc::find_all(dom, "__azul-native-kind-sign").len();
+        let in_band = |kind: GaugeBandKind| sample().with_bands(GaugeBandVec::from_vec(alloc::vec![GaugeBand::create(0.0, 100.0, kind)])).with_value(50.0);
+        for theme in [UiTheme::Flat, UiTheme::Flora] {
+            for kind in [GaugeBandKind::Ok, GaugeBandKind::Warn, GaugeBandKind::Bad] {
+                assert_eq!(signs(&in_band(kind).with_theme(theme).dom()), 1, "{kind:?}");
+                assert_eq!(signs(&in_band(kind).with_kind(GaugeKind::Linear).with_theme(theme).dom()), 1, "{kind:?}, a bar");
+            }
+            assert_eq!(signs(&in_band(GaugeBandKind::Neutral).with_theme(theme).dom()), 0, "it says nothing of good or bad");
+        }
+    }
+
+    #[test]
     fn without_bands_shown_the_track_is_bare() {
         let dom = sample().with_show_bands(false).dom();
         assert!(tc::find_all(&dom, GAUGE_BAND_CLASS).is_empty());
@@ -1355,7 +1393,8 @@ mod dom_tests {
             &CssProperty::const_width(LayoutWidth::px(50.0))
         ));
         assert_eq!(tc::find_all(&dom, GAUGE_BAND_CLASS).len(), 3);
-        let all = texts(&dom);
+        // (The sign of the band is a picture: its text is empty.)
+        let all: Vec<String> = texts(&dom).into_iter().filter(|t| !t.is_empty()).collect();
         assert_eq!(all, vec![String::from("CPU"), String::from("25%")]);
         assert!(
             !value
