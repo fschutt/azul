@@ -572,8 +572,13 @@ mod remote {
             if silent.is_empty() {
                 return Ok(());
             }
-            let silent = silent.join(", ");
-            return Err(Failure::new(exit::REFUSED, "access-unsure", format!("{silent} did not answer and may have {site} with settings that ask its visitors to sign in: on {name} it would be open to everybody. Try again when {silent} answers. For a site that everybody may see: azproxy access set --site {site} {place} --replace, with {{\"mode\":\"anonymous\"}} on its standard input")));
+            let mut gone = Vec::new();
+            for network in networks_of(home, name) {
+                let members = home.network(&network)?.members;
+                gone.extend(silent.iter().filter(|other| members.iter().any(|member| member == *other)).map(|other| format!("azproxy network remove {network} {other}")));
+            }
+            let (silent, gone) = (silent.join(", "), gone.join("; "));
+            return Err(Failure::new(exit::REFUSED, "access-unsure", format!("{silent} did not answer and may have {site} with settings that ask its visitors to sign in: on {name} it would be open to everybody. Try again when {silent} answers. A server that is gone for good leaves the network: {gone}. For a site that everybody may see: azproxy access set --site {site} {place} --replace, with {{\"mode\":\"anonymous\"}} on its standard input")));
         }
         if others.is_empty() {
             return Err(missing);
