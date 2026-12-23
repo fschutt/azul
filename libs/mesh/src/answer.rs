@@ -65,6 +65,10 @@ impl Left {
     }
 }
 
+fn words_of(left: &[Left]) -> String {
+    left.iter().map(|part| format!("{}, {}: {}", if part.sure { "not done" } else { "not known yet" }, part.what, part.why)).collect::<Vec<_>>().join("; ")
+}
+
 /// Whether a server that gave no answer can have got the question.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sent {
@@ -101,21 +105,26 @@ impl<T> Answer<T> {
     }
 
     /// Goes on with what the server did, for a command of two steps. A step that did not happen has no next one, and what the first step left
-    /// stays left, whatever the second says.
+    /// stays left, whatever the second says: when the second gives nothing to hold it, it stands in the words, and what was not known of the
+    /// first keeps the whole unknown. The server had the first step, so after it no row says that nothing was sent or that it was not asked.
     pub fn then<U>(self, next: impl FnOnce(T) -> Answer<U>) -> Answer<U> {
-        match self {
-            Answer::Done(did) => next(did),
-            Answer::Partly { did, mut left } => match next(did) {
-                Answer::Done(did) => Answer::Partly { did, left },
-                Answer::Partly { did, left: more } => {
-                    left.extend(more);
-                    Answer::Partly { did, left }
-                }
-                other => other,
-            },
-            Answer::Refused(why) => Answer::Refused(why),
-            Answer::NoAnswer { sent, why } => Answer::NoAnswer { sent, why },
-            Answer::NotAsked(why) => Answer::NotAsked(why),
+        let (did, mut left) = match self {
+            Answer::Done(did) => (did, Vec::new()),
+            Answer::Partly { did, left } => (did, left),
+            Answer::Refused(why) => return Answer::Refused(why),
+            Answer::NoAnswer { sent, why } => return Answer::NoAnswer { sent, why },
+            Answer::NotAsked(why) => return Answer::NotAsked(why),
+        };
+        let sure = left.iter().all(|part| part.sure);
+        let with_left = |why: Why, left: &[Left]| if left.is_empty() { why } else { Why { text: format!("{}; from the step before: {}", why.text, words_of(left)), code: why.code } };
+        match next(did) {
+            Answer::Done(did) => Answer::with_left(did, left),
+            Answer::Partly { did, left: more } => {
+                left.extend(more);
+                Answer::Partly { did, left }
+            }
+            Answer::Refused(why) | Answer::NotAsked(why) if sure => Answer::Refused(with_left(why, &left)),
+            Answer::Refused(why) | Answer::NotAsked(why) | Answer::NoAnswer { why, .. } => Answer::NoAnswer { sent: Sent::Maybe, why: with_left(why, &left) },
         }
     }
 
@@ -148,7 +157,7 @@ impl<T> Answer<T> {
     pub fn trouble(&self) -> Option<String> {
         match self {
             Answer::Done(_) => None,
-            Answer::Partly { left, .. } => Some(left.iter().map(|part| format!("{}{}: {}", if part.sure { "not done, " } else { "not known yet, " }, part.what, part.why)).collect::<Vec<_>>().join("; ")),
+            Answer::Partly { left, .. } => Some(words_of(left)),
             Answer::Refused(why) => Some(format!("not done: {why}")),
             Answer::NoAnswer { sent: Sent::No, why } => Some(format!("not reached, nothing was sent: {why}")),
             Answer::NoAnswer { sent: Sent::Maybe, why } => Some(format!("no answer, it may be done: {why}")),

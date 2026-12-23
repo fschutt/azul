@@ -101,6 +101,24 @@ fn a_second_step_forgets_nothing_of_the_first() {
 }
 
 #[test]
+fn what_the_first_step_left_outlives_a_second_that_fails() {
+    let first = |sure: bool| Answer::Partly { did: 1, left: vec![Left { what: "the first part".to_string(), why: why("x"), sure }] };
+    let seconds: [fn() -> Answer<u32>; 4] = [|| Answer::Refused(why("no")), || Answer::NotAsked(why("no")), || lost(Sent::No), || lost(Sent::Maybe)];
+    for (number, second) in seconds.iter().enumerate() {
+        for sure in [true, false] {
+            let both = first(sure).then(|_| second());
+            assert!(both.trouble().unwrap().contains("the first part: x"), "{both:?}");
+            let refused = number < 2;
+            assert_eq!(both.status(), if refused && sure { NOT_DONE } else { NOT_KNOWN }, "{both:?}: one that is not known stays so");
+        }
+        // The server did the first step: no row says that nothing was sent, or that it was not asked.
+        let state = Answer::Done(1).then(|_| second()).state();
+        assert_eq!(state, if number < 2 { "refused" } else { "unknown" });
+    }
+    assert_eq!(first(false).then(Answer::Done).status(), NOT_KNOWN);
+}
+
+#[test]
 fn a_question_that_panics_is_a_row_too() {
     let servers: Vec<String> = (0..20).map(|number| format!("s{number}")).collect();
     let answers = Answers::ask_at_once(&servers, |name| if name == "s7" { panic!("on purpose") } else { Answer::Done(name.to_string()) });
