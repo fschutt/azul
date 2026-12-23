@@ -11,8 +11,12 @@ fn store(name: &str) -> Held<Store> {
 
 #[test]
 fn state_survives_its_text() {
-    let state = State { status: Status::Failed, exit: Some(7), signal: None, full: None, started_ms: 1000, ended_ms: 3500 };
+    let state = State { exit: Some(7), started_ms: 1000, ended_ms: 3500, ..State::new(Status::Failed) };
     assert_eq!(State::parse(&state.to_text()), Some(state.clone()));
+    for printed in [Printed::Between(12, 345), Printed::Between(0, u64::MAX), Printed::NotStarted("no Wasmer: exit=1".to_string())] {
+        let state = State { printed, ..state.clone() };
+        assert_eq!(State::parse(&state.to_text()), Some(state));
+    }
     assert_eq!(state.describe(), "failed (exit 7), 2.5 s");
     let signalled = State { exit: None, signal: Some(9), ..state.clone() };
     assert_eq!(State::parse(&signalled.to_text()), Some(signalled.clone()));
@@ -20,6 +24,15 @@ fn state_survives_its_text() {
     // a state text with the keys status, exit and the two times reads with the signal empty
     assert_eq!(State::parse("status=failed\nexit=7\nstarted=1000\nended=3500\n"), Some(state.clone()));
     assert_eq!(State::parse("nonsense"), None);
+}
+
+#[test]
+fn the_part_of_a_log_that_a_program_wrote_stays_inside_the_log() {
+    assert_eq!(Printed::NotKnown.within(9), 0..9);
+    assert_eq!(Printed::Between(2, 5).within(9), 2..5);
+    assert_eq!(Printed::Between(2, u64::MAX).within(9), 2..9);
+    assert_eq!(Printed::Between(20, 50).within(9), 9..9, "a log that became shorter");
+    assert!(Printed::Between(5, 2).within(9).is_empty() && Printed::NotStarted(String::new()).within(9).is_empty());
 }
 
 #[test]
@@ -168,7 +181,7 @@ fn the_log_has_the_time_it_was_seen() {
 fn a_silent_running_job_is_lost() {
     let held = store("lost");
     let job = held.create(&Spec::default()).unwrap();
-    let running = State { status: Status::Running, exit: None, signal: None, full: None, started_ms: 1, ended_ms: 0 };
+    let running = State { started_ms: 1, ..State::new(Status::Running) };
     job.write_state(&running).unwrap();
     job.beat();
     assert_eq!(job.state().status, Status::Running);

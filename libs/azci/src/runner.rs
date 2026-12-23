@@ -17,13 +17,13 @@ use std::{
 use azlin_secrets::Zeroizing;
 
 use crate::{
-    artifact_guard, cgroup, compiled,
+    cgroup, compiled,
     end::Full,
     engine::Runtime,
     github, guest_ca,
     clock::now_ms,
     host_panic,
-    job::{Job, Spec, State, Status, Store, GUEST_HOME},
+    job::{Job, Printed, Spec, State, Status, Store, GUEST_HOME},
     job_memory,
     metrics::{self, Channel, Event, Kind, Ring, Sampler},
     profile::{self, Back},
@@ -84,7 +84,8 @@ pub fn run_engine(engine: &dyn Fn() -> Command, code: &str, limit_mb: Option<u64
     let name = engine().get_program().to_string_lossy().into_owned();
     let failed = |why: String| Unready::Failed(format!("{name}: {why}"));
     let watch = host_panic::Watch::new().map_err(Unready::Failed)?;
-    let started = in_a_group(code, limit_mb, &|group| {
+    // the limits of the engine that only prepares are nothing that a job says
+    let started = in_a_group(code, limit_mb, &mut |_| {}, &|group| {
         let mut command = engine();
         watch.give(&mut command);
         crate::system::ends_with_us(&mut command);
@@ -93,7 +94,7 @@ pub fn run_engine(engine: &dyn Fn() -> Command, code: &str, limit_mb: Option<u64
         }
         command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
     });
-    let Started { mut child, group, said: _ } = started.map_err(|e| failed(e.to_string()))?;
+    let Started { mut child, group } = started.map_err(|e| failed(e.to_string()))?;
     let errors = child.stderr.take().map(|err| {
         let watch = watch.clone();
         thread::spawn(move || watch.pass(err, std::io::stderr()))
@@ -150,30 +151,40 @@ pub fn run_engine(engine: &dyn Fn() -> Command, code: &str, limit_mb: Option<u64
 struct Started {
     child: Child,
     group: Option<cgroup::Group>,
-    /// Lines for the log of the job: which limits hold, or why there are none.
-    said: Vec<String>,
 }
 
 /// Starts an engine inside a folder of its own in the cgroups of this machine, which it enters before it runs. Where there is none it starts
-/// without: the caller looks at its memory in both cases.
-fn in_a_group(code: &str, limit_mb: Option<u64>, start: &dyn Fn(Option<&cgroup::Group>) -> std::io::Result<Child>) -> std::io::Result<Started> {
+/// without: the caller looks at its memory in both cases. `say` gets the lines for the log of the job, which limits hold or why there are none,
+/// each before the start that it is about: what the engine prints comes after them.
+fn in_a_group(code: &str, limit_mb: Option<u64>, say: &mut dyn FnMut(&str), start: &dyn Fn(Option<&cgroup::Group>) -> std::io::Result<Child>) -> std::io::Result<Started> {
     let memory = limit_mb.map_or(cgroup::Memory::NoLimit, cgroup::Memory::Megabytes);
-    let made = match cgroup::Source::of_linux().map(|source| cgroup::make_with(&source, code, memory)) {
-        None => return Ok(Started { child: start(None)?, group: None, said: Vec::new() }),
-        Some(Err(why)) => return Ok(Started { child: start(None)?, group: None, said: vec![format!("azci: {}: {why}", cgroup::DIAGNOSTIC)] }),
+    in_the_group(cgroup::Source::of_linux().map(|source| cgroup::make_with(&source, code, memory)), say, start)
+}
+
+/// [`in_a_group`] with the folder that was made, or why there is none; `None`: a system without cgroups.
+fn in_the_group(made: Option<Result<cgroup::Group, String>>, say: &mut dyn FnMut(&str), start: &dyn Fn(Option<&cgroup::Group>) -> std::io::Result<Child>) -> std::io::Result<Started> {
+    let made = match made {
+        None => return Ok(Started { child: start(None)?, group: None }),
+        Some(Err(why)) => {
+            say(&format!("azci: {}: {why}", cgroup::DIAGNOSTIC));
+            return Ok(Started { child: start(None)?, group: None });
+        }
         Some(Ok(made)) => made,
     };
+    made.lines().iter().for_each(|line| say(line));
     match start(Some(&made)) {
-        Ok(child) => {
-            let said = made.lines();
-            Ok(Started { child, group: Some(made), said })
-        }
+        Ok(child) => Ok(Started { child, group: Some(made) }),
         Err(e) => {
-            let mut said = vec![format!("azci: {}: the engine could not start inside {}: {e}; it runs on the node's own limits", cgroup::DIAGNOSTIC, made.dir.display())];
-            said.extend(made.end().notes);
-            Ok(Started { child: start(None)?, group: None, said })
+            say(&format!("azci: {}: the engine could not start inside {}: {e}; it runs on the node's own limits", cgroup::DIAGNOSTIC, made.dir.display()));
+            made.end().notes.iter().for_each(|note| say(note));
+            Ok(Started { child: start(None)?, group: None })
         }
     }
+}
+
+/// How long the log of the job is now.
+fn length_of(log: &Path) -> std::io::Result<u64> {
+    fs::metadata(log).map(|log| log.len())
 }
 
 /// The packages every job runs from, as a folder that Wasmer reads like a registry: `wasmer/bash/1.0.26.webc` and
@@ -590,6 +601,7 @@ fn spawn_program(program: &Path, store: &Store, job: &Job, verb: &str, secrets: 
 pub fn failed(job: &Job, why: String) -> String {
     let mut state = State::new(Status::Failed);
     state.exit = Some(127);
+    state.printed = Printed::NotStarted(why.clone());
     let _ = job.write_state(&state);
     let _ = fs::write(job.log_path(), format!("AzCI: {why}\n"));
     why
@@ -686,25 +698,27 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
     // a native step of this node (`@linux PROGRAM ...`): the program of the node's list runs in place of Wasmer
     if crate::native_linux::is_step(&job.spec().command) {
         let ended = supervise_native(store, job, &hidden, channel.as_ref());
-        (state.status, state.exit, state.signal, state.full) = (ended.status, ended.exit, ended.signal, ended.full);
+        (state.status, state.exit, state.signal, state.full, state.printed) = (ended.status, ended.exit, ended.signal, ended.full, ended.printed);
         return end_job(job, before, state, stream);
     }
     // a command of the own lane (`azci run --native`): bash of this machine runs it in the folder of the caller
     if crate::own_lane::is_command(job) {
         let ended = crate::own_lane::supervise(store, job);
-        (state.status, state.exit, state.signal, state.full) = (ended.status, ended.exit, ended.signal, ended.full);
+        (state.status, state.exit, state.signal, state.full, state.printed) = (ended.status, ended.exit, ended.signal, ended.full, ended.printed);
         return end_job(job, before, state, stream);
     }
     // threads that copy the output into the log with the secrets blanked
     let mut relays = Vec::new();
-    // the compiled modules of the store that an engine was given: checked when the job has ended
-    let mut kept = Vec::new();
+    // the compiled modules of the store that the engine was given, and those that were not there: looked at again when the job has ended
+    let mut modules = compiled::Modules::default();
     // the tag of the engine run and the host panic its error output reports
     let mut watch: Option<host_panic::Watch> = None;
     let memory = memory_of(&job.spec());
     let limit_mb = memory.as_ref().ok().copied().flatten();
     // the folder of the step in the cgroups of this machine, which the engine enters before it starts
     let mut group: Option<cgroup::Group> = None;
+    // the engine writes into the log from here on; what azci says of the step goes before it, or after its last byte
+    let begins = std::cell::Cell::new(0);
     let child = engine.and_then(|engine| {
         memory?;
         let mut spec = job.spec();
@@ -745,7 +759,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
                 spec.packages.push(package.display().to_string());
             }
             // the module as the store has it compiled for this machine, where Wasmer looks before it compiles
-            kept.extend(compiled::put(store, &*engine, spec.engine, used, &mut |line| eprintln!("tools: {line}"))?);
+            compiled::put(store, &*engine, spec.engine, used, &mut modules, &mut |line| eprintln!("tools: {line}"))?;
         }
         // the engine of the store has mounts that a guest only reads; one that AZCI_WASMER names is asked
         let read_only = engine.patch_set(store).is_some() || engine.has("volume-ro").unwrap_or(false);
@@ -787,11 +801,11 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
             if let Some(group) = group {
                 group.enter(&mut command)?;
             }
+            begins.set(length_of(&job.log_path())?);
             let out = if plain { Stdio::from(log.try_clone()?) } else { Stdio::piped() };
             command.stdin(if values.is_empty() { Stdio::null() } else { Stdio::piped() }).stdout(out).stderr(Stdio::piped()).spawn()
         };
-        let Started { mut child, group: entered, said } = in_a_group(&job.code.text(), limit_mb, &start).map_err(failed)?;
-        said.iter().for_each(|line| eprintln!("{line}"));
+        let Started { mut child, group: entered } = in_a_group(&job.code.text(), limit_mb, &mut |line| eprintln!("{line}"), &start).map_err(failed)?;
         group = entered;
         let cap = spec.trace.then_some((crate::speculate::most_trace_bytes(), crate::speculate::TRACE_CUT));
         if let Some(out) = child.stdout.take() {
@@ -808,6 +822,9 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
         Ok(child)
     });
     let mut full = None;
+    let started = child.as_ref().map(|_| ()).map_err(String::clone);
+    // what azci has to say while the engine runs
+    let mut late = Vec::new();
     (state.status, state.exit) = match child {
         Err(why) => {
             eprintln!("AzCI: {why}");
@@ -822,7 +839,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
             let mut disk = crate::disk_guard::Watch::start(store);
             let outcome = loop {
                 if let Some(why) = disk.full() {
-                    eprintln!("AzCI: {why}");
+                    late.push(why);
                     let _ = child.kill();
                     let _ = child.wait();
                     full = Some(Full::Disk);
@@ -851,7 +868,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
                     }
                     Ok(None) => {}
                     Err(why) => {
-                        eprintln!("AzCI: waiting for Wasmer: {why}");
+                        late.push(format!("waiting for Wasmer: {why}"));
                         break (Status::Failed, None);
                     }
                 }
@@ -867,6 +884,12 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
     let group = group.map(cgroup::Group::end);
     // the whole error output is read before the job is judged: the line of a host panic may come last
     let missing: Vec<String> = relays.into_iter().filter_map(|relay| Copied::of(relay).trouble()).collect();
+    state.printed = match started {
+        Err(why) => Printed::NotStarted(why),
+        // a log whose length is not known is searched to its end
+        Ok(()) => Printed::Between(begins.get(), length_of(&job.log_path()).unwrap_or(u64::MAX)),
+    };
+    late.iter().for_each(|why| eprintln!("AzCI: {why}"));
     for note in group.iter().flat_map(|end| &end.notes) {
         eprintln!("{note}");
     }
@@ -891,7 +914,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
         channel.event(Kind::End, 0);
         channel.event(Kind::Exit, state.exit.map_or(-1, i64::from));
     }
-    for line in kept.iter().flat_map(artifact_guard::Kept::check) {
+    for line in modules.after() {
         eprintln!("tools: {line}");
     }
     end_job(job, before, state, stream)
@@ -935,7 +958,9 @@ fn end_job(job: &Job, before: Option<crate::speculate::Tree>, mut state: State, 
     }
     let failed = state.status != Status::Passed;
     // a log that is shortened is shortened before the state says the job has ended; the copy goes after it
-    stream.finish(job, failed, || {
+    let printed = std::mem::replace(&mut state.printed, Printed::NotKnown);
+    stream.finish(job, failed, printed, |printed| {
+        state.printed = printed;
         state.ended_ms = now_ms();
         job.write_state(&state).map_err(|e| e.to_string())
     })
