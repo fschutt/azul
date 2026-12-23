@@ -10,7 +10,8 @@
 //! | `/_azl/m/VERSION.json` | the files of the version with their hashes ([`list`]) | one year |
 //!
 //! A site that has nothing for a browser to keep answers `/_azl/sw.js` with the worker that removes itself, always: a browser that was here
-//! when the site had a worker asks for it, and a 404 would leave the old one in place for good.
+//! when the site had a worker asks for it, and a 404 would leave the old one in place for good. While no version is loaded nobody knows what the site
+//! has: then the two answers are a 503, and a browser goes on with what it kept.
 //!
 //! A request with the header `Azl-Version` is for a file of that version. It is answered from the version when this proxy still holds it (the
 //! live one, the one before, the two of a share, a preview that is on), so a tab goes on with the files it began with, and a new version is loaded
@@ -230,6 +231,23 @@ fn has_session(site: &Site, cookies: Option<&str>) -> bool {
     cookies.unwrap_or("").split(';').map(|part| part.split_once('=').map_or(part, |(name, _)| name).trim()).any(|name| !name.is_empty() && !harmless(name))
 }
 
+/// The answer for a script that may be the worker of the whole site. No other site needs to read which version this visitor gets.
+fn script(kept: &Kept, request: &Request, cache: &str, now: u64) -> Response {
+    let mut response = kept.answer(request, JAVASCRIPT, cache, now);
+    response.headers.push(("Service-Worker-Allowed", "/".to_string()));
+    response.headers.push(("Cross-Origin-Resource-Policy", "same-origin".to_string()));
+    response
+}
+
+/// The answer while no version of the site is loaded, after a start of the proxy for example. Not "off": a browser that hears that throws away what it kept
+/// and loads its open pages again.
+fn not_yet(request: &Request, now: u64) -> Response {
+    let mut response = http::plain(503, "this site is not loaded yet", now);
+    response.headers.push(("Retry-After", http::RETRY_SECONDS.to_string()));
+    response.send_body = request.method == Method::Get;
+    response
+}
+
 fn nothing(request: &Request, now: u64) -> Response {
     let mut response = http::plain(404, "not found", now);
     response.send_body = request.method == Method::Get;
@@ -271,7 +289,7 @@ pub fn farewell(shared: &Shared, request: &Request, now: u64) -> Option<Response
         return None;
     }
     match request.path.as_str() {
-        WORKER_PATH => Some(shared.desk.off.answer(request, JAVASCRIPT, "no-cache", now)),
+        WORKER_PATH => Some(script(&shared.desk.off, request, "no-cache", now)),
         VERSION_PATH => Some(Kept::new(ALL_OFF).answer(&Request { accept_encoding: None, ..request.clone() }, JSON, "private, no-cache", now)),
         _ => None,
     }
@@ -302,18 +320,18 @@ pub fn answer(shared: &Shared, request: &Request, visit: &Visit<'_>, now: u64) -
     let Told { switch, clean } = desk.told();
     let on = switch != Switch::Off && shared.held().iter().any(|site| site.client().is_some());
     let response = match path {
+        WORKER_PATH | VERSION_PATH if switch != Switch::Off && shared.get().is_none() => not_yet(request, now),
         WORKER_PATH => {
             let (site, cookies) = version_for(shared, request, visit, now);
             let mut response = match site.as_ref().filter(|_| on).and_then(|site| site.client()) {
                 // `private`: it names the version of this visitor.
-                Some(client) => desk.made(WORKER, WORKER_SITE, named(shared, client, clean)).answer(request, JAVASCRIPT, "private, no-cache", now),
-                None => desk.off.answer(request, JAVASCRIPT, "private, no-cache", now),
+                Some(client) => script(&desk.made(WORKER, WORKER_SITE, named(shared, client, clean)), request, "private, no-cache", now),
+                None => script(&desk.off, request, "private, no-cache", now),
             };
-            response.headers.push(("Service-Worker-Allowed", "/".to_string()));
             response.headers.extend(cookies.into_iter().map(|cookie| ("Set-Cookie", cookie)));
             response
         }
-        START_PATH if on => desk.made(START, START_CLEAN, numbered(clean)).answer(request, JAVASCRIPT, "no-cache", now),
+        START_PATH if on => script(&desk.made(START, START_CLEAN, numbered(clean)), request, "no-cache", now),
         VERSION_PATH => {
             let (site, cookies) = version_for(shared, request, visit, now);
             let version = site.as_ref().filter(|_| on).and_then(|site| site.client()).map(|client| client.version.clone());

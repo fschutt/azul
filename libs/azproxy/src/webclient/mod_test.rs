@@ -126,11 +126,39 @@ fn a_browser_that_takes_br_or_gzip_gets_it() {
 fn a_site_that_has_nothing_for_a_browser_removes_the_worker_of_before() {
     let dir = TempDir::new("azproxy-webclient-static");
     let site = r#"{ "format": 3, "site": { "name": "S", "hosts": ["site.example.org"], "kind": "static" } }"#;
-    for shared in [Shared::new(Some(load(dir.path(), site, 1, &app_files("a")))), Shared::new(None)] {
-        let worker = ask(&shared, WORKER_PATH);
-        assert_eq!((worker.status, text(&worker).as_str()), (200, OFF), "a 404 would leave the old worker in the browser");
-        assert_eq!(text(&ask(&shared, VERSION_PATH)), "{\"kill\":{\"do\":\"off\"}}");
-        assert_eq!(ask(&shared, START_PATH).status, 404);
+    let shared = Shared::new(Some(load(dir.path(), site, 1, &app_files("a"))));
+    let worker = ask(&shared, WORKER_PATH);
+    assert_eq!((worker.status, text(&worker).as_str()), (200, OFF), "a 404 would leave the old worker in the browser");
+    assert_eq!(text(&ask(&shared, VERSION_PATH)), "{\"kill\":{\"do\":\"off\"}}");
+    assert_eq!(ask(&shared, START_PATH).status, 404);
+}
+
+/// After a start of the proxy the ports are open before a large site is loaded. "off" would take everything away that the visitors keep.
+#[test]
+fn a_site_that_is_not_loaded_yet_does_not_tell_the_browsers_to_forget_it() {
+    let shared = Shared::new(None);
+    let later = http::RETRY_SECONDS.to_string();
+    for path in [WORKER_PATH, VERSION_PATH] {
+        let response = ask(&shared, path);
+        assert_eq!((response.status, response.header("Retry-After"), response.header("Cache-Control")), (503, Some(later.as_str()), Some("no-store")), "{path}");
+    }
+    // What the owner has switched off is off, whatever is loaded.
+    shared.desk.tell(Told { switch: Switch::Off, clean: 0 });
+    assert_eq!((text(&ask(&shared, WORKER_PATH)).as_str(), text(&ask(&shared, VERSION_PATH)).as_str()), (OFF, "{\"kill\":{\"do\":\"off\"}}"));
+}
+
+/// The scope of the worker is the whole site, which a browser allows for a script in a folder only with this header. Without it a browser refuses the script and
+/// goes on with the one it has, and nobody notices.
+#[test]
+fn every_script_that_can_be_the_worker_may_have_the_whole_site() {
+    let dir = TempDir::new("azproxy-webclient-scope");
+    let shared = Shared::new(Some(load(dir.path(), APP, 1, &app_files("a"))));
+    let scripts = |shared: &Shared| [ask(shared, WORKER_PATH), farewell(shared, &request(WORKER_PATH), 0).unwrap()];
+    for switch in Switch::ALL {
+        shared.desk.tell(Told { switch, clean: 0 });
+        for script in scripts(&shared) {
+            assert_eq!((script.status, script.header("Service-Worker-Allowed"), script.header("Cross-Origin-Resource-Policy")), (200, Some("/"), Some("same-origin")), "{switch:?}");
+        }
     }
 }
 
