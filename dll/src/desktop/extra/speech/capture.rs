@@ -46,6 +46,7 @@ mod linux {
         },
         MicrophoneSource,
     };
+    use azul_layout::widgets::capture_common::AudioRead;
 
     pub(super) struct Source;
 
@@ -54,14 +55,10 @@ mod linux {
             let Some(raw) = crate::desktop::extra::audio::raw_microphone() else {
                 return Err((Outcome::Unavailable, "this build has no microphone backend".to_string()));
             };
-            let handle = (raw.open)(MODEL_RATE, 1, "");
-            if handle == 0 {
-                return Err((
-                    Outcome::Unavailable,
-                    "no microphone could be opened (is a capture device there, and ALSA installed?)".to_string(),
-                ));
+            match (raw.open)(MODEL_RATE, 1, "") {
+                Ok(handle) => Ok(Box::new(Capture { raw, handle })),
+                Err(why) => Err((Outcome::Unavailable, format!("no microphone could be opened: {why}"))),
             }
-            Ok(Box::new(Capture { raw, handle }))
         }
     }
 
@@ -76,11 +73,15 @@ mod linux {
         }
 
         fn read(&mut self, out: &mut Vec<f32>, _wait_ms: u32) -> Result<(), String> {
-            // The device blocks for a chunk of about 64 ms; no frames is a stretch without sound.
-            if (self.raw.read)(self.handle, out) == 0 {
-                out.clear();
+            // The device blocks for a chunk of about 64 ms.
+            match (self.raw.read)(self.handle, out) {
+                AudioRead::Frames(_) => Ok(()),
+                AudioRead::NothingYet => {
+                    out.clear();
+                    Ok(())
+                }
+                AudioRead::Gone => Err(String::from("the microphone is gone")),
             }
-            Ok(())
         }
     }
 

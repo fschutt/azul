@@ -27,6 +27,9 @@ mod avfoundation_mic;
     feature = "objc2-avf-audio"
 ))]
 mod avfoundation_sink;
+/// A microphone's own format made into the one asked for (pure, so it is tested on every host; ALSA and AAudio do it themselves).
+#[cfg(any(target_os = "ios", target_os = "macos", target_os = "windows", test))]
+mod as_asked;
 #[cfg(target_os = "windows")]
 mod cpal_mic;
 #[cfg(target_os = "windows")]
@@ -599,13 +602,13 @@ pub fn ensure_mic_backend() {
 }
 
 /// A microphone as a plain set of functions: open at `rate` Hz x `channels`, read what was
-/// captured (interleaved `f32`, the frame count back), close. The speech recognizers call them
+/// captured (interleaved `f32`), close. The speech recognizers call them
 /// themselves, because they need the samples and not a widget.
 #[cfg(target_os = "linux")]
 #[derive(Clone, Copy)]
 pub(crate) struct RawMicrophone {
-    pub open: fn(sample_rate: u32, channels: u16, device: &str) -> u64,
-    pub read: fn(handle: u64, out: &mut Vec<f32>) -> u32,
+    pub open: fn(sample_rate: u32, channels: u16, device: &str) -> Result<u64, azul_layout::widgets::capture_common::MicClosed>,
+    pub read: fn(handle: u64, out: &mut Vec<f32>) -> azul_layout::widgets::capture_common::AudioRead,
     pub close: fn(handle: u64),
 }
 
