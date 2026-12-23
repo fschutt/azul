@@ -184,6 +184,25 @@ fn the_part_of_a_relay_has_to_be_in_the_spf_record_too() {
 }
 
 #[test]
+fn whoever_sends_for_a_domain_today_goes_on_sending_when_a_relay_comes_in() {
+    let line = |found: &str| {
+        let mut records = mail_records(&spec());
+        crate::mail_relay::with_relay_spf(&mut records, &["mailgun.org"]);
+        let mut dns = dns_with_everything(&records);
+        dns.set("example.org", Kind::Txt, &[found]);
+        verify(&dns, &mut records);
+        records.into_iter().find(|r| r.role == Role::Spf).map(|r| r.value).expect("a line")
+    };
+    assert_eq!(line("v=spf1 include:_spf.google.com ~all"), "v=spf1 include:_spf.google.com include:mailgun.org ~all");
+    assert_eq!(line("v=spf1 ip4:203.0.113.7 -ALL"), "v=spf1 ip4:203.0.113.7 include:mailgun.org -ALL");
+    assert_eq!(line("v=spf1 mx redirect=_spf.example.net"), "v=spf1 mx include:mailgun.org redirect=_spf.example.net");
+    assert_eq!(line("v=spf1 a"), "v=spf1 a include:mailgun.org");
+    // nothing to keep, nothing to add
+    assert_eq!(line("v=spf1 -all"), "v=spf1 mx include:mailgun.org ~all");
+    assert_eq!(line("v=spf1 a include:mailgun.org -all"), "v=spf1 mx include:mailgun.org ~all");
+}
+
+#[test]
 fn an_spf_record_that_does_not_let_us_send_or_a_second_one_is_wrong() {
     let mut records = mail_records(&spec());
     let mut dns = dns_with_everything(&records);

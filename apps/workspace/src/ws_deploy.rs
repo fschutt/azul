@@ -422,7 +422,8 @@ pub(crate) fn run(job: Job) -> Answer {
             answer
         }
         Call::Remove { page, sites } => {
-            let answer = Answer::new(What::Remove, Some(page), at);
+            let mut answer = Answer::new(What::Remove, Some(page), at);
+            answer.label = sites.first().map(|site| site.host.clone());
             // every network is asked: what one of them refuses keeps the site on no other
             for site in &sites {
                 got.take(backend.remove_site(site));
@@ -892,7 +893,7 @@ fn done_words(answer: &Answer) -> Option<Words> {
         }
         What::RollBack => Some(Words::new("azworkspace-pages-done-rollback").arg("version", answer.label.clone()?)),
         What::Revoke => Some(Words::new("azworkspace-pages-done-revoke")),
-        What::Remove => Some(Words::new("azworkspace-pages-done-remove")),
+        What::Remove => Some(Words::new("azworkspace-pages-done-remove").arg("host", answer.label.clone()?)),
         What::Resend => Some(Words::new("azworkspace-pages-done-resend")),
         What::Pin => Some(Words::new(if answer.pinned == Some(true) { "azworkspace-pages-done-pin" } else { "azworkspace-pages-done-unpin" })),
         What::Memory => Some(Words::new("azworkspace-pages-done-memory")),

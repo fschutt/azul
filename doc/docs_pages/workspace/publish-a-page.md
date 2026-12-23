@@ -7,7 +7,7 @@ The Pages section manages the web pages of your company: which pages exist, how 
 Copy the `.sdt` file into the folder `~/.azlin/pages`. Workspace lists the file as a page and its versions, newest first, with the live one marked. Visitors get the live version. A Pages VM is a machine that runs AzPageProxy; it keeps the files in memory, ready to send. See the [Page Proxy documentation](/pages/proxy/docs) for the proxy itself. The proxy reads the page in clear text; the sheet says so where you pick the machines.
 
 ## Set up
-1. Add a Pages VM. Open Pages, sub-page Pages VMs, press "Add a Pages VM". The form of a server opens with Pages VM chosen. Name it `pages1` and give its address, for example `198.51.100.20`. Confirm its host key as in [Add a server](/apps/workspace/docs/add-a-server).
+1. Add a Pages VM. Open Pages, sub-page Web servers, press "Add a Pages VM". The form of a server opens with Pages VM chosen. Name it `pages1` and give its address, for example `198.51.100.20`. Confirm its host key as in [Add a server](/apps/workspace/docs/add-a-server).
 2. Install the program: press Install next to azproxy. The sub-page shows the version it runs and how many pages it serves.
 3. Copy `Site.sdt` into `~/.azlin/pages`.
 4. Open the sub-page Pages and press "Add a page". Type File `Site.sdt` and Name `Company site`. The name is optional; the file name is used when it is empty.
@@ -21,12 +21,12 @@ A new file with the same name becomes a new version. Open the page, find Version
 
 Other buttons: Rename and Remove. "Take it offline" takes the page off its servers and out of the list: the address stops answering. "Only from the list" leaves the servers as they are, for a server that will not answer again. The file stays in your folder.
 
-The sub-page Pages VMs shows each machine with its name, address, AzPageProxy version, number of pages and whether it reports.
+The sub-page Web servers shows each machine with its name, address, AzPageProxy version, number of pages and whether it reports.
 
 For several servers, put them in a network. Pages show "All 3 servers agree" or "2 of 3 servers agree" and name the ones that differ. A rollout sends a version to 1 to 100 percent of visitors, and a preview makes a link that lasts a limited number of minutes. Every action that reaches a machine shows the same command in a terminal, for example `azproxy deploy Site.sdt --network NAME --site www.example.com`.
 
 ## Reference
-Sub-pages: Pages, Pages VMs, Networks (from the second network on).
+Sub-pages: Pages, Web servers, Networks (from the second network on).
 Page buttons: Add a page, Set the address, Change the address, Copy the lines, Make live, Roll back, Rename, Remove.
 Terminal lines shown in the app: `azproxy install --ssh USER@HOST --key KEYFILE --name NAME --host-key SHA256:...`, `azproxy deploy`, `azproxy site mode HOST staged|auto --network NAME`, `azproxy preview --site HOST --version N --minutes M --network NAME`, `azproxy status --proxy NAME`.
 The folder of the pages: `~/.azlin/pages`.
