@@ -33,7 +33,7 @@ use crate::{
     door::{Begun, Place, BEGIN_TIME},
     fault::{Fault, Odd},
     files::{Came, Getting, NoSource, NotFetched, Source, Step},
-    kept::{Kept, Next, NotCompared},
+    kept::{news_of_both, Kept, Next, NotCompared},
     link::turned_away,
     list::{News, Server},
     me::{Me, Proven, LIFE, PROTOCOL},
@@ -171,10 +171,10 @@ where
     let asks = Arc::clone(kept);
     let question = spawn_blocking(move || asks.question()).await.map_err(ended)?;
     let first = take(ask(question).await).await.map_err(ended)??;
-    if let Next::Ask(more) = first.next {
-        take(ask(more).await).await.map_err(ended)??;
+    match first.next {
+        Next::Nothing => Ok(first.news),
+        Next::Ask(more) => news_of_both(first.news, take(ask(more).await).await.unwrap_or_else(|_| Err(Arc::new(NotCompared::Ended)))),
     }
-    Ok(first.news)
 }
 
 /// The start of a program: asks every other server of the list for a newer one, for at most [`BEGIN_TIME`], before anybody is answered; `own` is this server.
@@ -319,8 +319,9 @@ impl<S: Stream> AsyncRead for Watched<S> {
         }
         let before = into.filled().len();
         ready!(Pin::new(&mut this.stream).poll_read(context, into))?;
-        // It may have waited for these bytes, and the server was taken out meanwhile.
+        // It may have waited for these bytes, and the server was taken out meanwhile. Nothing of them stays with the program.
         if let Err(error) = this.allows() {
+            into.filled_mut()[before..].fill(0);
             into.set_filled(before);
             return Poll::Ready(Err(error));
         }

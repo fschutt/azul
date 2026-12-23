@@ -41,7 +41,7 @@ fn no_change_is_lost_when_many_change_the_list_at_once() {
     let folder = Folder::new("many");
     let (public, secret) = keys();
     let path = folder.path().join("servers");
-    Kept::new(&path, "main", public.clone()).found(&secret, NOW, &mut OsRng, nothing).unwrap();
+    drop(Kept::new(&path, "main", public.clone()).found(&secret, NOW, &mut OsRng, nothing).unwrap());
     std::thread::scope(|threads| {
         for thread in 0..4u8 {
             let (path, public, secret) = (&path, public.clone(), &secret);
@@ -50,7 +50,7 @@ fn no_change_is_lost_when_many_change_the_list_at_once() {
                 let kept = Kept::new(path, "main", public);
                 for turn in 0..5u8 {
                     let number = thread * 5 + turn;
-                    kept.change(secret, NOW, &mut OsRng, put(&[server(&format!("s{number:02}"), id(number))])).unwrap();
+                    drop(kept.change(secret, NOW, &mut OsRng, put(&[server(&format!("s{number:02}"), id(number))])).unwrap());
                 }
             });
         }
@@ -86,7 +86,7 @@ fn a_running_service_sees_the_change_of_a_command_at_the_next_question() {
     let path = folder.path().join("servers");
     let (service, command) = (Arc::new(Kept::new(&path, "main", public.clone())), Kept::new(&path, "main", public));
     assert!(matches!(service.held(), Held::NoFile));
-    command.found(&secret, NOW, &mut OsRng, put(&[server("a", id(1))])).unwrap();
+    drop(command.found(&secret, NOW, &mut OsRng, put(&[server("a", id(1))])).unwrap());
     let first = service.held();
     assert_eq!(first.member(&id(1)), Member::Yes);
     assert!(Arc::ptr_eq(first.known().unwrap(), service.held().known().unwrap()), "an unchanged file is not read again");
@@ -108,7 +108,7 @@ fn a_damaged_file_is_trouble_and_never_no_list() {
     for (number, content) in [String::new(), text[..text.len() / 2].to_string(), text.replace("serial 3", "serial 9"), "x".repeat(MOST_KNOWN_BYTES * 2)].into_iter().enumerate() {
         let path = folder.path().join(format!("servers{number}"));
         let kept = Kept::new(&path, "main", public.clone());
-        kept.offer(&text).unwrap();
+        drop(kept.offer(&text).unwrap());
         fs::write(&path, &content).unwrap();
         assert!(kept.read().is_err());
         assert!(matches!(kept.held(), Held::Before(known, trouble) if *known == good && matches!(*trouble, Trouble::Refused(_))), "the running service goes on with what it knew");
@@ -144,7 +144,7 @@ fn a_removal_counts_at_once_also_when_it_cannot_be_stored() {
     rights(&others, 0o700);
     let owner = Kept::new(&others.join("servers"), "main", public.clone());
     let one = owner.found(&secret, NOW, &mut OsRng, put(&[server("a", id(1)), server("b", id(2))])).unwrap().known;
-    kept.offer(&one.text()).unwrap();
+    drop(kept.offer(&one.text()).unwrap());
     let two = owner.change(&secret, NOW, &mut OsRng, take_out("a")).unwrap().known;
     rights(folder.path(), 0o500);
     if File::create(folder.path().join("probe")).is_ok() {
@@ -175,7 +175,7 @@ fn a_backup_of_the_file_brings_nobody_back() {
     let (public, secret) = keys();
     let path = folder.path().join("servers");
     let kept = Kept::new(&path, "main", public);
-    kept.found(&secret, NOW, &mut OsRng, put(&[server("a", id(1)), server("b", id(2))])).unwrap();
+    drop(kept.found(&secret, NOW, &mut OsRng, put(&[server("a", id(1)), server("b", id(2))])).unwrap());
     let backup = fs::read(&path).unwrap();
     let two = kept.change(&secret, NOW, &mut OsRng, take_out("a")).unwrap().known;
     fs::write(&path, &backup).unwrap();
@@ -191,7 +191,7 @@ fn a_backup_of_the_file_brings_nobody_back() {
     // The same server with the same keys never comes back; with new ones it does.
     let refused = kept.change(&secret, NOW, &mut OsRng, put(&[server("a", id(1))]));
     assert!(matches!(refused, Err(NotChanged::Trouble(Trouble::Refused(Refused::Malformed(Wrong::WasRemoved(name))))) if name == "a"));
-    kept.change(&secret, NOW, &mut OsRng, put(&[server("a", id(3))])).unwrap();
+    drop(kept.change(&secret, NOW, &mut OsRng, put(&[server("a", id(3))])).unwrap());
     assert_eq!([1, 2, 3].map(|number| kept.held().member(&id(number))), [Member::No, Member::Yes, Member::Yes]);
 }
 
@@ -201,10 +201,10 @@ fn a_network_that_is_founded_again_knows_nothing_of_the_one_before() {
     let folder = Folder::new("again");
     let (public, secret) = keys();
     let path = folder.path().join("servers");
-    let (service, owner) = (Kept::new(&path, "main", public.clone()), Kept::new(&path, "main", public));
-    owner.found(&secret, NOW, &mut OsRng, put(&[server("thief", id(6)), server("b", id(2))])).unwrap();
+    let [service, asleep, owner] = [(); 3].map(|()| Kept::new(&path, "main", public.clone()));
+    drop(owner.found(&secret, NOW, &mut OsRng, put(&[server("thief", id(6)), server("b", id(2))])).unwrap());
     let old = owner.change(&secret, NOW, &mut OsRng, put(&[server("a", id(1))])).unwrap().known;
-    assert_eq!(service.held().member(&id(6)), Member::Yes);
+    assert_eq!([&service, &asleep].map(|kept| kept.held().member(&id(6))), [Member::Yes, Member::Yes]);
     fs::remove_file(&path).unwrap();
     assert!(matches!(service.held(), Held::NoFile));
     let new = owner.found(&secret, NOW, &mut OsRng, put(&[server("b", id(2))])).unwrap().known;
@@ -212,6 +212,10 @@ fn a_network_that_is_founded_again_knows_nothing_of_the_one_before() {
     assert!(matches!(service.held(), Held::List(known) if *known == *new), "a service that runs goes with it");
     assert_eq!(service.offer(&old.text()).unwrap_err(), Refused::OtherOrigin);
     assert_eq!([service.held().member(&id(6)), service.held().member(&id(2))], [Member::No, Member::Yes]);
+    // One that did not look while the file was gone says that this is another network, and leaves the new list where it is.
+    assert!(matches!(asleep.held(), Held::Before(known, why) if *known == *old && matches!(*why, Trouble::Refused(Refused::OtherOrigin))));
+    drop(asleep.question());
+    assert_eq!(owner.read().unwrap().as_ref(), Some(&*new));
     // Another file with other servers, and nobody said that the network is gone: the service stays with its own.
     fs::write(&path, old.text()).unwrap();
     assert!(matches!(service.held(), Held::Before(known, why) if *known == *new && matches!(*why, Trouble::Refused(Refused::OtherOrigin))));
@@ -276,9 +280,9 @@ fn a_file_that_could_not_be_read_for_a_moment_is_read_again() {
     let path = folder.path().join("servers");
     let (service, command) = (Kept::new(&path, "main", public.clone()), Kept::new(&path, "main", public));
     let first = Known::alone(signed(list(3, &[server("a", id(1))]), &secret));
-    command.offer(&first.text()).unwrap();
+    drop(command.offer(&first.text()).unwrap());
     assert_eq!(service.held().member(&id(1)), Member::Yes);
-    command.offer(signed(list(4, &[]), &secret).text()).unwrap();
+    drop(command.offer(signed(list(4, &[]), &secret).text()).unwrap());
     rights(&path, 0o000);
     if File::open(&path).is_ok() {
         return; // root reads every file
@@ -323,7 +327,7 @@ fn a_server_asks_for_a_newer_list_and_gives_its_own_to_one_that_is_behind() {
     };
     let row = |of: &(Kept, Id), other: &(Kept, Id)| of.0.rows(&of.1).into_iter().find(|row| row.id == other.1).unwrap().theirs;
     assert_eq!(ask(&one, &two).unwrap(), News::Same, "neither has one");
-    two.0.found(&secret, NOW, &mut OsRng, put(&both)).unwrap();
+    drop(two.0.found(&secret, NOW, &mut OsRng, put(&both)).unwrap());
     assert_eq!(two.0.agreement(&two.1), Agreement::NotConfirmed);
     assert!(matches!(row(&two, &one), Theirs::NotAsked), "who had no list was no member then");
     assert_eq!(ask(&one, &two).unwrap(), News::Newer);
@@ -332,17 +336,17 @@ fn a_server_asks_for_a_newer_list_and_gives_its_own_to_one_that_is_behind() {
     // The third one was not asked: that is no agreement.
     assert_eq!([&one, &two].map(|server| server.0.agreement(&server.1)), [Agreement::Differ, Agreement::Differ]);
     // Both sign number 2, and each hears of it from the other.
-    one.0.change(&secret, NOW, &mut OsRng, put(&[server("a", id(4))])).unwrap();
-    two.0.change(&secret, NOW, &mut OsRng, put(&[server("b", id(5))])).unwrap();
+    drop(one.0.change(&secret, NOW, &mut OsRng, put(&[server("a", id(4))])).unwrap());
+    drop(two.0.change(&secret, NOW, &mut OsRng, put(&[server("b", id(5))])).unwrap());
     assert_eq!(ask(&one, &two).unwrap(), News::Conflict { serial: 2 });
     assert!(matches!((row(&one, &two), row(&two, &one)), (Theirs::Other { serial: 2 }, Theirs::Other { serial: 2 })));
-    two.0.change(&secret, NOW, &mut OsRng, take_out("three")).unwrap();
+    drop(two.0.change(&secret, NOW, &mut OsRng, take_out("three")).unwrap());
     assert!(matches!(row(&two, &one), Theirs::Older { serial: 2 }), "it still lets the third one in");
     assert_eq!(ask(&two, &one).unwrap(), News::Same, "two gives its own list");
     assert!(matches!(one.0.made(), Made::LostChange { serial: 3 }));
     assert_eq!(one.0.read().unwrap(), two.0.read().unwrap());
     assert_eq!([&one, &two].map(|server| server.0.agreement(&server.1)), [Agreement::Differ, Agreement::Differ], "b was not asked");
-    two.0.change(&secret, NOW, &mut OsRng, take_out("b")).unwrap();
+    drop(two.0.change(&secret, NOW, &mut OsRng, take_out("b")).unwrap());
     // One hears that two has a newer list, and has not got it yet.
     let question = two.0.question();
     assert_eq!(one.0.answer(&two.1, &question).unwrap().0, "older");
@@ -353,7 +357,7 @@ fn a_server_asks_for_a_newer_list_and_gives_its_own_to_one_that_is_behind() {
     drop(one.0.take(&two.1, Err(Failed::Busy)));
     assert!(matches!(row(&one, &two), Theirs::NotKnown(why) if matches!(*why, NotCompared::Failed(Failed::Busy))));
     assert_eq!(one.0.agreement(&one.1), Agreement::Differ);
-    two.0.change(&secret, NOW, &mut OsRng, take_out("one")).unwrap();
+    drop(two.0.change(&secret, NOW, &mut OsRng, take_out("one")).unwrap());
     assert_eq!(two.0.agreement(&two.1), Agreement::Alone);
 }
 
@@ -362,7 +366,7 @@ fn an_answer_that_nobody_knows_is_never_taken_for_the_same() {
     let folder = Folder::new("odd");
     let (public, secret) = keys();
     let kept = Kept::new(&folder.path().join("servers"), "main", public);
-    kept.found(&secret, NOW, &mut OsRng, put(&[server("me", id(1)), server("other", id(2))])).unwrap();
+    drop(kept.found(&secret, NOW, &mut OsRng, put(&[server("me", id(1)), server("other", id(2))])).unwrap());
     assert!(kept.answer(&id(2), b"health").is_none());
     assert!(kept.answer(&id(2), b"mesh-lists x").is_none());
     assert_eq!(kept.answer(&id(2), b"mesh-list zz").unwrap().0, "odd");
@@ -378,6 +382,17 @@ fn an_answer_that_nobody_knows_is_never_taken_for_the_same() {
     assert!(matches!(kept.rows(&id(1))[0].theirs, Theirs::HasNone));
 }
 
+#[test]
+fn what_the_first_answer_brought_is_said_also_when_the_second_question_fails() {
+    let failed = || Err(Arc::new(NotCompared::Ended));
+    let came = |news| Ok(Compared { news, next: Next::Nothing });
+    let lost = News::LostChange;
+    assert!(matches!(news_of_both(lost, failed()), Ok(News::LostChange)));
+    assert!(matches!(news_of_both(lost, came(News::Same)), Ok(News::LostChange)));
+    assert!(matches!(news_of_both(News::Same, came(News::Removal)), Ok(News::Removal)));
+    assert!(matches!(news_of_both(News::Same, failed()), Err(why) if matches!(*why, NotCompared::Ended)));
+}
+
 #[cfg(unix)]
 #[test]
 fn the_list_is_readable_for_its_program_alone_and_no_link_is_followed() {
@@ -388,7 +403,7 @@ fn the_list_is_readable_for_its_program_alone_and_no_link_is_followed() {
     fs::write(&foreign, "keep me").unwrap();
     // Somebody who may write to the folder waits for a command of root.
     symlink(&foreign, folder.path().join("servers.part")).unwrap();
-    Kept::new(&path, "main", public).found(&secret, NOW, &mut OsRng, nothing).unwrap();
+    drop(Kept::new(&path, "main", public).found(&secret, NOW, &mut OsRng, nothing).unwrap());
     assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
     assert_eq!(fs::read_to_string(&foreign).unwrap(), "keep me");
     let names: Vec<_> = fs::read_dir(folder.path()).unwrap().map(|entry| entry.unwrap().file_name()).collect();

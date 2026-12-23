@@ -57,8 +57,8 @@ impl Begun {
         Begun { network: kept.network().to_string(), members: kept.members(), server_at: Arc::new(server_at), asked, answered }
     }
 
-    /// For a program that knows its servers from somewhere else, as the storage servers do, which vote about them: it says with this that it has made sure of the
-    /// newest state, or that nobody could be reached.
+    /// For a program that knows its servers from somewhere else, as the storage servers do, which read rows that the owner signed: it says with this that it has
+    /// looked for the newest ones, or that nobody could be reached.
     #[must_use]
     pub fn by_itself(network: &str, members: Members, server_at: ServerAt, asked: usize, answered: usize) -> Begun {
         Begun { network: network.to_string(), members, server_at, asked, answered }

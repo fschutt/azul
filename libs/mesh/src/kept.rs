@@ -155,6 +155,15 @@ pub struct Compared {
     pub next: Next,
 }
 
+/// What the two answers of one server came to: the first of them that changed something. When the second question failed after that, the row of that server says it
+/// ([`Kept::rows`]), and the owner still hears what the first one brought.
+pub(crate) fn news_of_both(first: News, second: Result<Compared, Arc<NotCompared>>) -> Result<News, Arc<NotCompared>> {
+    match first {
+        News::Same => second.map(|second| second.news),
+        News::Newer | News::LostChange | News::NewerNotKnown | News::Conflict { .. } | News::Removal => Ok(first),
+    }
+}
+
 /// Whether there is something to say to the other server after its answer.
 #[must_use]
 #[derive(Clone, Debug, PartialEq, Eq)]

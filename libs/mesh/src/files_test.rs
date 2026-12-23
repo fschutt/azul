@@ -73,7 +73,7 @@ fn a_file_comes_from_several_servers_and_each_piece_once() {
 
 #[test]
 fn a_file_goes_on_from_where_it_was_and_does_not_trust_the_disk() {
-    let folder = Folder::new("again");
+    let folder = Folder::new("goes-on");
     let content = bytes(6 * PIECE);
     let (shelf, id) = there(&folder, &content);
     let to = folder.path().join("here");

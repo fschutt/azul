@@ -17,7 +17,7 @@ fn strangers_find_a_limit_for_each_address_and_in_all_and_servers_still_get_in()
         }
         Ok::<(), std::convert::Infallible>(())
     });
-    change.unwrap();
+    drop(change.unwrap());
     let door = door(&kept);
     let at = |text: &str| Caller::At(text.parse().unwrap());
     let mut places: Vec<Place> = (0..MOST_FROM_STRANGER).map(|_| door.enter(at("198.51.100.7")).unwrap()).collect();
@@ -62,7 +62,7 @@ fn a_server_that_proved_itself_once_is_no_stranger_there() {
         list.put(server("a", id(1)));
         Ok::<(), std::convert::Infallible>(())
     });
-    put.unwrap();
+    drop(put.unwrap());
     let door = door(&kept);
     let at = |last: u8| Caller::At(IpAddr::from([198, 51, 100, last]));
     door.enter(at(1)).unwrap().proved("main", &id(1));
@@ -77,10 +77,10 @@ fn a_server_that_proved_itself_once_is_no_stranger_there() {
         door.enter(at(last)).unwrap().proved("main", &id(1));
     }
     assert_eq!(lock(&door.0.proved).len(), MOST_REMEMBERED);
-    kept.change(&secret, NOW, &mut OsRng, |list| {
+    let change = kept.change(&secret, NOW, &mut OsRng, |list| {
         drop(list.take_out("a"));
         Ok::<(), std::convert::Infallible>(())
-    })
-    .unwrap();
+    });
+    drop(change.unwrap());
     assert!(matches!(door.from(at(5)), Source::Stranger(_)), "taken out, it is a stranger there");
 }
