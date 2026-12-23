@@ -54,7 +54,7 @@ fn the_wasmer_line_has_the_volumes_the_env_and_the_package_and_no_secret() {
     assert!(text.contains(&format!("--volume {}:/app", plan.tree.display())) && text.contains("/data/db --volume"), "{text}");
     assert!(text.contains(&format!("--volume {}:/run/secrets", secrets_dir.display())), "{text}");
     assert!(text.contains("--cwd /app") && text.contains("--env AZRUN_FAKE_APP_PORT=20007") && text.contains("--env HOST_SEEN=blog.test"), "{text}");
-    assert!(text.contains(&format!("{} --entrypoint php -- -S 127.0.0.1:20007 -t /app", tools.join(hex).display())), "{text}");
+    assert!(text.contains(&format!("{} --entrypoint php -- -d opcache.memory_consumption=128 -d opcache.interned_strings_buffer=24 -d opcache.max_accelerated_files=20000 -S 127.0.0.1:20007 -t /app", tools.join(hex).display())), "{text}");
     assert!(!text.contains("the-secret-value") && !text.contains("AZRUN_TEST_SECRET"), "a secret is never a word of the command line: {text}");
     assert!(line.env.iter().any(|(name, value)| name == "AZRUN_TEST_SECRET" && value == "the-secret-value"));
     assert!(line.env.iter().any(|(name, _)| name == "WASMER_CACHE_DIR"));

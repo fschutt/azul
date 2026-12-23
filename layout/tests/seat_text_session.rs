@@ -544,7 +544,7 @@ fn a_seats_composition_is_shaped_at_its_caret_and_underlined() {
         Some("ni")
     );
     assert!(
-        lw.text_edit_manager.preedit_text.is_none(),
+        lw.text_edit_manager.preedit().is_none(),
         "the primary's preedit is untouched"
     );
     lw.apply_seat_preedit_to_text_cache(SEAT, DomId::ROOT_ID, NodeId::new(TEXT_B));
@@ -639,12 +639,8 @@ fn a_seats_composition_raises_its_own_events() {
         phases(&lw),
         vec![(EventType::CompositionStart, "n".to_string(), SEAT)]
     );
-    assert_eq!(
-        lw.text_edit_manager.take_pending_composition(),
-        None,
-        "not the primary's"
-    );
-    let _ = lw.text_edit_manager.take_pending_seat_compositions();
+    assert!(lw.text_edit_manager.preedit().is_none(), "not the primary's");
+    let _ = lw.text_edit_manager.take_composition_steps();
     assert!(phases(&lw).is_empty(), "drained after the pass");
 
     lw.text_edit_manager
@@ -653,7 +649,7 @@ fn a_seats_composition_raises_its_own_events() {
         phases(&lw),
         vec![(EventType::CompositionUpdate, "ni".to_string(), SEAT)]
     );
-    let _ = lw.text_edit_manager.take_pending_seat_compositions();
+    let _ = lw.text_edit_manager.take_composition_steps();
 
     lw.text_edit_manager
         .commit_composition_for_seat(SEAT, "ni".to_string());
@@ -663,18 +659,18 @@ fn a_seats_composition_raises_its_own_events() {
         "End carries the COMMITTED text"
     );
     assert!(lw.text_edit_manager.seat_preedit(SEAT).is_none());
-    let _ = lw.text_edit_manager.take_pending_seat_compositions();
+    let _ = lw.text_edit_manager.take_composition_steps();
 
     // A composition that vanishes without a commit is a cancel: End, empty.
     lw.text_edit_manager
         .set_preedit_for_seat(SEAT, "x".to_string(), 0, 1);
-    let _ = lw.text_edit_manager.take_pending_seat_compositions();
+    let _ = lw.text_edit_manager.take_composition_steps();
     lw.text_edit_manager.clear_preedit_for_seat(SEAT);
     assert_eq!(
         phases(&lw),
         vec![(EventType::CompositionEnd, String::new(), SEAT)]
     );
-    assert_eq!(lw.text_edit_manager.take_pending_composition(), None);
+    assert!(lw.text_edit_manager.preedit().is_none());
 }
 
 /// 9b-ii-a-i-d-ii-b-iii: a seat's Copy carries the selection's styled runs,
@@ -820,4 +816,34 @@ fn an_assistive_technology_sets_a_field_and_the_person_writes_on_in_theirs() {
     set(&mut lw, TEXT_A, "axaa");
     assert_eq!(place(&lw), before, "nothing is selected by it");
     assert!(lw.take_text_edit_notifications().is_empty());
+}
+
+/// One more and one less: the new number stands in place of the old one, with as many decimals, and who writes in
+/// another field goes on where they were. (It was written at the caret, beside the old number.)
+#[test]
+fn an_assistive_technology_counts_a_number_up_and_down_in_its_place() {
+    use azul_core::{dom::AccessibilityAction as A, task::Instant};
+    let mut lw = two_fields();
+    primary_edits(&mut lw, TEXT_A, 1);
+    let act = |lw: &mut LayoutWindow, action: A| {
+        let _ = lw.process_accessibility_action(DomId::ROOT_ID, NodeId::new(TEXT_B), action, Instant::now());
+    };
+    let numbers = [
+        ("7", "8", "6"),
+        ("2.30", "3.30", "1.30"),
+        ("1,5", "2,5", "0,5"),
+        ("-1", "0", "-2"),
+        // No number: it stays as it is.
+        ("12 px", "12 px", "12 px"),
+    ];
+    for (number, more, less) in numbers {
+        for (action, expected) in [(A::Increment, more), (A::Decrement, less)] {
+            act(&mut lw, A::SetValue(number.into()));
+            act(&mut lw, action);
+            assert_eq!(text_of(&lw, TEXT_B), expected, "from {number}");
+        }
+    }
+    let _ = lw.record_text_input("x");
+    let _ = lw.apply_text_changeset();
+    assert_eq!(text_of(&lw, TEXT_A), "axaa");
 }

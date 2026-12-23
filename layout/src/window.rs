@@ -74,6 +74,7 @@ use rust_fontconfig::FcFontCache;
 #[cfg(feature = "icu")]
 use crate::icu::IcuLocalizerHandle;
 use crate::{
+    block_content::RunStyles,
     callbacks::{Callback, ExternalSystemCallbacks, MenuCallback},
     left_editing::{BlockPlace, PlacedCarets},
     managers::{
@@ -6565,8 +6566,7 @@ impl LayoutWindow {
         // user's next keypress re-determines the action against clean text.
         if self
             .text_edit_manager
-            .preedit_text
-            .as_ref()
+            .preedit_text()
             .is_some_and(|p| !p.is_empty())
         {
             #[cfg(debug_assertions)]
@@ -6859,9 +6859,19 @@ impl LayoutWindow {
         dom_id: DomId,
         node_id: NodeId,
     ) -> crate::block_content::BlockContent {
+        self.element_content_in(dom_id, node_id, RunStyles::TheirOwn)
+    }
+
+    /// [`Self::element_content`], the runs in `styles`.
+    pub(crate) fn element_content_in(
+        &self,
+        dom_id: DomId,
+        node_id: NodeId,
+        styles: RunStyles<'_>,
+    ) -> crate::block_content::BlockContent {
         use crate::block_content::BlockContent;
 
-        let text = self.get_text_before_textinput(dom_id, node_id);
+        let text = self.text_items(dom_id, node_id, styles);
         let Some(layout_result) = self.layout_results.get(&dom_id) else {
             return BlockContent::new(text, 0);
         };
@@ -6891,7 +6901,7 @@ impl LayoutWindow {
             let style_node = self.seed_style_node(dom_id, node_id);
             content.push(InlineContent::Text(StyledRun {
                 text: Arc::from(""),
-                style: self.get_text_style_for_node(dom_id, style_node.unwrap_or(node_id)),
+                style: self.style_of_run(dom_id, style_node.unwrap_or(node_id), styles),
                 logical_start_byte: 0,
                 source_node_id: style_node,
             }));
@@ -6906,7 +6916,7 @@ impl LayoutWindow {
                 if generated_side(styled_dom, item).is_some() {
                     return Some((index, Vec::new()));
                 }
-                let reading = self.atomic_reading(dom_id, atomic_item_node(item)?)?;
+                let reading = self.atomic_reading(dom_id, atomic_item_node(item)?, styles)?;
                 Some((index, reading))
             })
             .collect();
@@ -6922,7 +6932,7 @@ impl LayoutWindow {
     /// The paragraph's content carries the box as one item, which is what
     /// places it and what its carets number; its text is read in place, and
     /// its own block holds the carets inside it.
-    fn atomic_reading(&self, dom_id: DomId, node: NodeId) -> Option<Vec<InlineContent>> {
+    fn atomic_reading(&self, dom_id: DomId, node: NodeId, styles: RunStyles<'_>) -> Option<Vec<InlineContent>> {
         let walled_off = self
             .layout_results
             .get(&dom_id)?
@@ -6935,10 +6945,10 @@ impl LayoutWindow {
             return None;
         }
         let reading: Vec<InlineContent> = self
-            .get_text_before_textinput(dom_id, node)
+            .text_items(dom_id, node, styles)
             .into_iter()
             .flat_map(|item| {
-                match atomic_item_node(&item).and_then(|inner| self.atomic_reading(dom_id, inner)) {
+                match atomic_item_node(&item).and_then(|inner| self.atomic_reading(dom_id, inner, styles)) {
                     Some(inner) => inner,
                     None => vec![item],
                 }
@@ -6954,8 +6964,9 @@ impl LayoutWindow {
     /// to its flat text: an atomic inline its text's
     /// ([`Self::atomic_reading`]), as [`Self::element_content`] reads it.
     fn reading_flat_len(&self, dom_id: DomId, item: &InlineContent) -> usize {
+        let one = Arc::default();
         atomic_item_node(item)
-            .and_then(|node| self.atomic_reading(dom_id, node))
+            .and_then(|node| self.atomic_reading(dom_id, node, RunStyles::One(&one)))
             .map_or_else(
                 || crate::block_content::flat_len_of(item),
                 |reading| reading.iter().map(crate::block_content::flat_len_of).sum(),
@@ -11296,7 +11307,7 @@ impl LayoutWindow {
             let image_cache = &self.image_cache;
             let content_overlay = &self.content_overlay;
             let system_style = self.system_style.clone();
-            let preedit = self.text_edit_manager.preedit_text.clone();
+            let preedit = self.text_edit_manager.preedit_text().map(String::from);
             let id_namespace = self.id_namespace;
             // Snapshotted BEFORE the closure: it borrows `self` immutably and
             // the layout cache above is already borrowed mutably.
@@ -14305,6 +14316,41 @@ impl LayoutWindow {
                         })
                 })
             };
+            // The animation of the new state governs: a fade that only the old state declares ends with the next tick,
+            // on the value of the new state. (It ran on to the end the old state had named, and the picture stayed
+            // there. One that neither declares was brought along by a rebuild of the page and goes on.)
+            if new_state != old_state || moved_by_restyle {
+                let before = previous(CssPropertyType::Animation).or_else(|| {
+                    let nodes = result.styled_dom.node_data.as_container();
+                    let cache = &result.styled_dom.css_property_cache.ptr;
+                    cache.get_property(nodes.get(node)?, &node, &old_state, &CssPropertyType::Animation).cloned()
+                });
+                let before = match before {
+                    Some(CssProperty::Animation(v)) => v.get_property().cloned(),
+                    _ => None,
+                };
+                let declares = |anims: Option<&azul_css::props::basic::animation::StyleAnimationVec>, ty| {
+                    anims.is_some_and(|anims| declared_animation_for(anims, ty).is_some())
+                };
+                for fade in self.css_transitions.iter_mut().filter(|t| t.node == node && !t.keeps_target) {
+                    let ty = fade.prop_type;
+                    if declares(anims.as_ref(), ty) || !declares(before.as_ref(), ty) {
+                        continue;
+                    }
+                    // The value under the override of the fade.
+                    let shown = result.styled_dom.css_property_cache.ptr.get_user_override(&node, &ty).cloned();
+                    result.styled_dom.set_user_property_override_fast(&node, &[CssProperty::initial(ty)]);
+                    let cache = &result.styled_dom.css_property_cache.ptr;
+                    let nodes = result.styled_dom.node_data.as_container();
+                    let ends_on = nodes.get(node).and_then(|data| cache.get_property(data, &node, &new_state, &ty));
+                    let ends_on = ends_on.map_or_else(|| CssProperty::auto(ty), Clone::clone);
+                    fade.to = ends_on.resolve_system_colors(cache.dynamic_context.as_deref());
+                    (fade.delay_s, fade.duration_s) = (0.0, 0.0);
+                    if let Some(shown) = shown {
+                        result.styled_dom.set_user_property_override_fast(&node, &[shown]);
+                    }
+                }
+            }
             let Some(anims) = anims else {
                 continue;
             };
@@ -23205,6 +23251,8 @@ impl LayoutWindow {
                 azul_css::props::basic::color::ColorU,
                 solver3::display_list::PaintColorSlot,
             )> = Vec::new();
+            // The nodes whose fade ended in this step and wrote its steps into their style rows.
+            let mut handed_back: Vec<NodeId> = Vec::new();
             // (node, the layers the list shows, the frame's layers): the
             // background fades patched layer by layer, after the loop like
             // the colours.
@@ -23359,6 +23407,9 @@ impl LayoutWindow {
                                         );
                                     }
                                 }
+                                if tr.t >= 1.0 && !tr.keeps_target {
+                                    handed_back.push(tr.node);
+                                }
                                 gpu_values_moved = true;
                                 continue;
                             }
@@ -23469,6 +23520,9 @@ impl LayoutWindow {
                         // (a caret blink, a relayout) or after it paints the
                         // colour on screen, not the last full restyle's.
                         patch_compact_border_color(&mut result.styled_dom, tr.node, slot, to_c);
+                        if tr.t >= 1.0 && !tr.keeps_target {
+                            handed_back.push(tr.node);
+                        }
                         if from_c != to_c {
                             patch_jobs.push((tr.node, from_c, to_c, slot));
                             tr.last_color = Some(to_c);
@@ -23623,9 +23677,14 @@ impl LayoutWindow {
                             .get_css_property_cache_mut()
                             .invalidate_resolved_font_sizes();
                     }
-                } else if compact_patched {
-                    let cache = result.styled_dom.get_css_property_cache_mut();
-                    cache.cascade_epoch = cache.cascade_epoch.wrapping_add(1);
+                } else {
+                    // A node's row is the one it has at rest, and the last step wrote the end of the fade into it:
+                    // a card that faded into its hover colour kept it when the pointer went on.
+                    result.styled_dom.hand_rows_back_to_the_cascade(&handed_back);
+                    if compact_patched {
+                        let cache = result.styled_dom.get_css_property_cache_mut();
+                        cache.cascade_epoch = cache.cascade_epoch.wrapping_add(1);
+                    }
                 }
             }
             if !patch_jobs.is_empty() || !layer_jobs.is_empty() || !bind_jobs.is_empty() {
@@ -24711,14 +24770,12 @@ impl LayoutWindow {
             let (anchor_off, focus_off) = (accessible.anchor.0, accessible.focus.0);
 
             let char_lengths: Vec<u8> = text_content.chars().map(|c| c.len_utf16() as u8).collect();
-            node.set_character_lengths(char_lengths.clone());
+            node.set_character_lengths(char_lengths);
 
+            // The characters that start before the byte: every byte but the ones that go on with a character.
             let byte_to_char = |byte_off: usize| -> usize {
-                text_content
-                    .char_indices()
-                    .take_while(|(b, _)| *b < byte_off)
-                    .count()
-                    .min(char_lengths.len())
+                let before = &text_content.as_bytes()[..byte_off.min(text_content.len())];
+                before.iter().filter(|byte| (**byte & 0xC0) != 0x80).count()
             };
 
             node.set_text_selection(accesskit::TextSelection {
@@ -25080,11 +25137,10 @@ impl LayoutWindow {
             return (String::new(), None);
         };
         let committed = if let Some(block) = self.ime_text_block(focused) { self.block_content(block).flat_text() } else {
-            let content = self.get_text_before_textinput(focused.dom, node_id);
-            self.extract_text_from_inline_content(&content)
+            self.text_of(focused.dom, node_id)
         };
 
-        let Some(preedit) = self.text_edit_manager.preedit_text.as_ref() else {
+        let Some(preedit) = self.text_edit_manager.preedit_text() else {
             return (committed, None);
         };
         // SPLICED AT THE CARET (10b-i-b), not appended - see `splice_preedit`.
@@ -29489,87 +29545,23 @@ impl LayoutWindow {
                 affected_nodes.insert(dom_node_id, (vec![event_filter], false));
             }
 
+            // One more or one less than the number a field shows. (A control that is no text says its number in its
+            // `value`; its app hears the new one as a text.)
             AccessibilityAction::Increment | AccessibilityAction::Decrement => {
-                // Increment/Decrement work by:
-                // 1. Reading the current value (from "value" attribute or text content)
-                // 2. Parsing it as a number
-                // 3. Incrementing/decrementing by 1
-                // 4. Converting back to string
-                // 5. Recording as text input (fires TextInput event)
-                //
-                // This allows user callbacks to intercept via On::TextInput
-
-                let is_increment = matches!(action, AccessibilityAction::Increment);
-
-                // Get the current value
-                let current_value = self.layout_results.get(&dom_id).and_then(|layout_result| {
-                    layout_result
-                        .styled_dom
-                        .node_data
-                        .as_ref()
-                        .get(node_id.index())
-                        .and_then(|styled_node| {
-                            // Try "value" attribute first
-                            styled_node
-                                .attributes()
-                                .as_ref()
-                                .iter()
-                                .find_map(|attr| {
-                                    if let AttributeType::Value(v) = attr {
-                                        Some(v.as_str().to_string())
-                                    } else {
-                                        None
-                                    }
-                                })
-                                .or_else(|| {
-                                    // Fallback to text content
-                                    if let NodeType::Text(text) = styled_node.get_node_type() {
-                                        Some(text.as_str().to_string())
-                                    } else {
-                                        None
-                                    }
-                                })
-                        })
-                });
-
-                // Parse as number, increment/decrement, convert back to string
-                if let Some(value_str) = current_value {
-                    let parsed: Result<f64, _> = value_str.trim().parse();
-
-                    let new_value_str = parsed.map_or_else(
-                        |_| {
-                            if is_increment {
-                                "1".to_string()
-                            } else {
-                                "-1".to_string()
-                            }
-                        },
-                        |num| {
-                            // Successfully parsed as number
-                            let new_num = if is_increment { num + 1.0 } else { num - 1.0 };
-                            // Format with same precision as input if possible
-                            if num.fract() == 0.0 {
-                                format!("{}", new_num as i64)
-                            } else {
-                                format!("{new_num}")
-                            }
-                        },
-                    );
-
-                    // Record as text input (will fire On::TextInput callbacks)
-                    let hierarchy_id = NodeHierarchyItemId::from_crate_internal(Some(node_id));
-                    let dom_node_id = DomNodeId {
-                        dom: dom_id,
-                        node: hierarchy_id,
-                    };
-
-                    self.record_text_from_outside(dom_node_id, &new_value_str, TextInputSource::Accessibility);
-
-                    // Add TextInput event to affected nodes
-                    affected_nodes.insert(
-                        dom_node_id,
-                        (vec![EventFilter::Focus(FocusEventFilter::TextInput)], false),
-                    );
+                let node = DomNodeId { dom: dom_id, node: NodeHierarchyItemId::from_crate_internal(Some(node_id)) };
+                let step = if matches!(action, AccessibilityAction::Increment) { 1.0 } else { -1.0 };
+                if self.find_contenteditable_host(node).is_some() {
+                    if let Some(next) = number_after(&self.text_of(dom_id, node_id), step) {
+                        for node in self.write_for_assistive_technology(node, &next, true) {
+                            affected_nodes.insert(node, (Vec::new(), true)); // true = needs re-layout
+                        }
+                    }
+                } else if let Some(next) =
+                    self.number_a_control_says(dom_id, node_id).and_then(|value| number_after(&value, step))
+                {
+                    self.record_text_from_outside(node, &next, TextInputSource::Accessibility);
+                    let told = vec![EventFilter::Focus(FocusEventFilter::TextInput)];
+                    affected_nodes.insert(node, (told, false));
                 }
             }
 
@@ -29809,8 +29801,7 @@ impl LayoutWindow {
         }
 
         // Get the OLD text before any changes
-        let old_inline_content = self.get_text_before_textinput(focused_node.dom, node_id);
-        let old_text = self.extract_text_from_inline_content(&old_inline_content);
+        let old_text = self.text_of(focused_node.dom, node_id);
 
         // Record the changeset in TextInputManager (but DON'T apply changes yet)
         self.text_input_manager.record_input_for_seat(
@@ -30039,6 +30030,27 @@ impl LayoutWindow {
     /// committed to `StyledDom`), then falls back to the `StyledDom`. This is critical for
     /// correct text input handling - without this, each keystroke would read stale state.
     pub fn get_text_before_textinput(&self, dom_id: DomId, node_id: NodeId) -> Vec<InlineContent> {
+        self.text_items(dom_id, node_id, RunStyles::TheirOwn)
+    }
+
+    /// The text of the node `node_id` as [`Self::get_text_before_textinput`] collects it, flattened: for a reader that
+    /// asks for the letters alone.
+    #[must_use]
+    pub(crate) fn text_of(&self, dom_id: DomId, node_id: NodeId) -> String {
+        let one = Arc::default();
+        self.extract_text_from_inline_content(&self.text_items(dom_id, node_id, RunStyles::One(&one)))
+    }
+
+    /// The style a run of the text node `node_id` gets under `styles`.
+    fn style_of_run(&self, dom_id: DomId, node_id: NodeId, styles: RunStyles<'_>) -> Arc<StyleProperties> {
+        match styles {
+            RunStyles::TheirOwn => self.get_text_style_for_node(dom_id, node_id),
+            RunStyles::One(one) => Arc::clone(one),
+        }
+    }
+
+    /// [`Self::get_text_before_textinput`], the runs in `styles`.
+    fn text_items(&self, dom_id: DomId, node_id: NodeId, styles: RunStyles<'_>) -> Vec<InlineContent> {
         // CRITICAL FIX: Check dirty_text_nodes first!
         // If the node has been edited since last full layout, its most up-to-date
         // content is in dirty_text_nodes, NOT in the StyledDom.
@@ -30067,7 +30079,7 @@ impl LayoutWindow {
         // Extract text content from the node
         match node_data.get_node_type() {
             NodeType::Text(text) => {
-                let style = self.get_text_style_for_node(dom_id, node_id);
+                let style = self.style_of_run(dom_id, node_id, styles);
 
                 // THE EDIT MODEL MUST MATCH THE LAYOUT MODEL. Every cursor in
                 // the system addresses `source_run` = the run's index in the
@@ -30128,6 +30140,12 @@ impl LayoutWindow {
                         })
                 };
                 if preserves_newlines {
+                    // (This one writes the letters in the case the style asks for.)
+                    let style = if solver3::getters::changes_its_letters(&layout_result.styled_dom, node_id) {
+                        self.get_text_style_for_node(dom_id, node_id)
+                    } else {
+                        style
+                    };
                     return solver3::fc::split_text_for_whitespace(
                         &layout_result.styled_dom,
                         node_id,
@@ -30255,14 +30273,14 @@ impl LayoutWindow {
             | NodeType::Rp
             | NodeType::Data
             // a part of an SVG text
-            | NodeType::SvgTspan => self.collect_text_from_children(dom_id, node_id),
+            | NodeType::SvgTspan => self.collect_text_from_children(dom_id, node_id, styles),
             // An SVG text is a text block of its own: its characters, with
             // the space a tspan's `dx` puts before its own - the items its
             // layout numbers (`solver3::svg::svg_text_items`), so a caret
             // or a selection in it maps to its text.
             NodeType::SvgText => solver3::svg::svg_text_items(
                 &layout_result.styled_dom,
-                &self.collect_text_from_children(dom_id, node_id),
+                &self.collect_text_from_children(dom_id, node_id, styles),
             ),
             // A `<br>` is the hard line break `solver3::fc` lays it out as:
             // an item of its own, so the runs behind it keep the numbers
@@ -30390,6 +30408,7 @@ impl LayoutWindow {
         &self,
         dom_id: DomId,
         parent_node_id: NodeId,
+        styles: RunStyles<'_>,
     ) -> Vec<InlineContent> {
         let Some(layout_result) = self.layout_results.get(&dom_id) else {
             return Vec::new();
@@ -30430,7 +30449,7 @@ impl LayoutWindow {
                 result.push(item);
             } else if !is_walled_off {
                 // Get content from this child (recursive)
-                let child_content = self.get_text_before_textinput(dom_id, child_id);
+                let child_content = self.text_items(dom_id, child_id, styles);
                 result.extend(child_content);
             }
 
@@ -30579,8 +30598,7 @@ impl LayoutWindow {
         // No caret in the focus yet (focus landed but no session opened) is a
         // valid state: report the text with the caret at the end, which is
         // where an IME would assume it is anyway.
-        let content = self.get_text_before_textinput(focused.dom, node_id);
-        let text = self.extract_text_from_inline_content(&content);
+        let text = self.text_of(focused.dom, node_id);
         let len = text.len();
         Some((text, len))
     }
@@ -31993,8 +32011,7 @@ impl LayoutWindow {
         if self.preedit_shaped_node == Some((dom_id, node_id)) {
             if let (Some(p), Some((run, byte))) = (
                 self.text_edit_manager
-                    .preedit_text
-                    .as_ref()
+                    .preedit_text()
                     .filter(|p| !p.is_empty()),
                 self.text_edit_manager
                     .get_primary_cursor()
@@ -32004,7 +32021,7 @@ impl LayoutWindow {
                     run,
                     byte.0,
                     azul_core::window::PRIMARY_POINTER_SEAT,
-                    p.clone(),
+                    p.to_string(),
                 ));
             }
         }
@@ -32095,8 +32112,7 @@ impl LayoutWindow {
     fn land_preedit(&mut self, dom_id: DomId, node_id: NodeId, owed: &mut ListOwed) {
         let has_preedit = self
             .text_edit_manager
-            .preedit_text
-            .as_ref()
+            .preedit_text()
             .is_some_and(|p| !p.is_empty());
         if !has_preedit {
             if self.preedit_shaped_node == Some((dom_id, node_id)) {
@@ -32931,7 +32947,7 @@ impl LayoutWindow {
             cursor_locations: self.text_edit_manager.build_cursor_locations(),
             seat_focus_rings: self.seat_focus_rings(),
             paint_selection_handles: self.text_edit_manager.selection_handles,
-            preedit_text: self.text_edit_manager.preedit_text.clone(),
+            preedit_text: self.text_edit_manager.preedit_text().map(String::from),
             cache_map,
             image_cache: &self.image_cache,
             content_overlay: Some(&self.content_overlay),
@@ -33416,7 +33432,7 @@ impl LayoutWindow {
             self.cursor_is_visible_now(),
             &self.text_edit_manager.build_cursor_locations(),
             &self.text_edit_manager.build_text_selections_map(),
-            self.text_edit_manager.preedit_text.as_deref(),
+            self.text_edit_manager.preedit_text(),
             self.text_edit_manager.selection_handles,
             &self.seat_focus_rings(),
             styles.and_then(|styles| styles.dynamic_context.as_deref()),
@@ -33883,7 +33899,10 @@ impl LayoutWindow {
         let is_edited_here = self.text_edit_manager.get_editing_block().is_some_and(|block| self.is_in_node(block, node));
         let blocks = self.text_block_of(node).map_or_else(|| self.text_blocks_within(node), |block| vec![block]);
         if let ([block], true) = (blocks.as_slice(), is_whole_text) {
-            let ends = self.block_edge_caret(*block, false).zip(self.block_edge_caret(*block, true));
+            // (Of the text as it is now: the lines on the screen can be older.)
+            let content = self.block_content(*block);
+            let end = crate::block_content::FlatByte(content.flat_len());
+            let ends = content.caret_at(crate::block_content::FlatByte(0)).zip(content.caret_at(end));
             if let Some((start, end)) = ends {
                 self.open_session(*block, SelectionRange { start, end });
             }
@@ -33901,10 +33920,24 @@ impl LayoutWindow {
         dirty
     }
 
+    /// The `value` of a control, or the text of a text node.
+    #[cfg(feature = "a11y")]
+    fn number_a_control_says(&self, dom_id: DomId, node_id: NodeId) -> Option<String> {
+        let data = self.layout_results.get(&dom_id)?.styled_dom.node_data.as_ref().get(node_id.index())?;
+        let value = data.attributes().as_ref().iter().find_map(|attribute| match attribute {
+            AttributeType::Value(value) => Some(value.as_str().to_string()),
+            _ => None,
+        });
+        value.or_else(|| match data.get_node_type() {
+            NodeType::Text(text) => Some(text.as_str().to_string()),
+            _ => None,
+        })
+    }
+
     /// `text` that no key typed waits to go into `node`, as letters do.
     fn record_text_from_outside(&mut self, node: DomNodeId, text: &str, source: TextInputSource) {
         let old_text = node.node.into_crate_internal().map_or_else(String::new, |id| {
-            self.extract_text_from_inline_content(&self.get_text_before_textinput(node.dom, id))
+            self.text_of(node.dom, id)
         });
         self.text_input_manager.record_input(node, text.to_string(), old_text, source);
     }
@@ -41968,6 +42001,22 @@ fn patch_compact_opacity(styled_dom: &mut StyledDom, node: NodeId, opacity: f32)
         1.0
     };
     cold.opacity = (o * 254.0).round() as u8;
+}
+
+/// The number `text` says and `step` more, written as it is: with as many decimals, behind a comma where it has one.
+/// An empty text counts from 0; `None` for one that is no number ("12 px"): it is left alone.
+#[cfg(feature = "a11y")]
+fn number_after(text: &str, step: f64) -> Option<String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Some(format!("{step}"));
+    }
+    let has_comma = text.matches(',').count() == 1 && !text.contains('.');
+    let written = if has_comma { text.replace(',', ".") } else { text.to_string() };
+    let now = written.parse::<f64>().ok().filter(|number| number.is_finite())?;
+    let decimals = written.split_once('.').map_or(0, |(_, behind)| behind.len());
+    let next = format!("{:.*}", decimals.min(15), now + step);
+    Some(if has_comma { next.replace('.', ",") } else { next })
 }
 
 fn patch_compact_border_color(

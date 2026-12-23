@@ -248,7 +248,7 @@ fn with_no_pool_list_no_entry_from_the_internet_is_used() {
 fn one_signer_is_not_enough_when_two_are_asked_for_and_two_that_agree_are() {
     let w = world("quorum", 2);
     let (a, b) = (w.signed_by(&w.writers[0]), w.signed_by(&w.writers[1]));
-    let pool = w.pool(&[&w.writers[0], &w.writers[1]]);
+    let pool = Pool::with_hosts(1, 100, &[(w.writers[0].verify_keys(), Some("vps1")), (w.writers[1].verify_keys(), Some("vps2"))]);
     let single = w.chain("quorum-one", w.internet("quorum-one", vec![a.clone()], false), pool.clone(), 2);
     let why = single.find(&w.key, POOL_SCOPE).unwrap_err();
     println!("{why}");
@@ -752,9 +752,12 @@ fn the_quorum_is_two_when_the_pool_list_names_signers_on_two_hosts_and_the_varia
     let one_host = Pool::with_hosts(1, 100, &[(a.verify_keys(), Some("vps1")), (b.verify_keys(), Some("vps1"))]);
     let two_hosts = Pool::with_hosts(1, 100, &[(a.verify_keys(), Some("vps1")), (b.verify_keys(), Some("vps2"))]);
     assert_eq!([&alone, &two, &one_host, &two_hosts].map(|p| trust.quorum_for(p)), [1, 2, 1, 2]);
-    // a signer without a host is a host of its own
+    // a signer without a host may be on one of its own: two have to agree
     let mixed = Pool::with_hosts(1, 100, &[(a.verify_keys(), Some("vps1")), (b.verify_keys(), None)]);
-    assert_eq!(mixed.groups(), 2);
+    assert_eq!((mixed.groups(), trust.quorum_for(&mixed)), (2, 2));
+    // only the signed line makes one enough
+    let said = Pool { quorum: Some(1), ..two.clone() };
+    assert_eq!(trust.quorum_for(&said), 1);
     let named = |name: &str| (name == "AZCI_POOL_QUORUM").then(|| "1".to_string());
     assert_eq!(Trust::from_get(&named, Path::new("/nowhere")).quorum_for(&two_hosts), 1);
 }
@@ -775,14 +778,90 @@ fn two_signers_of_one_host_count_once_and_signers_of_two_hosts_count_twice() {
 }
 
 #[test]
+fn a_signer_without_a_host_is_never_the_second_one() {
+    let w = world("quorum-nameless", 2);
+    let (a, b) = (w.signed_by(&w.writers[0]), w.signed_by(&w.writers[1]));
+    let keys = [w.writers[0].verify_keys(), w.writers[1].verify_keys()];
+    for (name, hosts) in [("one-named", [Some("vps1"), None]), ("none-named", [None, None])] {
+        let pool = Pool::with_hosts(1, 100, &[(keys[0].clone(), hosts[0]), (keys[1].clone(), hosts[1])]);
+        let chain = w.chain(name, w.internet(name, vec![a.clone(), b.clone()], false), pool, 2);
+        let why = chain.find(&w.key, POOL_SCOPE).unwrap_err();
+        assert!(why.contains("check quorum") && why.contains("1 of 2"), "{why}");
+        no_file_written(&chain);
+    }
+    // two named hosts, and the second signature is of the key without one
+    let w = world("quorum-third", 3);
+    let keys: Vec<_> = w.writers.iter().map(Signing::verify_keys).collect();
+    let pool = Pool::with_hosts(1, 100, &[(keys[0].clone(), Some("vps1")), (keys[1].clone(), Some("vps2")), (keys[2].clone(), None)]);
+    let trust = Trust { quorum: None, ..Trust::new(1, None, Ok(pool)) };
+    let judged = |of: [usize; 2]| trust.judge(&w.key, of.map(|at| w.signed_by(&w.writers[at])).to_vec());
+    assert!(matches!(judged([0, 2]), Judgement::Refused(why) if why.contains("1 of 2")));
+    assert!(matches!(judged([0, 1]), Judgement::Use(_)));
+}
+
+#[test]
+fn a_signed_list_that_says_quorum_one_takes_one_signer_and_every_other_check_stays() {
+    let w = world("quorum-said", 3);
+    let hosts = [Some("vps1".to_string()), Some("vps2".to_string())];
+    let listed: Vec<_> = w.writers.iter().zip(hosts).map(|(k, host)| (k.verify_keys(), host)).collect();
+    let release = Signing::generate().unwrap();
+    let read = |quorum: Option<usize>| {
+        let text = pool_list_text_full(4, 100, &listed, false, quorum).unwrap();
+        let sig = seal_pool_list(&release.keys, text.as_bytes()).unwrap();
+        // the line counts only under the release key
+        assert!(verify_pool_list(text.as_bytes(), &sig, &Signing::generate().unwrap().verify_keys(), 0).is_err());
+        assert!(verify_pool_list(format!("{text}quorum 1\n").as_bytes(), &sig, &release.verify_keys(), 0).is_err());
+        verify_pool_list(text.as_bytes(), &sig, &release.verify_keys(), 0).unwrap()
+    };
+    let judge = |pool: Pool, entries: Vec<Entry>| Trust { quorum: None, ..Trust::new(1, None, Ok(pool)) }.judge(&w.key, entries);
+    let one = w.signed_by(&w.writers[0]);
+    assert!(matches!(judge(read(Some(1)), vec![one.clone()]), Judgement::Use(_)));
+    assert!(matches!(judge(read(None), vec![one.clone()]), Judgement::Refused(why) if why.contains("1 of 2")));
+    assert!(matches!(judge(read(Some(2)), vec![one.clone()]), Judgement::Refused(why) if why.contains("1 of 2")));
+    // a key that is not in the list, another key asked for, a changed signature
+    assert!(matches!(judge(read(Some(1)), vec![w.signed_by(&w.writers[2])]), Judgement::Refused(why) if why.contains("check signer")));
+    assert!(matches!(judge(read(Some(1)), vec![Entry { key: "another".to_string(), ..one.clone() }]), Judgement::Refused(why) if why.contains("check key")));
+    let mut swapped = one.clone();
+    swapped.signer.as_mut().unwrap().key_id = w.writers[1].verify_keys().bundle_id().to_hex();
+    let mut changed = one.clone();
+    let sig = &mut changed.signer.as_mut().unwrap().sig;
+    let last = if sig.ends_with('0') { '1' } else { '0' };
+    sig.pop();
+    sig.push(last);
+    // the digest of a file is under the signature
+    let mut other_file = one.clone();
+    other_file.stderr = "f".repeat(96);
+    for (name, entry) in [("another signer", swapped), ("another signature", changed), ("another digest", other_file)] {
+        assert!(matches!(judge(read(Some(1)), vec![entry]), Judgement::Refused(why) if why.contains("check signature")), "{name}");
+    }
+    let native = sign_entry(&w.writers[0], &w.key, &Entry { lane: "native".to_string(), ..one.clone() }).unwrap();
+    assert!(matches!(judge(read(Some(1)), vec![native]), Judgement::Refused(why) if why.contains("check lane")));
+    let differs = sign_entry(&w.writers[1], &w.key, &Entry { stderr: "f".repeat(96), ..one.clone() }).unwrap();
+    assert!(matches!(judge(read(Some(1)), vec![one, differs]), Judgement::Disagree(..)));
+}
+
+#[test]
+fn the_quorum_line_of_a_pool_list_is_a_number_in_its_limits_and_stands_once() {
+    let keys = [(Signing::generate().unwrap().verify_keys(), None)];
+    let text = pool_list_text_full(3, 5, &keys, true, Some(1)).unwrap();
+    let pool = parse_pool_list_text(text.as_bytes(), 0).unwrap();
+    assert_eq!((pool.quorum, pool.lane_required), (Some(1), true));
+    for wrong in ["quorum 0", "quorum 17", "quorum one", "quorum 1\nquorum 1", "quorum 99999999999999999999", "quorum +1", "quorum 01"] {
+        assert!(parse_pool_list_text(text.replace("quorum 1", wrong).as_bytes(), 0).unwrap_err().contains("quorum"), "{wrong}");
+    }
+    assert!(pool_list_text_full(3, 5, &keys, false, Some(2)).unwrap_err().contains("never agree"));
+    assert!(pool_list_text_full(3, 5, &keys, false, Some(0)).is_err() && pool_list_text_full(3, 5, &keys, false, Some(MOST_QUORUM + 1)).is_err());
+}
+
+#[test]
 fn a_pool_list_carries_the_host_of_a_signer_and_refuses_a_host_name_that_is_no_name() {
     let (a, b) = (Signing::generate().unwrap(), Signing::generate().unwrap());
     let text = pool_list_text_with_hosts(3, 5, &[(a.verify_keys(), Some("vps1".to_string())), (b.verify_keys(), None)]).unwrap();
     assert_eq!(text.lines().filter(|l| l.contains(" host vps1")).count(), 1);
     let pool = parse_pool_list_text(text.as_bytes(), 0).unwrap();
-    assert_eq!(pool.group_of(&a.key_id()), "vps1");
-    assert_eq!(pool.group_of(&b.key_id()), b.key_id());
-    assert_eq!(pool.groups(), 2);
+    assert_eq!(pool.hosts.get(a.key_id()).map(String::as_str), Some("vps1"));
+    assert_eq!(pool.hosts.get(b.key_id()), None);
+    assert_eq!((pool.groups(), pool.agreeing_hosts([a.key_id(), b.key_id()])), (2, 1));
     let plain = pool_list_text(3, 5, &[a.verify_keys()]).unwrap();
     assert!(!plain.contains(" host "));
     for bad in ["", "a b", "vps\u{e9}", &"x".repeat(MOST_HOST_BYTES + 1)] {

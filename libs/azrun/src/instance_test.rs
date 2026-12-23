@@ -116,6 +116,25 @@ fn a_health_check_that_fails_in_a_row_restarts_the_app() {
     assert!(instance.wait_ended(Duration::from_secs(10)));
 }
 
+/// A full cache of compiled files gets the next size, each with one new start, and at the largest size the app runs on.
+#[test]
+fn an_app_whose_cache_is_full_starts_anew_with_a_larger_one_until_it_has_the_largest() {
+    let rig = rig(test_limits());
+    let flags = rig.scratch.path().join("flags");
+    std::fs::create_dir_all(&flags).unwrap();
+    std::fs::write(flags.join("full"), b"").unwrap();
+    let mut plan = plan(&rig, 1, "memory_mb = 1024", &format!("AZRUN_FAKE_APP_FLAGS = \"{}\"", flags.display()));
+    plan.health.interval_seconds = 1;
+    let instance = start(&rig, plan);
+    instance.wait_ready(Duration::from_secs(30)).unwrap();
+    wait_until("the start with the larger cache", || instance.view()["restarts"].as_u64() == Some(1) && instance.state() == State::Ready);
+    assert!(instance.view()["last_end"].as_str().unwrap().contains("it gets 256 MiB"), "{}", instance.view());
+    thread::sleep(Duration::from_secs(3));
+    assert_eq!(instance.view()["restarts"].as_u64(), Some(1), "256 MiB is the most for this app: {}", instance.view());
+    instance.stop();
+    assert!(instance.wait_ended(Duration::from_secs(10)));
+}
+
 #[test]
 fn a_restart_that_is_asked_for_ends_the_process_and_starts_a_new_one() {
     let rig = rig(test_limits());
@@ -208,8 +227,8 @@ fn the_probe_returns_the_status_and_an_error_for_a_port_nobody_listens_on() {
     let instance = start(&rig, plan(&rig, 1, "memory_mb = 64", ""));
     instance.wait_ready(Duration::from_secs(30)).unwrap();
     let port = instance.port().unwrap();
-    assert_eq!(probe(port, "x", "/ok", Duration::from_secs(5)), Ok(200));
-    assert_eq!(probe(port, "x", "/unknown", Duration::from_secs(5)), Ok(404));
+    assert_eq!(probe(port, "x", "/ok", Duration::from_secs(5)).map(|said| said.status), Ok(200));
+    assert_eq!(probe(port, "x", "/unknown", Duration::from_secs(5)).map(|said| said.status), Ok(404));
     instance.stop();
     assert!(instance.wait_ended(Duration::from_secs(10)));
     assert!(probe(port, "x", "/ok", Duration::from_millis(300)).is_err());

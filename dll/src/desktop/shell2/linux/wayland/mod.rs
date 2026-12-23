@@ -10129,7 +10129,9 @@ impl WaylandWindow {
                     pending.preedit_cursor_begin,
                     pending.preedit_cursor_end,
                 ),
-                None => lw.text_edit_manager.clear_preedit_for_seat(seat_id),
+                None => {
+                    let _ = lw.text_edit_manager.clear_preedit_for_seat(seat_id);
+                }
             }
             // Shaped in the element whose text the caret is in.
             if let Some((dom_id, node_id)) = lw

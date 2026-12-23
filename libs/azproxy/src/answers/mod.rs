@@ -38,9 +38,10 @@ const EACH: usize = 300;
 /// The time in which a statement has to be asked again to be kept, and the places of the list that remembers it.
 const TWICE_WITHIN_S: u64 = 600;
 const SEEN: usize = 16 * 1024;
-/// How often one answer is asked again in the background: once a second, and this many times when nobody asked for it meanwhile.
-const PAUSE: Duration = Duration::from_secs(1);
-const IDLE_ROUNDS: u32 = 30;
+/// How soon after the last time an answer is asked again in the background, and how often when nobody asked for it meanwhile. In a shop something is
+/// written every second, and nearly every answer is the same after it: without an end the background would ask more than the pages do.
+/// The second one is soon too, for a write is told before and after it, and the first asking may fall in between.
+static PAUSES: [Duration; 4] = [Duration::from_secs(1), Duration::from_secs(1), Duration::from_secs(10), Duration::from_secs(60)];
 /// A wait for an answer that is asked again right now.
 const MOST_WAIT: Duration = Duration::from_secs(2);
 /// The most tables that are told to the other servers by their names.
@@ -484,7 +485,7 @@ impl Answers {
             .iter()
             .filter(|(_, entry)| {
                 let is_old = !self.is_good(entry, now) || (now.duration_since(entry.at) > EARLY && entry.rounds == 0);
-                is_old && entry.asking.is_none() && entry.rounds < IDLE_ROUNDS && entry.last_round.is_none_or(|at| now.duration_since(at) >= PAUSE)
+                is_old && entry.asking.is_none() && PAUSES.get(entry.rounds as usize).is_some_and(|pause| entry.last_round.is_none_or(|at| now.duration_since(at) >= *pause))
             })
             .map(|(key, entry)| (entry.worth(), *key))
             .collect();

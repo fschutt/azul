@@ -50,7 +50,7 @@ fn wordpress_reads_its_database_from_the_relay_and_no_file_of_it_changes() {
     let scratch = Scratch::new("wp");
     let plan = plan_in(scratch.path(), true, "; settings\nopen_basedir = /app:/data\nauto_prepend_file = /app/old prepend.php\n");
     let (words, env) = argv(&plan, scratch.path(), &plan.run.command.clone());
-    assert!(words.contains("--entrypoint php -- -d auto_prepend_file=/run/secrets/azl-prepend.php -d open_basedir=/app:/data:/run/secrets -c /app/azrun.ini -S 127.0.0.1:20001"), "{words}");
+    assert!(words.contains("--entrypoint php -- -d opcache.memory_consumption=128 -d opcache.interned_strings_buffer=24 -d opcache.max_accelerated_files=20000 -d auto_prepend_file=/run/secrets/azl-prepend.php -d open_basedir=/app:/data:/run/secrets -c /app/azrun.ini -S 127.0.0.1:20001"), "{words}");
     assert!(words.contains("--env AZL_DB_HOST=127.0.0.1:20009") && words.contains("--env AZL_DB_NAME=wp") && words.contains("--env AZL_DB_USER=azl") && words.contains("--env AZL_CLIENT_JS=/_azl/client.js"), "{words}");
     assert!(!words.contains("the-password-of-the-app"), "the password is no word of the line: {words}");
     assert!(env.iter().any(|(name, value)| name == "AZL_DB_PASSWORD" && value == "the-password-of-the-app"));
@@ -59,7 +59,7 @@ fn wordpress_reads_its_database_from_the_relay_and_no_file_of_it_changes() {
     assert_eq!(fs::read_to_string(scratch.path().join("run/secrets/AZL_DB_PASSWORD")).unwrap(), "the-password-of-the-app");
     // A job of the version is PHP too; another program is not.
     let (job, _) = argv(&plan, scratch.path(), &["php".to_string(), "/app/wp-cron.php".to_string()]);
-    assert!(job.contains("-- -d auto_prepend_file="), "{job}");
+    assert!(job.contains(" -d auto_prepend_file="), "{job}");
     let (other, _) = argv(&plan, scratch.path(), &["tool".to_string(), "x".to_string()]);
     assert!(!other.contains("auto_prepend_file") && other.contains("AZL_DB_HOST"), "{other}");
 }
@@ -79,9 +79,78 @@ fn another_app_gets_the_address_and_its_settings_stay() {
 #[test]
 fn the_settings_of_php_are_read_as_php_reads_them() {
     let read = |text: &str| read_settings(text);
-    assert_eq!(read("auto_prepend_file = \"/a/b.php\" ; why\nopen_basedir=/app\nopen_basedir = /data\n"), Settings { prepend: Some("/a/b.php".to_string()), basedir: Some("/data".to_string()) });
+    assert_eq!(read("auto_prepend_file = \"/a/b.php\" ; why\nopen_basedir=/app\nopen_basedir = /data\n"), Settings { prepend: Some("/a/b.php".to_string()), basedir: Some("/data".to_string()), ..Settings::default() });
     assert_eq!(read("; auto_prepend_file = /x\nauto_prepend_file =\n"), Settings::default());
     assert_eq!(read("auto_prepend_file = none"), Settings::default());
+}
+
+/// The settings of a server come from the runner, whatever version of azproxy made the package, and a value of the version stays.
+#[test]
+fn php_gets_a_cache_that_grows_and_no_second_list_of_the_folders() {
+    let scratch = Scratch::new("tuned");
+    let run = scratch.path().join("run");
+    fs::create_dir_all(&run).unwrap();
+    let plan = |ini: &str, memory: u64| {
+        let mut plan = plan_in(scratch.path(), true, ini);
+        plan.run.limits.memory_mb = memory;
+        plan
+    };
+    let words = |ini: &str, serves: bool| {
+        let plan = plan(ini, 1024);
+        tuned(plan.run.command.clone(), &plan, &run, serves).join(" ")
+    };
+    let all = words("open_basedir = /app:/data:/tmp:/run/secrets\nopcache.enable_cli = 1\n", true);
+    assert!(all.starts_with("php -d open_basedir= -d opcache.memory_consumption=128 -d opcache.interned_strings_buffer=24 -d opcache.max_accelerated_files=20000 -c /app/azrun.ini -S "), "{all}");
+    // A list that keeps PHP out of a folder of the app or of the secrets, or a folder that only begins with the same letters, is no repetition.
+    for narrow in ["open_basedir = /app:/data\n", "open_basedir = /app/wp-includes:/data:/run\n", "open_basedir = /ap:/data:/run\n", "open_basedir = :\n"] {
+        assert!(!words(narrow, true).contains("open_basedir"), "{narrow}");
+    }
+    let job = words("open_basedir = /app:/data:/run/secrets/\n", false);
+    assert!(job.starts_with("php -d open_basedir= -c "), "a job runs each file once: {job}");
+    assert_eq!(tuned(vec!["tool".to_string()], &plan("", 1024), &run, true), ["tool"]);
+    // A size that the version says itself stays, and so does the one of an app that may hold no more. The strings lie inside the cache.
+    let own = "opcache.memory_consumption = 16\n";
+    assert_eq!(grow(&plan(own, 1024), &run, 128), None);
+    assert!(words(own, true).starts_with("php -d opcache.max_accelerated_files=20000 -c "), "{}", words(own, true));
+    assert_eq!(grow(&plan("", 512), &run, 128), None);
+    // Each size is there for the next start, up to a quarter of what the app may hold; asked again before that start it is the same.
+    assert_eq!((grow(&plan("", 1024), &run, 128), grow(&plan("", 1024), &run, 128)), (Some(256), Some(256)));
+    assert!(words("", true).contains("memory_consumption=256 -d opcache.interned_strings_buffer=48"));
+    assert_eq!((grow(&plan("", 1024), &run, 256), grow(&plan("", 1400), &run, 256), grow(&plan("", 8192), &run, 350)), (None, Some(350), Some(512)));
+    assert!(words("", true).contains("memory_consumption=256"), "the version may hold less now");
+    forget_size(&run);
+    assert_eq!(cache_mb(&plan("", 1024), &run), 128);
+}
+
+/// PHP reads more files than the runner does; what such a file says is not known, so nothing is laid over it.
+#[test]
+fn what_the_runner_cannot_read_stays_as_php_reads_it() {
+    let scratch = Scratch::new("unread");
+    let run = scratch.path().join("run");
+    let wide = "open_basedir = /app:/data:/run\nopcache.memory_consumption = 200\n";
+    let plan = plan_in(scratch.path(), true, wide);
+    let with = |command: &[&str]| tuned(command.iter().map(|word| (*word).to_string()).collect(), &plan, &run, true).join(" ");
+    let known = "php -d open_basedir= -d opcache.max_accelerated_files=20000 -c ";
+    assert_eq!(with(&["php", "-c", "/app/azrun.ini"]), format!("{known}/app/azrun.ini"));
+    assert_eq!(with(&["php", "-c", "azrun.ini"]), format!("{known}azrun.ini"), "a path from the working folder on");
+    for unknown in [&["php", "-c", "/app", "x.php"][..], &["php", "-c", "/etc/php.ini"], &["php", "-c", "/app/../x.ini"], &["php", "-c/app/azrun.ini"], &["php", "-c"]] {
+        assert_eq!(with(unknown), unknown.join(" "));
+    }
+    fs::write(plan.tree.join("latin.ini"), b"; f\xfcr\nopcache.memory_consumption = 200\n").unwrap();
+    assert!(!with(&["php", "-c", "/app/latin.ini"]).contains("memory_consumption"));
+    assert!(!with(&["php", "-d", "opcache.memory_consumption=64", "x.php"]).contains("=128"));
+    // A job reads its own settings file, and a list there that is narrower than the one of the app stays.
+    fs::write(plan.tree.join("job.ini"), "open_basedir = /app/jobs\n").unwrap();
+    let job = tuned(["php", "-c", "/app/job.ini", "job.php"].map(str::to_string).to_vec(), &plan, &run, false);
+    assert_eq!(job.join(" "), "php -c /app/job.ini job.php");
+    fs::write(plan.tree.join("parts.ini"), "open_basedir = /app/jobs\n[PATH=/app]\nopen_basedir = /app:/data:/run\n").unwrap();
+    assert!(!with(&["php", "-c", "/app/parts.ini"]).contains("open_basedir"));
+}
+
+/// The words of the file that WordPress reads and of the runner are the same.
+#[test]
+fn the_file_of_wordpress_answers_the_question_of_the_health_check() {
+    assert!(TEXT.contains(&format!("HTTP_{}", PROBE_HEADER.to_uppercase().replace('-', "_"))) && TEXT.contains(&format!("header('{FULL_HEADER}: full')")));
 }
 
 #[test]

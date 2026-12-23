@@ -1426,6 +1426,8 @@ mod a_balanced_paragraph_spaces_its_letters_and_words_as_any_paragraph;
 mod a_virtual_view_follows_its_windows_mode;
 #[path = "focus_within_reaches_the_host_of_a_virtual_view.rs"]
 mod focus_within_reaches_the_host_of_a_virtual_view;
+#[path = "a_card_that_faded_into_its_hover_look_drops_it_with_the_pointer.rs"]
+mod a_card_that_faded_into_its_hover_look_drops_it_with_the_pointer;
 #[path = "a_descendant_restyled_by_its_ancestors_hover_fades.rs"]
 mod a_descendant_restyled_by_its_ancestors_hover_fades;
 #[path = "a_laid_out_tree_is_shared_with_the_layout_cache.rs"]

@@ -168,7 +168,7 @@ fn a_page_of_a_person_that_was_opened_before_has_its_answers_when_it_asks() {
     bed.says(OPTIONS, "My shop");
     bed.says("SELECT * FROM wp_users", "ann");
     let person = |id: &str, write: bool| {
-        let running = Ahead::begin(&bed.answers, id.to_string(), key_of([&b"ann"[..]].into_iter()), key_of([&b"/list"[..]].into_iter()), key_of([&b"/"[..]].into_iter())).unwrap();
+        let running = Ahead::begin(&bed.answers, id.to_string(), key_of([&b"ann"[..]].into_iter()), key_of([&b"/list"[..]].into_iter()), key_of([&b"/"[..]].into_iter()), false).unwrap();
         let mut app = bed.app(&format!("azl.{}", running.id()));
         let mut said = Vec::new();
         for (text, count) in [("SET NAMES utf8mb4", 1), ("SET SESSION sql_mode='NO_ZERO_DATE'", 1), (OPTIONS, 5), ("SELECT * FROM wp_users WHERE ID = 1", 5), (POSTS, 6), (COUNT, 5)] {
@@ -213,7 +213,7 @@ fn at_a_tidb_a_page_that_writes_finds_the_answers_from_after_its_write() {
     bed.says(OPTIONS, "My shop");
     bed.says("SELECT * FROM wp_users", "ann");
     let save = |id: &str| {
-        let running = Ahead::begin(&bed.answers, id.to_string(), key_of([&b"ann"[..]].into_iter()), key_of([&b"/save"[..]].into_iter()), key_of([&b"/"[..]].into_iter())).unwrap();
+        let running = Ahead::begin(&bed.answers, id.to_string(), key_of([&b"ann"[..]].into_iter()), key_of([&b"/save"[..]].into_iter()), key_of([&b"/"[..]].into_iter()), false).unwrap();
         let mut app = bed.app(&format!("azl.{}", running.id()));
         let all = [("SET NAMES utf8mb4", 1), ("SET SESSION sql_mode='NO_ZERO_DATE'", 1), (OPTIONS, 5), (USERS, 5), ("UPDATE wp_users SET a = 1 WHERE ID = 1", 1)];
         all.iter().for_each(|(text, count)| drop(app.query(text, *count)));
@@ -233,6 +233,49 @@ fn at_a_tidb_a_page_that_writes_finds_the_answers_from_after_its_write() {
     assert_eq!((bed.answers.ahead.counts(), of(USERS), of(OPTIONS), of("UPDATE")), ((4, 4), 2, 2, 1), "{texts:?}");
     let written = texts.iter().position(|text| text.starts_with("UPDATE")).unwrap();
     assert!(texts[..written].iter().filter(|text| text.starts_with("SET NAMES")).count() <= 1, "one connection is new, the other one is ready: {texts:?}");
+}
+
+/// A plugin takes its jobs in a transaction: in it each question goes to that connection, and after it the page goes on as before.
+#[test]
+fn after_a_transaction_a_page_gets_its_answers_again() {
+    const USERS: &str = "SELECT * FROM wp_users WHERE ID = 1";
+    let bed = bed_as("8.0.11-TiDB-v8.5.4");
+    bed.says(OPTIONS, "My shop");
+    bed.says("SELECT * FROM wp_users", "ann");
+    let page = |id: &str| {
+        let running = open_as_ann(&bed, id);
+        let mut app = bed.app(&format!("azl.{id}"));
+        app.query("SET NAMES utf8mb4", 1);
+        app.query("START TRANSACTION", 1);
+        app.query("SELECT * FROM wp_jobs WHERE id = 1 FOR UPDATE", 5);
+        app.query("UPDATE wp_users SET a = 1 WHERE ID = 1", 1);
+        app.query(USERS, 5);
+        let before = bed.answers.ahead.counts();
+        app.query("COMMIT", 1);
+        let visit = bed.answers.ahead.find(running.id()).unwrap();
+        until("nothing waits to be asked again", || visit.waiting() == 0);
+        app.query(USERS, 5);
+        app.query(OPTIONS, 5);
+        app.send(COM_QUIT, b"");
+        thread::sleep(Duration::from_millis(100));
+        before
+    };
+    page("a1");
+    bed.asked();
+    page("b2");
+    assert_eq!(bed.answers.ahead.counts(), (3, 2), "the one from before the transaction is of no use after it");
+    let texts: Vec<String> = bed.asked().iter().filter_map(|line| line.split_once(":03 ").map(|(_, text)| text.to_string())).collect();
+    let at = |start: &str, last: bool| if last { texts.iter().rposition(|text| text.starts_with(start)) } else { texts.iter().position(|text| text.starts_with(start)) };
+    assert!(at(USERS, true) > at("COMMIT", false) && texts.iter().filter(|text| *text == USERS).count() == 3, "{texts:?}");
+    // One for everybody goes on with the kept answers after it.
+    let whole = || {
+        let mut app = bed.app(EVERYBODY);
+        ["SET NAMES utf8mb4", "START TRANSACTION", "ROLLBACK"].iter().for_each(|text| drop(app.query(text, 1)));
+        app.query(OPTIONS, 5);
+        app.send(COM_QUIT, b"");
+    };
+    (0..3).for_each(|_| whole());
+    assert!(bed.answers.counts().given >= 1, "{:?}", bed.answers.counts().given);
 }
 
 /// The database is gone: what was kept is given however old it is, everything else is an error and no empty answer, and nobody asks the database.
@@ -378,7 +421,7 @@ fn a_connection_that_ended_while_it_rested_is_no_error_for_the_page() {
 }
 
 fn open_as_ann(bed: &Bed, id: &str) -> crate::answers::ahead::Running {
-    crate::answers::ahead::Ahead::begin(&bed.answers, id.to_string(), key_of([&b"ann"[..]].into_iter()), key_of([&b"/page"[..]].into_iter()), key_of([&b"/"[..]].into_iter())).unwrap()
+    crate::answers::ahead::Ahead::begin(&bed.answers, id.to_string(), key_of([&b"ann"[..]].into_iter()), key_of([&b"/page"[..]].into_iter()), key_of([&b"/"[..]].into_iter()), false).unwrap()
 }
 
 #[test]
@@ -452,4 +495,48 @@ fn a_visitor_gets_a_connection_while_a_person_opens_a_page() {
     own.query("SELECT a FROM wp_y", 5);
     let (_visitor, said) = App::login(&bed.front, APP_USER, PASSWORD, Some("wp"), "mysql_native_password");
     assert_eq!(said[0], 0, "{}", String::from_utf8_lossy(&said));
+}
+
+fn blog_name(bed: &Bed) -> String {
+    let mut app = bed.app(EVERYBODY);
+    app.query("SET NAMES utf8mb4", 1);
+    let said = String::from_utf8_lossy(&app.query(OPTIONS, 5).concat()).into_owned();
+    app.send(COM_QUIT, b"");
+    said
+}
+
+/// The answer to a COMMIT is lost, and it was done: the pages after it show what it wrote.
+#[test]
+fn a_commit_whose_answer_is_lost_makes_the_kept_answers_old() {
+    let bed = bed();
+    bed.says(OPTIONS, "before-commit");
+    (0..3).for_each(|_| drop(blog_name(&bed)));
+    assert_eq!(bed.answers.counts().entries, 1);
+    let mut writer = bed.app(EVERYBODY);
+    writer.query("SET NAMES utf8mb4", 1);
+    writer.query("START TRANSACTION", 1);
+    writer.query("UPDATE wp_options SET option_value = 'x' WHERE option_name = 'blogname'", 1);
+    writer.send(COM_QUERY, b"COMMIT /* LOST */");
+    thread::sleep(Duration::from_millis(600));
+    let during = blog_name(&bed);
+    thread::sleep(Duration::from_millis(1_800));
+    let after = blog_name(&bed);
+    assert!(during.contains("before-commit") && after.contains("after-commit"), "during: {}, after: {}", during.contains("before-commit"), if after.contains("before-commit") { "still before-commit" } else { "new" });
+}
+
+/// The keeper notes the database as away for a moment, while the connection of a transaction is fine.
+#[test]
+fn a_transaction_is_done_as_a_whole_or_not_at_all() {
+    let bed = bed();
+    let mut app = bed.app(EVERYBODY);
+    app.query("SET NAMES utf8mb4", 1);
+    app.query("START TRANSACTION", 1);
+    app.query("UPDATE wp_stock SET n = n - 1 WHERE id = 1", 1);
+    bed.answers.set_down(true);
+    let said = app.query("INSERT INTO wp_orders (id) VALUES (7)", 1);
+    bed.answers.set_down(false);
+    app.query("COMMIT", 1);
+    let texts: Vec<String> = bed.asked().iter().filter_map(|line| line.split_once(":03 ").map(|(_, text)| text.to_string())).collect();
+    let has = |start: &str| texts.iter().any(|text| text.starts_with(start));
+    assert!(has("INSERT") || !has("COMMIT"), "the INSERT got {:02x} and never came to the database; it saw {texts:?}", said[0][0]);
 }

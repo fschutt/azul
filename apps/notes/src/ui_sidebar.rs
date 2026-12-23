@@ -200,6 +200,37 @@ pub(crate) fn save_pie(status: &Status) -> (f32, Tone) {
     }
 }
 
+/// What the window shows of the pages around the text: the sidebar's rows, the open page's title, the save state, the notice.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Around {
+    sections: Vec<nav::NavSection>,
+    title: Option<String>,
+    pie: (f32, Tone),
+    notice: String,
+}
+
+/// [`Around`] as the state has it now.
+pub(crate) fn around(s: &AppState) -> Around {
+    Around {
+        sections: sections_of(s),
+        title: s.open_note().map(crate::model::Note::shown_title),
+        pie: save_pie(&s.status),
+        notice: s.notice.clone(),
+    }
+}
+
+/// Whether the window shows something else around the text than the state has.
+pub(crate) fn is_outdated(s: &AppState) -> bool {
+    s.around.as_ref() != Some(&around(s))
+}
+
+/// [`is_outdated`] but for the save state: while a person types on, only what a click means has to be right (a row
+/// is chosen by its place).
+pub(crate) fn has_other_rows(s: &AppState) -> bool {
+    let now = around(s);
+    s.around.as_ref().is_none_or(|shown| Around { pie: now.pie, ..shown.clone() } != now)
+}
+
 /// What the status slot holds: the save state's pie. The slot is the app's data: nothing here is the
 /// widget's.
 fn statuses(s: &AppState) -> Vec<Indicator> {
