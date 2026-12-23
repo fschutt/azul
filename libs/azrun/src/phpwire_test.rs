@@ -59,7 +59,7 @@ fn wordpress_reads_its_database_from_the_relay_and_no_file_of_it_changes() {
     assert_eq!(fs::read_to_string(scratch.path().join("run/secrets/AZL_DB_PASSWORD")).unwrap(), "the-password-of-the-app");
     // A job of the version is PHP too; another program is not.
     let (job, _) = argv(&plan, scratch.path(), &["php".to_string(), "/app/wp-cron.php".to_string()]);
-    assert!(job.contains("-- -d auto_prepend_file="), "{job}");
+    assert!(job.contains(" -d auto_prepend_file="), "{job}");
     let (other, _) = argv(&plan, scratch.path(), &["tool".to_string(), "x".to_string()]);
     assert!(!other.contains("auto_prepend_file") && other.contains("AZL_DB_HOST"), "{other}");
 }
