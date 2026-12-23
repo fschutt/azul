@@ -646,8 +646,14 @@ fn classify_jobs(workflow: &Workflow, evidence: &[Evidence], verdicts: &BTreeMap
             Os::Windows => "windows",
             Os::Unknown => "unknown",
         };
+        // a list that is full left something out, and nobody knows what
+        let mut found: BTreeSet<Option<Class>> = mine.iter().map(|e| e.judgement.class).collect();
+        if evidence.len() >= MOST_FINDINGS {
+            found.insert(None);
+        }
         out.push(JobClass {
             job: job.key.clone(),
+            found,
             class,
             reason,
             weak,

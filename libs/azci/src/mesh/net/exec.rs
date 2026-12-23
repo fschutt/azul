@@ -83,7 +83,7 @@ impl Executor for RunnerExecutor {
         let mut spec = spec.clone();
         // the runner keeps the list of the files the job wrote
         spec.outputs = true;
-        let job = runner::start(&self.store, &spec, secrets, |work| fill(work))?;
+        let job = runner::start(&self.store, &spec, secrets, crate::rights::Asked::By(crate::rights::Origin::Member(sender)), |work| fill(work))?;
         Ok(Box::new(RunnerRunning { store: self.store.clone(), job }))
     }
 
