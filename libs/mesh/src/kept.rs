@@ -947,7 +947,7 @@ impl Kept {
                 Stored::Safe => Held::List(Arc::clone(&known)),
                 Stored::Not(why) => Held::NotStored(Arc::clone(&known), Arc::clone(why)),
             };
-            *last = Last { stamp: None, held: now, newest: Some(Arc::clone(&known)), made: Made::FromTheLast };
+            *last = Last { stamp: None, file: Seen::Once, held: now, newest: Some(Arc::clone(&known)), made: Made::FromTheLast };
         }
         Ok(Changed { known, stored })
     }
