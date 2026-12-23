@@ -1299,8 +1299,21 @@ fn each_start_of_a_runner_has_a_mark_of_its_own() {
 
 #[test]
 fn the_status_names_a_kernel_that_keeps_no_walls() {
-    for quiet in [serde_json::json!({ "walls": "files and ports" }), serde_json::json!({ "walls": "files" }), serde_json::json!({ "version": "0.1.0" })] {
-        assert_eq!(missing_walls(&quiet), None, "{quiet}");
+    let read = |word: &str| Walls::read(&serde_json::json!({ "walls": word }));
+    for (word, kept) in [("files and ports", Kept::FilesAndPorts), ("files", Kept::Files)] {
+        assert_eq!((read(word), read(word).problem()), (Walls::Said(kept), None));
     }
-    assert!(missing_walls(&serde_json::json!({ "walls": "none" })).is_some_and(|why| why.contains("no Landlock")));
+    assert!(read("engine only").problem().is_some_and(|why| why.contains("no Landlock")));
+    assert!(read("not asked").problem().is_some_and(|why| why.contains("without an engine")));
+}
+
+#[test]
+fn walls_that_nobody_can_tell_are_never_good_ones() {
+    assert_eq!(Walls::read(&serde_json::json!({ "version": "0.1.0" })), Walls::NotSaid);
+    assert_eq!(Walls::read(&serde_json::json!({ "walls": "all" })), Walls::NotKnown("all".to_string()));
+    for walls in [Walls::NotSaid, Walls::NotKnown("all".to_string())] {
+        assert!(walls.problem().is_some_and(|why| why.contains("not known")), "{walls:?}");
+    }
+    assert!(Walls::NoAnswer("timed out".to_string()).line().is_some_and(|line| line.contains("not known") && line.contains("timed out")));
+    assert_eq!(Walls::ask(TempDir::new("walls-no-runner").path()), Walls::NoRunner);
 }

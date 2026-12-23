@@ -95,5 +95,9 @@ fn an_app_folder_that_is_not_there_is_an_error_and_starts_nothing() {
 
 #[test]
 fn the_word_for_the_state_is_the_one_of_the_kernel() {
-    assert_eq!([0, 1, 3, 4, 7].map(kept), ["none", "files", "files", "files and ports", "files and ports"]);
+    assert_eq!([0, 1, 3, 4, 7].map(Kept::of_landlock), [Kept::EngineOnly, Kept::Files, Kept::Files, Kept::FilesAndPorts, Kept::FilesAndPorts]);
+    for kept in Kept::ALL {
+        assert_eq!(Kept::of_word(kept.word()), Some(kept));
+    }
+    assert_eq!((Kept::of_word(""), Kept::of_word("files and more")), (None, None));
 }

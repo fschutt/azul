@@ -37,6 +37,7 @@ use crate::{
     logs::Logs,
     mounts,
     plan::{Announce, Mode, Plan, RelayLink},
+    walls::Kept,
 };
 
 /// A call that could not be done: the status and the sentence of the answer.
@@ -140,10 +141,12 @@ impl Runner {
         *locked(&self.no_functions) = Some(why.to_string());
     }
 
-    /// What the kernel keeps an app from: "none", "files" or "files and ports". Without a sandbox there are no walls.
-    #[must_use]
-    pub fn walls(&self) -> &'static str {
-        if self.ctx.engine == Engine::Direct { "none" } else { crate::walls::kept(crate::sys::landlock_version()) }
+    /// What the kernel keeps the apps of this runner to.
+    pub fn walls(&self) -> Kept {
+        match self.ctx.engine {
+            Engine::Direct => Kept::NotAsked,
+            Engine::Wasmer { .. } => Kept::of_landlock(crate::sys::landlock_version()),
+        }
     }
 
     /// Why this runner runs no server functions; `None` when it does. The engine for them is in the program with the feature `sandbox`; without
@@ -527,8 +530,8 @@ impl Runner {
             "no_functions": self.why_no_functions(),
             "functions": functions,
             "version": crate::VERSION,
-            // What the kernel keeps an app from ([`crate::walls`]): "none", "files" or "files and ports".
-            "walls": self.walls(),
+            // What the kernel keeps the apps to ([`Kept::word`]).
+            "walls": self.walls().word(),
             "ports": { "first": self.ctx.limits.port_first, "last": self.ctx.limits.port_last, "leased": self.ctx.ports.leased() },
             "sites": list,
         }))

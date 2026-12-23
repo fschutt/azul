@@ -32,6 +32,7 @@ use azrun::{
     http as raw,
     plan::{Announce, Mode as AppMode, RelayLink},
     unit::Names,
+    walls::Kept,
 };
 
 use crate::{
@@ -299,21 +300,64 @@ pub fn runner_mark(root: &Path) -> Option<(u64, i64, i64)> {
     fs::metadata(socket_for(root)).ok().map(|socket| (socket.ino(), socket.ctime(), socket.ctime_nsec()))
 }
 
-/// What the status of this server says when its kernel keeps no walls around the apps.
+/// What this server knows of the walls that its kernel keeps around the apps.
 #[must_use]
-pub fn missing_walls(state: &serde_json::Value) -> Option<String> {
-    (state["walls"].as_str() == Some("none")).then(|| "this kernel has no Landlock: an app has the walls of its engine only (Linux 5.13 or newer has it)".to_string())
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Walls {
+    /// There is no runner on this server.
+    NoRunner,
+    /// Nobody asked the runner yet.
+    NotLooked,
+    /// The runner gave no answer; why.
+    NoAnswer(String),
+    /// The runner answered and named no walls.
+    NotSaid,
+    /// The runner said a word that this version does not know.
+    NotKnown(String),
+    Said(Kept),
 }
 
-/// What the kernel keeps the apps of this server from, as the runner says it. `None` without a runner, or with one of an earlier version.
-#[must_use]
-pub fn walls_of_runner(root: &Path) -> Option<String> {
-    let state = Link::new(socket_for(root)).state_within(Duration::from_secs(2)).ok()?;
-    Some(match state["walls"].as_str()? {
-        "none" => "of the engine only: this kernel has no Landlock (Linux 5.13 or newer has it)".to_string(),
-        "files" => "the kernel keeps each app to its own files (from Linux 6.7 on to its own ports too)".to_string(),
-        kept => format!("the kernel keeps each app to its own {kept}"),
-    })
+impl Walls {
+    /// What the state of a runner says.
+    pub fn read(state: &serde_json::Value) -> Walls {
+        match state["walls"].as_str() {
+            None => Walls::NotSaid,
+            Some(word) => Kept::of_word(word).map_or_else(|| Walls::NotKnown(word.to_string()), Walls::Said),
+        }
+    }
+
+    /// Asks the runner of the proxy at `root`.
+    pub fn ask(root: &Path) -> Walls {
+        let socket = socket_for(root);
+        match socket.try_exists() {
+            Ok(false) => Walls::NoRunner,
+            Err(error) => Walls::NoAnswer(error.to_string()),
+            Ok(true) => Link::new(socket).state_within(Duration::from_secs(2)).map_or_else(Walls::NoAnswer, |state| Walls::read(&state)),
+        }
+    }
+
+    /// The words behind `app walls` in the status; `None` on a server that runs no apps.
+    #[must_use]
+    pub fn line(&self) -> Option<String> {
+        match self {
+            Walls::NoRunner => None,
+            Walls::NotLooked => Some("not known yet".to_string()),
+            Walls::NoAnswer(why) => Some(format!("not known: the runner gave no answer ({why})")),
+            Walls::NotSaid => Some("not known: the runner does not say".to_string()),
+            Walls::NotKnown(word) => Some(format!("not known: the runner says {word:?}, which this azproxy does not know")),
+            Walls::Said(kept) => Some(kept.sentence().to_string()),
+        }
+    }
+
+    /// What the owner has to know: the apps have fewer walls than they could, or nobody can say. A runner that gives no answer is told
+    /// of where its apps are.
+    #[must_use]
+    pub fn problem(&self) -> Option<String> {
+        match self {
+            Walls::NoRunner | Walls::NotLooked | Walls::NoAnswer(_) | Walls::Said(Kept::Files | Kept::FilesAndPorts) => None,
+            Walls::NotSaid | Walls::NotKnown(_) | Walls::Said(Kept::NotAsked | Kept::EngineOnly) => self.line().map(|line| format!("walls of the apps: {line}")),
+        }
+    }
 }
 
 /// Whether the runner passes a database on to an app. One of an earlier version ignores it and starts the app without.

@@ -281,10 +281,8 @@ fn serve(args: &[String], out: &mut dyn Write) -> Result<(), String> {
         runner.refuse_functions(&why);
     }
     let server = Arc::new(server::Server::spawn(Arc::clone(&runner), listener, socket.clone()));
-    let _ = match runner.walls() {
-        "none" => writeln!(out, "azrun: this kernel has no Landlock: an app has the walls of its engine only (Linux 5.13 or newer has it)"),
-        kept => writeln!(out, "azrun: the kernel keeps each app to its own {kept}"),
-    };
+    // drop: a runner whose log is closed still runs its apps, and `azrun state` says the walls too
+    let _ = writeln!(out, "azrun: walls of the apps: {}", runner.walls().sentence());
     let _ = writeln!(out, "azrun {VERSION} listens on {} with the home {}", socket.display(), home.display());
     let _ = out.flush();
     let ending = {

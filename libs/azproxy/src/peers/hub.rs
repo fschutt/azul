@@ -32,6 +32,7 @@ use super::{
     secrets::{self, Missing, Secret, Told},
 };
 use crate::{
+    app::Walls,
     kept::word::What,
     limits::spread,
     orderer,
@@ -272,8 +273,8 @@ pub struct Hub {
     peers: RwLock<Vec<Arc<Peer>>>,
     apps: Mutex<BTreeMap<String, Arc<LocalApp>>>,
     runner_version: RwLock<Option<String>>,
-    /// That the kernel keeps no walls around the apps of this server: for its own status, and no word for the others.
-    no_walls: Mutex<Option<String>>,
+    /// What the kernel keeps the apps of this server to: for its own status, and no word for the others.
+    walls: Mutex<Walls>,
     runner_misses: AtomicU32,
     running: AtomicU32,
     turn: AtomicUsize,
@@ -327,7 +328,7 @@ impl Hub {
             peers: RwLock::default(),
             apps: Mutex::default(),
             runner_version: RwLock::new(None),
-            no_walls: Mutex::new(None),
+            walls: Mutex::new(Walls::NotLooked),
             runner_misses: AtomicU32::new(0),
             running: AtomicU32::new(0),
             turn: AtomicUsize::new(0),
@@ -509,7 +510,11 @@ impl Hub {
         }
         let states: BTreeMap<String, AppState> = answer.as_ref().and_then(|value| value["sites"].as_object()).map(|sites| sites.iter().map(|(name, site)| (name.clone(), AppState::read(site))).collect()).unwrap_or_default();
         *self.runner_version.write().unwrap_or_else(PoisonError::into_inner) = answer.as_ref().and_then(|value| value["version"].as_str()).map(str::to_string);
-        *lock(&self.no_walls) = answer.as_ref().and_then(crate::app::missing_walls);
+        *lock(&self.walls) = match &answer {
+            Some(state) => Walls::read(state),
+            None if self.runner.exists() => Walls::NoAnswer("several times in a row".to_string()),
+            None => Walls::NoRunner,
+        };
         let mut apps = lock(&self.apps);
         for (name, app) in apps.iter() {
             *app.state.write().unwrap_or_else(PoisonError::into_inner) = states.get(name).cloned().unwrap_or_default();
@@ -1321,7 +1326,7 @@ impl Hub {
         let mut problems = self.seat_problems();
         problems.extend(lock(&self.files).iter().flat_map(|(name, files)| files.problems().into_iter().map(move |why| format!("{name}: {why}"))).collect::<Vec<_>>());
         problems.extend(self.secrets_to_set());
-        problems.extend(lock(&self.no_walls).clone());
+        problems.extend(lock(&self.walls).problem());
         if !self.shares_apps() {
             problems.push(format!("this server is in {} networks, so it runs its apps by itself: a server takes part with one network only", self.roster().lists.len()));
         }
