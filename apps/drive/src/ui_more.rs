@@ -16,6 +16,7 @@ use azul_appkit::l10n::label;
 
 use crate::{
     actions::{self, menu_item, why_not, Action},
+    new_website::NewIn,
     DriveState,
 };
 
@@ -132,10 +133,11 @@ pub(crate) struct SheetRow {
 }
 
 /// The rows of the phone's sheet: the same list flat - a group's ways one row each, the lines
-/// left out.
+/// left out, and "New website" first.
 #[must_use]
 pub(crate) fn sheet_rows() -> Vec<SheetRow> {
-    let mut out = Vec::new();
+    // A phone has no ribbon and no menu of the empty space.
+    let mut out = vec![SheetRow { label: "azdrive-menu-new-website", icon: "language", action: Action::NewWebsite(NewIn::OpenFolder) }];
     for row in rows() {
         match row {
             Row::Item { label, icon, action } => out.push(SheetRow { label, icon, action }),

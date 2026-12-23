@@ -63,6 +63,7 @@ use azul_appkit::{
 
 use crate::{
     actions::{self, action_ref, on_action, why_not, Action, ActionRef, Toggle},
+    new_website::NewIn,
     browse::Place,
     ids,
     model::ViewLayout,
@@ -332,6 +333,13 @@ fn home_tab(s: &DriveState, app: &RefAny) -> RibbonTab {
                     "create_new_folder",
                     "azdrive-ribbon-new-folder",
                     Action::NewFolder,
+                )),
+                large(button(
+                    s,
+                    app,
+                    "language",
+                    "azdrive-ribbon-new-website",
+                    Action::NewWebsite(NewIn::OpenFolder),
                 )),
                 small(menu_button(
                     s,
