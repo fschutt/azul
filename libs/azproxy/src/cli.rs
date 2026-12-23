@@ -1620,8 +1620,8 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
             }),
             None => Ok(exit::OK),
         };
-        // a paused site is paused on the new server before it has a version or a link
-        let hushed = if matches!(step, Step::Skip { .. }) { Ok(()) } else { bring_pause(home, ssh, env, network, new, step.host(), &listing) };
+        // A paused site is paused on the new server before it has a version or a link, also when the owner puts it there by hand later.
+        let hushed = bring_pause(home, ssh, env, network, new, step.host(), &listing);
         let done: Result<String, Failure> = match &step {
             // without its approval the new server would take any version
             _ if !matches!(approval, Ok(exit::OK)) => Err(approval.err().unwrap_or_else(|| Failure::new(exit::FAILED, "approval", format!("{new} did not take the approval of its versions")))),
@@ -1679,15 +1679,13 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
     Ok(if status == exit::OK { ordered } else { status })
 }
 
-/// A site that this computer paused is paused on `new` before anything of it goes there ([`crate::pause::to_bring`]).
+/// What this computer said last about a pause of the site goes to `new` before anything of it does ([`crate::pause::to_bring`]).
 #[cfg(feature = "install")]
 fn bring_pause(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, host: &str, listing: &sitelist::Listing) -> Result<(), Failure> {
     let says = listing.proxies.iter().find(|proxy| proxy.sites.as_ref().is_ok_and(|sites| sites.iter().any(|site| site.host == host && site.paused.is_some()))).map(|proxy| proxy.proxy.as_str());
-    if !crate::pause::to_bring(crate::pause::last(home, network, host).as_ref(), says, network, host)? {
-        return Ok(());
-    }
-    let (_, missed) = crate::pause::tell(ssh, home, network, host, true, &[new.to_string()], env.now, &mut azul_crypto::rng::OsRng)?;
-    missed.into_iter().next().map_or(Ok(()), |(_, failure)| Err(Failure::new(failure.exit, "pause-not-given", format!("{host} is paused, and {new} did not take the pause, so the site does not go there: {}", failure.message))))
+    let Some(paused) = crate::pause::to_bring(crate::pause::last(home, network, host).as_ref(), says, network, host)? else { return Ok(()) };
+    let (_, missed) = crate::pause::tell(ssh, home, network, host, paused, &[new.to_string()], env.now, &mut azul_crypto::rng::OsRng)?;
+    missed.into_iter().next().map_or(Ok(()), |(_, failure)| Err(Failure::new(failure.exit, "pause-not-given", format!("{new} did not take the word whether {host} is paused, so the site does not go there: {}", failure.message))))
 }
 
 /// What orders the certificate of a host for the servers of a network, or a stand-in in a test: the host, a server that has it, and the two
@@ -2427,6 +2425,15 @@ fn site_remove(parsed: &Parsed, env: &Env, rest: &[&str], ask: &mut dyn FnMut(&s
     if status == exit::OK && parsed.value("out").is_none() {
         if let Err(failure) = folders::forget(&home, host) {
             let _ = writeln!(err, "azproxy: {}", failure.message);
+        }
+    }
+    // A pause is over with the site, on every server of the network: the site is a new one when it comes back, and an old text that somebody
+    // kept is older than this word. A server that missed the removal goes on with both until it hears of it.
+    #[cfg(feature = "install")]
+    if let Some(network) = parsed.value("network").filter(|network| status == exit::OK && parsed.value("out").is_none() && crate::pause::last(&home, network, host).is_some()) {
+        let members = networks::members_of(&home, network)?.members;
+        for (name, failure) in crate::pause::tell(&CliSsh::of(env), &home, network, host, false, &members, env.now, &mut azul_crypto::rng::OsRng)?.1 {
+            let _ = writeln!(err, "azproxy: {name} did not hear that the pause of {host} is over: {}", failure.message);
         }
     }
     // Its deploy keys are over, on the servers with the folder and here, also when one of the servers did not hear of it. Is the site on other

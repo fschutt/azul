@@ -293,16 +293,17 @@ pub fn turned_away(head: &[u8], mode: &crate::server::Mode, sites: &crate::sites
     Some(TurnedAway { page: page(language, method == "HEAD", now), may_upload })
 }
 
-/// Whether a site that goes to a new server is paused there first. `last` is the word that this computer signed last, `says` a server that calls
-/// the site paused. What a server says is never signed: it may be broken into, so a pause that this computer does not know waits for the owner.
+/// What a new server hears of a site before anything of it goes there: paused, shown, or nothing when nobody ever paused it. `last` is the word
+/// that this computer signed last: its end of a pause goes along too, so that no older text counts there. `says` is a server that calls the
+/// site paused. What a server says is never signed: it may be broken into, so a pause that this computer does not know waits for the owner.
 ///
 /// # Errors
 ///
 /// `pause-unknown` for a pause that only a server knows.
-pub fn to_bring(last: Option<&Pause>, says: Option<&str>, network: &str, host: &str) -> Result<bool, Failure> {
+pub fn to_bring(last: Option<&Pause>, says: Option<&str>, network: &str, host: &str) -> Result<Option<bool>, Failure> {
     match (last, says) {
-        (Some(word), _) => Ok(word.paused),
-        (None, None) => Ok(false),
+        (Some(word), _) => Ok(Some(word.paused)),
+        (None, None) => Ok(None),
         (None, Some(server)) => Err(Failure::new(exit::REFUSED, "pause-unknown", format!("{server} says that {host} is paused, and this computer did not pause it. Say it here first: azproxy site pause {host} --network {network}, or site go-on"))),
     }
 }

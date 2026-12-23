@@ -142,7 +142,7 @@ pub struct Schedule {
     stopped: Mutex<bool>,
     /// Until then another server of the network runs the jobs on a clock.
     held_until: Mutex<Option<Instant>>,
-    /// Until then the site is paused: no job runs, on a clock or after the start, on any server.
+    /// Until then the site is paused: no job runs, on a clock or after the start.
     paused_until: Mutex<Option<Instant>>,
     wake: Condvar,
 }

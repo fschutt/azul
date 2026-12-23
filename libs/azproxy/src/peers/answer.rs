@@ -276,7 +276,10 @@ fn admit(hub: &Arc<Hub>, app: &str, text: &str) -> Result<Passed, Refused> {
     let shared = hub.site(app).filter(|_| hub.shares_apps()).ok_or_else(not_here)?;
     // The server that asks may not have heard of the pause. The owner sees the site through a preview link, as there.
     let query = passed.request.target.split('#').next().and_then(|target| target.split_once('?')).map(|(_, query)| query);
-    if shared.is_paused() && !crate::rollout::has_open_preview(&shared, query, passed.request.header("Cookie"), hub.now()) {
+    let sees = |shared: &crate::server::Shared| crate::rollout::has_open_preview(shared, query, passed.request.header("Cookie"), hub.now());
+    // A preview link is one of the name in the address, which may be another one than the app has.
+    let named = || passed.request.header("Host").and_then(|host| hub.site(&host.split(':').next().unwrap_or("").to_ascii_lowercase()));
+    if shared.is_paused() && !sees(&shared) && !named().is_some_and(|other| sees(&other)) {
         return Err(refused(503, "the site is paused", false));
     }
     // Without its database the app has no page for another server: that one would take it for a new one.

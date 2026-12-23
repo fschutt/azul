@@ -2,7 +2,7 @@
 //!
 //! - `POST /v1/version` announces a version: `{"site":"blog.example.org","version":3,"dir":"/var/lib/azproxy/versions/3-ab12","mode":"live","secrets":{"WP_SECRET":"..."}}`.
 //! - `POST /v1/switch`, `POST /v1/stop` and `POST /v1/restart` take `{"site":"HOST","version":3}`.
-//! - `POST /v1/pause-jobs` takes the same: the site is paused, and no job of it runs anywhere.
+//! - `POST /v1/pause-jobs` takes the same: the site is paused, and its jobs on a clock and after the start wait. A new version may still be put there, with its jobs before the switch.
 //! - `POST /v1/hold-jobs` takes `{"site":"HOST","seconds":60}`: another server of the network runs the jobs on a clock for that time.
 //! - `GET /v1/has-files?site=HOST&folder=NAME` says whether a persistent folder of the site holds a file: `{"files":true}`.
 //! - `/v1/files` and `/v1/file` are in [`crate::files`].

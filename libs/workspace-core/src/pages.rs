@@ -129,14 +129,14 @@ pub struct Page {
 }
 
 impl Page {
-    /// How many of the servers that answered the last look have the page paused, and how many answered.
+    /// How many of the servers that answered the last look and have the page say that it is paused, and how many these are.
     #[must_use]
     pub fn paused_on(&self) -> (usize, usize) {
-        let answered = self.reports.iter().filter(|report| report.reachable);
+        let answered = self.reports.iter().filter(|report| report.reachable && (report.paused || report.live.is_some() || !report.staged.is_empty()));
         (answered.clone().filter(|report| report.paused).count(), answered.count())
     }
 
-    /// Whether every server that answered the last look has the page paused.
+    /// Whether every server that has the page says that it is paused.
     #[must_use]
     pub fn is_paused(&self) -> bool {
         let (paused, answered) = self.paused_on();

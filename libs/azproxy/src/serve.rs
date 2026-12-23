@@ -166,13 +166,20 @@ impl Fleet {
             }
         }
         // Before the first request can reach it.
-        // A version that is not loaded yet does not say which other names it has: with any pause here, nobody sees the site until it does.
-        if crate::pause::holds(self.proxy.root(), host, shared.get().as_deref()) || (shared.get().is_none() && crate::pause::any(self.proxy.root())) {
+        if self.is_paused(host, &store, &shared) {
             self.sites.set_has_paused(true);
             shared.set_paused(true);
         }
         self.sites.add(host, Arc::clone(&shared));
         Some(Arc::new(SiteRun { host: host.to_string(), store, shared, keeper }))
+    }
+
+    /// Whether a site is paused now. A version that is there and not loaded yet does not say which other names the site has: with any pause on
+    /// this server, nobody sees the site until it does.
+    fn is_paused(&self, host: &str, store: &Store, shared: &Shared) -> bool {
+        let live = shared.get();
+        let waits = || live.is_none() && store.current().is_ok_and(|current| current.is_some());
+        crate::pause::holds(self.proxy.root(), host, live.as_deref()) || (waits() && crate::pause::any(self.proxy.root()))
     }
 
     /// Looks at the folders: a new one is started, one that is gone is taken out. Returns the sites that were added and
@@ -224,7 +231,7 @@ impl Fleet {
                 added.push(run);
             }
         }
-        let paused: Vec<bool> = self.runs.iter().map(|(host, run)| crate::pause::holds(self.proxy.root(), host, run.shared.get().as_deref())).collect();
+        let paused: Vec<bool> = self.runs.iter().map(|(host, run)| self.is_paused(host, &run.store, &run.shared)).collect();
         if paused.contains(&true) {
             self.sites.set_has_paused(true);
         }

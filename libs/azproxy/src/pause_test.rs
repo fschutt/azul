@@ -114,9 +114,9 @@ fn a_server_in_two_networks_holds_a_word_of_each_and_the_latest_counts() {
 #[test]
 fn a_new_server_gets_the_pause_that_this_computer_signed_and_never_the_word_of_a_server() {
     let (paused, over) = (word(true, NOW), word(false, NOW));
-    assert!(to_bring(Some(&paused), None, "main", HOST).unwrap());
-    assert!(!to_bring(Some(&over), Some("b"), "main", HOST).unwrap(), "a server missed the end");
-    assert!(!to_bring(None, None, "main", HOST).unwrap());
+    assert_eq!(to_bring(Some(&paused), None, "main", HOST).unwrap(), Some(true));
+    assert_eq!(to_bring(Some(&over), Some("b"), "main", HOST).unwrap(), Some(false), "a server missed the end");
+    assert_eq!(to_bring(None, None, "main", HOST).unwrap(), None);
     let refused = to_bring(None, Some("b"), "main", HOST).unwrap_err();
     assert!(refused.code == "pause-unknown" && refused.message.contains(&format!("azproxy site pause {HOST} --network main")), "{refused:?}");
 }

@@ -600,8 +600,17 @@ fn a_page_is_paused_when_every_server_that_answers_says_so_and_partly_otherwise(
     };
     assert_eq!(look((true, true), (true, true)), ((2, 2), true, "azworkspace-pages-state-paused".to_string(), None, None));
     assert_eq!(look((true, true), (true, false)), ((1, 2), false, "azworkspace-pages-state-paused-partly".to_string(), Some("1".to_string()), Some("2".to_string())));
+    let not_there = ProxyReport { live: None, ..report("proxy-2", "v3", &[], None) };
+    ws.note_page_reports(&page, vec![ProxyReport { paused: true, ..report("proxy-1", "v3", &[], None) }, not_there], &limits).expect("noted");
+    assert!(ws.page(&page).expect("the page").is_paused(), "a server without the page has nothing to pause");
+    let mut look = |first: (bool, bool), second: (bool, bool)| {
+        let said = |name: &str, (reachable, paused): (bool, bool)| ProxyReport { reachable, paused, ..report(name, "v3", &[], None) };
+        ws.note_page_reports(&page, vec![said("proxy-1", first), said("proxy-2", second)], &limits).expect("noted");
+        let of = ws.page(&page).expect("the page");
+        (of.paused_on(), of.is_paused())
+    };
     // a server that did not answer says nothing, whatever it said before
-    assert!(look((true, true), (false, false)).1 && look((true, false), (false, true)).0 == (0, 1));
+    assert_eq!((look((true, true), (false, false)), look((true, false), (false, true))), (((1, 1), true), ((0, 1), false)));
 }
 
 #[test]
