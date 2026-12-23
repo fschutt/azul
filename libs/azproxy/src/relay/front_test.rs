@@ -1093,3 +1093,19 @@ fn a_database_that_is_full_for_a_moment_is_not_away() {
     assert!(used.conn.as_mut().unwrap().ping().is_ok());
     assert!(said.is_ok(), "the keeper takes this for an outage: {said:?}");
 }
+
+/// `START TRANSACTION` ends the transaction before it, so what that one wrote is seen by others from then on.
+#[test]
+fn a_transaction_that_begins_ends_the_one_before_it() {
+    let rig = rig(2);
+    let (mut app, _) = App::login(&rig.front, APP_USER, PASSWORD, Some("wp"), "mysql_native_password");
+    let mut told = |text: &str| {
+        rig.wrote.lock().unwrap().clear();
+        app.query(text, 1);
+        rig.wrote.lock().unwrap().clone()
+    };
+    assert_eq!(told("START TRANSACTION"), Vec::<String>::new());
+    assert_eq!(told("UPDATE t SET a = 1").len(), 2);
+    assert_eq!(told("START TRANSACTION"), ["COMMIT", "COMMIT"], "before and after it");
+    assert_eq!(told("BEGIN"), Vec::<String>::new(), "nothing was written since");
+}
