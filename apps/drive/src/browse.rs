@@ -8,7 +8,7 @@ use azul_appkit::l10n::{date_text, t, t_args, Arg, DateStyle};
 
 use azul_storage::{
     config::{DriveAuth, DriveEntry, DriveLocation},
-    key, sigv4, Credentials, HttpCall, HttpReply, ListPage, S3Config, S3Drive, Transport,
+    key, Credentials, HttpCall, HttpReply, ListPage, S3Config, S3Drive, Transport,
 };
 use serde::{Deserialize, Serialize};
 
