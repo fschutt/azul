@@ -41,7 +41,7 @@ use crate::{
     kept::word::What,
     limits::spread,
     orderer,
-    proxylist::{self, ProxyList},
+    proxylist::{self, Kept, ProxyList},
     server::{Clock, Shared},
     site::Site,
     sites::Sites,
@@ -78,8 +78,17 @@ const MOST_NOTES: usize = 100;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Roster {
     pub lists: Vec<ProxyList>,
-    /// The networks whose list is there and cannot be read, and never could be since the start: nobody can say who is in them.
-    pub unread: Vec<String>,
+    /// The networks whose list is there and says nothing: nobody can say who is in them.
+    pub unread: Vec<(String, Unread)>,
+}
+
+/// Why the list of a network that is there says nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unread {
+    /// It is of another version of azproxy ([`Kept::OtherForm`]). The owner signs a new one when all servers have this version.
+    OtherForm,
+    /// It cannot be read, and never could be since the start.
+    Damaged,
 }
 
 impl Roster {
@@ -87,7 +96,7 @@ impl Roster {
     pub fn member(&self, network: &str, link: &Id) -> Member {
         if self.lists.iter().any(|list| list.network == network && list.members.iter().any(|member| member.link == *link)) {
             Member::Yes
-        } else if self.unread.iter().any(|unread| unread == network) {
+        } else if self.unread.iter().any(|(unread, _)| unread == network) {
             Member::NotKnown
         } else {
             Member::No
@@ -126,17 +135,33 @@ impl Roster {
         };
         let (mut lists, mut unread, mut trouble) = (Vec::new(), Vec::new(), None);
         for network in networks {
-            let list = proxylist::held(store.root(), &network).unwrap_or_else(|failure| {
-                trouble = Some(failure.message);
-                let before = before.lists.iter().find(|list| list.network == network).cloned();
-                if before.is_none() {
-                    unread.push(network.clone());
+            let list = match proxylist::kept(store.root(), &network) {
+                Ok(Kept::List(list)) => Some(list),
+                Ok(Kept::Nothing) => None,
+                Ok(Kept::OtherForm) => {
+                    unread.push((network, Unread::OtherForm));
+                    None
                 }
-                before
-            });
+                Err(failure) => {
+                    trouble = Some(failure.message);
+                    let before = before.lists.iter().find(|list| list.network == network).cloned();
+                    if before.is_none() {
+                        unread.push((network, Unread::Damaged));
+                    }
+                    before
+                }
+            };
             lists.extend(list.filter(|list| list.member(own).is_some()));
         }
         (Roster { lists, unread }, trouble)
+    }
+
+    /// What the owner reads about the lists that say nothing.
+    fn problems(&self) -> impl Iterator<Item = String> + '_ {
+        self.unread.iter().map(|(network, why)| match why {
+            Unread::OtherForm => format!("this server has no list of the servers of {network} that it can read: it serves its sites by itself until all servers of {network} are updated (azproxy update --network {network})"),
+            Unread::Damaged => format!("the list of the servers of {network} cannot be read, so this server talks to none of them: sign it again with azproxy network join on the computer of the owner"),
+        })
     }
 }
 
@@ -1492,6 +1517,7 @@ impl Hub {
         problems.extend(self.secrets_to_set());
         problems.extend(lock(&self.walls).problem());
         problems.extend(self.roster().lists.iter().filter(|list| list.member(&self.own).is_some_and(|member| member.link != *self.me.id())).map(|list| format!("the list of {} names another key for the links of this server than it has, so no other server lets it in: run azproxy install for it again", list.network)));
+        problems.extend(self.roster().problems());
         if !self.shares_apps() {
             problems.push(format!("this server is in {} networks, so it runs its apps by itself: a server takes part with one network only", self.roster().lists.len()));
         }
@@ -1578,7 +1604,7 @@ impl Hub {
         let mut watched: Vec<(Arc<Peer>, Arc<AtomicBool>)> = Vec::new();
         let mut written = crate::serve::Trouble::new("the state of the network");
         let mut stamp: Option<Vec<(String, Option<SystemTime>)>> = None;
-        let mut unread = false;
+        let (mut unread, mut said_form) = (false, false);
         let mut round = 0u64;
         while !stop.load(Ordering::SeqCst) {
             let now: Vec<(String, Option<SystemTime>)> = proxylist::networks(self.store.root()).into_iter().map(|network| { let at = std::fs::metadata(proxylist::dir(self.store.root()).join(format!("{network}.txt"))).and_then(|meta| meta.modified()).ok(); (network, at) }).collect();
@@ -1590,6 +1616,11 @@ impl Hub {
                     log(&format!("a list of the network cannot be read, so the last one holds: {why} (said once, until it can be read again)"));
                 }
                 unread = trouble.is_some();
+                let of_other_form = self.roster().unread.iter().any(|(_, why)| *why == Unread::OtherForm);
+                if of_other_form && !said_form {
+                    self.roster().problems().for_each(|line| log(&line));
+                }
+                said_form = of_other_form;
             }
             let peers = self.peers();
             watched.retain(|(peer, ended)| {
