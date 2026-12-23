@@ -99,7 +99,7 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
         }
     }
     if crate::phpwire::has_guest_folder(engine) {
-        words = crate::phpwire::tuned(words, plan, port.is_some());
+        words = crate::phpwire::tuned(words, plan, run_dir, port.is_some());
     }
     match engine {
         Engine::Direct => {

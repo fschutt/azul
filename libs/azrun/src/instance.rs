@@ -31,6 +31,7 @@ use crate::{
     limits::Limits,
     logs::Logs,
     mounts::{self, MountPath},
+    phpwire::{self, FULL_HEADER, PROBE_HEADER},
     plan::Plan,
     ports::PortPool,
 };
@@ -131,20 +132,30 @@ impl Drop for Inflight {
     }
 }
 
-/// Asks `path` of the app on `port` and returns the status.
+/// What the app said to a health check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Probed {
+    pub status: u16,
+    /// Its cache of compiled files has no room ([`crate::phpwire::grow`]).
+    pub cache_full: bool,
+}
+
+/// Asks `path` of the app on `port`.
 ///
 /// # Errors
 ///
 /// A sentence when the app does not answer in `timeout` or answers something that is no HTTP.
-pub fn probe(port: u16, host: &str, path: &str, timeout: Duration) -> Result<u16, String> {
+pub fn probe(port: u16, host: &str, path: &str, timeout: Duration) -> Result<Probed, String> {
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let mut stream = TcpStream::connect_timeout(&address, timeout).map_err(|error| format!("connect: {error}"))?;
     let _ = stream.set_read_timeout(Some(timeout));
     let _ = stream.set_write_timeout(Some(timeout));
-    let request = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nX-Forwarded-Proto: https\r\nAccept: */*\r\nConnection: close\r\n\r\n");
+    let request = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nX-Forwarded-Proto: https\r\nAccept: */*\r\n{PROBE_HEADER}: 1\r\nConnection: close\r\n\r\n");
     stream.write_all(request.as_bytes()).map_err(|error| format!("write: {error}"))?;
     let mut reader = std::io::BufReader::new(stream);
-    http::read_answer(&mut reader, 64 * 1024).map(|answer| answer.status).map_err(|error| format!("read: {error:?}"))
+    let answer = http::read_answer(&mut reader, 64 * 1024).map_err(|error| format!("read: {error:?}"))?;
+    let cache_full = answer.headers.iter().any(|(name, value)| name.eq_ignore_ascii_case(FULL_HEADER) && value == "full");
+    Ok(Probed { status: answer.status, cache_full })
 }
 
 impl Instance {
@@ -613,7 +624,7 @@ impl Instance {
             if !ready {
                 if now >= next_probe {
                     match probe(port, &plan.host, &plan.health.path, Duration::from_secs(5)) {
-                        Ok(status) if plan.health.expect.contains(&status) => {
+                        Ok(said) if plan.health.expect.contains(&said.status) => {
                             ready = true;
                             self.note(&format!("healthy after {:.1} seconds", began.elapsed().as_secs_f32()));
                             self.set_state(State::Ready);
@@ -633,10 +644,18 @@ impl Instance {
                         let answer = probe(port, &plan.host, &plan.health.path, Duration::from_secs(10));
                         drop(permit);
                         match answer {
-                            Ok(status) if plan.health.expect.contains(&status) => misses = 0,
+                            Ok(said) if plan.health.expect.contains(&said.status) => {
+                                misses = 0;
+                                if said.cache_full && !waits_for_rest {
+                                    if let Some(size) = phpwire::grow(plan, &self.run_dir) {
+                                        waits_for_rest = true;
+                                        self.start_anew_at_rest(&format!("the cache of compiled files is full: it gets {size} MiB"), Duration::from_secs(plan.run.limits.request_seconds));
+                                    }
+                                }
+                            }
                             other => {
                                 misses += 1;
-                                self.note(&format!("health check {misses} of {}: {}", plan.health.fail_after, other.map_or_else(|error| error, |status| format!("status {status}"))));
+                                self.note(&format!("health check {misses} of {}: {}", plan.health.fail_after, other.map_or_else(|error| error, |said| format!("status {}", said.status))));
                             }
                         }
                         self.lock().health_misses = misses;

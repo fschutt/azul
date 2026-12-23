@@ -4,7 +4,7 @@
 //! The app answers by path: `/health`, `/ok`, `/echo` (the request as text), `/slow?ms=N`, `/big?n=N`, `/nolen?n=N` (a body that
 //! ends with the connection), `/die` (the process exits), `/hang` (no answer), `/headers` (the headers an app sets that the runner
 //! removes or keeps), `/env?name=NAME`, `/pid`. The file `unhealthy` in the folder named by `AZRUN_FAKE_APP_FLAGS` makes `/health`
-//! answer 500.
+//! answer 500, the file `full` there makes it say that the cache of compiled files is full.
 
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -136,6 +136,8 @@ fn serve_one(mut stream: TcpStream) {
             let flags = std::env::var("AZRUN_FAKE_APP_FLAGS").unwrap_or_default();
             if !flags.is_empty() && Path::new(&flags).join("unhealthy").exists() {
                 respond(&mut stream, "500 Internal Server Error", &[], b"unhealthy", true);
+            } else if !flags.is_empty() && Path::new(&flags).join("full").exists() {
+                respond(&mut stream, "200 OK", &[(crate::phpwire::FULL_HEADER, "full")], b"ok", true);
             } else {
                 respond(&mut stream, "200 OK", &[], b"ok", true);
             }

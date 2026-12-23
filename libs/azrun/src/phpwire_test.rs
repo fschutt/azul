@@ -86,26 +86,45 @@ fn the_settings_of_php_are_read_as_php_reads_them() {
 
 /// The settings of a server come from the runner, whatever version of azproxy made the package, and a value of the version stays.
 #[test]
-fn php_gets_a_cache_that_holds_a_shop_and_no_second_list_of_the_folders() {
+fn php_gets_a_cache_that_grows_and_no_second_list_of_the_folders() {
     let scratch = Scratch::new("tuned");
-    let words = |ini: &str, memory: u64, serves: bool| {
+    let run = scratch.path().join("run");
+    fs::create_dir_all(&run).unwrap();
+    let plan = |ini: &str, memory: u64| {
         let mut plan = plan_in(scratch.path(), true, ini);
         plan.run.limits.memory_mb = memory;
-        tuned(plan.run.command.clone(), &plan, serves).join(" ")
+        plan
     };
-    let all = words("open_basedir = /app:/data:/tmp:/run/secrets\nopcache.enable_cli = 1\n", 1024, true);
-    assert!(all.starts_with("php -d open_basedir= -d opcache.memory_consumption=256 -d opcache.interned_strings_buffer=48 -d opcache.max_accelerated_files=20000 -c /app/azrun.ini -S "), "{all}");
-    let own = words("opcache.memory_consumption = 300\n", 1024, true);
-    assert!(!own.contains("memory_consumption") && own.contains("interned_strings_buffer=48"), "{own}");
-    assert!(words("", 8192, true).contains("memory_consumption=512") && words("", 128, true).contains("memory_consumption=128"));
+    let words = |ini: &str, serves: bool| {
+        let plan = plan(ini, 1024);
+        tuned(plan.run.command.clone(), &plan, &run, serves).join(" ")
+    };
+    let all = words("open_basedir = /app:/data:/tmp:/run/secrets\nopcache.enable_cli = 1\n", true);
+    assert!(all.starts_with("php -d open_basedir= -d opcache.memory_consumption=128 -d opcache.interned_strings_buffer=24 -d opcache.max_accelerated_files=20000 -c /app/azrun.ini -S "), "{all}");
     // A list that keeps PHP out of a folder of the app or of the secrets, or a folder that only begins with the same letters, is no repetition.
     for narrow in ["open_basedir = /app:/data\n", "open_basedir = /app/wp-includes:/data:/run\n", "open_basedir = /ap:/data:/run\n", "open_basedir = :\n"] {
-        assert!(!words(narrow, 1024, true).contains("open_basedir"), "{narrow}");
+        assert!(!words(narrow, true).contains("open_basedir"), "{narrow}");
     }
-    let job = words("open_basedir = /app:/data:/run/secrets/\n", 1024, false);
+    let job = words("open_basedir = /app:/data:/run/secrets/\n", false);
     assert!(job.starts_with("php -d open_basedir= -c "), "a job runs each file once: {job}");
-    let plan = plan_in(scratch.path(), true, "");
-    assert_eq!(tuned(vec!["tool".to_string()], &plan, true), ["tool"]);
+    assert_eq!(tuned(vec!["tool".to_string()], &plan("", 1024), &run, true), ["tool"]);
+    // A size that the version says itself stays, and so does the one of an app that may hold no more.
+    let own = "opcache.memory_consumption = 300\n";
+    assert_eq!(grow(&plan(own, 1024), &run), None);
+    assert!(!words(own, true).contains("memory_consumption") && words(own, true).contains("interned_strings_buffer=24"));
+    assert_eq!(grow(&plan("", 512), &run), None);
+    // Each size is there for the next start, up to a quarter of what the app may hold.
+    assert_eq!(grow(&plan("", 1024), &run), Some(256));
+    assert!(words("", true).contains("memory_consumption=256 -d opcache.interned_strings_buffer=48"));
+    assert_eq!(grow(&plan("", 1024), &run), None);
+    assert_eq!((grow(&plan("", 1400), &run), grow(&plan("", 8192), &run), grow(&plan("", 8192), &run)), (Some(350), Some(512), None));
+    assert!(words("", true).contains("memory_consumption=256"), "the version may hold less now");
+}
+
+/// The words of the file that WordPress reads and of the runner are the same.
+#[test]
+fn the_file_of_wordpress_answers_the_question_of_the_health_check() {
+    assert!(TEXT.contains(&format!("HTTP_{}", PROBE_HEADER.to_uppercase().replace('-', "_"))) && TEXT.contains(&format!("header('{FULL_HEADER}: full')")));
 }
 
 #[test]
