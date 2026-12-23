@@ -1279,6 +1279,53 @@ pub fn note_place(dir: &Path, id: &str, node: &str) -> Result<(), String> {
     crate::fsio::write_whole(&dir.join(format!("{}.on", slug(id))), json!({"id": id, "node": node}).to_string())
 }
 
+/// The name of this machine in the notes of a run. No other machine of the network can have it.
+const HERE: &str = "here";
+
+/// Whether a job of a run was given to another machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WentAway {
+    /// Every job that started did so on this machine.
+    NoJob,
+    /// This one was given to this machine, and it may have begun there.
+    Job { id: String, machine: String },
+    /// The notes of the run cannot be read, and why.
+    NotKnown(String),
+}
+
+impl WentAway {
+    /// What follows after "azci ended before the run": empty when no job is on another machine.
+    pub fn text(&self) -> String {
+        match self {
+            WentAway::NoJob => String::new(),
+            WentAway::Job { id, machine } => format!(", and its job {id} may have begun on {machine}"),
+            WentAway::NotKnown(why) => format!(", and whether a job of it began on another machine is not known ({why})"),
+        }
+    }
+}
+
+/// Whether a job of the run in `dir` was given to another machine ([`note_place`]). One that every machine turned away counts too when the run ended
+/// before it found another place for it.
+pub fn went_away(dir: &Path) -> WentAway {
+    let read = || -> Result<Vec<PathBuf>, std::io::Error> { fs::read_dir(dir)?.map(|entry| entry.map(|entry| entry.path())).collect() };
+    let mut notes = match read() {
+        Ok(files) => files,
+        Err(why) => return WentAway::NotKnown(why.to_string()),
+    };
+    notes.retain(|file| file.extension().is_some_and(|end| end == "on"));
+    notes.sort();
+    let mut found = WentAway::NoJob;
+    for file in notes {
+        let place: Value = serde_json::from_str(&read_capped(&file, 4096)).unwrap_or(Value::Null);
+        match (place["id"].as_str(), place["node"].as_str()) {
+            (Some(_), Some(HERE)) => {}
+            (Some(id), Some(machine)) => return WentAway::Job { id: plain(id), machine: plain(machine) },
+            (None, _) | (_, None) => found = WentAway::NotKnown(format!("{} cannot be read", file.display())),
+        }
+    }
+    found
+}
+
 impl Launcher for Spawner {
     fn takes(&self, entry: &Entry) -> Result<(), NotHere> {
         self.judge.here(&entry.file, &entry.key, &self.root)?;
@@ -1310,7 +1357,7 @@ impl Launcher for Spawner {
         let (log, report) = (create("log")?, create("json")?);
         let code = self.dir.join(format!("{name}.code"));
         let _ = fs::remove_file(&code);
-        note_place(&self.dir, &entry.id, "here")?;
+        note_place(&self.dir, &entry.id, HERE)?;
         let secrets = self.secrets.pack_for(entry);
         let ran: Vec<String> = needed.iter().map(|need| name_in_file(entry, need).to_string()).collect();
         let given: Vec<(String, PathBuf)> = ran.iter().cloned().zip(needed.iter().map(|need| self.art(need))).filter(|(_, dir)| dir.is_dir()).collect();
@@ -2158,6 +2205,9 @@ fn about_event(event: Option<&Event>, at: Option<&RunRef>) -> String {
 
 /// The file that the process of a run holds locked.
 const LOCK: &str = "run.lock";
+/// The mark in the folder of a run whose process ended before it wrote a summary. The watcher that started the run puts it there, together with
+/// `cancelled`: no job of the run starts any more.
+pub const DIED: &str = "died";
 
 /// How many jobs a machine of the network takes at once. One that has not answered yet gets one place until it does.
 fn places_of(member: &ci_remote::Member) -> usize {
@@ -2225,10 +2275,13 @@ pub fn run_state(dir: &Path) -> RunState {
         Err(_) => None,
         Ok(text) => Some(serde_json::from_str::<Value>(&text).ok().filter(|doc| doc["jobs"].is_array())),
     };
+    let of = |found: Option<Value>| found.map_or(RunState::Lost, RunState::Done);
+    if dir.join(DIED).exists() {
+        return summary().map_or(RunState::Lost, of);
+    }
     if dir.join("cancelled").exists() {
         return RunState::Cancelled(summary().flatten().unwrap_or(Value::Null));
     }
-    let of = |found: Option<Value>| found.map_or(RunState::Lost, RunState::Done);
     if let Some(found) = summary() {
         return of(found);
     }
@@ -2320,7 +2373,7 @@ pub fn status_text(store: &Store, run: Option<Code>) -> Result<String, String> {
         match run_state(dir) {
             RunState::Done(doc) => (end::of_run(&doc).map_or_else(|why| format!("{} ({why})", Standing::Lost.word()), |verdict| verdict.word().to_string()), doc),
             RunState::Cancelled(doc) => (Standing::Cancelled.word().to_string(), doc),
-            RunState::Lost => (format!("{} (the azci that drove it ended without a summary)", Standing::Lost.word()), Value::Null),
+            RunState::Lost => (format!("{} (the azci that drove it ended without a summary{})", Standing::Lost.word(), went_away(dir).text()), Value::Null),
             RunState::Running => (Standing::Running.word().to_string(), Value::Null),
         }
     };
