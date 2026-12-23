@@ -42,6 +42,8 @@ pub enum Why {
     TooLarge,
     /// What one package may hold in memory is used up.
     NoRoom,
+    /// What one package may spend on pictures is used up; what was made is kept, so the next one goes on.
+    NoTime,
     /// It is given to nobody, or with a preview link only.
     Closed,
     /// A picture that moves.
@@ -109,6 +111,7 @@ impl Why {
             Why::TooSmall => "too small",
             Why::TooLarge => "too large",
             Why::NoRoom => "no room in the package",
+            Why::NoTime => "for the next package, the time for this one is up",
             Why::Closed => "not public",
             Why::Moves => "moving",
             Why::Colours => "special colours",

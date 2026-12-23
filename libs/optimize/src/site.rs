@@ -15,7 +15,7 @@ use std::{
     fs,
     io::{self, ErrorKind},
     path::{Path, PathBuf},
-    time::SystemTime,
+    time::{Duration, Instant, SystemTime},
 };
 
 use azlin_sdt::{
@@ -49,6 +49,8 @@ const LARGE_BYTES: u64 = 1024 * 1024;
 const HELD_BYTES: u64 = 512 * 1024 * 1024;
 /// What the kept forms may take on the disk; the ones that were not used the longest go first.
 const KEPT_BYTES: u64 = 1024 * 1024 * 1024;
+/// What the pictures of one package may take. A site with thousands of photos gets its forms over several packages, and is live after the first.
+const MAKE_TIME: Duration = Duration::from_secs(5 * 60);
 /// The folder of the kept forms.
 static KEPT_DIR: &str = "smaller";
 
@@ -56,6 +58,7 @@ static KEPT_DIR: &str = "smaller";
 #[derive(Clone, Debug)]
 pub struct Smaller {
     kept: Option<PathBuf>,
+    time: Duration,
 }
 
 fn ends(path: &str, ends: &[&str]) -> bool {
@@ -230,9 +233,26 @@ fn fate_of_left(left: Left) -> Fate {
     }
 }
 
-/// The forms of one picture, or why it has none, and what the store said.
+/// What came of one picture.
+enum Came {
+    Forms(Forms),
+    Left(Left),
+    /// It has no kept forms, and the time for new ones is up.
+    NoTime,
+}
+
+impl From<Result<Forms, Left>> for Came {
+    fn from(forms: Result<Forms, Left>) -> Came {
+        match forms {
+            Ok(forms) => Came::Forms(forms),
+            Err(left) => Came::Left(left),
+        }
+    }
+}
+
+/// What came of one picture, and what the store said.
 struct Looked {
-    forms: Result<Forms, Left>,
+    came: Came,
     unkept: Vec<ErrorKind>,
 }
 
@@ -240,17 +260,26 @@ impl Smaller {
     /// `home` is the folder of azproxy on this computer; `None` keeps nothing between two runs.
     #[must_use]
     pub fn new(home: Option<&Path>) -> Smaller {
-        Smaller { kept: home.map(|home| home.join(KEPT_DIR)) }
+        Smaller { kept: home.map(|home| home.join(KEPT_DIR)), time: MAKE_TIME }
     }
 
-    /// The forms of one picture: the kept ones, or new ones.
-    fn forms(&self, bytes: Vec<u8>, wish: Wish) -> Looked {
+    /// The same with another time for the pictures of a package.
+    #[must_use]
+    pub fn within(self, time: Duration) -> Smaller {
+        Smaller { time, ..self }
+    }
+
+    /// The forms of one picture: the kept ones, or new ones as long as `begun` is not longer ago than a package may take.
+    fn forms(&self, bytes: Vec<u8>, wish: Wish, begun: Instant) -> Looked {
         let name = format!("{}-{}{}", hex(&sha256(&bytes)), picture::MAKER, if wish.loss { "l" } else { "" });
         let mut unkept = Vec::new();
         match self.kept.as_deref().map(|dir| kept(dir, &name)) {
-            Some(Ok(Some(forms))) => return Looked { forms, unkept },
+            Some(Ok(Some(forms))) => return Looked { came: forms.into(), unkept },
             Some(Err(error)) => unkept.push(error.kind()),
             Some(Ok(None)) | None => {}
+        }
+        if begun.elapsed() >= self.time {
+            return Looked { came: Came::NoTime, unkept };
         }
         let forms = picture::forms(bytes, wish);
         // Where there was no memory there may be some next time.
@@ -259,7 +288,7 @@ impl Smaller {
                 unkept.push(error.kind());
             }
         }
-        Looked { forms, unkept }
+        Looked { came: forms.into(), unkept }
     }
 }
 
@@ -476,18 +505,19 @@ impl Smaller {
                 pictures.push(file);
             }
         }
-        let processors = processors();
+        let (processors, begun) = (processors(), Instant::now());
         let make = |file: &&Walked, threads: usize| -> SdtResult<Photo> {
             let bytes = read_plain_file(&file.disk, Some(file.len), PICTURE_BYTES)?;
             let place = place::take_out(&bytes);
-            let looked = if closed.iter().any(|pattern| pattern.matches(&file.path).is_some()) { Err(Why::Closed) } else { Ok(self.forms(bytes, Wish { loss: named.only_shown(&file.path), threads })) };
+            let looked = if closed.iter().any(|pattern| pattern.matches(&file.path).is_some()) { Err(Why::Closed) } else { Ok(self.forms(bytes, Wish { loss: named.only_shown(&file.path), threads }, begun)) };
             Ok(Photo { place, looked })
         };
         let (large, small): (Vec<&Walked>, Vec<&Walked>) = pictures.into_iter().partition(|file| file.len > LARGE_BYTES);
-        let mut made = side_by_side(&large, 1, |file| make(file, processors));
-        made.extend(side_by_side(&small, processors, |file| make(file, 1)));
+        // The small ones are what most pages show, and one large one may take as long as a hundred of them.
+        let mut made = side_by_side(&small, processors, |file| make(file, 1));
+        made.extend(side_by_side(&large, 1, |file| make(file, processors)));
         let mut held = 0u64;
-        for (file, photo) in large.into_iter().chain(small).zip(made) {
+        for (file, photo) in small.into_iter().chain(large).zip(made) {
             let photo = photo?;
             match photo.place {
                 Place::NotNamed => {}
@@ -502,9 +532,10 @@ impl Smaller {
                 Err(why) => Fate::Left(why),
                 Ok(looked) => {
                     out.unkept.extend(looked.unkept);
-                    match looked.forms {
-                        Err(left) => fate_of_left(left),
-                        Ok(forms) => {
+                    match looked.came {
+                        Came::NoTime => Fate::Left(Why::NoTime),
+                        Came::Left(left) => fate_of_left(left),
+                        Came::Forms(forms) => {
                             let fate = fate_of(&forms);
                             let (mut made, mut taken) = (0, 0);
                             for (ending, form) in ENDINGS.iter().zip([forms.avif, forms.webp]) {
