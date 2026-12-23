@@ -547,13 +547,16 @@ impl Request {
         std::fs::rename(&now, Request::open_file(site)).map_err(|error| Failure::io(&now.display().to_string(), &error))
     }
 
-    /// Whether the request that is open can be taken away when its certificate is there: its file is written anew, which needs the same right.
+    /// Whether the request that is open can be taken away when its certificate is there: another file is made beside it and taken away, which
+    /// needs the same right. The request itself is left alone, because a command may withdraw it at this moment.
     ///
     /// # Errors
     ///
     /// An IO failure (74). The authority must not be asked then: the request would stay open, and each pass would order one more certificate.
     pub fn can_end(site: &Store) -> Result<(), Failure> {
-        perm::write_file(&Request::open_file(site), b"", 0o600, true)
+        let beside = Request::open_file(site).with_extension("try");
+        // no folder is made: a site that was removed meanwhile stays removed
+        std::fs::File::create(&beside).and_then(|_| std::fs::remove_file(&beside)).map_err(|error| Failure::io(&beside.display().to_string(), &error))
     }
 
     /// The certificate of an order is in place. `made_for` is what [`Request::settings`] gave when the order was made: when something else is
