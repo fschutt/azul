@@ -4723,7 +4723,12 @@ pub enum DebugEvent {
         create: bool,
     },
     /// Close the project (its stylesheets leave the builder document).
-    ProjectClose,
+    ProjectClose {
+        /// Whether it closes although Rust code typed into a component is in no file. Without it the answer is `would_replace` with the
+        /// names of these components then, and the project stays open.
+        #[serde(default)]
+        replace: bool,
+    },
     /// The project's file tree `{root, name, tree}`.
     ProjectList,
     /// Read one file: `{path, size, binary, content}` (binary as base64).
@@ -27644,6 +27649,7 @@ fn serve_debug_event(
                         lib.components = comps.into();
                         map_guard.libraries = azul_core::xml::ComponentLibraryVec::from_vec(libs);
                         drop(map_guard);
+                        scratch(callback_info).project.typed_render_fn(library, name, source);
                         let _ = remount_builder_if_active(callback_info, component_map);
                         send_ok(request, None, None);
                         needs_update = true;
@@ -27972,12 +27978,14 @@ fn serve_debug_event(
             );
         }
 
-        DebugEvent::ProjectClose => {
+        DebugEvent::ProjectClose { replace } => {
             needs_update |= run_project_op(
                 request,
                 callback_info,
                 component_map,
-                super::project::ProjectOp::Close,
+                super::project::ProjectOp::Close {
+                    replace: (*replace).into(),
+                },
             );
         }
 
