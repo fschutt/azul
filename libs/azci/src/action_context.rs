@@ -4,7 +4,7 @@
 //! Only what this machine really knows is in it. A name that has no value here is unknown, never empty: an empty text would turn an `if`
 //! to false without a word. The step that reads such a name is not run, and the name is said ([`missing_text`]).
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::Path};
 
 use serde_json::Value as Json;
 
@@ -14,6 +14,7 @@ use crate::{
     expr::{self, secret_mark, Context, RunStatus, Value},
     fsio,
     github::Facts,
+    upload_paths::Seen,
     workflow::Job,
 };
 
@@ -58,18 +59,26 @@ pub struct Past {
     pub left: Option<Cause>,
 }
 
-/// The parts of the runner in the guest. `root` is the folder of the job as its steps see it.
+/// The folders of a job by the names that its steps have for them: a guest and a box do not have the names of this machine.
 pub struct Places {
+    /// The checkout.
     pub root: String,
+    /// The folder that `$RUNNER_TEMP` names.
+    pub temp: String,
 }
 
 impl Places {
-    pub fn below(&self, relative: &str) -> String {
-        format!("{}/{relative}", self.root)
+    /// The folders of a job in `work`, with the temporary files where a guest has them.
+    pub fn of(seen: &Seen, work: &Path) -> Places {
+        let root = match seen {
+            Seen::Here => work.display().to_string(),
+            Seen::At(name) => name.display().to_string(),
+        };
+        Places { temp: format!("{root}/.azci-job/temp"), root }
     }
 
-    pub fn temp(&self) -> String {
-        self.below(".azci-job/temp")
+    pub fn below(&self, relative: &str) -> String {
+        format!("{}/{relative}", self.root)
     }
 
     pub fn tool_cache(&self) -> String {
@@ -100,7 +109,7 @@ pub fn of_job(job: &Job, facts: &Facts, places: &Places, secrets: &[String]) -> 
     }
     set("runner.name", "azci".to_string());
     set("runner.environment", "self-hosted".to_string());
-    set("runner.temp", places.temp());
+    set("runner.temp", places.temp.clone());
     set("runner.tool_cache", places.tool_cache());
     set("runner.debug", String::new());
     for name in secrets {
