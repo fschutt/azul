@@ -434,7 +434,8 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     let mut next = next_of(out);
     next.jobs.extend(proven(ws, proof));
     // he wanted a recovery code before the account goes from this computer
-    next.act = (code_next && ws.login.signed_in()).then_some(Act::Recovery(crate::ws_recovery::RecoveryAct::Open));
+    let code = (code_next && ws.login.signed_in()).then_some(Act::Recovery(crate::ws_recovery::RecoveryAct::Open));
+    next.act = code.or_else(|| crate::ws_host_deploy::handed(ws));
     let back = if ws.login.signed_in() { ws.recovery.back.take() } else { None };
     let said = match back {
         Some(back) => crate::ws_recovery::words_of_back(&back, answer.said),

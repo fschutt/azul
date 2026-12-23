@@ -7,14 +7,14 @@ use azworkspace_core::networks::MemberChange;
 
 use crate::{
     ws::{Sheet, Ws},
-    ws_actions::{work, work_quietly, Effect},
+    ws_actions::{work, work_quietly, Act, Effect},
     ws_deploy::{self, Answer, DeployAct, DeploySheet, Out},
     ws_deploy_ui,
     ws_host::{carry, facts, next_of, Pre},
     ws_jobs::{Next, WsJob},
     ws_lines::Line,
-    ws_nav::View,
-    ws_pages::PageSheet,
+    ws_nav::{Section, View},
+    ws_pages::{PageSheet, PagesAct},
 };
 
 /// A sheet of the calls was closed, by whatever way: the links that were made are gone.
@@ -28,7 +28,14 @@ fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
         Out::Job { busy, job } => work(ws, busy, WsJob::Pages(Box::new(job)), out),
         Out::Quietly(job) => work_quietly(ws, WsJob::Pages(Box::new(job)), out),
         Out::Page(id) => ws.sheet = Sheet::Pages(PageSheet::Page { id }),
+        Out::NewPage { folder } => crate::ws_host_pages::reduce(ws, PagesAct::Sheet(PageSheet::AddFor { folder }), out),
     }
+}
+
+/// What is to be done with the folder that another program handed over. It waits while the window asks who is there.
+pub(crate) fn handed(ws: &Ws) -> Option<Act> {
+    let folder = ws.handed.clone().filter(|_| !ws.login.shown() && !ws.is_stranger())?;
+    Some(Act::Deploy(DeployAct::Folder(folder)))
 }
 
 /// The job that carries a change of a Pages network to its machines, then looks at them.
@@ -82,6 +89,10 @@ pub(crate) fn commands(ws: &Ws, sheet: &DeploySheet) -> Vec<String> {
 
 /// What the buttons of the calls to the machines do.
 pub(crate) fn reduce(ws: &mut Ws, act: DeployAct, out: &mut Vec<Effect>) {
+    if matches!(act, DeployAct::Folder(_)) {
+        ws.handed = None;
+        ws.open_section(Section::Pages);
+    }
     let pre = Pre::of(ws);
     let shown = ws.view() == View::Pages;
     let cmds = {

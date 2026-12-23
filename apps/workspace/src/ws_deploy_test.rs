@@ -42,6 +42,7 @@ fn shape(cmds: &[Cmd]) -> Vec<&'static str> {
             Cmd::Out(Out::Job { .. }) => "job",
             Cmd::Out(Out::Quietly(_)) => "quietly",
             Cmd::Out(Out::Page(_)) => "page",
+            Cmd::Out(Out::NewPage { .. }) => "new-page",
         })
         .collect()
 }
@@ -404,12 +405,65 @@ fn the_commands_of_a_sheet_show_a_placeholder_until_the_form_is_filled() {
 fn every_sheet_has_a_name_for_the_state_op() {
     let p = || "p".to_string();
     assert_eq!(name(&DeploySheet::Deploy { page: p() }), "deploy");
+    assert_eq!(name(&DeploySheet::Into { folder: p() }), "deploy-into");
+    assert_eq!(DeploySheet::Into { folder: p() }.page(), "", "the folder is no page");
     assert_eq!(name(&DeploySheet::Rollout { page: p() }), "rollout");
     assert_eq!(name(&DeploySheet::RollBack { page: p() }), "rollback");
     assert_eq!(name(&DeploySheet::Preview { page: p() }), "preview");
     assert_eq!(name(&DeploySheet::Links { page: p() }), "preview-links");
     assert_eq!(name(&DeploySheet::Memory { network: p() }), "memory");
     assert_eq!(DeploySheet::Memory { network: p() }.page(), "");
+}
+
+#[test]
+fn a_folder_of_another_program_goes_to_the_page_that_the_person_chooses_and_the_next_time_to_the_same_one() {
+    let (mut model, stage, _machines) = world();
+    let docs = page(&model, "Documentation");
+    let mut st = DeployUi::default();
+    let folder = "/home/anna/docs".to_string();
+    let cmds = update(&mut st, &mut model, &stage.facts(), None, DeployAct::Folder(folder.clone()));
+    let Some(Cmd::Open(sheet)) = cmds.last() else { panic!("{:?}", shape(&cmds)) };
+    assert_eq!(*sheet, DeploySheet::Into { folder: folder.clone() });
+    assert!(pages_that_take(&model, &stage.facts()).contains(&docs));
+    let cmds = update(&mut st, &mut model, &stage.facts(), Some(sheet), DeployAct::Form { page: docs.clone(), folder: folder.clone() });
+    let Some(Cmd::Open(form)) = cmds.last() else { panic!("{:?}", shape(&cmds)) };
+    assert_eq!((form, st.drafts.path.as_str(), st.source), (&DeploySheet::Deploy { page: docs.clone() }, folder.as_str(), SourceKind::Folder));
+    // it was deployed: the next time nobody is asked
+    st.paths.insert(docs.clone(), folder.clone());
+    let cmds = update(&mut st, &mut model, &stage.facts(), None, DeployAct::Folder(folder.clone()));
+    assert!(matches!(cmds.last(), Some(Cmd::Open(DeploySheet::Deploy { page })) if *page == docs));
+    assert_eq!(st.drafts.path, folder);
+}
+
+#[test]
+fn a_folder_gets_a_page_of_its_own_where_there_is_none_and_nothing_without_a_server_or_a_right() {
+    let (mut model, mut stage, _machines) = world();
+    let folder = || "/home/anna/docs".to_string();
+    let mut st = DeployUi::default();
+    let cmds = update(&mut st, &mut model, &stage.facts(), Some(&DeploySheet::Into { folder: folder() }), DeployAct::NewPage(folder()));
+    assert!(matches!(cmds.as_slice(), [Cmd::Out(Out::NewPage { folder })] if folder == "/home/anna/docs"));
+    let mut none = model.clone();
+    none.pages.list.clear();
+    let cmds = update(&mut st, &mut none, &stage.facts(), None, DeployAct::Folder(folder()));
+    assert_eq!(shape(&cmds), ["new-page"]);
+    let mut bare = Workspace { people: model.people.clone(), ..Workspace::default() };
+    let cmds = update(&mut st, &mut bare, &stage.facts(), None, DeployAct::Folder(folder()));
+    assert_eq!((shape(&cmds), said(&cmds)), (vec!["notice"], Some("azworkspace-file-no-servers")));
+    stage.actor = "clara@example.org".to_string();
+    let cmds = update(&mut st, &mut model, &stage.facts(), None, DeployAct::Folder(folder()));
+    assert_eq!((shape(&cmds), said(&cmds)), (vec!["notice"], Some("azworkspace-pages-not-allowed")));
+}
+
+#[test]
+fn a_page_that_takes_no_version_says_why_and_its_form_does_not_open() {
+    let (mut model, stage, _machines) = world();
+    let docs = page(&model, "Documentation");
+    for listed in &mut model.pages.list {
+        listed.networks.clear();
+    }
+    let mut st = DeployUi::default();
+    let cmds = update(&mut st, &mut model, &stage.facts(), None, DeployAct::Form { page: docs, folder: "/home/anna/docs".to_string() });
+    assert_eq!((shape(&cmds), said(&cmds)), (vec!["close", "notice"], Some("azworkspace-pages-rollout-needs-network")));
 }
 
 /// Opens the form of a page with `path` in it and lets the timer look at the folder.

@@ -32,6 +32,7 @@ pub(crate) fn name(sheet: &PageSheet) -> &'static str {
     match sheet {
         PageSheet::Page { .. } => "page",
         PageSheet::Add => "page-add",
+        PageSheet::AddFor { .. } => "page-add-for",
         PageSheet::Rename { .. } => "page-rename",
         PageSheet::Address { .. } => "page-address",
         PageSheet::Link { .. } => "page-link",
@@ -45,7 +46,8 @@ pub(crate) fn name(sheet: &PageSheet) -> &'static str {
 pub(crate) fn sheet(st: &PagesUi, model: &Workspace, deploy: &DeployUi, files: &crate::ws_openfile::FileUi, connect: &ConnectUi, f: &Facts<'_>, app: &RefAny, sheet: &PageSheet) -> (&'static str, Dom) {
     let (title, rows) = match sheet {
         PageSheet::Page { id } => ("azworkspace-pages-sheet-page", one_page(model, deploy, files, connect, f, app, id)),
-        PageSheet::Add => ("azworkspace-pages-sheet-add", add(st, model, f, app)),
+        PageSheet::Add => ("azworkspace-pages-sheet-add", add(st, model, f, app, None)),
+        PageSheet::AddFor { folder } => ("azworkspace-pages-sheet-add", add(st, model, f, app, Some(folder))),
         PageSheet::Rename { .. } => ("azworkspace-pages-sheet-rename", rename(st, model, f, app)),
         PageSheet::Address { id } => ("azworkspace-pages-sheet-address", address(st, model, f, app, id)),
         PageSheet::Link { id } => ("azworkspace-pages-sheet-link", link(st, model, f, app, id)),
@@ -72,9 +74,13 @@ fn one_page(model: &Workspace, deploy: &DeployUi, files: &crate::ws_openfile::Fi
 
 // ---- adding a page ----
 
-fn add(st: &PagesUi, model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Vec<Dom> {
+/// The form of a new page. With `folder` its file and the way it is served are settled: the form asks for the name, the address and the servers.
+fn add(st: &PagesUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, folder: Option<&str>) -> Vec<Dom> {
     let mut rows: Vec<Dom> = said_words(f.notice).into_iter().collect();
-    rows.push(field(app, key(PageField::File), st.drafts.get(PageField::File), "azworkspace-pages-file", "azworkspace-pages-file-placeholder", "workspace-page-file", "gap: 3px;"));
+    rows.push(match folder {
+        Some(folder) => muted(folder).with_id("workspace-page-folder"),
+        None => field(app, key(PageField::File), st.drafts.get(PageField::File), "azworkspace-pages-file", "azworkspace-pages-file-placeholder", "workspace-page-file", "gap: 3px;"),
+    });
     rows.push(field(app, key(PageField::Name), st.drafts.get(PageField::Name), "azworkspace-pages-name-opt", "azworkspace-pages-name-placeholder", "workspace-page-name", "gap: 3px;"));
     let chips: Vec<Dom> = PageMode::OFFERED
         .iter()
@@ -84,7 +90,7 @@ fn add(st: &PagesUi, model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Vec<Dom>
         })
         .collect();
     // One way only is no question.
-    if chips.len() > 1 {
+    if chips.len() > 1 && folder.is_none() {
         rows.push(heading(&t("azworkspace-pages-detail-mode")));
         rows.push(pieces::flex_row("gap: 8px; flex-wrap: wrap;", chips));
     }

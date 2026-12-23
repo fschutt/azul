@@ -46,6 +46,8 @@ use crate::{
 pub(crate) enum DeploySheet {
     /// The form of a new version: the folder or the file, where it goes, whether it waits.
     Deploy { page: String },
+    /// A folder came from another program: the question which page it goes to.
+    Into { folder: String },
     /// The share of the visitors that gets a version.
     Rollout { page: String },
     /// The question before the visitors go back.
@@ -63,7 +65,7 @@ impl DeploySheet {
     pub(crate) fn page(&self) -> &str {
         match self {
             DeploySheet::Deploy { page } | DeploySheet::Rollout { page } | DeploySheet::RollBack { page } | DeploySheet::Preview { page } | DeploySheet::Links { page } => page,
-            DeploySheet::Memory { .. } => "",
+            DeploySheet::Into { .. } | DeploySheet::Memory { .. } => "",
         }
     }
 }
@@ -140,6 +142,12 @@ pub(crate) enum DeployAct {
     Sheet(DeploySheet),
     /// A sheet is left: a phone goes back to the page it was opened from.
     Back(Option<String>),
+    /// Another program (AzDrive) wants this folder deployed.
+    Folder(String),
+    /// The form of a new version of `page` opens with `folder` in it.
+    Form { page: String, folder: String },
+    /// This folder gets a page of its own.
+    NewPage(String),
     Source(SourceKind),
     /// Reads what the folder in the form holds.
     LookFolder,
@@ -726,6 +734,8 @@ pub(crate) enum Out {
     Quietly(Job),
     /// The page is shown (a phone's sheet of a page), after a sheet of the calls was left.
     Page(String),
+    /// The form of a new page opens, for this folder.
+    NewPage { folder: String },
 }
 
 /// What the screen asks of its host.
@@ -800,6 +810,7 @@ pub(crate) fn lines(st: &DeployUi, model: &Workspace) -> Vec<Line> {
 pub(crate) fn name(sheet: &DeploySheet) -> &'static str {
     match sheet {
         DeploySheet::Deploy { .. } => "deploy",
+        DeploySheet::Into { .. } => "deploy-into",
         DeploySheet::Rollout { .. } => "rollout",
         DeploySheet::RollBack { .. } => "rollback",
         DeploySheet::Preview { .. } => "preview",
@@ -854,7 +865,7 @@ fn open_sheet(st: &mut DeployUi, model: &Workspace, f: &Facts<'_>, sheet: Deploy
             st.percent = 25;
             st.minutes = DEFAULT_MINUTES;
         }
-        DeploySheet::RollBack { .. } | DeploySheet::Links { .. } => {}
+        DeploySheet::Into { .. } | DeploySheet::RollBack { .. } | DeploySheet::Links { .. } => {}
         DeploySheet::Memory { network } => {
             let net = model.network(network);
             st.drafts.memory_mb = net.and_then(|n| n.memory_mb).unwrap_or(DEFAULT_MEMORY_MB).to_string();
@@ -862,6 +873,41 @@ fn open_sheet(st: &mut DeployUi, model: &Workspace, f: &Facts<'_>, sheet: Deploy
         }
     }
     cmds.push(Cmd::Open(sheet));
+}
+
+/// The pages that a new version can go to now.
+pub(crate) fn pages_that_take(model: &Workspace, f: &Facts<'_>) -> Vec<Id> {
+    model.pages.list.iter().filter(|page| why_not(model, f, &page.id).is_none()).map(|page| page.id.clone()).collect()
+}
+
+/// A folder came from another program. A page that was deployed from it in this run gets the next version; else the person says which page, and
+/// where there is none yet, the folder gets one of its own.
+fn take_folder(st: &mut DeployUi, model: &Workspace, f: &Facts<'_>, folder: String, cmds: &mut Vec<Cmd>) {
+    if !f.may_manage_servers(model) {
+        cmds.push(Cmd::Notice(Some(Words::new("azworkspace-pages-not-allowed"))));
+        return;
+    }
+    if model.networks_of_kind(azworkspace_core::networks::NetworkKind::Pages).iter().all(|network| network.members.is_empty()) {
+        cmds.push(Cmd::Notice(Some(Words::new("azworkspace-file-no-servers"))));
+        return;
+    }
+    let pages = pages_that_take(model, f);
+    match pages.iter().find(|page| st.paths.get(*page) == Some(&folder)) {
+        Some(page) => open_form(st, model, f, page.clone(), folder, cmds),
+        None if pages.is_empty() => cmds.push(Cmd::Out(Out::NewPage { folder })),
+        None => open_sheet(st, model, f, DeploySheet::Into { folder }, cmds),
+    }
+}
+
+/// The form of a new version of `page`, with `folder` in it. A page that takes no version now says why.
+fn open_form(st: &mut DeployUi, model: &Workspace, f: &Facts<'_>, page: String, folder: String, cmds: &mut Vec<Cmd>) {
+    if let Some(reason) = why_not(model, f, &page) {
+        cmds.push(Cmd::Close);
+        cmds.push(Cmd::Notice(Some(Words::new(reason))));
+        return;
+    }
+    open_sheet(st, model, f, DeploySheet::Deploy { page }, cmds);
+    st.drafts.path = folder;
 }
 
 // ---- the plans: what the model makes of a button ----
@@ -1064,7 +1110,7 @@ pub(crate) fn commands(st: &DeployUi, model: &Workspace, f: &Facts<'_>, sheet: &
             .and_then(|label| model.plan_page_preview(&c, page, &label, st.minutes).ok())
             .map(|plans| plans.iter().map(azworkspace_core::pages_net::PreviewPlan::command).collect())
             .unwrap_or_default(),
-        DeploySheet::Links { .. } => Vec::new(),
+        DeploySheet::Into { .. } | DeploySheet::Links { .. } => Vec::new(),
         DeploySheet::Memory { network } => {
             let Ok((memory_mb, headroom_mb)) = parse_memory_drafts(st) else { return Vec::new() };
             model.plan_network_memory(&c, network, memory_mb, headroom_mb).map(|plan| vec![plan.command()]).unwrap_or_default()
@@ -1102,6 +1148,9 @@ pub(crate) fn update(st: &mut DeployUi, model: &mut Workspace, f: &Facts<'_>, sh
                 cmds.push(Cmd::Close);
             }
         },
+        DeployAct::Folder(folder) => take_folder(st, model, f, folder, &mut cmds),
+        DeployAct::Form { page, folder } => open_form(st, model, f, page, folder, &mut cmds),
+        DeployAct::NewPage(folder) => cmds.push(Cmd::Out(Out::NewPage { folder })),
         DeployAct::Source(kind) => st.source = kind,
         DeployAct::LookFolder => {
             let path = st.drafts.path.trim().to_string();

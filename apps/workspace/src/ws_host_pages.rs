@@ -7,6 +7,7 @@ use azworkspace_core::page_link::share_store_name;
 use crate::{
     ws::{Sheet, Ws},
     ws_actions::Effect,
+    ws_deploy::DeployAct,
     ws_host::{carry, facts, Pre},
     ws_jobs::WsJob,
     ws_lines::Line,
@@ -39,6 +40,7 @@ fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
             ws.open_section(Section::Servers);
             ws.server_open = Some(id);
         }
+        Out::Deploy { page, folder } => crate::ws_host_deploy::reduce(ws, DeployAct::Form { page, folder }, out),
     }
 }
 
