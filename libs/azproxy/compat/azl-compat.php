@@ -78,25 +78,40 @@ if (azl_compat_wants('magic_quotes_runtime')) {
 }
 if (defined('AZL_COMPAT_ESCAPES')) {
     // As PHP 5: the names of the fields as well as what stands in them, and the name and kind of a file that is sent.
-    $azSlash = static function ($value, bool $texts = true) use (&$azSlash) {
-        if (!is_array($value)) {
-            return $texts && is_string($value) ? addslashes($value) : $value;
+    if (!function_exists('azl_slash')) {
+        function azl_slash($value, bool $texts = true)
+        {
+            if (!is_array($value)) {
+                return $texts && is_string($value) ? addslashes($value) : $value;
+            }
+            $escaped = [];
+            foreach ($value as $name => $item) {
+                $escaped[is_string($name) ? addslashes($name) : $name] = azl_slash($item, $texts);
+            }
+            return $escaped;
         }
-        $escaped = [];
-        foreach ($value as $name => $item) {
-            $escaped[is_string($name) ? addslashes($name) : $name] = $azSlash($item, $texts);
+        // PHP 5 read a query string of the site in the same way as the one of the address. The build calls these for parse_str().
+        function azl_parse_str($text, &$found): void
+        {
+            parse_str((string) $text, $found);
+            $found = azl_slash($found);
         }
-        return $escaped;
-    };
-    [$_GET, $_POST, $_COOKIE, $_REQUEST] = [$azSlash($_GET), $azSlash($_POST), $azSlash($_COOKIE), $azSlash($_REQUEST)];
+        function azl_mb_parse_str($text, &$found): bool
+        {
+            $is_read = mb_parse_str((string) $text, $found);
+            $found = azl_slash($found);
+            return $is_read;
+        }
+    }
+    [$_GET, $_POST, $_COOKIE, $_REQUEST] = [azl_slash($_GET), azl_slash($_POST), azl_slash($_COOKIE), azl_slash($_REQUEST)];
     foreach ($_FILES as $azName => $azFile) {
         foreach ($azFile as $azPart => $azValue) {
-            $azFile[$azPart] = $azSlash($azValue, in_array($azPart, ['name', 'full_path', 'type'], true));
+            $azFile[$azPart] = azl_slash($azValue, in_array($azPart, ['name', 'full_path', 'type'], true));
         }
         unset($_FILES[$azName]);
         $_FILES[addslashes((string) $azName)] = $azFile;
     }
-    unset($azSlash, $azName, $azFile, $azPart, $azValue);
+    unset($azName, $azFile, $azPart, $azValue);
 }
 
 if (azl_compat_wants('money_format')) {

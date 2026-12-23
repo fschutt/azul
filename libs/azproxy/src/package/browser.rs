@@ -47,7 +47,7 @@ use serde_json::json;
 
 use super::{
     compat::php_string,
-    frameworks::{Platform, DRUPAL, DRUPAL_7, JOOMLA, PHPBB},
+    frameworks::{DRUPAL, JOOMLA, PHPBB},
     phpscan::{self, Tok, Token},
     secrets::{self, Class, ScanLimits, Values},
     sdtwrite,
@@ -65,6 +65,9 @@ const NAME_DIGITS: usize = 32;
 const MOST_HERE: usize = 16 * 1024 * 1024;
 /// A site with no more code than this has all of it in the archive.
 const ALL_HERE: u64 = 3 * 1024 * 1024;
+/// The marks of each Drupal before version 8.
+static OLD_DRUPAL: [&str; 2] = ["includes/bootstrap.inc", "modules/system/system.module"];
+
 /// A file of code that is larger stays on the server.
 const MOST_FILE: u64 = 4 * 1024 * 1024;
 /// The most files that are compiled before the first page.
@@ -318,11 +321,12 @@ impl<'a> Code<'a> {
         if self.files.keys().any(|path| *path == "wp-includes/version.php" || path.ends_with("/wp-includes/version.php")) {
             return Some("WordPress");
         }
-        let is = |platform: &Platform| {
-            let first = platform.marks.first()?;
-            self.files.keys().filter_map(|path| path.strip_suffix(*first)).find(|folder| (folder.is_empty() || folder.ends_with('/')) && platform.marks.iter().all(|mark| self.has(&format!("{folder}{mark}"))))
+        let is = |marks: &[&str]| {
+            let first = marks.first()?;
+            self.files.keys().filter_map(|path| path.strip_suffix(*first)).find(|folder| (folder.is_empty() || folder.ends_with('/')) && marks.iter().all(|mark| self.has(&format!("{folder}{mark}"))))
         };
-        [(&DRUPAL_7, "Drupal"), (&DRUPAL, "Drupal"), (&JOOMLA, "Joomla"), (&PHPBB, "phpBB")].into_iter().find(|(platform, _)| is(platform).is_some()).map(|(_, name)| name)
+        // What Drupal 5, 6 and 7 have in common: which of them it is does not matter here.
+        [(&OLD_DRUPAL[..], "Drupal"), (DRUPAL.marks, "Drupal"), (JOOMLA.marks, "Joomla"), (PHPBB.marks, "phpBB")].into_iter().find(|(marks, _)| is(marks).is_some()).map(|(_, name)| name)
     }
 
     fn read(&self, path: &str) -> azlin_sdt::Result<Vec<u8>> {

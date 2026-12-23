@@ -15,6 +15,7 @@
 //! | `$HTTP_SESSION_VARS`, where it is the global one | `$_SESSION` |
 //! | `function __autoload($c)` | `azl_autoload`, registered with `spl_autoload_register` |
 //! | `parse_str($text);` | its variables made with `extract` |
+//! | `parse_str($text, $list)` in a site that counts on `magic_quotes_gpc` | `azl_parse_str`, which escapes as PHP 5 did |
 //! | `a ? b : c ? d : e` | `(a ? b : c) ? d : e`, as PHP 7 read it |
 //! | `A::f()` with a `function f()` that needs no object | `static function f()` |
 //! | `#[2005] a comment` | `# [2005] a comment`: PHP 8 has attributes there |
@@ -31,6 +32,7 @@ use super::{
     facts::{find, in_braces, is_call, Facts, Wanted, SHIMS},
     skeleton::{before, ident, op, outline, var, word, Function, Kind, Outline},
     phpscan::{lex_code, lex_full, Tok, Token},
+    quotes::{Escaping, PARSERS},
     values::{is_list, Values},
 };
 
@@ -55,6 +57,8 @@ pub struct Plan<'a> {
     /// From [`Facts::made_static`].
     pub made_static: &'a HashSet<(String, String)>,
     pub lenient: bool,
+    /// Whether `parse_str` escapes, as it did on the old server.
+    pub escaping: &'a Escaping,
 }
 
 /// How often each rewrite was made, by its name.
@@ -301,10 +305,18 @@ fn simple(tokens: &[Token], shape: &Outline, base: usize, plan: &Plan<'_>, edits
                         }
                     }
                 }
-                if name.as_deref() == Some("parse_str") && called && !member && shape.arguments(tokens, at).len() == 1 {
+                if let Some(parser) = name.as_deref().filter(|name| PARSERS.contains(name) && called && !member) {
+                    let ours = format!("azl_{parser}");
+                    let escapes = plan.escaping.is_needed() && is_call(tokens, last);
                     let alone = matches!(tokens.get(before(at, 2)).map(|token| &token.tok), None | Some(Tok::Op(";" | "{" | "}") | Tok::Open));
-                    if let Some(close) = shape.pair[at].filter(|&close| alone && op(tokens, close + 1, ";")) {
+                    let whole = shape.arguments(tokens, at).len() == 1 && alone;
+                    if let Some(close) = shape.pair[at].filter(|&close| whole && op(tokens, close + 1, ";")) {
                         edits.push("parse_str($text)", base + tokens[close].start, base + tokens[close].start, ", $azParsed); extract($azParsed");
+                        if escapes {
+                            edits.part(base + tokens[last].start, base + tokens[last].end, ours);
+                        }
+                    } else if escapes {
+                        edits.push("parse_str() that escapes", base + tokens[last].start, base + tokens[last].end, ours);
                     }
                 }
                 if called && !made {
