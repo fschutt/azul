@@ -24,7 +24,7 @@ use azproxy::{
 };
 use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
-    connect::{cert_args, deploy_args, trial_args, CertKind, ConnectBackend, Points, Proof, Serve, Shown, CERTIFICATE_LATER, CERTIFICATE_NAMES, NO_OWNER_KEY, OWN_PAIR},
+    connect::{cert_args, deploy_args, trial_args, CertKind, ConnectBackend, Points, Proof, Serve, Shown, CERTIFICATE_LATER, CERTIFICATE_NAMES, NO_OWNER_KEY, NO_PAIR, OWN_PAIR},
     secret_stores::Zeroizing,
     page_file::PushStep,
     ssh::{HostKey, Output, SshTransport, Target},
@@ -321,6 +321,10 @@ pub(crate) fn said_of(json: &[u8], name: &str, host: &str) -> Option<(String, bo
         None => &value,
     };
     let certificate = server.get("sites")?.as_array()?.iter().find(|site| text(site, "host").as_deref() == Some(host))?.get("certificate")?;
+    // HTTPS is off for the site: it has none
+    if certificate.is_null() {
+        return Some((NO_PAIR.to_string(), false));
+    }
     let yes = |key: &str| certificate.get(key).and_then(serde_json::Value::as_bool) == Some(true);
     // a newer azproxy says `none` and `self_signed` for the pair the server made for itself, an older one the word alone
     let state = if yes("self_signed") { OWN_PAIR.to_string() } else { text(certificate, "state").unwrap_or_default() };
@@ -333,7 +337,7 @@ impl ConnectBackend for AzproxyConnect {
     }
 
     fn serves(&self, serve: &Serve, host: &str) -> Result<bool, Words> {
-        let failed = |why: String| Words::new("azworkspace-connect-register-failed").arg("host", host).arg("why", why);
+        let failed = |why: String| Words::new("azworkspace-connect-serves-unknown").arg("servers", serve.name()).arg("host", host).arg("why", why);
         let mut args = vec!["site".to_string(), "list".to_string()];
         args.extend(serve.flag());
         args.push("--json".to_string());
