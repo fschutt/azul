@@ -460,7 +460,7 @@ fn a_device_new_to_a_conversation_is_told_what_this_one_holds_once() {
 fn record_of(room: &str, author: &Identity, id: &str) -> ChatRecord {
     let (key_id, body) = (String::from("k1"), String::from("sealed-body"));
     let sig = author.sign(&crypto::message_input(room, id, &key_id, &body));
-    ChatRecord { room: room.to_string(), id: id.to_string(), sender: author.device().to_string(), key_id, body, sig }
+    ChatRecord { room: room.to_string(), id: id.to_string(), sender: author.device().to_string(), key_id, body, sig, handed: Handed::New }
 }
 
 #[test]

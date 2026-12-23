@@ -69,6 +69,7 @@ fn posted(chat: &mut ChatRoom, me: &Identity, text: &str, now: u64) -> ChatRecor
         key_id: field("key_id"),
         body: field("body"),
         sig: field("sig"),
+        handed: Handed::New,
     }
 }
 
