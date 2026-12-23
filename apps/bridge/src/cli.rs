@@ -44,7 +44,15 @@ use std::{
     time::Duration,
 };
 
-use azcloud_kit::{drive::TransportFactory, sealing::Keyrings, Account, JoinCode, StateDir};
+use azcloud_kit::{
+    account::{AccountFile, DriveRecord, Leaving},
+    bridge::{LastLook, LastStart, NewPort, PasswordNote, Server, StartEnd},
+    drive::TransportFactory,
+    sealing::Keyrings,
+    state::{StateLock, ACCOUNT_FILE},
+    token::TokenError,
+    Account, CloudError, JoinCode, Left, StateDir,
+};
 use azul_appkit::azlin_config::{Endpoint, EndpointFlags};
 use azul_storage::{footprint::Allow, Drive, LocalDrive, ScopedDrive, Transport};
 
@@ -60,8 +68,9 @@ use crate::{
     net,
     pim::{self, Names, Pim},
     secrets::{self, KeyringChoice, KeyringStore, PASSWORD_ENTRY},
-    sender::AzMailSubmitter,
+    sender::{AzMailSubmitter, Which},
     sent::SentRegistry,
+    single::{self, Asked, Now, Sent, Waiting},
     smtp::{self, Smtp},
     store::{DriveMailStore, MailStore},
     uids::{UidMaps, UIDS_DIR},
@@ -397,12 +406,67 @@ pub fn open_state(options: &Options) -> Result<Opened, String> {
     })
 }
 
+/// Why a command did not do what it was asked.
+#[must_use]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Failed {
+    /// Another program listens on a port of the bridge.
+    PortTaken { server: Server, port: u16 },
+    /// Something else: a sentence, never a secret.
+    Said(String),
+}
+
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Failed::PortTaken { server, port } => {
+                write!(f, "another program uses the port {port} ({}) of this computer", name_of(*server))
+            }
+            Failed::Said(why) => f.write_str(why),
+        }
+    }
+}
+
+impl From<String> for Failed {
+    fn from(why: String) -> Failed {
+        Failed::Said(why)
+    }
+}
+
+impl From<&str> for Failed {
+    fn from(why: &str) -> Failed {
+        Failed::Said(why.to_string())
+    }
+}
+
+impl From<Failed> for StartEnd {
+    fn from(why: Failed) -> StartEnd {
+        match why {
+            Failed::PortTaken { server, port } => StartEnd::PortTaken { server, port },
+            Failed::Said(why) => StartEnd::Failed { why },
+        }
+    }
+}
+
+fn name_of(server: Server) -> &'static str {
+    match server {
+        Server::Imap => "IMAP",
+        Server::Smtp => "SMTP",
+        Server::WebDav => "WebDAV",
+        Server::CalDav => "CalDAV / CardDAV",
+    }
+}
+
 /// Runs the command.
 ///
 /// # Errors
 ///
-/// What went wrong, as a sentence (never a secret).
-pub fn run(options: &Options) -> Result<(), String> {
+/// What went wrong.
+pub fn run(options: &Options) -> Result<(), Failed> {
+    // Its ports before anything else: while they are free another account of this computer can take them.
+    if options.command == "serve" {
+        return serve(options);
+    }
     let Opened {
         state,
         state_dir,
@@ -410,13 +474,15 @@ pub fn run(options: &Options) -> Result<(), String> {
         secrets,
     } = open_state(options)?;
     match options.command.as_str() {
-        "init" => init(options, &state, &*secrets, choice),
+        "init" => init(options, &state, &*secrets, choice)?,
         "password" => {
             new_password(&*secrets)?;
-            if crate::single::running(&state).is_some() {
-                say("The bridge that runs keeps the old password until it is started again.");
+            match single::now(&state) {
+                Now::Free => {}
+                Now::Serves(_) | Now::Starting => {
+                    say("The bridge that runs keeps the old password until it is started again.");
+                }
             }
-            Ok(())
         }
         "signup" => {
             let (token_url, _) = endpoints(options);
@@ -461,7 +527,6 @@ pub fn run(options: &Options) -> Result<(), String> {
                     .map_err(|e| e.to_string())?;
                 say(&format!("AZUL_BRIDGE_DRIVE {}", account.record().id));
             }
-            Ok(())
         }
         "join" => {
             let (token_url, _) = endpoints(options);
@@ -470,10 +535,11 @@ pub fn run(options: &Options) -> Result<(), String> {
             let text = std::fs::read_to_string(&path)
                 .map_err(|e| format!("{}: {e}", path.display()))?;
             let code = JoinCode::decode(text.trim()).map_err(|e| e.to_string())?;
-            join(options, &state_dir, &*secrets, &token_url, &code)
+            let _lock = lock_drives(&state_dir)?;
+            join(options, &state_dir, &*secrets, &token_url, &code)?;
         }
-        "autostart" => autostart(options, &state),
-        "stop" => crate::single::stop(&state),
+        "autostart" => autostart(options, &state)?,
+        "stop" => single::stop(&state)?,
         "status" => {
             let config = BridgeConfig::load(&state).map_err(|e| e.to_string())?;
             match config {
@@ -491,18 +557,23 @@ pub fn run(options: &Options) -> Result<(), String> {
             }
             let has_password = secrets.get(PASSWORD_ENTRY).map_err(|e| e.to_string())?.is_some();
             say(&format!("password={}", if has_password { "set" } else { "none" }));
-            match crate::single::running(&state) {
-                Some(running) => say(&format!(
+            match single::now(&state) {
+                Now::Serves(running) => say(&format!(
                     "running=process {} imap={} smtp={} dav={} pim={}",
                     running.pid, running.imap, running.smtp, running.dav, running.pim
                 )),
-                None => say("running=no"),
+                Now::Starting => say("running=starting"),
+                Now::Free => say("running=no"),
             }
-            Ok(())
+            match LastLook::at(&state) {
+                LastLook::Never => {}
+                LastLook::Was(last) => say(&format!("last-start={last:?}")),
+                LastLook::NotReadable(why) => say(&format!("last-start=not readable: {why}")),
+            }
         }
-        "serve" => serve(options, &state, &state_dir, secrets),
-        other => Err(format!("unknown command {other}")),
+        other => return Err(format!("unknown command {other}").into()),
     }
+    Ok(())
 }
 
 /// `autostart enable|disable|status`: the login item of this system ([`crate::autostart`]).
@@ -601,54 +672,259 @@ fn join(
     Ok(())
 }
 
-/// Whether the bridge is a device of `drive` already, and it is the drive it serves. The token server and the drive are
-/// asked: a device that was taken out, or has no key, is none, whatever its own folder says.
+/// Whether the bridge is a device of a drive, and serves that one.
 #[must_use]
-pub fn serves_drive(options: &Options, drive: &str) -> bool {
-    let current = || -> Option<bool> {
-        let Opened { state_dir, secrets, .. } = open_state(options).ok()?;
-        let token_url = endpoints(options).0?;
-        let mut account = Account::open(&state_dir, &token_url, transports(&root_certs(options).ok()?), None).ok()?;
-        if account.record().id != drive {
-            return None;
-        }
-        account.refresh().ok()?;
-        #[cfg(feature = "encryption")]
-        return Some(account.unlock_key(&*secrets).ok()?.is_some());
-        #[cfg(not(feature = "encryption"))]
-        {
-            let _ = secrets;
-            Some(true)
-        }
-    };
-    current() == Some(true)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Device {
+    /// It is, and has the drive's key.
+    Serves,
+    /// It is none: it never was, or the token server takes it no more.
+    No,
+    /// It is a device of this other drive.
+    OfAnother(String),
+    /// It is, and has no key.
+    WithoutKey,
+    /// Nobody could be asked: the sentence.
+    NotKnown(String),
 }
 
-/// Sets the bridge up for a window: a device of the drive of `code` (none: it is one already, [`serves_drive`]), the settings
+/// What the bridge is to `drive`. The token server and the drive are asked: a device that was taken out, or has no key, is
+/// none, whatever its own folder says.
+pub fn device_of(options: &Options, drive: &str) -> Device {
+    match ask_device(options, drive) {
+        Ok(device) => device,
+        Err(why) => Device::NotKnown(why),
+    }
+}
+
+fn ask_device(options: &Options, drive: &str) -> Result<Device, String> {
+    let Opened { state_dir, secrets, .. } = open_state(options)?;
+    let file = AccountFile::load(&state_dir.account_file()).map_err(|e| e.to_string())?;
+    match file.get(None) {
+        None => return Ok(Device::No),
+        Some(record) if record.id != drive => return Ok(Device::OfAnother(record.id.clone())),
+        Some(_) => {}
+    }
+    let token_url = endpoints(options).0.ok_or("no token server")?;
+    let transports = transports(&root_certs(options)?);
+    let mut account = Account::open(&state_dir, &token_url, transports, Some(drive)).map_err(|e| e.to_string())?;
+    match account.refresh() {
+        Ok(()) => {}
+        Err(e) if e.is_sign_in() => return Ok(Device::No),
+        Err(e) => return Err(e.to_string()),
+    }
+    #[cfg(feature = "encryption")]
+    {
+        let key = account.unlock_key(&*secrets).map_err(|e| e.to_string())?;
+        Ok(if key.is_some() { Device::Serves } else { Device::WithoutKey })
+    }
+    #[cfg(not(feature = "encryption"))]
+    {
+        let _ = secrets;
+        Ok(Device::Serves)
+    }
+}
+
+/// What the device that the bridge belongs to did about the bridge's membership.
+#[must_use]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeviceEnd {
+    /// The token server has ended it.
+    Ended,
+    /// The device was not asked.
+    NotAsked,
+    /// The device was asked, and the membership goes on: why.
+    Failed(String),
+}
+
+/// Ends the membership of the bridge from the device it belongs to, for a bridge whose own session does not do it.
+pub type ByDevice<'a> = &'a dyn Fn(&DriveRecord) -> DeviceEnd;
+
+/// What came of taking the bridge off a drive.
+#[must_use]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Leave {
+    /// It was no device of the drive.
+    NotThere,
+    /// The token server has ended its access.
+    Ended,
+    /// It serves the drive no more, and the token server has not ended its access yet: why. It is tried again
+    /// ([`leave_again`]).
+    Pending(String),
+    /// Everything is as before: this mail waits, and nobody has said what is to become of it.
+    MailWaits(Waiting),
+}
+
+/// The drives that the bridge leaves and that have not let it go, each with what the last try said.
+///
+/// # Errors
+///
+/// The bridge's list of drives cannot be read.
+pub fn leaving(options: &Options) -> Result<Vec<DriveRecord>, String> {
+    let file = AccountFile::load(&state_of(options)?.join(ACCOUNT_FILE)).map_err(|e| e.to_string())?;
+    Ok(file.drives.into_iter().filter(|record| record.leaving.is_some()).collect())
+}
+
+/// Takes the bridge off `drive`: it ends, no login starts it, and its own membership ends. `with` is what becomes of mail that
+/// waits in a bridge that is on; one that is off keeps it for its next start.
+///
+/// # Errors
+///
+/// The bridge does not end, or its folder cannot be read or written. It may still serve the drive.
+pub fn leave(options: &Options, drive: &str, with: OffWith, by_device: ByDevice<'_>) -> Result<Leave, String> {
+    let state = state_of(options)?;
+    let load = || AccountFile::load(&state.join(ACCOUNT_FILE)).map_err(|e| e.to_string());
+    // Before the lock: a bridge that was never set up gets no folder.
+    if !load()?.drives.iter().any(|record| record.id == drive) {
+        return Ok(Leave::NotThere);
+    }
+    let _lock = lock_drives(&StateDir::open(&state).map_err(|e| e.to_string())?)?;
+    let file = load()?;
+    let Some(record) = file.drives.iter().find(|record| record.id == drive) else {
+        return Ok(Leave::NotThere);
+    };
+    if file.get(None).is_some_and(|served| served.id == record.id) {
+        let on = single::now(&state) != Now::Free || at_login();
+        match turn_off(options, if on { with } else { OffWith::MailKept })? {
+            Off::Off | Off::OffWithMail(_) => {}
+            Off::MailWaits(left) | Off::NotSent(left) => return Ok(Leave::MailWaits(left)),
+            Off::StillSending => return Err(String::from("the bridge is still sending")),
+        }
+    }
+    let state_dir = StateDir::open(&state).map_err(|e| e.to_string())?;
+    if record.leaving.is_none() {
+        Account::mark_leaving(&state_dir, drive, Leaving::NotAsked).map_err(|e| e.to_string())?;
+    }
+    end_membership(options, record, by_device)
+}
+
+/// How long one that joins or leaves a drive waits for another one. When that takes longer (a token server that does not answer),
+/// it ends with an error, and nothing has changed.
+const DRIVES_LOCK_WAIT: Duration = Duration::from_secs(120);
+
+/// One at a time joins or leaves a drive: the membership that ends is never the one that was just made.
+fn lock_drives(state: &StateDir) -> Result<StateLock, String> {
+    state.lock("drives", DRIVES_LOCK_WAIT).map_err(|e| e.to_string())
+}
+
+/// Asks again for every drive that has not let the bridge go ([`leaving`]).
+///
+/// # Errors
+///
+/// The bridge's folder cannot be read or written.
+pub fn leave_again(options: &Options, by_device: ByDevice<'_>) -> Result<(), String> {
+    if leaving(options)?.is_empty() {
+        return Ok(());
+    }
+    let _lock = lock_drives(&StateDir::open(&state_of(options)?).map_err(|e| e.to_string())?)?;
+    // Read under the lock: a drive that the bridge was set up for again meanwhile is not left.
+    for record in leaving(options)? {
+        // The page reads what is left ([`leaving`]).
+        match end_membership(options, &record, by_device)? {
+            Leave::NotThere | Leave::Ended | Leave::Pending(_) | Leave::MailWaits(_) => {}
+        }
+    }
+    Ok(())
+}
+
+/// The bridge's membership of a drive that is marked as left ends: with its own session, else with its device's.
+fn end_membership(options: &Options, record: &DriveRecord, by_device: ByDevice<'_>) -> Result<Leave, String> {
+    let state = state_of(options)?;
+    let own = || -> Result<Left, CloudError> {
+        let sentence = |why: String| CloudError::failed(why);
+        let Opened { state_dir, .. } = open_state(options).map_err(sentence)?;
+        let transports = transports(&root_certs(options).map_err(sentence)?);
+        // The token server that made the session, not the one of today's settings: another one knows nothing of it.
+        Account::open(&state_dir, &record.token_url, transports, Some(&record.id))?.leave()
+    };
+    let state_dir = StateDir::open(&state).map_err(|e| e.to_string())?;
+    let why = match own() {
+        Ok(Left::Now | Left::Before) => {
+            forget_files(&state, &record.id);
+            return Ok(Leave::Ended);
+        }
+        // Without a network the device gets no answer either.
+        Err(e) if matches!(e.root(), CloudError::Token(TokenError::Connect(_))) => e.to_string(),
+        Err(e) => match by_device(record) {
+            DeviceEnd::Ended => {
+                Account::forget(&state_dir, &record.id).map_err(|e| e.to_string())?;
+                forget_files(&state, &record.id);
+                return Ok(Leave::Ended);
+            }
+            DeviceEnd::NotAsked => e.to_string(),
+            DeviceEnd::Failed(also) => format!("{e}; {also}"),
+        },
+    };
+    Account::mark_leaving(&state_dir, &record.id, Leaving::NotEnded(why.clone())).map_err(|e| e.to_string())?;
+    Ok(Leave::Pending(why))
+}
+
+/// The bridge's own copies of a drive that it left: the index, and the records of replacing copies and moves.
+fn forget_files(state: &Path, drive: &str) {
+    #[cfg(feature = "encryption")]
+    let index = azul_storage::meta::MetaIndexProvider::drive_cache_dir_in(Some(&state.join(config::INDEX_CACHE_DIR)), drive);
+    #[cfg(not(feature = "encryption"))]
+    let index = None;
+    for folder in index.into_iter().chain([SwapRecords::folder_of(state, &swaps_label(drive))]) {
+        match std::fs::remove_dir_all(&folder) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => say(&format!("AZUL_BRIDGE_COPY_LEFT {}: {e}", folder.display())),
+        }
+    }
+}
+
+/// Sets the bridge up for a window: a device of the drive of `code` (none: it is one already, [`device_of`]), the settings
 /// and the password, the login item, and it serves. The password is not said: the window reads it from the keyring when the
-/// person copies it.
+/// person copies it. A drive that it served before is left: what that came to is in [`leaving`].
 ///
 /// # Errors
 ///
 /// The step that failed, as a sentence. What was done before it stays, and a next run goes on from it.
-pub fn set_up(options: &Options, code: Option<&JoinCode>) -> Result<(), String> {
+pub fn set_up(options: &Options, code: Option<&JoinCode>, by_device: ByDevice<'_>) -> Result<(), String> {
     let Opened { state, state_dir, choice, secrets } = open_state(options)?;
+    let _lock = lock_drives(&state_dir)?;
     let token_url = endpoints(options).0.ok_or("no token server")?;
-    if let Some(code) = code {
-        join(options, &state_dir, &*secrets, &token_url, code)?;
-    }
-    // One that serves has the settings of before, and writes into the folder of the account of before.
-    let served = crate::single::running(&state).is_some();
-    crate::single::stop(&state)?;
-    // The settings last: they are what says that the bridge is set up.
-    if let Err(why) = configure(options, &state, &*secrets, choice) {
-        let back = if served { turn_on(options) } else { Ok(()) };
-        return Err(match back {
+    let load = || AccountFile::load(&state_dir.account_file()).map_err(|e| e.to_string());
+    let drive_before = load()?.get(None).map(|record| record.id.clone());
+    // One that serves ends first: it has the settings of before, writes into the folder of the account of before, and
+    // would open the drive of the code with them.
+    let served = single::now(&state) != Now::Free;
+    single::stop(&state)?;
+    let ready = || -> Result<(), String> {
+        if let Some(code) = code {
+            join(options, &state_dir, &*secrets, &token_url, code)?;
+        }
+        // The settings last: they are what says that the bridge is set up.
+        configure(options, &state, &*secrets, choice).map(|_| ())
+    };
+    if let Err(why) = ready() {
+        let back = || -> Result<(), String> {
+            if let Some(drive) = &drive_before {
+                Account::go_back_to(&state_dir, drive).map_err(|e| e.to_string())?;
+            }
+            if served { turn_on(options) } else { Ok(()) }
+        };
+        return Err(match back() {
             Ok(()) => why,
             Err(also) => format!("{why}; the bridge of before did not start again: {also}"),
         });
     }
-    turn_on(options)
+    let file = load()?;
+    let served = file.get(None).map(|record| record.id.clone());
+    let left: Vec<&DriveRecord> = file.drives.iter().filter(|record| Some(&record.id) != served.as_ref()).collect();
+    // Before the start: when that fails, the page still says that the bridge has access to the drive of before.
+    for record in left.iter().filter(|record| record.leaving.is_none()) {
+        Account::mark_leaving(&state_dir, &record.id, Leaving::NotAsked).map_err(|e| e.to_string())?;
+    }
+    turn_on(options)?;
+    for record in left {
+        // The page reads what is left ([`leaving`]).
+        match end_membership(options, record, by_device)? {
+            Leave::NotThere | Leave::Ended | Leave::Pending(_) | Leave::MailWaits(_) => {}
+        }
+    }
+    Ok(())
 }
 
 /// A new password; a bridge that serves is started again with it. It is not said.
@@ -659,11 +935,13 @@ pub fn set_up(options: &Options, code: Option<&JoinCode>) -> Result<(), String> 
 pub fn renew_password(options: &Options) -> Result<(), String> {
     let Opened { state, secrets, .. } = open_state(options)?;
     secrets.set(PASSWORD_ENTRY, &auth::new_password()?).map_err(|e| e.to_string())?;
-    if crate::single::running(&state).is_some() {
-        crate::single::stop(&state)?;
-        return turn_on(options);
+    match single::now(&state) {
+        Now::Free => Ok(()),
+        Now::Serves(_) | Now::Starting => {
+            single::stop(&state)?;
+            turn_on(options)
+        }
     }
-    Ok(())
 }
 
 fn login_places() -> Option<(autostart::System, PathBuf, PathBuf)> {
@@ -695,22 +973,116 @@ pub fn turn_on(options: &Options) -> Result<(), String> {
     let state = state_of(options)?;
     let item = Options { action: Some(String::from("enable")), quiet: true, ..options.clone() };
     autostart(&item, &state)?;
-    if crate::single::running(&state).is_none() {
-        let program = autostart::Program::this(&options.before, false)?;
-        crate::single::start(&program, &state)?;
+    match single::now(&state) {
+        Now::Serves(_) => return Ok(()),
+        Now::Free => {}
+        // One that a login started waits for something: this start may ask the person.
+        Now::Starting => single::stop(&state)?,
     }
-    Ok(())
+    let program = autostart::Program::this(&options.before, false)?;
+    single::start(&program, &state)
 }
 
-/// The bridge ends, and no login starts it.
+/// How the bridge is to be turned off when mail waits to be sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OffWith {
+    /// Only when none waits: else the person is asked ([`Off::MailWaits`]).
+    NoMail,
+    /// The mail is sent first.
+    MailSent,
+    /// The mail stays and goes out after the next start.
+    MailKept,
+}
+
+/// What came of turning it off.
+#[must_use]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Off {
+    Off,
+    /// Off, and this mail waits for the next start.
+    OffWithMail(Waiting),
+    /// Still on: this mail waits, and nobody has said what is to become of it.
+    MailWaits(Waiting),
+    /// Still on: this mail could not be sent.
+    NotSent(Waiting),
+    /// Still on: it is sending.
+    StillSending,
+}
+
+/// The mail of the bridge that waits to be sent. An entry that cannot be read counts: nobody knows that it went out.
 ///
 /// # Errors
 ///
-/// The login item cannot be removed, or the bridge does not end.
-pub fn turn_off(options: &Options) -> Result<(), String> {
+/// The settings or the folder of the mail cannot be read.
+pub fn waiting(options: &Options) -> Result<Waiting, String> {
     let state = state_of(options)?;
-    crate::single::stop(&state)?;
-    autostart(&Options { action: Some(String::from("disable")), ..options.clone() }, &state)?;
+    let Some(config) = BridgeConfig::load(&state).map_err(|e| e.to_string())? else {
+        return Ok(Waiting::default());
+    };
+    waiting_of(&state, &config.account)
+}
+
+fn waiting_of(state: &Path, account: &str) -> Result<Waiting, String> {
+    use azmail_core::send::{outbox_dir, outbox_entries, OutboxState, RecipientProgress};
+    let spool = azmail_core::store::DriveFolder::outside(state.join(config::SPOOL_DIR));
+    let folder = outbox_dir(&spool, account).path();
+    let files = match std::fs::read_dir(&folder) {
+        Ok(files) => files,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Waiting::default()),
+        Err(e) => return Err(format!("{}: {e}", folder.display())),
+    };
+    let mut mails = 0usize;
+    for file in files {
+        let file = file.map_err(|e| format!("{}: {e}", folder.display()))?.path();
+        mails += usize::from(file.extension().is_some_and(|ext| ext == "json"));
+    }
+    let mut why = String::new();
+    for entry in outbox_entries(&spool, account) {
+        match entry.state {
+            // Nobody waits for it any more: the report about it is in the Inbox.
+            OutboxState::Failed => mails = mails.saturating_sub(1),
+            OutboxState::Queued => {
+                let pending = entry.recipients.iter().filter(|r| r.state == RecipientProgress::Pending);
+                if let Some(said) = pending.map(|r| r.reason.trim()).find(|reason| !reason.is_empty()) {
+                    why = said.to_string();
+                }
+            }
+        }
+    }
+    Ok(Waiting { mails, why })
+}
+
+/// The bridge ends, and no login starts it: as `with` says when mail waits.
+///
+/// # Errors
+///
+/// The mail cannot be counted, the login item cannot be removed, or the bridge does not end.
+pub fn turn_off(options: &Options, with: OffWith) -> Result<Off, String> {
+    let state = state_of(options)?;
+    let left = waiting(options)?;
+    match with {
+        OffWith::NoMail if left.mails > 0 => return Ok(Off::MailWaits(left)),
+        OffWith::MailSent if left.mails > 0 => {
+            // Only one that serves can send.
+            turn_on(options)?;
+            match single::send_then_stop(&state)? {
+                Sent::AllAndStopped => {}
+                Sent::Left(left) => return Ok(Off::NotSent(left)),
+                Sent::StillSending => return Ok(Off::StillSending),
+            }
+        }
+        OffWith::NoMail | OffWith::MailSent | OffWith::MailKept => {}
+    }
+    end(options, &state)?;
+    // Counted when nothing takes mail any more: one may have come in the meantime.
+    let left = waiting(options)?;
+    Ok(if left.mails == 0 { Off::Off } else { Off::OffWithMail(left) })
+}
+
+/// The bridge ends, and no login starts it.
+fn end(options: &Options, state: &Path) -> Result<(), String> {
+    single::stop(state)?;
+    autostart(&Options { action: Some(String::from("disable")), ..options.clone() }, state)?;
     // macOS keeps a job it loaded at the login until it is told, and would start it again after a crash.
     #[cfg(target_os = "macos")]
     {
@@ -726,7 +1098,7 @@ pub fn turn_off(options: &Options) -> Result<(), String> {
         // `list` answers 0 for a job that is loaded; `remove` ends one a moment after it returned.
         if launchctl("list")? {
             launchctl("remove")?;
-            if !crate::single::until(|| launchctl("list") == Ok(false)) {
+            if !single::until(|| launchctl("list") == Ok(false)) {
                 return Err(String::from("macOS keeps the login item until the next login"));
             }
         }
@@ -766,12 +1138,18 @@ pub fn main_of(args: &[String], before: &[String]) -> i32 {
         Ok(()) => 0,
         Err(why) => {
             eprintln!("azul-bridge: {why}");
-            // 0 at a login: a keyring that would ask and a port that is taken are the same in ten seconds, when macOS would
-            // start it again. A crash is another matter.
-            i32::from(!options.quiet)
+            match why {
+                Failed::PortTaken { .. } => PORT_TAKEN,
+                // 0 at a login: what is wrong is the same in ten seconds, when macOS would start it again. A crash is
+                // another matter.
+                Failed::Said(_) => i32::from(!options.quiet),
+            }
         }
     }
 }
+
+/// The exit code when another program has a port of the bridge.
+const PORT_TAKEN: i32 = 4;
 
 /// Lets the bridge send as AzMail does for this address, when AzMail has an account of it: the same way out, and its keys
 /// under the account's name.
@@ -820,6 +1198,31 @@ fn free_port(port: u16, taken: &[u16]) -> u16 {
         .unwrap_or(port)
 }
 
+/// Every port that another program has is changed for the next free one, the others stay. Answers what changed.
+fn free_ports(config: &mut BridgeConfig) -> Vec<NewPort> {
+    let ports = [&mut config.imap_port, &mut config.smtp_port, &mut config.dav_port, &mut config.pim_port];
+    let mut taken: Vec<u16> =
+        ports.iter().map(|port| **port).filter(|port| net::bind_loopback(*port).is_ok()).collect();
+    let mut changed = Vec::new();
+    for (port, server) in ports.into_iter().zip(SERVERS) {
+        if !taken.contains(port) {
+            let before = std::mem::replace(port, free_port(*port, &taken));
+            taken.push(*port);
+            changed.push(NewPort { server, before, now: *port });
+        }
+    }
+    changed
+}
+
+fn port_of(config: &BridgeConfig, server: Server) -> u16 {
+    match server {
+        Server::Imap => config.imap_port,
+        Server::Smtp => config.smtp_port,
+        Server::WebDav => config.dav_port,
+        Server::CalDav => config.pim_port,
+    }
+}
+
 /// Writes the settings of this run and makes the password when there is none; answers the new password.
 fn configure(
     options: &Options,
@@ -833,16 +1236,10 @@ fn configure(
     }
     let mut config = match BridgeConfig::load(state).map_err(|e| e.to_string())? {
         Some(config) => config,
-        None => {
-            let mut config = BridgeConfig::new(&address);
-            let mut taken = Vec::new();
-            for port in [&mut config.imap_port, &mut config.smtp_port, &mut config.dav_port, &mut config.pim_port] {
-                *port = free_port(*port, &taken);
-                taken.push(*port);
-            }
-            config
-        }
+        None => BridgeConfig::new(&address),
     };
+    // One that runs holds its ports itself.
+    let mut changed = if single::now(state) == Now::Free { free_ports(&mut config) } else { Vec::new() };
     // `init` again (a new port) keeps the account it was set up with: the mails waiting in the
     // spool are that account's, and under another name nobody sends them.
     let same_address = config.address.eq_ignore_ascii_case(address.trim());
@@ -885,7 +1282,17 @@ fn configure(
     }
     // The password first: settings without one would say that the bridge is set up, and it could not serve.
     let password = match secrets.get(PASSWORD_ENTRY).map_err(|e| e.to_string())? {
-        Some(_) => None,
+        // The mail programs have the password and the ports of before, and another program listens there.
+        Some(_) => {
+            if !changed.is_empty() {
+                // the person may have named another one for this run
+                for port in &mut changed {
+                    port.now = port_of(&config, port.server);
+                }
+                LastStart::ports_changed(state, changed)?;
+            }
+            None
+        }
         None => {
             let password = auth::new_password()?;
             secrets.set(PASSWORD_ENTRY, &password).map_err(|e| e.to_string())?;
@@ -963,6 +1370,11 @@ fn served_drive(
     }
 }
 
+/// What the records of replacing copies and moves of an Azlin drive are kept under.
+fn swaps_label(drive_id: &str) -> String {
+    format!("azlin:{drive_id}")
+}
+
 /// Where `serve` keeps the records of the replacing COPYs and MOVEs of the drive it serves ([`SwapRecords`]): the ONE
 /// function that decides it, so a test enters it for each kind of drive. `--memory` is a drive that is gone with the
 /// process, and so are its records; `--folder DIR` is a folder of this computer, keyed by its canonical path; an
@@ -994,24 +1406,163 @@ fn swap_records_for(
                 "the drive has no id: the records of its replacing copies and moves cannot be kept",
             )
         })?;
-        SwapRecords::of_drive(state, Some(&format!("azlin:{id}")))
+        SwapRecords::of_drive(state, Some(&swaps_label(id)))
     };
     Ok(records.guarded_by(instance))
 }
 
-fn serve(
-    options: &Options,
-    state: &Path,
-    state_dir: &StateDir,
-    secrets: Arc<dyn KeyringStore>,
-) -> Result<(), String> {
-    let config = BridgeConfig::load(state)
+/// The ports of the bridge, held from the first moment on: while one is free another account of this computer can listen
+/// there, and a mail program sends it the password.
+#[derive(Default)]
+struct Ports([Option<std::net::TcpListener>; 4]);
+
+const SERVERS: [Server; 4] = [Server::Imap, Server::Smtp, Server::WebDav, Server::CalDav];
+
+impl Ports {
+    /// Takes those that it does not hold yet, `ports` in the order of [`SERVERS`]. The free ones are held also when another
+    /// one is not.
+    fn take(&mut self, ports: [u16; 4]) -> Result<(), Failed> {
+        let mut failed = None;
+        for ((held, server), port) in self.0.iter_mut().zip(SERVERS).zip(ports) {
+            if held.is_some() {
+                continue;
+            }
+            match net::bind_loopback(port) {
+                Ok(listener) => *held = Some(listener),
+                Err(e) if is_taken(&e) => failed = Some(Failed::PortTaken { server, port }),
+                Err(e) => {
+                    failed.get_or_insert(Failed::Said(format!("{} on 127.0.0.1:{port}: {e}", name_of(server))));
+                }
+            }
+        }
+        match failed {
+            Some(why) => Err(why),
+            None => Ok(()),
+        }
+    }
+
+    fn number(&self, at: usize) -> u16 {
+        // 0 for a socket that has no address: it is not one that anybody reaches
+        self.0[at].as_ref().and_then(|listener| listener.local_addr().ok()).map_or(0, |address| address.port())
+    }
+}
+
+/// Whether the port belongs to another program. Windows says "no access" when that program is another account's.
+fn is_taken(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::AddrInUse || (cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied)
+}
+
+/// How often a bridge that a login started tries again what did not go.
+const START_AGAIN: Duration = Duration::from_secs(60);
+
+/// Whether the wait came to its end, or the bridge was told to end.
+enum Wait {
+    Over,
+    Told,
+}
+
+/// Waits `time`, and looks meanwhile whether the bridge is told to end.
+fn wait(state: &Path, account: &str, time: Duration) -> Wait {
+    let end = std::time::Instant::now() + time;
+    while std::time::Instant::now() < end {
+        match single::take_stop(state) {
+            Ok(Asked::Nothing) => std::thread::sleep(Duration::from_millis(500)),
+            Ok(Asked::Stop) => return Wait::Told,
+            // It does not serve, so it does not send.
+            Ok(Asked::SendThenStop) => {
+                let said = waiting_of(state, account).and_then(|left| single::say_left(state, &left));
+                if let Err(why) = said {
+                    eprintln!("azul-bridge: {why}");
+                }
+            }
+            // asked all the same; the next start says it too
+            Err(why) => {
+                eprintln!("azul-bridge: {why}");
+                return Wait::Told;
+            }
+        }
+    }
+    Wait::Over
+}
+
+/// Serves until a listener stops or somebody ends it. A bridge that a login started (`--quiet`) does not give up when a port is
+/// taken, the keyring is closed or the drive cannot be opened: it holds its ports and tries again every minute.
+fn serve(options: &Options) -> Result<(), Failed> {
+    let state = state_of(options)?;
+    // makes the folder, for this person only
+    StateDir::open(&state).map_err(|e| e.to_string())?;
+    let config = BridgeConfig::load(&state)
         .map_err(|e| e.to_string())?
         .ok_or("not set up: azul-bridge init --address <your address>")?;
-    let password = secrets
-        .get(PASSWORD_ENTRY)
-        .map_err(|e| e.to_string())?
-        .ok_or("no password yet: azul-bridge init")?;
+    // One bridge per user: refused here, before a port is taken, naming the one that serves.
+    let instance = single::claim_to_serve(&state)?;
+    let mut ports = Ports::default();
+    let mut password = LastLook::at(&state).password();
+    loop {
+        let why = match prepare(options, &state, &config, &instance, &mut ports, &mut password) {
+            Ok(ready) => return ready.serve(&state, &config, &instance, ports, password),
+            Err(why) => why,
+        };
+        if matches!(why, Failed::PortTaken { .. }) {
+            password = PasswordNote::Exposed;
+        }
+        let saved = LastStart::write(&state, why.clone().into(), password);
+        if let Err(also) = &saved {
+            eprintln!("azul-bridge: how this start went cannot be written down: {also}");
+        }
+        if !options.quiet {
+            return Err(match (why, saved) {
+                // The next start would go on with the password that a stranger may have.
+                (Failed::PortTaken { .. }, Err(also)) => Failed::Said(format!(
+                    "another program may have got the bridge's password, and this cannot be written down ({also}): \
+                     make a new password"
+                )),
+                (why, Ok(()) | Err(_)) => why,
+            });
+        }
+        eprintln!("azul-bridge: {why}; it tries again in a minute");
+        if let Wait::Told = wait(&state, &config.account, START_AGAIN) {
+            return Ok(());
+        }
+    }
+}
+
+/// Everything `serve` needs beside its ports.
+struct Ready {
+    imap: Arc<Imap>,
+    smtp: Arc<Smtp>,
+    dav: Arc<Dav>,
+    pim: Arc<Dav>,
+    submitter: Arc<AzMailSubmitter>,
+}
+
+fn prepare(
+    options: &Options,
+    state: &Path,
+    config: &BridgeConfig,
+    instance: &single::Instance,
+    ports: &mut Ports,
+    note: &mut PasswordNote,
+) -> Result<Ready, Failed> {
+    ports.take([
+        options.imap_port.unwrap_or(config.imap_port),
+        options.smtp_port.unwrap_or(config.smtp_port),
+        options.dav_port.unwrap_or(config.dav_port),
+        options.pim_port.unwrap_or(config.pim_port),
+    ])?;
+    let Opened { state_dir, secrets, .. } = open_state(options)?;
+    let password = match note {
+        PasswordNote::Exposed => {
+            let password = auth::new_password()?;
+            secrets.set(PASSWORD_ENTRY, &password).map_err(|e| e.to_string())?;
+            *note = PasswordNote::Renewed;
+            say("AZUL_BRIDGE_PASSWORD_RENEWED another program listened on the bridge's port: the mail programs need the new password");
+            password
+        }
+        PasswordNote::Known | PasswordNote::Renewed => {
+            secrets.get(PASSWORD_ENTRY).map_err(|e| e.to_string())?.ok_or("no password yet: azul-bridge init")?
+        }
+    };
     let credentials = Credentials::new(&config.address, &password);
     let mut limits = Limits::default();
     if let Some(secs) = options.idle_poll {
@@ -1034,7 +1585,7 @@ fn serve(
     } else {
         let (token_url, s3_url) = endpoints(options);
         let token_url = token_url.ok_or("no token server: pass --token-url or set AZLIN_TOKEN_URL")?;
-        let drive = AccountDrive::open(state_dir, &token_url, transports(&root_certs(options)?), s3_url)
+        let drive = AccountDrive::open(&state_dir, &token_url, transports(&root_certs(options)?), s3_url)
             .map_err(|e| e.to_string())?;
         // iroh to the nodes first when this build dials it, HTTPS with the failover after.
         let drive = match iroh_dialer() {
@@ -1099,29 +1650,13 @@ fn serve(
         )
         .trusting(trusted_roots(options)?),
     );
-    let bind = |port: u16, what: &str| {
-        net::bind_loopback(port).map_err(|e| format!("{what} on 127.0.0.1:{port}: {e}"))
-    };
-    // One bridge per user: refused here, before a port is taken, naming the one that serves.
-    let instance = crate::single::claim_to_serve(state)?;
     // The records of a replacing COPY or MOVE (WebDAV): files in the state folder beside the UID maps - never in the
     // drive, which refuses its own bookkeeping's names (X-DELTA-APPS4-1) - one folder for each drive, made under the
-    // lock just taken: no other bridge serves this state folder, so a record of another process is a dead process's
+    // lock of the state folder: no other bridge serves this state folder, so a record of another process is a dead process's
     // and the first request settles it (X-DELTA-APPS5-5). ONE function makes them (X-DELTA-APPS5-4: nothing pinned that
     // `serve` kept them there, and records handed to the wrong arm lose the swap's intent with the process, without
     // a word).
-    let swaps = swap_records_for(options, state, drive_id.as_deref(), &instance)?;
-    let imap_listener = bind(options.imap_port.unwrap_or(config.imap_port), "IMAP")?;
-    let smtp_listener = bind(options.smtp_port.unwrap_or(config.smtp_port), "SMTP")?;
-    let dav_listener = bind(options.dav_port.unwrap_or(config.dav_port), "WebDAV")?;
-    let pim_listener = bind(options.pim_port.unwrap_or(config.pim_port), "CalDAV / CardDAV")?;
-    let port_of = |listener: &std::net::TcpListener| listener.local_addr().map(|a| a.port()).unwrap_or(0);
-    let (imap_port, smtp_port, dav_port, pim_port) = (
-        port_of(&imap_listener),
-        port_of(&smtp_listener),
-        port_of(&dav_listener),
-        port_of(&pim_listener),
-    );
+    let swaps = swap_records_for(options, state, drive_id.as_deref(), instance)?;
     let imap = Arc::new(Imap::new(
         store,
         Arc::new(uids),
@@ -1154,49 +1689,96 @@ fn serve(
         credentials.clone(),
         gate.clone(),
         limits.clone(),
-        pim_port,
+        ports.number(3),
     ));
-    let dav = Arc::new(Dav::new(drive, credentials, gate, limits, dav_port, swaps));
-    let threads = vec![
-        std::thread::spawn(move || imap::serve(imap, imap_listener)),
-        std::thread::spawn(move || smtp::serve(smtp, smtp_listener)),
-        std::thread::spawn(move || dav::serve(dav, dav_listener)),
-        std::thread::spawn(move || dav::serve(pim, pim_listener)),
-    ];
-    std::thread::spawn(move || loop {
-        std::thread::sleep(RETRY_EVERY);
-        submitter.retry();
-    });
-    instance.announce(&crate::single::Running {
-        pid: std::process::id(),
-        imap: imap_port,
-        smtp: smtp_port,
-        dav: dav_port,
-        pim: pim_port,
-        started: azul_storage::time::now_unix(),
-    });
-    let asked_to_stop = state.to_path_buf();
-    std::thread::spawn(move || {
-        loop {
-            match crate::single::take_stop(&asked_to_stop) {
-                Ok(false) => std::thread::sleep(Duration::from_secs(2)),
-                Ok(true) => break,
-                // asked all the same; the next start says it too
-                Err(why) => {
-                    eprintln!("azul-bridge: {why}");
-                    break;
+    let dav = Arc::new(Dav::new(drive, credentials, gate, limits, ports.number(2), swaps));
+    Ok(Ready { imap, smtp, dav, pim, submitter })
+}
+
+impl Ready {
+    /// Serves on `ports` until a listener stops.
+    fn serve(
+        self,
+        state: &Path,
+        config: &BridgeConfig,
+        instance: &single::Instance,
+        ports: Ports,
+        password: PasswordNote,
+    ) -> Result<(), Failed> {
+        let [imap_port, smtp_port, dav_port, pim_port] = [0, 1, 2, 3].map(|at| ports.number(at));
+        let [Some(imap_listener), Some(smtp_listener), Some(dav_listener), Some(pim_listener)] = ports.0 else {
+            return Err("a port of the bridge is not open".into());
+        };
+        let Ready { imap, smtp, dav, pim, submitter } = self;
+        let threads = vec![
+            std::thread::spawn(move || imap::serve(imap, imap_listener)),
+            std::thread::spawn(move || smtp::serve(smtp, smtp_listener)),
+            std::thread::spawn(move || dav::serve(dav, dav_listener, net::Doors::OwnAndFilesService)),
+            std::thread::spawn(move || dav::serve(pim, pim_listener, net::Doors::Own)),
+        ];
+        let again = submitter.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(RETRY_EVERY);
+            again.retry(Which::Due);
+        });
+        LastStart::write(state, StartEnd::Serves, password)?;
+        instance.announce(&single::Running {
+            pid: std::process::id(),
+            imap: imap_port,
+            smtp: smtp_port,
+            dav: dav_port,
+            pim: pim_port,
+            started: azul_storage::time::now_unix(),
+        })?;
+        let (asked, account) = (state.to_path_buf(), config.account.clone());
+        std::thread::spawn(move || {
+            until_told(&asked, &account, &submitter);
+            // 0: the login item of macOS starts it again after a crash only
+            std::process::exit(0);
+        });
+        say(&format!("AZUL_BRIDGE_READY imap={imap_port} smtp={smtp_port} dav={dav_port} pim={pim_port}"));
+        for thread in threads {
+            let _ = thread.join();
+        }
+        Err("a listener stopped".into())
+    }
+}
+
+/// Comes back when the bridge is to end.
+fn until_told(state: &Path, account: &str, submitter: &AzMailSubmitter) {
+    loop {
+        match single::take_stop(state) {
+            Ok(Asked::Nothing) => std::thread::sleep(Duration::from_secs(2)),
+            Ok(Asked::Stop) => return,
+            Ok(Asked::SendThenStop) => {
+                submitter.retry(Which::All);
+                match waiting_of(state, account) {
+                    Ok(left) if left.mails == 0 => return,
+                    Ok(left) => {
+                        if let Err(why) = single::say_left(state, &left) {
+                            eprintln!("azul-bridge: {why}");
+                        }
+                    }
+                    // It goes on: whoever asked sees that it still runs.
+                    Err(why) => eprintln!("azul-bridge: {why}"),
                 }
             }
+            // asked all the same; the next start says it too
+            Err(why) => {
+                eprintln!("azul-bridge: {why}");
+                return;
+            }
         }
-        // 0: the login item of macOS starts it again after a crash only
-        std::process::exit(0);
-    });
-    say(&format!("AZUL_BRIDGE_READY imap={imap_port} smtp={smtp_port} dav={dav_port} pim={pim_port}"));
-    for thread in threads {
-        let _ = thread.join();
     }
-    Err(String::from("a listener stopped"))
 }
+
+#[cfg(test)]
+#[path = "cli_start_test.rs"]
+mod cli_start_test;
+
+#[cfg(test)]
+#[path = "cli_leave_test.rs"]
+mod cli_leave_test;
 
 #[cfg(test)]
 mod tests {

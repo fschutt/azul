@@ -63,6 +63,7 @@ use azul::{
     widgets::{ButtonType, OnTextInputReturn, TextInputState, TextInputValid},
 };
 use azcloud_kit::{
+    account::Leaving,
     azlin_contract::IdempotentScope,
     token::{Presigned, RecoveryRefusal},
     TokenServer,
@@ -279,6 +280,10 @@ fn recorded(record: &EncryptionRecord) -> Recorded {
 /// keys here may be the only way into the drive, and a removal must not make one nobody can open.
 /// Without a checked code they stay, and that is said. The window keeps the drive until the
 /// answer ([`EncryptionOutcome::Forgotten`]).
+///
+/// The bridge is asked first, in a job of its own: it serves the drive with a session and a device of
+/// its own, and when mail waits in it the drive stays with everything it has ([`ForgetHeld`]). The rest
+/// starts with its answer ([`forget_without_bridge`]).
 pub(crate) fn start_forget(
     info: &mut CallbackInfo,
     app: &RefAny,
@@ -286,6 +291,36 @@ pub(crate) fn start_forget(
     drive_id: &str,
 ) {
     let Some(index) = s.slot_index(drive_id) else {
+        return;
+    };
+    // One that is being set up may become a device of this very drive.
+    if s.bridge.is_busy() {
+        s.info(Text::key("azdrive-forget-bridge-busy"));
+        return;
+    }
+    let name = s.slots[index].entry.name.clone();
+    s.popup.open(Popup::Encryption(Dialog::Busy {
+        title: t("azdrive-forget-busy-title"),
+        text: t_args("azdrive-forget-busy", &[("name", Arg::from(name.clone()))]),
+    }));
+    let drive_id = drive_id.to_string();
+    spawn(info, app, s, Job::Encryption(EncryptionJob::BridgeOff { drive_id, name }));
+}
+
+/// The removal of [`start_forget`] once the bridge is off the drive.
+fn forget_without_bridge(
+    info: &mut CallbackInfo,
+    app: &RefAny,
+    s: &mut DriveState,
+    drive_id: &str,
+    bridge: BridgeAccess,
+) {
+    let Some(index) = s.slot_index(drive_id) else {
+        // Taken off in another way meanwhile. What the bridge still has is on its page.
+        if matches!(s.popup.as_ref(), Some(Popup::Encryption(Dialog::Busy { .. }))) {
+            s.popup.close();
+        }
+        s.bridge.reload();
         return;
     };
     let name = s.slots[index].entry.name.clone();
@@ -336,10 +371,6 @@ pub(crate) fn start_forget(
         scratch_root: None,
     };
     let places = crate::footprint::Places::of(&computer, drive_id, &pairings);
-    s.popup.open(Popup::Encryption(Dialog::Busy {
-        title: t("azdrive-forget-busy-title"),
-        text: t_args("azdrive-forget-busy", &[("name", Arg::from(name.clone()))]),
-    }));
     spawn(
         info,
         app,
@@ -352,6 +383,7 @@ pub(crate) fn start_forget(
             token,
             grant,
             vault,
+            bridge,
         }),
     );
 }
@@ -2915,6 +2947,8 @@ pub(crate) enum EncryptionJob {
         shared: azcloud_kit::SharedKeyring,
         name: String,
     },
+    /// "Remove drive", first step: the bridge of this computer off the drive ([`start_forget`]).
+    BridgeOff { drive_id: String, name: String },
     /// "Remove drive": everything of the drive taken off this computer, the drives-file entry last
     /// ([`start_forget`]).
     Forget {
@@ -2932,6 +2966,8 @@ pub(crate) enum EncryptionJob {
         /// An Azlin drive's period vault on this computer, to be compared with the drive's own
         /// before it goes (`None`: the drive has none).
         vault: Option<VaultCheck>,
+        /// What the first step came to: said with the rest.
+        bridge: BridgeAccess,
     },
     /// A joined drive's key from its join code's seal: this device enrolled with it.
     AdoptJoinKey {
@@ -3107,6 +3143,8 @@ pub(crate) enum EncryptionOutcome {
         drive_id: String,
         result: Result<Zeroizing<String>, String>,
     },
+    /// The bridge serves the drive no more: now the drive goes.
+    BridgeOff { drive_id: String, bridge: BridgeAccess },
     /// What taking the drive off this computer did, store by store.
     Forgotten {
         drive_id: String,
@@ -3114,7 +3152,28 @@ pub(crate) enum EncryptionOutcome {
         report: azul_storage::footprint::ForgetReport,
         /// What ending the drive's sign-in at its provider came to (`None`: it has none).
         grant: Option<crate::sign_in::GrantEnd>,
+        /// The bridge has left the drive; why its access has not ended yet, if it has not.
+        bridge: BridgeAccess,
     },
+    /// Nothing was taken off: the bridge of this computer goes on with the drive.
+    ForgetHeld { name: String, held: ForgetHeld },
+}
+
+/// The access of this computer's bridge to a drive that was taken off the computer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BridgeAccess {
+    None,
+    /// The token server has not ended it yet: why. It is asked again when AzDrive starts.
+    NotEnded(String),
+}
+
+/// Why a drive stays on this computer although it was to leave.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ForgetHeld {
+    /// The bridge has so many mails to send.
+    MailWaits(usize),
+    /// The bridge could not be stopped: why.
+    NotStopped(String),
 }
 
 /// Runs on a worker thread. `keyrings`: the app's, behind their gate; the job's own keyring is the one
@@ -3387,6 +3446,16 @@ pub(crate) fn run(job: EncryptionJob, keyrings: &crate::keyrings::Keyrings) -> E
             });
             EncryptionOutcome::Invited { drive_id, result }
         }
+        EncryptionJob::BridgeOff { drive_id, name } => {
+            use crate::ui_bridge::Bridge;
+            let off = |bridge| EncryptionOutcome::BridgeOff { drive_id: drive_id.clone(), bridge };
+            match crate::ui_bridge::before_removal(&drive_id, keyrings.user()) {
+                Bridge::NotThere | Bridge::Ended => off(BridgeAccess::None),
+                Bridge::StillIn(why) => off(BridgeAccess::NotEnded(why)),
+                Bridge::MailWaits(count) => EncryptionOutcome::ForgetHeld { name, held: ForgetHeld::MailWaits(count) },
+                Bridge::NotStopped(why) => EncryptionOutcome::ForgetHeld { name, held: ForgetHeld::NotStopped(why) },
+            }
+        }
         EncryptionJob::Forget {
             drive_id,
             name,
@@ -3395,6 +3464,7 @@ pub(crate) fn run(job: EncryptionJob, keyrings: &crate::keyrings::Keyrings) -> E
             token,
             grant,
             vault,
+            bridge,
         } => {
             // The sign-in at a provider is ended first: it needs the refresh token the keyring is
             // about to lose, and a copy of that token must open nothing afterwards (AZ-CN12).
@@ -3421,6 +3491,7 @@ pub(crate) fn run(job: EncryptionJob, keyrings: &crate::keyrings::Keyrings) -> E
                 name,
                 report,
                 grant,
+                bridge,
             }
         }
         EncryptionJob::AdoptJoinKey {
@@ -4750,17 +4821,27 @@ pub(crate) fn on_outcome(
                 ),
             }
         }
+        EncryptionOutcome::BridgeOff { drive_id, bridge } => forget_without_bridge(info, app, s, &drive_id, bridge),
         EncryptionOutcome::Forgotten {
             drive_id,
             name,
             report,
             grant,
+            bridge,
         } => {
             if matches!(
                 s.popup.as_ref(),
                 Some(Popup::Encryption(Dialog::Busy { .. }))
             ) {
                 s.popup.close();
+            }
+            s.bridge.reload();
+            match bridge {
+                BridgeAccess::None => {}
+                BridgeAccess::NotEnded(why) => {
+                    println!("AZDRIVE_BRIDGE_STILL_IN {drive_id}");
+                    s.warn(crate::ui_bridge::still_in_text(&name, &Leaving::NotEnded(why)));
+                }
             }
             // The keyring entry with the refresh token is gone whatever else failed: a sign-in
             // that stays valid is said now, not at a retry that no longer holds the token.
@@ -4793,6 +4874,20 @@ pub(crate) fn on_outcome(
                         .arg("why", why),
                 );
             }
+        }
+        EncryptionOutcome::ForgetHeld { name, held } => {
+            if matches!(s.popup.as_ref(), Some(Popup::Encryption(Dialog::Busy { .. }))) {
+                s.popup.close();
+            }
+            s.bridge.reload();
+            s.error(match held {
+                ForgetHeld::MailWaits(count) => {
+                    Phrase::new("azdrive-forget-bridge-mail").arg("name", name.as_str()).arg("n", count)
+                }
+                ForgetHeld::NotStopped(why) => {
+                    Phrase::new("azdrive-forget-bridge-on").arg("name", name.as_str()).arg("why", why)
+                }
+            });
         }
         EncryptionOutcome::Invited { drive_id, result } => match result {
             Ok(code) => {

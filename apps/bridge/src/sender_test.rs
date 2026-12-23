@@ -95,12 +95,12 @@ fn a_report_waits_for_the_drive_and_is_filed_once() {
             .filter(|k| k.starts_with("mail/Inbox/"))
             .collect()
     };
-    submitter.retry();
+    submitter.retry(Which::Due);
     assert!(inbox().is_empty(), "the drive takes nothing");
 
     drive.down.store(false, Ordering::SeqCst);
-    submitter.retry();
-    submitter.retry();
+    submitter.retry(Which::Due);
+    submitter.retry(Which::Due);
     let filed = inbox();
     assert_eq!(filed.len(), 1, "{filed:?}");
     let report = String::from_utf8(drive.inner.get(&filed[0]).unwrap()).unwrap();

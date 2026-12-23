@@ -1,11 +1,13 @@
 //! The devices of an Azlin drive (Options > Drives): the drive's members as its last look saw
 //! them (the token server's `members` and `you`), each one but this computer with Remove. A
+//! A bridge says whose it is and goes with its device. A
 //! removal revokes that device's token families and credentials at once, from this computer
 //! ([`azcloud_kit::SharedKeyring::remove_member`], named by a key the outbox keeps). That is all
 //! it does: the device keeps the drive's key and what it copied, so the answer offers new keys.
 //!
 //! On stdout: `AZDRIVE_DEVICE_REMOVED <drive id> <member>`.
 
+use azcloud_kit::azlin_contract::members::MemberName;
 use azul::{callbacks::ButtonOnClickCallbackType, prelude::*, str::String as AzString};
 use azul_appkit::l10n::{self, Phrase, Text};
 
@@ -51,9 +53,26 @@ impl DriveDevices {
             .collect()
     }
 
-    /// `member` was removed: it leaves the row.
+    /// `member` was removed: it leaves the row, and its bridges with it.
     pub(crate) fn removed(&mut self, member: &str) {
-        self.members.retain(|m| m != member);
+        self.members.retain(|m| m != member && MemberName::of(m) != MemberName::BridgeOf(member));
+    }
+
+    /// What the row calls `member`: a bridge says whose it is.
+    pub(crate) fn words(&self, member: &str) -> String {
+        match MemberName::of(member) {
+            MemberName::Device => l10n::t_args("azdrive-options-device", &[("device", l10n::Arg::from(member))]),
+            MemberName::BridgeOf(_) => self.name_of(member),
+        }
+    }
+
+    /// `member` in a sentence.
+    pub(crate) fn name_of(&self, member: &str) -> String {
+        match MemberName::of(member) {
+            MemberName::Device => member.to_string(),
+            MemberName::BridgeOf(device) if self.you.as_deref() == Some(device) => l10n::t("azdrive-options-bridge-here"),
+            MemberName::BridgeOf(device) => l10n::t_args("azdrive-options-bridge", &[("device", l10n::Arg::from(device))]),
+        }
     }
 }
 
@@ -93,10 +112,7 @@ pub(crate) fn rows(s: &DriveState, app: &RefAny, drive_id: &str) -> Vec<Dom> {
                      padding: 2px 0px 2px 28px;",
                 )
                 .with_child(
-                    Dom::create_span_with_text(AzString::from(l10n::t_args(
-                        "azdrive-options-device",
-                        &[("device", l10n::Arg::from(member))],
-                    )))
+                    Dom::create_span_with_text(AzString::from(devices.words(member)))
                     .with_css("flex-grow: 1; font-size: 12px;"),
                 )
                 .with_child(
@@ -186,6 +202,7 @@ pub(crate) fn removed(
     match result {
         Ok(()) => {
             println!("AZDRIVE_DEVICE_REMOVED {drive_id} {member}");
+            let device = s.devices.get(drive_id).cloned().unwrap_or_default().name_of(member);
             if let Some(devices) = s.devices.get_mut(drive_id) {
                 devices.removed(member);
             }
@@ -194,8 +211,12 @@ pub(crate) fn removed(
             crate::recovery_health::state_mut(&mut s.settings.recovery.drives, drive_id)
                 .device_removed();
             crate::save_settings(info, app, s);
-            tell_removed(s, drive_id, &name, member);
+            tell_removed(s, drive_id, &name, &device);
         }
         Err(why) => s.error(Text::key("azdrive-device-remove-failed").then(" ").then(why)),
     }
 }
+
+#[cfg(test)]
+#[path = "devices_test.rs"]
+mod devices_test;
