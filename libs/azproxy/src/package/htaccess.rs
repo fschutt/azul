@@ -483,6 +483,12 @@ impl Rules {
                     let regex = if by_regex { target } else { glob_regex(&target) };
                     stack.push(Container::Files { patterns: files_match(&regex, dir), place: place.clone(), scope: Scope { files: Some(regex), ..Scope::default() } });
                 }
+                "adddefaultcharset" => match args {
+                    [name] if name.eq_ignore_ascii_case("off") => {}
+                    // PHP says the set of every page itself.
+                    [name] if self.ini.iter().all(|(key, _)| !key.eq_ignore_ascii_case("default_charset")) => self.ini.push(("default_charset".to_string(), name.clone())),
+                    _ => self.drop(&place, format!("{first}: default_charset of PHP is set already")),
+                },
                 "order" => match args.concat().to_ascii_lowercase().as_str() {
                     "allow,deny" | "mutual-failure" => scope.closed = true,
                     "deny,allow" => scope.closed = false,
@@ -509,7 +515,7 @@ impl Rules {
                 "addtype" if args.first().is_some_and(|word| is_type_of_a_download(word)) && args.iter().skip(1).any(|ending| is_php_ending(ending)) => scope.no_scripts = true,
                 "cachelookup" | "cachekeymodify" | "cachedisable" | "cacheenable" => self.drop(&place, format!("{first}: a setting for the cache of another server")),
                 "limitrequestbody" => self.drop(&place, format!("{first}: the proxy has a limit of its own for what a visitor sends")),
-                "rewriteengine" | "options" | "expiresactive" | "satisfy" | "fileetag" | "addtype" | "adddefaultcharset" | "addcharset" | "defaultlanguage"
+                "rewriteengine" | "options" | "expiresactive" | "satisfy" | "fileetag" | "addtype" | "addcharset" | "defaultlanguage"
                 | "serversignature" | "addoutputfilterbytype" | "setoutputfilter" | "browsermatch" | "setenvifnocase" | "setenvif" | "addencoding" | "indexignore" | "forcetype" => {
                     if !matches!(name.as_str(), "rewriteengine" | "expiresactive") {
                         self.drop(&place, format!("{first}: the proxy sets the types, the compression and the listing itself"));

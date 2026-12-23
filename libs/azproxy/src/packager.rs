@@ -264,7 +264,7 @@ pub fn package_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mu
         return crate::package::repo_command(parsed, env, &home, &limits, (from.as_str(), to.map(String::as_str)), out, err);
     }
     let Some(to) = to else { return Err(Failure::usage("package: give the file to write: azproxy package FOLDER FILE.sdt")) };
-    for flag in ["overlay", "sql", "dry-run", "no-history", "fix-history"] {
+    for flag in ["overlay", "sql", "dry-run", "no-history", "fix-history", "lenient"] {
         if parsed.has(flag) {
             return Err(Failure::usage(format!("package: --{flag} goes with a folder that has no azproxy.json (azproxy package REPO --site HOST)")));
         }

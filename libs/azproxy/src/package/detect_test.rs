@@ -82,7 +82,7 @@ fn the_chain_knows_wordpress_static_js_and_a_packaged_folder() {
 
 #[test]
 fn a_cms_below_the_pages_of_a_site_is_a_part_of_it() {
-    let drupal = [("cms/index.php", "<?php"), ("cms/includes/bootstrap.inc", "<?php"), ("cms/modules/system/system.module", "<?php")];
+    let drupal = [("cms/index.php", "<?php"), ("cms/includes/bootstrap.inc", "<?php"), ("cms/includes/database/database.inc", "<?php"), ("cms/modules/system/system.module", "<?php")];
     let mut files = vec![("index.php", "<?php"), ("cart.php", "<?php")];
     files.extend(drupal);
     let found = detected(&files, &[]);
@@ -95,7 +95,7 @@ fn a_cms_below_the_pages_of_a_site_is_a_part_of_it() {
     assert_eq!((found.framework, found.app_root.as_str()), (Framework::RawPhp, "site"), "a start page in HTML is a site too");
     let blog = detected(&[("index.php", "<?php"), ("blog/wp-load.php", "<?php"), ("blog/wp-includes/version.php", "<?php")], &[]);
     assert_eq!((blog.framework, blog.inner.map(|(dir, _)| dir)), (Framework::RawPhp, Some("blog".to_string())));
-    let alone = detected(&[("README.md", "x"), ("cms/index.php", "<?php"), ("cms/includes/bootstrap.inc", "<?php"), ("cms/modules/system/system.module", "<?php")], &[]);
+    let alone = detected(&[("README.md", "x"), ("cms/index.php", "<?php"), ("cms/includes/bootstrap.inc", "<?php"), ("cms/includes/database/database.inc", "<?php"), ("cms/modules/system/system.module", "<?php")], &[]);
     assert_eq!((alone.app_root.as_str(), alone.inner), ("cms", None));
 }
 

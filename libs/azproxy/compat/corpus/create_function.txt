@@ -1,0 +1,8 @@
+42
+abc
+2,3
+2
+bool(true)
+bool(false)
+yz
+bool(false)
