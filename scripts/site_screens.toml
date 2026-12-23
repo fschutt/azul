@@ -704,6 +704,13 @@ key = "html-mail"
 alt = "A mail with pictures that wait, and the bar above it that says how many are held back."
 steps = [
   { op = "click", text = "bulbs, frost and a sale", text_de = "Zwiebeln, Frost und Rabatt" },
+  # the reading pane dragged wide enough for the newsletter
+  { op = "mouse_move", x = 801.0, y = 500.0 },
+  { op = "mouse_down" },
+  { op = "mouse_move", x = 740.0, y = 500.0 },
+  { op = "mouse_move", x = 660.0, y = 500.0 },
+  { op = "mouse_up" },
+  { op = "wait", ms = 300, real = true },
 ]
 
 [[app.scene]]
