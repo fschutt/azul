@@ -1,1 +1,105 @@
+use azul_storage::testing::TempDir;
+
 use super::*;
+use crate::{
+    cli::{Input, Vars},
+    keychain::Keychain,
+    outside::smtp::tests::{Mood, Server},
+};
+
+const HOST: &str = "blog.example.org";
+
+struct Rig {
+    _dir: TempDir,
+    store: Store,
+}
+
+fn rig() -> Rig {
+    let dir = TempDir::new("mail-command");
+    let store = Store::new(&dir.path().join("proxy"));
+    store.ensure_site(HOST).unwrap();
+    Rig { _dir: dir, store }
+}
+
+impl Rig {
+    fn go(&self, line: &str, stdin: Option<&'static str>) -> (Result<i32, i32>, String) {
+        let words: Vec<String> = line.split_whitespace().map(str::to_string).chain(["--root".to_string(), self.store.root().display().to_string()]).collect();
+        let env = Env { home: None, keychain: Keychain::files(), exe_dir: None, ssh_dir: None, host_name: None, vars: Vars::default(), resolve: None, now: 1_800_000_000, stdin: stdin.map(|text| Input::new(move |most| Ok(text.as_bytes().iter().copied().take(most).collect()))), allow_classical_kex: false, cloudflare_api: None, #[cfg(feature = "install")] ssh: None };
+        let mut out = Vec::new();
+        let done = crate::args::parse(crate::help::find("mail").unwrap(), &words).and_then(|parsed| run(&parsed, &env, &mut out));
+        (done.map_err(|failure| failure.exit), String::from_utf8(out).unwrap())
+    }
+
+    fn json(&self, line: &str) -> Value {
+        let (code, text) = self.go(&format!("{line} --json"), None);
+        assert_eq!(code, Ok(0), "{line}: {text}");
+        serde_json::from_str(&text).unwrap()
+    }
+}
+
+#[test]
+fn the_owner_sets_changes_shows_and_takes_away_the_mail_server() {
+    let rig = rig();
+    assert_eq!(rig.json("status --site blog.example.org")["is"], "not-set-up");
+    let (code, text) = rig.go("set --site blog.example.org --host mail.example.org --user blog --from blog@example.org", Some("the-password\n"));
+    assert_eq!((code, text.as_str()), (Ok(0), "blog.example.org sends its mails through mail.example.org as blog@example.org\n"));
+    let status = rig.json("status --site blog.example.org");
+    assert_eq!((status["is"].as_str(), status["settings"]["server"]["port"].as_u64(), status["settings"]["per_hour"].as_u64()), (Some("set"), Some(587), Some(200)));
+    assert!(!status.to_string().contains("the-password"));
+    // One thing changed, the rest stays, the password too.
+    assert_eq!(rig.go("set --site blog.example.org --per-hour 30", None).0, Ok(0));
+    let Stand::Set(settings) = settings::stand(rig.store.proxy_root(), HOST) else { panic!("not set") };
+    assert_eq!((settings.per_hour, settings.server.password.as_ref().map(|text| text.as_str()), settings.server.user.as_deref()), (30, Some("the-password"), Some("blog")));
+    assert_eq!(rig.go("set --site blog.example.org --user blog --keep-password --port 465", None).0, Ok(0));
+    // Another server never gets the password of this one.
+    assert!(rig.go("set --site blog.example.org --host mail.example.com", None).0.is_err());
+    assert_eq!(rig.go("set --site blog.example.org --host mail.example.com --no-login", None).0, Ok(0));
+    let Stand::Set(settings) = settings::stand(rig.store.proxy_root(), HOST) else { panic!("not set") };
+    assert_eq!((settings.server.password.as_ref(), settings.server.implicit_tls), (None, true));
+    assert_eq!(rig.go("off --site blog.example.org", None).0, Ok(0));
+    assert_eq!(rig.json("status --site blog.example.org")["is"], "not-set-up");
+}
+
+#[test]
+fn a_call_that_is_none_changes_nothing() {
+    let rig = rig();
+    for line in [
+        "--site blog.example.org",
+        "send --site blog.example.org",
+        "set --host mail.example.org --from a@b.example",
+        "set --site blog.example.org",
+        "set --site blog.example.org --host mail.example.org",
+        "set --site blog.example.org --host mail.example.org --from a@b.example --port many",
+        "set --site blog.example.org --host mail.example.org --from a@b.example --user x --no-login",
+        "status --site blog.example.org --host mail.example.org",
+        "test --site blog.example.org --user x",
+        "test --site blog.example.org",
+        "test --site blog.example.org --to nobody",
+        "status --site blog.example.org --limit 0",
+    ] {
+        assert_eq!(rig.go(line, None).0, Err(64), "{line}");
+    }
+    assert!(rig.go("set --site blog.example.org --host mail.example.org --user x --from a@b.example", None).0.is_err(), "a user needs a password");
+    assert!(rig.go("status --site other.example.org", None).0.is_err(), "a site that is not there");
+    assert_eq!(settings::stand(rig.store.proxy_root(), HOST), Stand::NotSetUp);
+}
+
+#[test]
+fn a_test_mail_says_what_the_mail_server_answered() {
+    let rig = rig();
+    assert_eq!(rig.json("test --site blog.example.org --to me@example.net")["outcome"]["is"], "not-set-up");
+    for (mood, is, words) in [(Mood::Good, "sent", "queued as 4XYZ"), (Mood::Spam, "refused-by-server", "looks like spam"), (Mood::GoneAfterText, "unknown", ""), (Mood::WrongLogin, "refused-by-server", "535 5.7.8")] {
+        let server = Server::new(mood);
+        settings::keep(rig.store.proxy_root(), HOST, &server.settings()).unwrap();
+        let answer = rig.json("test --site blog.example.org --to me@example.net");
+        assert_eq!(answer["outcome"]["is"], is);
+        assert!(answer["outcome"]["words"].as_str().unwrap().contains(words), "{answer}");
+        assert!(!answer.to_string().contains("owner-password"));
+        let (code, _) = rig.go("test --site blog.example.org --to me@example.net", None);
+        assert_eq!(code == Ok(0), is == "sent");
+        if mood == Mood::Good {
+            let heard = server.heard(2).remove(0);
+            assert!(heard.contains("\r\nFrom: <blog@example.org>\r\nTo: <me@example.net>\r\n"), "{heard}");
+        }
+    }
+}

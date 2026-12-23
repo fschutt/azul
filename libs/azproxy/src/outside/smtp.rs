@@ -455,6 +455,8 @@ impl<R: BufRead> Lines<'_, R> {
             Ok(_) | Err(_) => return Err(Broken::Gone),
         }
         if line.pop() != Some(b'\n') {
+            // What is left of the line is no line of its own, and no end.
+            self.whole = false;
             return Err(if line.len() + 1 >= MOST_LINE { Broken::Form } else { Broken::Gone });
         }
         let ended = line.last() == Some(&b'\r');
@@ -484,10 +486,9 @@ impl<R: BufRead> Lines<'_, R> {
         self.left = MOST_MAIL;
         loop {
             match self.next() {
-                Ok(Got::Line(_)) => {}
-                Ok(Got::End) => return Go::On,
                 // A line that is too long is read on in parts.
-                Err(Broken::Form) => self.whole = false,
+                Ok(Got::Line(_)) | Err(Broken::Form) => {}
+                Ok(Got::End) => return Go::On,
                 Err(Broken::Gone | Broken::TooLarge | Broken::Server(_)) => return Go::End,
             }
         }
@@ -629,4 +630,4 @@ pub fn same(one: &str, other: &str) -> bool {
 
 #[cfg(test)]
 #[path = "smtp_test.rs"]
-mod tests;
+pub(super) mod tests;

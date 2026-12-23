@@ -147,7 +147,10 @@ impl Outcome {
     #[must_use]
     pub fn reply(&self) -> String {
         match self {
-            Outcome::Sent { answer } => format!("250 2.0.0 {}", answer.split_once(' ').map_or("sent", |(_, words)| words)),
+            Outcome::Sent { answer } => match answer.split_once(' ').map_or("", |(_, words)| words) {
+                words if words.starts_with("2.") => format!("250 {words}"),
+                words => format!("250 2.0.0 {words}"),
+            },
             Outcome::Refused(No::Server { step: Step::Recipient | Step::Text | Step::Sender, code, words }) if (400..600).contains(code) => format!("{code} {words} (the mail server of this site)"),
             Outcome::Refused(No::Server { .. }) => "451 4.3.0 The mail server of this site does not take mails from it".to_string(),
             Outcome::Refused(No::Door(Reason::Address)) => "553 5.1.3 This is no mail address".to_string(),

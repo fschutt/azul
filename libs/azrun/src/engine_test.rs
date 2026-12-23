@@ -56,7 +56,12 @@ fn the_wasmer_line_has_the_volumes_the_env_and_the_package_and_no_secret() {
     assert!(text.contains("--cwd /app") && text.contains("--env AZRUN_FAKE_APP_PORT=20007") && text.contains("--env HOST_SEEN=blog.test"), "{text}");
     assert!(text.contains(&format!("{} --entrypoint php -- -d opcache.memory_consumption=128 -d opcache.interned_strings_buffer=24 -d opcache.max_accelerated_files=20000 -S 127.0.0.1:20007 -t /app", tools.join(hex).display())), "{text}");
     assert!(!text.contains("the-secret-value") && !text.contains("AZRUN_TEST_SECRET"), "a secret is never a word of the command line: {text}");
-    assert!(line.env.iter().any(|(name, value)| name == "AZRUN_TEST_SECRET" && value == "the-secret-value"));
+    // The engine reads it from a file that nobody else reads, and gives it to the guest; its own environment has none.
+    let file = scratch.path().join("run/env-server");
+    assert!(text.contains(&format!("--env-file {}", file.display())), "{text}");
+    assert!(std::fs::read_to_string(&file).unwrap().lines().any(|line| line == "AZRUN_TEST_SECRET=\"the-secret-value\""));
+    assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&file).unwrap().permissions()) & 0o777, 0o400);
+    assert!(line.env.iter().all(|(_, value)| !value.contains("the-secret-value")));
     assert!(line.env.iter().any(|(name, _)| name == "WASMER_CACHE_DIR"));
     assert!(line.env.iter().all(|(name, _)| !name.starts_with("AZPROXY")), "no variable of the runner's own environment is passed on");
 }
@@ -65,7 +70,7 @@ fn the_wasmer_line_has_the_volumes_the_env_and_the_package_and_no_secret() {
 fn each_wasmer_line_has_a_new_panic_tag_in_its_environment_and_not_on_its_line() {
     let scratch = Scratch::new("engine5");
     let mut plan = plan_in(scratch.path(), "");
-    // a variable of the plan with the name of the tag, which goes into the environment of the engine as a secret does
+    // a variable of the plan with the name of the tag, which is for the guest and not for the engine
     plan.run.env.push((crate::host_panic::TAG_ENV.to_string(), "${secret:APP_SECRET}".to_string()));
     let tools = scratch.path().join("tools");
     std::fs::create_dir_all(&tools).unwrap();
@@ -79,7 +84,7 @@ fn each_wasmer_line_has_a_new_panic_tag_in_its_environment_and_not_on_its_line()
         let tag = made.panic_tag.clone().unwrap();
         assert!(crate::host_panic::is_tag(&tag), "{tag}");
         let tags: Vec<&str> = made.env.iter().filter(|(name, _)| name == crate::host_panic::TAG_ENV).map(|(_, value)| value.as_str()).collect();
-        assert_eq!(tags, [tag.as_str()], "one tag in the environment of the engine, the plan's variable of the name replaced");
+        assert_eq!(tags, [tag.as_str()], "one tag in the environment of the engine, and not the plan's variable of the name");
         assert!(made.argv.iter().all(|word| !word.contains(&tag) && !word.contains(crate::host_panic::TAG_ENV)), "{:?}", made.argv);
     }
     assert_ne!(one.panic_tag, two.panic_tag);
@@ -122,4 +127,24 @@ fn the_walls_of_an_app_name_its_own_folders_and_ports_only() {
     // A job has no port of its own.
     let job = crate::walls::of(Path::new("/opt/wasmer"), Path::new("/tools"), Path::new("/cache"), &plan, &folders, Path::new("/run/v1"), None);
     assert!(job.bind.is_empty() && job.connect.is_empty());
+}
+
+/// The file is read by the engine as a shell reads such a file: a sign that means something there stands behind a backslash.
+#[test]
+fn a_value_with_signs_of_a_shell_is_quoted() {
+    assert_eq!(quoted("plain-1_2"), "plain-1_2");
+    assert_eq!(quoted("a\"b\\c$d\ne"), "a\\\"b\\\\c\\$d\\ne");
+}
+
+#[test]
+fn a_job_and_the_server_have_a_file_each() {
+    let scratch = Scratch::new("engine-env");
+    let run = scratch.path().join("run");
+    let pair = [("A".to_string(), "1".to_string())];
+    let (server, job) = (env_file(&run, &pair, Some(1)).unwrap(), env_file(&run, &pair, None).unwrap());
+    assert_ne!(server, job);
+    // A second start writes it again, over a file that cannot be written.
+    assert_eq!(env_file(&run, &[("A".to_string(), "2".to_string())], None).unwrap(), job);
+    assert_eq!((std::fs::read_to_string(&server).unwrap(), std::fs::read_to_string(&job).unwrap()), ("A=\"1\"\n".to_string(), "A=\"2\"\n".to_string()));
+    assert_eq!(std::fs::read_dir(&run).unwrap().count(), 2, "nothing else is left");
 }

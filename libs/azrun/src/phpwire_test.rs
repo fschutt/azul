@@ -35,14 +35,16 @@ fn plan_in(dir: &Path, wordpress: bool, ini: &str) -> Plan {
     plan
 }
 
-fn argv(plan: &Plan, dir: &Path, command: &[String]) -> (String, Vec<(String, String)>) {
+/// The words of the line, and the file with the variables that hold a secret.
+fn argv(plan: &Plan, dir: &Path, command: &[String]) -> (String, String) {
     let secrets = mounts::write_secrets(&dir.join("run"), plan).unwrap();
     let tools = dir.join("tools");
     fs::create_dir_all(&tools).unwrap();
     fs::write(tools.join("ab".repeat(32)), "webc").unwrap();
     let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools, compiler: "cranelift".to_string(), cache: dir.join("cache") };
     let line = line(&engine, plan, &[], &secrets, &dir.join("run"), Some(20_001), command).unwrap();
-    (line.argv.join(" "), line.env)
+    let file = line.argv.iter().position(|word| word == "--env-file").and_then(|at| line.argv.get(at + 1));
+    (line.argv.join(" "), file.map(|file| fs::read_to_string(file).unwrap()).unwrap_or_default())
 }
 
 #[test]
@@ -53,7 +55,7 @@ fn wordpress_reads_its_database_from_the_relay_and_no_file_of_it_changes() {
     assert!(words.contains("--entrypoint php -- -d opcache.memory_consumption=128 -d opcache.interned_strings_buffer=24 -d opcache.max_accelerated_files=20000 -d auto_prepend_file=/run/secrets/azl-prepend.php -d open_basedir=/app:/data:/run/secrets -c /app/azrun.ini -S 127.0.0.1:20001"), "{words}");
     assert!(words.contains("--env AZL_DB_HOST=127.0.0.1:20009") && words.contains("--env AZL_DB_NAME=wp") && words.contains("--env AZL_DB_USER=azl") && words.contains("--env AZL_CLIENT_JS=/_azl/client.js"), "{words}");
     assert!(!words.contains("the-password-of-the-app"), "the password is no word of the line: {words}");
-    assert!(env.iter().any(|(name, value)| name == "AZL_DB_PASSWORD" && value == "the-password-of-the-app"));
+    assert!(env.lines().any(|line| line == "AZL_DB_PASSWORD=\"the-password-of-the-app\""), "{env}");
     let text = fs::read_to_string(scratch.path().join("run/secrets").join(PREPEND_FILE)).unwrap();
     assert!(text.contains("'DB_ENGINE' => 'mysql'") && text.ends_with("require '/app/old prepend.php';\n") && !text.contains("the-password"), "{text}");
     assert_eq!(fs::read_to_string(scratch.path().join("run/secrets/AZL_DB_PASSWORD")).unwrap(), "the-password-of-the-app");
@@ -73,7 +75,7 @@ fn another_app_gets_the_address_and_its_settings_stay() {
     let mut without = plan_in(scratch.path(), true, "");
     without.relay = None;
     let (words, env) = argv(&without, scratch.path(), &without.run.command.clone());
-    assert!(!words.contains("AZL_") && !words.contains("auto_prepend_file") && !env.iter().any(|(name, _)| name.starts_with("AZL_")), "a site without a database is as it was: {words}");
+    assert!(!words.contains("AZL_") && !words.contains("auto_prepend_file") && !env.contains("AZL_"), "a site without a database is as it was: {words}");
 }
 
 #[test]
@@ -185,4 +187,41 @@ fn the_usual_variables_of_a_database_name_the_relay_whatever_the_version_says() 
     assert!(env.contains(&("DATABASE_URL".to_string(), "mysql://azl:the-password-of-the-app@127.0.0.1:20009/wp?serverVersion=8.0".to_string())), "{env:?}");
     set(&mut plan, &[("APP_MODE", "live")]);
     assert!(!argv(&plan, scratch.path(), &plan.run.command.clone()).0.contains("--env DB_"), "a version that asks for none gets none");
+}
+
+/// An app that only has the ways out, and no database behind the relay.
+fn with_mail(dir: &Path, wordpress: bool) -> Plan {
+    let mut plan = plan_in(dir, wordpress, "");
+    plan.relay = None;
+    let mail = crate::outside::DoorLink { socket: PathBuf::from("/x/mail.sock"), user: "v1".to_string(), password: "the-password-of-the-door".to_string(), port: Some(20_010) };
+    plan.outside = Some(crate::outside::Outside { mail });
+    plan
+}
+
+#[test]
+fn wordpress_sends_its_mail_through_the_door_without_a_database_too() {
+    let scratch = Scratch::new("wp-mail");
+    let plan = with_mail(scratch.path(), true);
+    let (words, env) = argv(&plan, scratch.path(), &plan.run.command.clone());
+    assert!(words.contains("--env SMTP_HOST=127.0.0.1") && words.contains("--env SMTP_PORT=20010") && words.contains("--env SMTP_USER=v1") && words.contains("auto_prepend_file="), "{words}");
+    assert!(!words.contains("the-password-of-the-door") && env.contains("SMTP_PASSWORD=\"the-password-of-the-door\""), "{words}");
+    assert_eq!(fs::read_to_string(scratch.path().join("run/secrets/SMTP_PASSWORD")).unwrap(), "the-password-of-the-door");
+    let text = prepend_for(&plan).unwrap();
+    assert!(text.contains("phpmailer_init") && text.contains("DISALLOW_FILE_MODS") && !text.contains("'DB_ENGINE' => 'mysql'"), "{text}");
+    assert_eq!(text.matches("<?php").count(), 1, "one file of PHP: {text}");
+    // Another app has the names and no file; it is nobody's business how it sends its mails.
+    let other = with_mail(&scratch.path().join("other"), false);
+    assert_eq!(prepend_for(&other), None);
+}
+
+/// Where the site keeps its plugins, WordPress may write them.
+#[test]
+fn a_site_that_keeps_its_plugins_goes_on_changing_them() {
+    let scratch = Scratch::new("wp-kept");
+    let mut plan = with_mail(scratch.path(), true);
+    let mut mount = plan.run.mounts.iter().find(|mount| matches!(mount.source, MountSource::Persist { .. })).cloned().unwrap();
+    mount.guest = "/app/wp-content/plugins".to_string();
+    plan.run.mounts.push(mount);
+    let text = prepend_for(&plan).unwrap();
+    assert!(text.contains("phpmailer_init") && !text.contains("define($name, $value);\n    }\n    $tell"), "{text}");
 }

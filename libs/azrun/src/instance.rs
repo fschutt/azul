@@ -669,6 +669,7 @@ impl Instance {
             } else if now >= next_probe {
                 // A probe waits for its place in the gate, so it never runs beside a job on the database; a busy app is a live app.
                 match self.site.gate.acquire(1, 1000, Duration::from_secs(2)) {
+                    // drop: a busy app is a live app, and the next look asks again
                     Err(_) => {}
                     Ok(permit) => {
                         let answer = probe(port, &plan.host, &plan.health.path, Duration::from_secs(10));

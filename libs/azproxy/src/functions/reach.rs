@@ -139,6 +139,7 @@ pub fn pass(inside: &UnixStream, host: &TcpStream) {
         });
         copy(host, inside, &|| quiet_since.lock().unwrap_or_else(PoisonError::into_inner).is_some_and(|since| since.elapsed() > LAST_WORDS));
         // The host has ended, or the program is gone: both sides close, so that the other copy ends too.
+        // drop: a side that is closed already cannot be closed again
         let _ = inside.shutdown(Shutdown::Both);
         let _ = host.shutdown(Shutdown::Both);
     });
