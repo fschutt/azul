@@ -80,7 +80,7 @@ fn every_file_has_a_plain_path_and_no_placeholder_is_left() {
             }
             assert!(text.ends_with('\n'), "{} {path} ends without a new line", starter.name);
         }
-        assert!(seen.contains("readme.md") || seen.contains("index.html"), "{} does not say how it is built", starter.name);
+        assert_ne!(seen.contains("readme.md"), starter.is_finished(), "{} does not say how it is built", starter.name);
     }
 }
 

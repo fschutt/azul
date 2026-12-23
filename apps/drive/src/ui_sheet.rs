@@ -15,6 +15,7 @@ use azul_appkit::l10n::label;
 
 use crate::{
     actions::{self, why_not, Action},
+    new_website::NewIn,
     browse::Entry,
     fileops::TransferKind,
     ui_more, ui_overlays, ui_sidebar, with_state, DriveState,
@@ -94,6 +95,11 @@ pub(crate) fn item_rows(entry: &Entry, cloud: bool, can_share: bool) -> Vec<Item
         ),
         row("azdrive-sheet-trash", "delete", ItemAct::Do(Action::Delete), true),
     ];
+    // A website is made inside the folder.
+    if entry.is_folder {
+        let at = rows.len() - 2;
+        rows.insert(at, row("azdrive-menu-new-website", "language", ItemAct::Do(Action::NewWebsite(NewIn::SelectedFolder)), false));
+    }
     // A folder of this computer can be made a page, before Properties and Delete.
     if entry.is_folder && !cloud {
         let at = rows.len() - 2;

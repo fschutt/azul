@@ -17,7 +17,7 @@ const WRITES: [Action; 9] = [
     Action::Paste,
     Action::Rename,
     Action::Zip,
-    Action::NewFromTemplate(0),
+    Action::NewWebsite(crate::new_website::NewIn::OpenFolder),
     Action::PackageAsPage,
     Action::Deploy(String::new()),
 ];

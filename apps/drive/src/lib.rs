@@ -347,10 +347,10 @@ mod recovery_keys;
 pub mod recovery_health;
 mod jobs;
 /// "New folder from template", "Package as page" and `/deploy`: a folder of this computer as one page for a proxy of azproxy.
+mod new_website;
 mod page_deploy;
 mod page_send;
 /// The templates of "New folder from template": plain data, capped.
-mod page_templates;
 pub mod keys;
 /// The open folder's listing as it streams in, and the window of it the views build.
 pub mod listing;
@@ -1243,6 +1243,8 @@ pub(crate) enum Popup {
         error: azul_appkit::l10n::Text,
         busy: bool,
     },
+    /// "New website": what it is made with, and its name (`new_website`).
+    NewWebsite(Box<new_website::Dialog>),
     /// "Send to admin": the form, and what became of the pages that were sent (`page_send`).
     PageSend(Box<page_send::Dialog>),
     /// Options > Drives > "Receipts": everything this computer paid, newest first, for any
@@ -3845,13 +3847,11 @@ pub(crate) extern "C" fn on_job_done(
             Err(e) => s.error(failed("azdrive-zip-failed", &e)),
         },
         Outcome::Page(done) => match done {
-            PageDone::Template(Ok(key)) => {
-                println!("AZDRIVE_DONE template {key}");
-                s.success(Phrase::new("azdrive-page-template-made").arg("name", key::last_segment(&key)));
-                s.selection.set(vec![key]);
-                changed_here(&mut info, &handle, s);
+            PageDone::Website(made) => {
+                if new_website::done(s, made) {
+                    changed_here(&mut info, &handle, s);
+                }
             }
-            PageDone::Template(Err(e)) => s.error(failed("azdrive-page-template-failed", &e)),
             PageDone::Send(done) => {
                 if page_send::done(s, *done) {
                     changed_here(&mut info, &handle, s);
