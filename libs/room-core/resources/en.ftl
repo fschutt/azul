@@ -27,6 +27,10 @@ azmeet-not-sent-count = { $count ->
     [one] 1 message was not sent: people keep joining and leaving.
    *[other] { $count } messages were not sent: people keep joining and leaving.
  }
+azmeet-not-sent-key = { $count ->
+    [one] 1 message was not sent: the meeting server does not have its key.
+   *[other] { $count } messages were not sent: the meeting server does not have their key.
+ }
 azmeet-send-again = Send again
 azmeet-messages-on-their-way = { $count ->
     [one] 1 message is on its way
@@ -37,6 +41,8 @@ azmeet-messages-damaged = { $count ->
    *[other] { $count } messages could not be read
  }
 azmeet-own-record-refused = Other members cannot check this device.
+azmeet-own-record-missing = The meeting server does not list this device any more.
+azmeet-left-out-by = Not accepting this device: { $names }.
 azmeet-register-again = Register again
 azmeet-not-accepted = Not accepted
 azmeet-not-accepted-signature = Signature does not match

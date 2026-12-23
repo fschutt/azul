@@ -69,16 +69,47 @@ impl PostEnd {
     }
 }
 
-/// How often the service refused a message because the members had changed, and when it is posted again.
+/// Why the service did not take a message that may go again.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum NotTaken {
+    #[default]
+    MembersChanged,
+    KeyMissing,
+}
+
+impl NotTaken {
+    pub(crate) const ALL: [NotTaken; 2] = [NotTaken::MembersChanged, NotTaken::KeyMissing];
+
+    /// Where a message stands that was not taken for this reason at every try.
+    pub(crate) const fn stands(self) -> NotSent {
+        match self {
+            NotTaken::MembersChanged => NotSent::MembersKeepChanging,
+            NotTaken::KeyMissing => NotSent::KeyNotKept,
+        }
+    }
+
+    /// The words over the message field for `count` such messages.
+    pub(crate) fn text(self, count: usize) -> Text {
+        let key = match self {
+            NotTaken::MembersChanged => "azmeet-not-sent-count",
+            NotTaken::KeyMissing => "azmeet-not-sent-key",
+        };
+        Phrase::new(key).arg("count", count).into()
+    }
+}
+
+/// How often the service did not take a message, why the last time, and when it is posted again.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Tries {
     refused: u8,
     again_at: u64,
+    why: NotTaken,
 }
 
 impl Tries {
-    /// Refused once more at `now_ms`. The first time it goes again at once: somebody joined. Then after 1, 2 and 4 seconds.
-    pub(crate) fn refuse(&mut self, now_ms: u64) {
+    /// Not taken once more at `now_ms`. The first time it goes again at once: somebody joined. Then after 1, 2 and 4 seconds.
+    pub(crate) fn refuse(&mut self, now_ms: u64, why: NotTaken) {
+        self.why = why;
         self.refused = self.refused.saturating_add(1);
         let pause = match self.refused {
             0 | 1 => 0,
@@ -90,6 +121,11 @@ impl Tries {
     /// Whether it was refused [`MAX_TRIES`] times: it goes again only when the person says so.
     pub(crate) fn is_over(self) -> bool {
         self.refused >= MAX_TRIES
+    }
+
+    /// Why, the last time.
+    pub(crate) fn why(self) -> NotTaken {
+        self.why
     }
 
     /// From when on it may be posted again (ms).
@@ -118,6 +154,8 @@ pub enum Standing {
 pub enum NotSent {
     /// The members changed at each of [`MAX_TRIES`] tries. [`WayOut::SendAgain`] starts anew.
     MembersKeepChanging,
+    /// The service had no record of its key at the last of [`MAX_TRIES`] tries. [`WayOut::SendAgain`] starts anew.
+    KeyNotKept,
     /// Too large for the service: a connected device can still get it.
     TooLarge,
     /// The room ended first.
@@ -205,6 +243,8 @@ pub enum OwnRecord {
     Fine,
     /// As the service lists it, it does not pass the check every member makes.
     NotAccepted(NotAccepted),
+    /// The service does not list this device any more.
+    NotListed,
     /// A member wrote after this device had joined and made no key for it.
     LeftOut,
 }

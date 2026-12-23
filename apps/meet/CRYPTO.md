@@ -188,8 +188,8 @@ makes a new key sealed to `current`, and sends with it.
   message from anyone who knows of it is under a new key the leaver has no copy of. A device learns
   of it from the service, also by the refusal of a message under the old key (below). While every
   member it knows is connected it asks only about once an hour, and when its person writes and the
-  last answer is older than a minute: that one message can still go to the connected members under
-  the old key, without the service. An app that leaves closes its connections, and then one of the
+  last answer is older than a minute. Every message written in the minute after an answer can still
+  go to the connected members under the old key, without the service. An app that leaves closes its connections, and then one of the
   others asks and tells the rest (section 10). Messages written after that
   are unreadable to it, even if it kept every byte the Worker ever sent.
 - **Someone joins**: the next message is under a key that includes them; what stands in the log
@@ -209,20 +209,33 @@ answers `409 members_changed` and keeps nothing. The app reads the members again
 records as always, makes a key for the accepted ones and posts the message under the id it has.
 
 - What is in the log is never sealed again: a second post of the same id gets the number and the key
-  id of the first. When no answer came, the app posts the same record again; after a restart it asks
-  the service first and gives nobody another copy before that. A copy sealed later would open for
-  whoever joined meanwhile.
+  id of the first. When no answer came, the app posts the same record again. After a restart it no
+  longer has that record: it posts the message under a key for the members of today, and gives the
+  other members no copy before the service has answered. A copy sealed later would open for whoever
+  joined meanwhile. The Worker does get that copy, so a Worker that works together with a newcomer
+  can open a message from shortly before that one joined.
+- From a refusal until the new list of members is read, nothing is sealed under the old key, to the
+  connected members neither, and no message counts as delivered to everybody.
 - The Worker cannot check the ML-DSA half of a signature, the apps do. A device that is listed and
   not accepted gets no key. The post names it with the reason (`refused`), so that it does not stop
   the room: every member is in the key or in `refused`, never in both. The app shows it in the list
   of members.
 - The app takes the Worker's list only as the question whom to check. A device without a valid record
   gets no key, whatever the Worker lists.
-- After five refusals (at once, then after 1, 2 and 4 seconds) the message stands as not sent, with a
-  button to send it again. It stays on the device's disk.
-- A member that another one does not accept finds out: it reads in the log a message from after it had
-  joined for which it has no key. Its window says that other members cannot check this device, and
-  offers to register again. So does the window of a device whose own listed record does not verify.
+- After five refusals (at once, then after 1, 2 and 4 seconds) the message stands as not sent, with
+  the reason and a button to send it again. It stays on the device's disk.
+- A member that another one does not accept finds out. While a sender does not accept somebody, its
+  messages go into the log even when all the others have confirmed them. The one that is left out
+  reads there a message from after it had joined for which it has no key. Its window names the sender,
+  because this is that sender's word alone, and offers to register again. A device whose own listed
+  record does not verify, or that is not listed any more, says that too.
+- An answer that was overtaken by a newer one changes no list: the app goes by the highest
+  `members_rev` it has read.
+- Not covered: a Worker that says it took a message and does not deliver it. An own message counts as
+  sent by the Worker's answer, or when it is read back from the log with this device's signature.
+- Not covered: somebody with the link who joins and leaves without pause, from many addresses, or who
+  posts a key whose copies do not open. Then messages stand as not sent, and the way out is a new
+  room.
 - Not covered: a message that every connected member confirmed goes to no log. When somebody joined
   at the service in the moment before, and the sender's app had not heard of it, that message stays
   closed for them. In a room whose chat travels over the peers alone (`chat: "peers"`) there is no log

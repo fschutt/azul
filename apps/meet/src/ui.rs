@@ -317,7 +317,7 @@ pub(crate) struct CallView {
     pub room_page: Option<RoomPage>,
     /// The devices knocking at the call's room (the people panel lets them in).
     pub knocks: Vec<MemberRow>,
-    /// Under the chat: "End-to-end encrypted · 2 earlier messages sealed before you joined".
+    /// Over the chat: "End-to-end encrypted".
     pub chat_note: String,
     /// The room of the chat and what it says over the message field.
     pub chat_lines_over: (String, Vec<RoomLine>),

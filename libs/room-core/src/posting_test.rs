@@ -35,12 +35,24 @@ fn five_tries_with_a_growing_pause_and_then_none() {
     let mut tries = Tries::default();
     let pauses: Vec<u64> = (0..5)
         .map(|_| {
-            tries.refuse(1000);
+            tries.refuse(1000, NotTaken::MembersChanged);
             tries.again_at() - 1000
         })
         .collect();
     assert_eq!(pauses[..4], [0, 1000, 2000, 4000]);
     assert!(tries.is_over() && !tries.may_go(u64::MAX));
+}
+
+#[test]
+fn a_message_stands_with_the_reason_of_its_last_try() {
+    let mut tries = Tries::default();
+    for _ in 0..4 {
+        tries.refuse(1000, NotTaken::MembersChanged);
+    }
+    tries.refuse(1000, NotTaken::KeyMissing);
+    assert_eq!(tries.why().stands(), NotSent::KeyNotKept);
+    let texts: Vec<Text> = NotTaken::ALL.into_iter().map(|why| why.text(1)).collect();
+    assert_ne!(texts[0], texts[1]);
 }
 
 #[test]

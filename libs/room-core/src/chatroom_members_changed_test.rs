@@ -35,6 +35,38 @@ fn post_without_an_answer(d: &mut Device, service: &mut Service) {
     d.room.on_answer(&d.me, &call.what, None, "", service.now);
 }
 
+/// `d` posts its next message, and the service answers 409.
+fn post_and_be_refused(d: &mut Device, service: &mut Service) {
+    let call = d.room.next_call(&d.me, service.now, WATCHED).unwrap();
+    assert!(matches!(call.what, CallKind::PostMessage(_)), "{:?}", call.what);
+    let (status, body) = service.handle(&d.me, &call);
+    assert_eq!((status, body.contains("members_changed")), (409, true), "{body}");
+    d.room.on_answer(&d.me, &call.what, Some(status), &body, service.now);
+}
+
+/// `device` is no member any more, and nobody was told.
+fn remove(service: &mut Service, device: &str) {
+    service.rows.get_mut(device).unwrap().state = String::from("left");
+    service.rev += 1;
+}
+
+/// Ada, Ben and Cleo in one room, with a key for the three.
+fn three(service: &mut Service, id: &str, invite: &Invite) -> (Device, Device, Device) {
+    let (mut ada, mut ben) = ada_and_ben(service, id, invite);
+    let mut cleo = device(3, "Cleo", id, Some(invite.clone()));
+    enter(&mut cleo, service);
+    settle(&mut ada, service);
+    ada.room.send(&ada.me, "a key for three", service.now);
+    for d in [&mut ada, &mut ben, &mut cleo] {
+        settle(d, service);
+    }
+    (ada, ben, cleo)
+}
+
+fn way_outs(d: &Device) -> Vec<Option<WayOut>> {
+    d.room.lines().iter().map(|l| l.way_out).collect()
+}
+
 fn says(d: &Device, text: &str) -> usize {
     d.room.messages().iter().filter(|m| m.text == text).count()
 }
@@ -73,8 +105,7 @@ fn a_member_who_left_meanwhile_has_no_key_of_the_message() {
     let (mut ada, ben) = ada_and_ben(&mut service, &id, &invite);
     ada.room.send(&ada.me, "a key first", service.now);
     settle(&mut ada, &mut service);
-    service.rows.get_mut(ben.me.device()).unwrap().state = String::from("left");
-    service.rev += 1;
+    remove(&mut service, ben.me.device());
     ada.room.send(&ada.me, "without Ben", service.now);
     settle(&mut ada, &mut service);
     assert_eq!(service.messages.len(), 2);
@@ -100,7 +131,10 @@ fn a_post_nobody_answered_goes_again_as_it_was_and_opens_for_nobody_new() {
     settle(&mut ada, &mut service);
     assert_eq!(service.messages.iter().filter(|m| m["id"] == json!(sent.id)).count(), 1);
     assert_eq!(readers(&service, 1), linked(&[&ada, &ben]));
-    for record in ada.room.peer_records(&ada.me) {
+    let handed = ada.room.peer_records(&ada.me);
+    assert!(handed.iter().any(|r| r.id == sent.id));
+    for record in handed.into_iter().filter(|r| r.id == sent.id) {
+        assert_eq!(record.handed, Handed::History, "Cleo is not told that it is there");
         cleo.room.take_record(&cleo.me, record);
     }
     for record in ada.room.missing_for(&cleo.room.have()) {
@@ -263,6 +297,8 @@ fn a_member_that_another_one_leaves_out_finds_out_and_can_register_again() {
     }
     assert_eq!(says(&ben, "without Ben"), 0);
     assert_eq!(ben.room.own_record(), OwnRecord::LeftOut);
+    assert_eq!(ben.room.left_out_by.keys().map(|d| ben.room.shown_name(d)).collect::<Vec<_>>(), ["Ada"], "whose word it is");
+    assert_eq!(way_outs(&ben), [Some(WayOut::RegisterAgain)]);
     ben.room.take(WayOut::RegisterAgain);
     assert_eq!(ben.room.own_record(), OwnRecord::Fine);
     service.now += 1000;
@@ -310,4 +346,241 @@ fn a_record_on_its_way_is_counted_until_its_readable_copy_comes_and_history_is_n
     }
     dora.room.on_watched(&dora.me, 200, None, service.now);
     assert_eq!(dora.room.unopened(), Unopened::default());
+}
+
+#[test]
+fn a_member_that_is_accepted_again_has_nothing_to_do() {
+    let (id, invite) = room();
+    let mut service = Service::new(&id, &invite);
+    let (mut ada, mut ben) = ada_and_ben(&mut service, &id, &invite);
+    settle(&mut ben, &mut service);
+    let ts = service.rows[ben.me.device()].body["ts"].as_u64().unwrap();
+    ada.room.departed.insert(ben.me.device().to_string(), ts);
+    service.rev += 1;
+    settle(&mut ada, &mut service);
+    ada.room.send(&ada.me, "without Ben", service.now);
+    settle(&mut ada, &mut service);
+    for _ in 0..4 {
+        settle(&mut ben, &mut service);
+    }
+    assert_eq!(ben.room.own_record(), OwnRecord::LeftOut);
+    ada.room.departed.clear();
+    service.rev += 1;
+    settle(&mut ada, &mut service);
+    ada.room.send(&ada.me, "and with him", service.now);
+    settle(&mut ada, &mut service);
+    for _ in 0..4 {
+        settle(&mut ben, &mut service);
+    }
+    assert_eq!((says(&ben, "and with him"), ben.room.own_record()), (1, OwnRecord::Fine));
+}
+
+/// Between the refusal and the new list nothing goes out under the old key: Cleo is connected still, and holds it.
+#[test]
+fn after_a_refusal_nobody_is_handed_a_record_under_the_old_key() {
+    let (id, invite) = room();
+    let mut service = Service::new(&id, &invite);
+    let (mut ada, ben, cleo) = three(&mut service, &id, &invite);
+    let _ = ada.room.peer_records(&ada.me); // drop: the key's message is not what this is about
+    remove(&mut service, cleo.me.device());
+    ada.room.send(&ada.me, "without Cleo", service.now);
+    post_and_be_refused(&mut ada, &mut service);
+    ada.room.send(&ada.me, "and this neither", service.now);
+    assert!(ada.room.peer_records(&ada.me).is_empty());
+    settle(&mut ada, &mut service);
+    let handed = ada.room.peer_records(&ada.me);
+    assert_eq!(handed.len(), 2);
+    let old = &service.messages[0]["key_id"];
+    assert!(handed.iter().all(|r| json!(r.key_id) != *old));
+    for at in 1..3 {
+        assert_eq!(readers(&service, at), linked(&[&ada, &ben]));
+    }
+}
+
+/// Ben's "I have it" comes after the service has said that somebody joined: it is not everybody.
+#[test]
+fn a_late_confirmation_does_not_settle_a_refused_message() {
+    let (id, invite) = room();
+    let mut service = Service::new(&id, &invite);
+    let (mut ada, mut ben) = ada_and_ben(&mut service, &id, &invite);
+    ada.room.send(&ada.me, "a key first", service.now);
+    settle(&mut ada, &mut service);
+    settle(&mut ben, &mut service);
+    ada.room.set_linked(linked(&[&ben]));
+    let sent = ada.room.send(&ada.me, "who has it", service.now).unwrap();
+    for record in ada.room.peer_records(&ada.me) {
+        ben.room.take_record(&ben.me, record);
+    }
+    settle(&mut ada, &mut service);
+    assert_eq!(service.messages.len(), 1, "Ben may still say that he has it");
+    let mut cleo = device(3, "Cleo", &id, Some(invite));
+    enter(&mut cleo, &mut service);
+    service.now += 60_000;
+    post_and_be_refused(&mut ada, &mut service);
+    ada.room.confirm(&ada.me, ben.me.device(), &[sent.id.clone()]);
+    assert_eq!(ada.room.standing(&sent.id), Standing::OnItsWay);
+    settle(&mut ada, &mut service);
+    assert_eq!(ada.room.standing(&sent.id), Standing::Sent);
+    assert_eq!(readers(&service, 1), linked(&[&ada, &ben, &cleo]));
+}
+
+/// Everybody that Ada accepts is connected and has the message. It goes into the log all the same, where the other one finds out.
+#[test]
+fn while_a_device_is_not_accepted_the_messages_go_into_the_log() {
+    let (id, invite) = room();
+    let mut service = Service::new(&id, &invite);
+    let (mut ada, mut ben, cleo) = three(&mut service, &id, &invite);
+    break_the_second_half(&mut service, cleo.me.device());
+    settle(&mut ada, &mut service);
+    ada.room.set_linked(linked(&[&ben]));
+    let sent = ada.room.send(&ada.me, "for the two of us", service.now).unwrap();
+    settle(&mut ada, &mut service);
+    for record in ada.room.peer_records(&ada.me) {
+        ben.room.take_record(&ben.me, record);
+    }
+    ada.room.confirm(&ada.me, ben.me.device(), &[sent.id.clone()]);
+    settle(&mut ada, &mut service);
+    assert_eq!(ada.room.standing(&sent.id), Standing::Sent);
+    assert_eq!(service.messages.iter().filter(|m| m["id"] == json!(sent.id)).count(), 1);
+}
+
+#[test]
+fn a_list_that_was_overtaken_on_its_way_changes_nothing() {
+    let (id, invite) = room();
+    let mut service = Service::new(&id, &invite);
+    let (mut ada, _) = ada_and_ben(&mut service, &id, &invite);
+    let old: Value = serde_json::from_str(&service.sync(&format!("for={}", ada.me.device())).1).unwrap();
+    assert_eq!(old["members"].as_array().unwrap().len(), 2);
+    let mut cleo = device(3, "Cleo", &id, Some(invite));
+    enter(&mut cleo, &mut service);
+    settle(&mut ada, &mut service);
+    ada.room.on_watched(&ada.me, 200, Some(old), service.now);
+    assert!(ada.room.member(cleo.me.device()).is_some());
+    assert_eq!(ada.room.seen().members_rev, Some(service.rev));
+}
+
+/// The members were asked for after a refusal, and the answer has none: again after a pause, not at once and for ever.
+#[test]
+fn an_answer_without_the_members_that_were_asked_for_is_followed_by_a_pause() {
+    let (id, invite) = room();
+    let mut service = Service::new(&id, &invite);
+    let (mut ada, _) = ada_and_ben(&mut service, &id, &invite);
+    ada.room.send(&ada.me, "a key first", service.now);
+    settle(&mut ada, &mut service);
+    let mut cleo = device(3, "Cleo", &id, Some(invite));
+    enter(&mut cleo, &mut service);
+    ada.room.send(&ada.me, "who is there", service.now);
+    post_and_be_refused(&mut ada, &mut service);
+    let call = ada.room.next_call(&ada.me, service.now, WATCHED).unwrap();
+    assert_eq!(call.what, CallKind::Sync);
+    let mut answer: Value = serde_json::from_str(&service.handle(&ada.me, &call).1).unwrap();
+    answer.as_object_mut().unwrap().remove("members").unwrap();
+    ada.room.on_answer(&ada.me, &call.what, Some(200), &answer.to_string(), service.now);
+    assert!(ada.room.next_call(&ada.me, service.now, WATCHED).is_none());
+    service.now += 60_000;
+    settle(&mut ada, &mut service);
+    assert_eq!(readers(&service, 1).len(), 3);
+}
+
+/// Ben's copy is under a key Cleo never gets, and was given up. The one of the log comes before its key does: it is waited for.
+#[test]
+fn the_copy_of_the_log_is_read_after_another_one_was_given_up() {
+    let (id, invite) = room();
+    let mut service = Service::new(&id, &invite);
+    let (mut ada, mut ben) = ada_and_ben(&mut service, &id, &invite);
+    ada.room.send(&ada.me, "a key first", service.now);
+    settle(&mut ada, &mut service);
+    settle(&mut ben, &mut service);
+    let mut cleo = device(3, "Cleo", &id, Some(invite));
+    enter(&mut cleo, &mut service);
+    ada.room.set_linked(linked(&[&ben]));
+    ada.room.send(&ada.me, "for all of us", service.now);
+    for record in ada.room.peer_records(&ada.me) {
+        cleo.room.take_record(&cleo.me, record);
+    }
+    for _ in 0..WAIT_READS + 1 {
+        cleo.room.on_watched(&cleo.me, 200, None, service.now);
+    }
+    assert!(cleo.room.waiting.is_empty(), "given up");
+    service.now += 60_000;
+    settle(&mut ada, &mut service);
+    let mut without_the_key = watched(&cleo, &service);
+    without_the_key["keys"] = json!([]);
+    without_the_key["keys_next"] = json!(cleo.room.seen().keys_after);
+    cleo.room.on_watched(&cleo.me, 200, Some(without_the_key), service.now);
+    assert_eq!(says(&cleo, "for all of us"), 0);
+    settle(&mut cleo, &mut service);
+    assert_eq!(says(&cleo, "for all of us"), 1);
+}
+
+/// The service shows Ada a message under her name and with the id of one that is still to be sent.
+#[test]
+fn a_record_the_service_made_up_does_not_count_as_sent() {
+    let (id, invite) = room();
+    let mut service = Service::new(&id, &invite);
+    let (mut ada, mut ben) = ada_and_ben(&mut service, &id, &invite);
+    ada.room.send(&ada.me, "a key first", service.now);
+    settle(&mut ada, &mut service);
+    let sent = ada.room.send(&ada.me, "did it arrive", service.now).unwrap();
+    let mut read = watched(&ada, &service);
+    let mut made_up = service.messages[0].clone();
+    made_up["id"] = json!(sent.id);
+    made_up["seq"] = json!(service.seq + 1);
+    read["messages"] = json!([made_up]);
+    ada.room.on_watched(&ada.me, 200, Some(read), service.now);
+    assert_eq!(ada.room.standing(&sent.id), Standing::OnItsWay);
+    settle(&mut ada, &mut service);
+    settle(&mut ben, &mut service);
+    assert_eq!(says(&ben, "did it arrive"), 1);
+}
+
+#[test]
+fn a_device_the_service_does_not_list_says_so_and_does_not_ask_without_end() {
+    let (id, invite) = room();
+    let mut service = Service::new(&id, &invite);
+    let (mut ada, _) = ada_and_ben(&mut service, &id, &invite);
+    let row = service.rows.remove(ada.me.device()).unwrap();
+    service.rev += 1;
+    settle(&mut ada, &mut service);
+    assert_eq!(ada.room.own_record(), OwnRecord::NotListed);
+    assert_eq!(way_outs(&ada), [Some(WayOut::RegisterAgain)]);
+    let sent = ada.room.send(&ada.me, "am I here", service.now).unwrap();
+    let mut asked = 0;
+    for _ in 0..50 {
+        service.now += 100;
+        if let Some(call) = ada.room.next_call(&ada.me, service.now, WATCHED) {
+            asked += 1;
+            let (status, body) = service.handle(&ada.me, &call);
+            ada.room.on_answer(&ada.me, &call.what, Some(status), &body, service.now);
+        }
+    }
+    assert!(asked <= 1, "{asked} questions in five seconds");
+    assert_eq!(ada.room.standing(&sent.id), Standing::OnItsWay);
+    service.rows.insert(ada.me.device().to_string(), row);
+    service.rev += 1;
+    settle(&mut ada, &mut service);
+    assert_eq!((ada.room.own_record(), ada.room.standing(&sent.id)), (OwnRecord::Fine, Standing::Sent));
+}
+
+#[test]
+fn a_message_whose_key_the_service_does_not_keep_stands_with_that_reason() {
+    let (id, invite) = room();
+    let mut service = Service::new(&id, &invite);
+    let (mut ada, _) = ada_and_ben(&mut service, &id, &invite);
+    ada.room.send(&ada.me, "a key first", service.now);
+    settle(&mut ada, &mut service);
+    let sent = ada.room.send(&ada.me, "again and again", service.now).unwrap();
+    for _ in 0..200 {
+        service.now += 10_000;
+        let Some(call) = ada.room.next_call(&ada.me, service.now, 0) else {
+            continue;
+        };
+        if matches!(call.what, CallKind::PostMessage(_)) {
+            service.keys.clear();
+        }
+        let (status, body) = service.handle(&ada.me, &call);
+        ada.room.on_answer(&ada.me, &call.what, Some(status), &body, service.now);
+    }
+    assert_eq!(ada.room.standing(&sent.id), Standing::NotSent(NotSent::KeyNotKept));
+    assert_eq!(way_outs(&ada), [Some(WayOut::SendAgain)]);
 }

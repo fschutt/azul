@@ -27,6 +27,10 @@ azmeet-not-sent-count = { $count ->
     [one] 1 Nachricht wurde nicht gesendet: Es kommen und gehen ständig Personen.
    *[other] { $count } Nachrichten wurden nicht gesendet: Es kommen und gehen ständig Personen.
  }
+azmeet-not-sent-key = { $count ->
+    [one] 1 Nachricht wurde nicht gesendet: Dem Besprechungsserver fehlt ihr Schlüssel.
+   *[other] { $count } Nachrichten wurden nicht gesendet: Dem Besprechungsserver fehlt ihr Schlüssel.
+ }
 azmeet-send-again = Noch einmal senden
 azmeet-messages-on-their-way = { $count ->
     [one] 1 Nachricht ist unterwegs
@@ -37,6 +41,8 @@ azmeet-messages-damaged = { $count ->
    *[other] { $count } Nachrichten konnten nicht gelesen werden
  }
 azmeet-own-record-refused = Andere Mitglieder können dieses Gerät nicht prüfen.
+azmeet-own-record-missing = Der Besprechungsserver führt dieses Gerät nicht mehr.
+azmeet-left-out-by = Dieses Gerät nehmen nicht an: { $names }.
 azmeet-register-again = Neu anmelden
 azmeet-not-accepted = Nicht angenommen
 azmeet-not-accepted-signature = Signatur stimmt nicht
