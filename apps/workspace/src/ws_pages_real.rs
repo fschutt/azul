@@ -18,7 +18,7 @@ use std::{
 use azproxy::{
     outcome::{Answer, Cause, Left, Sent},
     package::{
-        project::{self, Look, Says, SetupValues, Wanted},
+        project::{self, Look, NotBuilt, Says, SetupValues, ToBuild, Wanted},
         recognise::{Output, Project, Recognised},
         workflow::{self, NoWorkflow},
     },
@@ -53,6 +53,15 @@ fn bad_setup(bad: &BadSetup) -> Words {
         BadSetup::Password => Words::new("azworkspace-newsite-setup-password"),
         BadSetup::Database => Words::new("azworkspace-newsite-setup-value").arg("name", "database"),
         BadSetup::List(name) | BadSetup::Kind(name) | BadSetup::NotTaken { name, .. } => Words::new("azworkspace-newsite-setup-value").arg("name", name),
+    }
+}
+
+/// The words for a website whose pages nobody made yet: what the person does next.
+fn not_built_words(not: &NotBuilt) -> Words {
+    match &not.by {
+        ToBuild::One(build) => Words::new("azworkspace-pages-deploy-not-built-one").arg("build", build),
+        ToBuild::Two { install, build } => Words::new("azworkspace-pages-deploy-not-built-two").arg("install", install).arg("build", build),
+        ToBuild::Unsaid => Words::new("azworkspace-pages-deploy-not-built"),
     }
 }
 
@@ -787,9 +796,17 @@ impl PagesBackend for AzproxyPages {
     fn deploy(&self, plan: &DeployPlan, source: &DeploySource) -> Result<Delivery, PagesError> {
         let keychain = match source {
             DeploySource::Project { folder, framework, output: OutputFolder::Named(output) } if !project::is_finished(Path::new(folder), output, *framework) => {
-                return Err(PagesError::Refused(Words::new("azworkspace-pages-deploy-not-built").arg("folder", output)));
+                return Err(PagesError::Refused(not_built_words(&project::how_to_build(Path::new(folder), output))));
             }
-            DeploySource::Folder(_) | DeploySource::Project { .. } => self.keychain_with_key()?,
+            DeploySource::Folder(folder) => {
+                // drop: a file that is no azproxy.json is told by the deploy itself, with the line where it is wrong
+                let not = project::not_built(Path::new(folder), &azproxy::limits::Limits::default().sdt).ok().flatten();
+                if let Some(not) = not {
+                    return Err(PagesError::Refused(not_built_words(&not)));
+                }
+                self.keychain_with_key()?
+            }
+            DeploySource::Project { .. } => self.keychain_with_key()?,
             DeploySource::Sdt(_) => self.keychain()?,
         };
         let members = self.members(&plan.site.network)?;
