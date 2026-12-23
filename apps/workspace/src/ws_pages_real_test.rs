@@ -27,8 +27,8 @@ use azworkspace_core::{
 use azproxy::firstrun::Do;
 use azworkspace_core::new_site::{DomainLook, OrderEnd, OrderWait};
 
-use super::{approve_with, delivery_of, domain_look, link_of, order_end, same_parts, sites_of_listing, smaller_of, AzproxyPages, ServerAt};
-use crate::ws_connect_real::{AzproxyConnect, Ran};
+use super::{approve_with, delivery_of, domain_look, link_of, order_end, place_of, same_parts, sites_of_listing, smaller_of, took_it, with_certificate, AzproxyPages, Place, ServerAt};
+use crate::ws_connect_real::{AzproxyConnect, Ran, LATER};
 
 /// A port on this computer that nothing listens on: an ssh to it is refused at once.
 const CLOSED_PORT: u16 = 9;
@@ -309,6 +309,7 @@ fn the_end_of_a_setup_is_the_tag_of_azproxy_and_a_strange_one_is_not_good() {
     assert_eq!(said("was-there", ""), Ok(OrderEnd::WasThere));
     assert_eq!(said("waits-database", ""), Ok(OrderEnd::Waits(OrderWait::Database)));
     assert_eq!(said("waits-other-server", ""), Ok(OrderEnd::Waits(OrderWait::Server)));
+    assert_eq!(said("waits-look", ""), Ok(OrderEnd::Waits(OrderWait::Answer)));
     assert_eq!(said("no-answer-maybe-done", ""), Ok(OrderEnd::NoAnswer));
     assert_eq!(said("no-answer-not-sent", ""), Err(PagesError::Unreachable));
     assert_eq!(said("refused-step", "the package has no theme x"), Err(PagesError::Refused(Words::new("azworkspace-newsite-setup-failed").arg("why", "the package has no theme x"))));
@@ -322,6 +323,41 @@ fn the_end_of_a_setup_is_the_tag_of_azproxy_and_a_strange_one_is_not_good() {
     assert!(!same_parts(r#"{"language":"de","database":"small"}"#, r#"{"language":"de","database":"outside"}"#) && !same_parts("{", "{"));
 }
 
+/// A server that is off does not stop a new site, and one that cannot use the database does.
+#[test]
+fn a_call_for_the_database_is_done_when_every_server_that_is_there_did_it() {
+    let refused = || Answer::Refused(Reason::new(Cause::DatabaseCheck, "access denied"));
+    assert!(took_it(&ran(0, &[])) && took_it(&ran(0, &[("web1", Answer::Done(()))])));
+    assert!(took_it(&ran(LATER, &[("web1", Answer::Done(())), ("web2", silent(Sent::No))])));
+    for rows in [vec![], vec![("web1", silent(Sent::No))], vec![("web1", Answer::Done(())), ("web2", refused())]] {
+        assert!(!took_it(&ran(LATER, &rows)), "{rows:?}");
+    }
+    assert!(!took_it(&ran(1, &[("web1", Answer::Done(()))])), "it failed at something else");
+}
+
+/// A site that answers is never given another database.
+#[test]
+fn the_place_of_a_new_site_is_free_begun_or_taken() {
+    let sites = |name: &str, sites| ProxySites { proxy: name.to_string(), address: "a".to_string(), sites, memory: None, peers: None, disk: None };
+    let shop = |live: bool, staged: &[u64], app: Option<Word>| {
+        let mut one = site("shop.example.org", 1, staged);
+        one.live = one.live.filter(|_| live);
+        one.services.app = app.map(|word| ServiceState::new(1, word, 1, ""));
+        one
+    };
+    let place = |proxies: Vec<ProxySites>| place_of(&serde_json::to_vec(&Listing { proxies }.to_json()).unwrap(), "shop.example.org");
+    let one = |site: SiteInfo| place(vec![sites("web1", Ok(vec![site]))]);
+    assert_eq!(place(vec![sites("web1", Ok(vec![site("blog.example.org", 1, &[])]))]), Ok(Place::Free));
+    assert_eq!(one(shop(false, &[], None)), Ok(Place::Free), "only its settings are there");
+    assert_eq!((one(shop(false, &[1], None)), one(shop(true, &[], Some(Word::Unset)))), (Ok(Place::Begun), Ok(Place::Begun)));
+    for app in [Some(Word::Ready), Some(Word::Starting), Some(Word::NotSaid), Some(Word::Failed), None] {
+        assert_eq!(one(shop(true, &[], app)), Ok(Place::Stands), "{app:?}");
+    }
+    let two = |first: SiteInfo, second: SiteInfo| place(vec![sites("web1", Ok(vec![first])), sites("web2", Ok(vec![second])), sites("web3", Err("refused".to_string()))]);
+    assert_eq!(two(shop(true, &[], Some(Word::Unset)), shop(true, &[], Some(Word::Ready))), Ok(Place::Stands), "one server shows it");
+    assert_eq!(place(vec![sites("web1", Err("refused".to_string()))]), Err(PagesError::Unreachable));
+}
+
 #[test]
 fn a_domain_is_here_elsewhere_or_not_there_yet() {
     let ip = |text: &str| text.parse::<std::net::IpAddr>().unwrap();
@@ -333,6 +369,18 @@ fn a_domain_is_here_elsewhere_or_not_there_yet() {
     for nothing in [Ok(Vec::new()), Err("not found".to_string())] {
         assert_eq!(domain_look(&nothing, &here), DomainLook::NotFound);
     }
+}
+
+#[test]
+fn a_site_without_a_certificate_is_not_open_yet() {
+    let list = |one: &str, two: &str| format!(r#"{{"proxies":[{{"name":"vps1","sites":[{{"host":"shop.example.org","certificate":{one}}}]}},{{"name":"vps2","sites":[{{"host":"shop.example.org","certificate":{two}}}]}}]}}"#);
+    let (none, own, serving) = (r#"{"state":"none"}"#, r#"{"state":"none","self_signed":true}"#, r#"{"state":"serving"}"#);
+    let look = |list: &str, servers: &[&str]| with_certificate(DomainLook::Here, list.as_bytes(), &servers.iter().map(ToString::to_string).collect::<Vec<_>>(), "shop.example.org");
+    assert_eq!(look(&list(none, own), &["vps1", "vps2"]), DomainLook::NoCertificate);
+    assert_eq!(look(&list(none, serving), &["vps1", "vps2"]), DomainLook::Here, "one of them has it");
+    assert_eq!(look(&list(none, none), &["vps1", "vps2", "vps3"]), DomainLook::Here, "a silent server may have it");
+    assert_eq!(look("", &["vps1"]), DomainLook::Here);
+    assert_eq!(with_certificate(DomainLook::NotFound, list(none, none).as_bytes(), &["vps1".to_string()], "shop.example.org"), DomainLook::NotFound);
 }
 
 #[test]

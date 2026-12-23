@@ -55,6 +55,8 @@ pub(crate) enum NewAct {
     NewPassword(Id),
     /// The password on the clipboard.
     Copy,
+    /// "Connect" after a new site: DNS records and a certificate for its address.
+    Connect(Id),
     Enter,
     Close,
 }
@@ -79,6 +81,8 @@ pub(crate) struct Made {
     pub(crate) admin: String,
     /// Where the admin signs in.
     pub(crate) admin_url: String,
+    /// The page of the site in the workspace, when it could be noted.
+    pub(crate) page: Option<Id>,
     /// None: the order gave no password.
     pub(crate) password: Option<Secret>,
     pub(crate) what: Ordered,
@@ -221,6 +225,8 @@ pub(crate) enum Out {
     Look,
     /// This page is the one on show.
     Show(Id),
+    /// The sheet that connects the domain of this page.
+    Connect(Id),
 }
 
 /// What the screen asks of its host.
@@ -358,6 +364,8 @@ pub(crate) fn update(st: &mut NewUi, model: &Workspace, f: &Facts<'_>, sheet: Op
                 cmds.push(Cmd::Copy(password.expose().to_string()));
             }
         }
+        // The sheet of the password is closed first: no password outlives it.
+        NewAct::Connect(page) => cmds.extend([Cmd::Close, Cmd::Out(Out::Connect(page))]),
         NewAct::Close => cmds.push(Cmd::Close),
     }
     cmds
@@ -377,19 +385,19 @@ pub(crate) fn apply(st: &mut NewUi, model: &mut Workspace, f: &Facts<'_>, answer
         Answer::Made { plan, form, result, at } => {
             st.making = false;
             match result {
-                Ok(MadeSite { file, delivery, end, password, domain }) => {
+                Ok(MadeSite { file, delivery, end, password, domain, binding }) => {
                     let admin_url = format!("https://{}{}", plan.host, plan.kind.admin_path());
                     let words = crate::ws_openfile::without(&delivery);
-                    let kept = model.note_new_site(&ctx(f), &plan, &form, &file);
+                    let kept = model.note_new_site(&ctx(f), &plan, &form, &file, binding);
                     cmds.push(Cmd::Log(at, Words::new(end.setup_log()).arg("host", &plan.host)));
-                    st.made = Some(Made { host: plan.host, admin: plan.admin, admin_url, password: Some(password).filter(|_| end.password_holds()), what: Ordered::Site(end, domain) });
+                    st.made = Some(Made { host: plan.host, admin: plan.admin, admin_url, page: kept.as_ref().ok().map(|noted| noted.id.clone()), password: Some(password).filter(|_| end.password_holds()), what: Ordered::Site(end, domain) });
                     // the next form begins empty
                     *st = NewUi { made: st.made.take(), ..NewUi::default() };
                     cmds.push(Cmd::Open(NewSheet::Made));
                     match kept {
                         Ok(NotedSite { id, database }) => {
                             let left = match database {
-                                DatabaseNote::Noted => None,
+                                DatabaseNote::Noted | DatabaseNote::NotKnown => None,
                                 DatabaseNote::LeftOut(why) => Some(why),
                             };
                             cmds.push(Cmd::Notice(words.or(left)));
@@ -408,7 +416,7 @@ pub(crate) fn apply(st: &mut NewUi, model: &mut Workspace, f: &Facts<'_>, answer
             match result {
                 Ok(MadePassword { end, password }) => {
                     cmds.push(Cmd::Log(at, Words::new(end.password_log()).arg("host", &plan.host)));
-                    st.made = Some(Made { host: plan.host, admin: plan.admin, admin_url, password: Some(password).filter(|_| end.password_holds()), what: Ordered::Password(end) });
+                    st.made = Some(Made { host: plan.host, admin: plan.admin, admin_url, page: None, password: Some(password).filter(|_| end.password_holds()), what: Ordered::Password(end) });
                     cmds.push(Cmd::Notice(None));
                     cmds.push(Cmd::Open(NewSheet::Made));
                 }

@@ -39,6 +39,7 @@ fn a_cause_that_is_known_is_said_in_the_language_of_the_window() {
 #[test]
 fn a_failure_without_a_known_cause_says_how_it_ended_and_then_the_words_of_the_server() {
     let _words = azul_appkit::l10n::keep_in(&crate::l10n::sources(), "de-DE");
+    assert_eq!(say(&trouble(&Answer::<()>::Failed(reason(Cause::HalfApplied))).unwrap()), "Fehlgeschlagen: the sentence of the server");
     let other = || reason(Cause::Unlisted("io".to_string()));
     let left = |part: Left| Answer::Partly { did: (), left: vec![part] };
     for (answer, words) in [

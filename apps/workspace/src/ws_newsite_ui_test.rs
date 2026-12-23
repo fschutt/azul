@@ -48,7 +48,7 @@ fn the_password_is_shown_with_the_site_and_none_for_one_that_was_there() {
     let _words = crate::l10n::in_english();
     let (stage, model) = (Stage::new("account:me"), model());
     let made = |password: Option<Secret>, end: OrderEnd, domain: DomainLook| {
-        let made = Made { host: "shop.example.org".to_string(), admin: "ada".to_string(), admin_url: "https://shop.example.org/wp-admin/".to_string(), password, what: Ordered::Site(end, domain) };
+        let made = Made { host: "shop.example.org".to_string(), admin: "ada".to_string(), admin_url: "https://shop.example.org/wp-admin/".to_string(), page: Some("wp".to_string()), password, what: Ordered::Site(end, domain) };
         sheet(&NewUi { made: Some(made), ..NewUi::default() }, &model, &stage.facts(), &app(), &NewSheet::Made).1
     };
     let new = made(Some(Secret::new("Kestrel-Lagoon-7")), OrderEnd::Done, DomainLook::Here);
@@ -62,6 +62,9 @@ fn the_password_is_shown_with_the_site_and_none_for_one_that_was_there() {
     }
     let waits = made(Some(Secret::new("Kestrel-Lagoon-7")), OrderEnd::Done, DomainLook::NotFound);
     assert!(has_id(&waits, "workspace-newsite-domain") && !has_id(&waits, "workspace-newsite-open-admin"));
+    let bare = made(Some(Secret::new("Kestrel-Lagoon-7")), OrderEnd::Done, DomainLook::NoCertificate);
+    assert!(has_id(&bare, "workspace-newsite-connect") && has_id(&bare, "workspace-newsite-copy") && !has_id(&bare, "workspace-newsite-open-admin"));
+    assert!(!has_id(&new, "workspace-newsite-connect"));
 }
 
 #[test]

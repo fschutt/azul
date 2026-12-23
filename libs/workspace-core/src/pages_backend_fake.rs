@@ -15,7 +15,7 @@ use std::{
 use crate::{
     admin_model::Workspace,
     networks::{NetworkKind, NetworkSync, DEFAULT_MEMORY_MB, DEFAULT_SURGE_HEADROOM_MB},
-    new_site::{DomainLook, MadePassword, MadeSite, OrderEnd, MakePlan, MakeSecrets, MakeStep, PasswordPlan},
+    new_site::{DomainLook, MadePassword, MadeSite, OrderEnd, MakePlan, MakeSecrets, MakeStep, PasswordPlan, SiteBinding},
     page_file::{PageFile, PushPlan, PushStep},
     pages::PageMode,
     pages_approve::ApprovePlan,
@@ -345,7 +345,7 @@ impl PagesBackend for FakePages {
         })
     }
 
-    /// A site whose database has the word `old` in its address was there before; the domain of one whose address begins with `new.` is not there yet.
+    /// A site whose database has the word `old` in its address was there before; the domain of one whose address begins with `new.` is not there yet, and one with `bare.` has no certificate.
     fn make_site(&self, plan: &MakePlan, _secrets: &MakeSecrets, on: &(dyn Fn(MakeStep) + Sync)) -> Result<MadeSite, PagesError> {
         self.world().start(format!("make {} on {}", plan.host, plan.network))?;
         for step in MakeStep::ALL {
@@ -357,7 +357,7 @@ impl PagesBackend for FakePages {
         let push = PushPlan { path, host: plan.host.clone(), network: plan.network.clone(), proxies: plan.proxies.clone(), version: file.version, publisher: file.publisher.clone() };
         let delivery = self.push_file(&push, &|_, _| {})?;
         let was_there = plan.database.url.contains("old");
-        Ok(MadeSite { file, delivery, end: if was_there { OrderEnd::WasThere } else { OrderEnd::Done }, password: Secret::new(SAMPLE_PASSWORD), domain: if plan.host.starts_with("new.") { DomainLook::NotFound } else { DomainLook::Here } })
+        Ok(MadeSite { file, delivery, end: if was_there { OrderEnd::WasThere } else { OrderEnd::Done }, password: Secret::new(SAMPLE_PASSWORD), domain: if plan.host.starts_with("new.") { DomainLook::NotFound } else if plan.host.starts_with("bare.") { DomainLook::NoCertificate } else { DomainLook::Here }, binding: SiteBinding::OfTheForm })
     }
 
     fn new_password(&self, plan: &PasswordPlan) -> Result<MadePassword, PagesError> {
