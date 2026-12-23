@@ -5,7 +5,6 @@ use azul_crypto::{policy::Policy, rng::testing::SeqRng};
 use super::*;
 use crate::{
     account::{create, log_in, AccountFile},
-    key_store::KeyStore,
 };
 
 const NOW: u64 = 1_800_000_000;
