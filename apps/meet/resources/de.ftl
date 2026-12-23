@@ -403,6 +403,7 @@ azmeet-own-corner = Mich in der Ecke zeigen
 
 ## Recording a call (record_run.rs, ui_record.rs)
 
+azmeet-record-title = Aufnahmen
 azmeet-record-start = Dieses Gespräch aufnehmen
 azmeet-record-stop = Aufnahme beenden
 azmeet-record-mark = Aufnahme: { $names }.

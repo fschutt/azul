@@ -94,6 +94,7 @@ fn the_pitch_and_the_level_are_those_of_the_audio_the_playout_took() {
         probes: BTreeMap::new(),
         speaker: None,
         tape: None,
+        unheard: false,
     };
     playout
         .peers

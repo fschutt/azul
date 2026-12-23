@@ -1023,6 +1023,8 @@ struct MeetState {
     /// The recordings of the call, this device's and the others' (`record.rs`), and the file of this one's (`record_run.rs`).
     recordings: record::Recordings,
     writing: Option<record_run::Writing>,
+    /// The recordings that the page of the open room lists.
+    shelf: record_run::Shelf,
     /// The setting "Let others transcribe my voice", and what was answered in each room.
     transcribe_me: bool,
     transcribe_answers: transcribe::Answers,
@@ -1196,6 +1198,7 @@ impl MeetState {
             transcription: transcribe::Transcription::new(),
             recordings: record::Recordings::default(),
             writing: None,
+            shelf: record_run::Shelf::default(),
             transcribe_me: false,
             transcribe_answers: transcribe::Answers::default(),
             notes: write_notes::Notes::default(),
@@ -1710,6 +1713,7 @@ fn room_page(s: &MeetState) -> Option<ui::RoomPage> {
         before_join: chat.before_join(),
         key_line,
         notes: write_notes::view(s, id),
+        recordings: s.shelf.kept.clone(),
     })
 }
 

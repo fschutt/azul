@@ -52,3 +52,18 @@ fn the_file_beside_the_sound_says_who_was_in_it_and_when() {
     assert_eq!(text["voices"][1], serde_json::json!({ "name": "Cleo", "in": [] }));
     assert_eq!((text["by"].as_str(), text["lost_ms"].as_u64()), (Some("Ada"), Some(40)));
 }
+
+#[test]
+fn a_room_lists_its_recordings_the_newest_first_and_nothing_else_of_the_folder() {
+    let dir = std::env::temp_dir().join(format!("azmeet-shelf-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a folder");
+    for name in ["1.wav", "10.wav", "9.wav", "10.json", "notes.wav", "2.wav.part"] {
+        std::fs::write(dir.join(name), if name.ends_with("json") { "{\"started_unix_ms\": 1790000000000}" } else { "" }).expect("a file");
+    }
+    let kept = kept_in(&dir);
+    std::fs::remove_dir_all(&dir).expect("gone");
+    let names: Vec<_> = kept.iter().map(|k| k.path.file_name().unwrap().to_string_lossy().into_owned()).collect();
+    assert_eq!(names, ["10.wav", "9.wav", "1.wav"]);
+    assert!(kept[0].title.starts_with("2026-") && kept[1].title == "9", "{kept:?}");
+    assert!(kept_in(&dir).is_empty(), "no folder, no recordings");
+}
