@@ -17,7 +17,7 @@ use azul_storage::{
 };
 use azworkspace_core::{
     connect::NO_OWNER_KEY,
-    networks::{Learned, MemberChange, NetworkKind, NetworkSync},
+    networks::{self, Learned, MemberChange, NetworkKind, NetworkSync, NotYet},
     pages_approve::ApprovePlan,
     pages_backend::{PagesBackend, PagesError},
     pages_net::{DeployPlan, DeploySource, FolderLook, FolderSite, OutputFolder, PageTrouble, SitePages, SitePlan, Smaller, WorkflowFile, WorkflowPlan},
@@ -90,8 +90,10 @@ fn a_change_of_a_network_is_made_in_the_home_of_azproxy_and_nothing_else_is() {
     let members = || Home::new(home.clone()).network("main").unwrap().members;
     let joined = |name: &str| MemberChange::Joined(name.to_string());
     let made = pages.sync_network(&sync("main", &["web1"]), &joined("web1")).expect("made").delivery;
+    assert!(made.notes.iter().any(|note| note.contains("web1 did not say which server list of main it holds")), "{:?}", made.notes);
     // no server answers here: the network is made in the home, and each one is named that has not got the new list
     assert_eq!((made.done, made.missed, members()), (names(&[]), names(&["web1"]), names(&["web1"])));
+    assert_eq!((pages.sent("main"), pages.sent("never-made")), (Ok(networks::Sent::NotYet(NotYet::Other)), Ok(networks::Sent::Yes)));
     // the window does not show web1 and web2, which another computer put in: they stay, and the window is told
     pages.sync_network(&sync("main", &["web1", "web2"]), &joined("web2")).expect("added");
     let changed = pages.sync_network(&sync("main", &["web3"]), &joined("web3")).expect("added");
@@ -133,7 +135,7 @@ fn a_folder_is_not_packed_without_the_owner_key_and_no_key_is_made() {
 #[test]
 fn a_folder_is_read_and_a_site_that_is_not_built_is_refused_before_a_key_is_asked_for() {
     let (dir, _home, keyring, pages) = bench("pages-real-look", &["web1"]);
-    pages.sync_network(&sync("main", &["web1"])).expect("made");
+    pages.sync_network(&sync("main", &["web1"]), &MemberChange::Joined("web1".to_string())).expect("made");
     let sites = dir.path().join("sites");
     let blog = sites.join("blog");
     std::fs::create_dir_all(blog.join("content")).unwrap();

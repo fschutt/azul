@@ -14,7 +14,7 @@ use azworkspace_core::{
     checks::Level,
     fleet::{newer, FleetBackend, FleetError, ListSent, Newest, Reach, ServerSeen, Step, TakeOver},
     mesh::{Machine, UpdateState},
-    networks::NetworkKind,
+    networks::{NetworkKind, NotYet, Sent},
     pages::PagesCtx,
     words::Words,
 };
@@ -768,7 +768,8 @@ pub(crate) fn apply(st: &mut FleetUi, model: &mut Workspace, f: &Facts<'_>, answ
         Answer::Listed { network, result, seen, at } => {
             keep_looks(st, model, seen, at);
             match result {
-                Ok(ListSent { signed, missed, learned }) => {
+                Ok(ListSent { signed, missed, sent, learned }) => {
+                    model.note_sent(NetworkKind::Pages, &network, sent);
                     let learned = model.learn(NetworkKind::Pages, &network, &learned, f.limits);
                     if let Some(words) = &learned {
                         cmds.push(Cmd::Save);
@@ -782,7 +783,12 @@ pub(crate) fn apply(st: &mut FleetUi, model: &mut Workspace, f: &Facts<'_>, answ
                         Words::new("azworkspace-fleet-list-missed").arg("date", date).arg("servers", missed.join(", "))
                     })));
                 }
-                Err(error) => failed(&error, at, &mut cmds),
+                Err(error) => {
+                    if error == FleetError::NobodyAnswers {
+                        model.note_sent(NetworkKind::Pages, &network, Sent::NotYet(NotYet::Silent));
+                    }
+                    failed(&error, at, &mut cmds);
+                }
             }
         }
     }

@@ -4,7 +4,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::{
     fleet::{FleetBackend, FleetError, ListSent, Newest, Node, NodeSeen, Reach, ServerSeen, Standing, Step, TakeOver, Taken, TakenNetwork},
-    networks::Learned,
+    networks::{Learned, Sent},
     words::Words,
 };
 
@@ -279,6 +279,6 @@ impl FleetBackend for FakeFleet {
         let mut state = self.state();
         state.calls.push(format!("list {network}"));
         state.serial += 1;
-        Ok(ListSent { signed: LIST_SIGNED + state.serial, missed: Vec::new(), learned: Learned::default() })
+        Ok(ListSent { signed: LIST_SIGNED + state.serial, missed: Vec::new(), sent: Sent::Yes, learned: Learned::default() })
     }
 }

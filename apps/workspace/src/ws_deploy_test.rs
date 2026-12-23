@@ -353,6 +353,38 @@ fn a_change_that_another_computer_made_is_shown_and_said_and_not_undone() {
     assert!(cmds.iter().any(|cmd| matches!(cmd, Cmd::Save)));
 }
 
+/// While no server answers a removal waits on this computer. The server keeps its access, so the window goes on showing it, and says what it waits for.
+#[test]
+fn a_removal_that_no_machine_heard_of_is_not_shown_as_done() {
+    let (mut model, stage, machines) = world();
+    let f = stage.facts();
+    let main = model.networks_of_kind(NetworkKind::Pages).iter().find(|n| n.name == "main").map(|n| n.id.clone()).expect("main");
+    let shown = |model: &Workspace| model.network_sync(&main).expect("main").members;
+    let everybody = |health: Health| shown(&sample_world().0).iter().for_each(|proxy| machines.set_health(proxy, health));
+    let server = model.network(&main).expect("main").members[0].clone();
+    let take_out = |model: &mut Workspace| {
+        let gone = model.set_network_member(&PagesCtx { actor: f.actor, today: f.today, limits: f.limits }, &main, &server, false).expect("allowed").expect("a change");
+        assert!(!shown(model).contains(&gone));
+        let answer = run(sync_job(model, &stage.backends, &main, MemberChange::Left(gone.clone())).expect("a job"));
+        (gone, apply(&mut DeployUi::default(), model, &f, answer))
+    };
+    everybody(Health::Down);
+    let (gone, cmds) = take_out(&mut model);
+    assert_eq!((said(&cmds), model.network(&main).expect("main").sent), (Some("azworkspace-networks-unsent-silent"), Sent::NotYet(NotYet::Silent)));
+    assert!(shown(&model).contains(&gone) && !shape(&cmds).contains(&"log"));
+    let line = |model: &Workspace| crate::ws_lines::lines(model, 0).into_iter().find(|line| line.id == format!("network:{main}:unsent"));
+    let found = line(&model).expect("a line to look at");
+    assert_eq!((found.source.as_str(), found.fix, found.place), ("main", Some(azworkspace_core::checks::Fix::SendAgain), crate::ws_lines::Place::Network(main.clone())));
+    // they answer again, and nobody sent it yet
+    everybody(Health::Up);
+    let looked = run(look_job(&model, &stage.backends).expect("a look"));
+    apply(&mut DeployUi::default(), &mut model, &f, looked);
+    assert_eq!(line(&model).expect("it still waits").words.key, "azworkspace-networks-unsent");
+    let (gone, cmds) = take_out(&mut model);
+    assert_eq!((said(&cmds), line(&model)), (None, None));
+    assert!(!shown(&model).contains(&gone));
+}
+
 #[test]
 fn the_commands_of_a_sheet_show_a_placeholder_until_the_form_is_filled() {
     let (model, stage, _machines) = world();

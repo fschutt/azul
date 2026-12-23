@@ -14,7 +14,7 @@ use crate::{
     admin_model::{Id, Install, NewServer, Server, ServerRole, Workspace},
     checks::{Check, Level},
     installs::{Program, ProgramRecord},
-    networks::{valid_name, Learned, NetworkKind},
+    networks::{valid_name, Learned, NetworkKind, Sent},
     pages::PagesCtx,
     ssh_keys::KeyRef,
     words::{Outcome, Words},
@@ -240,6 +240,8 @@ pub enum FleetError {
     NeedsNewer,
     /// The server did not answer.
     Unreachable,
+    /// No server of the network answered, so no list was signed: the change waits on this computer.
+    NobodyAnswers,
     /// The call was refused, with its own words.
     Refused(Words),
     /// Anything else; the text is for the activity list.
@@ -255,6 +257,7 @@ impl FleetError {
             FleetError::NoKey => Words::new("azworkspace-fleet-no-key"),
             FleetError::NeedsNewer => Words::new("azworkspace-fleet-needs-newer"),
             FleetError::Unreachable => Words::new("azworkspace-fleet-unreachable"),
+            FleetError::NobodyAnswers => Words::new("azworkspace-networks-unsent-silent"),
             FleetError::Refused(words) => words.clone(),
             FleetError::Failed(_) => Words::new("azworkspace-fleet-failed"),
         }
@@ -359,7 +362,7 @@ pub trait FleetBackend: Send + Sync {
     ///
     /// # Errors
     ///
-    /// A [`FleetError`]: there is no list.
+    /// [`FleetError::NobodyAnswers`], or another [`FleetError`]: there is no list.
     fn publish_list(&self, network: &str, shown: &[String]) -> Result<ListSent, FleetError>;
 }
 
@@ -370,6 +373,8 @@ pub struct ListSent {
     pub signed: u64,
     /// The servers that did not take it.
     pub missed: Vec<String>,
+    /// Whether a server has it now.
+    pub sent: Sent,
     pub learned: Learned,
 }
 
