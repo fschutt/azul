@@ -27,3 +27,4 @@ space-kit   | 200 | -       | -p azlin-space-kit
 linkkit     | 8 | -       | -p azlin-linkkit
 linkpass    | 5 | -       | -p azlin-linkpass
 secrets     | 36 | -       | -p azlin-secrets
+mesh        | 89 | -       | -p azlin-mesh --features tokio --lib
