@@ -6,6 +6,7 @@ import sys
 for name in ("proxy", "app", "azci", "mail"):
     path = os.path.join(sys.argv[1], name + ".jsonl")
     if not os.path.exists(path):
+        print(f"\n### {name}\n\nNo result: this suite did not run.")
         continue
     print(f"\n### {name}\n\n| Test | Promise | Expected | Measured | Verdict |\n|---|---|---|---|---|")
     with open(path) as f:

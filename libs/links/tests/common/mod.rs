@@ -7,6 +7,10 @@
 
 #![allow(dead_code)]
 
+#[path = "../../../../scripts/ci/leave_out.rs"]
+mod leave_out;
+
+use leave_out::{leave_out, Needs};
 use std::fs;
 use std::path::PathBuf;
 
@@ -48,7 +52,7 @@ pub fn plan_text() -> Option<String> {
                 "AZLIN_PLAN_MD is set but {} cannot be read: {error}",
                 path.display()
             );
-            eprintln!("SKIPPED: plan not present");
+            leave_out(Needs::Plan, "azul-apps is not beside this checkout");
             None
         }
     }

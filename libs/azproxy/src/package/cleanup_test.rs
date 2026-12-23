@@ -1,5 +1,9 @@
 //! Every secret here is made at run time from pieces, and every repository is made by the test. None of them was ever real.
 
+#[path = "../../../../scripts/ci/leave_out.rs"]
+mod leave_out;
+
+use leave_out::{leave_out, Needs};
 use std::{os::unix::fs::PermissionsExt, process::Command};
 
 use super::*;
@@ -114,7 +118,7 @@ fn history_text(repo: &Path) -> String {
 #[test]
 fn the_filter_branch_commands_clean_a_generated_repository() {
     if Command::new("perl").arg("-e1").status().map_or(true, |status| !status.success()) {
-        eprintln!("perl is not on this computer: the run of the fallback is left out");
+        leave_out(Needs::Perl, "perl does not start");
         return;
     }
     let (dir, token, env_value, readme_value) = leaky_repo("pkg-cleanup-run");

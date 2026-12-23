@@ -1351,6 +1351,8 @@ pub fn install_panic_hook() {
                     )
                     .unwrap_or_else(|_| serde_json::json!([])),
                     "document_size": doc_size,
+                    // Whose style files change the look (`azul_css::rice`): names, no paths.
+                    "style_files": azul_css::rice::loaded_file_names(),
                     "system": {
                         "cpu_model": sys.cpu_model,
                         "cpu_count": sys.cpu_count,

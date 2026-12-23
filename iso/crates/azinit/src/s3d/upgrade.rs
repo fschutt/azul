@@ -132,8 +132,7 @@ pub(crate) async fn gate(node: &Node) -> Result<(), String> {
         )?;
         for s in current
             .map
-            .servers
-            .iter()
+            .members()
             .filter(|s| u64::from(s.id) != node.node_id)
         {
             match node.cluster.ping(u64::from(s.id)).await {
@@ -277,7 +276,7 @@ pub const MAINTENANCE_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs:
 /// on, where the others would otherwise count it down (at one server nothing else could count it
 /// or rebuild for it).
 pub fn needs_maintenance(map: &azlin_proto::placement::ClusterMap) -> bool {
-    map.servers.len() > 1
+    map.members().count() > 1
 }
 
 /// Sets this server's maintenance flag before it goes down for its upgrade, where the map needs
@@ -1169,13 +1168,14 @@ mod tests {
     /// server is the whole cluster, with nobody to count it down or rebuild for it.
     #[test]
     fn the_gate_puts_a_server_into_maintenance_from_two_servers_on() {
-        use azlin_proto::placement::map::{ClusterMap, Rule, Server};
+        use azlin_proto::placement::map::{ClusterMap, Rule, Server, ServerState};
         let mut m = ClusterMap::first("eu1", Rule::ONE_SERVER, 0);
         let server = |id: u32| Server {
             id,
             dc: 1,
             name: format!("s{id}"),
             sign_pubkey: String::new(),
+            state: Default::default(),
             cluster_addr: String::new(),
             public_url: String::new(),
         };
@@ -1183,6 +1183,8 @@ mod tests {
         assert!(!needs_maintenance(&m));
         m.servers.push(server(2));
         assert!(needs_maintenance(&m));
+        m.servers[0].state = ServerState::Removed;
+        assert!(!needs_maintenance(&m), "the other one was removed");
         const { assert!(MAINTENANCE_SECS.to_i64() >= 600, "longer than a reboot") };
     }
 

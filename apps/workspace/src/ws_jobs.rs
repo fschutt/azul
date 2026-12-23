@@ -50,11 +50,21 @@ use crate::{
     ws_onboard::Quick,
 };
 
+/// What becomes of the file of a shared workspace (`team_file`) with a save.
+#[derive(Clone)]
+pub(crate) enum TeamSave {
+    Write(Box<azworkspace_core::team_file::TeamFile>),
+    /// Its owner gave the list up.
+    Forget,
+    /// This window knows nothing of it.
+    Leave,
+}
+
 /// One piece of work.
 #[derive(Clone)]
 pub(crate) enum WsJob {
-    /// Write the workspace to `dir`.
-    Save { dir: PathBuf, workspace: Box<Workspace> },
+    /// Write the workspace to `dir`, and the state of the list that it is shared by.
+    Save { dir: PathBuf, workspace: Box<Workspace>, team: TeamSave },
     /// Find out who looks after the names of `domain` and whether the provider takes our lines.
     Discover { domain: String, services: Services },
     /// Look up who keeps the DNS of the domain the user typed and who sold it (`typed` is what was
@@ -170,6 +180,7 @@ pub(crate) enum WsJob {
     Times(Box<crate::ws_times::Job>),
     Recovery(Box<crate::ws_recovery::Job>),
     Account(Box<crate::ws_accounts::Job>),
+    Team(Box<crate::ws_team_work::Job>),
     /// Look at the steps of the install on the server, change nothing.
     LookInstall { server: String, target: Target, domain: String, services: Services },
     /// Do one step of the install again (a press of "Apply this step" or "Put it back").
@@ -242,6 +253,7 @@ impl WsJob {
             WsJob::Times(_) => "times",
             WsJob::Recovery(_) => "recovery",
             WsJob::Account(_) => "account",
+            WsJob::Team(_) => "team",
             WsJob::Monitor(_) => "monitor",
             WsJob::LookInstall { .. } => "look-install",
             WsJob::ApplyStep { .. } => "apply-step",
@@ -348,6 +360,7 @@ pub(crate) enum WsResult {
     Times(Box<crate::ws_times::Answer>),
     Recovery(crate::ws_recovery::Answer),
     Account(Box<crate::ws_accounts::Answer>),
+    Team(crate::ws_team_work::Answer),
     /// One step of the install began, ended or stopped (sent while the job still runs).
     InstallStep { server: String, step: StepId, status: StepStatus },
     /// The install ended; `install` is what the steps came to.
@@ -627,7 +640,12 @@ fn keep_releases(path: &std::path::Path, cache: &ReleaseCache) {
 #[allow(clippy::too_many_lines)] // one match: a job, its work
 pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResult)) -> WsResult {
     match job {
-        WsJob::Save { dir, workspace } => WsResult::Saved(admin_model::save(&dir, &workspace, limits)),
+        // The workspace first: it has the state of the other file (`team_file`).
+        WsJob::Save { dir, workspace, team } => WsResult::Saved(admin_model::save(&dir, &workspace, limits).and_then(|()| match team {
+            TeamSave::Write(file) => azworkspace_core::team_file::save(&dir, &file),
+            TeamSave::Forget => azworkspace_core::team_file::forget(&dir),
+            TeamSave::Leave => Ok(()),
+        })),
         WsJob::Discover { domain, services } => {
             let dns = services.discovery_dns();
             let result = domain_connect::discover(dns.as_ref(), services.http.as_ref(), &domain, Service::MailStalwart, limits);
@@ -787,6 +805,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::Times(job) => WsResult::Times(Box::new(crate::ws_times::run(*job))),
         WsJob::Recovery(job) => WsResult::Recovery(crate::ws_recovery::run(*job)),
         WsJob::Account(job) => WsResult::Account(Box::new(crate::ws_accounts::run(&job, limits))),
+        WsJob::Team(job) => WsResult::Team(crate::ws_team_work::run(*job)),
         WsJob::Databases(job) => WsResult::Databases(Box::new(crate::ws_databases::run(*job))),
         WsJob::Access(job) => WsResult::Access(Box::new(crate::ws_access::run(*job, &mut |answer| emit(WsResult::Access(Box::new(answer)))))),
         WsJob::LookInstall { server, target, domain, services } => {
@@ -1110,6 +1129,7 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
         WsResult::Times(answer) => crate::ws_host_times::apply(ws, *answer),
         WsResult::Recovery(answer) => crate::ws_recovery::apply(ws, answer),
         WsResult::Account(answer) => crate::ws_accounts::apply(ws, *answer),
+        WsResult::Team(answer) => crate::ws_team::apply(ws, answer),
         WsResult::Databases(answer) => crate::ws_host_databases::apply(ws, *answer),
         WsResult::Access(answer) => crate::ws_access::apply(ws, *answer),
         WsResult::InstallLooked { server, result, at, .. } => {
@@ -1358,7 +1378,10 @@ fn hold_back(ws: &mut Ws, next: &mut Next) {
 
 /// Puts an answer into the window, and says what follows it: behind the page that signs in only what may follow there ([`hold_back`]).
 pub(crate) fn settle(ws: &mut Ws, result: WsResult) -> Next {
+    let is_list = matches!(result, WsResult::Team(_));
     let mut next = apply(ws, result);
+    // What other work changed goes to the others too. What came from them does not go back.
+    ws.team.changed |= next.save && !is_list;
     if ws.login.shown() {
         hold_back(ws, &mut next);
     }
@@ -1379,7 +1402,7 @@ pub(crate) fn answered(ws: &mut Ws, turn: Option<u64>, result: WsResult) -> Next
         // the window went on without it already
         || matches!(&result, WsResult::Login(answer) if answer.stop.is_set())
         || matches!(&result, WsResult::Account(answer) if answer.is_stopped());
-    if !progress && !matches!(result, WsResult::Saved(_) | WsResult::InstallStep { .. } | WsResult::Monitor(_) | WsResult::Runs(_) | WsResult::Ci(_)) {
+    if !progress && !matches!(result, WsResult::Saved(_) | WsResult::InstallStep { .. } | WsResult::Monitor(_) | WsResult::Runs(_) | WsResult::Team(_) | WsResult::Ci(_)) {
         ws.running = ws.running.saturating_sub(1);
     }
     let next = if turn.is_none_or(|turn| turn == ws.turn) {

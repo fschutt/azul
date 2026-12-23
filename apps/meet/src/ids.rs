@@ -142,6 +142,12 @@ pub const ROOM_COPY: AzString = AzString::from_const_str("__azmeet_room_copy");
 pub const MY_CODE: AzString = AzString::from_const_str("__azmeet_my_code");
 /// The members, and the devices knocking.
 pub const MEMBERS: AzString = AzString::from_const_str("__azmeet_members");
+/// The devices listed as members that this app does not accept.
+pub const NOT_ACCEPTED: AzString = AzString::from_const_str("__azmeet_not_accepted");
+/// What a room says over its message field, and its buttons.
+pub const ROOM_LINES: AzString = AzString::from_const_str("__azmeet_room_lines");
+pub const SEND_AGAIN: AzString = AzString::from_const_str("__azmeet_send_again");
+pub const REGISTER_AGAIN: AzString = AzString::from_const_str("__azmeet_register_again");
 pub const KNOCKS: AzString = AzString::from_const_str("__azmeet_knocks");
 /// "Admit" / "Verified" beside a device are this, then the device id's first 16 characters.
 pub const ADMIT_PREFIX: &str = "__azmeet_admit_";

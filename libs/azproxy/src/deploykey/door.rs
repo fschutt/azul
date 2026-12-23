@@ -39,7 +39,7 @@ use serde_json::{json, Value};
 
 use super::{
     list,
-    take::{self, Done, Use, NUMBER_ROOM},
+    take::{self, Done, Shown, Use, NUMBER_ROOM},
     ticket::{self, Do, Signed, FRESH_SECONDS},
 };
 use crate::{
@@ -72,6 +72,8 @@ const TICKET_SECONDS: u64 = 4;
 pub const QUIET: Duration = Duration::from_millis(25);
 /// The longest an upload may take, whatever its size.
 const LONGEST: Duration = Duration::from_secs(3_600);
+/// How long an answer waits for the pages that the server makes before it goes live with a version. The other side is patient for longer.
+const MAKES_PAGES: Duration = Duration::from_secs(crate::kept::deploy::MOST_WAIT.as_secs() + 20);
 /// The seconds that the door stays shut after a start when no other server answers.
 pub const LONGEST_SILENCE: u64 = 600;
 /// The most lines for the log that wait.
@@ -383,7 +385,7 @@ impl Upload<'_> {
             return Ok(answer(
                 200,
                 &json!({
-                    "v": 1, "site": keys.site, "key": key.name, "may": key.may.word(), "until": key.until, "next": next,
+                    "v": 1, "server": crate::control::proxy_fingerprint(&Store::new(self.site.proxy_root()))?, "site": keys.site, "key": key.name, "may": key.may.word(), "until": key.until, "next": next,
                     "site_id": live.as_ref().map(|live| hex(&live.site_id)), "live": live.as_ref().map(|live| live.version),
                 }),
                 now,
@@ -396,7 +398,7 @@ impl Upload<'_> {
         if ticket.version > next.saturating_add(NUMBER_ROOM) {
             return Err(refuse("deploy-number", format!("the version has the number {} and the next one is {next}", ticket.version)));
         }
-        let Some(_running) = self.uploads.start(&keys.site, &key.id) else {
+        let Some(running) = self.uploads.start(&keys.site, &key.id) else {
             let mut response = no(503, "deploy-busy", "another upload runs: try again in a moment", now);
             response.headers.push(("Retry-After", "10".to_string()));
             return Ok(response);
@@ -410,6 +412,8 @@ impl Upload<'_> {
         }
         let done = take::take_in(self.site, self.door.limits, now, &file.0, self.signed)?;
         drop(file);
+        // The version is there: while this answer waits for its pages, others may upload.
+        drop(running);
         Ok(answer(200, &self.said(done, next), now))
     }
 
@@ -439,16 +443,17 @@ impl Upload<'_> {
 
     fn said(&self, done: Done, next: u64) -> Value {
         let version = self.signed.ticket.version;
-        // "live" is said once the server answers with it.
+        // "live" is said once the server answers with it, also of a version that came from another server a moment ago.
         let answers = match done {
-            Done::Live => match serving::wait_for(self.site, version, Duration::from_secs(serving::WAIT_SECONDS)) {
-                serving::Taken::Prepares => "prepares",
-                serving::Taken::NotYet => "soon",
-                _ => "now",
+            Done::Live | Done::Same => match serving::wait_ready(self.site, version, Duration::from_secs(serving::WAIT_SECONDS), MAKES_PAGES) {
+                serving::Taken::Answers => Shown::Now,
+                serving::Taken::Prepares => Shown::Prepares,
+                serving::Taken::NotYet => Shown::Soon,
+                serving::Taken::NoServer => Shown::NoServer,
             },
-            _ => "now",
+            Done::Preview | Done::Waits => Shown::Now,
         };
-        json!({"v": 1, "did": done.word(), "version": version, "answers": answers, "next": next.max(version.saturating_add(1))})
+        json!({"v": 1, "did": done.word(), "version": version, "answers": answers.word(), "next": next.max(version.saturating_add(1))})
     }
 }
 

@@ -545,6 +545,9 @@ mod instance {
         let ssh = Scripted::new(1).answering(vec![output(0, "STAGE=ok\n", ""), output(0, "AZ-RC=0\nAZ-NOTE=accepted: version 1 is live (4 files)\nAZ-STATE=changed\n", "")]);
         pin(&home.known_hosts(), &ssh.key).unwrap();
         push_remote(&ssh, &home, "web", Some("pages.test"), &file, &[], 1 << 28, crate::push::Put::AsSet, &mut SeqRng::new(&[0x11; 16]), &mut Vec::new(), &mut Vec::new()).unwrap();
+        // It went to one site, whatever other hosts the file has.
+        let known = |site: &str| crate::visitor::known::of(&home, site).unwrap();
+        assert_eq!((known("pages.test"), known(crate::fixtures::HOST)), (Some(crate::visitor::known::Known::Out), None));
         let sent = &ssh.scripts()[1];
         assert!(sent.contains("ROOT='/var/lib/azproxy-two'\n") && sent.contains("runuser -u azproxy-two --") && sent.contains("--config /etc/azproxy/azproxy-two.conf"), "{sent}");
     }

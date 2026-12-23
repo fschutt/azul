@@ -1,3 +1,7 @@
+#[path = "../../../scripts/ci/leave_out.rs"]
+mod leave_out;
+
+use leave_out::{leave_out, Needs};
 use super::*;
 use std::os::unix::net::UnixStream;
 
@@ -59,7 +63,7 @@ fn a_client_gets_a_signed_entry_from_a_signer_on_a_socket_with_modes_0700_and_06
     std::fs::create_dir_all(&base).unwrap();
     let socket = base.canonicalize().unwrap().join("run").join("signer.sock");
     if socket.as_os_str().len() > 100 {
-        eprintln!("skipped: the path of a unix socket is limited to about 104 bytes and {} is longer", socket.display());
+        leave_out(Needs::ShortPath, &format!("{} is too long for a unix socket", socket.display()));
         return;
     }
     let signing = Signing::generate().unwrap();
@@ -116,7 +120,7 @@ fn the_signer_answers_three_bad_requests_on_three_connections_and_then_signs() {
     std::fs::create_dir_all(&base).unwrap();
     let socket = base.canonicalize().unwrap().join("run").join("signer.sock");
     if socket.as_os_str().len() > 100 {
-        eprintln!("skipped: the path of a unix socket is limited to about 104 bytes and {} is longer", socket.display());
+        leave_out(Needs::ShortPath, &format!("{} is too long for a unix socket", socket.display()));
         return;
     }
     let signing = Signing::generate().unwrap();

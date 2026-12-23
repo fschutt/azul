@@ -9,8 +9,11 @@
 # PROOF_PACK=1                  also write the app and its library as target/proof/azmeet-<os>-<arch>.tar.gz
 # PROOF_BIN=<AzMeet>            run a binary that is already built (macOS: the library next to it) and build nothing
 #
+# A build that fails ends the run: the program of an earlier build in target/ is never the one that is proved.
+#
 # The unit tests of the pieces the proof reads (the audio probe, the call report) run in the gate (wp_a_gate.sh test AzMeet).
 set +e
+set -o pipefail
 out=target/proof
 mkdir -p "$out"
 phases="${PROOF_PHASES:-two,peerchat,mesh}"
@@ -21,14 +24,18 @@ if [ -n "${PROOF_BIN:-}" ]; then
 else
   profile=(); dir=debug
   if [ -n "${PROOF_RELEASE:-}" ]; then profile=(--release); dir=release; fi
-  cargo build "${profile[@]}" -p azul-dll --features build-dll,test-hooks 2>&1 | tail -3
+  cargo build ${profile[@]+"${profile[@]}"} -p azul-dll --features build-dll,test-hooks 2>&1 | tail -3 || { echo "=== the library does not build"; exit 1; }
   link=$(mktemp -d)
   case "$(uname -s)" in
     Darwin) cp target/$dir/libazul.dylib "$link/" ;;
     *) cp target/$dir/libazul.so "$link/" ;;
   esac
   export AZ_LINK_PATH="$link"
-  cargo build "${profile[@]}" -p azlin-meet 2>&1 | grep -E "^(error|warning: unused)|-->|Finished" | head -40
+  # the lines go to a file first: a grep that finds nothing, or a head that has enough, is no failed build
+  cargo build ${profile[@]+"${profile[@]}"} -p azlin-meet > "$out/build.txt" 2>&1
+  built=$?
+  grep -E "^(error|warning: unused)|-->|Finished" "$out/build.txt" | head -40
+  [ "$built" = 0 ] || { echo "=== AzMeet does not build (exit $built)"; exit 1; }
   export LD_LIBRARY_PATH="$link${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
   export DYLD_LIBRARY_PATH="$link${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
   bin="$PWD/target/$dir/AzMeet"
@@ -57,7 +64,7 @@ python3 -c "import cryptography; print('cryptography', cryptography.__version__)
 case ",$phases," in
   *,relay,*)
     # iroh's own relay, as scripts/iroh_relay_dev.py builds it (the version the workspace runs)
-    cargo install iroh-relay@1.2.0 --locked --features server --root "$HOME/.cache/azul/iroh-relay" 2>&1 | tail -3
+    cargo install iroh-relay@1.2.0 --locked --features server --root "$HOME/.cache/azul/iroh-relay" 2>&1 | tail -3 || { echo "=== the relay does not build"; exit 1; }
     ;;
 esac
 

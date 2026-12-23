@@ -763,6 +763,7 @@ fn node(id: i64, block_id: i64, ipv4: Option<&str>) -> azlin_proto::control::Nod
         slot: id as u32,
         name: format!("n{id}"),
         sign_pubkey: String::new(),
+        mesh_id: String::new(),
         box_pubkey: String::new(),
         cluster_addr: String::new(),
         public_url: format!("https://n{id}.s3-trial.azlin.io"),

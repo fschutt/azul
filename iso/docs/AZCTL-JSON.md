@@ -640,7 +640,7 @@ device token), and the opt-in client error counts.
 
 ```json
 {"contract":1,"command":"node list","env":"dev","at":1759900000,
- "nodes":[{"id":1,"name":"n1","block_id":1,"slot":0,"sign_pubkey":"...","box_pubkey":"...",
+ "nodes":[{"id":1,"name":"n1","block_id":1,"slot":0,"sign_pubkey":"...","mesh_id":"...","box_pubkey":"...",
    "cluster_addr":"127.0.0.1:17001","public_url":"http://127.0.0.1:9001","desired_release":null,
    "created_at":1759000000,"ipv4":"127.0.0.1","ipv6":null,"site":null,"target":null,
    "release":"v0.1.0","ready":true,"reported_at":1759899996,"heartbeat_age_secs":4}]}

@@ -218,6 +218,8 @@ pub enum StatementState {
     Pending,
     Approved,
     Disabled,
+    /// The list of the server leaves it out: it runs for nobody, whatever the owner says of it.
+    Refused,
 }
 
 impl StatementState {
@@ -228,6 +230,7 @@ impl StatementState {
             StatementState::Pending => "azworkspace-databases-stmt-pending",
             StatementState::Approved => "azworkspace-databases-stmt-approved",
             StatementState::Disabled => "azworkspace-databases-stmt-disabled",
+            StatementState::Refused => "azworkspace-databases-stmt-refused",
         }
     }
 }

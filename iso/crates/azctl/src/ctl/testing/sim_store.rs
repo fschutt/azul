@@ -424,6 +424,7 @@ fn stage_map(stage: u8, keys: &BTreeMap<ServerId, SigningKey>) -> ClusterMap {
                 dc: d,
                 name: format!("s{sid}"),
                 sign_pubkey: pubkey,
+                state: Default::default(),
                 cluster_addr: format!("10.0.{d}.{sid}:7000"),
                 public_url: String::new(),
             });

@@ -22,7 +22,8 @@ create table nodes (
   block_id integer not null references blocks(id),
   slot integer not null,                -- 0..k+m-1
   name text not null,
-  sign_pubkey text not null,            -- Ed25519 (identity, internal mTLS)
+  sign_pubkey text not null,            -- Ed25519 (its identity: the admin port, what it signs)
+  mesh_id text not null default '',     -- the digest of its signing keys on the links to the other servers (libs/mesh); '': it gets no link
   box_pubkey text not null,             -- X25519 (receives the sealed block key)
   cluster_addr text not null,           -- host:port for internal RPC
   public_url text not null,             -- direct URL for client-side failover
@@ -35,7 +36,7 @@ create table nodes (
   version integer not null default 0,   -- AZLINSEC17: signed; a node refuses an older one (a replay)
   sig text,                             -- a token-master generation's signature (rowsig.rs)
   unique(block_id, slot));
-insert into nodes(id, block_id, slot, name, sign_pubkey, box_pubkey, cluster_addr, public_url, ipv4, ipv6, desired_release, site, profile, datacenter, created_at, version, sig) select id, block_id, slot, name, sign_pubkey, box_pubkey, cluster_addr, public_url, ipv4, ipv6, desired_release, site, profile, datacenter, created_at, version, sig from nodes_v2;
+insert into nodes(id, block_id, slot, name, sign_pubkey, mesh_id, box_pubkey, cluster_addr, public_url, ipv4, ipv6, desired_release, site, profile, datacenter, created_at, version, sig) select id, block_id, slot, name, sign_pubkey, mesh_id, box_pubkey, cluster_addr, public_url, ipv4, ipv6, desired_release, site, profile, datacenter, created_at, version, sig from nodes_v2;
 drop table nodes_v2;
 alter table canary_runs rename to canary_runs_v2;
 create table canary_runs (         -- azctl canary: one row per round and bucket; kept 30 days

@@ -35,6 +35,7 @@ fn map_of(rule: Rule, dcs: &[&[u32]]) -> ClusterMap {
                 dc,
                 name: format!("s{server_id}"),
                 sign_pubkey: format!("key{server_id}"),
+                state: Default::default(),
                 cluster_addr: format!("10.0.0.{server_id}:9100"),
                 public_url: String::new(),
             });
@@ -371,6 +372,7 @@ fn the_picture_marks_new_changed_leaving_and_gone_things() {
             dc: dc2,
             name: "s9".into(),
             sign_pubkey: "key9".into(),
+            state: Default::default(),
             cluster_addr: "10.0.0.9:9100".into(),
             public_url: String::new(),
         },
@@ -507,6 +509,7 @@ fn a_new_server_is_one_line_with_its_datacenter_disks_and_size() {
             dc: 1,
             name: "s2".into(),
             sign_pubkey: "key2".into(),
+            state: Default::default(),
             cluster_addr: "10.0.0.2:9100".into(),
             public_url: String::new(),
         },

@@ -16,7 +16,7 @@
 
 pub mod network;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -184,6 +184,20 @@ pub(crate) enum Membership {
     Read(BTreeMap<u64, String>),
     /// No membership was read: nothing is asked, no kept word is dropped, no gate opens.
     Unread(Unread),
+}
+
+/// Who votes in the group ([`RaftNode::voters`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Voters {
+    /// Each of these sets decides by its own majority: one, or the old and the new one while the voters are being changed.
+    Are(Vec<BTreeSet<u64>>),
+    /// A core runs and knows of no voters, and this node was in no group before: a new one that no leader has added yet.
+    Newcomer,
+    /// A core runs and knows of no voters, though this node was in a group, or may have been: its log is lost, or the core has started
+    /// just now and has not said them yet.
+    NotSaid,
+    /// No core runs here, so nobody was asked.
+    NoCore,
 }
 
 /// Why no membership was read ([`Membership::Unread`]).
@@ -988,6 +1002,32 @@ impl RaftNode {
         )
     }
 
+    /// The voters of the group as this node's core holds them now. `earlier` is what the data disks said when this node started
+    /// ([`earlier_group`]): it tells a new node from one that lost its log.
+    pub fn voters(&self, earlier: &Earlier) -> Voters {
+        let Some(raft) = self.handle() else {
+            return Voters::NoCore;
+        };
+        // the watch's guard is let go at the end of the statement
+        let config = raft.metrics().borrow().membership_config.clone();
+        let sets = config.membership().get_joint_config().clone();
+        if !sets.iter().all(BTreeSet::is_empty) {
+            return Voters::Are(sets);
+        }
+        match earlier {
+            Earlier::Never => Voters::Newcomer,
+            Earlier::Was(_) | Earlier::Unknown(_) => Voters::NotSaid,
+        }
+    }
+
+    /// Whether this node's core knows who votes, whatever its disks said at the start.
+    pub fn knows_voters(&self) -> bool {
+        match self.voters(&Earlier::Never) {
+            Voters::Are(_) => true,
+            Voters::Newcomer | Voters::NotSaid | Voters::NoCore => false,
+        }
+    }
+
     /// Whether a core runs here: a node whose start failed has none until it starts again.
     pub fn has_core(&self) -> bool {
         self.handle().is_some()
@@ -1447,7 +1487,7 @@ mod tests {
             86_400,
         );
         network::Factory {
-            client: Arc::new(crate::s3d::cluster::Client::new(Arc::new(control), None).unwrap()),
+            client: Arc::new(crate::s3d::cluster::Client::new(Arc::new(control), None)),
             sends: network::SnapshotSends::new(Arc::new(
                 crate::s3d::pg::budget::Budgets::unlimited(),
             )),

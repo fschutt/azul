@@ -201,7 +201,12 @@ impl Ws {
     /// ([`azworkspace_core::admin_model::Workspace::known_as`]). Empty while nobody is signed in.
     pub(crate) fn actor(&self) -> String {
         if self.has_sign_in() {
-            return self.login.signed_in_id().map_or_else(String::new, |account| self.workspace.known_as(account));
+            let Some(account) = self.login.signed_in_id() else { return String::new() };
+            // In a workspace that several people have the signed list says who he is, by the key of his member.
+            return match &self.team.file {
+                Some(_) => self.team_me().map(|(address, _)| if address.is_empty() { self.workspace.known_as(account) } else { address }).unwrap_or_default(),
+                None => self.workspace.known_as(account),
+            };
         }
         // The samples, the pictures and the tests have no account: the one named, else the first owner, else the first admin, else the maker.
         if let Some(named) = &self.groups_ui.actor {
@@ -246,6 +251,9 @@ impl Ws {
 
     /// The role of the actor in the workspace.
     pub(crate) fn actor_role(&self) -> Option<Role> {
+        if self.team.file.is_some() && self.has_sign_in() {
+            return self.team_me().filter(|_| !self.login.shown()).map(|(_, role)| role);
+        }
         self.workspace.acting_role(&self.actor())
     }
 

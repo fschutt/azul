@@ -30,6 +30,8 @@ use super::check::Catalog;
 use super::members::{Members, ReadFail};
 use super::plan::View;
 use super::stray::Refusing;
+use crate::s3d::cluster::wrote::Others;
+use crate::s3d::cluster::Wrote;
 use crate::s3d::ec::{self, Layout};
 
 /// A chunk whose newest shard is younger than this is left to its writer: a writer stays at each
@@ -724,21 +726,26 @@ async fn rebuild(
         } else {
             cx.budgets.link(len).await;
         }
-        match cx.members.put_to(req, Bytes::copy_from_slice(bytes)).await {
-            Ok(_) => {
+        match cx.members.put(req, Bytes::copy_from_slice(bytes)).await {
+            Wrote::Stored(_) => {
                 out.written = out.written.saturating_add(1);
                 out.bytes = out.bytes.saturating_add(len.get());
             }
-            Err(f) => {
-                // the home takes no shard now: the chunks after this one leave it alone, unread
-                if f.refuses {
-                    cx.refusing
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .insert(home);
+            Wrote::NotStored(why) => {
+                match why.others() {
+                    Others::MayGo => {}
+                    // the chunks after this one leave the home alone, unread
+                    Others::RefusedToo => {
+                        cx.refusing
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .insert(home);
+                    }
                 }
-                out.errors.push(f.why);
+                out.errors.push(format!("disk {home}: {why}"));
             }
+            // the next pass looks whether it is there
+            Wrote::NotKnown(how) => out.errors.push(format!("disk {home}: {how}")),
         }
     }
     Ok(out)
