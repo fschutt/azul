@@ -2,11 +2,17 @@
 //!
 //! No public relay and no DNS or pkarr lookup (the preset `Minimal`, not iroh's `N0`): those hand the ids of the machines and
 //! when they talk to a third party. A relay is asked only when the person named one in `ci.toml` (`[mesh] relay`).
+//!
+//! The TLS 1.3 of QUIC takes a hybrid key exchange and no other (`azlin_tls::quic`), towards a relay as well: one that offers only a classical key exchange is
+//! not reached.
 
 use std::{
     net::{Ipv4Addr, Ipv6Addr, SocketAddr},
     str::FromStr,
+    sync::Arc,
 };
+
+use azlin_mesh::me::PROTOCOL;
 
 use iroh::{
     address_lookup::{self, AddressLookup, EndpointInfo, UserData},
@@ -17,7 +23,8 @@ use iroh_mdns_address_lookup::MdnsAddressLookup;
 
 use super::{
     keys::Identity,
-    limits::{ALPN, BOX_TAG, CONNECT_TIMEOUT, MDNS_SERVICE},
+    limits::{BOX_TAG, CONNECT_TIMEOUT, MDNS_SERVICE},
+    stranger,
     util::s,
 };
 
@@ -92,7 +99,10 @@ pub async fn bind_announcing(identity: &Identity, relay: Option<&str>, port: Opt
 }
 
 async fn bind_on(identity: &Identity, relay: Option<&str>, lan: Lan, port: Option<u16>, tag: Option<String>) -> Result<Bound, String> {
-    let mut builder = Endpoint::builder(presets::Minimal).secret_key(identity.secret.clone()).alpns(vec![ALPN.to_vec()]);
+    let mut builder = Endpoint::builder(presets::Minimal)
+        .secret_key(identity.secret.clone())
+        .crypto_provider(Arc::new(azlin_tls::quic::quic_provider()))
+        .alpns(vec![PROTOCOL.to_vec(), stranger::ALPN.to_vec()]);
     if let Some(port) = port {
         builder = builder
             .bind_addr((Ipv4Addr::UNSPECIFIED, port))
@@ -138,14 +148,14 @@ pub fn port_of(endpoint: &Endpoint) -> Option<u16> {
     endpoint.bound_sockets().iter().find(|socket| socket.is_ipv4()).map(SocketAddr::port)
 }
 
-/// Dials a box by its id; `hints` are addresses it was seen at (the local network's search finds it again when they are
+/// Dials a machine by the id of its endpoint, for the words of `protocol` (`azlin_mesh::me::PROTOCOL` or [`stranger::ALPN`]); `hints` are addresses it was seen at (the local network's search finds it again when they are
 /// old). Gives up after [`CONNECT_TIMEOUT`].
-pub async fn connect(endpoint: &Endpoint, id: EndpointId, hints: &[SocketAddr]) -> Result<Connection, String> {
+pub async fn connect(endpoint: &Endpoint, id: EndpointId, hints: &[SocketAddr], protocol: &[u8]) -> Result<Connection, String> {
     let mut addr = EndpointAddr::new(id);
     for hint in hints {
         addr = addr.with_ip_addr(*hint);
     }
-    match tokio::time::timeout(CONNECT_TIMEOUT, endpoint.connect(addr, ALPN)).await {
+    match tokio::time::timeout(CONNECT_TIMEOUT, endpoint.connect(addr, protocol)).await {
         Ok(Ok(conn)) => Ok(conn),
         Ok(Err(why)) => Err(format!("could not connect: {why}")),
         Err(_) => Err(format!("no answer within {} seconds", CONNECT_TIMEOUT.as_secs())),

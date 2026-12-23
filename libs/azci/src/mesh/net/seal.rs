@@ -1,10 +1,10 @@
-//! The secrets of a job on their way to the machine that runs it. The connection is iroh's, whose key exchange is classical, so the
-//! secrets are sealed once more, with the suite of the mesh (a post-quantum and a classical key exchange together):
+//! The secrets of a job on their way to the machine that runs it. The link is encrypted with a hybrid key exchange already; the
+//! secrets are sealed once more, to a key of this one job, so that they open for this job on this machine and nowhere else, whatever comes of the link:
 //!
 //! ```text
-//! sender -> machine   {"t":"seal-key","n":"<nonce>"}
-//! machine -> sender   {"t":"seal-key","key":{..},"sig":"<signature by the key of the machine in the list of members>"}
-//! sender -> machine   the job, whose signed body names the key and the digest of the sealed bytes; the sealed bytes beside it
+//! sender -> machine   Ask::SealKey   a nonce
+//! machine -> sender   Said::SealKey  the key and the signature of the machine
+//! sender -> machine   the job, whose signed body names the key and the digest of the sealed bytes; the sealed bytes behind it
 //! ```
 //!
 //! The machine makes the key for this one job and keeps it in memory only. It is used once and is gone after two minutes, so nothing on
@@ -22,14 +22,14 @@ use azul_crypto::{
     rng::OsRng,
     seal,
 };
-use iroh::endpoint::Connection;
-use serde_json::{json, Value};
+use serde_json::json;
 
 use super::{
     blobs::id_of_bytes,
     keys::{self, Identity, MAX_KEYS_BYTES, MAX_SIG_BYTES, SUITE},
+    link::Link,
+    talk::{Ask, Said},
     util::{hex, s, unhex},
-    wire::{recv_json, send_json, text},
 };
 
 const DOMAIN_SEAL: &str = "azci-mesh-seal-key-v1";
@@ -38,7 +38,7 @@ const KEY_LIVES: Duration = Duration::from_secs(120);
 /// The most keys that wait, and the most of one sender.
 const MAX_KEYS: usize = 64;
 const MAX_KEYS_PER_MEMBER: usize = 16;
-/// The most bytes of the secrets of one job, packed: they travel as hex in one message of the mesh.
+/// The most bytes of the secrets of one job, packed: they travel behind the envelope of the job.
 pub const MAX_SEALED: usize = 256 << 10;
 
 /// What the signature of the machine covers.
@@ -61,17 +61,16 @@ pub struct Keys(HashMap<String, (Instant, String, KemSecret)>);
 
 impl Keys {
     /// A key for one job of `sender`, signed.
-    pub fn offer(&mut self, identity: &Identity, sender: &str, request: &Value) -> Result<Value, String> {
+    pub fn offer(&mut self, identity: &Identity, sender: &str, nonce: &str) -> Result<Said, String> {
         self.0.retain(|_, (made, ..)| made.elapsed() < KEY_LIVES);
         if self.0.len() >= MAX_KEYS || self.0.values().filter(|(_, of, _)| of == sender).count() >= MAX_KEYS_PER_MEMBER {
             return Err("too many jobs with secrets wait: try again in two minutes".to_string());
         }
-        let nonce = text(request, "n")?;
         unhex(nonce, 32)?;
         let (public, secret) = kem_keygen(SUITE, &mut OsRng).map_err(s)?;
-        let signature = keys::sign(identity, DOMAIN_SEAL, &statement(&identity.id_hex(), sender, nonce, &public))?;
+        let signature = keys::sign(identity, DOMAIN_SEAL, &statement(&identity.id_text(), sender, nonce, &public))?;
         self.0.insert(name_of(&public), (Instant::now(), sender.to_string(), secret));
-        Ok(json!({"t": "seal-key", "key": hex(&public.bytes), "sig": hex(&signature)}))
+        Ok(Said::SealKey { key: hex(&public.bytes), sig: hex(&signature) })
     }
 
     /// Opens the secrets of a job. The key is gone afterwards, whatever came of it.
@@ -96,26 +95,20 @@ pub struct Sealed {
     pub digest: String,
 }
 
-/// Asks the machine on `conn` for a key and checks that it is the machine's: `verify` are its keys in the list of members.
-pub async fn ask_key(conn: &Connection, me: &str, machine: &str, verify: &azul_crypto::sig::VerifyKeys) -> Result<KemPublic, String> {
+/// Asks the machine at the other end of `link` for a key and checks that it is the machine's: `machine` are its public keys, `me` is the id of this one.
+pub async fn ask_key(link: &Link, me: &str, machine: &azul_crypto::sig::VerifyKeys) -> Result<KemPublic, String> {
     let nonce = hex(&super::pair::nonce()?);
-    let (mut send, mut recv) = conn.open_bi().await.map_err(s)?;
-    send_json(&mut send, &json!({"t": "seal-key", "n": nonce})).await?;
-    let _ = send.finish();
-    let answer = match tokio::time::timeout(Duration::from_secs(20), recv_json(&mut recv)).await {
-        Ok(answer) => answer?,
-        Err(_) => return Err("no key for the secrets within 20 seconds".to_string()),
-    };
-    if text(&answer, "t") != Ok("seal-key") {
-        return Err(format!("no key for the secrets: {}", text(&answer, "why").unwrap_or("an answer that is none")));
+    let (answer, _) = link.ask(&Ask::SealKey { n: nonce.clone() }, &[], 0, Duration::from_secs(20)).await?;
+    match &answer {
+        Said::SealKey { key, sig } => check_key(key, sig, me, &link.peer().to_string(), &nonce, machine),
+        other => Err(format!("no key for the secrets: {}", other.instead_of("a key for the secrets"))),
     }
-    check_key(&answer, me, machine, &nonce, verify)
 }
 
 /// The key of an answer, when the machine signed it for this sender and this nonce.
-pub fn check_key(answer: &Value, me: &str, machine: &str, nonce: &str, verify: &azul_crypto::sig::VerifyKeys) -> Result<KemPublic, String> {
-    let public = KemPublic { suite: SUITE, bytes: unhex(text(answer, "key")?, MAX_KEYS_BYTES)? };
-    keys::verify(verify, DOMAIN_SEAL, &statement(machine, me, nonce, &public), &unhex(text(answer, "sig")?, MAX_SIG_BYTES)?)?;
+pub fn check_key(key: &str, sig: &str, me: &str, machine: &str, nonce: &str, verify: &azul_crypto::sig::VerifyKeys) -> Result<KemPublic, String> {
+    let public = KemPublic { suite: SUITE, bytes: unhex(key, MAX_KEYS_BYTES)? };
+    keys::verify(verify, DOMAIN_SEAL, &statement(machine, me, nonce, &public), &unhex(sig, MAX_SIG_BYTES)?)?;
     public.validate().map_err(s)?;
     Ok(public)
 }

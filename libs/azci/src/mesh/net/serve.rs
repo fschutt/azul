@@ -1,16 +1,16 @@
 //! The serving machine: what a machine does that was started with `azci mesh serve`.
 //!
-//! It accepts a connection from a member of the signed list, and from a stranger who may do exactly one thing: ask to join
-//! (`join`, see `pair.rs`). A request to join is held until a person decides, never accepted by itself, and it expires. Only
-//! the founder (the holder of the owner key) signs a change of the list; another member shows the request and can send it
-//! to the founder (`ask`). Every request is one stream; a stream is capped in size, in number and in time. The list is
-//! read for every new connection, so a removed member is refused from then on.
+//! It answers two protocols. On the one of the members (`link.rs`) nothing is said before the caller has proved that the signed list names him, and
+//! every record asks the list again, so a machine that is taken out is refused from that moment on. On the other one (`stranger.rs`) a machine that is no
+//! member may do two things: ask which network this is, and ask to join (`pair.rs`). A request to join is held until a person decides, never accepted by
+//! itself, and it expires. Only the founder (the holder of the owner key) signs a change of the list; another member shows the request and can send it
+//! to the founder (`ask`). Every request is one stream; a stream is capped in size, in number and in time.
 //!
 //! A job: the signed envelope is opened (see `signed.rs`), the files it lacks are pulled from the submitter over the SAME
-//! connection (the box opens streams to the submitter; the submitter serves only the hashes of this job), the executor
-//! runs it, the log is streamed back while it runs, and the files it wrote are served back by hash. A job that is signed
+//! link (the box opens streams to the submitter; the submitter gives only the hashes of this job), the executor
+//! runs it, the log is streamed back while it runs, and the files it wrote are given back by hash. A job that is signed
 //! `detach` goes on when the connection ends: the box says its code (`started`) and the submitter asks about it later, on
-//! any connection, with signed `control` messages (`status`, `attach` from a byte of the log, `cancel`). The box notes which
+//! any link, with signed `control` messages (`status`, `attach` from a byte of the log, `cancel`). The box notes which
 //! machine sent each job and answers those messages to that machine only.
 //!
 //! The commands `requests`, `accept`, `refuse` and `ask` run in other processes: the serving process mirrors each open
@@ -26,35 +26,35 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+use azlin_mesh::{answer::Answer as Row, list::News, me::PROTOCOL, Id, Me};
 use iroh::{
     endpoint::{Connection, IncomingAddr, RecvStream, SendStream, VarInt},
-    Endpoint, EndpointId,
+    Endpoint,
 };
 use serde_json::{json, Value};
 use tokio::sync::{oneshot, Semaphore};
 
 use crate::clock::now_s;
 use crate::job::{Spec, Store};
-use crate::refusal::{Fault, Refusal};
 use crate::rights::{kinds_of, Applied, Kinds, Origin, Size};
 use crate::textfmt::id12;
 
 use super::{
-    blobs::{self, BlobStore, Manifest, Served, Want},
-    ci_net, client,
-    devices::{self, Device, List, Signed},
-    endpoint,
+    blobs::{self, BlobStore, Entry, Giving, Manifest, Want},
+    ci_net,
+    client::{self, Caller, Target},
     exec::{Executor, Finished, Running},
-    keys::{Identity, Owner},
+    keys::{self, Identity, Owner},
     leave,
     limits::*,
+    link::{Heard, Link, Question, Talk, BUSY, LEFT, NOT_A_MEMBER},
+    members::{self, Member, Network, Role, View},
     pair::{self, Asking},
-    release,
-    rights::{self, Offered},
-    seal,
+    release, rights, seal,
     signed::{self, Nonces, Senders},
-    util::{hex, s, Home},
-    wire::{recv_json, send_json, send_log, send_log_packed, text},
+    stranger::{self, Asks, Net, Tells},
+    talk::{Ask, Begun, JobStatus, ListNews, Outputs, Said},
+    util::{hex, s, unhex, Home},
 };
 
 /// How often the machine looks whether the list or the settings changed.
@@ -62,25 +62,11 @@ const SENDERS_POLL: Duration = Duration::from_secs(2);
 /// The pause between two talks with the other machines, and the longest one of them takes.
 const STEP_EVERY: Duration = Duration::from_secs(20);
 const STEP_TIME: Duration = Duration::from_secs(15);
-/// The close code of a connection from a machine that is not a member and has no business here.
-const NOT_ALLOWED: u32 = 2;
-/// The longest a refused machine has to read the reason before its connection is closed.
-const REFUSAL_READ: Duration = Duration::from_secs(2);
-
-/// Tells a machine why it is refused, waits until it read the answer, then closes its connection. A connection that is closed first
-/// drops the answer, and the machine says "connection lost" and not the reason.
-async fn refuse(conn: &Connection, send: &mut SendStream, why: &str) -> Result<(), String> {
-    let sent = send_json(send, &json!({"t": "error", "why": why})).await;
-    let _ = send.finish();
-    let _ = tokio::time::timeout(REFUSAL_READ, send.stopped()).await;
-    conn.close(VarInt::from_u32(NOT_ALLOWED), b"not a member");
-    sent
-}
-/// The close code of a connection that is refused because the machine is busy.
-const BUSY: u32 = 3;
+/// How long a member may take to fetch the files that its job wrote.
+const FETCH_TIME: Duration = Duration::from_secs(1800);
 
 /// The answer to a request to join: the signed list, or why not.
-type Answer = Result<Value, String>;
+type Answer = Result<String, String>;
 
 /// A request to join that waits for a person.
 struct Request {
@@ -101,13 +87,11 @@ struct Request {
     reply: Option<oneshot::Sender<Answer>>,
 }
 
-/// What one connection knows.
+/// The link of a member.
 pub struct Session {
-    pub remote: String,
-    /// The address it came from, for the rate limit.
-    pub from: String,
-    pub device: Option<Device>,
-    pub served: Served,
+    pub link: Link,
+    /// The files that the member may have on this link: what its job wrote, or a release.
+    pub giving: Arc<Giving>,
 }
 
 /// What a serving machine is made of.
@@ -141,7 +125,10 @@ pub struct Server {
     rate: Mutex<Vec<(String, Instant)>>,
     nonces: Mutex<Nonces>,
     senders: Mutex<Senders>,
-    list_lock: Mutex<()>,
+    /// The list of the members. Every link asks it at every record.
+    network: Arc<Network>,
+    /// The keys that prove who this machine is.
+    me: Arc<Me>,
     endpoint: Mutex<Option<Endpoint>>,
     jobs: Arc<Semaphore>,
     /// The places of the jobs of workflow runs, counted apart from the single jobs.
@@ -160,15 +147,10 @@ pub struct Server {
     stranger_from: Mutex<HashSet<String>>,
     /// How long a stranger connection may sit idle with every stream closed before the box closes it.
     stranger_idle: Mutex<Duration>,
-    /// The list of members as the file had it (its size, time and file) and what it said: a stream looks at the list every time.
-    listed: Mutex<Option<(ListKey, Signed)>>,
     /// Everything said on the console, newest last (capped); the tests read it.
     said: Mutex<Vec<String>>,
     pub quiet: bool,
 }
-
-/// What tells that the file of the list is the same one: its size, its time and (where the system has it) its file number.
-type ListKey = (u64, Option<SystemTime>, u64);
 
 /// A stranger connection of one address: the address is free for the next one when this is dropped.
 struct StrangerSlot {
@@ -201,15 +183,15 @@ pub fn digits_of(code: &str) -> String {
 impl Server {
     pub fn new(config: Config) -> Result<Arc<Server>, String> {
         let Config { home, identity, owner, name, exec, store, limit_bytes, request_lifetime, quiet } = config;
-        let signed = devices::load(&home)?.ok_or("this machine is in no network: `azci network create NAME` makes one, `azci join NAME` joins one")?;
-        if signed.list.find(&identity.id_hex()).is_none() {
+        let (network, view) = members::load(&home)?.ok_or("this machine is in no network: `azci network create NAME` makes one, `azci join NAME` joins one")?;
+        if view.find(&identity.id()).is_none() {
             return Err("this machine is not in the list of members of its network (the machine that holds the owner key took it out); `azci leave`, then `azci join NAME`".to_string());
         }
-        if let Some(owner) = &owner {
-            if hex(&owner.verify.to_bytes()) != signed.list.owner_keys {
-                return Err("the owner key of this machine is not the owner of the mesh in its list".to_string());
-            }
+        if owner.as_ref().is_some_and(|owner| owner.verify != view.owner) {
+            return Err("the owner key of this machine is not the owner of the mesh in its list".to_string());
         }
+        let network = Arc::new(network);
+        let me = Arc::new(identity.me(&network)?);
         let blobs = BlobStore::open(home.blobs_dir())?;
         let nonces = Nonces::load(&home.nonces_file(), now_s());
         let senders = Senders::load(&home.senders_file());
@@ -233,7 +215,8 @@ impl Server {
             rate: Mutex::new(Vec::new()),
             nonces: Mutex::new(nonces),
             senders: Mutex::new(senders),
-            list_lock: Mutex::new(()),
+            network,
+            me,
             endpoint: Mutex::new(None),
             jobs: Arc::new(Semaphore::new(MAX_JOBS)),
             ci_jobs: Arc::new(Semaphore::new(crate::ci_box::slots())),
@@ -245,7 +228,6 @@ impl Server {
             strangers: Arc::new(Semaphore::new(MAX_STRANGERS)),
             stranger_from: Mutex::new(HashSet::new()),
             stranger_idle: Mutex::new(Duration::from_secs(STRANGER_IDLE_S)),
-            listed: Mutex::new(None),
             said: Mutex::new(Vec::new()),
             quiet,
         };
@@ -275,28 +257,19 @@ impl Server {
         self.owner.is_some()
     }
 
-    /// The list of members as this machine has it.
-    pub fn list(&self) -> Result<Signed, String> {
-        devices::load(&self.home)?.ok_or_else(|| "this machine has no list of members".to_string())
+    /// The list of members as it holds now: a change that another program of this machine made is in it.
+    pub fn list(&self) -> Result<View, String> {
+        self.network.now()
     }
 
-    /// The list as the file has it now, read and checked again only when the file changed: a stream looks at it every time.
-    fn list_now(&self) -> Result<Signed, String> {
-        let key = std::fs::metadata(self.home.members_file()).ok().map(|meta| {
-            #[cfg(unix)]
-            let number = std::os::unix::fs::MetadataExt::ino(&meta);
-            #[cfg(not(unix))]
-            let number = 0;
-            (meta.len(), meta.modified().ok(), number)
-        });
-        if let (Some(key), Some((kept, signed))) = (key, locked(&self.listed).as_ref()) {
-            if *kept == key {
-                return Ok(signed.clone());
-            }
-        }
-        let signed = self.list()?;
-        *locked(&self.listed) = key.map(|key| (key, signed.clone()));
-        Ok(signed)
+    /// This machine as one that calls the others; `None` while it is not on the network.
+    fn caller(&self) -> Option<Caller> {
+        let endpoint = locked(&self.endpoint).clone()?;
+        Some(self.caller_on(&endpoint))
+    }
+
+    pub(super) fn caller_on(&self, endpoint: &Endpoint) -> Caller {
+        Caller::of(endpoint, &self.home, &self.identity, self.network.clone(), self.me.clone())
     }
 
     /// How long a stranger connection may sit idle with every stream closed (the tests make it short).
@@ -305,18 +278,15 @@ impl Server {
         *locked(&self.stranger_idle) = idle;
     }
 
-    /// Changes the list (only the founder can) and keeps it, signed. One change at a time.
-    pub fn edit_list<T>(&self, change: impl FnOnce(&mut List) -> Result<T, String>) -> Result<(T, Signed), String> {
-        let owner = self.owner.as_ref().ok_or("only the machine with the owner key changes the list of members")?;
-        let _guard = locked(&self.list_lock);
-        let mut list = self.list()?.list;
-        let out = change(&mut list)?;
-        let signed = devices::commit(&self.home, owner, &list)?;
-        Ok((out, signed))
+    /// Changes the list on the machine with the owner key: `change` is a function of [`Network`]. It waits for a change that another program makes, and
+    /// signs, so it runs beside the runtime.
+    pub async fn edit_list<T: Send + 'static>(self: &Arc<Self>, change: impl FnOnce(&Network, &Owner) -> Result<T, String> + Send + 'static) -> Result<T, String> {
+        let me = self.clone();
+        tokio::task::spawn_blocking(move || change(&me.network, me.owner.as_ref().ok_or("only the machine with the owner key changes the list of members")?)).await.map_err(s)?
     }
 
     fn founder_name(&self) -> String {
-        self.list().ok().and_then(|signed| signed.list.founder().map(|d| d.name.clone())).unwrap_or_else(|| "the machine with the owner key".to_string())
+        self.list().ok().and_then(|view| view.founder().map(|founder| founder.name.clone())).unwrap_or_else(|| "the machine with the owner key".to_string())
     }
 
     // -------------------------------------------------------------------------------------------------------
@@ -329,7 +299,7 @@ impl Server {
 
     fn mirror(&self, request: &Request) {
         let value = json!({
-            "v": 1, "handle": request.handle, "name": request.asking.about.name, "id": request.asking.joiner_hex(),
+            "v": 1, "handle": request.handle, "name": request.asking.about.name, "id": request.asking.joiner_id().to_string(),
             "fp": request.fp, "code": request.code, "os": request.asking.about.os, "arch": request.asking.about.arch,
             "azci": request.asking.about.azci, "relayed_by": request.relayed_by, "founder": self.owner.is_some(),
             "founder_name": self.founder_name(), "asked": request.asked, "asked_at": request.asked_at, "expires": request.expires_at, "served_by": self.name,
@@ -346,15 +316,15 @@ impl Server {
 
     /// Holds a request open. Refuses it, with the reason, over the caps.
     fn add_request(&self, asking: Asking, relayed_by: Option<String>, seen: Option<SocketAddr>, reply: Option<oneshot::Sender<Answer>>) -> Result<String, String> {
-        let id = asking.joiner_hex();
-        if self.list()?.list.find(&id).is_some() {
+        let id = asking.joiner_id();
+        if self.list()?.find(&id).is_some() {
             return Err("this machine is a member already".to_string());
         }
         let mut requests = locked(&self.requests);
         if requests.len() >= MAX_REQUESTS {
             return Err(format!("{MAX_REQUESTS} requests to join are open on this machine, which is the most; refuse one or wait for one to expire"));
         }
-        if requests.iter().any(|r| r.asking.joiner_hex() == id) {
+        if requests.iter().any(|r| r.asking.joiner_id() == id) {
             return Err("a request of this machine is open already".to_string());
         }
         let handle = asking.about.name.replace('.', "-");
@@ -449,7 +419,7 @@ impl Server {
         let rest: Vec<&str> = words.collect();
         match (word.as_str(), rest.as_slice()) {
             ("accept" | "refuse" | "ask", [who, code @ ..]) if word == "refuse" || !code.is_empty() => {
-                let handle = devices::clean_name(who).replace('.', "-");
+                let handle = members::clean_name(who).replace('.', "-");
                 if locked(&self.requests).iter().any(|r| r.handle == handle) {
                     if let Err(why) = write_decision(&self.home, &handle, &word, "console", &code.concat()) {
                         self.say(&why);
@@ -468,9 +438,9 @@ impl Server {
                 }
             }
             ("list" | "ls", _) => match self.list() {
-                Ok(signed) => {
-                    for d in &signed.list.devices {
-                        self.say(&format!("{:<20} {:<8} {}", d.name, d.role, d.id));
+                Ok(view) => {
+                    for member in &view.members {
+                        self.say(&format!("{:<20} {:<8} {}", member.name, member.role.word(), member.id));
                     }
                 }
                 Err(why) => self.say(&format!("the list of members: {why}")),
@@ -543,20 +513,19 @@ impl Server {
                     return Err(format!("only {}, which holds the owner key, accepts; `azci node ask {handle}` sends the request to it", self.founder_name()));
                 }
                 let mut request = self.take(handle)?;
-                let device = request.asking.device();
-                let joiner = request.asking.joiner_hex();
-                match self.edit_list(|list| list.add(device)) {
-                    Ok(((), signed)) => {
-                        let name = signed.list.find(&joiner).map_or_else(|| request.asking.about.name.clone(), |d| d.name.clone());
+                let member = request.asking.member();
+                match self.edit_list(move |network, owner| network.add(owner, &member).and_then(|(added, view)| Ok((added, view, network.signed().ok_or("the list is gone")?)))).await {
+                    Ok((added, view, signed)) => {
                         if let Some(reply) = request.reply.take() {
-                            let _ = reply.send(Ok(signed.envelope.clone()));
+                            // drop: a joiner that went away asks again
+                            let _ = reply.send(Ok(signed.text().to_string()));
                         }
-                        let epoch = signed.list.epoch;
                         if let Some(seen) = request.seen {
-                            let _ = client::note_seen(&self.home, &joiner, seen);
+                            // drop: an address that is not kept is found on the local network again
+                            let _ = client::note_seen(&self.home, &added.id_text(), seen);
                         }
-                        self.spawn_push(signed, vec![joiner]);
-                        Ok(format!("accepted \"{name}\"; the list of members is at epoch {epoch}"))
+                        self.spawn_push(vec![added.id]);
+                        Ok(format!("accepted \"{}\"; the list of members is at epoch {}", added.name, view.serial))
                     }
                     Err(why) => {
                         if let Some(reply) = request.reply.take() {
@@ -587,25 +556,18 @@ impl Server {
         if left.is_zero() {
             return Err("the request expired".to_string());
         }
-        let founder = self.list()?.list.founder().cloned().ok_or("the list names no machine with the owner key")?;
-        let endpoint = locked(&self.endpoint).clone().ok_or("this machine is not on the network")?;
-        let id: EndpointId = founder.id.parse().map_err(|e| format!("the id of the machine with the owner key: {e}"))?;
+        let founder = self.list()?.founder().cloned().ok_or("the list names no machine with the owner key")?;
+        let caller = self.caller().ok_or("this machine is not on the network")?;
         let unreachable = |why: String| format!("{} (the machine that holds the owner key) is not reachable now ({why}); the request stays open until it expires, ask again when it is there", founder.name);
-        let conn = endpoint::connect(&endpoint, id, &client::hints_of(&self.home, &founder.id)).await.map_err(&unreachable)?;
-        let (mut send, mut recv) = conn.open_bi().await.map_err(|e| unreachable(e.to_string()))?;
-        let mut relay = pair::relay_message(&asking);
-        relay["hint"] = json!(seen.map(|seen| seen.to_string()));
-        send_json(&mut send, &relay).await.map_err(&unreachable)?;
-        let _ = send.finish();
-        let seen = match tokio::time::timeout(Duration::from_secs(10), recv_json(&mut recv)).await {
-            Ok(Ok(seen)) => seen,
-            Ok(Err(why)) => return Err(unreachable(why)),
-            Err(_) => return Err(unreachable("no answer within 10 seconds".to_string())),
-        };
-        match text(&seen, "t")? {
-            "join-relay-seen" => {}
-            "join-relay-no" => return Err(format!("the machine that holds the owner key refuses it: {}", text(&seen, "why").unwrap_or("no reason given"))),
-            _ => return Err("the machine that holds the owner key answered something other than a receipt".to_string()),
+        let link = caller.call(&Target::of(&self.home, &founder)).await.map_err(|none| unreachable(none.to_string()))?;
+        let mut talk = link.talk().await.map_err(|none| unreachable(none.to_string()))?;
+        let relay = Ask::JoinRelay { ask: asking.to_json(), code: asking.code(), fp: asking.fingerprint(), hint: seen.map(|seen| seen.to_string()) };
+        talk.put(&relay, &[]).await.map_err(|none| unreachable(none.to_string()))?;
+        match talk.hear(Duration::from_secs(10)).await {
+            Ok(Heard::Said(Said::RelaySeen { .. })) => {}
+            Ok(Heard::Said(other)) => return Err(format!("the machine that holds the owner key refuses it: {}", other.instead_of("a receipt"))),
+            Ok(Heard::Bytes(_) | Heard::End) => return Err("the machine that holds the owner key answered something other than a receipt".to_string()),
+            Err(none) => return Err(unreachable(none.to_string())),
         }
         let reply = {
             let mut requests = locked(&self.requests);
@@ -617,22 +579,16 @@ impl Server {
         let me = self.clone();
         let handle = handle.to_string();
         let founder_name = founder.name.clone();
-        let joiner = asking.joiner_hex();
+        let joiner = asking.joiner_id();
         tokio::spawn(async move {
-            let message = match tokio::time::timeout(left, recv_json(&mut recv)).await {
-                Ok(Ok(message)) => message,
-                Ok(Err(why)) => json!({"t": "join-relay-no", "why": format!("the answer of the machine that holds the owner key did not come: {why}")}),
-                Err(_) => json!({"t": "join-relay-no", "why": "the machine that holds the owner key did not answer in time"}),
+            let outcome: Answer = match talk.whole(azlin_mesh::list::MOST_BYTES, left).await {
+                Ok((Said::RelayAccepted { hints }, list)) => {
+                    String::from_utf8(list).map_err(s).and_then(|list| me.take_list(list, &joiner)).inspect(|_| me.take_hints_of(&hints))
+                }
+                Ok((other, _)) => Err(format!("refused by {founder_name}: {}", other.instead_of("its decision"))),
+                Err(none) => Err(format!("the answer of the machine that holds the owner key did not come: {none}")),
             };
-            conn.close(0u32.into(), b"done");
-            let outcome: Answer = match text(&message, "t") {
-                Ok("join-relay-ok") => match message.get("list") {
-                    Some(envelope) => me.take_list(envelope, &joiner).inspect(|_| me.take_hints_of(message.get("hints"))),
-                    None => Err("the answer of the machine that holds the owner key has no list".to_string()),
-                },
-                Ok(_) => Err(format!("refused by {founder_name}: {}", text(&message, "why").unwrap_or("no reason given"))),
-                Err(why) => Err(why),
-            };
+            link.close();
             match &outcome {
                 Ok(_) => me.say(&format!("{founder_name}, which holds the owner key, accepted \"{handle}\"")),
                 Err(why) => me.say(&format!("\"{handle}\": {why}")),
@@ -646,24 +602,28 @@ impl Server {
     }
 
     /// The list the founder signed, taken in if it is newer, handed on to the joiner if it has the joiner in it.
-    fn take_list(&self, envelope: &Value, joiner: &str) -> Answer {
-        let (list, _kept) = devices::offer(&self.home, envelope)?;
-        if list.find(joiner).is_none() {
+    fn take_list(&self, list: String, joiner: &Id) -> Answer {
+        let (view, news) = self.network.offer(&list)?;
+        if news == News::LostChange {
+            self.say(&client::lost_change(&view));
+        }
+        if view.find(joiner).is_none() {
             return Err("the list of the machine that holds the owner key does not have this machine".to_string());
         }
-        Ok(envelope.clone())
+        // the one that holds now: it may be newer than the answer
+        Ok(self.network.signed().map_or(list, |signed| signed.text().to_string()))
     }
 
     /// Keeps the addresses a member told for the other members of the list this machine holds.
-    fn take_hints_of(&self, given: Option<&Value>) {
-        if let Ok(signed) = self.list() {
-            client::take_hints(&self.home, &signed.list, &self.identity.id_hex(), given);
+    fn take_hints_of(&self, given: &Value) {
+        if let Ok(view) = self.list() {
+            client::take_hints(&self.home, &view, &self.identity.id(), given);
         }
     }
 
     /// The addresses this machine holds for the members of its list, for a message to a member.
     fn hints_now(&self) -> Value {
-        self.list().map_or(Value::Null, |signed| client::hints_json(&self.home, &signed.list, &self.identity.id_hex()))
+        self.list().map_or(Value::Null, |view| client::hints_json(&self.home, &view, &self.identity.id()))
     }
 
     /// The address a machine that connected from `from` is dialed at: the port it said it serves on, else the port kept for it,
@@ -679,17 +639,18 @@ impl Server {
         Some(SocketAddr::new(ip, port))
     }
 
-    /// Hands a new list to the other members, in the background.
-    fn spawn_push(self: &Arc<Self>, signed: Signed, skip: Vec<String>) {
+    /// Hands the new list to the other members, in the background.
+    fn spawn_push(self: &Arc<Self>, skip: Vec<Id>) {
         let me = self.clone();
         tokio::spawn(async move {
-            let endpoint = locked(&me.endpoint).clone();
-            let Some(endpoint) = endpoint else { return };
-            let mut skip = skip;
-            skip.push(me.identity.id_hex());
-            for (name, outcome) in client::push_list(&endpoint, &me.home, &signed, &skip).await {
-                if let Err(why) = outcome {
-                    me.say(&format!("the new list could not be handed to {name} now ({why}); it takes it when it next talks to a machine that has it"));
+            let Some(caller) = me.caller() else { return };
+            for (name, answer) in caller.push_list(&skip).await {
+                match answer {
+                    Row::Done(ListNews::LostChange) => me.say(&format!("{name} took the new list, and it had one with another change that was made at the same time: look at the members")),
+                    Row::Done(ListNews::Same | ListNews::Newer | ListNews::NotKnown) => {}
+                    Row::Partly { .. } => me.say(&format!("{name} took a part of the new list")),
+                    Row::Refused(why) | Row::NotAsked(why) => me.say(&format!("the new list was not handed to {name}: {why}")),
+                    Row::NoAnswer { why, .. } => me.say(&format!("the new list could not be handed to {name} now ({why}); it takes it when it next talks to a machine that has it")),
                 }
             }
         });
@@ -731,12 +692,22 @@ impl Server {
             };
             let me = self.clone();
             tokio::spawn(async move {
-                let up = tokio::time::timeout(Duration::from_secs(HANDSHAKE_S), async { incoming.await }).await;
+                let conn = match tokio::time::timeout(Duration::from_secs(HANDSHAKE_S), async { incoming.await }).await {
+                    Ok(Ok(conn)) => conn,
+                    Ok(Err(why)) => return me.say(&format!("a connection did not come up: {why}")),
+                    Err(_) => return me.say(&format!("a connection from {from} took more than {HANDSHAKE_S} seconds to come up")),
+                };
+                if conn.alpn() != PROTOCOL {
+                    // the endpoint answers two protocols: this is the other one
+                    drop(place);
+                    return me.strangers_connection(conn, from).await;
+                }
+                // the place of the handshake is kept until the caller has proved who it is
+                let proved = Link::answer(conn, &me.me).await;
                 drop(place);
-                match up {
-                    Ok(Ok(conn)) => me.connection(conn, from).await,
-                    Ok(Err(why)) => me.say(&format!("a connection did not come up: {why}")),
-                    Err(_) => me.say(&format!("a connection from {from} took more than {HANDSHAKE_S} seconds to come up")),
+                match proved {
+                    Ok(link) => me.member_link(link, from).await,
+                    Err(why) => me.say(&format!("refused a connection from {from}: {why}")),
                 }
             });
         }
@@ -752,261 +723,267 @@ impl Server {
         }
     }
 
-    async fn connection(self: Arc<Self>, conn: Connection, from: String) {
-        let remote = conn.remote_id().to_string();
-        // the peers that come over a relay share the address of the relay: each is counted by its endpoint id
-        let from = if from == "relay" { format!("relay:{remote}") } else { from };
-        let device = match self.list_now() {
-            Ok(signed) => signed.list.find(&remote).cloned(),
-            Err(why) => {
-                self.say(&format!("the list of members could not be read: {why}"));
-                None
-            }
+    /// The questions of a member, until its link ends.
+    async fn member_link(self: Arc<Self>, link: Link, from: String) {
+        let id = link.peer().to_string();
+        let Ok(_place) = self.connections.clone().try_acquire_owned() else {
+            link.conn.close(VarInt::from_u32(BUSY), b"busy");
+            return;
         };
-        // a member takes one of the places of the members, a stranger one of the places of the strangers and the one of its
-        // address: however many strangers there are, the places of the members are left alone
-        let (_member_place, _stranger_place, _stranger_from) = if device.is_some() {
-            match self.connections.clone().try_acquire_owned() {
-                Ok(permit) => (Some(permit), None, None),
-                Err(_) => {
-                    conn.close(VarInt::from_u32(BUSY), b"busy");
-                    return;
-                }
-            }
-        } else {
-            let place = self.strangers.clone().try_acquire_owned().ok();
-            let slot = place.as_ref().and_then(|_| locked(&self.stranger_from).insert(from.clone()).then(|| StrangerSlot { server: self.clone(), from: from.clone() }));
-            if place.is_none() || slot.is_none() {
-                conn.close(VarInt::from_u32(BUSY), b"busy");
-                return;
-            }
-            (None, place, slot)
-        };
-        let idle = *locked(&self.stranger_idle);
-        if device.is_some() {
-            if let Some(seen) = self.dial_address(&remote, &from, None) {
-                let _ = client::note_seen(&self.home, &remote, seen);
-            }
+        // over a relay there is no address of the machine itself
+        if let Some(seen) = self.dial_address(&id, &from, None) {
+            // drop: an address that is not kept is found on the local network again
+            let _ = client::note_seen(&self.home, &id, seen);
         }
-        let session = Arc::new(Session { remote, from, device, served: blobs::served() });
+        let session = Arc::new(Session { giving: Giving::new(link.network(), &self.blobs), link });
         let streams = Arc::new(Semaphore::new(MAX_STREAMS));
-        loop {
-            let accepted = if session.device.is_none() {
-                match tokio::time::timeout(idle, conn.accept_bi()).await {
-                    Ok(accepted) => accepted,
-                    // a stranger whose request still waits for a person has a stream open: the connection stays
-                    Err(_) if streams.available_permits() < MAX_STREAMS => continue,
-                    Err(_) => {
-                        self.say(&format!("closed a connection of {} that sat idle for {} seconds", id12(&session.remote), idle.as_secs()));
-                        conn.close(VarInt::from_u32(BUSY), b"idle");
-                        break;
-                    }
-                }
-            } else {
-                conn.accept_bi().await
-            };
-            let Ok((send, recv)) = accepted else { break };
+        while let Ok(talk) = session.link.next().await {
             let Ok(permit) = streams.clone().try_acquire_owned() else { continue };
-            let me = self.clone();
-            let conn = conn.clone();
-            let session = session.clone();
+            let (me, session) = (self.clone(), session.clone());
             tokio::spawn(async move {
                 let _permit = permit;
-                me.stream(conn, session, send, recv).await;
+                me.stream(session, talk).await;
             });
         }
     }
 
-    async fn stream(self: Arc<Self>, conn: Connection, session: Arc<Session>, mut send: SendStream, mut recv: RecvStream) {
-        let first = match tokio::time::timeout(Duration::from_secs(30), recv_json(&mut recv)).await {
-            Ok(Ok(first)) => first,
-            _ => return,
+    async fn stream(self: Arc<Self>, session: Arc<Session>, mut talk: Talk) {
+        let peer = id12(&session.link.peer().to_string()).to_string();
+        let question = talk.question(MAX_CONTROL, Duration::from_secs(30)).await;
+        // the member as the list has it at this stream: its role may be another one since the link was made
+        let Some(member) = self.list().ok().and_then(|view| view.find(session.link.peer()).cloned()) else {
+            self.say(&format!("closed the connection of {peer}: its machine was taken out of the list"));
+            session.link.conn.close(VarInt::from_u32(NOT_A_MEMBER), b"taken out of the list");
+            return;
         };
-        let kind = first.get("t").and_then(Value::as_str).unwrap_or("").to_string();
-        let result = if kind == "join" {
-            self.join_stream(&conn, &session, &mut send, &mut recv, &first).await
-        } else if kind == "about" {
-            self.about_stream(&mut send).await
-        } else if session.device.is_none() {
-            self.say(&format!("refused a {kind:?} request from {}: not a member", id12(&session.remote)));
-            refuse(&conn, &mut send, "this machine is not a member of the mesh").await
-        } else if !matches!(self.list_now().map(|signed| signed.list.find(&session.remote).is_some()), Ok(true)) {
-            // the list as it is at this stream: a machine that was taken out after its connection came up is refused on that connection
-            self.say(&format!("refused a {kind:?} request from {}: its machine was taken out of the list", id12(&session.remote)));
-            refuse(&conn, &mut send, "this machine was taken out of the list of members of the mesh").await
-        } else {
-            match kind.as_str() {
-                "ping" => self.ping_stream(&session, &mut send).await,
-                "list" => self.list_stream(&mut send).await,
-                "rights" => self.rights_stream(&mut send).await,
-                "rights-push" => self.rights_push_stream(&session, &mut send, &first).await,
-                "list-push" => self.list_push_stream(&session, &mut send, &first).await,
-                "release" => self.release_stream(&session, &mut send, &first).await,
-                "join-relay" => self.relay_stream(&conn, &session, &mut send, &first).await,
-                "leave" => self.leave_stream(&session, &mut send, &first).await,
-                "stats" => super::stats_net::answer(&self, &session.remote, &mut send, &first).await,
-                "job" => self.job_stream(&conn, &session, &mut send, &mut recv, &first).await,
-                "seal-key" => self.seal_key_stream(&session, &mut send, &first).await,
-                "control" => self.control_stream(&conn, &session, &mut send, &mut recv, &first).await,
-                "get" => blobs::serve_get(&mut send, &first, &session.served).await,
-                other => Err(format!("a request of kind {other:?}")),
-            }
+        let result = match question {
+            // a stream that breaks off in its question has nobody who waits for an answer
+            Err(_) => return,
+            Ok(Question::Mesh(words)) => match self.network.kept().answer(&words) {
+                Some((first, body)) => talk.reply_mesh(first, &body).await.map_err(s),
+                None => session.giving.piece(&mut talk, words).await,
+            },
+            Ok(Question::Ask(ask, body)) => self.answer(&session, &member, &mut talk, ask, body).await,
         };
         if let Err(why) = result {
-            self.say(&format!("a request from {} failed: {why}", id12(&session.remote)));
-            let _ = send_json(&mut send, &json!({"t": "error", "why": why})).await;
+            self.say(&format!("a request from {} failed: {why}", member.name));
+            // drop: a member that is gone does not read why either
+            let _ = talk.reply(&Said::Refused { why }, &[]).await;
         }
+        talk.read_by_the_other(Duration::from_secs(60)).await;
+    }
+
+    async fn answer(self: &Arc<Self>, session: &Session, member: &Member, talk: &mut Talk, ask: Ask, body: Vec<u8>) -> Result<(), String> {
+        match ask {
+            Ask::Ping { keys } => self.ping_stream(member, talk, &keys).await,
+            Ask::ListPush { hints } => self.list_push_stream(member, talk, &hints, body).await,
+            Ask::Rights => {
+                let rights = rights::load(&self.home).ok().flatten().map_or(Value::Null, |signed| signed.envelope);
+                talk.reply(&Said::Rights { rights }, &[]).await.map_err(s)
+            }
+            Ask::RightsPush { rights } => self.rights_push_stream(member, talk, &rights).await,
+            Ask::Release { target } => self.release_stream(session, talk, &target).await,
+            Ask::JoinRelay { ask, code, fp, hint } => self.relay_stream(session, member, talk, (&ask, &code, &fp), hint).await,
+            Ask::Leave { leave, keys } => self.leave_stream(session, member, &leave, &keys).await,
+            Ask::Stats { ask } => super::stats_net::answer(self, &member.id_text(), talk, &ask).await,
+            Ask::SealKey { n } => {
+                // a member that wants to send a job with secrets gets a key for them, made for that one job and signed
+                self.takes_from(&member.id_text())?;
+                let answer = locked(&self.seal_keys).offer(&self.identity, &member.id_text(), &n)?;
+                talk.reply(&answer, &[]).await.map_err(s)
+            }
+            Ask::Job { keys, envelope } => self.job_stream(session, member, talk, &keys, envelope, &body).await,
+            Ask::Control { req, keys } => self.control_stream(session, member, talk, &req, &keys).await,
+            Ask::Files => session.giving.give(talk, &body).await,
+            Ask::Sizes => session.giving.say_sizes(talk, &body).await,
+            Ask::Fetched => Err("nothing was fetched on this stream".to_string()),
+            Ask::NotKnown => talk.reply(&Said::NotUnderstood, &[]).await.map_err(s),
+        }
+    }
+
+    // -------------------------------------------------------------------------------------------------------
+    // machines that are no members
+
+    /// A machine on the protocol for the ones that are no member. However many of them there are, the places of the members are left alone.
+    async fn strangers_connection(self: Arc<Self>, conn: Connection, from: String) {
+        // the ones that come over a relay share the address of the relay: each is counted by the id of its endpoint
+        let from = if from == "relay" { format!("relay:{}", conn.remote_id()) } else { from };
+        let place = self.strangers.clone().try_acquire_owned().ok();
+        let slot = place.as_ref().and_then(|_| locked(&self.stranger_from).insert(from.clone()).then(|| StrangerSlot { server: self.clone(), from: from.clone() }));
+        if place.is_none() || slot.is_none() {
+            conn.close(VarInt::from_u32(BUSY), b"busy");
+            return;
+        }
+        let idle = *locked(&self.stranger_idle);
+        let streams = Arc::new(Semaphore::new(MAX_STREAMS));
+        loop {
+            let (send, recv) = match tokio::time::timeout(idle, conn.accept_bi()).await {
+                Ok(Ok(stream)) => stream,
+                Ok(Err(_)) => break,
+                // a stranger whose request still waits for a person has a stream open: the connection stays
+                Err(_) if streams.available_permits() < MAX_STREAMS => continue,
+                Err(_) => {
+                    self.say(&format!("closed a connection from {from} that sat idle for {} seconds", idle.as_secs()));
+                    conn.close(VarInt::from_u32(BUSY), b"idle");
+                    break;
+                }
+            };
+            let Ok(permit) = streams.clone().try_acquire_owned() else { continue };
+            let (me, conn, from) = (self.clone(), conn.clone(), from.clone());
+            tokio::spawn(async move {
+                let _permit = permit;
+                me.strangers_stream(&conn, &from, send, recv).await;
+            });
+        }
+    }
+
+    async fn strangers_stream(&self, conn: &Connection, from: &str, mut send: SendStream, mut recv: RecvStream) {
+        let asked = match tokio::time::timeout(Duration::from_secs(30), stranger::receive(&mut recv, stranger::MOST_ASKED)).await {
+            Ok(Ok(asked)) => asked,
+            Ok(Err(_)) | Err(_) => return,
+        };
+        let answer = match asked {
+            Asks::About => self.about(),
+            Asks::Join { about, keys, commit, net, listen } => {
+                let hello = Hello { about: pair::About::from_json(&about), keys, commit, net, listen };
+                self.join_stream(conn, from, &mut send, &mut recv, hello).await
+            }
+            Asks::Reveal { .. } | Asks::NotKnown => Err("this machine does not know what is asked".to_string()),
+        };
+        // drop: a machine that is gone does not read the answer
+        let _ = stranger::send(&mut send, &answer.unwrap_or_else(|why| Tells::Refused { why })).await;
         let _ = send.finish();
         let _ = tokio::time::timeout(Duration::from_secs(60), send.stopped()).await;
     }
 
     /// What a machine that thinks of joining is told: the name and the short id of the network and how many machines are in
-    /// it. A machine that is no member may ask, as it may ask to join.
-    async fn about_stream(&self, send: &mut SendStream) -> Result<(), String> {
-        let signed = self.list()?;
-        let list = &signed.list;
-        let answer = json!({"t": "about", "name": list.name, "id": list.short_id(), "members": list.devices.len(), "machine": self.name});
-        send_json(send, &answer).await
+    /// it.
+    fn about(&self) -> Result<Tells, String> {
+        let view = self.list()?;
+        Ok(Tells::About { net: Net { id: view.short_id(), name: view.name }, members: view.members.len(), machine: self.name.clone(), id: self.identity.id_text() })
     }
 
+    // -------------------------------------------------------------------------------------------------------
+    // the questions of members
+
     /// A member leaves the network: the machine that holds the owner key takes it out of the list and hands the new list to the others.
-    async fn leave_stream(self: &Arc<Self>, session: &Session, send: &mut SendStream, request: &Value) -> Result<(), String> {
-        let device = session.device.clone().ok_or("this machine is no member")?;
+    async fn leave_stream(self: &Arc<Self>, session: &Session, member: &Member, envelope: &Value, keys_hex: &str) -> Result<(), String> {
         if self.owner.is_none() {
             return Err("only the machine that holds the owner key takes a machine out of the list: send the message to that machine".to_string());
         }
-        let envelope = request.get("leave").ok_or("the message has no leave")?;
-        let signed = self.list()?;
-        leave::open(envelope, &device, &signed.list.id(), now_s())?;
-        let (gone, new) = self.edit_list(|list| list.remove(&device.id))?;
-        self.say(&format!("{} left the network; the list of members is at epoch {}", gone.name, new.list.epoch));
-        let epoch = new.list.epoch;
-        self.spawn_push(new, vec![device.id.clone()]);
-        send_json(send, &json!({"t": "left", "epoch": epoch})).await
+        leave::open(envelope, member, &keys::keys_of_id(&member.id, keys_hex)?, &self.list()?.id(), now_s())?;
+        let id = member.id_text();
+        let (gone, view) = self.edit_list(move |network, owner| network.remove(owner, &id)).await?;
+        self.say(&format!("{} left the network; the list of members is at epoch {}", gone.name, view.serial));
+        self.spawn_push(vec![gone.id]);
+        session.link.conn.close(VarInt::from_u32(LEFT), b"left");
+        Ok(())
     }
 
-    /// A member that wants to send a job with secrets gets a key for them, made for that one job and signed.
-    async fn seal_key_stream(&self, session: &Session, send: &mut SendStream, request: &Value) -> Result<(), String> {
-        self.takes_from(&session.remote)?;
-        let answer = locked(&self.seal_keys).offer(&self.identity, &session.remote, request)?;
-        send_json(send, &answer).await
-    }
-
-    async fn ping_stream(&self, session: &Session, send: &mut SendStream) -> Result<(), String> {
-        let me = self.identity.id_hex();
-        let mut rights = rights::pong_part(&self.home, &me);
-        rights["refuses"] = self.takes_from(&session.remote).err().map_or(Value::Null, |refusal| refusal.to_json());
+    async fn ping_stream(&self, member: &Member, talk: &mut Talk, keys_hex: &str) -> Result<(), String> {
+        let view = self.list()?;
+        members::learn(&self.home, &view, &member.id, keys_hex)?;
+        let mut rights = rights::pong_part(&self.home, &self.identity.id_text());
+        rights["refuses"] = json!(self.takes_from(&member.id_text()).err());
         let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
         let free_mb = super::super::settings::disk_free_kb(&self.home.dir).map_or(0, |kb| kb / 1024);
         let running = MAX_JOBS - self.jobs.available_permits().min(MAX_JOBS);
-        let signed = self.list().ok();
-        let epoch = signed.as_ref().map_or(0, |signed| signed.list.epoch);
-        let releases = signed.as_ref().map_or_else(|| json!({}), |signed| release::summary(&self.home, &signed.list.owner_keys));
+        let releases = release::summary(&self.home, &view.owner);
         let kvm = crate::kvm::probe();
-        send_json(
-            send,
-            &json!({
-                "t": "pong", "v": 1, "name": self.name, "os": std::env::consts::OS, "arch": std::env::consts::ARCH,
-                "cores": cores, "free_mb": free_mb, "disk_max_mb": self.limit_bytes >> 20,
-                "jobs": running, "azci": env!("CARGO_PKG_VERSION"), "epoch": epoch, "founder": self.owner.is_some(),
-                "target": release::target(), "releases": releases, "kvm": kvm.usable, "kvm_why": kvm.why, "hints": self.hints_now(), "rights": rights,
-                "ci": ci_net::pong_part(self.store.as_ref(), self.ci_slots, self.ci_slots - self.ci_jobs.available_permits().min(self.ci_slots)),
-            }),
-        )
-        .await
+        let about = json!({
+            "name": self.name, "os": std::env::consts::OS, "arch": std::env::consts::ARCH,
+            "cores": cores, "free_mb": free_mb, "disk_max_mb": self.limit_bytes >> 20,
+            "jobs": running, "azci": env!("CARGO_PKG_VERSION"), "epoch": view.serial, "founder": self.owner.is_some(),
+            "target": release::target(), "releases": releases, "kvm": kvm.usable, "kvm_why": kvm.why, "hints": self.hints_now(), "rights": rights,
+            "ci": ci_net::pong_part(self.store.as_ref(), self.ci_slots, self.ci_slots - self.ci_jobs.available_permits().min(self.ci_slots)),
+        });
+        talk.reply(&Said::Pong { keys: self.identity.keys_hex(), about }, &[]).await.map_err(s)
     }
 
     /// A member asks for the record of the release for its target. It is answered with the record this machine holds (or null), and
-    /// the file of that release is served on this connection from then on, so that the member can take it.
-    async fn release_stream(&self, session: &Session, send: &mut SendStream, request: &Value) -> Result<(), String> {
-        let target = text(request, "target")?;
+    /// the file of that release is given on this link from then on.
+    async fn release_stream(&self, session: &Session, talk: &mut Talk, target: &str) -> Result<(), String> {
         if !release::valid_target(target) {
             return Err(format!("{target:?} is not the name of a kind of machine"));
         }
-        let signed = self.list()?;
-        let held = match release::load(&self.home, &signed.list.owner_keys, target) {
+        let held = match release::load(&self.home, &self.list()?.owner, target) {
             Ok(held) => held,
             Err(why) => {
                 self.say(&format!("a record of a release that does not check is not handed on: {why}"));
                 None
             }
         };
-        let answer = match held {
+        let record = match held {
             Some((envelope, found)) if release::blob_file(&self.home, &found.id).is_file() => {
-                if let Ok(mut served) = session.served.lock() {
-                    served.insert(found.id.clone(), release::blob_file(&self.home, &found.id));
-                }
-                json!({"t": "release", "record": envelope})
+                session.giving.allow(found.id.clone(), release::blob_file(&self.home, &found.id));
+                envelope
             }
-            _ => json!({"t": "release", "record": Value::Null}),
+            Some(_) | None => Value::Null,
         };
-        send_json(send, &answer).await
+        talk.reply(&Said::Release { record }, &[]).await.map_err(s)
     }
 
     // -------------------------------------------------------------------------------------------------------
     // what the owner of the network decided for this machine
 
     /// The settings as they hold now. They are read at every question: what the owner took away is away at the next job.
-    fn applied(&self) -> Result<Applied, Refusal> {
-        rights::applied(&self.home, &self.identity.id_hex())?.ok_or(Refusal::Unreadable(Fault::NoNetwork))
+    fn applied(&self) -> Result<Applied, String> {
+        rights::applied(&self.home, &self.identity.id_text())?.ok_or_else(|| "this machine is in no network".to_string())
     }
 
-    fn takes_from(&self, sender: &str) -> Result<(), Refusal> {
+    fn takes_from(&self, sender: &str) -> Result<(), String> {
         self.applied()?.takes_from(Origin::Member(sender))
     }
 
     /// Whether the job runs here, as far as its command tells. What a job of a workflow is stands in its files, so the runner asks again
     /// when they are here (`ci_box.rs`).
-    fn takes(&self, sender: &str, command: &str) -> Result<(), Refusal> {
+    fn takes(&self, sender: &str, command: &str) -> Result<(), String> {
         let (applied, origin) = (self.applied()?, Origin::Member(sender));
         applied.takes_from(origin)?;
         if crate::ci_ask::is_ask(command) {
             applied.takes(&Kinds::default(), origin, Size::here())?;
-            return applied.may_see_all(crate::ci_ask::Ask::parse(command).map_err(Refusal::Unjudged)?.secrets.iter().map(String::as_str));
+            return applied.may_see_all(crate::ci_ask::Ask::parse(command)?.secrets.iter().map(String::as_str));
         }
         applied.takes(&kinds_of(command), origin, Size::here())
     }
 
     /// Whether a job here may have every secret of `pack`. One that the job of a workflow does not name does not come in beside the others.
-    fn may_have(&self, command: &str, pack: &[u8]) -> Result<(), Refusal> {
-        let values = crate::secrets::unpack(pack).map_err(Refusal::Unjudged)?;
+    fn may_have(&self, command: &str, pack: &[u8]) -> Result<(), String> {
+        let values = crate::secrets::unpack(pack)?;
         self.applied()?.may_see_all(values.keys().map(String::as_str))?;
         if crate::ci_ask::is_ask(command) {
-            let told = crate::ci_ask::Ask::parse(command).map_err(Refusal::Unjudged)?.secrets;
+            let told = crate::ci_ask::Ask::parse(command)?.secrets;
             if let Some(name) = values.keys().find(|name| !told.contains(name)) {
-                return Err(Refusal::Unnamed { name: name.clone() });
+                return Err(format!("the secret {name} came with the job, which does not name it"));
             }
         }
         Ok(())
     }
 
-    fn member_still(&self, id: &str) -> Result<(), Refusal> {
-        let signed = self.list_now().map_err(|why| Refusal::Unreadable(Fault::System(why)))?;
-        signed.list.find(id).map(|_| ()).ok_or(Refusal::NoMember)
+    fn member_still(&self, id: &Id) -> Result<(), String> {
+        match self.list()?.find(id) {
+            Some(_) => Ok(()),
+            None => Err("its sender was taken out of the network".to_string()),
+        }
     }
 
     /// Ends the jobs that go on for a sender that may send none any more: it left the network, or the settings took it away. A job of a
-    /// member that may still send goes on, also when its kind is off by now. The codes of the ended ones; an error when the settings cannot
-    /// be read, which ends only the jobs of machines that left.
-    pub fn end_unwelcome(&self) -> Result<Vec<String>, Refusal> {
-        let applied = self.applied();
+    /// member that may still send goes on, also when its kind is off by now. The codes of the ended ones.
+    pub fn end_unwelcome(&self) -> Vec<String> {
+        // settings that cannot be read end nothing: no new job starts until they are back
+        let (Ok(applied), Ok(view)) = (self.applied(), self.list()) else { return Vec::new() };
+        let sent = locked(&self.senders).all();
+        let gone = |id: &str| Id::parse(id).is_none_or(|id| view.find(&id).is_none()) || applied.takes_from(Origin::Member(id)).is_err();
         let mut ended = Vec::new();
-        // out of the lock before a job is ended
-        let senders = locked(&self.senders).all().map_err(|why| Refusal::Unreadable(Fault::System(why)))?;
-        for (code, sender) in senders {
-            let may_send = || applied.as_ref().map_or(Ok(()), |applied| applied.takes_from(Origin::Member(&sender)));
-            let why = match self.member_still(&sender).and_then(|()| may_send()) {
-                Ok(()) | Err(Refusal::Unreadable(_)) => continue,
-                Err(why) => why,
-            };
+        for (code, _) in sent.into_iter().filter(|(_, sender)| gone(sender)) {
             let Some(mut running) = self.exec.open(&code) else { continue };
             if running.finished().is_none() {
                 running.cancel();
-                self.say(&format!("job {code} ends: {why}"));
+                self.say(&format!("job {code} ends: its sender may send no job here any more"));
                 ended.push(code);
             }
         }
-        applied.map(|_| ended)
+        ended
     }
 
     /// What tells that the list or the settings changed.
@@ -1021,10 +998,8 @@ impl Server {
             let key = self.settings_key();
             if seen != Some(key) {
                 let me = self.clone();
-                // settings that cannot be read now are looked at again
-                if let Ok(Ok(_)) = tokio::task::spawn_blocking(move || me.end_unwelcome()).await {
-                    seen = Some(key);
-                }
+                let _ = tokio::task::spawn_blocking(move || me.end_unwelcome()).await;
+                seen = Some(key);
             }
             tokio::time::sleep(SENDERS_POLL).await;
         }
@@ -1032,336 +1007,268 @@ impl Server {
 
     /// Talks to every other machine again and again, so that a change of the list or of the settings is everywhere within a minute.
     pub async fn keep_in_step(self: Arc<Self>, endpoint: Endpoint) {
-        let mut open: std::collections::HashMap<String, Connection> = std::collections::HashMap::new();
+        let caller = self.caller_on(&endpoint);
+        let mut open: std::collections::HashMap<Id, Link> = std::collections::HashMap::new();
         loop {
-            let devices = self.list_now().map(|signed| signed.list.devices).unwrap_or_default();
-            let me = self.identity.id_hex();
-            let asked = devices.into_iter().filter(|device| device.id != me).map(|device| {
-                let (me, endpoint, kept) = (self.clone(), endpoint.clone(), open.remove(&device.id));
+            let view = self.list().ok();
+            let asked = view.iter().flat_map(|view| view.others(self.me.id())).map(|member| {
+                let (me, caller, kept, target) = (self.clone(), caller.clone(), open.remove(&member.id), Target::of(&self.home, member));
                 tokio::spawn(async move {
                     let asking = async {
-                        let conn = match kept {
-                            Some(conn) if conn.close_reason().is_none() => conn,
-                            _ => endpoint::connect(&endpoint, device.id.parse::<EndpointId>().map_err(s)?, &client::hints_of(&me.home, &device.id)).await?,
+                        let link = match kept {
+                            Some(link) if !link.is_due() => link,
+                            Some(_) | None => caller.call(&target).await?,
                         };
-                        let pong = client::ping(&conn).await?;
-                        if let Some(line) = client::sync_list(&conn, &me.home, &pong).await {
-                            me.say(&format!("{}: {line}", device.name));
+                        let pong = caller.ping(&link).await?;
+                        if let Some(line) = caller.sync(&link, &pong).await {
+                            me.say(&format!("{}: {line}", target.name));
                         }
-                        Ok::<_, String>(conn)
+                        Ok::<_, String>(link)
                     };
-                    let conn = tokio::time::timeout(STEP_TIME, asking).await.ok().and_then(Result::ok);
-                    (device.id, conn)
+                    // a machine that is off is no news
+                    let link = tokio::time::timeout(STEP_TIME, asking).await.ok().and_then(Result::ok);
+                    (target.member, link)
                 })
             });
             for asking in asked.collect::<Vec<_>>() {
-                if let Ok((id, Some(conn))) = asking.await {
-                    open.insert(id, conn);
+                if let Ok((id, Some(link))) = asking.await {
+                    open.insert(id, link);
                 }
             }
             tokio::time::sleep(STEP_EVERY).await;
         }
     }
 
-    /// The settings of the machines as this one holds them, for a member.
-    async fn rights_stream(&self, send: &mut SendStream) -> Result<(), String> {
-        send_json(send, &json!({"t": "rights", "rights": rights::envelope(&self.home)})).await
+    /// A member hands over settings. They are kept only if the owner signed them for this network with a higher number.
+    async fn rights_push_stream(&self, member: &Member, talk: &mut Talk, envelope: &Value) -> Result<(), String> {
+        let from = &member.name;
+        let said = match rights::offer(&self.home, envelope, from) {
+            Ok((epoch, true)) => {
+                self.say(&format!("this machine follows version {epoch} of its settings now (from {from})"));
+                Said::RightsTaken { epoch, news: ListNews::Newer }
+            }
+            Ok((epoch, false)) => Said::RightsTaken { epoch, news: ListNews::Same },
+            Err(why) => {
+                self.say(&format!("settings from {from} were refused: {why}"));
+                Said::Refused { why }
+            }
+        };
+        talk.reply(&said, &[]).await.map_err(s)
     }
 
-    /// Settings that a member handed over. They are kept only if the owner signed them for this network with a higher number.
-    fn take_rights(&self, session: &Session, envelope: &Value) -> Result<Offered, Fault> {
-        let from = session.device.as_ref().map_or("a member", |device| device.name.as_str());
-        let offered = rights::offer(&self.home, envelope, from);
-        match &offered {
-            Ok(Offered::Taken(epoch)) => self.say(&format!("this machine follows version {epoch} of its settings now (from {from})")),
-            Ok(Offered::Held(_)) => {}
-            Err(why) => self.say(&format!("settings from {from} were refused: {why}")),
-        }
-        offered
-    }
-
-    async fn rights_push_stream(&self, session: &Session, send: &mut SendStream, request: &Value) -> Result<(), String> {
-        let envelope = request.get("rights").ok_or("a rights-push without settings")?;
-        match self.take_rights(session, envelope) {
-            Ok(Offered::Taken(epoch) | Offered::Held(epoch)) => send_json(send, &json!({"t": "ok", "epoch": epoch})).await,
-            Err(why) => send_json(send, &json!({"t": "error", "why": why.to_string(), "fault": why.to_json()})).await,
-        }
-    }
-
-    async fn list_stream(&self, send: &mut SendStream) -> Result<(), String> {
-        send_json(send, &json!({"t": "list", "list": self.list()?.envelope})).await
-    }
-
-    /// A member hands over a list. It is kept only if the owner signed it and its epoch is higher than this machine's.
-    async fn list_push_stream(&self, session: &Session, send: &mut SendStream, request: &Value) -> Result<(), String> {
-        let envelope = request.get("list").ok_or("a list-push without a list")?;
-        match devices::offer(&self.home, envelope) {
-            Ok((list, kept)) => {
-                if kept {
-                    let from = session.device.as_ref().map_or("a member", |d| d.name.as_str());
-                    self.say(&format!("the list of members is at epoch {} now (from {from})", list.epoch));
-                }
-                client::take_hints(&self.home, &list, &self.identity.id_hex(), request.get("hints"));
-                // the list says from which number on this machine has to have the settings: they come with it, and what is refused is noted
-                if let Some(envelope) = request.get("rights").filter(|envelope| !envelope.is_null()) {
-                    // drop: a refusal is noted for azci status, and the list that came with them stays
-                    let _ = self.take_rights(session, envelope);
-                }
-                send_json(send, &json!({"t": "ok", "epoch": list.epoch, "kept": kept})).await
+    /// A member hands over a list. It is kept only if the owner signed it and it is newer than this machine's.
+    async fn list_push_stream(&self, member: &Member, talk: &mut Talk, hints: &Value, list: Vec<u8>) -> Result<(), String> {
+        let from = &member.name;
+        let said = match String::from_utf8(list).map_err(s).and_then(|list| self.network.offer(&list)) {
+            Ok((view, news)) => {
+                let news = match news {
+                    News::Same => ListNews::Same,
+                    News::Newer => {
+                        self.say(&format!("the list of members is at epoch {} now (from {from})", view.serial));
+                        ListNews::Newer
+                    }
+                    News::LostChange => {
+                        self.say(&format!("{from}: {}", client::lost_change(&view)));
+                        ListNews::LostChange
+                    }
+                };
+                client::take_hints(&self.home, &view, &self.identity.id(), hints);
+                Said::ListTaken { serial: view.serial, news }
             }
             Err(why) => {
-                self.say(&format!("a list from {} was refused: {why}", id12(&session.remote)));
-                send_json(send, &json!({"t": "error", "why": why})).await
+                self.say(&format!("a list from {from} was refused: {why}"));
+                Said::Refused { why }
             }
-        }
+        };
+        talk.reply(&said, &[]).await.map_err(s)
     }
 
     // -------------------------------------------------------------------------------------------------------
     // joining
 
-    /// A machine asks to join (a stranger may do nothing else). It is held until a person decides.
-    async fn join_stream(&self, conn: &Connection, session: &Session, send: &mut SendStream, recv: &mut RecvStream, hello: &Value) -> Result<(), String> {
-        let no = |why: &str| json!({"t": "join-no", "why": why});
-        if session.device.is_some() {
-            return send_json(send, &no("this machine is a member already")).await;
+    /// A machine asks to join. It is held until a person decides.
+    async fn join_stream(&self, conn: &Connection, from: &str, send: &mut SendStream, recv: &mut RecvStream, hello: Hello) -> Result<Tells, String> {
+        if let Err(why) = self.allow_join(from) {
+            self.say(&format!("refused a request to join from {from}: {why}"));
+            return Err(why);
         }
-        if let Err(why) = self.allow_join(&session.from) {
-            self.say(&format!("refused a request to join from {}: {why}", session.from));
-            return send_json(send, &no(&why)).await;
-        }
-        if let Some(net) = hello.get("net").filter(|net| !net.is_null()) {
-            let (asked, asked_id) = (text(net, "name").unwrap_or(""), text(net, "id").unwrap_or(""));
-            match self.list() {
-                Ok(signed) if signed.list.name == asked && signed.list.short_id() == asked_id => {}
-                Ok(signed) => {
-                    let why = format!("this machine is in {} (id {}), not in {asked} (id {asked_id})", signed.list.name, signed.list.short_id());
-                    return send_json(send, &no(&why)).await;
-                }
-                Err(why) => return send_json(send, &no(&why)).await,
+        if let Some(asked) = &hello.net {
+            let view = self.list()?;
+            if view.name != asked.name || view.short_id() != asked.id {
+                return Err(format!("this machine is in {} (id {}), not in {} (id {})", view.name, view.short_id(), asked.name, asked.id));
             }
         }
-        let about = pair::About::from_json(hello);
-        let parsed = (|| -> Result<(u16, Vec<u8>, Vec<u8>), String> {
-            let suite = hello.get("suite").and_then(Value::as_u64).and_then(|n| u16::try_from(n).ok()).ok_or("the request has no suite")?;
-            let keys = super::util::unhex(text(hello, "keys")?, super::keys::MAX_KEYS_BYTES)?;
-            let commit = super::util::unhex(text(hello, "commit")?, 64)?;
-            super::keys::verify_keys_of(suite, &hex(&keys))?;
-            Ok((suite, keys, commit))
-        })();
-        let (suite, keys, commit) = match parsed {
-            Ok(parsed) => parsed,
-            Err(why) => return send_json(send, &no(&why)).await,
-        };
+        let keys = keys::verify_keys_of(&hello.keys)?;
+        let commit = unhex(&hello.commit, 64)?;
         let nonce_m = pair::nonce()?;
-        send_json(send, &json!({"t": "join-nonce", "nm": hex(&nonce_m), "member": self.name})).await?;
-        let reveal = match tokio::time::timeout(Duration::from_secs(30), recv_json(recv)).await {
-            Ok(Ok(reveal)) if text(&reveal, "t") == Ok("join-reveal") => reveal,
-            _ => return Ok(()),
+        stranger::send(send, &Tells::Nonce { nonce: hex(&nonce_m), machine: self.name.clone(), id: self.identity.id_text() }).await?;
+        let (nonce, sig) = match tokio::time::timeout(Duration::from_secs(30), stranger::receive(recv, stranger::MOST_ASKED)).await {
+            Ok(Ok(Asks::Reveal { nonce, sig })) => (nonce, sig),
+            Ok(Ok(Asks::About | Asks::Join { .. } | Asks::NotKnown)) => return Err("the nonce did not come".to_string()),
+            Ok(Err(why)) => return Err(why),
+            Err(_) => return Err("the nonce did not come within 30 seconds".to_string()),
         };
         let asking = (|| -> Result<Asking, String> {
-            let nonce_j = <[u8; 16]>::try_from(super::util::unhex(text(&reveal, "nj")?, 16)?.as_slice()).map_err(|_| "the nonce is not 16 bytes".to_string())?;
+            let nonce_j = pair::unhex16(&nonce)?;
             if !azul_crypto::ct::ct_eq(&pair::commit_of(&nonce_j), &commit) {
                 return Err("the nonce is not the one the request committed to".to_string());
             }
             let asking = Asking {
-                about,
-                suite,
+                about: hello.about,
                 keys,
-                joiner_id: *conn.remote_id().as_bytes(),
-                member_id: *self.identity.id().as_bytes(),
+                joiner_dial: conn.remote_id(),
+                member_id: self.identity.id(),
+                member_dial: self.identity.dial(),
+                bind: stranger::bind_of(conn)?,
                 nonce_j,
                 nonce_m,
-                sig: super::util::unhex(text(&reveal, "sig")?, super::keys::MAX_SIG_BYTES)?,
+                sig: unhex(&sig, keys::MAX_SIG_BYTES)?,
             };
             asking.verify()?;
             Ok(asking)
-        })();
-        let asking = match asking {
-            Ok(asking) => asking,
-            Err(why) => {
-                self.say(&format!("a request to join from {} was refused: {why}", session.from));
-                return send_json(send, &no(&why)).await;
-            }
-        };
+        })()
+        .inspect_err(|why| self.say(&format!("a request to join from {from} was refused: {why}")))?;
         let (reply, answer) = oneshot::channel();
-        let said = hello.get("listen").and_then(Value::as_u64).and_then(|port| u16::try_from(port).ok());
-        let seen = self.dial_address(&asking.joiner_hex(), &session.from, said);
-        let handle = match self.add_request(asking, None, seen, Some(reply)) {
-            Ok(handle) => handle,
-            Err(why) => return send_json(send, &no(&why)).await,
-        };
+        let seen = self.dial_address(&asking.joiner_id().to_string(), from, hello.listen);
+        let handle = self.add_request(asking, None, seen, Some(reply))?;
         self.announce(&handle);
+        let list = self.decided(&handle, answer, conn).await?;
+        Ok(Tells::Accepted { list, owner: hex(&self.network.owner.to_bytes()), hints: self.hints_now() })
+    }
+
+    /// Waits for the decision about the request `handle`, for as long as the machine that asked is there and the request lives.
+    async fn decided(&self, handle: &str, answer: oneshot::Receiver<Answer>, conn: &Connection) -> Answer {
         let waited = tokio::select! {
             waited = tokio::time::timeout(self.request_lifetime, answer) => Some(waited),
             _ = conn.closed() => None,
         };
-        // a joiner that went away takes its request with it
-        let _ = self.take(&handle);
+        // drop: a request that was decided is gone already; one whose machine went away goes with it
+        let _ = self.take(handle);
         match waited {
-            Some(Ok(Ok(Ok(envelope)))) => send_json(send, &json!({"t": "join-ok", "list": envelope, "hints": self.hints_now()})).await,
-            Some(Ok(Ok(Err(why)))) => send_json(send, &no(&why)).await,
-            Some(_) => send_json(send, &no("nobody accepted it in time")).await,
-            None => Ok(()),
+            Some(Ok(Ok(decided))) => decided,
+            Some(Ok(Err(_)) | Err(_)) => Err("nobody accepted it in time".to_string()),
+            None => Err("the machine that asked went away".to_string()),
         }
     }
 
     /// A member forwards a request to the founder (this machine). The code and the fingerprint are computed again here.
-    async fn relay_stream(&self, conn: &Connection, session: &Session, send: &mut SendStream, message: &Value) -> Result<(), String> {
-        let no = |why: &str| json!({"t": "join-relay-no", "why": why});
-        // the role as it is now: the connection may be older than the list
-        let Some(member) = self.list_now().ok().and_then(|signed| signed.list.find(&session.remote).cloned()) else {
-            return send_json(send, &no("this machine is not a member")).await;
-        };
+    async fn relay_stream(&self, session: &Session, member: &Member, talk: &mut Talk, (ask, code, fp): (&Value, &str, &str), hint: Option<String>) -> Result<(), String> {
         if self.owner.is_none() {
-            return send_json(send, &no("only the machine that holds the owner key does this")).await;
+            return Err("only the machine that holds the owner key does this".to_string());
         }
-        if member.role == devices::ROLE_AGENT {
-            return send_json(send, &no("an agent brings no machine into the network")).await;
+        match member.role {
+            Role::Member | Role::Founder => {}
+            Role::Agent | Role::NotKnown => return Err("an agent brings no machine into the network".to_string()),
         }
-        let asking = match pair::read_relay(message, conn.remote_id().as_bytes()) {
-            Ok(asking) => asking,
-            Err(why) => {
-                self.say(&format!("a request to join forwarded by {} was refused: {why}", member.name));
-                return send_json(send, &no(&why)).await;
-            }
-        };
+        let asking = pair::read_relay(ask, code, fp, member)?;
         let (reply, answer) = oneshot::channel();
-        let seen = message.get("hint").and_then(Value::as_str).and_then(|text| text.parse::<SocketAddr>().ok());
-        let handle = match self.add_request(asking, Some(member.name.clone()), seen, Some(reply)) {
-            Ok(handle) => handle,
-            Err(why) => return send_json(send, &no(&why)).await,
-        };
+        let seen = hint.and_then(|text| text.parse::<SocketAddr>().ok());
+        let handle = self.add_request(asking, Some(member.name.clone()), seen, Some(reply))?;
         self.announce(&handle);
-        send_json(send, &json!({"t": "join-relay-seen", "handle": handle})).await?;
-        let waited = tokio::select! {
-            waited = tokio::time::timeout(self.request_lifetime, answer) => Some(waited),
-            _ = conn.closed() => None,
+        talk.say(&Said::RelaySeen { handle: handle.clone() }).await.map_err(s)?;
+        let said = match self.decided(&handle, answer, &session.link.conn).await {
+            Ok(list) => return talk.reply(&Said::RelayAccepted { hints: self.hints_now() }, list.as_bytes()).await.map_err(s),
+            Err(why) => Said::Refused { why },
         };
-        let _ = self.take(&handle);
-        match waited {
-            Some(Ok(Ok(Ok(envelope)))) => send_json(send, &json!({"t": "join-relay-ok", "list": envelope, "hints": self.hints_now()})).await,
-            Some(Ok(Ok(Err(why)))) => send_json(send, &no(&why)).await,
-            Some(_) => send_json(send, &no("nobody accepted it in time")).await,
-            None => Ok(()),
-        }
+        talk.reply(&said, &[]).await.map_err(s)
     }
 
     // -------------------------------------------------------------------------------------------------------
     // jobs
 
-    async fn job_stream(self: &Arc<Self>, conn: &Connection, session: &Session, send: &mut SendStream, recv: &mut RecvStream, request: &Value) -> Result<(), String> {
-        let reject = |why: &str| json!({"t": "rejected", "why": why});
-        let refuse = |why: &Refusal| json!({"t": "rejected", "why": why.to_string(), "refusal": why.to_json()});
-        let Some(device) = session.device.clone() else {
-            return send_json(send, &reject("this machine is not paired")).await;
-        };
-        let envelope = request.get("job").ok_or("a job request without a job")?;
-        let now = now_s();
-        let body = match signed::open(envelope, &device, &self.identity.id_hex(), &session.remote, now) {
-            Ok(body) => body,
-            Err(why) => {
-                self.say(&format!("refused a job from {}: {why}", device.name));
-                return send_json(send, &reject(&why)).await;
+    /// A signed job. The body has the envelope in its first `envelope` bytes and the sealed secrets behind it.
+    async fn job_stream(self: &Arc<Self>, session: &Session, member: &Member, talk: &mut Talk, keys_hex: &str, envelope: usize, body: &[u8]) -> Result<(), String> {
+        let (sender, now) = (member.id_text(), now_s());
+        // nothing has run until the executor starts it: every refusal before says so
+        let checked = (|| {
+            let (envelope, sealed) = body.split_at_checked(envelope).ok_or("the job is shorter than it says")?;
+            let envelope = serde_json::from_slice(envelope).map_err(|e| format!("the job is no JSON: {e}"))?;
+            let job = signed::open(&envelope, member, keys_hex, &self.identity.id_text(), now)?;
+            let mut spec = Spec::parse(&job.spec);
+            spec.command = crate::tool_use::received_command(&spec.command);
+            // the settings of this machine come before the nonce, the secrets and the files
+            self.takes(&sender, &spec.command)?;
+            if spec.command.trim().is_empty() || spec.command.len() > MAX_COMMAND_BYTES || spec.tools.len() > MAX_TOOLS {
+                return Err("the job has no command, a command over the cap or too many tools".to_string());
             }
-        };
-        let mut spec = Spec::parse(&body.spec);
-        spec.command = crate::tool_use::received_command(&spec.command);
-        // the settings of this machine come before the nonce, the secrets and the files
-        if let Err(why) = self.takes(&device.id, &spec.command) {
-            self.say(&format!("refused a job from {}: {why}", device.name));
-            return send_json(send, &refuse(&why)).await;
-        }
-        if spec.command.trim().is_empty() || spec.command.len() > MAX_COMMAND_BYTES || spec.tools.len() > MAX_TOOLS {
-            return send_json(send, &reject("the job has no command, a command over the cap or too many tools")).await;
-        }
-        let (places, most) = if crate::ci_ask::is_ask(&spec.command) { (&self.ci_jobs, self.ci_slots) } else { (&self.jobs, MAX_JOBS) };
-        let Ok(permit) = places.clone().try_acquire_owned() else {
-            return send_json(send, &reject(&format!("the box runs {most} jobs already"))).await;
-        };
-        // the nonce is taken last: a job the box refuses for a reason of its own (a full box, a bad command) leaves the table as it was
-        let taken = locked(&self.nonces).take(&body.nonce, body.expires, now, &device.id);
-        if let Err(why) = taken {
-            self.say(&format!("refused a job from {}: {why}", device.name));
-            return send_json(send, &reject(&why)).await;
-        }
-        let secrets = match &body.sealed {
-            None => azlin_secrets::Zeroizing::new(Vec::new()),
-            Some(sealed) => {
-                let opened = super::util::unhex(text(request, "sealed").unwrap_or(""), MAX_CONTROL / 2)
-                    .and_then(|bytes| locked(&self.seal_keys).open(&self.identity.id_hex(), &device.id, sealed, &bytes, &body.tree, &body.spec));
-                let pack = match opened {
-                    Ok(pack) => pack,
-                    Err(why) => {
-                        self.say(&format!("refused a job from {}: {why}", device.name));
-                        return send_json(send, &reject(&why)).await;
-                    }
-                };
-                if let Err(why) = self.may_have(&spec.command, &pack) {
-                    self.say(&format!("refused a job from {}: {why}", device.name));
-                    return send_json(send, &refuse(&why)).await;
+            let (places, most) = if crate::ci_ask::is_ask(&spec.command) { (&self.ci_jobs, self.ci_slots) } else { (&self.jobs, MAX_JOBS) };
+            let permit = places.clone().try_acquire_owned().map_err(|_| format!("the box runs {most} jobs already"))?;
+            // the nonce is taken last: a job the box refuses for a reason of its own (a full box, a bad command) leaves the table as it was
+            locked(&self.nonces).take(&job.nonce, job.expires, now, &sender)?;
+            let secrets = match &job.sealed {
+                None => azlin_secrets::Zeroizing::new(Vec::new()),
+                Some(what) => {
+                    let pack = locked(&self.seal_keys).open(&self.identity.id_text(), &sender, what, sealed, &job.tree, &job.spec)?;
+                    self.may_have(&spec.command, &pack)?;
+                    pack
                 }
-                pack
+            };
+            Ok((job, spec, permit, secrets))
+        })();
+        let (job, spec, permit, secrets) = match checked {
+            Ok(checked) => checked,
+            Err(why) => {
+                self.say(&format!("refused a job from {}: {why}", member.name));
+                return talk.reply(&Said::Rejected { why }, &[]).await.map_err(s);
             }
         };
-        send_json(send, &json!({"t": "accepted"})).await?;
-        self.say(&format!("job from {}: {}", device.name, crate::textfmt::one_line(spec.command.lines().next().unwrap_or(""), 200)));
-        let failed = |why: String| json!({"t": "failed", "why": why, "ran": false});
-        let ended = |why: &Refusal, ran: bool| json!({"t": "failed", "why": why.to_string(), "refusal": why.to_json(), "ran": ran});
-        let files = match self.take_files(conn, &body.tree, &spec).await {
+        talk.say(&Said::Accepted).await.map_err(s)?;
+        self.say(&format!("job from {}: {}", member.name, crate::textfmt::one_line(spec.command.lines().next().unwrap_or(""), 200)));
+        let not_begun = |why: String| Said::Failed { why, begun: Begun::No };
+        let files = match self.take_files(&session.link, &job.tree, &spec).await {
             Ok(files) => files,
             Err(why) => {
                 self.say(&format!("the job's files did not come: {why}"));
-                return send_json(send, &failed(why)).await;
+                return talk.reply(&not_begun(why), &[]).await.map_err(s);
             }
         };
-        send_log(send, format!("[box {}] {} files are here, starting\n", self.name, files.entries.len()).as_bytes()).await?;
+        talk.log(format!("[box {}] {} files are here, starting\n", self.name, files.entries.len()).as_bytes(), false).await.map_err(s)?;
         // the files may have come for a while, and the settings of now count
-        let still = self.member_still(&device.id).and_then(|()| self.takes(&device.id, &spec.command)).and_then(|()| self.may_have(&spec.command, &secrets));
+        let still = self.member_still(&member.id).and_then(|()| self.takes(&sender, &spec.command)).and_then(|()| self.may_have(&spec.command, &secrets));
         if let Err(why) = still {
-            self.say(&format!("a job from {} does not start: {why}", device.name));
-            return send_json(send, &ended(&why, false)).await;
+            self.say(&format!("a job from {} does not start: {why}", member.name));
+            return talk.reply(&not_begun(why), &[]).await.map_err(s);
         }
-        let manifest = Arc::new(files);
-        let blob_store = self.blobs.clone();
-        let exec = self.exec.clone();
-        let spec_for_exec = spec.clone();
-        let sender = device.id.clone();
-        let started = tokio::task::spawn_blocking(move || {
-            let mut fill = |work: &Path| blobs::materialize(&manifest, &blob_store, work);
-            exec.start_with(&spec_for_exec, &secrets, &sender, &mut fill)
-        })
-        .await
-        .map_err(s)?;
+        let started = {
+            let (blob_store, exec, sender) = (self.blobs.clone(), self.exec.clone(), sender.clone());
+            tokio::task::spawn_blocking(move || {
+                let mut fill = |work: &Path| blobs::materialize(&files, &blob_store, work);
+                exec.start_with(&spec, &secrets, &sender, &mut fill)
+            })
+            .await
+            .map_err(s)?
+        };
         let mut running = match started {
             Ok(running) => running,
             Err(why) => {
                 self.say(&format!("the job did not start: {why}"));
-                return send_json(send, &failed(why)).await;
+                return talk.reply(&not_begun(why), &[]).await.map_err(s);
             }
         };
         let code = running.code();
-        let goes_on = |code: &str| self.exec.open(code).is_some_and(|mut running| running.finished().is_none());
-        if let Err(why) = locked(&self.senders).note(&code, &device.id, &goes_on) {
+        if let Err(why) = locked(&self.senders).note(&code, &sender) {
             self.say(&format!("the sender of job {code} is not noted: {why}"));
         }
         // a sender that went out while the job started: whoever looked for its jobs before this line did not find this one
-        if let Err(why) = self.member_still(&device.id).and_then(|()| self.takes_from(&device.id)) {
-            self.say(&format!("job {code} of {} ends: {why}", device.name));
+        if let Err(why) = self.member_still(&member.id).and_then(|()| self.takes_from(&sender)) {
+            self.say(&format!("job {code} of {} ends: {why}", member.name));
             running.cancel();
-            return send_json(send, &ended(&why, true)).await;
+            return talk.reply(&Said::Failed { why, begun: Begun::Maybe }, &[]).await.map_err(s);
         }
-        let told = send_json(send, &json!({"t": "started", "job": code})).await;
-        if body.detach {
+        let told = talk.say(&Said::Started { job: code }).await;
+        if job.detach {
             // the job is the box's now: it goes on whatever the submitter does
             let me = self.clone();
             tokio::spawn(async move { me.watch_alone(running, permit).await });
+            // drop: a submitter that did not hear the code counts the job as one that may have begun
+            let _ = talk.end().await;
             return Ok(());
         }
         if let Err(why) = told {
             running.cancel();
-            return Err(why);
+            return Err(why.to_string());
         }
-        self.follow(conn, session, send, recv, &mut running, Tail { offset: 0, ends_with_connection: true, pack: false }).await
+        self.follow(session, talk, &mut running, Tail { offset: 0, ends_with_connection: true, pack: false }).await
     }
 
     /// A job that runs on its own: the box looks at it until it has ended (and stops it when it runs too long). The place it holds
@@ -1384,7 +1291,7 @@ impl Server {
     }
 
     /// Streams the log of a job until the job has ended, then its answer and the files it wrote.
-    async fn follow(&self, conn: &Connection, session: &Session, send: &mut SendStream, recv: &mut RecvStream, running: &mut Box<dyn Running>, tail: Tail) -> Result<(), String> {
+    async fn follow(&self, session: &Session, talk: &mut Talk, running: &mut Box<dyn Running>, tail: Tail) -> Result<(), String> {
         let Tail { mut offset, ends_with_connection, pack } = tail;
         let began = Instant::now();
         let mut tick = tokio::time::interval(LOG_POLL);
@@ -1393,7 +1300,7 @@ impl Server {
         let finished: Finished = loop {
             tokio::select! {
                 _ = tick.tick() => {}
-                _ = conn.closed() => {
+                _ = session.link.conn.closed() => {
                     if ends_with_connection {
                         running.cancel();
                         return Err("the submitter went away; the job was cancelled".to_string());
@@ -1410,8 +1317,7 @@ impl Server {
             let bytes = running.read_log(offset);
             if !bytes.is_empty() {
                 sent_at = Some(Instant::now());
-                let sent = if pack { send_log_packed(send, &bytes).await } else { send_log(send, &bytes).await };
-                if sent.is_err() {
+                if talk.log(&bytes, pack).await.is_err() {
                     if ends_with_connection {
                         running.cancel();
                     }
@@ -1429,152 +1335,102 @@ impl Server {
             if ends_with_connection && !over_time && began.elapsed().as_secs() > MAX_JOB_S {
                 over_time = true;
                 running.cancel();
-                send_log(send, format!("[box {}] the job ran over {} hours and was cancelled\n", self.name, MAX_JOB_S / 3600).as_bytes()).await?;
+                talk.log(format!("[box {}] the job ran over {} hours and was cancelled\n", self.name, MAX_JOB_S / 3600).as_bytes(), false).await.map_err(s)?;
             }
         };
-        let outputs = tokio::task::spawn_blocking({
-            let finished = finished.clone();
-            move || list_outputs(&finished)
-        })
-        .await
-        .map_err(s)?;
-        let (entries, paths) = match outputs {
-            Ok(pair) => pair,
-            Err(why) => {
-                send_log(send, format!("[box {}] the files of the job do not come back: {why}\n", self.name).as_bytes()).await?;
-                (Vec::new(), Vec::new())
-            }
+        let (status, exit, seconds, count) = (JobStatus::of_word(&finished.status), finished.exit.map(i64::from), finished.seconds, finished.outputs.len());
+        let listed = tokio::task::spawn_blocking(move || list_outputs(&finished)).await.map_err(s)?;
+        let (outputs, list, paths) = match listed {
+            Ok(Listed { list, paths }) => (Outputs::Listed { count }, list, paths),
+            Err(why) => (Outputs::Withheld { count, why }, Vec::new(), Vec::new()),
         };
-        // a list that is too long for one message goes as a file of its own, by its hash
-        let listed = (entries.len() > MAX_LISTED_OUTPUTS)
-            .then(|| -> Result<(String, u64), String> {
-                let bytes = serde_json::to_vec(&json!({"v": 1, "files": entries})).map_err(s)?;
-                Ok((self.blobs.put(&bytes)?, bytes.len() as u64))
-            })
-            .transpose()?;
-        if let Ok(mut served) = session.served.lock() {
-            for (id, path) in paths {
-                served.insert(id, path);
-            }
-            if let Some((id, _)) = &listed {
-                served.insert(id.clone(), self.blobs.path(id));
-            }
-        }
-        let mut done = json!({"t": "done", "status": finished.status, "exit": finished.exit, "outputs": [], "seconds": finished.seconds});
-        match listed {
-            Some((id, size)) => done["outputs_file"] = json!({"h": id, "s": size}),
-            None => done["outputs"] = json!(entries),
-        }
-        send_json(send, &done).await?;
-        // the submitter fetches the files, then says so; the files are served on other streams of this connection
-        if matches!(tokio::time::timeout(Duration::from_secs(1800), recv_json(recv)).await, Ok(Ok(_))) {
+        let given: Vec<String> = paths.iter().map(|(id, _)| id.clone()).collect();
+        paths.into_iter().for_each(|(id, path)| session.giving.allow(id, path));
+        talk.reply(&Said::Done { status, exit, seconds, outputs }, &list).await.map_err(s)?;
+        // the submitter fetches the files on other streams of this link, then says so on this one. One that says nothing may ask for them again.
+        if matches!(talk.question(0, FETCH_TIME).await, Ok(Question::Ask(Ask::Fetched, _))) {
             running.fetched();
         }
-        if let Ok(mut served) = session.served.lock() {
-            served.clear();
-        }
+        session.giving.withdraw(&given);
         Ok(())
     }
 
     /// A signed message about a job that was sent: its state, its log from a byte on, or its end. Only the machine that
     /// sent the job is answered.
-    async fn control_stream(&self, conn: &Connection, session: &Session, send: &mut SendStream, recv: &mut RecvStream, request: &Value) -> Result<(), String> {
-        let reject = |why: &str| json!({"t": "rejected", "why": why});
-        let Some(device) = session.device.clone() else {
-            return send_json(send, &reject("this machine is not paired")).await;
-        };
-        let envelope = request.get("req").ok_or("a control request without a message")?;
-        let now = now_s();
-        let control = match signed::open_control(envelope, &device, &self.identity.id_hex(), &session.remote, now) {
-            Ok(control) => control,
-            Err(why) => {
-                self.say(&format!("refused a message from {}: {why}", device.name));
-                return send_json(send, &reject(&why)).await;
-            }
-        };
-        let taken = locked(&self.nonces).take(&control.nonce, control.expires, now, &device.id);
-        if let Err(why) = taken {
-            self.say(&format!("refused a message from {}: {why}", device.name));
-            return send_json(send, &reject(&why)).await;
-        }
-        let sender = locked(&self.senders).of(&control.job);
-        match sender {
-            Some(sender) if sender == device.id => {}
-            Some(_) => return send_json(send, &reject(&format!("the job {} was sent by another machine: only that machine follows or stops it", control.job))).await,
-            None => return send_json(send, &reject(&format!("this box has no record of a job {} that any machine sent", control.job))).await,
-        }
-        let Some(mut running) = self.exec.open(&control.job) else {
-            return send_json(send, &reject(&format!("this box has no job {} (its folder was cleaned)", control.job))).await;
+    async fn control_stream(&self, session: &Session, member: &Member, talk: &mut Talk, envelope: &Value, keys_hex: &str) -> Result<(), String> {
+        let (sender, now) = (member.id_text(), now_s());
+        let checked = signed::open_control(envelope, member, keys_hex, &self.identity.id_text(), now)
+            .and_then(|control| locked(&self.nonces).take(&control.nonce, control.expires, now, &sender).map(|()| control))
+            .inspect_err(|why| self.say(&format!("refused a message from {}: {why}", member.name)))
+            .and_then(|control| {
+                match locked(&self.senders).of(&control.job) {
+                    Some(sent_by) if sent_by == sender => {}
+                    Some(_) => return Err(format!("the job {} was sent by another machine: only that machine follows or stops it", control.job)),
+                    None => return Err(format!("this box has no record of a job {} that any machine sent", control.job)),
+                }
+                let running = self.exec.open(&control.job).ok_or_else(|| format!("this box has no job {} (its folder was cleaned)", control.job))?;
+                Ok((control, running))
+            });
+        let (control, mut running) = match checked {
+            Ok(checked) => checked,
+            Err(why) => return talk.reply(&Said::Rejected { why }, &[]).await.map_err(s),
         };
         running.heard();
         match control.op.as_str() {
             "attach" => {
-                send_json(send, &json!({"t": "attached", "job": control.job})).await?;
-                self.follow(conn, session, send, recv, &mut running, Tail { offset: control.offset, ends_with_connection: false, pack: control.pack }).await
+                talk.say(&Said::Attached { job: control.job }).await.map_err(s)?;
+                self.follow(session, talk, &mut running, Tail { offset: control.offset, ends_with_connection: false, pack: control.pack }).await
             }
             "cancel" => {
-                self.say(&format!("{} stops job {}", device.name, control.job));
+                self.say(&format!("{} stops job {}", member.name, control.job));
                 let mut running = tokio::task::spawn_blocking(move || {
                     running.cancel();
                     running
                 })
                 .await
                 .map_err(s)?;
-                send_json(send, &state_message(&control.job, running.finished())).await
+                talk.reply(&state_message(control.job, running.finished()), &[]).await.map_err(s)
             }
-            _ => send_json(send, &state_message(&control.job, running.finished())).await,
+            // `signed::OPS` has no fourth one
+            _ => talk.reply(&state_message(control.job, running.finished()), &[]).await.map_err(s),
         }
     }
 
     /// The manifest of the job's tree and every file and tool it needs, from the submitter.
-    async fn take_files(&self, conn: &Connection, tree: &str, spec: &Spec) -> Result<Manifest, String> {
+    async fn take_files(&self, link: &Link, tree: &str, spec: &Spec) -> Result<Manifest, String> {
         let mut keep: HashSet<String> = HashSet::new();
         keep.insert(tree.to_string());
         if !self.blobs.has(tree) {
-            let size = blobs::stat(conn, tree).await?;
+            let wants = blobs::sizes(link, &[tree.to_string()]).await?;
+            let size = wants.iter().map(|want| want.size).sum::<u64>();
             if size > 64 << 20 {
                 return Err(format!("the list of files is {} MiB; the most is 64 MiB", size >> 20));
             }
             blobs::make_room(&self.blobs, size, self.limit_bytes, &keep)?;
-            blobs::fetch(conn, &self.blobs, &[Want { id: tree.to_string(), size }], &mut |_done: u64, _total: u64| {}).await?;
+            blobs::fetch(link, &self.blobs, &wants, &mut |_done: u64, _total: u64| {}).await?.all()?;
         }
         let manifest = Manifest::parse(&self.blobs.read(tree, 64 << 20)?)?;
-        let wants = manifest.wants();
-        let mut need = 0u64;
-        for want in &wants {
-            keep.insert(want.id.clone());
-            if !self.blobs.has(&want.id) {
-                need = need.saturating_add(want.size);
-            }
-        }
+        let mut all = manifest.wants();
         // the tools the box lacks, as files by hash first
-        let mut tool_wants = Vec::new();
         if let Some(store) = &self.store {
             // the list of this machine decides, whatever the submitter sends; the look at a newer list blocks
             let (own, tools) = (store.clone(), spec.tools.clone());
             tokio::task::spawn_blocking(move || crate::tool_use::judge_handed(&own, &tools)).await.map_err(|e| format!("the tools of the job: {e}"))??;
-            for used in &spec.tools {
-                if crate::tool_use::has(store, used) {
-                    continue;
-                }
-                if !blobs::valid_id(&used.digest) {
-                    return Err(format!("the tool {} has no sha384 digest", used.name));
-                }
-                let size = blobs::stat(conn, &used.digest).await?;
-                need = need.saturating_add(size);
-                keep.insert(used.digest.clone());
-                tool_wants.push(Want { id: used.digest.clone(), size });
+            let lacking: Vec<_> = spec.tools.iter().filter(|used| !crate::tool_use::has(store, used)).collect();
+            if let Some(used) = lacking.iter().find(|used| !blobs::valid_id(&used.digest)) {
+                return Err(format!("the tool {} has no sha384 digest", used.name));
             }
+            all.extend(blobs::sizes(link, &lacking.iter().map(|used| used.digest.clone()).collect::<Vec<_>>()).await?);
         } else if !spec.tools.is_empty() {
             return Err("this box has no tool store".to_string());
         }
+        keep.extend(all.iter().map(|want| want.id.clone()));
+        let need = all.iter().filter(|want| !self.blobs.has(&want.id)).fold(0u64, |sum: u64, want: &Want| sum.saturating_add(want.size));
         blobs::make_room(&self.blobs, need, self.limit_bytes, &keep)?;
-        let mut all = wants;
-        all.extend(tool_wants.iter().cloned());
-        if all.iter().any(|w| !self.blobs.has(&w.id)) {
+        if all.iter().any(|want| !self.blobs.has(&want.id)) {
             self.say(&format!("fetching {} files ({} MiB) from the submitter", all.len(), need >> 20));
         }
-        blobs::fetch(conn, &self.blobs, &all, &mut |_done: u64, _total: u64| {}).await?;
+        blobs::fetch(link, &self.blobs, &all, &mut |_done: u64, _total: u64| {}).await?.all()?;
         if let Some(store) = &self.store {
             for used in &spec.tools {
                 if crate::tool_use::has(store, used) {
@@ -1588,6 +1444,15 @@ impl Server {
         }
         Ok(manifest)
     }
+}
+
+/// What a machine says when it asks to join.
+struct Hello {
+    about: pair::About,
+    keys: String,
+    commit: String,
+    net: Option<Net>,
+    listen: Option<u16>,
 }
 
 /// A task that ends with the value.
@@ -1609,33 +1474,35 @@ struct Tail {
     pack: bool,
 }
 
-/// What a box says of a job: `running`, or how it ended.
-fn state_message(code: &str, finished: Option<Finished>) -> Value {
+/// What a box says of a job: that it runs, or how it ended.
+fn state_message(job: String, finished: Option<Finished>) -> Said {
     match finished {
-        Some(finished) => json!({"t": "job-state", "job": code, "status": finished.status, "exit": finished.exit, "seconds": finished.seconds}),
-        None => json!({"t": "job-state", "job": code, "status": "running", "exit": Value::Null, "seconds": 0}),
+        Some(finished) => Said::JobState { job, status: JobStatus::of_word(&finished.status), exit: finished.exit.map(i64::from), seconds: finished.seconds },
+        None => Said::JobState { job, status: JobStatus::Running, exit: None, seconds: 0 },
     }
 }
 
-/// The files a job wrote: for each its entry of the answer and where it is.
-type Outputs = (Vec<Value>, Vec<(String, std::path::PathBuf)>);
+/// The files that a job wrote: the list as it goes to the submitter, and where each hash is.
+struct Listed {
+    list: Vec<u8>,
+    paths: Vec<(String, std::path::PathBuf)>,
+}
 
-fn list_outputs(finished: &Finished) -> Result<Outputs, String> {
+/// An error says why none of the files come back.
+fn list_outputs(finished: &Finished) -> Result<Listed, String> {
     if finished.outputs.len() > MAX_OUTPUT_FILES {
-        return Err(format!("the job wrote {} files; at most {MAX_OUTPUT_FILES} come back", finished.outputs.len()));
+        return Err(format!("at most {MAX_OUTPUT_FILES} come back"));
     }
-    let mut entries = Vec::new();
-    let mut paths = Vec::new();
-    let mut total = 0u64;
+    let (mut manifest, mut paths, mut total) = (Manifest::default(), Vec::new(), 0u64);
     for name in &finished.outputs {
         let path = finished.work.join(name);
         let meta = std::fs::symlink_metadata(&path).map_err(|e| format!("{name}: {e}"))?;
         if !meta.is_file() {
-            continue;
+            return Err(format!("{name} is no file any more"));
         }
         total = total.saturating_add(meta.len());
         if total > MAX_OUTPUT_BYTES {
-            return Err(format!("the files of the job are over {} GiB; none come back", MAX_OUTPUT_BYTES >> 30));
+            return Err(format!("they are over {} GiB", MAX_OUTPUT_BYTES >> 30));
         }
         let id = blobs::id_of_file(&path)?;
         #[cfg(unix)]
@@ -1645,10 +1512,14 @@ fn list_outputs(finished: &Finished) -> Result<Outputs, String> {
         };
         #[cfg(not(unix))]
         let exec = false;
-        entries.push(json!({"p": name, "h": id, "s": meta.len(), "x": exec}));
+        manifest.entries.push(Entry { path: name.clone(), id: id.clone(), size: meta.len(), exec, link: None });
         paths.push((id, path));
     }
-    Ok((entries, paths))
+    let list = manifest.to_bytes();
+    if list.len() > MAX_OUTPUT_LIST {
+        return Err(format!("the list of their names is over {} MiB", MAX_OUTPUT_LIST >> 20));
+    }
+    Ok(Listed { list, paths })
 }
 
 #[cfg(test)]

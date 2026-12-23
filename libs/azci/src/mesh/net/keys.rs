@@ -6,17 +6,19 @@
 //! ```text
 //! azci-node-key 1
 //! suite=3
-//! iroh=<64 hex>        the secret of the id on the network (the id is its public key)
+//! iroh=<64 hex>        the secret of the endpoint that iroh dials (its id is the public key)
 //! sign=<hex>           the seeds of the signing key of azlin-crypto's suite 3
 //! ```
 //!
-//! The id on the network (iroh) proves WHO is at the other end of a connection. The signing key of azlin-crypto signs
-//! what a machine asks for or hands out (a job, a list of devices); suite 3 is the hardest suite for signatures
-//! (a classical and a post-quantum signature, both must verify). No primitive of any crate is named here: the
+//! The signing key of azlin-crypto says WHO is at the other end of a connection (`link.rs`), and signs what a machine asks for or hands out (a job, a
+//! release); suite 3 is the hardest suite for signatures (a classical and a post-quantum signature, both must verify). The digest of its public part is the
+//! id of the machine. The key of iroh is only where a machine is dialed. No primitive of any crate is named here: the
 //! signatures go through `azul_crypto::sig`, the randomness through its `OsRng`.
 //!
 //! The owner of a mesh has a second key, `owner.key`, that only the founder holds: it signs the list of members and nothing
 //! else. It has a file of its own so that it can move to another machine one day without moving the identity of the first.
+
+use std::sync::Arc;
 
 use azul_crypto::{
     policy::Policy,
@@ -25,6 +27,7 @@ use azul_crypto::{
     sig::{self, SigSet, SigningKeys, VerifyKeys},
     SuiteId,
 };
+use azlin_mesh::{Id, Me};
 use iroh::{EndpointId, SecretKey};
 
 use crate::cache_trust::{parse_key_file, NODE_KEY_HEADER};
@@ -35,6 +38,7 @@ use crate::mesh::settings::KeysIn;
 
 use super::{
     custody,
+    members::Network,
     util::{hex, s, unhex, unhex32, Home},
 };
 
@@ -42,8 +46,6 @@ use super::{
 pub const DOMAIN_JOB: &str = "azci-mesh-job-v1";
 /// The domain of the signature of a message that follows or stops a job that was sent.
 pub const DOMAIN_CONTROL: &str = "azci-mesh-control-v1";
-/// The domain of the signature of the list of members.
-pub const DOMAIN_LIST: &str = "azci-mesh-member-list-v1";
 /// The domain of the signature of what each machine of the network may do as a runner.
 pub const DOMAIN_RIGHTS: &str = "azci-runner-settings-v1";
 /// The domain of the signature of a request to join.
@@ -69,12 +71,30 @@ pub struct Identity {
 }
 
 impl Identity {
-    pub fn id(&self) -> EndpointId {
+    /// Who this machine is for the others: the digest of its public signing keys, as the signed list names it.
+    pub fn id(&self) -> Id {
+        Id::of(&self.verify)
+    }
+
+    pub fn id_text(&self) -> String {
+        self.id().to_string()
+    }
+
+    /// Where iroh dials this machine. It proves nothing about who the machine is.
+    pub fn dial(&self) -> EndpointId {
         self.secret.public()
     }
 
-    pub fn id_hex(&self) -> String {
-        self.id().to_string()
+    /// The public signing keys, as they go to another member.
+    pub fn keys_hex(&self) -> String {
+        hex(&self.verify.to_bytes())
+    }
+
+    /// This machine for the links of `network`, which says at every record who is a member.
+    pub fn me(&self, network: &Arc<Network>) -> Result<Me, String> {
+        let signing = SigningKeys::from_bytes(self.signing.suite(), &self.signing.to_bytes()).map_err(s)?;
+        let network = Arc::clone(network);
+        Me::new(signing, Arc::new(azlin_tls::strict_provider()), Arc::new(move |name: &str, id: &Id| network.has(name, id)))
     }
 
     /// A new device, from the operating system's randomness.
@@ -107,7 +127,8 @@ impl Identity {
 
 /// The name of a machine's key in the keyring, from its text.
 fn identity_name(text: &str) -> Result<KeyName, String> {
-    let id = Identity::parse(text)?.id_hex();
+    // the entry keeps the name that it has on the computers of today
+    let id = Identity::parse(text)?.dial().to_string();
     Ok(custody::name("node", id))
 }
 
@@ -158,15 +179,15 @@ pub fn settle(home: &Home, place: KeysIn) -> Result<(), String> {
     Ok(())
 }
 
-/// The id of this machine on the network, read without asking the keyring; `None` when it has no key yet.
-pub fn own_id(home: &Home) -> Result<Option<String>, String> {
+/// Where iroh dials this machine, read without asking the keyring; `None` when it has no key yet. `members::own` finds the machine in the list by it.
+pub fn own_dial(home: &Home) -> Result<Option<String>, String> {
     let path = home.key_file();
     match key_file::peek(&path).map_err(s)? {
         None => Ok(None),
         Some(Peek::Reference(name)) => Ok(Some(name.id)),
         // read where it is: finding out the id moves nothing
         Some(Peek::Key) => match key_file::load_in_place(&NoKeyring, &path, &identity_name).map_err(s)? {
-            Some(loaded) => Identity::parse(loaded.text.expose()).map(|identity| Some(identity.id_hex())),
+            Some(loaded) => Identity::parse(loaded.text.expose()).map(|identity| Some(identity.dial().to_string())),
             None => Ok(None),
         },
     }
@@ -260,10 +281,20 @@ pub fn verify(keys: &VerifyKeys, domain: &str, message: &[u8], signature: &[u8])
     }
 }
 
-/// The public keys of a device from the text of a list (the suite number and the hex of the bundle).
-pub fn verify_keys_of(suite: u16, keys_hex: &str) -> Result<VerifyKeys, String> {
+/// Public keys of the suite of the mesh, from the hex of their bytes.
+pub fn verify_keys_of(keys_hex: &str) -> Result<VerifyKeys, String> {
     let bytes = unhex(keys_hex, MAX_KEYS_BYTES)?;
-    VerifyKeys::from_bytes(SuiteId(suite), &bytes).map_err(s)
+    VerifyKeys::from_bytes(SUITE, &bytes).map_err(s)
+}
+
+/// The public keys of the machine `id`, from what somebody says they are: the id is their digest, so nobody can name others.
+pub fn keys_of_id(id: &Id, keys_hex: &str) -> Result<VerifyKeys, String> {
+    let keys = verify_keys_of(keys_hex)?;
+    if Id::of(&keys) == *id {
+        Ok(keys)
+    } else {
+        Err("these are not the public keys of the machine that the list names".to_string())
+    }
 }
 
 #[cfg(test)]
