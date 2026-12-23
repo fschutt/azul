@@ -80,10 +80,10 @@ struct Stored {
 /// The newest entries this device has seen, in a file beside its other state. A service that shows
 /// less later was rolled back.
 #[derive(Default, Serialize, Deserialize)]
-struct Seen {
+pub(crate) struct Seen {
     /// The number and the hash of the newest entry of the people log.
     #[serde(default)]
-    people: Option<(u64, String)>,
+    pub(crate) people: Option<(u64, String)>,
     /// The same for the chain of each space.
     #[serde(default)]
     spaces: BTreeMap<String, (u64, String)>,
@@ -117,6 +117,89 @@ pub(crate) struct Inner {
     pub(crate) me: Me,
     people: Mutex<People>,
     checked: Mutex<Option<Instant>>,
+    unfinished: Mutex<BTreeMap<Work, DriveError>>,
+}
+
+/// Work that a device does by itself beside what it was asked for, and that somebody could take for done. The texts are the id of the space, and the
+/// folder of the log.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Work {
+    /// To put back on the drive what is damaged or gone in the list of the members.
+    MendMembers,
+    /// The same in the signed entries of a space: its members and keys.
+    MendSpace {
+        /// The space.
+        space: String,
+    },
+    /// The same in a log.
+    MendLog {
+        /// The space.
+        space: String,
+        /// The log.
+        log: String,
+    },
+    /// To take away what this device wrote into the list of the members on top of a history that was not the right one.
+    TakeBackMembers,
+    /// The same in a space.
+    TakeBackSpace {
+        /// The space.
+        space: String,
+    },
+    /// To say once more what was lost with such a history: a removal, a lower rank.
+    SayAgainMembers,
+    /// The same in a space: the end of a role or of a link.
+    SayAgainSpace {
+        /// The space.
+        space: String,
+    },
+    /// The same in a log: a line.
+    SayAgainLog {
+        /// The space.
+        space: String,
+        /// The log.
+        log: String,
+    },
+    /// To decide between two histories of the list of the members, with the word of an owner.
+    SettleMembers,
+    /// The same in a space.
+    SettleSpace {
+        /// The space.
+        space: String,
+    },
+    /// The same of a log, with a line of an owner: until then this device goes on with the lines that it has read.
+    SettleLog {
+        /// The space.
+        space: String,
+        /// The log.
+        log: String,
+    },
+    /// To raise the version of the account.
+    RaiseVersion,
+    /// To end the join codes that are too old.
+    EndOldCodes,
+    /// To give every space a new key after somebody went.
+    NewKeys,
+    /// To close the logs of a space for somebody who lost a right: until then he can sign lines as of before.
+    CloseLogs {
+        /// The space.
+        space: String,
+    },
+    /// To note a line that this device wrote.
+    NoteLine {
+        /// The space.
+        space: String,
+        /// The log.
+        log: String,
+    },
+}
+
+/// Work that failed the last time ([`Service::unfinished`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unfinished {
+    /// What there is to do.
+    pub work: Work,
+    /// What failed.
+    pub why: DriveError,
 }
 
 /// A device's connection to an account.
@@ -246,7 +329,7 @@ fn kept(host: &Host, stored: &Stored) -> Result<Kept> {
     Ok(Kept::at(host.state.join(format!("kept-{}", entry.rsplit('/').next().unwrap_or(&entry))).join(&stored.account).join(device)))
 }
 
-fn load_seen(host: &Host) -> Result<Seen> {
+pub(crate) fn load_seen(host: &Host) -> Result<Seen> {
     let path = seen_file(host);
     match std::fs::read(&path) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| corrupt(&path.display().to_string(), e.to_string())),
@@ -398,6 +481,23 @@ impl Service {
         }
     }
 
+    /// Connects this device to the account that it is in, and makes none.
+    ///
+    /// # Errors
+    ///
+    /// `Locked` for a device that has not joined, `Corrupt` when the drive does not hold the account this device knows, and what the
+    /// drive or the keyring says.
+    pub fn open(host: Host) -> Result<Service> {
+        check_drive(&host)?;
+        let Some(stored) = load_stored(&host)?.filter(|stored| !stored.account.is_empty()) else {
+            return Err(DriveError::Locked { drive: host.service });
+        };
+        let Some(people) = People::load(host.drive.as_ref(), kept(&host, &stored)?)? else {
+            return Err(corrupt(&host.service, "the account this device knows is not there any more"));
+        };
+        Service::known(host, &stored, people)
+    }
+
     /// The connection of a device that has the keys `stored`.
     fn known(host: Host, stored: &Stored, people: People) -> Result<Service> {
         if stored.account != hex(people.account.as_bytes()) {
@@ -419,13 +519,15 @@ impl Service {
     /// What fails keeps nobody from connecting: a space says it again when it is opened.
     fn go_on(&self) {
         let (drive, keys) = (self.inner.host.drive.as_ref(), &self.inner.me.keys);
-        let _ = self.inner.people().and_then(|mut people| people.take_back(drive, &keys.id));
+        let taken = self.inner.people().and_then(|mut people| people.take_back(drive, &keys.id));
+        self.inner.note(Work::TakeBackMembers, &taken);
         if self.inner.is_owner().unwrap_or(false) {
-            let _ = self.inner.people().and_then(|mut people| people.settle_fork(drive, keys));
+            let settled = self.inner.people().and_then(|mut people| people.settle_fork(drive, keys));
+            self.inner.note(Work::SettleMembers, &settled);
         }
         self.inner.say_again();
-        let _ = self.raise();
-        let _ = self.inner.end_old_codes();
+        self.inner.note(Work::RaiseVersion, &self.raise());
+        self.inner.note(Work::EndOldCodes, &self.inner.end_old_codes());
         let due = || -> Result<bool> {
             // A device that is out, or locked out, has nothing to do here.
             let Ok(people) = self.inner.people() else { return Ok(false) };
@@ -433,8 +535,17 @@ impl Service {
             Ok(owner && people.taken.is_some_and(|seq| Some(seq) >= load_seen(&self.inner.host).ok().map(|seen| seen.passed)))
         };
         if due().unwrap_or(false) {
+            // drop: it is in `Service::unfinished`, and is due again with the next connection and the next removal
             let _ = self.settle();
         }
+    }
+
+    /// What this device could not finish, of the work that it does by itself. An app shows it: a removal whose keys are not changed yet is none for the
+    /// files that come. It is tried again when a space is opened or read, when this device writes, and when it connects.
+    #[must_use]
+    pub fn unfinished(&self) -> Vec<Unfinished> {
+        let unfinished = self.inner.unfinished.lock().unwrap_or_else(PoisonError::into_inner);
+        unfinished.iter().map(|(work, why)| Unfinished { work: work.clone(), why: why.clone() }).collect()
     }
 
     /// Raises the version of an older account, when this device is one of an owner. Older programs say then that they have to be updated.
@@ -448,7 +559,8 @@ impl Service {
     }
 
     fn over(host: Host, me: Me, people: People) -> Result<Service> {
-        let service = Service { inner: Arc::new(Inner { host, me, people: Mutex::new(people), checked: Mutex::new(None) }) };
+        let service = Service { inner: Arc::new(Inner { host, me, people: Mutex::new(people), checked: Mutex::new(None), unfinished: Mutex::default() }) };
+        service.inner.note(Work::MendMembers, &service.inner.lock().is_mended());
         service.inner.remember_people()?;
         Ok(service)
     }
@@ -489,8 +601,7 @@ impl Service {
         let account = people.account;
         let people = People::load(host.drive.as_ref(), kept(&host, &stored)?)?.unwrap_or(people);
         let service = Service::over(host, Me { keys, member, names, account }, people)?;
-        // The next connection tries it again.
-        let _ = service.raise();
+        service.inner.note(Work::RaiseVersion, &service.raise());
         Ok(service)
     }
 
@@ -864,6 +975,28 @@ impl Service {
 
     /// The spaces, and the names of those that nobody could open any more without the devices that `leaves` names, and without the recovery code when
     /// `code_leaves`. A damaged space is left out.
+    /// The spaces that nobody could open any more when the member `name` (or its id) goes, because nobody else has the key yet. [`Service::remove_member`]
+    /// asks this itself, but for `at_once`: whoever wants a member out at once asks here first, or what is in those spaces is lost.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` for a name that is no member, and what the drive says.
+    pub fn closed_without_member(&self, name: &str) -> Result<Vec<String>> {
+        let id = self.inner.member_named(name)?;
+        let code_leaves = self.inner.people()?.code_is_of(&id);
+        Ok(self.closed_without(|_, member| *member == id, code_leaves)?.1)
+    }
+
+    /// The same of one device, by its id.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidConfig` for what is no id of a device, and what the drive says.
+    pub fn closed_without_device(&self, device: &str) -> Result<Vec<String>> {
+        let id = DeviceId::from_bytes(id16("a device id", device).map_err(|_| invalid("a device id has 32 hex digits"))?);
+        Ok(self.closed_without(|leaves, _| *leaves == id, false)?.1)
+    }
+
     fn closed_without(&self, leaves: impl Fn(&DeviceId, &MemberId) -> bool, code_leaves: bool) -> Result<(Vec<Space>, Vec<String>)> {
         let (mut all, mut closed) = (Vec::new(), Vec::new());
         for id in self.space_ids()? {
@@ -885,6 +1018,12 @@ impl Service {
     /// each gets an entry from after the removal. A space that fails keeps nobody in the others; the first
     /// error is the answer. Otherwise the names of the spaces that wait for one of their managers.
     fn settle(&self) -> Result<Vec<String>> {
+        let settled = self.settle_spaces();
+        self.inner.note(Work::NewKeys, &settled);
+        settled
+    }
+
+    fn settle_spaces(&self) -> Result<Vec<String>> {
         let entries = self.inner.people()?.next;
         let mut first = self.inner.end_old_codes().and_then(|()| self.inner.clear_packages());
         let mut waiting = Vec::new();
@@ -1179,6 +1318,7 @@ impl Inner {
             if people.refresh(self.host.drive.as_ref())? {
                 self.remember(&people)?;
             }
+            self.note(Work::MendMembers, &people.is_mended());
             *checked = Some(Instant::now());
         }
         if !people.is_active(&self.me.keys.id, people.next) {
@@ -1190,6 +1330,15 @@ impl Inner {
             }));
         }
         Ok(people)
+    }
+
+    /// Keeps `work` as unfinished when it failed, and takes it off the list when it did not.
+    pub(crate) fn note<T>(&self, work: Work, result: &Result<T>) {
+        let mut unfinished = self.unfinished.lock().unwrap_or_else(PoisonError::into_inner);
+        match result {
+            Ok(_) => drop(unfinished.remove(&work)),
+            Err(why) => drop(unfinished.insert(work, why.clone())),
+        }
     }
 
     fn remember_people(&self) -> Result<()> {
@@ -1339,18 +1488,23 @@ impl Inner {
 
     /// Says again what this device said and was lost, because the drive had another list than it had read, and that one was right.
     fn say_again(&self) {
-        let again = self.people().map(|people| people.to_say_again(&self.me.keys.id)).unwrap_or_default();
+        self.note(Work::SayAgainMembers, &self.try_to_say_again());
+    }
+
+    /// An error for the first one that waits for the next time.
+    fn try_to_say_again(&self) -> Result<()> {
+        let again = self.people()?.to_say_again(&self.me.keys.id);
+        let mut waits = Ok(());
         for (key, what) in again {
-            let Ok(mut people) = self.people() else { return };
+            let mut people = self.people()?;
+            let mut said = Ok(());
             if people.is_to_say_again(&what) {
-                let said = people.append(self.host.drive.as_ref(), &what, &self.me.keys, None);
-                if !crate::places::is_settled(&said) || (said.is_err() && people.waits_for_another_device(&what)) {
-                    // It waits for the next time.
-                    continue;
-                }
+                said = people.append(self.host.drive.as_ref(), &what, &self.me.keys, None);
             }
-            people.kept.forget(&key);
+            let is_done = crate::places::is_settled(&said) && !(said.is_err() && people.waits_for_another_device(&what));
+            waits = waits.and(if is_done { people.kept.forget(&key) } else { said });
         }
+        waits
     }
 
     /// Appends `what` to the people log and answers its number.
