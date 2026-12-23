@@ -561,7 +561,13 @@ pub fn public_from_text(text: &str) -> Result<VerifyKeys, Refusal> {
 /// The text of the control key (secret). Zeroed when dropped.
 #[must_use]
 pub fn secret_text(keys: &SigningKeys) -> Zeroizing<String> {
-    Zeroizing::new(format!("{SECRET_HEADER}\nsuite {}\nseed {}\n", keys.suite().0, hex(&keys.to_bytes())))
+    seed_text(SECRET_HEADER, keys)
+}
+
+/// The text of a signing key (secret) under its own first line, so that no key is taken for another one. Zeroed when dropped.
+#[must_use]
+pub fn seed_text(header: &str, keys: &SigningKeys) -> Zeroizing<String> {
+    Zeroizing::new(format!("{header}\nsuite {}\nseed {}\n", keys.suite().0, hex(&keys.to_bytes())))
 }
 
 /// Reads [`secret_text`].
@@ -570,7 +576,16 @@ pub fn secret_text(keys: &SigningKeys) -> Zeroizing<String> {
 ///
 /// As [`public_from_text`].
 pub fn secret_from_text(text: &str) -> Result<SigningKeys, Refusal> {
-    let (suite, seed) = two_lines(text, SECRET_HEADER, "suite", "seed")?;
+    seed_from_text(SECRET_HEADER, text)
+}
+
+/// Reads [`seed_text`].
+///
+/// # Errors
+///
+/// As [`public_from_text`].
+pub fn seed_from_text(header: &str, text: &str) -> Result<SigningKeys, Refusal> {
+    let (suite, seed) = two_lines(text, header, "suite", "seed")?;
     let suite = suite_of(suite)?;
     let bytes = Zeroizing::new(azlin_sdt::text::unhex_vec(seed).ok_or_else(|| Refusal::malformed("the seed is not hexadecimal text"))?);
     SigningKeys::from_bytes(suite, &bytes).map_err(|_| Refusal::malformed("the seed has not the size of a key of its suite"))

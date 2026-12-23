@@ -59,7 +59,7 @@ impl Two {
         let bed = Bed::new();
         let b = proxy_of(&bed.dir, "b", &bed.owner);
         bed.owner_puts_on(&b.ensure_site(HOST).unwrap(), 1, CLOSED);
-        let member = |name: &str, store: &Store, address: &str| Member { name: name.to_string(), id: fingerprint(&store.bridge_public().unwrap()), addresses: vec![address.parse().unwrap()], place: None, port: None };
+        let member = |name: &str, store: &Store, address: &str| Member { name: name.to_string(), id: fingerprint(&store.bridge_public().unwrap()), link: crate::fixtures::link_of(store), addresses: vec![address.parse().unwrap()], place: None, port: None };
         let list = ProxyList { network: "main".to_string(), serial: 1, issued: NOW, members: vec![member("a", &bed.proxy, A), member("b", &b, B)] };
         let signed = proxylist::sign(&list, &bed.owner, NOW, &mut OsRng).unwrap();
         for store in [&bed.proxy, &b] {
@@ -214,7 +214,7 @@ fn a_stop_that_the_second_server_knows_counts_before_the_version_of_the_first() 
     two.bed.owner_puts_on(&c.ensure_site(HOST).unwrap(), 1, CLOSED);
     let all = [&two.bed.proxy, &two.b, &c];
     let mut list = proxylist::held(two.b.root(), "main").unwrap().unwrap();
-    list.members.push(Member { name: "c".to_string(), id: fingerprint(&c.bridge_public().unwrap()), addresses: vec![C.parse().unwrap()], ..list.members[0].clone() });
+    list.members.push(Member { name: "c".to_string(), id: fingerprint(&c.bridge_public().unwrap()), link: crate::fixtures::link_of(&c), addresses: vec![C.parse().unwrap()], ..list.members[0].clone() });
     list.serial += 1;
     let signed = proxylist::sign(&list, &two.bed.owner, NOW, &mut OsRng).unwrap();
     for store in all {

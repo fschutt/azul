@@ -126,7 +126,7 @@ fn bench(answers: Vec<azworkspace_core::words::Outcome<Output>>) -> Bench {
 fn answers(changed: &str) -> Vec<azworkspace_core::words::Outcome<Output>> {
     vec![
         output(0, PROBE_OK, ""),
-        output(0, &format!("BRIDGE_PUBLIC={}\nVERSION=azproxy 0.1.0\nAZ-STATE={changed}\n", "ab".repeat(32)), ""),
+        output(0, &format!("BRIDGE_PUBLIC={}\nLINK_ID={}\nVERSION=azproxy 0.1.0\nAZ-STATE={changed}\n", "ab".repeat(32), "ab".repeat(48)), ""),
         output(0, "SERVICE=active\nBIND=0.0.0.0\nPORT=8080\nHTTP=503\n", ""),
     ]
 }
@@ -164,7 +164,7 @@ fn an_install_goes_through_four_steps_and_ends_with_the_next_command() {
 #[test]
 fn an_install_that_finds_everything_as_wanted_says_so_and_keeps_what_was_connected() {
     let bench = bench(answers("unchanged"));
-    bench.home.save_record(&ProxyRecord { name: "example.org".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/old".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![0xab; 32], version: "old".to_string(), object: Some("pages/site.sdt".to_string()), drive: Some("folder example.org /srv/drive".to_string()), publisher: Some([7; 32]), instance: None, peer_port: None, mode: crate::unit::Mode::System }).unwrap();
+    bench.home.save_record(&ProxyRecord { name: "example.org".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/old".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![0xab; 32], link: Some(crate::fixtures::link(0xab)), version: "old".to_string(), object: Some("pages/site.sdt".to_string()), drive: Some("folder example.org /srv/drive".to_string()), publisher: Some([7; 32]), instance: None, peer_port: None, mode: crate::unit::Mode::System }).unwrap();
     let (result, out, _) = go(&bench);
     result.unwrap();
     assert!(out.contains("(unchanged: it was as wanted)"), "{out}");
@@ -268,7 +268,7 @@ fn the_https_lines_are_the_ones_the_settings_file_has() {
 fn an_install_with_https_rewrites_the_settings_and_asks_for_a_certificate_next() {
     let mut bench = bench(vec![
         output(0, PROBE_OK, ""),
-        output(0, &format!("BRIDGE_PUBLIC={}\nVERSION=azproxy 0.1.0\nAZ-STATE=changed\n", "ab".repeat(32)), ""),
+        output(0, &format!("BRIDGE_PUBLIC={}\nLINK_ID={}\nVERSION=azproxy 0.1.0\nAZ-STATE=changed\n", "ab".repeat(32), "ab".repeat(48)), ""),
         output(0, "SERVICE=active\nBIND=127.0.0.1\nPORT=8080\nHTTP=503\nHTTPS=on\nCERTIFICATE=none\n", ""),
     ]);
     bench.args.https_bind = Some("0.0.0.0".to_string());
@@ -304,7 +304,7 @@ fn the_install_script_gives_the_proxy_the_public_control_key_before_it_hands_the
 fn an_install_makes_the_control_key_of_this_computer_and_says_whether_the_proxy_took_it() {
     for (said, want, absent) in [("set", "it takes records signed by the control key of this computer from now on", "--replace"), ("other", "it takes records from another owner key already", "from now on"), ("unchanged", "", "from now on")] {
         let mut replies = answers("changed");
-        replies[1] = output(0, &format!("BRIDGE_PUBLIC={}\nCONTROL={said}\nVERSION=azproxy 0.1.0\nAZ-STATE=changed\n", "ab".repeat(32)), "");
+        replies[1] = output(0, &format!("BRIDGE_PUBLIC={}\nLINK_ID={}\nCONTROL={said}\nVERSION=azproxy 0.1.0\nAZ-STATE=changed\n", "ab".repeat(32), "ab".repeat(48)), "");
         let bench = bench(replies);
         let (result, out, err) = go(&bench);
         result.unwrap();
