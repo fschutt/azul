@@ -67,6 +67,42 @@ impl Program {
     }
 }
 
+/// The packages of the store that stand in for Node and have a version of their own, with what they answer to `process.version`. The package is
+/// `wasmer/edgejs`, and its numbers say nothing about Node.
+static NODE_OF_PACKAGE: [(&str, &str); 1] = [("0.2.5", "24.13.2")];
+/// The first major version that is Node itself: the numbers of edgejs begin with 0.
+const FIRST_NODE: u64 = 4;
+
+/// The version of the program that azci has.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ours {
+    Known(String),
+    /// The tool is there, and its package has numbers of its own that this build does not know: nothing is refused, and the run says it.
+    NotKnown { package: String },
+}
+
+impl Ours {
+    /// From the version that the store gives the tool.
+    pub fn of_tool(program: Program, version: &str) -> Ours {
+        let known = match program {
+            Program::Node => match NODE_OF_PACKAGE.iter().find(|(package, _)| *package == version) {
+                Some((_, node)) => Some(*node),
+                None => Some(version).filter(|text| Parts::of(text).and_then(|parts| parts.major()).is_some_and(|major| major >= FIRST_NODE)),
+            },
+            Program::Python | Program::Ruby | Program::Go => Some(version).filter(|text| Parts::of(text).is_some_and(|parts| parts.major().is_some())),
+        };
+        known.map_or_else(|| Ours::NotKnown { package: version.to_string() }, |text| Ours::Known(text.to_string()))
+    }
+
+    /// The name and the version, for a sentence.
+    pub fn text(&self, program: Program) -> String {
+        match self {
+            Ours::Known(version) => format!("{} {version}", program.name()),
+            Ours::NotKnown { package } => format!("the {} of the package {package}", program.name()),
+        }
+    }
+}
+
 /// What a step asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Asked {
@@ -93,6 +129,8 @@ pub enum Fit {
     /// What is asked for is known only when the job runs.
     InTheRun { asked: String },
     FileNotRead { file: String, why: String },
+    /// Which version azci has is not known, so nothing can be compared.
+    OursNotKnown { asked: String },
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -250,15 +288,19 @@ fn range(text: &str, have: &Parts) -> Option<Holds> {
     Some(best)
 }
 
-/// How the version `have` of azci fits what is asked for. Of several versions the one that fits least decides.
-pub fn fit(program: Program, asked: &Asked, have: &str) -> Fit {
+/// How the version of azci fits what is asked for. Of several versions the one that fits least decides.
+pub fn fit(program: Program, asked: &Asked, have: &Ours) -> Fit {
     let versions = match asked {
         Asked::NotStated => return Fit::NotStated,
         Asked::InTheRun(asked) => return Fit::InTheRun { asked: asked.clone() },
         Asked::FileNotRead { file, why } => return Fit::FileNotRead { file: file.clone(), why: why.clone() },
         Asked::Stated(versions) => versions,
     };
-    let Some(ours) = Parts::of(have) else { return Fit::Other { asked: versions.join(", ") } };
+    let ours = match have {
+        Ours::Known(version) => Parts::of(version),
+        Ours::NotKnown { .. } => None,
+    };
+    let Some(ours) = ours else { return Fit::OursNotKnown { asked: versions.join(", ") } };
     let mut worst = Fit::Same;
     for text in versions {
         let plain = text.trim_start_matches(&format!("{}-", program.tool()));
@@ -278,28 +320,29 @@ pub fn fit(program: Program, asked: &Asked, have: &str) -> Fit {
 // what the run says
 
 /// The line about a version that is not the one of the project; `None` when there is nothing to say before the job runs.
-fn line(program: Program, fit: &Fit, have: &str) -> Option<String> {
-    let name = program.name();
+fn line(program: Program, fit: &Fit, have: &Ours) -> Option<String> {
+    let have = have.text(program);
     match fit {
         Fit::Same => None,
-        Fit::Instead { asked } => Some(format!("{name} {have} instead of {asked}")),
-        Fit::NotStated => Some(format!("{name} {have}: the project states no version")),
+        Fit::Instead { asked } => Some(format!("{have} instead of {asked}")),
+        Fit::NotStated => Some(format!("{have}: the project states no version")),
         Fit::Other { .. } => None,
-        Fit::InTheRun { asked } => Some(format!("{name} {have}: the version {asked} is known only when the job runs")),
-        Fit::FileNotRead { file, why } => Some(format!("{name} {have}: the version in {file} was not read: {why}")),
+        Fit::InTheRun { asked } => Some(format!("{have}: the version {asked} is known only when the job runs")),
+        Fit::FileNotRead { file, why } => Some(format!("{have}: the version in {file} was not read: {why}")),
+        Fit::OursNotKnown { asked } => Some(format!("{have}: {asked} is asked, and which version this is was not compared")),
     }
 }
 
 /// Why a job is refused before it starts.
-pub fn refusal(program: Program, fit: &Fit, have: &str) -> Option<String> {
+pub fn refusal(program: Program, fit: &Fit, have: &Ours) -> Option<String> {
     match fit {
-        Fit::Other { asked } => Some(format!("{} {asked} is asked, and azci has {} {have}", program.input(), program.name())),
-        Fit::Same | Fit::Instead { .. } | Fit::NotStated | Fit::InTheRun { .. } | Fit::FileNotRead { .. } => None,
+        Fit::Other { asked } => Some(format!("{} {asked} is asked, and azci has {}", program.input(), have.text(program))),
+        Fit::Same | Fit::Instead { .. } | Fit::NotStated | Fit::InTheRun { .. } | Fit::FileNotRead { .. } | Fit::OursNotKnown { .. } => None,
     }
 }
 
 /// How the programs that the steps of a job set up fit. `have` gives the version of azci; a program without one is left out.
-pub fn of_job(job: &Job, root: Option<&Path>, have: &dyn Fn(Program) -> Option<String>) -> Vec<(Program, Fit, String)> {
+pub fn of_job(job: &Job, root: Option<&Path>, have: &dyn Fn(Program) -> Option<Ours>) -> Vec<(Program, Fit, Ours)> {
     let steps = job.steps.iter().filter_map(|step| match &step.what {
         What::Uses { action, with, .. } => Some((Program::of_action(action)?, with)),
         _ => None,
@@ -312,7 +355,7 @@ pub fn of_job(job: &Job, root: Option<&Path>, have: &dyn Fn(Program) -> Option<S
 pub struct Told(BTreeMap<String, BTreeSet<String>>);
 
 impl Told {
-    pub fn add(&mut self, job: &str, found: &[(Program, Fit, String)]) {
+    pub fn add(&mut self, job: &str, found: &[(Program, Fit, Ours)]) {
         for text in found.iter().filter_map(|(program, fit, have)| line(*program, fit, have)) {
             self.0.entry(text).or_default().insert(job.to_string());
         }

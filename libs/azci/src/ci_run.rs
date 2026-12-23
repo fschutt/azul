@@ -43,7 +43,7 @@ use crate::{
     runner, system,
     plan,
     terminal::plain,
-    tool_version::{self, Program},
+    tool_version::{self, Ours, Program},
     verdict::{self, JobVerdict, Lane},
     workflow::{Job, Os, Workflow},
 };
@@ -1902,7 +1902,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
                 entry.reads = ci_cache::Reads::Whole;
             }
         }
-        let ours = |program: Program| if native.is_some() { own_lane::own_version(program) } else { catalogue.get(program.tool()).map(|entry| entry.version.clone()).filter(|version| !version.is_empty()) };
+        let ours = |program: Program| if native.is_some() { own_lane::own_version(program) } else { catalogue.get(program.tool()).filter(|entry| !entry.version.is_empty()).map(|entry| Ours::of_tool(program, &entry.version)) };
         for (_, job) in entries[from..].iter().zip(&workflow.jobs).filter(|(entry, _)| entry.fate == Fate::Run) {
             versions.add(&job.id, &tool_version::of_job(job, Some(root), &ours));
         }

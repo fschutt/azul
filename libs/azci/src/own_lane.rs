@@ -34,7 +34,7 @@ use crate::{
     native_linux, nodejs, own_box,
     own_end::{BoxEnd, Has, Left, NotStarted, Refused},
     own_limits, private, runner, system,
-    tool_version::{self, Program},
+    tool_version::{self, Ours, Program},
     verdict::{JobVerdict, Lane},
     workflow::{self, Workflow},
 };
@@ -205,9 +205,9 @@ pub fn fate(workflow: &Workflow, job: &workflow::Job, verdict: Option<&JobVerdic
 }
 
 /// The version of a program that azci itself puts into a native job: Node, the pinned one. What the system of the box brings is not known here.
-pub fn own_version(program: Program) -> Option<String> {
+pub fn own_version(program: Program) -> Option<Ours> {
     match program {
-        Program::Node => nodejs::pin_here(crate::runtime::MANIFEST).ok().map(|pin| pin.version),
+        Program::Node => nodejs::pin_here(crate::runtime::MANIFEST).ok().map(|pin| Ours::Known(pin.version)),
         Program::Python | Program::Ruby | Program::Go => None,
     }
 }

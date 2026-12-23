@@ -35,7 +35,7 @@ use crate::{
     ready::{self, Ask, Demand, Readiness, Scope},
     shell::{self, program_base, Command, Kind, Shell},
     step_class::{self, Class, Context, Evidence, JobClass, Judgement, PathState},
-    tool_version::{self, Fit, Program},
+    tool_version::{self, Fit, Ours, Program},
     verdict,
     workflow::{self, ActionKind, Job, Os, Step, What, Workflow},
 };
@@ -718,17 +718,16 @@ impl Checker<'_> {
 
     /// What the inputs of an action ask of the program that it sets up: a version, and for Ruby a bundler cache.
     fn setup_inputs(&self, program: Program, with: &BTreeMap<String, String>) -> Vec<(Verdict, String)> {
-        let have = self.catalogue.get(program.tool()).map(|entry| entry.version.clone()).unwrap_or_default();
         let mut found = Vec::new();
-        if have.is_empty() {
-            return found;
-        }
+        let Some(entry) = self.catalogue.get(program.tool()).filter(|entry| !entry.version.is_empty()) else { return found };
+        let have = Ours::of_tool(program, &entry.version);
         let fit = tool_version::fit(program, &tool_version::asked(program, with, self.root), &have);
         match &fit {
             Fit::Same | Fit::Instead { .. } | Fit::NotStated => {}
             Fit::Other { .. } => found.extend(tool_version::refusal(program, &fit, &have).map(|why| (Verdict::Missing, why))),
-            Fit::InTheRun { asked } => found.push((Verdict::Unsure, format!("{} {asked} is known when the job runs; azci has {} {have}", program.input(), program.name()))),
-            Fit::FileNotRead { file, why } => found.push((Verdict::Unsure, format!("the version in {file} was not read ({why}); azci has {} {have}", program.name()))),
+            Fit::InTheRun { asked } => found.push((Verdict::Unsure, format!("{} {asked} is known when the job runs; azci has {}", program.input(), have.text(program)))),
+            Fit::FileNotRead { file, why } => found.push((Verdict::Unsure, format!("the version in {file} was not read ({why}); azci has {}", have.text(program)))),
+            Fit::OursNotKnown { asked } => found.push((Verdict::Unsure, format!("{} {asked} is asked; azci has {}", program.input(), have.text(program)))),
         }
         if program == Program::Ruby && with.get("bundler-cache").is_some_and(|v| v.trim() == "true") {
             found.push((Verdict::Missing, "bundler-cache: true runs bundle install, which azci leaves to a step of the job".to_string()));
