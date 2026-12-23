@@ -9,15 +9,15 @@ fn full() -> List {
     second.note = "place 37.77,-122.41 San Francisco | west".to_string();
     let mut third = server("ams.2", id(3));
     third.addresses.clear();
-    list(4, &[server("fra1", id(1)), second, third])
+    List { before: vec![[0x11; 48], [0x22; 48]], ..list(4, &[server("fra1", id(1)), second, third]) }
 }
 
 #[test]
 fn a_signed_list_reads_back_as_it_was() {
     let (public, secret) = keys();
     let signed = signed(full(), &secret);
-    assert!(signed.text().starts_with("azlin-servers 1\nnetwork main\nserial 4\nissued 1800000000\nserver ams.2 0303"), "{}", signed.text());
-    let read = Signed::open(signed.text(), &public, NOW).unwrap();
+    assert!(signed.text().starts_with("azlin-servers 1\nnetwork main\nserial 4\nissued 1800000000\nbefore 1111"), "{}", signed.text());
+    let read = Signed::open(signed.text(), &public).unwrap();
     assert_eq!(read, signed);
     assert_eq!(read.list(), &full());
     assert_eq!(said_serial(signed.text()), Some(4));
@@ -36,15 +36,15 @@ fn a_list_that_was_changed_or_cut_is_refused() {
         let mut changed = bytes.to_vec();
         changed[at] ^= 1;
         if let Ok(changed) = String::from_utf8(changed) {
-            assert!(Signed::open(&changed, &public, NOW).is_err(), "byte {at} was changed");
+            assert!(Signed::open(&changed, &public).is_err(), "byte {at} was changed");
         }
     }
     for at in (0..text.len()).step_by(61).chain([text.len() - 1]) {
-        assert!(Signed::open(&text[..at], &public, NOW).is_err(), "cut at {at}");
+        assert!(Signed::open(&text[..at], &public).is_err(), "cut at {at}");
     }
     let more = format!("{text}server zzz {} 203.0.113.66:443\n", id(7));
-    assert!(Signed::open(&more, &public, NOW).is_err());
-    assert_eq!(Signed::open(&text, &keys().0, NOW), Err(Refused::NotSigned));
+    assert!(Signed::open(&more, &public).is_err());
+    assert_eq!(Signed::open(&text, &keys().0), Err(Refused::NotSigned));
 }
 
 #[test]
@@ -57,6 +57,10 @@ fn a_list_that_the_owner_signed_but_no_list_should_look_like_is_refused() {
         good.replace("serial 4", "serial +4"),
         good.replace("serial 4", "serial 4 "),
         good.replace("network main\n", ""),
+        good.replace("before 1111", "before  1111"),
+        good.replace("before 1111", "beforex 1111"),
+        good.replace("before 1111", "before 111"),
+        good.replace("before", &format!("before{}", format!(" {}", "33".repeat(48)).repeat(7))),
         good.replace("network main", "network ../main"),
         good.replace("azlin-servers 1", "azlin-servers 2"),
         good.replace("\n", "\r\n"),
@@ -73,9 +77,9 @@ fn a_list_that_the_owner_signed_but_no_list_should_look_like_is_refused() {
     ];
     for body in bad {
         assert_ne!(body, good);
-        let set = sig::sign(&Policy::strongest().at(NOW), &secret, DOMAIN, body.as_bytes(), &mut OsRng).unwrap();
+        let set = sig::sign(&Policy::strongest(), &secret, DOMAIN, body.as_bytes(), &mut OsRng).unwrap();
         let text = format!("{body}sig {}\n", hex(&set.to_bytes()));
-        assert!(matches!(Signed::open(&text, &public, NOW), Err(Refused::Malformed(_) | Refused::NotSigned)), "{body}");
+        assert!(matches!(Signed::open(&text, &public), Err(Refused::Malformed(_))), "{body}");
     }
 }
 
@@ -107,7 +111,7 @@ fn the_largest_list_fits() {
         note: "x".repeat(MOST_NOTE),
     });
     let signed = signed(list(u64::MAX, &servers.collect::<Vec<_>>()), &secret);
-    assert!(Signed::open(signed.text(), &public, NOW).is_ok());
+    assert!(Signed::open(signed.text(), &public).is_ok());
 }
 
 #[test]
@@ -116,20 +120,59 @@ fn only_a_newer_list_of_this_network_is_taken() {
     let with = |serial, servers: &[Server]| signed(list(serial, servers), &secret);
     let (one, two) = (server("a", id(1)), server("b", id(2)));
     let held = with(4, &[one.clone(), two.clone()]);
-    let judged = |offered: &Signed| judge(Some(&held), offered.text(), "main", &public, NOW);
+    let judged = |offered: &Signed| judge(Some(&held), offered.text(), "main", &public);
+    let same = Ok(Taken { held: held.clone(), news: News::Same });
 
-    assert_eq!(judged(&held), Ok(Taken::Same));
-    assert_eq!(judged(&with(4, &[one.clone(), two])), Ok(Taken::Same), "the same list signed twice says one thing");
-    let newer = with(5, &[one.clone()]);
-    assert_eq!(judged(&newer), Ok(Taken::New(newer.clone())));
+    assert_eq!(judged(&held), same);
+    assert_eq!(judged(&with(4, &[one.clone(), two])), same, "the same list signed twice says one thing");
+    let newer = signed(List { before: vec![held.list().digest()], ..list(5, &[one.clone()]) }, &secret);
+    assert_eq!(judged(&newer), Ok(Taken { held: newer.clone(), news: News::Newer }));
     assert_eq!(judged(&with(3, &[one.clone()])), Err(Refused::Older { serial: 3, held: 4 }));
     assert_eq!(judged(&with(4, &[one.clone()])), Err(Refused::Conflict { serial: 4 }));
-    assert_eq!(judge(None, held.text(), "main", &public, NOW), Ok(Taken::New(held.clone())));
-    assert_eq!(judge(None, held.text(), "other", &public, NOW), Err(Refused::OtherNetwork("main".to_string())));
+    assert_eq!(judge(None, held.text(), "main", &public), Ok(Taken { held: held.clone(), news: News::Newer }));
+    assert_eq!(judge(None, held.text(), "other", &public), Err(Refused::OtherNetwork("main".to_string())));
+    // The clock of the owner was a year ahead, or this one is behind: that is no reason to stay with an older list.
+    let future = signed(List { issued: NOW * 2, before: vec![held.list().digest()], ..list(5, &[one]) }, &secret);
+    assert_eq!(judged(&future).unwrap().news, News::Newer);
+}
 
-    let future = signed(List { issued: NOW + MOST_AHEAD + 1, ..list(9, &[one]) }, &secret);
-    assert_eq!(judged(&future), Err(Refused::Future));
-    assert!(judge(Some(&held), future.text(), "main", &public, NOW + 1).is_ok());
+/// Two computers of the owner sign number 5 at the same moment, one of them to take a server out. Number 6 is made from the other one.
+#[test]
+fn a_change_that_got_lost_is_noticed_by_whoever_had_it() {
+    let (public, secret) = keys();
+    let (good, thief) = (server("a", id(1)), server("b", id(2)));
+    let next = |of: &Signed, servers: &[Server]| {
+        let before = std::iter::once(of.list().digest()).chain(of.list().before.iter().copied()).take(MOST_BEFORE).collect();
+        signed(List { before, ..list(of.list().serial + 1, servers) }, &secret)
+    };
+    let both = [good.clone(), thief];
+    let four = signed(list(4, &both), &secret);
+    let (without, other) = (next(&four, &[good]), next(&four, &both));
+    let six = next(&other, &both);
+    let news = |held: &Signed, offered: &Signed| judge(Some(held), offered.text(), "main", &public).unwrap().news;
+    assert_eq!(news(&without, &six), News::LostChange);
+    assert_eq!(news(&other, &six), News::Newer);
+    assert_eq!(news(&four, &six), News::Newer);
+    // It is noticed some lists later too, as long as they name it.
+    let mut last = six;
+    for back in 1..=MOST_BEFORE {
+        assert_eq!(news(&without, &last), News::LostChange, "{back} lists later");
+        last = next(&last, &both);
+    }
+    assert_eq!(news(&without, &last), News::Newer, "too far back to say");
+    // A list that names fewer than it should was not made from this one.
+    let bare = signed(list(6, &both), &secret);
+    assert_eq!(news(&without, &bare), News::LostChange);
+}
+
+/// Whoever hands a list on puts nothing of his own behind the signature.
+#[test]
+fn a_signature_with_something_behind_it_is_refused() {
+    let (public, secret) = keys();
+    let text = signed(full(), &secret).text().to_string();
+    for more in ["00", "0003000100000000"] {
+        assert_eq!(Signed::open(&format!("{}{more}\n", text.trim_end()), &public), Err(Refused::NotSigned));
+    }
 }
 
 #[test]

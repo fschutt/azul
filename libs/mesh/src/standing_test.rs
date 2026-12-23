@@ -53,3 +53,4 @@ fn a_server_that_never_answered_is_known_to_be_down_after_three_failures() {
         assert_eq!(standing.note(false, at), None);
     }
     assert!(standing.is_known() && !standing.is_up());
+}

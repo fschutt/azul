@@ -3,6 +3,7 @@
 use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use azul_crypto::{
@@ -12,7 +13,7 @@ use azul_crypto::{
 
 use crate::{
     list::{List, Server, Signed},
-    Id, SUITE,
+    Id, Me, Members, SUITE,
 };
 
 /// The time of the tests, in seconds since 1970.
@@ -20,6 +21,15 @@ pub const NOW: u64 = 1_800_000_000;
 
 pub fn keys() -> (VerifyKeys, SigningKeys) {
     sig_keygen(SUITE, &mut OsRng).unwrap()
+}
+
+/// A server that knows everybody as a member, or whom `members` names.
+pub fn me() -> Arc<Me> {
+    me_with(Arc::new(|_, _| true))
+}
+
+pub fn me_with(members: Members) -> Arc<Me> {
+    Arc::new(Me::new(keys().1, Arc::new(azlin_tls::strict_provider()), members).unwrap())
 }
 
 /// An id that belongs to no keys.

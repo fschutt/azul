@@ -21,7 +21,7 @@ use azul_crypto::{
 use crate::{
     hex,
     list::{better, judge, List, News, Refused, Signed, Stand, Taken, MOST_BEFORE, MOST_BYTES},
-    record::Answer,
+    record::Reply,
     unhex,
 };
 
@@ -268,7 +268,7 @@ impl Kept {
     /// # Errors
     ///
     /// As [`Kept::offer`].
-    pub fn take(&self, answer: &Answer) -> Result<News, Trouble> {
+    pub fn take(&self, answer: &Reply) -> Result<News, Trouble> {
         if answer.first != b"list" {
             return Ok(News::Same);
         }

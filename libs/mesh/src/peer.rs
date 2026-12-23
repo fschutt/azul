@@ -12,10 +12,11 @@ use std::{
 };
 
 use crate::{
+    answer::{Answer, Sent, Why},
     link::{call, Link},
     list::Server,
     me::Me,
-    record::{Answer, MOST_RECORD},
+    record::{Reply, MOST_RECORD},
     standing::Standing,
     Id,
 };
@@ -62,6 +63,26 @@ impl fmt::Display for Failed {
 
 impl std::error::Error for Failed {}
 
+impl<T> From<Failed> for Answer<T> {
+    fn from(failed: Failed) -> Answer<T> {
+        let (sent, code) = match &failed {
+            Failed::Unreachable(_) => (Sent::No, "unreachable"),
+            Failed::NoLink(_) => (Sent::No, "no-link"),
+            Failed::NoAnswer(error) if error.kind() == io::ErrorKind::TimedOut => (Sent::Maybe, "timeout"),
+            Failed::NoAnswer(_) => (Sent::Maybe, "link-lost"),
+        };
+        Answer::NoAnswer { sent, why: Why::new(code, failed.to_string()) }
+    }
+}
+
+/// The failure of a question that was put a second time, after the first try ended with `first`: what went out then stays sent, also when there is no link now.
+fn after(first: &io::Error, second: Failed) -> Failed {
+    Failed::NoAnswer(match second {
+        Failed::Unreachable(why) | Failed::NoLink(why) => io::Error::new(first.kind(), format!("{first}, and then no link: {why}")),
+        Failed::NoAnswer(error) => error,
+    })
+}
+
 /// A question.
 #[derive(Clone, Copy, Debug)]
 pub struct Question<'a> {
@@ -105,7 +126,7 @@ pub struct Peer {
     pub addresses: Vec<SocketAddr>,
     standing: Mutex<Standing>,
     /// Why the last question about its health failed.
-    problem: Mutex<String>,
+    problem: Mutex<Option<String>>,
     /// The links that wait: number, link, since when.
     idle: Mutex<Vec<(u64, Link, Instant)>>,
     /// The link of the health question.
@@ -155,7 +176,7 @@ impl Lease {
         }
     }
 
-    fn exchange(&mut self, question: &Question<'_>) -> io::Result<Answer> {
+    fn exchange(&mut self, question: &Question<'_>) -> io::Result<Reply> {
         self.link()?.ask(question.words, question.most, Instant::now() + question.wait)
     }
 }
@@ -194,8 +215,9 @@ impl Peer {
         lock(&self.standing).clone()
     }
 
+    /// Why it did not answer the last question about its health; `None` when it did, or was not asked yet.
     #[must_use]
-    pub fn problem(&self) -> String {
+    pub fn problem(&self) -> Option<String> {
         lock(&self.problem).clone()
     }
 
@@ -203,7 +225,7 @@ impl Peer {
     /// a question that waits on one ends now and can be put elsewhere.
     pub fn note(&self, result: Result<(), String>, now: u64) -> Option<bool> {
         let changed = lock(&self.standing).note(result.is_ok(), now);
-        *lock(&self.problem) = result.err().unwrap_or_default();
+        *lock(&self.problem) = result.err();
         if changed == Some(false) {
             self.cut();
         }
@@ -243,6 +265,7 @@ impl Peer {
     pub fn cut(&self) {
         lock(&self.idle).clear();
         for (_, socket) in lock(&self.open).drain() {
+            // drop: it fails when the other side has closed the link already, and closed is what it shall be
             let _ = socket.shutdown(Shutdown::Both);
         }
     }
@@ -340,20 +363,27 @@ impl Peer {
     /// # Errors
     ///
     /// As [`Peer::ask`].
-    pub fn ask_health(self: &Arc<Peer>, me: &Me, question: &Question<'_>) -> Result<Answer, Failed> {
+    pub fn ask_health(self: &Arc<Peer>, me: &Me, question: &Question<'_>) -> Result<Reply, Failed> {
         let mut kept = lock(&self.health);
         if self.is_gone() {
             *kept = None;
             return Err(gone());
         }
+        let mut first = None;
         if let Some(mut lease) = kept.take().filter(|lease| lease.link.as_ref().is_some_and(|link| !link.is_due())) {
-            if let Ok(answer) = lease.exchange(question) {
-                *kept = Some(lease);
-                return Ok(answer);
+            match lease.exchange(question) {
+                Ok(answer) => {
+                    *kept = Some(lease);
+                    return Ok(answer);
+                }
+                Err(error) => first = Some(error),
             }
         }
         // There was no link, or the server on the other side is a new one.
-        let mut lease = self.connect(me)?;
+        let mut lease = self.connect(me).map_err(|why| match &first {
+            Some(first) => after(first, why),
+            None => why,
+        })?;
         let answer = lease.exchange(question).map_err(Failed::NoAnswer)?;
         *kept = Some(lease);
         Ok(answer)
@@ -364,18 +394,20 @@ impl Peer {
     /// # Errors
     ///
     /// [`Failed`], which says whether the server may have got the question.
-    pub fn ask(self: &Arc<Peer>, me: &Me, question: &Question<'_>) -> Result<Answer, Failed> {
+    pub fn ask(self: &Arc<Peer>, me: &Me, question: &Question<'_>) -> Result<Reply, Failed> {
         if question.words.len() > MOST_RECORD {
             return Err(Failed::NoLink("the question is too long".to_string()));
         }
         let mut lease = self.lease(me, false)?;
-        let mut answer = lease.exchange(question);
-        // A link that waited may have ended with the server on the other side; the server that is there now gets the question.
-        if question.may_repeat && lease.reused && answer.as_ref().is_err_and(|error| error.kind() != io::ErrorKind::TimedOut) {
-            drop(lease);
-            lease = self.lease(me, true)?;
-            answer = lease.exchange(question);
-        }
+        let answer = match lease.exchange(question) {
+            // A link that waited may have ended with the server on the other side; the server that is there now gets the question.
+            Err(first) if question.may_repeat && lease.reused && first.kind() != io::ErrorKind::TimedOut => {
+                drop(lease);
+                lease = self.lease(me, true).map_err(|why| after(&first, why))?;
+                lease.exchange(question)
+            }
+            answer => answer,
+        };
         let answer = answer.map_err(Failed::NoAnswer)?;
         lease.done();
         Ok(answer)

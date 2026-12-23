@@ -41,7 +41,7 @@ pub type Members = Arc<dyn Fn(&str, &Id) -> bool + Send + Sync>;
 
 /// Takes every key of TLS that signed its handshake: who the server is says the proof that follows, not this key.
 #[derive(Debug)]
-struct AnyKey(Arc<CryptoProvider>);
+pub(crate) struct AnyKey(pub(crate) Arc<CryptoProvider>);
 
 impl ServerCertVerifier for AnyKey {
     fn verify_server_cert(&self, _: &CertificateDer<'_>, _: &[CertificateDer<'_>], _: &ServerName<'_>, _: &[u8], _: UnixTime) -> Result<ServerCertVerified, rustls::Error> {
@@ -127,9 +127,14 @@ impl Me {
         *id != self.id && (self.members)(network, id)
     }
 
+    /// The proof of this server to the server `other`.
+    pub(crate) fn prove(&self, part: Part, network: &str, other: &Id, exporter: &[u8; EXPORTER_BYTES]) -> io::Result<Vec<u8>> {
+        proof::make(&self.keys, part, network, other, exporter, &mut OsRng).map_err(bad)
+    }
+
     /// The caller's proof to the server `wanted`.
     pub(crate) fn call(&self, network: &str, wanted: &Id, exporter: &[u8; EXPORTER_BYTES]) -> io::Result<Vec<u8>> {
-        proof::make(&self.keys, Part::Caller, network, wanted, exporter, &mut OsRng).map_err(bad)
+        self.prove(Part::Caller, network, wanted, exporter)
     }
 
     /// Whether a link to the server `wanted` may be begun.
@@ -155,7 +160,7 @@ impl Me {
         let claim = Claim::read(proof).map_err(bad)?;
         self.may_call(&claim.network, &claim.id)?;
         claim.check(Part::Caller, &self.id, exporter).map_err(|why| denied(&why.to_string()))?;
-        let proof = proof::make(&self.keys, Part::Answerer, &claim.network, &claim.id, exporter, &mut OsRng).map_err(bad)?;
+        let proof = self.prove(Part::Answerer, &claim.network, &claim.id, exporter)?;
         Ok((self.proven(claim), proof))
     }
 

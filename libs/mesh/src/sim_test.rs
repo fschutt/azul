@@ -3,12 +3,13 @@
 
 use std::collections::BTreeMap;
 
-use crate::{
-    help::{id, keys, list, server, signed, NOW},
-    list::{better, judge, Refused, Signed, Stand, Taken},
-    Id,
-};
 use azul_crypto::sig::{SigningKeys, VerifyKeys};
+
+use crate::{
+    help::{id, keys, list, server, signed},
+    list::{better, judge, List, News, Refused, Signed, Stand},
+    Digest, Id,
+};
 
 struct Dice(u64);
 
@@ -29,7 +30,7 @@ impl Dice {
 
 #[derive(Clone)]
 enum Message {
-    Holds([u8; 40]),
+    Holds([u8; 56]),
     List(String),
 }
 
@@ -56,18 +57,22 @@ struct Signings {
 impl Signings {
     fn new() -> Signings {
         let ((owner, secret), (_, stranger)) = (keys(), keys());
-        let of = |serial: u64, by: &SigningKeys| {
+        let of = |serial: u64, before: Vec<Digest>, by: &SigningKeys| {
             let members = (0..SERVERS).filter(|number| (*number != LATE || serial >= 4) && (*number != LIAR || serial < LIAR_OUT));
-            signed(list(serial, &members.map(|number| server(&format!("s{number}"), ids(number))).collect::<Vec<_>>()), by)
+            signed(List { before, ..list(serial, &members.map(|number| server(&format!("s{number}"), ids(number))).collect::<Vec<_>>()) }, by)
         };
-        let lists: Vec<Signed> = (1..=9).map(|serial| of(serial, &secret)).collect();
+        let mut lists: Vec<Signed> = Vec::new();
+        for serial in 1..=9 {
+            let before = lists.iter().rev().map(|list| list.list().digest()).collect();
+            lists.push(of(serial, before, &secret));
+        }
         let mut twin = lists[4].list().clone();
         twin.take_out("s0");
         let mut foreign = lists[8].list().clone();
         (foreign.serial, foreign.network) = (900, "mail".to_string());
         let text = lists[4].text();
         let lies = vec![
-            of(1000, &stranger).text().to_string(),
+            of(1000, Vec::new(), &stranger).text().to_string(),
             signed(foreign, &secret).text().to_string(),
             text.replacen("serial 5", "serial 500", 1),
             text[..text.len() / 2].to_string(),
@@ -88,6 +93,8 @@ struct World<'a> {
     side: Vec<u64>,
     calm: bool,
     conflicts: usize,
+    /// How often a server heard that a change was lost.
+    lost: usize,
     now: u64,
 }
 
@@ -106,7 +113,11 @@ impl World<'_> {
     fn lie(&mut self, to: usize) {
         let count = self.signings.lies.len() as u64;
         let message = match self.dice.below(3) {
-            0 => Message::Holds(Stand { serial: u64::MAX - self.dice.below(3), ..Stand::of(Some(&self.signings.twin)) }.bytes()),
+            0 => {
+                let mut stand = Stand::of(Some(&self.signings.twin)).bytes();
+                stand[..8].copy_from_slice(&(u64::MAX - self.dice.below(3)).to_be_bytes());
+                Message::Holds(stand)
+            }
             1 => Message::List(self.signings.lists[self.dice.below(3) as usize].text().to_string()),
             _ => Message::List(self.signings.lies[self.dice.below(count) as usize].clone()),
         };
@@ -126,15 +137,19 @@ impl World<'_> {
                 }
             }
             Message::List(text) => {
-                let before = self.held[to].list().serial;
-                match judge(Some(&self.held[to]), &text, "main", &self.signings.owner, NOW) {
-                    Ok(Taken::New(signed)) => {
-                        assert!(signed.list().serial > before);
-                        assert!(self.signings.lists.contains(&signed) || signed == self.signings.twin, "a list that the owner did not make");
-                        self.held[to] = signed;
+                let before = self.held[to].clone();
+                match judge(Some(&before), &text, "main", &self.signings.owner) {
+                    Ok(taken) if taken.news == News::Same => assert_eq!(taken.held, before),
+                    Ok(taken) => {
+                        assert!(taken.held.list().serial > before.list().serial);
+                        assert!(self.signings.lists.contains(&taken.held) || taken.held == self.signings.twin, "a list that the owner did not make");
+                        // Every server that held the change that got lost hears it when it leaves it, and no other one hears it.
+                        assert_eq!(taken.news == News::LostChange, before == self.signings.twin);
+                        self.lost += usize::from(taken.news == News::LostChange);
+                        self.held[to] = taken.held;
                     }
                     Err(Refused::Conflict { .. }) => self.conflicts += 1,
-                    Ok(Taken::Same) | Err(_) => {}
+                    Err(_) => {}
                 }
             }
         }
@@ -163,9 +178,9 @@ impl World<'_> {
 #[test]
 fn all_honest_servers_hold_the_last_list_in_the_end_whatever_the_network_and_the_liar_do() {
     let signings = Signings::new();
-    let mut conflicts = 0;
+    let (mut conflicts, mut lost, mut twins) = (0, 0, 0);
     for seed in 0..60 {
-        let mut world = World { signings: &signings, dice: Dice(seed), held: vec![signings.lists[0].clone(); SERVERS], under_way: BTreeMap::new(), side: vec![0; SERVERS], calm: false, conflicts: 0, now: 0 };
+        let mut world = World { signings: &signings, dice: Dice(seed), held: vec![signings.lists[0].clone(); SERVERS], under_way: BTreeMap::new(), side: vec![0; SERVERS], calm: false, conflicts: 0, lost: 0, now: 0 };
         for next in &signings.lists[1..] {
             for _ in 0..world.dice.below(120) {
                 world.beat();
@@ -181,6 +196,7 @@ fn all_honest_servers_hold_the_last_list_in_the_end_whatever_the_network_and_the
             let second = 1 + world.dice.below(4) as usize;
             if next.list().serial == 5 && second != first && world.held[second].list().serial < 5 {
                 world.held[second] = signings.twin.clone();
+                twins += 1;
             }
             world.side = (0..SERVERS).map(|_| world.dice.below(2)).collect();
         }
@@ -195,6 +211,8 @@ fn all_honest_servers_hold_the_last_list_in_the_end_whatever_the_network_and_the
             assert_eq!(world.held[number], signings.lists[8], "seed {seed}: server {number} holds number {}", world.held[number].list().serial);
         }
         conflicts += world.conflicts;
+        lost += world.lost;
     }
-    assert!(conflicts > 0, "two lists with one number were never seen side by side: the test tries less than it says");
+    // The owner himself puts number 6 and later on servers that may hold the lost one: those do not hear it here.
+    assert!(twins > 10 && conflicts > 10 && lost > 10, "{twins} lost changes, seen side by side {conflicts} times, heard {lost} times: the test tries less than it says");
 }
