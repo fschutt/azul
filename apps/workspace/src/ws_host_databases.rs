@@ -8,7 +8,7 @@ use crate::{
     ws_actions::{work, Effect},
     ws_databases::{self, Answer, DatabaseSheet, DatabasesAct, Out},
     ws_databases_ui,
-    ws_host::{carry, facts, next_of, Pre},
+    ws_host::{carry, facts, next_counted, Pre},
     ws_jobs::{Next, WsJob},
     ws_nav::View,
     Manager,
@@ -50,7 +50,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     };
     let mut out = Vec::new();
     carry(ws, cmds, Sheet::Databases, carry_out, &mut out);
-    next_of(out)
+    next_counted(ws, out)
 }
 
 /// The Databases page.

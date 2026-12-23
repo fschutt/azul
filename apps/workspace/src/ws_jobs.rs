@@ -820,13 +820,9 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
     match result {
         WsResult::Saved(result) => {
             ws.saving = false;
-            let written = result.is_ok();
-            if let Err(words) = result {
-                ws.notice = Some(words);
-            }
             let again = std::mem::take(&mut ws.save_again);
             // what was decided about access is carried out once the newest state is on the disk
-            let next = crate::ws_access::saved(ws, written, again);
+            let next = crate::ws_access::saved(ws, result, again);
             Next { save: next.save || again, ..next }
         }
         WsResult::Identified { typed, result } => {

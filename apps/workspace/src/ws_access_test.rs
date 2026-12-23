@@ -242,3 +242,20 @@ fn a_sample_run_does_nothing_by_itself() {
     let w = Window::new("access-timer");
     assert!(!due(&w.ws, NOW + 10 * 86_400));
 }
+
+/// The second try waited for an open keyring, which a save does not need: a change of the morning was not on the disk in the evening.
+#[test]
+fn a_failed_save_is_tried_again_without_the_keyring_and_beside_other_work() {
+    let mut w = Window::new("access-again");
+    w.ws.services.sample_dns = None;
+    w.ws.services.gate = azul_storage::keyring::KeyringGate::closed();
+    w.ws.running = 1;
+    let next = saved(&mut w.ws, Err(Words::new("azworkspace-model-save-failed")), false);
+    assert!(!next.save && !due(&w.ws, NOW) && due(&w.ws, NOW + WRITE_AGAIN_SECS));
+    // it opens no keyring by itself: what was decided about access waits for the person
+    w.ws.running = 0;
+    let effects = ws_actions::reduce(&mut w.ws, Act::Access(AccessAct::Tick));
+    assert_eq!(effects, [Effect::Save]);
+    assert!(saved(&mut w.ws, Ok(()), false).jobs.is_empty());
+    assert_eq!((w.ws.notice.clone(), w.ws.access_ui.last_save.clone()), (None, LastSave::Kept));
+}

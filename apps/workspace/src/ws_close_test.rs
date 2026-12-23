@@ -7,7 +7,7 @@ use super::*;
 use crate::{
     ws::{Busy, Sheet},
     ws_actions::work,
-    ws_jobs::releases_job,
+    ws_jobs::{releases_job, WsResult},
 };
 
 fn manager() -> Manager {
@@ -30,17 +30,17 @@ fn busy(m: &mut Manager, key: &str) {
 fn only_work_that_changes_something_holds_the_window() {
     let _words = crate::l10n::in_english();
     let mut m = manager();
-    assert!(!runs(&m));
+    assert!(!works(&m));
     busy(&mut m, "azworkspace-busy-fleet-look");
-    assert!(!runs(&m), "a look");
+    assert!(!works(&m), "a look");
     busy(&mut m, "azworkspace-busy-fleet-update");
-    assert!(runs(&m));
+    assert!(works(&m));
     m.ws.running = 0;
-    assert!(!runs(&m), "it is over");
+    assert!(!works(&m), "it is over");
     m.wizard.step = model::Step::Installing;
-    assert!(runs(&m), "an install of the apps");
+    assert!(works(&m), "an install of the apps");
     m.wizard.progress.finished = true;
-    assert!(!runs(&m));
+    assert!(!works(&m));
 }
 
 /// Every key of the list is one that a job really shows, in both languages.
@@ -83,7 +83,7 @@ fn a_look_that_starts_later_does_not_let_the_window_go() {
     work(&mut m.ws, "azworkspace-busy-fleet-update", mixed(), &mut out);
     let job = releases_job(&m.ws);
     work(&mut m.ws, "azworkspace-busy-versions", job, &mut out);
-    assert!(runs(&m));
+    assert!(works(&m));
 }
 
 /// Work that follows from an answer has no words of its own: a server that makes its new host key now must not lose the answer.
@@ -124,7 +124,44 @@ fn an_app_that_is_replaced_now_holds_the_window() {
     let _words = crate::l10n::in_english();
     let mut m = manager();
     m.busy = true;
-    assert!(!runs(&m), "a look for updates");
+    assert!(!works(&m), "a look for updates");
     m.changing = true;
-    assert!(runs(&m));
+    assert!(works(&m));
+}
+
+/// The window closed in the middle of a save, and after a save that failed: the change was gone without a word.
+#[test]
+fn a_change_that_is_not_on_the_disk_holds_the_window() {
+    let _words = crate::l10n::in_english();
+    let mut m = manager();
+    assert_eq!(held(&m), Held::Nothing);
+    let save = m.ws.take_save();
+    assert_eq!((save.is_some(), held(&m)), (true, Held::Saving));
+    let why = Words::new("azworkspace-model-save-failed").arg("path", "/nowhere");
+    let next = crate::ws_jobs::apply(&mut m.ws, WsResult::Saved(Err(why.clone())));
+    assert!(!next.save, "a disk that is full is not asked again at once");
+    assert_eq!(held(&m), Held::Unsaved(why.clone()));
+    // a press takes the last words away, not this
+    crate::ws_actions::reduce(&mut m.ws, crate::ws_actions::Act::Dismiss);
+    assert_eq!((m.ws.notice.as_ref(), held(&m)), (None, Held::Unsaved(why)));
+    let _save = m.ws.take_save();
+    crate::ws_jobs::apply(&mut m.ws, WsResult::Saved(Ok(())));
+    assert_eq!(held(&m), Held::Nothing);
+}
+
+/// "Save and close" tries once more. The window goes when that worked, and stays with the reason when it did not: it never waits for ever.
+#[test]
+fn save_and_close_tries_once_more() {
+    let _words = crate::l10n::in_english();
+    let failed = || WsResult::Saved(Err(Words::new("azworkspace-model-save-failed").arg("path", "/nowhere")));
+    for (answer, closes) in [(WsResult::Saved(Ok(())), true), (failed(), false)] {
+        let mut m = manager();
+        crate::ws_jobs::apply(&mut m.ws, failed());
+        assert!(save_first(&mut m, CloseGuardEventKind::Cancel).is_none(), "\"Stay\" saves nothing");
+        answered(&mut m.closing, CloseGuardEventKind::Save);
+        assert!(matches!(save_first(&mut m, CloseGuardEventKind::Save), Some(WsJob::Save { .. })));
+        assert!(!due(&mut m) && m.closing.after, "it is being written");
+        crate::ws_jobs::apply(&mut m.ws, answer);
+        assert_eq!((due(&mut m), m.closing.after), (closes, closes));
+    }
 }

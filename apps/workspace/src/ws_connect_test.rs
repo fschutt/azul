@@ -748,3 +748,13 @@ fn domain_connect_start_refuses_unonboarded_template_ipv6_and_three_servers() {
     assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-pageconnect-dc-addresses"));
 }
 
+/// Each step counted twice: after a whole flow five were left, and the window asked about work that was long over.
+#[test]
+fn nothing_runs_any_more_when_a_flow_is_over() {
+    let _words = crate::l10n::in_english();
+    let (mut ws, page, _cf, _fake) = shop();
+    fill(&mut ws, &page, TOKEN);
+    go(&mut ws, ConnectAct::Start);
+    assert_eq!(rows(&ws), ["done"; 5]);
+    assert_eq!(ws.running, 0);
+}
