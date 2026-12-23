@@ -16,6 +16,14 @@
       "list": "2026122103",
       "digest": "sha384:99f5314da4ec8bdb988aed2cf99ac61de284122e420ed41e6a8b439c6fb68bf5efe99b7e32858a4fea32775f4949a1a0",
       "reason": "a failure before the last command of a pipeline ends with exit status 0"
+    },
+    {
+      "name": "azci-bash",
+      "version": "1.0.26",
+      "target": "wasm32-wasix",
+      "list": "none, it lay in the store and was never signed",
+      "digest": "sha384:1737e12ab4c1b7b9fa070b61528337cb2ac9b9d18e4c95c467bb03455ff400c7516e991c9ad1ddf45ea53f746cd39bb5",
+      "reason": "replaced by the build for wasm32-wasix-e83"
     }
   ]
 }
