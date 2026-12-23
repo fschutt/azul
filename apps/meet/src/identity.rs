@@ -40,7 +40,7 @@ mod tests {
         let why = Text::from(azul_appkit::l10n::Phrase::new("azmeet-keyring-is").arg("state", "unavailable"));
         assert_eq!(
             Source::Session(why).describe(),
-            "for this run only: the system keyring is unavailable"
+            "only until you quit: the keychain is unavailable"
         );
     }
 }
