@@ -209,6 +209,14 @@ pub(crate) fn opened(ws: &mut Ws) {
     }
 }
 
+/// Opens the tab with the run `code`, which has just begun.
+pub(crate) fn open(ws: &mut Ws, code: String) {
+    ws.open_section(Section::Runners);
+    ws.tab = ws.views().iter().position(|view| *view == View::Runs).unwrap_or(0);
+    ws.runs_ui.picked = Picked { run: Some(code), ..Picked::default() };
+    opened(ws);
+}
+
 /// The first look of a sample run and of a scene, made at once: the stand-in answers without waiting.
 pub(crate) fn look_now(ws: &mut Ws) {
     let backend = ws.services.backends.runs.clone();

@@ -22,6 +22,8 @@ fn a_desktop_shows_the_workflows_beside_the_jobs_and_the_steps_of_one() {
         assert!(has(&m, id), "{id}");
     }
     assert!(!has(&m, "workspace-ci-steps") && !has(&m, "workspace-ci-back"));
+    assert!(has(&m, "workspace-ci-run") && !has(&m, "workspace-ci-install"));
+    assert!(has(&manager("ci-jobs-file"), "workspace-ci-install"), "a computer without azci is told where it comes from");
     press(&mut m.ws, Act::Ci(CiAct::Job("test".to_string())));
     assert!(has(&m, "workspace-ci-steps"));
     press(&mut m.ws, Act::Ci(CiAct::Job("test".to_string())));

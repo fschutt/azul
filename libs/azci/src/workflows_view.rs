@@ -2,8 +2,9 @@
 //! steps in the order in which they run, and where each job would run.
 //!
 //! There is no rule in this file: [`workflow`](crate::workflow) reads the files and finds them, [`check`](crate::check) and [`verdict`](crate::verdict)
-//! judge the jobs, and [`ci_run::fate_of`] says what a run does with each. No job is started here. [`open`] reads the disk; [`judge`] asks the tool
-//! store and GitHub on top of that, as `azci check` does, when it is let ([`Sources`]). A worker makes both calls.
+//! judge the jobs, and [`ci_run::fate_of`] says what a run does with each. [`open`] reads the disk; [`judge`] asks the tool store and GitHub on top of
+//! that, as `azci check` does, when it is let ([`Sources`]). Neither starts a job: only [`start`] does, with the azci that is installed on this
+//! computer. A worker makes the calls.
 
 use std::{
     cell::RefCell,
@@ -579,6 +580,60 @@ fn shown(cause: &Cause) -> Cause {
         Cause::Artifact(name) => Cause::Artifact(short(name)),
         Cause::Output(name) => Cause::Output(short(name)),
     }
+}
+
+/// The azci that is installed on this computer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Program {
+    At(PathBuf),
+    NotInstalled,
+}
+
+/// Looks for azci where its install script puts it, then on the `PATH`.
+#[must_use]
+pub fn program() -> Program {
+    program_in(&|name| std::env::var_os(name))
+}
+
+fn program_in(variable: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Program {
+    let name = format!("azci{}", std::env::consts::EXE_SUFFIX);
+    let below = |base: &str, folder: &str| variable(base).map(|base| PathBuf::from(base).join(folder));
+    let installed = if cfg!(windows) { below("LOCALAPPDATA", "Programs/azlin") } else { below("HOME", ".local/bin") };
+    let path = variable("PATH").unwrap_or_default();
+    let mut places = variable("AZLIN_INSTALL_DIR").map(PathBuf::from).into_iter().chain(installed).chain(std::env::split_paths(&path));
+    // a place that is not named in full is another one in every folder
+    places.find_map(|folder| Some(folder.join(&name)).filter(|file| folder.is_absolute() && is_program(file))).map_or(Program::NotInstalled, Program::At)
+}
+
+fn is_program(file: &Path) -> bool {
+    let Ok(meta) = fs::metadata(file) else { return false };
+    #[cfg(unix)]
+    let may_run = std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 != 0;
+    #[cfg(not(unix))]
+    let may_run = true;
+    meta.is_file() && may_run
+}
+
+/// What came of starting a workflow.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Started {
+    /// It has begun: the code of its run, for [`runs_view`](crate::runs_view).
+    Runs(String),
+    NotInstalled,
+    /// The file is in no repository, and azci runs a workflow in its repository.
+    NoRepository,
+    /// It did not begin, and why.
+    Not(String),
+}
+
+/// Runs the workflow file at `path` with the azci of this computer, as `azci run FILE` in its repository does. It goes on without this process.
+pub fn start(path: &Path) -> Started {
+    let Program::At(exe) = program() else { return Started::NotInstalled };
+    let Some(root) = check::root_above(path) else { return Started::NoRepository };
+    let Some(file) = path.strip_prefix(&root).ok().and_then(Path::to_str) else { return Started::NoRepository };
+    let begun = Store::default_root().and_then(Store::open_at).and_then(|store| ci_run::start_file(&exe, &store, &root, file));
+    begun.map_or_else(|why| Started::Not(short(&why)), Started::Runs)
 }
 
 #[cfg(test)]

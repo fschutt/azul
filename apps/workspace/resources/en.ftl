@@ -5011,6 +5011,11 @@ azworkspace-ci-start-by-hand-label = By hand
 azworkspace-ci-start-called-label = Another workflow
 azworkspace-ci-checking-label = Checking the jobs…
 azworkspace-ci-check-failed = The jobs could not be checked: { $why }
+azworkspace-ci-run-button = Run
+azworkspace-ci-install-button = Install azci
+azworkspace-ci-starting-label = Starting…
+azworkspace-ci-no-repository-label = The file is in no repository
+azworkspace-ci-not-started = Not started: { $why }
 # $jobs: the names of the jobs that this one waits for
 azworkspace-ci-after-label = After { $jobs }
 # Where a job runs. $why: one of the azworkspace-ci-why texts

@@ -64,6 +64,10 @@
         "selector": "#workspace-ci-job-3"
       },
       {
+        "op": "assert_exists",
+        "selector": "#workspace-ci-run"
+      },
+      {
         "op": "azworkspace_state"
       },
       {

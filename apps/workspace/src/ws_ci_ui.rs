@@ -15,13 +15,15 @@ use azworkspace_core::{checks::Level, words::Words};
 use crate::{
     ws::Ws,
     ws_actions::Act,
-    ws_ci::{self, Check, CiAct, Last, Shown},
+    ws_ci::{self, Check, CiAct, Last, NoStart, Run, Shown},
     ws_groups_ui::PICKED,
     ws_look::{self, button, card, code, controls, dot, frame_page, grey_dot, heading, muted, plain, pressable, say},
     Manager,
 };
 
 const ROW: &str = "gap: 10px; align-items: center; padding: 7px 10px; border: 1px solid rgba(127, 127, 127, 0.35); border-radius: 8px; min-width: 0px;";
+/// The page that says how azci is installed on this computer.
+const INSTALL_PAGE: &str = "https://azlin.io/ci/docs/install";
 const ONE_LINE: &str = "white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0px;";
 
 fn act(a: CiAct) -> Act {
@@ -191,12 +193,36 @@ fn job_row(app: &RefAny, job: &JobRow, index: usize, check: &Check, is_open: boo
     pieces::column("gap: 4px; min-width: 0px;", parts)
 }
 
+/// The button that runs the open workflow, or the one that leads to azci.
+fn run_button(app: &RefAny, run: &Run) -> Option<Dom> {
+    match run {
+        Run::NotKnown => None,
+        Run::NotInstalled => Some(button(app, "azworkspace-ci-install-button", "workspace-ci-install", Act::OpenUrl(INSTALL_PAGE.to_string()))),
+        Run::Ready | Run::CouldNotStart(_) => Some(ws_look::primary(app, "azworkspace-ci-run-button", "workspace-ci-run", act(CiAct::Run))),
+        Run::Starting => Some(ws_look::idle_button(app, "azworkspace-ci-run-button", "workspace-ci-run", act(CiAct::Run), "azworkspace-ci-starting-label")),
+    }
+}
+
+/// How the start of the open workflow stands.
+fn run_line(run: &Run) -> Option<Dom> {
+    let text = match run {
+        Run::NotKnown | Run::NotInstalled | Run::Ready => return None,
+        Run::Starting => t("azworkspace-ci-starting-label"),
+        Run::CouldNotStart(NoStart::NoRepository) => t("azworkspace-ci-no-repository-label"),
+        Run::CouldNotStart(NoStart::Said(why)) => t_args("azworkspace-ci-not-started", &[("why", Arg::from(why.as_str()))]),
+    };
+    Some(plain(&text).with_id("workspace-ci-run-line"))
+}
+
 /// The open workflow: its name, how the look at it stands, and its jobs in the order in which they run.
 fn detail(app: &RefAny, file: &FileRow, open: &ws_ci::Flow) -> Dom {
     let mut children = Vec::new();
     match &file.read {
         Read::Flow(flow) => {
-            children.push(pieces::column("gap: 2px; min-width: 0px;", vec![heading(&flow.name), muted(&file_line(&file.file, flow))]));
+            let mut head = vec![pieces::column("gap: 2px; flex-grow: 1; min-width: 0px;", vec![heading(&flow.name), muted(&file_line(&file.file, flow))])];
+            head.extend(run_button(app, &open.run));
+            children.push(pieces::flex_row("gap: 12px; align-items: center; min-width: 0px;", head));
+            children.extend(run_line(&open.run));
             match &open.check {
                 Check::Going => children.push(muted(&t("azworkspace-ci-checking-label")).with_id("workspace-ci-checking")),
                 Check::Failed(why) => children.push(plain(&t_args("azworkspace-ci-check-failed", &[("why", Arg::from(why.as_str()))])).with_id("workspace-ci-check-failed")),

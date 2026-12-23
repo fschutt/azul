@@ -2,15 +2,15 @@
 //! that is open with where each of them runs. What the window holds of them, and what its buttons do.
 //!
 //! The files are read and the jobs are judged by the library of azci in this process ([`azci::workflows_view`]), as `azci run` reads and `azci check`
-//! judges them. Both may wait, so a worker does both, and nothing of a workflow is started by a look. The list of what was opened last is a small file
-//! beside the workspace.
+//! judges them. Both may wait, so a worker does both, and nothing of a workflow is started by a look. "Run" starts the azci that is installed on this
+//! computer, and the run is shown on the Runs tab. The list of what was opened last is a small file beside the workspace.
 
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
 };
 
-use azci::workflows_view::{self, FileRow, Jobs, Judged, NotOpened, Opened, Place, Read, Sources, Start, Stop};
+use azci::workflows_view::{self, FileRow, Jobs, Judged, NotOpened, Opened, Place, Program, Read, Sources, Start, Started, Stop};
 use azul::prelude::*;
 use azul_appkit::update::{read_json, write_json};
 use azworkspace_core::words::Words;
@@ -47,6 +47,8 @@ pub(crate) enum CiAct {
     CloseFlow,
     /// Shows the steps of this job, or hides them.
     Job(String),
+    /// Runs the open workflow with the azci of this computer.
+    Run,
 }
 
 /// The list of what was opened last, the newest first.
@@ -90,6 +92,28 @@ pub(crate) struct Flow {
     pub(crate) check: Check,
     /// The job whose steps are shown, by its key.
     pub(crate) job: Option<String>,
+    pub(crate) run: Run,
+}
+
+/// How "Run" of the open workflow stands. A run that has begun is on the Runs tab.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Run {
+    /// azci was not looked for yet.
+    #[default]
+    NotKnown,
+    NotInstalled,
+    Ready,
+    Starting,
+    /// It did not start, and why.
+    CouldNotStart(NoStart),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum NoStart {
+    /// The file is in no repository.
+    NoRepository,
+    /// As azci says it.
+    Said(String),
 }
 
 impl Drop for Flow {
@@ -154,6 +178,8 @@ pub(crate) enum Job {
     Open { path: PathBuf, list: PathBuf },
     /// Says where the jobs of this workflow run.
     Judge { path: PathBuf, sources: Sources, stop: Stop },
+    /// Starts this workflow.
+    Start(PathBuf),
 }
 
 /// What the work found.
@@ -161,7 +187,8 @@ pub(crate) enum Job {
 pub(crate) enum Answer {
     Last(Vec<PathBuf>),
     Opened { path: PathBuf, opened: Opened, last: Vec<PathBuf>, kept: Kept },
-    Judged { path: PathBuf, stop: Stop, judged: Judged },
+    Judged { path: PathBuf, stop: Stop, judged: Judged, program: Program },
+    Started { path: PathBuf, started: Started },
 }
 
 fn read_list(list: &Path) -> Vec<PathBuf> {
@@ -191,7 +218,8 @@ pub(crate) fn run(job: Job) -> Answer {
             let kept = if last == before { Kept::Yes } else { write_json(&list, &List { paths: last.clone() }).map_or_else(|error| Kept::No(error.to_string()), |()| Kept::Yes) };
             Answer::Opened { path, opened, last, kept }
         }
-        Job::Judge { path, sources, stop } => Answer::Judged { judged: workflows_view::judge(&path, sources, &stop), path, stop },
+        Job::Judge { path, sources, stop } => Answer::Judged { judged: workflows_view::judge(&path, sources, &stop), program: workflows_view::program(), path, stop },
+        Job::Start(path) => Answer::Started { started: workflows_view::start(&path), path },
     }
 }
 
@@ -218,7 +246,7 @@ fn open(ws: &mut Ws, path: PathBuf, out: &mut Vec<Effect>) {
 /// Opens the workflow at `path` and asks where its jobs run.
 fn open_flow(ws: &mut Ws, path: PathBuf) -> Job {
     let stop = Stop::default();
-    ws.ci_ui.flow = Some(Flow { path: path.clone(), stop: stop.clone(), check: Check::Going, job: None });
+    ws.ci_ui.flow = Some(Flow { path: path.clone(), stop: stop.clone(), check: Check::Going, job: None, run: Run::NotKnown });
     Job::Judge { path, sources: ws.services.backends.ci, stop }
 }
 
@@ -256,6 +284,14 @@ pub(crate) fn reduce(ws: &mut Ws, act: CiAct, out: &mut Vec<Effect>) {
                 flow.job = if flow.job.as_ref() == Some(&key) { None } else { Some(key) };
             }
         }
+        CiAct::Run => {
+            // a scene and a sample run start nothing on this computer
+            let may_start = ws.services.sample_dns.is_none();
+            let Some(flow) = ws.ci_ui.flow.as_mut().filter(|flow| may_start && flow.run != Run::Starting) else { return };
+            flow.run = Run::Starting;
+            let path = flow.path.clone();
+            job(Job::Start(path), out);
+        }
     }
 }
 
@@ -292,7 +328,7 @@ fn take_opened(ws: &mut Ws, path: PathBuf, opened: Opened) -> Next {
     Next { jobs, ..Next::default() }
 }
 
-fn take_judged(ui: &mut CiUi, path: &Path, stop: &Stop, judged: Judged) {
+fn take_judged(ui: &mut CiUi, path: &Path, stop: &Stop, judged: Judged, program: Program) {
     // another workflow was opened while this one was looked at, or the same one again
     let Some(flow) = ui.flow.as_mut().filter(|flow| flow.stop == *stop) else { return };
     flow.check = match judged.jobs {
@@ -300,10 +336,38 @@ fn take_judged(ui: &mut CiUi, path: &Path, stop: &Stop, judged: Judged) {
         Jobs::Broken => Check::Broken,
         Jobs::Failed(why) => Check::Failed(why),
     };
+    // a start that was pressed meanwhile knows better
+    if flow.run == Run::NotKnown {
+        flow.run = match program {
+            Program::At(_) => Run::Ready,
+            Program::NotInstalled => Run::NotInstalled,
+        };
+    }
     match &mut ui.shown {
         Shown::Repository { files, .. } => files.iter_mut().filter(|file| file.path == path).for_each(|file| *file = judged.row.clone()),
         Shown::File(row) if row.path == path => *row = judged.row,
         Shown::File(_) | Shown::Nothing | Shown::Opening(_) | Shown::Not(..) => {}
+    }
+}
+
+/// A run that has begun is shown on the Runs tab, unless the person went elsewhere meanwhile.
+fn take_started(ws: &mut Ws, path: &Path, started: Started) {
+    let is_here = ws.view() == View::CiJobs;
+    let flow = ws.ci_ui.flow.as_mut().filter(|flow| flow.path == path);
+    let (run, code) = match started {
+        Started::Runs(code) => (Run::Ready, Some(code)),
+        Started::NotInstalled => (Run::NotInstalled, None),
+        Started::NoRepository => (Run::CouldNotStart(NoStart::NoRepository), None),
+        Started::Not(why) => (Run::CouldNotStart(NoStart::Said(why)), None),
+    };
+    let is_open = flow.is_some();
+    if let Some(flow) = flow {
+        flow.run = run;
+    } else if let Run::CouldNotStart(NoStart::Said(why)) = run {
+        ws.notice = Some(Words::new("azworkspace-ci-not-started").arg("why", why));
+    }
+    if let Some(code) = code.filter(|_| is_here && is_open) {
+        crate::ws_runs::open(ws, code);
     }
 }
 
@@ -325,8 +389,12 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
             }
             take_opened(ws, path, opened)
         }
-        Answer::Judged { path, stop, judged } => {
-            take_judged(&mut ws.ci_ui, &path, &stop, judged);
+        Answer::Judged { path, stop, judged, program } => {
+            take_judged(&mut ws.ci_ui, &path, &stop, judged, program);
+            Next::default()
+        }
+        Answer::Started { path, started } => {
+            take_started(ws, &path, started);
             Next::default()
         }
     }

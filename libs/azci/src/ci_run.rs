@@ -1607,33 +1607,62 @@ fn start_with(exe: &Path, store: &Store, root: &Path, file: &str, reference: &st
     // said before anything starts
     Event::from_args(Some("workflow_dispatch"), &list)?;
     let (run, dir) = new_run(store)?;
-    let failed = |e: std::io::Error| format!("the run {run}: {e}");
-    crate::private::write(&dir.join(INPUTS_FILE), json!(list).to_string()).map_err(failed)?;
-    let log = crate::private::create(&dir.join("dispatch.log")).map_err(failed)?;
+    crate::private::write(&dir.join(INPUTS_FILE), json!(list).to_string()).map_err(|e| format!("the run {run}: {e}"))?;
     // the worktree of this run goes when this run ends: the new one starts in the repository itself
     let root = &main_worktree(root);
+    let branch = crate::github::ref_name(reference);
+    let more = json!({"event_name": "workflow_dispatch"});
+    let env = [("AZCI_HOME", store.root.display().to_string()), (crate::door_guest::DEPTH, depth.to_string()), (FAMILY, family.unwrap_or(&run.to_string()).to_string())];
+    launch(exe, root, file, (run, &dir), Some(branch.trim_start_matches("refs/remotes/origin/")), more, &["--ref", reference], &env)
+}
+
+/// Starts `exe run FILE` in the repository `root`, as a person at this computer types it, and does not wait for its end. The answer is the code
+/// of the run.
+///
+/// # Errors
+///
+/// The run did not start, and what it said.
+pub fn start_file(exe: &Path, store: &Store, root: &Path, file: &str) -> Result<String, String> {
+    let (run, dir) = new_run(store)?;
+    launch(exe, root, file, (run, &dir), None, json!({}), &[], &[])
+}
+
+/// Starts `exe run FILE` for the run whose folder is made already, and waits until it has a plan.
+#[allow(clippy::too_many_arguments)]
+fn launch(exe: &Path, root: &Path, file: &str, (run, dir): (Code, &Path), branch: Option<&str>, more: Value, args: &[&str], env: &[(&str, String)]) -> Result<String, String> {
+    let failed = |e: std::io::Error| format!("the run {run}: {e}");
+    let log = crate::private::create(&dir.join("dispatch.log")).map_err(failed)?;
     // whoever looks for the run finds it from now on
-    let about = json!({"origin": crate::github::origin(root), "event_name": "workflow_dispatch", "files": [file], "name": job_run::workflow_name(&root.join(file).display().to_string()), "starting": true});
-    crate::runs_view::note_run(&dir, file, root, Some(&crate::github::ref_name(reference)).map(|name| name.trim_start_matches("refs/remotes/origin/")), &[], about);
-    let begun = || crate::runs_view::about(&dir)["starting"] != true;
+    let mut about = json!({"origin": crate::github::origin(root), "files": [file], "name": job_run::workflow_name(&root.join(file).display().to_string()), "starting": true});
+    for (key, value) in more.as_object().into_iter().flatten() {
+        about[key] = value.clone();
+    }
+    crate::runs_view::note_run(dir, file, root, branch, &[], about);
+    let begun = || crate::runs_view::about(dir)["starting"] != true;
     let mut command = Command::new(exe);
     // the file first: by it `azci run` knows a run of workflows from a job of one command
-    command.args(["run", file, "--run", &run.to_string(), "--ref", reference]);
+    command.args(["run", file, "--run", &run.to_string()]).args(args);
     // what this process knows of its own run is not about the new one
     for (name, _) in crate::environment::variables() {
         if name.starts_with("GITHUB_") || name.starts_with("AZCI_CI_") || name == crate::github::EVENT_FILE || name == crate::sched::JOBSERVER_VARIABLE || name == crate::stats::READY_VARIABLE {
             command.env_remove(&name);
         }
     }
-    command.env("AZCI_HOME", &store.root).env(crate::door_guest::DEPTH, depth.to_string()).env(FAMILY, family.unwrap_or(&run.to_string())).current_dir(root).stdin(Stdio::null()).stdout(log.try_clone().map_err(failed)?).stderr(log);
+    command.envs(env.iter().map(|(name, value)| (name, value))).current_dir(root).stdin(Stdio::null()).stdout(log.try_clone().map_err(failed)?).stderr(log);
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    let mut child = command.spawn().map_err(failed)?;
+    // no console window of its own beside the window that started it
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+    let mut child = command.spawn().map_err(|e| {
+        crate::runs_view::forget(dir);
+        format!("{}: {e}", exe.display())
+    })?;
     // a run that ends before it has a plan did not start, and nobody is told that it did
     let began = Instant::now();
     while !begun() && began.elapsed() < Duration::from_secs(30) {
         if child.try_wait().map_err(failed)?.is_some() && !begun() {
-            crate::runs_view::forget(&dir);
+            crate::runs_view::forget(dir);
             let log = read_capped(&dir.join("dispatch.log"), 1 << 20);
             let why = log.lines().rev().map(str::trim).find(|line| !line.is_empty()).unwrap_or("it said nothing");
             return Err(format!("the run {run} did not start: {}", plain(&crate::textfmt::cut(why, 300))));

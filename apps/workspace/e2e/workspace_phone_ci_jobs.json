@@ -106,6 +106,10 @@
         "selector": "#workspace-ci-detail"
       },
       {
+        "op": "assert_exists",
+        "selector": "#workspace-ci-run"
+      },
+      {
         "op": "assert_not_exists",
         "selector": "#workspace-ci-flows"
       },

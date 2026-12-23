@@ -92,3 +92,20 @@ fn a_check_is_no_work_that_anything_waits_for_and_ends_with_its_workflow() {
     assert!(stop.is_set());
     assert_eq!(ws.ci_ui, CiUi::default(), "the next sign-in starts over");
 }
+
+#[test]
+fn a_run_that_has_begun_is_shown_on_the_runs_tab_and_one_that_has_not_says_why() {
+    let mut ws = shown("ci-jobs");
+    let path = ws.ci_ui.flow.as_ref().expect("a workflow").path.clone();
+    let answer = |started| Answer::Started { path: path.clone(), started };
+    let _next = apply(&mut ws, answer(Started::Not("no plan".to_string())));
+    assert_eq!(ws.ci_ui.flow.as_ref().expect("a workflow").run, Run::CouldNotStart(NoStart::Said("no plan".to_string())));
+    assert_eq!(ws.view(), View::CiJobs);
+    let _next = apply(&mut ws, answer(Started::Runs("84a-he6g-uqu".to_string())));
+    assert_eq!((ws.view(), ws.runs_ui.picked.run.as_deref()), (View::Runs, Some("84a-he6g-uqu")));
+    // a sample run starts nothing
+    let mut ws = shown("ci-jobs");
+    let mut out = Vec::new();
+    reduce(&mut ws, CiAct::Run, &mut out);
+    assert_eq!((out.len(), ws.ci_ui.flow.as_ref().expect("a workflow").run.clone()), (0, Run::Ready));
+}

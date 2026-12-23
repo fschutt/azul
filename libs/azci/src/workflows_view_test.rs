@@ -156,3 +156,26 @@ fn a_pattern_of_many_stars_and_a_file_in_no_repository_end() {
     let Opened::File(file) = open(&root.join("ci.yml")) else { panic!("a workflow file") };
     assert_eq!(flow(&file).jobs.len(), 4);
 }
+
+#[cfg(unix)]
+#[test]
+fn azci_is_looked_for_where_it_is_installed_and_then_on_the_path() {
+    let home = repository("program", &[("one/azci", "#!/bin/sh"), ("two/azci", "#!/bin/sh"), ("text/azci", "no program")]);
+    let exe = |folder: &str| {
+        crate::scratch::write_exe(&home.join(folder).join("azci"), "#!/bin/sh\n").expect("a program");
+        Program::At(home.join(folder).join("azci"))
+    };
+    let (one, two) = (exe("one"), exe("two"));
+    let find = |path: &str| {
+        let path = path.replace('@', &home.to_string_lossy());
+        program_in(&|name| match name {
+            "HOME" => Some(home.as_os_str().to_owned()),
+            "PATH" => Some(path.clone().into()),
+            _ => None,
+        })
+    };
+    assert_eq!(find("one:@/text:@/gone"), Program::NotInstalled, "a folder that is not named in full and a file that is no program are none");
+    assert_eq!((find("@/text:@/one:@/two"), find("@/two:@/one")), (one, two));
+    fs::create_dir_all(home.join(".local/bin")).expect("a folder");
+    assert_eq!(exe(".local/bin"), find("@/one"));
+}
