@@ -207,7 +207,7 @@ fn wordpress_sends_its_mail_through_the_door_without_a_database_too() {
     assert!(!words.contains("the-password-of-the-door") && env.contains("SMTP_PASSWORD=\"the-password-of-the-door\""), "{words}");
     assert_eq!(fs::read_to_string(scratch.path().join("run/secrets/SMTP_PASSWORD")).unwrap(), "the-password-of-the-door");
     let text = prepend_for(&plan).unwrap();
-    assert!(text.contains("phpmailer_init") && text.contains("DISALLOW_FILE_MODS") && !text.contains("'DB_ENGINE' => 'mysql'"), "{text}");
+    assert!(text.contains("phpmailer_init") && text.contains("'DISALLOW_FILE_MODS' => true") && !text.contains("'DB_ENGINE' => 'mysql'"), "{text}");
     assert_eq!(text.matches("<?php").count(), 1, "one file of PHP: {text}");
     // Another app has the names and no file; it is nobody's business how it sends its mails.
     let other = with_mail(&scratch.path().join("other"), false);
@@ -223,5 +223,5 @@ fn a_site_that_keeps_its_plugins_goes_on_changing_them() {
     mount.guest = "/app/wp-content/plugins".to_string();
     plan.run.mounts.push(mount);
     let text = prepend_for(&plan).unwrap();
-    assert!(text.contains("phpmailer_init") && !text.contains("define($name, $value);\n    }\n    $tell"), "{text}");
+    assert!(text.contains("phpmailer_init") && !text.contains("'DISALLOW_FILE_MODS' => true"), "{text}");
 }
