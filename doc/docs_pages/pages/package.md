@@ -33,7 +33,7 @@ The answer says what was made and which key signed it. A link to the page ends i
 
 3. Put the file on a server with `azproxy deploy my-site.sdt --proxy pages`, as [Update and roll back](/pages/proxy/docs/update-and-rollback) shows.
 
-In AzDrive, open or select the folder of the page and choose Package as page (menu, or the ribbon group Pages). The file is written next to the folder. AzDrive packages the folder with the same packager, the same owner key and the same site id as the command line, and the answer says the number of files, the size, the version and the proxy it is for.
+In AzDrive, open or select the folder of the website and choose Package as website (menu, or the ribbon group Websites). The file is written next to the folder. AzDrive packages the folder with the same packager, the same owner key and the same site id as the command line, and the answer says the number of files, the size, the version and the proxy it is for.
 
 The command `/deploy` of AzDrive packages the folder and puts the file in the place that the proxy follows. `/deploy NAME` names the proxy when several are installed. A proxy that follows a [public link or a drive place](/pages/proxy/docs/follow-a-link) takes the file from there.
 
@@ -217,7 +217,7 @@ An `.sdt` file from an earlier version of azproxy becomes the zip form with `azp
 
 - [Start a site from a template](/pages/proxy/docs/templates): the folder to package.
 - [Update and roll back](/pages/proxy/docs/update-and-rollback): put the file on the servers.
-- [AzDrive](/apps): Package as page and `/deploy`.
+- [AzDrive](/apps): Package as website and `/deploy`.
 
 ## More
 

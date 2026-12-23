@@ -2,13 +2,13 @@
 
 ## What it is
 
-The Pages section of AzWorkspace lists the pages of your company, shows how each is served and which version is live, and has the buttons for the work that `azproxy` does on the command line: deploy a version, roll it out to a share of the visitors, preview it, and roll back. It also lists your Pages VMs, the servers that serve your pages. Only admins and owners of the workspace change pages.
+The Websites section of AzWorkspace lists the websites of your company, shows how each is served and which version is live, and has the buttons for the work that `azproxy` does on the command line: deploy a version, roll it out to a share of the visitors, preview it, and roll back. It also lists your web servers, the servers that serve your websites. Only admins and owners of the workspace change websites.
 
 ## How it works
 
-A page is a `.sdt` file that you copied into the folder `~/.azlin/pages`. Your own servers serve it under your address. They keep the files in memory, ready to send.
+A website is a `.sdt` file that you copied into the folder `~/.azlin/pages`. Your own servers serve it under your address. They keep the files in memory, ready to send.
 
-Each sub-page is a row in the sidebar: Pages, Web servers, Requests, Visitors, Load, Monitor, Versions, Health, Changes and Deploy keys. On a phone the list is the page, and the open page is a bottom sheet. A button that cannot work now is dim, and one line says why. The sheets of a deploy, a rollout and a preview show the command of the program that does the same.
+Each sub-page is a row in the sidebar: Websites, Web servers, Requests, Visitors, Load, Monitor, Versions, Health, Changes and Deploy keys. On a phone the list is the page, and the open website is a bottom sheet. A button that cannot work now is dim, and one line says why. The sheets of a deploy, a rollout and a preview show the command of the program that does the same.
 
 The page says what the servers hold from the last look. Check now asks the servers again. Every call to the servers is followed by a look, so the page shows what the servers hold and not what the window hoped for.
 
@@ -16,11 +16,11 @@ The page says what the servers hold from the last look. Check now asks the serve
 
 1. Copy the `.sdt` file into `~/.azlin/pages`.
 
-2. In Pages choose Add a page. Type the file name, for example `Site.sdt`, and a name for the page. The name is optional, and the name of the file is used when you leave it empty. The file name must end in `.sdt` and must have no folder path.
+2. In Websites choose Add website. Type the file name, for example `Site.sdt`, and a name for the website. The name is optional, and the name of the file is used when you leave it empty. The file name must end in `.sdt` and must have no folder path.
 
-3. Add a Pages VM on the sub-page Web servers, the way you added the mail server. Then open the page, choose Set the address, and type the address that visitors type, such as `www.example.org`. The page shows the DNS lines for it, with a Copy the lines button. Put them in the DNS of your domain.
+3. Choose Add web server on the sub-page Web servers, the way you added the mail server. Then open the website, choose Set address, and type the address that visitors type, such as `www.example.org`. The page shows the DNS records for it, with a Copy DNS records button. Put them in the DNS of your domain.
 
-4. Put a version on the servers: open the page and choose Deploy. Choose A folder or A .sdt file and type the path. The first version goes live right away. For a later version choose Keep it back until I roll it out, and the servers hold the version while visitors keep the live one.
+4. Put a version on the servers: open the website and choose Deploy. Choose Folder or Website file (.sdt) and type the path. The first version goes live right away. For a later version choose Upload without going live, and the servers hold the version while visitors keep the live one.
 
 <!-- scene: pages-workspace-rollout -->
 <!-- scene: pages-workspace-monitor -->
@@ -29,17 +29,17 @@ The page says what the servers hold from the last look. Check now asks the serve
 
 Roll a version out to a share of the visitors. Choose Roll out, pick the version and the share. At 100 percent the version goes live for everybody. The page shows `rollout v15 at 10 %` on the row while it is on.
 
-Preview a version. Choose Preview, pick the version and how long the link lasts. The sheet shows the link with a QR code and a Copy button for as long as the sheet is open. The link is in memory only. Choose End the previews to take every link back.
+Preview a version. Choose Preview, pick the version and how long the link lasts. The sheet shows the link with a QR code and a Copy button for as long as the sheet is open. The link is in memory only. Choose End previews to take every link back.
 
 Roll back. Choose Roll back and confirm. Every server goes back, and the newer version stays on the servers.
 
-Read the state of the row. A page shows one of these: Served, Paused, No address yet, No Pages VM yet, a VM that does not answer, a certificate that has ended or ends in N days, Waiting for the first version, `waiting v15`, a rollout, or `problem`. A line says whether the servers agree, for example `3 of 3 servers agree`, or which servers differ.
+Read the state of the row. A website shows one of these: Online, Paused, No address yet, No web server yet, a server that does not answer, a certificate that has expired or ends in N days, No version yet, `waiting v15`, a rollout, or `problem`. A line says whether the servers agree, for example `3 of 3 servers agree`, or which servers differ.
 
-Make a version live by hand in Versions: choose Make live on a version. All versions lists the versions of the page.
+Make a version live by hand in Versions: choose Make live on a version. All versions lists the versions of the website.
 
-Pause a page with Pause: every server answers its visitors with a short page and the status 503, for an app, its database and its jobs too. A preview link still shows it. Go on brings it back. A server that is off at that moment hears of it from the others when it is back. A browser that keeps the page for use without a connection shows its own copy.
+Pause a website with Pause: every server answers its visitors with a short page and the status 503, for an app, its database and its jobs too. A preview link still shows it. Go on brings it back. A server that is off at that moment hears of it from the others when it is back. A browser that keeps the page for use without a connection shows its own copy.
 
-Rename or Remove a page. "Take it offline" takes it off its servers and out of the list, and the address stops answering. The list keeps a page that a server still has, and names the server. "Only from the list" asks no server. The file stays in your folder.
+Rename or Remove a website. "Take offline" takes it off its servers and out of the list, and the address stops answering. The list keeps a website that a server still has, and names the server. "Only remove from list" asks no server. The file stays in your folder.
 
 Group servers into a network. A page is served by one or more networks. Each network holds the servers that serve the same sites. A page gets its servers from its networks.
 
@@ -82,14 +82,14 @@ Versions                       shop.example.org
   v15   10 % of visitors   Errors 0.4 %   New
   v14   90 % of visitors   Errors 0.1 %   Live
 
-  [ Change the share ]   [ Roll back ]
+  [ Change share ]   [ Roll back ]
 ```
 
 If the new version fails more often, Page Proxy goes back by itself, and Versions says why, with the numbers of both versions. The settings are in [Update and roll back](/pages/proxy/docs/update-and-rollback).
 
 Open the database, approval and audit screens of a page: [A database for a page](/pages/proxy/docs/database), [Send a page for approval](/pages/proxy/docs/approval), [A log that can be checked](/pages/proxy/docs/audit-log).
 
-Watch the pages. The dashboard shows Requests a minute, Page reachability, Page answer time, and Page certificate: days left. An alert says that a page does not answer.
+Watch the pages. The dashboard shows Requests per minute, Website reachability, Website response time, and Website certificate: days left. An alert says that a website does not answer.
 
 ## Reference
 
@@ -102,7 +102,7 @@ Commands behind the buttons:
 - Check now: `azproxy status` and `azproxy site list`.
 - Pause and Go on: `azproxy site pause HOST --network NAME` and `azproxy site go-on HOST --network NAME`.
 - Approve (Requests): `azproxy site approve HOST FILE.sdt`, then `azproxy deploy FILE.sdt`.
-- Add a Pages VM: `azproxy install --server NAME --public`. A server of the list of AzWorkspace is stored in `servers/NAME` of the folder of azproxy.
+- Add web server: `azproxy install --server NAME --public`. A server of the list of AzWorkspace is stored in `servers/NAME` of the folder of azproxy.
 
 Rules of the forms:
 
@@ -114,15 +114,15 @@ Rules of the forms:
 
 ## Limits
 
-- The workspace holds a limited number of pages, and a page a limited number of Pages VMs and networks. A sentence names the limit when it is reached.
+- The workspace holds a limited number of websites, and a website a limited number of web servers and networks. A sentence names the limit when it is reached.
 - A preview link is shown while its sheet is open. Make another one for a later look.
-- Admins and owners change pages. Other roles see them.
+- Admins and owners change websites. Other roles see them.
 
 ## Works with
 
 - [Update and roll back](/pages/proxy/docs/update-and-rollback): the commands behind Deploy, Roll out, Preview and Roll back.
-- [Install the proxy](/pages/proxy/docs/install-proxy): the program on a Pages VM.
-- [Connect your domain](/pages/proxy/docs/connect-your-domain): the DNS lines and the certificate.
+- [Install the proxy](/pages/proxy/docs/install-proxy): the program on a web server.
+- [Connect your domain](/pages/proxy/docs/connect-your-domain): the DNS records and the certificate.
 - [AzWorkspace](/apps/workspace): the other sections.
 
 ## More
