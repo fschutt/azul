@@ -158,7 +158,6 @@ pub fn create_command(store: &Store, rest: &[String]) -> Result<u8, String> {
             for line in &done.next {
                 crate::say(line);
             }
-            crate::say(&format!("Next: azci join {} --lan   (on another machine of yours, on the same network)", have.name));
         }
         Err(why) => {
             eprintln!("AzCI: the listener service was not installed: {why}");
@@ -207,9 +206,6 @@ pub fn show_command(rest: &[String]) -> Result<u8, String> {
         let here = if device.id == have.this_id { "  (this machine)" } else { "" };
         let key = if device.id == have.keeper_id { "  holds the owner key" } else { "  member" };
         crate::say(&format!("  {:<20}{key}{here}", device.name));
-    }
-    if have.machines == 1 {
-        crate::say(&format!("Next: azci join {} --lan   (on another machine of yours)", have.name));
     }
     Ok(0)
 }
@@ -366,7 +362,6 @@ pub fn leave_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     if let Some(line) = restarted {
         crate::say(&line);
     }
-    crate::say("Next: azci join NAME --lan   (joins a network), azci network create NAME   (makes one)");
     Ok(0)
 }
 
@@ -656,7 +651,6 @@ pub fn join_command(store: &Store, rest: &[String]) -> Result<u8, String> {
         }
         Err(why) => eprintln!("AzCI: the listener service was not installed: {why}\nNext: azci mesh serve runs the listener in this terminal"),
     }
-    crate::say("Next: azci list");
     Ok(0)
 }
 

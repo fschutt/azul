@@ -2,7 +2,7 @@
 //!
 //! A machine is one of two kinds. An `ssh` machine was installed over ssh (`node add`): AzCI sits on it, the person's key opens it.
 //! A `mesh` machine joined the mesh of the person's own machines (`join`, accepted on a screen). `list` shows both, `remove` takes either
-//! away, `install --ssh` is `node add` under the word the pages use. The old words `node add` and `node ls` stay and say the new ones.
+//! away, `install --ssh` is `node add` under the word the pages use.
 //!
 //! With `--json` each command prints one line, `{"v":1,...}`, and an error is `{"v":1,"ok":false,"error":...}` with exit code 1.
 
@@ -13,15 +13,6 @@ use crate::{
     job::Store,
     node::{self, Node},
 };
-
-/// The line the old words say, on stderr, when the new word does the same: `node add` and `node ls`.
-pub fn hint(args: &[String]) -> Option<&'static str> {
-    match args.first().map(String::as_str) {
-        Some("add") => Some("also: azci install --ssh USER@HOST --key FILE"),
-        Some("ls") => Some("also: azci list"),
-        _ => None,
-    }
-}
 
 /// What a command that was asked for JSON says when it fails.
 fn failure(why: &str) -> Result<u8, String> {
@@ -71,7 +62,6 @@ fn install_machine(store: &Store, args: &mut Vec<String>, json_out: bool) -> Res
             Ok(lines) => lines.iter().for_each(|line| crate::say(&format!("{}: {line}", node.name))),
             Err(why) => eprintln!("AzCI: {}: it did not join the network: {why}", node.name),
         }
-        crate::say(&format!("Next: {next}"));
     }
     Ok(0)
 }
@@ -230,7 +220,6 @@ fn list(store: &Store, args: &[String]) -> Result<u8, String> {
     }
     if ssh.is_empty() && view.is_none() && mesh_error.is_none() {
         crate::say("no machines yet");
-        crate::say("Next: azci install --ssh USER@HOST --key FILE");
     }
     Ok(0)
 }

@@ -433,7 +433,6 @@ fn decide_command(verb: &str, rest: &[String]) -> Result<u8, String> {
             if let Some(line) = release_hint(&home, &open, &handle) {
                 crate::say(&line);
             }
-            crate::say("Next: azci list");
         }
         Ok(0)
     } else {
@@ -549,7 +548,6 @@ pub fn print_view(view: &View) {
     print_machines(&view.machines);
     if view.machines.len() == 1 {
         crate::say("no other member yet");
-        crate::say("Next: azci join   (on another machine of yours)");
     }
 }
 
@@ -981,15 +979,6 @@ fn update_command(store: &Store, rest: &[String]) -> Result<u8, String> {
             None => crate::say(&line),
         }
     }
-    let behind: Vec<&Value> = states.iter().filter(|m| text(m, "state") == "behind").collect();
-    let nothing_held = states.iter().all(|m| m.get("latest").is_none_or(Value::is_null));
-    if let Some(m) = behind.iter().find(|m| m.get("this_machine").and_then(Value::as_bool) == Some(true)) {
-        crate::say(&format!("Next: azci update --apply   (this machine runs {}, the mesh holds {})", text(m, "azci"), text(m, "latest")));
-    } else if let Some(m) = behind.first() {
-        crate::say(&format!("Next: azci update --apply   (on {}, which runs {}; the mesh holds {})", text(m, "name"), text(m, "azci"), text(m, "latest")));
-    } else if nothing_held && Home::open().is_ok_and(|home| home.owner_key_file().is_file()) {
-        crate::say("Next: azci update --publish FILE   (the azci file for each kind of machine; the name azci-<target> says which, with the level at the end for x86_64)");
-    }
     Ok(0)
 }
 
@@ -1015,7 +1004,6 @@ fn publish_release(file: &str, version: Option<String>, target: Option<String>, 
             "published azci {} for {} ({} bytes, {}). A member gets it from any member that holds it, with `azci update --apply`.",
             published.version, published.target, published.size, published.id
         ));
-        crate::say("Next: azci update   (shows which machine is behind)");
     }
     Ok(0)
 }
@@ -1131,7 +1119,6 @@ fn apply_update(store: &Store, json_out: bool) -> Result<u8, String> {
             Some(line) => crate::say(&line),
             None => crate::say("A running listener keeps the old version until it is started again: `azci join NAME` does that when no job runs here."),
         }
-        crate::say("Next: azci --version");
     }
     Ok(0)
 }
