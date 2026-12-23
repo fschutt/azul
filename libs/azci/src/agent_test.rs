@@ -171,7 +171,7 @@ fn the_guard_knows_the_step_and_the_end_the_estimate_gives() {
     let j = job(&store, "make all", Status::Running, started, 0);
     follow::write_total(&j, 9).unwrap();
     for number in 1..=3 {
-        follow::append_step(&j, &follow::StepLine { number, state: "passed".into(), ms: 10, exit: Some(0), job: None, label: format!("step {number}") }).unwrap();
+        follow::append_step(&j, &follow::StepLine { number, end: Some(crate::end::StepEnd::Passed), ms: 10, exit: Some(0), job: None, reason: String::new(), label: format!("step {number}") }).unwrap();
     }
     let me = agent("s2");
     let now = started + 600_000;
@@ -188,7 +188,7 @@ fn the_guard_knows_the_step_and_the_end_the_estimate_gives() {
 fn a_job_without_a_known_total_says_after_which_step() {
     let store = store("guard-after");
     let j = job(&store, "build", Status::Running, 1_000, 0);
-    follow::append_step(&j, &follow::StepLine { number: 1, state: "passed".into(), ms: 10, exit: Some(0), job: None, label: "a".into() }).unwrap();
+    follow::append_step(&j, &follow::StepLine { number: 1, end: Some(crate::end::StepEnd::Passed), ms: 10, exit: Some(0), job: None, reason: String::new(), label: "a".into() }).unwrap();
     let me = agent("s3");
     for at in 0..2 {
         assert_eq!(poll_guard(&store, &me, &j, 10_000 + at, Advice::Cli), None);

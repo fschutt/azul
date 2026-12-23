@@ -16,6 +16,9 @@ fn what_failed_is_shown_first_then_what_runs_then_the_last_that_started() {
     assert_eq!(job_to_show(&[]), None);
     let steps = FakeRuns::sample(NOW).steps("p39-cfmb-ge8").unwrap();
     assert_eq!(step_to_show(&steps), Some(2));
+    // a step whose time was over failed too
+    let step = |state| RunStep { label: "x".to_string(), state, seconds: 1, code: Some("k7m-q2xw-9bn".to_string()), reason: String::new() };
+    assert_eq!(step_to_show(&[step(RunState::Passed), step(RunState::TimedOut), step(RunState::Running), step(RunState::Skipped)]), Some(1));
 }
 
 #[test]
@@ -43,4 +46,7 @@ fn a_long_log_keeps_its_last_lines_and_a_duration_reads_as_a_clock() {
 fn every_state_has_words_of_its_own() {
     let keys: std::collections::BTreeSet<String> = RunState::ALL.iter().map(|s| s.label().key).collect();
     assert_eq!(keys.len(), RunState::ALL.len());
+    // only two ends are green
+    let green: Vec<RunState> = RunState::ALL.into_iter().filter(|state| state.level() == Some(Level::Ok)).collect();
+    assert_eq!(green, [RunState::Passed, RunState::Unchanged]);
 }

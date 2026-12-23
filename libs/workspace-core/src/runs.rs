@@ -196,8 +196,8 @@ pub trait RunsBackend: Send + Sync {
 }
 
 fn worth<T>(list: &[T], state: impl Fn(&T) -> RunState, has_code: impl Fn(&T) -> bool) -> Option<usize> {
-    let with = |wanted: RunState| list.iter().position(|item| state(item) == wanted && has_code(item));
-    with(RunState::Failed).or_else(|| with(RunState::Running)).or_else(|| list.iter().rposition(has_code))
+    let with = |is: fn(RunState) -> bool| list.iter().position(|item| is(state(item)) && has_code(item));
+    with(|state| state.level() == Some(Level::Fail)).or_else(|| with(|state| state == RunState::Running)).or_else(|| list.iter().rposition(has_code))
 }
 
 /// The job of a run that is shown when none was picked: the first that failed, else the first that runs, else the last that started.

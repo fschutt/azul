@@ -1307,13 +1307,14 @@ fn a_pull_request_of_a_fork_is_told_its_base() {
     forge.1.broken.borrow_mut().clear();
     look(&w, &mut state).unwrap();
     assert_eq!(told(&runs).get(1).map(String::as_str), Some("--as refs/pull/7/merge --base main --head topic-16 --action synchronize"));
-    // a server that cannot be asked: the only workflow asks for the base, so nothing starts, and the line says which filter it was
+    // a server that cannot be asked: the only workflow asks for the base, and nobody knows whether it is for this commit. The run says that it left
+    // it out: a commit without a run would look as if no workflow were for it
     forge.1.broken.borrow_mut().insert("no branches".to_string());
     git(&work, &["commit", "--quiet", "--allow-empty", "-m", "a third"]);
     git(&work, &["push", "--quiet", "--force", "origin", "HEAD:refs/pull/7/head"]);
     let lines = look(&w, &mut state).unwrap();
-    assert_eq!(runs.started.borrow().len(), 2);
-    assert!(lines.iter().any(|line| line.contains("no workflow of") && line.contains("pr.yml: not started by pull_request")), "{lines:?}");
+    assert_eq!(told(&runs).get(2).map(String::as_str), Some("--as refs/pull/7/merge --action synchronize"));
+    assert!(!lines.iter().any(|line| line.contains("no workflow of")), "{lines:?}");
     // a question that fails for good does not hold a pull request for ever: at the third time it runs without the workflows for a branch
     forge.1.broken.borrow_mut().clear();
     forge.1.broken.borrow_mut().insert("branches".to_string());
@@ -1323,9 +1324,9 @@ fn a_pull_request_of_a_fork_is_told_its_base() {
     git(&work, &["push", "--quiet", "--force", "origin", "HEAD:refs/pull/7/head"]);
     look(&w, &mut state).unwrap();
     look(&w, &mut state).unwrap();
-    assert_eq!(runs.started.borrow().len(), 2);
+    assert_eq!(runs.started.borrow().len(), 3);
     look(&w, &mut state).unwrap();
-    assert_eq!(told(&runs).get(2).map(String::as_str), Some("--as refs/pull/7/merge --action synchronize"));
+    assert_eq!(told(&runs).get(3).map(String::as_str), Some("--as refs/pull/7/merge --action synchronize"));
 }
 
 #[test]
