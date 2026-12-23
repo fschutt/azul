@@ -297,6 +297,15 @@ pub const LINKS_MINE: AzString = AzString::from_const_str("__azdrive_links_mine"
 pub const LINKS_NONE: AzString = AzString::from_const_str("__azdrive_links_none");
 pub const LINKS_STOP_ALL: AzString = AzString::from_const_str("__azdrive_links_stop_all");
 pub const LINKS_ERROR: AzString = AzString::from_const_str("__azdrive_links_error");
+/// The bridge for other programs.
+pub const BRIDGE_ADDRESS: AzString = AzString::from_const_str("__azdrive_bridge_address");
+pub const BRIDGE_DRIVE: AzString = AzString::from_const_str("__azdrive_bridge_drive");
+pub const BRIDGE_SET_UP: AzString = AzString::from_const_str("__azdrive_bridge_set_up");
+pub const BRIDGE_START: AzString = AzString::from_const_str("__azdrive_bridge_start");
+pub const BRIDGE_OFF: AzString = AzString::from_const_str("__azdrive_bridge_off");
+pub const BRIDGE_CHANGE: AzString = AzString::from_const_str("__azdrive_bridge_change");
+pub const BRIDGE_PASSWORD: AzString = AzString::from_const_str("__azdrive_bridge_password");
+pub const BRIDGE_ERROR: AzString = AzString::from_const_str("__azdrive_bridge_error");
 /// The versions of a file.
 pub const VERSIONS: AzString = AzString::from_const_str("__azdrive_versions");
 pub const VERSIONS_NONE: AzString = AzString::from_const_str("__azdrive_versions_none");

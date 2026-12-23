@@ -1451,7 +1451,7 @@ fn options_of(s: &DriveState, app: &RefAny, category: usize) -> Vec<(String, Dom
                 ),
                 section(
                     "azdrive-options-other-programs",
-                    crate::ui_bridge::section(&s.bridge, app),
+                    crate::ui_bridge::section(s, app),
                 ),
                 section(
                     "azdrive-options-add-drive",

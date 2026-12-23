@@ -160,10 +160,9 @@ fn a_removed_device_signs_nothing_into_any_chain() {
     for (space, what) in [(&mine, grant), (&hers, revoke)] {
         for as_of in [before, before + 1, people_len(&owner)] {
             let chain = space.with_chain(|chain, _| Ok(chain.clone())).unwrap();
-            let key = forge(&drive, &chain, keys, as_of, what.clone());
-            // The entry stops the space, and lets nobody in.
-            assert!(space.members().is_err(), "as of {as_of}");
-            drive.delete(&key).unwrap();
+            forge(&drive, &chain, keys, as_of, what.clone());
+            // It lets nobody in, and stops nobody.
+            assert_eq!(space.members().unwrap().len(), 1, "as of {as_of}");
         }
         assert_eq!(space.members().unwrap().len(), 1);
     }
@@ -283,9 +282,10 @@ fn a_folder_that_no_entry_names_is_no_space_and_a_chain_cannot_be_exchanged() {
     // In the place of the real one it is refused, by a device that has not seen the real one either.
     std::fs::remove_file(below(dir.path(), "/c/000000000000.json")).unwrap();
     copy_tree(&below(elsewhere.path(), ""), &below(dir.path(), ""));
-    for pc in [&phone_pc, &owner_pc] {
-        assert!(matches!(pc.connect().unwrap().space("a", false), Err(DriveError::Corrupt { .. })));
-    }
+    assert!(matches!(phone_pc.connect().unwrap().space("a", false), Err(DriveError::Corrupt { .. })));
+    // The one that has read it puts the chain back.
+    assert_eq!(owner_pc.connect().unwrap().space("a", false).unwrap().members().unwrap().len(), 1);
+    assert_eq!(phone_pc.connect().unwrap().space("a", false).unwrap().members().unwrap().len(), 1);
 }
 
 #[test]
@@ -376,7 +376,6 @@ fn a_removed_member_writes_nothing_through_links_and_logs() {
     let kept = std::fs::read(&record).unwrap();
     hers.log("web").unwrap().append("hers").unwrap();
     mine.log("web").unwrap().append("mine").unwrap();
-    let last = list_all(mine.bucket.as_ref(), "l/").unwrap().last().unwrap().key.clone();
     let shares = dir.path().join(format!("s/{}/.azlin/shares", hex_id(&mine)));
     let kept_shares = folder();
     copy_tree(&shares, kept_shares.path());
@@ -402,15 +401,15 @@ fn a_removed_member_writes_nothing_through_links_and_logs() {
 
     // A line under the old key, after one under the new key: her program would not write it.
     mine.log("web").unwrap().append("after").unwrap();
-    let folder = last.rsplit_once('/').unwrap().0.trim_start_matches("l/").to_string();
     let kit = mine.log("web").unwrap();
-    crate::log::log_test::forge(&kit, &anna, 1, &folder);
-    assert_eq!(kit.append("later").unwrap(), 5);
+    crate::log::log_test::forge(&kit, &anna, 1);
+    assert_eq!(kit.append("later").unwrap(), 6);
     let texts = |from| kit.read(from, 100).unwrap().into_iter().map(|l| (l.number, l.text)).collect::<Vec<_>>();
-    let all = [(1, "hers"), (2, "mine"), (3, "after"), (5, "later")].map(|(n, t)| (n, t.to_string()));
+    // The third one says nothing: the library wrote it when she went.
+    let all = [(1, "hers"), (2, "mine"), (4, "after"), (6, "later")].map(|(n, t)| (n, t.to_string()));
     assert_eq!(texts(1), all);
-    assert_eq!(texts(4), all[3..]);
+    assert_eq!(texts(5), all[3..]);
     let fresh = Computer::new(dir.path(), "phone").join(&owner.invite_device().unwrap()).unwrap();
     let fresh = fresh.space("books", false).unwrap();
-    assert_eq!(fresh.log("web").unwrap().read(4, 100).unwrap().len(), 1, "read from the middle, by a device that saw nothing");
+    assert_eq!(fresh.log("web").unwrap().read(5, 100).unwrap().len(), 1, "read from the middle, by a device that saw nothing");
 }

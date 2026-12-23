@@ -76,6 +76,10 @@ pub struct Space {
     pub team: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub topic: String,
+    /// The address of the meetings service that has its room. Empty: none has, as far as this device knows (it was made while no service was
+    /// set or reached). Another service than the one in use does not count.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub registered: String,
 }
 
 /// A voice channel of a team: a meeting that is always there.
@@ -113,6 +117,7 @@ impl Space {
             people: Vec::new(),
             team: String::new(),
             topic: String::new(),
+            registered: String::new(),
         }
     }
 

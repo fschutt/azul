@@ -1163,7 +1163,7 @@ azdrive-keyring-saved = “{ $name }” is saved; its keys are in the system key
 azdrive-keyring-not-saved = The keys of “{ $name }” could not be saved:
 azdrive-keyring-kept-until-close = They are kept until AzDrive closes.
 azdrive-keyring-bridge-unreadable = The bridge's password could not be read:
-azdrive-keyring-bridge-new = “azul-bridge password” makes a new one.
+azdrive-keyring-bridge-new = Press New password.
 azdrive-unlock = Unlock
 azdrive-unlock-drives = Unlock drives
 azdrive-unlock-bar-one = “{ $name }” is locked: its keys are in this computer's keychain, and AzDrive reads them when you unlock it.
@@ -1249,9 +1249,25 @@ azdrive-lockdown-cancelled = The lockdown with the recovery code was canceled. I
 ## Use with other programs
 
 azdrive-bridge-copy = Copy
-azdrive-bridge-not-set-up = The Azlin Bridge shows your Azlin drive to Finder, Explorer and the file managers (and its mail and calendars to other programs) on this computer. It is not set up here: run azul-bridge init --address <your address>, then azul-bridge serve (azul-bridge autostart enable starts it at every login).
+azdrive-bridge-not-set-up = The Azlin Bridge shows an Azlin drive in Finder, Explorer and the file managers.
+azdrive-bridge-drive = Drive
+azdrive-bridge-address = Your e-mail address (the user name in the other programs)
+azdrive-bridge-set-up = Set up
+azdrive-bridge-setting-up = Setting up…
+azdrive-bridge-needs-drive = Open an encrypted Azlin drive first.
+azdrive-bridge-needs-address = Type your e-mail address.
+azdrive-bridge-device = Azlin Bridge
+azdrive-bridge-start = Start
+azdrive-bridge-computer = You set this up in AzDrive on a computer.
+azdrive-bridge-what-more = Other programs on this computer get your mail and calendars through it.
+azdrive-bridge-change = Change
+azdrive-bridge-off = Turn off
+azdrive-bridge-new-password = New password
+azdrive-bridge-working = One moment…
+azdrive-bridge-failed = That did not work:
+azdrive-bridge-no-sending = To send mail from other programs, set up this address in AzMail first and then press Change and Set up here.
 azdrive-bridge-running = The Azlin Bridge is running on this computer: connect to it with these settings and the bridge's password (Finder: Go > Connect to Server; Explorer: Map network drive).
-azdrive-bridge-not-running = The Azlin Bridge is set up but not running: start it with azul-bridge serve (azul-bridge autostart enable starts it at every login). Then connect with these settings and the bridge's password.
+azdrive-bridge-not-running = The Azlin Bridge is set up but not running.
 azdrive-bridge-files = Files (Finder, Explorer, the file managers)
 azdrive-bridge-mail = Mail (Apple Mail, Thunderbird, Outlook)
 azdrive-bridge-calendars = Calendars and contacts
@@ -1259,7 +1275,7 @@ azdrive-bridge-copy-all = Copy all settings
 azdrive-bridge-every-setting = every setting
 azdrive-bridge-copy-password = Copy password
 azdrive-bridge-copied = Copied: { $what }.
-azdrive-bridge-no-password = The bridge's secrets file has no password: azul-bridge password makes a new one.
+azdrive-bridge-no-password = The bridge has no password. Press New password.
 azdrive-bridge-password-copied = Copied the bridge's password: paste it where the other program asks for the password. It leaves the clipboard again in a minute.
 
 ## Panes

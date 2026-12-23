@@ -69,7 +69,9 @@ pub(crate) fn start(s: &mut ChatApp) {
     let now = s.now_ms();
     let name = s.name_for_records();
     for space in spaces.iter().take(limits::MAX_LIVE_ROOMS) {
-        s.net.track(space, &name, false, now);
+        // one that this service does not have yet (made while none was set, or at another) is registered now
+        let unknown = space.registered != s.net.server();
+        s.net.track(space, &name, unknown, now);
         send_unsent(s, &space.id);
     }
 }
@@ -96,13 +98,14 @@ pub(crate) fn settle_unsent(s: &mut ChatApp, room: &str) -> bool {
     left != before
 }
 
-/// Keeps conversation `room` up to date (opened, made here, or joined by a link). A `fresh` one is registered with the service first.
+/// Keeps conversation `room` up to date (opened, made here, or joined by a link). A `fresh` one, and one the service does not have yet, is registered first.
 pub(crate) fn track(s: &mut ChatApp, room: &str, fresh: bool) {
     let Some(space) = s.index.find(room).cloned() else { return };
     let now = s.now_ms();
     let name = s.name_for_records();
     let live_before = s.net.is_live(room);
-    let (how, evicted) = s.net.track(&space, &name, fresh, now);
+    let unknown = space.registered != s.net.server();
+    let (how, evicted) = s.net.track(&space, &name, fresh || unknown, now);
     if !live_before {
         send_unsent(s, room);
     }
@@ -126,6 +129,13 @@ pub(crate) fn apply(s: &mut ChatApp, info: &mut CallbackInfo, room: &str, change
     }
     if s.index.find(room).is_none() {
         return shown;
+    }
+    if s.net.registered(room) && s.index.find(room).is_some_and(|sp| sp.registered != s.net.server()) {
+        let server = s.net.server().to_string();
+        if let Some(sp) = s.index.find_mut(room) {
+            sp.registered = server;
+        }
+        crate::actions::save_index(s);
     }
     let landed = {
         let log = s.logs.entry(room.to_string()).or_default();
@@ -208,8 +218,13 @@ pub(crate) fn take_places(s: &mut ChatApp, home: &str) {
         Some(log) => s.index.take_places(home, log.places()),
         None => return,
     };
+    let server = s.net.server().to_string();
     for room in &made {
         s.logs.entry(room.clone()).or_default();
+        // the device that made the channel registers it
+        if let Some(sp) = s.index.find_mut(room) {
+            sp.registered.clone_from(&server);
+        }
         if s.net.live_count() < limits::MAX_LIVE_ROOMS {
             track(s, room, false);
         }

@@ -6,7 +6,8 @@
 //! and is not suggested again. An account with no Junk folder here gets no suggestion to move mail into it.
 
 use crate::{
-    account,
+    account, fraud_run,
+    phish::{self, Surroundings},
     rules::Facts,
     spam::{self, Learned, Reason, Suggestion},
     store::{DriveFolder, MailStore},
@@ -71,14 +72,15 @@ pub fn write_learned(root: &DriveFolder, account_id: &str, json: &str) -> Result
 }
 
 /// Looks at the newest mail of the Inbox and of the Junk folder of the account whose mail is in `store`, with what the
-/// person decided before, and says which messages to move.
+/// person decided before and whom they know, and says which messages to move.
 ///
 /// # Errors
 ///
 /// An index cannot be read.
-pub fn scan(store: &MailStore, learned: &Learned) -> Result<Vec<Row>, String> {
+pub fn scan(store: &MailStore, learned: &Learned, around: &Surroundings, server: &str) -> Result<Vec<Row>, String> {
     let has_junk = store.folders().iter().any(|f| f == JUNK);
     let mut rows = Vec::new();
+    let suspects = crate::ai_run::suspects(store);
     for (folder, in_junk) in [(INBOX, false), (JUNK, true)] {
         if rows.len() >= MOST_SUGGESTIONS {
             break;
@@ -94,7 +96,9 @@ pub fn scan(store: &MailStore, learned: &Learned) -> Result<Vec<Row>, String> {
                 continue;
             };
             let facts = Facts::of(entry, &bytes);
-            let check = spam::check(&facts, learned);
+            let mut look = phish::look(&bytes, around, &[]);
+            look.add_model(!suspects.is_empty() && suspects.contains(&crate::vouch::identity(&bytes)));
+            let check = spam::with_signs(spam::check(&facts, learned, server), &look);
             let Some(suggestion) = spam::suggest(in_junk, &check) else {
                 continue;
             };
@@ -129,10 +133,14 @@ pub struct Looked {
 
 /// The whole look for an account, on a Thread: its list of senders, then [`scan`] of its local mail.
 #[must_use]
-pub fn look(root: &DriveFolder, account: &account::Account) -> Looked {
+pub fn look(root: &DriveFolder, account: &account::Account, own: &[String], contacts: &[(String, String)]) -> Looked {
     let learned = read_learned(root, &account.id);
     let rows = match &learned {
-        Ok(learned) => scan(&MailStore::new(account::mail_root(root, account)), learned),
+        Ok(learned) => {
+            let store = MailStore::new(account::mail_root(root, account));
+            let answers = fraud_run::Answers::read(root, &account.id).unwrap_or_default();
+            scan(&store, learned, &fraud_run::surroundings(&store, own, contacts, &answers), if account.is_azlin() { "" } else { &account.imap.host })
+        }
         Err(_) => Ok(Vec::new()),
     };
     Looked { learned, rows }

@@ -8,14 +8,18 @@
 //! No azul types: AzMail and AzDrive draw the rows, copy them and ask the OS keyring themselves.
 
 use std::{
-    net::{SocketAddr, TcpStream},
     path::{Path, PathBuf},
     time::Duration,
 };
 
 use serde::Deserialize;
 
-use crate::{secrets::FileSecrets, state::SECRETS_FILE, user_errors::Lang};
+use crate::{
+    account::AccountFile,
+    secrets::FileSecrets,
+    state::{ACCOUNT_FILE, SECRETS_FILE},
+    user_errors::Lang,
+};
 
 /// The variable naming the bridge's state folder.
 pub const HOME_VAR: &str = "AZUL_BRIDGE_HOME";
@@ -27,6 +31,9 @@ pub const CONFIG_FILE: &str = "bridge.json";
 pub const CONFIG_FORMAT: &str = "azul-bridge.config";
 /// The keyring entry of the bridge's password (the OS keyring's, or the secrets file's).
 pub const PASSWORD_ENTRY: &str = "AzulBridge/password";
+/// The folder of the bridge's locks in its state folder, and the lock it holds while it serves.
+pub const LOCKS_DIR: &str = "locks";
+pub const LOCK_NAME: &str = "azul-bridge/serve";
 /// Where the bridge answers: this computer only.
 pub const HOST: &str = "127.0.0.1";
 /// The CalDAV / CardDAV port of a settings file from before the bridge had one.
@@ -63,6 +70,8 @@ struct SettingsFile {
     pim_port: u16,
     #[serde(default = "file_keyring")]
     keyring: String,
+    #[serde(default)]
+    sending_file: Option<PathBuf>,
 }
 
 /// What the bridge was set up with.
@@ -78,6 +87,10 @@ pub struct BridgeSettings {
     pub pim_port: u16,
     /// Where its password is: `os` (the OS keyring) or `file` (the secrets file).
     pub keyring: String,
+    /// It sends as AzMail does for this address.
+    pub sends_as_azmail: bool,
+    /// The id of the drive it serves, when it is a device of one.
+    pub drive: Option<String>,
 }
 
 /// Where the bridge's password is.
@@ -179,6 +192,8 @@ impl BridgeSettings {
             dav_port: file.dav_port,
             pim_port: file.pim_port,
             keyring: file.keyring,
+            sends_as_azmail: file.sending_file.is_some(),
+            drive: AccountFile::load(&state.join(ACCOUNT_FILE)).ok().and_then(|file| Some(file.get(None)?.id.clone())),
         })
     }
 
@@ -245,17 +260,11 @@ impl BridgeSettings {
         lines.join("\n")
     }
 
-    /// Whether the bridge answers: something listens on its IMAP port of 127.0.0.1.
+    /// Whether the bridge of this user serves: it holds its lock. A program that listens on its port may be another one.
     #[must_use]
-    pub fn running(&self, timeout: Duration) -> bool {
-        listening(self.imap_port, timeout)
+    pub fn running(&self) -> bool {
+        crate::LockDir::new(self.state.join(LOCKS_DIR)).lock(LOCK_NAME, Duration::ZERO).is_err()
     }
-}
-
-/// Whether something listens on 127.0.0.1:`port`.
-#[must_use]
-pub fn listening(port: u16, timeout: Duration) -> bool {
-    port != 0 && TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), timeout).is_ok()
 }
 
 /// The password a bridge set up with `--keyring file` keeps in the secrets file `path`.
@@ -377,12 +386,14 @@ mod tests {
     }
 
     #[test]
-    fn a_listening_port_is_found_and_a_closed_one_is_not() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        assert!(listening(port, Duration::from_secs(2)));
-        drop(listener);
-        assert!(!listening(port, Duration::from_millis(500)));
-        assert!(!listening(0, Duration::from_millis(500)));
+    fn a_bridge_runs_while_it_holds_its_lock() {
+        let dir = TempDir::new("bridge-settings-runs");
+        write_settings(&dir.0, "os");
+        let settings = BridgeSettings::load(&dir.0).unwrap();
+        assert!(!settings.running());
+        let held = crate::LockDir::new(dir.0.join(LOCKS_DIR)).lock(LOCK_NAME, Duration::ZERO).unwrap();
+        assert!(settings.running());
+        drop(held);
+        assert!(!settings.running());
     }
 }

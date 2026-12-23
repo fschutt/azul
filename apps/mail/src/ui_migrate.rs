@@ -222,7 +222,59 @@ fn app_rows(s: &MailApp, app: &RefAny, provider: Provider) -> Vec<Dom> {
             .dom()
             .with_id(ids::MIGRATE_APP_ID),
     ));
+    let teams: Vec<&Account> = s.accounts.iter().filter(|account| account.is_azlin()).collect();
+    for (index, account) in teams.iter().enumerate() {
+        let waiting = s.apps_for_team.iter().find(|app| app.account == account.id && app.provider == provider && app.id == typed);
+        let there = waiting.and_then(|app| app.there.as_deref());
+        if let Some(id) = there {
+            rows.push(note(&t_args("azmail-app-id-other", &[("provider", Arg::from(provider.name())), ("id", Arg::from(id))])));
+        }
+        if waiting.is_some_and(migrate::ForTeam::goes) {
+            rows.push(note("azmail-app-id-waits"));
+        }
+        let words = match there {
+            Some(_) => t("azmail-app-id-replace"),
+            None if teams.len() > 1 => t_args("azmail-app-id-share-of", &[("account", Arg::from(account.email.as_str()))]),
+            None => t("azmail-app-id-share"),
+        };
+        let id = if index == 0 { ids::MIGRATE_APP_TEAM } else { AzString::from(format!("{}_{index}", ids::MIGRATE_APP_TEAM.as_str())) };
+        rows.push(
+            Dom::create_div().with_css("display: flex; flex-direction: row; margin-bottom: 8px;").with_child(command_button(
+                &words,
+                "group",
+                id,
+                RefAny::new(TeamAppRef { app: app.clone(), provider, account: account.id.clone() }),
+                on_share_app as ButtonOnClickCallbackType,
+            )),
+        );
+    }
     rows
+}
+
+/// Which drive a "Use for the whole team" is about.
+struct TeamAppRef {
+    app: RefAny,
+    provider: Provider,
+    account: String,
+}
+
+/// "Use for the whole team": the typed ID goes into the drive of the account with a Send / Receive of it. When the drive has
+/// another one, the same button says "Replace".
+extern "C" fn on_share_app(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some((mut app, provider, account)) = data.downcast_ref::<TeamAppRef>().map(|r| (r.app.clone(), r.provider, r.account.clone())) else {
+        return Update::DoNothing;
+    };
+    let handle = app.clone();
+    with_app(&mut app, |s, _| {
+        let typed = s.app_ids.slot(provider).clone().unwrap_or_default();
+        if let Err(why) = migrate::app_file(provider, &typed) {
+            s.notice = t_args("azmail-app-id-not-shared", &[("why", Arg::from(why))]);
+            return;
+        }
+        migrate::give(&mut s.apps_for_team, &account, provider, &typed);
+        crate::start_sync_for(s, &mut info, handle, &account);
+    });
+    Update::RefreshDom
 }
 
 /// Whose app ID a field is for.

@@ -72,8 +72,8 @@ pub const SWITCHES: &[Switch] = &[
     Switch {
         flag: "--worker",
         var: "AZMEET_WORKER",
-        takes: Takes::Url("<URL>", &[]),
-        help: "the meetings service, over the one saved in the settings",
+        takes: Takes::Url("<URL>", &["off"]),
+        help: "the meetings service, over the one saved in the settings; off: none",
     },
     Switch {
         flag: "--join",

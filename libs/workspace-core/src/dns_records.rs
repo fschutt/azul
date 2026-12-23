@@ -321,11 +321,8 @@ fn judge(record: &Expected, found: &[String], siblings: &[String]) -> State {
             match spf.as_slice() {
                 [] => State::Missing,
                 [one] => {
-                    let lets_us_send = one.split_whitespace().skip(1).any(|term| {
-                        let term = term.trim_start_matches(['+', '~', '-', '?']);
-                        term == "mx" || term == "a" || term.starts_with("ip4:") || term.starts_with("ip6:") || term.starts_with("include:")
-                    });
-                    if lets_us_send {
+                    // what the wanted line has for a relay has to be there too: the relay sends from its own addresses
+                    if lets_somebody_send(one) && missing_includes(&record.value, one).is_empty() {
                         State::Found
                     } else {
                         wrong(one)
@@ -384,6 +381,51 @@ fn one_policy_record(found: &[String], prefix: &str, what: &str) -> State {
         [_] => State::Found,
         [first, ..] => State::Wrong(format!("more than one {what} record: {first} ...")),
     }
+}
+
+/// Whether an SPF line names anybody who may send.
+fn lets_somebody_send(line: &str) -> bool {
+    line.split_whitespace().skip(1).any(|term| {
+        let term = term.trim_start_matches(['+', '~', '-', '?']);
+        term == "mx" || term == "a" || term.starts_with("ip4:") || term.starts_with("ip6:") || term.starts_with("include:")
+    })
+}
+
+/// The includes of the wanted SPF line that the line `there` lacks.
+fn missing_includes<'a>(wanted: &'a str, there: &str) -> Vec<&'a str> {
+    wanted.split_whitespace().filter(|term| term.starts_with("include:")).filter(|include| !there.split_whitespace().any(|term| term.trim_start_matches('+').eq_ignore_ascii_case(include))).collect()
+}
+
+/// The one SPF line that is there and lets somebody send, with what it lacks of the wanted one put in: whoever sends for the domain today goes on
+/// sending. `None` when there is nothing to keep or nothing to add.
+fn with_what_is_there(wanted: &str, found: &[String]) -> Option<String> {
+    let lines = txt_starting(found, "v=spf1");
+    let [one] = lines.as_slice() else { return None };
+    let missing = missing_includes(wanted, one);
+    if missing.is_empty() || !lets_somebody_send(one) {
+        return None;
+    }
+    let mut terms: Vec<&str> = one.split_whitespace().collect();
+    // in front of what says how everybody else is judged: nothing behind it is read
+    let end = |term: &&str| term.trim_start_matches(['+', '~', '-', '?']).eq_ignore_ascii_case("all") || term.to_ascii_lowercase().starts_with("redirect=");
+    let at = terms.iter().position(end).unwrap_or(terms.len());
+    terms.splice(at..at, missing);
+    Some(terms.join(" "))
+}
+
+/// The lines as a person copies them and as they are written: the planned ones, but an SPF line that is there already is completed and not
+/// replaced. Made anew of each look, so a sender that the person took out of the line is not wanted for good.
+#[must_use]
+pub fn to_have(records: &[Expected]) -> Vec<Expected> {
+    let mut lines = records.to_vec();
+    for line in lines.iter_mut().filter(|line| line.role == Role::Spf) {
+        if let State::Wrong(found) = &line.state {
+            if let Some(whole) = with_what_is_there(&line.value, std::slice::from_ref(found)) {
+                line.value = whole;
+            }
+        }
+    }
+    lines
 }
 
 /// Asks DNS for every record and sets its state. One question per name and type.

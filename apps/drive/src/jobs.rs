@@ -582,6 +582,9 @@ pub(crate) enum Job {
     /// A link of an encrypted drive: made, listed, stopped.
     #[cfg(feature = "encryption")]
     Links(crate::links::LinkJob),
+    /// The bridge for other programs: set up, started or stopped (`ui_bridge.rs`).
+    #[cfg(all(feature = "encryption", not(any(target_os = "android", target_os = "ios"))))]
+    Bridge(crate::ui_bridge::Work),
     /// The versions of a file of an encrypted drive, or one of them back (`versions.rs`).
     #[cfg(feature = "encryption")]
     Versions(crate::versions::VersionJob),
@@ -688,6 +691,8 @@ impl Job {
             Job::Hosts(job) => job.cuts_data(),
             #[cfg(feature = "encryption")]
             Job::Links(job) => job.cuts_data(),
+            #[cfg(all(feature = "encryption", not(any(target_os = "android", target_os = "ios"))))]
+            Job::Bridge(_) => true,
             #[cfg(feature = "encryption")]
             Job::Versions(job) => job.cuts_data(),
             Job::Page(job) => job.cuts_data(),
@@ -744,6 +749,8 @@ impl Job {
             Job::Hosts(_) => KeyringUse::None,
             #[cfg(feature = "encryption")]
             Job::Links(_) => KeyringUse::Person("share by link"),
+            #[cfg(all(feature = "encryption", not(any(target_os = "android", target_os = "ios"))))]
+            Job::Bridge(_) => KeyringUse::Person("set up the bridge"),
             #[cfg(feature = "encryption")]
             Job::Versions(_) => KeyringUse::Person("read the versions of a file"),
             Job::Scan { .. }
@@ -1114,6 +1121,8 @@ pub(crate) enum Outcome {
     Hosts(crate::backup_host::HostOutcome),
     #[cfg(feature = "encryption")]
     Links(crate::links::LinkOutcome),
+    #[cfg(all(feature = "encryption", not(any(target_os = "android", target_os = "ios"))))]
+    Bridge(Result<(), Text>),
     #[cfg(feature = "encryption")]
     Versions(crate::versions::VersionOutcome),
     /// What a sync job did (a pass's progress while it runs).
@@ -4757,6 +4766,8 @@ fn run_job(job: Job, sender: &mut ThreadSender, keyrings: &crate::keyrings::Keyr
         Job::Hosts(job) => Outcome::Hosts(crate::backup_host::run(job)),
         #[cfg(feature = "encryption")]
         Job::Links(job) => Outcome::Links(crate::links::run(job)),
+        #[cfg(all(feature = "encryption", not(any(target_os = "android", target_os = "ios"))))]
+        Job::Bridge(work) => Outcome::Bridge(crate::ui_bridge::run(work)),
         #[cfg(feature = "encryption")]
         Job::Versions(job) => Outcome::Versions(crate::versions::run(job)),
         Job::Sync(job) => {

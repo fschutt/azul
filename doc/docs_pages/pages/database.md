@@ -8,7 +8,7 @@ A page can use a database. The address and the password of the database stay on 
 
 The browser sends the handle of an approved statement and its values. Page Proxy looks the handle up in the approved list, runs the statement on the database of the site, and returns the rows. A handle that is not on the list is refused.
 
-A database is `mysql` (MySQL, MariaDB, TiDB) or `libsql` (Turso). Every run and every refusal goes into the [audit log](/pages/proxy/docs/audit-log).
+A database is `mysql` (MySQL, MariaDB, TiDB) or `libsql` (Turso). The approved statements of a page run on both; an app on your servers, such as WordPress, uses `mysql`. Every run and every refusal goes into the [audit log](/pages/proxy/docs/audit-log).
 
 ## Set up
 

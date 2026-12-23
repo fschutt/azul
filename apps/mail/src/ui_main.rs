@@ -64,6 +64,7 @@ use crate::{
     html, ids,
     listing::{self, ListRow},
     message, pictures, ui_account, ui_ai_rules, ui_ask, ui_backstage, ui_compose, ui_frame,
+    ui_fraud::{self, FileWish},
     ui_location, ui_options, ui_share, with_app, MailApp, SyncState,
 };
 
@@ -317,6 +318,8 @@ pub(crate) extern "C" fn on_main_window_created(mut data: RefAny, mut info: Call
         // would be asked of the system's own keyring.
         #[cfg(feature = "test-hooks")]
         crate::sample_crypt::fill(s);
+        #[cfg(feature = "test-hooks")]
+        crate::sample_fraud::fill(s);
         let for_the_first_message = app.clone();
         match s.screen {
             crate::args::Screen::Compose => {
@@ -640,6 +643,10 @@ pub(crate) enum Action {
     Forward,
     /// An Outbox mail again, to the recipients that did not get it.
     SendAgain,
+    /// "This is not a fraud": for the sender of the open mail (`ui_fraud.rs`).
+    FraudHonest,
+    /// "The account is right": the new bank account of the open mail's sender.
+    FraudAccountRight,
     /// Into Deleted Items; there, for good (an Azlin account's: an IMAP account keeps the
     /// server's folders as they are).
     Delete,
@@ -1344,8 +1351,15 @@ pub(crate) fn run_action_in(s: &mut MailApp, info: &mut CallbackInfo, app: RefAn
         Action::Archive => move_to_role(s, info, app, Role::Archive),
         Action::ShareMessage => ui_share::share_message(s, info),
         Action::ShareAttachment(index) => ui_share::share_attachment(s, info, index, false),
-        Action::OpenAttachment(index) => ui_share::share_attachment(s, info, index, true),
-        Action::SaveAttachment(index) => ui_share::save_attachment(s, index),
+        Action::OpenAttachment(index) => match ui_fraud::file_question(s, index, FileWish::Open) {
+            Some(ask) => s.ask = Some(ask),
+            None => ui_share::share_attachment(s, info, index, true),
+        },
+        Action::SaveAttachment(index) => match ui_fraud::file_question(s, index, FileWish::Save) {
+            Some(ask) => s.ask = Some(ask),
+            None => ui_share::save_attachment(s, index),
+        },
+        Action::FraudHonest | Action::FraudAccountRight => crate::keep_fraud_answer(s, info, app, action == Action::FraudAccountRight),
         Action::Junk => move_to_role(s, info, app, Role::Spam),
         Action::Move if can_change_folders(s) => {
             open_menu_below(info, move_menu(s, &app, false));
@@ -2951,6 +2965,8 @@ struct DecodedPicture {
     uid: u32,
     key: String,
     image: RawImage,
+    /// What the QR codes in it say.
+    codes: Vec<String>,
 }
 
 /// Decodes the job's pictures and writes each one back as soon as it is ready.
@@ -2979,6 +2995,7 @@ extern "C" fn decode_thread(mut init: RefAny, mut sender: ThreadSender, mut rece
                 folder: job.folder.clone(),
                 uid: job.uid,
                 key,
+                codes: ui_fraud::codes_in(&image),
                 image,
             }),
             callback: WriteBackCallback {
@@ -2995,10 +3012,13 @@ extern "C" fn on_picture_decoded(mut app: RefAny, mut payload: RefAny, mut info:
     let Some(mut decoded) = payload.downcast_mut::<DecodedPicture>() else {
         return Update::DoNothing;
     };
+    let codes = std::mem::take(&mut decoded.codes);
     let still_open = with_app(&mut app, |s, _| {
-        s.open
-            .as_ref()
-            .is_some_and(|o| o.folder == decoded.folder && o.entry.uid == decoded.uid)
+        let open = s.open.as_ref().is_some_and(|o| o.folder == decoded.folder && o.entry.uid == decoded.uid);
+        if open && !codes.is_empty() {
+            ui_fraud::add_codes(s, codes);
+        }
+        open
     })
     .unwrap_or(false);
     if !still_open {

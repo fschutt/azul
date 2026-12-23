@@ -529,6 +529,55 @@ pub fn read_settings_file(
     }
 }
 
+/// What became of a settings file.
+#[cfg(feature = "encryption")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsPut {
+    /// The drive has the same bytes already.
+    Same,
+    /// It is written.
+    Written,
+    /// What the drive has stays: the caller wanted to keep it.
+    Kept,
+}
+
+/// Writes one of the drive's settings files for mail, plain as [`read_settings_file`] reads it, unless `keep` says of the
+/// other bytes in the drive that they stay.
+///
+/// # Errors
+///
+/// As [`read_settings_file`]; a file over the size that is read; the storage's refusal, which a caller tells apart from a
+/// sign-in that ended.
+#[cfg(feature = "encryption")]
+pub fn write_settings_file(
+    session: &AzlinSession,
+    endpoint_override: Option<&str>,
+    transport: Box<dyn Transport>,
+    file: &str,
+    bytes: &[u8],
+    keep: &dyn Fn(&[u8]) -> bool,
+) -> Result<SettingsPut, DriveError> {
+    write_settings(&session.open_bucket(endpoint_override, transport)?, file, bytes, keep)
+}
+
+#[cfg(feature = "encryption")]
+fn write_settings(bucket: &PlainBucket, file: &str, bytes: &[u8], keep: &dyn Fn(&[u8]) -> bool) -> Result<SettingsPut, DriveError> {
+    let named = file.strip_prefix(SETTINGS_DIR).is_some_and(|name| !name.is_empty() && !name.contains('/'));
+    if !named || bytes.len() as u64 > SETTINGS_MAX_BYTES {
+        return Err(DriveError::InvalidConfig(format!("{file} is no settings file for mail, or too big")));
+    }
+    let limit = azul_storage::Limit::new("a settings file for mail", SETTINGS_MAX_BYTES);
+    // One that cannot be read (too big, damaged) is replaced: nothing in it is anybody's work.
+    match bucket.bytes().get_limited(file, limit) {
+        Ok(there) if there == bytes => return Ok(SettingsPut::Same),
+        Ok(there) if keep(&there) => return Ok(SettingsPut::Kept),
+        Err(e @ (DriveError::Denied { .. } | DriveError::Transport(_))) => return Err(e),
+        _ => {}
+    }
+    bucket.bytes().put(file, bytes)?;
+    Ok(SettingsPut::Written)
+}
+
 /// The mail's drive of `session` (its bucket at `endpoint_override` when one is configured),
 /// its requests through `transport`, the drive's key (if it is encrypted) from `keyring`.
 /// Sends nothing.
@@ -556,6 +605,8 @@ mod tests {
     };
 
     use super::wrap;
+    #[cfg(feature = "encryption")]
+    use super::{write_settings, PlainBucket, SettingsPut};
 
     /// A test's drive has no token server to announce a restore.
     fn no_restore() -> RestoreSource {
@@ -1514,5 +1565,25 @@ mod tests {
             ["mail/Inbox/1.eml"],
             "the restored drive: the second message was after the off-site copy"
         );
+    }
+
+    /// A settings file goes into the bucket as it is, once, and nowhere else than into its folder.
+    #[cfg(feature = "encryption")]
+    #[test]
+    fn a_settings_file_is_written_once_and_only_into_its_folder() {
+        // a bucket holds `.azlin/` itself; a drive's folder refuses the name
+        let below = Arc::new(azul_storage::meta::MemoryBucket::new());
+        let bucket = PlainBucket::from(Arc::clone(&below));
+        let file = ".azlin/mail/settings/server.json";
+        let put = |bytes: &[u8], keep: bool| write_settings(&bucket, file, bytes, &|_| keep).unwrap();
+        assert_eq!(put(b"{}", true), SettingsPut::Written, "there was nothing to keep");
+        assert_eq!(put(b"{}", false), SettingsPut::Same);
+        assert_eq!(put(b"{\"format\":1}", true), SettingsPut::Kept);
+        assert_eq!(below.get(file).unwrap(), b"{}");
+        assert_eq!(put(b"{\"format\":1}", false), SettingsPut::Written);
+        assert_eq!(below.get(file).unwrap(), b"{\"format\":1}");
+        for other in ["mail/Inbox/1.eml", ".azlin/mail/settings/", ".azlin/mail/settings/a/b.json", ".azlin/keys/drive.json"] {
+            assert!(write_settings(&bucket, other, b"x", &|_| false).is_err(), "{other}");
+        }
     }
 }
