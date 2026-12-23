@@ -6,11 +6,12 @@
 
 use std::collections::BTreeSet;
 
-use azul_room_core::crypto::is_id;
+use azul_room_core::{crypto::is_id, entry::Kind};
 use serde::{Deserialize, Serialize};
 
 use crate::limits::{MAX_SPACES, MAX_TEAMS};
 use crate::log::{Marker, Places};
+use crate::record::Record;
 
 /// The scheme and host of an AzChat link.
 pub const LINK_PREFIX: &str = "azlin://chat/";
@@ -66,7 +67,8 @@ pub struct Space {
     /// How far this device has read.
     #[serde(default)]
     pub read: Marker,
-    /// When the newest message was written (ms): what the list is ordered by.
+    /// When the newest message was written (ms): what the list is ordered by. The messages say it ([`Space::heard`]), so the list is not
+    /// written again for each of them.
     #[serde(default)]
     pub active: u64,
     #[serde(default)]
@@ -103,6 +105,13 @@ pub struct Team {
 }
 
 impl Space {
+    /// `records` are of this conversation: the newest message or call among them is what the list is ordered by (a reaction, a picture of a
+    /// person and what a conversation says of itself are none).
+    pub fn heard<'a>(&mut self, records: impl IntoIterator<Item = &'a Record>) {
+        let said = records.into_iter().filter(|r| matches!(r.entry.kind, Kind::Msg | Kind::Call));
+        self.active = said.map(|r| r.entry.ts).fold(self.active, u64::max);
+    }
+
     pub fn new(id: &str, kind: SpaceKind, title: &str) -> Space {
         Space {
             id: id.to_string(),

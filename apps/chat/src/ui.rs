@@ -791,8 +791,8 @@ impl ChatApp {
         }
         self.logs.entry(room.clone()).or_default().apply(&record);
         let said = matches!(record.entry.kind, azul_room_core::entry::Kind::Msg | azul_room_core::entry::Kind::Call);
-        if let Some(sp) = self.index.find_mut(&room).filter(|_| said) {
-            sp.active = sp.active.max(record.entry.ts);
+        if let Some(sp) = self.index.find_mut(&room) {
+            sp.heard([&record]);
         }
         self.keep(&room, std::slice::from_ref(&record));
         if said && record.entry.to.is_none() && self.current.as_deref() == Some(room.as_str()) {
@@ -842,20 +842,15 @@ impl ChatApp {
     }
 
     /// Keeps records in the store (the sample keeps nothing). A store that cannot write says so in the status line.
-    /// Whether they are on the disk.
+    /// Whether they are on the disk. The window waits for it, so it is one file: what a message changes in the list of the conversations
+    /// comes from the messages again at the next start ([`Space::heard`]).
     pub(crate) fn keep(&mut self, room: &str, records: &[Record]) -> bool {
         let Some(store) = self.store.as_mut() else { return false };
         let kept = store.append(room, records);
-        let written = kept.is_ok();
-        match kept {
-            Ok(_) => {
-                if let Err(e) = store.write_index(&self.index) {
-                    self.notice = t_args("azchat-store-failed", &[("why", Arg::from(e.to_string()))]);
-                }
-            }
-            Err(e) => self.notice = t_args("azchat-store-failed", &[("why", Arg::from(e.to_string()))]),
+        if let Err(e) = &kept {
+            self.notice = t_args("azchat-store-failed", &[("why", Arg::from(e.to_string()))]);
         }
-        written
+        kept.is_ok()
     }
 
     /// The people the picker lists: the company directory's, and everybody who is in a conversation with this device.

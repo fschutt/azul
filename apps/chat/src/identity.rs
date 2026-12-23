@@ -133,11 +133,13 @@ pub(crate) fn read_store(s: &mut ChatApp) {
     }
     let waiting = store.read_unsent();
     crate::face::load(s);
-    let Some(store) = s.store.as_ref() else { return };
     let mut skipped = 0;
     let rooms: Vec<String> = s.index.spaces.iter().map(|sp| sp.id.clone()).collect();
     for room in rooms {
-        let Ok(loaded) = store.load(&room) else { continue };
+        let Some(Ok(loaded)) = s.store.as_ref().map(|store| store.load(&room)) else { continue };
+        if let Some(sp) = s.index.find_mut(&room) {
+            sp.heard(&loaded.records);
+        }
         skipped += loaded.skipped;
         let mut log = Log::new();
         for r in &loaded.records {

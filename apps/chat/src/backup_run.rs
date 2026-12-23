@@ -208,10 +208,8 @@ fn fold_restored(s: &mut ChatApp, index: Index, rooms: Vec<(String, Loaded)>) ->
             }
         }
         total += fresh.len();
-        if let Some(newest) = fresh.iter().map(|r| r.entry.ts).max() {
-            if let Some(sp) = s.index.find_mut(&room) {
-                sp.active = sp.active.max(newest);
-            }
+        if let Some(sp) = s.index.find_mut(&room) {
+            sp.heard(&fresh);
         }
         s.keep(&room, &fresh);
     }
