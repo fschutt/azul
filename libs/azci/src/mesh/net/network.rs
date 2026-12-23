@@ -109,7 +109,7 @@ fn named_again(home: &Home, network: &str, typed_id: Option<&str>) -> Result<Sum
     if !home.members_file().is_file() {
         return Err(not_of_it("the list of its members is not here".to_string()));
     }
-    let _ = members::name_again(home, &owner, network).map_err(not_of_it)?;
+    members::name_again(home, &owner, network).map_err(not_of_it)?;
     summary(home)?.ok_or_else(|| client::NO_NETWORK.to_string())
 }
 
