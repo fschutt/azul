@@ -1,0 +1,48 @@
+PHP's own check of the stack ("Maximum call stack size ... reached. Infinite recursion?") for WASIX: configure runs a program to find out, and
+in a cross build it says no. Without the check a deep recursion in a fiber writes below its stack, and outside of one it ends the process.
+The engine has a stack of its own beside the one in memory, and is asked as well. Ours.
+--- a/Zend/Zend.m4
++++ b/Zend/Zend.m4
+@@ -174,7 +174,13 @@ int main(void) {
+ ], [
+   AC_MSG_RESULT(no)
+ ], [
+-  AC_MSG_RESULT(no)
++  if test "$ac_cv_have_decl___wasi__" = "yes"; then
++    dnl The stack in the memory of a WebAssembly program grows downwards, always
++    AC_DEFINE([ZEND_CHECK_STACK_LIMIT], 1, [Define if checking the stack limit is supported])
++    AC_MSG_RESULT(yes)
++  else
++    AC_MSG_RESULT(no)
++  fi
+ ])
+ 
+ ZEND_CHECK_FLOAT_PRECISION
+--- a/Zend/zend_call_stack.h
++++ b/Zend/zend_call_stack.h
+@@ -49,8 +49,24 @@ static zend_always_inline void *zend_call_stack_position(void) {
+ #endif
+ }
+ 
++#ifdef __wasi__
++/* A WebAssembly program has two stacks: this one in its memory, for what has an address, and the one of the engine, for calls and locals. The
++ * second can end first, and that ends the process. The engine says what is left of it, or -1 when it does not know. */
++__attribute__((import_module("wasix_32v1"), import_name("thread_stack_left"))) int64_t zend_call_stack_engine_left(void);
++# define ZEND_CALL_STACK_ENGINE_RESERVE (128 * 1024)
++#endif
++
+ static zend_always_inline bool zend_call_stack_overflowed(void *stack_limit) {
+-	return (uintptr_t) zend_call_stack_position() <= (uintptr_t) stack_limit;
++	if ((uintptr_t) zend_call_stack_position() <= (uintptr_t) stack_limit) {
++		return true;
++	}
++#ifdef __wasi__
++	if (stack_limit) {
++		int64_t left = zend_call_stack_engine_left();
++		return left >= 0 && left < ZEND_CALL_STACK_ENGINE_RESERVE;
++	}
++#endif
++	return false;
+ }
+ 
+ static inline void* zend_call_stack_limit(void *base, size_t size, size_t reserved_size)

@@ -1,14 +1,15 @@
 <policymap>
-  <!-- One pixel takes 16 bytes. 512 MiB hold a photo of 33 megapixels; a larger one goes through a file in /tmp. No limit of time: it would count from the start of the process. -->
-  <policy domain="resource" name="memory" value="512MiB"/>
+  <!-- A site may hold 1152 MiB by default, a PHP with many plugins takes 600 of them. What these limits let through stays under 500, and a photo of 50 megapixels from a phone goes: 6 bytes for each pixel, 288 MiB, and 118 to scale it.
+       No file in place of memory: /tmp of a site lies in memory, too. No limit of time: it would count from the start of the process, not of the picture; azrun ends a request after its time. -->
+  <policy domain="resource" name="memory" value="416MiB"/>
   <policy domain="resource" name="map" value="0"/>
-  <policy domain="resource" name="disk" value="2GiB"/>
-  <policy domain="resource" name="area" value="64MP"/>
+  <policy domain="resource" name="disk" value="0"/>
+  <policy domain="resource" name="area" value="51MP"/>
   <policy domain="resource" name="width" value="16KP"/>
   <policy domain="resource" name="height" value="16KP"/>
   <policy domain="resource" name="list-length" value="512"/>
   <policy domain="resource" name="thread" value="1"/>
-  <policy domain="system" name="max-memory-request" value="512MiB"/>
+  <policy domain="system" name="max-memory-request" value="416MiB"/>
   <policy domain="system" name="max-profile-size" value="16MiB"/>
   <policy domain="system" name="max-profile-count" value="16"/>
   <!-- MNG and JNG come with PNG; nobody asks for them. -->

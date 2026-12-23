@@ -1,0 +1,90 @@
+Offsets and sizes have 64 bits (0002) and the memory 32. A position in php://memory above 4 GiB was cut, and the next write went in front of
+the buffer; ftruncate() to more than 2 GiB cut the file to 2 GiB and said true. Both are refused now: -1, and a warning with false. Ours.
+--- a/ext/spl/spl_directory.c
++++ b/ext/spl/spl_directory.c
+@@ -2713,7 +2713,6 @@ PHP_METHOD(SplFileObject, ftruncate)
+ 	if (zend_parse_parameters(ZEND_NUM_ARGS(), "l", &size) == FAILURE) {
+ 		RETURN_THROWS();
+ 	}
+-	ZEND_LONG_FIT_SIZE(size);
+ 
+ 	CHECK_SPL_FILE_OBJECT_IS_INITIALIZED(intern);
+ 
+@@ -2728,6 +2727,13 @@ PHP_METHOD(SplFileObject, ftruncate)
+ 		RETURN_THROWS();
+ 	}
+ 
++#if SIZEOF_SIZE_T < SIZEOF_ZEND_LONG
++	if (size > INT32_MAX) {
++		php_error_docref(NULL, E_WARNING, "Cannot set a size of 2 GiB or more, the file stays as it is");
++		RETURN_FALSE;
++	}
++#endif
++
+ 	RETURN_BOOL(0 == php_stream_truncate_set_size(intern->u.file.stream, size));
+ } /* }}} */
+ 
+--- a/ext/standard/file.c
++++ b/ext/standard/file.c
+@@ -1399,7 +1399,6 @@ PHP_FUNCTION(ftruncate)
+ 		Z_PARAM_RESOURCE(fp)
+ 		Z_PARAM_LONG(size)
+ 	ZEND_PARSE_PARAMETERS_END();
+-	ZEND_LONG_FIT_SIZE(size);
+ 
+ 	if (size < 0) {
+ 		zend_argument_value_error(2, "must be greater than or equal to 0");
+@@ -1412,6 +1411,12 @@ PHP_FUNCTION(ftruncate)
+ 		php_error_docref(NULL, E_WARNING, "Can't truncate this stream!");
+ 		RETURN_FALSE;
+ 	}
++#if SIZEOF_SIZE_T < SIZEOF_ZEND_LONG
++	if (size > INT32_MAX) {
++		php_error_docref(NULL, E_WARNING, "Cannot set a size of 2 GiB or more, the file stays as it is");
++		RETURN_FALSE;
++	}
++#endif
+ 
+ 	RETURN_BOOL(0 == php_stream_truncate_set_size(stream, size));
+ }
+--- a/main/streams/memory.c
++++ b/main/streams/memory.c
+@@ -41,6 +41,11 @@ typedef struct {
+ } php_stream_memory_data;
+ 
+ 
++#ifdef __wasi__
++/* zend_off_t has 64 bits and the memory 32: a position that does not fit is refused, not cut */
++# define PHP_STREAM_MEMORY_MAX ((size_t) INT32_MAX)
++#endif
++
+ /* {{{ */
+ static ssize_t php_stream_memory_write(php_stream *stream, const char *buf, size_t count)
+ {
+@@ -54,6 +59,11 @@ static ssize_t php_stream_memory_write(php_stream *stream, const char *buf, size
+ 	if (ms->mode & TEMP_STREAM_APPEND) {
+ 		ms->fpos = data_len;
+ 	}
++#ifdef __wasi__
++	if (ms->fpos > PHP_STREAM_MEMORY_MAX || count > PHP_STREAM_MEMORY_MAX - ms->fpos) {
++		return (ssize_t) -1;
++	}
++#endif
+ 	if (ms->fpos + count > data_len) {
+ 		zend_string *grown = zend_string_frealloc(ms->data, ms->fpos + count, 0, /* fallible */ true);
+ 		if (UNEXPECTED(!grown)) {
+@@ -129,6 +139,14 @@ static int php_stream_memory_seek(php_stream *stream, zend_off_t offset, int whe
+ 	php_stream_memory_data *ms = (php_stream_memory_data*)stream->abstract;
+ 	assert(ms != NULL);
+ 
++#ifdef __wasi__
++	size_t from = whence == SEEK_CUR ? ms->fpos : whence == SEEK_END ? ZSTR_LEN(ms->data) : 0;
++	if (offset > 0 && (from > PHP_STREAM_MEMORY_MAX || offset > (zend_off_t) (PHP_STREAM_MEMORY_MAX - from))) {
++		*newoffs = -1;
++		return -1;
++	}
++#endif
++
+ 	switch(whence) {
+ 		case SEEK_CUR:
+ 			if (offset < 0) {

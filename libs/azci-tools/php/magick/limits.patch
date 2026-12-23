@@ -1,0 +1,25 @@
+Two askers for memory that the limit "memory" of the policy does not count get a limit of their own, a fifth of the largest request: the
+coefficients of a progressive JPEG, and whole pictures beside the pixels (an interlaced PNG). Without it a picture made for it takes the
+double of the limit, and the server ends the process of the site. Ours.
+--- a/coders/jpeg.c
++++ b/coders/jpeg.c
+@@ -1603,7 +1603,7 @@
+     }
+   jpeg_info->client_data=(void *) client_info;
+   jpeg_create_decompress(jpeg_info);
+-  max_memory_to_use=GetMaxMemoryRequest();
++  max_memory_to_use=GetMaxMemoryRequest()/5;
+   if (max_memory_to_use < (size_t) LONG_MAX)
+     jpeg_info->mem->max_memory_to_use=(long) max_memory_to_use;
+   jpeg_progress.progress_monitor=(void (*)(j_common_ptr)) JPEGProgressHandler;
+--- a/MagickCore/memory.c
++++ b/MagickCore/memory.c
+@@ -732,6 +732,8 @@
+         }
+       value=DestroyString(value);
+     }
++  if (size > (GetMaxMemoryRequest()/5))
++    return((MemoryInfo *) NULL);
+   memory_info=(MemoryInfo *) MagickAssumeAligned(AcquireAlignedMemory(1,
+     sizeof(*memory_info)));
+   if (memory_info == (MemoryInfo *) NULL)
