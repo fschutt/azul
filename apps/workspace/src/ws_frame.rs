@@ -340,7 +340,7 @@ fn not_saved(app: &RefAny, why: &Words) -> Dom {
     pieces::flex_row(
         "gap: 10px; padding: 8px 16px; background: rgba(127, 127, 127, 0.12); flex-shrink: 0;",
         vec![
-            pieces::block("flex-grow: 1; font-size: 13px;", pieces::text(&crate::ws_look::say(why))),
+            pieces::block("flex-grow: 1; font-size: 13px;", pieces::text(crate::ws_look::say(why).as_str())),
             crate::ws_look::button(app, "azworkspace-access-again", "workspace-save-again", Act::Access(AccessAct::Tick)),
         ],
     )
