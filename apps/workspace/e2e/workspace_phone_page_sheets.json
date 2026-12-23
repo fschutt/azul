@@ -199,7 +199,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "can read the content of this page"
+        "text": "can read the content of this website"
       },
       {
         "op": "assert_response",
@@ -355,7 +355,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Anyone with the link can open the page."
+        "text": "Anyone with the link can open the website."
       },
       {
         "op": "assert_response",

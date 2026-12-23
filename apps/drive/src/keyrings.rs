@@ -20,7 +20,7 @@
 //!
 //! A third handle, [`Keyrings::owner`], is the keyring of the service `io.azlin.azproxy`, where the owner's
 //! key of the pages is kept (the same entry the azproxy command line reads). It is the person's too: only
-//! "Package as page" and `/deploy` use it, and they open the gate first ([`crate::jobs::KeyringUse`]).
+//! "Package as website" and `/deploy` use it, and they open the gate first ([`crate::jobs::KeyringUse`]).
 //!
 //! Nothing else makes a keyring: [`azul_storage_azul::azul_keyring::azlin_keyring`] and
 //! [`azul_storage_azul::azul_keyring::azlin_keyring_of`] are called here and in the worker code that is handed

@@ -306,7 +306,7 @@ pub(crate) enum Job {
         items: Vec<SourceItem>,
         zip_key: String,
     },
-    /// "New folder from template", "Package as page" and `/deploy` ([`crate::page_deploy`]).
+    /// "New folder from template", "Package as website" and `/deploy` ([`crate::page_deploy`]).
     Page(crate::page_deploy::PageJob),
     /// A file handed to the OS's app: where it is on this computer, else a read-only copy made
     /// in `copies` ([`opened_copy`]).

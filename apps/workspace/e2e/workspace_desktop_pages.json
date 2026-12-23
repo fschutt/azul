@@ -241,7 +241,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "can read the content of this page"
+        "text": "can read the content of this website"
       },
       {
         "op": "assert_response",
@@ -381,7 +381,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Only admins and owners of the workspace may change the pages."
+        "text": "Only admins and owners of the workspace may change the websites."
       },
       {
         "op": "assert_response",
@@ -429,7 +429,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "No page yet"
+        "text": "No website yet"
       },
       {
         "op": "assert_response",

@@ -55,7 +55,7 @@ pub(crate) struct ItemRow {
 }
 
 /// The rows of `entry`'s sheet, in the order of the context menu: Preview, Open (a file of a cloud
-/// drive downloads), Rename, Move to, Copy, Package as page (a folder of this computer), Properties and
+/// drive downloads), Rename, Move to, Copy, Package as website (a folder of this computer), Properties and
 /// Delete last, in red. A folder has no download.
 #[must_use]
 pub(crate) fn item_rows(entry: &Entry, cloud: bool, can_share: bool) -> Vec<ItemRow> {
