@@ -398,7 +398,7 @@ fn write_beside(sound: &std::path::Path, about: &Mutex<String>, there: &mut Stri
 
 /// Where the sound of this device's recording is, ms.
 fn sound_at(s: &MeetState) -> u64 {
-    s.playout.as_ref().and_then(|playout| lock(playout).tape.as_ref().map(Tape::at_ms)).unwrap_or_default()
+    s.playout.as_ref().and_then(|playout| lock(playout).tape.as_ref().map(Tape::at_ms)).unwrap_or(0)
 }
 
 /// Ends the recording of this device: the writer finishes the file, everybody hears that it is over.
