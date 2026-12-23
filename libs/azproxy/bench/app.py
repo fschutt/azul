@@ -1,4 +1,4 @@
-# The app of the bench: two pages whose packed form has about 2 KB and 10 KB, and one that costs some work, as a page without a cache does.
+# The app of the bench: three pages whose packed form has about 1 KB, 12 KB and 200 KB, and one that costs some work, as a page without a cache does.
 import base64, hashlib, os, random
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -9,7 +9,7 @@ def page(size):
     return ("<!doctype html><html><body><p>" + text + "</p></body></html>").encode()
 
 
-PAGES = {"/2k": page(2000), "/10k": page(10000), "/": b"<!doctype html><html><body>front</body></html>"}
+PAGES = {"/1k": page(1000), "/12k": page(12000), "/200k": page(200000), "/": b"<!doctype html><html><body>front</body></html>"}
 
 
 class App(BaseHTTPRequestHandler):
@@ -23,7 +23,7 @@ class App(BaseHTTPRequestHandler):
             body = b"ok"
         elif path == "/work":
             hashlib.pbkdf2_hmac("sha256", b"x", b"y", 20000)
-            body = PAGES["/10k"]
+            body = PAGES["/12k"]
         self.send_response(200 if body else 404)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body or b"none")))
