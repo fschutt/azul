@@ -733,6 +733,28 @@ fn the_log_names_the_reason_of_a_missing_cgroup_and_the_step_runs() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn what_the_program_printed_is_told_apart_from_the_remarks_of_azci_around_it() {
+    for (name, missing) in [("printed-with-limits", false), ("printed-without-limits", true)] {
+        let mut scene = scene(name);
+        scene.allow("ls");
+        let mut source = cgroups_of(scene.work.parent().unwrap());
+        if missing {
+            source.own = source.mount.join("missing-file");
+        }
+        scene.place.cgroup = Some(source);
+        let done = scene.go("@linux ls no-such-file");
+        assert_eq!(done.status, Status::Failed, "{}", scene.log());
+        let log = scene.log();
+        assert!(log.starts_with("azci: ") && log.contains("azci: native step ended: "), "{log}");
+        let part = done.printed.within(log.len() as u64);
+        let own = &log[part.start as usize..part.end as usize];
+        assert!(own.contains("no-such-file") && !own.contains("azci"), "{own}\n---\n{log}");
+        assert_eq!(crate::stepwise::tail_in(&scene.log, &done.printed), [own.trim_end()], "one line of ls");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn a_step_that_fails_to_start_inside_its_folder_starts_on_the_limits_of_the_node_and_the_log_says_so() {
     let mut scene = scene("cgroup-enter");
     scene.allow("true");

@@ -1095,6 +1095,43 @@ fn every_limit_of_a_box_is_an_end_of_its_own_and_none_reads_like_a_code_of_the_p
     for (limit, end) in [
         (Limit::StepTime { seconds: 60 }, StepEnd::TimedOut),
         (Limit::JobTime { minutes: 60 }, StepEnd::JobTimedOut),
+#[test]
+fn the_reason_of_a_red_step_is_what_the_step_said_and_never_a_remark_of_azci() {
+    let folder = scratch("own-words");
+    let log = folder.join("log");
+    let before = "warning: wasmer is patched: a script passed and ended with an error\nazci: no cgroup limit: /sys/fs/cgroup/x: Permission denied (os error 13); the unit of this node needs Delegate=yes\n";
+    let after = "azci: the step held at most 41 MiB of memory\ntools: make: the engine compiled it\n";
+    let reason = |own: &str| {
+        fs::write(&log, format!("{before}{own}{after}")).unwrap();
+        // the state goes through its file, as it does between the supervisor and the job
+        let printed = Printed::Between(before.len() as u64, (before.len() + own.len()) as u64);
+        let state = State::parse(&State { exit: Some(1), printed, ..State::new(Status::Failed) }.to_text()).unwrap();
+        let ran = Ran { tail: tail_in(&log, &state.printed), said: said::read_in(&log, &state.printed), ..ran_to(Some(1), guest_stop(&state, Some(1), false, 600)) };
+        assert_eq!(ran.end_of_failure(false), StepEnd::Failed);
+        ran.why(|| reason_of_failure(&ran.tail, Place::Guest))
+    };
+    assert_eq!(reason("the sum is asked\n"), "exit 1: the step ended with: the sum is asked");
+    assert_eq!(reason("one\nerror: two\nthree\n"), "exit 1: the step printed: error: two");
+    assert_eq!(reason(""), "exit 1: the step failed and printed nothing");
+    // a program can print the same words as azci, and then the step did say them
+    assert_eq!(reason("azci: no cgroup limit: error\n"), "exit 1: the step printed: azci: no cgroup limit: error");
+    // a remark is no finding about the step either
+    let missing = "x.sh: line 3: jq: command not found\n";
+    fs::write(&log, missing).unwrap();
+    assert_eq!(said::read_in(&log, &Printed::Between(missing.len() as u64, missing.len() as u64)), Heard::Whole(said::Said::default()));
+    assert!(matches!(said::read(&log), Heard::Whole(said) if said.missing.as_deref() == Some("jq")));
+}
+
+#[test]
+fn a_step_that_did_not_start_says_why_and_is_no_failure_of_the_step() {
+    let state = State { exit: Some(127), printed: Printed::NotStarted("node needs a Wasmer with N-API\nstatus=passed".to_string()), ..State::new(Status::Failed) };
+    let state = State::parse(&state.to_text()).unwrap();
+    assert_eq!(state.status, Status::Failed, "a reason of two lines is no other state");
+    let ran = ran_to(Some(127), guest_stop(&state, Some(127), false, 600));
+    assert_eq!(ran.why(|| panic!("nothing of the step ran")), "it did not start: node needs a Wasmer with N-API / status=passed");
+    assert_eq!(ran.end_of_failure(false), StepEnd::CouldNotRun);
+}
+
         (Limit::Memory { megabytes: 512 }, StepEnd::OutOfMemory),
         (Limit::Log { megabytes: 64 }, StepEnd::OverLimit),
         (Limit::Disk { takes: 1600, most: 1500 }, StepEnd::OverLimit),

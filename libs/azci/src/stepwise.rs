@@ -8,7 +8,7 @@ use std::{collections::BTreeMap, fs, path::Path};
 
 use crate::{
     clock::now_ms,
-    job::{Code, Job, Spec, State, Status, Store},
+    job::{Code, Job, Printed, Spec, State, Status, Store},
     runner,
     speculate::{apply, changes, copy_tree, read_trace, scan, Change, Reads},
 };
@@ -40,7 +40,7 @@ pub struct StepRun {
     pub parse_ms: u64,
     pub writes: BTreeMap<String, Change>,
     pub passed: bool,
-    /// The last lines of what the step printed (secrets blanked by the runner).
+    /// The last lines of what the step itself printed (secrets blanked by the runner), without the remarks of azci in the same log.
     pub tail: Vec<String>,
     /// The file with all of it: it stays when the files of the step go.
     pub log: std::path::PathBuf,
@@ -64,12 +64,23 @@ const TAIL_BYTES: u64 = 16 * 1024;
 
 /// The last lines of a file, never more than `TAIL_BYTES` of it read.
 pub fn tail_of(path: &Path) -> Vec<String> {
+    tail_in(path, &Printed::NotKnown)
+}
+
+/// The last lines of the part of a log that the program of the job wrote.
+pub fn tail_in(path: &Path, printed: &Printed) -> Vec<String> {
     use std::io::{Read, Seek, SeekFrom};
-    let Ok(mut file) = fs::File::open(path) else { return Vec::new() };
-    let length = file.metadata().map(|m| m.len()).unwrap_or(0);
-    let _ = file.seek(SeekFrom::Start(length.saturating_sub(TAIL_BYTES)));
-    let mut bytes = Vec::new();
-    let _ = file.take(TAIL_BYTES).read_to_end(&mut bytes);
+    let read = || -> std::io::Result<Vec<u8>> {
+        let mut file = fs::File::open(path)?;
+        let within = printed.within(file.metadata()?.len());
+        let from = within.end.saturating_sub(TAIL_BYTES).max(within.start);
+        file.seek(SeekFrom::Start(from))?;
+        let mut bytes = Vec::new();
+        file.take(within.end - from).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    };
+    // whether the log could be read is what `said::read_in` answers
+    let Ok(bytes) = read() else { return Vec::new() };
     let text = String::from_utf8_lossy(&bytes);
     let lines: Vec<&str> = text.lines().collect();
     lines[lines.len().saturating_sub(TAIL_LINES)..].iter().map(|l| l.to_string()).collect()
@@ -177,7 +188,7 @@ impl Workspace {
             apply(&writes, &job.work(), &self.work())?;
         }
         let log = job.log_path();
-        let tail = tail_of(&log);
+        let tail = tail_in(&log, &state.printed);
         let exit = state.exit;
         let why = if carry { "the step passed; its files are in the workspace" } else { "the step passed; the files of a run apart are dropped" };
         drop_work_of_passed(&job, state.status == Status::Passed, why);
