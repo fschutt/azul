@@ -134,8 +134,12 @@ pub extern "C" fn on_startup(mut data: RefAny, mut info: CallbackInfo) -> Update
     Update::DoNothing
 }
 
+/// How long nobody types until the window says the small things of a saved page (its words, when it was edited).
+const REST: StdDuration = StdDuration::from_secs(2);
+
 /// Every 250 ms: the edited notes are saved once the typing paused for the
-/// autosave delay.
+/// autosave delay. The window is not built for a save that is done by the next tick: a long page takes longer to build than to save, and
+/// the pauses of a person who types are short.
 extern "C" fn autosave_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
     let app = data.clone();
     let Some(mut guard) = data.downcast_mut::<AppState>() else {
@@ -146,12 +150,24 @@ extern "C" fn autosave_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> Ti
     let retry = state.retry_at.is_some_and(|at| Instant::now() >= at);
     let due = retry || state.last_edit.is_some_and(|t| t.elapsed() >= pause);
     if !due {
-        return TimerCallbackReturn::continue_unchanged();
+        let is_slow = !state.saving.is_empty() && crate::ui_sidebar::is_outdated(state);
+        let rests = state.behind_since.is_some_and(|since| since.elapsed() >= REST);
+        return if is_slow || rests {
+            TimerCallbackReturn::continue_and_refresh_dom()
+        } else {
+            TimerCallbackReturn::continue_unchanged()
+        };
     }
     state.last_edit = None;
     state.retry_at = None;
     if save_all(&mut info.callback_info, &app, state, false) {
-        return TimerCallbackReturn::continue_and_refresh_dom();
+        return TimerCallbackReturn::continue_unchanged();
+    }
+    let has_all_saved = state.saving.is_empty() && !state.library.notes.iter().any(|n| n.dirty);
+    if has_all_saved && state.status == Status::Editing {
+        // A letter was typed and taken away: the file says the same already.
+        state.status = Status::Saved;
+        state.behind_since = Some(Instant::now());
     }
     if retry && matches!(state.status, Status::Error(_)) && !state.library.notes.iter().any(|n| n.dirty) {
         // Every page is in its file (only a version was not written): nothing is left to say.
@@ -741,6 +757,16 @@ fn apply(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, outcome: O
                         if nothing_on_the_way(state.saving.len(), state.moving) {
                             info.close_window();
                         }
+                    }
+                    // (The history lists the version this save may have kept.)
+                    let says_something_new = if dirty {
+                        crate::ui_sidebar::has_other_rows(state)
+                    } else {
+                        crate::ui_sidebar::is_outdated(state)
+                    };
+                    if state.history.is_none() && !other_kept && !says_something_new {
+                        state.behind_since = Some(Instant::now());
+                        return Update::DoNothing;
                     }
                 }
                 Err(e) => {
