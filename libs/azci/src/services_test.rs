@@ -23,11 +23,13 @@ fn a_service_is_read_with_its_ports_and_a_step_reads_which_port_it_got() {
 fn what_nothing_stands_in_for_is_said_with_its_reason() {
     let why = |image: &str| tools(&job(&format!("      db:\n        image: {image}\n"), "echo").services).unwrap_err();
     for (image, words) in [
-        ("postgres:16", "one user at a time"), ("docker.io/library/postgres", "one user at a time"), ("mysql:8", "no MariaDB"), ("redis/redis-stack-server:latest", "Redis Stack"),
+        ("mysql:8", "no MariaDB"), ("redis/redis-stack-server:latest", "Redis Stack"),
         ("elasticsearch:8", "nothing in the tool store stands in for the image elasticsearch:8"),
     ] {
         assert!(why(image).starts_with("the service db: ") && why(image).contains(words), "{image}: {}", why(image));
     }
+    let db = |image: &str| tools(&job(&format!("      db:\n        image: {image}\n        env: {{ POSTGRES_PASSWORD: x }}\n"), "echo").services);
+    assert!(db("postgres:16").as_deref() == Ok(&["postgresql".to_string()]) && db("docker.io/library/postgres").is_ok());
     assert!(tools(&job("      r:\n        image: redis\n        ports: [53/udp]\n", "echo").services).unwrap_err().contains("no TCP port"));
     assert!(tools(&job("      r:\n        image: redis\n        env: { REDIS_PASSWORD: '${{ secrets.P }}' }\n", "echo").services).unwrap_err().contains("not known before the run"));
     // the official image reads no password, and one more flag is one of the server

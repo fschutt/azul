@@ -90,8 +90,15 @@ command = ["valkey-server"]
 alias = { "redis-cli" = "valkey-cli", "redis-server" = "valkey-server" }
 
 [[image]]
-match = ["postgres", "postgis/postgis", "pgvector/pgvector", "bitnami/postgresql", "timescale/timescaledb*"]
-refused = "the store has no PostgreSQL server yet (its processes share memory across a fork)"
+match = ["postgres", "bitnami/postgresql"]
+tools = ["postgresql"]
+version = "18"
+first = "postgres"
+command = ["postgres"]
+
+[[image]]
+match = ["postgis/postgis", "pgvector/pgvector", "timescale/timescaledb*"]
+refused = "the store has no PostgreSQL with this extension"
 
 [[image]]
 match = ["mysql", "mariadb", "percona", "bitnami/mysql", "bitnami/mariadb"]

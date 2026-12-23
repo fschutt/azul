@@ -242,8 +242,8 @@ fn a_note_reaches_the_result_and_a_job_container_sets_up_the_shell() {
     assert_eq!(take_lines(&work, NOTES), ["python:3.9 runs as python 3.13"]);
     assert!(take_lines(&work, NOTES).is_empty());
     // a refusal is written down, however the script hides its code; a run that is fine writes nothing
-    let line = "the image postgres is not run: the store has no PostgreSQL server yet (its processes share memory across a fork)";
-    for script in ["if docker run postgres true; then echo ok; else echo no; fi", "docker run postgres true || true", "echo \"x $(docker run postgres true)\"", "docker run postgres true | cat"] {
+    let line = "the image mariadb is not run: the store has no MariaDB server yet";
+    for script in ["if docker run mariadb true; then echo ok; else echo no; fi", "docker run mariadb true || true", "echo \"x $(docker run mariadb true)\"", "docker run mariadb true | cat"] {
         assert_eq!(said(&bash(&root, &table, "", script)).0, Some(0), "{script}");
         assert_eq!(take_lines(&work, REFUSED), [line], "{script}");
     }
@@ -255,7 +255,7 @@ fn a_note_reaches_the_result_and_a_job_container_sets_up_the_shell() {
     let set_up = format!("azci_docker_job 'node:24' '-v' './x:{at}/x' '-e' 'K=a b' '--cpus' '2' || exit 125");
     let (code, out, err) = said(&bash(&root, &table, &set_up, &format!("echo \"$K\"; ls -d {at}/x\n")));
     assert_eq!((code, out), (Some(0), format!("a b\n{at}/x\n")), "{err}");
-    assert_eq!(said(&bash(&root, &table, "azci_docker_job 'postgres' || exit 125", "true\n")).0, Some(125));
+    assert_eq!(said(&bash(&root, &table, "azci_docker_job 'mariadb' || exit 125", "true\n")).0, Some(125));
 }
 
 #[test]
