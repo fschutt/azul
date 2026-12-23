@@ -462,7 +462,14 @@ impl ScopeText {
     /// The blocks read one after the other, each with what it reads: the text is these with a line break between two.
     #[cfg(feature = "a11y")]
     pub(crate) fn paragraphs(&self) -> Vec<Paragraph<'_>> {
-        self.blocks.iter().filter(|entry| !entry.nested).map(|entry| Paragraph { entry }).collect()
+        self.blocks
+            .iter()
+            .filter(|entry| !entry.nested)
+            .map(|entry| {
+                let end = entry.start.0 + entry.hi.saturating_sub(entry.lo);
+                Paragraph { entry, text: self.text.get(entry.start.0..end).unwrap_or_default() }
+            })
+            .collect()
     }
 
     /// Read `lo..hi` of `block`'s flat text after the text so far, one
@@ -546,6 +553,8 @@ impl ScopeText {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Paragraph<'s> {
     entry: &'s ScopeEntry,
+    /// Its part of the scope's text.
+    text: &'s str,
 }
 
 #[cfg(feature = "a11y")]
@@ -554,8 +563,8 @@ impl<'s> Paragraph<'s> {
         self.entry.block
     }
 
-    pub(crate) fn text(self) -> &'s str {
-        self.entry.content.flat_text().get(self.entry.lo..self.entry.hi).unwrap_or_default()
+    pub(crate) const fn text(self) -> &'s str {
+        self.text
     }
 
     /// From its first caret to its last.
