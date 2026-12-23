@@ -1,15 +1,13 @@
-//! WordPress on the database of the relay and with the mail of the owner, without a change of its files. PHP reads one more file before each script
-//! (`auto_prepend_file`): it defines `DB_HOST`, `DB_NAME`, `DB_USER` and `DB_PASSWORD` before `wp-config.php` does, and a constant that is
-//! defined keeps its value. `DB_ENGINE = mysql` tells the SQLite plugin, where a site has it, to step aside. The same file leads `wp_mail` to
-//! the mail door, and says at the pages for updates that an update is a new version. It stands beside the
-//! secrets of the app, so it is written new at each start and is part of no version.
+//! What every PHP app gets besides its environment. PHP reads one more file before each script (`auto_prepend_file`): it makes `mail()` go
+//! to the mail door, and opens the addresses of the hosts that the version may reach through their proxy. It stands beside the secrets of the
+//! app, so it is written new at each start and is part of no version. Then it reads the file that the version itself names there.
 //!
-//! Every app gets `AZL_DB_HOST`, `AZL_DB_NAME`, `AZL_DB_USER` and the secret `AZL_DB_PASSWORD`, whatever it is written in; this module is
-//! for the one that is known.
+//! This module knows no app by its name. What one app needs besides (the constants with the database, say) is a file of its version that
+//! comes from its template, and `run.processes` says whether several of its processes may work at once.
 //!
 //! [`tuned`] gives every PHP app what a server needs. PHP keeps the files that it compiled in a cache of fixed size, and when that is full it
 //! compiles the rest again at each page (a shop with 21 plugins needs 180 MB for 5,900 files, PHP takes 128 by itself). The engine takes the
-//! whole cache at the start, used or not, so it begins with 128 MB and grows only when it is full: the file of the database says so in the
+//! whole cache at the start, used or not, so it begins with 128 MB and grows only when it is full: the file of the runner says so in the
 //! answer to the health check ([`FULL_HEADER`]), [`grow`] writes down the next size for the version, and the app starts again with it.
 //! `open_basedir` goes when its list lets PHP into every folder that the sandbox shows the app, the secrets too: then it only repeats the
 //! border of the sandbox, and PHP keeps no resolved path as long as it is set. A narrower list stays as it is, and so does all that a settings
@@ -40,39 +38,30 @@ const CACHE_MB: (u64, u64) = (128, 512);
 /// The most bytes read of a settings file of PHP.
 const MAX_INI: u64 = 256 * 1024;
 
-/// Whether the version holds WordPress: in its root, or one folder down.
-#[must_use]
-pub fn is_wordpress(tree: &Path) -> bool {
-    let here = |dir: &Path| dir.join("wp-load.php").is_file() && dir.join("wp-includes/version.php").is_file();
-    here(tree) || fs::read_dir(tree).into_iter().flatten().flatten().take(200).any(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()) && here(&entry.path()))
-}
-
 /// Whether the program of the version is PHP.
 fn runs_php(plan: &Plan) -> bool {
     plan.run.command.first().is_some_and(|word| word == "php")
 }
 
-/// Whether the plugins and themes are the ones of the version: no folder of them is one that the site keeps, where WordPress could write.
-fn has_fixed_program(plan: &Plan) -> bool {
-    let kept = |guest: &str| ["wp-content", "plugins", "themes"].iter().any(|name| Path::new(guest).ends_with(name));
-    !plan.run.mounts.iter().any(|mount| matches!(mount.source, MountSource::Persist { .. }) && kept(&mount.guest))
-}
-
 /// The folder of the PHP sessions as the guest sees it, for an app with workers: the next request of a visitor may go to another one.
 pub static SESSIONS: &str = "/run/sessions";
 
-/// Whether several processes of this version may work at the same moment. WordPress on the database of the relay keeps nothing in a file that
-/// two of them write, and each of them finds the PHP sessions of the others; the engine has no file locks, so an app on a SQLite file has one
-/// process, and any other app has the one it was made for.
+/// Whether several processes of this version may work at the same moment. The version says that nothing is lost when two of them do
+/// (`run.processes`), and two things are looked at here: it is on the database of the relay, and each process finds the PHP sessions of the
+/// others. The engine has no file locks, so an app on a SQLite file, and one that says nothing, has one process.
 #[must_use]
 pub fn may_have_workers(plan: &Plan) -> bool {
-    // An app without a relay has the file of the runner as well, for its mail.
-    plan.relay.is_some()
-        && prepend_for(plan).is_some()
-        && match settings(&plan.run.command, plan).map(|found| found.sessions(plan)) {
-            Some(Sessions::InTheirFolder | Sessions::WhereTheVersionSays) => true,
-            Some(Sessions::OfEachProcess) | None => false,
+    match plan.run.processes {
+        Processes::One => false,
+        Processes::Several => {
+            plan.relay.is_some()
+                && runs_php(plan)
+                && match settings(&plan.run.command, plan).map(|found| found.sessions(plan)) {
+                    Some(Sessions::InTheirFolder | Sessions::WhereTheVersionSays) => true,
+                    Some(Sessions::OfEachProcess) | None => false,
+                }
         }
+    }
 }
 
 /// Where the PHP sessions of an app are.
@@ -94,54 +83,31 @@ pub fn is_from_a_person(request: &crate::http::Request) -> bool {
         || request.headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("cookie")).flat_map(|(_, value)| value.split(';')).any(|cookie| PEOPLE.iter().any(|name| cookie.trim_start().starts_with(name)))
 }
 
-/// The file for this version; `None` for an app that is not WordPress, and for one that has no way out of its sandbox.
+/// The file for this version; `None` for an app that is not PHP, and for one that has no way out of its sandbox.
 #[must_use]
 pub fn prepend_for(plan: &Plan) -> Option<String> {
-    if (plan.relay.is_none() && plan.outside.is_none()) || !runs_php(plan) || !is_wordpress(&plan.tree) {
+    if (plan.relay.is_none() && plan.outside.is_none()) || !runs_php(plan) {
         return None;
     }
     let mut text = HEAD.to_string();
     let has_hosts = plan.outside.as_ref().is_some_and(|outside| outside.hosts.is_some());
-    let parts = [plan.relay.is_some().then_some(DATABASE), plan.outside.is_some().then_some(MAIL), has_hosts.then_some(HOSTS), has_fixed_program(plan).then_some(PROGRAM)];
-    for part in parts.into_iter().flatten() {
+    for part in [plan.outside.is_some().then_some(MAIL), has_hosts.then_some(HOSTS)].into_iter().flatten() {
         text.push_str(part.trim_start_matches("<?php\n"));
     }
     let chain = settings(&plan.run.command, plan).unwrap_or_default().prepend.filter(|path| !path.contains(['\'', '\\'])).map_or_else(String::new, |path| format!("require '{path}';\n"));
     Some(format!("{text}{chain}"))
 }
 
-static MAIL: &str = include_str!("wordpress_mail.php");
-static HOSTS: &str = include_str!("wordpress_hosts.php");
-static PROGRAM: &str = include_str!("wordpress_program.php");
+static MAIL: &str = include_str!("php_mail.php");
+static HOSTS: &str = include_str!("php_hosts.php");
 
 static HEAD: &str = r"<?php
-// Written by the app runner for this start. A constant that is defined here keeps its value: it stands before the one of wp-config.php.
+// Written by the app runner for this start.
 (static function (): void {
     if (isset($_SERVER['HTTP_X_AZRUN_PROBE']) && function_exists('opcache_get_status') && ($cache = @opcache_get_status(false))) {
         if ($cache['cache_full']) {
             header('X-Azrun-Cache: full');
         }
-    }
-    // wp-config.php defines the same names again, and PHP warns about each at every request. Every other message goes its usual way.
-    set_error_handler(static function (int $level, string $text): bool {
-        return preg_match('/^Constant (DB_(ENGINE|HOST|NAME|USER|PASSWORD)|DISALLOW_FILE_MODS|AUTOMATIC_UPDATER_DISABLED|WP_AUTO_UPDATE_CORE|WP_PROXY_(HOST|PORT|USERNAME|PASSWORD|BYPASS_HOSTS)|WP_HTTP_BLOCK_EXTERNAL|WP_ACCESSIBLE_HOSTS) already defined/', $text) === 1;
-    }, E_WARNING | E_NOTICE);
-})();
-";
-
-static DATABASE: &str = r"// The database of the site is behind the relay of the proxy.
-(static function (): void {
-    $password = @file_get_contents('/run/secrets/AZL_DB_PASSWORD');
-    $values = [
-        'DB_ENGINE' => 'mysql',
-        'DB_HOST' => (string) getenv('AZL_DB_HOST'),
-        'DB_NAME' => (string) getenv('AZL_DB_NAME'),
-        // A page that is made for everybody gets the kept answers of the relay, and a request that has a name there the ones that were asked for it.
-        'DB_USER' => (string) getenv('AZL_DB_USER') . (($_SERVER['HTTP_X_AZPROXY_EVERYBODY'] ?? '') === '1' ? '.e' : (preg_match('/^[0-9a-f]{20}$/D', $_SERVER['HTTP_X_AZPROXY_AHEAD'] ?? '') === 1 ? '.' . $_SERVER['HTTP_X_AZPROXY_AHEAD'] : '')),
-        'DB_PASSWORD' => $password === false ? (string) getenv('AZL_DB_PASSWORD') : trim($password),
-    ];
-    foreach ($values as $name => $value) {
-        defined($name) || define($name, $value);
     }
 })();
 ";
