@@ -445,11 +445,13 @@ pub fn take_with_memory(store: &Store, limits: &Limits, shared: &Shared, memory:
             _ => return Some(waiting_note(&missing)),
         }
     }
-    // A record can come before its version, so what [`crate::control`] asks is asked again here.
-    if let Some(new) = split.as_ref().map(|split| &split.new).or(live.as_ref()).filter(|new| shared.get().is_none_or(|have| have.root != new.root)) {
-        match crate::app_database::holds(store, new.meta.as_deref()) {
+    // A record can come before its version, so what [`crate::control`] asks is asked again here: of both versions of a share, because this server may
+    // never have had the one for the rest of the visitors.
+    let is_new_here = |site: &&Arc<Site>| shared.get().is_none_or(|have| have.root != site.root);
+    for site in split.iter().map(|split| &split.new).chain(&live).filter(is_new_here) {
+        match crate::app_database::holds(store, site.meta.as_deref()) {
             Holds::Nothing => {}
-            holds @ Holds::NoAddress { .. } => return Some(format!("version {} is not live: {holds}", new.version)),
+            holds @ Holds::NoAddress { .. } => return Some(format!("version {} is not live: {holds}", site.version)),
         }
     }
     if let Some(site) = &live {

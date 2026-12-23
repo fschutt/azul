@@ -1,0 +1,14 @@
+2 1
+24 name int date real not_null primary_key auto_increment
+1O'Neil
+2Ada
+bool(false)
+Ada 80.5 1
+O'Neil same
+bool(false)
+int(1146)
+bool(true)
+one link
+bool(true)
+bool(false)
+bool(true)

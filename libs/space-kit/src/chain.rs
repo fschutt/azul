@@ -23,6 +23,8 @@
 //! | `seen` | nothing: the chain has an entry from after a removal | here: a manager, an owner |
 //! | `arrived` | files that landed in the moment somebody's right to send ended, each with the hash of its bytes | here: a manager |
 //! | `taken` | the notes of these files are used up: they are in the space, are held, are not there, or may not come in | here: a manager |
+//! | `never` | the files with these hashes, lines and keys of a document, name what never was | here: who writes in the space, an owner |
+//! | `link` | a permission link to one document (`documents`): its public key, the document, the right, the end | here: who shares in the space, for a document that was begun |
 //! | `link_end` | a link that takes files takes none any more, but those it names with their hash | here: who writes in the space. It counts when a manager or the maker of the link signed it |
 //! | `logs` | these logs begin, or were there in version 1. A line of a log is judged as of this entry at least | here: who writes in the space |
 //! | `accept` | some lines of a log are gone for good: it goes on with those that are there | here: an owner |
@@ -48,6 +50,7 @@ use azul_storage::{Drive, DriveError};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    documents::{Right, DOCUMENT_LINKS_MAX},
     keys::{id16, policy, PublicKeys, SecretKeys},
     people::{Device, People, PeopleOp, Rank},
     places::{self, is_newer, Act, Behind, Fork, Kept, Loose, Mended, Places, Settles, Side, Step, Two, Unmended, HEAVIEST},
@@ -81,6 +84,23 @@ pub(crate) enum ChainOp {
     /// The log in the folder `log` goes on with what lies there up to the place `number`, which has the running hash `hash` then. `gone`: the places
     /// where nothing lies, each from and to. Whatever comes to lie there does not count.
     Accept { log: String, number: u64, hash: String, gone: Vec<(u64, u64)> },
+    /// The lines and keys in these files, of a document, name a state of this chain, or a key, that never was.
+    Never { files: Vec<String> },
+    /// A permission link to one document: whoever holds its secret may do `right` there (`documents`). `keys`: its
+    /// public keys. `until`: when it is to end, in seconds since 1970; 0: when somebody ends it.
+    Link { link: String, doc: String, keys: PublicKeys, right: String, until: u64 },
+}
+
+/// A permission link, as the chain says it.
+#[derive(Clone, Debug)]
+pub(crate) struct Door {
+    pub(crate) doc: String,
+    pub(crate) keys: PublicKeys,
+    pub(crate) right: String,
+    pub(crate) until: u64,
+    /// Who made it, and with which entry.
+    pub(crate) by: MemberId,
+    pub(crate) seq: u64,
 }
 
 /// The most holes of a log that goes on with what lies there.
@@ -168,6 +188,8 @@ pub(crate) struct Done {
     pub(crate) seq: u64,
     pub(crate) at: u64,
     pub(crate) by: MemberId,
+    /// How many entries the people log had when it was signed.
+    pub(crate) people: u64,
     pub(crate) what: ChainOp,
 }
 
@@ -228,6 +250,10 @@ pub(crate) struct Chain {
     accepted: BTreeMap<String, Accepted>,
     /// How many entries there were with the newest one that took a role from somebody, or a part of it; 0 without one.
     pub(crate) lost: u64,
+    /// The files of documents that name what never was, each with the number of entries there were.
+    never: BTreeMap<String, u64>,
+    /// The permission links to documents, by their ids.
+    pub(crate) doors: BTreeMap<String, Door>,
 }
 
 /// A log that goes on with what lies there.
@@ -369,7 +395,7 @@ fn to_op(key: &str, op: &ChainOp) -> Result<Option<SpaceOp>> {
             key_id: KeyId::from_bytes(unhex::<32>(key, commitment)?),
             reason: why.parse::<RekeyReason>().map_err(|_| corrupt(key, format!("\"{why}\" is no reason")))?,
         },
-        ChainOp::Sealed { .. } | ChainOp::Seen | ChainOp::Arrived { .. } | ChainOp::Taken { .. } | ChainOp::LinkEnd { .. } | ChainOp::Logs { .. } | ChainOp::Accept { .. } => return Ok(None),
+        ChainOp::Sealed { .. } | ChainOp::Seen | ChainOp::Arrived { .. } | ChainOp::Taken { .. } | ChainOp::LinkEnd { .. } | ChainOp::Logs { .. } | ChainOp::Accept { .. } | ChainOp::Never { .. } | ChainOp::Link { .. } => return Ok(None),
     }))
 }
 
@@ -460,6 +486,8 @@ impl Chain {
             arrived: BTreeMap::new(),
             notes: 0,
             link_ends: BTreeMap::new(),
+            never: BTreeMap::new(),
+            doors: BTreeMap::new(),
             logs: BTreeMap::new(),
             has_noted_logs: false,
             made: 0,
@@ -554,6 +582,9 @@ impl Chain {
                         let given = given.parse().map_or(0, |given| weight(given) + 1);
                         if given < role(&member) { (Some(member), None) } else { (None, Some(member).filter(|member| given > role(member))) }
                     }
+                    // (The word before the id: whoever makes a link gives it its id, and it could be that of a member.)
+                    ChainOp::Link { link, .. } => (None, Some(format!("link {link}"))),
+                    ChainOp::LinkEnd { link, .. } => (Some(format!("link {link}")), None),
                     _ => (None, None),
                 };
                 let is_member = people.is_member(&member, people.next);
@@ -578,7 +609,7 @@ impl Chain {
             disputed: Settles::Highest,
             key: own.epoch(),
             has_first: false,
-            grade: u8::from(own.lost > two.first),
+            grade: u8::from(own.lost > two.first || own.doors.keys().any(|link| own.door_ended(link, own.next) && !two.before.door_ended(link, two.first))),
             hash: Hash32::ZERO,
         };
         [side(&mine, two.mine, &theirs), side(&theirs, two.theirs, &mine)]
@@ -622,6 +653,11 @@ impl Chain {
             Some(role) if shares(role) => 1,
             _ => 0,
         }
+    }
+
+    /// Where the next entry will be; `None`: there is more to look at than that.
+    pub(crate) fn next_key(&self) -> Option<String> {
+        (self.fork.is_none() && self.behind.is_none()).then(|| Chain::key_of(&self.space, self.next))
     }
 
     /// Reads the entries that came since. One request when there are none.
@@ -805,7 +841,7 @@ impl Chain {
                 Err(e) if seq == 0 => return Err(e),
                 Err(e) => Some(e),
                 Ok(()) => {
-                    self.done.push(Done { seq, at, by: who.member, what });
+                    self.done.push(Done { seq, at, by: who.member, people: view.len, what });
                     None
                 }
             },
@@ -903,6 +939,16 @@ impl Chain {
                 let hash = Hash32::from_bytes(unhex::<32>(key, hash).unwrap_or_default());
                 self.accepted.insert(log.clone(), Accepted { seq: self.next, number: *number, hash, gone: gone.clone() });
             }
+            ChainOp::Never { files } => {
+                for file in files {
+                    self.never.entry(file.clone()).or_insert(self.next);
+                }
+            }
+            ChainOp::Link { link, doc, keys, right, until } => {
+                let (doc, keys, right) = (doc.clone(), keys.clone(), right.clone());
+                let door = Door { doc, keys, right, until: *until, by: who.member, seq: self.next };
+                self.doors.insert(link.clone(), door);
+            }
             _ => {}
         }
         Ok(())
@@ -960,6 +1006,12 @@ impl Chain {
                 }
                 Ok(())
             }
+            ChainOp::Never { files } if who.account_role == AccountRole::Owner || self.role(&who.member).is_some_and(shares) => {
+                if files.is_empty() || files.len() > places::LOOKED_AT_MAX || files.iter().any(|file| unhex::<32>(key, file).is_err()) {
+                    return Err(corrupt(key, "it names files as nobody does"));
+                }
+                Ok(())
+            }
             ChainOp::Arrived { boxes, people, before, .. } => {
                 if boxes.is_empty() || !self.may_note(key, boxes) || *people > view.len || *before > self.next {
                     return Err(corrupt(key, "it notes files as nobody does"));
@@ -978,6 +1030,16 @@ impl Chain {
             ChainOp::LinkEnd { link, boxes } if self.role(&who.member).is_some_and(shares) => {
                 if link.len() > LINK_ID_MAX || !self.may_note(key, boxes) {
                     return Err(corrupt(key, "it ends a link as nobody does"));
+                }
+                Ok(())
+            }
+            ChainOp::Link { link, doc, keys, right, .. } if self.role(&who.member).is_some_and(shares) => {
+                let is_named = unhex::<16>(key, link).is_ok() && self.logs.contains_key(doc) && keys.id().is_ok();
+                // (An id is used once, or the end of a link could be undone.)
+                let is_new = !self.doors.contains_key(link) && !self.link_ends.contains_key(link);
+                let open = self.doors.iter().filter(|(id, _)| !self.door_ended(id, self.next)).count();
+                if !is_named || !is_new || Right::of_word(right).is_none() || open >= DOCUMENT_LINKS_MAX {
+                    return Err(corrupt(key, "it makes a link as nobody does"));
                 }
                 Ok(())
             }
@@ -1185,8 +1247,13 @@ impl Chain {
         self.accepted.get(log).cloned()
     }
 
+    /// Whether a signed entry says that the file with these bytes names a state of this chain, with `named` entries, that never was.
+    pub(crate) fn never_was(&self, bytes: &[u8], named: u64) -> bool {
+        !self.never.is_empty() && self.never.get(&places::file_hash(bytes)).is_some_and(|there_were| named > *there_were)
+    }
+
     /// The entries that hold among the first `len` places.
-    fn done_before(&self, len: u64) -> &[Done] {
+    pub(crate) fn done_before(&self, len: u64) -> &[Done] {
         self.done.get(..self.done.partition_point(|done| done.seq < len)).unwrap_or(&[])
     }
 
@@ -1325,6 +1392,12 @@ impl Chain {
     /// Whether the link had ended so when the chain had `len` entries.
     pub(crate) fn link_ended(&self, link: &str, maker: &MemberId, len: u64) -> bool {
         self.link_end(link, maker).is_some_and(|end| end.chain < len)
+    }
+
+    /// Whether a permission link had ended when the chain had `len` entries. Everybody who shares here may end one,
+    /// whoever made it (`own_entry` lets nobody else).
+    pub(crate) fn door_ended(&self, link: &str, len: u64) -> bool {
+        self.link_ends.get(link).is_some_and(|ends| ends.iter().any(|end| end.as_of.chain < len))
     }
 
     /// Where the role of a member that has none any more ended.

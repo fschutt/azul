@@ -175,7 +175,7 @@ pub use state::StateDir;
 pub use store::RemoteStore;
 pub use token::{
     host_files, host_folder, page_is, pay_page, provider_policy, Ban, BlindSignatures, Charge, Checkout, CheckoutFor, CheckoutStatus,
-    CheckoutVia, ClaimedFamily, DriveKey, DriveStatus, FoundDrive, HostFiles, HostKey, IssueAnswer, OptionsQuery, OrderFor,
+    CheckoutVia, ClaimedFamily, DriveKey, DriveStatus, FoundDrive, HostFiles, HostKey, IssueAnswer, LinkTicket, OptionsQuery, OrderFor,
     PriceChanged, ProofAnswer, Quote, RecoveryKeyInfo, RecoveryLockdown, Refusal, Tier, TierNews,
     Tiers, TokenError, TokenServer, VoucherRedeemed,
 };

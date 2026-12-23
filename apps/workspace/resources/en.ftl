@@ -1511,6 +1511,7 @@ azworkspace-sync-code-waiting = The backup program waits for its rules or its st
 azworkspace-sync-code-large = A message is too large for the storage. It stays on the server.
 azworkspace-sync-code-unproven = The storage does not prove what it stored. Switch the bucket to SSE-S3 encryption.
 azworkspace-sync-code-unsupported = This storage cannot protect a copy from being written over. Use another storage.
+azworkspace-sync-code-trust = The server cannot read its list of blocked certificate authorities, so it connects to nobody.
 azworkspace-sync-code-stopped = The backup program is not running.
 azworkspace-sync-code-other = The backup program reports { $code }.
 # The signing service for Domain Connect links
@@ -3629,6 +3630,12 @@ azworkspace-pages-look-none = No network has a server to look at yet.
 azworkspace-pages-looked = Last checked { $ago }
 azworkspace-pages-report-none = Not checked yet
 azworkspace-pages-report-down = does not answer
+azworkspace-pages-trouble-app = The app does not answer: { $note }
+azworkspace-pages-trouble-database = The database cannot be reached: { $note }
+azworkspace-pages-trouble-sign-in = The page is closed, its sign-in has no valid settings: { $note }
+azworkspace-pages-trouble-functions = The server functions do not run: { $note }
+azworkspace-pages-trouble-job = The job { $name } did not end well: { $note }
+azworkspace-pages-trouble-site = { $note }
 azworkspace-pages-report-live = serves { $version }
 azworkspace-pages-report-staged = waiting: { $versions }
 azworkspace-pages-report-rollout = { $version } at { $percent } %
@@ -3851,6 +3858,7 @@ azworkspace-recovery-enter = Use recovery code
 azworkspace-recovery-go = Get everything back
 azworkspace-recovery-no-code = This is no recovery code. It has 52 letters and digits.
 azworkspace-recovery-other-code = This code is of another workspace, or an older one.
+azworkspace-recovery-foreign = This file was not made with your recovery code.
 azworkspace-recovery-none-here = There is no recovery file in this folder.
 azworkspace-recovery-not-read = Could not read { $path }. It was left as it is.
 azworkspace-recovery-failed = The recovery code could not be used ({ $why }).
@@ -3898,7 +3906,7 @@ azworkspace-team-place-taken = This folder already has a shared workspace. Ask f
 azworkspace-team-place-unfit = A workspace cannot be shared there ({ $why }).
 azworkspace-team-failed = The shared workspace could not be read ({ $why }).
 azworkspace-team-put-back = The shared list on the drive was repaired. Some changes may be missing.
-azworkspace-team-older-here = This computer had an older version of the workspace. It now has the current one.
+azworkspace-team-other-state = This computer had another version of the workspace. It now has the current one. Please check your last changes.
 azworkspace-team-code-bad = This code does not work ({ $why }).
 azworkspace-team-not-expected = { $address } is not in the list, or is in already.
 azworkspace-team-not-read = Could not read { $path }. Nothing is changed until it can be read.
@@ -3932,6 +3940,39 @@ azworkspace-team-damaged = Data is missing from the shared list, or was replaced
 azworkspace-team-undecided = There are two versions of the shared list that contradict each other ({ $why }). An owner has to make a change to resolve this.
 azworkspace-team-stranger = { $address } can open the workspace but is not in its list. If this does not change, remove this person.
 azworkspace-team-news = { $all }
+azworkspace-copy-title = Workspace copy
+azworkspace-copy-what = The code needs a copy of the workspace folder as well. Save one now, in one file that only the code opens, and keep it somewhere else than on this computer.
+azworkspace-copy-save = Save copy
+azworkspace-copy-folder = Folder
+azworkspace-copy-folder-placeholder = Drive or stick
+azworkspace-copy-no-folder = Choose a folder for the copy.
+azworkspace-copy-saved = Saved as { $path }. It opens with the code of today. Servers and keys that come later need a new copy.{ $shared ->
+        [yes] { " " }It comes back as a workspace of your own, not as the shared one.
+       *[no] { "" }
+    }
+azworkspace-copy-saved-without = Saved as { $path }. It opens with the code of today. These files are not in it: { $files }. Servers and keys that come later need a new copy.{ $shared ->
+        [yes] { " " }It comes back as a workspace of your own, not as the shared one.
+       *[no] { "" }
+    }
+azworkspace-copy-back = The workspace is back.{ $stays ->
+        [none] { "" }
+       *[other] { " " }AzCI has secrets of its own on this computer, so those of the copy were left out: { $stays }.
+    }{ $aside ->
+        [none] { "" }
+       *[other] { " " }What was here before is kept in the same folder: { $aside }.
+    }{ $keys ->
+        [none] { "" }
+       *[other] { " " }These keys did not come back: { $keys }.
+    }
+azworkspace-copy-no-workspace = There is nothing in this workspace yet.
+azworkspace-copy-bring = Restore workspace
+azworkspace-copy-file = File with copy
+azworkspace-copy-file-placeholder = AzWorkspace.azworkspace
+azworkspace-copy-not-one = { $path } is no copy of a workspace, or one of a newer version.
+azworkspace-copy-order-here = This computer has an order of its own in { $path }. Nothing was changed.
+azworkspace-copy-not-empty = There is a workspace in { $path } already. Nothing was changed.
+azworkspace-copy-failed = The copy could not be used ({ $why }).
+azworkspace-busy-copy = Saving copy
 azworkspace-not-allowed = Only admins and owners of the workspace may do this.
 
 ## SSH keys (ws_sshkeys.rs, ws_sshkeys_ui.rs, ws_sshagent.rs, ws_sshagent_ui.rs)

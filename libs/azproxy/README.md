@@ -46,6 +46,13 @@ version reads the end.
 form. It opens with the owner key, keeps the site id and the publisher, and takes the version above the old one and above every
 build of the host. A proxy refuses the first form with the code `sdt-old-form` and this command.
 
+`package REPO [FILE.sdt] --site HOST` takes a folder without `azproxy.json`: the repository of a PHP site. It knows WordPress, Drupal,
+Joomla, phpBB, Laravel, Symfony, other composer apps and PHP files without a framework (`src/package/frameworks.rs` has a row for each),
+and writes `REPO/.azproxy/`: the report, an `azproxy.json` to edit, and the build. Nothing in the repository is run or changed. The build runs on
+PHP 8.3: code for PHP 4, 5 and 7 is changed where PHP 8 no longer reads it (`src/package/legacy.rs` has the table), the functions
+that PHP took away come with it (`compat/azl-compat.php`), and what answers in another way is listed with file and line in
+`.azproxy/php-review.md`. `compat/check-corpus.sh AZPROXY PHP...` runs a corpus of old idioms before and after.
+
 ## Sites
 
 A proxy serves many sites, each by its host (`pages.example.org`). Every site has a folder of its own:
@@ -287,8 +294,15 @@ so and the same command finishes it.
 * `install --network` brings the sites of the network to the new server (`bring.rs`), one line for each: a site that follows
   a public link follows it there too; a site deployed as a file gets the build of this computer (`builds/HOST.sdt`) when that
   build is the version that is live on the other servers, in the same mode; a site whose certificate came from Let's Encrypt
-  gets its own order there. A site whose build here is not the live one is named and left out, so the new server never shows a
-  version the others do not. The `deploy` line is printed only for a network with no site.
+  gets its own order there. A site that this computer deployed to the network and whose live build it does not have comes to the new
+  server from the others (next point); any other one is named and left out, so the new server never shows a version the others do not.
+  The `deploy` line is printed only for a network with no site.
+* A server that was off during a deploy, or joins later, takes the sites of its network from the others (`netsite.rs`). `deploy --network`
+  signs a short text for each site: its host, the key that signs its versions, its mode, whether only some visitors see it, and the build
+  that was approved. A server keeps the texts (`<state>/network-sites/NETWORK/HOST.txt`), makes each site it does not have and takes the highest
+  version the others show. `site remove --network` signs that the site is gone, and a server that was off removes it then. A site given to
+  one server with `--proxy` stays there. The key of a certificate does not go from server to server: `azproxy cert HOST --network NAME`
+  gives it to all of them.
 * `--dns NAME` gives the network a name in DNS (`dns/NETWORK`, kept once): an address record for each address of each server,
   so a browser that finds one address dead tries the next. After every `install --network` and `remove` a line names the
   records the name has to have (not proxied, TTL 300). With `--token - < FILE` the records are written at Cloudflare (the token

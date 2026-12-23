@@ -1,0 +1,4 @@
+float(1.5)
+float(2)
+bool(true)
+bool(false)

@@ -645,9 +645,9 @@ pub struct Workspace {
     /// Who holds what, the access that is being taken away and what is still open. Left out while it holds nothing.
     #[serde(default, skip_serializing_if = "crate::access::Book::is_empty")]
     pub access: crate::access::Book,
-    /// Up to which line of the signed list ([`crate::team::Team::read`]) this has what the others changed. A file that says less than the list
-    /// beside it comes out of a backup, or was written by a version that knows no list: nobody took away what is missing in it. Left out while
-    /// one person has the workspace.
+    /// Up to which line of the signed list ([`crate::team::Team::read`]) this has what the others changed. When it says another line than the
+    /// list beside it, one of the two files comes out of a backup, or was not saved with the other one: nobody took away what is missing in it.
+    /// Left out while one person has the workspace.
     #[serde(default, skip_serializing_if = "is_first")]
     pub list_read: u64,
 }
@@ -1087,6 +1087,15 @@ impl Workspace {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.servers.is_empty() && self.domains.is_empty() && self.people.is_empty()
+    }
+
+    /// Whether there is nothing in it that anybody would miss: a copy of a workspace may take its place ([`crate::recovery_copy`]).
+    #[must_use]
+    pub fn has_nothing(&self) -> bool {
+        // the timer writes the day of its last look into every workspace
+        let has_no_access = crate::access::Book { day: 0, ..self.access.clone() }.is_empty() && self.groups == Groups::default() && self.ssh.is_empty();
+        let has_no_service = self.pages.list.is_empty() && self.networks.list.is_empty() && self.databases.is_empty() && self.drive.is_empty() && self.runners == Runners::default();
+        self.is_empty() && has_no_access && has_no_service
     }
 }
 

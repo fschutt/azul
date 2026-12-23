@@ -1996,6 +1996,7 @@ dependencies = [
  "azlin-importer",
  "azlin-pim",
  "azlin-storage",
+ "azlin-together-ui",
  "azul-dll",
  "chrono",
  "ctor",
@@ -2615,6 +2616,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-together"
+version = "0.1.0"
+dependencies = [
+ "azlin-doc-sync",
+ "azlin-room-core",
+ "azlin-space-kit",
+ "azlin-storage",
+ "iroh",
+ "tokio",
+]
+
+[[package]]
+name = "azlin-together-ui"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit",
+ "azlin-room-core",
+ "azlin-space-kit",
+ "azlin-storage",
+ "azlin-storage-azul",
+ "azlin-together",
+ "azul-dll",
+ "iroh-base",
+ "iroh-tickets",
+]
+
+[[package]]
 name = "azlin-trust"
 version = "0.1.0"
 dependencies = [
@@ -2754,6 +2782,9 @@ dependencies = [
  "azlin-appkit",
  "azlin-office-core",
  "azlin-storage",
+ "azlin-storage-azul",
+ "azlin-together",
+ "azlin-together-ui",
  "azul-dll",
  "ctor",
  "serde",

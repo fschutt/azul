@@ -296,6 +296,12 @@ struct Header {
     signer: [u8; 32],
 }
 
+/// What the owner wrote about the version in `dir`, without a look at its files; `None` for one that does not load.
+#[must_use]
+pub fn meta_of(dir: &Path) -> Option<SiteMeta> {
+    read_header(dir).ok().map(|header| header.meta)
+}
+
 /// Reads `sdt.toml` and the marker of the version in `dir`.
 ///
 /// # Errors
@@ -648,6 +654,12 @@ impl Site {
     #[must_use]
     pub fn always(&self) -> &[(String, String)] {
         self.rules.as_ref().map_or(&[], |rules| rules.always())
+    }
+
+    /// The rules of the version, for its limits; `None` for one that came without an `azproxy.json`.
+    #[must_use]
+    pub fn rules(&self) -> Option<&Arc<Rules>> {
+        self.rules.as_ref()
     }
 
     /// Whether `request_path` is one of `[routes] preview_only`: denied unless the visitor holds a preview link.

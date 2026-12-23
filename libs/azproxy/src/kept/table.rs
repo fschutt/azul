@@ -109,6 +109,8 @@ pub struct View {
     pub ports: Arc<Ports>,
     /// Which paths everybody may see; `None` when all are open.
     pub gate: Option<super::Gate>,
+    /// The rules of the version when they limit how often a path may be asked for: such a request is counted before anything answers it.
+    pub counted: Option<Arc<crate::edge::Rules>>,
     /// Whether every visitor gets the same version now: no share of two versions and no preview is on.
     pub open: bool,
 }
@@ -121,6 +123,9 @@ impl View {
             return None;
         }
         if self.gate.as_ref().is_some_and(|gate| !gate(ask.path)) {
+            return None;
+        }
+        if self.counted.as_ref().is_some_and(|rules| rules.is_counted(if ask.head_only { "HEAD" } else { "GET" }, ask.path)) {
             return None;
         }
         if let Some(file) = self.files.get(ask.path) {

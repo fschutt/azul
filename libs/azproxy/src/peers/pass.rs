@@ -362,7 +362,7 @@ fn try_there<R: BufRead>(hub: &Arc<Hub>, peer: &Arc<Peer>, app: &str, version: O
     match refused {
         Some(refused) => Err((Stopped::Refused(refused), false)),
         None if nothing_came => Err((Stopped::Broken { ran: true }, false)),
-        None => Ok(Relayed { status: status.unwrap_or(200), bytes, refused: false, body_read: true, whole, version }),
+        None => Ok(Relayed { status: status.unwrap_or(200), bytes, refused: false, content: bridge::Content::Made, body_read: true, whole, version }),
     }
 }
 

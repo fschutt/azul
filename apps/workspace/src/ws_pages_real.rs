@@ -11,14 +11,17 @@
 
 use std::{collections::BTreeSet, path::Path};
 
-use azproxy::outcome::{Answer, Cause, Left, Sent};
+use azproxy::{
+    outcome::{Answer, Cause, Left, Sent},
+    service_state::{ServiceState, Services, Word},
+};
 use azworkspace_core::{
     networks::{NetworkKind, NetworkSync},
     page_file::{PageFile, PushPlan, PushStep},
     pages_approve::ApprovePlan,
     pages_standing::{AskAgainPlan, StandingRead, StandingSite},
     pages_backend::{Delivery, PagesBackend, PagesError, PreviewLink, ProxySite, SiteReport},
-    pages_net::{DeployPlan, DeploySource, MemoryPlan, ModePlan, PinPlan, PreviewPlan, RolloutPlan, SitePlan},
+    pages_net::{DeployPlan, DeploySource, MemoryPlan, ModePlan, PageTrouble, PinPlan, PreviewPlan, RolloutPlan, SitePlan},
     secret_stores::Zeroizing,
     words::Words,
 };
@@ -208,7 +211,21 @@ fn proxy_site(proxy: &Value, host: &str) -> ProxySite {
     row.memory_index_bytes = info.memory_index_bytes;
     row.memory_body_bytes = info.memory_body_bytes;
     row.app_cache_bytes = info.app_cache_bytes;
+    row.troubles = troubles_of(&info.services);
     row
+}
+
+/// What does not work at a site on one server, as that server says it.
+fn troubles_of(services: &Services) -> Vec<PageTrouble> {
+    let failed = |state: &Option<ServiceState>| state.as_ref().filter(|state| state.word == Word::Failed).map(|state| state.note.clone());
+    let mut troubles = Vec::new();
+    troubles.extend(failed(&services.app).map(|note| PageTrouble::App { note }));
+    troubles.extend(failed(&services.relay).map(|note| PageTrouble::Database { note }));
+    troubles.extend(failed(&services.access).map(|note| PageTrouble::SignIn { note }));
+    troubles.extend(failed(&services.functions).map(|note| PageTrouble::Functions { note }));
+    troubles.extend(services.troubled_jobs().map(|job| PageTrouble::Job { name: job.name.clone(), note: job.sentence() }));
+    troubles.extend(services.site.iter().map(|note| PageTrouble::Site { note: note.clone() }));
+    troubles
 }
 
 /// The link of `version` that `azproxy preview` printed (`version 3: https://...`), wiped when it is dropped.

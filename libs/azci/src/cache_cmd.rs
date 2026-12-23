@@ -53,6 +53,7 @@ static PROFILES: [Profile; 21] = [
     Profile { name: "pip", programs: &["pip", "pip3"], subs: &["install", "download", "wheel"], dirs: &["~/.cache/pip"], keys: &["requirements*.txt", "pyproject.toml", "setup.py"] },
     Profile { name: "uv", programs: &["uv"], subs: &["sync", "pip", "add", "run"], dirs: &["~/.cache/uv"], keys: &["uv.lock"] },
     Profile { name: "poetry", programs: &["poetry"], subs: &["install", "add"], dirs: &["~/.cache/pypoetry"], keys: &["poetry.lock"] },
+    // git: a folder of cargo, which holds clones
     Profile { name: "cargo", programs: &["cargo"], subs: &["build", "b", "test", "t", "check", "c", "clippy", "doc", "fetch", "install", "run", "r", "bench", "fuzz", "miri"], dirs: &["~/.cargo/registry", "~/.cargo/git"], keys: &["Cargo.lock"] },
     Profile { name: "rustup", programs: &["rustup"], subs: &["toolchain", "target", "component", "update", "install"], dirs: &["~/.rustup/toolchains"], keys: &["rust-toolchain.toml", "rust-toolchain"] },
     Profile { name: "go", programs: &["go"], subs: &["build", "test", "mod", "get", "install", "run", "vet"], dirs: &["~/go/pkg/mod", "~/.cache/go-build"], keys: &["go.sum"] },

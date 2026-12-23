@@ -260,6 +260,7 @@ fn the_codes_of_the_program_have_words_and_a_code_nobody_knows_is_shown_as_it_is
     assert_eq!(code_words("storage-down").key, "azworkspace-sync-code-storage-down");
     assert_eq!(code_words("jmap-denied:ab12cd34").key, "azworkspace-sync-code-jmap-denied");
     assert_eq!(code_words("drop-suite-unknown:9").key, "azworkspace-sync-code-update");
+    assert_eq!(code_words("trust-unreadable").key, "azworkspace-sync-code-trust");
     let other = code_words("something-new:1");
     assert_eq!(other.key, "azworkspace-sync-code-other");
     assert_eq!(other.get("code"), Some("something-new"));

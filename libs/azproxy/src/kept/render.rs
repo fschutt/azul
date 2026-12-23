@@ -5,6 +5,7 @@ use std::{path::Path, sync::Arc, time::Instant};
 use super::{
     ask::{languages_text, Class},
     copy::{self, Copy, Doubt, Kind, Made, Not, Varies},
+    near::{self, Near, Network},
     pick::links,
     rules::{Again, Plan, Rules},
     End, Id, Kept, NoRoom,
@@ -45,6 +46,10 @@ pub trait App: Send + Sync {
     fn is_page(&self, site: &Arc<Site>, text: &str) -> bool;
     /// Asks the version `site`; at most `most` bytes of the answer are wanted.
     fn ask(&self, site: &Arc<Site>, request: &azrun::http::Request, secure: bool, most: usize) -> Answer;
+    /// The other servers that may have a page already; `None` when there are none, or when another server asks.
+    fn network(&self) -> Option<&dyn Network> {
+        None
+    }
 }
 
 /// The name that the renderer gives itself. It says `Mobile` for the pages that phones get.
@@ -124,15 +129,20 @@ pub struct Rendered {
 }
 
 /// The class of a visitor like `wants`, as far as pages differ by `varies`.
-fn class_for(id: &Id, wants: Class, varies: Varies) -> Class {
+pub(super) fn class_for(id: &Id, wants: Class, varies: Varies) -> Class {
     Class { door: id.door, phone: wants.phone && varies.phone, language: if varies.language { wants.language } else { [0; 24] } }
 }
 
-/// Makes the page `id` for a visitor like `wants` and puts it into the memory. The caller holds the flight of the page.
+/// Makes the page `id` for a visitor like `wants`, or gets it from the server that has it, and puts it into the memory. The caller holds the
+/// flight of the page.
 ///
 /// A page that is not known yet is asked for as somebody with a computer and no language, whoever wants it: an app that shows phones another
 /// page and does not say so must not have the phone's page kept for everybody. When the answer says that it differs, it is asked for again.
 pub fn page(kept: &Kept, app: &dyn App, id: &Id, wants: Class, haste: Haste, times: Times) -> Rendered {
+    let began = Instant::now();
+    if let Near::Copy(copy) = near::look(kept, app, id, wants, haste, times) {
+        return Rendered { end: End::Kept(copy), not: None, took_ms: u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX) };
+    }
     let differs = kept.differs(&id.root);
     let known = kept.varies(id);
     let class = class_for(id, wants, Varies { phone: known.phone || differs.phone, language: known.language || differs.language });
@@ -229,6 +239,17 @@ fn judge(kept: &Kept, id: &Id, class: Class, doubt: Doubt) -> Result<copy::Parts
     }
 }
 
+/// Notes the addresses that a page links to, and the files that it loads.
+pub(super) fn learn(kept: &Kept, id: &Id, parts: &copy::Parts) {
+    if parts.content_type.starts_with("text/html") {
+        if let Ok(html) = std::str::from_utf8(&parts.plain) {
+            let found = links(&kept.host(), &id.text, html);
+            kept.learn_links(&id.root, &found.pages);
+            kept.learn_files(&id.root, found.files);
+        }
+    }
+}
+
 /// Puts what the app answered into the memory.
 #[allow(clippy::too_many_arguments)]
 fn keep(kept: &Kept, id: &Id, class: Class, mut parts: copy::Parts, tick: u64, haste: Haste, times: Times, (rules, plan): (&Rules, Plan)) -> Result<Arc<Copy>, NoRoom> {
@@ -248,13 +269,7 @@ fn keep(kept: &Kept, id: &Id, class: Class, mut parts: copy::Parts, tick: u64, h
         }
         Again::Deploy | Again::Never => (u64::MAX, u64::MAX),
     };
-    if parts.content_type.starts_with("text/html") {
-        if let Ok(html) = std::str::from_utf8(&parts.plain) {
-            let found = links(&kept.host(), &id.text, html);
-            kept.learn_links(&id.root, &found.pages);
-            kept.learn_files(&id.root, found.files);
-        }
-    }
+    learn(kept, id, &parts);
     let varies = parts.varies;
     let copy = parts.copy(class, Kind::Page, Made { at: times.now, due, gone, tick, reads, on_write: plan.on_write, listed: haste == Haste::Deploy || kept.is_listed(id) });
     if let Some(before) = &before {

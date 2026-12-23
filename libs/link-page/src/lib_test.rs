@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use azcloud_kit::page_links::{make, Wish};
+use azcloud_kit::page_links::{make, Signs, Wish};
 use azul_storage::{
     crypto::{share::manifest_key, DriveKey},
     encrypted::{EncryptedDrive, MemoryIndex},
@@ -39,7 +39,7 @@ impl Lab {
     /// The part of a new link behind the `#`.
     pub(crate) fn link(&self, path: &str, password: Option<&str>) -> String {
         let wish = Wish { paths: &[path], ends: now_unix() + 3600, password, signer: None };
-        let made = make(&self.drive, &Keys, "https://drive.example.test/open/", &wish).unwrap();
+        let made = make(&self.drive, Signs::Storage(&Keys), "https://drive.example.test/open/", &wish).unwrap();
         made.url.split_once('#').unwrap().1.to_string()
     }
 

@@ -5,7 +5,6 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 use crate::{
@@ -213,8 +212,7 @@ pub fn given(variable: &dyn Fn(&str) -> Option<String>) -> Option<RunRef> {
 }
 
 fn git(repo: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git").arg("-C").arg(repo).args(args).output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    crate::git::line_in(repo, args).ok()
 }
 
 /// The ref that a name on the command line means. `None`: it names a commit, and a commit has no branch. A name that is a branch and a tag is

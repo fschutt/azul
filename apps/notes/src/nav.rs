@@ -427,6 +427,8 @@ pub(crate) enum SheetAction {
     TogglePin,
     /// Opens the command palette on "Move to": the notebooks to move the page to.
     Move,
+    /// Who writes in it, and the links to it.
+    Share,
     History,
     ExportPdf,
     ExportMarkdown,
@@ -447,9 +449,10 @@ pub(crate) struct SheetRow {
 
 /// The rows, in the order the sheet draws them (the destructive one last). An export is handed to
 /// the system's share sheet on a phone.
-pub(crate) static SHEET: [SheetRow; 7] = [
+pub(crate) static SHEET: [SheetRow; 8] = [
     SheetRow { action: SheetAction::TogglePin, icon: "push_pin", label: "aznotes-pin-page", danger: false },
     SheetRow { action: SheetAction::Move, icon: "drive_file_move", label: "aznotes-move-page", danger: false },
+    SheetRow { action: SheetAction::Share, icon: "group_add", label: "azshare-title", danger: false },
     SheetRow { action: SheetAction::History, icon: "history", label: "aznotes-version-history", danger: false },
     SheetRow { action: SheetAction::ExportPdf, icon: "picture_as_pdf", label: "aznotes-export-pdf", danger: false },
     SheetRow { action: SheetAction::ExportMarkdown, icon: "file_download", label: "aznotes-export-markdown", danger: false },
@@ -518,6 +521,8 @@ pub(crate) enum MoreAction {
     ExportPdf,
     ExportMarkdown,
     ExportText,
+    /// Who writes in the page, and the links to it.
+    Share,
     History,
     Palette,
     Shortcuts,
@@ -541,7 +546,7 @@ pub(crate) enum MoreRow {
 
 /// The rows, in the order File had them: New and Open, Export, History, the palette and the keys,
 /// Options, About and Close.
-pub(crate) static MORE: [MoreRow; 16] = [
+pub(crate) static MORE: [MoreRow; 17] = [
     MoreRow::Item { label: "aznotes-new-page", icon: "note_add", action: MoreAction::NewPage },
     MoreRow::Item { label: "aznotes-new-notebook", icon: "create_new_folder", action: MoreAction::NewNotebook },
     MoreRow::Item { label: "aznotes-open-file", icon: "file_open", action: MoreAction::OpenFile },
@@ -550,6 +555,7 @@ pub(crate) static MORE: [MoreRow; 16] = [
     MoreRow::Item { label: "aznotes-export-pdf", icon: "picture_as_pdf", action: MoreAction::ExportPdf },
     MoreRow::Item { label: "aznotes-export-markdown", icon: "file_download", action: MoreAction::ExportMarkdown },
     MoreRow::Item { label: "aznotes-export-text", icon: "description", action: MoreAction::ExportText },
+    MoreRow::Item { label: "azshare-title", icon: "group_add", action: MoreAction::Share },
     MoreRow::Item { label: "aznotes-version-history", icon: "history", action: MoreAction::History },
     MoreRow::Separator,
     MoreRow::Item { label: "aznotes-shortcut-palette", icon: "search", action: MoreAction::Palette },
@@ -565,7 +571,7 @@ pub(crate) static MORE: [MoreRow; 16] = [
 pub(crate) fn needs_page(action: MoreAction) -> bool {
     matches!(
         action,
-        MoreAction::ExportPdf | MoreAction::ExportMarkdown | MoreAction::ExportText | MoreAction::History
+        MoreAction::ExportPdf | MoreAction::ExportMarkdown | MoreAction::ExportText | MoreAction::Share | MoreAction::History
     )
 }
 

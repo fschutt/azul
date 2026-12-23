@@ -98,7 +98,7 @@ const MAX_SITES: usize = 500;
 /// What a server said, against the release (none: it could not be read).
 fn seen_of(seen: &Seen, release: Option<&Release>) -> ServerSeen {
     let plain = |text: &str, bin: &str| text.strip_prefix(bin).unwrap_or(text).trim().chars().take(60).collect::<String>();
-    let standing = |part: Part| match release.map(|release| seen.standing(part, release)) {
+    let standing = |part: Part| match release.map(|release| if part == Part::Runner { seen.runner_standing(release) } else { seen.standing(part, release) }) {
         // a server that is ahead of the release has nothing to update
         Some(Stands::Current | Stands::Newer) => Standing::Current,
         Some(Stands::Outdated) => Standing::Outdated,

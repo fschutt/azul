@@ -798,11 +798,158 @@ fn an_administrator_whose_line_comes_late_takes_nothing_away() {
     act(&mut ben, TeamAct::Look);
     assert!(ben.team.file.as_ref().is_some_and(|file| file.state.read > 0 && file.me().is_none()) && ben.workspace.servers.is_empty());
     late.iter().for_each(|(there, line)| std::fs::rename(there, line).unwrap());
+    assert!(is_told(&ben, JOINED));
     look(&mut ben);
+    assert!(!is_told(&ben, JOINED) && !is_told(&ben, OTHER_STATE), "{:?}", ben.team.told);
     look(&mut ben);
     look(&mut anna);
     for ws in [&anna, &ben] {
         assert_eq!((ws.workspace.people.len(), ws.workspace.servers.len()), (2, 1));
     }
+    assert_eq!(team::shared(&ben.workspace), team::shared(&anna.workspace));
     assert_eq!(ben.actor_role(), Some(Role::Admin));
+}
+
+/// The list got another history that is as long as the one before and does not name him, and somebody let him in again. What only the new history
+/// had was signed as taken away by him.
+#[test]
+fn a_history_that_does_not_name_him_takes_nothing_from_the_others() {
+    let (at_anna, at_ben, folder) = (Desk::new("team-anna"), Desk::new("team-ben"), TempDir::new("team-folder"));
+    let mut anna = anna(&at_anna, &folder);
+    let mut ben = ben_the_administrator(&at_ben, &folder, &mut anna);
+    let new = NewServer { name: "mail".to_string(), host: "192.0.2.2".to_string(), port: 22, user: "root".to_string(), roles: vec![ServerRole::Mail] };
+    anna.workspace.add_server(new, &Limits::default()).unwrap();
+    look(&mut anna);
+    look(&mut anna);
+    // He has judged as many lines as she has, and they do not name him.
+    let mut state = serde_json::to_value(&anna.team.file.as_ref().unwrap().state).unwrap();
+    let him = serde_json::json!(["person", "ben@example.org"]);
+    let entry = state["entries"].as_array_mut().unwrap().iter_mut().find(|entry| entry[0] == him).unwrap();
+    entry[1]["value"].as_object_mut().unwrap().remove("member").unwrap();
+    let file = ben.team.file.as_mut().unwrap();
+    file.state = serde_json::from_value(state).unwrap();
+    assert!(file.me().is_none());
+    ben.workspace.list_read = file.state.read;
+    assert_eq!(ben.workspace.servers.len(), 1);
+
+    anna.workspace.people.iter_mut().find(|person| person.address() == "ben@example.org").unwrap().name = "Ben Example".to_string();
+    look(&mut anna);
+    look(&mut ben);
+    assert!(is_told(&ben, OTHER_STATE), "{:?}", ben.team.told);
+    look(&mut ben);
+    look(&mut anna);
+    for ws in [&anna, &ben] {
+        assert_eq!((ws.workspace.people.len(), ws.workspace.servers.len()), (2, 2));
+    }
+}
+
+/// The workspace was saved and the list beside it was not. What somebody had taken away by then was there again, and the next start took it away from
+/// everybody.
+#[test]
+fn a_list_that_was_not_saved_takes_nothing_from_the_others() {
+    let (at_anna, at_ben, folder) = (Desk::new("team-anna"), Desk::new("team-ben"), TempDir::new("team-folder"));
+    let limits = Limits::default();
+    let mut anna = anna(&at_anna, &folder);
+    let mut ben = ben_the_administrator(&at_ben, &folder, &mut anna);
+    anna.workspace.add_domain("example.net", &limits).unwrap();
+    look(&mut anna);
+    look(&mut ben);
+    at_ben.save(&ben);
+    anna.workspace.remove_domain("example.net").unwrap();
+    look(&mut anna);
+    look(&mut ben);
+    assert_eq!(ben.workspace.domains.len(), 1);
+    azworkspace_core::admin_model::save(at_ben.dir.path(), &ben.workspace, &limits).unwrap();
+    anna.workspace.add_domain("example.net", &limits).unwrap();
+    look(&mut anna);
+
+    let mut again = at_ben.start();
+    let list = &again.team.file.as_ref().unwrap().state;
+    assert_eq!((again.workspace.list_read, list.changes(&again.workspace)), (list.read, Vec::new()));
+    assert!(waits_untold(&again), "he is told");
+    again.login = ben.login;
+    look(&mut again);
+    look(&mut again);
+    look(&mut anna);
+    for ws in [&anna, &again] {
+        assert_eq!(ws.workspace.domains.len(), 2);
+    }
+}
+
+/// An administrator was taken out, his workspace came out of a backup, and he was put in again. What the backup did not have was signed as taken away
+/// by him.
+#[test]
+fn whoever_is_put_in_again_with_an_older_workspace_takes_nothing_away() {
+    let (at_anna, at_ben, folder) = (Desk::new("team-anna"), Desk::new("team-ben"), TempDir::new("team-folder"));
+    let limits = Limits::default();
+    let mut anna = anna(&at_anna, &folder);
+    let mut ben = ben_the_administrator(&at_ben, &folder, &mut anna);
+    at_ben.save(&ben);
+    let path = azworkspace_core::admin_model::path_in(at_ben.dir.path());
+    let backup = std::fs::read(&path).unwrap();
+    let new = NewServer { name: "mail".to_string(), host: "192.0.2.2".to_string(), port: 22, user: "root".to_string(), roles: vec![ServerRole::Mail] };
+    anna.workspace.add_server(new, &limits).unwrap();
+    look(&mut anna);
+    look(&mut ben);
+    assert_eq!(ben.workspace.servers.len(), 2);
+    // he was taken out, and the list still names him
+    ben.team.file.as_mut().unwrap().ended = true;
+    at_ben.save(&ben);
+    std::fs::write(&path, backup).unwrap();
+    let mut again = at_ben.start();
+    let file = again.team.file.as_ref().unwrap();
+    assert!(file.me().is_none() && file.state.person_of(&file.member).is_some() && again.workspace.servers.len() == 1);
+    again.login = ben.login;
+    look(&mut again);
+    assert!(again.team.file.as_ref().unwrap().me().is_some(), "he is in again");
+    look(&mut again);
+    look(&mut anna);
+    for ws in [&anna, &again] {
+        assert_eq!(ws.workspace.servers.len(), 2);
+    }
+}
+
+/// The name and the rule for guests that he had set in the empty workspace went to everybody.
+#[test]
+fn whoever_joins_brings_no_name_and_no_rules_along() {
+    let (at_anna, at_ben, folder) = (Desk::new("team-anna"), Desk::new("team-ben"), TempDir::new("team-folder"));
+    let mut anna = anna(&at_anna, &folder);
+    anna.workspace.set_role("ben@example.org", Role::Admin).unwrap();
+    act(&mut anna, TeamAct::Invite("ben@example.org".to_string()));
+    let (_, code) = anna.team.code.clone().unwrap();
+    let was = team::shared(&anna.workspace);
+    let mut ben = at_ben.start();
+    press(&mut ben, Act::Login(LoginAct::Create));
+    ben.workspace.name = "Mine".to_string();
+    ben.workspace.groups.guest_membership_goes_up = false;
+    act(&mut ben, TeamAct::OpenJoin);
+    ben.drafts.team_folder = folder.path().display().to_string();
+    ben.drafts.team_code = code.to_string();
+    act(&mut ben, TeamAct::Join);
+    assert_eq!((ben.team.problem.clone(), ben.workspace.name.as_str()), (None, ""));
+    look(&mut anna);
+    let one = anna.team.arrivals.first().cloned().unwrap();
+    act(&mut anna, TeamAct::LetIn { address: one.address, member: one.member });
+    look(&mut ben);
+    look(&mut ben);
+    look(&mut anna);
+    assert_eq!(ben.actor_role(), Some(Role::Admin));
+    let is = team::shared(&anna.workspace);
+    for kind in [Kind::About, Kind::GroupRules] {
+        let key = (kind, String::new());
+        assert_eq!(is.get(&key), was.get(&key));
+    }
+}
+
+/// The names of secrets, agents, networks and pages are something, too: the list of the others would take their place.
+#[test]
+fn a_computer_with_something_of_its_own_does_not_join() {
+    let desk = Desk::new("team-own");
+    let mut ws = desk.start();
+    press(&mut ws, Act::Login(LoginAct::Create));
+    ws.workspace.runners.secrets.push(azworkspace_core::runners::SecretRef { id: "sec-1".to_string(), name: "DEPLOY".to_string() });
+    act(&mut ws, TeamAct::OpenJoin);
+    act(&mut ws, TeamAct::Join);
+    assert_eq!(ws.team.problem, Some(Words::new("azworkspace-team-not-empty")));
+    assert!(ws.team.file.is_none());
 }

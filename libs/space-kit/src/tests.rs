@@ -64,7 +64,7 @@ impl Computer {
     }
 
     /// This computer as it is now, at a copy of the service in `root`.
-    fn at_copy(&self, root: &Path) -> Computer {
+    pub(crate) fn at_copy(&self, root: &Path) -> Computer {
         let copy = Computer { service: self.service.clone(), caches: self.caches, ..Computer::new(root, self.name) };
         let entry = crate::service::entry_of(&self.service);
         if let Some(keys) = self.keyring.get(&entry).unwrap() {
@@ -108,7 +108,7 @@ pub(crate) fn folder() -> TempDir {
     TempDir::new("space-kit")
 }
 
-fn copy_tree(from: &Path, to: &Path) {
+pub(crate) fn copy_tree(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     for entry in std::fs::read_dir(from).unwrap() {
         let entry = entry.unwrap();

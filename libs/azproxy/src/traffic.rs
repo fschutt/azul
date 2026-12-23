@@ -25,11 +25,13 @@ use crate::{
     store::Store,
 };
 
-pub const TRAFFIC_HEADER: &str = "azproxy-traffic 1";
+pub const TRAFFIC_HEADER: &str = "azproxy-traffic 2";
 /// The length of a step.
 pub const STEP_SECONDS: u64 = 300;
 /// The steps that are kept: 24 hours.
 pub const MOST_STEPS: usize = 288;
+/// How far back the status names the requests that a limit refused.
+const HOUR_SECONDS: u64 = 3_600;
 /// How far back the errors of two versions are compared.
 pub const WINDOW_SECONDS: u64 = 600;
 /// The most versions that are counted apart: the live one, the new one, and those of the preview links.
@@ -85,6 +87,7 @@ struct Counters {
     app_count: AtomicU64,
     database_us: AtomicU64,
     database_count: AtomicU64,
+    limited: AtomicU64,
     bands: [AtomicU64; 32],
 }
 
@@ -166,6 +169,8 @@ pub struct Sums {
     pub app_count: u64,
     pub database_us: u64,
     pub database_count: u64,
+    /// Requests that a limit of the site refused.
+    pub limited: u64,
     pub bands: [u64; 32],
 }
 
@@ -185,6 +190,7 @@ impl Sums {
             app_count: get(&counters.app_count),
             database_us: get(&counters.database_us),
             database_count: get(&counters.database_count),
+            limited: get(&counters.limited),
             bands,
         }
     }
@@ -199,6 +205,7 @@ impl Sums {
             (&mut self.app_count, other.app_count),
             (&mut self.database_us, other.database_us),
             (&mut self.database_count, other.database_count),
+            (&mut self.limited, other.limited),
         ];
         for (mine, theirs) in pairs {
             *mine = change(*mine, theirs);
@@ -368,6 +375,11 @@ impl SiteTraffic {
         self.counters.database_count.fetch_add(1, Relaxed);
     }
 
+    /// Counts one request that a limit of the site refused. Its answer is counted like every other one.
+    pub fn limited(&self) {
+        self.counters.limited.fetch_add(1, Relaxed);
+    }
+
     fn version(&self, version: u64) -> Arc<VersionCounters> {
         if let Some(found) = self.versions.read().unwrap_or_else(PoisonError::into_inner).iter().find(|one| one.version == version) {
             return Arc::clone(found);
@@ -531,8 +543,8 @@ impl Report {
         for step in &self.steps {
             let s = &step.sums;
             text.push_str(&format!(
-                "step {} {} {} {} {} {} {} {} {} {} {} {}",
-                step.start, s.requests, s.errors, s.cache_hits, s.cache_asks, s.app_us, s.app_count, s.database_us, s.database_count, step.memory_bytes, step.peak, step.peak_at
+                "step {} {} {} {} {} {} {} {} {} {} {} {} {}",
+                step.start, s.requests, s.errors, s.cache_hits, s.cache_asks, s.app_us, s.app_count, s.database_us, s.database_count, s.limited, step.memory_bytes, step.peak, step.peak_at
             ));
             for (at, held) in s.bands.iter().enumerate().filter(|(_, held)| **held > 0) {
                 text.push_str(&format!(" {at}:{held}"));
@@ -565,11 +577,11 @@ impl Report {
         for line in lines {
             let value = line.strip_prefix("step ").ok_or_else(bad)?;
             let mut parts = value.split(' ');
-            let mut numbers = [0u64; 12];
+            let mut numbers = [0u64; 13];
             for slot in &mut numbers {
                 *slot = parts.next().and_then(|part| part.parse().ok()).ok_or_else(bad)?;
             }
-            let [start, requests, errors, cache_hits, cache_asks, app_us, app_count, database_us, database_count, memory_bytes, peak, peak_at] = numbers;
+            let [start, requests, errors, cache_hits, cache_asks, app_us, app_count, database_us, database_count, limited, memory_bytes, peak, peak_at] = numbers;
             let mut bands = [0u64; 32];
             for part in parts {
                 let (at, count) = part.split_once(':').ok_or_else(bad)?;
@@ -578,7 +590,7 @@ impl Report {
             if report.steps.len() >= MOST_STEPS || report.steps.last().is_some_and(|last| last.start >= start) {
                 return Err(bad());
             }
-            report.steps.push(Step { start, sums: Sums { requests, errors, cache_hits, cache_asks, app_us, app_count, database_us, database_count, bands }, memory_bytes, peak, peak_at });
+            report.steps.push(Step { start, sums: Sums { requests, errors, cache_hits, cache_asks, app_us, app_count, database_us, database_count, limited, bands }, memory_bytes, peak, peak_at });
         }
         Ok(report)
     }
@@ -598,6 +610,12 @@ impl Report {
             total.add(&step.sums);
         }
         total
+    }
+
+    /// The requests that a limit of the site refused in the last hour before `now`, to the step.
+    #[must_use]
+    pub fn limited_in_an_hour(&self, now: u64) -> u64 {
+        self.steps.iter().filter(|step| step.start + HOUR_SECONDS > now && step.start <= now).map(|step| step.sums.limited).sum()
     }
 
     /// The spells with far more visitors than usual: steps whose busiest minute is over five times the one in the middle of the day
@@ -628,6 +646,8 @@ impl Report {
             "step_seconds": STEP_SECONDS,
             "requests": total.requests,
             "errors": total.errors,
+            "limited": total.limited,
+            "limited_in_an_hour": self.limited_in_an_hour(self.checked),
             "p50_us": total.speed_us(50),
             "p95_us": total.speed_us(95),
             "peak": peak.map_or(0, |step| step.peak),

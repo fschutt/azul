@@ -342,6 +342,7 @@ pub fn parse_try(stdout: &str, limits: &Limits) -> Outcome<Reach> {
             "clock-skew" => Words::new("azworkspace-sync-code-clock"),
             "etag-unproven" => Words::new("azworkspace-sync-code-unproven"),
             "storage-unsupported" => Words::new("azworkspace-sync-code-unsupported"),
+            "trust-unreadable" => Words::new("azworkspace-sync-code-trust"),
             "link-bad" => Words::new("azworkspace-drive-link-bad").arg("field", if rest.is_empty() { "drive" } else { rest }),
             _ => Words::new("azworkspace-sync-code-other").arg("code", name),
         });

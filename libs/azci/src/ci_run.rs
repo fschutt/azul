@@ -1557,23 +1557,19 @@ pub fn variable(name: &str) -> Option<String> {
 
 /// The files `git` has at `reference`, as a checkout of their own in `dir`. Returns the folder.
 fn checkout_of(repo: &Path, reference: &str, dir: &Path) -> Result<PathBuf, String> {
-    let git = |args: &[&str]| -> Result<String, String> {
-        let out = Command::new("git").arg("-C").arg(repo).args(args).output().map_err(|e| format!("git: {e}"))?;
-        if out.status.success() {
-            Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-        } else {
-            Err(format!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()))
-        }
-    };
-    let sha = git(&["rev-parse", "--verify", &format!("{reference}^{{commit}}")]).map_err(|why| format!("--ref {reference}: {why}\nNext: azci run ci:push --ref a branch, a tag or a commit that this repository has"))?;
+    let repository = crate::git::Repository::at(repo)?;
+    let sha = repository.commit_of(reference).map_err(|why| format!("--ref {reference}: {why}\nNext: azci run ci:push --ref a branch, a tag or a commit that this repository has"))?;
     let tree = dir.join("tree");
-    git(&["worktree", "add", "--detach", &tree.display().to_string(), &sha])?;
+    repository.add_worktree(&tree, &sha)?;
     Ok(tree)
 }
 
 /// The checkout that `checkout_of` made goes again.
 fn forget_checkout(repo: &Path, tree: &Path) {
-    let _ = Command::new("git").arg("-C").arg(repo).args(["worktree", "remove", "--force"]).arg(tree).output();
+    let gone = crate::own_lane::remove_tree(tree).and_then(|()| Ok(crate::git::Repository::at(repo)?.forget_worktree(tree)?));
+    if let Err(why) = gone {
+        crate::say(&format!("the checkout of the run is still there: {why}"));
+    }
 }
 
 /// In the folder of a run: the inputs of its dispatch.
@@ -1603,11 +1599,7 @@ const MOST_STARTS: usize = 20;
 
 /// The folder of the repository itself, for a checkout that is a worktree of it.
 pub fn main_worktree(root: &Path) -> PathBuf {
-    let out = Command::new("git").arg("-C").arg(root).args(["worktree", "list", "--porcelain"]).output();
-    let text = out.ok().filter(|out| out.status.success()).map(|out| String::from_utf8_lossy(&out.stdout).into_owned()).unwrap_or_default();
-    // the first one is the repository; a bare one has no files
-    let first: Vec<&str> = text.lines().take_while(|line| !line.is_empty()).collect();
-    first.first().and_then(|line| line.strip_prefix("worktree ")).filter(|_| !first.contains(&"bare")).map(PathBuf::from).filter(|path| path.is_dir()).unwrap_or_else(|| root.to_path_buf())
+    crate::git::Repository::at(root).ok().and_then(|repository| repository.main_checkout()).unwrap_or_else(|| root.to_path_buf())
 }
 
 /// Starts the run of a workflow file as a call of a job asks for it (`gh workflow run`), and does not wait for it. `depth` says how many runs
@@ -1692,7 +1684,7 @@ pub fn run_command(store: &Store, args: &[String]) -> Result<u8, String> {
     // a native job runs a commit: its files, the workflow too, are read from a checkout of it and never from the folder of the person
     let mut options = options;
     if options.native && options.reference.is_none() {
-        let changed = own_lane::changed_files(&repo);
+        let changed = own_lane::changed_files(&repo)?;
         if changed > 0 {
             eprintln!("AzCI: {changed} changed files are not in this run: a native job runs the commit");
         }
@@ -2115,10 +2107,14 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
                 None
             } else if word.is_none() {
                 Some(format!("{} is for azci run ci:EVENT, which runs the workflows that the branch starts", site.how.word()))
-            } else if !options.native && options.reference.is_none() && changed > 0 {
-                Some(format!("{} is for a commit, and {changed} files had changes that no commit has", site.how.word()))
-            } else {
+            } else if options.native || options.reference.is_some() {
                 None
+            } else {
+                match &changed {
+                    Ok(0) => None,
+                    Ok(changed) => Some(format!("{} is for a commit, and {changed} files had changes that no commit has", site.how.word())),
+                    Err(why) => Some(format!("{} is for a commit, and azci cannot say whether the files are those of one: {why}", site.how.word())),
+                }
             };
             ci_pages::publish(dir, &entries, &mut done, &|folder| match (&shut, &key) {
                 (Some(why), _) => Err(why.clone()),

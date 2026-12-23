@@ -178,7 +178,7 @@ A run that is stopped goes on after its last whole pack. A pack that no backup n
 
 | What happens | What the run does |
 | --- | --- |
-| A file cannot be read | it is named, the backup of the rest is stored, the command ends with code 3, and the keep rules wait for a whole backup. A prune counts such backups apart, so they never take the place of a whole one. `backup verify` names what is missing and ends with code 3 |
+| A file cannot be read | it is named, the backup of the rest is stored, the command ends with code 3, and the keep rules wait for a whole backup. A prune counts such backups apart, so they never take the place of a whole one. `backup verify` and `restore dir` name what is missing and end with code 3 |
 | A file changes while it is read | it is kept as it was read, and named |
 | Something is moved or deleted before it is read | the folder is looked at a second time. What was moved is found under its new name. A file that is gone then is named and not in the backup. When its folder is gone too, the backup counts as one that lacks files (code 3) |
 | Another run of the same set is going on | the command ends with code 75 |
@@ -1581,7 +1581,7 @@ The exit code is the same on every command. A script can act on it. With `--json
 | 0 | `ok` | done |
 | 1 | `failed` | failed while running |
 | 2 | `refused` | a local file is missing or refused, and the command leaves everything as it is |
-| 3 | `incomplete` | the folder backup is stored, and some files of the folder were unreadable: their names are printed |
+| 3 | `incomplete` | the folder backup is stored, or restored, and some files of the folder were unreadable when it was made: their names are printed |
 | 10 | `tool-failed` | a dump or restore tool exited with an error, and the upload is dropped |
 | 11 | `storage-full` | the drive is full or the object is too large |
 | 12 | `exists` | the object is there already and the command was told to create only |

@@ -385,7 +385,7 @@ pub fn start_with(store: &Store, config: &Config, limits: &Limits, clock: &Clock
     word();
     let loaded = opening::load(fleet, patience, log);
     word();
-    let placed = loaded.place(clock, log);
+    let placed = loaded.place(config.network_pages, clock, log);
     word();
     let ready = placed.settle(log);
     word();

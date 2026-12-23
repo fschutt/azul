@@ -16,6 +16,9 @@
 //! sites, then the others one after the other in the same way. The first server that fails ends the run, and every server that
 //! the run had changed gets its old programs back, so that the network runs one build.
 //!
+//! The app runner is its program, its engine and its PHP. The engine goes back with the programs. PHP lies in a folder of packages under
+//! its SHA-256 and takes no other's place, so it stays there.
+//!
 //! A program that several proxies of one server share is not updated here: a rollback of one would change the others. The server
 //! keeps the serial of the release (`FILE.serial`), and refuses an older one from whatever computer it comes.
 
@@ -38,6 +41,7 @@ use crate::{
     fleet::{look, look_at, query_of, sign_in, Standing, SITES_MOST},
     home::Home,
     install::{elf_arch, elf_interpreter, BINARY_MAX},
+    outcome,
     random::hex_token,
     remote::{pick, Remote},
     server_program::{newest, program, Listed, Part, Release, ServerSource, TRIPLES},
@@ -136,6 +140,11 @@ enum Task {
     Back,
 }
 
+/// The line of a script that sets `RAS`, what a step inside the folder of the app runner runs through.
+fn runner_as(user: &str) -> String {
+    format!("if [ \"$(id -u)\" = 0 ]; then RAS='runuser -u {user} --'; else RAS='sudo -n -u {user}'; fi\n")
+}
+
 /// The script for one server. `stage` holds the programs of `sent`, each under its own name; `serial` is the one of the release.
 /// `only`: a way back is for these programs alone (their SHA-256); empty for one that a person asked for.
 ///
@@ -146,9 +155,9 @@ fn script(task: Task, stage: &str, sent: &[Sent], serial: u128, only: &[String],
     let names = Names::new(instance.name()).map_err(Failure::usage)?;
     let want = |part: Part| sent.iter().find(|one| one.part == part).map_or_else(String::new, |one| one.sha256.clone());
     let runner_unit = format!("/etc/systemd/system/{}", names.service());
-    let (runner_bin, runner_unit) = match instance.mode() {
-        Mode::System => (azrun::unit::BINARY_PATH, runner_unit),
-        Mode::User => ("", String::new()),
+    let (runner_bin, runner_unit, engine) = match instance.mode() {
+        Mode::System => (azrun::unit::BINARY_PATH, runner_unit, ENGINE_PATH),
+        Mode::User => ("", String::new(), ""),
     };
     Ok(format!(
         r#"{privilege}STAGE={stage}
@@ -160,9 +169,13 @@ ROOT={root}
 RBIN='{runner_bin}'
 RUNIT='{runner_unit}'
 RSERVICE={runner_service}
-SOCKET={socket}
+ENGINE='{engine}'
+TOOLS={runner_home}/tools
+{runner_as}SOCKET={socket}
 WANT_PROXY='{want_proxy}'
 WANT_RUNNER='{want_runner}'
+WANT_ENGINE='{want_engine}'
+WANT_PHP='{want_php}'
 SERIAL={serial}
 ONLY='{only}'
 TASK={task}
@@ -195,10 +208,14 @@ swap() {{
 forget() {{ $SUDO rm -f -- "$1.prev"; }}
 clean() {{ $SUDO rm -f -- "$1.new" "$1.keep" "$1.other"; }}
 each() {{
-  for K in "$BIN" "$UNIT" "$RBIN" "$RUNIT"; do
+  for K in "$BIN" "$UNIT" "$RBIN" "$RUNIT" "$ENGINE"; do
     [ -n "$K" ] || continue
     "$1" "$K" || return 1
   done
+}}
+# a package lies under its SHA-256. The user of the runner writes it: the folder is his, and a link that lies there leads to nothing he could not reach
+package() {{
+  cat "$STAGE/php" | $RAS sh -c 'umask 027; cat > "$1.part" && [ "$(sha256sum "$1.part" | cut -c1-64)" = "$2" ] && mv -f -- "$1.part" "$1" && exit 0; rm -f -- "$1.part"; exit 1' sh "$TOOLS/$WANT_PHP" "$WANT_PHP"
 }}
 # DIR SITE...: the answers of the sites over HTTP, and over HTTPS in DIR.tls
 ask() {{
@@ -240,15 +257,15 @@ up() {{
   sleep 3
   [ "$({query} is-active "$1" 2>/dev/null)" = active ] && [ "$P1" = "$({query} show -p MainPID --value "$1" 2>/dev/null)" ]
 }}
-# the runner starts again only when it changed: every app of the server would start with it. One that somebody stopped stays stopped
+# the runner starts again only when it or its engine changed: every app of the server would start with it. One that somebody stopped stays stopped
 start() {{
   {systemctl} daemon-reload
-  if [ "$RUNNER" = 1 ] && [ -n "$WANT_RUNNER" ] && [ "$RWAS" != inactive ]; then {systemctl} restart "$RSERVICE"; fi
+  if [ "$RUNNER" = 1 ] && [ -n "$WANT_RUNNER$WANT_ENGINE" ] && [ "$RWAS" != inactive ]; then {systemctl} restart "$RSERVICE"; fi
   {systemctl} restart "$SERVICE"
 }}
 healthy() {{
   # the runner has to run when it ran before, or was started again
-  if [ "$RUNNER" = 1 ] && [ "$RWAS" != inactive ] && {{ [ "$RWAS" = active ] || [ -n "$WANT_RUNNER" ]; }}; then
+  if [ "$RUNNER" = 1 ] && [ "$RWAS" != inactive ] && {{ [ "$RWAS" = active ] || [ -n "$WANT_RUNNER$WANT_ENGINE" ]; }}; then
     if ! up "$RSERVICE"; then WHY="service $RSERVICE"; return 1; fi
     for _ in $(seq 1 20); do if $SUDO test -S "$SOCKET"; then break; fi; sleep 1; done
     if ! $SUDO test -S "$SOCKET"; then WHY="service $RSERVICE"; return 1; fi
@@ -299,20 +316,30 @@ main() {{
   if command -v flock >/dev/null 2>&1 && [ -r "$DIR" ]; then exec 8< "$DIR"; if ! flock -n 8; then echo 'AZ-ERROR=busy'; return 47; fi; fi
   if [ "$($SUDO ls -1 "$(dirname "$UNIT")" 2>/dev/null | grep -cE '^azproxy(-[a-z0-9-]+)?\.service$')" -gt 1 ]; then echo 'AZ-ERROR=shared'; return 50; fi
   if [ -n "$RUNIT" ] && $SUDO test -f "$RUNIT" && $SUDO test -x "$RBIN"; then RUNNER=1; fi
-  for F in azproxy azrun; do
-    if [ "$F" = azproxy ]; then WANT=$WANT_PROXY; else WANT=$WANT_RUNNER; fi
+  for F in azproxy azrun wasmer php; do
+    ASK=version
+    case "$F" in
+      azproxy) WANT=$WANT_PROXY ;;
+      azrun) WANT=$WANT_RUNNER ;;
+      wasmer) WANT=$WANT_ENGINE; ASK=--version ;;
+      php) WANT=$WANT_PHP ;;
+    esac
     [ -n "$WANT" ] || continue
     if [ "$(sha256sum "$STAGE/$F" 2>/dev/null | awk '{{ print $1 }}')" != "$WANT" ]; then echo 'AZ-ERROR=checksum'; return 41; fi
+    # a package is no program of this machine
+    if [ "$F" = php ]; then continue; fi
     chmod 0755 "$STAGE/$F"
-    if ! "$STAGE/$F" version >/dev/null 2>&1; then echo 'AZ-ERROR=binary-does-not-run'; return 42; fi
+    if ! "$STAGE/$F" $ASK >/dev/null 2>&1; then echo 'AZ-ERROR=binary-does-not-run'; return 42; fi
   done
   if [ "$TASK" = upgrade ]; then
     if ahead "$($SUDO cat "$BIN.serial" 2>/dev/null | head -n 1)" "$SERIAL"; then echo 'AZ-ERROR=older'; return 51; fi
     if [ -z "$WANT_PROXY" ] || [ "$(runs "$SERVICE" "$BIN")" = "$WANT_PROXY" ]; then WANT_PROXY=''; fi
     if [ "$RUNNER" = 0 ] || [ -z "$WANT_RUNNER" ] || [ "$(runs "$RSERVICE" "$RBIN")" = "$WANT_RUNNER" ]; then WANT_RUNNER=''; fi
-    if [ -z "$WANT_PROXY$WANT_RUNNER" ]; then echo 'AZ-RESULT=unchanged'; return 0; fi
+    if [ "$RUNNER" = 0 ] || [ -z "$WANT_ENGINE" ] || [ "$(sha "$ENGINE")" = "$WANT_ENGINE" ]; then WANT_ENGINE=''; fi
+    if [ "$RUNNER" = 0 ] || [ -z "$WANT_PHP" ] || $SUDO test -f "$TOOLS/$WANT_PHP"; then WANT_PHP=''; fi
+    if [ -z "$WANT_PROXY$WANT_RUNNER$WANT_ENGINE$WANT_PHP" ]; then echo 'AZ-RESULT=unchanged'; return 0; fi
   elif [ -n "$ONLY" ] && ! printf '%s\n' $ONLY | grep -qx "$(sha "$BIN")"; then echo 'AZ-ERROR=not-this'; return 53
-  elif ! $SUDO test -x "$BIN.prev" && ! {{ [ "$RUNNER" = 1 ] && $SUDO test -x "$RBIN.prev"; }}; then echo 'AZ-ERROR=nothing-kept'; return 48
+  elif ! $SUDO test -x "$BIN.prev" && ! {{ [ "$RUNNER" = 1 ] && {{ $SUDO test -x "$RBIN.prev" || $SUDO test -x "$ENGINE.prev"; }}; }}; then echo 'AZ-ERROR=nothing-kept'; return 48
   fi
   # a proxy that somebody stopped is not started by an update
   ACTIVE=$({query} is-active "$SERVICE" 2>/dev/null)
@@ -349,12 +376,14 @@ main() {{
       prepare "$RBIN" "$STAGE/azrun" 0755 || READY=0
       prepare "$RUNIT" "$STAGE/runit" 0644 || READY=0
     fi
+    if [ -n "$WANT_ENGINE" ]; then prepare "$ENGINE" "$STAGE/wasmer" 0755 || READY=0; fi
+    if [ "$READY" = 1 ] && [ -n "$WANT_PHP" ]; then package || READY=0; fi
     if [ "$READY" = 0 ]; then each clean; echo 'AZ-ERROR=disk'; return 49; fi
     # what this update leaves alone keeps no older one: it would be of another release
     each forget
     if ! each commit; then each swap; each forget; each clean; echo 'AZ-ERROR=disk'; return 49; fi
   else
-    if [ "$RUNNER" = 1 ] && {{ $SUDO test -f "$RBIN.prev" || $SUDO test -f "$RUNIT.prev"; }}; then WANT_RUNNER=back; fi
+    if [ "$RUNNER" = 1 ] && {{ $SUDO test -f "$RBIN.prev" || $SUDO test -f "$RUNIT.prev" || $SUDO test -f "$ENGINE.prev"; }}; then WANT_RUNNER=back; fi
     each swap
   fi
   start
@@ -386,7 +415,7 @@ SAID=$(main 2>/dev/null < /dev/null) || RC=$?
 printf '%s\n' "$SAID"
 printf '%s\n' "$SAID" | sed -n 's/^AZ-ERROR=/AZ-ERROR=/p' >&2
 # and it stays in the folder until it was read
-rm -rf -- "$STAGE/azproxy" "$STAGE/azrun" "$STAGE/old" "$STAGE/before" "$STAGE/before.tls" "$STAGE/round" "$STAGE/round.tls" "$STAGE/after" "$STAGE/unit" "$STAGE/runit" "$STAGE/serial"
+rm -rf -- "$STAGE/azproxy" "$STAGE/azrun" "$STAGE/wasmer" "$STAGE/php" "$STAGE/old" "$STAGE/before" "$STAGE/before.tls" "$STAGE/round" "$STAGE/round.tls" "$STAGE/after" "$STAGE/unit" "$STAGE/runit" "$STAGE/serial"
 if printf '%s\nAZ-EXIT=%s\n' "$SAID" "$RC" > "$STAGE/answer"; then mv -f -- "$STAGE/answer" "$STAGE/ended"; fi
 exit $RC
 "#,
@@ -398,9 +427,13 @@ exit $RC
         config = instance.config_path(),
         root = instance.root_word(),
         runner_service = names.service(),
+        runner_home = names.home(),
+        runner_as = runner_as(&names.user()),
         socket = names.socket(),
         want_proxy = want(Part::Proxy),
         want_runner = want(Part::Runner),
+        want_engine = want(Part::Engine),
+        want_php = want(Part::Php),
         only = only.join(" "),
         task = match task {
             Task::Upgrade => "upgrade",
@@ -457,7 +490,7 @@ fn outcome_of(output: &Output) -> Result<Outcome, Failure> {
     })
 }
 
-/// The program `part` of the release for the server, checked for its CPU and for being static, with the SHA-256 of the RELEASE:
+/// The file `part` of the release for the server with the SHA-256 of the RELEASE, a program checked for its CPU, and ours for being static:
 /// what this disk holds a moment later is compared with it here and once more on the server.
 fn checked_program(source: &ServerSource, release: &Release, part: Part, triple: &str) -> Result<(PathBuf, Listed), Failure> {
     let file = program(source, release, part, triple)?;
@@ -466,11 +499,15 @@ fn checked_program(source: &ServerSource, release: &Release, part: Part, triple:
     if hex(&Suite::V1.digest(&[&bytes])) != listed.sha256 {
         return Err(Failure::new(exit::REFUSED, "program-changed", format!("{} is not the program of the release any more", file.display())));
     }
+    if part == Part::Php {
+        return Ok((file, listed));
+    }
     let arch = elf_arch(&bytes)?;
     if !triple.starts_with(arch) {
         return Err(Failure::new(exit::REFUSED, "wrong-cpu", format!("the release has a program for {arch} where the server needs {triple}")));
     }
-    if let Some(loader) = elf_interpreter(&bytes) {
+    // The engine needs the C library of the system. Whether it starts there the server says before anything is replaced.
+    if let Some(loader) = elf_interpreter(&bytes).filter(|_| part != Part::Engine) {
         return Err(Failure::new(exit::REFUSED, "not-static", format!("{} of the release needs the C library of the system ({loader})", part.bin())));
     }
     Ok((file, listed))
@@ -561,7 +598,8 @@ fn change(remote: &Remote<'_>, stage: &str, text: &str, pause: &mut dyn FnMut())
         Ok(output) => outcome_of(&output),
         Err(lost) => match settled(remote, stage, pause) {
             Settled::Ended(output) => outcome_of(&output),
-            Settled::NeverBegan => return Err(lost),
+            // nothing was done, and nothing will be: that is a server that was not reached
+            Settled::NeverBegan => return Err(Failure { code: outcome::SSH_UNREACHABLE.to_string(), ..lost }),
             Settled::Unknown => return Ok(Outcome::Unknown { why: lost.message }),
         },
     };
@@ -577,7 +615,7 @@ fn settle_pause() {
     std::thread::sleep(SETTLE_EVERY);
 }
 
-/// Brings the programs of the proxy `name` to `release`: azproxy, and azrun when the server has it.
+/// Brings the programs of the proxy `name` to `release`: azproxy, and azrun with its engine and its PHP when the server has it.
 ///
 /// # Errors
 ///
@@ -595,10 +633,11 @@ fn upgrade_with(ssh: &dyn SshTransport, home: &Home, source: &ServerSource, rele
     let remote = sign_in(ssh, home, &record)?;
     let seen = look_at(&remote, &instance)?;
     let mut files = Vec::new();
-    for part in [Part::Proxy, Part::Runner] {
+    for part in [Part::Proxy, Part::Runner, Part::Engine, Part::Php] {
         match (part, seen.standing(part, release)) {
             (_, Standing::Outdated) => files.push((part, checked_program(source, release, part, &seen.triple)?)),
-            (_, Standing::Current | Standing::Newer) | (Part::Runner | Part::Engine | Part::Php, Standing::Absent) => {}
+            // a release without an engine for this processor leaves the one that is there
+            (_, Standing::Current | Standing::Newer) | (Part::Runner, Standing::Absent) | (Part::Engine | Part::Php, Standing::Absent | Standing::Unknown) => {}
             (_, Standing::Unknown) | (Part::Proxy, Standing::Absent) => return Ok(Outcome::NoProgram),
         }
     }
@@ -803,7 +842,7 @@ pub fn rollout(hands: &mut dyn Hands, names: &[String], on: &mut dyn FnMut(&str,
 /// How long the second look may take: every site once.
 const WATCH_SECONDS: u64 = SITE_SECONDS * (SITES_MOST.div_ceil(SITES_AT_ONCE) as u64) + 60;
 
-/// How often the second look is tried when the server cannot be reached.
+/// How often the second look is tried when the server cannot be reached, or when a site does not answer as it did.
 const WATCH_TIMES: u32 = 3;
 
 /// The servers of this computer as [`Hands`].
@@ -828,10 +867,10 @@ impl Hands for Fleet<'_> {
 
     fn watch(&mut self, name: &str, sites: &[SiteCheck]) -> Result<Option<Why>, Failure> {
         std::thread::sleep(self.wait);
-        // one lost connection is no reason to take a server back
+        // one lost connection is no reason to take a server back, and neither is one error of a site: the last answer counts
         let mut answer = watch(self.ssh, self.home, name, sites);
         for _ in 1..WATCH_TIMES {
-            if answer.is_ok() {
+            if !matches!(answer, Ok(Some(Why::Site(_))) | Err(_)) {
                 break;
             }
             std::thread::sleep(self.wait);
@@ -944,7 +983,8 @@ echo "SERVICE=$({query} is-active {service} 2>/dev/null)"
 }
 
 /// Asks the server of `name` and its sites whether they answer: `None` when they do. A site counts as gone when it answered at the
-/// end of the update (`sites`) and gives no answer now, or one that says that the server does not have it (421).
+/// end of the update (`sites`) and gives no answer now, or one that says that the server does not have it (421), or an error of the server
+/// (500 and up) where it had a page.
 ///
 /// # Errors
 ///
@@ -962,7 +1002,12 @@ fn wrong_in(output: &Output, instance: &Instance, sites: &[SiteCheck]) -> Option
     if pick(output, "SERVICE").as_deref() != Some("active") || restarts > 0 {
         return Some(Why::Service(instance.service()));
     }
-    let gone = |(site, code): &(&str, &str)| ["0", "421"].contains(code) && sites.iter().any(|known| known.site == *site && known.after != 0 && known.after != 421);
+    let gone = |(site, code): &(&str, &str)| {
+        let Some(known) = sites.iter().find(|known| known.site == *site) else { return false };
+        let silent = ["0", "421"].contains(code);
+        let error = known.after < 500 && code.parse::<u16>().is_ok_and(|code| code >= 500);
+        known.after != 0 && known.after != 421 && (silent || error)
+    };
     values(&output.stdout, "SITE", 300).into_iter().filter_map(|line| line.rsplit_once(' ')).find(gone).map(|(site, _)| Why::Site(site.to_string()))
 }
 

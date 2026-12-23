@@ -43,6 +43,7 @@ mod place;
 mod ribbon;
 mod samples_de;
 pub mod storage;
+mod together;
 mod ui_frame;
 mod ui_location;
 mod ui_search;
@@ -71,6 +72,7 @@ use azul::{
     },
     window::WindowEventFilter,
 };
+use azlin_together_ui::program;
 use azul_appkit::{
     about::AboutInfo,
     args::{AppArgs, AppSpec},
@@ -304,6 +306,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         children.push(delete_question(&app, st));
     }
     // A protected file asks for its password in a dialog over the window (`opening::ask_for_password`).
+    children.extend(program::sheet(st, &app));
     if let Some(ask) = &st.password_ask {
         children.push(azul_appkit::office_password_ui::dialog::<AppState>(ask, &app));
     }
@@ -329,7 +332,10 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
     kit::on_window_created(&st.kit, &mut info);
     commands::list_documents(st, &mut info, &app);
     for path in std::mem::take(&mut st.start_files) {
-        commands::open_external(st, &mut info, &app, &path);
+        // (A link to a document somebody shares, where a file would be.)
+        if !path.to_str().is_some_and(|link| program::join(st, link, &mut info, &app)) {
+            commands::open_external(st, &mut info, &app, &path);
+        }
     }
     // The pagination keeps up with the document (one at a time).
     let timer = Timer::create(app.clone(), pagination_tick, info.get_system_time_fn())
@@ -395,6 +401,7 @@ extern "C" fn pagination_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> 
         st.quiet_ticks = st.quiet_ticks.saturating_add(1);
         paginate::ensure_when_due(&mut st, &mut info.callback_info, &app);
         commands::autosave(&mut st, &mut info.callback_info, &app);
+        program::follow(&mut *st, &mut info.callback_info, &app);
     }
     TimerCallbackReturn::continue_unchanged()
 }
@@ -447,11 +454,15 @@ pub extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                     }
                 }
             }
-            FileOutcome::Changed { key, .. } => {
+            FileOutcome::Changed { key, theirs } => {
                 let id = storage::id_of_key(&key).unwrap_or_default().to_string();
                 if let Some(at) = st.pending_saves.iter().position(|(i, _)| *i == id) {
                     let (_, markdown) = st.pending_saves.remove(at);
-                    commands::changed_elsewhere(st, &mut info, &handle, &id, &markdown);
+                    if commands::changed_with_others(st, &mut info, &handle, &id, &theirs) {
+                        close = true;
+                    } else {
+                        commands::changed_elsewhere(st, &mut info, &handle, &id, &markdown);
+                    }
                 }
             }
             FileOutcome::GotAll { files, errors, .. } => {
@@ -478,8 +489,13 @@ pub extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                         continue;
                     }
                     let text = String::from_utf8_lossy(&bytes).into_owned();
-                    let storage::FileText { markdown, from_word, own } = storage::from_file_text(&text);
+                    let storage::FileText { markdown, from_word, own, together } = storage::from_file_text(&text);
                     st.on_disk.insert(id.clone(), Mark::of(&bytes));
+                    // drop: the mark of the file as it was before
+                    let _ = st.text_marks.remove(&id);
+                    if let Some(mark) = together {
+                        st.text_marks.insert(id.clone(), mark);
+                    }
                     let mut doc = DocumentModel::from_markdown(id, markdown);
                     doc.docx_missing = original.is_none() && from_word;
                     if let Some(own) = own {
@@ -491,7 +507,12 @@ pub extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                     }
                     commands::show_document(st, doc);
                 }
-                Ok(None) => st.notice = azul_appkit::l10n::t("azwriter-doc-gone"),
+                Ok(None) => match storage::id_of_key(&key).filter(|id| st.shared.is_awaited(id)) {
+                    Some(id) => {
+                        commands::show_document(st, DocumentModel::untitled(id.to_string()));
+                    }
+                    None => st.notice = azul_appkit::l10n::t("azwriter-doc-gone"),
+                },
                 Err(e) => {
                     st.notice = azul_appkit::l10n::t_args(
                         "azwriter-doc-unread",

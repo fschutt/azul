@@ -767,14 +767,16 @@ pub struct Pages {
 }
 
 /// The page whose data the file at `file` holds, by the names that the builds of the frameworks give it: Next.js and React Router write it beside
-/// the page (`/members.txt`, `/members.data`), SvelteKit, Nuxt and Next.js into its folder, Gatsby under `/page-data`.
+/// the page (`/members.txt`, `/members.data`), SvelteKit, Nuxt and Next.js into its folder, Gatsby under `/page-data`,
+/// and the Pages Router of Next.js under `/_next/data` and the name of the build.
 fn page_of_data(file: &str) -> Option<&str> {
     let (folder, name) = file.rsplit_once('/')?;
     if ["__data.json", "_payload.json"].contains(&name) || name.starts_with("__next.") {
         return Some(folder);
     }
     let gatsby = file.strip_prefix("/page-data").and_then(|rest| rest.strip_suffix("/page-data.json"));
-    let page = gatsby.or_else(|| file.strip_suffix(".txt")).or_else(|| file.strip_suffix(".data"))?;
+    let next = file.strip_prefix("/_next/data/").and_then(|rest| rest.find('/').map(|at| &rest[at..])).and_then(|rest| rest.strip_suffix(".json"));
+    let page = gatsby.or(next).or_else(|| file.strip_suffix(".txt")).or_else(|| file.strip_suffix(".data"))?;
     // The page of a folder has a name of its own there: `/index.txt`, `/_root.data`.
     Some(["/index", "/_root", "/_"].iter().find_map(|name| page.strip_suffix(name)).unwrap_or(page))
 }
@@ -796,11 +798,16 @@ fn covers(patterns: &[Pattern], path: &str, pages: &Pages) -> bool {
         return true;
     }
     found.push(&path);
+    // `/members.html.br` is a copy of `/members.html`.
+    found.extend([".gz", ".br", ".zst"].iter().find_map(|copy| path.strip_suffix(copy)));
     found.iter().any(|page| {
         let folder = page.rsplit_once('/').filter(|(_, name)| index(name)).map(|(folder, _)| folder);
         // `/members` may be answered with `/members.html` (a rewrite of `/*` to `/*.html`): who closes the one closes the other.
         let bare = page.strip_suffix(".html").or_else(|| page.strip_suffix(".htm"));
-        (pages.app && named_index(page)) || [Some(*page), folder, bare, page_of_data(page)].into_iter().flatten().any(|page| named(page) || named(&format!("{page}/")) || named(page.trim_end_matches('/')))
+        // Who closes a page by the name of its file closes its data as well.
+        let data = page_of_data(page);
+        let by_file = data.is_some_and(|page| named(&format!("{page}.html")) || named_index(page));
+        by_file || (pages.app && named_index(page)) || [Some(*page), folder, bare, data].into_iter().flatten().any(|page| named(page) || named(&format!("{page}/")) || named(page.trim_end_matches('/')))
     })
 }
 

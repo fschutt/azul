@@ -324,6 +324,7 @@ static NETWORK_WORDS: [(&[&str], &[&str]); 7] = [
         &["npm", "yarn", "pnpm", "bun"],
         &["install", "i", "ci", "add", "publish", "update", "up", "upgrade", "view", "info", "audit", "login", "whoami", "dlx", "exec", "create"],
     ),
+    // git: what a step asks for is read here
     (&["git"], &["clone", "fetch", "pull", "push", "ls-remote"]),
     (
         &["cargo"],

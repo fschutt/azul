@@ -17,7 +17,7 @@ fn required() -> LoginUi {
 
 fn job(doing: Doing, file: Option<AccountFile>, keyring: Arc<dyn KeyringStore>, dir: &TempDir) -> Job {
     let home = dir.path().to_path_buf();
-    Job { doing, file, quiet: keyring.clone(), asking: Asking::User, keyring, entry: ACCOUNT_KEY_NAME.to_string(), pause: Duration::ZERO, home: home.clone(), dir: home, now: NOW, any_account: false, is_first: true, recover: None, going: Vec::new(), stop: Stop::default() }
+    Job { doing, file, quiet: keyring.clone(), asking: Asking::User, keyring, entry: ACCOUNT_KEY_NAME.to_string(), pause: Duration::ZERO, home: home.clone(), dir: home, now: NOW, any_account: false, is_first: true, recover: None, copy: None, going: Vec::new(), stop: Stop::default() }
 }
 
 /// Who signed in by `job`, or why nobody did.

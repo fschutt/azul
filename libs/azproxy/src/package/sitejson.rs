@@ -1,8 +1,8 @@
 //! The `azproxy.json` of a repository that `azproxy package REPO` detected: the writer of `sdtwrite.rs` makes the text of the tables, and
 //! what a person reads and edits in `.azproxy/` is JSON.
 //!
-//! - `.azproxy/azproxy.json`: made by the first run, kept by every later one, so that it may be edited. One that a run of before wrote as
-//!   `sdt.toml` is taken over once.
+//! - `.azproxy/azproxy.json`: made by the first run, and by every later one until a person changes it: then it is kept. One that a run of
+//!   before wrote as `sdt.toml` and a person changed is taken over once.
 //! - `.azproxy/azproxy.generated.json`: what this run detected.
 //! - `.azproxy/build/azproxy.json`: what is packaged.
 
@@ -20,6 +20,8 @@ use crate::packager::{failure, failure_of};
 
 /// The file with what this run detected.
 pub const GENERATED: &str = "azproxy.generated.json";
+/// The same of a version that wrote tables.
+static OLD_GENERATED: &str = "sdt.generated.toml";
 
 /// The `azproxy.json` of a text with tables.
 ///
@@ -30,25 +32,32 @@ pub fn of_tables(tables: &str) -> Result<String, Failure> {
     sitefile::from_toml(tables, AZPROXY_VERSION, &Limits::default()).map(|site| site.made.unwrap_or_default()).map_err(|error| failure(&error))
 }
 
-/// Writes `azproxy.generated.json`, and `azproxy.json` when the folder has none. The sentence says that an older `sdt.toml` was taken over.
+/// Writes `azproxy.generated.json`, and `azproxy.json` unless a person changed it: one that is still as the last run wrote it follows the site.
+/// The sentence says that an older `sdt.toml` was taken over; `true`: the file is the person's.
 ///
 /// # Errors
 ///
 /// A refusal (2) for an older `sdt.toml` that does not read, (74) for the disk.
-pub fn write_both(out_dir: &Path, generated: &str) -> Result<Option<String>, Failure> {
+pub fn write_both(out_dir: &Path, generated: &str) -> Result<(Option<String>, bool), Failure> {
+    let read = |name: &str| fs::read_to_string(out_dir.join(name)).ok();
+    let before = read(GENERATED);
     write(&out_dir.join(GENERATED), generated.as_bytes())?;
     let edited = out_dir.join(sitefile::FILE);
-    if edited.exists() {
-        return Ok(None);
-    }
     let older = out_dir.join(sitefile::OLD_FILE);
-    if !older.is_file() {
+    if edited.exists() {
+        let is_kept = read(sitefile::FILE).is_none_or(|text| text != generated && Some(&text) != before.as_ref());
+        if !is_kept {
+            write(&edited, generated.as_bytes())?;
+        }
+        return Ok((None, is_kept));
+    }
+    if !older.is_file() || read(sitefile::OLD_FILE) == read(OLD_GENERATED) {
         write(&edited, generated.as_bytes())?;
-        return Ok(None);
+        return Ok((None, false));
     }
     let site = sitefile::read(out_dir, AZPROXY_VERSION, &Limits::default()).map_err(|error| failure_of(&older.display().to_string(), &error))?;
     write(&edited, site.made.unwrap_or_default().as_bytes())?;
-    Ok(Some(sitefile::made_text(&edited)))
+    Ok((Some(sitefile::made_text(&edited)), true))
 }
 
 /// Reads the `azproxy.json` of `.azproxy/`.

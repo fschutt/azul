@@ -2643,13 +2643,30 @@ pub async fn revoke_key<H: HttpPost>(
     let master = svc.current_master().await?;
     let filter = "id = ? and bucket = ?";
     let which = args![key, drive.bucket.clone()];
-    rowsig::revoke_keys(&svc.dbs.ctl, &master, filter, which.clone(), now)
+    let ended = rowsig::revoke_keys(&svc.dbs.ctl, &master, filter, which.clone(), now)
         .await
         .map_err(db_err)?;
     let sql = format!("select id from access_keys where {filter}");
     let known = svc.dbs.ctl.query(&sql, which).await.map_err(db_err)?;
     if known.is_empty() {
         return Err(Response::error(404, "no_such_key", "unknown key"));
+    }
+    // the addresses of a link are signed for the link, not with its key: they end now too (`links.rs`)
+    let link = crate::links::member_of(key);
+    // One row for each key: the nodes walk them all. A Stop that was cut off after the key writes it when it is asked again.
+    let written = "select drive from revocations where drive = ? and member = ?";
+    let is_written = ended == 0
+        && svc
+            .dbs
+            .ctl
+            .query(written, args![id, link.clone()])
+            .await
+            .map_err(db_err)?
+            .first()
+            .is_some();
+    if !is_written {
+        let row = revocation(&master, id, Some(link), UnixSecs::<WorkerClock>::new(now));
+        svc.dbs.ctl.execute(&row.sql, row.args).await.map_err(db_err)?;
     }
     Ok(Response::json(200, json!({"revoked": key})))
 }
@@ -3267,6 +3284,11 @@ async fn finish_lockdown<H: HttpPost>(
             }
         }
         with.extend([
+            // the owner of before may have been removed: this one is a device of the drive
+            Stmt::new(
+                "update drive_members set removed_at = null where drive = ? and member = ?",
+                args![id, OWNER_MEMBER],
+            ),
             Stmt::new(
                 "update public_links set revoked_at = ? where bucket = ? and revoked_at is null",
                 args![now, bucket],

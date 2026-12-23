@@ -1,0 +1,1 @@
+1text $s{0} (real) $row[name] =& new Xprice: $5 {no} t{x}none1

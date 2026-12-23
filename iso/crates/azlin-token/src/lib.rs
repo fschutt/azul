@@ -51,6 +51,7 @@ pub mod ending;
 pub mod idempotent;
 pub mod latch;
 pub mod limits;
+pub mod links;
 pub mod money_seal;
 pub mod payments;
 pub mod policy;
@@ -2319,6 +2320,16 @@ impl<H: HttpPost> Service<H> {
 
     /// The router (§10.1).
     pub async fn handle(&self, req: Request, now: i64) -> Response {
+        let link = req.path.starts_with("/l/");
+        let mut answer = self.routed(req, now).await;
+        if link {
+            links::let_read(&mut answer);
+        }
+        answer
+    }
+
+    /// The answer of the route of `req`.
+    async fn routed(&self, req: Request, now: i64) -> Response {
         // bounded before anything else (RCONTROL17 RC8)
         if req.body.len() > MAX_BODY_BYTES.to_usize() {
             let why = format!(
@@ -2432,6 +2443,12 @@ impl<H: HttpPost> Service<H> {
             }
             ("POST", ["v1", "drives", id, "lockdown", "cancel"]) => {
                 drives::lockdown_cancel(self, id, &req, now).await
+            }
+            ("POST", ["v1", "drives", id, "links"]) => links::create(self, id, &req, now).await,
+            // whoever has a link, from the page of any host
+            ("GET", ["l", ticket]) => links::open(self, ticket, UnixSecs::new(now)).await,
+            ("POST", ["l", ticket, "objects"]) => {
+                links::objects(self, ticket, &req, UnixSecs::new(now)).await
             }
             ("POST", ["v1", "drives", id, "shares"]) => shares::create(self, id, &req, now).await,
             ("GET", ["v1", "drives", id, "shares"]) => shares::list(self, id, &req, now).await,

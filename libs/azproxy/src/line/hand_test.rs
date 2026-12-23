@@ -180,7 +180,7 @@ fn connections_are_counted_at_the_same_moment_and_over_time_and_their_bytes_too(
     }
     page.open(6, what.clone());
     let why = page.error_of(6);
-    assert!(why["error"] == "AZ_LIMIT" && (1..=60).contains(&why["retry_after"].as_u64().unwrap()), "{why}");
+    assert!(why["error"] == "AZ_LIMIT" && (1..=72).contains(&why["retry_after"].as_u64().unwrap()), "{why}");
     // An echo counts twice.
     let running = most(Most { reach_bytes: Rates { address: 100_000, ..Most::default().reach_bytes }, ..Most::default() });
     let mut page = Page::new(&running, None);

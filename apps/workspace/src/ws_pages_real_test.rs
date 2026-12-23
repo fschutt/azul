@@ -7,6 +7,7 @@ use std::{path::PathBuf, sync::Arc};
 use azproxy::{
     home::{Home, ProxyRecord},
     outcome::{Answer, Cause, Left, Net, Reason, Sent},
+    service_state::{ServiceState, Services, Word},
     sitelist::{Listing, PreviewInfo, ProxySites, RolloutInfo, SiteInfo, VersionRef},
 };
 use azul_storage::{
@@ -18,7 +19,7 @@ use azworkspace_core::{
     networks::{NetworkKind, NetworkSync},
     pages_approve::ApprovePlan,
     pages_backend::{PagesBackend, PagesError},
-    pages_net::{DeployPlan, DeploySource, SitePlan},
+    pages_net::{DeployPlan, DeploySource, PageTrouble, SitePlan},
     secret_stores::Zeroizing,
 };
 
@@ -205,6 +206,31 @@ fn the_listing_of_the_servers_becomes_one_report_for_each_site() {
     let down = Listing { proxies: vec![ProxySites { proxy: "web3".to_string(), address: "c".to_string(), sites: Err("refused".to_string()), memory: None, peers: None, disk: None }] };
     assert_eq!(sites_of_listing(&serde_json::to_vec(&down.to_json()).unwrap()), Err(PagesError::Unreachable));
     assert!(matches!(sites_of_listing(b"not json"), Err(PagesError::Failed(_))));
+}
+
+/// The app does not answer on one server, its backup failed there, and a file is damaged: each is one trouble of that server alone.
+#[test]
+fn what_a_server_says_does_not_work_reaches_the_report_of_the_page() {
+    let mut shop = site("shop.example.org", 3, &[]);
+    let job = |name: &str, last: &str, note: &str| azproxy::app_jobs::JobState { name: name.to_string(), end: azproxy::app_jobs::End::of_word(last), since: 5, note: note.to_string() };
+    shop.services = Services {
+        app: Some(ServiceState::new(1, Word::Failed, 3, "ended 5 times")),
+        relay: Some(ServiceState::new(1, Word::Ready, 0, "mysql")),
+        jobs: vec![job("backup", "failed", "exit code 1"), job("cron", "done", ""), job("later", "not-yet", ""), job("new", "a-new-word", "")],
+        site: vec!["the certificate status is damaged".to_string()],
+        ..Services::default()
+    };
+    shop.problem = Some("in one line".to_string());
+    let sites = |sites| ProxySites { proxy: "web".to_string(), address: "a".to_string(), sites: Ok(sites), memory: None, peers: None, disk: None };
+    let listing = Listing { proxies: vec![ProxySites { proxy: "web1".to_string(), ..sites(vec![shop]) }, ProxySites { proxy: "web2".to_string(), ..sites(vec![site("shop.example.org", 3, &[])]) }] };
+    let read = sites_of_listing(&serde_json::to_vec(&listing.to_json()).unwrap()).unwrap();
+    let [first, second] = read[0].proxies.as_slice() else { panic!("two servers: {read:?}") };
+    assert_eq!(second.troubles, Vec::new());
+    assert_eq!(first.troubles.len(), 4, "{:?}", first.troubles);
+    assert_eq!(first.troubles[0], PageTrouble::App { note: "ended 5 times".to_string() });
+    assert_eq!(first.troubles[1], PageTrouble::Job { name: "backup".to_string(), note: "failed: exit code 1".to_string() });
+    assert!(matches!(&first.troubles[2], PageTrouble::Job { name, note } if name == "new" && note.contains("a-new-word")), "a word that nobody knows is no good news");
+    assert_eq!(first.troubles[3], PageTrouble::Site { note: "the certificate status is damaged".to_string() });
 }
 
 #[test]
