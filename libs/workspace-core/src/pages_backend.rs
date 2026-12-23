@@ -27,7 +27,7 @@ use crate::{
     pages::{Page, PageMode, PageVersion},
     pages_approve::ApprovePlan,
     pages_standing::{AskAgainPlan, StandingRead},
-    pages_net::{version_label, version_number, DeployPlan, DeploySource, FolderLook, MemoryPlan, ModePlan, PinPlan, Preview, PreviewPlan, ProxyReport, Rollout, RolloutPlan, SitePlan},
+    pages_net::{version_label, version_number, DeployPlan, DeploySource, FolderLook, MemoryPlan, ModePlan, PinPlan, Preview, PreviewPlan, ProxyReport, Rollout, RolloutPlan, SitePlan, WorkflowFile, WorkflowPlan},
     secret_stores::Zeroizing,
     words::Words,
 };
@@ -86,6 +86,8 @@ pub struct Delivery {
     pub missed: Vec<String>,
     /// The machines that may have done it: they got the call, and what came of it is not known (yet).
     pub unsure: Vec<String>,
+    /// What azproxy said beside it, a line each: a rule of the folder that is not used, for example.
+    pub notes: Vec<String>,
 }
 
 impl Delivery {
@@ -119,6 +121,11 @@ impl Delivery {
             for proxy in &part.unsure {
                 if !all.unsure.contains(proxy) {
                     all.unsure.push(proxy.clone());
+                }
+            }
+            for note in &part.notes {
+                if !all.notes.contains(note) {
+                    all.notes.push(note.clone());
                 }
             }
         }
@@ -240,6 +247,16 @@ pub trait PagesBackend: Send + Sync {
     ///
     /// [`PagesError::Failed`] when the folder cannot be read; [`PagesError::NotBuilt`] when the backend reads no folder.
     fn look_folder(&self, _folder: &str) -> Result<FolderLook, PagesError> {
+        Err(PagesError::NotBuilt("azproxy"))
+    }
+
+    /// Writes the workflow with which azci builds a project of this computer, and says where it lies. It asks no machine.
+    ///
+    /// # Errors
+    ///
+    /// [`PagesError::Refused`] for a project that cannot have one (a program that azci does not have, a workflow that is there already);
+    /// [`PagesError::NotBuilt`] when the backend writes no file.
+    fn write_workflow(&self, _plan: &WorkflowPlan) -> Result<WorkflowFile, PagesError> {
         Err(PagesError::NotBuilt("azproxy"))
     }
 

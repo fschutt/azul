@@ -387,6 +387,30 @@ fn the_framework_of_a_folder_is_found_and_the_person_can_change_it_and_its_outpu
 }
 
 #[test]
+fn a_project_that_is_not_built_can_get_its_workflow_and_no_machine_is_asked() {
+    let (mut model, stage, _machines) = world();
+    let mut st = DeployUi::default();
+    let sheet = looked(&mut st, &mut model, &stage, "/work/astro");
+    assert!(!st.can_have_a_workflow(), "its pages are made");
+    let sheet_new = looked(&mut st, &mut model, &stage, "/work/new-astro");
+    assert_eq!(sheet, sheet_new);
+    assert!(st.can_have_a_workflow());
+    let looked_at = st.looked_at;
+    let (_, job) = job_of(update(&mut st, &mut model, &stage.facts(), Some(&sheet), DeployAct::Workflow)).expect("a job");
+    assert_eq!(job.kind(), Kind::Changes, "a person asked for it: a sign-out says that it was not done");
+    let cmds = apply(&mut st, &mut model, &stage.facts(), run(job));
+    assert_eq!(said(&cmds), Some("azworkspace-pages-done-workflow"));
+    assert!(cmds.iter().any(|cmd| matches!(cmd, Cmd::Log(_, words) if words.key == "azworkspace-log-azproxy")), "a rule that is not used is said");
+    assert_eq!((st.looked_at, folder_due(&st, Some(&sheet))), (looked_at, Some(DeployAct::LookFolder)));
+    // azci has no Hugo, and finished pages need no build
+    for framework in [Framework::Hugo, Framework::StaticHtml] {
+        looked(&mut st, &mut model, &stage, "/work/other");
+        update(&mut st, &mut model, &stage.facts(), Some(&sheet), DeployAct::Made(Made::By(framework)));
+        assert!(!st.can_have_a_workflow(), "{framework:?}");
+    }
+}
+
+#[test]
 fn a_folder_with_several_sites_with_none_or_with_php_asks_for_what_is_missing() {
     let (mut model, stage, _machines) = world();
     let mut st = DeployUi::default();

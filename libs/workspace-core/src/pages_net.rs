@@ -274,6 +274,31 @@ pub struct FolderSite {
     /// The name with the version, as far as the project says one: `Astro 5.1.0`.
     pub name: String,
     pub output: OutputFolder,
+    pub pages: SitePages,
+}
+
+/// Whether the tool of a project has made its pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SitePages {
+    Made,
+    NotMade,
+}
+
+/// A project whose build is to be written down for azci: the workflow, and the `azproxy.json` when it has none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkflowPlan {
+    pub folder: String,
+    pub host: String,
+    pub framework: Framework,
+    pub output: OutputFolder,
+}
+
+/// The workflow that was written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkflowFile {
+    pub path: String,
+    /// What azproxy said beside it, a line each: a rule of `_redirects` or `_headers` that has no equal, for example.
+    pub notes: Vec<String>,
 }
 
 /// Where the finished pages of a project lie, from its own folder.

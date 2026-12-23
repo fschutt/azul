@@ -232,7 +232,12 @@ fn deploy(st: &DeployUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, sheet: 
         rows.push(muted(&t(if ui.staged { "azworkspace-pages-deploy-staged-note" } else { "azworkspace-pages-deploy-live-note" })));
     }
     rows.extend(command_lines(st, model, f, app, sheet));
-    rows.push(foot(app, page, vec![primary(app, "azworkspace-pages-deploy-go", "workspace-deploy-go", act(DeployAct::Deploy))]));
+    let mut buttons = Vec::new();
+    if st.can_have_a_workflow() {
+        buttons.push(button(app, "azworkspace-pages-workflow-write", "workspace-deploy-workflow", act(DeployAct::Workflow)));
+    }
+    buttons.push(primary(app, "azworkspace-pages-deploy-go", "workspace-deploy-go", act(DeployAct::Deploy)));
+    rows.push(foot(app, page, buttons));
     rows
 }
 

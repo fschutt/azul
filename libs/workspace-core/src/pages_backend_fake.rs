@@ -21,7 +21,7 @@ use crate::{
     pages::PageMode,
     pages_approve::ApprovePlan,
     pages_backend::{Delivery, PagesBackend, PagesError, PreviewLink, ProxySite, SiteReport},
-    pages_net::{version_number, DeployPlan, DeploySource, FolderLook, FolderSite, MemoryPlan, ModePlan, OutputFolder, PinPlan, PreviewPlan, RolloutPlan, SitePlan},
+    pages_net::{version_number, DeployPlan, DeploySource, FolderLook, FolderSite, MemoryPlan, ModePlan, OutputFolder, PinPlan, PreviewPlan, RolloutPlan, SitePages, SitePlan, WorkflowFile, WorkflowPlan},
     secret_stores::Zeroizing,
     words::Words,
 };
@@ -382,9 +382,9 @@ impl PagesBackend for FakePages {
             .collect())
     }
 
-    /// The words of the path say what lies there: `astro`, `two`, `php`, `other`, `gone`; every other folder has its `azproxy.json`.
+    /// The words of the path say what lies there: `astro`, `two`, `php`, `other`, `gone`, and `new` for pages that are not made; every other folder has its `azproxy.json`.
     fn look_folder(&self, folder: &str) -> Result<FolderLook, PagesError> {
-        let site = |framework: Framework, name: &str, output: &str| FolderSite { framework, name: name.to_string(), output: OutputFolder::Named(output.to_string()) };
+        let site = |framework: Framework, name: &str, output: &str| FolderSite { framework, name: name.to_string(), output: OutputFolder::Named(output.to_string()), pages: if folder.contains("new") { SitePages::NotMade } else { SitePages::Made } };
         let has = |word: &str| folder.contains(word);
         if has("gone") {
             return Err(PagesError::Failed(format!("{folder}: not found")));
@@ -400,6 +400,10 @@ impl PagesBackend for FakePages {
         } else {
             FolderLook::HasSiteFile
         })
+    }
+
+    fn write_workflow(&self, plan: &WorkflowPlan) -> Result<WorkflowFile, PagesError> {
+        Ok(WorkflowFile { path: format!("{}/.github/workflows/pages.yml", plan.folder), notes: vec!["_redirects line 2 (/shop) is not used".to_string()] })
     }
 
     fn deploy(&self, plan: &DeployPlan, source: &DeploySource) -> Result<Delivery, PagesError> {
