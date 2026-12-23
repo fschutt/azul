@@ -28,7 +28,7 @@ Phase `direct` (the call on this machine, no relay):
        microphone switch (`#__azmeet_mic`) flips "Mute" -> "Unmute" -> "Mute" and the camera
        switch (`#__azmeet_cam`) "Stop video" -> "Start video" -> "Stop video"; the gear
        (`#__azmeet_settings`, top right) opens azul-appkit's settings page with AzMeet's
-       categories (Audio & Video, Meetings, Recording) and Escape closes it; then "Join now"
+       categories (Audio & Video, Meetings) and Escape closes it; then "Join now"
        (`#__azmeet_join_now`) enters the meeting (`AZMEET_ROOM` on his stdout). `--skip waiting`
        for a build before the waiting room (Ben then starts without `--waiting-room` and goes
        straight in);
@@ -603,7 +603,7 @@ def check_files(app, data, other, deadline, procs):
         % (app.tag, record.get("meeting"), len(lines), record.get("people")))
 
 
-SETTINGS_CATEGORIES = ("Audio & Video", "Meetings", "Recording")
+SETTINGS_CATEGORIES = ("Audio & Video", "Meetings")
 
 
 def named(app, name):

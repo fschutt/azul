@@ -1126,7 +1126,12 @@ fn refusal(data: &RefAny, words: &str, open: ButtonOnClickCallbackType) -> Vec<D
     ]
 }
 
-/// The microphones to choose from, under what is wrong with them.
+/// The device the system gives this app: the widgets open no other one, so there is nothing to choose.
+fn system_device(rows: &mut Vec<Dom>, data: &RefAny, icon: &str, title: &str) {
+    devices(rows, data, icon, title, &[t("azmeet-system-default")], 0, |_| Device::System);
+}
+
+/// The microphone in use, under what is wrong with it.
 pub(crate) fn microphones(view: &CallView, data: &RefAny, actions: &Actions) -> Vec<Dom> {
     let mut rows = Vec::new();
     if view.mic_denied {
@@ -1134,20 +1139,18 @@ pub(crate) fn microphones(view: &CallView, data: &RefAny, actions: &Actions) -> 
     } else if view.no_microphone {
         rows.push(menu_title(&t("azmeet-no-microphone")));
     }
-    let s = &view.settings;
-    devices(&mut rows, data, "mic", "azmeet-microphone", &s.mics, s.mic_choice, Device::Microphone);
+    system_device(&mut rows, data, "mic", "azmeet-microphone");
     rows
 }
 
-/// The speakers to choose from.
-pub(crate) fn speakers(view: &CallView, data: &RefAny, _actions: &Actions) -> Vec<Dom> {
+/// The speaker in use.
+pub(crate) fn speakers(_view: &CallView, data: &RefAny, _actions: &Actions) -> Vec<Dom> {
     let mut rows = Vec::new();
-    let s = &view.settings;
-    devices(&mut rows, data, "volume_up", "azmeet-speaker", &s.speakers, s.speaker_choice, Device::Speaker);
+    system_device(&mut rows, data, "volume_up", "azmeet-speaker");
     rows
 }
 
-/// The menu of the microphone's arrow: the microphones, the level while it is on, the speakers.
+/// The menu of the microphone's arrow: the microphone, the level while it is on, the speaker.
 fn mic_menu(view: &CallView, data: &RefAny, actions: &Actions) -> Vec<Dom> {
     let mut rows = microphones(view, data, actions);
     if view.mic && !view.mic_denied {

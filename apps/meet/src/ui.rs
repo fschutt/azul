@@ -256,10 +256,6 @@ pub(crate) struct WaitingView {
 /// What the settings sections and the device pickers show.
 #[derive(Debug, Clone)]
 pub(crate) struct SettingsView {
-    pub mics: Vec<String>,
-    pub mic_choice: usize,
-    pub speakers: Vec<String>,
-    pub speaker_choice: usize,
     pub cameras: Vec<String>,
     pub camera_choice: usize,
     /// `QUALITY_LABELS` index.
@@ -293,9 +289,6 @@ pub(crate) struct SettingsView {
     /// The relay in use in words, shown while it cannot be changed.
     pub relay_shown: String,
     pub name: String,
-    /// Where a meeting's files (its recording, later) go: `<data root>/meet/<meeting>/`, or why
-    /// none are kept.
-    pub recordings: String,
     /// This device: its safety code and where its key lives.
     pub identity: String,
     /// The On-device AI page's state (azlin-appkit `ai_page`): the models, their downloads, the two settings.
@@ -514,8 +507,6 @@ pub(crate) struct Actions {
     pub waiting_back: ButtonOnClickCallbackType,
     /// A meeting made here: ask the meetings service again.
     pub preview_retry: ButtonOnClickCallbackType,
-    pub mic_choice: DropDownOnChoiceChangeCallbackType,
-    pub speaker_choice: DropDownOnChoiceChangeCallbackType,
     pub camera_choice: DropDownOnChoiceChangeCallbackType,
     pub quality: DropDownOnChoiceChangeCallbackType,
     pub mirror: CheckBoxOnToggleCallbackType,
@@ -1456,7 +1447,7 @@ pub(crate) fn incoming_prompt(call: &IncomingView, data: &RefAny, actions: &Acti
 
 /// AzMeet's categories on the kit's settings page, before the kit's Appearance, Data, Shortcuts
 /// and About: ids, shown as `azmeet-category-<name>` (`crate::l10n::word`).
-pub(crate) const APP_CATEGORIES: [&str; 4] = ["Audio & Video", "Meetings", "Recording", "On-device AI"];
+pub(crate) const APP_CATEGORIES: [&str; 3] = ["Audio & Video", "Meetings", "On-device AI"];
 
 /// The video quality choices, in `Quality` order (keys of AzMeet's resources).
 pub(crate) const QUALITY_LABELS: [&str; 3] = ["azmeet-quality-auto", "azmeet-quality-saver", "azmeet-quality-low"];
@@ -1484,14 +1475,6 @@ fn settings_sections(view: &CallView, data: &RefAny, actions: &Actions) -> Vec<A
     let s = &view.settings;
     let mut audio_video = Dom::create_div()
         .with_css("display: flex; flex-direction: column;")
-        .with_child(kit::row(
-            "azmeet-microphone",
-            choice(&s.mics, s.mic_choice, "azmeet-microphone", data, actions.mic_choice),
-        ))
-        .with_child(kit::row(
-            "azmeet-speaker",
-            choice(&s.speakers, s.speaker_choice, "azmeet-speaker", data, actions.speaker_choice),
-        ))
         .with_child(kit::row(
             "azmeet-camera",
             choice(&s.cameras, s.camera_choice, "azmeet-camera", data, actions.camera_choice),
@@ -1551,12 +1534,6 @@ fn settings_sections(view: &CallView, data: &RefAny, actions: &Actions) -> Vec<A
         ))
         .with_child(kit::note("azmeet-waiting-room-note"))
         .with_child(kit::note("azmeet-encryption-note"));
-    let recording = Dom::create_div()
-        .with_css("display: flex; flex-direction: column;")
-        .with_child(kit::row(
-            "azmeet-recordings-go-to",
-            text(&s.recordings, "font-size: 0.8125rem;"),
-        ));
     // Above the models: whether the others may write down this side's voice (nothing leaves their devices).
     let ai = Dom::create_div()
         .with_css("display: flex; flex-direction: column;")
@@ -1566,7 +1543,7 @@ fn settings_sections(view: &CallView, data: &RefAny, actions: &Actions) -> Vec<A
         ))
         .with_child(kit::note("azmeet-transcribe-me-note"))
         .with_child(azul_appkit::ai_page::content(&s.ai));
-    [audio_video, meetings, recording, ai]
+    [audio_video, meetings, ai]
         .into_iter()
         .enumerate()
         .map(|(category, content)| AppSection {

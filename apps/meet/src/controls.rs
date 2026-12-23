@@ -229,34 +229,6 @@ pub(crate) extern "C" fn on_unlock_key(mut data: RefAny, mut info: CallbackInfo)
     Update::RefreshDom
 }
 
-/// The microphone picked (the waiting room, the settings), remembered by its name.
-/// (`MicrophoneWidget` and `AudioSink` open the system's default device on every platform
-/// today; the pick is kept for when they take one.)
-pub(crate) extern "C" fn on_mic_choice(mut data: RefAny, mut info: CallbackInfo, index: usize) -> Update {
-    if let Some(mut guard) = data.downcast_mut::<MeetState>() {
-        let s = &mut *guard;
-        s.mic_choice = index;
-        s.mic_name = device_name(&s.mics, index);
-        let name = s.mic_name.clone();
-        remember(s, |prefs| prefs.microphone = name);
-        save_prefs(s, &mut info);
-    }
-    Update::RefreshDom
-}
-
-/// The speaker picked (see `on_mic_choice`).
-pub(crate) extern "C" fn on_speaker_choice(mut data: RefAny, mut info: CallbackInfo, index: usize) -> Update {
-    if let Some(mut guard) = data.downcast_mut::<MeetState>() {
-        let s = &mut *guard;
-        s.speaker_choice = index;
-        s.speaker_name = device_name(&s.speakers, index);
-        let name = s.speaker_name.clone();
-        remember(s, |prefs| prefs.speaker = name);
-        save_prefs(s, &mut info);
-    }
-    Update::RefreshDom
-}
-
 /// The camera picked: the camera widget opens the one facing that way; remembered.
 pub(crate) extern "C" fn on_camera_choice(mut data: RefAny, mut info: CallbackInfo, index: usize) -> Update {
     if let Some(mut guard) = data.downcast_mut::<MeetState>() {

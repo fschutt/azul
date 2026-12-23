@@ -967,15 +967,8 @@ struct MeetState {
     ai: RefAny,
     /// AzMeet's settings changed in the kit since they were written last (`save_prefs`).
     prefs_unsaved: bool,
-    /// The devices picked in the settings: an index into "System default" + the microphones /
-    /// speakers, and into `CAMERAS` (the camera's facing).
-    mic_choice: usize,
-    speaker_choice: usize,
+    /// The camera picked in the settings: an index into `CAMERAS` (its facing).
     camera_choice: usize,
-    /// The microphone and the speaker remembered, by name (`None`: the system's default): the
-    /// pickers find them again once the devices are listed.
-    mic_name: Option<String>,
-    speaker_name: Option<String>,
     /// The video quality this side asks for (`ui::QUALITY_LABELS`): automatic, data saver, low.
     quality: usize,
     /// This side's own camera is shown mirrored.
@@ -1150,11 +1143,7 @@ impl MeetState {
             devices_listed: false,
             battery: None,
             battery_at_ms: 0,
-            mic_choice: 0,
-            speaker_choice: 0,
             camera_choice: 0,
-            mic_name: None,
-            speaker_name: None,
             quality: 0,
             mirror: true,
             join_muted: false,
@@ -1256,27 +1245,11 @@ extern "C" fn on_devices_enumerated(
         speakers.len()
     );
     if let Some(mut s) = data.downcast_mut::<MeetState>() {
-        // The pickers show the devices remembered, where they are still there.
-        s.mic_choice = device_index(&mics, s.mic_name.as_deref());
-        s.speaker_choice = device_index(&speakers, s.speaker_name.as_deref());
         s.mics = mics;
         s.speakers = speakers;
         s.devices_listed = true;
     }
     Update::RefreshDom
-}
-
-/// The picker index of the device named `name` among `devices` ("System default" is 0, the
-/// devices follow); 0 for no name, or a device no longer there.
-fn device_index(devices: &[String], name: Option<&str>) -> usize {
-    name.and_then(|name| devices.iter().position(|d| d == name))
-        .map_or(0, |i| i + 1)
-}
-
-/// The device name at picker index `index` (`device_index`'s inverse); `None` for the system's
-/// default.
-fn device_name(devices: &[String], index: usize) -> Option<String> {
-    index.checked_sub(1).and_then(|i| devices.get(i)).cloned()
 }
 
 extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
@@ -1575,13 +1548,6 @@ fn roster_lines(s: &MeetState) -> Vec<String> {
 /// resources.
 const CAMERAS: [&str; 3] = ["azmeet-camera-front", "azmeet-camera-back", "azmeet-camera-external"];
 
-/// "System default", then `devices`.
-fn device_choices(devices: &[String]) -> Vec<String> {
-    let mut choices = vec![t("azmeet-system-default")];
-    choices.extend(devices.iter().cloned());
-    choices
-}
-
 /// "Thu 9 Oct 2026, 14:00-15:00 · starts in 25 min": a meeting's times in this computer's time
 /// zone, and where it stands now.
 fn times_text(starts: u64, ends: u64) -> String {
@@ -1831,10 +1797,6 @@ fn snapshot(s: &MeetState) -> ui::CallView {
         sound_check: sound_check_state(s, now),
         sound_check_note: ui::sound_check_note(s.sound_check.outcome()),
         settings: ui::SettingsView {
-            mics: device_choices(&s.mics),
-            mic_choice: s.mic_choice,
-            speakers: device_choices(&s.speakers),
-            speaker_choice: s.speaker_choice,
             cameras: CAMERAS.iter().map(|c| t(c)).collect(),
             camera_choice: s.camera_choice,
             quality: s.quality,
@@ -1865,15 +1827,6 @@ fn snapshot(s: &MeetState) -> ui::CallView {
             relay_status: s.room.as_ref().map(|room| t_text(&room.relay_status)).unwrap_or_default(),
             relay_shown: s.room.as_ref().map_or_else(String::new, |room| relay_words(&room.relay)),
             name: s.name.clone(),
-            recordings: files_root().map_or_else(
-                || t("azmeet-recordings-nowhere"),
-                |root| {
-                    t_args(
-                        "azmeet-recordings-folder",
-                        &[("path", Arg::from(azul_appkit::data::local_path(root, store::APP_FOLDER).display().to_string()))],
-                    )
-                },
-            ),
             identity,
             ai: s.ai.clone(),
             transcribe_me: s.transcribe_me,
@@ -2049,8 +2002,6 @@ const ACTIONS: ui::Actions = ui::Actions {
     join_now: on_join_now,
     waiting_back: on_waiting_back,
     preview_retry: on_preview_retry,
-    mic_choice: on_mic_choice,
-    speaker_choice: on_speaker_choice,
     camera_choice: on_camera_choice,
     quality: on_quality,
     mirror: on_mirror,
@@ -3086,8 +3037,6 @@ fn apply_launch_args(s: &mut MeetState) {
     s.notifications = prefs.notifications;
     s.transcribe_me = prefs.transcribe_me;
     s.transcribe_answers = transcribe::Answers::from_saved(&prefs.transcribe_asked);
-    s.mic_name = prefs.microphone;
-    s.speaker_name = prefs.speaker;
     s.direct.recents = direct::recents_from_text(prefs.direct_calls.as_deref().unwrap_or_default());
 }
 
