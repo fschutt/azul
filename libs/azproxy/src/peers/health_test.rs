@@ -108,10 +108,10 @@ fn a_question_for_a_later_form_gets_the_highest_one_that_both_know() {
 
 #[test]
 fn a_report_says_how_its_server_tells_of_changes() {
-    let counts = Report { boot: 7, ..Report::default() };
+    let counts = Report { version: "0.3.0".to_string(), boot: 7, ..Report::default() };
     assert!(!counts.to_text().contains("changes"), "as a server says it that knows no numbers");
     assert_eq!(Report::parse(&counts.to_text()).unwrap().tells, Tells::Counts);
-    let numbers = Report { boot: 7, tells: Tells::Numbers(12), ..Report::default() };
+    let numbers = Report { tells: Tells::Numbers(12), ..counts };
     assert_eq!(Report::parse(&numbers.to_text()).unwrap().tells, Tells::Numbers(12));
     assert!(Report::parse(&numbers.to_text().replace("changes 12", "changes twelve")).is_none());
 }
