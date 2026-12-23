@@ -290,10 +290,10 @@ pub fn remove_command(store: &Store, rest: &[String]) -> Result<u8, String> {
 // ---------------------------------------------------------------------------------------------------------------
 // leave
 
-/// Takes the files of the network away from this machine's folder: the list and the name file; an owner key is kept under
-/// the name of its network.
+/// Takes the files of the network away from this machine's folder: the list, the name file and the settings of its machines; an owner
+/// key is kept under the name of its network.
 pub(super) fn forget_files(home: &Home, have: &Summary) -> Result<(), String> {
-    for file in [home.members_file(), home.network_file()] {
+    for file in [home.members_file(), home.network_file(), home.rights_file(), home.rights_state_file()] {
         if file.is_file() {
             std::fs::remove_file(&file).map_err(|e| format!("{}: {e}", file.display()))?;
         }

@@ -139,6 +139,7 @@ mod location;
 mod loopback;
 mod lost;
 mod retention;
+mod rights;
 pub mod mesh;
 mod job_memory;
 mod metrics;
