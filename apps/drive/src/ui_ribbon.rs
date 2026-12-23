@@ -16,7 +16,7 @@
 //!        Open      [Properties|v] Open|v / Edit / History
 //!        Select    Select all / Select none / Invert selection
 //! Share: Send      [Email][Zip] Print / Burn to disc / Fax
-//!        Pages     [Package as page]
+//!        Pages     [Package as website]
 //!        Cloud     [Upload][Download][Copy link]
 //!        Share with [Advanced security]
 //! View:  Panes     [Navigation pane] Preview pane / Details pane (no status bar: none)

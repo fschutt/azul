@@ -233,11 +233,12 @@ fn a_wordpress_goes_out_without_its_admin_area_its_password_and_its_drop_ins() {
 
 #[test]
 fn a_cms_stays_on_the_server() {
-    let platforms: [(&str, &[&str]); 7] = [
+    let platforms: [(&str, &[&str]); 8] = [
         ("WordPress", &["wp-includes/version.php"]),
         ("WordPress", &["blog/wp-includes/version.php", "blog/wp-config.php"]),
         ("WordPress", &["web/wp/wp-includes/version.php", "web/wp-config.php"]),
         ("Drupal", &["includes/bootstrap.inc", "modules/system/system.module"]),
+        ("Drupal", &["includes/bootstrap.inc", "modules/system/system.module", "includes/database/database.inc"]),
         ("Drupal", &["core/lib/Drupal.php"]),
         ("Joomla", &["libraries/src/Version.php", "administrator/index.php"]),
         ("phpBB", &["forum/includes/constants.php", "forum/viewtopic.php", "forum/styles/prosilver/style.cfg", "forum/index.php"]),

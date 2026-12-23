@@ -1,6 +1,6 @@
 id = "host-panic-tag-not-in-guest-env"
 title = "the tag a runner gives the engine for its host panics (WASMER_HOST_PANIC_TAG) never reaches the guest's environment"
-guards = ["bash"]
+guards = ["azci-bash"]
 kind = "engine"
 owner = "tools"
 engine_patch = false
@@ -10,11 +10,11 @@ engine_patch = false
 # its whole environment; the variable given with --env must be there (the dump works), the tag must not.
 
 [needs]
-tools = ["bash"]
+tools = ["azci-bash"]
 network = true
 
 [run]
-command = "\"{wasmer}\" run \"$AZCI_TOOL_BASH\" --entrypoint bash --env AZCI_GUEST_PROBE=seen -- -c 'export -p'"
+command = "\"{wasmer}\" run \"$AZCI_TOOL_AZCI_BASH\" --entrypoint bash --env AZCI_GUEST_PROBE=seen -- -c 'export -p'"
 timeout = 180
 env = { WASMER_HOST_PANIC_TAG = "4f1c9a0e7b2d4c6a8e0f1a2b3c4d5e6f" }
 

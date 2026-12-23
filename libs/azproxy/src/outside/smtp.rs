@@ -211,9 +211,7 @@ pub fn serve(stream: &UnixStream, guest: &Guest, desk: &Desk) {
     let mut session = Session { desk, guest, reader: BufReader::new(stream), out: stream, began: Instant::now(), caller: None, begun: None };
     // A connection that broke ends the session, wherever it was.
     let talked = session.talk();
-    if session.begun.is_some() {
-        session.close(Outcome::GivenUp);
-    }
+    session.drop_mail();
     if let Err(error) = talked {
         // An app that says nothing for a while, or that is gone, is nothing to tell.
         if !matches!(error.kind(), io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset | io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) {
@@ -418,10 +416,10 @@ impl Session<'_> {
         Ok(Go::On)
     }
 
-    /// The app forgets the mail before its text: one that no recipient was taken for ends with the reason of the last of them.
+    /// The app forgets the mail before its text: when a recipient was refused, that is why.
     fn drop_mail(&mut self) {
         let Some(begun) = &mut self.begun else { return };
-        let outcome = begun.no.take().filter(|_| begun.taken == 0).unwrap_or(Outcome::GivenUp);
+        let outcome = begun.no.take().unwrap_or(Outcome::GivenUp);
         self.close(outcome);
     }
 

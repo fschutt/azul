@@ -4,6 +4,7 @@
 use super::{
     facts::{Facts, LONG_ARRAYS},
     frameworks::Platform,
+    quotes::Escaping,
 };
 
 /// The functions that PHP 7 and 8 took, and `azl\lenient` (see the head of the file).
@@ -22,10 +23,12 @@ pub struct Start {
     pub folders: Vec<String>,
     /// The library is read: the functions with its names that the site defines itself.
     pub library: Option<Vec<String>>,
-    /// The library escapes what visitors send, as `magic_quotes_gpc` did.
-    pub escapes: bool,
+    /// Whether the library escapes what visitors send, as `magic_quotes_gpc` did.
+    pub escaping: Escaping,
     /// The variables of PHP 4 that the site reads (`HTTP_GET_VARS`), with what each is now.
     pub long_arrays: Vec<(String, String)>,
+    /// The file that the template of the app has for this ([`super::frameworks::of_template`]), by its name in the app folder.
+    pub of_template: Option<&'static str>,
     /// The prepend file of the old server, run last.
     pub then: Option<String>,
 }
@@ -38,9 +41,9 @@ impl Start {
     }
 
     /// Adds what the code of the site needs; `lenient`: the build calls `azl\lenient`.
-    pub fn add_legacy(&mut self, facts: &Facts, lenient: bool, escapes: bool) {
-        self.escapes = escapes;
-        if lenient || escapes || !facts.shims.is_empty() {
+    pub fn add_legacy(&mut self, facts: &Facts, lenient: bool, escaping: &Escaping) {
+        self.escaping = escaping.clone();
+        if lenient || escaping.is_needed() || !facts.shims.is_empty() {
             self.library = Some(facts.own_shims.iter().cloned().collect());
         }
         self.long_arrays = LONG_ARRAYS.iter().filter(|(old, _)| facts.long_arrays.contains(*old)).map(|(old, new)| ((*old).to_string(), (*new).to_string())).collect();
@@ -52,7 +55,7 @@ impl Start {
     /// Whether there is anything to do besides the prepend file of the old server.
     #[must_use]
     pub fn is_needed(&self) -> bool {
-        !self.server_vars.is_empty() || !self.lines.is_empty() || !self.folders.is_empty() || self.library.is_some() || !self.long_arrays.is_empty()
+        !self.server_vars.is_empty() || !self.lines.is_empty() || !self.folders.is_empty() || self.library.is_some() || !self.long_arrays.is_empty() || self.of_template.is_some()
     }
 }
 
@@ -82,13 +85,16 @@ pub fn start_php(start: &Start) -> String {
         out.push_str("unset($azName);\n");
     }
     if let Some(own) = &start.library {
-        if start.escapes {
+        if start.escaping.is_needed() {
             out.push_str("define('AZL_COMPAT_ESCAPES', true);\n");
         }
         out.push_str(&format!("define('AZL_COMPAT_OWN', {});\nrequire __DIR__ . '/{LIBRARY_NAME}';\n", php_list(own)));
     }
     for (old, new) in &start.long_arrays {
         out.push_str(&format!("${old} = &${new};\n"));
+    }
+    if let Some(name) = start.of_template {
+        out.push_str(&format!("require __DIR__ . {};\n", php_string(&format!("/{name}"))));
     }
     if let Some(path) = &start.then {
         out.push_str(&format!("require {};\n", php_string(path)));

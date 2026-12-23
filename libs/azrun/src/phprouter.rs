@@ -6,13 +6,12 @@
 //! site. So the runner puts a router of its own beside the start file and names that one in the command. It reads the start file and gives the
 //! request to the router of the app: at the top level, so the variables of the app stay global, and with its answer, so `false` still lets the
 //! server send the file or run the script. PHP reads the start file once more then, for the same request, and a newer PHP reads it before the
-//! router too: the start file itself sees to it that it runs once ([`crate::phpwire::prepend_for`]). At an address that is no file PHP names the
-//! router in `SCRIPT_FILENAME`, and the app finds its own there.
+//! router too: the start file itself sees to it that it runs once ([`crate::phpwire::prepend_for`]).
 
 use std::path::Path;
 
 use crate::{
-    phpwire::{lines, php_string, settings, Lines, GUEST_SECRETS, PREPEND_FILE},
+    phpwire::{has_lines, options, settings, Runs, Value, Why, GUEST_SECRETS, PREPEND_FILE},
     plan::Plan,
 };
 
@@ -26,48 +25,30 @@ pub enum Router {
     Absent,
     /// `word` is its place in the command, `path` the file as the guest sees it.
     Named { word: usize, path: String },
-    /// The command is a server and has this word, which the runner does not know: nobody can say here which of the words is the router.
-    Unread(String),
+    /// The command is a server, and nobody can say here which of its words is the router.
+    Unread(Why),
 }
 
-/// What the words of a command say before its first file.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Read {
-    pub router: Router,
-    /// The place where one more setting (`-d`) stands behind all that were read, so that PHP takes it.
-    pub end: usize,
-}
-
-/// Reads the words of a command as PHP does. `workdir` is the folder in which it starts.
+/// Finds the router in the words of a command. `workdir` is the folder in which it starts.
 #[must_use]
-pub fn read(words: &[String], workdir: &str) -> Read {
-    let mut serves = false;
-    let mut at = 1;
-    let (end, file) = loop {
-        let Some(word) = words.get(at) else { break (words.len(), words.len()) };
-        let mut letters = word.strip_prefix('-').unwrap_or_default().chars();
-        match (letters.next(), letters.as_str()) {
-            (None, _) => break (at, at),
-            (Some('-'), "") => break (at, at + 1),
-            // Each of them has a value: the rest of the word, or the next one.
-            (Some(letter @ ('c' | 'd' | 'S' | 't')), rest) => {
-                serves |= letter == 'S';
-                at += if rest.is_empty() { 2 } else { 1 };
-            }
-            (Some('n' | 'q' | 'e' | 'C' | 'H'), "") => at += 1,
-            (Some(_), _) => {
-                let server = serves || words[at..].iter().any(|word| word.starts_with("-S") || word.starts_with("--server"));
-                return Read { router: if server { Router::Unread(word.clone()) } else { Router::Absent }, end: at };
+pub fn read(words: &[String], workdir: &str) -> Router {
+    let found = match options(words) {
+        Ok(found) => found,
+        Err(why) if words.iter().any(|word| word.starts_with("-S") || word.starts_with("--server")) => return Router::Unread(why),
+        Err(_) => return Router::Absent,
+    };
+    match found.runs {
+        Runs::AFile | Runs::CodeOfTheCommand => Router::Absent,
+        Runs::AServer => {
+            let place = if words.get(found.end).is_some_and(|word| word == "--") { found.end + 1 } else { found.end };
+            match words.get(place) {
+                // The value is not known before the start.
+                Some(word) if word.contains("${") => Router::Unread(Why::Router(word.clone())),
+                Some(word) => Router::Named { word: place, path: Path::new(workdir).join(word).display().to_string() },
+                None => Router::Absent,
             }
         }
-    };
-    let router = match words.get(file) {
-        // The value is not known before the start.
-        Some(word) if serves && word.contains("${") => Router::Unread(word.clone()),
-        Some(word) if serves => Router::Named { word: file, path: Path::new(workdir).join(word).display().to_string() },
-        Some(_) | None => Router::Absent,
-    };
-    Read { router, end }
+    }
 }
 
 /// Whether the router of the runner stands before the one of the app.
@@ -81,56 +62,28 @@ pub enum Front {
     Missing(Why),
 }
 
-/// Why the router of an app runs without the start file.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Why {
-    /// See [`Router::Unread`].
-    Word(String),
-    /// The settings file of the command cannot be read here, so nobody knows which start file it names.
-    Settings,
-    /// The start file of the app has no whole path: PHP finds it from the folder of each script, and the router is in another one.
-    Relative(String),
-    /// PHP fills in a variable (`${DIR}`) in the path of the start file, and nobody else knows its value.
-    Variable(String),
-}
-
-impl Why {
-    /// The line for the log of the site.
-    #[must_use]
-    pub fn text(&self) -> String {
-        let why = match self {
-            Why::Word(word) => format!("the runner does not know the word {word:?} of the command and cannot tell which word is the router"),
-            Why::Settings => "the runner cannot read the settings file that the command names with -c".to_string(),
-            Why::Relative(path) => format!("auto_prepend_file has no whole path ({path:?}), write it from / on"),
-            Why::Variable(path) => format!("auto_prepend_file has a variable in it ({path:?}), write the path itself"),
-        };
-        format!("the start file of PHP does not run at the addresses that the router answers: {why}")
-    }
-}
-
 /// Whether the router of this version gets the start file from the runner.
 #[must_use]
 pub fn front(plan: &Plan) -> Front {
     let words = &plan.run.command;
-    let router = read(words, &plan.run.workdir).router;
+    let router = read(words, &plan.run.workdir);
     if words.first().is_none_or(|word| word != "php") || router == Router::Absent {
         return Front::Unneeded;
     }
-    let ours = lines(plan);
-    let own = match settings(words, plan) {
-        Some(found) => found.prepend,
-        // With a database behind the relay the start file of the runner is read whatever that file says.
-        None if ours == Lines::WordPress && plan.relay.is_some() => None,
-        None => return Front::Missing(Why::Settings),
+    let found = match settings(words, plan) {
+        Ok((found, _)) => found,
+        Err(why) => return Front::Missing(why),
     };
-    match (own, router) {
-        (None, _) if ours == Lines::Absent => Front::Unneeded,
-        // It has no start file of its own. What is asked at these addresses has no name at the relay.
-        (None, Router::Unread(_)) if ours == Lines::Name => Front::Unneeded,
-        (Some(path), _) if path.contains('$') => Front::Missing(Why::Variable(path)),
-        (Some(path), _) if !path.starts_with('/') => Front::Missing(Why::Relative(path)),
+    if matches!(found.prepend, Value::Unsaid | Value::Empty) && !has_lines(plan) {
+        return Front::Unneeded;
+    }
+    if let Err(why) = found.lets_ours_run() {
+        return Front::Missing(why);
+    }
+    match (found.prepend, router) {
+        (Value::Text(path) | Value::Filled(path), _) if !path.starts_with('/') => Front::Missing(Why::Relative(path)),
         (_, Router::Named { path, word }) => Front::Stands { path, word: words[word].clone() },
-        (_, Router::Unread(word)) => Front::Missing(Why::Word(word)),
+        (_, Router::Unread(why)) => Front::Missing(why),
         (_, Router::Absent) => Front::Unneeded,
     }
 }
@@ -139,22 +92,38 @@ pub fn front(plan: &Plan) -> Front {
 #[must_use]
 pub fn router_for(plan: &Plan) -> Option<String> {
     match front(plan) {
-        Front::Stands { path, word } => Some(format!(
-            "<?php\n// Written by the app runner for this start: PHP reads the start file before a script, and not before a router.\nif (($_SERVER['SCRIPT_FILENAME'] ?? '') === '{GUEST_SECRETS}/{ROUTER_FILE}') {{\n    $_SERVER['SCRIPT_FILENAME'] = {};\n}}\nrequire '{GUEST_SECRETS}/{PREPEND_FILE}';\nreturn require {};\n",
-            php_string(&word),
+        Front::Stands { path, .. } => Some(format!(
+            "<?php\n// Written by the app runner for this start: PHP reads the start file before a script, and not before a router.\nrequire '{GUEST_SECRETS}/{PREPEND_FILE}';\nreturn require {};\n",
             php_string(&path)
         )),
         Front::Unneeded | Front::Missing(_) => None,
     }
 }
 
-/// Names the router of the runner in the command of the server of this version. A job is another command and keeps its words.
-pub fn put_front(words: &mut [String], plan: &Plan) {
-    let Front::Stands { path: ours, .. } = front(plan) else { return };
-    match read(words, &plan.run.workdir).router {
-        Router::Named { word, path } if path == ours => words[word] = format!("{GUEST_SECRETS}/{ROUTER_FILE}"),
-        Router::Named { .. } | Router::Absent | Router::Unread(_) => {}
+/// Where the router of the runner stands in a command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// Nowhere: the command has no router.
+    Unneeded,
+    /// At this word, for the one of the app.
+    At(usize),
+    /// Nowhere: the router of the app stays, and the start file does not run before it.
+    Left,
+}
+
+/// The place in this command. A job is another command and has none.
+#[must_use]
+pub fn place(words: &[String], plan: &Plan) -> Place {
+    match (read(words, &plan.run.workdir), front(plan)) {
+        (Router::Absent, _) => Place::Unneeded,
+        (Router::Named { word, path }, Front::Stands { path: ours, .. }) if path == ours => Place::At(word),
+        (Router::Named { .. } | Router::Unread(_), _) => Place::Left,
     }
+}
+
+/// The text as a string of PHP.
+pub(crate) fn php_string(text: &str) -> String {
+    format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 
 #[cfg(test)]

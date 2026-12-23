@@ -362,8 +362,8 @@ What lies over the Pages section on a desktop window (1280 x 800, flora), as dia
 
 Deploy to AzPages of AzDrive on a desktop window (1280 x 800, flora), as dialogs: the folder that was sent, the page it goes to, a page of its own, and a WordPress that is not set up yet.
 
-1. A folder from AzDrive: the pages that can take it, and New page
-2. New page for the folder: a name and an address
+1. A folder from AzDrive: the websites that can take it, and New website
+2. New website for the folder: a name and an address
 3. The folder of a WordPress that is not set up yet: its title, address and admin
 
 ## workspace_desktop_first_setup
@@ -718,8 +718,8 @@ What lies over the Pages section on the phone's layout (Pixel 8, 412 x 915, flor
 
 Deploy to AzPages of AzDrive on the phone's layout (Pixel 8, 412 x 915, flora), as bottom sheets: the folder that was sent, the page it goes to, a page of its own, and a WordPress that is not set up yet.
 
-1. A folder from AzDrive: the pages that can take it, and New page
-2. New page for the folder: a name and an address
+1. A folder from AzDrive: the websites that can take it, and New website
+2. New website for the folder: a name and an address
 3. The folder of a WordPress that is not set up yet: its title, address and admin
 
 ## workspace_phone_first_setup

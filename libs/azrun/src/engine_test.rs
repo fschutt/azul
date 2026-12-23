@@ -66,6 +66,30 @@ fn the_wasmer_line_has_the_volumes_the_env_and_the_package_and_no_secret() {
     assert!(line.env.iter().all(|(name, _)| !name.starts_with("AZPROXY")), "no variable of the runner's own environment is passed on");
 }
 
+/// An app cannot see which of its folders stay when a new version comes, so it is told.
+#[test]
+fn an_app_knows_the_folders_that_stay_between_its_versions() {
+    let scratch = Scratch::new("engine-kept");
+    let mut plan = plan_in(scratch.path(), "");
+    let folders = |plan: &Plan| {
+        let made = line(&Engine::Direct, plan, &mounts(plan), &scratch.path().join("secrets"), &scratch.path().join("run"), Some(20001), &["app".to_string()]).unwrap();
+        made.env.into_iter().filter(|(name, _)| name == KEPT_FOLDERS_ENV).map(|(_, value)| value).collect::<Vec<_>>()
+    };
+    assert_eq!(folders(&plan), ["/data/db"], "the folder of the version is none");
+    let mut more = plan.run.mounts.iter().find(|mount| mount.guest == "/data/db").unwrap().clone();
+    more.guest = "/data/plugins".to_string();
+    let mut own = more.clone();
+    own.guest = "/data/build".to_string();
+    if let MountSource::Persist { version_scope, .. } = &mut own.source {
+        *version_scope = true;
+    }
+    plan.run.mounts.extend([more, own]);
+    plan.run.env.extend(["/etc", "${secret:APP_SECRET}"].map(|value| (KEPT_FOLDERS_ENV.to_string(), value.to_string())));
+    assert_eq!(folders(&plan), ["/data/db:/data/plugins"], "a folder of one version does not stay, and no version says it itself");
+    plan.run.mounts.retain(|mount| mount.guest == "/app");
+    assert!(folders(&plan).is_empty());
+}
+
 #[test]
 fn each_wasmer_line_has_a_new_panic_tag_in_its_environment_and_not_on_its_line() {
     let scratch = Scratch::new("engine5");

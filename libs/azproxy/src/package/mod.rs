@@ -23,11 +23,13 @@ pub mod hostfiles;
 pub mod htaccess;
 pub mod installs;
 pub mod legacy;
+pub mod oldini;
 pub mod outline;
 pub mod phpscan;
 pub mod places;
 pub mod project;
 pub mod propose;
+pub mod quotes;
 pub mod report;
 pub mod review;
 pub mod rewrite;
@@ -38,6 +40,7 @@ pub mod serverside_sets;
 pub mod sitejson;
 pub mod skeleton;
 pub mod split;
+pub mod startfile;
 pub mod values;
 pub mod walk;
 pub mod workflow;
@@ -70,7 +73,9 @@ use self::{
     detect::{Detection, Framework, Refusal},
     facts::Facts,
     htaccess::{Front, Rules},
+    oldini::Place,
     phpscan::{Class, Site},
+    quotes::Escaping,
     review::Review,
     rewrite::Planner,
     secrets::{Class as SecretClass, Finding, ScanLimits},
@@ -174,8 +179,8 @@ pub struct OldPhp {
     pub counts: legacy::Counts,
     /// From [`Facts::made_static`].
     pub made_static: std::collections::HashSet<(String, String)>,
-    /// The old server escaped what visitors send, and the build does it.
-    pub escapes: bool,
+    /// Whether the old server escaped what visitors send, and by which line: then the build does it.
+    pub escaping: Escaping,
     /// The files that the build changed.
     pub changed: usize,
 }
@@ -208,7 +213,7 @@ fn static_dirs(tree: &Tree, overlay: Option<&Tree>, docroot: &str, rules: &Rules
     }
     let guarded = |path: &str| {
         let lower = path.to_ascii_lowercase();
-        detect::is_php_path(path) || path.contains("/.") || ["~", ".bak", ".orig", ".save", ".swp", ".swo"].iter().any(|end| lower.ends_with(end))
+        detect::is_php_path(path) || path.contains("/.") || ["~", ".ini", ".bak", ".orig", ".save", ".swp", ".swo"].iter().any(|end| lower.ends_with(end))
     };
     dirs.retain(|dir| {
         let inside = format!("{prefix}{dir}/");
@@ -411,6 +416,7 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
             fix: format!("install the site where it is now, and give its {} with --overlay DIR; {}", settings.path, without_password(&detection.framework)),
         });
     }
+    let mut old_php = OldPhp::default();
     let mut sites: Vec<(String, Site)> = Vec::new();
     let mut planner = Planner::new(request.site_key, "main", request.engine);
     let app_prefix = if detection.app_root.is_empty() { String::new() } else { format!("{}/", detection.app_root) };
@@ -419,18 +425,50 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
         // A file of the overlay lies over the one of the repository.
         let laid = |path: &str| overlay.as_ref().filter(|laid| laid.has(path));
         let of_overlay = overlay.iter().flat_map(|laid| laid.files.iter().filter(|file| !tree.has(&file.path)));
-        for file in tree.files.iter().chain(of_overlay).filter(|file| file.path.starts_with(&app_prefix)) {
+        // One that was left out (a link) may close a folder or switch something on, and nobody read it.
+        for (path, why) in std::iter::once(&tree).chain(&overlay).flat_map(|source| &source.skipped) {
+            let name = path.rsplit('/').next().unwrap_or("");
+            if (name == ".htaccess" || oldini::is_name(name)) && Place::of(path, &served) != Place::Elsewhere && !tree.has(path) && laid(path).is_none() {
+                refusals.push(Refusal { code: "pkg-settings-unread", text: format!("{path} is {why}: nobody knows what it closes or switches on"), fix: "put the file itself there, or give it with --overlay DIR".to_string() });
+            }
+        }
+        let mut waiting = oldini::Waiting::new();
+        for file in tree.files.iter().chain(of_overlay) {
             let name = file.path.rsplit('/').next().unwrap_or("");
-            if name != ".htaccess" && name != "_htaccess" {
+            let is_ini = oldini::is_name(name);
+            let place = Place::of(&file.path, &served);
+            if !is_ini && name != ".htaccess" && name != "_htaccess" || place != Place::Above && !file.path.starts_with(&app_prefix) {
                 continue;
             }
-            let Some(text) = laid(&file.path).unwrap_or(&tree).read(&file.path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()) else { continue };
             // The files of a package manager are denied as a whole.
             if detection.docroot.is_empty() && file.path.strip_prefix(&served).is_some_and(|inside| inside.starts_with("vendor/")) {
                 continue;
             }
-            let Some(inside) = file.path.strip_prefix(&served) else {
+            if place == Place::Elsewhere {
                 warnings.push(format!("{}: outside the served folder, not read", file.path));
+                continue;
+            }
+            let Some(text) = laid(&file.path).unwrap_or(&tree).read(&file.path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()) else {
+                refusals.push(Refusal {
+                    code: "pkg-settings-unread",
+                    text: format!("{} cannot be read or is too large: nobody knows what it closes or switches on", file.path),
+                    fix: "make it a file that this account can read, or take it out".to_string(),
+                });
+                continue;
+            };
+            if is_ini {
+                oldini::take(&mut rules, &mut waiting, &mut old_php.review, &file.path, place, &text);
+                continue;
+            }
+            let Some(inside) = file.path.strip_prefix(&served) else {
+                // Apache read it for the folders below as well.
+                let mut above = Rules::default();
+                above.read(&file.path, "/", &text);
+                warnings.push(format!("{}: outside the served folder, {}", file.path, if above.quotes.is_empty() && above.starts.is_empty() || name == "_htaccess" { "not read" } else { "only what it says of magic_quotes and of a start file counts" }));
+                if name == ".htaccess" {
+                    rules.quotes.append(&mut above.quotes);
+                    rules.starts.append(&mut above.starts);
+                }
                 continue;
             };
             let dir = format!("/{}", walk::parent(inside));
@@ -444,6 +482,15 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
             rules.read(&file.path, &dir, &text);
         }
         rules.finish();
+        oldini::settle(&mut rules, waiting, &mut old_php.review);
+        let site = startfile::Site { has: &|path| tree.has(path) || overlay.as_ref().is_some_and(|laid| laid.has(path)), app: &app_prefix, served: &served };
+        for when in startfile::ALL {
+            match startfile::settle(&rules.starts, when, &site) {
+                Ok(Some(path)) => rules.ini.push((when.key().to_string(), path)),
+                Ok(None) => {}
+                Err(refusal) => refusals.push(refusal),
+            }
+        }
         // A note never repeats a word of a line that holds a secret: only its place is shown.
         let secret_places: Vec<String> = secrets_found.iter().filter(|finding| finding.commit.is_none()).map(Finding::place).collect();
         for note in rules.refused.iter_mut().chain(rules.dropped.iter_mut()) {
@@ -487,8 +534,10 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
             fix: "azproxy package FOLDER FILE.sdt --site HOST packages finished pages".to_string(),
         });
     }
-    let mut old_php = OldPhp::default();
-    if detection.framework.is_php() && !detect::is_for_php_8(&tree, &detection) {
+    old_php.escaping = Escaping::of(&rules.quotes);
+    old_php.review.quotes(&rules.quotes, &old_php.escaping);
+    // A site that asks for the escaping has old code, whatever its composer.json says.
+    if detection.framework.is_php() && (old_php.escaping.is_needed() || !detect::is_for_php_8(&tree, &detection)) {
         old_php.code = OldCode::LookedAt;
         // The code of the packages (vendor/) is changed as well, so its classes count; only the site's own code is reviewed.
         let sources = || std::iter::once(&tree).chain(overlay.as_ref()).flat_map(|source| source.files.iter().filter(|file| file.path.starts_with(&app_prefix) && detect::is_php_code(&file.path)).map(|file| (file.path.as_str(), source.read(&file.path))));
@@ -501,8 +550,16 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
         for (path, bytes) in sources() {
             let Some(bytes) = bytes else {
                 unread.push(path);
+                if old_php.escaping.is_needed() {
+                    old_php.review.add("not-escaped", path, 1, "the file is not read");
+                }
                 continue;
             };
+            if old_php.escaping.is_needed() {
+                for (line, what) in quotes::unescaped(&bytes) {
+                    old_php.review.add("not-escaped", path, line, what);
+                }
+            }
             old_php.facts.add(&bytes, own(path));
             if own(path) {
                 charsets.add(path, &bytes);
@@ -523,7 +580,7 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
             old_php.review.file(path, &bytes, &old_php.facts, &old_php.made_static, request.lenient);
         }
     }
-    old_php.escapes = old_php.review.settings(&mut rules);
+    old_php.review.settings(&mut rules);
     let out_dir = request.repo.join(OUT_DIR);
     let build_dir = out_dir.join("build");
     let mut outcome = Outcome {
@@ -631,7 +688,7 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
             outcome.warnings.push(format!("{} files are not in the build (.env files, copies, dumps, version control, how a person signs in; --allow /PATH takes one in that the site needs): {}{}", left.len(), left.iter().take(8).copied().collect::<Vec<_>>().join(", "), if left.len() > 8 { ", ..." } else { "" }));
         }
         let (mut counts, mut changed) = (legacy::Counts::new(), 0usize);
-        let plan = legacy::Plan { facts: &outcome.old_php.facts, made_static: &outcome.old_php.made_static, lenient: request.lenient };
+        let plan = legacy::Plan { facts: &outcome.old_php.facts, made_static: &outcome.old_php.made_static, lenient: request.lenient, escaping: &outcome.old_php.escaping };
         // The bytes of a PHP file as the build has them; `None` when it is copied as it is.
         let mut modern = |path: &str, bytes: Option<Vec<u8>>, source: &Tree| -> Option<Vec<u8>> {
             if outcome.old_php.code == OldCode::MadeForPhp8 || !detect::is_php_code(path) {
@@ -689,7 +746,11 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
         let mut ini = sdtwrite::ini_text(&outcome.detection, &outcome.rules);
         let mut start = Start::of(platform);
         if outcome.old_php.code == OldCode::LookedAt {
-            start.add_legacy(&outcome.old_php.facts, used_lenient, outcome.old_php.escapes);
+            start.add_legacy(&outcome.old_php.facts, used_lenient, &outcome.old_php.escaping);
+        }
+        if let Some((name, text)) = frameworks::of_template(&outcome.detection).first {
+            write(&app_dir.join(name), text.as_bytes())?;
+            start.of_template = Some(name);
         }
         if start.library.is_some() {
             write(&app_dir.join(compat::LIBRARY_NAME), compat::LIBRARY.as_bytes())?;
@@ -711,7 +772,7 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
         write(&app_dir.join("azrun.ini"), ini.as_bytes())?;
         let meta = author_part(&sdt_text);
         let (deny, preview_only) = meta.as_ref().map_or((&outcome.rules.deny[..], &[][..]), |meta| (&meta.routes.deny[..], &meta.routes.preview_only[..]));
-        let router = sdtwrite::router_php(&outcome.rules, deny, preview_only, platform.map_or(&[], |platform| platform.scripts), &outcome.detection.docroot, start.escapes);
+        let router = sdtwrite::router_php(&outcome.rules, deny, preview_only, platform.map_or(&[], |platform| platform.scripts), &outcome.detection.docroot, &start.escaping);
         write(&app_dir.join(format!("{docroot_rel}{}", sdtwrite::ROUTER_NAME)), router.as_bytes())?;
         write(&app_dir.join(sdtwrite::ROUTE_LIBRARY_NAME), sdtwrite::ROUTE_LIBRARY.as_bytes())?;
         if let Some(ready) = frameworks::setup_of(&outcome.detection) {
@@ -720,7 +781,7 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
         outcome.warnings.push(format!("the build has {written} files of the app in {}", app_dir.display()));
     }
     write(&out_dir.join("relay/migration.md"), report::migration(outcome).as_bytes())?;
-    if outcome.old_php.code == OldCode::LookedAt {
+    if outcome.old_php.code == OldCode::LookedAt || !outcome.old_php.review.counts.is_empty() {
         write(&out_dir.join("php-review.md"), review::text(&outcome.old_php.review).as_bytes())?;
     }
     write(&out_dir.join("report.txt"), report::text(outcome).as_bytes())?;
@@ -754,7 +815,10 @@ fn old_settings(out_dir: &Path, generated: &str, clean: &[String]) -> Result<(Ve
     }
     let missing = |what: &str, items: Vec<String>| (!items.is_empty()).then(|| format!(".azproxy/azproxy.json was changed by hand and is kept; the {what} do not have: {}", items.join(", ")));
     let closed = |pattern: &&String| !kept.routes.deny.contains(*pattern) && !kept.routes.preview_only.contains(*pattern);
+    let runs = new.run.as_ref().zip(kept.run.as_ref());
     let notes = [
+        missing("variables in run.env", runs.iter().flat_map(|(new, kept)| new.env.iter().filter(|(name, _)| !kept.env.iter().any(|(have, _)| have == name))).map(|(name, _)| name.clone()).collect()),
+        missing("settings in run", runs.iter().flat_map(|(new, kept)| [("processes", new.processes != kept.processes), ("cookies", new.cookies != kept.cookies)]).filter(|(_, differs)| *differs).map(|(name, _)| name.to_string()).collect()),
         missing("denied paths", new.routes.deny.iter().filter(closed).cloned().collect()),
         missing("paths for a preview only", new.routes.preview_only.iter().filter(closed).cloned().collect()),
         missing("redirects", new.redirects.iter().filter(|rule| !kept.redirects.iter().any(|other| other.from == rule.from)).map(|rule| rule.from.clone()).collect()),
@@ -794,7 +858,7 @@ fn take_prepend(ini: &mut String) -> Option<String> {
     let mut kept = String::with_capacity(ini.len());
     for line in ini.lines() {
         match line.strip_prefix("auto_prepend_file = ") {
-            Some(path) => old = Some(path.to_string()),
+            Some(path) => old = Some(path.to_string()).filter(|path| !path.is_empty()),
             None => {
                 kept.push_str(line);
                 kept.push('\n');
@@ -833,8 +897,13 @@ fn settle(app_dir: &Path, tree: &Tree, overlay: Option<&Tree>, detection: &Detec
         let text = settings.tail.map_or_else(|| text.clone(), |tail| frameworks::with_tail(&text, tail));
         write(&path, &text)?;
     }
+    if platform.env.iter().any(|(name, _)| ["MAIL_HOST", "MAILER_DSN"].contains(name)) {
+        warnings.push("the app sends its mails through the mail server that you name with azproxy mail set; until then each mail is an error in the app".to_string());
+    }
     if let Some(text) = tree.read(&frameworks::place(detection, ".env", true)).or_else(|| tree.read(&frameworks::place(detection, ".env.example", true))) {
-        let written = |name: &str| platform.env.iter().chain(platform.database).any(|(known, _)| *known == name) || platform.secrets.contains(&name);
+        let has = |name: &str| platform.env.iter().chain(platform.database).any(|(known, _)| *known == name) || platform.secrets.contains(&name);
+        // The app runner gives an app with this user name the password of the mail door.
+        let written = |name: &str| has(name) || (name == "MAIL_PASSWORD" && has("MAIL_USERNAME"));
         let names: Vec<String> = frameworks::env_names(&text).into_iter().filter(|name| !written(name)).collect();
         if !names.is_empty() {
             warnings.push(format!(".env is not packaged. The names in it that run.env of azproxy.json does not have yet: {}", names.join(", ")));

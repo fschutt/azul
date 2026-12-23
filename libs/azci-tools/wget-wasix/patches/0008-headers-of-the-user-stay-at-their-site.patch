@@ -1,0 +1,159 @@
+From 581b53633159200125bcdee697762c62449b1067 Mon Sep 17 00:00:00 2001
+From: vlefebvre <valentin.lefebvre@suse.com>
+Date: Wed, 4 Dec 2024 18:18:41 +0100
+Subject: [PATCH] Drop user-provided Authorization and Cookie headers on
+ untrusted redirections
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+* src/http.c: (unredirectable_headerline) check if a header line is
+  included in a list of value that cannot be sent after a redirect.
+* src/http.c: (get_http) Do not set user header, when
+  location_changed, from unredirectable_headerline.
+* src/http.h: (http_loop) Add argument location_changed.
+* testenv/Makefile.am: Add new tests.
+* testenv/Test-redirect-auth-cookie.py: New test file.
+* testenv/Test-redirect-same-host-keep-auth-cookie.py: New test file.
+* testenv/conf/update_redirect.py: New file.
+
+Fix CVE-2021-31879. If wget for an http URL is redirected to a
+different site (hostnameparts of URLs differ), then any "Authorization"
+and "Cookie" header entries are discarded.
+
+The dropping of user-provided headers is switched off by --trust-server-names.
+
+Signed-off-by: vlefebvre <valentin.lefebvre@suse.com>
+Signed-off-by: Tim Rühsen <tim.ruehsen@gmx.de>
+Co-authored-by: Tim Rühsen <tim.ruehsen@gmx.de>
+Copyright-paperwork-exempt: Yes
+---
+ src/http.c | 27 +++++++++++++++++++++------
+ src/http.h |  2 +-
+ src/retr.c | 13 +++++++++----
+ 3 files changed, 31 insertions(+), 11 deletions(-)
+
+diff --git a/src/http.c b/src/http.c
+index 570b72a7..e21ffedc 100644
+--- a/src/http.c
++++ b/src/http.c
+@@ -3149,6 +3149,17 @@ fail:
+ }
+ #endif /* HAVE_METALINK */
+ 
++/*
++ * Check if the corresponding header line should not
++ * be sent after a redirect
++ */
++static bool
++unredirectable_headerline(const char *line)
++{
++  return c_strncasecmp(line, "Authorization:", 14) == 0
++	  || c_strncasecmp(line, "Cookie:", 7) == 0;
++}
++
+ /* Retrieve a document through HTTP protocol.  It recognizes status
+    code, and correctly handles redirections.  It closes the network
+    socket.  If it receives an error from the functions below it, it
+@@ -3161,7 +3172,7 @@ fail:
+    server, and u->url will be requested.  */
+ static uerr_t
+ gethttp (const struct url *u, struct url *original_url, struct http_stat *hs,
+-         int *dt, struct url *proxy, struct iri *iri, int count)
++         int *dt, struct url *proxy, struct iri *iri, int count, bool location_changed)
+ {
+   struct request *req = NULL;
+ 
+@@ -3303,9 +3314,13 @@ gethttp (const struct url *u, struct url *original_url, struct http_stat *hs,
+   /* Add the user headers. */
+   if (opt.user_headers)
+     {
+-      int i;
+-      for (i = 0; opt.user_headers[i]; i++)
+-        request_set_user_header (req, opt.user_headers[i]);
++      for (int i = 0; opt.user_headers[i]; i++)
++        {
++          if (location_changed
++              && (opt.trustservernames || unredirectable_headerline(opt.user_headers[i])))
++            continue;
++          request_set_user_header (req, opt.user_headers[i]);
++        }
+     }
+ 
+   proxyauth = NULL;
+@@ -4230,7 +4245,7 @@ check_retry_on_http_error (const int statcode)
+ uerr_t
+ http_loop (const struct url *u, struct url *original_url, char **newloc,
+            char **local_file, const char *referer, int *dt, struct url *proxy,
+-           struct iri *iri)
++           struct iri *iri, bool location_changed)
+ {
+   int count;
+   bool got_head = false;         /* used for time-stamping and filename detection */
+@@ -4417,7 +4432,7 @@ http_loop (const struct url *u, struct url *original_url, char **newloc,
+         *dt &= ~SEND_NOCACHE;
+ 
+       /* Try fetching the document, or at least its head.  */
+-      err = gethttp (u, original_url, &hstat, dt, proxy, iri, count);
++      err = gethttp (u, original_url, &hstat, dt, proxy, iri, count, location_changed);
+ 
+       /* Time?  */
+       tms = datetime_str (time (NULL));
+diff --git a/src/http.h b/src/http.h
+index 2856230d..46bfa03d 100644
+--- a/src/http.h
++++ b/src/http.h
+@@ -36,7 +36,7 @@ as that of the covered work.  */
+ struct url;
+ 
+ uerr_t http_loop (const struct url *, struct url *, char **, char **, const char *,
+-                  int *, struct url *, struct iri *);
++                  int *, struct url *, struct iri *, bool);
+ void save_cookies (void);
+ void http_cleanup (void);
+ time_t http_atotm (const char *);
+diff --git a/src/retr.c b/src/retr.c
+index b2212efa..67705fe2 100644
+--- a/src/retr.c
++++ b/src/retr.c
+@@ -874,7 +874,7 @@ retrieve_url (struct url * orig_parsed, const char *origurl, char **file,
+ {
+   uerr_t result;
+   char *url;
+-  bool location_changed;
++  bool location_changed = false;
+   bool iri_fallbacked = 0;
+   int dummy;
+   char *mynewloc, *proxy;
+@@ -971,7 +971,7 @@ retrieve_url (struct url * orig_parsed, const char *origurl, char **file,
+ 	}
+ #endif
+       result = http_loop (u, orig_parsed, &mynewloc, &local_file, refurl, dt,
+-                          proxy_url, iri);
++                          proxy_url, iri, location_changed);
+     }
+   else if (u->scheme == SCHEME_FTP
+ #ifdef HAVE_SSL
+@@ -1011,8 +1011,7 @@ retrieve_url (struct url * orig_parsed, const char *origurl, char **file,
+       proxy_url = NULL;
+     }
+ 
+-  location_changed = (result == NEWLOCATION || result == NEWLOCATION_KEEP_POST);
+-  if (location_changed)
++  if (result == NEWLOCATION || result == NEWLOCATION_KEEP_POST)
+     {
+       char *construced_newloc;
+       struct url *newloc_parsed;
+@@ -1084,6 +1083,12 @@ retrieve_url (struct url * orig_parsed, const char *origurl, char **file,
+         {
+           url_free (u);
+         }
++      /* location_changed is true only when redirecting to a different
++         server (different hostname or port), so that Authorization and
++         Cookie headers are preserved for same-server redirects. */
++      location_changed = (strcasecmp (u->host, newloc_parsed->host) != 0
++                          || u->port != newloc_parsed->port);
++
+       u = newloc_parsed;
+ 
+       /* If we're being redirected from POST, and we received a

@@ -204,7 +204,7 @@ static COOKIES: [Key; 2] = [
     key("visitor", "The ones that change a page and do not say who somebody is: a cart, a language. The cookie of a login is refused here.", Shape::Texts("currency")),
 ];
 
-static RUN: [Key; 17] = [
+static RUN: [Key; 18] = [
     key("runtime", "The tool that runs the app, from the tools store.", Shape::Table(&RUNTIME)),
     key("module", "Instead of runtime: a program among the files (files/app.wasm).", Shape::Text("files/app.wasm")),
     key("command", "The program and its words. ${HOST} and ${PORT} are filled in.", Shape::Texts("php")).needed(),
@@ -216,6 +216,7 @@ static RUN: [Key; 17] = [
     key("server", "false: a program that listens on no port. Default: true.", Shape::Flag(true)),
     key("ask_ahead", "false: the questions of a page of a signed-in person are not asked of the database ahead. Default: true.", Shape::Flag(false)),
     key("cookies", "What the cookies of the app say of who sends them: names, name* or *name.", Shape::Table(&COOKIES)),
+    key("processes", "several: more than one process of the app may work at the same moment, and nothing is lost. The database of such an app is behind the proxy. Default: one.", Shape::Word(&["one", "several"])),
     key("secrets", "The names of the secrets. The values are set on the servers: azproxy set --site HOST --secret NAME.", Shape::Texts("APP_KEY")),
     key("env", "Environment variables. A secret is written ${secret:NAME}.", Shape::Map("TZ", "UTC")),
     key("limits", "The limits of the app.", Shape::Table(&RUN_LIMITS)),

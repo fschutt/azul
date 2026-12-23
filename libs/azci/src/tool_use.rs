@@ -95,6 +95,14 @@ pub struct BasePackage {
     pub digest: &'static str,
 }
 
+impl BasePackage {
+    /// The version as Wasmer reads it in the folder of the base. The store adds `-r2` to the second build of one version, and for Wasmer
+    /// that would be a version before 1.0.26, which it takes only when it is asked for by name.
+    fn published(&self) -> &'static str {
+        self.version.split_once("-r").map_or(self.version, |(version, _)| version)
+    }
+}
+
 /// What every runner of GitHub has: bash, the coreutils that its package depends on (`use: wasmer/coreutils@^1.0.19`), in front of them the GNU
 /// coreutils (the first ones are uutils with an old libc: no chmod, a file they copy loses its mode, and `nice` always ends with 0), and dash as
 /// `sh`. With them come the time zones and /etc/passwd.
@@ -103,9 +111,9 @@ pub static BASE: [BasePackage; 4] = [
         // its own name in the store: an azci from before takes the highest version of `bash` and refuses one that is not its pin
         tool: "azci-bash",
         package: Some("wasmer/bash"),
-        version: "1.0.26",
+        version: "1.0.26-r2",
         target: "wasm32-wasix-e83",
-        digest: "sha384:fc098b6168c99a7ace2b93089f4db195ac746faa6a9f09dd3aeabac62d82f95923b8795af75ae3dcc900f4a723bdad10",
+        digest: "sha384:e3ecef0c6f947f22ea8607172cfee544e36b6403963a3c6c83e5f968424a55fe2fd72a4f572327491e0628e66665bd1c",
     },
     BasePackage {
         tool: "coreutils",
@@ -237,7 +245,7 @@ pub fn registry(store: &Store, files: &[(&BasePackage, &Used)]) -> Result<PathBu
     let root = folder(store).join("registry").join(key.join("-"));
     for (base, used) in files {
         let Some(package) = base.package else { continue };
-        let file = root.join(package).join(format!("{}.webc", base.version));
+        let file = root.join(package).join(format!("{}.webc", base.published()));
         if file.is_file() {
             continue;
         }
@@ -249,7 +257,7 @@ pub fn registry(store: &Store, files: &[(&BasePackage, &Used)]) -> Result<PathBu
         let there = file.parent().ok_or("the registry has no folder")?;
         fs::create_dir_all(there).map_err(failed)?;
         // under a name of its own until it is whole
-        let part = there.join(format!("{}.{}.part", base.version, std::process::id()));
+        let part = there.join(format!("{}.{}.part", base.published(), std::process::id()));
         if fs::hard_link(&blob, &part).is_err() {
             fs::copy(&blob, &part).map_err(failed)?;
         }

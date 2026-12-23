@@ -7,7 +7,12 @@
 //! no setting moves, or whose files have their address from it (uploads), stays in the app folder ([`Writable::moved`] is false): its
 //! files are read, a write to it fails, and the report names it.
 
-use azlin_sdt::setups::{self, Ready};
+use azlin_sdt::{
+    setups::{self, Ready},
+    templates::{self, Template},
+};
+
+use crate::sqlgate::allowlist::toml_string;
 
 use super::{
     detect::{Detection, Framework},
@@ -337,6 +342,13 @@ pub static LARAVEL: Platform = Platform {
         ("CACHE_DRIVER", "file"),
         ("SESSION_DRIVER", "file"),
         ("LARAVEL_STORAGE_PATH", "/data/storage"),
+        // The app runner gives these the values of the mail door. An address that ends with .invalid is none to answer to.
+        ("MAIL_MAILER", "smtp"),
+        ("MAIL_HOST", "127.0.0.1"),
+        ("MAIL_PORT", "25"),
+        ("MAIL_USERNAME", ""),
+        ("MAIL_ENCRYPTION", ""),
+        ("MAIL_FROM_ADDRESS", "app@site.invalid"),
         ("APP_SERVICES_CACHE", "/data/cache/services.php"),
         ("APP_PACKAGES_CACHE", "/data/cache/packages.php"),
         ("APP_CONFIG_CACHE", "/data/cache/config.php"),
@@ -369,7 +381,7 @@ pub static SYMFONY: Platform = Platform {
     login: &["/login"],
     deny: &["/app_dev.php", "/config.php"],
     writable: &[Writable { path: "var", in_app: true, name: "var", quota_mb: 1024, moved: true }],
-    env: &[("APP_ENV", "prod"), ("APP_DEBUG", "0"), ("APP_SECRET", "${secret:APP_SECRET}"), ("APP_CACHE_DIR", "/data/var/cache"), ("APP_LOG_DIR", "/data/var/log")],
+    env: &[("APP_ENV", "prod"), ("APP_DEBUG", "0"), ("APP_SECRET", "${secret:APP_SECRET}"), ("APP_CACHE_DIR", "/data/var/cache"), ("APP_LOG_DIR", "/data/var/log"), ("MAILER_DSN", "smtp://127.0.0.1:25"), ("MAILER_URL", "smtp://127.0.0.1:25")],
     database: &[("DATABASE_URL", "mysql://site:${secret:DB_PASSWORD}@127.0.0.1:3306/site")],
     server_vars: &["APP_ENV", "APP_DEBUG", "APP_CACHE_DIR", "APP_LOG_DIR"],
     // The file .env is not in the package: its values come from [run.env].
@@ -410,6 +422,47 @@ pub fn setup_of(detection: &Detection) -> Option<&'static Ready> {
         Framework::Laravel { .. } if detection.php_files.iter().any(|file| file.starts_with("database/migrations/")) => Some(&setups::LARAVEL),
         _ => None,
     }
+}
+
+/// What only this app needs of the app runner and of the proxy. The template has it as data, and the package of a repository gets the same.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OfTemplate {
+    /// The file that PHP reads before each script: its name in the app folder, and its text.
+    pub first: Option<(&'static str, &'static str)>,
+    /// The lines of `[run]`: its cookies, and whether several of its processes may work at once.
+    pub run: String,
+}
+
+/// The template that is made for this framework, with the files of its app.
+fn template_of(framework: &Framework) -> Option<&'static Template> {
+    match framework {
+        Framework::WordPress => templates::find("wordpress"),
+        Framework::Laravel { .. } => templates::find("laravel"),
+        Framework::Symfony | Framework::Drupal { .. } | Framework::Joomla { .. } | Framework::PhpBb { .. } | Framework::ComposerApp | Framework::RawPhp => None,
+        Framework::Packaged | Framework::Web(_) => None,
+    }
+}
+
+/// What the template of the framework says of it. The `[run]` of a site is the one of the app at its top, and a file is read for one below it too.
+#[must_use]
+pub fn of_template(detection: &Detection) -> OfTemplate {
+    let text = |template: &'static Template, path: &str| template.files.iter().find(|file| file.path == path).map(|file| file.text);
+    let first_of = |framework: &Framework| -> Option<(&'static str, &'static str)> {
+        let template = template_of(framework)?;
+        let name = text(template, "app/azrun.ini")?.lines().find_map(|line| line.strip_prefix("auto_prepend_file = /app/"))?;
+        Some((name, text(template, &format!("app/{name}"))?))
+    };
+    let run = || -> Option<serde_json::Value> { serde_json::from_str::<serde_json::Value>(text(template_of(&detection.framework)?, azlin_sdt::sitefile::FILE)?).ok()?.get("run").cloned() };
+    let run = run().unwrap_or_default();
+    let mut lines = String::new();
+    if let Some(processes) = run["processes"].as_str() {
+        lines.push_str(&format!("processes = {}\n", toml_string(processes)));
+    }
+    if let Some(cookies) = run["cookies"].as_object() {
+        let list = |names: &serde_json::Value| names.as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).map(toml_string).collect::<Vec<_>>().join(", ");
+        lines.push_str(&format!("cookies = {{ {} }}\n", cookies.iter().map(|(kind, names)| format!("{kind} = [{}]", list(names))).collect::<Vec<_>>().join(", ")));
+    }
+    OfTemplate { first: first_of(&detection.framework).or_else(|| detection.inner.as_ref().and_then(|(_, framework)| first_of(framework))), run: lines }
 }
 
 /// The installer of WordPress, its pages and their files, in whatever folder of a site it lies: whoever reaches it first owns the site.

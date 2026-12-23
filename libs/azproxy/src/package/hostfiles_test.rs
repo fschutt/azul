@@ -69,9 +69,11 @@ fn every_line_that_has_no_equal_is_named_with_its_reason() {
 
 #[test]
 fn a_page_for_every_address_and_one_for_missing_addresses() {
-    let rules = redirects("/app/* /app/index.html 200!\n/* /404.html 404\n/* /index.html 200 # the app\n");
+    let text = "/app/* /app/index.html 200!\n/* /404.html 404\n/* /index.html 200 # the app\n";
+    let rules = read(Some(text), None, HOST, &["/404.html".to_string()], 0);
     assert_eq!(rules.rewrites, [("/app/*".to_string(), "/app/index.html".to_string()), ("/*".to_string(), "/index.html".to_string())]);
     assert_eq!((rules.not_found.as_deref(), rules.left.len()), (Some("/404.html"), 0));
+    assert_eq!(whys(&redirects(text)), [(2, "/*", &Why::NoPage("/404.html".to_string()))], "a page that the site does not have");
 }
 
 #[test]

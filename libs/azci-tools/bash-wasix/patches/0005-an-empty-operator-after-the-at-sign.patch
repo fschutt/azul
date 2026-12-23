@@ -1,0 +1,14 @@
+diff --git a/subst.c b/subst.c
+index d0b2e76..b0775cf 100644
+--- a/subst.c
++++ b/subst.c
+@@ -8194,7 +8194,8 @@ parameter_brace_transform (
+       return ((char *)NULL);
+     }
+ 
+-  if (valid_parameter_transform (xform) == 0)
++  /* An empty operator, as in ${x@}, has no second byte to look at. */
++  if (xform[0] == 0 || valid_parameter_transform (xform) == 0)
+     {
+       this_command_name = oname;
+ #if 0 /* TAG: bash-5.2 Martin Schulte <gnu@schrader-schulte.de> 10/2020 */

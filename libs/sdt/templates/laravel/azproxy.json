@@ -19,6 +19,12 @@
       "APP_URL": "https://${HOST}",
       "APP_KEY": "${secret:APP_KEY}",
       "LOG_CHANNEL": "stderr",
+      "MAIL_MAILER": "smtp",
+      "MAIL_HOST": "127.0.0.1",
+      "MAIL_PORT": "25",
+      "MAIL_USERNAME": "",
+      "MAIL_ENCRYPTION": "",
+      "MAIL_FROM_ADDRESS": "app@site.invalid",
       "LARAVEL_STORAGE_PATH": "/data/storage",
       "DB_CONNECTION": "sqlite",
       "DB_DATABASE": "/data/db/database.sqlite"

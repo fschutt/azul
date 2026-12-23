@@ -1,5 +1,5 @@
 use super::*;
-use crate::{sitemeta::Kind, sitemeta_run::MountSource, templates::TEMPLATES};
+use crate::{sitemeta::Kind, sitemeta_run::{MountSource, Processes}, templates::TEMPLATES};
 
 const EXAMPLE: &str = include_str!("../testdata/contract.json");
 const NOW: &str = crate::pack::AZPROXY_VERSION;
@@ -79,6 +79,15 @@ fn a_site_that_names_its_cookies_needs_a_proxy_that_reads_them() {
 }
 
 #[test]
+fn a_site_with_several_processes_needs_a_proxy_that_knows_the_word() {
+    let template = TEMPLATES.iter().find(|template| template.name == "php").unwrap();
+    let text = crate::templates::fill(template.files.iter().find(|file| file.path == FILE).unwrap().text, "x", "x");
+    assert_eq!(read(&text).meta.run.map(|run| run.processes), Some(Processes::One), "nobody promised anything");
+    let site = read(&text.replacen("\"workdir\": \"/app\",", "\"workdir\": \"/app\", \"processes\": \"several\",", 1));
+    assert_eq!((site.meta.min_azproxy.as_deref(), site.meta.run.map(|run| run.processes)), (Some("0.3.2"), Some(Processes::Several)));
+}
+
+#[test]
 fn the_templates_are_the_old_ones_in_the_new_form() {
     for (name, text) in OLD {
         let template = TEMPLATES.iter().find(|template| template.name == name).unwrap();
@@ -92,8 +101,14 @@ fn the_templates_are_the_old_ones_in_the_new_form() {
         }
         // The proxy knows no cookie of WordPress by itself.
         if let Some((now, before)) = now.meta.run.as_ref().zip(before.run.as_mut()).filter(|_| name == "wordpress") {
-            assert_eq!(now.cookies.person, ["wordpress_logged_in_*"]);
+            assert_eq!((&now.cookies.person[..], now.processes), (&["wordpress_logged_in_*".to_string()][..], Processes::Several));
             before.cookies.clone_from(&now.cookies);
+            before.processes = now.processes;
+        }
+        // The app runner fills in the names of the mail that the version has.
+        if let Some((now, before)) = now.meta.run.as_ref().zip(before.run.as_mut()).filter(|_| name == "laravel") {
+            assert!(now.env.iter().filter(|(name, _)| !name.starts_with("MAIL_")).eq(&before.env) && now.env.len() == before.env.len() + 6);
+            before.env.clone_from(&now.env);
         }
         // What the builds of these write has its rules since then.
         if ["svelte", "next", "remix", "angular"].contains(&name) {

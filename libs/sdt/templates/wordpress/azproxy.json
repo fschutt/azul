@@ -48,6 +48,7 @@
         "moove_gdpr_popup"
       ]
     },
+    "processes": "several",
     "secrets": ["WP_SECRET"],
     "limits": {
       "memory_mb": 1024,

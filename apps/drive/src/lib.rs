@@ -346,7 +346,7 @@ mod recovery_keys;
 /// Recovery health: plain data in the settings.
 pub mod recovery_health;
 mod jobs;
-/// "New folder from template", "Package as page" and `/deploy`: a folder of this computer as one page for a proxy of azproxy.
+/// "New folder from template", "Package as website" and `/deploy`: a folder of this computer as one page for a proxy of azproxy.
 mod new_website;
 mod page_deploy;
 mod page_send;

@@ -1,0 +1,41 @@
+From b9c6ee8a17c82d0546d27d2c6851d9d144899e05 Mon Sep 17 00:00:00 2001
+From: Acts1631 <acts1631kjv@proton.me>
+Date: Sat, 4 Jul 2026 20:49:56 -0400
+Subject: [PATCH] cookies.c: reject cookie instead of discarding jar entry on
+ domain mismatch
+
+When a Set-Cookie header specifies a domain attribute that fails
+check_domain_match() against the responding host, cookie_handle_set_cookie()
+set cookie->discard_requested = true but continued processing instead of
+rejecting the cookie outright. Since discard_requested causes
+discard_matching_cookie() to be invoked later using the attacker-supplied
+(victim) domain, name, path and port, a malicious server could delete an
+arbitrary cookie belonging to any other domain from wget's cookie jar,
+simply by sending a Set-Cookie header naming that domain along with a
+matching path/name/port.
+
+Fix this by immediately jumping to the cleanup path (as already done for
+the analogous path-mismatch case a few lines below) when the domain check
+fails, so a cookie from an unauthorized domain never reaches the jar
+discard/store logic.
+
+* src/cookies.c (cookie_handle_set_cookie): Goto out.
+
+Copyright-paperwork-exempt: Yes
+---
+ src/cookies.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/cookies.c b/src/cookies.c
+index 370c0453..05ab302a 100644
+--- a/src/cookies.c
++++ b/src/cookies.c
+@@ -779,7 +779,7 @@ cookie_handle_set_cookie (struct cookie_jar *jar,
+           logprintf (LOG_NOTQUIET,
+                      _("%s\n"),
+                      quotearg_style (escape_quoting_style, cookie->domain));
+-          cookie->discard_requested = true;
++          goto out;
+         }
+     }
+ 

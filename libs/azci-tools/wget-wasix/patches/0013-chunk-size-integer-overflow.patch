@@ -1,0 +1,78 @@
+From 6b17faf864162e16435c837cec25537b8fa4a61b Mon Sep 17 00:00:00 2001
+From: Acts1631 <acts1631kjv@proton.me>
+Date: Sun, 5 Jul 2026 17:28:10 -0400
+Subject: [PATCH] http: reject chunk-size values that overflow wgint
+
+* src/http.c (skip_short_body): Check overflow.
+* src/retr.c (fd_read_body): Check overflow.
+
+Both fd_read_body() (src/retr.c) and skip_short_body() (src/http.c)
+parse the hex chunk-size line of a chunked-encoded HTTP response with
+strtol() and only check the result for being negative.  strtol()
+returns 'long', which silently clamps to LONG_MAX and sets
+errno = ERANGE when the input overflows; that errno was never checked.
+
+A malicious or compromised HTTP server can therefore send a chunk-size
+line such as "FFFFFFFFFFFFFFFF" and have wget treat it as a chunk of
+essentially unbounded size (up to LONG_MAX/INT64_MAX bytes) instead of
+rejecting it as a malformed response.  As long as the server keeps
+trickling bytes (each successful read resets the read-timeout), wget
+will keep reading indefinitely, which is a remote denial of service.
+
+Switch both call sites to str_to_wgint() (strtoll(), matching the
+64-bit wgint type used to store the result on all platforms, including
+those where long is 32-bit) and check errno for ERANGE in addition to
+the existing negative-value check, clearing errno first so a stale
+value cannot cause a false positive.
+
+Verified with a fake HTTP server sending Transfer-Encoding: chunked
+with a first chunk-size line of FFFFFFFFFFFFFFFF followed by a stream
+of data: before the fix wget accepts the bogus size and keeps reading
+everything sent to it as part of that single chunk; after the fix it
+immediately aborts with Read error ... (Numerical result out of
+range) instead of hanging.  Legitimate chunked responses continue to
+be handled correctly, and the existing HTTP test suite (50 tests)
+still passes.
+
+Copyright-paperwork-exempt: Yes
+---
+ src/http.c | 5 +++--
+ src/retr.c | 5 +++--
+ 2 files changed, 6 insertions(+), 4 deletions(-)
+
+diff --git a/src/http.c b/src/http.c
+index f447c7f7..8d213e31 100644
+--- a/src/http.c
++++ b/src/http.c
+@@ -1009,10 +1009,11 @@ skip_short_body (int fd, wgint contlen, bool chunked)
+               if (line == NULL)
+                 break;
+ 
+-              remaining_chunk_size = strtol (line, &endl, 16);
++              errno = 0;
++              remaining_chunk_size = str_to_wgint (line, &endl, 16);
+               xfree (line);
+ 
+-              if (remaining_chunk_size < 0)
++              if (remaining_chunk_size < 0 || errno == ERANGE)
+                 return false;
+ 
+               if (remaining_chunk_size == 0)
+diff --git a/src/retr.c b/src/retr.c
+index 67705fe2..c9b7e6aa 100644
+--- a/src/retr.c
++++ b/src/retr.c
+@@ -373,10 +373,11 @@ fd_read_body (const char *downloaded_filename, int fd, FILE *out, wgint toread,
+               else if (out2 != NULL)
+                 fwrite (line, 1, strlen (line), out2);
+ 
+-              remaining_chunk_size = strtol (line, &endl, 16);
++              errno = 0;
++              remaining_chunk_size = str_to_wgint (line, &endl, 16);
+               xfree (line);
+ 
+-              if (remaining_chunk_size < 0)
++              if (remaining_chunk_size < 0 || errno == ERANGE)
+                 {
+                   ret = -1;
+                   break;

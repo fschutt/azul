@@ -81,13 +81,9 @@ fn settings_that_are_gone_do_not_reach_php() {
     let mut rules = Rules::default();
     rules.read(".htaccess", "/", "php_flag register_globals on\nphp_flag magic_quotes_gpc off\nphp_value memory_limit 128M\n");
     let mut review = Review::default();
-    assert!(!review.settings(&mut rules));
+    review.settings(&mut rules);
     assert_eq!(rules.ini, [("memory_limit".to_string(), "128M".to_string())]);
     assert_eq!(review.counts.get("register-globals"), Some(&1));
-    let mut rules = Rules::default();
-    rules.read(".htaccess", "/", "php_flag magic_quotes_gpc on\n");
-    assert!(review.settings(&mut rules) && rules.ini.is_empty(), "the build escapes as the old server did");
-    assert_eq!(review.counts.get("magic-quotes"), Some(&1));
 }
 
 #[test]

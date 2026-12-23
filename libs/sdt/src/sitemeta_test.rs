@@ -1,4 +1,5 @@
 use super::*;
+use crate::sitemeta_run::Processes;
 
 fn options() -> Options {
     Options { mode: Mode::Author, program_version: "0.2.0".to_string() }
@@ -471,6 +472,14 @@ fn a_run_table_has_its_ranges_and_its_shapes() {
 fn the_database_is_asked_ahead_when_the_site_does_not_say_no() {
     let of = |more: &str| read(&WORDPRESS_EXAMPLE.replace("workdir = \"/app\"", &format!("workdir = \"/app\"{more}"))).unwrap().run.unwrap().ask_ahead;
     assert_eq!((of(""), of("\nask_ahead = true"), of("\nask_ahead = false")), (true, true, false));
+}
+
+#[test]
+fn an_app_has_one_process_when_it_does_not_say_that_several_may_work() {
+    let of = |more: &str| read(&WORDPRESS_EXAMPLE.replace("workdir = \"/app\"", &format!("workdir = \"/app\"{more}"))).map(|meta| meta.run.unwrap().processes);
+    assert_eq!((of("").unwrap(), of("\nprocesses = \"one\"").unwrap(), of("\nprocesses = \"several\"").unwrap()), (Processes::One, Processes::One, Processes::Several));
+    let error = of("\nprocesses = \"8\"").unwrap_err();
+    assert!(error.detail.contains("is one or several") && of("\nprocesses = true").is_err(), "{error}");
 }
 
 #[test]

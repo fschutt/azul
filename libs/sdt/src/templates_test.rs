@@ -84,12 +84,26 @@ fn the_wordpress_template_names_the_two_downloads_with_their_checksums_and_carri
     assert!(next.contains("931fb6767b8296e69eb6e681725f4b194cc7faabb9b0976150553d14277bf798"));
     assert!(next.contains("blog/app/wp-content/db.php") && next.contains("azproxy deploy blog --setup blog/setup.json --generate-password"));
     let paths: Vec<&str> = wordpress.files.iter().map(|file| file.path).collect();
-    assert_eq!(paths.len(), 12);
+    assert_eq!(paths.len(), 13);
     for path in &paths {
         assert!(!path.contains("wp-includes") && !path.contains("wp-admin") && !path.ends_with("wp-load.php") && !path.contains("wp-content/plugins/"), "{path}");
     }
     let mu = wordpress.files.iter().find(|file| file.path.ends_with("mu-plugins/azrun.php")).unwrap();
     assert!(mu.text.contains("License: GPL-2.0-or-later"));
+}
+
+/// The app runner knows no app. What only a WordPress needs of it is the first file that its PHP reads.
+#[test]
+fn the_wordpress_template_brings_the_file_that_joins_it_to_the_app_runner() {
+    let wordpress = find("wordpress").unwrap();
+    let text = |path: &str| wordpress.files.iter().find(|file| file.path == path).unwrap().text;
+    assert!(text("app/azrun.ini").lines().any(|line| line == "auto_prepend_file = /app/azrun-wordpress.php"));
+    let own = text("app/azrun-wordpress.php");
+    for part in ["'DB_ENGINE' => 'mysql'", "$user .= '.e'", "phpmailer_init", "'WP_PROXY_HOST'", "'DISALLOW_FILE_MODS' => true"] {
+        assert!(own.contains(part), "{part}");
+    }
+    let meta = author(&text(FILE).replace("@NAME@", "Blog").replace("@HOST@", "blog.example.org")).unwrap();
+    assert!(meta.routes.deny.iter().any(|path| path == "/azrun-*"), "no visitor reaches the file");
 }
 
 #[test]
