@@ -389,7 +389,9 @@ use crate::{
             get_position, MultiValue,
         },
         layout_tree::{get_display_type, LayoutTree},
-        sizing, LayoutContext,
+        sizing,
+        visible_overflow::{reach_of_children, ContentSpan},
+        LayoutContext,
     },
 };
 
@@ -3932,13 +3934,24 @@ impl<T: ParsedFontTrait> TaffyBridge<'_, '_, T> {
                     .known_dimensions
                     .width
                     .unwrap_or(border_box_width);
+                // What reaches out of its children counts for its bars and its scroll range, not for its size.
+                let props = self
+                    .tree
+                    .get(LayoutNodeId::new(node_idx))
+                    .map_or_default(|n| n.box_props.unpack());
+                let span = ContentSpan::of(
+                    LogicalSize::new(content_width, content_height),
+                    reach_of_children(self.ctx.styled_dom, self.tree, node_idx, &output.positions),
+                    &props,
+                    false,
+                );
                 // Its height, where it is its content's: with the horizontal bar that stands under the content.
                 let bar = if is_replaced || inputs.known_dimensions.height.is_some() {
                     0.0
                 } else {
                     self.bar_under_the_content(
                         node_idx,
-                        content_width,
+                        span.for_bars.width,
                         final_width - padding_width - border_width,
                     )
                 };
@@ -4000,17 +4013,16 @@ impl<T: ParsedFontTrait> TaffyBridge<'_, '_, T> {
                     // container, so calculate_layout_for_subtree won't be called for it).
                     // Uses the unified compute_scrollbar_info_core path.
                     //
-                    // content_width/height come from our own BFC/IFC overflow_size,
-                    // which is already content-box relative — unlike Taffy's
-                    // border-box-origin content_size.
+                    // The span is content-box relative, like our own BFC/IFC
+                    // overflow_size — unlike Taffy's border-box-origin content_size.
                     let (scrollbar_info, _, _) = compute_taffy_scrollbar_info(
                         self.ctx,
                         self.tree,
                         node_idx,
                         final_width,
                         final_height,
-                        content_width,
-                        content_height,
+                        span.for_bars.width,
+                        span.for_bars.height,
                         ContentSizeOrigin::ContentBox,
                     );
 
@@ -4025,10 +4037,7 @@ impl<T: ParsedFontTrait> TaffyBridge<'_, '_, T> {
                     if let Some(warm) = self.tree.warm_mut(LayoutNodeId::new(node_idx)) {
                         warm.scrollbar_info = Some(scrollbar_info);
                         // Store the actual content size for scroll calculations
-                        warm.overflow_content_size = Some(LogicalSize {
-                            width: content_width,
-                            height: content_height,
-                        });
+                        warm.overflow_content_size = Some(span.whole);
                     }
                 } else if let Some(node) = self.tree.get_mut(LayoutNodeId::new(node_idx)) {
                     // A MEASURE: its children's positions, the scroll bars of a box
@@ -4044,9 +4053,10 @@ impl<T: ParsedFontTrait> TaffyBridge<'_, '_, T> {
                         width: final_width,
                         height: final_height,
                     },
+                    // Taffy counts from the corner of the border box.
                     content_size: Size {
-                        width: content_width,
-                        height: content_height,
+                        width: props.border.left + props.padding.left + span.whole.width,
+                        height: props.border.top + props.padding.top + span.whole.height,
                     },
                     first_baselines: taffy::Point {
                         x: None,

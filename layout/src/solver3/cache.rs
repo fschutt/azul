@@ -5937,6 +5937,13 @@ fn calculate_layout_for_subtree_visit_counted<T: ParsedFontTrait>(
         slot.clone_from(&layout_result.outgoing_token);
     }
     let content_size = layout_result.output.overflow_size;
+    // For the scroll bars and the scroll range, never for the size of the box.
+    let reach = super::visible_overflow::reach_of_children(
+        ctx.styled_dom,
+        tree,
+        node_index,
+        &layout_result.output.positions,
+    );
     // A descendant discovered a space-reserving scrollbar while being sized
     // against the unreserved width. Hand the need to the document-level loop.
     if layout_result.scrollbar_reflow_needed {
@@ -6049,7 +6056,9 @@ fn calculate_layout_for_subtree_visit_counted<T: ParsedFontTrait>(
                         ctx,
                         id,
                         &styled_node_state,
-                        content_size.width,
+                        super::visible_overflow::ContentSpan::of(content_size, reach, &box_props, false)
+                            .for_bars
+                            .width,
                         box_props.inner_size(final_used_size, writing_mode).width,
                     )
                 }
@@ -6124,6 +6133,11 @@ fn calculate_layout_for_subtree_visit_counted<T: ParsedFontTrait>(
     } else {
         content_size
     };
+    let is_viewport = dom_id
+        .is_some_and(|id| super::scrollbar::is_viewport_scroller(ctx.styled_dom.dom_id, id));
+    let span =
+        super::visible_overflow::ContentSpan::of(content_size, reach, &box_props, is_viewport);
+    let content_size = span.whole;
 
     // Phase 3: Scrollbar handling
     // Anonymous boxes don't have scrollbars
@@ -6133,7 +6147,7 @@ fn calculate_layout_for_subtree_visit_counted<T: ParsedFontTrait>(
             ctx,
             id,
             &styled_node_state,
-            content_size,
+            span.for_bars,
             &box_props,
             final_used_size,
             writing_mode,

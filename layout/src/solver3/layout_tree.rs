@@ -2778,10 +2778,16 @@ impl LayoutTree {
     pub fn scroll_extent(&self, index: LayoutNodeId, is_viewport: bool) -> LogicalSize {
         let content = self.get_content_size(index);
         if !is_viewport {
-            let flow = self.in_flow_scrollable_extent(index);
+            let Some(flow) = self.in_flow_scrollable_extent(index) else {
+                return content;
+            };
+            // What reaches out of a child has the leading padding before it and none after it.
+            let padding = self
+                .get(index)
+                .map_or_default(|node| node.box_props.unpack().padding);
             return LogicalSize {
-                width: content.width.max(flow.width),
-                height: content.height.max(flow.height),
+                width: flow.width.max(padding.left + content.width),
+                height: flow.height.max(padding.top + content.height),
             };
         }
         self.nodes.get(index.index()).map_or(content, |node| {
@@ -2798,23 +2804,21 @@ impl LayoutTree {
     /// margin box, offset by the container's leading padding, and the
     /// container's inline-end and block-end padding after the furthest one.
     ///
-    /// Zero for a box without laid-out in-flow box children, and for an
+    /// `None` for a box without laid-out in-flow box children, and for an
     /// inline formatting context root: its extent is its TEXT's
     /// ([`Self::get_content_size`]), and a text field's scroll range is
     /// sized by the caret reveal's own rule (`CARET_SCROLL_GUTTER_PX`).
     /// Out-of-flow children are left out: their boxes are no in-flow
     /// content, so no end padding follows them.
-    fn in_flow_scrollable_extent(&self, index: LayoutNodeId) -> LogicalSize {
+    fn in_flow_scrollable_extent(&self, index: LayoutNodeId) -> Option<LogicalSize> {
         let i = index.index();
-        let Some(node) = self.nodes.get(i) else {
-            return LogicalSize::default();
-        };
+        let node = self.nodes.get(i)?;
         if self
             .warm
             .get(i)
             .is_some_and(|w| w.inline_layout_result.is_some())
         {
-            return LogicalSize::default();
+            return None;
         }
         let mut right: Option<f32> = None;
         let mut bottom: Option<f32> = None;
@@ -2837,14 +2841,12 @@ impl LayoutTree {
             right = Some(right.map_or(child_right, |r| r.max(child_right)));
             bottom = Some(bottom.map_or(child_bottom, |b| b.max(child_bottom)));
         }
-        let (Some(right), Some(bottom)) = (right, bottom) else {
-            return LogicalSize::default();
-        };
+        let (right, bottom) = (right?, bottom?);
         let padding = node.box_props.unpack().padding;
-        LogicalSize {
+        Some(LogicalSize {
             width: (padding.left + right + padding.right).max(0.0),
             height: (padding.top + bottom + padding.bottom).max(0.0),
-        }
+        })
     }
 }
 

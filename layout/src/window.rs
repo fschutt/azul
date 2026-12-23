@@ -32128,33 +32128,49 @@ impl LayoutWindow {
                             (host_used.height - bp.border.top - bp.border.bottom).max(0.0),
                         ),
                     };
-                    // The extent as the HOST sees it: the IFC's fresh extent
-                    // plus the IFC's offset inside the host's padding box
-                    // (the raw copy under-counted by the host's padding).
+                    let is_viewport = solver3::scrollbar::is_viewport_scroller(dom_id, host_dom);
+                    let old_info = tree.warm(host_idx).and_then(|w| w.scrollbar_info);
+                    // The extent as the HOST sees it, by the layout pass's own rule
+                    // (`solver3::visible_overflow`): what the IFC's fresh lines reach
+                    // through every box between the two, a clipping one not at all.
                     // Grow-only for a host that is not the IFC itself: a
                     // document box holds MANY paragraphs, and one paragraph
                     // shrinking cannot prove the whole box shrank — a real
                     // shrink escalates through the used_size check above.
-                    let merged_extent = if host_idx == ifc_idx {
-                        content_extent
+                    let (merged_extent, for_bars) = if host_idx == ifc_idx {
+                        (content_extent, content_extent)
                     } else {
-                        let ifc_origin = layout_result
-                            .calculated_positions
-                            .get(ifc_layout_index)
-                            .copied()
-                            .unwrap_or(host_origin);
-                        let off_x = (ifc_origin.x - scrollport.origin.x).max(0.0);
-                        let off_y = (ifc_origin.y - scrollport.origin.y).max(0.0);
+                        let reach = solver3::visible_overflow::reach_in_ancestor(
+                            &layout_result.styled_dom,
+                            tree,
+                            &layout_result.calculated_positions,
+                            ifc_idx,
+                            host_idx,
+                            content_extent,
+                        )?;
                         let prev = tree
                             .warm(host_idx)
                             .and_then(|w| w.overflow_content_size)
                             .unwrap_or_default();
-                        LogicalSize::new(
-                            prev.width.max(off_x + content_extent.width),
-                            prev.height.max(off_y + content_extent.height),
-                        )
+                        // A bar that stands stays: the extent from before speaks for
+                        // it. Where none stands that extent asked for none.
+                        let stood = old_info.unwrap_or_default();
+                        let held = LogicalSize::new(
+                            if stood.needs_horizontal { prev.width } else { 0.0 },
+                            if stood.needs_vertical { prev.height } else { 0.0 },
+                        );
+                        let span = solver3::visible_overflow::ContentSpan::of(
+                            held,
+                            reach,
+                            &bp,
+                            is_viewport,
+                        );
+                        let merged = LogicalSize::new(
+                            prev.width.max(span.whole.width),
+                            prev.height.max(span.whole.height),
+                        );
+                        (merged, span.for_bars)
                     };
-                    let old_info = tree.warm(host_idx).and_then(|w| w.scrollbar_info);
                     let was =
                         old_info.map_or((false, false), |i| (i.needs_horizontal, i.needs_vertical));
                     let was_reflow = old_info.is_some_and(|i| i.needs_reflow());
@@ -32174,21 +32190,38 @@ impl LayoutWindow {
                         solver3::getters::get_overflow_x(&layout_result.styled_dom, host_dom, &st);
                     let oy =
                         solver3::getters::get_overflow_y(&layout_result.styled_dom, host_dom, &st);
+                    // Against what the layout pass measures it (`compute_scrollbar_info`):
+                    // the content box, and for the viewport's scroller the window with
+                    // the root's margin box in it and a bar that takes no room.
+                    let (needed, room, bar_width) = if is_viewport {
+                        (
+                            solver3::scrollbar::viewport_scroll_extent(for_bars, host_used, &bp.margin),
+                            layout_result.viewport.size,
+                            0.0,
+                        )
+                    } else {
+                        (
+                            for_bars,
+                            bp.inner_size(
+                                host_used,
+                                azul_css::props::layout::LayoutWritingMode::HorizontalTb,
+                            ),
+                            style.reserve_width_px,
+                        )
+                    };
                     let mut now_reqs = solver3::fc::check_scrollbar_necessity(
-                        merged_extent,
-                        scrollport.size,
+                        needed,
+                        room,
                         solver3::cache::to_overflow_behavior(ox),
                         solver3::cache::to_overflow_behavior(oy),
-                        style.reserve_width_px,
+                        bar_width,
                     );
                     now_reqs.visual_width_px = style.visual_width_px;
                     // The bar the style draws - what `compute_scrollbar_info_core`
                     // stores for the layout pass; without it the stored
                     // requirements would scroll with no bar at all.
-                    now_reqs.bar_kind = solver3::scrollbar::ScrollbarKind::from_style(
-                        &style,
-                        solver3::scrollbar::is_viewport_scroller(dom_id, host_dom),
-                    );
+                    now_reqs.bar_kind =
+                        solver3::scrollbar::ScrollbarKind::from_style(&style, is_viewport);
                     let transitioned = was != (now_reqs.needs_horizontal, now_reqs.needs_vertical);
                     Some(HostPlan {
                         host_dom,
@@ -32208,17 +32241,20 @@ impl LayoutWindow {
                 // Publish the extent so `get_content_size` (the registration
                 // pass, the scroll-frame content size, the scrollbar thumb)
                 // reads THIS edit, not the last full layout.
+                let is_viewport = solver3::scrollbar::is_viewport_scroller(dom_id, plan.host_dom);
+                let mut extent = plan.merged_extent;
                 if let Some(layout_result) = self.layout_results.get_mut(&dom_id) {
                     if let Some(warm) = layout_result.layout_tree_mut().warm_mut(plan.host_idx) {
                         warm.overflow_content_size = Some(plan.merged_extent);
                     }
+                    extent = layout_result.layout_tree.scroll_extent(plan.host_idx, is_viewport);
                 }
                 if self.settings.window.scroll_contract_trace {
                     eprintln!(
                         "[contract] host={:?} extent={:?} port={:?} was_reflow={} now={:?} \
                          trans={}",
                         plan.host_dom,
-                        plan.merged_extent,
+                        extent,
                         plan.scrollport,
                         plan.was_reflow,
                         plan.now_reqs,
@@ -32234,7 +32270,7 @@ impl LayoutWindow {
                     ),
                     dom_id,
                     plan.host_dom,
-                    plan.merged_extent,
+                    extent,
                 );
                 if !plan.transitioned {
                     // PUBLISH BEFORE CONSUME, in the fast path too. The box
@@ -32246,11 +32282,7 @@ impl LayoutWindow {
                     // keystroke's extent, the reveal stopped exactly one
                     // keystroke short and clipped the character just typed.
                     //
-                    // Not for the viewport's scroller: its extent is the root's
-                    // margin box (`LayoutTree::scroll_extent`), which this
-                    // text-only extent is not; its relayout registers it.
-                    let is_viewport =
-                        solver3::scrollbar::is_viewport_scroller(dom_id, plan.host_dom);
+                    // Not for the viewport's scroller: its relayout registers it.
                     if !is_viewport
                         && self.scroll_manager.update_content_size(
                             dom_id,
