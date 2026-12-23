@@ -9,6 +9,7 @@
 //!   writer; the reader needs the `rich_text_markdown` feature).
 //! - [`html`]: the document as HTML (a mail's `text/html` part, a paste) and
 //!   as plain text (a mail's `text/plain` part), and HTML back into blocks.
+//! - `objects`: the pictures, tables and rules of a selection on the clipboard.
 //! - [`history`]: the editor's ONE undo / redo history.
 //! - [`table`]: a table's column widths and row heights, a border moved, a row
 //!   or a column added.
@@ -19,6 +20,7 @@ pub mod doc;
 pub mod history;
 pub mod html;
 pub mod markdown;
+pub(crate) mod objects;
 pub mod petal;
 pub mod table;
 pub(crate) mod together;

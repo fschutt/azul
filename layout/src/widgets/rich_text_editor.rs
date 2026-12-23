@@ -55,7 +55,7 @@ use azul_core::{
     events::{FocusEventFilter, TextFormat},
     refany::RefAny,
     resources::ImageRef,
-    selection::SelectionOwner,
+    selection::{DocumentSelectionSpan, SelectionOwner},
     styled_dom::NodeHierarchyItemId,
     window::VirtualKeyCode,
 };
@@ -69,13 +69,14 @@ use azul_css::{
 use crate::{
     callbacks::{Callback, CallbackInfo},
     left_editing::{BlockPlace, PlacedCarets},
+    managers::selection::ClipboardContent,
     widgets::rich_text::{
         doc::{
-            typed_shortcut, RichAlign, RichBlock, RichBlockKind, RichCheck, RichFont, RichFormat,
+            typed_shortcut, PastedBlock, RichAlign, RichBlock, RichBlockKind, RichCheck, RichFont, RichFormat,
             RichFormats, RichImage, RichRun, RichTable, RichTextDoc,
         },
         history::{RichEditGroup, RichTextHistory},
-        html as rich_html,
+        html as rich_html, objects as rich_objects,
         together::{both_of, place_after, place_with_text},
     },
 };
@@ -1224,6 +1225,8 @@ fn host_dom(editor: &RichTextEditor, data: Option<&RefAny>, range: Option<PageRa
                 data.clone(),
                 Callback::from_ptr(on_document_edit),
             )
+            .with_callback(EventFilter::Focus(FocusEventFilter::Copy), data.clone(), Callback::from_ptr(on_copy))
+            .with_callback(EventFilter::Focus(FocusEventFilter::Cut), data.clone(), Callback::from_ptr(on_cut))
             .with_callback(
                 EventFilter::Focus(FocusEventFilter::VirtualKeyDown),
                 data.clone(),
@@ -2440,7 +2443,11 @@ fn selection_in(info: &CallbackInfo, editor: Editor<'_>) -> Vec<(usize, usize, u
 
 /// The same with the places of which no letter is selected: the empty lines in between, and every caret.
 fn touched_in(info: &CallbackInfo, editor: Editor<'_>) -> Vec<(usize, usize, usize)> {
-    let places = info.get_layout_window().places_for_a_command();
+    spans_of(info, editor, &info.get_layout_window().places_for_a_command())
+}
+
+/// Places of the page as `(block, start, end)` of the document.
+fn spans_of(info: &CallbackInfo, editor: Editor<'_>, places: &[DocumentSelectionSpan]) -> Vec<(usize, usize, usize)> {
     places
         .iter()
         .filter_map(|s| {
@@ -2852,6 +2859,8 @@ impl RichTextEditorState {
         let host_id = Editor { id: name.as_str(), document: self.document };
         let caret = caret_in(info, host_id);
         let before = self.doc.clone();
+        // The empty line behind an object that was pasted last: the engine's own caret would stand in the object.
+        let mut behind_object = None;
         let applied = match &changeset.operation {
             DocumentOperation::SplitNode(split) => {
                 let target = block_of(info, host_id, split.node);
@@ -2899,7 +2908,8 @@ impl RichTextEditorState {
                 let first = place.map_or(0, |p| p.first);
                 let (start, end) = (first + replace.start as usize, first + replace.end as usize);
                 let parts: &[Dom] = replace.content.children.as_ref();
-                if parts.len() <= 1 {
+                let objects = rich_objects::known(parts, &self.doc, &self.history);
+                if parts.len() <= 1 && objects.is_empty() {
                     // A delete or a type-over across blocks: one block whose
                     // text is the head of the first and the tail of the last;
                     // the model keeps both ends' formats.
@@ -2927,15 +2937,26 @@ impl RichTextEditorState {
                     }
                     self.doc.replace_blocks(start, end, &joined)
                 } else {
-                    // A paste of several blocks.
-                    let pasted = with_cut_ends(
-                        &self.doc,
-                        start,
-                        end,
-                        place,
-                        rich_html::blocks_from_doms(parts),
-                    );
-                    !pasted.is_empty() && self.doc.replace_with(start, end, pasted)
+                    // A paste of several blocks. One that begins or ends with an object gets a line around it: for
+                    // the rest of a block that a page cut, and for the caret.
+                    let mut pasted = rich_html::blocks_with_objects(parts, objects);
+                    let is_object = |part: Option<&PastedBlock>| {
+                        part.and_then(|part| part.kind.as_ref()).is_some_and(|kind| !kind.has_text())
+                    };
+                    if is_object(pasted.first()) && place.is_some_and(|p| start == p.first && p.start_byte > 0) {
+                        pasted.insert(0, PastedBlock::default());
+                    }
+                    let ends_with_object = is_object(pasted.last());
+                    if ends_with_object {
+                        pasted.push(PastedBlock::default());
+                    }
+                    let count = pasted.len();
+                    let pasted = with_cut_ends(&self.doc, start, end, place, pasted);
+                    let is_replaced = !pasted.is_empty() && self.doc.replace_with(start, end, pasted);
+                    if is_replaced && ends_with_object {
+                        behind_object = Some(start + count - 1);
+                    }
+                    is_replaced
                 }
             }
             _ => false,
@@ -2945,8 +2966,27 @@ impl RichTextEditorState {
             info.mark_document_edit_applied(changeset.id);
             self.typing = OptionRichTypingStyle::None;
             self.revision += 1;
+            if let Some(block) = behind_object {
+                self.put_caret(info, None, block, 0);
+            }
         }
         applied || synced
+    }
+
+    /// What a copy of the selection puts on the clipboard, when an object (a picture, a table) lies in it: the engine's
+    /// own copy with the HTML that names the object. `None`: the engine's copy says all there is.
+    fn copy_with_objects(&mut self, info: &CallbackInfo, target: DomNodeId) -> Option<ClipboardContent> {
+        if !info.get_layout_window().selects_across_blocks() {
+            return None;
+        }
+        let touched = spans_of(info, self.named(), &info.get_layout_window().places_for_a_copy());
+        let ((first, start, _), (last, _, end)) = (touched.first()?, touched.last()?);
+        let html = rich_objects::selection_html(&self.doc, (*first, *start), (*last, *end))?;
+        let mut content = info.inspect_copy_changeset(target)?;
+        content.html = OptionString::Some(AzString::from(html));
+        // The document as it is now stays in the history whatever is typed next: a paste finds the object there.
+        self.history.group = RichEditGroup::None;
+        Some(content)
     }
 
     /// What was selected, each part seen from the caret at one of its ends, and every caret beside it; the
@@ -3393,7 +3433,10 @@ impl RichTextEditorState {
                 // folds in like any other, with its undo step.
                 let target = caret_host(info, self.named()).or(host);
                 if let Some(target) = target {
-                    if let Some(content) = info.inspect_copy_changeset(target) {
+                    let content = self
+                        .copy_with_objects(info, target)
+                        .or_else(|| info.inspect_copy_changeset(target));
+                    if let Some(content) = content {
                         info.set_copy_content(target, content);
                         if *command == RichTextCommand::Cut && !spans.is_empty() {
                             info.delete_backward(target);
@@ -3525,6 +3568,36 @@ extern "C" fn on_document_edit(mut data: RefAny, mut info: CallbackInfo) -> Upda
         let _ = editor.notify(info);
     }
     Update::RefreshDom
+}
+
+/// `Copy` on the host: a selection with an object in it goes to the clipboard with the object.
+extern "C" fn on_copy(data: RefAny, info: CallbackInfo) -> Update {
+    copy_or_cut(data, info, RichTextCommand::Copy)
+}
+
+/// `Cut` on the host: the same, and the selection goes out of the document.
+extern "C" fn on_cut(data: RefAny, info: CallbackInfo) -> Update {
+    copy_or_cut(data, info, RichTextCommand::Cut)
+}
+
+fn copy_or_cut(mut data: RefAny, mut info: CallbackInfo, command: RichTextCommand) -> Update {
+    let Some(mut guard) = data.downcast_mut::<EditorData>() else {
+        return Update::DoNothing;
+    };
+    let state = &mut guard.state;
+    let Some(target) = caret_host(&info, state.named()) else {
+        return Update::DoNothing;
+    };
+    // Without an object the engine copies (and deletes) by itself.
+    let Some(content) = state.copy_with_objects(&info, target) else {
+        return Update::DoNothing;
+    };
+    info.prevent_default();
+    info.set_copy_content(target, content);
+    if command == RichTextCommand::Cut {
+        info.delete_backward(target);
+    }
+    Update::DoNothing
 }
 
 /// A click on a check item's box: tick or untick it.
