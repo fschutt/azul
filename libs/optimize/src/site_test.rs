@@ -132,6 +132,17 @@ fn each_picture_has_one_fate_also_one_that_is_no_picture() {
 }
 
 #[test]
+fn a_picture_waits_for_the_next_package_when_the_time_is_up_and_a_kept_one_does_not() {
+    let (dir, home) = (TempDir::new("smaller"), TempDir::new("smaller-home"));
+    let long = "x".repeat(5000);
+    let files = walked(&dir, &[("/a.jpg", &long), ("/b.png", &long[..4000])]);
+    let of = |files: &[Walked], time: Duration| Smaller::new(Some(home.path())).within(time).optimize(&site(""), files).unwrap().fates;
+    assert_eq!(of(&files[..1], MAKE_TIME).count(Step::Pictures, Fate::NotUnderstood), 1, "looked at, and what came of it is kept");
+    let late = of(&files, Duration::ZERO);
+    assert_eq!((late.count(Step::Pictures, Fate::NotUnderstood), late.count(Step::Pictures, Fate::Left(Why::NoTime))), (1, 1));
+}
+
+#[test]
 fn a_store_that_cannot_be_used_is_said_and_does_not_stop_the_packager() {
     let dir = TempDir::new("smaller");
     let files = walked(&dir, &[("/a.jpg", &"x".repeat(5000))]);
