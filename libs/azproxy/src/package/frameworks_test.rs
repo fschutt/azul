@@ -26,7 +26,9 @@ fn package(what: &str, files: &[(&str, &str)]) -> (Outcome, sitemeta::SiteMeta, 
         history: false,
         private_dir: None,
         filter_repo: false,
-        allow: &[], fix_history: false,
+        allow: &[],
+        lenient: false,
+        fix_history: false,
     })
     .unwrap();
     assert_eq!(outcome.refusals, [], "{}", report::text(&outcome));
@@ -43,7 +45,7 @@ fn refusals_of(what: &str, files: &[(&str, &str)], history: bool) -> Vec<crate::
             crate::package::history::tests::git(repo.path(), args);
         }
     }
-    let request = Request { repo: repo.path(), host: "cms.example.test", overlay: None, secret_ok: &[], sql: SqlMode::Text, engine: BackendKind::MySql, site_key: KEY, walk: WalkLimits::default(), scan: ScanLimits::default(), history, private_dir: None, filter_repo: false, allow: &[], fix_history: false };
+    let request = Request { repo: repo.path(), host: "cms.example.test", overlay: None, secret_ok: &[], sql: SqlMode::Text, engine: BackendKind::MySql, site_key: KEY, walk: WalkLimits::default(), scan: ScanLimits::default(), history, private_dir: None, filter_repo: false, allow: &[], lenient: false, fix_history: false };
     prepare(&request).unwrap().refusals
 }
 
@@ -70,6 +72,7 @@ fn drupal_7_with_its_code_in_other_endings() {
         &[
             ("index.php", "<?php\nrequire_once './includes/bootstrap.inc';\n"),
             ("includes/bootstrap.inc", "<?php\ndefine('VERSION', '7.103');\n"),
+            ("includes/database/database.inc", "<?php\n"),
             ("modules/system/system.module", "<?php\nfunction system_cron() {}\n"),
             ("sites/default/settings.php", "<?php\n$databases['default']['default'] = array('password' => getenv('DB_PASSWORD'));\n?>\n"),
             ("sites/default/files/a.png", "png"),
@@ -80,7 +83,7 @@ fn drupal_7_with_its_code_in_other_endings() {
         ],
     );
     assert_eq!(place_of(&outcome), ("Drupal 7.103".into(), "", ""));
-    assert_eq!(outcome.detection.php_files.len(), 6, "{:?}", outcome.detection.php_files);
+    assert_eq!(outcome.detection.php_files.len(), 7, "{:?}", outcome.detection.php_files);
     assert!(is_denied(&meta, "/includes/bootstrap.inc") && is_denied(&meta, "/sites/default/settings.php"));
     assert!(is_denied(&meta, "/install.php"), "a site with settings has its installer closed");
     assert_eq!(meta.routes.preview_only, ["/update.php", "/update.php/*", "/authorize.php"]);
@@ -90,6 +93,19 @@ fn drupal_7_with_its_code_in_other_endings() {
     let router = built(&outcome, "azrun-router.php");
     assert!(router.contains("['/', '/index.php', null],"), "{router}");
     assert!(outcome.warnings.iter().any(|warning| warning.contains("the files in sites/default/files are served")));
+}
+
+#[test]
+fn drupal_6_reads_its_database_from_one_address() {
+    let (outcome, meta, _repo) = package(
+        "pkg-drupal6",
+        &[("index.php", "<?php\n"), ("includes/bootstrap.inc", "<?php\n"), ("includes/database.inc", "<?php\n"), ("modules/system/system.module", "<?php\ndefine('VERSION', '6.38');\nfunction f($s) { return $s{0}; }\n")],
+    );
+    assert_eq!(place_of(&outcome), ("Drupal 6.38".into(), "", ""));
+    let settings = built(&outcome, "sites/default/settings.php");
+    assert!(settings.contains("$db_url = 'mysqli://'") && settings.contains("rawurlencode(getenv('DB_PASSWORD'))") && !settings.contains("$databases"), "{settings}");
+    assert!(built(&outcome, "modules/system/system.module").contains("return $s[0];"), "the code of Drupal 6 is changed too");
+    assert!(is_denied(&meta, "/modules/system/system.module") && meta.routes.preview_only.contains(&"/install.php".to_string()));
 }
 
 #[test]
@@ -214,7 +230,7 @@ fn laravel_and_symfony_write_outside_the_app_folder() {
 #[test]
 fn a_rule_of_the_owner_in_the_stock_htaccess_is_still_refused() {
     let repo = fixture("pkg-joomla-own", &[("index.php", "<?php\n"), ("configuration.php", "<?php\nclass JConfig {}\n"), ("administrator/index.php", "<?php\n"), ("libraries/src/Version.php", "<?php\n"), (".htaccess", "RewriteEngine On\nRewriteCond %{QUERY_STRING} ^id=7$\nRewriteRule ^old$ /new [R=301,L]\n")]);
-    let request = Request { repo: repo.path(), host: "cms.example.test", overlay: None, secret_ok: &[], sql: SqlMode::Text, engine: BackendKind::MySql, site_key: KEY, walk: WalkLimits::default(), scan: ScanLimits::default(), history: false, private_dir: None, filter_repo: false, allow: &[], fix_history: false };
+    let request = Request { repo: repo.path(), host: "cms.example.test", overlay: None, secret_ok: &[], sql: SqlMode::Text, engine: BackendKind::MySql, site_key: KEY, walk: WalkLimits::default(), scan: ScanLimits::default(), history: false, private_dir: None, filter_repo: false, allow: &[], lenient: false, fix_history: false };
     let outcome = prepare(&request).unwrap();
     assert_eq!(outcome.refusals.iter().map(|refusal| refusal.code).collect::<Vec<_>>(), ["pkg-htaccess"]);
 }
@@ -299,7 +315,7 @@ fn a_release_in_git_is_packaged_and_a_leaked_env_file_is_not_forgotten() {
     fs::write(repo.path().join(".gitignore"), "/.env\n").unwrap();
     git(repo.path(), &["add", ".gitignore"]);
     git(repo.path(), &["commit", "-q", "-m", "two"]);
-    let request = Request { repo: repo.path(), host: "cms.example.test", overlay: None, secret_ok: &[], sql: SqlMode::Text, engine: BackendKind::MySql, site_key: KEY, walk: WalkLimits::default(), scan: ScanLimits::default(), history: true, private_dir: None, filter_repo: false, allow: &[], fix_history: false };
+    let request = Request { repo: repo.path(), host: "cms.example.test", overlay: None, secret_ok: &[], sql: SqlMode::Text, engine: BackendKind::MySql, site_key: KEY, walk: WalkLimits::default(), scan: ScanLimits::default(), history: true, private_dir: None, filter_repo: false, allow: &[], lenient: false, fix_history: false };
     let outcome = prepare(&request).unwrap();
     assert_eq!(outcome.refusals.iter().map(|refusal| refusal.code).collect::<Vec<_>>(), ["pkg-secret"], "the commit from before has it");
 }

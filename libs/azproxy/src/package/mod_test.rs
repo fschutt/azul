@@ -32,6 +32,7 @@ fn request<'a>(repo: &'a Path, overlay: Option<&'a Path>, secret_ok: &'a [String
         private_dir: None,
         filter_repo: false,
         allow: &[],
+        lenient: false,
         fix_history: false,
     }
 }
@@ -153,7 +154,7 @@ fn a_secret_in_the_history_gets_the_clean_up_commands_and_fix_history_writes_the
     fs::write(repo.path().join("pay.php"), "<?php\n$k = getenv('STRIPE_SECRET');\n").unwrap();
     git(repo.path(), &["commit", "-q", "-am", "two"]);
     let private = fixture("pkg-repo-history-private", &[]);
-    let request = Request { private_dir: Some(private.path()), fix_history: true, ..request(repo.path(), None, &[], SqlMode::Text) };
+    let request = Request { private_dir: Some(private.path()), allow: &[], lenient: false, fix_history: true, ..request(repo.path(), None, &[], SqlMode::Text) };
     let outcome = prepare(&request).unwrap();
     let secret = outcome.refusals.iter().find(|refusal| refusal.code == "pkg-secret").unwrap();
     assert!(secret.text.contains(":pay.php:2 (stripe-secret-key)"), "{}", secret.text);
@@ -255,6 +256,20 @@ fn env_files_copies_dumps_and_repositories_are_in_no_build_and_a_secret_in_them_
             }
         }
     }
+}
+
+#[test]
+fn a_dump_that_the_site_needs_goes_in_when_it_is_named_and_a_secret_in_it_still_refuses() {
+    let files = [("index.php", "<?php"), ("shop/install.sql", "CREATE TABLE a (b INT);\n"), ("shop/other.sql", "CREATE TABLE c (d INT);\n")];
+    let repo = fixture("pkg-allow-sql", &files);
+    let allow = ["/shop/install.sql".to_string()];
+    let outcome = prepare(&Request { allow: &allow, history: false, ..request(repo.path(), None, &[], SqlMode::Text) }).unwrap();
+    assert!(outcome.build_dir.join("app/shop/install.sql").is_file() && !outcome.build_dir.join("app/shop/other.sql").exists());
+    assert!(outcome.warnings.iter().any(|warning| warning.contains("--allow /PATH") && warning.ends_with("shop/other.sql")), "{:?}", outcome.warnings);
+    let leak = format!("CREATE USER x IDENTIFIED BY '{}';\n", ["Zq81", "Lm2pXr"].concat());
+    let repo = fixture("pkg-allow-sql-secret", &[files[0], ("shop/install.sql", &leak)]);
+    let outcome = prepare(&Request { allow: &allow, history: false, ..request(repo.path(), None, &[], SqlMode::Text) }).unwrap();
+    assert_eq!(outcome.refusals.iter().map(|refusal| refusal.code).collect::<Vec<_>>(), ["pkg-secret"]);
 }
 
 #[test]
