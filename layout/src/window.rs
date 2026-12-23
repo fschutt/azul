@@ -76,7 +76,7 @@ use crate::icu::IcuLocalizerHandle;
 use crate::{
     block_content::RunStyles,
     callbacks::{Callback, ExternalSystemCallbacks, MenuCallback},
-    left_editing::{BlockPlace, PlacedCarets},
+    left_editing::{BlockPlace, CaretAfterEdit, PlacedCarets},
     managers::{
         gpu_state::GpuStateManager, scroll_state::ScrollManager, selection::ClipboardExtract,
         virtual_view::VirtualViewManager,
@@ -2141,6 +2141,7 @@ const fn memory_walk_coverage_is_exhaustive(w: &LayoutWindow) {
         text_input_manager: _,
         pending_document_edit: _,
         document_edit_notified: _,
+        caret_after_document_edit: _,
         document_text_revision: _,
         acked_text_revision: _,
         undo_redo_manager: _,
@@ -3129,6 +3130,8 @@ pub struct LayoutWindow {
     /// generation (resolved + cleared at the tail of
     /// `layout_and_generate_display_list`).
     pending_caret_restore: Option<crate::managers::changeset::EditResumePoint>,
+    /// What the pending structural edit does with the caret when the app applied it.
+    caret_after_document_edit: CaretAfterEdit,
     /// The carets a widget asked for in a page it is about to build, each with the other end of what is selected
     /// ([`Self::place_carets_after_rebuild`]).
     pending_block_caret: Option<(DomId, Vec<(BlockPlace, BlockPlace)>, PlacedCarets)>,
@@ -4964,6 +4967,7 @@ impl LayoutWindow {
             text_input_manager: crate::managers::text_input::TextInputManager::new(),
             pending_document_edit: None,
             document_edit_notified: None,
+            caret_after_document_edit: CaretAfterEdit::GoesToTheEdit,
             document_text_revision: 0,
             acked_text_revision: 0,
             pending_caret_restore: None,
@@ -5760,6 +5764,7 @@ impl LayoutWindow {
         self.layout_cache.reset_incremental();
 
         self.document_edit_notified = None;
+        self.caret_after_document_edit = CaretAfterEdit::GoesToTheEdit;
         if let Some(stale) = self.pending_document_edit.replace(changeset) {
             #[cfg(debug_assertions)]
             eprintln!(
@@ -8021,13 +8026,22 @@ impl LayoutWindow {
             .is_some_and(|c| c.id == id)
         {
             if let Some(edit) = self.pending_document_edit.take() {
-                self.pending_caret_restore = Some(edit.resume);
+                self.place_the_caret_after(edit.resume);
             }
             self.document_edit_notified = None;
             self.end_structural_previews();
             true
         } else {
             false
+        }
+    }
+
+    /// The app applied the edit that ends at `resume`: the next page puts the caret there, if it was the edit of who
+    /// has the caret.
+    fn place_the_caret_after(&mut self, resume: crate::managers::changeset::EditResumePoint) {
+        match self.caret_after_document_edit {
+            CaretAfterEdit::GoesToTheEdit => self.pending_caret_restore = Some(resume),
+            CaretAfterEdit::StaysWhereItIs => {}
         }
     }
 
@@ -8053,7 +8067,7 @@ impl LayoutWindow {
         let Some(edit) = self.pending_document_edit.take_if(|c| c.id == id) else {
             return false;
         };
-        self.pending_caret_restore = Some(edit.resume.clone());
+        self.place_the_caret_after(edit.resume.clone());
         self.document_edit_notified = None;
         self.end_structural_previews();
         let entry = crate::managers::undo_redo::StructuralUndoEntry {
@@ -34038,34 +34052,101 @@ impl LayoutWindow {
         let Some(host) = self.find_contenteditable_host(node).map(crate::text_block::EditHost::dom_node) else {
             return Vec::new();
         };
-        if is_whole_text && self.text_of_element(node).as_deref() == Some(text) {
-            return Vec::new();
-        }
         let carets = self.text_edit_manager.multi_cursor.clone();
         let across_blocks = self.text_edit_manager.cross_block.clone();
         let left = self.left_editing.clone();
         let is_edited_here = self.text_edit_manager.get_editing_block().is_some_and(|block| self.is_in_node(block, node));
-        let blocks = self.text_block_of(node).map_or_else(|| self.text_blocks_within(node), |block| vec![block]);
-        if let ([block], true) = (blocks.as_slice(), is_whole_text) {
-            // (Of the text as it is now: the lines on the screen can be older.)
-            let content = self.block_content(*block);
-            let end = crate::block_content::FlatByte(content.flat_len());
-            let ends = content.caret_at(crate::block_content::FlatByte(0)).zip(content.caret_at(end));
-            if let Some((start, end)) = ends {
-                self.open_session(*block, SelectionRange { start, end });
-            }
-        }
-        self.record_text_from_outside(node, text, TextInputSource::Accessibility);
-        let dirty = self.apply_text_changeset().dirty_nodes;
+        let edit_of = |lw: &Self| lw.pending_document_edit.as_ref().map(|edit| edit.id);
+        let edit_before = edit_of(self);
+        let dirty = if is_whole_text {
+            self.write_whole_text(node, text)
+        } else {
+            self.write_from_outside(node, text)
+        };
         if dirty.is_empty() || !is_edited_here {
             self.text_edit_manager.multi_cursor = carets;
             self.text_edit_manager.cross_block = across_blocks;
             self.left_editing = left;
         }
+        if !is_edited_here && edit_of(self) != edit_before {
+            self.caret_after_document_edit = CaretAfterEdit::StaysWhereItIs;
+        }
         if !dirty.is_empty() {
             self.text_edit_manager.pending_edit_notifications.push(host);
         }
         dirty
+    }
+
+    /// `text` in place of what is selected in `node`, or at the caret. The nodes to lay out again.
+    #[cfg(feature = "a11y")]
+    fn write_from_outside(&mut self, node: DomNodeId, text: &str) -> Vec<DomNodeId> {
+        self.record_text_from_outside(node, text, TextInputSource::Accessibility);
+        self.apply_text_changeset().dirty_nodes
+    }
+
+    /// `text` as the whole text of `node`, of which only what changes is written: the paragraphs that read as before
+    /// keep their formatting. The nodes to lay out again.
+    #[cfg(feature = "a11y")]
+    fn write_whole_text(&mut self, node: DomNodeId, text: &str) -> Vec<DomNodeId> {
+        let Some(host) = self.find_contenteditable_host(node) else {
+            return Vec::new();
+        };
+        // (Of the text as it is now: the lines on the screen can be older.)
+        let scope = self.scope_text(node);
+        let paragraphs = scope.paragraphs();
+        let text = azul_css::input_chars::normalize_input_text(text);
+        if scope.text() == text {
+            return Vec::new();
+        }
+        let texts: Vec<&str> = paragraphs.iter().map(|paragraph| paragraph.text()).collect();
+        let change = crate::block_content::changed_paragraphs(&texts, &text);
+        let changed = paragraphs.get(change.which).unwrap_or_default();
+
+        // Of a field one line more is a line of its text, of an editor a paragraph.
+        let is_an_editor = paragraphs.len() > 1 || self.is_host_of_blocks(host);
+        if changed.len() > 1 || (is_an_editor && !changed.is_empty() && change.text.contains('\n')) {
+            let blocks: Vec<TextBlock> = changed.iter().map(|paragraph| paragraph.block()).collect();
+            return self.write_over_paragraphs(host, &blocks, change.text).map_or_else(Vec::new, |_edit| vec![node]);
+        }
+        if let [paragraph] = changed {
+            if let Some(range) = paragraph.range() {
+                self.open_session(paragraph.block(), range);
+            }
+        }
+        self.write_from_outside(node, change.text)
+    }
+
+    /// Each line of `text` as a paragraph in place of `blocks`, as one structural edit for the app. A line takes the
+    /// element of the paragraph that stood at its place, one more is like the last of them. The id of the edit;
+    /// `None`, and nothing changes, when a block has no element of its own in `host` that could be replaced.
+    #[cfg(feature = "a11y")]
+    fn write_over_paragraphs(
+        &mut self,
+        host: crate::text_block::EditHost,
+        blocks: &[TextBlock],
+        text: &str,
+    ) -> Option<u64> {
+        let dom_id = host.dom();
+        let is_replaceable =
+            |element: &NodeId| *element != host.node() && self.node_is_self_or_descendant(dom_id, *element, host.node());
+        let elements: Vec<NodeId> =
+            blocks.iter().map(|block| block.element().filter(is_replaceable)).collect::<Option<_>>()?;
+        let (&first_block, &first, &last) = (blocks.first()?, elements.first()?, elements.last()?);
+        let start = self.block_edge_caret(first_block, false)?;
+        let mut paragraphs = Vec::new();
+        let mut end = None;
+        for (index, line) in text.split('\n').enumerate() {
+            let element = elements.get(index).copied();
+            let like = element.unwrap_or(last);
+            let (mut paragraph, after) = self.joined_block(dom_id, like, Vec::new(), line, like, &[])?;
+            if element.is_none() {
+                crate::rich_blocks::make_one_more_like(&mut paragraph.root);
+            }
+            paragraphs.push(paragraph);
+            end = after;
+        }
+        let with_the_caret = paragraphs.len() - 1;
+        self.record_block_replacement(first_block, start, first, last, paragraphs, with_the_caret, end)
     }
 
     /// The `value` of a control, or the text of a text node.
@@ -36599,6 +36680,8 @@ impl LayoutWindow {
             // Dropped together with the pending edit below (a notification id
             // without its edit is meaningless).
             document_edit_notified,
+            // Of the pending edit, no NodeIds.
+            caret_after_document_edit: _,
             // Plain monotonic counters, no NodeIds to remap; the overlay
             // entries CARRYING revisions are remapped as part of
             // `content_overlay`.
