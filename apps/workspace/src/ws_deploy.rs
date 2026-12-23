@@ -91,6 +91,8 @@ pub(crate) enum DeployAct {
     EndPreviews(String),
     /// Takes the page off its servers, then out of the list.
     Remove(String),
+    /// Every server answers visitors with a short page, or shows the page again.
+    Pause { page: String, on: bool },
     /// Sends the current state of the page to the machines again (for one that is behind).
     Resend(String),
     /// Looks at what the machines hold now.
@@ -239,6 +241,7 @@ enum Call {
     Preview { page: Id, plans: Vec<azworkspace_core::pages_net::PreviewPlan> },
     Revoke { page: Id, sites: Vec<SitePlan> },
     Remove { page: Id, sites: Vec<SitePlan> },
+    Pause { page: Id, sites: Vec<SitePlan>, on: bool },
     Resend { page: Id, plans: Vec<RolloutPlan> },
     Sync { syncs: Vec<NetworkSync> },
     Pin { page: Id, plans: Vec<PinPlan>, pinned: bool },
@@ -255,6 +258,8 @@ pub(crate) enum What {
     Preview,
     Revoke,
     Remove,
+    /// The page is paused (`true`) or shown again.
+    Pause(bool),
     Resend,
     Sync,
     Pin,
@@ -427,6 +432,13 @@ pub(crate) fn run(job: Job) -> Answer {
             // every network is asked: what one of them refuses keeps the site on no other
             for site in &sites {
                 got.take(backend.remove_site(site));
+            }
+            answer
+        }
+        Call::Pause { page, sites, on } => {
+            let answer = Answer::new(What::Pause(on), Some(page), at);
+            for site in &sites {
+                got.take(backend.pause_site(site, on));
             }
             answer
         }
@@ -667,6 +679,12 @@ fn plan_remove(model: &Workspace, f: &Facts<'_>, page: &str) -> Planned {
     Ok((Call::Remove { page: page.to_string(), sites }, page_networks(model, page)))
 }
 
+fn plan_pause(model: &Workspace, f: &Facts<'_>, page: &str, on: bool) -> Planned {
+    let c = PagesCtx { actor: f.actor, today: f.today, limits: f.limits };
+    let sites = model.plan_page_sites(&c, page)?;
+    Ok((Call::Pause { page: page.to_string(), sites, on }, page_networks(model, page)))
+}
+
 /// The state the machines should hold, said again: the rollout that runs, else the live version for everybody.
 fn plan_resend(model: &Workspace, f: &Facts<'_>, page: &str) -> Planned {
     let found = model.page(page).ok_or_else(|| Words::new("azworkspace-pages-unknown"))?;
@@ -851,6 +869,10 @@ pub(crate) fn update(st: &mut DeployUi, model: &mut Workspace, f: &Facts<'_>, sh
             let planned = plan_revoke(model, f, &page);
             start(f, planned, "azworkspace-busy-pages-rollout", &mut cmds);
         }
+        DeployAct::Pause { page, on } => {
+            let planned = plan_pause(model, f, &page, on);
+            start(f, planned, "azworkspace-busy-pages-rollout", &mut cmds);
+        }
         DeployAct::Remove(page) => {
             let planned = plan_remove(model, f, &page);
             if start(f, planned, "azworkspace-busy-pages-remove", &mut cmds) {
@@ -893,6 +915,7 @@ fn done_words(answer: &Answer) -> Option<Words> {
         }
         What::RollBack => Some(Words::new("azworkspace-pages-done-rollback").arg("version", answer.label.clone()?)),
         What::Revoke => Some(Words::new("azworkspace-pages-done-revoke")),
+        What::Pause(on) => Some(Words::new(if on { "azworkspace-pages-done-pause" } else { "azworkspace-pages-done-go-on" })),
         What::Remove => Some(Words::new("azworkspace-pages-done-remove").arg("host", answer.label.clone()?)),
         What::Resend => Some(Words::new("azworkspace-pages-done-resend")),
         What::Pin => Some(Words::new(if answer.pinned == Some(true) { "azworkspace-pages-done-pin" } else { "azworkspace-pages-done-unpin" })),

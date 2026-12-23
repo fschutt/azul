@@ -93,6 +93,9 @@ pub struct ProxyReport {
     /// Whether this host is pinned in memory on the proxy.
     #[serde(default)]
     pub pinned: bool,
+    /// Whether the proxy has the site paused.
+    #[serde(default)]
+    pub paused: bool,
     /// Resident index bytes reported by the proxy.
     #[serde(default)]
     pub memory_index_bytes: u64,
@@ -105,7 +108,7 @@ pub struct ProxyReport {
 }
 
 /// What a machine says about a page, as one value to compare: the live version, the staged ones (sorted), the rollout, pinned flag.
-type State<'a> = (Option<&'a str>, Vec<&'a str>, Option<(&'a str, u8)>, bool);
+type State<'a> = (Option<&'a str>, Vec<&'a str>, Option<(&'a str, u8)>, bool, bool);
 
 impl ProxyReport {
     fn state(&self) -> State<'_> {
@@ -114,7 +117,7 @@ impl ProxyReport {
         // a rollout that is through is the live version: a server that was given the page later never had one
         let through = |label: &str, percent: u8| percent >= 100 && self.live.as_deref() == Some(label);
         let rollout = self.rollout.as_ref().map(|(label, percent)| (label.as_str(), *percent)).filter(|(label, percent)| !through(label, *percent));
-        (self.live.as_deref(), staged, rollout, self.pinned)
+        (self.live.as_deref(), staged, rollout, self.pinned, self.paused)
     }
 }
 
@@ -187,6 +190,12 @@ impl SitePlan {
     #[must_use]
     pub fn remove_args(&self) -> Vec<String> {
         self.remove_line().args()
+    }
+
+    /// The arguments of `azproxy site pause HOST --network NAME`, or of `site go-on`.
+    #[must_use]
+    pub fn pause_args(&self, paused: bool) -> Vec<String> {
+        Line::new("azproxy").word("site").word(if paused { "pause" } else { "go-on" }).arg(&self.host).flag("--network", &self.network).args()
     }
 
     fn remove_line(&self) -> Line {

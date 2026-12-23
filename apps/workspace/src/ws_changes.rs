@@ -166,6 +166,7 @@ fn text(entry: &Entry) -> Words {
         (what::WAITING, "azworkspace-changes-waiting"),
         (what::SHARE, "azworkspace-changes-share"),
         (what::WENT_BACK, "azworkspace-changes-went-back"),
+        (what::PAUSE, if name == "on" { "azworkspace-changes-pause-on" } else { "azworkspace-changes-pause-off" }),
         (what::MODE, if name == "auto" { "azworkspace-changes-mode-auto" } else { "azworkspace-changes-mode-staged" }),
         (what::PREVIEW, "azworkspace-changes-preview"),
         (what::ACCESS, match name {

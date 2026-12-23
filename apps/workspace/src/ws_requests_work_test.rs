@@ -95,6 +95,10 @@ impl PagesBackend for LocalPages {
     fn remove_site(&self, _: &azworkspace_core::pages_net::SitePlan) -> Result<Delivery, PagesError> {
         Err(PagesError::NotBuilt("test"))
     }
+
+    fn pause_site(&self, _: &azworkspace_core::pages_net::SitePlan, _: bool) -> Result<Delivery, PagesError> {
+        Err(PagesError::NotBuilt("test"))
+    }
 }
 
 /// What a running proxy does by itself: it applies the plans that signed records left.

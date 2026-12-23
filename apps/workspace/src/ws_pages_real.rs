@@ -177,6 +177,7 @@ fn proxy_site(proxy: &Value, host: &str) -> ProxySite {
     row.bytes = info.bytes;
     row.changed = info.changed;
     row.pinned = info.pinned;
+    row.paused = info.paused.is_some();
     row.memory_index_bytes = info.memory_index_bytes;
     row.memory_body_bytes = info.memory_body_bytes;
     row.app_cache_bytes = info.app_cache_bytes;
@@ -390,6 +391,10 @@ impl PagesBackend for AzproxyPages {
 
     fn remove_site(&self, site: &SitePlan) -> Result<Delivery, PagesError> {
         self.for_network(&site.network, &site.remove_args(), self.keychain()?).map(|(delivery, _)| delivery)
+    }
+
+    fn pause_site(&self, site: &SitePlan, paused: bool) -> Result<Delivery, PagesError> {
+        self.for_network(&site.network, &site.pause_args(paused), self.keychain()?).map(|(delivery, _)| delivery)
     }
 
     fn set_pinned(&self, plan: &PinPlan) -> Result<Delivery, PagesError> {
