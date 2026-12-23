@@ -88,6 +88,16 @@ fn what_a_screen_waited_for_is_let_go() {
 }
 
 /// Every sentence exists, in both languages.
+/// A server that had only the mail on it was told to be on the list of azproxy still.
+#[test]
+fn an_ended_server_without_azproxy_is_on_no_list() {
+    let ws = window();
+    let has_none = |id: &str| !ws.workspace.has_program(id, azworkspace_core::installs::Program::Azproxy);
+    let server = ws.workspace.servers.iter().find(|server| has_none(&server.id)).expect("a server without azproxy");
+    let job = crate::ws_host_fleet::forget_job(&ws, &server.id).expect("its host key goes");
+    assert_eq!(after_sign_out(&job), AfterSignOut::Goes);
+}
+
 #[test]
 fn each_kind_has_its_sentence() {
     const ALL: [Left; 15] = [

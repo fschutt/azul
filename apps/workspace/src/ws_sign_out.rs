@@ -130,7 +130,7 @@ pub(crate) fn after_sign_out(job: &WsJob) -> AfterSignOut {
         WsJob::Team(job) => next(job.kind(), Left::Settings),
         WsJob::Secrets(job) => next(job.kind(), Left::Keys),
         WsJob::Ssh(job) => next(job.kind(), Left::Keys),
-        WsJob::Pages(job) => next(job.kind(), Left::Page),
+        WsJob::Pages(job) => next(job.kind(), job.left()),
         WsJob::File(job) => next(job.kind(), Left::Page),
         WsJob::Requests(job) => next(job.kind(), Left::Page),
         WsJob::Databases(job) => next(job.kind(), Left::Page),

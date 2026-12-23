@@ -447,7 +447,7 @@ extern "C" fn notes_thread(mut init: RefAny, mut sender: ThreadSender, _receiver
         store::Read::Here(text) => text,
         store::Read::New => String::new(),
         store::Read::Unread(unread) => {
-            let failed = Err(Failure::Failed(crate::l10n::t_text(&data_tree::unread_words(&unread))));
+            let failed = Err(Failure::Failed(t_text(&data_tree::unread_words(&unread))));
             answer(&mut sender, Done { meeting: job.meeting, result: failed, local_problem: None });
             return;
         }

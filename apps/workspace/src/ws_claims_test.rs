@@ -72,9 +72,11 @@ fn the_foot_keeps_its_words_until_nothing_follows() {
     let look = releases_job(&ws);
     ws.busy = Some(Words::new("azworkspace-busy-versions"));
     ws.waits_for(&look, None);
+    // the restart would stop in the middle, the look after it would not
+    ws.holds = true;
     ws.last_word();
     ws.waits_for_all(std::slice::from_ref(&look));
-    assert_eq!((ws.running, ws.busy.is_some()), (1, true));
+    assert_eq!((ws.running, ws.busy.is_some(), ws.holds), (1, true, false));
     ws.last_word();
     ws.waits_for_all(&[]);
     assert_eq!((ws.running, ws.busy.is_some()), (0, false));

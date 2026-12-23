@@ -75,8 +75,8 @@ pub(crate) fn holds(job: &WsJob, words: Option<&str>) -> bool {
         WsJob::Access(job) => job.takes(),
         // the timer looks at names and orders without words
         WsJob::Buy(job) => match job.kind() {
-            Kind::Changes => true,
-            Kind::Looks | Kind::Writes => false,
+            Kind::Changes | Kind::Writes => true,
+            Kind::Looks => false,
         },
         _ => !words.is_some_and(|words| LOOKS.contains(&words)),
     }

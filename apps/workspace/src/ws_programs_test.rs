@@ -49,6 +49,7 @@ fn shape(cmds: &[Cmd]) -> Vec<&'static str> {
             Cmd::Out(Out::Job { .. }) => "job",
             Cmd::Out(Out::Sync(_)) => "sync",
             Cmd::Out(Out::OpenNetworks(_)) => "networks",
+            Cmd::Out(Out::Leave(_)) => "leave",
         })
         .collect()
 }
@@ -131,6 +132,19 @@ fn with_two_networks_the_server_is_left_for_the_person_to_place() {
     assert!(matches!(run.ended, Some(Ok(_))));
     assert_eq!(run.joined, None);
     assert!(model.networks_of_server(&server).is_empty());
+}
+
+/// The workspace had the server in "main", azproxy never heard of it, and every publish failed.
+#[test]
+fn a_program_that_ends_after_a_sign_out_joins_no_network() {
+    let (mut model, mut stage) = world();
+    let server = mail_server(&mut model);
+    stage.seat = Seat::Left;
+    let mut st = ProgramsUi::default();
+    let cmds = press_and_run(&mut st, &mut model, &stage, install(&server, Program::Azproxy));
+    assert_eq!(shape(&cmds), ["save", "leave", "log"]);
+    assert!(matches!(&cmds[1], Cmd::Out(Out::Leave(Left::Servers))));
+    assert!(model.has_program(&server, Program::Azproxy) && model.networks.list.is_empty());
 }
 
 #[test]

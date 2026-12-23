@@ -177,9 +177,11 @@ impl Ws {
         self.is_free();
     }
 
-    /// The last word of a job came. What the foot says of it stays until it is known whether more follows ([`Ws::waits_for_all`]).
+    /// The last word of a job came. What the foot says of it stays until it is known whether more follows ([`Ws::waits_for_all`]); it holds
+    /// the window no longer, and what follows says for itself whether it does.
     pub(crate) fn last_word(&mut self) {
         self.running = self.running.saturating_sub(1);
+        self.holds &= self.running > 0;
     }
 
     /// A job is over and nothing follows it, or nobody waits for it any more.

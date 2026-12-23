@@ -1987,7 +1987,9 @@ fn adopt_server_settings(job: &SyncInit, file: &server_settings::ServerSettings,
                 Ok(_) => {
                     post(sender, job.thread, &job.account.id, SyncEvent::Server(Box::new(account)));
                 }
-                Err(e) => post(sender, job.thread, &job.account.id, SyncEvent::ServerNotSaved(e.to_string())),
+                Err(e) => {
+                    post(sender, job.thread, &job.account.id, SyncEvent::ServerNotSaved(e.to_string()));
+                }
             }
         }
     }

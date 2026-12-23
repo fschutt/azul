@@ -22,7 +22,10 @@ use azworkspace_core::{
     words::Words,
 };
 
-use crate::screen::{self, Facts};
+use crate::{
+    screen::{self, Facts, Seat},
+    ws_sign_out::Left,
+};
 
 /// What lies over the page in the Servers section for a program.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -125,6 +128,8 @@ pub(crate) enum Out {
     Sync(String),
     /// The networks of a kind are shown.
     OpenNetworks(NetworkKind),
+    /// This is not done, and the next sign-in tells it.
+    Leave(Left),
 }
 
 /// What the screen asks of its host.
@@ -260,13 +265,20 @@ fn ended(st: &mut ProgramsUi, model: &mut Workspace, f: &Facts<'_>, plan: &Insta
 }
 
 /// The server that got its program joins the network of its kind when that is the way things are done: there is none (the
-/// network `main` is made) or one. With more the person says which, and the sheet has the button that goes there. Returns the
-/// name of the network it joined.
+/// network `main` is made) or one. With more the person says which, and the sheet has the button that goes there. Without a person
+/// it joins none: azproxy would never hear of it, and nothing could be published there. Returns the name of the network it joined.
 fn join_first_network(model: &mut Workspace, f: &Facts<'_>, plan: &InstallPlan, cmds: &mut Vec<Cmd>) -> Option<String> {
     let kind = plan.program.network_kind();
     let in_one = model.networks_of_server(&plan.server).iter().any(|n| n.kind == kind);
     if in_one || model.networks_of_kind(kind).len() > 1 {
         return None;
+    }
+    match f.seat {
+        Seat::Taken => {}
+        Seat::Left => {
+            cmds.push(Cmd::Out(Out::Leave(Left::Servers)));
+            return None;
+        }
     }
     let c = PagesCtx { actor: f.actor, today: f.today, limits: f.limits };
     let id = model.ensure_main_network(&c, kind).ok()?;

@@ -268,6 +268,8 @@ impl Job {
     pub(crate) const fn kind(&self) -> Kind {
         match &self.call {
             Call::Look { .. } | Call::Find { .. } => Kind::Looks,
+            // it was not on a list of azproxy: only its host key goes, out of a file here
+            Call::Forget { proxy: None, .. } => Kind::Writes,
             Call::Update { .. } | Call::Back { .. } | Call::Runner { .. } | Call::Adopt { .. } | Call::Import { .. } | Call::Forget { .. } | Call::DeleteKeys { .. } | Call::Publish { .. } => Kind::Changes,
         }
     }

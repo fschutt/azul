@@ -34,7 +34,7 @@ use crate::{
     ws_backends::Backends,
     ws_lines::{Line, Place},
     ws_notify::Outgoing,
-    ws_sign_out::Kind,
+    ws_sign_out::{Kind, Left},
 };
 
 /// What lies over the Pages section for a call to the machines.
@@ -241,6 +241,14 @@ impl Job {
         match &self.call {
             Call::Look => Kind::Looks,
             Call::Deploy { .. } | Call::Rollout { .. } | Call::Preview { .. } | Call::Revoke { .. } | Call::Remove { .. } | Call::Pause { .. } | Call::Resend { .. } | Call::Sync { .. } | Call::Pin { .. } | Call::Memory { .. } => Kind::Changes,
+        }
+    }
+
+    /// What is not done when it does not come to run.
+    pub(crate) const fn left(&self) -> Left {
+        match &self.call {
+            Call::Sync { .. } => Left::Servers,
+            Call::Look | Call::Deploy { .. } | Call::Rollout { .. } | Call::Preview { .. } | Call::Revoke { .. } | Call::Remove { .. } | Call::Pause { .. } | Call::Resend { .. } | Call::Pin { .. } | Call::Memory { .. } => Left::Page,
         }
     }
 }
