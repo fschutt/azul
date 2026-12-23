@@ -253,6 +253,17 @@ test('loading and saving again and again makes no copies, whatever the files are
         ['tests/login-2.json', 'tests/new.json'], 'a new test takes no file of another one');
 });
 
+test('a test stays among the tests, follows its file, and gives it up to the test of another project', () => {
+    assert.deepStrictEqual(L.testPaths([{ name: 'A', path: '.vscode/tasks.json' }, { name: 'B', path: 7 }, { name: 'D', path: 'tests/../document.json' }, { name: 'C', path: 'tests/x/c.json' }]),
+        ['tests/a.json', 'tests/b.json', 'tests/d.json', 'tests/x/c.json']);
+    assert.deepStrictEqual(['tests/a.json', 'tests/sub/a.json', 'tests/subway.json'].map((p) => L.movedPath(p, 'tests/sub', 'tests/new')),
+        ['tests/a.json', 'tests/new/a.json', 'tests/subway.json']);
+    assert.strictEqual(L.movedPath('tests/a.json', 'tests/a.json', 'tests/b.json'), 'tests/b.json');
+    const theirs = Object.assign(L.testFromFile({ name: 'Theirs', steps: [] }), { path: 'tests/01.json' });
+    const merged = L.mergeTests([{ id: 1, name: 'Mine', steps: [], path: 'tests/01.json' }], [theirs]);
+    assert.deepStrictEqual(L.testPaths(merged), ['tests/mine.json', 'tests/01.json']);
+});
+
 test('two tests of one name are both kept, and an equal test keeps its breakpoints', () => {
     const at = (x) => [{ op: 'click', params: { x: x }, breakpoint: false }];
     const cur = [{ id: 1, name: 'T', steps: at(1) }, { id: 2, name: 'T', steps: [{ op: 'click', params: { x: 2 }, breakpoint: true }] }];
