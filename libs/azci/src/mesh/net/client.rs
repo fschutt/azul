@@ -41,6 +41,7 @@ use super::{
     limits::*,
     link::{unpacked, Heard, Link, NoAnswer, Row, Talk, Why},
     members::{self, clean_name, Member, Network, Role, View},
+    network::{name_lost, Unnamed},
     pair::{self, Joined},
     release,
     rights::{self, Offered},
@@ -201,7 +202,16 @@ pub static NO_NETWORK: &str = "this machine is in no network: `azci network crea
 
 /// The members of this machine's network, or the sentence that says it has none.
 pub fn my_view(home: &Home) -> Result<View, String> {
-    members::load(home)?.map(|(_, view)| view).ok_or_else(|| NO_NETWORK.to_string())
+    members::load(home)?.map(|(_, view)| view).ok_or_else(|| no_network(home))
+}
+
+/// What a machine says that has no file with the name of its network: it is in none, or it lost that file.
+pub fn no_network(home: &Home) -> String {
+    match Unnamed::of(home) {
+        Ok(Unnamed::Nothing) => NO_NETWORK.to_string(),
+        Ok(Unnamed::Rest) => name_lost(home),
+        Err(why) => why,
+    }
 }
 
 /// The other members, by name.
@@ -241,7 +251,11 @@ impl fmt::Display for NoTarget {
 
 /// The member called `name`, or the only other member when `name` is `None`.
 pub fn target_named(home: &Home, me: &Id, name: Option<&str>) -> Result<Target, NoTarget> {
-    let (_, view) = members::load(home).map_err(NoTarget::NotRead)?.ok_or(NoTarget::NoNetwork)?;
+    let (_, view) = match (members::load(home).map_err(NoTarget::NotRead)?, Unnamed::of(home).map_err(NoTarget::NotRead)?) {
+        (Some(found), Unnamed::Nothing | Unnamed::Rest) => found,
+        (None, Unnamed::Nothing) => return Err(NoTarget::NoNetwork),
+        (None, Unnamed::Rest) => return Err(NoTarget::NotRead(name_lost(home))),
+    };
     let mut others = view.others(me);
     let member = match name {
         Some(name) => others.find(|member| member.is(name)).ok_or_else(|| NoTarget::NotInList(name.to_string()))?,
@@ -630,7 +644,7 @@ pub struct Pong {
 impl Caller {
     /// For a command: the network of `home`.
     pub fn new(endpoint: &Endpoint, home: &Home, identity: &Identity) -> Result<Caller, String> {
-        let network = Arc::new(Network::open(home)?.ok_or_else(|| NO_NETWORK.to_string())?);
+        let network = Arc::new(Network::open(home)?.ok_or_else(|| no_network(home))?);
         let me = Arc::new(identity.me(&network)?);
         Ok(Caller::of(endpoint, home, identity, network, me))
     }
