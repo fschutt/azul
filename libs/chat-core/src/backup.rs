@@ -431,14 +431,13 @@ impl<'a> Backup<'a> {
 
     fn read_indexes(&self, devices: &mut BTreeMap<String, Tally>, found: &mut Found) -> Result<(), BackupError> {
         let (_, files) = self.names_in(&format!("{ROOT}/spaces/"))?;
+        let mut before = Vec::new();
         for file in files {
             let Some(writer) = index_writer(&file) else { continue };
             if file.contains(BEFORE) {
                 // one of before: it counts for nothing when it does not open
                 let index = self.drive.get(&format!("{ROOT}/spaces/{file}")).ok().and_then(|bytes| self.open_index(writer, &bytes).ok()); // drop: it is under a key of before
-                if let Some(theirs) = index {
-                    found.index.merge(&theirs);
-                }
+                before.extend(index);
                 continue;
             }
             let device = devices.entry(writer.to_string()).or_default();
@@ -454,6 +453,12 @@ impl<'a> Backup<'a> {
                 }
                 Err(e) => device.shut(Shut::from(&e)),
             }
+        }
+        // They open again when their key is back: what was let go since then does not come back with them.
+        for mut theirs in before {
+            theirs.spaces.retain(|space| !found.gone.contains(&space.id));
+            theirs.blocked.retain(|device| !found.gone.contains(device));
+            found.index.merge(&theirs);
         }
         Ok(())
     }

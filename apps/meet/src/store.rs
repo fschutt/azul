@@ -480,15 +480,17 @@ fn in_place<T>(read: &Read<T>) -> Option<&Unread> {
     }
 }
 
-/// What was not written and is not in the queue, because of a file of an earlier visit.
+/// What was not written and is not in the queue.
 #[must_use]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum HeldBack {
     #[default]
     Nothing,
-    /// It is being read.
+    /// The file of an earlier visit is being read.
     Reading,
-    /// So many are [`Blocked`].
+    /// The last sentence of the transcript is not a line yet.
+    Finishing,
+    /// So many files of an earlier visit are [`Blocked`].
     Blocked(usize),
 }
 
@@ -498,7 +500,7 @@ impl HeldBack {
     pub fn count(self) -> usize {
         match self {
             HeldBack::Nothing => 0,
-            HeldBack::Reading => 1,
+            HeldBack::Reading | HeldBack::Finishing => 1,
             HeldBack::Blocked(count) => count,
         }
     }
@@ -830,6 +832,12 @@ impl Files {
         }
     }
 
+    /// Whoever joins a call does not want the window to close any more.
+    pub fn stay_open(&mut self) {
+        self.hold.closing = false;
+        self.waits_since = None;
+    }
+
     /// What the window says about a close.
     pub fn asked(&self) -> Asked {
         match (self.hold.closing, self.hold.told) {
@@ -857,7 +865,7 @@ impl Files {
     fn waits(&self, held_back: HeldBack) -> bool {
         !self.queue.is_idle()
             || match held_back {
-                HeldBack::Reading => true,
+                HeldBack::Reading | HeldBack::Finishing => true,
                 HeldBack::Nothing | HeldBack::Blocked(_) => false,
             }
     }
@@ -867,7 +875,7 @@ impl Files {
         self.queue.failures().len()
             + match held_back {
                 HeldBack::Blocked(count) => count,
-                HeldBack::Nothing | HeldBack::Reading => 0,
+                HeldBack::Nothing | HeldBack::Reading | HeldBack::Finishing => 0,
             }
     }
 

@@ -245,6 +245,12 @@ fn a_list_under_the_key_of_before_is_kept() {
     let found = new.restore().unwrap();
     assert_eq!((found.index, found.skipped, found.others), (after, 0, 0), "it is no piece that was left out");
     assert!(old.restore().unwrap().index.find(ROOM).is_some());
+
+    // the old key is used again, and the person leaves the conversation: the copy of before does not bring it back
+    let mut left = before.clone();
+    left.remove(ROOM);
+    old.push_index(&left).unwrap();
+    assert!(old.restore().unwrap().index.find(ROOM).is_none());
 }
 
 /// A device that lost its list brought back the conversations that the person had left.

@@ -304,6 +304,12 @@ impl Transcription {
         self.engine = Some(start_engine(meeting));
     }
 
+    /// Whether a stream that was told to stop still has its last utterances.
+    #[must_use]
+    pub(crate) fn is_finishing(&self) -> bool {
+        !self.draining.is_empty()
+    }
+
     /// Ends the stream after the utterances that go on; their lines arrive with the next pumps.
     pub(crate) fn stop(&mut self) {
         self.wants = false;

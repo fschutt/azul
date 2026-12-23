@@ -332,7 +332,10 @@ pub fn after_sync(
         return Ok(Outcome::default());
     };
     let plan = plan(store, rules, &state)?;
-    apply(source, store, &plan, options)
+    let outcome = apply(source, store, &plan, options)?;
+    // A server that has the rules forwarded and tagged these messages itself.
+    let server_only = if crate::sieve_run::is_on_the_server(store, rules) { 0 } else { outcome.server_only };
+    Ok(Outcome { server_only, ..outcome })
 }
 
 #[cfg(test)]

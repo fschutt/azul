@@ -78,6 +78,12 @@ pub(crate) fn ask(s: &mut MeetState, now_ms: u64, wall_ms: u64) -> OnClose {
     }
 }
 
+/// A call begins: a close from before it, which still waits for the service or for the files, does not end it.
+pub(crate) fn call_begins(s: &mut MeetState) {
+    s.closing = Closing::No;
+    s.files.stay_open();
+}
+
 /// The service answered the request to leave, whatever it said.
 pub(crate) fn told(s: &mut MeetState) {
     if matches!(s.closing, Closing::Telling { .. }) {

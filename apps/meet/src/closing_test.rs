@@ -52,3 +52,16 @@ fn the_files_are_waited_for_after_the_call_was_left() {
     assert!(accepts_peers(&s));
     assert!(matches!(ask(&mut s, 20, 20), OnClose::Leave(_)));
 }
+
+/// Closed on a slow disk, then into a call: the window went in the middle of it, once the files had landed.
+#[test]
+fn a_call_that_begins_takes_the_close_back() {
+    let mut s = MeetState::new("Ada", make_kit());
+    s.files.put(vec![(String::from("meet/a/chat.jsonl"), b"1".to_vec()).into()]);
+    assert!(matches!(ask(&mut s, 0, 0), OnClose::Save));
+    assert_eq!(s.files.asked(), store::Asked::Saving);
+    call_begins(&mut s);
+    assert_eq!(s.files.asked(), store::Asked::Nobody);
+    let held_back = data_tree::held_back(&s);
+    assert_eq!(s.files.held(10, held_back), None, "the landed files close nothing");
+}

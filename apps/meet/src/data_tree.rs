@@ -237,7 +237,8 @@ pub(crate) fn is_held_back(s: &MeetState, meeting: &str) -> bool {
     s.reading_history.contains(meeting) || s.blocked.has_room(meeting)
 }
 
-/// What was not written because of a file of an earlier visit ([`flush_files`] and `transcribe::flush` ran before).
+/// What was not written yet, because of a file of an earlier visit or because the last sentence is not a line yet ([`flush_files`] and
+/// `transcribe::flush` ran before).
 pub(crate) fn held_back(s: &MeetState) -> store::HeldBack {
     let meeting = meeting_name(s);
     let record = s.unsaved.record.then_some(meeting.as_str());
@@ -249,6 +250,9 @@ pub(crate) fn held_back(s: &MeetState) -> store::HeldBack {
             return store::HeldBack::Reading;
         }
         blocked += usize::from(s.blocked.has_room(room));
+    }
+    if s.transcription.is_finishing() {
+        return store::HeldBack::Finishing;
     }
     if blocked == 0 { store::HeldBack::Nothing } else { store::HeldBack::Blocked(blocked) }
 }
@@ -262,6 +266,22 @@ pub(crate) fn keep_record(s: &mut MeetState) {
     }
 }
 
+/// A room of the file that was opened again before the file was read: what only the file knew of it stays.
+fn one_room(file: &roomlist::RoomEntry, ours: roomlist::RoomEntry) -> roomlist::RoomEntry {
+    let mut departed = file.departed.clone();
+    for (device, at) in ours.departed {
+        let known = departed.entry(device).or_default();
+        *known = at.max(*known);
+    }
+    roomlist::RoomEntry {
+        joined: file.joined.min(ours.joined),
+        read_seq: file.read_seq.max(ours.read_seq),
+        invite: ours.invite.or_else(|| file.invite.clone()),
+        departed,
+        ..ours
+    }
+}
+
 /// `meet/rooms.json` as it was read. The rooms that this run knows already stay.
 pub(crate) fn take_index(s: &mut MeetState, read: store::Read<roomlist::RoomIndex>) {
     s.blocked.read_index(&read);
@@ -269,6 +289,10 @@ pub(crate) fn take_index(s: &mut MeetState, read: store::Read<roomlist::RoomInde
         store::Read::Here(index) => {
             let ours = std::mem::replace(&mut s.index, index);
             for entry in ours.rooms {
+                let entry = match s.index.get(&entry.device, &entry.room) {
+                    Some(file) => one_room(file, entry),
+                    None => entry,
+                };
                 s.index.upsert(entry);
             }
             s.index.verified.extend(ours.verified);
@@ -1149,6 +1173,7 @@ pub(crate) fn enter_room(
         chat.join();
     }
     let times = found.starts_at.zip(found.ends_at);
+    closing::call_begins(s);
     let room = s.room.as_mut()?;
     room.enter(found);
     println!("AZMEET_ROOM {}", room.room_id);

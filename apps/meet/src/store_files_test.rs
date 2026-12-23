@@ -88,6 +88,19 @@ fn the_window_closes_when_everything_landed() {
     assert_eq!(files.held(1, HeldBack::Nothing), Some(MainClose::Close));
 }
 
+/// Somebody spoke while the window was closed: the last sentence was no line yet, and was lost without a word.
+#[test]
+fn the_window_waits_for_the_last_sentence_of_the_transcript() {
+    let dir = TempDir::new("meet-files-last-sentence");
+    let mut files = Files::default();
+    assert_eq!(files.close(0, HeldBack::Finishing), MainClose::Wait);
+    assert_eq!(files.held(100, HeldBack::Finishing), None);
+    files.put(vec![file("meet/a/transcript.jsonl", "the last sentence")]);
+    assert_eq!(files.held(200, HeldBack::Nothing), None, "it is a line now, and on its way");
+    assert_eq!(round(&mut files, dir.path()), Landed::Same);
+    assert_eq!(files.held(300, HeldBack::Nothing), Some(MainClose::Close));
+}
+
 #[test]
 fn a_disk_that_stays_full_holds_the_window_once_and_not_for_ever() {
     let dir = TempDir::new("meet-files-close-full");
