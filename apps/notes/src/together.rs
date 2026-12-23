@@ -14,6 +14,14 @@ use crate::{editor, jobs, model::{self, Note}, AppState};
 /// A page that others write in is saved so long after the first change, while they go on: a pause may not come.
 const SAVED_WITHIN: std::time::Duration = std::time::Duration::from_secs(4);
 
+impl AppState {
+    /// Whether the open page may only be read, because its host says so.
+    #[must_use]
+    pub fn may_only_read(&self) -> bool {
+        self.open.as_deref().is_some_and(|id| self.shared.is_read_only(id))
+    }
+}
+
 impl Program for AppState {
     const NAME: &'static str = "AzNotes";
 

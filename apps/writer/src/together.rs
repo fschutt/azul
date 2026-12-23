@@ -14,6 +14,14 @@ use crate::{
     commands, storage,
 };
 
+impl AppState {
+    /// Whether the shown document may only be read, because its host says so.
+    #[must_use]
+    pub fn may_only_read(&self) -> bool {
+        self.doc().is_some_and(|doc| self.shared.is_read_only(&doc.id))
+    }
+}
+
 impl Program for AppState {
     const NAME: &'static str = "AzWriter";
 

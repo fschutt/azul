@@ -30,6 +30,8 @@ const DAY: u64 = 24 * 60 * MINUTE;
 const TEXT: &str = "text-";
 /// So many of the newest files that were taken in are kept.
 const FILES: usize = 32;
+/// So many of those that the window itself wrote are kept while they are in no step: each save makes one.
+const OWN_FILES: usize = 8;
 const FILE: &str = "file-";
 const STOPS: &str = "stops";
 const LOST: &str = "lost";
@@ -90,13 +92,25 @@ enum Is {
     Noted,
 }
 
-/// A file that was made from a text of the steps, by a program that does not take part or by this one before the steps had all of it.
+/// Who wrote a file that was taken in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum By {
+    /// A program that does not take part.
+    Another,
+    /// This one, before the steps had all of it.
+    Us,
+}
+
+/// A file that was made from a text of the steps.
 #[derive(Debug)]
 struct Taken {
     at: u64,
     mark: Option<TextMark>,
     text: String,
     is: Is,
+    by: By,
+    /// An older one with the same mark was let go.
+    is_after_gap: bool,
 }
 
 #[derive(Debug)]
@@ -193,11 +207,17 @@ impl Kept {
                 texts.extend(read().map(|text| Text { at: noted, text }));
             } else if let Some(noted) = name.strip_prefix(FILE).and_then(|n| n.parse().ok()) {
                 let file = read().and_then(|all| all.split_once('\n').map(|(mark, text)| (TextMark::read(mark), text.to_string())));
-                files.extend(file.map(|(mark, text)| Taken { at: noted, mark, text, is: Is::Noted }));
+                // (Those of this program were in the steps when they were noted, like the others.)
+                files.extend(file.map(|(mark, text)| Taken { at: noted, mark, text, is: Is::Noted, by: By::Another, is_after_gap: false }));
             }
         }
         texts.sort_by_key(|t| t.at);
         files.sort_by_key(|t| t.at);
+        if files.len() >= FILES {
+            // (Perhaps there was an older one with that mark.)
+            let first = files.first().map(|t| t.mark);
+            files.iter_mut().filter(|t| Some(t.mark) == first).for_each(|t| t.is_after_gap = true);
+        }
         let all = || vec![Right::Read, Right::Comment, Right::Edit];
         let stops = match at.load(STOPS) {
             // A word that cannot be read was some link that is to end: so all of them do.
@@ -241,12 +261,12 @@ impl Kept {
     }
 
     /// The window has the text of `file` now, or `file` is written with it, and the steps have not got it yet.
-    pub fn take(&mut self, file: &RichTextDoc, mark: Option<TextMark>) {
+    pub fn take(&mut self, file: &RichTextDoc, mark: Option<TextMark>, by: By) {
         let text = as_read(file.to_markdown().as_str());
         if self.is_known(&text) {
             return;
         }
-        self.files.push(Taken { at: 0, mark, text, is: Is::Shown });
+        self.files.push(Taken { at: 0, mark, text, is: Is::Shown, by, is_after_gap: false });
         self.thin_files();
     }
 
@@ -275,15 +295,23 @@ impl Kept {
     }
 
     fn thin_files(&mut self) {
+        let is_own = |t: &Taken| t.by == By::Us && t.is == Is::Shown;
+        if self.files.iter().filter(|t| is_own(t)).count() > OWN_FILES {
+            self.let_go(self.files.iter().position(is_own).unwrap_or(0));
+        }
         while self.files.len() > FILES {
-            // (Those that are in no step go first, but for the newest: while the document is not open to the person each save makes one.)
+            // (Those that are in no step go first, but for the newest.)
             let newest = self.files.len() - 1;
-            let old = self.files.iter().position(|t| t.is == Is::Shown).filter(|at| *at < newest).unwrap_or(0);
-            let file = self.files.remove(old);
-            if file.is == Is::Noted {
-                // drop: one too many is read the next time, and goes with the next one that is taken in
-                let _ = std::fs::remove_file(self.folder.join(format!("{FILE}{}", file.at)));
-            }
+            self.let_go(self.files.iter().position(|t| t.is == Is::Shown).filter(|at| *at < newest).unwrap_or(0));
+        }
+    }
+
+    fn let_go(&mut self, at: usize) {
+        let file = self.files.remove(at);
+        self.files.iter_mut().skip(at).filter(|t| t.mark == file.mark).for_each(|t| t.is_after_gap = true);
+        if file.is == Is::Noted {
+            // drop: one too many is read the next time, and goes with the next one that is taken in
+            let _ = std::fs::remove_file(self.folder.join(format!("{FILE}{}", file.at)));
         }
     }
 
@@ -341,20 +369,22 @@ impl Kept {
             return if self.are_lost { FileIs::Unknown } else { FileIs::FromSteps };
         }
         // (Only the very text it was made from says what was removed in it: one that is newer has words that were never there.)
-        let base = mark.and_then(|mark| self.texts.iter().rev().find(|t| TextMark::of(&t.text) == mark)).map(|t| doc_of(&t.text));
-        let first = base.clone().unwrap_or_else(RichTextDoc::create);
-        // The program that changed it may have gone on in it: then what was taken in is no change any more.
-        let file = doc_of(&text);
-        for taken in self.files.iter().rev().filter(|t| t.mark == mark) {
-            let taken = doc_of(&taken.text);
-            match after(&first, &taken, &file) {
-                After::MadeFrom | After::Corrected => return FileIs::ChangedFrom(taken),
+        let mut was = mark.and_then(|mark| self.texts.iter().rev().find(|t| TextMark::of(&t.text) == mark)).map(|t| doc_of(&t.text));
+        // The program that changed it may have gone on in it: then what was taken in is no change any more. From the oldest to the newest, each
+        // beside the last one that the file has: a device that is behind has the first ones, and never had what came after them.
+        let (file, blank) = (doc_of(&text), RichTextDoc::create());
+        for taken in self.files.iter().filter(|t| t.mark == mark) {
+            let text = doc_of(&taken.text);
+            match after(was.as_ref().unwrap_or(&blank), &text, &file) {
+                // (What it has not of this one may be what came after the one that was let go.)
+                After::Corrected if taken.is_after_gap => return FileIs::Unknown,
+                After::MadeFrom | After::Corrected => was = Some(text),
                 // (Whether it was removed in it, or another device never had it, nobody can say: so it stays.)
                 After::NothingNew => return FileIs::Ours,
                 After::Apart => {}
             }
         }
-        base.map_or(FileIs::Unknown, FileIs::ChangedFrom)
+        was.map_or(FileIs::Unknown, FileIs::ChangedFrom)
     }
 
     /// The links that allow these rights are to end, also when the program is closed before that is done.
@@ -406,7 +436,7 @@ mod tests {
         assert_eq!(kept.note("one\n\ntwo\n", 1_000), OnDisk::Yes);
         let mark = Some(Kept::mark_of(&doc_of("one\n\ntwo")));
         let phone = "one\n\ntwo\n\nthree and four";
-        kept.take(&doc_of(phone), mark);
+        kept.take(&doc_of(phone), mark, By::Another);
         // It is in no step yet: a program that starts again takes it in once more.
         assert_eq!((kept.has_files_to_note(), kept.note_files(2_000)), (false, OnDisk::Yes));
         assert!(matches!(kept.file_is(&doc_of(phone), mark), FileIs::Ours));
@@ -431,7 +461,7 @@ mod tests {
         // Some of its words are not there any more, and nothing else is: they stay.
         assert!(matches!(kept.file_is(&doc_of("one\n\ntwo\n\nthree and"), mark), FileIs::Ours));
         for n in 0..2 * FILES {
-            kept.take(&doc_of(&format!("number {n}")), None);
+            kept.take(&doc_of(&format!("number {n}")), None, By::Another);
         }
         kept.are_in_the_steps();
         assert_eq!(kept.note_files(3_000), OnDisk::Yes);
@@ -440,6 +470,49 @@ mod tests {
         assert!(matches!(kept.file_is(&doc_of(phone), mark), FileIs::Ours));
         kept.forget_texts().unwrap();
         assert!(Kept::open(dir.path()).unwrap().files.is_empty());
+    }
+
+    #[test]
+    fn a_device_that_is_behind_removes_nothing_of_what_it_never_had() {
+        let dir = TempDir::new("together-kept");
+        let mut kept = Kept::open(dir.path()).unwrap();
+        assert_eq!(kept.note("Bring the tent\n", 1_000), OnDisk::Yes);
+        let mark = Some(Kept::mark_of(&doc_of("Bring the tent")));
+        let phone = ["Bring the tent and the stove", "Bring the tent and the stove and two lamps"];
+        for text in phone {
+            kept.take(&doc_of(text), mark, By::Another);
+        }
+        let was = |next: &str| match kept.file_is(&doc_of(next), mark) {
+            FileIs::ChangedFrom(was) => was.to_markdown().as_str().trim_end().to_string(),
+            other => panic!("{next}: {other:?}"),
+        };
+        // The tablet has the first one of the phone, or none of them; the phone goes on in its last one and corrects a word in it.
+        assert_eq!(was("Bring the tent and the stove and salt"), phone[0]);
+        assert_eq!(was("Bring the tent. 12345"), "Bring the tent");
+        assert_eq!(was("Bring the tent and the stove and two lamps, please"), phone[1]);
+        assert_eq!(was("Bring the tent and the stove and two maps"), phone[1]);
+        assert!(matches!(kept.file_is(&doc_of(phone[0]), mark), FileIs::Ours));
+    }
+
+    #[test]
+    fn many_saves_that_are_in_no_step_push_out_no_file_of_another_device() {
+        let dir = TempDir::new("together-kept");
+        let mut kept = Kept::open(dir.path()).unwrap();
+        assert_eq!(kept.note("one\n", 1_000), OnDisk::Yes);
+        let mark = Some(Kept::mark_of(&doc_of("one")));
+        let words = |many: usize| (1..=many).fold(String::from("one"), |text, n| format!("{text} w{n}"));
+        kept.take(&doc_of("one out"), mark, By::Another);
+        for many in 1..=20 {
+            kept.take(&doc_of(&words(many)), mark, By::Us);
+        }
+        assert_eq!(kept.files.len(), OWN_FILES + 1);
+        for known in ["one out", words(20).as_str(), words(20 - OWN_FILES + 1).as_str()] {
+            assert!(matches!(kept.file_is(&doc_of(known), mark), FileIs::Ours), "{known}");
+        }
+        let FileIs::ChangedFrom(was) = kept.file_is(&doc_of(&format!("{} new", words(18))), mark) else { panic!() };
+        assert_eq!(was, doc_of(&words(18)));
+        // That one was let go: nobody says that the words after it were removed.
+        assert!(matches!(kept.file_is(&doc_of(&format!("{} new", words(10))), mark), FileIs::Unknown));
     }
 
     #[test]

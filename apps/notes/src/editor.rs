@@ -84,6 +84,9 @@ fn look_at_words(app: &mut RefAny, info: &mut CallbackInfo, _which: u32, typing:
 
 fn replace_word(app: &mut RefAny, info: &mut CallbackInfo, _which: u32, change: &spelling::Change) -> Update {
     let Some(mut s) = app.downcast_mut::<AppState>() else { return Update::DoNothing };
+    if s.may_only_read() {
+        return Update::DoNothing;
+    }
     let before = s.editor.revision;
     let update = spelling::replace(&mut s.editor, info, change);
     if s.editor.revision != before {
@@ -184,6 +187,9 @@ pub fn sync(s: &mut AppState, info: &mut CallbackInfo) -> bool {
 /// A tool of the text was pressed (the ribbon, the rail, the band, a `/command`): what was typed and not reported yet is folded in first.
 /// Returns whether the page changed.
 pub fn run_quick(s: &mut AppState, info: &mut CallbackInfo, quick: flow::Quick) -> bool {
+    if s.may_only_read() && quick != flow::Quick::Copy {
+        return false;
+    }
     let _ = sync(s, info);
     let changed = flow::press(&mut s.editor, info, quick);
     if changed {

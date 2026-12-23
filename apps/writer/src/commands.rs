@@ -725,6 +725,9 @@ fn rich_commands(
     handle: &RefAny,
     commands: Vec<azul::widgets::RichTextCommand>,
 ) -> Update {
+    if st.may_only_read() && commands.iter().any(|cmd| !matches!(cmd, azul::widgets::RichTextCommand::Copy)) {
+        return Update::DoNothing;
+    }
     let Some(doc) = st.doc_mut() else {
         return Update::DoNothing;
     };
@@ -741,6 +744,10 @@ fn rich_commands(
 /// document has leave the title as it is. A device's own version loses the mark behind its title.
 fn set_title(st: &mut AppState, info: &mut CallbackInfo, handle: &RefAny, text: &str) -> Update {
     st.title_draft = None;
+    if st.may_only_read() {
+        // (The line shows the title again.)
+        return Update::RefreshDom;
+    }
     sync_doc(st, info);
     let Some(doc) = st.doc_mut() else {
         return Update::DoNothing;

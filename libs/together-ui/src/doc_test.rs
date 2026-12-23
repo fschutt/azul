@@ -304,6 +304,38 @@ fn what_a_device_that_does_not_take_part_writes_goes_in_once_however_often_its_f
 }
 
 #[test]
+fn what_two_devices_that_do_not_take_part_wrote_stays_also_when_one_of_them_is_behind() {
+    let w = World::new();
+    let (mut a, first) = w.begun("a", "Bring the tent");
+    let there = |text: &str| file(text, first.mark);
+    let phone = ["Bring the tent and the stove", "Bring the tent and the stove and two lamps"];
+    for text in phone {
+        assert_eq!(w.take(&mut a, &there(text)), text);
+    }
+    // The tablet had the first text of the phone.
+    let both = w.take(&mut a, &there("Bring the tent and the stove and salt"));
+    assert!(both.starts_with(phone[0]) && both.contains(" and two lamps") && both.contains(" and salt"), "{both}");
+    assert_eq!(both.len(), phone[1].len() + " and salt".len());
+}
+
+#[test]
+fn a_new_link_before_the_file_was_written_again_brings_each_word_once() {
+    let w = World::new();
+    let (mut a, first) = w.begun("a", "one");
+    assert_eq!(a.mine(&doc_of("one two"), w.now()), Taken::Yes);
+    w.all_have(&mut a, "one two");
+    a.part(w.now());
+    // The file still has the first text; what is in the window was made from the last one the others had.
+    let window = doc_of("one two three");
+    let mark = a.saving(&window, w.now());
+    assert!(mark.is_some() && mark != first.mark);
+    drop(a);
+    let mut a = w.open("a", Some(&File { doc: window, mark }));
+    w.all_have(&mut a, "one two three");
+    assert_eq!(a.take_troubles(), []);
+}
+
+#[test]
 fn what_is_written_and_what_comes_while_the_document_is_opened_goes_in_once() {
     let w = World::new();
     let (a, first) = w.begun("a", "one\n\ntwo");
@@ -354,8 +386,15 @@ fn what_is_gone_when_the_log_was_read_once_more_lies_beside() {
     let w = World::new();
     let (mut a, _) = w.begun("a", "one");
     assert!(lacks(&doc_of("one"), &doc_of("one\n\ngone")) && !lacks(&doc_of("zero\n\none"), &doc_of("one")));
-    a.gone = Some(doc_of("one\n\ngone"));
+    // The disk does not take it at first.
+    let own = w.own("a");
+    let aside = w.dir.path().join("aside");
+    std::fs::rename(&own, &aside).unwrap();
+    a.beside_soon(&doc_of("one\n\ngone"));
+    assert_eq!((a.take_troubles(), a.says()), (vec![], Says::NotKept));
+    std::fs::rename(&aside, &own).unwrap();
     a.pump(w.now());
+    assert_ne!(a.says(), Says::NotKept);
     let troubles = a.take_troubles();
     let [Trouble::LeftBehind(beside)] = troubles.as_slice() else { panic!("{troubles:?}") };
     assert_eq!(std::fs::read_to_string(beside).unwrap().trim_end(), "one\n\ngone");

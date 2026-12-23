@@ -147,9 +147,16 @@ impl WithOthers {
     /// The window is built with the editor of `id`. `true`: it is to be read only, because the host of the document says so.
     #[must_use]
     pub fn built(&self, id: &str) -> bool {
-        let Some(live) = self.of(id) else { return false };
-        live.built();
-        matches!(live.says(), Says::ReadOnly | Says::Opening) || (!live.may_write() && live.says() != Says::Over)
+        if let Some(live) = self.of(id) {
+            live.built();
+        }
+        self.is_read_only(id)
+    }
+
+    /// Whether the person may only read `id`: a tool that changes the text does nothing then.
+    #[must_use]
+    pub fn is_read_only(&self, id: &str) -> bool {
+        self.of(id).is_some_and(|live| matches!(live.says(), Says::ReadOnly | Says::Opening) || (!live.may_write() && live.says() != Says::Over))
     }
 
     /// The program is about to write `doc`, the text of `id` as it is now, into its file. The file is to have the mark; `None`: the one it
@@ -239,13 +246,14 @@ fn login_name() -> Option<String> {
 
 /// Opens document `id` with others. (Once: a second wish for the same document changes nothing, but for a new link to one that is over.)
 fn begin<P: Program>(app: &mut P, id: &str, how: Option<How>) {
+    let mut made_from = None;
     if how.is_some() && app.with_others().of(id).is_some_and(|live| live.says() == Says::Over) {
         // What the person wrote since is in the program's text. What that was made from is newer than what its file says.
         let text = app.text(id);
         let all = app.with_others_mut();
-        let mark = text.and_then(|text| all.saving(id, &text));
+        made_from = text.and_then(|text| all.saving(id, &text));
         all.live.retain(|(doc, _)| doc != id);
-        if let Some(mark) = mark {
+        if let Some(mark) = made_from {
             app.set_text_mark(id, mark);
         }
     }
@@ -261,7 +269,8 @@ fn begin<P: Program>(app: &mut P, id: &str, how: Option<How>) {
     let typed = all.share.name.trim().to_string();
     let person = Some(typed).filter(|name| !name.is_empty()).or_else(login_name).unwrap_or_else(|| t("azshare-guest"));
     let doc = app.text(id).filter(|d| !is_guest(id) || !d.is_blank());
-    let (file, mark) = (app.older_file(id), app.text_mark(id));
+    // (An older file was made from another text than the one the window's text was made from just now.)
+    let (file, mark) = made_from.map_or_else(|| (app.older_file(id), app.text_mark(id)), |mark| (None, Some(mark)));
     let all = app.with_others_mut();
     let keyring = all.keyrings.get_or_insert_with(|| AppKeyrings::opened_for("a document that several people write")).background();
     let how = how.unwrap_or_else(|| {

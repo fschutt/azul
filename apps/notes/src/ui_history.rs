@@ -260,7 +260,7 @@ extern "C" fn on_restore(mut data: RefAny, mut info: CallbackInfo) -> Update {
         let Some(text) = s.history.as_ref().and_then(|h| h.text.clone()) else {
             return Update::DoNothing;
         };
-        let Some(id) = s.open.clone() else {
+        let Some(id) = s.open.clone().filter(|_| !s.may_only_read()) else {
             return Update::DoNothing;
         };
         let now = azul_storage::time::now_unix();

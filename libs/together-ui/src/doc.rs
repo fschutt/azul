@@ -20,7 +20,7 @@ use azul::{
 };
 
 use crate::{
-    kept::{FileIs, Kept, OnDisk, TextMark},
+    kept::{By, FileIs, Kept, OnDisk, TextMark},
     live::Live,
     program::Found,
     rich::{body, from_node, to_node, too_long, Shown, ATTRIBUTES},
@@ -103,6 +103,11 @@ impl Own {
         Own { file: file.unwrap_or_else(|| doc.clone()), mark, doc }
     }
 
+    /// Whether the person wrote in the text of the file since.
+    fn is_typed(&self) -> bool {
+        self.doc.to_markdown() != self.file.to_markdown()
+    }
+
     /// The person went on writing before the document was open: `doc` is their text now.
     pub(crate) fn typed(own: &mut Option<Own>, doc: &RichTextDoc) {
         match own {
@@ -118,7 +123,7 @@ impl Own {
         if let Some(mine) = mine {
             Own::typed(own, mine);
         }
-        let Some(before) = own.as_ref().filter(|own| own.doc != own.file) else {
+        let Some(before) = own.as_ref().filter(|own| own.is_typed()) else {
             *own = Some(Own::new(file.clone(), None, mark));
             return Found::Alone;
         };
@@ -189,10 +194,9 @@ pub struct LiveDoc {
     cut: BTreeSet<String>,
     /// The steps could not be kept: before this time (ms) nobody tries to note a file.
     note_at: u64,
-    /// The document as it was before its log was read once more, by another history of the signed lists: some of it is not there any more, and
-    /// has to have another place. It is tried again at this time (ms).
-    gone: Option<RichTextDoc>,
-    gone_at: u64,
+    /// Texts that are not in the document and have no other place yet: the disk did not take them. It is tried again at this time (ms).
+    waits: Vec<RichTextDoc>,
+    waits_at: u64,
     /// Whether the last text that the steps had could be noted.
     texts_are: OnDisk,
     /// The document is not open to this person any more: the text the others had then. What stands in the editor is this person's.
@@ -236,7 +240,7 @@ impl LiveDoc {
             // What was only in the damaged copy may be in the program's file, and nobody else has it.
             kept.forget_texts()?;
         }
-        Ok(LiveDoc { live, own, left, empty: Vec::new(), empty_at: 0, troubles: Vec::new(), kept, folder: folder.to_path_buf(), begin_at: 0, cut: BTreeSet::new(), note_at: 0, gone: None, gone_at: 0, texts_are: OnDisk::Yes, apart: None, is_apart: false, is_news: false, stops_at: 0, stopped: channel(), shown: None, people: Vec::new(), report: None, revision: 0, unsaid: false, links: Vec::new(), behind: RefCell::new(None), wanted: None, made: channel() })
+        Ok(LiveDoc { live, own, left, empty: Vec::new(), empty_at: 0, troubles: Vec::new(), kept, folder: folder.to_path_buf(), begin_at: 0, cut: BTreeSet::new(), note_at: 0, waits: Vec::new(), waits_at: 0, texts_are: OnDisk::Yes, apart: None, is_apart: false, is_news: false, stops_at: 0, stopped: channel(), shown: None, people: Vec::new(), report: None, revision: 0, unsaid: false, links: Vec::new(), behind: RefCell::new(None), wanted: None, made: channel() })
     }
 
     fn write(replica: &mut Replica, now: u64, doc: &RichTextDoc, attributes: &[&str]) -> Result<(), Refused> {
@@ -340,7 +344,7 @@ impl LiveDoc {
         self.note(&text, now);
         let mark = Kept::mark_of(&text);
         // What the steps still have not, or never get while the document is not open to the person: the file has it beside their text.
-        self.kept.take(doc, Some(mark));
+        self.kept.take(doc, Some(mark), By::Us);
         Some(mark)
     }
 
@@ -378,11 +382,9 @@ impl LiveDoc {
             FileIs::Unknown => added(&here, file),
         };
         // (An address that no step can hold is not in the two together.)
-        if self.keep_long(file) == OnDisk::No {
-            self.texts_are = OnDisk::No;
-        }
+        self.keep_long_soon(file);
         let Some(both) = both else {
-            self.texts_are = self.put_beside(file);
+            self.beside_soon(file);
             return Found::Known(here);
         };
         // They may only read, and the window goes on showing what the others have: what somebody wrote into the file gets another place.
@@ -390,7 +392,7 @@ impl LiveDoc {
         if is_reader && (both == here || self.put_beside(file) == OnDisk::Yes) {
             return Found::Known(here);
         }
-        self.kept.take(file, mark);
+        self.kept.take(file, mark, By::Another);
         Found::New(both)
     }
 
@@ -419,6 +421,24 @@ impl LiveDoc {
         }
     }
 
+    /// The same, now or as soon as the disk takes it. Until then the window says that something is not kept.
+    fn beside_soon(&mut self, text: &RichTextDoc) {
+        if self.put_beside(text) == OnDisk::No && !self.waits.contains(text) {
+            self.waits.push(text.clone());
+        }
+    }
+
+    /// What waits for its place.
+    fn put_waiting(&mut self, now: u64) {
+        if self.waits.is_empty() || now < self.waits_at {
+            return;
+        }
+        self.waits_at = now + STOP_AGAIN_MS;
+        for text in std::mem::take(&mut self.waits) {
+            self.beside_soon(&text);
+        }
+    }
+
     /// An address in `doc` that no step can hold: the others do not have it, and the window loses it with their next change. So the text is
     /// written beside the document, once for each.
     fn keep_long(&mut self, doc: &RichTextDoc) -> OnDisk {
@@ -431,6 +451,14 @@ impl LiveDoc {
             self.cut.extend(long);
         }
         is_beside
+    }
+
+    /// The same, now or as soon as the disk takes it.
+    fn keep_long_soon(&mut self, doc: &RichTextDoc) {
+        if self.keep_long(doc) == OnDisk::No {
+            self.cut.extend(too_long(doc));
+            self.beside_soon(doc);
+        }
     }
 
     /// The person changed the document: this is it now.
@@ -446,9 +474,7 @@ impl LiveDoc {
             Ok(()) => {
                 self.shown = Some(from_node(&replica.read()));
                 self.kept.are_in_the_steps();
-                if self.keep_long(doc) == OnDisk::No {
-                    self.texts_are = OnDisk::No;
-                }
+                self.keep_long_soon(doc);
                 Taken::Yes
             }
             // (What this device had before is not all read yet, or the rights are not.)
@@ -499,7 +525,7 @@ impl LiveDoc {
         }
         match &report.standing {
             Standing::NotSaved(_) => Says::NotKept,
-            _ if self.kept.stops_are == OnDisk::No || self.texts_are == OnDisk::No => Says::NotKept,
+            _ if self.kept.stops_are == OnDisk::No || self.texts_are == OnDisk::No || !self.waits.is_empty() => Says::NotKept,
             Standing::Offline(_) => Says::Offline,
             _ if report.right.is_some_and(|r| r < Right::Edit) => Says::ReadOnly,
             // Somebody wrote it with a newer version of the program.
@@ -553,7 +579,7 @@ impl LiveDoc {
         let both = self.apart.as_ref().filter(|_| self.may_write()).and_then(|base| Some((Kept::mark_of(base), merged(base, mine, &theirs)?)));
         if let Some((mark, both)) = both {
             // (The file has what they wrote meanwhile, and says that it was made from the text of then.)
-            self.kept.take(mine, Some(mark));
+            self.kept.take(mine, Some(mark), By::Us);
             (self.is_apart, self.apart) = (false, None);
             return Some(both);
         }
@@ -574,7 +600,7 @@ impl LiveDoc {
     /// together is kept beside.
     pub(crate) fn both_or_beside(&mut self, base: &RichTextDoc, mine: &RichTextDoc, theirs: RichTextDoc) -> RichTextDoc {
         merged(base, mine, &theirs).unwrap_or_else(|| {
-            self.texts_are = self.put_beside(mine);
+            self.beside_soon(mine);
             theirs
         })
     }
@@ -658,7 +684,7 @@ impl LiveDoc {
                 FileIs::Unknown => return None,
             }
             // What the person wrote since the opening began was made from the text of the file, whatever that is.
-            if own.doc != own.file {
+            if own.is_typed() {
                 match with_typed(&own.file, &own.doc, &doc).filter(|_| may_write) {
                     Some(both) => doc = both,
                     None => alone = Some(own.doc.clone()),
@@ -686,6 +712,14 @@ impl LiveDoc {
                 },
             });
         }
+        // Nothing of theirs is replaced before it has another place. (And nothing goes in while it has none: it would go in each time.)
+        if alone.as_ref().is_some_and(|own| self.put_beside(own) == OnDisk::No) {
+            return None;
+        }
+        if self.own.as_ref().map(|own| own.doc.clone()).is_some_and(|own| self.keep_long(&own) == OnDisk::No) {
+            return None;
+        }
+        let replica = self.live.together.replica()?;
         if may_write && doc != shared.doc {
             match Self::write(replica, now, &doc, &ATTRIBUTES) {
                 Ok(()) => {}
@@ -703,12 +737,8 @@ impl LiveDoc {
             }
         }
         let shown = from_node(&replica.read());
-        // Nothing of theirs is replaced before it has another place.
+        // (When it was too much: nothing went in then.)
         if alone.as_ref().is_some_and(|own| self.put_beside(own) == OnDisk::No) {
-            return None;
-        }
-        let own = self.own.as_ref().map(|own| own.doc.clone()).filter(|_| alone.is_none());
-        if own.is_some_and(|own| self.keep_long(&own) == OnDisk::No) {
             return None;
         }
         for (left, fate) in std::mem::take(&mut self.left).into_iter().zip(fates) {
@@ -730,8 +760,8 @@ impl LiveDoc {
         }
         // (Only what went in: a text beside the document is in no step.)
         if let Some(own) = self.own.take().filter(|_| may_write && alone.is_none()) {
-            self.kept.take(&own.file, own.mark);
-            self.kept.take(&own.doc, own.mark);
+            self.kept.take(&own.file, own.mark, By::Another);
+            self.kept.take(&own.doc, own.mark, By::Us);
             self.kept.are_in_the_steps();
         }
         let doc = shown.doc.clone();
@@ -780,14 +810,6 @@ impl LiveDoc {
         }
     }
 
-    /// The log was read once more, and has not all of the text any more: it is written beside the document.
-    fn keep_what_went(&mut self, now: u64) {
-        let Some(gone) = self.gone.take_if(|_| now >= self.gone_at) else { return };
-        if self.put_beside(&gone) == OnDisk::No {
-            (self.gone, self.gone_at) = (Some(gone), now + STOP_AGAIN_MS);
-        }
-    }
-
     /// Sends and hears, and says what the editor has to show.
     pub fn pump(&mut self, now: u64) -> News {
         let mut news = News::default();
@@ -796,10 +818,13 @@ impl LiveDoc {
         let changed = self.show_texts(now) || report.changed;
         self.tidy(now);
         if let Some(Reread { was, is }) = self.live.together.take_reread() {
+            // By another history of the signed lists some of it is not there any more.
             let (was, is) = (from_node(&was).doc, from_node(&is).doc);
-            self.gone = self.gone.take().or_else(|| lacks(&is, &was).then_some(was));
+            if lacks(&is, &was) {
+                self.beside_soon(&was);
+            }
         }
-        self.keep_what_went(now);
+        self.put_waiting(now);
         self.report = Some(report);
         if self.shown.is_none() && (changed || now >= self.begin_at) {
             news.doc = self.begin(now);
