@@ -25,6 +25,7 @@ use std::{
 use azul::task::{ThreadReceiveMsg, ThreadWriteBackMsg};
 use azul_appkit::l10n::Voice;
 use azul_appkit::ai_remote;
+use azul_pim::write_queue::BatchResult;
 use azul_localai::{
     ask::Generator,
     limits::Limits,
@@ -127,6 +128,7 @@ pub(crate) struct Notes {
     /// The stop flag of the run that goes on.
     stop: Option<Arc<AtomicBool>>,
     status: Text,
+    file: NotesFile,
     excerpt: Vec<String>,
     /// "Sent to <provider>", when a request left this device.
     sent: Option<Text>,
@@ -134,7 +136,39 @@ pub(crate) struct Notes {
     problem: Option<Text>,
 }
 
+/// The file of the last notes.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+enum NotesFile {
+    /// None is to be written, or it is on the disk.
+    #[default]
+    Settled,
+    /// It is being written, or could not be yet.
+    Open { key: String },
+}
+
 impl Notes {
+    /// The notes are done and `key` is being written: "Notes saved" is said when it is on the disk ([`Notes::landed`]).
+    pub(crate) fn writes(&mut self, key: &str) {
+        self.file = NotesFile::Open { key: key.to_string() };
+    }
+
+    /// Files were written, or not. Answers whether the status says something else now.
+    pub(crate) fn landed(&mut self, result: &BatchResult) -> bool {
+        let NotesFile::Open { key } = &self.file else {
+            return false;
+        };
+        if result.done.contains(key) {
+            self.status = data_tree::say("azmeet-notes-written", &[("file", Arg::from(key.clone()))]);
+            self.file = NotesFile::Settled;
+            return true;
+        }
+        let failed = result.failed.iter().find(|(write, _)| write.key() == key);
+        if let Some((_, why)) = failed {
+            self.status = data_tree::say("azmeet-notes-failed", &[("why", Arg::from(why.clone()))]);
+        }
+        failed.is_some()
+    }
+
     #[must_use]
     pub(crate) fn busy(&self) -> bool {
         self.busy
@@ -145,6 +179,7 @@ impl Notes {
         self.room = room.to_string();
         self.busy = true;
         self.stop = None;
+        self.file = NotesFile::Settled;
         self.status = Text::key("azmeet-notes-writing");
         self.excerpt.clear();
         self.sent = None;
@@ -173,6 +208,7 @@ impl Notes {
         self.room = room.to_string();
         self.busy = false;
         self.stop = None;
+        self.file = NotesFile::Settled;
         self.status = status;
         self.excerpt = excerpt;
         self.sent = None;
@@ -491,13 +527,14 @@ pub(crate) fn begin(s: &mut MeetState, info: &mut CallbackInfo, app: RefAny, roo
 
 /// The thread is done: the file is written (on the save thread), the room's view says how it went.
 extern "C" fn on_done(mut data: RefAny, mut msg: RefAny, mut info: CallbackInfo) -> Update {
+    let app = data.clone();
     let Some(done) = msg.downcast_ref::<Done>().map(|done| (*done).clone()) else {
         return Update::DoNothing;
     };
     let Some(mut guard) = data.downcast_mut::<MeetState>() else {
         return Update::DoNothing;
     };
-    finish(&mut guard, &mut info, done);
+    finish(&mut guard, &mut info, &app, done);
     Update::RefreshDom
 }
 
@@ -530,7 +567,8 @@ pub(crate) fn finished(meeting: &str, result: Result<Output, Failure>, keeps_fil
             let problem = out.sent.as_ref().and_then(|sent| sent.error.as_ref()).map(ai_remote::said);
             match (keeps_files, notes::notes_key(meeting)) {
                 (true, Some(key)) => Finished {
-                    status: data_tree::say("azmeet-notes-written", &[("file", Arg::from(key.clone()))]),
+                    // "saved" is said when the file is on the disk
+                    status: Text::key("azmeet-notes-writing"),
                     excerpt,
                     file: Some((key, out.markdown.into_bytes())),
                     sent,
@@ -543,7 +581,7 @@ pub(crate) fn finished(meeting: &str, result: Result<Output, Failure>, keeps_fil
 }
 
 /// The thread is done: the file is written (on the save thread), the room's view says how it went.
-fn finish(s: &mut MeetState, info: &mut CallbackInfo, done: Done) {
+fn finish(s: &mut MeetState, info: &mut CallbackInfo, app: &RefAny, done: Done) {
     let Done { meeting, result, local_problem } = done;
     if let Some(why) = &local_problem {
         eprintln!("[azmeet] notes of {meeting}: the model of this device was not used: {why}");
@@ -557,16 +595,16 @@ fn finish(s: &mut MeetState, info: &mut CallbackInfo, done: Done) {
             _ => println!("AZMEET_NOTES {meeting} {}", out.markdown.len()),
         },
     }
-    let root = data_tree::files_root();
-    let done = finished(&meeting, result, root.is_some());
-    if let (Some(root), Some(file)) = (root, done.file) {
-        store::save(info, root, vec![file.into()]);
-    }
+    let done = finished(&meeting, result, data_tree::files_root().is_some());
     // A model of this device that could not write: the notes are the key sentences, and the room's view says why (a provider's reason
     // is shown instead when there is one: a run has one engine).
     let problem = done.problem.or_else(|| local_problem.map(|why| data_tree::say("azmeet-notes-local-problem", &[("why", Arg::from(why))])));
     s.notes.end(&meeting, done.status, done.excerpt);
     s.notes.provider(done.sent, problem);
+    if let Some(file) = done.file {
+        s.notes.writes(&file.0);
+        data_tree::keep(s, info, app, vec![file.into()]);
+    }
 }
 
 #[cfg(test)]
