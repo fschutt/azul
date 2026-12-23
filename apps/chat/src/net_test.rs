@@ -252,7 +252,7 @@ fn a_conversation_counts_as_registered_once_the_service_has_it_also_when_it_had_
     for status in [201, 409] {
         let mut net = Net::new(SERVER);
         let made = space();
-        assert!(!made.registered, "nobody asked a service yet");
+        assert_eq!(made.registered, "", "nobody asked a service yet");
         net.track(&made, "Ada", true, NOW);
         assert!(!net.registered(&made.id));
         let job = net.jobs(&me, NOW, Some(&made.id)).remove(0);
@@ -343,4 +343,24 @@ fn many_conversations_of_before_are_registered_a_few_at_a_time_and_the_one_on_sc
     assert_eq!(sent(&net.jobs(&me, NOW + 1, Some(&late.id))), [late.id.clone()]);
     assert!(sent(&net.jobs(&me, NOW + 2, None)).is_empty());
     assert_eq!(sent(&net.jobs(&me, NOW + REGISTER_WINDOW_MS + 1, None)).len(), 20 - REGISTER_AT_MOST - 1);
+}
+
+#[test]
+fn a_start_without_a_network_uses_up_nothing_and_what_fails_holds_nobody_back() {
+    let me = identity();
+    let mut net = Net::new(SERVER);
+    let spaces: Vec<Space> = (0..20).map(|_| space()).collect();
+    for s in &spaces {
+        net.track(s, "Ada", true, NOW);
+    }
+    let sent = |jobs: &[Job]| jobs.iter().filter(|j| j.what == What::Register).map(|j| j.room.clone()).collect::<Vec<_>>();
+    let first = sent(&net.jobs(&me, NOW, None));
+    for room in &first {
+        net.answer(&me, room, &What::Register, None, "", NOW);
+    }
+    let second = sent(&net.jobs(&me, NOW + REGISTER_RETRY_MS, None));
+    assert_eq!(second.len(), REGISTER_AT_MOST, "no answer: they do not count");
+    for s in spaces.iter().filter(|s| !first.contains(&s.id)) {
+        assert!(second.contains(&s.id), "the ones that were not tried come first");
+    }
 }

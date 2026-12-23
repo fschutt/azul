@@ -330,6 +330,20 @@ impl Net {
         self.meetings.len()
     }
 
+    /// The conversations that are registered now: the one on screen, and of the others as many as the window has room for, those first that
+    /// wait longest (one that failed goes behind those that were not tried).
+    fn next_to_register(&self, now: u64, open: Option<&str>) -> BTreeSet<String> {
+        let mut due: Vec<(u64, &String)> = self
+            .slots
+            .iter()
+            .filter_map(|(room, slot)| slot.register.as_ref().filter(|r| !r.in_flight && now >= r.retry_at).map(|r| (r.retry_at, room)))
+            .collect();
+        due.sort();
+        let on_screen = due.iter().filter(|(_, room)| open == Some(room.as_str()));
+        let others = due.iter().filter(|(_, room)| open != Some(room.as_str())).take(REGISTER_AT_MOST.saturating_sub(self.registered_at.len()));
+        on_screen.chain(others).map(|(_, room)| (*room).clone()).collect()
+    }
+
     /// The requests to send now: each conversation's next, and the one that waits for news of all of them. A service that does not know
     /// that one is asked for each conversation, the open one more often than the others.
     pub(crate) fn jobs(&mut self, me: &Identity, now: u64, open: Option<&str>) -> Vec<Job> {
@@ -342,10 +356,10 @@ impl Net {
         }
         let watched = self.watches.covers(now);
         self.registered_at.retain(|at| now.saturating_sub(*at) < REGISTER_WINDOW_MS);
+        let turn = self.next_to_register(now, open);
         for (room, slot) in &mut self.slots {
             if let Some(register) = slot.register.as_mut() {
-                let room_left = self.registered_at.len() < REGISTER_AT_MOST || open == Some(room.as_str());
-                if !register.in_flight && now >= register.retry_at && room_left {
+                if turn.contains(room) {
                     register.in_flight = true;
                     self.registered_at.push(now);
                     jobs.push(register_job(&self.server, room, &register.invite_key, What::Register));
@@ -412,6 +426,10 @@ impl Net {
                 register.retry_at = now + REGISTER_RETRY_MS;
                 let first = !register.told;
                 register.told = true;
+                if status.is_none() {
+                    // the service never saw it: it does not count
+                    self.registered_at.pop();
+                }
                 Changes {
                     shown: first,
                     problem: first.then(|| Text::key(if status.is_none() { "azchat-service-down" } else { "azchat-service-refused" })),

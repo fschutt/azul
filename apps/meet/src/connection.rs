@@ -98,8 +98,9 @@ pub(crate) fn commit_server(data: &mut RefAny, info: &mut CallbackInfo, text: &s
             return Update::DoNothing;
         }
         room.server_text = server.clone();
+        // the same address again (the field was only visited) is nobody's word for it
+        room.server_typed |= server != room.worker;
         room.worker = server;
-        room.server_typed = true;
         room.server_out = false;
         room.checks = room.checks.wrapping_add(1);
         room.server_ok = false;

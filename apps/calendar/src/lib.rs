@@ -1164,14 +1164,14 @@ struct SyncReply {
     server: String,
 }
 
-/// The links that wait for `server` instead of the one they were made for, where `from` says so of that one (empty: made while none was
-/// set). Nobody could have joined them anywhere yet.
-pub(crate) fn move_links(s: &mut CalState, server: &str, from: impl Fn(&str) -> bool) {
+/// The links that still have to be registered wait for `server` from now on: the person saved it. Nobody could have joined them anywhere
+/// yet.
+pub(crate) fn move_links(s: &mut CalState, server: &str) {
     let moving: Vec<Event> = s
         .events
         .iter()
         // in a server's calendar: those of this app only, no stranger's
-        .filter(|e| s.link_to_register(e).is_some_and(|m| m.server != server && from(&m.server)))
+        .filter(|e| s.link_to_register(e).is_some_and(|m| m.server != server))
         .cloned()
         .collect();
     for mut e in moving {
@@ -1195,7 +1195,6 @@ pub(crate) fn sync_links(s: &mut CalState, info: &mut CallbackInfo, app: &RefAny
         // none is set, or it was taken out: nothing is sent, also not to the one a link was made for
         return;
     }
-    move_links(s, &server, |of| of.is_empty());
     let jobs: Vec<SyncJob> = s
         .events
         .iter()
@@ -1205,7 +1204,8 @@ pub(crate) fn sync_links(s: &mut CalState, info: &mut CallbackInfo, app: &RefAny
             let room_id = meeting::room_id_of(m)?;
             let (starts, ends) = meeting::utc_window(&chrono::Local, e.date, e.start, e.end);
             Some(SyncJob {
-                server: m.server.clone(),
+                // one made while none was set goes to the one of now; its entry names it once it is there (`on_registered`)
+                server: if m.server.is_empty() { server.clone() } else { m.server.clone() },
                 event_id: e.id.clone(),
                 body: meeting::register_body_for(m, &room_id, starts, ends),
                 room_id,
@@ -1345,7 +1345,7 @@ extern "C" fn on_registered(mut data: RefAny, _info: CallbackInfo, result: RefAn
                 .as_ref()
                 .filter(|m| {
                     m.pending
-                        && m.server == server
+                        && (m.server == server || m.server.is_empty())
                         && meeting::room_id_of(m).as_deref() == Some(room_id.as_str())
                 })
                 .map(|m| m.link.clone());
