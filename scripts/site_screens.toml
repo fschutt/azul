@@ -901,6 +901,8 @@ args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "
 steps = [
   { op = "click", selector = "#appkit-ai-qwen3-4b-ai-button-download" },
   { op = "wait", ms = 300 },
+  { op = "scroll_into_view", selector = "#appkit-ai-qwen3-4b-ai-button-cancel", block = "center", behavior = "instant" },
+  { op = "wait", ms = 300 },
 ]
 
 [[app.scene]]
@@ -1006,16 +1008,25 @@ app_bytes = 500000
 
 [[app.scene]]
 platform = "mobile"
-name = "Week"
+name = "Day"
 key = "week"
-alt = "A week on a phone, with events in colors."
+alt = "A day on a phone, with its events in colors."
 env = { AZCAL_FORM = "phone" }
+# The hours open an hour before now: they start at eight here (48 px an hour), so that a picture taken at night shows the day.
+steps = [
+  { op = "scroll_node_to", selector = "#__azcal_week-scroll", x = 0.0, y = 384.0 },
+  { op = "wait", ms = 300 },
+]
 
 [[app.scene]]
 platform = "desktop"
 name = "Week"
 key = "week"
 alt = "The week view with the date navigator and the calendars at the left, and events in colors."
+steps = [
+  { op = "scroll_node_to", selector = "#__azcal_week-scroll", x = 0.0, y = 384.0 },
+  { op = "wait", ms = 300 },
+]
 
 [[app.scene]]
 platform = "desktop"
@@ -1042,6 +1053,8 @@ alt = "The small form for a new event over the week view, with a title and the b
 # The form is a window of its own on a desktop and holds the keyboard. A scenario step goes to the first window only, so the
 # title stays empty here.
 steps = [
+  { op = "scroll_node_to", selector = "#__azcal_week-scroll", x = 0.0, y = 384.0 },
+  { op = "wait", ms = 300 },
   { op = "click", x = 810.0, y = 410.0 },
 ]
 
