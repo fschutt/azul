@@ -91,6 +91,7 @@ azchat-request-block = Block
 
 azchat-new-name = Name
 azchat-new-needs-name = Enter a name for the conversation.
+azchat-my-name = Your name
 azchat-new-needs-people = Pick at least one person.
 azchat-pick-search = Search people
 azchat-by-link = by link

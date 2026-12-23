@@ -65,6 +65,8 @@ pub(crate) enum Action {
     /// A tool of the bar: for the message the pointer is on.
     OnHovered(Box<MsgAction>),
     JoinByLink,
+    /// The link of a conversation that was clicked outside the app: one that is here opens, another one is put into the form to join.
+    OpenLink(String),
     RunJoin,
     /// The dialog with the invite link.
     ShowMembers,
@@ -308,7 +310,7 @@ pub(crate) fn go_on(s: &mut ChatApp, info: &mut CallbackInfo, app: &RefAny) {
 #[allow(clippy::too_many_lines)] // one match: a command, its effect
 pub(crate) fn run_on(s: &mut ChatApp, info: &mut CallbackInfo, app: &RefAny, action: Action) {
     s.notice.clear();
-    if s.waits_for_key() && matches!(action, Action::New(_) | Action::JoinByLink | Action::OpenStorage) {
+    if s.waits_for_key() && matches!(action, Action::New(_) | Action::JoinByLink | Action::OpenLink(_) | Action::OpenStorage) {
         s.then = Some(action);
         crate::identity::unlock(s, info);
         go_on(s, info, app);
@@ -360,7 +362,8 @@ pub(crate) fn run_on(s: &mut ChatApp, info: &mut CallbackInfo, app: &RefAny, act
         Action::New(kind) => {
             put_away(s);
             s.reading = Reading::New(NewForm::of(kind));
-            s.focus = Some(if kind == NewKind::Message { ids::NEW_SEARCH } else { ids::NEW_NAME });
+            let field = if kind == NewKind::Message { ids::NEW_SEARCH } else { ids::NEW_NAME };
+            s.focus = Some(crate::my_name::ask(s).unwrap_or(field));
         }
         Action::SetNewKind(kind) => {
             if let Reading::New(form) = &mut s.reading {
@@ -382,13 +385,20 @@ pub(crate) fn run_on(s: &mut ChatApp, info: &mut CallbackInfo, app: &RefAny, act
                 run_message(s, info, app, &id, *action);
             }
         }
-        Action::Create => create(s),
+        Action::Create => {
+            crate::my_name::keep_asked(s, info);
+            create(s);
+        }
         Action::JoinByLink => {
             put_away(s);
             s.reading = Reading::Join(String::new());
-            s.focus = Some(ids::JOIN_FIELD);
+            s.focus = Some(crate::my_name::ask(s).unwrap_or(ids::JOIN_FIELD));
         }
-        Action::RunJoin => join_by_link(s),
+        Action::OpenLink(link) => open_link(s, link),
+        Action::RunJoin => {
+            crate::my_name::keep_asked(s, info);
+            join_by_link(s);
+        }
         Action::ShowMembers => show_link(s),
         Action::InviteTo(id) => {
             if s.current.as_ref() != Some(&id) {
@@ -989,6 +999,21 @@ pub(crate) fn invite_link(s: &ChatApp) -> Option<String> {
     let sp = s.current_space()?;
     let home = if sp.team.is_empty() { None } else { s.index.find(&sp.team) };
     Some(home.unwrap_or(sp).link.clone()).filter(|l| !l.is_empty())
+}
+
+/// The conversation of a link that was clicked outside the app. One that is here opens. Joining another one shows this person to its
+/// members, so the link is only put into the form: the person presses Join.
+fn open_link(s: &mut ChatApp, link: String) {
+    let known = read_chat_link(&link).map(|(room, _)| room).filter(|room| s.index.find(room).is_some());
+    put_away(s);
+    s.leave_behind();
+    if let Some(room) = known {
+        s.reading = Reading::Conversation;
+        s.open(&room);
+        return;
+    }
+    s.reading = Reading::Join(link);
+    s.focus = Some(crate::my_name::ask(s).unwrap_or(ids::JOIN_RUN));
 }
 
 /// The link pasted into the join screen: the conversation is added (or opened, when it is here).
