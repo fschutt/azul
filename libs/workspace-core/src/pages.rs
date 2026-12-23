@@ -97,7 +97,8 @@ pub struct Page {
     pub follow_newest: bool,
     /// The number the next version gets.
     pub next_version: u32,
-    /// Always `false`: an older AzWorkspace opens no list without this field.
+    /// Always `false`: an older AzWorkspace opens no list without this field. Whether a page is paused is what its servers report
+    /// ([`Page::is_paused`]).
     #[serde(default, deserialize_with = "never")]
     pub paused: bool,
     /// The day the page was added.
@@ -129,6 +130,14 @@ pub struct Page {
     /// The `.sdt` file on this computer that the page comes from, when it was opened from one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<crate::page_file::PageSource>,
+}
+
+impl Page {
+    /// Whether a server that answered the last look has the page paused.
+    #[must_use]
+    pub fn is_paused(&self) -> bool {
+        self.reports.iter().any(|report| report.reachable && report.paused)
+    }
 }
 
 /// Takes whatever stands there for `false`.
@@ -290,6 +299,10 @@ impl Workspace {
     /// The state of one page: its level and the words. The first thing that is not right says.
     #[must_use]
     pub fn page_state(&self, page: &Page, today: u32) -> (Level, Words) {
+        // what the servers say, never what was only pressed; and before the checks, because a paused page answers 503
+        if page.is_paused() {
+            return (Level::Warn, Words::new("azworkspace-pages-state-paused"));
+        }
         if let Some(check) = page.checks.iter().find(|c| c.level == Level::Fail) {
             return (Level::Fail, check.words.clone());
         }

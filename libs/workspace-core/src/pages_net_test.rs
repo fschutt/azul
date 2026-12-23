@@ -57,6 +57,7 @@ pub(crate) fn report(proxy: &str, live: &str, staged: &[&str], rollout: Option<(
         previews: 0,
         at: 1,
         pinned: false,
+        paused: false,
         memory_index_bytes: 0,
         memory_body_bytes: 0,
         app_cache_bytes: 0,

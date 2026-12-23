@@ -187,10 +187,20 @@ pub(crate) fn page_card(model: &Workspace, deploy: &DeployUi, files: &crate::ws_
     rows.extend(versions_part(model, f, app, page));
     rows.extend(crate::ws_deploy_ui::part(deploy, model, f, app, page, &row));
     // what can be done
-    rows.push(controls(vec![
+    // only a page that servers have can be paused: nobody else answers its visitors
+    let paused = page.is_paused();
+    let pause = (crate::ws_deploy::why_not(model, f, id).is_none() && !page.address.is_empty()).then(|| {
+        let press = Act::Deploy(crate::ws_deploy::DeployAct::Pause { page: id.to_string(), on: !paused });
+        button(app, if paused { "azworkspace-pages-go-on" } else { "azworkspace-pages-pause" }, "workspace-page-pause", press)
+    });
+    let mut buttons = vec![
         change(model, f, app, "azworkspace-pages-rename", "workspace-page-rename", act(PagesAct::Sheet(PageSheet::Rename { id: id.to_string() }))),
         change(model, f, app, "azworkspace-pages-remove", "workspace-page-remove", act(PagesAct::Sheet(PageSheet::Remove { id: id.to_string() }))),
-    ]));
+    ];
+    if let Some(pause) = pause {
+        buttons.insert(1, pause);
+    }
+    rows.push(controls(buttons));
     card("workspace-page-detail", rows)
 }
 
