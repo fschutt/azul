@@ -153,6 +153,16 @@ impl Install {
         StepId::ALL.iter().copied().find(|&s| !matches!(self.status(s), StepStatus::Done(_)))
     }
 
+    /// Runs the four steps of the mail to the drive once more when all of them are done: a server gets the program and the
+    /// files of today, and a step that finds them there changes nothing. While one is open the run goes on at that one.
+    pub fn storage_again(&mut self) {
+        if self.has_storage() && self.next_storage_step().is_none() {
+            for step in crate::stalwart_flow::STORAGE_STEPS {
+                self.set(step, StepStatus::Pending);
+            }
+        }
+    }
+
     /// Every step is done.
     #[must_use]
     pub fn finished(&self) -> bool {

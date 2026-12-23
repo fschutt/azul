@@ -413,6 +413,7 @@ azworkspace-install-failed = Der Schritt "{ $step }" endete mit Code { $code }. 
 azworkspace-install-checksum = Die Datei { $file } passt nicht zu ihrer Prüfsumme. Die Datei wurde nicht verwendet.
 azworkspace-install-download = Die Datei { $file } ließ sich nicht herunterladen. Später erneut versuchen.
 azworkspace-install-not-checked = Azlin hat die Version { $version } noch nicht geprüft und installiert sie nicht.
+azworkspace-install-program-newer = Auf dem Server ist azdrive { $version }. Das ist neuer als das dieses AzWorkspace. Aktualisieren Sie zuerst AzWorkspace.
 azworkspace-install-other-release = Die Dateien von Version { $version } auf dem Server wurden verändert. Azlin hat nichts darüber installiert.
 azworkspace-install-tools-missing = Diese Programme fehlen auf dem Server und ließen sich nicht installieren: { $tools }.
 azworkspace-install-recovery = Der Mailserver ist für seine Einrichtung nicht gestartet. Ins Protokoll des Servers sehen.

@@ -183,6 +183,19 @@ fn a_second_run_after_the_names_are_there_does_not_repeat_the_step_that_is_done(
     let (again, quiet) = run(&ssh, &mut state, &inputs, Ok(None));
     assert_eq!((again, quiet.len()), (Ok(StorageRun::Done), 0));
     assert_eq!(ssh.calls().len(), 3);
+    // asked to run them again it does all of them, so that the server gets the program of today
+    state.storage_again();
+    assert_eq!(state.next_storage_step(), Some(StepId::Deliver));
+    let (all, _) = run(&ssh, &mut state, &inputs, Ok(Some(StepState::Unchanged)));
+    assert_eq!(all, Ok(StorageRun::Done));
+    assert_eq!(ssh.calls()[3..], ["deliver", "drive", "sync-rule"]);
+    // while one is open the others stay done, and an install without the drive gets no steps
+    state.set(StepId::Drive, StepStatus::Pending);
+    state.storage_again();
+    assert!(matches!(state.status(StepId::Deliver), StepStatus::Done(_)));
+    let mut without = Install::default();
+    without.storage_again();
+    assert!(!without.has_storage());
 }
 
 #[test]
